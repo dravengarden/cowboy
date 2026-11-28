@@ -77,14 +77,18 @@ impl PostgresStorage {
             .await
             .context("begin provider usage batch")?;
         if let Some(epoch) = connection_epoch {
-            let current: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM machines WHERE id = $1 AND connection_epoch = $2 AND revoked_at IS NULL)",
+            // Lock the active Machine row FOR SHARE until transaction commit so
+            // concurrent revocation or reconnect cannot supersede this epoch
+            // before usage rows and the producer watermark commit.
+            let current = sqlx::query_scalar::<_, i32>(
+                "SELECT 1 FROM machines WHERE id = $1 AND connection_epoch = $2 AND revoked_at IS NULL FOR SHARE",
             )
             .bind(machine_id)
             .bind(epoch)
-            .fetch_one(&mut *transaction)
+            .fetch_optional(&mut *transaction)
             .await
-            .context("check provider usage epoch")?;
+            .context("check provider usage epoch")?
+            .is_some();
             if !current {
                 return Ok(None);
             }

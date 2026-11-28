@@ -521,9 +521,7 @@ pub(super) fn record_welcome_draining_crashed_epoch(shared: &Shared, worker: &Wo
 /// authorizes draining replay ONLY after verifying Clear fence + launch binding
 /// under Hub's projection guard (R7-H2).
 pub(super) fn observe_frame_snapshot(shared: &Shared, worker: &WorkerSnapshot) {
-    if worker.has_connected_owner() {
-        clear_departing_cleanup_if_other_epoch(shared, &worker.session_id, &worker.worker_epoch);
-    }
+    observe_departing_cleanup_snapshot(shared, worker);
     if worker.crashed_drain_active && shared.resetting.lock().contains(&worker.session_id) {
         record_welcome_draining_crashed_epoch(shared, worker);
     }
@@ -687,18 +685,104 @@ pub(super) fn execution_owner_matches(
         .departing_cleanup_epochs
         .lock()
         .get(&request.session_id)
-        .filter(|entry| entry.worker_epoch == request.worker_epoch)
-        .and_then(|entry| entry.execution_binding.as_ref())
-        .and_then(|binding| binding.decode().ok())
-        .is_some_and(|binding| binding == request.binding)
+        .is_some_and(|entries| {
+            entries.iter().any(|entry| {
+                entry.worker_epoch == request.worker_epoch
+                    && entry
+                        .execution_binding
+                        .as_ref()
+                        .and_then(|binding| binding.decode().ok())
+                        .is_some_and(|binding| binding == request.binding)
+            })
+        })
 }
 
 #[derive(Clone, Debug)]
 pub(super) struct DepartingCleanupEpoch {
     pub(super) worker_epoch: String,
     pub(super) execution_binding: Option<crate::execution_environment::ExecutionBinding>,
-    pub(super) command_id: String,
-    pub(super) is_hibernation: bool,
+    /// `Some(id)` for a Controller-queued stop/hibernate/quiesce command;
+    /// `None` for an authenticated broker-observed connected `Exited` worker
+    /// snapshot (re-establishing cleanup authority across Machine reconnect).
+    pub(super) command_id: Option<String>,
+}
+
+fn broker_observed_departing(worker: &WorkerSnapshot) -> Option<DepartingCleanupEpoch> {
+    if !worker.has_connected_owner()
+        || worker.state != WorkerState::Exited
+        || worker.exit_detail.is_some()
+    {
+        return None;
+    }
+    let binding = worker
+        .launch
+        .as_ref()
+        .and_then(|launch| launch.execution_binding.clone())?;
+    Some(DepartingCleanupEpoch {
+        worker_epoch: worker.worker_epoch.clone(),
+        execution_binding: Some(binding),
+        command_id: None,
+    })
+}
+
+pub(super) fn seed_departing_cleanup_epochs(
+    workers: &[WorkerSnapshot],
+) -> std::collections::HashMap<String, Vec<DepartingCleanupEpoch>> {
+    let mut map = std::collections::HashMap::new();
+    for worker in workers {
+        if let Some(entry) = broker_observed_departing(worker) {
+            map.insert(worker.session_id.clone(), vec![entry]);
+        }
+    }
+    map
+}
+
+pub(super) fn observe_departing_cleanup_snapshot(shared: &Shared, worker: &WorkerSnapshot) {
+    if !worker.has_connected_owner() {
+        shared
+            .departing_cleanup_epochs
+            .lock()
+            .remove(&worker.session_id);
+        return;
+    }
+    let mut map = shared.departing_cleanup_epochs.lock();
+    if let Some(entries) = map.get_mut(&worker.session_id) {
+        entries.retain(|entry| entry.worker_epoch == worker.worker_epoch);
+        if worker.exit_detail.is_some() || worker.state == WorkerState::Crashed {
+            // Broker published final stop completion (`hibernated`, `account
+            // worker stopped`, etc.) or disconnect crash: revoke broker-observed
+            // and completed departure grants for this epoch.
+            if worker.exit_detail.is_some() {
+                entries.clear();
+            } else {
+                entries.retain(|entry| entry.command_id.is_some());
+            }
+        } else if worker.state != WorkerState::Exited {
+            entries.retain(|entry| entry.command_id.is_some());
+        }
+        if entries.is_empty() {
+            map.remove(&worker.session_id);
+        }
+    }
+    if let Some(entry) = broker_observed_departing(worker) {
+        let entries = map.entry(worker.session_id.clone()).or_default();
+        entries.retain(|existing| existing.command_id.is_some());
+        entries.push(entry);
+    }
+}
+
+pub(super) fn retain_departing_cleanup_after_welcome(
+    shared: &Shared,
+    ids: &std::collections::HashSet<String>,
+) {
+    let mut map = shared.departing_cleanup_epochs.lock();
+    map.retain(|session_id, entries| {
+        if !ids.contains(session_id) {
+            // Broker Welcome omitted this session: no worker is connected.
+            return false;
+        }
+        !entries.is_empty()
+    });
 }
 
 pub(super) fn capture_departing_cleanup_for_command(
@@ -706,7 +790,7 @@ pub(super) fn capture_departing_cleanup_for_command(
     command: &crate::runtime_wire::CoreCommand,
 ) {
     use crate::runtime_wire::CoreCommand;
-    let (session_id, command_id, expected_epoch, is_hibernation) = match command {
+    let (session_id, command_id, expected_epoch) = match command {
         CoreCommand::HibernateSession {
             session_id,
             command_id,
@@ -715,7 +799,6 @@ pub(super) fn capture_departing_cleanup_for_command(
             session_id.as_str(),
             command_id.as_str(),
             expected_worker_epoch.as_deref(),
-            true,
         ),
         CoreCommand::StopSession {
             session_id,
@@ -725,7 +808,7 @@ pub(super) fn capture_departing_cleanup_for_command(
             session_id,
             command_id,
             ..
-        } => (session_id.as_str(), command_id.as_str(), None, false),
+        } => (session_id.as_str(), command_id.as_str(), None),
 
         _ => return,
     };
@@ -747,55 +830,82 @@ pub(super) fn capture_departing_cleanup_for_command(
             Some(DepartingCleanupEpoch {
                 worker_epoch: worker.worker_epoch.clone(),
                 execution_binding: Some(binding),
-                command_id: command_id.to_owned(),
-                is_hibernation,
+                command_id: Some(command_id.to_owned()),
             })
         })
     };
     if let Some(entry) = captured {
-        shared
-            .departing_cleanup_epochs
-            .lock()
-            .insert(session_id.to_owned(), entry);
+        let mut map = shared.departing_cleanup_epochs.lock();
+        let entries = map.entry(session_id.to_owned()).or_default();
+        entries.retain(|existing| existing.command_id.as_deref() != Some(command_id));
+        entries.push(entry);
     }
 }
 
-pub(super) fn clear_departing_cleanup_on_ack(shared: &Shared, session_id: &str, command_id: &str) {
+pub(super) fn clear_departing_cleanup_on_ack(
+    shared: &Shared,
+    session_id: &str,
+    command_id: &str,
+    accepted: bool,
+    command: Option<&crate::runtime_wire::CoreCommand>,
+) {
     let mut map = shared.departing_cleanup_epochs.lock();
-    if map
-        .get(session_id)
-        .is_some_and(|entry| entry.command_id == command_id)
-    {
+    let Some(entries) = map.get_mut(session_id) else {
+        return;
+    };
+    let stop_completed = accepted
+        && matches!(
+            command,
+            Some(
+                crate::runtime_wire::CoreCommand::HibernateSession { .. }
+                    | crate::runtime_wire::CoreCommand::StopSession { .. }
+                    | crate::runtime_wire::CoreCommand::QuiesceAccountSession { .. }
+            )
+        );
+    entries.retain(|entry| {
+        if entry.command_id.as_deref() == Some(command_id) {
+            return false;
+        }
+        if stop_completed && entry.command_id.is_none() {
+            return false;
+        }
+        true
+    });
+    if entries.is_empty() {
         map.remove(session_id);
     }
 }
 
-pub(super) fn clear_departing_cleanup_if_hibernating(shared: &Shared, session_id: &str) {
+pub(super) fn clear_departing_cleanup_by_ids(
+    shared: &Shared,
+    session_id: &str,
+    command_ids: &[String],
+) {
+    if command_ids.is_empty() {
+        return;
+    }
     let mut map = shared.departing_cleanup_epochs.lock();
-    if map
-        .get(session_id)
-        .is_some_and(|entry| entry.is_hibernation)
-    {
+    let Some(entries) = map.get_mut(session_id) else {
+        return;
+    };
+    entries.retain(|entry| {
+        entry
+            .command_id
+            .as_deref()
+            .is_none_or(|id| !command_ids.iter().any(|removed| removed == id))
+    });
+    if entries.is_empty() {
         map.remove(session_id);
     }
 }
 
 fn clear_departing_cleanup_if_matches(shared: &Shared, session_id: &str, epoch: &str) {
     let mut map = shared.departing_cleanup_epochs.lock();
-    if map
-        .get(session_id)
-        .is_some_and(|entry| entry.worker_epoch == epoch)
-    {
-        map.remove(session_id);
-    }
-}
-
-fn clear_departing_cleanup_if_other_epoch(shared: &Shared, session_id: &str, epoch: &str) {
-    let mut map = shared.departing_cleanup_epochs.lock();
-    if map
-        .get(session_id)
-        .is_some_and(|entry| entry.worker_epoch != epoch)
-    {
+    let Some(entries) = map.get_mut(session_id) else {
+        return;
+    };
+    entries.retain(|entry| entry.worker_epoch != epoch);
+    if entries.is_empty() {
         map.remove(session_id);
     }
 }
@@ -2049,17 +2159,81 @@ mod crashed_drain_tests {
         // Once hibernation has been attempted on the wire, an EnsureSession must
         // keep both the pending hibernation and its departing cleanup grant.
         rt.shared.attempted_sends.lock().insert(cmd_id.clone());
-        rt.ensure(live_launch);
+        rt.ensure(live_launch.clone());
         assert!(
             execution_owner_matches(&rt.shared, &make_req("ep-dep", "process/terminate")),
             "EnsureSession must not revoke departing cleanup for an already-attempted hibernation"
         );
 
+        // Queuing Reset while hibernation is active adds its own command grant;
+        // a refused Reset ACK must retire ONLY Reset and preserve hibernation's grant.
+        rt.reset(live_launch.clone());
+        let reset_cmd_id = rt
+            .pending_for_test()
+            .into_iter()
+            .find_map(|cmd| match cmd {
+                crate::runtime_wire::CoreCommand::StopSession { command_id, .. }
+                    if command_id.starts_with("reset-") =>
+                {
+                    Some(command_id)
+                }
+                _ => None,
+            })
+            .expect("queued Reset StopSession");
+        clear_departing_cleanup_on_ack(&rt.shared, session_id, &reset_cmd_id, false, None);
+        assert!(
+            execution_owner_matches(&rt.shared, &make_req("ep-dep", "process/terminate")),
+            "refused Reset ACK must not revoke active hibernation's departing cleanup grant"
+        );
+
         // Once broker confirms departure via CommandAck, cleanup authority is revoked.
-        clear_departing_cleanup_on_ack(&rt.shared, session_id, &cmd_id);
+        clear_departing_cleanup_on_ack(
+            &rt.shared,
+            session_id,
+            &cmd_id,
+            true,
+            Some(&crate::runtime_wire::CoreCommand::HibernateSession {
+                session_id: session_id.into(),
+                command_id: cmd_id.clone(),
+                expected_worker_epoch: Some("ep-dep".into()),
+            }),
+        );
         assert!(
             !execution_owner_matches(&rt.shared, &make_req("ep-dep", "process/terminate")),
             "cleanup authority must clear after CommandAck"
+        );
+
+        // Machine reconnect mid-hibernation: a replacement Controller adopting
+        // the broker's connected Exited snapshot (exit_detail: None) re-establishes
+        // cleanup authority until broker publishes completion exit_detail.
+        let hub2 = crate::core::Hub::new();
+        hub2.create_local_session(
+            session_id.into(),
+            "antigravity".into(),
+            "/tmp".into(),
+            "test".into(),
+            crate::model::SessionOrigin::Web,
+            false,
+        );
+        let mut welcome_exited = crashed_snapshot(session_id, "ep-dep");
+        welcome_exited.state = WorkerState::Exited;
+        welcome_exited.exit_detail = None;
+        welcome_exited.launch = Some(live_launch);
+        let rt2 = super::super::RemoteRuntime::for_test(hub2, vec![welcome_exited.clone()]);
+        assert!(
+            execution_owner_matches(&rt2.shared, &make_req("ep-dep", "process/terminate")),
+            "replacement runtime must authorize departing cleanup from broker Welcome snapshot"
+        );
+        assert!(
+            !execution_owner_matches(&rt2.shared, &make_req("ep-dep", "process/start")),
+            "mutations must stay refused on reconnected departing worker"
+        );
+        let mut completed = welcome_exited;
+        completed.exit_detail = Some("hibernated".into());
+        observe_departing_cleanup_snapshot(&rt2.shared, &completed);
+        assert!(
+            !execution_owner_matches(&rt2.shared, &make_req("ep-dep", "process/terminate")),
+            "broker completion snapshot must revoke reconnected departing cleanup authority"
         );
     }
 }

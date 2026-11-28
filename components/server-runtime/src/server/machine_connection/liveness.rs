@@ -16,7 +16,6 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
@@ -24,7 +23,7 @@ use tokio::sync::{Notify, oneshot, watch};
 
 use super::*;
 use crate::machine_control::ConnectionToken;
-use crate::provider_service::Delivery;
+use crate::provider_service::ObservedDelivery;
 use crate::remote_runtime::RemoteRuntime;
 
 /// Minimum spacing between plain `last_seen_at` database writes when no
@@ -58,7 +57,7 @@ impl Default for LivenessTiming {
 }
 
 type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
-pub type ContradictedDeliveries = Vec<(String, Delivery)>;
+pub type ContradictedDeliveries = Vec<(String, ObservedDelivery)>;
 
 trait LivenessBackend: Send + Sync + 'static {
     fn machine_seen<'a>(
@@ -168,29 +167,103 @@ impl PendingLiveness {
     }
 }
 
-/// Shared one-shot fence trigger that immediately retires the connection token
-/// before waking the WebSocket loop to tear down.
-struct FenceTrigger {
-    triggered: AtomicBool,
+struct WatchdogState {
+    last_confirmed_at: Instant,
+    fenced: bool,
+}
+
+/// Serializes deadline checks, liveness confirmations (both writes and polls),
+/// and one-shot connection fencing under one state lock so a late positive DB
+/// result can never extend an expired fencing window.
+struct LivenessGate {
+    state: Mutex<WatchdogState>,
+    fence_window: Duration,
     tx: Mutex<Option<oneshot::Sender<()>>>,
 }
 
-impl FenceTrigger {
-    fn new(tx: oneshot::Sender<()>) -> Self {
+impl LivenessGate {
+    fn new(now: Instant, fence_window: Duration, tx: oneshot::Sender<()>) -> Self {
         Self {
-            triggered: AtomicBool::new(false),
+            state: Mutex::new(WatchdogState {
+                last_confirmed_at: now,
+                fenced: false,
+            }),
+            fence_window,
             tx: Mutex::new(Some(tx)),
         }
     }
 
-    fn trigger(&self, backend: &dyn LivenessBackend) {
-        if self.triggered.swap(true, Ordering::AcqRel) {
-            return;
-        }
+    fn deadline(&self) -> Option<Instant> {
+        let state = self.state.lock();
+        (!state.fenced).then(|| state.last_confirmed_at + self.fence_window)
+    }
+
+    fn elapsed_since_confirmed(&self) -> Duration {
+        self.state.lock().last_confirmed_at.elapsed()
+    }
+
+    fn fire_fence(&self, backend: &dyn LivenessBackend) {
         backend.fence_connection();
         if let Some(tx) = self.tx.lock().take() {
             let _ = tx.send(());
         }
+    }
+
+    fn fence_now(&self, backend: &dyn LivenessBackend) {
+        let should_fire = {
+            let mut state = self.state.lock();
+            if state.fenced {
+                false
+            } else {
+                state.fenced = true;
+                true
+            }
+        };
+        if should_fire {
+            self.fire_fence(backend);
+        }
+    }
+
+    /// Fence immediately if `now` reached or passed the current fencing
+    /// deadline. Returns `true` when fenced (now or previously).
+    fn fence_if_expired(&self, now: Instant, backend: &dyn LivenessBackend) -> bool {
+        let (fenced, should_fire) = {
+            let mut state = self.state.lock();
+            if state.fenced {
+                (true, false)
+            } else if now >= state.last_confirmed_at + self.fence_window {
+                state.fenced = true;
+                (true, true)
+            } else {
+                (false, false)
+            }
+        };
+        if should_fire {
+            self.fire_fence(backend);
+        }
+        fenced
+    }
+
+    /// Record a confirmed current-epoch observation only if the fencing
+    /// deadline has not already expired. If expired, fence immediately and
+    /// return `false` without extending the window.
+    fn confirm_or_fence(&self, now: Instant, backend: &dyn LivenessBackend) -> bool {
+        let (confirmed, should_fire) = {
+            let mut state = self.state.lock();
+            if state.fenced {
+                (false, false)
+            } else if now >= state.last_confirmed_at + self.fence_window {
+                state.fenced = true;
+                (false, true)
+            } else {
+                state.last_confirmed_at = state.last_confirmed_at.max(now);
+                (true, false)
+            }
+        };
+        if should_fire {
+            self.fire_fence(backend);
+        }
+        confirmed
     }
 }
 
@@ -320,8 +393,7 @@ fn spawn_with_backend(
         committed_inventory_rx,
     };
     let (fenced_tx, fenced_rx) = oneshot::channel();
-    let fence = Arc::new(FenceTrigger::new(fenced_tx));
-    let last_confirmed_at = Arc::new(Mutex::new(now));
+    let gate = Arc::new(LivenessGate::new(now, timing.fence_window, fenced_tx));
 
     let write_task = tokio::spawn(run_liveness_writes(LivenessWriteWorker {
         backend: Arc::clone(&backend),
@@ -330,9 +402,8 @@ fn spawn_with_backend(
         pending,
         notify,
         timing,
-        last_confirmed_at: Arc::clone(&last_confirmed_at),
+        gate: Arc::clone(&gate),
         committed_inventory_tx,
-        fence: Arc::clone(&fence),
         retry_after: None,
     }));
     let revocation_task = tokio::spawn(run_revocation_watchdog(
@@ -340,8 +411,7 @@ fn spawn_with_backend(
         machine_id,
         challenge_id,
         timing,
-        last_confirmed_at,
-        fence,
+        gate,
     ));
     (
         handle,
@@ -360,9 +430,8 @@ struct LivenessWriteWorker {
     pending: Arc<Mutex<PendingLiveness>>,
     notify: Arc<Notify>,
     timing: LivenessTiming,
-    last_confirmed_at: Arc<Mutex<Instant>>,
+    gate: Arc<LivenessGate>,
     committed_inventory_tx: watch::Sender<u64>,
-    fence: Arc<FenceTrigger>,
     retry_after: Option<Instant>,
 }
 
@@ -387,12 +456,14 @@ impl LivenessWriteWorker {
         {
             Ok(true) => {
                 let now = Instant::now();
+                if !self.gate.confirm_or_fence(now, self.backend.as_ref()) {
+                    return true;
+                }
                 {
                     let mut guard = self.pending.lock();
                     guard.heartbeat_pending = false;
                     guard.last_flushed_at = now;
                 }
-                *self.last_confirmed_at.lock() = now;
                 self.retry_after = None;
                 let _ = self.committed_inventory_tx.send_replace(inv.seq);
                 self.backend
@@ -401,7 +472,7 @@ impl LivenessWriteWorker {
                 false
             }
             Ok(false) => {
-                self.fence.trigger(self.backend.as_ref());
+                self.gate.fence_now(self.backend.as_ref());
                 true
             }
             Err(error) => {
@@ -450,13 +521,15 @@ impl LivenessWriteWorker {
         {
             Ok(true) => {
                 let now = Instant::now();
+                if !self.gate.confirm_or_fence(now, self.backend.as_ref()) {
+                    return true;
+                }
                 self.pending.lock().last_flushed_at = now;
-                *self.last_confirmed_at.lock() = now;
                 self.retry_after = None;
                 false
             }
             Ok(false) => {
-                self.fence.trigger(self.backend.as_ref());
+                self.gate.fence_now(self.backend.as_ref());
                 true
             }
             Err(error) => {
@@ -509,35 +582,36 @@ async fn run_revocation_watchdog(
     machine_id: String,
     challenge_id: String,
     timing: LivenessTiming,
-    last_confirmed_at: Arc<Mutex<Instant>>,
-    fence: Arc<FenceTrigger>,
+    gate: Arc<LivenessGate>,
 ) {
     let mut next_poll_at = Instant::now() + timing.revocation_interval;
     loop {
-        let deadline = *last_confirmed_at.lock() + timing.fence_window;
+        let Some(deadline) = gate.deadline() else {
+            return;
+        };
         let now = Instant::now();
-        if now >= deadline {
+        if gate.fence_if_expired(now, backend.as_ref()) {
             tracing::warn!(
                 machine = %machine_id,
                 window_ms = timing.fence_window.as_millis(),
                 "Machine revocation fencing deadline reached; fencing connection"
             );
-            fence.trigger(backend.as_ref());
             return;
         }
         let wake_at = next_poll_at.min(deadline);
         if wake_at > now {
             tokio::time::sleep_until(tokio::time::Instant::from_std(wake_at)).await;
         }
-        let deadline = *last_confirmed_at.lock() + timing.fence_window;
+        let Some(deadline) = gate.deadline() else {
+            return;
+        };
         let now = Instant::now();
-        if now >= deadline {
+        if gate.fence_if_expired(now, backend.as_ref()) {
             tracing::warn!(
                 machine = %machine_id,
                 window_ms = timing.fence_window.as_millis(),
                 "Machine revocation fencing deadline reached; fencing connection"
             );
-            fence.trigger(backend.as_ref());
             return;
         }
         if now < next_poll_at {
@@ -551,38 +625,41 @@ async fn run_revocation_watchdog(
         {
             Ok(Ok(true)) => {
                 let confirmed = Instant::now();
-                *last_confirmed_at.lock() = confirmed;
+                if !gate.confirm_or_fence(confirmed, backend.as_ref()) {
+                    tracing::warn!(
+                        machine = %machine_id,
+                        window_ms = timing.fence_window.as_millis(),
+                        "late revocation poll completed after deadline expired; fenced connection"
+                    );
+                    return;
+                }
                 next_poll_at = confirmed + timing.revocation_interval;
             }
             Ok(Ok(false)) => {
-                fence.trigger(backend.as_ref());
+                gate.fence_now(backend.as_ref());
                 return;
             }
             Ok(Err(error)) => {
-                let latest_deadline = *last_confirmed_at.lock() + timing.fence_window;
                 let now = Instant::now();
                 tracing::warn!(
                     %error,
                     machine = %machine_id,
-                    elapsed_ms = last_confirmed_at.lock().elapsed().as_millis(),
+                    elapsed_ms = gate.elapsed_since_confirmed().as_millis(),
                     "checking Machine revocation failed"
                 );
-                if now >= latest_deadline {
-                    fence.trigger(backend.as_ref());
+                if gate.fence_if_expired(now, backend.as_ref()) {
                     return;
                 }
                 next_poll_at = now + timing.revocation_interval;
             }
             Err(_) => {
-                let latest_deadline = *last_confirmed_at.lock() + timing.fence_window;
                 let now = Instant::now();
-                if now >= latest_deadline {
+                if gate.fence_if_expired(now, backend.as_ref()) {
                     tracing::warn!(
                         machine = %machine_id,
                         window_ms = timing.fence_window.as_millis(),
                         "Machine revocation check stalled past fencing window; fencing connection"
                     );
-                    fence.trigger(backend.as_ref());
                     return;
                 }
                 next_poll_at = now + timing.revocation_interval;
@@ -594,6 +671,7 @@ async fn run_revocation_watchdog(
 #[cfg(test)]
 mod tests {
     use std::collections::VecDeque;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::*;
 
@@ -685,9 +763,11 @@ mod tests {
             notify: Arc::new(Notify::new()),
             committed_inventory_rx: rx,
         };
-        let delivery = Delivery {
-            generation: 1,
-            enrollment: "enr-1".into(),
+        let delivery = ObservedDelivery {
+            delivery: crate::provider_service::Delivery {
+                generation: 1,
+                enrollment: "enr-1".into(),
+            },
             revision: 1,
         };
         let seq1 = handle.queue_inventory(
@@ -829,5 +909,21 @@ mod tests {
             "successful liveness writes must refresh the deadline and prevent false fencing on a slow poll"
         );
         tasks.abort();
+    }
+
+    #[test]
+    fn late_positive_confirmation_after_deadline_fences_instead_of_extending() {
+        let backend = StubBackend::new();
+        let (tx, mut rx) = oneshot::channel();
+        let start = Instant::now();
+        let window = Duration::from_millis(50);
+        let gate = LivenessGate::new(start, window, tx);
+        // Confirmation at/after deadline must fence instead of resetting the clock.
+        assert!(!gate.confirm_or_fence(start + window, backend.as_ref()));
+        assert!(backend.fenced_count.load(Ordering::Acquire));
+        assert!(rx.try_recv().is_ok());
+        assert!(gate.deadline().is_none());
+        // Even an earlier-timestamped confirmation cannot clear fenced state.
+        assert!(!gate.confirm_or_fence(start + Duration::from_millis(10), backend.as_ref()));
     }
 }

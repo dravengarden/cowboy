@@ -564,6 +564,7 @@ impl Broker {
                 }
                 snapshot.crashed_drain_active =
                     self.has_crashed_drain_for_epoch(&snapshot.session_id, &worker.epoch);
+                wrap_up::annotate_departing_snapshot(self, &mut snapshot);
                 snapshot
             })
             .collect();
@@ -1086,6 +1087,8 @@ impl Broker {
         {
             snapshot.drain_requested |= worker.snapshot.drain_requested;
             snapshot.crashed_drain_active = false;
+            snapshot.exit_detail = None;
+            wrap_up::annotate_departing_snapshot(self, &mut snapshot);
             if let Some(retained) = worker.snapshot.uncertain_effect.clone() {
                 crate::runtime_wire::merge_uncertain_effect(
                     &mut snapshot.uncertain_effect,

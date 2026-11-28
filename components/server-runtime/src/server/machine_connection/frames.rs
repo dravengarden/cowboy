@@ -270,10 +270,10 @@ impl MachineLink<'_> {
             ..
         } = event
             && let Some(target_seq) = self.liveness.pending_inventory_seq()
-            && let Some(mut waiter) = self
+            && let Some(mut claim) = self
                 .state
                 .machine_control
-                .take_deferred_inventory_waiter(self.connection, request_id)
+                .claim_deferred_inventory_waiter(self.connection, request_id)
         {
             let MachineEvent::AdapterResponse {
                 accepted,
@@ -290,10 +290,19 @@ impl MachineLink<'_> {
             let wait_liveness = (*self.liveness).clone();
             tokio::spawn(async move {
                 tokio::select! {
-                    () = waiter.closed() => {}
+                    () = claim.cancelled() => {}
                     committed = wait_liveness.wait_inventory_committed(target_seq) => {
-                        if committed && wait_state.machine_control.is_current(&wait_connection) {
-                            waiter.complete_adapter(accepted, payload, detail, refusal);
+                        if committed {
+                            claim.complete_adapter(
+                                &wait_state.machine_control,
+                                &wait_connection,
+                                accepted,
+                                payload,
+                                detail,
+                                refusal,
+                            );
+                        } else {
+                            claim.abort(&wait_state.machine_control, &wait_connection);
                         }
                     }
                 }

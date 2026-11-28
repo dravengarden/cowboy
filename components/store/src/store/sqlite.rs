@@ -5939,9 +5939,13 @@ impl SqliteStorage {
         {
             anyhow::bail!("invalid provider usage batch");
         }
-        let mut transaction = self
+        let mut connection = self
             .pool
-            .begin()
+            .acquire()
+            .await
+            .context("acquire SQLite provider usage connection")?;
+        let mut transaction = (*connection)
+            .begin_with("BEGIN IMMEDIATE")
             .await
             .context("begin SQLite provider usage batch")?;
         if let Some(epoch) = connection_epoch {

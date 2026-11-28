@@ -86,14 +86,14 @@ pub fn snapshot_contradicted_deliveries(
     state: &AppState,
     machine: &str,
     plugins: &[crate::machine_protocol::PluginInventory],
-) -> Vec<(String, crate::provider_service::Delivery)> {
-    let known = state.provider_auth.machine_deliveries(machine);
+) -> Vec<(String, crate::provider_service::ObservedDelivery)> {
+    let known = state.provider_auth.machine_deliveries_snapshot(machine);
     plugins
         .iter()
         .filter_map(|plugin| {
-            let delivery = known.get(&plugin.plugin_id)?;
-            contradicts(plugin, delivery.generation)
-                .then(|| (plugin.plugin_id.clone(), delivery.clone()))
+            let observed = known.get(&plugin.plugin_id)?;
+            contradicts(plugin, observed.delivery.generation)
+                .then(|| (plugin.plugin_id.clone(), observed.clone()))
         })
         .collect()
 }
@@ -103,7 +103,7 @@ pub fn snapshot_contradicted_deliveries(
 pub fn apply_contradicted_deliveries(
     state: &AppState,
     machine: &str,
-    contradicted: &[(String, crate::provider_service::Delivery)],
+    contradicted: &[(String, crate::provider_service::ObservedDelivery)],
 ) {
     for (provider_id, expected) in contradicted {
         if let Err(error) = state

@@ -515,7 +515,10 @@ impl super::Broker {
 pub(super) struct DepartingCleanup {
     pub(super) epoch: String,
     pub(super) binding: crate::execution_environment::BindingV1,
+    pub(super) launch: Option<crate::runtime_wire::StartSession>,
 }
+
+pub(super) use super::account_unit::annotate_departing_snapshot;
 
 pub(super) struct DepartingCleanupGuard {
     map: Arc<parking_lot::Mutex<std::collections::HashMap<String, DepartingCleanup>>>,
@@ -539,30 +542,24 @@ pub(super) fn capture_departing_cleanup(
     broker: &super::Broker,
     session_id: &str,
 ) -> Option<DepartingCleanupGuard> {
-    let (epoch, worker_binding) = {
+    let (epoch, worker_launch) = {
         let workers = broker.workers.lock();
         let worker = workers.get(session_id)?;
-        let binding = worker
-            .snapshot
-            .launch
-            .as_ref()
-            .and_then(|launch| launch.execution_binding.as_ref())
-            .and_then(|binding| binding.decode().ok());
-        (worker.epoch.clone(), binding)
+        (worker.epoch.clone(), worker.snapshot.launch.clone())
     };
-    let binding = worker_binding.or_else(|| {
-        broker
-            .sessions
-            .lock()
-            .get(session_id)
-            .and_then(|launch| launch.execution_binding.as_ref())
-            .and_then(|binding| binding.decode().ok())
-    })?;
+    let launch = worker_launch
+        .filter(|l| l.execution_binding.is_some())
+        .or_else(|| broker.sessions.lock().get(session_id).cloned());
+    let binding = launch
+        .as_ref()
+        .and_then(|launch| launch.execution_binding.as_ref())
+        .and_then(|binding| binding.decode().ok())?;
     broker.departing_cleanup.lock().insert(
         session_id.to_owned(),
         DepartingCleanup {
             epoch: epoch.clone(),
             binding,
+            launch,
         },
     );
     Some(DepartingCleanupGuard {

@@ -13,22 +13,60 @@ const DELIVERIES: &str = "deliveries.json";
 /// do not carry over).
 pub type Recipient = (String, String);
 
-/// One Machine's acknowledgement: the generation it applied and the
-/// enrollment that applied it.
+/// Process-wide monotonic identity for in-memory delivery observations.
+/// Kept out of `deliveries.json` so Controller rollback readers with
+/// `#[serde(deny_unknown_fields)]` stay 100% compatible, while surviving
+/// receipt deletion so forget -> reapply never reuses an earlier revision.
+static NEXT_DELIVERY_REVISION: AtomicU64 = AtomicU64::new(1);
+
+fn next_delivery_revision() -> u64 {
+    NEXT_DELIVERY_REVISION.fetch_add(1, Ordering::Relaxed)
+}
+
+/// One Machine's durable acknowledgement: the generation it applied and the
+/// enrollment that applied it. On-disk format is immutable for rollback safety.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Delivery {
     pub generation: u64,
     pub enrollment: String,
-    /// Monotonic receipt revision incremented on every accepted delivery
-    /// (including re-applications of the same generation) so a deferred
-    /// inventory observation cannot erase a newer receipt of the same
-    /// generation.
-    #[serde(default)]
+}
+
+/// In-memory snapshot of one durable delivery acknowledgement paired with a
+/// process-wide monotonic comparison revision.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ObservedDelivery {
+    pub delivery: Delivery,
     pub revision: u64,
 }
 
 type Acknowledgements = BTreeMap<String, BTreeMap<String, Delivery>>;
+type ObservedAcknowledgements = BTreeMap<String, BTreeMap<String, ObservedDelivery>>;
+
+pub(super) fn load_initial_cache(root: &Path) -> ObservedAcknowledgements {
+    let stored: Acknowledgements = fs::read(root.join(DELIVERIES))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    stored
+        .into_iter()
+        .map(|(provider_id, machines)| {
+            let observed = machines
+                .into_iter()
+                .map(|(machine_id, delivery)| {
+                    (
+                        machine_id,
+                        ObservedDelivery {
+                            delivery,
+                            revision: next_delivery_revision(),
+                        },
+                    )
+                })
+                .collect();
+            (provider_id, observed)
+        })
+        .collect()
+}
 
 impl ProviderAuthService {
     fn read_deliveries(&self) -> Acknowledgements {
@@ -54,16 +92,22 @@ impl ProviderAuthService {
             .unwrap_or_default()
     }
 
-    /// Every recorded delivery acknowledgement for `machine_id`, keyed by
-    /// `provider_id`, read atomically under one shared lock.
-    pub fn machine_deliveries(&self, machine_id: &str) -> BTreeMap<String, Delivery> {
-        let _serialized = self.providers.read();
-        self.read_deliveries()
-            .into_iter()
-            .filter_map(|(provider_id, mut machines)| {
+    /// Non-blocking in-memory snapshot of every recorded delivery
+    /// acknowledgement for `machine_id`, keyed by `provider_id`. Safe to call
+    /// at WebSocket frame intake without touching disk or waiting on storage
+    /// write locks.
+    pub fn machine_deliveries_snapshot(
+        &self,
+        machine_id: &str,
+    ) -> BTreeMap<String, ObservedDelivery> {
+        self.deliveries_cache
+            .read()
+            .iter()
+            .filter_map(|(provider_id, machines)| {
                 machines
-                    .remove(machine_id)
-                    .map(|delivery| (provider_id, delivery))
+                    .get(machine_id)
+                    .cloned()
+                    .map(|observed| (provider_id.clone(), observed))
             })
             .collect()
     }
@@ -79,22 +123,30 @@ impl ProviderAuthService {
         let _serialized = self.providers.write();
         let mut deliveries = self.read_deliveries();
         let entries = deliveries.entry(provider_id.to_owned()).or_default();
-        let previous_revision = entries.get(machine_id).map_or(0, |known| known.revision);
         if entries
             .get(machine_id)
             .is_some_and(|known| known.enrollment == enrollment && known.generation > generation)
         {
             return Ok(());
         }
-        entries.insert(
-            machine_id.to_owned(),
-            Delivery {
-                generation,
-                enrollment: enrollment.to_owned(),
-                revision: previous_revision.saturating_add(1),
-            },
-        );
-        self.write_deliveries(&deliveries)
+        let delivery = Delivery {
+            generation,
+            enrollment: enrollment.to_owned(),
+        };
+        entries.insert(machine_id.to_owned(), delivery.clone());
+        self.write_deliveries(&deliveries)?;
+        self.deliveries_cache
+            .write()
+            .entry(provider_id.to_owned())
+            .or_default()
+            .insert(
+                machine_id.to_owned(),
+                ObservedDelivery {
+                    delivery,
+                    revision: next_delivery_revision(),
+                },
+            );
+        Ok(())
     }
 
     /// Fresh evidence contradicts `machine_id`'s acknowledgement of
@@ -109,28 +161,45 @@ impl ProviderAuthService {
         if entries.remove(machine_id).is_none() {
             return Ok(());
         }
-        self.write_deliveries(&deliveries)
+        self.write_deliveries(&deliveries)?;
+        if let Some(cached) = self.deliveries_cache.write().get_mut(provider_id) {
+            cached.remove(machine_id);
+        }
+        Ok(())
     }
 
     /// Forget `machine_id`'s acknowledgement of `provider_id` only if the
-    /// stored receipt still equals `expected` (exact generation and enrollment).
-    /// Prevents a deferred inventory observation from erasing a newer receipt.
+    /// stored receipt still equals `expected` (exact generation, enrollment,
+    /// and process-wide monotonic revision). Prevents a deferred inventory
+    /// observation from erasing a newer receipt, even across forget + reapply.
     pub fn forget_delivery_if(
         &self,
         provider_id: &str,
         machine_id: &str,
-        expected: &Delivery,
+        expected: &ObservedDelivery,
     ) -> Result<bool> {
         let _serialized = self.providers.write();
+        let matches = self
+            .deliveries_cache
+            .read()
+            .get(provider_id)
+            .and_then(|machines| machines.get(machine_id))
+            == Some(expected);
+        if !matches {
+            return Ok(false);
+        }
         let mut deliveries = self.read_deliveries();
         let Some(entries) = deliveries.get_mut(provider_id) else {
             return Ok(false);
         };
-        if entries.get(machine_id) != Some(expected) {
+        if entries.get(machine_id) != Some(&expected.delivery) {
             return Ok(false);
         }
         entries.remove(machine_id);
         self.write_deliveries(&deliveries)?;
+        if let Some(cached) = self.deliveries_cache.write().get_mut(provider_id) {
+            cached.remove(machine_id);
+        }
         Ok(true)
     }
 
@@ -280,24 +349,58 @@ mod tests {
     }
 
     #[test]
-    fn forget_delivery_if_preserves_newer_receipt() {
+    fn forget_delivery_if_preserves_newer_receipt_and_rollback_format() {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct LegacyDelivery {
+            generation: u64,
+            enrollment: String,
+        }
+
         let root = tempfile::tempdir().unwrap();
         let service = ProviderAuthService::open(root.path()).unwrap();
         service
             .record_delivery("codex", ("ovh", "enr-1"), 1)
             .unwrap();
-        let first = service.deliveries("codex")["ovh"].clone();
-        // Re-applying and acknowledging the SAME generation advances revision.
+        // On-disk format must remain strictly two fields for rollback readers.
+        let disk_bytes = fs::read(service.root.join(DELIVERIES)).unwrap();
+        let parsed: BTreeMap<String, BTreeMap<String, LegacyDelivery>> =
+            serde_json::from_slice(&disk_bytes).expect("rollback reader decodes deliveries.json");
+        assert_eq!(parsed["codex"]["ovh"].generation, 1);
+        assert_eq!(parsed["codex"]["ovh"].enrollment, "enr-1");
+
+        // Two deferred observations capture the same initial receipt.
+        let obs_a = service.machine_deliveries_snapshot("ovh")["codex"].clone();
+        let obs_b = service.machine_deliveries_snapshot("ovh")["codex"].clone();
+        assert_eq!(obs_a, obs_b);
+        // First observation deletes it; Machine reapplies the same generation;
+        // second stale observation must NOT delete the fresh receipt.
+        assert!(service.forget_delivery_if("codex", "ovh", &obs_a).unwrap());
+        assert!(!service.deliveries("codex").contains_key("ovh"));
         service
             .record_delivery("codex", ("ovh", "enr-1"), 1)
             .unwrap();
         assert!(
-            !service.forget_delivery_if("codex", "ovh", &first).unwrap(),
-            "stale observation must not erase a fresh receipt of the same generation"
+            !service.forget_delivery_if("codex", "ovh", &obs_b).unwrap(),
+            "stale observation must not erase a receipt recreated after forget"
         );
-        let second = service.deliveries("codex")["ovh"].clone();
-        assert!(second.revision > first.revision);
-        // A newer generation also stays protected against the earlier snapshot.
+        let after_reapply = service.machine_deliveries_snapshot("ovh")["codex"].clone();
+        assert!(after_reapply.revision > obs_a.revision);
+
+        // Re-applying the SAME generation without forget also advances revision.
+        service
+            .record_delivery("codex", ("ovh", "enr-1"), 1)
+            .unwrap();
+        assert!(
+            !service
+                .forget_delivery_if("codex", "ovh", &after_reapply)
+                .unwrap(),
+            "stale observation must not erase a same-generation re-apply"
+        );
+        let second = service.machine_deliveries_snapshot("ovh")["codex"].clone();
+        assert!(second.revision > after_reapply.revision);
+
+        // A newer generation stays protected against earlier snapshots.
         service
             .record_delivery("codex", ("ovh", "enr-1"), 2)
             .unwrap();
@@ -305,14 +408,19 @@ mod tests {
             !service.forget_delivery_if("codex", "ovh", &second).unwrap(),
             "stale expected delivery must not erase newer generation receipt"
         );
-        let current = service.deliveries("codex")["ovh"].clone();
-        assert_eq!(current.generation, 2);
+        let current = service.machine_deliveries_snapshot("ovh")["codex"].clone();
+        assert_eq!(current.delivery.generation, 2);
         assert!(
             service
                 .forget_delivery_if("codex", "ovh", &current)
                 .unwrap(),
-            "exact matching delivery (generation, enrollment, revision) must be forgotten"
+            "exact matching observed delivery must be forgotten"
         );
         assert!(!service.deliveries("codex").contains_key("ovh"));
+        assert!(
+            !service
+                .machine_deliveries_snapshot("ovh")
+                .contains_key("codex")
+        );
     }
 }

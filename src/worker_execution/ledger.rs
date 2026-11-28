@@ -270,8 +270,7 @@ pub struct Ledger {
     observer: OnceLock<Observer>,
     settlement: OnceLock<watch::Receiver<bool>>,
     reconcile_semaphore: Arc<tokio::sync::Semaphore>,
-    reconcile_running: std::sync::atomic::AtomicBool,
-    reconcile_rescan: std::sync::atomic::AtomicBool,
+    reconcile_state: std::sync::atomic::AtomicU8,
 }
 
 impl std::fmt::Debug for Ledger {
@@ -286,6 +285,12 @@ pub(super) struct Admitted {
     turn: Option<String>,
     start_gen: Option<u64>,
     is_result_relay: bool,
+}
+
+impl Admitted {
+    pub(super) fn obligation_id(&self) -> u64 {
+        self.id
+    }
 }
 
 /// Keeps an admitted mutation or result-bearing relay counted in the ledger
@@ -376,8 +381,7 @@ impl Ledger {
             reconcile_semaphore: Arc::new(tokio::sync::Semaphore::new(
                 reconcile::RECONCILE_MAX_CONCURRENCY,
             )),
-            reconcile_running: std::sync::atomic::AtomicBool::new(false),
-            reconcile_rescan: std::sync::atomic::AtomicBool::new(false),
+            reconcile_state: std::sync::atomic::AtomicU8::new(reconcile::RECONCILE_IDLE),
         }))
     }
 

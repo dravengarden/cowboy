@@ -125,15 +125,15 @@ impl PendingCommands {
         session_id: &str,
         sent: &std::collections::HashSet<String>,
         attempted: &std::collections::HashSet<String>,
-    ) -> bool {
-        let mut withdrawn = false;
+    ) -> Vec<String> {
+        let mut withdrawn = Vec::new();
         self.retain(|key, command| {
             let is_hib = matches!(
                 command,
                 CoreCommand::HibernateSession { session_id: pending, .. } if pending == session_id
             );
             if is_hib && !sent.contains(key) && !attempted.contains(key) {
-                withdrawn = true;
+                withdrawn.push(key.clone());
                 false
             } else {
                 true

@@ -523,7 +523,10 @@ impl Broker {
                     reason = "call_timeout",
                     "user MCP tool outcome unknown"
                 );
-                ledger.convert_pending_calls_to_uncertain(&[call_id]);
+                ledger.convert_pending_calls_to_uncertain(&[(
+                    call_id,
+                    Some(admitted.obligation_id()),
+                )]);
                 (
                     json!({"error": {
                         "code": -32000,
@@ -609,8 +612,8 @@ impl Broker {
             }
         };
         if already_closed {
-            // Outside `pending_acks` lock: convert sentinel once, then drop guard.
-            ledger.convert_pending_calls_to_uncertain(&[call_id]);
+            // Outside `pending_acks` lock: convert sentinel + obligation once, then drop guard.
+            ledger.convert_pending_calls_to_uncertain(&[(call_id, guard.obligation_id())]);
             drop(guard);
             return AckState::AlreadySettled;
         }
@@ -644,10 +647,10 @@ impl Broker {
             return false;
         };
         entry.timer.abort();
-        // Outside `pending_acks` lock: convert sentinel once, THEN drop guard.
+        // Outside `pending_acks` lock: convert sentinel + obligation once, THEN drop guard.
         entry
             .ledger
-            .convert_pending_calls_to_uncertain(&[entry.call_id]);
+            .convert_pending_calls_to_uncertain(&[(entry.call_id, entry.guard.obligation_id())]);
         drop(entry.guard);
         true
     }
@@ -664,15 +667,15 @@ impl Broker {
             return;
         }
         let ledger = Arc::clone(&drained[0].ledger);
-        let mut call_ids = Vec::with_capacity(drained.len());
+        let mut calls = Vec::with_capacity(drained.len());
         let mut guards = Vec::with_capacity(drained.len());
         for entry in drained {
             entry.timer.abort();
-            call_ids.push(entry.call_id);
+            calls.push((entry.call_id, entry.guard.obligation_id()));
             guards.push(entry.guard);
         }
-        // Outside `pending_acks` lock: batch convert, THEN drop all guards.
-        ledger.convert_pending_calls_to_uncertain(&call_ids);
+        // Outside `pending_acks` lock: batch convert with obligation IDs, THEN drop all guards.
+        ledger.convert_pending_calls_to_uncertain(&calls);
         drop(guards);
     }
 }

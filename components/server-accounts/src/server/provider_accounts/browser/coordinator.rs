@@ -192,10 +192,19 @@ impl Coordinator {
     /// earlier connection of that Machine is gone, and its viewers end.
     pub fn connected(&self, connection: &ConnectionToken, capability: Option<Capability>) {
         let machine_id = connection.machine_id().to_owned();
-        self.connections
-            .write()
-            .insert(machine_id.clone(), connection.clone());
-        self.observe_capability(connection, capability);
+        {
+            let mut connections = self.connections.write();
+            let mut capabilities = self.capabilities.write();
+            connections.insert(machine_id.clone(), connection.clone());
+            match capability {
+                Some(capability) => {
+                    capabilities.insert(machine_id.clone(), (connection.clone(), capability));
+                }
+                None => {
+                    capabilities.remove(&machine_id);
+                }
+            }
+        }
         self.inventories.lock().insert(
             machine_id.clone(),
             Inventory {
@@ -215,18 +224,21 @@ impl Coordinator {
     /// A Machine connection ended: drop what it reported and end its viewers.
     pub fn disconnected(&self, connection: &ConnectionToken) {
         let machine_id = connection.machine_id();
-        let current = {
+        {
             let mut connections = self.connections.write();
-            let current = connections
+            let mut capabilities = self.capabilities.write();
+            if connections
                 .get(machine_id)
-                .is_some_and(|known| known.same(connection));
-            if current {
+                .is_some_and(|known| known.same(connection))
+            {
                 connections.remove(machine_id);
             }
-            current
-        };
-        if current {
-            self.observe_capability(connection, None);
+            if capabilities
+                .get(machine_id)
+                .is_some_and(|(stored, _)| stored.same(connection))
+            {
+                capabilities.remove(machine_id);
+            }
         }
         let mut inventories = self.inventories.lock();
         if inventories
@@ -251,6 +263,13 @@ impl Coordinator {
 
     pub fn observe_capability(&self, connection: &ConnectionToken, capability: Option<Capability>) {
         let machine_id = connection.machine_id();
+        let connections = self.connections.read();
+        if !connections
+            .get(machine_id)
+            .is_some_and(|known| known.same(connection))
+        {
+            return;
+        }
         let mut capabilities = self.capabilities.write();
         match capability {
             Some(capability) => {
@@ -1328,5 +1347,41 @@ mod tests {
         let mut own = coordinator.register_viewer((LYNX, "owner", LYNX), "att-3", 7, &connection);
         coordinator.cancel_member_viewers("owner", LYNX);
         assert!(*own.borrow_and_update());
+    }
+
+    #[test]
+    fn reconnect_without_browser_support_clears_previous_capability() {
+        let cap = || Capability {
+            plugin_id: "machine-browser".into(),
+            plugin_version: "1.0.0".into(),
+            generation_digest: "sha256:abc".into(),
+            available: true,
+            reason: None,
+            max_instances: 2,
+            network: None,
+        };
+        let control = MachineControl::default();
+        let coordinator = Coordinator::default();
+        let first = connect(&control, &coordinator, "one");
+        coordinator.connected(&first, Some(cap()));
+        assert!(coordinator.capability("ovh").is_some());
+        assert_eq!(coordinator.available_machines(), vec!["ovh".to_owned()]);
+
+        // Replacement connection reports no browser capability: must clear prior capability.
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let second = control.install("ovh".into(), "two".into(), false, 4, tx);
+        coordinator.connected(&second, None);
+        assert!(coordinator.capability("ovh").is_none());
+        assert!(coordinator.available_machines().is_empty());
+
+        // Third connection restores capability; stale first disconnect must not clear it.
+        let third = connect(&control, &coordinator, "three");
+        coordinator.connected(&third, Some(cap()));
+        assert!(coordinator.capability("ovh").is_some());
+        coordinator.disconnected(&first);
+        assert!(coordinator.capability("ovh").is_some());
+        assert!(coordinator.capability_on(&third).is_some());
+        coordinator.disconnected(&third);
+        assert!(coordinator.capability("ovh").is_none());
     }
 }

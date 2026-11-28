@@ -357,6 +357,25 @@ pub(super) fn departing_cleanup_allows(
             .is_some_and(|entry| entry.epoch == epoch && entry.binding == request.binding)
 }
 
+pub(super) fn annotate_departing_snapshot(broker: &super::Broker, snapshot: &mut WorkerSnapshot) {
+    if !snapshot.has_connected_owner() {
+        return;
+    }
+    let departing = broker.departing_cleanup.lock();
+    let Some(entry) = departing
+        .get(&snapshot.session_id)
+        .filter(|entry| entry.epoch == snapshot.worker_epoch)
+    else {
+        return;
+    };
+    if snapshot.launch.is_none()
+        && let Some(launch) = entry.launch.clone()
+    {
+        snapshot.launch = Some(launch);
+    }
+    snapshot.exit_detail = None;
+}
+
 /// Remove any queued prompt matching `command_id` on a definitive refusal;
 /// returns `true` when at least one entry was removed while the session has a
 /// connected `Crashed` worker so the caller refreshes Controller's queue count (R11-H6, R12-M5).

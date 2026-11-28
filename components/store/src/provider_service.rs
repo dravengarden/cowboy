@@ -44,7 +44,7 @@ const VAULT_DOMAIN: &[u8] = b"cowboy-provider-auth-vault-v1\0";
 static ATOMIC_WRITE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 mod deliveries;
-pub use deliveries::{Delivery, Recipient};
+pub use deliveries::{Delivery, ObservedDelivery, Recipient};
 pub mod grants;
 mod legacy_moves;
 use legacy_moves::LEGACY_MOVES;
@@ -181,6 +181,7 @@ pub struct ProviderAuthService {
     vault_key: [u8; 32],
     signer: MachineIdentity,
     providers: RwLock<BTreeMap<String, StoredProviderAuthentication>>,
+    deliveries_cache: RwLock<BTreeMap<String, BTreeMap<String, ObservedDelivery>>>,
     transient: RwLock<BTreeMap<String, TransientAuthenticationStatus>>,
     retired_root: std::sync::OnceLock<fn(&str) -> bool>,
     // Drop scoped owners before releasing the outer vault's ownership.
@@ -246,6 +247,7 @@ impl ProviderAuthService {
                 "duplicate Provider authentication state"
             );
         }
+        let deliveries_cache = deliveries::load_initial_cache(&root);
         let service = Self {
             root,
             _owner: owner,
@@ -255,6 +257,7 @@ impl ProviderAuthService {
             grants: parking_lot::Mutex::new(BTreeMap::new()),
             vault_key,
             signer,
+            deliveries_cache: RwLock::new(deliveries_cache),
             providers: RwLock::new(providers),
             transient: RwLock::new(BTreeMap::new()),
             retired_root: std::sync::OnceLock::new(),

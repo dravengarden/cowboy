@@ -2,12 +2,12 @@
 //! reconciliation of fenced target process obligations.
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use futures::StreamExt;
 use serde_json::json;
-use tokio::sync::{Notify, watch};
+use tokio::sync::watch;
 
 use super::{
     Client, Ledger, PENDING_CALL_PREFIX, READINESS_TURN, SERVER_TURN, TERMINATE_BOUND, closed,
@@ -22,10 +22,26 @@ const RECONCILE_FOREGROUND_RESERVE: usize = 8;
 /// Short deadline on each background read-only liveness probe.
 const RECONCILE_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// Single-atomic reconciliation sweep state machine (Finding #12):
+/// eliminates any lost-wakeup window between runner exit and concurrent trigger.
+pub(super) const RECONCILE_IDLE: u8 = 0;
+const RECONCILE_RUNNING: u8 = 1;
+const RECONCILE_RESCAN: u8 = 2;
+
+enum ForegroundSlotClaim {
+    AlreadyClosed,
+    Spawned(watch::Receiver<bool>),
+    Joined(watch::Receiver<bool>, watch::Sender<bool>),
+}
+
 #[derive(Clone)]
 pub(super) struct ActiveCleanup {
     done_rx: watch::Receiver<bool>,
-    cancel: Arc<Notify>,
+    /// Sticky cancellation signal across probe and terminate phases.
+    cancel_tx: watch::Sender<bool>,
+    /// Dynamic foreground reserve: starts at `RECONCILE_FOREGROUND_RESERVE` for
+    /// background reconciliation and drops to `0` when foreground teardown joins.
+    effective_reserve: Arc<AtomicUsize>,
 }
 
 struct CleanupSlotGuard {
@@ -253,7 +269,7 @@ impl Ledger {
         self: &Arc<Self>,
         process: &str,
         generation: u64,
-    ) -> Option<(CleanupSlotGuard, Arc<Notify>)> {
+    ) -> Option<(CleanupSlotGuard, watch::Receiver<bool>, Arc<AtomicUsize>)> {
         let mut state = self.state.lock();
         if state.closed {
             return None;
@@ -274,12 +290,14 @@ impl Ledger {
             return None;
         }
         let (done_tx, done_rx) = watch::channel(false);
-        let cancel = Arc::new(Notify::new());
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        let effective_reserve = Arc::new(AtomicUsize::new(RECONCILE_FOREGROUND_RESERVE));
         state.active_terminations.insert(
             key.clone(),
             ActiveCleanup {
                 done_rx,
-                cancel: Arc::clone(&cancel),
+                cancel_tx,
+                effective_reserve: Arc::clone(&effective_reserve),
             },
         );
         Some((
@@ -288,7 +306,8 @@ impl Ledger {
                 key,
                 done_tx,
             },
-            cancel,
+            cancel_rx,
+            effective_reserve,
         ))
     }
 }
@@ -355,19 +374,43 @@ impl Client {
         let Some(ledger) = self.ledger().cloned() else {
             return;
         };
-        if ledger
-            .reconcile_running
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
-            ledger.reconcile_rescan.store(true, Ordering::Release);
-            return;
+        loop {
+            match ledger.reconcile_state.load(Ordering::Acquire) {
+                RECONCILE_IDLE => {
+                    if ledger
+                        .reconcile_state
+                        .compare_exchange(
+                            RECONCILE_IDLE,
+                            RECONCILE_RUNNING,
+                            Ordering::AcqRel,
+                            Ordering::Acquire,
+                        )
+                        .is_ok()
+                    {
+                        break;
+                    }
+                }
+                RECONCILE_RUNNING => {
+                    if ledger
+                        .reconcile_state
+                        .compare_exchange(
+                            RECONCILE_RUNNING,
+                            RECONCILE_RESCAN,
+                            Ordering::AcqRel,
+                            Ordering::Acquire,
+                        )
+                        .is_ok()
+                    {
+                        return;
+                    }
+                }
+                _ => return,
+            }
         }
         let client = Arc::clone(self);
         let runtime = ledger.runtime.clone();
         runtime.spawn(async move {
             loop {
-                ledger.reconcile_rescan.store(false, Ordering::Release);
                 let candidates = ledger.snapshot_fenced_unsettled();
                 if !candidates.is_empty() {
                     futures::stream::iter(candidates)
@@ -381,30 +424,59 @@ impl Client {
                                 else {
                                     return;
                                 };
-                                let Some((slot_guard, cancel)) =
+                                let Some((slot_guard, cancel_rx, effective_reserve)) =
                                     ledger.try_claim_fenced_cleanup(&process, generation)
                                 else {
                                     return;
                                 };
                                 client
                                     .reconcile_claimed_fenced_process(
-                                        ledger, process, generation, slot_guard, cancel,
+                                        ledger,
+                                        process,
+                                        generation,
+                                        slot_guard,
+                                        cancel_rx,
+                                        effective_reserve,
                                     )
                                     .await;
                             }
                         })
                         .await;
                 }
-                if !ledger.reconcile_rescan.swap(false, Ordering::AcqRel) {
-                    ledger.reconcile_running.store(false, Ordering::Release);
-                    if ledger.reconcile_rescan.swap(false, Ordering::AcqRel)
-                        && ledger
-                            .reconcile_running
-                            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-                            .is_ok()
-                    {
-                        continue;
+                let rescan = loop {
+                    match ledger.reconcile_state.load(Ordering::Acquire) {
+                        RECONCILE_RESCAN => {
+                            if ledger
+                                .reconcile_state
+                                .compare_exchange(
+                                    RECONCILE_RESCAN,
+                                    RECONCILE_RUNNING,
+                                    Ordering::AcqRel,
+                                    Ordering::Acquire,
+                                )
+                                .is_ok()
+                            {
+                                break true;
+                            }
+                        }
+                        RECONCILE_RUNNING => {
+                            if ledger
+                                .reconcile_state
+                                .compare_exchange(
+                                    RECONCILE_RUNNING,
+                                    RECONCILE_IDLE,
+                                    Ordering::AcqRel,
+                                    Ordering::Acquire,
+                                )
+                                .is_ok()
+                            {
+                                break false;
+                            }
+                        }
+                        _ => break false,
                     }
+                };
+                if !rescan {
                     break;
                 }
             }
@@ -417,21 +489,29 @@ impl Client {
         process: String,
         generation: u64,
         _slot_guard: CleanupSlotGuard,
-        cancel: Arc<Notify>,
+        mut cancel_rx: watch::Receiver<bool>,
+        effective_reserve: Arc<AtomicUsize>,
     ) {
-        if !ledger.is_tracked(&process, generation) {
+        if *cancel_rx.borrow() || !ledger.is_tracked(&process, generation) {
             return;
         }
         let confirmed_gen = ledger.confirmed_start_gen(&process);
-        let read = tokio::select! {
-            () = cancel.notified() => return,
-            read = self.invoke_bounded_with_reserve(
-                "process/read".to_owned(),
-                json!({"processId": process, "afterSeq": null, "maxBytes": 1, "waitMs": 0}),
-                RECONCILE_FOREGROUND_RESERVE,
-                RECONCILE_PROBE_TIMEOUT,
-            ) => read,
+        let probe_reserve = effective_reserve.load(Ordering::Acquire);
+        let read = {
+            let mut probe_cancel = cancel_rx.clone();
+            tokio::select! {
+                _ = probe_cancel.wait_for(|cancelled| *cancelled) => return,
+                read = self.invoke_bounded_with_reserve(
+                    "process/read".to_owned(),
+                    json!({"processId": process, "afterSeq": null, "maxBytes": 1, "waitMs": 0}),
+                    probe_reserve,
+                    RECONCILE_PROBE_TIMEOUT,
+                ) => read,
+            }
         };
+        if *cancel_rx.borrow() {
+            return;
+        }
         match read {
             Ok(reply) if closed(&reply) => {
                 ledger.closed_gen(&process, generation);
@@ -448,8 +528,8 @@ impl Client {
                         &process,
                         generation,
                         TERMINATE_BOUND,
-                        RECONCILE_FOREGROUND_RESERVE,
-                        &cancel,
+                        &effective_reserve,
+                        &mut cancel_rx,
                     )
                     .await;
             }
@@ -476,6 +556,66 @@ impl Client {
     /// any concurrent reconciliation or teardown caller, coordinates
     /// cancellation with guard release on deadline expiry, and preserves this
     /// caller's `park_on_unconfirmed` requirement.
+    fn claim_or_spawn_foreground_cleanup(
+        self: &Arc<Self>,
+        ledger: &Arc<Ledger>,
+        process: &str,
+        generation: u64,
+        remaining: Duration,
+    ) -> ForegroundSlotClaim {
+        let mut state = ledger.state.lock();
+        if !state
+            .processes
+            .get(process)
+            .is_some_and(|entry| entry.generation == generation)
+        {
+            return ForegroundSlotClaim::AlreadyClosed;
+        }
+        let key = (process.to_owned(), generation);
+        if let Some(existing) = state.active_terminations.get(&key) {
+            // Promote any background cleanup to foreground priority (reserve=0)
+            // while keeping the shared task and its exact terminate operation_id.
+            existing.effective_reserve.store(0, Ordering::Release);
+            return ForegroundSlotClaim::Joined(
+                existing.done_rx.clone(),
+                existing.cancel_tx.clone(),
+            );
+        }
+        let (done_tx, done_rx) = watch::channel(false);
+        let (cancel_tx, mut cancel_rx) = watch::channel(false);
+        let effective_reserve = Arc::new(AtomicUsize::new(0));
+        state.active_terminations.insert(
+            key.clone(),
+            ActiveCleanup {
+                done_rx: done_rx.clone(),
+                cancel_tx,
+                effective_reserve: Arc::clone(&effective_reserve),
+            },
+        );
+        let slot_guard = CleanupSlotGuard {
+            ledger: Arc::clone(ledger),
+            key,
+            done_tx,
+        };
+        let client = Arc::clone(self);
+        let task_ledger = Arc::clone(ledger);
+        let task_process = process.to_owned();
+        ledger.runtime.spawn(async move {
+            let _guard = slot_guard;
+            let _ = client
+                .run_terminate_attempt(
+                    &task_ledger,
+                    &task_process,
+                    generation,
+                    remaining,
+                    &effective_reserve,
+                    &mut cancel_rx,
+                )
+                .await;
+        });
+        ForegroundSlotClaim::Spawned(done_rx)
+    }
+
     pub(super) async fn terminate(
         self: &Arc<Self>,
         process: String,
@@ -492,102 +632,55 @@ impl Client {
             if remaining.is_zero() {
                 break;
             }
-            let (mut rx, cancel, spawned_self) = {
-                let mut state = ledger.state.lock();
-                if !state
-                    .processes
-                    .get(&process)
-                    .is_some_and(|entry| entry.generation == generation)
-                {
+            let claim =
+                self.claim_or_spawn_foreground_cleanup(&ledger, &process, generation, remaining);
+            let observed_closed =
+                ledger.wait_until(|ledger| !ledger.is_tracked(&process, generation));
+            match claim {
+                ForegroundSlotClaim::AlreadyClosed => {
                     finished = true;
                     break;
                 }
-                let key = (process.clone(), generation);
-                if let Some(existing) = state.active_terminations.get(&key) {
-                    (
-                        existing.done_rx.clone(),
-                        Arc::clone(&existing.cancel),
-                        false,
-                    )
-                } else {
-                    let (done_tx, done_rx) = watch::channel(false);
-                    let cancel = Arc::new(Notify::new());
-                    state.active_terminations.insert(
-                        key.clone(),
-                        ActiveCleanup {
-                            done_rx: done_rx.clone(),
-                            cancel: Arc::clone(&cancel),
-                        },
-                    );
-                    let slot_guard = CleanupSlotGuard {
-                        ledger: Arc::clone(&ledger),
-                        key,
-                        done_tx,
-                    };
-                    let client = Arc::clone(self);
-                    let task_ledger = Arc::clone(&ledger);
-                    let task_process = process.clone();
-                    let task_cancel = Arc::clone(&cancel);
-                    ledger.runtime.spawn(async move {
-                        let _guard = slot_guard;
-                        let _ = client
-                            .run_terminate_attempt(
-                                &task_ledger,
-                                &task_process,
-                                generation,
-                                remaining,
-                                0,
-                                &task_cancel,
-                            )
-                            .await;
-                    });
-                    (done_rx, cancel, true)
-                }
-            };
-            let observed_closed =
-                ledger.wait_until(|ledger| !ledger.is_tracked(&process, generation));
-            if spawned_self {
-                tokio::select! {
-                    () = observed_closed => {
-                        finished = true;
-                        break;
-                    }
-                    _ = rx.wait_for(|done| *done) => {
-                        if !ledger.is_tracked(&process, generation) {
-                            finished = true;
-                        }
-                        break;
-                    }
-                }
-            } else {
-                enum JoinOutcome {
-                    TimedOut,
-                    Closed,
-                    TaskEnded,
-                }
-                let outcome = tokio::select! {
-                    () = tokio::time::sleep(remaining) => JoinOutcome::TimedOut,
-                    () = observed_closed => JoinOutcome::Closed,
-                    _ = rx.wait_for(|done| *done) => JoinOutcome::TaskEnded,
-                };
-                match outcome {
-                    JoinOutcome::TimedOut => {
-                        cancel.notify_waiters();
-                        let _ = tokio::time::timeout(
-                            Duration::from_millis(250),
-                            rx.wait_for(|done| *done),
-                        )
-                        .await;
-                        break;
-                    }
-                    JoinOutcome::Closed => {
-                        finished = true;
-                        break;
-                    }
-                    JoinOutcome::TaskEnded => {
-                        if !ledger.is_tracked(&process, generation) {
+                ForegroundSlotClaim::Spawned(mut rx) => {
+                    tokio::select! {
+                        () = observed_closed => {
                             finished = true;
                             break;
+                        }
+                        _ = rx.wait_for(|done| *done) => {
+                            if !ledger.is_tracked(&process, generation) {
+                                finished = true;
+                            }
+                            break;
+                        }
+                    }
+                }
+                ForegroundSlotClaim::Joined(mut rx, cancel_tx) => {
+                    enum JoinOutcome {
+                        TimedOut,
+                        Closed,
+                        TaskEnded,
+                    }
+                    let outcome = tokio::select! {
+                        () = tokio::time::sleep(remaining) => JoinOutcome::TimedOut,
+                        () = observed_closed => JoinOutcome::Closed,
+                        _ = rx.wait_for(|done| *done) => JoinOutcome::TaskEnded,
+                    };
+                    match outcome {
+                        JoinOutcome::TimedOut => {
+                            let _ = cancel_tx.send(true);
+                            let _ = rx.wait_for(|done| *done).await;
+                            break;
+                        }
+                        JoinOutcome::Closed => {
+                            finished = true;
+                            break;
+                        }
+                        JoinOutcome::TaskEnded => {
+                            if !ledger.is_tracked(&process, generation) {
+                                finished = true;
+                                break;
+                            }
                         }
                     }
                 }
@@ -615,37 +708,48 @@ impl Client {
         process: &str,
         generation: u64,
         bound: Duration,
-        foreground_reserve: usize,
-        cancel: &Notify,
+        effective_reserve: &AtomicUsize,
+        cancel_rx: &mut watch::Receiver<bool>,
     ) -> bool {
+        if *cancel_rx.borrow() {
+            return false;
+        }
         let attempt = async {
             ledger.wait_until(|ledger| !ledger.starting(process)).await;
             let Some((op_id, already_dispatched)) = ledger.begin_terminate_op(process, generation)
             else {
                 return;
             };
+            let reserve = effective_reserve.load(Ordering::Acquire);
             let term_res = self
                 .invoke_operation_with_reserve(
                     op_id.clone(),
                     "process/terminate".to_owned(),
                     json!({"processId": process}),
-                    foreground_reserve,
+                    reserve,
                     already_dispatched,
                 )
                 .await;
             if term_res.is_ok() || term_res == Err(false) {
                 ledger.clear_terminate_op(process, generation, &op_id);
             }
+            // Background cleanup refused locally before dispatch (e.g.
+            // foreground reserve saturated): release slot immediately so a
+            // foreground joiner can dispatch with reserve=0 right away.
+            if term_res == Err(false) && reserve > 0 {
+                return;
+            }
             loop {
                 if !ledger.is_tracked(process, generation) {
                     return;
                 }
                 let confirmed_gen = ledger.confirmed_start_gen(process);
+                let read_reserve = effective_reserve.load(Ordering::Acquire);
                 let read = self
                     .invoke_bounded_with_reserve(
                         "process/read".to_owned(),
                         json!({"processId": process, "afterSeq": null, "maxBytes": 1, "waitMs": 1000}),
-                        foreground_reserve,
+                        read_reserve,
                         bound,
                     )
                     .await;
@@ -662,6 +766,7 @@ impl Client {
                         return;
                     }
                     Ok(_) => {}
+                    Err(_) if read_reserve > 0 => return,
                     Err(_) => tokio::time::sleep(Duration::from_millis(250)).await,
                 }
             }
@@ -669,7 +774,7 @@ impl Client {
         let observed_closed = ledger.wait_until(|ledger| !ledger.is_tracked(process, generation));
         tokio::time::timeout(bound, async {
             tokio::select! {
-                () = cancel.notified() => {}
+                _ = cancel_rx.wait_for(|cancelled| *cancelled) => {}
                 () = observed_closed => {}
                 () = attempt => {}
             }

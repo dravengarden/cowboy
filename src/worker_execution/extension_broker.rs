@@ -591,7 +591,7 @@ impl Broker {
                 refused(&format!("{}: {reason}", tool.server))
             }
             Err(Failure::MaybeSent(_)) => {
-                ledger.mark_uncertain("tools/call");
+                ledger.mark_obligation_uncertain(Some(admitted.obligation_id()), "tools/call");
                 json!({"error": {
                     "code": -32000,
                     "message": "Extension call result unknown; no replay",

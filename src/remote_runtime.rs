@@ -154,7 +154,7 @@ pub struct Shared {
     /// Verified draining crashed epochs (for cleanup-only execution requests
     /// and duplicate drain suppression).
     draining_crashed_epochs: Mutex<HashMap<String, snapshot::DrainingCrashedEpoch>>,
-    departing_cleanup_epochs: Mutex<HashMap<String, snapshot::DepartingCleanupEpoch>>,
+    departing_cleanup_epochs: Mutex<HashMap<String, Vec<snapshot::DepartingCleanupEpoch>>>,
     retired_crashed_epochs: Mutex<HashMap<(String, String), std::time::Instant>>,
     /// Worker epochs whose initial config snapshot has already triggered
     /// preference reconciliation. This prevents an agent that rejects a value
@@ -397,7 +397,9 @@ impl RemoteRuntime {
                 draining_crashed_epochs: Mutex::new(snapshot::seed_draining_crashed_epochs(
                     &bootstrap.workers,
                 )),
-                departing_cleanup_epochs: Mutex::new(HashMap::new()),
+                departing_cleanup_epochs: Mutex::new(snapshot::seed_departing_cleanup_epochs(
+                    &bootstrap.workers,
+                )),
                 retired_crashed_epochs: Mutex::new(HashMap::new()),
                 config_sync_epochs: Mutex::new(HashMap::new()),
                 config_startups: Mutex::new(
@@ -839,13 +841,12 @@ impl RemoteRuntime {
                 .clone_from(&self.shared.desired_generation);
         }
         let session_id = session.session_id.clone();
-        if self.shared.pending.lock().cancel_unsent_hibernation(
+        let withdrawn = self.shared.pending.lock().cancel_unsent_hibernation(
             &session_id,
             &self.shared.sent.lock(),
             &self.shared.attempted_sends.lock(),
-        ) {
-            snapshot::clear_departing_cleanup_if_hibernating(&self.shared, &session_id);
-        }
+        );
+        snapshot::clear_departing_cleanup_by_ids(&self.shared, &session_id, &withdrawn);
         snapshot::discard_pending_crashed_drain(&self.shared, &session_id, false);
         let key = format!("ensure:{session_id}");
         if !self.has_worker(&session_id) {
@@ -1383,13 +1384,12 @@ impl RemoteRuntime {
                 .clone_from(&self.shared.desired_generation);
         }
         let session_id = session.session_id.clone();
-        if self.shared.pending.lock().cancel_unsent_hibernation(
+        let withdrawn = self.shared.pending.lock().cancel_unsent_hibernation(
             &session_id,
             &self.shared.sent.lock(),
             &self.shared.attempted_sends.lock(),
-        ) {
-            snapshot::clear_departing_cleanup_if_hibernating(&self.shared, &session_id);
-        }
+        );
+        snapshot::clear_departing_cleanup_by_ids(&self.shared, &session_id, &withdrawn);
         snapshot::discard_pending_crashed_drain(&self.shared, &session_id, false);
         let same_provider_release =
             self.shared
@@ -2305,7 +2305,13 @@ async fn handle_frame<W: tokio::io::AsyncWrite + Unpin + Send>(
             ) else {
                 return Ok(());
             };
-            snapshot::clear_departing_cleanup_on_ack(shared, &session_id, &command_id);
+            snapshot::clear_departing_cleanup_on_ack(
+                shared,
+                &session_id,
+                &command_id,
+                accepted,
+                command.as_ref(),
+            );
             snapshot::handle_crashed_drain_command_ack(
                 shared,
                 &session_id,
@@ -2351,7 +2357,7 @@ async fn handle_frame<W: tokio::io::AsyncWrite + Unpin + Send>(
                 if !command_id.starts_with("reset-") {
                     shared.declarations.lock().remove(&session_id);
                     shared.workers.lock().remove(&session_id);
-                } else if is_current_reset {
+                } else if is_current_reset && accepted {
                     shared.workers.lock().remove(&session_id);
                 }
             }
@@ -2466,6 +2472,7 @@ async fn update_worker_snapshots(
     merge_worker_snapshots_with_protocol(shared, workers, runtime_protocol).await;
     shared.workers.lock().retain(|id, _| ids.contains(id));
     snapshot::retain_crashed_sightings_after_welcome(shared, &ids);
+    snapshot::retain_departing_cleanup_after_welcome(shared, &ids);
 }
 
 async fn merge_worker_snapshots_with_protocol(
@@ -2485,6 +2492,7 @@ async fn merge_worker_snapshots_with_protocol(
             snapshot::record_welcome_draining_crashed_epoch(shared, &worker);
             continue;
         }
+        snapshot::observe_departing_cleanup_snapshot(shared, &worker);
         snapshot::observe_crashed_sighting(shared, &worker);
         let mut projected = false;
         native_admission::snapshot(shared, &worker, || {

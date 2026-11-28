@@ -67,23 +67,27 @@ impl Ledger {
         true
     }
 
-    /// Atomically remove one or more pending user-MCP call sentinels and record
-    /// `uncertain_effect = "tools/call"` with a single `uncertain_sequence` bump.
+    /// Atomically remove one or more pending user-MCP call sentinels, mark
+    /// their admitted obligation IDs covered, and record `uncertain_effect =
+    /// "tools/call"` with a single `uncertain_sequence` bump if any obligation
+    /// was not already covered by an earlier cutoff.
     pub(in crate::worker_execution) fn convert_pending_calls_to_uncertain(
         &self,
-        call_ids: &[String],
+        calls: &[(String, Option<u64>)],
     ) {
-        if call_ids.is_empty() {
+        if calls.is_empty() {
             return;
         }
         let mut state = self.state.lock();
         let mut any_unreported = false;
-        for call_id in call_ids {
+        for (call_id, obligation_id) in calls {
             let sentinel = format!("{PENDING_CALL_PREFIX}{call_id}");
-            let already_covered = state.reported_cutoff_sentinels.remove(&sentinel)
-                || state.record.covered_processes.remove(&sentinel);
+            let sentinel_covered = state.reported_cutoff_sentinels.remove(&sentinel)
+                | state.record.covered_processes.remove(&sentinel);
+            let ob_covered =
+                obligation_id.is_some_and(|id| !state.reported_cutoff_obligations.insert(id));
             let existed = state.record.active_processes.remove(&sentinel);
-            if !already_covered && existed {
+            if existed && !sentinel_covered && !ob_covered {
                 any_unreported = true;
             }
         }

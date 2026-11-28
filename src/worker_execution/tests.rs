@@ -3784,3 +3784,45 @@ async fn reopen_preserves_cutoff_covered_sequence_without_advancing_and_late_rel
         "reopening a cutoff-covered ledger must preserve the exact cutoff sequence"
     );
 }
+
+#[tokio::test]
+async fn extension_settlement_and_cutoff_never_double_publish_in_either_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ledger.json");
+    let ledger = Ledger::open("session", Some(path)).unwrap();
+    let seen = Arc::new(Mutex::new(Vec::<(String, u64)>::new()));
+    let seen_obs = Arc::clone(&seen);
+    ledger.set_observer(Box::new(move |method, seq| {
+        seen_obs.lock().push((method.to_owned(), seq));
+    }));
+    ledger.begin_turn("turn-1");
+
+    // Order A: user-MCP pending call settles as uncertain BEFORE cutoff while guard is still live.
+    let admitted = ledger.admit_call().unwrap();
+    let ob_id = admitted.obligation_id();
+    let call_id = "0123456789abcdef0123456789abcdef".to_owned();
+    ledger.record_pending_call(&call_id).unwrap();
+    let _guard = ledger.guard_call(admitted);
+    ledger.convert_pending_calls_to_uncertain(&[(call_id, Some(ob_id))]);
+    assert_eq!(seen.lock().len(), 1);
+    assert!(
+        !ledger.mark_unresolved_effects_uncertain(),
+        "cutoff must not re-publish an extension obligation already settled by sentinel conversion"
+    );
+    assert_eq!(seen.lock().len(), 1);
+    drop(_guard);
+
+    // Order B: legacy extension call settles via mark_obligation_uncertain AFTER cutoff.
+    let admitted2 = ledger.admit_call().unwrap();
+    let ob_id2 = admitted2.obligation_id();
+    let _guard2 = ledger.guard_call(admitted2);
+    assert!(ledger.mark_unresolved_effects_uncertain());
+    assert_eq!(seen.lock().len(), 2);
+    ledger.mark_obligation_uncertain(Some(ob_id2), "tools/call");
+    assert_eq!(
+        seen.lock().len(),
+        2,
+        "late legacy MaybeSent settlement must not re-publish after cutoff covered its obligation"
+    );
+    drop(_guard2);
+}
