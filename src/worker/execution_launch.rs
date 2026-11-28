@@ -273,8 +273,11 @@ pub(super) fn admit_prompt_turn(
             ));
         }
     }
-    if let Some(ledger) = shared.execution.as_ref().and_then(|client| client.ledger()) {
+    if let Some(execution) = shared.execution.as_ref()
+        && let Some(ledger) = execution.ledger()
+    {
         ledger.try_begin_turn(turn_id, acknowledged_uncertain_sequence)?;
+        execution.reconcile_fenced_processes();
     }
     Ok(())
 }

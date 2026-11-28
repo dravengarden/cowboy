@@ -2020,8 +2020,199 @@ mod tests {
                 wait_ms: 1000,
             }
         ));
+        let stop_mcp = crate::execution_protocol::Command::Invoke {
+            invocation: crate::execution_protocol::Invocation {
+                operation_id: "op-5".into(),
+                method: crate::execution_host::user_mcp::USER_MCP_STOP_METHOD.into(),
+                params: serde_json::json!({"processId": "cowboy-worker-mcp-user-1"}),
+            },
+            wait_ms: 1000,
+        };
+        assert!(is_departing_cleanup_command(&stop_mcp));
         assert!(!is_departing_cleanup_command(&start));
         assert!(!is_departing_cleanup_command(&write));
+    }
+
+    #[tokio::test]
+    async fn capture_departing_cleanup_allows_cleanup_requests_while_cancelled_and_drops_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let broker = Arc::new(super::super::Broker::new(super::super::MachineBrokerArgs {
+            socket: dir.path().join("broker.sock"),
+            worker_command: std::path::PathBuf::from("/bin/false"),
+            desired_generation: "gen-1".into(),
+            spawn_mode: super::super::SpawnMode::Direct,
+            worker_environment: std::collections::BTreeMap::new(),
+            provider_store: Arc::new(
+                crate::machine_plugins::MachinePluginStore::new(
+                    &dir.path().join("plugins"),
+                    crate::machine_protocol::Platform::Linux,
+                    "x86_64".into(),
+                )
+                .unwrap(),
+            ),
+            worktree_root: dir.path().join("worktrees").into(),
+            worker_ready_timeout: std::time::Duration::from_secs(1),
+            call_context_root: None,
+            memory_relay: None,
+        }));
+        let session_id = "sess-hibernate-cleanup";
+        let epoch = "epoch-1";
+        let binding = crate::execution_environment::BindingV1 {
+            schema: 1,
+            id: "binding-hib".into(),
+            revision: 1,
+            runtime: crate::execution_environment::RuntimeLocation {
+                machine_id: "ovh".into(),
+                cwd: "/runtime".into(),
+            },
+            environment: crate::execution_environment::EnvironmentLocation {
+                machine_id: "hawk".into(),
+                id: "env-1".into(),
+                incarnation: "inc-1".into(),
+                executor_digest: format!("sha256:{}", "a".repeat(64)),
+                protocol: 1,
+            },
+            workspace: crate::execution_environment::WorkspaceLocation {
+                id: "columbus".into(),
+                worktree_id: session_id.into(),
+                source_path: "/source".into(),
+                cwd: "/target".into(),
+            },
+            access: crate::execution_environment::ExecutionAccess::Project,
+            managed: None,
+        };
+        let encoded = crate::execution_environment::ExecutionBinding::from_record(
+            serde_json::to_value(&binding).unwrap(),
+        );
+        let mut launch: super::super::StartSession = serde_json::from_value(serde_json::json!({
+            "session_id": session_id,
+            "provider": "antigravity",
+            "cwd": "/runtime",
+            "generation": "gen-1"
+        }))
+        .unwrap();
+        launch.execution_binding = Some(encoded);
+        broker.sessions.lock().insert(session_id.into(), launch);
+        let (worker_tx, mut worker_rx) = mpsc::unbounded_channel();
+        let mut snapshot = sample_snapshot(Some("antigravity"));
+        snapshot.worker_epoch = epoch.into();
+        snapshot.state = WorkerState::Running;
+        broker.workers.lock().insert(
+            session_id.into(),
+            super::super::WorkerPeer {
+                connection_id: 1,
+                epoch: epoch.into(),
+                tx: worker_tx,
+                snapshot,
+                acked_runtime_seq: 0,
+                earliest_unacked_seq: None,
+                highest_runtime_seq: 0,
+                replay_gate: None,
+                welcomed: true,
+                replay_deferred: false,
+                last_seen: std::time::Instant::now(),
+                receive_probe: None,
+                liveness: None,
+                negotiated_protocol: crate::runtime_wire::WRAP_UP_STEERING_RUNTIME_PROTOCOL_VERSION,
+                raw_wrap_up_steering: true,
+                hint_tx: None,
+                diag_reply_tx: None,
+                last_hinted_target: None,
+                crashed_drain_fenced: false,
+                peer_pid: None,
+            },
+        );
+        let (ctrl_tx, mut ctrl_rx) = mpsc::unbounded_channel();
+        broker.install_controller(ctrl_tx);
+
+        // Simulate hibernate_session: capture departing cleanup, then cancel + drop session declaration.
+        let guard = capture_departing_cleanup(&broker, session_id).expect("departing guard");
+        broker.cancelled_sessions.lock().insert(session_id.into());
+        broker.sessions.lock().remove(session_id);
+
+        let make_req = |id: &str, method: &str| {
+            Box::new(crate::execution_protocol::RuntimeRequest {
+                session_id: session_id.into(),
+                worker_epoch: epoch.into(),
+                request_id: id.into(),
+                binding: binding.clone(),
+                command: crate::execution_protocol::Command::Invoke {
+                    invocation: crate::execution_protocol::Invocation {
+                        operation_id: format!("op-{id}"),
+                        method: method.into(),
+                        params: serde_json::json!({"processId": "p1"}),
+                    },
+                    wait_ms: 1000,
+                },
+            })
+        };
+
+        broker.forward_or_refuse_execution_request(
+            session_id,
+            epoch,
+            1,
+            make_req("r1", "process/terminate"),
+        );
+        broker.forward_or_refuse_execution_request(
+            session_id,
+            epoch,
+            1,
+            make_req("r2", "process/read"),
+        );
+        broker.forward_or_refuse_execution_request(
+            session_id,
+            epoch,
+            1,
+            make_req("r3", crate::execution_host::user_mcp::USER_MCP_STOP_METHOD),
+        );
+        broker.forward_or_refuse_execution_request(
+            session_id,
+            epoch,
+            1,
+            make_req("r4", "process/start"),
+        );
+
+        // All 3 cleanup commands forwarded to Controller; mutation refused with IdentityMismatch.
+        for _ in 0..3 {
+            assert!(matches!(
+                ctrl_rx.try_recv().expect("cleanup forwarded"),
+                Frame::ExecutionRequest { .. }
+            ));
+        }
+        assert!(
+            ctrl_rx.try_recv().is_err(),
+            "process/start must not forward"
+        );
+        assert!(matches!(
+            worker_rx.try_recv().expect("mutation refusal"),
+            Frame::ExecutionReply { reply }
+                if matches!(
+                    reply.response,
+                    crate::machine_protocol::execution::Response::Refused {
+                        reason: crate::machine_protocol::execution::Refusal::IdentityMismatch
+                    }
+                )
+        ));
+
+        // Once guard drops after worker stop, even cleanup requests are refused.
+        drop(guard);
+        broker.forward_or_refuse_execution_request(
+            session_id,
+            epoch,
+            1,
+            make_req("r5", "process/terminate"),
+        );
+        assert!(ctrl_rx.try_recv().is_err());
+        assert!(matches!(
+            worker_rx.try_recv().expect("post-drop refusal"),
+            Frame::ExecutionReply { reply }
+                if matches!(
+                    reply.response,
+                    crate::machine_protocol::execution::Response::Refused {
+                        reason: crate::machine_protocol::execution::Refusal::IdentityMismatch
+                    }
+                )
+        ));
     }
 
     #[test]

@@ -17,6 +17,7 @@
 //! acknowledges that exact sequence.
 
 mod pending_calls;
+mod reconcile;
 pub(crate) use pending_calls::UncertainReportGuard;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
@@ -164,6 +165,9 @@ struct TrackedProcess {
     /// while full process-tree closure (`closed=true` / `process/closed`) has
     /// not yet been confirmed.
     leader_exited: bool,
+    /// True once termination uncertainty has already been recorded for this
+    /// exact `(process, generation)` obligation.
+    termination_uncertain: bool,
 }
 
 #[derive(Default)]
@@ -208,6 +212,8 @@ struct State {
     uncertain_reports_in_flight: usize,
     /// True once cooperative crashed-worker drain closed uncertainty admission.
     uncertain_reports_fenced: bool,
+    /// In-flight termination or background reconciliation counts per `(process, generation)`.
+    active_terminations: HashMap<(String, u64), usize>,
 }
 
 impl State {
@@ -230,6 +236,7 @@ pub struct Ledger {
     changed: watch::Sender<u64>,
     runtime: tokio::runtime::Handle,
     observer: OnceLock<Observer>,
+    settlement: OnceLock<watch::Receiver<bool>>,
 }
 
 impl std::fmt::Debug for Ledger {
@@ -313,6 +320,7 @@ impl Ledger {
             changed: watch::Sender::new(0),
             runtime: tokio::runtime::Handle::current(),
             observer: OnceLock::new(),
+            settlement: OnceLock::new(),
         }))
     }
 
@@ -358,6 +366,7 @@ impl Ledger {
                 generation,
                 started: false,
                 leader_exited: false,
+                termination_uncertain: false,
             },
         );
         // Starting until the target answers, so teardown waits for it.
@@ -622,6 +631,7 @@ impl Ledger {
                 generation,
                 started: false,
                 leader_exited: false,
+                termination_uncertain: false,
             },
         );
         state.starting.insert(process);
@@ -765,17 +775,24 @@ impl Ledger {
     }
 
     /// Atomically check under the ledger lock whether `(process, generation)` is still
-    /// tracked before recording termination uncertainty (prevents a race where
-    /// `process/closed` cleared the process right as `TERMINATE_BOUND` fired).
-    fn mark_termination_uncertain_if_tracked(&self, process: &str, generation: u64) -> bool {
+    /// tracked and not yet marked uncertain before recording termination uncertainty.
+    pub(super) fn mark_termination_uncertain_if_tracked(
+        &self,
+        process: &str,
+        generation: u64,
+    ) -> bool {
         let mut state = self.state.lock();
-        if !state
+        let Some(entry) = state
             .processes
-            .get(process)
-            .is_some_and(|entry| entry.generation == generation)
-        {
+            .get_mut(process)
+            .filter(|entry| entry.generation == generation)
+        else {
+            return false;
+        };
+        if entry.termination_uncertain {
             return false;
         }
+        entry.termination_uncertain = true;
         let sequence = self.record_uncertain_locked(&mut state, "process/terminate");
         drop(state);
         if let Some(observer) = self.observer.get() {
@@ -784,24 +801,23 @@ impl Ledger {
         true
     }
 
-    /// Durably park the session if ANY unclosed turn process tree, in-flight
-    /// start, admitted mutation, or open extension call remains when a SIGTERM cutoff
-    /// forces exit before `settle_all` completes.
+    /// Durably park the session if ANY unclosed turn process tree (not already
+    /// reported uncertain), in-flight start, admitted mutation, or open extension
+    /// call remains when a SIGTERM cutoff forces exit before `settle_all` completes.
     pub fn mark_unresolved_effects_uncertain(&self) -> bool {
         let mut state = self.state.lock();
-        let has_processes = state
-            .processes
-            .keys()
-            .any(|process| !state.servers.contains(process))
-            || state
-                .record
-                .active_processes
-                .iter()
-                .any(|entry| !entry.starts_with(PENDING_CALL_PREFIX))
-            || state
-                .starting
-                .iter()
-                .any(|process| !state.servers.contains(process));
+        let has_processes = state.processes.iter().any(|(process, entry)| {
+            !state.servers.contains(process) && !entry.termination_uncertain
+        }) || state.record.active_processes.iter().any(|entry| {
+            !entry.starts_with(PENDING_CALL_PREFIX)
+                && !state
+                    .processes
+                    .get(entry)
+                    .is_some_and(|tracked| tracked.termination_uncertain)
+        }) || state
+            .starting
+            .iter()
+            .any(|process| !state.servers.contains(process));
         let has_pending_calls = state
             .record
             .active_processes
@@ -814,6 +830,12 @@ impl Ledger {
             return false;
         }
         let method = if has_processes {
+            let servers = state.servers.clone();
+            for (process, entry) in &mut state.processes {
+                if !servers.contains(process) {
+                    entry.termination_uncertain = true;
+                }
+            }
             "process/terminate"
         } else if has_pending_calls {
             "tools/call"
@@ -1307,134 +1329,10 @@ impl Client {
         })
     }
 
-    /// Fence every turn, drain and end every recorded process best-effort:
-    /// teardown.
-    pub async fn settle_all(self: &Arc<Self>) {
-        if let Some(ledger) = self.ledger().cloned() {
-            ledger.fence(None);
-            // The worker's servers end first: a call still running on one
-            // then ends too (its outcome is unknown) instead of holding the
-            // shutdown past its deadline. A start in flight is waited for.
-            ledger
-                .wait_until(|ledger| {
-                    let state = ledger.state.lock();
-                    !state
-                        .starting
-                        .iter()
-                        .any(|process| state.servers.contains(process))
-                })
-                .await;
-            if let Some(broker) = self.extensions.get() {
-                broker.stop_user_servers(self).await;
-            }
-            self.terminate_all(ledger.server_processes(), false).await;
-            ledger
-                .wait_until(|ledger| ledger.mutations_drained(None))
-                .await;
-            // A server whose end was not confirmed above is ended once more,
-            // still without parking: the worker's own servers are never a
-            // session effect. Only turn processes park.
-            let (servers, processes) = ledger.split_servers(ledger.fence(None));
-            futures::future::join(
-                self.terminate_all(servers, false),
-                self.terminate_all(processes, true),
-            )
-            .await;
-            ledger
-                .wait_until(|ledger| {
-                    ledger.drained(None) && ledger.state.lock().uncertain_reports_in_flight == 0
-                })
-                .await;
-        }
-    }
-
     /// Resolve the spawned settlement of `future` on the ledger's runtime.
     pub fn spawn_settled(&self, future: impl std::future::Future<Output = ()> + Send + 'static) {
         if let Some(ledger) = self.ledger() {
             ledger.runtime.spawn(future);
-        }
-    }
-
-    async fn terminate_all(
-        self: &Arc<Self>,
-        processes: Vec<(String, u64)>,
-        park_on_unconfirmed: bool,
-    ) {
-        futures::future::join_all(
-            processes.into_iter().map(|(process, generation)| {
-                self.terminate(process, generation, park_on_unconfirmed)
-            }),
-        )
-        .await;
-    }
-
-    /// Ask the target to terminate `process` (exact start `generation`) and observe
-    /// its full closure, within a bound. Closure notifications (`process/closed`)
-    /// complete the wait immediately, and timeout uncertainty is recorded only
-    /// if the exact tracked obligation still remains under the ledger lock.
-    async fn terminate(
-        self: &Arc<Self>,
-        process: String,
-        generation: u64,
-        park_on_unconfirmed: bool,
-    ) {
-        let Some(ledger) = self.ledger().cloned() else {
-            return;
-        };
-        let attempt = async {
-            ledger.wait_until(|ledger| !ledger.starting(&process)).await;
-            if !ledger.is_tracked(&process, generation) {
-                return;
-            }
-            let _ = self
-                .invoke(
-                    "process/terminate".to_owned(),
-                    json!({"processId": process}),
-                )
-                .await;
-            loop {
-                if !ledger.is_tracked(&process, generation) {
-                    return;
-                }
-                let confirmed_gen = ledger.confirmed_start_gen(&process);
-                let read = self
-                    .invoke(
-                        "process/read".to_owned(),
-                        json!({"processId": process, "afterSeq": null, "maxBytes": 1, "waitMs": 1000}),
-                    )
-                    .await;
-                match read {
-                    Ok(reply) if closed(&reply) => {
-                        ledger.closed_gen(&process, generation);
-                        return;
-                    }
-                    Ok(reply)
-                        if confirmed_gen == Some(generation)
-                            && forgotten_process(&reply, &process) =>
-                    {
-                        ledger.closed_gen(&process, generation);
-                        return;
-                    }
-                    Ok(_) => {}
-                    Err(_) => tokio::time::sleep(Duration::from_millis(250)).await,
-                }
-            }
-        };
-        let observed_closed = ledger.wait_until(|ledger| !ledger.is_tracked(&process, generation));
-        let finished = tokio::time::timeout(TERMINATE_BOUND, async {
-            tokio::select! {
-                () = observed_closed => {}
-                () = attempt => {}
-            }
-        })
-        .await
-        .is_ok();
-        if !finished {
-            let parked = park_on_unconfirmed
-                && ledger.mark_termination_uncertain_if_tracked(&process, generation);
-            if parked || ledger.is_tracked(&process, generation) {
-                tracing::warn!(event_name = "cowboy.execution.terminate_unconfirmed", session = %self.session, %process, park_on_unconfirmed, parked, "target process end unconfirmed; the keeper's reap is the backstop");
-            }
         }
     }
 }

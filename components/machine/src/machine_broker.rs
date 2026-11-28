@@ -2320,8 +2320,8 @@ impl Broker {
             self.command_rejected(&session_id, command_id, reason.to_owned());
             return;
         }
-        // Fence any launch while the worker stops, as a reset does, then
-        // forget the declaration so nothing replaces it.
+        // Retain narrowly scoped target cleanup while the hibernating worker stops.
+        let _departing_cleanup = wrap_up::capture_departing_cleanup(self, &session_id);
         self.cancelled_sessions.lock().insert(session_id.clone());
         let released = self.sessions.lock().remove(&session_id);
         self.awaiting_reconnect.lock().remove(&session_id);
@@ -2412,6 +2412,7 @@ impl Broker {
             );
             return;
         }
+        let _departing_cleanup = wrap_up::capture_departing_cleanup(self, &session_id);
         self.cancelled_sessions.lock().insert(session_id.clone());
         self.account_quiesced_sessions
             .lock()

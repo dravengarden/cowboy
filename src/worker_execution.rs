@@ -1224,6 +1224,7 @@ where
     let mut inflight_ids = MutationInflightIds::new();
     let mut cursor = *client.event_cursor.lock().get_or_insert(event_cursor);
     tracing::info!(event_name = "cowboy.execution.connected", session = %client.session, environment_id = %client.binding.environment.id, cursor, "execution endpoint connected");
+    client.reconcile_fenced_processes();
     let mut events = Box::pin(client.call(Command::Events {
         after: cursor,
         wait_ms: wire::MAX_WAIT_MS,

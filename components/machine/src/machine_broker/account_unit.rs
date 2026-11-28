@@ -331,7 +331,9 @@ pub(super) fn is_departing_cleanup_command(command: &crate::execution_protocol::
         crate::execution_protocol::Command::Invoke { invocation, .. } => {
             matches!(
                 invocation.method.as_str(),
-                "process/terminate" | "process/read"
+                "process/terminate"
+                    | "process/read"
+                    | crate::execution_host::user_mcp::USER_MCP_STOP_METHOD
             )
         }
         crate::execution_protocol::Command::Observe { .. }

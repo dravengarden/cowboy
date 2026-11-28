@@ -3265,3 +3265,195 @@ async fn r2_transient_describe_failure_recovers_on_demand_and_stop_fences_phase2
     broker.stop_user_servers(&client).await;
     task.abort();
 }
+
+#[tokio::test]
+async fn concurrent_settle_all_runs_single_flight_and_deduplicates_uncertain_effects() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ledger.json");
+    let target = Target::new(unconfirmed_ends());
+    let l = ledger(&target.client, Some(path));
+    let observed = Arc::new(Mutex::new(Vec::<(String, u64)>::new()));
+    let observed_ref = Arc::clone(&observed);
+    l.set_observer(Box::new(move |method, seq| {
+        observed_ref.lock().push((method.to_owned(), seq));
+    }));
+    l.begin_turn("turn-1");
+    assert!(
+        target
+            .client
+            .relay("process/start".into(), start("p1"))
+            .await
+            .get("result")
+            .is_some()
+    );
+    assert!(
+        target
+            .client
+            .relay("process/start".into(), start("p2"))
+            .await
+            .get("result")
+            .is_some()
+    );
+
+    // Simulate SIGTERM trigger_sigterm_settlement + ACP-exit execution_launch::settle racing.
+    tokio::join!(target.client.settle_all(), target.client.settle_all());
+
+    assert_eq!(
+        observed.lock().len(),
+        2,
+        "each unconfirmed process must emit at most one termination uncertainty event"
+    );
+    let terminations = target
+        .log()
+        .iter()
+        .filter(|entry| entry.starts_with("process/terminate "))
+        .count();
+    assert_eq!(
+        terminations, 2,
+        "single-flight settle_all must issue only one terminate per process"
+    );
+    // Final SIGTERM exit hook must not emit another duplicate error for already-reported processes.
+    assert!(!l.mark_unresolved_effects_uncertain());
+    assert_eq!(observed.lock().len(), 2);
+}
+
+#[tokio::test]
+async fn reconcile_fenced_processes_retires_forgotten_confirmed_process_without_signalling() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ledger.json");
+    let target_down = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let target_down_cb = Arc::clone(&target_down);
+    let target = Target::new(Arc::new(move |invocation| {
+        if target_down_cb.load(std::sync::atomic::Ordering::SeqCst) {
+            return Reply::Answer(Response::Refused {
+                reason: wire::Refusal::Capacity,
+            });
+        }
+        match invocation.method.as_str() {
+            "process/start" => completed(json!({"result": {}})),
+            "process/read" => {
+                let id = invocation.params["processId"].as_str().unwrap_or("");
+                completed(
+                    json!({"error": {"code": -32602, "message": format!("unknown process id {id}")}}),
+                )
+            }
+            _ => completed(json!({"result": {}})),
+        }
+    }));
+    let l = ledger(&target.client, Some(path.clone()));
+    let observed = Arc::new(Mutex::new(Vec::<(String, u64)>::new()));
+    let observed_ref = Arc::clone(&observed);
+    l.set_observer(Box::new(move |method, seq| {
+        observed_ref.lock().push((method.to_owned(), seq));
+    }));
+    l.begin_turn("turn-1");
+    assert!(
+        target
+            .client
+            .relay("process/start".into(), start("forgotten-1"))
+            .await
+            .get("result")
+            .is_some()
+    );
+
+    // Outage during finish_turn leaves the process tracked and parks once.
+    target_down.store(true, std::sync::atomic::Ordering::SeqCst);
+    target.client.finish_turn("turn-1").unwrap().await;
+    assert_eq!(l.live(), vec!["forgotten-1"]);
+    assert_eq!(observed.lock().len(), 1);
+    let seq_after_outage = l.uncertain_sequence();
+
+    // Target recovers and has forgotten the exited process (E1).
+    target_down.store(false, std::sync::atomic::Ordering::SeqCst);
+    let terms_before = target
+        .log()
+        .iter()
+        .filter(|e| e.starts_with("process/terminate "))
+        .count();
+    target.client.reconcile_fenced_processes();
+    eventually(|| l.live().is_empty()).await;
+    let terms_after = target
+        .log()
+        .iter()
+        .filter(|e| e.starts_with("process/terminate "))
+        .count();
+    assert_eq!(
+        terms_after, terms_before,
+        "reconcile must retire already-forgotten process via read-only probe without signalling"
+    );
+
+    // Subsequent hibernation teardown and reopen see clean active_processes and emit zero new errors.
+    target.client.settle_all().await;
+    assert_eq!(observed.lock().len(), 1);
+    let reopened = Ledger::open("session", Some(path)).unwrap();
+    assert_eq!(reopened.uncertain_sequence(), seq_after_outage);
+}
+
+#[tokio::test]
+async fn reconcile_fenced_processes_terminates_live_orphan_and_preserves_unconfirmed_start_fail_closed()
+ {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ledger.json");
+    let target_down = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let target_down_cb = Arc::clone(&target_down);
+    let terminated = Arc::new(Mutex::new(HashSet::<String>::new()));
+    let terminated_cb = Arc::clone(&terminated);
+    let target = Target::new(Arc::new(move |invocation| {
+        if target_down_cb.load(std::sync::atomic::Ordering::SeqCst) {
+            return Reply::Answer(Response::Refused {
+                reason: wire::Refusal::Capacity,
+            });
+        }
+        let id = invocation.params["processId"]
+            .as_str()
+            .unwrap_or("")
+            .to_owned();
+        match invocation.method.as_str() {
+            "process/start" if id == "ambiguous-start" => Reply::Answer(Response::Operation {
+                outcome: Outcome::Unknown,
+            }),
+            "process/start" => completed(json!({"result": {}})),
+            "process/terminate" => {
+                terminated_cb.lock().insert(id);
+                completed(json!({"result": {}}))
+            }
+            "process/read" if id == "ambiguous-start" => completed(
+                json!({"error": {"code": -32602, "message": format!("unknown process id {id}")}}),
+            ),
+            "process/read" => {
+                let closed = terminated_cb.lock().contains(&id);
+                completed(json!({"result": {"chunks": [], "exited": closed, "closed": closed}}))
+            }
+            _ => completed(json!({"result": {}})),
+        }
+    }));
+    let l = ledger(&target.client, Some(path));
+    l.begin_turn("turn-1");
+    assert!(
+        target
+            .client
+            .relay("process/start".into(), start("still-running"))
+            .await
+            .get("result")
+            .is_some()
+    );
+    let ambig = target
+        .client
+        .relay("process/start".into(), start("ambiguous-start"))
+        .await;
+    assert_eq!(
+        ambig.pointer("/error/data/outcome"),
+        Some(&json!("unknown"))
+    );
+
+    target_down.store(true, std::sync::atomic::Ordering::SeqCst);
+    target.client.finish_turn("turn-1").unwrap().await;
+    assert_eq!(l.live().len(), 2);
+
+    target_down.store(false, std::sync::atomic::Ordering::SeqCst);
+    target.client.reconcile_fenced_processes();
+    eventually(|| !l.live().iter().any(|p| p == "still-running")).await;
+    // Wait briefly to confirm ambiguous-start is NOT erroneously retired by E1 unknown-process.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(l.live(), vec!["ambiguous-start"]);
+}

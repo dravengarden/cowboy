@@ -984,6 +984,7 @@ async fn connected(
                             for frame in execution.frames(true) {
                                 write_frame(&mut writer, execution.sending(&frame)).await?;
                             }
+                            execution.reconcile_fenced_processes();
                         }
                         send_outbox(&shared, &mut writer, &mut last_sent).await?;
                     }
