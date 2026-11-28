@@ -75,6 +75,7 @@ mod telemetry_bindings;
 pub mod transcript_anchors;
 pub mod turn_cache_facts;
 mod usage_execution;
+mod usage_ingest;
 
 use sqlite::SqliteStorage;
 
@@ -1850,15 +1851,6 @@ impl Store {
             metrics,
         });
         Ok(metrics)
-    }
-
-    pub async fn ingest_provider_usage(
-        &self,
-        machine_id: &str,
-        producer_id: &str,
-        events: &[crate::machine_protocol::ProviderUsageEvent],
-    ) -> Result<u64> {
-        dispatch_storage!(self, ingest_provider_usage(machine_id, producer_id, events))
     }
 
     pub async fn provider_usage_summary(
@@ -8226,65 +8218,6 @@ async fn load_filtered_provider_usage_coverage(
 }
 
 impl PostgresStorage {
-    /// Persist one authenticated Machine usage batch idempotently and advance
-    /// its producer watermark in the same transaction.
-    pub async fn ingest_provider_usage(
-        &self,
-        machine_id: &str,
-        producer_id: &str,
-        events: &[crate::machine_protocol::ProviderUsageEvent],
-    ) -> Result<u64> {
-        if !valid_machine_id(machine_id)
-            || producer_id.is_empty()
-            || producer_id.len() > 128
-            || events.is_empty()
-            || events.len() > 200
-        {
-            anyhow::bail!("invalid provider usage batch");
-        }
-        let mut transaction = self
-            .pool
-            .begin()
-            .await
-            .context("begin provider usage batch")?;
-        for event in events {
-            validate_provider_usage_event(producer_id, event)?;
-            insert_provider_usage_event(&mut transaction, machine_id, producer_id, event).await?;
-        }
-        let last = events.iter().map(|event| event.sequence).max().unwrap_or(0);
-        let newest = events
-            .iter()
-            .max_by_key(|event| event.occurred_at_ms)
-            .context("empty provider usage batch")?;
-        sqlx::query(
-            "INSERT INTO provider_usage_producers (machine_id, producer_id, provider, \
-             account_fingerprint, agent, last_sequence, last_occurred_at) VALUES \
-             ($1, $2, $3, $4, $5, $6, to_timestamp($7::double precision / 1000)) \
-             ON CONFLICT (machine_id, producer_id) \
-             DO UPDATE SET provider = EXCLUDED.provider, \
-             account_fingerprint = EXCLUDED.account_fingerprint, agent = EXCLUDED.agent, \
-             last_sequence = GREATEST(provider_usage_producers.last_sequence, \
-             EXCLUDED.last_sequence), last_occurred_at = GREATEST( \
-             provider_usage_producers.last_occurred_at, EXCLUDED.last_occurred_at), \
-             last_received_at = now()",
-        )
-        .bind(machine_id)
-        .bind(producer_id)
-        .bind(&newest.provider)
-        .bind(&newest.account_fingerprint)
-        .bind(&newest.agent)
-        .bind(i64::try_from(last).context("usage watermark overflow")?)
-        .bind(newest.occurred_at_ms)
-        .execute(&mut *transaction)
-        .await
-        .context("upsert provider usage producer")?;
-        transaction
-            .commit()
-            .await
-            .context("commit provider usage batch")?;
-        Ok(last)
-    }
-
     /// Aggregate gateway-measured usage separately from provider-owned account facts.
     pub async fn provider_usage_summary(
         &self,

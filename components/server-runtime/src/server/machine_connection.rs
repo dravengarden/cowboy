@@ -902,6 +902,14 @@ pub async fn handle_machine_ws(
         runtime_writer.abort();
         return;
     };
+    let (liveness, mut liveness_fenced, liveness_tasks) = liveness::spawn(
+        Arc::clone(&state),
+        store.clone(),
+        &hello.machine_id,
+        &challenge_id,
+        connection.clone(),
+        Arc::clone(&connected_runtime),
+    );
     observe_hello_capabilities(&state, &hello, &connection);
     let lanes = Arc::new(crate::machine_lanes::LaneSet::default());
     // Dropped when this connection ends, which refuses further lanes.
@@ -949,21 +957,13 @@ pub async fn handle_machine_ws(
     }
     spawn_machine_reconnect_sync(&state, &hello, &connection);
     let mut inventory = MachineInventory::from_hello(&hello, plugins_reported);
-    let (liveness, mut liveness_fenced, liveness_tasks) = liveness::spawn(
-        Arc::clone(&state),
-        store.clone(),
-        &hello.machine_id,
-        &challenge_id,
-        connection.clone(),
-        Arc::clone(&connected_runtime),
-    );
     let (usage_tx, usage_task) = spawn_usage_worker(
         Arc::clone(&state),
         store.clone(),
         hello.machine_id.clone(),
+        challenge_id.clone(),
         connection.clone(),
         liveness.clone(),
-        machine_write_tx.clone(),
     );
     let link = MachineLink {
         state: &state,

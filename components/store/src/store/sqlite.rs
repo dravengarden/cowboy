@@ -5927,9 +5927,10 @@ impl SqliteStorage {
     pub(super) async fn ingest_provider_usage(
         &self,
         machine_id: &str,
+        connection_epoch: Option<&str>,
         producer_id: &str,
         events: &[crate::machine_protocol::ProviderUsageEvent],
-    ) -> Result<u64> {
+    ) -> Result<Option<u64>> {
         if !valid_machine_id(machine_id)
             || producer_id.is_empty()
             || producer_id.len() > 128
@@ -5943,6 +5944,14 @@ impl SqliteStorage {
             .begin()
             .await
             .context("begin SQLite provider usage batch")?;
+        if let Some(epoch) = connection_epoch {
+            let current: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM machines WHERE id = ?1 AND connection_epoch = ?2 AND revoked_at_ms IS NULL)",
+            ).bind(machine_id).bind(epoch).fetch_one(&mut *transaction).await.context("check SQLite provider usage epoch")?;
+            if !current {
+                return Ok(None);
+            }
+        }
         for event in events {
             validate_provider_usage_event(producer_id, event)?;
             insert_provider_usage_event(&mut transaction, machine_id, producer_id, event).await?;
@@ -5978,7 +5987,7 @@ impl SqliteStorage {
             .commit()
             .await
             .context("commit SQLite provider usage batch")?;
-        Ok(last)
+        Ok(Some(last))
     }
 
     pub(super) async fn provider_usage_summary(

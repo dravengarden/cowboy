@@ -83,6 +83,7 @@ impl Target {
         let (relay, relay_log, relay_held) =
             (Arc::clone(&client), Arc::clone(&log), Arc::clone(&held));
         let task = tokio::spawn(async move {
+            let mut admitted_ops = std::collections::HashSet::<String>::new();
             while notified.recv().await.is_some() {
                 for frame in relay.frames(false) {
                     // Delivered to the scripted relay: one send attempt.
@@ -102,20 +103,35 @@ impl Target {
                         }
                         Command::Invoke { invocation, .. } => {
                             let id = invocation.params["processId"].as_str().unwrap_or("");
+                            let op_id = invocation.operation_id.clone();
                             relay_log.lock().push(format!("{} {id}", invocation.method));
                             match handler(invocation) {
-                                Reply::Answer(response) => answer(&relay, request, response),
-                                Reply::Hold => relay_held.lock().push(request),
+                                Reply::Answer(response) => {
+                                    if matches!(
+                                        response,
+                                        Response::Operation {
+                                            outcome: Outcome::Pending
+                                        }
+                                    ) {
+                                        admitted_ops.insert(op_id);
+                                    }
+                                    answer(&relay, request, response);
+                                }
+                                Reply::Hold => {
+                                    admitted_ops.insert(op_id);
+                                    relay_held.lock().push(request);
+                                }
                             }
                         }
                         Command::Observe { operation_id, .. } => {
                             relay_log.lock().push(format!("observe {operation_id}"));
-                            // The keeper long-polls and still reports pending.
-                            std::thread::sleep(Duration::from_millis(20));
-                            let response = Response::Operation {
-                                outcome: Outcome::Pending,
+                            let outcome = if admitted_ops.contains(operation_id) {
+                                std::thread::sleep(Duration::from_millis(20));
+                                Outcome::Pending
+                            } else {
+                                Outcome::Missing
                             };
-                            answer(&relay, request, response);
+                            answer(&relay, request, Response::Operation { outcome });
                         }
                         // Event polls stay open.
                         _ => {}
@@ -3707,5 +3723,64 @@ async fn in_flight_start_at_sigterm_cutoff_parks_once_and_failed_persist_retries
         persisted["uncertain_sequence"].as_u64(),
         Some(seq_on_fail),
         "recovered cutoff retry must durably persist the exact original sequence"
+    );
+}
+
+#[tokio::test]
+async fn reopen_preserves_cutoff_covered_sequence_without_advancing_and_late_relay_dedups() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ledger.json");
+    let target = Target::new(Arc::new(|invocation| match invocation.method.as_str() {
+        "process/start" => Reply::Hold,
+        _ => completed(json!({"result": {}})),
+    }));
+    let l = ledger(&target.client, Some(path.clone()));
+    let emitted = Arc::new(Mutex::new(Vec::<(String, u64)>::new()));
+    let emitted_cb = Arc::clone(&emitted);
+    l.set_observer(Box::new(move |method, seq| {
+        emitted_cb.lock().push((method.to_owned(), seq));
+    }));
+
+    l.begin_turn("turn-1");
+    let c = Arc::clone(&target.client);
+    let start_task =
+        tokio::spawn(async move { c.relay("process/start".into(), start("cutoff-p1")).await });
+    eventually(|| l.live().iter().any(|p| p == "cutoff-p1")).await;
+
+    // Inner SIGTERM cutoff covers cutoff-p1 and its in-flight start obligation.
+    assert!(l.mark_unresolved_effects_uncertain());
+    assert_eq!(emitted.lock().len(), 1);
+    let cutoff_seq = l.uncertain_sequence();
+    assert!(cutoff_seq > 0);
+
+    // Late unknown result for that exact in-flight start must NOT bump the sequence again.
+    let req = target.held.lock().remove(0);
+    answer(
+        &target.client,
+        req,
+        Response::Operation {
+            outcome: Outcome::Unknown,
+        },
+    );
+    let _ = start_task.await.unwrap();
+    assert_eq!(
+        emitted.lock().len(),
+        1,
+        "late relay settlement for a cutoff-covered obligation must not emit a duplicate error"
+    );
+    assert_eq!(l.uncertain_sequence(), cutoff_seq);
+
+    // Reopening the ledger after cutoff must retain the exact cutoff sequence
+    // instead of minting a fresh sequence that invalidates an owner ack.
+    drop(l);
+    let reopened = Ledger::open("session", Some(path)).unwrap();
+    assert_eq!(
+        reopened.uncertain_effect().as_deref(),
+        Some("process/terminate")
+    );
+    assert_eq!(
+        reopened.uncertain_sequence(),
+        cutoff_seq,
+        "reopening a cutoff-covered ledger must preserve the exact cutoff sequence"
     );
 }

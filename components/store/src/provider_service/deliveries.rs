@@ -20,6 +20,12 @@ pub type Recipient = (String, String);
 pub struct Delivery {
     pub generation: u64,
     pub enrollment: String,
+    /// Monotonic receipt revision incremented on every accepted delivery
+    /// (including re-applications of the same generation) so a deferred
+    /// inventory observation cannot erase a newer receipt of the same
+    /// generation.
+    #[serde(default)]
+    pub revision: u64,
 }
 
 type Acknowledgements = BTreeMap<String, BTreeMap<String, Delivery>>;
@@ -73,9 +79,10 @@ impl ProviderAuthService {
         let _serialized = self.providers.write();
         let mut deliveries = self.read_deliveries();
         let entries = deliveries.entry(provider_id.to_owned()).or_default();
+        let previous_revision = entries.get(machine_id).map_or(0, |known| known.revision);
         if entries
             .get(machine_id)
-            .is_some_and(|known| known.enrollment == enrollment && known.generation >= generation)
+            .is_some_and(|known| known.enrollment == enrollment && known.generation > generation)
         {
             return Ok(());
         }
@@ -84,6 +91,7 @@ impl ProviderAuthService {
             Delivery {
                 generation,
                 enrollment: enrollment.to_owned(),
+                revision: previous_revision.saturating_add(1),
             },
         );
         self.write_deliveries(&deliveries)
@@ -278,28 +286,32 @@ mod tests {
         service
             .record_delivery("codex", ("ovh", "enr-1"), 1)
             .unwrap();
-        let old = Delivery {
-            generation: 1,
-            enrollment: "enr-1".into(),
-        };
-        // A newer receipt advances generation to 2 before the deferred observer runs.
+        let first = service.deliveries("codex")["ovh"].clone();
+        // Re-applying and acknowledging the SAME generation advances revision.
+        service
+            .record_delivery("codex", ("ovh", "enr-1"), 1)
+            .unwrap();
+        assert!(
+            !service.forget_delivery_if("codex", "ovh", &first).unwrap(),
+            "stale observation must not erase a fresh receipt of the same generation"
+        );
+        let second = service.deliveries("codex")["ovh"].clone();
+        assert!(second.revision > first.revision);
+        // A newer generation also stays protected against the earlier snapshot.
         service
             .record_delivery("codex", ("ovh", "enr-1"), 2)
             .unwrap();
         assert!(
-            !service.forget_delivery_if("codex", "ovh", &old).unwrap(),
-            "stale expected delivery must not erase newer receipt"
+            !service.forget_delivery_if("codex", "ovh", &second).unwrap(),
+            "stale expected delivery must not erase newer generation receipt"
         );
-        assert_eq!(service.deliveries("codex")["ovh"].generation, 2);
-        let current = Delivery {
-            generation: 2,
-            enrollment: "enr-1".into(),
-        };
+        let current = service.deliveries("codex")["ovh"].clone();
+        assert_eq!(current.generation, 2);
         assert!(
             service
                 .forget_delivery_if("codex", "ovh", &current)
                 .unwrap(),
-            "exact matching delivery must be forgotten"
+            "exact matching delivery (generation, enrollment, revision) must be forgotten"
         );
         assert!(!service.deliveries("codex").contains_key("ovh"));
     }

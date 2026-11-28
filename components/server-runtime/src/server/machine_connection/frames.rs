@@ -264,19 +264,38 @@ impl MachineLink<'_> {
 
     fn record_remote_event(&self, event: MachineEvent) {
         self.fail_signed_out_login(&event);
-        if matches!(event, MachineEvent::AdapterResponse { accepted: true, .. })
+        if let MachineEvent::AdapterResponse {
+            ref request_id,
+            accepted: true,
+            ..
+        } = event
             && let Some(target_seq) = self.liveness.pending_inventory_seq()
+            && let Some(mut waiter) = self
+                .state
+                .machine_control
+                .take_deferred_inventory_waiter(self.connection, request_id)
         {
+            let MachineEvent::AdapterResponse {
+                accepted,
+                payload,
+                detail,
+                refusal,
+                ..
+            } = event
+            else {
+                unreachable!()
+            };
             let wait_state = Arc::clone(self.state);
             let wait_connection = (*self.connection).clone();
             let wait_liveness = (*self.liveness).clone();
             tokio::spawn(async move {
-                if wait_liveness.wait_inventory_committed(target_seq).await
-                    && wait_state.machine_control.is_current(&wait_connection)
-                {
-                    wait_state
-                        .machine_control
-                        .record_remote(&wait_connection, event);
+                tokio::select! {
+                    () = waiter.closed() => {}
+                    committed = wait_liveness.wait_inventory_committed(target_seq) => {
+                        if committed && wait_state.machine_control.is_current(&wait_connection) {
+                            waiter.complete_adapter(accepted, payload, detail, refusal);
+                        }
+                    }
                 }
             });
         } else {

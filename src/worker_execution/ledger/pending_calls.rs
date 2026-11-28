@@ -38,6 +38,7 @@ impl Ledger {
         let mut state = self.state.lock();
         let sentinel = format!("{PENDING_CALL_PREFIX}{call_id}");
         state.reported_cutoff_sentinels.remove(&sentinel);
+        state.record.covered_processes.remove(&sentinel);
         if !state.record.active_processes.remove(&sentinel) {
             return true;
         }
@@ -76,11 +77,26 @@ impl Ledger {
             return;
         }
         let mut state = self.state.lock();
+        let mut any_unreported = false;
         for call_id in call_ids {
-            state
-                .record
-                .active_processes
-                .remove(&format!("{PENDING_CALL_PREFIX}{call_id}"));
+            let sentinel = format!("{PENDING_CALL_PREFIX}{call_id}");
+            let already_covered = state.reported_cutoff_sentinels.remove(&sentinel)
+                || state.record.covered_processes.remove(&sentinel);
+            let existed = state.record.active_processes.remove(&sentinel);
+            if !already_covered && existed {
+                any_unreported = true;
+            }
+        }
+        if !any_unreported {
+            if state.uncertain_persist_pending {
+                if let Err(error) = self.persist(&state.record) {
+                    tracing::warn!(%error, "execution ledger persistence retry failed");
+                    state.unwritable = true;
+                } else {
+                    state.uncertain_persist_pending = false;
+                }
+            }
+            return;
         }
         state.uncertain_reports_in_flight += 1;
         let sequence = self.record_uncertain_locked(&mut state, "tools/call");

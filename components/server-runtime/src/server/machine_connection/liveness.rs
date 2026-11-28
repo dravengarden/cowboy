@@ -512,58 +512,80 @@ async fn run_revocation_watchdog(
     last_confirmed_at: Arc<Mutex<Instant>>,
     fence: Arc<FenceTrigger>,
 ) {
-    let mut tick = tokio::time::interval(timing.revocation_interval);
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    tick.tick().await;
+    let mut next_poll_at = Instant::now() + timing.revocation_interval;
     loop {
-        tick.tick().await;
-        let elapsed = last_confirmed_at.lock().elapsed();
-        let Some(remaining) = timing.fence_window.checked_sub(elapsed) else {
+        let deadline = *last_confirmed_at.lock() + timing.fence_window;
+        let now = Instant::now();
+        if now >= deadline {
             tracing::warn!(
                 machine = %machine_id,
-                elapsed_ms = elapsed.as_millis(),
-                "Machine revocation window expired; fencing connection"
+                window_ms = timing.fence_window.as_millis(),
+                "Machine revocation fencing deadline reached; fencing connection"
             );
             fence.trigger(backend.as_ref());
             return;
-        };
-        if elapsed < timing.revocation_interval {
+        }
+        let wake_at = next_poll_at.min(deadline);
+        if wake_at > now {
+            tokio::time::sleep_until(tokio::time::Instant::from_std(wake_at)).await;
+        }
+        let deadline = *last_confirmed_at.lock() + timing.fence_window;
+        let now = Instant::now();
+        if now >= deadline {
+            tracing::warn!(
+                machine = %machine_id,
+                window_ms = timing.fence_window.as_millis(),
+                "Machine revocation fencing deadline reached; fencing connection"
+            );
+            fence.trigger(backend.as_ref());
+            return;
+        }
+        if now < next_poll_at {
             continue;
         }
-        match tokio::time::timeout(
-            remaining,
+        match tokio::time::timeout_at(
+            tokio::time::Instant::from_std(deadline),
             backend.connection_is_current(&machine_id, &challenge_id),
         )
         .await
         {
             Ok(Ok(true)) => {
-                *last_confirmed_at.lock() = Instant::now();
+                let confirmed = Instant::now();
+                *last_confirmed_at.lock() = confirmed;
+                next_poll_at = confirmed + timing.revocation_interval;
             }
             Ok(Ok(false)) => {
                 fence.trigger(backend.as_ref());
                 return;
             }
             Ok(Err(error)) => {
-                let elapsed = last_confirmed_at.lock().elapsed();
+                let latest_deadline = *last_confirmed_at.lock() + timing.fence_window;
+                let now = Instant::now();
                 tracing::warn!(
                     %error,
                     machine = %machine_id,
-                    elapsed_ms = elapsed.as_millis(),
+                    elapsed_ms = last_confirmed_at.lock().elapsed().as_millis(),
                     "checking Machine revocation failed"
                 );
-                if elapsed >= timing.fence_window {
+                if now >= latest_deadline {
                     fence.trigger(backend.as_ref());
                     return;
                 }
+                next_poll_at = now + timing.revocation_interval;
             }
             Err(_) => {
-                tracing::warn!(
-                    machine = %machine_id,
-                    window_ms = timing.fence_window.as_millis(),
-                    "Machine revocation check stalled past fencing window; fencing connection"
-                );
-                fence.trigger(backend.as_ref());
-                return;
+                let latest_deadline = *last_confirmed_at.lock() + timing.fence_window;
+                let now = Instant::now();
+                if now >= latest_deadline {
+                    tracing::warn!(
+                        machine = %machine_id,
+                        window_ms = timing.fence_window.as_millis(),
+                        "Machine revocation check stalled past fencing window; fencing connection"
+                    );
+                    fence.trigger(backend.as_ref());
+                    return;
+                }
+                next_poll_at = now + timing.revocation_interval;
             }
         }
     }
@@ -666,6 +688,7 @@ mod tests {
         let delivery = Delivery {
             generation: 1,
             enrollment: "enr-1".into(),
+            revision: 1,
         };
         let seq1 = handle.queue_inventory(
             serde_json::json!({"v": 1}),
@@ -777,6 +800,34 @@ mod tests {
             .expect("hung DB query must still fence at monotonic deadline")
             .expect("fenced signal sent");
         assert!(backend.fenced_count.load(Ordering::Acquire));
+        tasks.abort();
+    }
+
+    #[tokio::test]
+    async fn stalled_poll_does_not_falsely_fence_after_write_refreshes_confirmation() {
+        let backend = StubBackend::new();
+        backend.hang_current.store(true, Ordering::Release);
+        let timing = LivenessTiming {
+            flush_interval: Duration::from_millis(15),
+            revocation_interval: Duration::from_millis(15),
+            retry_delay: Duration::from_millis(15),
+            fence_window: Duration::from_millis(80),
+        };
+        let (handle, mut fenced_rx, tasks) = spawn_with_backend(
+            Arc::clone(&backend) as Arc<dyn LivenessBackend>,
+            "ovh".into(),
+            "epoch-healthy".into(),
+            timing,
+        );
+        for v in 1..=4 {
+            tokio::time::sleep(Duration::from_millis(35)).await;
+            let seq = handle.queue_inventory(serde_json::json!({"v": v}), None);
+            assert!(handle.wait_inventory_committed(seq).await);
+        }
+        assert!(
+            fenced_rx.try_recv().is_err() && !backend.fenced_count.load(Ordering::Acquire),
+            "successful liveness writes must refresh the deadline and prevent false fencing on a slow poll"
+        );
         tasks.abort();
     }
 }

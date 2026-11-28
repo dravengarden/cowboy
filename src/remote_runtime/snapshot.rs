@@ -726,16 +726,7 @@ pub(super) fn capture_departing_cleanup_for_command(
             command_id,
             ..
         } => (session_id.as_str(), command_id.as_str(), None, false),
-        CoreCommand::RecoverExecutionSession {
-            session,
-            command_id,
-            ..
-        } => (
-            session.session_id.as_str(),
-            command_id.as_str(),
-            None,
-            false,
-        ),
+
         _ => return,
     };
     let captured = {
@@ -1949,6 +1940,7 @@ mod crashed_drain_tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines)]
     async fn departing_cleanup_allows_cleanup_only_after_graceful_exited_until_command_ack() {
         let hub = crate::core::Hub::new();
         let session_id = "s-departing-cleanup";
@@ -2014,6 +2006,7 @@ mod crashed_drain_tests {
             .expect("queued HibernateSession");
 
         // Graceful Stop publishes ACP's Exited status before worker settlement finishes.
+        let live_launch = live.launch.clone().unwrap();
         let mut exited = live;
         exited.state = WorkerState::Exited;
         rt.shared.workers.lock().insert(session_id.into(), exited);
@@ -2051,6 +2044,15 @@ mod crashed_drain_tests {
         assert!(
             !execution_owner_matches(&rt.shared, &make_req("ep-other", "process/terminate")),
             "wrong epoch must be refused"
+        );
+
+        // Once hibernation has been attempted on the wire, an EnsureSession must
+        // keep both the pending hibernation and its departing cleanup grant.
+        rt.shared.attempted_sends.lock().insert(cmd_id.clone());
+        rt.ensure(live_launch);
+        assert!(
+            execution_owner_matches(&rt.shared, &make_req("ep-dep", "process/terminate")),
+            "EnsureSession must not revoke departing cleanup for an already-attempted hibernation"
         );
 
         // Once broker confirms departure via CommandAck, cleanup authority is revoked.

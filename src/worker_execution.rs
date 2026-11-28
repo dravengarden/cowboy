@@ -4,6 +4,7 @@
 //! model tools.
 
 mod extension_broker;
+mod invoke;
 mod ledger;
 mod memory_bridge;
 mod post_edit;
@@ -237,26 +238,19 @@ impl Client {
         self.call_queued(command).await?
     }
 
-    /// Returns true when the transport queue has room for a background
-    /// reconciliation call while leaving at least `reserve` slots open for
-    /// foreground turn calls.
-    pub(super) fn has_background_capacity(&self, reserve: usize) -> bool {
-        let mut pending = self.pending.lock();
-        pending.retain(|_, pending| !pending.sender.is_closed());
-        pending.len().saturating_add(reserve) < MAX_PENDING - 1
-    }
-
     /// The outer error means the request was never queued for sending.
     async fn call_queued(&self, command: Command) -> Result<Result<Response>> {
         Ok(self
-            .call_counted(command)
+            .call_counted_with_reserve(command, 0)
             .await?
             .map(|(response, _)| response))
     }
 
-    /// `call_queued`, with how often the request was sent before its
-    /// response arrived.
-    async fn call_counted(&self, command: Command) -> Result<Result<(Response, u32)>> {
+    pub(self) async fn call_counted_with_reserve(
+        &self,
+        command: Command,
+        foreground_reserve: usize,
+    ) -> Result<Result<(Response, u32)>> {
         let started = Instant::now();
         let operation = match &command {
             Command::Invoke { invocation, .. } => Some(invocation.operation_id.clone()),
@@ -286,9 +280,15 @@ impl Client {
             let mut pending = self.pending.lock();
             pending.retain(|_, pending| !pending.sender.is_closed());
             let (count_limit, byte_limit) = if invocation {
-                (MAX_PENDING - 1, MAX_PENDING_BYTES - CONTROL_RESERVE_BYTES)
+                (
+                    (MAX_PENDING - 1).saturating_sub(foreground_reserve),
+                    MAX_PENDING_BYTES - CONTROL_RESERVE_BYTES,
+                )
             } else {
-                (MAX_PENDING, MAX_PENDING_BYTES)
+                (
+                    MAX_PENDING.saturating_sub(foreground_reserve),
+                    MAX_PENDING_BYTES,
+                )
             };
             ensure!(
                 pending.len() < count_limit
@@ -412,100 +412,11 @@ impl Client {
         Ok(round)
     }
 
-    pub async fn invoke(&self, method: String, params: Value) -> Result<Value> {
-        self.invoke_classified(method, params).await.map_err(|_| {
-            anyhow::anyhow!(
-                "execution operation refused or its final result is unknown; do not replay"
-            )
-        })
-    }
-
-    /// Run a bounded invocation whose pending transport slot is released
-    /// immediately via `PendingSlotGuard` if `timeout` expires.
-    pub(super) async fn invoke_bounded(
-        &self,
-        method: String,
-        params: Value,
-        timeout: Duration,
-    ) -> Result<Value> {
-        tokio::time::timeout(timeout, self.invoke(method, params))
-            .await
-            .map_err(|_| anyhow::anyhow!("bounded execution invocation timed out"))?
-    }
-
-    /// One invocation; its error says whether the target may have admitted
-    /// the effect (`true`: lost reply or unknown outcome) or certainly did
-    /// not (`false`: refused before admission, or never sent).
-    async fn invoke_classified(&self, method: String, params: Value) -> Result<Value, bool> {
-        let started = std::time::Instant::now();
-        let invocation = Invocation {
-            // The suffix asks the keeper for the backend's own duration.
-            operation_id: new_operation_id(),
-            method,
-            params,
-        };
-        let method = invocation.method.clone();
-        if !invocation.validate() {
-            return Err(false);
-        }
-        let operation_id = invocation.operation_id.clone();
-        let mut command = Command::Invoke {
-            invocation,
-            wait_ms: wire::MAX_WAIT_MS,
-        };
-        let mut admitted = false;
-        loop {
-            // A request the transport refused to queue was never sent; any
-            // later loss may follow admission.
-            let queued = self.call_counted(command).await;
-            let response = match queued {
-                Ok(Ok((response, sends))) => {
-                    // Sent more than once: an earlier send's reply was lost
-                    // after the keeper may have admitted it, so a refusal of
-                    // a later send proves nothing about the effect (F7).
-                    admitted |= sends > 1;
-                    response
-                }
-                Ok(Err(_)) => return Err(true),
-                Err(_) => return Err(admitted),
-            };
-            match response {
-                Response::Operation {
-                    outcome: Outcome::Completed { mut reply },
-                } => {
-                    self.observe_tool_call(&method, &operation_id, started, &mut reply);
-                    return Ok(reply);
-                }
-                Response::Operation {
-                    outcome: Outcome::Pending,
-                } => {
-                    admitted = true;
-                    command = Command::Observe {
-                        operation_id: operation_id.clone(),
-                        wait_ms: wire::MAX_WAIT_MS,
-                    };
-                }
-                // The Machine resends a request itself when a bulk lane
-                // fails, below this count: a refusal of an effectful request
-                // may answer such a resend while an earlier send was admitted.
-                // Fail closed: any refusal of an effectful request may answer
-                // a copy the worker cannot see (a Machine resend) while
-                // another copy was admitted.
-                Response::Refused { .. } => {
-                    return Err(admitted || ledger::effectful(&method));
-                }
-                _ => return Err(true),
-            }
-        }
-    }
-}
-
-impl Client {
     /// One tool call's Cowboy overhead: its whole duration less the time the
     /// backend spent on it, which includes the command itself and any wait
     /// the caller requested (a long-polled read). Removes the keeper's
     /// duration member, so clients see the backend's reply unchanged.
-    fn observe_tool_call(
+    pub(self) fn observe_tool_call(
         &self,
         method: &str,
         operation: &str,

@@ -839,11 +839,13 @@ impl RemoteRuntime {
                 .clone_from(&self.shared.desired_generation);
         }
         let session_id = session.session_id.clone();
-        self.shared
-            .pending
-            .lock()
-            .cancel_pending_hibernation(&session_id);
-        snapshot::clear_departing_cleanup_if_hibernating(&self.shared, &session_id);
+        if self.shared.pending.lock().cancel_unsent_hibernation(
+            &session_id,
+            &self.shared.sent.lock(),
+            &self.shared.attempted_sends.lock(),
+        ) {
+            snapshot::clear_departing_cleanup_if_hibernating(&self.shared, &session_id);
+        }
         snapshot::discard_pending_crashed_drain(&self.shared, &session_id, false);
         let key = format!("ensure:{session_id}");
         if !self.has_worker(&session_id) {
@@ -1381,11 +1383,13 @@ impl RemoteRuntime {
                 .clone_from(&self.shared.desired_generation);
         }
         let session_id = session.session_id.clone();
-        self.shared
-            .pending
-            .lock()
-            .cancel_pending_hibernation(&session_id);
-        snapshot::clear_departing_cleanup_if_hibernating(&self.shared, &session_id);
+        if self.shared.pending.lock().cancel_unsent_hibernation(
+            &session_id,
+            &self.shared.sent.lock(),
+            &self.shared.attempted_sends.lock(),
+        ) {
+            snapshot::clear_departing_cleanup_if_hibernating(&self.shared, &session_id);
+        }
         snapshot::discard_pending_crashed_drain(&self.shared, &session_id, false);
         let same_provider_release =
             self.shared

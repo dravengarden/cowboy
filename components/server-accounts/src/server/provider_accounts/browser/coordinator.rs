@@ -257,7 +257,12 @@ impl Coordinator {
                 capabilities.insert(machine_id.to_owned(), (connection.clone(), capability));
             }
             None => {
-                capabilities.remove(machine_id);
+                if capabilities
+                    .get(machine_id)
+                    .is_some_and(|(stored, _)| stored.same(connection))
+                {
+                    capabilities.remove(machine_id);
+                }
             }
         }
     }

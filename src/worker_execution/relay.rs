@@ -65,7 +65,14 @@ impl Done {
 fn handle_undelivered(client: &Client, done: &Done) {
     match &done.ack {
         AckState::None => {
-            client.undelivered(&done.method, done.carries_result, &done.reply);
+            client.undelivered_obligation(
+                done._ledger_guard
+                    .as_ref()
+                    .and_then(super::ledger::SettlementGuard::obligation_id),
+                &done.method,
+                done.carries_result,
+                &done.reply,
+            );
         }
         AckState::Pending(call_id) => {
             if let Some(broker) = client.extensions.get() {

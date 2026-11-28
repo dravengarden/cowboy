@@ -116,10 +116,30 @@ impl PendingCommands {
         })
     }
 
-    pub(in crate::remote_runtime) fn cancel_pending_hibernation(&mut self, session_id: &str) {
-        self.retain(|_, command| {
-            !matches!(command, CoreCommand::HibernateSession { session_id: pending, .. } if pending == session_id)
+    /// Withdraw any pending `HibernateSession` for `session_id` whose send has
+    /// never been attempted. Already-attempted hibernations stay tracked so the
+    /// broker's active stop keeps its `CommandAck` correlation and departing
+    /// cleanup grant.
+    pub(in crate::remote_runtime) fn cancel_unsent_hibernation(
+        &mut self,
+        session_id: &str,
+        sent: &std::collections::HashSet<String>,
+        attempted: &std::collections::HashSet<String>,
+    ) -> bool {
+        let mut withdrawn = false;
+        self.retain(|key, command| {
+            let is_hib = matches!(
+                command,
+                CoreCommand::HibernateSession { session_id: pending, .. } if pending == session_id
+            );
+            if is_hib && !sent.contains(key) && !attempted.contains(key) {
+                withdrawn = true;
+                false
+            } else {
+                true
+            }
         });
+        withdrawn
     }
 
     #[cfg(any(test, feature = "test-support"))]

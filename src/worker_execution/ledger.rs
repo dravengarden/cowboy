@@ -153,6 +153,12 @@ struct Record {
     /// stopped/crashed (SIGTERM/SIGKILL) before confirming termination.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     active_processes: BTreeSet<String>,
+    /// Entries in `active_processes` already covered by `uncertain_sequence`
+    /// during graceful teardown/cutoff so reopening the ledger does not mint a
+    /// duplicate sequence for the same obligation while still catching any
+    /// unreported obligation from an abrupt crash.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    covered_processes: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -171,6 +177,10 @@ struct TrackedProcess {
     /// Obligation ID of this process's in-flight `process/start` admission,
     /// cleared once the start settles.
     start_obligation_id: Option<u64>,
+    /// Stable `(operation_id, dispatched)` for `process/terminate` so a joined
+    /// or retried cleanup observes the same remote operation instead of issuing
+    /// a duplicate termination under a fresh operation ID.
+    terminate_op: Option<(String, bool)>,
 }
 
 #[derive(Default)]
@@ -217,7 +227,7 @@ struct State {
     uncertain_reports_fenced: bool,
     /// Single in-flight cleanup task per `(process, generation)` shared by
     /// background reconciliation and foreground teardown.
-    active_terminations: HashMap<(String, u64), watch::Receiver<bool>>,
+    active_terminations: HashMap<(String, u64), reconcile::ActiveCleanup>,
     /// Monotonic counter for admitted obligation IDs.
     next_obligation_id: u64,
     /// Active admitted obligations (mutations, starts, result relays, calls).
@@ -260,6 +270,8 @@ pub struct Ledger {
     observer: OnceLock<Observer>,
     settlement: OnceLock<watch::Receiver<bool>>,
     reconcile_semaphore: Arc<tokio::sync::Semaphore>,
+    reconcile_running: std::sync::atomic::AtomicBool,
+    reconcile_rescan: std::sync::atomic::AtomicBool,
 }
 
 impl std::fmt::Debug for Ledger {
@@ -283,6 +295,12 @@ pub(super) struct SettlementGuard {
     admitted: Option<Admitted>,
     start: Option<String>,
     is_call: bool,
+}
+
+impl SettlementGuard {
+    pub(super) fn obligation_id(&self) -> Option<u64> {
+        self.admitted.as_ref().map(|admitted| admitted.id)
+    }
 }
 
 impl Drop for SettlementGuard {
@@ -313,24 +331,33 @@ impl Ledger {
         record.schema = SCHEMA;
         session_id.clone_into(&mut record.session_id);
         let mut unwritable = false;
-        if !record.active_processes.is_empty() {
-            let has_process = record
+        let mut uncertain_persist_pending = false;
+        if !record.active_processes.is_empty() || !record.covered_processes.is_empty() {
+            let uncovered: Vec<String> = record
                 .active_processes
-                .iter()
-                .any(|entry| !entry.starts_with(PENDING_CALL_PREFIX));
-            let method = if has_process {
-                "process/terminate"
-            } else {
-                "tools/call"
-            };
+                .difference(&record.covered_processes)
+                .cloned()
+                .collect();
             record.active_processes.clear();
-            record.uncertain_effect = Some(method.to_owned());
-            record.uncertain_sequence = next_sequence(record.uncertain_sequence);
+            record.covered_processes.clear();
+            if !uncovered.is_empty() {
+                let has_process = uncovered
+                    .iter()
+                    .any(|entry| !entry.starts_with(PENDING_CALL_PREFIX));
+                let method = if has_process {
+                    "process/terminate"
+                } else {
+                    "tools/call"
+                };
+                record.uncertain_effect = Some(method.to_owned());
+                record.uncertain_sequence = next_sequence(record.uncertain_sequence);
+            }
             if let Some(ledger_path) = &path
                 && let Err(error) = write_record(ledger_path, &record)
             {
                 tracing::warn!(%error, "execution ledger reopen recovery write failed");
                 unwritable = true;
+                uncertain_persist_pending = !uncovered.is_empty();
             }
         }
         Ok(Arc::new(Self {
@@ -339,6 +366,7 @@ impl Ledger {
                 record,
                 readiness: true,
                 unwritable,
+                uncertain_persist_pending,
                 ..State::default()
             }),
             changed: watch::Sender::new(0),
@@ -348,6 +376,8 @@ impl Ledger {
             reconcile_semaphore: Arc::new(tokio::sync::Semaphore::new(
                 reconcile::RECONCILE_MAX_CONCURRENCY,
             )),
+            reconcile_running: std::sync::atomic::AtomicBool::new(false),
+            reconcile_rescan: std::sync::atomic::AtomicBool::new(false),
         }))
     }
 
@@ -395,6 +425,7 @@ impl Ledger {
                 leader_exited: false,
                 termination_uncertain: false,
                 start_obligation_id: None,
+                terminate_op: None,
             },
         );
         // Starting until the target answers, so teardown waits for it.
@@ -668,6 +699,7 @@ impl Ledger {
                 leader_exited: false,
                 termination_uncertain: false,
                 start_obligation_id: Some(id),
+                terminate_op: None,
             },
         );
         state.starting.insert(process);
@@ -808,6 +840,7 @@ impl Ledger {
         let removed_live = state.processes.remove(process).is_some();
         state.starting.remove(process);
         let removed_durable = state.record.active_processes.remove(process);
+        state.record.covered_processes.remove(process);
         state.reported_cutoff_sentinels.remove(process);
         if removed_durable && let Err(error) = self.persist(&state.record) {
             tracing::warn!(%error, "execution ledger process close write failed");
@@ -819,109 +852,7 @@ impl Ledger {
         }
     }
 
-    /// Atomically check under the ledger lock whether `(process, generation)` is still
-    /// tracked and not yet marked uncertain before recording termination uncertainty.
-    pub(super) fn mark_termination_uncertain_if_tracked(
-        &self,
-        process: &str,
-        generation: u64,
-    ) -> bool {
-        let mut state = self.state.lock();
-        let start_ob = {
-            let Some(entry) = state
-                .processes
-                .get_mut(process)
-                .filter(|entry| entry.generation == generation)
-            else {
-                return false;
-            };
-            if entry.termination_uncertain {
-                return false;
-            }
-            entry.termination_uncertain = true;
-            entry.start_obligation_id
-        };
-        if let Some(ob_id) = start_ob {
-            state.reported_cutoff_obligations.insert(ob_id);
-        }
-        state.reported_cutoff_sentinels.insert(process.to_owned());
-        let sequence = self.record_uncertain_locked(&mut state, "process/terminate");
-        drop(state);
-        if let Some(observer) = self.observer.get() {
-            observer("process/terminate", sequence);
-        }
-        true
-    }
-
-    /// Durably park the session if ANY unreported unclosed turn process tree,
-    /// in-flight start, admitted mutation, or open extension call remains when a
-    /// SIGTERM cutoff forces exit before `settle_all` completes. Also retries
-    /// persisting an earlier unpersisted uncertainty sequence if storage recovered,
-    /// without advancing `uncertain_sequence` or emitting a duplicate error.
-    pub fn mark_unresolved_effects_uncertain(&self) -> bool {
-        let mut state = self.state.lock();
-        let has_processes = state.processes.iter().any(|(process, entry)| {
-            !state.servers.contains(process) && !entry.termination_uncertain
-        }) || state.record.active_processes.iter().any(|entry| {
-            !entry.starts_with(PENDING_CALL_PREFIX)
-                && !state.reported_cutoff_sentinels.contains(entry)
-                && !state
-                    .processes
-                    .get(entry)
-                    .is_some_and(|tracked| tracked.termination_uncertain)
-        }) || state.starting.iter().any(|process| {
-            !state.servers.contains(process)
-                && !state
-                    .processes
-                    .get(process)
-                    .is_some_and(|tracked| tracked.termination_uncertain)
-        });
-        let has_pending_calls = state.record.active_processes.iter().any(|entry| {
-            entry.starts_with(PENDING_CALL_PREFIX)
-                && !state.reported_cutoff_sentinels.contains(entry)
-        });
-        let has_unreported_obligations = state
-            .active_obligations
-            .iter()
-            .any(|id| !state.reported_cutoff_obligations.contains(id));
-        let has_effects = has_unreported_obligations || has_pending_calls;
-        if !has_processes && !has_effects {
-            if state.uncertain_persist_pending {
-                if let Err(error) = self.persist(&state.record) {
-                    tracing::warn!(%error, "execution ledger cutoff persistence retry failed");
-                    state.unwritable = true;
-                } else {
-                    state.uncertain_persist_pending = false;
-                }
-            }
-            return false;
-        }
-        let method = if has_processes {
-            "process/terminate"
-        } else if has_pending_calls || state.calls > 0 {
-            "tools/call"
-        } else {
-            "request"
-        };
-        let servers = state.servers.clone();
-        for (process, entry) in &mut state.processes {
-            if !servers.contains(process) {
-                entry.termination_uncertain = true;
-            }
-        }
-        let active_obs: Vec<u64> = state.active_obligations.iter().copied().collect();
-        state.reported_cutoff_obligations.extend(active_obs);
-        let active_sentinels: Vec<String> = state.record.active_processes.iter().cloned().collect();
-        state.reported_cutoff_sentinels.extend(active_sentinels);
-        let sequence = self.record_uncertain_locked(&mut state, method);
-        drop(state);
-        if let Some(observer) = self.observer.get() {
-            observer(method, sequence);
-        }
-        true
-    }
-
-    fn record_uncertain_locked(&self, state: &mut State, method: &str) -> u64 {
+    pub(self) fn record_uncertain_locked(&self, state: &mut State, method: &str) -> u64 {
         state.record.uncertain_effect = Some(method.to_owned());
         state.record.uncertain_sequence = next_sequence(state.record.uncertain_sequence);
         let sequence = state.record.uncertain_sequence;
@@ -1039,7 +970,7 @@ impl Ledger {
         }
     }
 
-    fn persist(&self, record: &Record) -> Result<()> {
+    pub(self) fn persist(&self, record: &Record) -> Result<()> {
         let Some(path) = &self.path else {
             return Ok(());
         };
@@ -1281,7 +1212,8 @@ impl Client {
                     refused("Execution unavailable; the request was not sent")
                 } else {
                     if effectful(&method) || result_carrying {
-                        ledger.mark_uncertain(&method);
+                        let ob_id = guard.as_ref().and_then(SettlementGuard::obligation_id);
+                        ledger.mark_obligation_uncertain(ob_id, &method);
                     }
                     unavailable()
                 }
@@ -1306,12 +1238,23 @@ impl Client {
     /// result-carrying request ([`Self::carries_result`]), the target
     /// answered (or whose outcome is already unknown) then has an effect
     /// the agent never learned: the session's effect is uncertain.
+    #[cfg(test)]
     pub(super) fn undelivered(&self, method: &str, carries_result: bool, reply: &Value) {
+        self.undelivered_obligation(None, method, carries_result, reply);
+    }
+
+    pub(super) fn undelivered_obligation(
+        &self,
+        obligation_id: Option<u64>,
+        method: &str,
+        carries_result: bool,
+        reply: &Value,
+    ) {
         let Some(ledger) = self.ledger() else {
             return;
         };
         for effect in unread_effects(method, carries_result, reply) {
-            ledger.mark_uncertain(effect);
+            ledger.mark_obligation_uncertain(obligation_id, effect);
         }
     }
 

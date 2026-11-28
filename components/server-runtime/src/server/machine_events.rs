@@ -21,9 +21,9 @@ pub fn spawn_usage_worker(
     state: Arc<AppState>,
     store: Store,
     machine_id: String,
+    connection_epoch: String,
     connection: crate::machine_control::ConnectionToken,
     liveness: machine_connection::MachineLivenessHandle,
-    machine_write_tx: mpsc::UnboundedSender<Message>,
 ) -> (mpsc::Sender<UsageBatchJob>, tokio::task::JoinHandle<()>) {
     let (tx, mut rx) = mpsc::channel::<UsageBatchJob>(USAGE_BATCH_QUEUE_CAPACITY);
     let task = tokio::spawn(async move {
@@ -36,9 +36,9 @@ pub fn spawn_usage_worker(
                 &state,
                 &store,
                 &machine_id,
+                &connection_epoch,
                 &connection,
                 &liveness,
-                &machine_write_tx,
                 &job.current_providers,
                 &mut declined_usage_batch,
                 job.producer_id,
@@ -63,9 +63,9 @@ pub async fn ingest_machine_usage_batch(
     state: &Arc<AppState>,
     store: &Store,
     machine_id: &str,
+    connection_epoch: &str,
     connection: &crate::machine_control::ConnectionToken,
     liveness: &machine_connection::MachineLivenessHandle,
-    machine_write_tx: &mpsc::UnboundedSender<Message>,
     current_providers: &[crate::machine_protocol::PluginInventory],
     declined_usage_batch: &mut Option<(String, u64)>,
     producer_id: String,
@@ -106,31 +106,31 @@ pub async fn ingest_machine_usage_batch(
         Some("invalid provider usage sequence envelope".to_owned())
     } else {
         match store
-            .ingest_provider_usage(machine_id, &producer_id, &events)
+            .ingest_provider_usage_for_epoch(machine_id, connection_epoch, &producer_id, &events)
             .await
         {
-            Ok(acknowledged) => {
-                if !state.machine_control.is_current(connection) {
-                    return Err(anyhow::anyhow!(
-                        "Machine connection superseded before acknowledging provider usage"
+            Ok(Some(acknowledged)) => {
+                let ack = crate::machine_protocol::MachineCommand::ProviderUsageAck {
+                    producer_id: producer_id.clone(),
+                    sequence: acknowledged,
+                };
+                if state
+                    .machine_control
+                    .send_command_if_current(connection, ack)
+                {
+                    liveness.touch();
+                    result = Ok(());
+                } else {
+                    result = Err(anyhow::anyhow!(
+                        "Machine connection retired before acknowledging provider usage"
                     ));
                 }
-                let ack = crate::machine_protocol::MachineFrame::Command {
-                    command: crate::machine_protocol::MachineCommand::ProviderUsageAck {
-                        producer_id: producer_id.clone(),
-                        sequence: acknowledged,
-                    },
-                };
-                result = match queue_machine_json(machine_write_tx, &ack) {
-                    Ok(()) => {
-                        liveness.touch();
-                        Ok(())
-                    }
-                    Err(()) => Err(anyhow::anyhow!(
-                        "Machine disconnected while acknowledging provider usage"
-                    )),
-                };
                 None
+            }
+            Ok(None) => {
+                return Err(anyhow::anyhow!(
+                    "Machine epoch superseded or revoked during provider usage ingestion"
+                ));
             }
             Err(error) => Some(format!("{error:#}")),
         }

@@ -70,7 +70,9 @@ const MAX_PENDING: usize = 4096;
 const MAX_PENDING_PER_MACHINE: usize = 256;
 
 mod connection_token;
+mod deferred_waiter;
 pub use connection_token::ConnectionToken;
+pub use deferred_waiter::DeferredAdapterWaiter;
 
 /// Core-originated login projection, never a remote RPC response or inventory.
 pub struct ServiceLoginNotice {
@@ -180,6 +182,7 @@ pub struct PendingResponse {
     kind: ReplyKind,
     ticket: Arc<()>,
     sender: oneshot::Sender<Reply>,
+    requires_inventory_barrier: bool,
 }
 
 pub struct PendingRequestGuard<'a> {
@@ -815,6 +818,7 @@ impl MachineControl {
         let outgoing = connection.tx.clone();
         let ticket = Arc::new(());
         let (sender, receiver) = oneshot::channel();
+        let requires_inventory_barrier = deferred_waiter::requires_inventory_barrier(&command);
         live.pending.insert(
             request_id.to_owned(),
             PendingResponse {
@@ -822,6 +826,7 @@ impl MachineControl {
                 kind,
                 ticket: Arc::clone(&ticket),
                 sender,
+                requires_inventory_barrier,
             },
         );
         // Registration, binding validation and enqueue are atomic with replace/revoke.

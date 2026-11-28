@@ -1,0 +1,120 @@
+//! Transactional Provider usage batch ingestion with optional durable Machine
+//! connection-epoch verification.
+
+use anyhow::{Context, Result};
+
+use super::{
+    PostgresStorage, Store, insert_provider_usage_event, valid_machine_id,
+    validate_provider_usage_event,
+};
+
+impl Store {
+    pub async fn ingest_provider_usage(
+        &self,
+        machine_id: &str,
+        producer_id: &str,
+        events: &[crate::machine_protocol::ProviderUsageEvent],
+    ) -> Result<u64> {
+        match &self.backend {
+            super::StorageBackend::Postgres(storage) => {
+                storage
+                    .ingest_provider_usage(machine_id, None, producer_id, events)
+                    .await
+            }
+            super::StorageBackend::Sqlite(storage) => {
+                storage
+                    .ingest_provider_usage(machine_id, None, producer_id, events)
+                    .await
+            }
+        }?
+        .context("provider usage ingestion unexpectedly skipped")
+    }
+
+    /// Ingest a Provider usage batch only if `(machine_id, connection_epoch)`
+    /// is still current and unrevoked inside the same database transaction.
+    /// Returns `Ok(None)` without committing when the epoch is stale/revoked.
+    pub async fn ingest_provider_usage_for_epoch(
+        &self,
+        machine_id: &str,
+        connection_epoch: &str,
+        producer_id: &str,
+        events: &[crate::machine_protocol::ProviderUsageEvent],
+    ) -> Result<Option<u64>> {
+        match &self.backend {
+            super::StorageBackend::Postgres(storage) => {
+                storage
+                    .ingest_provider_usage(machine_id, Some(connection_epoch), producer_id, events)
+                    .await
+            }
+            super::StorageBackend::Sqlite(storage) => {
+                storage
+                    .ingest_provider_usage(machine_id, Some(connection_epoch), producer_id, events)
+                    .await
+            }
+        }
+    }
+}
+
+impl PostgresStorage {
+    pub async fn ingest_provider_usage(
+        &self,
+        machine_id: &str,
+        connection_epoch: Option<&str>,
+        producer_id: &str,
+        events: &[crate::machine_protocol::ProviderUsageEvent],
+    ) -> Result<Option<u64>> {
+        if !valid_machine_id(machine_id)
+            || producer_id.is_empty()
+            || producer_id.len() > 128
+            || events.is_empty()
+            || events.len() > 200
+        {
+            anyhow::bail!("invalid provider usage batch");
+        }
+        let mut transaction = self
+            .pool
+            .begin()
+            .await
+            .context("begin provider usage batch")?;
+        if let Some(epoch) = connection_epoch {
+            let current: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM machines WHERE id = $1 AND connection_epoch = $2 AND revoked_at IS NULL)",
+            )
+            .bind(machine_id)
+            .bind(epoch)
+            .fetch_one(&mut *transaction)
+            .await
+            .context("check provider usage epoch")?;
+            if !current {
+                return Ok(None);
+            }
+        }
+        for event in events {
+            validate_provider_usage_event(producer_id, event)?;
+            insert_provider_usage_event(&mut transaction, machine_id, producer_id, event).await?;
+        }
+        let last = events.iter().map(|event| event.sequence).max().unwrap_or(0);
+        let newest = events
+            .iter()
+            .max_by_key(|event| event.occurred_at_ms)
+            .context("empty provider usage batch")?;
+        sqlx::query(
+            "INSERT INTO provider_usage_producers (machine_id, producer_id, provider,              account_fingerprint, agent, last_sequence, last_occurred_at) VALUES              ($1, $2, $3, $4, $5, $6, to_timestamp($7::double precision / 1000))              ON CONFLICT (machine_id, producer_id)              DO UPDATE SET provider = EXCLUDED.provider,              account_fingerprint = EXCLUDED.account_fingerprint, agent = EXCLUDED.agent,              last_sequence = GREATEST(provider_usage_producers.last_sequence,              EXCLUDED.last_sequence), last_occurred_at = GREATEST(              provider_usage_producers.last_occurred_at, EXCLUDED.last_occurred_at),              last_received_at = now()",
+        )
+        .bind(machine_id)
+        .bind(producer_id)
+        .bind(&newest.provider)
+        .bind(&newest.account_fingerprint)
+        .bind(&newest.agent)
+        .bind(i64::try_from(last).context("usage watermark overflow")?)
+        .bind(newest.occurred_at_ms)
+        .execute(&mut *transaction)
+        .await
+        .context("upsert provider usage producer")?;
+        transaction
+            .commit()
+            .await
+            .context("commit provider usage batch")?;
+        Ok(Some(last))
+    }
+}
