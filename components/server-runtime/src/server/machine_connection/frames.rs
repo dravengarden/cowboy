@@ -44,7 +44,7 @@ pub struct MachineLink<'a> {
     pub state: &'a Arc<AppState>,
     pub store: &'a Store,
     pub hello: &'a crate::machine_protocol::MachineHello,
-    pub challenge_id: &'a str,
+    pub liveness: &'a super::MachineLivenessHandle,
     pub connection: &'a ConnectionToken,
     pub machine_write_tx: &'a mpsc::UnboundedSender<Message>,
     pub execution_calls: &'a Arc<tokio::sync::Semaphore>,
@@ -65,7 +65,7 @@ impl MachineLink<'_> {
             state,
             store,
             hello,
-            challenge_id,
+            liveness,
             connection,
             machine_write_tx,
             ..
@@ -73,9 +73,8 @@ impl MachineLink<'_> {
         let result = match frame {
             MachineFrame::Heartbeat { .. } => {
                 heartbeat_watchdog.observe_at(std::time::Instant::now());
-                store
-                    .machine_seen(&hello.machine_id, challenge_id, None)
-                    .await
+                liveness.touch();
+                Ok(())
             }
             MachineFrame::Event {
                 event:
@@ -95,8 +94,8 @@ impl MachineLink<'_> {
                     workspace_identities,
                     workspace_revision,
                     workspace_owner,
-                )
-                .await
+                );
+                Ok(())
             }
             MachineFrame::Event {
                 event:
@@ -105,8 +104,8 @@ impl MachineLink<'_> {
                         observed_at_ms,
                     },
             } => {
-                self.record_plugin_inventory(inventory, plugins, observed_at_ms)
-                    .await
+                self.record_plugin_inventory(inventory, plugins, observed_at_ms);
+                Ok(())
             }
             MachineFrame::Event {
                 event:
@@ -121,7 +120,7 @@ impl MachineLink<'_> {
                     state,
                     store,
                     hello,
-                    challenge_id,
+                    liveness,
                     machine_write_tx,
                     &inventory.providers,
                     declined_usage_batch,
@@ -150,9 +149,8 @@ impl MachineLink<'_> {
                         tracing::warn!(%code, "native Provider completion was not recorded");
                     }
                 });
-                store
-                    .machine_seen(&hello.machine_id, challenge_id, None)
-                    .await
+                liveness.touch();
+                Ok(())
             }
             MachineFrame::Event {
                 event:
@@ -169,26 +167,22 @@ impl MachineLink<'_> {
                         bundle,
                         account_label,
                     },
-            } => {
-                accept_machine_service_auth_candidate(
-                    state,
-                    store,
-                    hello,
-                    challenge_id,
-                    request_id,
-                    provider_id,
-                    account_id,
-                    native_identity,
-                    auth_method,
-                    provider_version,
-                    generation_digest,
-                    auth_contract_fingerprint,
-                    portable_schema,
-                    bundle,
-                    account_label,
-                )
-                .await
-            }
+            } => accept_machine_service_auth_candidate(
+                state,
+                hello,
+                liveness,
+                request_id,
+                provider_id,
+                account_id,
+                native_identity,
+                auth_method,
+                provider_version,
+                generation_digest,
+                auth_contract_fingerprint,
+                portable_schema,
+                bundle,
+                account_label,
+            ),
             MachineFrame::Event {
                 event:
                     MachineEvent::ProviderAuthRefreshCandidate {
@@ -204,27 +198,23 @@ impl MachineLink<'_> {
                         auth_method,
                         bundle,
                     },
-            } => {
-                accept_machine_auth_refresh_candidate(
-                    state,
-                    store,
-                    hello,
-                    challenge_id,
-                    &inventory.providers,
-                    native_identity,
-                    request_id,
-                    provider_id,
-                    account_id,
-                    expected_generation,
-                    provider_version,
-                    generation_digest,
-                    auth_contract_fingerprint,
-                    portable_schema,
-                    auth_method,
-                    bundle,
-                )
-                .await
-            }
+            } => accept_machine_auth_refresh_candidate(
+                state,
+                hello,
+                liveness,
+                &inventory.providers,
+                native_identity,
+                request_id,
+                provider_id,
+                account_id,
+                expected_generation,
+                provider_version,
+                generation_digest,
+                auth_contract_fingerprint,
+                portable_schema,
+                auth_method,
+                bundle,
+            ),
             MachineFrame::Event {
                 event:
                     MachineEvent::ManagedCall {
@@ -262,9 +252,8 @@ impl MachineLink<'_> {
             MachineFrame::Event { event } => {
                 self.fail_signed_out_login(&event);
                 state.machine_control.record_remote(connection, event);
-                store
-                    .machine_seen(&hello.machine_id, challenge_id, None)
-                    .await
+                liveness.touch();
+                Ok(())
             }
             MachineFrame::Runtime { frame } => return self.route_runtime_frame(frame),
             _ => return ControlFlow::Continue(()),
@@ -276,7 +265,7 @@ impl MachineLink<'_> {
         ControlFlow::Continue(())
     }
 
-    async fn record_inventory(
+    fn record_inventory(
         &self,
         inventory: &mut MachineInventory,
         components: Vec<ComponentInventory>,
@@ -284,12 +273,11 @@ impl MachineLink<'_> {
         workspace_identities: Option<Vec<WorkspaceRootIdentity>>,
         workspace_revision: Option<String>,
         workspace_owner: Option<crate::machine_protocol::projects::Owner>,
-    ) -> anyhow::Result<()> {
+    ) {
         let Self {
             state,
-            store,
             hello,
-            challenge_id,
+            liveness,
             connection,
             ..
         } = self;
@@ -333,26 +321,19 @@ impl MachineLink<'_> {
         {
             map.insert("providers".to_owned(), providers_val);
         }
-        let result = store
-            .machine_seen(&hello.machine_id, challenge_id, Some(&seen))
-            .await;
-        if result.is_ok() {
-            state.machine_snapshots.publish().await;
-        }
-        result
+        liveness.queue_inventory(seen, None);
     }
 
-    async fn record_plugin_inventory(
+    fn record_plugin_inventory(
         &self,
         inventory: &mut MachineInventory,
         plugins: Vec<PluginInventory>,
         observed_at_ms: i64,
-    ) -> anyhow::Result<()> {
+    ) {
         let Self {
             state,
-            store,
             hello,
-            challenge_id,
+            liveness,
             connection,
             ..
         } = self;
@@ -375,20 +356,7 @@ impl MachineLink<'_> {
             "workspace_owner": &inventory.workspace_owner,
             "capacity": &hello.capacity,
         });
-        let result = store
-            .machine_seen(&hello.machine_id, challenge_id, Some(&seen))
-            .await;
-        if result.is_ok() {
-            state.machine_snapshots.publish().await;
-            // Automatic repair runs only through the reconciler (with its
-            // backoff): contradicting evidence forgets the acknowledgement.
-            provider_auth_flow::reconciler::observe_inventory(
-                state,
-                &hello.machine_id,
-                &inventory.providers,
-            );
-        }
-        result
+        liveness.queue_inventory(seen, Some(inventory.providers.clone()));
     }
 
     /// Handled off the read loop: the reply travels on this same connection

@@ -77,14 +77,16 @@ impl Fixture {
                 observed_at_ms: 0,
             },
         );
-        self.store
-            .machine_seen(
-                "machine",
-                "epoch",
-                Some(&serde_json::json!({"workspaces": workspaces})),
-            )
-            .await
-            .unwrap();
+        assert!(
+            self.store
+                .machine_seen(
+                    "machine",
+                    "epoch",
+                    Some(&serde_json::json!({"workspaces": workspaces})),
+                )
+                .await
+                .unwrap()
+        );
     }
 
     async fn scope(&self) -> Option<CodeReadScope> {
@@ -156,15 +158,17 @@ async fn workspace_resolution_requires_both_live_and_persisted_unambiguous_inven
     let mut changed = workspace();
     changed.canonical_path = "/different".into();
     for roots in [vec![], vec![workspace(), workspace()], vec![changed]] {
-        fixture
-            .store
-            .machine_seen(
-                "machine",
-                "epoch",
-                Some(&serde_json::json!({"workspaces": roots})),
-            )
-            .await
-            .unwrap();
+        assert!(
+            fixture
+                .store
+                .machine_seen(
+                    "machine",
+                    "epoch",
+                    Some(&serde_json::json!({"workspaces": roots})),
+                )
+                .await
+                .unwrap()
+        );
         assert!(fixture.scope().await.is_none());
         assert!(!fixture.current(&original).await);
     }

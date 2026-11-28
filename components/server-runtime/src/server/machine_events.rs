@@ -10,7 +10,7 @@ pub async fn ingest_machine_usage_batch(
     state: &Arc<AppState>,
     store: &Store,
     hello: &crate::machine_protocol::MachineHello,
-    challenge_id: &str,
+    liveness: &machine_connection::MachineLivenessHandle,
     machine_write_tx: &mpsc::UnboundedSender<Message>,
     current_providers: &[crate::machine_protocol::PluginInventory],
     declined_usage_batch: &mut Option<(String, u64)>,
@@ -64,9 +64,8 @@ pub async fn ingest_machine_usage_batch(
                 };
                 result = match queue_machine_json(machine_write_tx, &ack) {
                     Ok(()) => {
-                        store
-                            .machine_seen(&hello.machine_id, challenge_id, None)
-                            .await
+                        liveness.touch();
+                        Ok(())
                     }
                     Err(()) => Err(anyhow::anyhow!(
                         "Machine disconnected while acknowledging provider usage"
@@ -102,11 +101,10 @@ pub async fn ingest_machine_usage_batch(
 /// Promote a temporary Provider login a Machine completed for a Service request,
 /// in the background, and record the Machine as seen.
 #[allow(clippy::too_many_arguments)]
-pub async fn accept_machine_service_auth_candidate(
+pub fn accept_machine_service_auth_candidate(
     state: &Arc<AppState>,
-    store: &Store,
     hello: &crate::machine_protocol::MachineHello,
-    challenge_id: &str,
+    liveness: &machine_connection::MachineLivenessHandle,
     request_id: String,
     provider_id: String,
     account_id: crate::provider_account::ProviderAccountId,
@@ -176,19 +174,17 @@ pub async fn accept_machine_service_auth_candidate(
             );
         }
     });
-    store
-        .machine_seen(&hello.machine_id, challenge_id, None)
-        .await
+    liveness.touch();
+    Ok(())
 }
 
 /// Accept a refreshed Provider credential a Machine observed, when it matches
 /// the expected generation and an installed Provider.
 #[allow(clippy::too_many_arguments)]
-pub async fn accept_machine_auth_refresh_candidate(
+pub fn accept_machine_auth_refresh_candidate(
     state: &Arc<AppState>,
-    store: &Store,
     hello: &crate::machine_protocol::MachineHello,
-    challenge_id: &str,
+    liveness: &machine_connection::MachineLivenessHandle,
     current_providers: &[crate::machine_protocol::PluginInventory],
     native_identity: Option<crate::provider_account::NativeIdentity>,
     request_id: String,
@@ -251,7 +247,6 @@ pub async fn accept_machine_auth_refresh_candidate(
             }
         }
     });
-    store
-        .machine_seen(&hello.machine_id, challenge_id, None)
-        .await
+    liveness.touch();
+    Ok(())
 }

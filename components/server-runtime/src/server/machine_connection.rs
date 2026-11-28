@@ -5,7 +5,9 @@ pub use super::*;
 use tokio::net::UnixStream;
 
 mod frames;
+mod liveness;
 use frames::*;
+pub use liveness::MachineLivenessHandle;
 
 #[derive(Clone)]
 pub struct MachineSnapshots {
@@ -947,11 +949,17 @@ pub async fn handle_machine_ws(
     }
     spawn_machine_reconnect_sync(&state, &hello, &connection);
     let mut inventory = MachineInventory::from_hello(&hello, plugins_reported);
+    let (liveness, mut liveness_fenced, liveness_task) = liveness::spawn(
+        Arc::clone(&state),
+        store.clone(),
+        &hello.machine_id,
+        &challenge_id,
+    );
     let link = MachineLink {
         state: &state,
         store: &store,
         hello: &hello,
-        challenge_id: &challenge_id,
+        liveness: &liveness,
         connection: &connection,
         machine_write_tx: &machine_write_tx,
         execution_calls: &execution_calls,
@@ -960,9 +968,9 @@ pub async fn handle_machine_ws(
     };
     // The last usage batch this connection declined, reported once per batch.
     let mut declined_usage_batch: Option<(String, u64)> = None;
-    let mut revocation_check = tokio::time::interval(std::time::Duration::from_secs(2));
-    revocation_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    revocation_check.tick().await;
+    let mut heartbeat_check = tokio::time::interval(std::time::Duration::from_secs(2));
+    heartbeat_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    heartbeat_check.tick().await;
     let mut heartbeat_watchdog = MachineHeartbeatWatchdog::default();
     let mut decoder = crate::machine_transport::Decoder::new((chunked, compressed, paced, stream));
     // Why the socket ended, and how long it had been silent: a peer close, a
@@ -1037,27 +1045,19 @@ pub async fn handle_machine_ws(
                 }
                 continue;
             }
-            _ = revocation_check.tick() => {
-                if heartbeat_watchdog.expired_at(std::time::Instant::now()) {
-                    tracing::warn!(
-                        machine = %hello.machine_id,
-                        timeout_ms = MACHINE_HEARTBEAT_TIMEOUT.as_millis(),
-                        "Machine heartbeat timed out"
-                    );
-                    break;
+            _ = heartbeat_check.tick() => {
+                if !heartbeat_watchdog.expired_at(std::time::Instant::now()) {
+                    continue;
                 }
-                match store.machine_connection_is_current(&hello.machine_id, &challenge_id).await {
-                    Ok(true) => continue,
-                    Ok(false) => {
-                        tracing::info!(machine = %hello.machine_id, "Machine connection fenced");
-                        let _ = queue_machine_message(&machine_write_tx, Message::Close(None));
-                        break;
-                    }
-                    Err(error) => {
-                        tracing::warn!(%error, machine = %hello.machine_id, "checking Machine revocation");
-                        break;
-                    }
+                tracing::warn!(machine = %hello.machine_id, timeout_ms = MACHINE_HEARTBEAT_TIMEOUT.as_millis(), "Machine heartbeat timed out");
+                break;
+            }
+            fenced = &mut liveness_fenced => {
+                if fenced.is_ok() {
+                    tracing::info!(machine = %hello.machine_id, "Machine connection fenced");
+                    let _ = queue_machine_message(&machine_write_tx, Message::Close(None));
                 }
+                break;
             }
         };
         let Some(message) = message else {
@@ -1135,6 +1135,7 @@ pub async fn handle_machine_ws(
             break;
         }
     }
+    liveness_task.abort();
     socket_writer.abort();
     runtime_forwarder.abort();
     runtime_writer.abort();

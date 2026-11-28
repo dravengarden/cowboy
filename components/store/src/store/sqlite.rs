@@ -1616,14 +1616,15 @@ impl SqliteStorage {
             // `reclaim_free_pages`). A database created without it keeps its
             // mode until an explicit VACUUM rebuilds it.
             .pragma("auto_vacuum", "INCREMENTAL")
-            .busy_timeout(Duration::from_secs(5));
+            .busy_timeout(Duration::from_secs(15));
         // A plain in-memory SQLite database belongs to one connection. File
-        // databases retain a small read pool while WAL serializes writers.
-        let max_connections = if url.contains(":memory:") { 1 } else { 4 };
+        // databases keep enough read headroom in WAL mode so writers waiting
+        // on the single WAL lock do not starve readers or liveness checks.
+        let max_connections = if url.contains(":memory:") { 1 } else { 12 };
         let database_path = (max_connections > 1).then(|| options.get_filename().to_owned());
         let pool = SqlitePoolOptions::new()
             .max_connections(max_connections)
-            .acquire_timeout(Duration::from_secs(5))
+            .acquire_timeout(Duration::from_secs(15))
             .connect_with(options)
             .await
             .with_context(|| format!("connecting to SQLite {url}"))?;
@@ -1989,7 +1990,7 @@ impl SqliteStorage {
         machine_id: &str,
         connection_epoch: &str,
         inventory: Option<&serde_json::Value>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let result = sqlx::query(
             "UPDATE machines SET status = 'online', last_seen_at_ms = ?4, \
              inventory = COALESCE(?3, inventory), reconnect_deadline_at_ms = NULL, updated_at_ms = ?4 \
@@ -2002,11 +2003,7 @@ impl SqliteStorage {
         .execute(&self.pool)
         .await
         .context("refreshing Machine liveness")?;
-        anyhow::ensure!(
-            result.rows_affected() == 1,
-            "Machine connection is no longer current"
-        );
-        Ok(())
+        Ok(result.rows_affected() == 1)
     }
 
     pub(super) async fn machine_disconnected(

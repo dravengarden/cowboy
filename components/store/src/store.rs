@@ -456,7 +456,7 @@ pub struct Store {
 /// How long a storage gauge observation is reused. Counting every event row
 /// takes about a second on a large SQLite database; the 15-second metrics
 /// scrape must not repeat that full scan and contend for the pool each time.
-const STORAGE_METRICS_MAX_AGE: Duration = Duration::from_secs(60);
+const STORAGE_METRICS_MAX_AGE: Duration = Duration::from_secs(300);
 
 #[derive(Clone, Copy)]
 struct ObservedStorageMetrics {
@@ -1427,7 +1427,7 @@ impl Store {
         machine_id: &str,
         connection_epoch: &str,
         inventory: Option<&serde_json::Value>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         dispatch_storage!(self, machine_seen(machine_id, connection_epoch, inventory))
     }
 
@@ -2986,7 +2986,7 @@ impl PostgresStorage {
         machine_id: &str,
         connection_epoch: &str,
         inventory: Option<&serde_json::Value>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let result = sqlx::query(
             "UPDATE machines SET status = 'online', last_seen_at = now(), \
              inventory = COALESCE($3, inventory), reconnect_deadline_at = NULL, updated_at = now() \
@@ -2998,11 +2998,7 @@ impl PostgresStorage {
         .execute(&self.pool)
         .await
         .context("refreshing Machine liveness")?;
-        anyhow::ensure!(
-            result.rows_affected() == 1,
-            "Machine connection is no longer current"
-        );
-        Ok(())
+        Ok(result.rows_affected() == 1)
     }
 
     /// Mark a disconnected Machine as reconnecting for a bounded grace period.

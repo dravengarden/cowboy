@@ -462,6 +462,7 @@ fn machine_encryption_key_must_be_canonical_and_contributory() {
     assert!(validate_encryption_public_key(encoded.trim_end_matches('=')).is_err());
 }
 
+#[allow(clippy::too_many_lines)]
 async fn assert_machine_contract(store: &Store) -> Result<()> {
     assert!(store.list_machines().await?.iter().any(|machine| {
         machine.id == "hawk" && machine.connection_mode == "local" && !machine.revoked
@@ -520,13 +521,15 @@ async fn assert_machine_contract(store: &Store) -> Result<()> {
             .machine_connection_is_current("contract-machine", "contract-epoch")
             .await?
     );
-    store
-        .machine_seen(
-            "contract-machine",
-            "contract-epoch",
-            Some(&serde_json::json!([{"component": "worker", "healthy": true}])),
-        )
-        .await?;
+    assert!(
+        store
+            .machine_seen(
+                "contract-machine",
+                "contract-epoch",
+                Some(&serde_json::json!([{"component": "worker", "healthy": true}])),
+            )
+            .await?
+    );
     let machines = store.list_machines().await?;
     let remote = machines
         .iter()
@@ -540,7 +543,17 @@ async fn assert_machine_contract(store: &Store) -> Result<()> {
         .machine_disconnected("contract-machine", "contract-epoch", 0)
         .await?;
     assert!(store.expire_machine_reconnects().await? >= 1);
+    assert!(
+        !store
+            .machine_seen("contract-machine", "contract-epoch", None)
+            .await?
+    );
     store.revoke_machine("contract-machine").await?;
+    assert!(
+        !store
+            .machine_seen("contract-machine", "contract-epoch", None)
+            .await?
+    );
     assert!(
         store
             .machine_public_key("contract-machine")
