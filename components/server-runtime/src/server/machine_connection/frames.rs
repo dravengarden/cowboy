@@ -42,9 +42,9 @@ impl MachineInventory {
 /// What one connection's frame handlers share with its read loop.
 pub struct MachineLink<'a> {
     pub state: &'a Arc<AppState>,
-    pub store: &'a Store,
     pub hello: &'a crate::machine_protocol::MachineHello,
     pub liveness: &'a super::MachineLivenessHandle,
+    pub usage_tx: &'a mpsc::Sender<UsageBatchJob>,
     pub connection: &'a ConnectionToken,
     pub machine_write_tx: &'a mpsc::UnboundedSender<Message>,
     pub execution_calls: &'a Arc<tokio::sync::Semaphore>,
@@ -53,21 +53,20 @@ pub struct MachineLink<'a> {
 }
 
 impl MachineLink<'_> {
-    /// Handles one decoded frame. `Break` ends the connection.
-    pub async fn handle_frame(
+    /// Handles one decoded frame without blocking on database I/O. `Break`
+    /// ends the connection.
+    pub fn handle_frame(
         &self,
         inventory: &mut MachineInventory,
-        declined_usage_batch: &mut Option<(String, u64)>,
         heartbeat_watchdog: &mut MachineHeartbeatWatchdog,
         frame: MachineFrame,
     ) -> ControlFlow<()> {
         let Self {
             state,
-            store,
             hello,
             liveness,
+            usage_tx,
             connection,
-            machine_write_tx,
             ..
         } = self;
         let result = match frame {
@@ -116,20 +115,20 @@ impl MachineLink<'_> {
                         events,
                     },
             } => {
-                ingest_machine_usage_batch(
-                    state,
-                    store,
-                    hello,
-                    liveness,
-                    machine_write_tx,
-                    &inventory.providers,
-                    declined_usage_batch,
+                let job = UsageBatchJob {
+                    current_providers: inventory.providers.clone(),
                     producer_id,
                     first_sequence,
                     last_sequence,
                     events,
-                )
-                .await
+                };
+                if usage_tx.try_send(job).is_err() {
+                    tracing::debug!(
+                        machine = %hello.machine_id,
+                        "provider usage queue saturated; leaving batch unacknowledged for Machine retry"
+                    );
+                }
+                Ok(())
             }
             MachineFrame::Event {
                 event: MachineEvent::NativeProfileCompleted { profile },
@@ -250,9 +249,7 @@ impl MachineLink<'_> {
                 return ControlFlow::Continue(());
             }
             MachineFrame::Event { event } => {
-                self.fail_signed_out_login(&event);
-                state.machine_control.record_remote(connection, event);
-                liveness.touch();
+                self.record_remote_event(event);
                 Ok(())
             }
             MachineFrame::Runtime { frame } => return self.route_runtime_frame(frame),
@@ -263,6 +260,31 @@ impl MachineLink<'_> {
             return ControlFlow::Break(());
         }
         ControlFlow::Continue(())
+    }
+
+    fn record_remote_event(&self, event: MachineEvent) {
+        self.fail_signed_out_login(&event);
+        if matches!(event, MachineEvent::AdapterResponse { accepted: true, .. })
+            && let Some(target_seq) = self.liveness.pending_inventory_seq()
+        {
+            let wait_state = Arc::clone(self.state);
+            let wait_connection = (*self.connection).clone();
+            let wait_liveness = (*self.liveness).clone();
+            tokio::spawn(async move {
+                if wait_liveness.wait_inventory_committed(target_seq).await
+                    && wait_state.machine_control.is_current(&wait_connection)
+                {
+                    wait_state
+                        .machine_control
+                        .record_remote(&wait_connection, event);
+                }
+            });
+        } else {
+            self.state
+                .machine_control
+                .record_remote(self.connection, event);
+        }
+        self.liveness.touch();
     }
 
     fn record_inventory(
@@ -356,7 +378,12 @@ impl MachineLink<'_> {
             "workspace_owner": &inventory.workspace_owner,
             "capacity": &hello.capacity,
         });
-        liveness.queue_inventory(seen, Some(inventory.providers.clone()));
+        let contradicted = provider_auth_flow::reconciler::snapshot_contradicted_deliveries(
+            state,
+            &hello.machine_id,
+            &inventory.providers,
+        );
+        liveness.queue_inventory(seen, Some(contradicted));
     }
 
     /// Handled off the read loop: the reply travels on this same connection

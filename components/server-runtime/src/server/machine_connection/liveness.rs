@@ -1,22 +1,31 @@
-//! Off-loop Machine liveness, inventory persistence, and revocation checking.
+//! Off-loop Machine liveness, inventory persistence, and independent monotonic
+//! revocation fencing.
 //!
 //! Keeps SQLite/PostgreSQL writes and revocation polls off the WebSocket read
 //! loop so transient database contention (for example `SQLITE_BUSY` during a
 //! reconnect replay burst) never freezes frame intake or drops a healthy
-//! Machine connection. Only a provably superseded or revoked connection epoch
-//! (`Ok(false)`) — or a sustained database failure across the bounded
-//! revocation window — fences the connection.
+//! Machine connection.
+//!
+//! Revocation verification runs on its own task independent of inventory and
+//! heartbeat writes, bounded by a monotonic wall-clock fencing deadline
+//! (`MACHINE_HEARTBEAT_TIMEOUT`). When a check returns `Ok(false)` or the
+//! deadline expires (even under a stalled DB query), the exact connection token
+//! and runtime router entry are retired immediately before signalling the
+//! WebSocket loop to close.
 
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
-use tokio::sync::{Notify, oneshot};
+use tokio::sync::{Notify, oneshot, watch};
 
 use super::*;
-use crate::machine_protocol::PluginInventory;
+use crate::machine_control::ConnectionToken;
+use crate::provider_service::Delivery;
+use crate::remote_runtime::RemoteRuntime;
 
 /// Minimum spacing between plain `last_seen_at` database writes when no
 /// inventory change is pending.
@@ -25,16 +34,16 @@ const LIVENESS_FLUSH_INTERVAL: Duration = Duration::from_secs(5);
 const REVOCATION_CHECK_INTERVAL: Duration = Duration::from_secs(2);
 /// Retry backoff after a transient DB error on liveness or inventory writes.
 const LIVENESS_RETRY_DELAY: Duration = Duration::from_secs(2);
-/// Consecutive transient revocation-check DB errors tolerated before failing
-/// closed (~30s at 2s intervals, matching `MACHINE_HEARTBEAT_TIMEOUT`).
-const MAX_CONSECUTIVE_REVOCATION_ERRORS: u32 = 15;
+/// Monotonic wall-clock window tolerated without a confirmed current epoch
+/// before failing closed and retiring the connection token.
+const REVOCATION_FENCE_WINDOW: Duration = MACHINE_HEARTBEAT_TIMEOUT;
 
 #[derive(Clone, Copy)]
 struct LivenessTiming {
     flush_interval: Duration,
     revocation_interval: Duration,
     retry_delay: Duration,
-    max_revocation_errors: u32,
+    fence_window: Duration,
 }
 
 impl Default for LivenessTiming {
@@ -43,12 +52,13 @@ impl Default for LivenessTiming {
             flush_interval: LIVENESS_FLUSH_INTERVAL,
             revocation_interval: REVOCATION_CHECK_INTERVAL,
             retry_delay: LIVENESS_RETRY_DELAY,
-            max_revocation_errors: MAX_CONSECUTIVE_REVOCATION_ERRORS,
+            fence_window: REVOCATION_FENCE_WINDOW,
         }
     }
 }
 
 type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+pub type ContradictedDeliveries = Vec<(String, Delivery)>;
 
 trait LivenessBackend: Send + Sync + 'static {
     fn machine_seen<'a>(
@@ -67,13 +77,20 @@ trait LivenessBackend: Send + Sync + 'static {
     fn on_inventory_persisted<'a>(
         &'a self,
         machine_id: &'a str,
-        plugins: Option<Vec<PluginInventory>>,
+        contradicted_deliveries: Option<ContradictedDeliveries>,
     ) -> BoxFuture<'a, ()>;
+
+    /// Immediately retire the exact in-memory connection token and runtime
+    /// router entry so runtime frames and bulk lanes lose authority right away.
+    fn fence_connection(&self);
 }
 
 struct LiveBackend {
     state: Arc<AppState>,
     store: Store,
+    machine_id: String,
+    connection: ConnectionToken,
+    connected_runtime: Arc<RemoteRuntime>,
 }
 
 impl LivenessBackend for LiveBackend {
@@ -103,28 +120,37 @@ impl LivenessBackend for LiveBackend {
     fn on_inventory_persisted<'a>(
         &'a self,
         machine_id: &'a str,
-        plugins: Option<Vec<PluginInventory>>,
+        contradicted_deliveries: Option<ContradictedDeliveries>,
     ) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             self.state.machine_snapshots.publish().await;
-            if let Some(plugins) = plugins {
-                provider_auth_flow::reconciler::observe_inventory(
+            if let Some(contradicted) = contradicted_deliveries {
+                provider_auth_flow::reconciler::apply_contradicted_deliveries(
                     &self.state,
                     machine_id,
-                    &plugins,
+                    &contradicted,
                 );
             }
         })
     }
+
+    fn fence_connection(&self) {
+        self.state
+            .runtime_router
+            .remove_if_current(&self.machine_id, &self.connected_runtime);
+        release_connection(&self.state, &self.connection);
+    }
 }
 
 struct PendingInventory {
+    seq: u64,
     value: serde_json::Value,
-    observe_plugins: Option<Vec<PluginInventory>>,
+    contradicted_deliveries: Option<ContradictedDeliveries>,
 }
 
 struct PendingLiveness {
     heartbeat_pending: bool,
+    queued_inventory_seq: u64,
     inventory: Option<PendingInventory>,
     last_flushed_at: Instant,
     flush_interval: Duration,
@@ -134,10 +160,51 @@ impl PendingLiveness {
     fn new(now: Instant, flush_interval: Duration) -> Self {
         Self {
             heartbeat_pending: false,
+            queued_inventory_seq: 0,
             inventory: None,
             last_flushed_at: now,
             flush_interval,
         }
+    }
+}
+
+/// Shared one-shot fence trigger that immediately retires the connection token
+/// before waking the WebSocket loop to tear down.
+struct FenceTrigger {
+    triggered: AtomicBool,
+    tx: Mutex<Option<oneshot::Sender<()>>>,
+}
+
+impl FenceTrigger {
+    fn new(tx: oneshot::Sender<()>) -> Self {
+        Self {
+            triggered: AtomicBool::new(false),
+            tx: Mutex::new(Some(tx)),
+        }
+    }
+
+    fn trigger(&self, backend: &dyn LivenessBackend) {
+        if self.triggered.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        backend.fence_connection();
+        if let Some(tx) = self.tx.lock().take() {
+            let _ = tx.send(());
+        }
+    }
+}
+
+/// Abort handle owning both off-loop tasks (write flusher and independent
+/// revocation watchdog) for one Machine connection.
+pub struct LivenessTasks {
+    write_task: tokio::task::JoinHandle<()>,
+    revocation_task: tokio::task::JoinHandle<()>,
+}
+
+impl LivenessTasks {
+    pub fn abort(self) {
+        self.write_task.abort();
+        self.revocation_task.abort();
     }
 }
 
@@ -147,6 +214,7 @@ impl PendingLiveness {
 pub struct MachineLivenessHandle {
     pending: Arc<Mutex<PendingLiveness>>,
     notify: Arc<Notify>,
+    committed_inventory_rx: watch::Receiver<u64>,
 }
 
 impl MachineLivenessHandle {
@@ -165,43 +233,71 @@ impl MachineLivenessHandle {
 
     /// Enqueue the latest Machine inventory snapshot for immediate off-loop
     /// persistence. Newer snapshots supersede older unflushed ones while
-    /// preserving any pending `observe_plugins` reconciler notification.
+    /// preserving any pending `contradicted_deliveries` observation from an
+    /// earlier `PluginInventory` frame.
     pub fn queue_inventory(
         &self,
         value: serde_json::Value,
-        observe_plugins: Option<Vec<PluginInventory>>,
-    ) {
-        {
+        contradicted_deliveries: Option<ContradictedDeliveries>,
+    ) -> u64 {
+        let seq = {
             let mut pending = self.pending.lock();
-            let preserved_plugins = observe_plugins.or_else(|| {
+            pending.queued_inventory_seq = pending.queued_inventory_seq.saturating_add(1);
+            let seq = pending.queued_inventory_seq;
+            let preserved = contradicted_deliveries.or_else(|| {
                 pending
                     .inventory
                     .take()
-                    .and_then(|previous| previous.observe_plugins)
+                    .and_then(|previous| previous.contradicted_deliveries)
             });
             pending.inventory = Some(PendingInventory {
+                seq,
                 value,
-                observe_plugins: preserved_plugins,
+                contradicted_deliveries: preserved,
             });
-        }
+            seq
+        };
         self.notify.notify_one();
+        seq
+    }
+
+    /// Returns the latest queued inventory sequence if it has not yet committed
+    /// to storage, or `None` when storage is caught up.
+    pub fn pending_inventory_seq(&self) -> Option<u64> {
+        let queued = self.pending.lock().queued_inventory_seq;
+        let committed = *self.committed_inventory_rx.borrow();
+        (queued > committed).then_some(queued)
+    }
+
+    /// Wait until inventory sequence `target_seq` (or a newer revision from
+    /// this same connection epoch) has committed to storage. Returns `false` if
+    /// the connection ended or was fenced before committing.
+    pub async fn wait_inventory_committed(&self, target_seq: u64) -> bool {
+        let mut rx = self.committed_inventory_rx.clone();
+        rx.wait_for(|committed| *committed >= target_seq)
+            .await
+            .is_ok()
     }
 }
 
-/// Spawn the per-connection liveness/revocation task and return its handle,
-/// fence notification channel, and abortable task handle.
+/// Spawn the per-connection liveness write worker and independent monotonic
+/// revocation watchdog.
 pub fn spawn(
     state: Arc<AppState>,
     store: Store,
     machine_id: &str,
     challenge_id: &str,
-) -> (
-    MachineLivenessHandle,
-    oneshot::Receiver<()>,
-    tokio::task::JoinHandle<()>,
-) {
+    connection: ConnectionToken,
+    connected_runtime: Arc<RemoteRuntime>,
+) -> (MachineLivenessHandle, oneshot::Receiver<()>, LivenessTasks) {
     spawn_with_backend(
-        Arc::new(LiveBackend { state, store }),
+        Arc::new(LiveBackend {
+            state,
+            store,
+            machine_id: machine_id.to_owned(),
+            connection,
+            connected_runtime,
+        }),
         machine_id.to_owned(),
         challenge_id.to_owned(),
         LivenessTiming::default(),
@@ -213,52 +309,65 @@ fn spawn_with_backend(
     machine_id: String,
     challenge_id: String,
     timing: LivenessTiming,
-) -> (
-    MachineLivenessHandle,
-    oneshot::Receiver<()>,
-    tokio::task::JoinHandle<()>,
-) {
-    let pending = Arc::new(Mutex::new(PendingLiveness::new(
-        Instant::now(),
-        timing.flush_interval,
-    )));
+) -> (MachineLivenessHandle, oneshot::Receiver<()>, LivenessTasks) {
+    let now = Instant::now();
+    let pending = Arc::new(Mutex::new(PendingLiveness::new(now, timing.flush_interval)));
     let notify = Arc::new(Notify::new());
+    let (committed_inventory_tx, committed_inventory_rx) = watch::channel(0_u64);
     let handle = MachineLivenessHandle {
         pending: Arc::clone(&pending),
         notify: Arc::clone(&notify),
+        committed_inventory_rx,
     };
     let (fenced_tx, fenced_rx) = oneshot::channel();
-    let task = tokio::spawn(run_machine_liveness(
-        LivenessWorker {
-            backend,
-            machine_id,
-            challenge_id,
-            pending,
-            notify,
-            timing,
-            last_verified_at: Instant::now(),
-            retry_after: None,
-            consecutive_revocation_errors: 0,
-        },
-        fenced_tx,
+    let fence = Arc::new(FenceTrigger::new(fenced_tx));
+    let last_confirmed_at = Arc::new(Mutex::new(now));
+
+    let write_task = tokio::spawn(run_liveness_writes(LivenessWriteWorker {
+        backend: Arc::clone(&backend),
+        machine_id: machine_id.clone(),
+        challenge_id: challenge_id.clone(),
+        pending,
+        notify,
+        timing,
+        last_confirmed_at: Arc::clone(&last_confirmed_at),
+        committed_inventory_tx,
+        fence: Arc::clone(&fence),
+        retry_after: None,
+    }));
+    let revocation_task = tokio::spawn(run_revocation_watchdog(
+        backend,
+        machine_id,
+        challenge_id,
+        timing,
+        last_confirmed_at,
+        fence,
     ));
-    (handle, fenced_rx, task)
+    (
+        handle,
+        fenced_rx,
+        LivenessTasks {
+            write_task,
+            revocation_task,
+        },
+    )
 }
 
-struct LivenessWorker {
+struct LivenessWriteWorker {
     backend: Arc<dyn LivenessBackend>,
     machine_id: String,
     challenge_id: String,
     pending: Arc<Mutex<PendingLiveness>>,
     notify: Arc<Notify>,
     timing: LivenessTiming,
-    last_verified_at: Instant,
+    last_confirmed_at: Arc<Mutex<Instant>>,
+    committed_inventory_tx: watch::Sender<u64>,
+    fence: Arc<FenceTrigger>,
     retry_after: Option<Instant>,
-    consecutive_revocation_errors: u32,
 }
 
-impl LivenessWorker {
-    /// Returns `true` when the connection is fenced and must close.
+impl LivenessWriteWorker {
+    /// Returns `true` when the connection is fenced and must stop.
     async fn flush_inventory(&mut self) -> bool {
         let next = {
             let mut guard = self.pending.lock();
@@ -283,15 +392,18 @@ impl LivenessWorker {
                     guard.heartbeat_pending = false;
                     guard.last_flushed_at = now;
                 }
-                self.last_verified_at = now;
-                self.consecutive_revocation_errors = 0;
+                *self.last_confirmed_at.lock() = now;
                 self.retry_after = None;
+                let _ = self.committed_inventory_tx.send_replace(inv.seq);
                 self.backend
-                    .on_inventory_persisted(&self.machine_id, inv.observe_plugins)
+                    .on_inventory_persisted(&self.machine_id, inv.contradicted_deliveries)
                     .await;
                 false
             }
-            Ok(false) => true,
+            Ok(false) => {
+                self.fence.trigger(self.backend.as_ref());
+                true
+            }
             Err(error) => {
                 tracing::warn!(
                     %error,
@@ -301,8 +413,8 @@ impl LivenessWorker {
                 let mut guard = self.pending.lock();
                 match &mut guard.inventory {
                     Some(newer) => {
-                        if newer.observe_plugins.is_none() {
-                            newer.observe_plugins = inv.observe_plugins;
+                        if newer.contradicted_deliveries.is_none() {
+                            newer.contradicted_deliveries = inv.contradicted_deliveries;
                         }
                     }
                     None => guard.inventory = Some(inv),
@@ -313,7 +425,7 @@ impl LivenessWorker {
         }
     }
 
-    /// Returns `true` when the connection is fenced and must close.
+    /// Returns `true` when the connection is fenced and must stop.
     async fn flush_heartbeat(&mut self) -> bool {
         let due = {
             let mut guard = self.pending.lock();
@@ -339,12 +451,14 @@ impl LivenessWorker {
             Ok(true) => {
                 let now = Instant::now();
                 self.pending.lock().last_flushed_at = now;
-                self.last_verified_at = now;
-                self.consecutive_revocation_errors = 0;
+                *self.last_confirmed_at.lock() = now;
                 self.retry_after = None;
                 false
             }
-            Ok(false) => true,
+            Ok(false) => {
+                self.fence.trigger(self.backend.as_ref());
+                true
+            }
             Err(error) => {
                 tracing::warn!(
                     %error,
@@ -357,48 +471,18 @@ impl LivenessWorker {
             }
         }
     }
-
-    /// Returns `true` when the connection is fenced and must close.
-    async fn check_revocation(&mut self) -> bool {
-        if self.last_verified_at.elapsed() < self.timing.revocation_interval {
-            return false;
-        }
-        match self
-            .backend
-            .connection_is_current(&self.machine_id, &self.challenge_id)
-            .await
-        {
-            Ok(true) => {
-                self.consecutive_revocation_errors = 0;
-                self.last_verified_at = Instant::now();
-                false
-            }
-            Ok(false) => true,
-            Err(error) => {
-                self.consecutive_revocation_errors =
-                    self.consecutive_revocation_errors.saturating_add(1);
-                tracing::warn!(
-                    %error,
-                    machine = %self.machine_id,
-                    consecutive_errors = self.consecutive_revocation_errors,
-                    "checking Machine revocation"
-                );
-                self.consecutive_revocation_errors >= self.timing.max_revocation_errors
-            }
-        }
-    }
 }
 
-async fn run_machine_liveness(mut worker: LivenessWorker, fenced_tx: oneshot::Sender<()>) {
-    let mut revocation_tick = tokio::time::interval(worker.timing.revocation_interval);
-    revocation_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    revocation_tick.tick().await;
+async fn run_liveness_writes(mut worker: LivenessWriteWorker) {
+    let mut flush_tick = tokio::time::interval(worker.timing.revocation_interval);
+    flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    flush_tick.tick().await;
     loop {
         let retry_sleep = worker
             .retry_after
             .map(|d| tokio::time::sleep(d.saturating_duration_since(Instant::now())));
-        let woke_by_revocation = tokio::select! {
-            () = worker.notify.notified() => false,
+        tokio::select! {
+            () = worker.notify.notified() => {}
             () = async {
                 if let Some(sleep) = retry_sleep {
                     sleep.await;
@@ -407,16 +491,80 @@ async fn run_machine_liveness(mut worker: LivenessWorker, fenced_tx: oneshot::Se
                 }
             }, if worker.retry_after.is_some() => {
                 worker.retry_after = None;
-                false
             }
-            _ = revocation_tick.tick() => true,
-        };
-        if worker.flush_inventory().await
-            || worker.flush_heartbeat().await
-            || (woke_by_revocation && worker.check_revocation().await)
-        {
-            let _ = fenced_tx.send(());
+            _ = flush_tick.tick() => {}
+        }
+        if worker.flush_inventory().await || worker.flush_heartbeat().await {
             return;
+        }
+    }
+}
+
+/// Independent monotonic revocation watchdog. Never waits behind inventory,
+/// heartbeat, or snapshot publication awaits, and enforces a strict wall-clock
+/// deadline so a stalled or slow database cannot extend a revoked Machine's
+/// authorization window.
+async fn run_revocation_watchdog(
+    backend: Arc<dyn LivenessBackend>,
+    machine_id: String,
+    challenge_id: String,
+    timing: LivenessTiming,
+    last_confirmed_at: Arc<Mutex<Instant>>,
+    fence: Arc<FenceTrigger>,
+) {
+    let mut tick = tokio::time::interval(timing.revocation_interval);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    tick.tick().await;
+    loop {
+        tick.tick().await;
+        let elapsed = last_confirmed_at.lock().elapsed();
+        let Some(remaining) = timing.fence_window.checked_sub(elapsed) else {
+            tracing::warn!(
+                machine = %machine_id,
+                elapsed_ms = elapsed.as_millis(),
+                "Machine revocation window expired; fencing connection"
+            );
+            fence.trigger(backend.as_ref());
+            return;
+        };
+        if elapsed < timing.revocation_interval {
+            continue;
+        }
+        match tokio::time::timeout(
+            remaining,
+            backend.connection_is_current(&machine_id, &challenge_id),
+        )
+        .await
+        {
+            Ok(Ok(true)) => {
+                *last_confirmed_at.lock() = Instant::now();
+            }
+            Ok(Ok(false)) => {
+                fence.trigger(backend.as_ref());
+                return;
+            }
+            Ok(Err(error)) => {
+                let elapsed = last_confirmed_at.lock().elapsed();
+                tracing::warn!(
+                    %error,
+                    machine = %machine_id,
+                    elapsed_ms = elapsed.as_millis(),
+                    "checking Machine revocation failed"
+                );
+                if elapsed >= timing.fence_window {
+                    fence.trigger(backend.as_ref());
+                    return;
+                }
+            }
+            Err(_) => {
+                tracing::warn!(
+                    machine = %machine_id,
+                    window_ms = timing.fence_window.as_millis(),
+                    "Machine revocation check stalled past fencing window; fencing connection"
+                );
+                fence.trigger(backend.as_ref());
+                return;
+            }
         }
     }
 }
@@ -430,17 +578,23 @@ mod tests {
     struct StubBackend {
         seen_results: Mutex<VecDeque<anyhow::Result<bool>>>,
         current_results: Mutex<VecDeque<anyhow::Result<bool>>>,
-        persisted_inventories: Mutex<Vec<(serde_json::Value, usize)>>,
+        persisted_inventories: Mutex<Vec<Option<ContradictedDeliveries>>>,
         seen_calls: Mutex<Vec<Option<serde_json::Value>>>,
+        fenced_count: AtomicBool,
+        hang_seen: AtomicBool,
+        hang_current: AtomicBool,
     }
 
     impl StubBackend {
         fn new() -> Arc<Self> {
             Arc::new(Self {
-                seen_results: Mutex::default(),
-                current_results: Mutex::default(),
-                persisted_inventories: Mutex::default(),
-                seen_calls: Mutex::default(),
+                seen_results: Mutex::new(VecDeque::new()),
+                current_results: Mutex::new(VecDeque::new()),
+                persisted_inventories: Mutex::new(Vec::new()),
+                seen_calls: Mutex::new(Vec::new()),
+                fenced_count: AtomicBool::new(false),
+                hang_seen: AtomicBool::new(false),
+                hang_current: AtomicBool::new(false),
             })
         }
     }
@@ -453,8 +607,11 @@ mod tests {
             inventory: Option<&'a serde_json::Value>,
         ) -> BoxFuture<'a, anyhow::Result<bool>> {
             self.seen_calls.lock().push(inventory.cloned());
-            let next = self.seen_results.lock().pop_front().unwrap_or(Ok(true));
-            Box::pin(async move { next })
+            if self.hang_seen.load(Ordering::Acquire) {
+                return Box::pin(std::future::pending());
+            }
+            let result = self.seen_results.lock().pop_front().unwrap_or(Ok(true));
+            Box::pin(async move { result })
         }
 
         fn connection_is_current<'a>(
@@ -462,65 +619,69 @@ mod tests {
             _machine_id: &'a str,
             _connection_epoch: &'a str,
         ) -> BoxFuture<'a, anyhow::Result<bool>> {
-            let next = self.current_results.lock().pop_front().unwrap_or(Ok(true));
-            Box::pin(async move { next })
+            if self.hang_current.load(Ordering::Acquire) {
+                return Box::pin(std::future::pending());
+            }
+            let result = self.current_results.lock().pop_front().unwrap_or(Ok(true));
+            Box::pin(async move { result })
         }
 
         fn on_inventory_persisted<'a>(
             &'a self,
             _machine_id: &'a str,
-            plugins: Option<Vec<PluginInventory>>,
+            contradicted_deliveries: Option<ContradictedDeliveries>,
         ) -> BoxFuture<'a, ()> {
-            let latest = self
-                .seen_calls
-                .lock()
-                .last()
-                .cloned()
-                .flatten()
-                .unwrap_or(serde_json::Value::Null);
             self.persisted_inventories
                 .lock()
-                .push((latest, plugins.map_or(0, |p| p.len())));
+                .push(contradicted_deliveries);
             Box::pin(async {})
+        }
+
+        fn fence_connection(&self) {
+            self.fenced_count.store(true, Ordering::Release);
         }
     }
 
     fn fast_timing() -> LivenessTiming {
         LivenessTiming {
             flush_interval: Duration::from_millis(20),
-            revocation_interval: Duration::from_millis(25),
-            retry_delay: Duration::from_millis(25),
-            max_revocation_errors: 3,
+            revocation_interval: Duration::from_millis(20),
+            retry_delay: Duration::from_millis(20),
+            fence_window: Duration::from_millis(80),
         }
     }
 
     #[test]
-    fn queue_inventory_coalesces_payload_and_preserves_pending_plugin_observation() {
+    fn queue_inventory_coalesces_payload_and_preserves_contradicted_deliveries() {
         let pending = Arc::new(Mutex::new(PendingLiveness::new(
             Instant::now(),
             LIVENESS_FLUSH_INTERVAL,
         )));
+        let (_tx, rx) = watch::channel(0_u64);
         let handle = MachineLivenessHandle {
             pending: Arc::clone(&pending),
             notify: Arc::new(Notify::new()),
+            committed_inventory_rx: rx,
         };
-        let plugin: PluginInventory = serde_json::from_value(serde_json::json!({
-            "plugin_id": "codex",
-            "plugin_version": "1.0.0",
-            "generation_digest": "sha256:abc",
-            "contract_fingerprint": "fp-1",
-            "state": "active"
-        }))
-        .expect("valid PluginInventory fixture");
-        handle.queue_inventory(serde_json::json!({"v": 1}), Some(vec![plugin]));
-        handle.queue_inventory(serde_json::json!({"v": 2}), None);
+        let delivery = Delivery {
+            generation: 1,
+            enrollment: "enr-1".into(),
+        };
+        let seq1 = handle.queue_inventory(
+            serde_json::json!({"v": 1}),
+            Some(vec![("codex".into(), delivery.clone())]),
+        );
+        let seq2 = handle.queue_inventory(serde_json::json!({"v": 2}), None);
+        assert_eq!(seq1, 1);
+        assert_eq!(seq2, 2);
+        assert_eq!(handle.pending_inventory_seq(), Some(2));
         let stored = pending.lock().inventory.take().expect("queued inventory");
+        assert_eq!(stored.seq, 2);
         assert_eq!(stored.value, serde_json::json!({"v": 2}));
-        let plugins = stored
-            .observe_plugins
-            .expect("preserved plugin observation");
-        assert_eq!(plugins.len(), 1);
-        assert_eq!(plugins[0].plugin_id, "codex");
+        assert_eq!(
+            stored.contradicted_deliveries,
+            Some(vec![("codex".into(), delivery)])
+        );
     }
 
     #[tokio::test]
@@ -537,31 +698,29 @@ mod tests {
             .push_back(Err(anyhow::anyhow!("database is locked")));
         backend.seen_results.lock().push_back(Ok(true));
 
-        let (handle, mut fenced_rx, task) = spawn_with_backend(
+        let (handle, mut fenced_rx, tasks) = spawn_with_backend(
             Arc::clone(&backend) as Arc<dyn LivenessBackend>,
             "ovh".into(),
             "epoch-1".into(),
             fast_timing(),
         );
 
-        handle.queue_inventory(serde_json::json!({"v": 1}), None);
-        tokio::time::sleep(Duration::from_millis(90)).await;
+        let seq = handle.queue_inventory(serde_json::json!({"v": 1}), None);
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), handle.wait_inventory_committed(seq))
+                .await
+                .expect("inventory commits after transient retry")
+        );
+        assert!(handle.pending_inventory_seq().is_none());
         assert!(
             fenced_rx.try_recv().is_err(),
             "transient DB error must not fence healthy Machine connection"
         );
-        assert_eq!(
-            backend.persisted_inventories.lock().len(),
-            1,
-            "failed inventory write must retry and succeed once DB recovers"
-        );
+        assert!(!backend.fenced_count.load(Ordering::Acquire));
 
         handle.touch();
-        tokio::time::sleep(Duration::from_millis(90)).await;
-        assert!(
-            fenced_rx.try_recv().is_err(),
-            "transient heartbeat DB error must not fence healthy Machine connection"
-        );
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert!(fenced_rx.try_recv().is_err());
         assert!(
             backend
                 .seen_calls
@@ -569,50 +728,55 @@ mod tests {
                 .iter()
                 .filter(|c| c.is_none())
                 .count()
-                >= 2,
-            "failed heartbeat write must retry cleanly"
+                >= 2
         );
-
-        task.abort();
+        tasks.abort();
     }
 
     #[tokio::test]
-    async fn stale_epoch_fences_immediately_and_persistent_revocation_errors_fail_closed() {
-        // 1. Provably stale epoch (`Ok(false)`) fences immediately.
-        let stale_backend = StubBackend::new();
-        stale_backend.seen_results.lock().push_back(Ok(false));
-        let (handle, fenced_rx, task) = spawn_with_backend(
-            Arc::clone(&stale_backend) as Arc<dyn LivenessBackend>,
+    async fn revocation_fences_immediately_even_while_inventory_write_is_stalled() {
+        let backend = StubBackend::new();
+        backend.hang_seen.store(true, Ordering::Release);
+        backend.current_results.lock().push_back(Ok(false));
+
+        let (handle, fenced_rx, tasks) = spawn_with_backend(
+            Arc::clone(&backend) as Arc<dyn LivenessBackend>,
             "ovh".into(),
-            "epoch-stale".into(),
+            "epoch-revoked".into(),
             fast_timing(),
         );
-        handle.queue_inventory(serde_json::json!({"v": 1}), None);
+        let seq = handle.queue_inventory(serde_json::json!({"v": 1}), None);
         tokio::time::timeout(Duration::from_secs(1), fenced_rx)
             .await
-            .expect("stale epoch must fence promptly")
+            .expect("revocation watchdog must fence independently of stalled inventory write")
             .expect("fenced signal sent");
-        task.abort();
+        assert!(
+            backend.fenced_count.load(Ordering::Acquire),
+            "connection token must be retired immediately on fence"
+        );
+        tasks.abort();
+        assert!(
+            !handle.wait_inventory_committed(seq).await,
+            "uncommitted inventory waiter must resolve false once tasks abort"
+        );
+    }
 
-        // 2. Transient revocation-check errors tolerate < max_revocation_errors,
-        //    then fail closed on persistent failure.
-        let failing_backend = StubBackend::new();
-        for _ in 0..5 {
-            failing_backend
-                .current_results
-                .lock()
-                .push_back(Err(anyhow::anyhow!("pool timed out")));
-        }
-        let (_handle2, fenced_rx2, task2) = spawn_with_backend(
-            Arc::clone(&failing_backend) as Arc<dyn LivenessBackend>,
+    #[tokio::test]
+    async fn hung_revocation_query_fences_at_monotonic_deadline() {
+        let backend = StubBackend::new();
+        backend.hang_current.store(true, Ordering::Release);
+
+        let (_handle, fenced_rx, tasks) = spawn_with_backend(
+            Arc::clone(&backend) as Arc<dyn LivenessBackend>,
             "ovh".into(),
-            "epoch-err".into(),
+            "epoch-hung".into(),
             fast_timing(),
         );
-        tokio::time::timeout(Duration::from_secs(1), fenced_rx2)
+        tokio::time::timeout(Duration::from_secs(1), fenced_rx)
             .await
-            .expect("persistent revocation check failures must fail closed")
+            .expect("hung DB query must still fence at monotonic deadline")
             .expect("fenced signal sent");
-        task2.abort();
+        assert!(backend.fenced_count.load(Ordering::Acquire));
+        tasks.abort();
     }
 }

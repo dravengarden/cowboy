@@ -75,20 +75,42 @@ pub fn observe_inventory(
     machine: &str,
     plugins: &[crate::machine_protocol::PluginInventory],
 ) {
-    for plugin in plugins {
-        let Some(known) = state
+    let contradicted = snapshot_contradicted_deliveries(state, machine, plugins);
+    apply_contradicted_deliveries(state, machine, &contradicted);
+}
+
+/// Capture each recorded delivery acknowledgement contradicted by `plugins` at
+/// the exact frame arrival point (before any subsequent credential receipt from
+/// the same connection can advance the stored acknowledgement).
+pub fn snapshot_contradicted_deliveries(
+    state: &AppState,
+    machine: &str,
+    plugins: &[crate::machine_protocol::PluginInventory],
+) -> Vec<(String, crate::provider_service::Delivery)> {
+    let known = state.provider_auth.machine_deliveries(machine);
+    plugins
+        .iter()
+        .filter_map(|plugin| {
+            let delivery = known.get(&plugin.plugin_id)?;
+            contradicts(plugin, delivery.generation)
+                .then(|| (plugin.plugin_id.clone(), delivery.clone()))
+        })
+        .collect()
+}
+
+/// Forget only the exact delivery acknowledgements observed when the
+/// contradicting inventory arrived, then nudge the reconciler.
+pub fn apply_contradicted_deliveries(
+    state: &AppState,
+    machine: &str,
+    contradicted: &[(String, crate::provider_service::Delivery)],
+) {
+    for (provider_id, expected) in contradicted {
+        if let Err(error) = state
             .provider_auth
-            .deliveries(&plugin.plugin_id)
-            .remove(machine)
-        else {
-            continue;
-        };
-        if contradicts(plugin, known.generation)
-            && let Err(error) = state
-                .provider_auth
-                .forget_delivery(&plugin.plugin_id, machine)
+            .forget_delivery_if(provider_id, machine, expected)
         {
-            tracing::warn!(%error, %machine, provider_id = %plugin.plugin_id, "forgetting a contradicted delivery acknowledgement");
+            tracing::warn!(%error, %machine, %provider_id, "forgetting a contradicted delivery acknowledgement");
         }
     }
     nudge(None);

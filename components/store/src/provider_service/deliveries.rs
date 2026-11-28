@@ -48,6 +48,20 @@ impl ProviderAuthService {
             .unwrap_or_default()
     }
 
+    /// Every recorded delivery acknowledgement for `machine_id`, keyed by
+    /// `provider_id`, read atomically under one shared lock.
+    pub fn machine_deliveries(&self, machine_id: &str) -> BTreeMap<String, Delivery> {
+        let _serialized = self.providers.read();
+        self.read_deliveries()
+            .into_iter()
+            .filter_map(|(provider_id, mut machines)| {
+                machines
+                    .remove(machine_id)
+                    .map(|delivery| (provider_id, delivery))
+            })
+            .collect()
+    }
+
     /// `machine_id` (enrolled as `enrollment`) applied `generation` of
     /// `provider_id`. A same-enrollment acknowledgement is never lowered.
     pub fn record_delivery(
@@ -88,6 +102,28 @@ impl ProviderAuthService {
             return Ok(());
         }
         self.write_deliveries(&deliveries)
+    }
+
+    /// Forget `machine_id`'s acknowledgement of `provider_id` only if the
+    /// stored receipt still equals `expected` (exact generation and enrollment).
+    /// Prevents a deferred inventory observation from erasing a newer receipt.
+    pub fn forget_delivery_if(
+        &self,
+        provider_id: &str,
+        machine_id: &str,
+        expected: &Delivery,
+    ) -> Result<bool> {
+        let _serialized = self.providers.write();
+        let mut deliveries = self.read_deliveries();
+        let Some(entries) = deliveries.get_mut(provider_id) else {
+            return Ok(false);
+        };
+        if entries.get(machine_id) != Some(expected) {
+            return Ok(false);
+        }
+        entries.remove(machine_id);
+        self.write_deliveries(&deliveries)?;
+        Ok(true)
     }
 
     /// The recipients that have not acknowledged the current generation of
@@ -233,5 +269,38 @@ mod tests {
         // Contradicting evidence forgets an acknowledgement.
         reopened.forget_delivery("grok", "hawk").unwrap();
         assert_eq!(reopened.unacknowledged("grok", &recipients), ["hawk"]);
+    }
+
+    #[test]
+    fn forget_delivery_if_preserves_newer_receipt() {
+        let root = tempfile::tempdir().unwrap();
+        let service = ProviderAuthService::open(root.path()).unwrap();
+        service
+            .record_delivery("codex", ("ovh", "enr-1"), 1)
+            .unwrap();
+        let old = Delivery {
+            generation: 1,
+            enrollment: "enr-1".into(),
+        };
+        // A newer receipt advances generation to 2 before the deferred observer runs.
+        service
+            .record_delivery("codex", ("ovh", "enr-1"), 2)
+            .unwrap();
+        assert!(
+            !service.forget_delivery_if("codex", "ovh", &old).unwrap(),
+            "stale expected delivery must not erase newer receipt"
+        );
+        assert_eq!(service.deliveries("codex")["ovh"].generation, 2);
+        let current = Delivery {
+            generation: 2,
+            enrollment: "enr-1".into(),
+        };
+        assert!(
+            service
+                .forget_delivery_if("codex", "ovh", &current)
+                .unwrap(),
+            "exact matching delivery must be forgotten"
+        );
+        assert!(!service.deliveries("codex").contains_key("ovh"));
     }
 }

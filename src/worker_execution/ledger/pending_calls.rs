@@ -37,6 +37,7 @@ impl Ledger {
     pub(in crate::worker_execution) fn clear_pending_call(&self, call_id: &str) -> bool {
         let mut state = self.state.lock();
         let sentinel = format!("{PENDING_CALL_PREFIX}{call_id}");
+        state.reported_cutoff_sentinels.remove(&sentinel);
         if !state.record.active_processes.remove(&sentinel) {
             return true;
         }

@@ -3457,3 +3457,255 @@ async fn reconcile_fenced_processes_terminates_live_orphan_and_preserves_unconfi
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(l.live(), vec!["ambiguous-start"]);
 }
+
+#[tokio::test]
+async fn reconcile_fenced_processes_bounds_concurrency_and_preserves_foreground_slots() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ledger.json");
+    let target_down = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let target_down_cb = Arc::clone(&target_down);
+
+    let target = Target::new(Arc::new(move |invocation| {
+        if target_down_cb.load(std::sync::atomic::Ordering::SeqCst)
+            && invocation.method != "process/start"
+        {
+            return Reply::Answer(Response::Refused {
+                reason: wire::Refusal::Capacity,
+            });
+        }
+        match invocation.method.as_str() {
+            "process/start" => completed(json!({"result": {}})),
+            "process/read" => Reply::Hold,
+            "fs/readFile" => completed(json!({"result": {"dataBase64": ""}})),
+            _ => completed(json!({"result": {}})),
+        }
+    }));
+
+    let l = ledger(&target.client, Some(path));
+    l.begin_turn("turn-1");
+    for i in 0..8 {
+        assert!(
+            target
+                .client
+                .relay("process/start".into(), start(&format!("bg-{i}")))
+                .await
+                .get("result")
+                .is_some()
+        );
+    }
+    target_down.store(true, std::sync::atomic::Ordering::SeqCst);
+    target.client.finish_turn("turn-1").unwrap().await;
+    assert_eq!(l.live().len(), 8);
+
+    // Reconnect and start a new turn while 8 old processes reconcile.
+    target_down.store(false, std::sync::atomic::Ordering::SeqCst);
+    l.begin_turn("turn-2");
+    target.client.reconcile_fenced_processes();
+
+    eventually(|| target.held.lock().len() == 2).await;
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert_eq!(
+        target.held.lock().len(),
+        2,
+        "reconciliation concurrency must stay capped at RECONCILE_MAX_CONCURRENCY (2)"
+    );
+    // Foreground turn call still succeeds immediately without transport capacity refusal.
+    let fg = target
+        .client
+        .invoke("fs/readFile".into(), json!({"path": "file:///tmp/a"}))
+        .await;
+    assert!(
+        fg.is_ok(),
+        "foreground call must never be starved by reconciliation"
+    );
+
+    // Release held probes wave by wave until all 8 retire.
+    while !l.live().is_empty() {
+        let batch: Vec<_> = target.held.lock().drain(..).collect();
+        for req in batch {
+            answer(
+                &target.client,
+                req,
+                Response::Operation {
+                    outcome: Outcome::Completed {
+                        reply: json!({"result": {"chunks": [], "exited": true, "closed": true}}),
+                    },
+                },
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(l.live().is_empty());
+}
+
+#[tokio::test]
+async fn foreground_terminate_joins_active_reconciliation_without_duplicate_terminate() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ledger.json");
+    let closed_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let closed_cb = Arc::clone(&closed_flag);
+
+    let target = Target::new(Arc::new(move |invocation| {
+        match invocation.method.as_str() {
+            "process/start" => completed(json!({"result": {}})),
+            "process/terminate" => Reply::Hold,
+            "process/read" => {
+                let is_closed = closed_cb.load(std::sync::atomic::Ordering::SeqCst);
+                completed(
+                    json!({"result": {"chunks": [], "exited": is_closed, "closed": is_closed}}),
+                )
+            }
+            _ => completed(json!({"result": {}})),
+        }
+    }));
+
+    let l = ledger(&target.client, Some(path));
+    l.begin_turn("turn-1");
+    assert!(
+        target
+            .client
+            .relay("process/start".into(), start("shared-p1"))
+            .await
+            .get("result")
+            .is_some()
+    );
+    // Fence turn-1 before teardown runs, simulating a reconnect in that window.
+    let _ = l.fence(Some("turn-1"));
+    target.client.reconcile_fenced_processes();
+    eventually(|| target.held.lock().len() == 1).await;
+
+    // Now foreground settle_all runs while reconciliation's process/terminate is held.
+    let settle_client = Arc::clone(&target.client);
+    let settle_task = tokio::spawn(async move {
+        settle_client.settle_all().await;
+    });
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    let terminate_count = target
+        .log()
+        .iter()
+        .filter(|entry| entry.starts_with("process/terminate "))
+        .count();
+    assert_eq!(
+        terminate_count, 1,
+        "foreground teardown must join the active reconciliation task instead of duplicating process/terminate"
+    );
+
+    closed_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+    let req = target.held.lock().remove(0);
+    answer(
+        &target.client,
+        req,
+        Response::Operation {
+            outcome: Outcome::Completed {
+                reply: json!({"result": {}}),
+            },
+        },
+    );
+    settle_task.await.unwrap();
+    assert!(l.live().is_empty());
+    let final_terminates = target
+        .log()
+        .iter()
+        .filter(|entry| entry.starts_with("process/terminate "))
+        .count();
+    assert_eq!(final_terminates, 1);
+}
+
+#[tokio::test]
+async fn in_flight_start_at_sigterm_cutoff_parks_once_and_failed_persist_retries_same_sequence() {
+    let dir = tempfile::tempdir().unwrap();
+    let ledger_dir = dir.path().join("state");
+    std::fs::create_dir_all(&ledger_dir).unwrap();
+    let path = ledger_dir.join("ledger.json");
+
+    let target = Target::new(Arc::new(move |invocation| {
+        match invocation.method.as_str() {
+            "process/start" => Reply::Hold,
+            _ => completed(json!({"result": {}})),
+        }
+    }));
+    let l = ledger(&target.client, Some(path));
+    let emitted = Arc::new(Mutex::new(Vec::<(String, u64)>::new()));
+    let emitted_cb = Arc::clone(&emitted);
+    l.set_observer(Box::new(move |method, seq| {
+        emitted_cb.lock().push((method.to_owned(), seq));
+    }));
+
+    // 1. Start a process whose reply stays pending when inner & outer cutoffs fire.
+    l.begin_turn("turn-1");
+    let client_for_start = Arc::clone(&target.client);
+    let _pending_start = tokio::spawn(async move {
+        let _ = client_for_start
+            .relay("process/start".into(), start("in-flight-p1"))
+            .await;
+    });
+    eventually(|| l.live().iter().any(|p| p == "in-flight-p1")).await;
+
+    assert!(
+        l.mark_unresolved_effects_uncertain(),
+        "inner SIGTERM cutoff must park the pending start once"
+    );
+    assert!(
+        !l.mark_unresolved_effects_uncertain(),
+        "outer exit cutoff must not emit a duplicate uncertainty for the same pending start"
+    );
+    assert_eq!(emitted.lock().len(), 1);
+
+    // 2. Simulate transient ledger write failure on a second process, then storage recovery
+    //    before the final cutoff: cutoff retries persisting the SAME sequence without bumping.
+    let dir2 = tempfile::tempdir().unwrap();
+    let state_dir2 = dir2.path().join("state");
+    std::fs::create_dir_all(&state_dir2).unwrap();
+    let path2 = state_dir2.join("ledger.json");
+    let target2 = Target::new(Arc::new(move |invocation| {
+        match invocation.method.as_str() {
+            "process/start" => completed(json!({"result": {}})),
+            _ => completed(json!({"result": {}})),
+        }
+    }));
+    let l2 = ledger(&target2.client, Some(path2.clone()));
+    let emitted2 = Arc::new(Mutex::new(Vec::<(String, u64)>::new()));
+    let emitted2_cb = Arc::clone(&emitted2);
+    l2.set_observer(Box::new(move |method, seq| {
+        emitted2_cb.lock().push((method.to_owned(), seq));
+    }));
+    l2.begin_turn("turn-1");
+    assert!(
+        target2
+            .client
+            .relay("process/start".into(), start("persist-retry-p1"))
+            .await
+            .get("result")
+            .is_some()
+    );
+    let backup_bytes = std::fs::read(&path2).unwrap();
+    std::fs::remove_dir_all(&state_dir2).unwrap();
+    std::fs::write(&state_dir2, b"blocker").unwrap();
+
+    assert!(l2.mark_termination_uncertain_if_tracked("persist-retry-p1", 1));
+    assert_eq!(emitted2.lock().len(), 1);
+    let seq_on_fail = emitted2.lock()[0].1;
+    assert_ne!(seq_on_fail, 0);
+    assert!(
+        !path2.exists(),
+        "persist must have failed while directory was blocked"
+    );
+
+    // Storage recovers before final cutoff.
+    std::fs::remove_file(&state_dir2).unwrap();
+    std::fs::create_dir_all(&state_dir2).unwrap();
+    std::fs::write(&path2, backup_bytes).unwrap();
+
+    assert!(
+        !l2.mark_unresolved_effects_uncertain(),
+        "cutoff retry persists the same sequence without emitting a second error"
+    );
+    assert_eq!(emitted2.lock().len(), 1);
+    let persisted: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path2).unwrap()).unwrap();
+    assert_eq!(
+        persisted["uncertain_sequence"].as_u64(),
+        Some(seq_on_fail),
+        "recovered cutoff retry must durably persist the exact original sequence"
+    );
+}

@@ -237,6 +237,15 @@ impl Client {
         self.call_queued(command).await?
     }
 
+    /// Returns true when the transport queue has room for a background
+    /// reconciliation call while leaving at least `reserve` slots open for
+    /// foreground turn calls.
+    pub(super) fn has_background_capacity(&self, reserve: usize) -> bool {
+        let mut pending = self.pending.lock();
+        pending.retain(|_, pending| !pending.sender.is_closed());
+        pending.len().saturating_add(reserve) < MAX_PENDING - 1
+    }
+
     /// The outer error means the request was never queued for sending.
     async fn call_queued(&self, command: Command) -> Result<Result<Response>> {
         Ok(self
@@ -298,9 +307,22 @@ impl Client {
                 },
             );
         }
+        struct PendingSlotGuard<'a> {
+            pending: &'a Mutex<BTreeMap<String, Pending>>,
+            id: String,
+        }
+        impl Drop for PendingSlotGuard<'_> {
+            fn drop(&mut self) {
+                self.pending.lock().remove(&self.id);
+            }
+        }
+        let _slot_guard = PendingSlotGuard {
+            pending: &self.pending,
+            id: id.clone(),
+        };
         let _ = self.notify.send(());
         let response = tokio::time::timeout(Duration::from_secs(180), receiver).await;
-        self.pending.lock().remove(&id);
+        drop(_slot_guard);
         match response {
             Ok(Ok((MachineResponse::Call { response }, sends))) => {
                 if let Some(operation) = operation {
@@ -396,6 +418,19 @@ impl Client {
                 "execution operation refused or its final result is unknown; do not replay"
             )
         })
+    }
+
+    /// Run a bounded invocation whose pending transport slot is released
+    /// immediately via `PendingSlotGuard` if `timeout` expires.
+    pub(super) async fn invoke_bounded(
+        &self,
+        method: String,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value> {
+        tokio::time::timeout(timeout, self.invoke(method, params))
+            .await
+            .map_err(|_| anyhow::anyhow!("bounded execution invocation timed out"))?
     }
 
     /// One invocation; its error says whether the target may have admitted

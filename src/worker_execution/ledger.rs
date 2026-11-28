@@ -168,6 +168,9 @@ struct TrackedProcess {
     /// True once termination uncertainty has already been recorded for this
     /// exact `(process, generation)` obligation.
     termination_uncertain: bool,
+    /// Obligation ID of this process's in-flight `process/start` admission,
+    /// cleared once the start settles.
+    start_obligation_id: Option<u64>,
 }
 
 #[derive(Default)]
@@ -212,11 +215,30 @@ struct State {
     uncertain_reports_in_flight: usize,
     /// True once cooperative crashed-worker drain closed uncertainty admission.
     uncertain_reports_fenced: bool,
-    /// In-flight termination or background reconciliation counts per `(process, generation)`.
-    active_terminations: HashMap<(String, u64), usize>,
+    /// Single in-flight cleanup task per `(process, generation)` shared by
+    /// background reconciliation and foreground teardown.
+    active_terminations: HashMap<(String, u64), watch::Receiver<bool>>,
+    /// Monotonic counter for admitted obligation IDs.
+    next_obligation_id: u64,
+    /// Active admitted obligations (mutations, starts, result relays, calls).
+    active_obligations: HashSet<u64>,
+    /// Active obligations already covered by an emitted cutoff/uncertainty.
+    reported_cutoff_obligations: HashSet<u64>,
+    /// Durable `active_processes` sentinels already covered by an emitted cutoff.
+    reported_cutoff_sentinels: HashSet<String>,
+    /// True when the latest uncertainty sequence could not be persisted to disk
+    /// and should be retried with the same sequence at teardown cutoff.
+    uncertain_persist_pending: bool,
 }
 
 impl State {
+    fn alloc_obligation(&mut self) -> u64 {
+        self.next_obligation_id = self.next_obligation_id.saturating_add(1);
+        let id = self.next_obligation_id;
+        self.active_obligations.insert(id);
+        id
+    }
+
     fn fenced(&self, turn: &str) -> bool {
         self.closed || self.fenced.iter().any(|fenced| fenced == turn)
     }
@@ -237,6 +259,7 @@ pub struct Ledger {
     runtime: tokio::runtime::Handle,
     observer: OnceLock<Observer>,
     settlement: OnceLock<watch::Receiver<bool>>,
+    reconcile_semaphore: Arc<tokio::sync::Semaphore>,
 }
 
 impl std::fmt::Debug for Ledger {
@@ -247,6 +270,7 @@ impl std::fmt::Debug for Ledger {
 
 /// One admitted request: settled when its relay finished.
 pub(super) struct Admitted {
+    id: u64,
     turn: Option<String>,
     start_gen: Option<u64>,
     is_result_relay: bool,
@@ -321,6 +345,9 @@ impl Ledger {
             runtime: tokio::runtime::Handle::current(),
             observer: OnceLock::new(),
             settlement: OnceLock::new(),
+            reconcile_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                reconcile::RECONCILE_MAX_CONCURRENCY,
+            )),
         }))
     }
 
@@ -367,6 +394,7 @@ impl Ledger {
                 started: false,
                 leader_exited: false,
                 termination_uncertain: false,
+                start_obligation_id: None,
             },
         );
         // Starting until the target answers, so teardown waits for it.
@@ -439,7 +467,9 @@ impl Ledger {
         }
         state.calls += 1;
         *state.admitted.entry(turn.clone()).or_default() += 1;
+        let id = state.alloc_obligation();
         Ok(Admitted {
+            id,
             turn: Some(turn),
             start_gen: None,
             is_result_relay: false,
@@ -551,7 +581,9 @@ impl Ledger {
             if carries {
                 let turn = state.current_turn.clone();
                 *state.result_relays.entry(turn.clone()).or_default() += 1;
+                let id = state.alloc_obligation();
                 return Ok(Some(Admitted {
+                    id,
                     turn,
                     start_gen: None,
                     is_result_relay: true,
@@ -567,7 +599,9 @@ impl Ledger {
             };
             let turn = state.active_turn().ok_or(err_msg)?;
             *state.admitted.entry(turn.clone()).or_default() += 1;
+            let id = state.alloc_obligation();
             return Ok(Some(Admitted {
+                id,
                 turn: Some(turn),
                 start_gen: None,
                 is_result_relay: false,
@@ -624,6 +658,7 @@ impl Ledger {
         state.next_gen = state.next_gen.saturating_add(1);
         let generation = state.next_gen;
         state.used_process_ids.insert(process.clone());
+        let id = state.alloc_obligation();
         state.processes.insert(
             process.clone(),
             TrackedProcess {
@@ -632,11 +667,13 @@ impl Ledger {
                 started: false,
                 leader_exited: false,
                 termination_uncertain: false,
+                start_obligation_id: Some(id),
             },
         );
         state.starting.insert(process);
         *state.admitted.entry(turn.clone()).or_default() += 1;
         Ok(Some(Admitted {
+            id,
             turn: Some(turn),
             start_gen: Some(generation),
             is_result_relay: false,
@@ -646,8 +683,15 @@ impl Ledger {
     /// An admitted request finished (answered, refused or lost).
     pub(super) fn settled(&self, admitted: &Admitted, start: Option<&str>) {
         let mut state = self.state.lock();
+        state.active_obligations.remove(&admitted.id);
+        state.reported_cutoff_obligations.remove(&admitted.id);
         if let Some(process) = start {
             state.starting.remove(process);
+            if let Some(entry) = state.processes.get_mut(process)
+                && entry.start_obligation_id == Some(admitted.id)
+            {
+                entry.start_obligation_id = None;
+            }
         }
         if admitted.is_result_relay {
             if let Some(count) = state.result_relays.get_mut(&admitted.turn) {
@@ -764,6 +808,7 @@ impl Ledger {
         let removed_live = state.processes.remove(process).is_some();
         state.starting.remove(process);
         let removed_durable = state.record.active_processes.remove(process);
+        state.reported_cutoff_sentinels.remove(process);
         if removed_durable && let Err(error) = self.persist(&state.record) {
             tracing::warn!(%error, "execution ledger process close write failed");
             state.unwritable = true;
@@ -782,17 +827,24 @@ impl Ledger {
         generation: u64,
     ) -> bool {
         let mut state = self.state.lock();
-        let Some(entry) = state
-            .processes
-            .get_mut(process)
-            .filter(|entry| entry.generation == generation)
-        else {
-            return false;
+        let start_ob = {
+            let Some(entry) = state
+                .processes
+                .get_mut(process)
+                .filter(|entry| entry.generation == generation)
+            else {
+                return false;
+            };
+            if entry.termination_uncertain {
+                return false;
+            }
+            entry.termination_uncertain = true;
+            entry.start_obligation_id
         };
-        if entry.termination_uncertain {
-            return false;
+        if let Some(ob_id) = start_ob {
+            state.reported_cutoff_obligations.insert(ob_id);
         }
-        entry.termination_uncertain = true;
+        state.reported_cutoff_sentinels.insert(process.to_owned());
         let sequence = self.record_uncertain_locked(&mut state, "process/terminate");
         drop(state);
         if let Some(observer) = self.observer.get() {
@@ -801,47 +853,66 @@ impl Ledger {
         true
     }
 
-    /// Durably park the session if ANY unclosed turn process tree (not already
-    /// reported uncertain), in-flight start, admitted mutation, or open extension
-    /// call remains when a SIGTERM cutoff forces exit before `settle_all` completes.
+    /// Durably park the session if ANY unreported unclosed turn process tree,
+    /// in-flight start, admitted mutation, or open extension call remains when a
+    /// SIGTERM cutoff forces exit before `settle_all` completes. Also retries
+    /// persisting an earlier unpersisted uncertainty sequence if storage recovered,
+    /// without advancing `uncertain_sequence` or emitting a duplicate error.
     pub fn mark_unresolved_effects_uncertain(&self) -> bool {
         let mut state = self.state.lock();
         let has_processes = state.processes.iter().any(|(process, entry)| {
             !state.servers.contains(process) && !entry.termination_uncertain
         }) || state.record.active_processes.iter().any(|entry| {
             !entry.starts_with(PENDING_CALL_PREFIX)
+                && !state.reported_cutoff_sentinels.contains(entry)
                 && !state
                     .processes
                     .get(entry)
                     .is_some_and(|tracked| tracked.termination_uncertain)
-        }) || state
-            .starting
+        }) || state.starting.iter().any(|process| {
+            !state.servers.contains(process)
+                && !state
+                    .processes
+                    .get(process)
+                    .is_some_and(|tracked| tracked.termination_uncertain)
+        });
+        let has_pending_calls = state.record.active_processes.iter().any(|entry| {
+            entry.starts_with(PENDING_CALL_PREFIX)
+                && !state.reported_cutoff_sentinels.contains(entry)
+        });
+        let has_unreported_obligations = state
+            .active_obligations
             .iter()
-            .any(|process| !state.servers.contains(process));
-        let has_pending_calls = state
-            .record
-            .active_processes
-            .iter()
-            .any(|entry| entry.starts_with(PENDING_CALL_PREFIX))
-            || state.calls > 0;
-        let has_effects =
-            !state.admitted.is_empty() || !state.result_relays.is_empty() || has_pending_calls;
+            .any(|id| !state.reported_cutoff_obligations.contains(id));
+        let has_effects = has_unreported_obligations || has_pending_calls;
         if !has_processes && !has_effects {
+            if state.uncertain_persist_pending {
+                if let Err(error) = self.persist(&state.record) {
+                    tracing::warn!(%error, "execution ledger cutoff persistence retry failed");
+                    state.unwritable = true;
+                } else {
+                    state.uncertain_persist_pending = false;
+                }
+            }
             return false;
         }
         let method = if has_processes {
-            let servers = state.servers.clone();
-            for (process, entry) in &mut state.processes {
-                if !servers.contains(process) {
-                    entry.termination_uncertain = true;
-                }
-            }
             "process/terminate"
-        } else if has_pending_calls {
+        } else if has_pending_calls || state.calls > 0 {
             "tools/call"
         } else {
             "request"
         };
+        let servers = state.servers.clone();
+        for (process, entry) in &mut state.processes {
+            if !servers.contains(process) {
+                entry.termination_uncertain = true;
+            }
+        }
+        let active_obs: Vec<u64> = state.active_obligations.iter().copied().collect();
+        state.reported_cutoff_obligations.extend(active_obs);
+        let active_sentinels: Vec<String> = state.record.active_processes.iter().cloned().collect();
+        state.reported_cutoff_sentinels.extend(active_sentinels);
         let sequence = self.record_uncertain_locked(&mut state, method);
         drop(state);
         if let Some(observer) = self.observer.get() {
@@ -857,6 +928,9 @@ impl Ledger {
         if let Err(error) = self.persist(&state.record) {
             tracing::warn!(%error, "execution ledger update failed; effects refused");
             state.unwritable = true;
+            state.uncertain_persist_pending = true;
+        } else {
+            state.uncertain_persist_pending = false;
         }
         sequence
     }
@@ -894,6 +968,9 @@ impl Ledger {
             // this one, and no further effect is admitted.
             tracing::warn!(%error, "execution ledger update failed; effects refused");
             state.unwritable = true;
+            state.uncertain_persist_pending = true;
+        } else {
+            state.uncertain_persist_pending = false;
         }
         drop(state);
         let _in_flight = self.uncertain_observer_guard();
@@ -904,7 +981,7 @@ impl Ledger {
 
     /// Refuse every later effect of `turn` (every turn when `None`);
     /// returns the unclosed process trees (with exact start generation) to end.
-    fn fence(&self, turn: Option<&str>) -> Vec<(String, u64)> {
+    pub(super) fn fence(&self, turn: Option<&str>) -> Vec<(String, u64)> {
         let mut state = self.state.lock();
         match turn {
             Some(turn) => {

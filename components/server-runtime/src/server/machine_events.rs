@@ -3,13 +3,67 @@
 
 use super::*;
 
+/// Bounded per-connection job queue for off-loop Provider usage ingestion so
+/// SQLite write waits never stall Machine heartbeat or Pong intake.
+const USAGE_BATCH_QUEUE_CAPACITY: usize = 8;
+
+pub struct UsageBatchJob {
+    pub current_providers: Vec<crate::machine_protocol::PluginInventory>,
+    pub producer_id: String,
+    pub first_sequence: u64,
+    pub last_sequence: u64,
+    pub events: Vec<crate::machine_protocol::ProviderUsageEvent>,
+}
+
+/// Spawn one bounded per-connection usage ingestion worker. Batches that
+/// overflow the queue or fail stay unacknowledged on the Machine's spool.
+pub fn spawn_usage_worker(
+    state: Arc<AppState>,
+    store: Store,
+    machine_id: String,
+    connection: crate::machine_control::ConnectionToken,
+    liveness: machine_connection::MachineLivenessHandle,
+    machine_write_tx: mpsc::UnboundedSender<Message>,
+) -> (mpsc::Sender<UsageBatchJob>, tokio::task::JoinHandle<()>) {
+    let (tx, mut rx) = mpsc::channel::<UsageBatchJob>(USAGE_BATCH_QUEUE_CAPACITY);
+    let task = tokio::spawn(async move {
+        let mut declined_usage_batch: Option<(String, u64)> = None;
+        while let Some(job) = rx.recv().await {
+            if !state.machine_control.is_current(&connection) {
+                break;
+            }
+            if ingest_machine_usage_batch(
+                &state,
+                &store,
+                &machine_id,
+                &connection,
+                &liveness,
+                &machine_write_tx,
+                &job.current_providers,
+                &mut declined_usage_batch,
+                job.producer_id,
+                job.first_sequence,
+                job.last_sequence,
+                job.events,
+            )
+            .await
+            .is_err()
+            {
+                break;
+            }
+        }
+    });
+    (tx, task)
+}
+
 /// Validate and ingest one Provider usage batch from a Machine and acknowledge it;
 /// a batch this Controller cannot accept stays unacknowledged and is reported once.
 #[allow(clippy::too_many_arguments)]
 pub async fn ingest_machine_usage_batch(
     state: &Arc<AppState>,
     store: &Store,
-    hello: &crate::machine_protocol::MachineHello,
+    machine_id: &str,
+    connection: &crate::machine_control::ConnectionToken,
     liveness: &machine_connection::MachineLivenessHandle,
     machine_write_tx: &mpsc::UnboundedSender<Message>,
     current_providers: &[crate::machine_protocol::PluginInventory],
@@ -52,10 +106,15 @@ pub async fn ingest_machine_usage_batch(
         Some("invalid provider usage sequence envelope".to_owned())
     } else {
         match store
-            .ingest_provider_usage(&hello.machine_id, &producer_id, &events)
+            .ingest_provider_usage(machine_id, &producer_id, &events)
             .await
         {
             Ok(acknowledged) => {
+                if !state.machine_control.is_current(connection) {
+                    return Err(anyhow::anyhow!(
+                        "Machine connection superseded before acknowledging provider usage"
+                    ));
+                }
                 let ack = crate::machine_protocol::MachineFrame::Command {
                     command: crate::machine_protocol::MachineCommand::ProviderUsageAck {
                         producer_id: producer_id.clone(),
@@ -84,7 +143,7 @@ pub async fn ingest_machine_usage_batch(
         let batch = (producer_id, first_sequence);
         if declined_usage_batch.as_ref() != Some(&batch) {
             tracing::warn!(
-                machine = %hello.machine_id,
+                machine = %machine_id,
                 producer_id = %batch.0,
                 first_sequence,
                 last_sequence,

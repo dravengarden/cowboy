@@ -949,25 +949,33 @@ pub async fn handle_machine_ws(
     }
     spawn_machine_reconnect_sync(&state, &hello, &connection);
     let mut inventory = MachineInventory::from_hello(&hello, plugins_reported);
-    let (liveness, mut liveness_fenced, liveness_task) = liveness::spawn(
+    let (liveness, mut liveness_fenced, liveness_tasks) = liveness::spawn(
         Arc::clone(&state),
         store.clone(),
         &hello.machine_id,
         &challenge_id,
+        connection.clone(),
+        Arc::clone(&connected_runtime),
+    );
+    let (usage_tx, usage_task) = spawn_usage_worker(
+        Arc::clone(&state),
+        store.clone(),
+        hello.machine_id.clone(),
+        connection.clone(),
+        liveness.clone(),
+        machine_write_tx.clone(),
     );
     let link = MachineLink {
         state: &state,
-        store: &store,
         hello: &hello,
         liveness: &liveness,
+        usage_tx: &usage_tx,
         connection: &connection,
         machine_write_tx: &machine_write_tx,
         execution_calls: &execution_calls,
         lanes: &lanes,
         runtime_write_tx: &runtime_write_tx,
     };
-    // The last usage batch this connection declined, reported once per batch.
-    let mut declined_usage_batch: Option<(String, u64)> = None;
     let mut heartbeat_check = tokio::time::interval(std::time::Duration::from_secs(2));
     heartbeat_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     heartbeat_check.tick().await;
@@ -1123,19 +1131,14 @@ pub async fn handle_machine_ws(
             break;
         }
         if link
-            .handle_frame(
-                &mut inventory,
-                &mut declined_usage_batch,
-                &mut heartbeat_watchdog,
-                frame,
-            )
-            .await
+            .handle_frame(&mut inventory, &mut heartbeat_watchdog, frame)
             .is_break()
         {
             break;
         }
     }
-    liveness_task.abort();
+    liveness_tasks.abort();
+    usage_task.abort();
     socket_writer.abort();
     runtime_forwarder.abort();
     runtime_writer.abort();

@@ -154,6 +154,7 @@ pub struct Shared {
     /// Verified draining crashed epochs (for cleanup-only execution requests
     /// and duplicate drain suppression).
     draining_crashed_epochs: Mutex<HashMap<String, snapshot::DrainingCrashedEpoch>>,
+    departing_cleanup_epochs: Mutex<HashMap<String, snapshot::DepartingCleanupEpoch>>,
     retired_crashed_epochs: Mutex<HashMap<(String, String), std::time::Instant>>,
     /// Worker epochs whose initial config snapshot has already triggered
     /// preference reconciliation. This prevents an agent that rejects a value
@@ -312,6 +313,7 @@ impl RemoteRuntime {
                 workers: Mutex::new(HashMap::new()),
                 crashed_worker_sightings: Mutex::new(HashMap::new()),
                 draining_crashed_epochs: Mutex::new(HashMap::new()),
+                departing_cleanup_epochs: Mutex::new(HashMap::new()),
                 retired_crashed_epochs: Mutex::new(HashMap::new()),
                 config_sync_epochs: Mutex::new(HashMap::new()),
                 config_startups: Mutex::new(HashSet::new()),
@@ -395,6 +397,7 @@ impl RemoteRuntime {
                 draining_crashed_epochs: Mutex::new(snapshot::seed_draining_crashed_epochs(
                     &bootstrap.workers,
                 )),
+                departing_cleanup_epochs: Mutex::new(HashMap::new()),
                 retired_crashed_epochs: Mutex::new(HashMap::new()),
                 config_sync_epochs: Mutex::new(HashMap::new()),
                 config_startups: Mutex::new(
@@ -840,6 +843,7 @@ impl RemoteRuntime {
             .pending
             .lock()
             .cancel_pending_hibernation(&session_id);
+        snapshot::clear_departing_cleanup_if_hibernating(&self.shared, &session_id);
         snapshot::discard_pending_crashed_drain(&self.shared, &session_id, false);
         let key = format!("ensure:{session_id}");
         if !self.has_worker(&session_id) {
@@ -1381,6 +1385,7 @@ impl RemoteRuntime {
             .pending
             .lock()
             .cancel_pending_hibernation(&session_id);
+        snapshot::clear_departing_cleanup_if_hibernating(&self.shared, &session_id);
         snapshot::discard_pending_crashed_drain(&self.shared, &session_id, false);
         let same_provider_release =
             self.shared
@@ -1561,6 +1566,7 @@ impl RemoteRuntime {
 }
 
 fn insert_pending(shared: &Shared, key: String, command: CoreCommand) -> u64 {
+    snapshot::capture_departing_cleanup_for_command(shared, &command);
     let mut pending = shared.pending.lock();
     shared.sent.lock().remove(&key);
     pending.insert(key, command)
@@ -2295,6 +2301,7 @@ async fn handle_frame<W: tokio::io::AsyncWrite + Unpin + Send>(
             ) else {
                 return Ok(());
             };
+            snapshot::clear_departing_cleanup_on_ack(shared, &session_id, &command_id);
             snapshot::handle_crashed_drain_command_ack(
                 shared,
                 &session_id,
