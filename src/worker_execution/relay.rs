@@ -187,11 +187,14 @@ impl Relays {
             return;
         }
         if self.client.relays.draining() {
-            self.client.relays.written(&super::ledger::unread_effects(
-                &done.method,
-                done.carries_result,
-                &done.reply,
-            ));
+            let ob_id = done
+                ._ledger_guard
+                .as_ref()
+                .and_then(super::ledger::SettlementGuard::obligation_id);
+            self.client.relays.written_obligation(
+                ob_id,
+                &super::ledger::unread_effects(&done.method, done.carries_result, &done.reply),
+            );
         }
     }
 

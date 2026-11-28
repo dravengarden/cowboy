@@ -733,11 +733,13 @@ impl Endpoint {
         file.sync_all()?;
         if client.ledger().is_some() {
             let weak = Arc::downgrade(&client);
-            client.relays.set_recorder(Box::new(move |effects| {
-                if let Some(client) = weak.upgrade() {
-                    client.unread(effects);
-                }
-            }));
+            client
+                .relays
+                .set_obligation_recorder(Box::new(move |effects| {
+                    if let Some(client) = weak.upgrade() {
+                        client.unread_obligations(effects);
+                    }
+                }));
         }
         let mut admission = Admission::new(token, Arc::clone(&client));
         let listener = tokio::spawn(async move {
@@ -787,9 +789,9 @@ impl Endpoint {
         let descriptor = serde_json::to_vec(&descriptor)?;
         let relays = Arc::clone(&client.relays);
         let weak = Arc::downgrade(&client);
-        relays.set_recorder(Box::new(move |effects| {
+        relays.set_obligation_recorder(Box::new(move |effects| {
             if let Some(client) = weak.upgrade() {
-                client.unread(effects);
+                client.unread_obligations(effects);
             }
         }));
         let (listeners, mut received) = mpsc::unbounded_channel::<OwnedFd>();

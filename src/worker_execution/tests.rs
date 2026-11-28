@@ -3826,3 +3826,73 @@ async fn extension_settlement_and_cutoff_never_double_publish_in_either_order() 
     );
     drop(_guard2);
 }
+
+#[tokio::test]
+async fn closed_if_confirmed_prunes_covered_processes_and_drain_receipt_deduplicates_unknown() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ledger.json");
+    let target = Target::new(Arc::new(|invocation| match invocation.method.as_str() {
+        "process/start" => completed(json!({"result": {"processId": "p-prune"}})),
+        "process/read" => completed(json!({
+            "error": {"code": -32001, "message": "unknown process id p-prune"}
+        })),
+        _ => completed(json!({"result": {}})),
+    }));
+    let ledger = ledger(&target.client, Some(path.clone()));
+    let seen = Arc::new(Mutex::new(Vec::<(String, u64)>::new()));
+    let seen_obs = Arc::clone(&seen);
+    ledger.set_observer(Box::new(move |method, seq| {
+        seen_obs.lock().push((method.to_owned(), seq));
+    }));
+    ledger.begin_turn("turn-1");
+    target
+        .client
+        .relay("process/start".into(), start("p-prune"))
+        .await;
+    assert!(ledger.mark_termination_uncertain_if_tracked("p-prune", 1));
+    assert_eq!(seen.lock().len(), 1);
+    let _ = target
+        .client
+        .relay(
+            "process/read".into(),
+            json!({"processId": "p-prune", "afterSeq": null, "maxBytes": 1, "waitMs": 0}),
+        )
+        .await;
+    let on_disk: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert!(
+        on_disk.get("active_processes").is_none(),
+        "active_processes must be empty after confirmed closure"
+    );
+    assert!(
+        on_disk.get("covered_processes").is_none(),
+        "covered_processes must be pruned by closed_if_confirmed"
+    );
+
+    let weak = Arc::downgrade(&target.client);
+    target
+        .client
+        .relays
+        .set_obligation_recorder(Box::new(move |effects| {
+            if let Some(client) = weak.upgrade() {
+                client.unread_obligations(effects);
+            }
+        }));
+    let admitted = ledger.admit_call().unwrap();
+    let ob_id = admitted.obligation_id();
+    let _guard = ledger.guard_call(admitted);
+    ledger.mark_obligation_uncertain(Some(ob_id), "fs/writeFile");
+    assert_eq!(seen.lock().len(), 2);
+    target.client.relays.begin_drain();
+    target
+        .client
+        .relays
+        .written_obligation(Some(ob_id), &["fs/writeFile"]);
+    target.client.relays.forced();
+    assert_eq!(
+        seen.lock().len(),
+        2,
+        "forced drain receipt for already-recorded obligation must not double-publish"
+    );
+    drop(_guard);
+}

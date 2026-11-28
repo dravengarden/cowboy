@@ -1,12 +1,31 @@
-//! Native target invocation with optional foreground-slot reservation and
-//! observe-first reuse of a stable `operation_id`.
+//! Native target invocation with dynamic foreground-slot reservation,
+//! observe-first reuse of a stable `operation_id`, and keeper dedup-window bounds.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use anyhow::Result;
 use serde_json::Value;
 
 use super::{Client, Command, Invocation, Outcome, Response, ledger, new_operation_id, wire};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum InvokeError {
+    LocalUnadmitted,
+    LocalAfterPriorDispatch,
+    DefiniteRefusal,
+    Unknown,
+}
+
+impl InvokeError {
+    fn maybe_admitted(self) -> bool {
+        matches!(self, Self::LocalAfterPriorDispatch | Self::Unknown)
+    }
+
+    pub(super) fn is_local_refusal(self) -> bool {
+        matches!(self, Self::LocalUnadmitted | Self::LocalAfterPriorDispatch)
+    }
+}
 
 impl Client {
     pub async fn invoke(&self, method: String, params: Value) -> Result<Value> {
@@ -17,57 +36,50 @@ impl Client {
         })
     }
 
-    /// Run a bounded invocation enforcing `foreground_reserve` atomically under
-    /// the transport queue lock, releasing its slot immediately if `timeout`
-    /// expires.
     pub(super) async fn invoke_bounded_with_reserve(
         &self,
         method: String,
         params: Value,
-        foreground_reserve: usize,
+        effective_reserve: Option<&AtomicUsize>,
         timeout: Duration,
     ) -> Result<Value> {
         tokio::time::timeout(
             timeout,
-            self.invoke_classified_with_opts(None, method, params, foreground_reserve, false),
+            self.invoke_classified_with_opts(None, method, params, effective_reserve, false, true),
         )
         .await
         .map_err(|_| anyhow::anyhow!("bounded execution invocation timed out"))?
         .map_err(|_| anyhow::anyhow!("bounded execution invocation failed"))
     }
 
-    /// Invoke or observe a stable `operation_id` (enforcing `foreground_reserve`
-    /// atomically inside transport admission). When `observe_first` is true,
-    /// polls `Command::Observe` first so an already-admitted remote termination
-    /// is never reissued under a fresh operation ID.
     pub(super) async fn invoke_operation_with_reserve(
         &self,
         operation_id: String,
         method: String,
         params: Value,
-        foreground_reserve: usize,
+        effective_reserve: &AtomicUsize,
         observe_first: bool,
-    ) -> std::result::Result<Value, bool> {
+        allow_missing_fallback: bool,
+    ) -> std::result::Result<Value, InvokeError> {
         self.invoke_classified_with_opts(
             Some(operation_id),
             method,
             params,
-            foreground_reserve,
+            Some(effective_reserve),
             observe_first,
+            allow_missing_fallback,
         )
         .await
     }
 
-    /// One invocation; its error says whether the target may have admitted
-    /// the effect (`true`: lost reply or unknown outcome) or certainly did
-    /// not (`false`: refused before admission, or never sent).
     pub(super) async fn invoke_classified(
         &self,
         method: String,
         params: Value,
     ) -> Result<Value, bool> {
-        self.invoke_classified_with_opts(None, method, params, 0, false)
+        self.invoke_classified_with_opts(None, method, params, None, false, true)
             .await
+            .map_err(InvokeError::maybe_admitted)
     }
 
     async fn invoke_classified_with_opts(
@@ -75,9 +87,10 @@ impl Client {
         fixed_operation_id: Option<String>,
         method: String,
         params: Value,
-        foreground_reserve: usize,
+        effective_reserve: Option<&AtomicUsize>,
         observe_first: bool,
-    ) -> Result<Value, bool> {
+        allow_missing_fallback: bool,
+    ) -> Result<Value, InvokeError> {
         let started = std::time::Instant::now();
         let operation_id = fixed_operation_id.unwrap_or_else(new_operation_id);
         let invocation = Invocation {
@@ -87,9 +100,10 @@ impl Client {
         };
         let method = invocation.method.clone();
         if !invocation.validate() {
-            return Err(false);
+            return Err(InvokeError::DefiniteRefusal);
         }
-        let mut fallback_invoke = observe_first.then(|| invocation.clone());
+        let mut fallback_invoke =
+            (observe_first && allow_missing_fallback).then(|| invocation.clone());
         let mut command = if observe_first {
             Command::Observe {
                 operation_id: operation_id.clone(),
@@ -103,21 +117,21 @@ impl Client {
         };
         let mut admitted = observe_first;
         loop {
-            // A request the transport refused to queue was never sent; any
-            // later loss may follow admission.
-            let queued = self
-                .call_counted_with_reserve(command, foreground_reserve)
-                .await;
+            let reserve = effective_reserve.map_or(0, |r| r.load(Ordering::Acquire));
+            let queued = self.call_counted_with_reserve(command, reserve).await;
             let response = match queued {
                 Ok(Ok((response, sends))) => {
-                    // Sent more than once: an earlier send's reply was lost
-                    // after the keeper may have admitted it, so a refusal of
-                    // a later send proves nothing about the effect (F7).
                     admitted |= sends > 1;
                     response
                 }
-                Ok(Err(_)) => return Err(true),
-                Err(_) => return Err(admitted),
+                Ok(Err(_)) => return Err(InvokeError::Unknown),
+                Err(_) => {
+                    return Err(if admitted {
+                        InvokeError::LocalAfterPriorDispatch
+                    } else {
+                        InvokeError::LocalUnadmitted
+                    });
+                }
             };
             match response {
                 Response::Operation {
@@ -139,26 +153,23 @@ impl Client {
                     outcome: Outcome::Missing,
                 } if fallback_invoke.is_some() => {
                     let Some(invoke) = fallback_invoke.take() else {
-                        return Err(admitted);
+                        return Err(InvokeError::Unknown);
                     };
+                    admitted = false;
                     command = Command::Invoke {
                         invocation: invoke,
                         wait_ms: wire::MAX_WAIT_MS,
                     };
                 }
-                // The Machine resends a request itself when a bulk lane
-                // fails, below this count: a refusal of an effectful request
-                // may answer such a resend while an earlier send was admitted.
-                // Fail closed: any refusal of an effectful request may answer
-                // a copy the worker cannot see (a Machine resend) while
-                // another copy was admitted.
                 Response::Refused { .. } => {
-                    return Err(admitted || ledger::effectful(&method));
+                    return Err(if admitted || ledger::effectful(&method) {
+                        InvokeError::Unknown
+                    } else {
+                        InvokeError::DefiniteRefusal
+                    });
                 }
-                _ => return Err(true),
+                _ => return Err(InvokeError::Unknown),
             }
         }
     }
 }
-
-impl Client {}

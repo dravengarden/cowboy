@@ -177,10 +177,10 @@ struct TrackedProcess {
     /// Obligation ID of this process's in-flight `process/start` admission,
     /// cleared once the start settles.
     start_obligation_id: Option<u64>,
-    /// Stable `(operation_id, dispatched)` for `process/terminate` so a joined
-    /// or retried cleanup observes the same remote operation instead of issuing
-    /// a duplicate termination under a fresh operation ID.
-    terminate_op: Option<(String, bool)>,
+    /// Stable `process/terminate` operation identity and creation time so a
+    /// joined or retried cleanup observes the same remote operation and never
+    /// re-invokes after the keeper's 15-minute deduplication window.
+    terminate_op: Option<reconcile::TerminateOp>,
 }
 
 #[derive(Default)]
@@ -797,11 +797,11 @@ impl Ledger {
     /// forgotten-process response): clears both the in-memory live entry and
     /// the durable `active_processes` recovery obligation.
     pub fn closed(&self, process: &str) {
-        self.closed_inner(process, None);
+        self.closed_inner(process, None, false);
     }
 
     fn closed_gen(&self, process: &str, expected_gen: u64) {
-        self.closed_inner(process, Some(expected_gen));
+        self.closed_inner(process, Some(expected_gen), false);
     }
 
     /// Accept executor `unknown process id` ONLY for a start that was already
@@ -811,47 +811,31 @@ impl Ledger {
         let Some(expected_gen) = confirmed_gen else {
             return;
         };
-        let mut state = self.state.lock();
-        let matches = state
-            .processes
-            .get(process)
-            .is_some_and(|entry| entry.generation == expected_gen && entry.started);
-        if !matches {
-            return;
-        }
-        state.processes.remove(process);
-        state.starting.remove(process);
-        if state.record.active_processes.remove(process)
-            && let Err(error) = self.persist(&state.record)
-        {
-            tracing::warn!(%error, "execution ledger process close write failed");
-            state.unwritable = true;
-        }
-        drop(state);
-        self.changed.send_modify(|value| *value += 1);
+        self.closed_inner(process, Some(expected_gen), true);
     }
 
-    fn closed_inner(&self, process: &str, expected_gen: Option<u64>) {
+    fn closed_inner(&self, process: &str, expected_gen: Option<u64>, require_started: bool) {
         let mut state = self.state.lock();
         if let Some(expected) = expected_gen
-            && state
-                .processes
-                .get(process)
-                .is_none_or(|entry| entry.generation != expected)
+            && state.processes.get(process).is_none_or(|entry| {
+                entry.generation != expected || (require_started && !entry.started)
+            })
         {
             return;
         }
         let removed_live = state.processes.remove(process).is_some();
         state.starting.remove(process);
         let removed_durable = state.record.active_processes.remove(process);
-        state.record.covered_processes.remove(process);
+        let removed_covered = state.record.covered_processes.remove(process);
         state.reported_cutoff_sentinels.remove(process);
-        if removed_durable && let Err(error) = self.persist(&state.record) {
+        if (removed_durable || removed_covered)
+            && let Err(error) = self.persist(&state.record)
+        {
             tracing::warn!(%error, "execution ledger process close write failed");
             state.unwritable = true;
         }
         drop(state);
-        if removed_live || removed_durable {
+        if removed_live || removed_durable || removed_covered {
             self.changed.send_modify(|value| *value += 1);
         }
     }
@@ -1186,7 +1170,7 @@ impl Client {
         // Record start/closure/uncertainty BEFORE calling `ledger.settled` so
         // `finish_turn` can never observe `drained == true` and emit `TurnEnded`
         // ahead of durable uncertainty publication.
-        let response = match result {
+        let (response, ack) = match result {
             Ok(reply) => {
                 if let Some(process) = &process {
                     if let (Some(_), Some(generation)) = (&start, start_gen) {
@@ -1205,25 +1189,27 @@ impl Client {
                         ledger.exited(process);
                     }
                 }
-                reply
+                (reply, AckState::None)
             }
             Err(was_admitted) => {
                 if !was_admitted {
-                    // Refused before it was sent: nothing can have happened.
                     if let (Some(process), Some(generation)) = (&start, start_gen) {
                         ledger.closed_gen(process, generation);
                     }
-                    refused("Execution unavailable; the request was not sent")
+                    (
+                        refused("Execution unavailable; the request was not sent"),
+                        AckState::None,
+                    )
                 } else {
                     if effectful(&method) || result_carrying {
                         let ob_id = guard.as_ref().and_then(SettlementGuard::obligation_id);
                         ledger.mark_obligation_uncertain(ob_id, &method);
                     }
-                    unavailable()
+                    (unavailable(), AckState::AlreadySettled)
                 }
             }
         };
-        (response, guard, AckState::None)
+        (response, guard, ack)
     }
 
     /// Whether a lost reply of this request hides a result the agent acts
@@ -1262,13 +1248,12 @@ impl Client {
         }
     }
 
-    /// Record effects whose replies the unit may never have read, as
-    /// classified by [`unread_effects`].
-    pub(super) fn unread(&self, effects: &[String]) {
-        if let Some(ledger) = self.ledger() {
-            for effect in effects {
-                ledger.mark_uncertain(effect);
-            }
+    pub(super) fn unread_obligations(&self, effects: &[(Option<u64>, String)]) {
+        let Some(ledger) = self.ledger() else {
+            return;
+        };
+        for (obligation_id, effect) in effects {
+            ledger.mark_obligation_uncertain(*obligation_id, effect);
         }
     }
 

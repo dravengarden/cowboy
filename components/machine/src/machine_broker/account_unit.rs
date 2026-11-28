@@ -373,6 +373,7 @@ pub(super) fn annotate_departing_snapshot(broker: &super::Broker, snapshot: &mut
     {
         snapshot.launch = Some(launch);
     }
+    snapshot.state = crate::runtime_wire::WorkerState::Exited;
     snapshot.exit_detail = None;
 }
 

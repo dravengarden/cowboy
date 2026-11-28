@@ -33,6 +33,7 @@ mod config_sync;
 #[cfg(test)]
 mod context_fence_tests;
 mod declarations;
+mod departing_cleanup;
 mod hibernation;
 mod native_admission;
 mod notice_recovery;
@@ -2670,6 +2671,16 @@ fn update_snapshot_from_event(
         | RuntimeEvent::UndeliveredPrompt { .. }
         | RuntimeEvent::CommandRejected { .. }
         | RuntimeEvent::Error { .. } => {}
+    }
+    if matches!(
+        event,
+        RuntimeEvent::Status {
+            state: WorkerState::Exited,
+            ..
+        }
+    ) && let Some(worker) = shared.workers.lock().get(session_id).cloned()
+    {
+        snapshot::observe_departing_cleanup_snapshot(shared, &worker);
     }
 }
 

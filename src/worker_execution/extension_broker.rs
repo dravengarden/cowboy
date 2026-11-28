@@ -585,22 +585,26 @@ impl Broker {
         let outcome = tokio::time::timeout(CALL_TIMEOUT, exchange)
             .await
             .unwrap_or_else(|_| Err(Failure::MaybeSent("timed out".into())));
-        let reply = match outcome {
-            Ok(result) => json!({"result": result}),
-            Err(Failure::NotSent(reason) | Failure::Refused(reason)) => {
-                refused(&format!("{}: {reason}", tool.server))
-            }
+        let (reply, ack) = match outcome {
+            Ok(result) => (json!({"result": result}), AckState::None),
+            Err(Failure::NotSent(reason) | Failure::Refused(reason)) => (
+                refused(&format!("{}: {reason}", tool.server)),
+                AckState::None,
+            ),
             Err(Failure::MaybeSent(_)) => {
                 ledger.mark_obligation_uncertain(Some(admitted.obligation_id()), "tools/call");
-                json!({"error": {
-                    "code": -32000,
-                    "message": "Extension call result unknown; no replay",
-                    "data": {"outcome": "unknown"},
-                }})
+                (
+                    json!({"error": {
+                        "code": -32000,
+                        "message": "Extension call result unknown; no replay",
+                        "data": {"outcome": "unknown"},
+                    }}),
+                    AckState::AlreadySettled,
+                )
             }
         };
         let guard = ledger.guard_call(admitted);
-        (reply, Some(guard), AckState::None)
+        (reply, Some(guard), ack)
     }
 }
 

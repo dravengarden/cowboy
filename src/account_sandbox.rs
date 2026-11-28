@@ -152,6 +152,7 @@ pub struct ExecutionBridge {
 /// Records effects whose replies the unit may never have read as uncertain
 /// (the session's ledger).
 pub type Recorder = Box<dyn Fn(&[String]) + Send + Sync>;
+pub type ObligationRecorder = Box<dyn Fn(&[(Option<u64>, String)]) + Send + Sync>;
 
 /// Unproven effects kept while draining; beyond it they are recorded at once.
 const MAX_UNPROVEN: usize = 256;
@@ -159,8 +160,9 @@ const MAX_UNPROVEN: usize = 256;
 /// Replies written while the unit drains and what is known of their receipt.
 #[derive(Default)]
 struct Receipts {
-    /// Effects of replies written since the drain began, not yet proven read.
-    unproven: Vec<String>,
+    /// Effects of replies written since the drain began, paired with their
+    /// ledger obligation ID when available, not yet proven read.
+    unproven: Vec<(Option<u64>, String)>,
     /// The unit acknowledged its drain: every earlier reply was read.
     acknowledged: bool,
     /// The unit is stopped without that acknowledgement.
@@ -189,6 +191,7 @@ pub struct RelayQuiet {
     receipts: parking_lot::Mutex<Receipts>,
     acknowledged: tokio::sync::Notify,
     recorder: std::sync::OnceLock<Recorder>,
+    obligation_recorder: std::sync::OnceLock<ObligationRecorder>,
     /// In-flight unread-effect recording spans reserved before draining
     /// `receipts.unproven`, so cooperative crashed-worker drain cannot issue a
     /// clean receipt while a forced/written recorder is still publishing (R10-H3).
@@ -210,6 +213,7 @@ impl Default for RelayQuiet {
             receipts: parking_lot::Mutex::default(),
             acknowledged: tokio::sync::Notify::default(),
             recorder: std::sync::OnceLock::new(),
+            obligation_recorder: std::sync::OnceLock::new(),
             recording: std::sync::atomic::AtomicUsize::default(),
             on_recording_done: std::sync::OnceLock::new(),
         }
@@ -342,6 +346,12 @@ impl RelayQuiet {
         let _ = self.recorder.set(recorder);
     }
 
+    /// Obligation-aware recorder so drain receipts deduplicate against
+    /// cutoff/already-recorded uncertainty for the same obligation ID.
+    pub fn set_obligation_recorder(&self, recorder: ObligationRecorder) {
+        let _ = self.obligation_recorder.set(recorder);
+    }
+
     /// Optional wakeup invoked after an unread-effect recording span finishes.
     pub fn set_recording_wakeup(&self, wake: Box<dyn Fn() + Send + Sync>) {
         let _ = self.on_recording_done.set(wake);
@@ -363,17 +373,26 @@ impl RelayQuiet {
         RecordingGuard(self)
     }
 
-    fn record(&self, effects: &[String]) {
-        if let (Some(recorder), false) = (self.recorder.get(), effects.is_empty()) {
+    fn record(&self, effects: &[(Option<u64>, String)]) {
+        if effects.is_empty() {
+            return;
+        }
+        if let Some(recorder) = self.obligation_recorder.get() {
             recorder(effects);
+        } else if let Some(recorder) = self.recorder.get() {
+            let names: Vec<String> = effects.iter().map(|(_, effect)| effect.clone()).collect();
+            recorder(&names);
         }
     }
 
     /// A reply leaving `effects` unknown unless read was written to the unit.
-    /// While draining its receipt is proven only by the unit's later
-    /// acknowledgement on the same socket; after a forced stop, after the
-    /// acknowledgement, or beyond the bound they are recorded at once.
     pub fn written(&self, effects: &[&str]) {
+        self.written_obligation(None, effects);
+    }
+
+    /// Obligation-bound variant of [`Self::written`] so unread drain receipts
+    /// retain their ledger obligation ID and never double-publish uncertainty.
+    pub fn written_obligation(&self, obligation_id: Option<u64>, effects: &[&str]) {
         if effects.is_empty() || !self.draining() {
             return;
         }
@@ -387,13 +406,15 @@ impl RelayQuiet {
             self.record(
                 &effects
                     .iter()
-                    .map(|effect| (*effect).to_owned())
+                    .map(|effect| (obligation_id, (*effect).to_owned()))
                     .collect::<Vec<_>>(),
             );
         } else {
-            receipts
-                .unproven
-                .extend(effects.iter().map(|effect| (*effect).to_owned()));
+            receipts.unproven.extend(
+                effects
+                    .iter()
+                    .map(|effect| (obligation_id, (*effect).to_owned())),
+            );
         }
     }
 

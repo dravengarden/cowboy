@@ -13,6 +13,7 @@
 //! and runtime router entry are retired immediately before signalling the
 //! WebSocket loop to close.
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -90,6 +91,7 @@ struct LiveBackend {
     machine_id: String,
     connection: ConnectionToken,
     connected_runtime: Arc<RemoteRuntime>,
+    writer_abort: tokio::task::AbortHandle,
 }
 
 impl LivenessBackend for LiveBackend {
@@ -138,19 +140,20 @@ impl LivenessBackend for LiveBackend {
             .runtime_router
             .remove_if_current(&self.machine_id, &self.connected_runtime);
         release_connection(&self.state, &self.connection);
+        self.writer_abort.abort();
     }
 }
 
 struct PendingInventory {
     seq: u64,
     value: serde_json::Value,
-    contradicted_deliveries: Option<ContradictedDeliveries>,
 }
 
 struct PendingLiveness {
     heartbeat_pending: bool,
     queued_inventory_seq: u64,
     inventory: Option<PendingInventory>,
+    contradictions: BTreeMap<String, ObservedDelivery>,
     last_flushed_at: Instant,
     flush_interval: Duration,
 }
@@ -161,6 +164,7 @@ impl PendingLiveness {
             heartbeat_pending: false,
             queued_inventory_seq: 0,
             inventory: None,
+            contradictions: BTreeMap::new(),
             last_flushed_at: now,
             flush_interval,
         }
@@ -224,11 +228,10 @@ impl LivenessGate {
         }
     }
 
-    /// Fence immediately if `now` reached or passed the current fencing
-    /// deadline. Returns `true` when fenced (now or previously).
-    fn fence_if_expired(&self, now: Instant, backend: &dyn LivenessBackend) -> bool {
+    fn fence_if_expired(&self, backend: &dyn LivenessBackend) -> bool {
         let (fenced, should_fire) = {
             let mut state = self.state.lock();
+            let now = Instant::now();
             if state.fenced {
                 (true, false)
             } else if now >= state.last_confirmed_at + self.fence_window {
@@ -244,10 +247,28 @@ impl LivenessGate {
         fenced
     }
 
-    /// Record a confirmed current-epoch observation only if the fencing
-    /// deadline has not already expired. If expired, fence immediately and
-    /// return `false` without extending the window.
-    fn confirm_or_fence(&self, now: Instant, backend: &dyn LivenessBackend) -> bool {
+    fn confirm_or_fence(&self, backend: &dyn LivenessBackend) -> Option<Instant> {
+        let (confirmed, should_fire) = {
+            let mut state = self.state.lock();
+            let now = Instant::now();
+            if state.fenced {
+                (None, false)
+            } else if now >= state.last_confirmed_at + self.fence_window {
+                state.fenced = true;
+                (None, true)
+            } else {
+                state.last_confirmed_at = state.last_confirmed_at.max(now);
+                (Some(now), false)
+            }
+        };
+        if should_fire {
+            self.fire_fence(backend);
+        }
+        confirmed
+    }
+
+    #[cfg(test)]
+    fn confirm_or_fence_at(&self, now: Instant, backend: &dyn LivenessBackend) -> bool {
         let (confirmed, should_fire) = {
             let mut state = self.state.lock();
             if state.fenced {
@@ -317,17 +338,12 @@ impl MachineLivenessHandle {
             let mut pending = self.pending.lock();
             pending.queued_inventory_seq = pending.queued_inventory_seq.saturating_add(1);
             let seq = pending.queued_inventory_seq;
-            let preserved = contradicted_deliveries.or_else(|| {
-                pending
-                    .inventory
-                    .take()
-                    .and_then(|previous| previous.contradicted_deliveries)
-            });
-            pending.inventory = Some(PendingInventory {
-                seq,
-                value,
-                contradicted_deliveries: preserved,
-            });
+            pending.inventory = Some(PendingInventory { seq, value });
+            if let Some(entries) = contradicted_deliveries {
+                for (provider_id, observed) in entries {
+                    pending.contradictions.insert(provider_id, observed);
+                }
+            }
             seq
         };
         self.notify.notify_one();
@@ -362,6 +378,7 @@ pub fn spawn(
     challenge_id: &str,
     connection: ConnectionToken,
     connected_runtime: Arc<RemoteRuntime>,
+    writer_abort: tokio::task::AbortHandle,
 ) -> (MachineLivenessHandle, oneshot::Receiver<()>, LivenessTasks) {
     spawn_with_backend(
         Arc::new(LiveBackend {
@@ -370,6 +387,7 @@ pub fn spawn(
             machine_id: machine_id.to_owned(),
             connection,
             connected_runtime,
+            writer_abort,
         }),
         machine_id.to_owned(),
         challenge_id.to_owned(),
@@ -443,10 +461,13 @@ impl LivenessWriteWorker {
             if self.retry_after.is_some_and(|d| Instant::now() < d) {
                 None
             } else {
-                guard.inventory.take()
+                guard
+                    .inventory
+                    .take()
+                    .map(|inv| (inv, std::mem::take(&mut guard.contradictions)))
             }
         };
-        let Some(inv) = next else {
+        let Some((inv, contradictions)) = next else {
             return false;
         };
         match self
@@ -455,10 +476,9 @@ impl LivenessWriteWorker {
             .await
         {
             Ok(true) => {
-                let now = Instant::now();
-                if !self.gate.confirm_or_fence(now, self.backend.as_ref()) {
+                let Some(now) = self.gate.confirm_or_fence(self.backend.as_ref()) else {
                     return true;
-                }
+                };
                 {
                     let mut guard = self.pending.lock();
                     guard.heartbeat_pending = false;
@@ -466,8 +486,10 @@ impl LivenessWriteWorker {
                 }
                 self.retry_after = None;
                 let _ = self.committed_inventory_tx.send_replace(inv.seq);
+                let contradicted =
+                    (!contradictions.is_empty()).then(|| contradictions.into_iter().collect());
                 self.backend
-                    .on_inventory_persisted(&self.machine_id, inv.contradicted_deliveries)
+                    .on_inventory_persisted(&self.machine_id, contradicted)
                     .await;
                 false
             }
@@ -482,13 +504,11 @@ impl LivenessWriteWorker {
                     "updating Machine inventory failed; keeping connection and retrying"
                 );
                 let mut guard = self.pending.lock();
-                match &mut guard.inventory {
-                    Some(newer) => {
-                        if newer.contradicted_deliveries.is_none() {
-                            newer.contradicted_deliveries = inv.contradicted_deliveries;
-                        }
-                    }
-                    None => guard.inventory = Some(inv),
+                if guard.inventory.is_none() {
+                    guard.inventory = Some(inv);
+                }
+                for (provider_id, observed) in contradictions {
+                    guard.contradictions.entry(provider_id).or_insert(observed);
                 }
                 self.retry_after = Some(Instant::now() + self.timing.retry_delay);
                 false
@@ -520,10 +540,9 @@ impl LivenessWriteWorker {
             .await
         {
             Ok(true) => {
-                let now = Instant::now();
-                if !self.gate.confirm_or_fence(now, self.backend.as_ref()) {
+                let Some(now) = self.gate.confirm_or_fence(self.backend.as_ref()) else {
                     return true;
-                }
+                };
                 self.pending.lock().last_flushed_at = now;
                 self.retry_after = None;
                 false
@@ -589,8 +608,7 @@ async fn run_revocation_watchdog(
         let Some(deadline) = gate.deadline() else {
             return;
         };
-        let now = Instant::now();
-        if gate.fence_if_expired(now, backend.as_ref()) {
+        if gate.fence_if_expired(backend.as_ref()) {
             tracing::warn!(
                 machine = %machine_id,
                 window_ms = timing.fence_window.as_millis(),
@@ -599,14 +617,14 @@ async fn run_revocation_watchdog(
             return;
         }
         let wake_at = next_poll_at.min(deadline);
+        let now = Instant::now();
         if wake_at > now {
             tokio::time::sleep_until(tokio::time::Instant::from_std(wake_at)).await;
         }
         let Some(deadline) = gate.deadline() else {
             return;
         };
-        let now = Instant::now();
-        if gate.fence_if_expired(now, backend.as_ref()) {
+        if gate.fence_if_expired(backend.as_ref()) {
             tracing::warn!(
                 machine = %machine_id,
                 window_ms = timing.fence_window.as_millis(),
@@ -614,7 +632,7 @@ async fn run_revocation_watchdog(
             );
             return;
         }
-        if now < next_poll_at {
+        if Instant::now() < next_poll_at {
             continue;
         }
         match tokio::time::timeout_at(
@@ -624,15 +642,14 @@ async fn run_revocation_watchdog(
         .await
         {
             Ok(Ok(true)) => {
-                let confirmed = Instant::now();
-                if !gate.confirm_or_fence(confirmed, backend.as_ref()) {
+                let Some(confirmed) = gate.confirm_or_fence(backend.as_ref()) else {
                     tracing::warn!(
                         machine = %machine_id,
                         window_ms = timing.fence_window.as_millis(),
                         "late revocation poll completed after deadline expired; fenced connection"
                     );
                     return;
-                }
+                };
                 next_poll_at = confirmed + timing.revocation_interval;
             }
             Ok(Ok(false)) => {
@@ -640,21 +657,19 @@ async fn run_revocation_watchdog(
                 return;
             }
             Ok(Err(error)) => {
-                let now = Instant::now();
                 tracing::warn!(
                     %error,
                     machine = %machine_id,
                     elapsed_ms = gate.elapsed_since_confirmed().as_millis(),
                     "checking Machine revocation failed"
                 );
-                if gate.fence_if_expired(now, backend.as_ref()) {
+                if gate.fence_if_expired(backend.as_ref()) {
                     return;
                 }
-                next_poll_at = now + timing.revocation_interval;
+                next_poll_at = Instant::now() + timing.revocation_interval;
             }
             Err(_) => {
-                let now = Instant::now();
-                if gate.fence_if_expired(now, backend.as_ref()) {
+                if gate.fence_if_expired(backend.as_ref()) {
                     tracing::warn!(
                         machine = %machine_id,
                         window_ms = timing.fence_window.as_millis(),
@@ -662,7 +677,7 @@ async fn run_revocation_watchdog(
                     );
                     return;
                 }
-                next_poll_at = now + timing.revocation_interval;
+                next_poll_at = Instant::now() + timing.revocation_interval;
             }
         }
     }
@@ -774,17 +789,15 @@ mod tests {
             serde_json::json!({"v": 1}),
             Some(vec![("codex".into(), delivery.clone())]),
         );
-        let seq2 = handle.queue_inventory(serde_json::json!({"v": 2}), None);
+        let seq2 = handle.queue_inventory(serde_json::json!({"v": 2}), Some(Vec::new()));
         assert_eq!(seq1, 1);
         assert_eq!(seq2, 2);
         assert_eq!(handle.pending_inventory_seq(), Some(2));
-        let stored = pending.lock().inventory.take().expect("queued inventory");
+        let mut guard = pending.lock();
+        let stored = guard.inventory.take().expect("queued inventory");
         assert_eq!(stored.seq, 2);
         assert_eq!(stored.value, serde_json::json!({"v": 2}));
-        assert_eq!(
-            stored.contradicted_deliveries,
-            Some(vec![("codex".into(), delivery)])
-        );
+        assert_eq!(guard.contradictions.get("codex"), Some(&delivery));
     }
 
     #[tokio::test]
@@ -919,11 +932,11 @@ mod tests {
         let window = Duration::from_millis(50);
         let gate = LivenessGate::new(start, window, tx);
         // Confirmation at/after deadline must fence instead of resetting the clock.
-        assert!(!gate.confirm_or_fence(start + window, backend.as_ref()));
+        assert!(!gate.confirm_or_fence_at(start + window, backend.as_ref()));
         assert!(backend.fenced_count.load(Ordering::Acquire));
         assert!(rx.try_recv().is_ok());
         assert!(gate.deadline().is_none());
         // Even an earlier-timestamped confirmation cannot clear fenced state.
-        assert!(!gate.confirm_or_fence(start + Duration::from_millis(10), backend.as_ref()));
+        assert!(!gate.confirm_or_fence_at(start + Duration::from_millis(10), backend.as_ref()));
     }
 }

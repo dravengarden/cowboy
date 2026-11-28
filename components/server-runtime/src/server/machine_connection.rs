@@ -768,6 +768,26 @@ where
     Ok(())
 }
 
+fn queue_outbound_machine_command(
+    machine_control: &MachineControl,
+    connection: &crate::machine_control::ConnectionToken,
+    machine_write_tx: &mpsc::UnboundedSender<Message>,
+    machine_id: &str,
+    command: crate::machine_protocol::MachineCommand,
+) -> Result<(), ()> {
+    if !machine_control.is_current(connection) {
+        tracing::info!(
+            machine = %machine_id,
+            "dropping queued control command for retired Machine connection"
+        );
+        return Err(());
+    }
+    queue_machine_json(
+        machine_write_tx,
+        &crate::machine_protocol::MachineFrame::Command { command },
+    )
+}
+
 fn queue_outbound_runtime_frame(
     machine_control: &MachineControl,
     connection: &crate::machine_control::ConnectionToken,
@@ -909,8 +929,8 @@ pub async fn handle_machine_ws(
         &challenge_id,
         connection.clone(),
         Arc::clone(&connected_runtime),
+        socket_writer.abort_handle(),
     );
-    observe_hello_capabilities(&state, &hello, &connection);
     let lanes = Arc::new(crate::machine_lanes::LaneSet::default());
     // Dropped when this connection ends, which refuses further lanes.
     let _lane_registration = lane_token.map(|token| {
@@ -997,13 +1017,26 @@ pub async fn handle_machine_ws(
     };
     loop {
         let message = tokio::select! {
-            message = socket_stream.next() => Some(message),
-            frame = runtime_frame_rx.recv() => {
-                let Some(frame) = frame else { break };
-                if queue_outbound_runtime_frame(&state.machine_control, &connection, &machine_write_tx, &hello.machine_id, frame).is_err() {
-                    break;
+            biased;
+            fenced = &mut liveness_fenced => {
+                if fenced.is_ok() {
+                    tracing::info!(machine = %hello.machine_id, "Machine connection fenced");
                 }
-                continue;
+                break;
+            }
+            written = &mut socket_writer => {
+                match written {
+                    Ok(Ok(())) => {
+                        tracing::warn!(machine = %hello.machine_id, "Machine WebSocket writer stopped");
+                    }
+                    Ok(Err(error)) => {
+                        tracing::warn!(%error, machine = %hello.machine_id, "Machine WebSocket writer failed");
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, machine = %hello.machine_id, "Machine WebSocket writer task failed");
+                    }
+                }
+                break;
             }
             forwarded = &mut runtime_forwarder => {
                 match forwarded {
@@ -1029,30 +1062,6 @@ pub async fn handle_machine_ws(
                 }
                 break;
             }
-            written = &mut socket_writer => {
-                match written {
-                    Ok(Ok(())) => {
-                        tracing::warn!(machine = %hello.machine_id, "Machine WebSocket writer stopped");
-                    }
-                    Ok(Err(error)) => {
-                        tracing::warn!(%error, machine = %hello.machine_id, "Machine WebSocket writer failed");
-                    }
-                    Err(error) => {
-                        tracing::warn!(%error, machine = %hello.machine_id, "Machine WebSocket writer task failed");
-                    }
-                }
-                break;
-            }
-            command = machine_command_rx.recv() => {
-                let Some(command) = command else { break };
-                if queue_machine_json(
-                    &machine_write_tx,
-                    &crate::machine_protocol::MachineFrame::Command { command },
-                ).is_err() {
-                    break;
-                }
-                continue;
-            }
             _ = heartbeat_check.tick() => {
                 if !heartbeat_watchdog.expired_at(std::time::Instant::now()) {
                     continue;
@@ -1060,13 +1069,21 @@ pub async fn handle_machine_ws(
                 tracing::warn!(machine = %hello.machine_id, timeout_ms = MACHINE_HEARTBEAT_TIMEOUT.as_millis(), "Machine heartbeat timed out");
                 break;
             }
-            fenced = &mut liveness_fenced => {
-                if fenced.is_ok() {
-                    tracing::info!(machine = %hello.machine_id, "Machine connection fenced");
-                    let _ = queue_machine_message(&machine_write_tx, Message::Close(None));
+            command = machine_command_rx.recv() => {
+                let Some(command) = command else { break };
+                if queue_outbound_machine_command(&state.machine_control, &connection, &machine_write_tx, &hello.machine_id, command).is_err() {
+                    break;
                 }
-                break;
+                continue;
             }
+            frame = runtime_frame_rx.recv() => {
+                let Some(frame) = frame else { break };
+                if queue_outbound_runtime_frame(&state.machine_control, &connection, &machine_write_tx, &hello.machine_id, frame).is_err() {
+                    break;
+                }
+                continue;
+            }
+            message = socket_stream.next() => Some(message),
         };
         let Some(message) = message else {
             continue;
@@ -1274,6 +1291,7 @@ async fn register_current_machine_connection(
         release_connection(state, &connection);
         return None;
     };
+    observe_hello_capabilities(state, hello, &connection);
     Some((connection, runtime))
 }
 

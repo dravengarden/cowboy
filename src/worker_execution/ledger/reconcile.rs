@@ -21,6 +21,13 @@ pub(super) const RECONCILE_MAX_CONCURRENCY: usize = 2;
 const RECONCILE_FOREGROUND_RESERVE: usize = 8;
 /// Short deadline on each background read-only liveness probe.
 const RECONCILE_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+const TERMINATE_DEDUP_WINDOW: Duration = Duration::from_secs(10 * 60);
+
+#[derive(Debug, Clone)]
+pub(super) struct TerminateOp {
+    id: String,
+    dispatched_at: Instant,
+}
 
 /// Single-atomic reconciliation sweep state machine (Finding #12):
 /// eliminates any lost-wakeup window between runner exit and concurrent trigger.
@@ -178,20 +185,22 @@ impl Ledger {
         &self,
         process: &str,
         generation: u64,
-    ) -> Option<(String, bool)> {
+    ) -> Option<(String, bool, bool)> {
         let mut state = self.state.lock();
         let entry = state
             .processes
             .get_mut(process)
             .filter(|entry| entry.generation == generation)?;
-        if let Some((op_id, dispatched)) = &mut entry.terminate_op {
-            let was_dispatched = *dispatched;
-            *dispatched = true;
-            Some((op_id.clone(), was_dispatched))
+        if let Some(op) = &entry.terminate_op {
+            let allow_fallback = op.dispatched_at.elapsed() < TERMINATE_DEDUP_WINDOW;
+            Some((op.id.clone(), true, allow_fallback))
         } else {
             let op_id = super::super::new_operation_id();
-            entry.terminate_op = Some((op_id.clone(), true));
-            Some((op_id, false))
+            entry.terminate_op = Some(TerminateOp {
+                id: op_id.clone(),
+                dispatched_at: Instant::now(),
+            });
+            Some((op_id, false, true))
         }
     }
 
@@ -204,7 +213,7 @@ impl Ledger {
             && entry
                 .terminate_op
                 .as_ref()
-                .is_some_and(|(stored, _)| stored == op_id)
+                .is_some_and(|stored| stored.id == op_id)
         {
             entry.terminate_op = None;
         }
@@ -496,7 +505,6 @@ impl Client {
             return;
         }
         let confirmed_gen = ledger.confirmed_start_gen(&process);
-        let probe_reserve = effective_reserve.load(Ordering::Acquire);
         let read = {
             let mut probe_cancel = cancel_rx.clone();
             tokio::select! {
@@ -504,7 +512,7 @@ impl Client {
                 read = self.invoke_bounded_with_reserve(
                     "process/read".to_owned(),
                     json!({"processId": process, "afterSeq": null, "maxBytes": 1, "waitMs": 0}),
-                    probe_reserve,
+                    Some(&effective_reserve),
                     RECONCILE_PROBE_TIMEOUT,
                 ) => read,
             }
@@ -716,40 +724,52 @@ impl Client {
         }
         let attempt = async {
             ledger.wait_until(|ledger| !ledger.starting(process)).await;
-            let Some((op_id, already_dispatched)) = ledger.begin_terminate_op(process, generation)
-            else {
-                return;
-            };
-            let reserve = effective_reserve.load(Ordering::Acquire);
-            let term_res = self
-                .invoke_operation_with_reserve(
-                    op_id.clone(),
-                    "process/terminate".to_owned(),
-                    json!({"processId": process}),
-                    reserve,
-                    already_dispatched,
-                )
-                .await;
-            if term_res.is_ok() || term_res == Err(false) {
-                ledger.clear_terminate_op(process, generation, &op_id);
-            }
-            // Background cleanup refused locally before dispatch (e.g.
-            // foreground reserve saturated): release slot immediately so a
-            // foreground joiner can dispatch with reserve=0 right away.
-            if term_res == Err(false) && reserve > 0 {
-                return;
+            loop {
+                let Some((op_id, observe_first, allow_fallback)) =
+                    ledger.begin_terminate_op(process, generation)
+                else {
+                    return;
+                };
+                let term_res = self
+                    .invoke_operation_with_reserve(
+                        op_id.clone(),
+                        "process/terminate".to_owned(),
+                        json!({"processId": process}),
+                        effective_reserve,
+                        observe_first,
+                        allow_fallback,
+                    )
+                    .await;
+                if matches!(
+                    term_res,
+                    Ok(_)
+                        | Err(super::super::invoke::InvokeError::LocalUnadmitted
+                            | super::super::invoke::InvokeError::DefiniteRefusal)
+                ) {
+                    ledger.clear_terminate_op(process, generation, &op_id);
+                }
+                if let Err(err) = term_res
+                    && err.is_local_refusal()
+                {
+                    if effective_reserve.load(Ordering::Acquire) > 0 {
+                        return;
+                    }
+                    if err == super::super::invoke::InvokeError::LocalUnadmitted {
+                        continue;
+                    }
+                }
+                break;
             }
             loop {
                 if !ledger.is_tracked(process, generation) {
                     return;
                 }
                 let confirmed_gen = ledger.confirmed_start_gen(process);
-                let read_reserve = effective_reserve.load(Ordering::Acquire);
                 let read = self
                     .invoke_bounded_with_reserve(
                         "process/read".to_owned(),
                         json!({"processId": process, "afterSeq": null, "maxBytes": 1, "waitMs": 1000}),
-                        read_reserve,
+                        Some(effective_reserve),
                         bound,
                     )
                     .await;
@@ -766,7 +786,7 @@ impl Client {
                         return;
                     }
                     Ok(_) => {}
-                    Err(_) if read_reserve > 0 => return,
+                    Err(_) if effective_reserve.load(Ordering::Acquire) > 0 => return,
                     Err(_) => tokio::time::sleep(Duration::from_millis(250)).await,
                 }
             }
