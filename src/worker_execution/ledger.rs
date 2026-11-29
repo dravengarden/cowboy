@@ -238,17 +238,27 @@ struct State {
     reported_cutoff_obligations: BTreeSet<u64>,
     /// Durable `active_processes` sentinels already covered by an emitted cutoff.
     reported_cutoff_sentinels: HashSet<String>,
-    /// One-shot connection- and method-scoped credits armed ONLY after the
-    /// worker recorded uncertainty and wrote a typed `unknown` reply to that
-    /// exact mutation socket, deduplicating the proxy's immediate
-    /// `cowboy/uncertainEffect` echo without touching proxy packages.
-    pending_proxy_echoes: HashMap<(u64, String), usize>,
+    /// One-shot worker-issued receipts bound to exact delivered `unknown`
+    /// responses `(turn, connection_id, method)`. Cleared on every new turn.
+    issued_uncertain_receipts: HashMap<String, IssuedUncertainReceipt>,
+    issued_receipt_order: VecDeque<String>,
     /// True when the latest uncertainty sequence could not be persisted to disk
     /// and should be retried with the same sequence at teardown cutoff.
     uncertain_persist_pending: bool,
 }
 
 const MAX_REPORTED_OBLIGATIONS: usize = 4096;
+const MAX_ISSUED_RECEIPTS: usize = 256;
+
+#[derive(Debug, Clone)]
+pub(super) struct IssuedUncertainReceipt {
+    pub(super) turn: Option<String>,
+    pub(super) connection_id: u64,
+    pub(super) method: String,
+    pub(super) delivered: bool,
+    pub(super) execution_consumed: bool,
+    pub(super) acp_consumed: bool,
+}
 
 impl State {
     fn alloc_obligation(&mut self) -> u64 {
@@ -560,7 +570,8 @@ impl Ledger {
         let mut state = self.state.lock();
         state.current_turn = Some(turn.to_owned());
         state.readiness = false;
-        state.pending_proxy_echoes.clear();
+        state.issued_uncertain_receipts.clear();
+        state.issued_receipt_order.clear();
     }
 
     /// Atomically verify `acknowledged_uncertain_sequence` (when negotiated /
@@ -584,7 +595,8 @@ impl Ledger {
         }
         state.current_turn = Some(turn.to_owned());
         state.readiness = false;
-        state.pending_proxy_echoes.clear();
+        state.issued_uncertain_receipts.clear();
+        state.issued_receipt_order.clear();
         Ok(())
     }
 
@@ -1071,12 +1083,11 @@ fn unavailable() -> Value {
     unavailable_for(None)
 }
 
-/// Same as [`unavailable`], optionally carrying the trusted worker-recorded
-/// `obligationId` so the proxy's follow-up `cowboy/uncertainEffect` correlates
-/// with the already-recorded ledger obligation instead of bumping twice.
-fn unavailable_for(obligation_id: Option<u64>) -> Value {
-    let data = match obligation_id {
-        Some(id) => json!({"outcome": "unknown", "obligationId": id}),
+/// Same as [`unavailable`], optionally carrying a one-shot worker-issued
+/// `uncertaintyReceipt` bound to this exact response, socket, turn, and method.
+fn unavailable_for(receipt: Option<&str>) -> Value {
+    let data = match receipt {
+        Some(token) => json!({"outcome": "unknown", "uncertaintyReceipt": token}),
         None => json!({"outcome": "unknown"}),
     };
     json!({"error": {
@@ -1237,19 +1248,15 @@ impl Client {
                         AckState::None,
                     )
                 } else {
-                    let (recorded_ob_id, ack) = if effectful(&method) || result_carrying {
+                    let (receipt, ack) = if effectful(&method) || result_carrying {
                         let ob_id = guard.as_ref().and_then(SettlementGuard::obligation_id);
                         ledger.mark_obligation_uncertain(ob_id, &method);
-                        (
-                            ob_id,
-                            AckState::RecordedUnknown {
-                                method: method.clone(),
-                            },
-                        )
+                        let receipt = ledger.issue_uncertain_receipt(connection_id, &method);
+                        (Some(receipt.clone()), AckState::RecordedUnknown { receipt })
                     } else {
                         (None, AckState::AlreadySettled)
                     };
-                    (unavailable_for(recorded_ob_id), ack)
+                    (unavailable_for(receipt.as_deref()), ack)
                 }
             }
         };

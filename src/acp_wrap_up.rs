@@ -313,20 +313,62 @@ fn validate_uncertain_effect_method(raw: Option<&str>) -> Option<&str> {
     })
 }
 
-/// Extract a validated `cowboy.uncertain_effect` method from an ACP prompt
-/// response `_meta` map (`result._meta.cowboy.uncertain_effect`).
+#[cfg(test)]
 pub(crate) fn proxy_uncertain_effect_from_meta(
     meta: Option<&serde_json::Map<String, Value>>,
 ) -> Option<&str> {
-    let raw = meta?.get("cowboy")?.get("uncertain_effect")?.as_str();
-    validate_uncertain_effect_method(raw)
+    proxy_uncertain_effect_with_receipt_from_meta(meta).map(|(method, _)| method)
 }
 
-/// Extract a validated `cowboy.uncertain_effect` method from an ACP prompt
-/// error `data` value (`error.data.cowboy.uncertain_effect`).
+fn validate_uncertain_effect_receipt(raw: Option<&str>) -> Option<&str> {
+    raw.filter(|receipt| {
+        !receipt.is_empty()
+            && receipt.len() <= 128
+            && receipt.bytes().all(|byte| byte.is_ascii_graphic())
+    })
+}
+
+#[cfg(test)]
 pub(crate) fn proxy_uncertain_effect_from_error_data(data: Option<&Value>) -> Option<&str> {
-    let raw = data?.get("cowboy")?.get("uncertain_effect")?.as_str();
-    validate_uncertain_effect_method(raw)
+    proxy_uncertain_effect_with_receipt_from_error_data(data).map(|(method, _)| method)
+}
+
+/// Extract `(method, optional worker-issued receipt)` from `result._meta.cowboy`.
+pub(crate) fn proxy_uncertain_effect_with_receipt_from_meta(
+    meta: Option<&serde_json::Map<String, Value>>,
+) -> Option<(&str, Option<&str>)> {
+    let cowboy = meta?.get("cowboy")?;
+    let method = validate_uncertain_effect_method(cowboy.get("uncertain_effect")?.as_str())?;
+    let receipt = validate_uncertain_effect_receipt(
+        cowboy
+            .get("uncertain_effect_receipt")
+            .and_then(Value::as_str),
+    );
+    Some((method, receipt))
+}
+
+/// Extract `(method, optional worker-issued receipt)` from `error.data.cowboy`.
+pub(crate) fn proxy_uncertain_effect_with_receipt_from_error_data(
+    data: Option<&Value>,
+) -> Option<(&str, Option<&str>)> {
+    let cowboy = data?.get("cowboy")?;
+    let method = validate_uncertain_effect_method(cowboy.get("uncertain_effect")?.as_str())?;
+    let receipt = validate_uncertain_effect_receipt(
+        cowboy
+            .get("uncertain_effect_receipt")
+            .and_then(Value::as_str),
+    );
+    Some((method, receipt))
+}
+
+/// Extract `(method, optional worker-issued receipt)` from either prompt `_meta`
+/// or error `data` without mixing fields across payloads.
+pub(crate) fn proxy_uncertain_effect_with_receipt<'a>(
+    meta: Option<&'a serde_json::Map<String, Value>>,
+    err_data: Option<&'a Value>,
+) -> Option<(&'a str, Option<&'a str>)> {
+    proxy_uncertain_effect_with_receipt_from_meta(meta)
+        .or_else(|| proxy_uncertain_effect_with_receipt_from_error_data(err_data))
 }
 
 /// True when an ACP `Error` indicates a transport/pipe failure rather than a
@@ -477,5 +519,28 @@ mod tests {
         assert_eq!(proxy_uncertain_effect_from_error_data(Some(&bad)), None);
         let empty = serde_json::json!({"cowboy": {"uncertain_effect": ""}});
         assert_eq!(proxy_uncertain_effect_from_error_data(Some(&empty)), None);
+
+        let mut meta_rcpt = serde_json::Map::new();
+        meta_rcpt.insert(
+            "cowboy".into(),
+            serde_json::json!({
+                "uncertain_effect": "fs/writeFile",
+                "uncertain_effect_receipt": "0123456789abcdef0123456789abcdef",
+            }),
+        );
+        assert_eq!(
+            proxy_uncertain_effect_with_receipt_from_meta(Some(&meta_rcpt)),
+            Some(("fs/writeFile", Some("0123456789abcdef0123456789abcdef")))
+        );
+        let err_bad_rcpt = serde_json::json!({
+            "cowboy": {
+                "uncertain_effect": "fs/writeFile",
+                "uncertain_effect_receipt": "bad space",
+            }
+        });
+        assert_eq!(
+            proxy_uncertain_effect_with_receipt_from_error_data(Some(&err_bad_rcpt)),
+            Some(("fs/writeFile", None))
+        );
     }
 }

@@ -2989,4 +2989,102 @@ mod tests {
             other => panic!("expected CommandAck, got {other:?}"),
         }
     }
+
+    #[test]
+    fn departing_snapshot_annotation_preserves_cached_running_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let broker = Arc::new(super::super::Broker::new(super::super::MachineBrokerArgs {
+            socket: dir.path().join("broker.sock"),
+            worker_command: std::path::PathBuf::from("/bin/false"),
+            desired_generation: "g1".into(),
+            spawn_mode: super::super::SpawnMode::Direct,
+            worker_environment: std::collections::BTreeMap::new(),
+            provider_store: Arc::new(
+                crate::machine_plugins::MachinePluginStore::new(
+                    &dir.path().join("plugins"),
+                    crate::machine_protocol::Platform::Linux,
+                    "x86_64".into(),
+                )
+                .unwrap(),
+            ),
+            worktree_root: dir.path().join("worktrees").into(),
+            worker_ready_timeout: std::time::Duration::from_secs(1),
+            call_context_root: None,
+            memory_relay: None,
+        }));
+        let mut running_snap = sample_snapshot(Some("antigravity"));
+        running_snap.session_id = "s-depart-cache".into();
+        running_snap.worker_epoch = "epoch-depart".into();
+        running_snap.state = WorkerState::Running;
+        running_snap.launch.as_mut().unwrap().session_id = "s-depart-cache".into();
+        running_snap.launch.as_mut().unwrap().execution_binding = Some(
+            crate::execution_environment::ExecutionBinding::from_record(serde_json::json!({
+                "schema": 1,
+                "id": "bind-depart",
+                "revision": 1,
+                "runtime": {"machine_id": "ovh", "cwd": "/runtime"},
+                "environment": {
+                    "machine_id": "hawk",
+                    "id": "env-1",
+                    "incarnation": "inc-1",
+                    "executor_digest": format!("sha256:{}", "a".repeat(64)),
+                    "protocol": 1
+                },
+                "workspace": {
+                    "id": "proj",
+                    "worktree_id": "wt",
+                    "source_path": "/src",
+                    "cwd": "/wt"
+                },
+                "access": "project"
+            })),
+        );
+        let launch = running_snap.launch.clone().unwrap();
+        broker
+            .sessions
+            .lock()
+            .insert("s-depart-cache".into(), launch);
+        let (tx, _rx) = mpsc::unbounded_channel();
+        broker.workers.lock().insert(
+            "s-depart-cache".into(),
+            super::super::WorkerPeer {
+                connection_id: 1,
+                epoch: "epoch-depart".into(),
+                tx,
+                snapshot: running_snap.clone(),
+                acked_runtime_seq: 0,
+                earliest_unacked_seq: None,
+                highest_runtime_seq: 1,
+                replay_gate: None,
+                welcomed: true,
+                replay_deferred: false,
+                last_seen: std::time::Instant::now(),
+                receive_probe: None,
+                liveness: None,
+                negotiated_protocol: crate::runtime_wire::PROTOCOL_VERSION,
+                raw_wrap_up_steering: false,
+                hint_tx: None,
+                diag_reply_tx: None,
+                last_hinted_target: None,
+                crashed_drain_fenced: false,
+                peer_pid: None,
+            },
+        );
+        let guard = capture_departing_cleanup(&broker, "s-depart-cache");
+        assert!(guard.is_some());
+        // Worker sends a Running snapshot while stop is in progress.
+        assert!(broker.update_snapshot(running_snap, 1));
+        // Outbound Controller Welcome view annotates Exited while guard is live.
+        let outbound = broker.snapshots();
+        assert_eq!(outbound.len(), 1);
+        assert_eq!(outbound[0].state, WorkerState::Exited);
+        // Dropping the guard (simulating an unconfirmed stop) must leave the
+        // cached worker state as Running so hibernation retry remains eligible.
+        drop(guard);
+        assert_eq!(
+            broker.workers.lock()["s-depart-cache"].snapshot.state,
+            WorkerState::Running
+        );
+        assert_eq!(broker.snapshots()[0].state, WorkerState::Running);
+    }
 }

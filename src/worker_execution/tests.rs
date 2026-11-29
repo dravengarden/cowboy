@@ -4119,27 +4119,41 @@ async fn proxy_uncertain_report_correlates_worker_obligation_id_without_double_b
     );
     let (reply, guard, ack) = write_task.await.unwrap();
     assert_eq!(
-        ack,
-        relay::AckState::RecordedUnknown {
-            method: "fs/writeFile".to_owned(),
-        }
-    );
-    assert_eq!(
         reply.pointer("/error/data/outcome"),
         Some(&json!("unknown"))
     );
-    let ob_id = reply
-        .pointer("/error/data/obligationId")
-        .and_then(Value::as_u64)
-        .expect("worker unknown reply must carry trusted obligationId");
+    let receipt = reply
+        .pointer("/error/data/uncertaintyReceipt")
+        .and_then(Value::as_str)
+        .expect("worker unknown reply must carry one-shot uncertaintyReceipt")
+        .to_owned();
+    assert_eq!(
+        ack,
+        relay::AckState::RecordedUnknown {
+            receipt: receipt.clone(),
+        }
+    );
     drop(guard);
     assert_eq!(seen.lock().len(), 1);
 
-    // 1. Delivering the worker's typed unknown reply on connection 1 arms a
-    //    one-shot echo credit so the live proxy's method-only cowboy/uncertainEffect
-    //    on that exact socket does not double-bump uncertain_sequence.
-    l.arm_proxy_uncertain_echo(1, "fs/writeFile");
-    let (echo_reply, _, _) = target
+    // 1. Before delivery is confirmed, even the exact receipt fails closed.
+    let (pre_delivery, _, _) = target
+        .client
+        .relay_guarded(
+            "cowboy/uncertainEffect".into(),
+            json!({"method": "fs/writeFile", "uncertaintyReceipt": receipt}),
+            1,
+        )
+        .await;
+    assert!(pre_delivery.get("result").is_some());
+    assert_eq!(seen.lock().len(), 2);
+
+    // Mark the reply delivered on connection 1.
+    l.mark_uncertain_receipt_delivered(&receipt, 1);
+
+    // 2. Legacy receiptless report on the same socket fails closed (never
+    //    suppresses an independent same-method report).
+    let (legacy, _, _) = target
         .client
         .relay_guarded(
             "cowboy/uncertainEffect".into(),
@@ -4147,65 +4161,99 @@ async fn proxy_uncertain_report_correlates_worker_obligation_id_without_double_b
             1,
         )
         .await;
-    assert!(echo_reply.get("result").is_some());
-    assert_eq!(
-        seen.lock().len(),
-        1,
-        "one-shot proxy echo on same socket must not double-bump"
-    );
-
-    // 2. A second method-only report on the same socket (credit spent) MUST bump.
-    let (second_reply, _, _) = target
-        .client
-        .relay_guarded(
-            "cowboy/uncertainEffect".into(),
-            json!({"method": "fs/writeFile"}),
-            1,
-        )
-        .await;
-    assert!(second_reply.get("result").is_some());
-    assert_eq!(seen.lock().len(), 2);
-
-    // 3. Explicit obligationId correlation also deduplicates cleanly.
-    let (ack_reply, _, _) = target
-        .client
-        .relay_guarded(
-            "cowboy/uncertainEffect".into(),
-            json!({"method": "fs/writeFile", "obligationId": ob_id}),
-            1,
-        )
-        .await;
-    assert!(ack_reply.get("result").is_some());
-    assert_eq!(seen.lock().len(), 2);
-
-    // 4. Unrecognized/forged obligationId fails closed and never poisons future IDs.
-    let (forged_reply, _, _) = target
-        .client
-        .relay_guarded(
-            "cowboy/uncertainEffect".into(),
-            json!({"method": "fs/writeFile", "obligationId": ob_id + 1}),
-            1,
-        )
-        .await;
-    assert!(forged_reply.get("result").is_some());
+    assert!(legacy.get("result").is_some());
     assert_eq!(seen.lock().len(), 3);
 
-    let next_admitted = l.admit_call().unwrap();
-    assert_eq!(next_admitted.obligation_id(), ob_id + 1);
-    l.mark_obligation_uncertain(Some(next_admitted.obligation_id()), "tools/call");
-    assert_eq!(seen.lock().len(), 4);
-
-    // 5. Closing a connection clears stale echo credits so fallback reports bump.
-    l.arm_proxy_uncertain_echo(2, "process/start");
-    l.clear_connection_echoes(2);
-    let (fallback_reply, _, _) = target
+    // 3. Wrong socket or wrong method with exact receipt fails closed.
+    let (wrong_conn, _, _) = target
         .client
         .relay_guarded(
             "cowboy/uncertainEffect".into(),
-            json!({"method": "process/start"}),
+            json!({"method": "fs/writeFile", "uncertaintyReceipt": receipt}),
             2,
         )
         .await;
-    assert!(fallback_reply.get("result").is_some());
+    assert!(wrong_conn.get("result").is_some());
+    assert_eq!(seen.lock().len(), 4);
+
+    let (wrong_method, _, _) = target
+        .client
+        .relay_guarded(
+            "cowboy/uncertainEffect".into(),
+            json!({"method": "process/start", "uncertaintyReceipt": receipt}),
+            1,
+        )
+        .await;
+    assert!(wrong_method.get("result").is_some());
     assert_eq!(seen.lock().len(), 5);
+
+    // 4. Exact delivered receipt on matching socket + turn + method deduplicates ONCE.
+    let (exact_exec, _, _) = target
+        .client
+        .relay_guarded(
+            "cowboy/uncertainEffect".into(),
+            json!({"method": "fs/writeFile", "uncertaintyReceipt": receipt}),
+            1,
+        )
+        .await;
+    assert!(exact_exec.get("result").is_some());
+    assert_eq!(
+        seen.lock().len(),
+        5,
+        "exact delivered receipt deduplicates once"
+    );
+
+    // 5. Replaying the same receipt on execution socket fails closed (one-shot!).
+    let (replay_exec, _, _) = target
+        .client
+        .relay_guarded(
+            "cowboy/uncertainEffect".into(),
+            json!({"method": "fs/writeFile", "uncertaintyReceipt": receipt}),
+            1,
+        )
+        .await;
+    assert!(replay_exec.get("result").is_some());
+    assert_eq!(seen.lock().len(), 6, "replayed receipt must fail closed");
+
+    // 6. Terminal ACP fallback carrying the exact receipt deduplicates ONCE,
+    //    while replay or receiptless ACP fallback fails closed.
+    l.mark_acp_proxy_uncertain(Some(&receipt), "fs/writeFile");
+    assert_eq!(
+        seen.lock().len(),
+        6,
+        "matching ACP receipt deduplicates once"
+    );
+    l.mark_acp_proxy_uncertain(Some(&receipt), "fs/writeFile");
+    assert_eq!(
+        seen.lock().len(),
+        7,
+        "replayed ACP receipt must fail closed"
+    );
+    l.mark_acp_proxy_uncertain(None, "fs/writeFile");
+    assert_eq!(
+        seen.lock().len(),
+        8,
+        "receiptless ACP fallback must fail closed"
+    );
+
+    // 7. Starting a new turn invalidates prior-turn receipts completely.
+    let turn1_rcpt = l.issue_uncertain_receipt(1, "fs/writeFile");
+    l.mark_uncertain_receipt_delivered(&turn1_rcpt, 1);
+    l.begin_turn("turn-2");
+    let (cross_turn, _, _) = target
+        .client
+        .relay_guarded(
+            "cowboy/uncertainEffect".into(),
+            json!({"method": "fs/writeFile", "uncertaintyReceipt": turn1_rcpt}),
+            1,
+        )
+        .await;
+    assert!(cross_turn.get("result").is_some());
+    assert_eq!(seen.lock().len(), 9, "cross-turn receipt must fail closed");
+    l.mark_acp_proxy_uncertain(Some(&turn1_rcpt), "fs/writeFile");
+    assert_eq!(
+        seen.lock().len(),
+        10,
+        "cross-turn ACP receipt must fail closed"
+    );
 }

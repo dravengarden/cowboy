@@ -904,7 +904,7 @@ async fn retired_connection_token_blocks_queued_frames_from_sending() {
     let control = crate::machine_control::MachineControl::default();
     let (cmd_tx1, _cmd_rx1) = mpsc::unbounded_channel();
     let token1 = control.install("ovh".into(), "epoch-1".into(), false, 1, cmd_tx1);
-    let retired1 = token1.subscribe_retired();
+    let retired1 = token1.retirement_fence();
 
     // Buffer an ApplyProviderAuth-shaped frame before the connection retires.
     let (ws_tx, ws_rx) = mpsc::unbounded_channel();
@@ -937,7 +937,7 @@ async fn retired_connection_token_blocks_queued_frames_from_sending() {
 
     // 2. Administrative revocation via MachineControl::disconnect retires token2
     // and cancels an already-waiting writer without sending buffered frames.
-    let retired2 = token2.subscribe_retired();
+    let retired2 = token2.retirement_fence();
     let (ws_tx2, ws_rx2) = mpsc::unbounded_channel();
     ws_tx2
         .send(Ws::Text(

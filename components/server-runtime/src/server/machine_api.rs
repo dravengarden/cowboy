@@ -349,11 +349,13 @@ pub async fn api_machine_revoke(
     let Some(store) = state.store.as_ref() else {
         return (StatusCode::SERVICE_UNAVAILABLE, "persistence unavailable").into_response();
     };
+    let _reg_guard = super::machine_handshake::machine_registration_lock(&machine_id).await;
     match store.revoke_machine(&machine_id).await {
         Ok(()) => {
             state.machine_control.disconnect(&machine_id);
             state.runtime_router.remove(&machine_id);
             state.component_convergence.forget(&machine_id);
+            drop(_reg_guard);
             state.machine_snapshots.publish().await;
             StatusCode::NO_CONTENT.into_response()
         }

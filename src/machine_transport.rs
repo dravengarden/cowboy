@@ -314,22 +314,65 @@ where
     write_with_hints(sink, incoming, None, features, credit).await
 }
 
-fn is_retired(retired: &Option<tokio::sync::watch::Receiver<bool>>) -> bool {
-    retired.as_ref().is_some_and(|rx| *rx.borrow())
+/// Shared retirement fence serializing connection retirement with sink
+/// admission (`poll_ready` + `start_send`) and flush polling so another thread
+/// retiring a token can never race with an in-flight frame admission.
+#[derive(Debug)]
+pub struct RetirementFence {
+    retired: parking_lot::Mutex<bool>,
+    notify: tokio::sync::Notify,
 }
 
-async fn wait_retired(retired: &mut Option<tokio::sync::watch::Receiver<bool>>) {
-    match retired {
-        Some(rx) => {
-            if *rx.borrow_and_update() {
+impl RetirementFence {
+    #[must_use]
+    pub fn new() -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self {
+            retired: parking_lot::Mutex::new(false),
+            notify: tokio::sync::Notify::new(),
+        })
+    }
+
+    pub fn retire(&self) {
+        let mut retired = self.retired.lock();
+        if !*retired {
+            *retired = true;
+            self.notify.notify_waiters();
+        }
+    }
+
+    #[must_use]
+    pub fn is_retired(&self) -> bool {
+        *self.retired.lock()
+    }
+
+    fn try_with_active<R>(&self, f: impl FnOnce() -> R) -> Option<R> {
+        let retired = self.retired.lock();
+        if *retired {
+            return None;
+        }
+        Some(f())
+    }
+
+    async fn wait_retired(&self) {
+        loop {
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if *self.retired.lock() {
                 return;
             }
-            while rx.changed().await.is_ok() {
-                if *rx.borrow() {
-                    return;
-                }
-            }
+            notified.await;
         }
+    }
+}
+
+fn is_retired(retired: &Option<std::sync::Arc<RetirementFence>>) -> bool {
+    retired.as_ref().is_some_and(|fence| fence.is_retired())
+}
+
+async fn wait_retired(retired: &Option<std::sync::Arc<RetirementFence>>) {
+    match retired {
+        Some(fence) => fence.wait_retired().await,
         None => std::future::pending().await,
     }
 }
@@ -337,18 +380,71 @@ async fn wait_retired(retired: &mut Option<tokio::sync::watch::Receiver<bool>>) 
 async fn send_unless_retired<S, M>(
     sink: &mut S,
     message: M,
-    retired: &mut Option<tokio::sync::watch::Receiver<bool>>,
+    retired: &Option<std::sync::Arc<RetirementFence>>,
 ) -> Result<bool>
 where
     S: Sink<M> + Unpin,
 {
-    if is_retired(retired) {
+    let Some(fence) = retired.as_ref() else {
+        send(sink, message).await?;
+        return Ok(true);
+    };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    let mut pending = Some(message);
+    // Serialize retirement with the actual sink admission (`poll_ready` +
+    // `start_send`), releasing the mutex whenever the sink yields Pending.
+    let admit = futures::future::poll_fn(|cx| {
+        let Some(outcome) =
+            fence.try_with_active(|| match std::pin::Pin::new(&mut *sink).poll_ready(cx) {
+                std::task::Poll::Ready(Ok(())) => {
+                    let msg = pending.take().expect("message admitted once");
+                    match std::pin::Pin::new(&mut *sink).start_send(msg) {
+                        Ok(()) => std::task::Poll::Ready(Ok(true)),
+                        Err(_) => std::task::Poll::Ready(Err(anyhow::anyhow!(
+                            "writing Machine WebSocket frame failed"
+                        ))),
+                    }
+                }
+                std::task::Poll::Ready(Err(_)) => std::task::Poll::Ready(Err(anyhow::anyhow!(
+                    "writing Machine WebSocket frame failed"
+                ))),
+                std::task::Poll::Pending => std::task::Poll::Pending,
+            })
+        else {
+            return std::task::Poll::Ready(Ok(false));
+        };
+        outcome
+    });
+    let admitted = tokio::select! {
+        biased;
+        () = fence.wait_retired() => false,
+        res = tokio::time::timeout_at(deadline, admit) => {
+            res.map_err(|_| anyhow::anyhow!("writing Machine WebSocket frame timed out"))??
+        }
+    };
+    if !admitted {
         return Ok(false);
     }
+    let flush = futures::future::poll_fn(|cx| {
+        let Some(outcome) =
+            fence.try_with_active(|| match std::pin::Pin::new(&mut *sink).poll_flush(cx) {
+                std::task::Poll::Ready(Ok(())) => std::task::Poll::Ready(Ok(true)),
+                std::task::Poll::Ready(Err(_)) => std::task::Poll::Ready(Err(anyhow::anyhow!(
+                    "writing Machine WebSocket frame failed"
+                ))),
+                std::task::Poll::Pending => std::task::Poll::Pending,
+            })
+        else {
+            return std::task::Poll::Ready(Ok(false));
+        };
+        outcome
+    });
     tokio::select! {
         biased;
-        () = wait_retired(retired) => Ok(false),
-        res = send(sink, message) => res.map(|()| true),
+        () = fence.wait_retired() => Ok(false),
+        res = tokio::time::timeout_at(deadline, flush) => {
+            res.map_err(|_| anyhow::anyhow!("writing Machine WebSocket frame timed out"))?
+        }
     }
 }
 
@@ -368,15 +464,15 @@ where
     write_with_hints_inner(sink, incoming, hints, features, credit, None).await
 }
 
-/// Write `incoming` to `sink`, stopping immediately once `retired` flips to
-/// `true` so already-buffered frames cannot begin sending on a retired socket.
+/// Write `incoming` to `sink`, stopping immediately once `retired` fires so
+/// already-buffered frames cannot begin sending on a retired socket.
 pub async fn write_with_hints_until_retired<S, M>(
     sink: S,
     incoming: mpsc::UnboundedReceiver<M>,
     hints: Option<mpsc::Receiver<String>>,
     features: impl Into<Features>,
     credit: Option<std::sync::Arc<Credit>>,
-    retired: tokio::sync::watch::Receiver<bool>,
+    retired: std::sync::Arc<RetirementFence>,
 ) -> Result<()>
 where
     S: Sink<M> + Unpin,
@@ -389,7 +485,7 @@ struct WriteState<S, M> {
     sink: S,
     incoming: mpsc::UnboundedReceiver<M>,
     credit: Option<std::sync::Arc<Credit>>,
-    retired: Option<tokio::sync::watch::Receiver<bool>>,
+    retired: Option<std::sync::Arc<RetirementFence>>,
     stream: Option<StreamEncoder>,
     queued: VecDeque<M>,
     sent_chunks: u64,
@@ -412,9 +508,9 @@ where
         match (&mut self.stream, message.text()) {
             (Some(encoder), Some(text)) if !message.urgent() && text.len() <= CHUNK_BYTES => {
                 let frame = encoder.frame(text)?;
-                send_unless_retired(&mut self.sink, M::binary(frame), &mut self.retired).await
+                send_unless_retired(&mut self.sink, M::binary(frame), &self.retired).await
             }
-            _ => send_unless_retired(&mut self.sink, message, &mut self.retired).await,
+            _ => send_unless_retired(&mut self.sink, message, &self.retired).await,
         }
     }
 
@@ -456,10 +552,17 @@ where
             if acknowledged != progress.0 {
                 progress = (acknowledged, tokio::time::Instant::now());
             }
+            let stall_deadline = progress.1 + CREDIT_STALL;
+            if tokio::time::Instant::now() >= stall_deadline {
+                anyhow::bail!("Machine transport credit stalled");
+            }
             let priority = tokio::select! {
                 biased;
-                () = wait_retired(&mut self.retired) => return Ok(false),
+                () = wait_retired(&self.retired) => return Ok(false),
                 () = &mut changed => None,
+                () = tokio::time::sleep_until(stall_deadline) => {
+                    anyhow::bail!("Machine transport credit stalled");
+                }
                 next = self.incoming.recv(), if self.open => match next {
                     Some(next) if self.is_priority(&next) => Some(next),
                     Some(next) => {
@@ -471,9 +574,6 @@ where
                         None
                     }
                 },
-                () = tokio::time::sleep_until(progress.1 + CREDIT_STALL) => {
-                    anyhow::bail!("Machine transport credit stalled");
-                }
             };
             if let Some(next) = priority
                 && !self.emit(next).await?
@@ -506,7 +606,7 @@ where
             chunk.extend_from_slice(&total.to_be_bytes());
             chunk.extend_from_slice(&offset.to_be_bytes());
             chunk.extend_from_slice(bytes);
-            if !send_unless_retired(&mut self.sink, M::binary(chunk), &mut self.retired).await? {
+            if !send_unless_retired(&mut self.sink, M::binary(chunk), &self.retired).await? {
                 return Ok(false);
             }
             self.sent_chunks += bytes.len() as u64;
@@ -522,7 +622,7 @@ async fn write_with_hints_inner<S, M>(
     mut hints: Option<mpsc::Receiver<String>>,
     features: impl Into<Features>,
     credit: Option<std::sync::Arc<Credit>>,
-    retired: Option<tokio::sync::watch::Receiver<bool>>,
+    retired: Option<std::sync::Arc<RetirementFence>>,
 ) -> Result<()>
 where
     S: Sink<M> + Unpin,
@@ -548,7 +648,7 @@ where
             None => match hints.as_mut() {
                 Some(hint_rx) => tokio::select! {
                     biased;
-                    () = wait_retired(&mut state.retired) => return Ok(()),
+                    () = wait_retired(&state.retired) => return Ok(()),
                     msg = state.incoming.recv() => match msg { Some(m) => m, None => return Ok(()) },
                     hint = hint_rx.recv() => match hint {
                         Some(text) => M::text_message(text),
@@ -557,7 +657,7 @@ where
                 },
                 None => tokio::select! {
                     biased;
-                    () = wait_retired(&mut state.retired) => return Ok(()),
+                    () = wait_retired(&state.retired) => return Ok(()),
                     msg = state.incoming.recv() => match msg { Some(m) => m, None => return Ok(()) },
                 },
             },

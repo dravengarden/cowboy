@@ -1088,7 +1088,6 @@ impl Broker {
             snapshot.drain_requested |= worker.snapshot.drain_requested;
             snapshot.crashed_drain_active = false;
             snapshot.exit_detail = None;
-            wrap_up::annotate_departing_snapshot(self, &mut snapshot);
             if let Some(retained) = worker.snapshot.uncertain_effect.clone() {
                 crate::runtime_wire::merge_uncertain_effect(
                     &mut snapshot.uncertain_effect,
@@ -4919,6 +4918,7 @@ async fn handle_worker(
                     broker.has_crashed_drain_for_epoch(session_id, &worker.worker_epoch);
                 let flush_crashed_rollout =
                     worker.state == WorkerState::Crashed && worker.drain_requested;
+                wrap_up::annotate_departing_snapshot(&broker, &mut worker);
                 broker.send_controller(Frame::Snapshot {
                     worker: Box::new(worker),
                 });

@@ -229,6 +229,16 @@ pub async fn machine_handshake(
     }
     {
         let _reg_guard = machine_registration_lock(&hello.machine_id).await;
+        // Capture exact delivery receipt revisions at the moment the
+        // authenticated hello is accepted (before any later connection can
+        // record a newer delivery), then apply them immediately after commit.
+        let contradicted_hello_deliveries = plugins_reported.then(|| {
+            super::provider_auth_flow::reconciler::snapshot_contradicted_deliveries(
+                state,
+                &hello.machine_id,
+                &hello.plugins,
+            )
+        });
         if let Err(error) = store
             .machine_connected(
                 &hello.machine_id,
@@ -242,6 +252,15 @@ pub async fn machine_handshake(
         {
             tracing::error!(%error, machine = %hello.machine_id, "recording Machine connection");
             return None;
+        }
+        if let Some(contradicted) = contradicted_hello_deliveries
+            && !contradicted.is_empty()
+        {
+            super::provider_auth_flow::reconciler::apply_contradicted_deliveries(
+                state,
+                &hello.machine_id,
+                &contradicted,
+            );
         }
     }
     if send_json(

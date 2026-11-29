@@ -525,16 +525,15 @@ impl Broker {
                 );
                 let ob_id = admitted.obligation_id();
                 ledger.convert_pending_calls_to_uncertain(&[(call_id, Some(ob_id))]);
+                let receipt = ledger.issue_uncertain_receipt(connection_id, "tools/call");
                 (
                     json!({"error": {
                         "code": -32000,
                         "message": "Extension call result unknown; no replay",
-                        "data": {"outcome": "unknown", "obligationId": ob_id},
+                        "data": {"outcome": "unknown", "uncertaintyReceipt": receipt},
                     }}),
                     Some(ledger.guard_call(admitted)),
-                    AckState::RecordedUnknown {
-                        method: "tools/call".to_owned(),
-                    },
+                    AckState::RecordedUnknown { receipt },
                 )
             }
         }

@@ -25,12 +25,11 @@ pub(super) enum AckState {
     /// proxy echo credit (e.g. non-effectful read unavailable, or socket closed
     /// before user-MCP ack registration). Skips `unread_effects`.
     AlreadySettled,
-    /// Worker already recorded durable uncertainty for `method` and is delivering
-    /// a typed `outcome: "unknown"` reply to the proxy on this socket. Once the
-    /// frame is written (`Relays::delivered`), arms a one-shot connection-scoped
-    /// echo credit so the proxy's immediate `cowboy/uncertainEffect` report does
-    /// not bump `uncertain_sequence` a second time.
-    RecordedUnknown { method: String },
+    /// Worker already recorded durable uncertainty and attached a one-shot
+    /// `uncertaintyReceipt` bound to this exact response, socket, turn, and
+    /// method. Activated ONLY when `Relays::delivered` actually writes the
+    /// frame; revoked immediately if delivery fails (`handle_undelivered`).
+    RecordedUnknown { receipt: String },
 }
 
 /// One finished relay: its request id, method and reply.
@@ -85,7 +84,12 @@ fn handle_undelivered(client: &Client, done: &Done) {
                 broker.fail_pending_ack(call_id);
             }
         }
-        AckState::AlreadySettled | AckState::RecordedUnknown { .. } => {}
+        AckState::AlreadySettled => {}
+        AckState::RecordedUnknown { receipt } => {
+            if let Some(ledger) = client.ledger() {
+                ledger.revoke_uncertain_receipt(receipt);
+            }
+        }
     }
 }
 
@@ -206,9 +210,9 @@ impl Relays {
                     );
                 }
             }
-            AckState::RecordedUnknown { method } => {
+            AckState::RecordedUnknown { receipt } => {
                 if let Some(ledger) = self.client.ledger() {
-                    ledger.arm_proxy_uncertain_echo(self.connection_id, method);
+                    ledger.mark_uncertain_receipt_delivered(receipt, self.connection_id);
                 }
             }
             AckState::Pending(_) | AckState::AlreadySettled => {}
@@ -255,7 +259,7 @@ impl Drop for BrokerConnectionGuard {
             broker.connection_closed(self.connection_id);
         }
         if let Some(ledger) = self.client.ledger() {
-            ledger.clear_connection_echoes(self.connection_id);
+            ledger.invalidate_connection_uncertain_receipts(self.connection_id);
         }
     }
 }

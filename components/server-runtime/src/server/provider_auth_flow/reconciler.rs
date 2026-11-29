@@ -104,6 +104,32 @@ pub fn snapshot_contradicted_deliveries(
 /// Forget only the exact delivery acknowledgements observed when the
 /// contradicting inventory arrived, retaining any transient failures for
 /// retry by the reconciler loop, then nudge the reconciler.
+fn record_pending_contradiction(
+    machine: &str,
+    provider_id: &str,
+    expected: &crate::provider_service::ObservedDelivery,
+) {
+    let mut pending = PENDING_CONTRADICTIONS.lock();
+    let key = (machine.to_owned(), provider_id.to_owned());
+    match pending.get(&key) {
+        Some(existing) if existing.revision >= expected.revision => {}
+        _ => {
+            pending.insert(key, expected.clone());
+        }
+    }
+}
+
+fn clear_pending_contradiction_up_to(machine: &str, provider_id: &str, revision: u64) {
+    let mut pending = PENDING_CONTRADICTIONS.lock();
+    let key = (machine.to_owned(), provider_id.to_owned());
+    if pending
+        .get(&key)
+        .is_some_and(|queued| queued.revision <= revision)
+    {
+        pending.remove(&key);
+    }
+}
+
 pub fn apply_contradicted_deliveries(
     state: &AppState,
     machine: &str,
@@ -114,20 +140,10 @@ pub fn apply_contradicted_deliveries(
             .provider_auth
             .forget_delivery_if(provider_id, machine, expected)
         {
-            Ok(_) => {
-                let mut pending = PENDING_CONTRADICTIONS.lock();
-                if pending
-                    .get(&(machine.to_owned(), provider_id.clone()))
-                    .is_some_and(|queued| queued == expected)
-                {
-                    pending.remove(&(machine.to_owned(), provider_id.clone()));
-                }
-            }
+            Ok(_) => clear_pending_contradiction_up_to(machine, provider_id, expected.revision),
             Err(error) => {
                 tracing::warn!(%error, %machine, %provider_id, "forgetting a contradicted delivery acknowledgement; queuing retry");
-                PENDING_CONTRADICTIONS
-                    .lock()
-                    .insert((machine.to_owned(), provider_id.clone()), expected.clone());
+                record_pending_contradiction(machine, provider_id, expected);
             }
         }
     }
@@ -152,15 +168,7 @@ fn drain_pending_contradictions(state: &AppState) {
             .provider_auth
             .forget_delivery_if(&provider_id, &machine, &expected)
         {
-            Ok(_) => {
-                let mut pending = PENDING_CONTRADICTIONS.lock();
-                if pending
-                    .get(&(machine.clone(), provider_id.clone()))
-                    .is_some_and(|queued| queued == &expected)
-                {
-                    pending.remove(&(machine, provider_id));
-                }
-            }
+            Ok(_) => clear_pending_contradiction_up_to(&machine, &provider_id, expected.revision),
             Err(error) => {
                 tracing::warn!(%error, %machine, %provider_id, "retrying contradicted delivery acknowledgement invalidation failed");
             }
@@ -368,5 +376,36 @@ mod tests {
         backoff.failed(key("hawk"), 16, now);
         backoff.succeeded(&key("hawk"));
         assert!(backoff.due(&key("hawk"), 16, now));
+    }
+
+    #[test]
+    fn pending_contradictions_retain_highest_revision() {
+        let machine = "test-monotonic-retry-machine";
+        let provider = "codex";
+        let rev3 = crate::provider_service::ObservedDelivery {
+            delivery: crate::provider_service::Delivery {
+                generation: 1,
+                enrollment: "e1".into(),
+            },
+            revision: 3,
+        };
+        let rev5 = crate::provider_service::ObservedDelivery {
+            delivery: crate::provider_service::Delivery {
+                generation: 2,
+                enrollment: "e1".into(),
+            },
+            revision: 5,
+        };
+        record_pending_contradiction(machine, provider, &rev5);
+        // Delayed older failure must NOT overwrite revision 5.
+        record_pending_contradiction(machine, provider, &rev3);
+        let key = (machine.to_owned(), provider.to_owned());
+        assert_eq!(PENDING_CONTRADICTIONS.lock().get(&key), Some(&rev5));
+        // Clearing an older revision must NOT evict revision 5.
+        clear_pending_contradiction_up_to(machine, provider, 3);
+        assert_eq!(PENDING_CONTRADICTIONS.lock().get(&key), Some(&rev5));
+        // Clearing revision 5 removes it cleanly.
+        clear_pending_contradiction_up_to(machine, provider, 5);
+        assert!(!PENDING_CONTRADICTIONS.lock().contains_key(&key));
     }
 }

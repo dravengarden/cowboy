@@ -719,7 +719,7 @@ pub async fn write_machine_messages_with_hints_until_retired<S>(
     hints: mpsc::Receiver<String>,
     features: impl Into<crate::machine_transport::Features>,
     credit: Option<Arc<crate::machine_transport::Credit>>,
-    retired: tokio::sync::watch::Receiver<bool>,
+    retired: Arc<crate::machine_transport::RetirementFence>,
 ) -> anyhow::Result<()>
 where
     S: SinkExt<Message> + Unpin,
@@ -842,6 +842,27 @@ fn queue_outbound_runtime_frame(
     .map_err(|_| ())
 }
 
+enum MachineIoEvent {
+    Command(Option<Box<crate::machine_protocol::MachineCommand>>),
+    RuntimeFrame(Option<Box<crate::runtime_wire::Frame>>),
+    Socket(Option<Result<Message, axum::Error>>),
+}
+
+async fn next_machine_io_event<S>(
+    machine_command_rx: &mut mpsc::UnboundedReceiver<crate::machine_protocol::MachineCommand>,
+    runtime_frame_rx: &mut mpsc::Receiver<crate::runtime_wire::Frame>,
+    socket_stream: &mut S,
+) -> MachineIoEvent
+where
+    S: StreamExt<Item = Result<Message, axum::Error>> + Unpin,
+{
+    tokio::select! {
+        command = machine_command_rx.recv() => MachineIoEvent::Command(command.map(Box::new)),
+        frame = runtime_frame_rx.recv() => MachineIoEvent::RuntimeFrame(frame.map(Box::new)),
+        message = socket_stream.next() => MachineIoEvent::Socket(message),
+    }
+}
+
 pub struct MachineUpgradeCaps {
     pub(super) post_edit_token: Option<String>,
     pub(super) post_edit_workspace: bool,
@@ -941,7 +962,7 @@ pub async fn handle_machine_ws(
         hint_ws_rx,
         (chunked, compressed, paced, stream),
         Some(Arc::clone(&credit)),
-        connection.subscribe_retired(),
+        connection.retirement_fence(),
     ));
     let (liveness, mut liveness_fenced, liveness_tasks) = liveness::spawn(
         Arc::clone(&state),
@@ -996,7 +1017,7 @@ pub async fn handle_machine_ws(
             },
         );
     }
-    spawn_machine_reconnect_sync(&state, &hello, &connection, plugins_reported);
+    spawn_machine_reconnect_sync(&state, &hello, &connection);
     let mut inventory = MachineInventory::from_hello(&hello, plugins_reported);
     let (usage_tx, usage_task) = spawn_usage_worker(
         Arc::clone(&state),
@@ -1090,21 +1111,24 @@ pub async fn handle_machine_ws(
                 tracing::warn!(machine = %hello.machine_id, timeout_ms = MACHINE_HEARTBEAT_TIMEOUT.as_millis(), "Machine heartbeat timed out");
                 break;
             }
-            command = machine_command_rx.recv() => {
-                let Some(command) = command else { break };
-                if queue_outbound_machine_command(&state.machine_control, &connection, &machine_write_tx, &hello.machine_id, command).is_err() {
-                    break;
+            event = next_machine_io_event(&mut machine_command_rx, &mut runtime_frame_rx, &mut socket_stream) => {
+                match event {
+                    MachineIoEvent::Command(Some(command)) => {
+                        if queue_outbound_machine_command(&state.machine_control, &connection, &machine_write_tx, &hello.machine_id, *command).is_err() {
+                            break;
+                        }
+                        continue;
+                    }
+                    MachineIoEvent::RuntimeFrame(Some(frame)) => {
+                        if queue_outbound_runtime_frame(&state.machine_control, &connection, &machine_write_tx, &hello.machine_id, *frame).is_err() {
+                            break;
+                        }
+                        continue;
+                    }
+                    MachineIoEvent::Command(None) | MachineIoEvent::RuntimeFrame(None) => break,
+                    MachineIoEvent::Socket(message) => Some(message),
                 }
-                continue;
             }
-            frame = runtime_frame_rx.recv() => {
-                let Some(frame) = frame else { break };
-                if queue_outbound_runtime_frame(&state.machine_control, &connection, &machine_write_tx, &hello.machine_id, frame).is_err() {
-                    break;
-                }
-                continue;
-            }
-            message = socket_stream.next() => Some(message),
         };
         let Some(message) = message else {
             continue;
@@ -1228,7 +1252,6 @@ fn spawn_machine_reconnect_sync(
     state: &Arc<AppState>,
     hello: &crate::machine_protocol::MachineHello,
     connection: &crate::machine_control::ConnectionToken,
-    plugins_reported: bool,
 ) {
     // Re-learn the browsers this Machine still holds; nothing from an
     // earlier connection is trusted.
@@ -1250,12 +1273,6 @@ fn spawn_machine_reconnect_sync(
         hello.machine_id.clone(),
         connection.clone(),
     ));
-    // Reconcile committed hello plugin inventory against delivery receipts so
-    // a Machine reporting an older or failed generation after disconnect never
-    // stays behind a stale receipt.
-    if plugins_reported {
-        provider_auth_flow::reconciler::observe_inventory(state, &hello.machine_id, &hello.plugins);
-    }
     // Only this recipient: the reconciler delivers whatever it has not
     // acknowledged, with session recovery on success; no fleet broadcast.
     provider_auth_flow::reconciler::nudge(Some(&hello.machine_id));

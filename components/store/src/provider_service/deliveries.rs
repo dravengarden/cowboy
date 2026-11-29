@@ -69,11 +69,16 @@ pub(super) fn load_initial_cache(root: &Path) -> ObservedAcknowledgements {
 }
 
 impl ProviderAuthService {
+    fn try_read_deliveries(&self) -> Result<Acknowledgements> {
+        match fs::read(self.root.join(DELIVERIES)) {
+            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     fn read_deliveries(&self) -> Acknowledgements {
-        fs::read(self.root.join(DELIVERIES))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
+        self.try_read_deliveries().unwrap_or_default()
     }
 
     fn write_deliveries(&self, deliveries: &Acknowledgements) -> Result<()> {
@@ -188,7 +193,7 @@ impl ProviderAuthService {
         if !matches {
             return Ok(false);
         }
-        let mut deliveries = self.read_deliveries();
+        let mut deliveries = self.try_read_deliveries()?;
         let Some(entries) = deliveries.get_mut(provider_id) else {
             return Ok(false);
         };
@@ -421,6 +426,23 @@ mod tests {
             !service
                 .machine_deliveries_snapshot("ovh")
                 .contains_key("codex")
+        );
+    }
+
+    #[test]
+    fn forget_delivery_if_propagates_corrupt_receipt_file_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = ProviderAuthService::open(dir.path()).unwrap();
+        service
+            .record_delivery("codex", ("ovh", "enr-1"), 3)
+            .unwrap();
+        let observed = service.machine_deliveries_snapshot("ovh")["codex"].clone();
+        std::fs::write(service.root.join(DELIVERIES), b"{not valid json").unwrap();
+        assert!(
+            service
+                .forget_delivery_if("codex", "ovh", &observed)
+                .is_err(),
+            "corrupt deliveries.json must return Err so callers queue retry"
         );
     }
 }

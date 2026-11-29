@@ -253,67 +253,158 @@ impl Ledger {
         }
     }
 
-    /// Arm a one-shot echo credit after delivering a worker-recorded typed
-    /// `outcome: "unknown"` reply on `connection_id`.
-    pub(in crate::worker_execution) fn arm_proxy_uncertain_echo(
+    /// Mint an unforgeable one-shot receipt bound to `(current_turn,
+    /// connection_id, method)`. Remains inactive until `Relays::delivered`
+    /// confirms the frame carrying it was written to `connection_id`.
+    pub(in crate::worker_execution) fn issue_uncertain_receipt(
         &self,
         connection_id: u64,
         method: &str,
+    ) -> String {
+        let mut state = self.state.lock();
+        let receipt = format!("{:032x}", rand::random::<u128>());
+        let entry = super::IssuedUncertainReceipt {
+            turn: state.current_turn.clone(),
+            connection_id,
+            method: method.to_owned(),
+            delivered: false,
+            execution_consumed: false,
+            acp_consumed: false,
+        };
+        state
+            .issued_uncertain_receipts
+            .insert(receipt.clone(), entry);
+        state.issued_receipt_order.push_back(receipt.clone());
+        while state.issued_uncertain_receipts.len() > super::MAX_ISSUED_RECEIPTS {
+            let Some(oldest) = state.issued_receipt_order.pop_front() else {
+                break;
+            };
+            state.issued_uncertain_receipts.remove(&oldest);
+        }
+        receipt
+    }
+
+    /// Activate a worker-issued receipt once its reply frame was written to
+    /// `connection_id`.
+    pub(in crate::worker_execution) fn mark_uncertain_receipt_delivered(
+        &self,
+        receipt: &str,
+        connection_id: u64,
     ) {
         let mut state = self.state.lock();
-        *state
-            .pending_proxy_echoes
-            .entry((connection_id, method.to_owned()))
-            .or_default() += 1;
+        if let Some(entry) = state.issued_uncertain_receipts.get_mut(receipt)
+            && entry.connection_id == connection_id
+        {
+            entry.delivered = true;
+        }
     }
 
-    /// Drop any unconsumed echo credits owned by a closed mutation socket.
-    pub(in crate::worker_execution) fn clear_connection_echoes(&self, connection_id: u64) {
-        self.state
-            .lock()
-            .pending_proxy_echoes
-            .retain(|(conn, _), _| *conn != connection_id);
+    /// Revoke an undelivered receipt when the reply write failed or the socket
+    /// closed before delivery.
+    pub(in crate::worker_execution) fn revoke_uncertain_receipt(&self, receipt: &str) {
+        self.state.lock().issued_uncertain_receipts.remove(receipt);
     }
 
-    /// Record proxy-reported uncertainty (`cowboy/uncertainEffect`), suppressing
-    /// duplicates ONLY when:
-    /// 1. an explicit `obligation_id` was ALREADY recorded by the trusted worker, OR
-    /// 2. no `obligation_id` was supplied and this exact `connection_id` holds a
-    ///    one-shot echo credit from delivering a worker-recorded `unknown` reply
-    ///    for the exact same `method`.
-    ///
-    /// Unrecognized or forged IDs are never inserted into
-    /// `reported_cutoff_obligations` and always fail closed.
+    /// Close execution-socket redemption for all receipts issued on a closed
+    /// mutation socket while preserving delivered receipts for the current
+    /// turn's terminal ACP fallback reply.
+    pub(in crate::worker_execution) fn invalidate_connection_uncertain_receipts(
+        &self,
+        connection_id: u64,
+    ) {
+        let mut state = self.state.lock();
+        state.issued_uncertain_receipts.retain(|_, entry| {
+            if entry.connection_id == connection_id {
+                entry.execution_consumed = true;
+                entry.delivered && !entry.acp_consumed
+            } else {
+                true
+            }
+        });
+    }
+
+    /// Record proxy-reported uncertainty from `cowboy/uncertainEffect`.
+    /// Suppresses duplicate recording ONLY when the caller presents an exact,
+    /// delivered, unconsumed worker-issued receipt bound to this socket, turn,
+    /// and method. Legacy (receiptless), unmatched, cross-turn, cross-socket,
+    /// cross-method, undelivered, or replayed reports always fail closed and
+    /// record new uncertainty.
     pub(in crate::worker_execution) fn mark_proxy_uncertain(
         &self,
         connection_id: u64,
-        obligation_id: Option<u64>,
+        receipt: Option<&str>,
         method: &str,
     ) {
         let mut state = self.state.lock();
-        let consume_echo = |state: &mut super::State| -> bool {
-            let key = (connection_id, method.to_owned());
-            if let Some(count) = state.pending_proxy_echoes.get_mut(&key)
-                && *count > 0
+        let current_turn = state.current_turn.clone();
+        let matched = receipt.is_some_and(|token| {
+            let mut remove = false;
+            let ok = if let Some(entry) = state.issued_uncertain_receipts.get_mut(token)
+                && entry.delivered
+                && !entry.execution_consumed
+                && entry.connection_id == connection_id
+                && entry.turn == current_turn
+                && entry.method == method
             {
-                *count -= 1;
-                if *count == 0 {
-                    state.pending_proxy_echoes.remove(&key);
-                }
+                entry.execution_consumed = true;
+                remove = entry.acp_consumed;
                 true
             } else {
                 false
+            };
+            if remove {
+                state.issued_uncertain_receipts.remove(token);
             }
-        };
-        let deduplicated = match obligation_id {
-            Some(id) if state.reported_cutoff_obligations.contains(&id) => {
-                let _ = consume_echo(&mut state);
+            ok
+        });
+        if matched {
+            if state.uncertain_persist_pending {
+                if let Err(error) = self.persist(&state.record) {
+                    tracing::warn!(%error, "execution ledger persistence retry failed");
+                    state.unwritable = true;
+                } else {
+                    state.uncertain_persist_pending = false;
+                }
+            }
+            return;
+        }
+        state.uncertain_reports_in_flight += 1;
+        let sequence = self.record_uncertain_locked(&mut state, method);
+        drop(state);
+        let _in_flight = self.uncertain_observer_guard();
+        if let Some(observer) = self.observer.get() {
+            observer(method, sequence);
+        }
+    }
+
+    /// Record proxy-reported uncertainty from the terminal ACP prompt reply
+    /// (`cowboy.uncertain_effect`). Suppresses duplicate recording ONLY when
+    /// paired with an exact, delivered, unconsumed worker-issued receipt for
+    /// the current turn and method; receiptless or unmatched fallbacks always
+    /// fail closed and record new uncertainty.
+    pub fn mark_acp_proxy_uncertain(&self, receipt: Option<&str>, method: &str) {
+        let mut state = self.state.lock();
+        let current_turn = state.current_turn.clone();
+        let matched = receipt.is_some_and(|token| {
+            let mut remove = false;
+            let ok = if let Some(entry) = state.issued_uncertain_receipts.get_mut(token)
+                && entry.delivered
+                && !entry.acp_consumed
+                && entry.turn == current_turn
+                && entry.method == method
+            {
+                entry.acp_consumed = true;
+                remove = entry.execution_consumed;
                 true
+            } else {
+                false
+            };
+            if remove {
+                state.issued_uncertain_receipts.remove(token);
             }
-            Some(_) => false,
-            None => consume_echo(&mut state),
-        };
-        if deduplicated {
+            ok
+        });
+        if matched {
             if state.uncertain_persist_pending {
                 if let Err(error) = self.persist(&state.record) {
                     tracing::warn!(%error, "execution ledger persistence retry failed");
