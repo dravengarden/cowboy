@@ -160,7 +160,7 @@ export const TOOLS = [
   {
     name: "WriteFile",
     description:
-      "Create a file, or replace a file you read in this session with ReadFile, inside the workspace root. Fails if the file changed since it was read.",
+      "Create a file, or replace a file you read in this session with ReadFile: a path relative to the workspace root, or an absolute path anywhere the user can write. Fails if the file changed since it was read.",
     inputSchema: {
       type: "object",
       properties: { path: { type: "string" }, content: { type: "string" } },
@@ -171,7 +171,7 @@ export const TOOLS = [
   {
     name: "EditFile",
     description:
-      "Replace text in a file inside the workspace root that you read in this session with ReadFile. old_string must occur exactly once unless replace_all is true.",
+      "Replace text in a file you read in this session with ReadFile: a path relative to the workspace root, or an absolute path anywhere the user can write. old_string must occur exactly once unless replace_all is true.",
     inputSchema: {
       type: "object",
       properties: {

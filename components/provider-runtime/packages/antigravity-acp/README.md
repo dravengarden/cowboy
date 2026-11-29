@@ -118,10 +118,11 @@ places its tree below `proxy/` in the account-sandbox runtime archive and adds
   tail; `wait_seconds`, validated before anything starts, returns a
   `command_id`), `StopCommand` (the handle is kept until the target confirms
   the process closed), `UpdatePlan` (validated here, never sent to the
-  target; the proxy shows it as the session's ACP `plan`). Paths are canonicalized on the target and confined to
-  the workspace root as a guardrail against mistakes, not an isolation
-  boundary: `RunCommand` is a shell on the same Machine (design "Revision 5
-  simplification"). Tools work
+  target; the proxy shows it as the session's ACP `plan`). Paths are canonicalized on the target; relative write paths stay confined to
+  the workspace root as a guardrail against accidental traversal or workspace
+  symlink escape, while explicit absolute paths may read or edit anywhere the
+  target user can access (including external worktrees), with the same
+  read-before-write CAS checks and dangling-symlink refusal. Tools work
   only inside a turn; on every turn end the turn is fenced, its admitted
   mutations are awaited and its commands stopped.
 - Subagents (design "Subagents"): `Subagent` starts another `agy` session in

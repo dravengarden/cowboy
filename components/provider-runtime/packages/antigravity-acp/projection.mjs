@@ -58,8 +58,9 @@ const ROUTING_HEAD = [
   "mcp_cowboy_SearchFiles, mcp_cowboy_WriteFile, mcp_cowboy_EditFile, mcp_cowboy_RunCommand and",
   "mcp_cowboy_StopCommand. Built-in file, command, subagent, schedule and workflow tools are",
   "disabled and will be denied; do not try them. Paths are relative to the working directory",
-  "below or absolute: reads may use absolute paths anywhere the user can read; writes stay",
-  "inside the working directory. The local directory of this process is not the workspace.",
+  "below or absolute: relative paths stay inside the working directory, while explicit",
+  "absolute paths work anywhere on the target machine the user can access (including other",
+  "worktrees). The local directory of this process is not the workspace.",
   "Web search (search_web) and reading public http(s) URLs (read_url_content) remain available.",
   "For a multi-step task, keep the owner's checklist current with mcp_cowboy_UpdatePlan.",
 ];

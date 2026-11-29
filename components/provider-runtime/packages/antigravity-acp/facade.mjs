@@ -1210,7 +1210,10 @@ ${WRAP_UP_NOTE}`,
 
   /**
    * A canonical path, relative paths from the workspace root; missing tails
-   * allowed. It must be inside the root unless `outside` (a read).
+   * allowed. Relative paths must stay inside the root; explicit absolute paths
+   * pass `outside: true` (for reads and intentional writes to external
+   * worktrees) while still canonicalizing on the target and refusing dangling
+   * symlinks.
    */
   async resolve(path, { allowMissing = false, outside = false } = {}) {
     if (path === undefined) path = ".";
@@ -1506,7 +1509,10 @@ ${WRAP_UP_NOTE}`,
     if (typeof content !== "string") throw new ToolError("content must be a string");
     const bytes = Buffer.from(content);
     if (bytes.length > LIMITS.writeBytes) throw new ToolError("content is larger than 3 MiB");
-    const file = await this.resolve(path, { allowMissing: true });
+    const file = await this.resolve(path, {
+      allowMissing: true,
+      outside: typeof path === "string" && posix.isAbsolute(path),
+    });
     // H-Proxy-1: Capture observed digest and invalidation generation BEFORE queuing
     // on `fileLocks` so a second queued write can never silently overwrite the first.
     const queuedObserved = session.observed.get(file);
@@ -1539,7 +1545,9 @@ ${WRAP_UP_NOTE}`,
     if (typeof before !== "string" || !before || typeof after !== "string" || before === after) {
       throw new ToolError("old_string must be non-empty and differ from new_string");
     }
-    const file = await this.resolve(path);
+    const file = await this.resolve(path, {
+      outside: typeof path === "string" && posix.isAbsolute(path),
+    });
     const queuedObserved = session.observed.get(file);
     const queuedInvalidationGen = this.invalidations.get(file) ?? 0;
     const fileCheck = { file, path, queuedObserved, queuedInvalidationGen };

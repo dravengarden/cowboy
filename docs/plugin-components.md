@@ -88,6 +88,16 @@ adapter's lock moves `url` to 2.5.9 for RUSTSEC-2026-0592 (unbounded
 recursion in `Url::origin()` on nested `blob:` URLs). Native pins and its
 component release are unchanged.
 
+Component release 3.166.0 records provider-runtime 1.3.42, whose
+`cowboy-antigravity-acp` 1.0.35 allows `WriteFile` and `EditFile` on explicit
+absolute paths outside the session workspace root (such as external task
+worktrees) while keeping relative write paths confined inside the workspace
+root alongside `ReadFile` CAS verification and dangling-symlink refusal.
+Antigravity 0.2.46 pins it; the other six Providers pinning provider-runtime
+advance one patch version with unchanged runtime bytes (claude-code 3.20.90,
+claude-deepseek 3.1.107, codex 3.6.48, codex-deepseek 3.1.106,
+deepseek-harness 1.0.63, grok 3.2.48).
+
 Component release 3.165.0 records provider-runtime 1.3.41, which pins `agy`
 (`google-antigravity-cli`) 1.5.19 from its versioned release directory
 `1.5.19-4821414830800896` (linux-x86_64 archive SHA-256 `971a4aa7…`, SHA-512

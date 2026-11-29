@@ -340,17 +340,65 @@ test("WriteFile and EditFile are conditional on what was read", async (t) => {
   }
   assert.throws(() => readFileSync(join(base, "outside", "gone", "x.txt")));
   assert.throws(() => readFileSync(join(base, "outside", "gone")));
-  // Writes stay inside the workspace root, also for a file read outside it.
-  // (A parent that cannot be listed: see the dangling-symlink probe test.)
+  // Relative writes stay inside the workspace root (preventing accidental
+  // traversal or workspace symlink escapes), while explicit absolute paths can
+  // write or edit external worktrees with the same ReadFile CAS and dangling-
+  // symlink protections.
   const secret = join(base, "outside", "secret.txt");
-  await call("ReadFile", { path: secret });
-  for (const path of ["escape/x.txt", "../x.txt", secret, "escape/secret.txt"]) {
+  for (const path of ["escape/x.txt", "../x.txt", "escape/secret.txt"]) {
     const refused = await call("WriteFile", { path, content: "x" });
     assert.match(refused.text, /outside the workspace root/, path);
   }
-  const edit = await call("EditFile", { path: secret, old_string: "OUTSIDE", new_string: "x" });
-  assert.match(edit.text, /outside the workspace root/);
+  const relEdit = await call("EditFile", {
+    path: "escape/secret.txt",
+    old_string: "OUTSIDE",
+    new_string: "x",
+  });
+  assert.match(relEdit.text, /outside the workspace root/);
+
+  // Explicit absolute external file still requires ReadFile before WriteFile/EditFile.
+  assert.match(
+    (await call("WriteFile", { path: secret, content: "x" })).text,
+    /read it with ReadFile/,
+  );
+  assert.match(
+    (await call("EditFile", { path: secret, old_string: "OUTSIDE", new_string: "x" })).text,
+    /Read/,
+  );
+
+  // After ReadFile, EditFile and WriteFile work on explicit absolute external paths
+  // and still enforce CAS against concurrent external modifications.
+  await call("ReadFile", { path: secret });
+  assert.match(
+    (await call("EditFile", { path: secret, old_string: "OUTSIDE", new_string: "EXTERNAL" })).text,
+    /Edited/,
+  );
+  assert.equal(readFileSync(secret, "utf8"), "EXTERNAL_SECRET\n");
+
+  writeFileSync(secret, "CHANGED_EXTERNALLY\n");
+  assert.match(
+    (await call("EditFile", { path: secret, old_string: "EXTERNAL", new_string: "NO" })).text,
+    /changed since/,
+  );
+  await call("ReadFile", { path: secret });
+  assert.match(
+    (await call("WriteFile", { path: secret, content: "OUTSIDE_SECRET\n" })).text,
+    /Replaced/,
+  );
   assert.equal(readFileSync(secret, "utf8"), "OUTSIDE_SECRET\n");
+
+  // Creating a new file under an external absolute directory works, while a
+  // dangling symlink outside the workspace is still refused.
+  const extNew = join(base, "outside", "new-worktree", "created.txt");
+  assert.match((await call("WriteFile", { path: extNew, content: "created\n" })).text, /Created/);
+  assert.equal(readFileSync(extNew, "utf8"), "created\n");
+
+  symlinkSync(join(base, "outside", "missing-target"), join(base, "outside", "ext-dangling"));
+  const extDangling = await call("WriteFile", {
+    path: join(base, "outside", "ext-dangling", "x.txt"),
+    content: "x",
+  });
+  assert.match(extDangling.text, /symlink whose target does not exist/);
   const big = await call("WriteFile", { path: "big", content: "x".repeat(LIMITS.writeBytes + 1) });
   assert.match(big.text, /larger than 3 MiB/);
 });
