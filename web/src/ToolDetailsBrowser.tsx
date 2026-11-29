@@ -10,6 +10,8 @@ import { Markdown } from "./Markdown";
 import { CodeView, Labeled } from "./tools/blocks";
 import { ToolBody, type ToolCtx } from "./tools/registry";
 import { toolCopyText, toolHeading, toolUsesRawOnly, toolVariantLabel } from "./tools/presentation";
+import { extractRawShellCommand } from "./tools/shellPreview";
+import { ShellCommandPreview } from "./tools/ShellCommandPreview";
 import { type ToolItem, type ToolRun } from "./tools/runs";
 import { type ContentChunk, isHumanPrompt, type RenderItem } from "./derive";
 import { ToolStatusChip, toolStatusLabel } from "./tools/ToolStatusChip";
@@ -738,11 +740,16 @@ export function ToolDetailsBrowser({
             title: candidateTool.title,
             rawInput: candidateTool.rawInput,
           });
-          const candidateSummary = toolCopyText({
-            title: candidateTool.title,
-            toolName: candidateTool.toolName,
-            rawInput: candidateTool.rawInput,
-          }).split("\n", 1)[0]?.replace(/\s+/g, " ").trim() || candidateHeading;
+          const candidateShellCommand = !candidate.server && candidateTool.toolKind === "execute"
+            ? extractRawShellCommand(candidateTool.rawInput)
+            : null;
+          const candidateSummary = candidateShellCommand
+            ? ""
+            : toolCopyText({
+              title: candidateTool.title,
+              toolName: candidateTool.toolName,
+              rawInput: candidateTool.rawInput,
+            }).split("\n", 1)[0]?.replace(/\s+/g, " ").trim() || candidateHeading;
           return (
             <ButtonBase
               key={candidate.key}
@@ -775,18 +782,26 @@ export function ToolDetailsBrowser({
                 {candidateIndex + 1}
               </Typography>
               <Box sx={{ minWidth: 0 }}>
-                <Typography
-                  variant="body2"
-                  noWrap
-                  sx={{
-                    fontFamily: candidateTool.toolKind === "execute"
-                      ? "ui-monospace, SFMono-Regular, Menlo, monospace"
-                      : "inherit",
-                    fontWeight: active ? 750 : 550,
-                  }}
-                >
-                  {candidateSummary}
-                </Typography>
+                {candidateShellCommand
+                  ? (
+                    <Typography variant="body2" component="div" sx={{ fontWeight: active ? 600 : 400 }}>
+                      <ShellCommandPreview command={candidateShellCommand} maxLines={2} />
+                    </Typography>
+                  )
+                  : (
+                    <Typography
+                      variant="body2"
+                      noWrap
+                      sx={{
+                        fontFamily: candidateTool.toolKind === "execute"
+                          ? "ui-monospace, SFMono-Regular, Menlo, monospace"
+                          : "inherit",
+                        fontWeight: active ? 750 : 550,
+                      }}
+                    >
+                      {candidateSummary}
+                    </Typography>
+                  )}
                 {/* A caption is an inline span: without block display noWrap
                     cannot ellipsize, so a long description widened the rail and
                     scrollIntoView panned the whole history sideways. */}

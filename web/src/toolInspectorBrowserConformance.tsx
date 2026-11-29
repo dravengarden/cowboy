@@ -43,6 +43,119 @@ function readImage(key: string, image: Record<string, string>): RenderItem {
   };
 }
 
+export async function verifyCollapsedShellPreviews(
+  container: HTMLElement,
+  keepMounted = false,
+): Promise<void> {
+  const host = document.createElement("div");
+  container.append(host);
+  const previewRoot = createRoot(host);
+  const multiline = [
+    "set -e",
+    "cd /srv/storage/nvme0/blackpearl/development/worktrees/fix-pwa-signout",
+    "git status -sb",
+  ].join("\n");
+  const veryLong = [
+    "set -e",
+    "cd /srv/storage/nvme0/blackpearl/development/worktrees/fix-pwa-signout",
+    'rg -n "CLOUDFLARE|wrangler|profile|draven" /home/draven/columbus/projects/stormbird/scripts/control-cloudflare.sh | head -n 30',
+    "git -C /srv/storage/nvme0/blackpearl/development/worktrees/fix-pwa-signout log -n 5 --stat",
+    'echo "done checking deployment and worktree status across all targets and verifying output formatting"',
+  ].join("\n");
+  const heredoc = "python3 - <<'PY'\nimport json, pathlib\nprint(pathlib.Path('package.json').name)\nPY";
+  const wrapped = "/nix/store/sz15z7hh6c2dycdbh1h45shh8bvxda88-bash-interactive-5.3p9/bin/bash -lc 'set -e\n# verify flake output\nnix build .#cowboy-web-release'";
+  const makeCard = (
+    key: string,
+    title: string,
+    rawInput: Record<string, unknown>,
+    status = "completed",
+  ): Extract<RenderItem, { kind: "tool" }> => ({
+    key,
+    kind: "tool",
+    id: key,
+    toolKind: "execute",
+    toolName: "Run",
+    status,
+    title,
+    rawInput,
+  });
+  const cases = [
+    makeCard("multi", "set -e …", { command: multiline }),
+    makeCard("long", "set -e …", { command: veryLong }, "failed"),
+    makeCard("heredoc", "python3 - <<'PY' …", { command: heredoc }),
+    makeCard("wrapped", "bash -lc …", { command: wrapped }, "in_progress"),
+    makeCard("short", "git status", { command: "git status" }),
+    makeCard("cont", "Continue cowboy-agy-e22237c7", { command_id: "cowboy-agy-e22237c7" }),
+  ];
+  try {
+    flushSync(() =>
+      previewRoot.render(
+        <BrowserProductTheme>
+          <CssBaseline />
+          <div style={{ padding: 16, display: "flex", flexDirection: "column", gap: 16 }}>
+            <div data-preview-surface="desktop" style={{ width: 960, display: "flex", flexDirection: "column", gap: 8 }}>
+              {cases.map((item) => (
+                <div key={item.key} data-preview-case={item.key}>
+                  <ToolCard item={item} desktop selected={false} onOpen={() => {}} />
+                </div>
+              ))}
+            </div>
+            <div data-preview-surface="mobile" style={{ width: 375, display: "flex", flexDirection: "column", gap: 8 }}>
+              {cases.map((item) => (
+                <div key={item.key} data-preview-case={item.key}>
+                  <ToolCard item={item} desktop={false} selected={false} onOpen={() => {}} />
+                </div>
+              ))}
+            </div>
+          </div>
+        </BrowserProductTheme>,
+      )
+    );
+    await wait(60);
+    for (const [surface, maxLines] of [["desktop", 2], ["mobile", 3]] as const) {
+      const scope = host.querySelector<HTMLElement>(`[data-preview-surface="${surface}"]`)!;
+      const multi = scope.querySelector<HTMLElement>('[data-preview-case="multi"] [data-shell-preview="true"]')!;
+      check(multi, `${surface}: multiline shell preview missing`);
+      check(multi.dataset.shellPreviewLines === String(maxLines), `${surface}: unexpected line cap ${multi.dataset.shellPreviewLines}`);
+      check(multi.textContent?.includes("git status -sb"), `${surface}: multiline preview hid command behind set -e`);
+      check(!multi.textContent?.includes("\u200b"), `${surface}: preview leaked zero-width spaces into textContent`);
+      check(multi.querySelector('[data-shell-token="command"]'), `${surface}: missing command token`);
+      check(multi.querySelector('[data-shell-token="path"] wbr'), `${surface}: path missing <wbr> soft breaks`);
+      check(multi.querySelector('[data-shell-token="newline"]'), `${surface}: missing flattened newline marker`);
+
+      const shortEl = scope.querySelector<HTMLElement>('[data-preview-case="short"] [data-shell-preview="true"]')!;
+      const lineHeight = Number.parseFloat(getComputedStyle(shortEl).lineHeight);
+      check(shortEl.getBoundingClientRect().height <= lineHeight + 2.5, `${surface}: short command grew beyond one line`);
+
+      const longWrap = scope.querySelector<HTMLElement>('[data-preview-case="long"]')!;
+      const longEl = longWrap.querySelector<HTMLElement>('[data-shell-preview="true"]')!;
+      const longRect = longEl.getBoundingClientRect();
+      check(longRect.height <= lineHeight * maxLines + 3, `${surface}: long command exceeded ${maxLines} lines (${longRect.height}px)`);
+      check(longEl.scrollHeight > longEl.clientHeight + 2, `${surface}: long command did not clamp`);
+      const iconRect = longWrap.querySelector("svg")!.getBoundingClientRect();
+      const iconCenter = iconRect.top + iconRect.height / 2;
+      const firstLineCenter = longRect.top + lineHeight / 2;
+      check(Math.abs(iconCenter - firstLineCenter) < 4.5, `${surface}: leading icon drifted from first line`);
+
+      const heredocEl = scope.querySelector<HTMLElement>('[data-preview-case="heredoc"] [data-shell-token="heredoc"]')!;
+      check(heredocEl?.textContent?.includes("import json"), `${surface}: heredoc body missing`);
+
+      const wrappedEl = scope.querySelector<HTMLElement>('[data-preview-case="wrapped"] [data-shell-preview="true"]')!;
+      check(!wrappedEl.textContent?.includes("/nix/store/"), `${surface}: failed to unwrap nix bash launcher`);
+      check(wrappedEl.querySelector('[data-shell-token="comment"]')?.textContent === "# verify flake output", `${surface}: comment corrupted`);
+
+      const contWrap = scope.querySelector<HTMLElement>('[data-preview-case="cont"]')!;
+      check(!contWrap.querySelector("[data-shell-preview]"), `${surface}: Continue row should not shell-highlight`);
+      check(contWrap.textContent?.includes("Continue cowboy-agy-e22237c7"), `${surface}: Continue title lost`);
+    }
+  } finally {
+    if (!keepMounted) {
+      flushSync(() => previewRoot.unmount());
+      host.remove();
+    }
+  }
+}
+
 export async function runToolInspectorBrowserConformance(
   keepFixture = false,
 ): Promise<string[]> {
@@ -608,12 +721,18 @@ export async function runToolInspectorBrowserConformance(
       cards.remove();
       document.documentElement.style.fontSize = rootFont;
     }
+    await verifyCollapsedShellPreviews(container);
     await show("long-result", false);
     const cover = document.querySelector<HTMLElement>('[role="dialog"]')!;
     cover.style.setProperty("--cowboy-system-top-clearance", "47px");
     const veil = getComputedStyle(cover, "::after");
     check(veil.backgroundImage.includes("linear-gradient") && veil.height === "67px" && veil.pointerEvents === "none", "Tool reader owns a theme-aware safe-area veil");
     cover.style.removeProperty("--cowboy-system-top-clearance");
+    await show("t0", true);
+    check(
+      document.querySelector('[data-tool-run-index="0"] [data-shell-preview="true"]'),
+      "Desktop history rail did not render highlighted shell preview",
+    );
     if (keepFixture) await show("long-result", window.innerWidth >= 1000);
     return [
       "long history descriptions ellipsize without panning the rail",
@@ -629,6 +748,7 @@ export async function runToolInspectorBrowserConformance(
       "phone, tablet and desktop MCP frames stay within their pane",
       "highlighted and large code controls stay separate, sticky and independently operable",
       "scaled tool status badges keep their pill inset without growing the card",
+      "collapsed shell cards and history rail flatten multiline commands with bounded syntax previews",
     ];
   } finally {
     if (!keepFixture) {

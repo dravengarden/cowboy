@@ -19,7 +19,8 @@ import { Markdown } from "./Markdown";
 import { attachmentDisplayParts, isLoadablePreviewUrl } from "./attachments";
 import { applySendImagePreviews } from "./sendImagePreviews";
 import { toolCopyText, mcpHeading, mcpIdentity } from "./tools/presentation";
-import { formatShellForDisplay } from "./shellFormatter";
+import { extractRawShellCommand } from "./tools/shellPreview";
+import { ShellCommandPreview } from "./tools/ShellCommandPreview";
 import { COMPACTING_NOTICE, type ContentChunk, isCompactionCommandText, isCompactionCompletionText, isHumanPrompt, type PromptOrigin, type RenderItem } from "./derive";
 import { prettifyCrashDetail, rpcErrorKind } from "./crashDetail";
 import { reportClientLog } from "./observability";
@@ -320,6 +321,7 @@ const TOOL_TITLE_BASE_STYLE: React.CSSProperties = {
 };
 const TOOL_TITLE_PROSE_STYLE: React.CSSProperties = { ...TOOL_TITLE_BASE_STYLE, fontFamily: "var(--cowboy-reading-font, inherit)" };
 const TOOL_TITLE_MONO_STYLE: React.CSSProperties = { ...TOOL_TITLE_BASE_STYLE, fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace" };
+const TOOL_ICON_TOP_STYLE: React.CSSProperties = { display: "inline-flex", alignItems: "center", height: "1.43em", flexShrink: 0, alignSelf: "flex-start" };
 const TOOL_SUBTITLE_SX = { display: "block" } as const;
 const TOOL_CHEVRON_SX = { transform: "rotate(-90deg)", color: "text.secondary", mr: -1 } as const;
 const toolCardSxCache = new Map<string, (theme: Theme) => Record<string, unknown>>();
@@ -735,39 +737,13 @@ export function ToolCard({
   };
   const openTap = useReliableTouchTap<HTMLDivElement>(openDetail);
   const running = item.status === "in_progress" || item.status === "pending";
-  // The header shows only the first line of the title — a Bash title IS the whole
-  // (possibly multi-line) command, which would otherwise blow up the row.
-  const fallbackTitle = mcp ? mcpHeading(mcp) : (item.title || "").split("\n")[0] || item.title;
-  const [headerTitle, setHeaderTitle] = useState(fallbackTitle);
-  useEffect(() => {
-    setHeaderTitle(fallbackTitle);
-    if (
-      item.toolKind !== "execute" || !item.rawInput ||
-      typeof item.rawInput !== "object"
-    ) return;
-    const input = item.rawInput as Record<string, unknown>;
-    const raw = input["command"] ?? input["cmd"];
-    const command = typeof raw === "string"
-      ? raw
-      : Array.isArray(raw)
-      ? raw.map(String).join(" ")
-      : "";
-    // Only pay the async parser cost when the collapsed ACP title exposes a
-    // shell launcher. The mvdan/sh formatter unwraps the same launcher in Tool
-    // details; using its result here keeps summary and detail on one semantic
-    // layer without replacing useful titles for ordinary commands.
-    if (!/(?:^|[\s/])(?:ba|z)?sh\s+-[^\s]*c(?:\s|$)/u.test(command)) return;
-    let active = true;
-    void formatShellForDisplay(command, 88).then((display) => {
-      if (!active || !display?.context) return;
-      const summary = display.summary ||
-        display.text.split("\n").find((line) => line.trim())?.trim();
-      if (summary) setHeaderTitle(summary);
-    });
-    return () => {
-      active = false;
-    };
-  }, [fallbackTitle, item.rawInput, item.toolKind]);
+  const shellCommand = !mcp && item.toolKind === "execute"
+    ? extractRawShellCommand(item.rawInput)
+    : null;
+  // Non-shell headers stay single-line; shell calls render the flattened raw
+  // command synchronously via ShellCommandPreview so boilerplate first lines
+  // like `set -e` or `cd ...` no longer hide the actual command.
+  const headerTitle = mcp ? mcpHeading(mcp) : (item.title || "").split("\n")[0] || item.title;
   return (
     <Paper elevation={0} sx={toolCardPaperSx(item.status, running, desktop)}>
       <Stack
@@ -803,11 +779,17 @@ export function ToolCard({
           ? TOOL_HEADER_DESKTOP_SX
           : TOOL_HEADER_DETAIL_SX}
       >
-        {toolIcon(mcp ? "mcp" : item.toolKind)}
+        {shellCommand
+          ? <span style={TOOL_ICON_TOP_STYLE}>{toolIcon(item.toolKind)}</span>
+          : toolIcon(mcp ? "mcp" : item.toolKind)}
         <div style={FLEX_MIN_ZERO_STYLE}>
-          <div style={!mcp && item.toolKind === "execute" ? TOOL_TITLE_MONO_STYLE : TOOL_TITLE_PROSE_STYLE}>
-            {headerTitle}
-          </div>
+          {shellCommand
+            ? <ShellCommandPreview command={shellCommand} maxLines={desktop ? 2 : 3} />
+            : (
+              <div style={!mcp && item.toolKind === "execute" ? TOOL_TITLE_MONO_STYLE : TOOL_TITLE_PROSE_STYLE}>
+                {headerTitle}
+              </div>
+            )}
           {mcp && (
             <Typography variant="caption" color="text.secondary" noWrap sx={TOOL_SUBTITLE_SX}>
               {mcp.server} · {toolCopyText({ title: mcp.tool, toolName: item.toolName, rawInput: item.rawInput }).split("\n")[0]}
