@@ -40,14 +40,15 @@ export function toolBreathSx(running: boolean, theme: Theme) {
   };
 }
 
-/** Semantic leading-icon color for a collapsed tool card. */
+/** Semantic leading-icon color for a collapsed tool card.
+ *  Completed and pending icons stay quietly neutral so the soft background tint
+ *  carries the status without turning every file/folder glyph bright green. */
 export function toolCardIconColor(status: string, theme: Theme): string {
   const dark = theme.palette.mode === "dark";
   if (status === "in_progress") return theme.palette.primary.main;
-  if (status === "completed") return alpha(theme.palette.success.main, dark ? 0.86 : 0.78);
   if (status === "failed") return theme.palette.error.main;
   if (status === "interrupted" || status === "cancelled") return theme.palette.warning.main;
-  return theme.palette.text.secondary;
+  return alpha(theme.palette.text.secondary, dark ? 0.58 : 0.56);
 }
 
 /** Borderless tonal glass background and full-surface luminous sheen so

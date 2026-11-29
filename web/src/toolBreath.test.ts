@@ -63,4 +63,6 @@ test("only a running card animates, and statuses stay visually distinct", () => 
   assert(failed["boxShadow"] !== done["boxShadow"]);
   assert(toolCardIconColor("in_progress", theme) !== toolCardIconColor("failed", theme));
   assert(toolCardIconColor("completed", theme) !== toolCardIconColor("interrupted", theme));
+  assertEquals(toolCardIconColor("completed", theme), toolCardIconColor("pending", theme));
+  assertEquals(toolCardIconColor("completed", theme).includes(theme.palette.success.main), false);
 });
