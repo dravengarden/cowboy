@@ -12,8 +12,10 @@ const breath = keyframes`
   50%      { background-color: var(--tool-fill-dim); }
 `;
 
-// Seamless left-to-right specular sheen across a 240%-wide background layer:
-// at 100% the highlight sits off the left edge; at 0% it exits off the right.
+// Seamless left-to-right specular sheen across a 340%-wide background layer:
+// with the ribbon strictly inside 40%..60%, the visible 29.4% viewport window
+// sees only transparent flanks at both 0% (70.6%..100%) and 100% (0%..29.4%),
+// guaranteeing a zero-jump loop with a calm rest between waves.
 const sweep = keyframes`
   0%   { background-position: 100% 0; }
   100% { background-position: 0% 0; }
@@ -61,18 +63,22 @@ export function toolCardStatusSx(status: string, theme: Theme): Record<string, u
   if (status === "in_progress") {
     const accent = theme.palette.primary.main;
     const accentLight = theme.palette.primary.light;
-    const base = `color-mix(in srgb, ${fill} ${dark ? 89 : 88}%, ${accent})`;
-    const peak = `color-mix(in srgb, ${fill} ${dark ? 82 : 80}%, ${accent})`;
+    // Steady frosted base + single constant-velocity specular wave (no
+    // competing background-color breath fighting the sweep on iOS WebKit).
+    const surface = `color-mix(in srgb, ${fill} 86%, ${accent})`;
     const sheen = dark
-      ? `linear-gradient(108deg, transparent 22%, ${alpha(accentLight, 0.16)} 38%, rgba(255, 255, 255, 0.18) 50%, ${alpha(accentLight, 0.16)} 62%, transparent 78%)`
-      : "linear-gradient(108deg, transparent 22%, rgba(255, 255, 255, 0.46) 38%, rgba(255, 255, 255, 0.92) 50%, rgba(255, 255, 255, 0.46) 62%, transparent 78%)";
+      ? `linear-gradient(104deg, transparent 40%, ${alpha(accentLight, 0.09)} 45%, rgba(255, 255, 255, 0.14) 50%, ${alpha(accentLight, 0.09)} 55%, transparent 60%)`
+      : "linear-gradient(104deg, transparent 40%, rgba(255, 255, 255, 0.22) 45%, rgba(255, 255, 255, 0.62) 50%, rgba(255, 255, 255, 0.22) 55%, transparent 60%)";
     return {
-      bgcolor: base,
-      "--tool-fill": base,
-      "--tool-fill-dim": peak,
+      bgcolor: surface,
+      animation: "none",
       boxShadow: dark
         ? `0 2px 12px ${alpha(accent, 0.26)}, inset 0 1px 0 rgba(255, 255, 255, 0.08)`
         : `0 2px 12px ${alpha(accent, 0.16)}, 0 1px 3px ${alpha(accent, 0.1)}`,
+      "@media (prefers-reduced-motion: reduce)": {
+        animation: "none",
+        bgcolor: surface,
+      },
       "&::after": {
         content: '""',
         position: "absolute",
@@ -81,8 +87,10 @@ export function toolCardStatusSx(status: string, theme: Theme): Record<string, u
         borderRadius: "inherit",
         pointerEvents: "none",
         backgroundImage: sheen,
-        backgroundSize: "240% 100%",
-        animation: `${sweep} 1.45s cubic-bezier(0.4, 0, 0.2, 1) infinite`,
+        backgroundRepeat: "no-repeat",
+        backgroundSize: "340% 100%",
+        animation: `${sweep} 2.6s linear infinite`,
+        animationPlayState: "inherit",
         "@media (prefers-reduced-motion: reduce)": {
           animation: "none",
           backgroundImage: "none",

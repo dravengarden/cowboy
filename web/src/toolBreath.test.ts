@@ -40,7 +40,15 @@ test("only a running card animates, and statuses stay visually distinct", () => 
   const failed = toolCardStatusSx("failed", theme);
   const interrupted = toolCardStatusSx("interrupted", theme);
   assert("&::after" in doing);
-  assertEquals((doing["&::after"] as Record<string, unknown>)["inset"], 0);
+  const doingAfter = doing["&::after"] as Record<string, unknown>;
+  assertEquals(doingAfter["inset"], 0);
+  // Single smooth linear sweep without competing breath or loop-boundary clip.
+  assertEquals(doing["animation"], "none");
+  assert(String(doingAfter["animation"]).includes("linear"));
+  const sizePct = Number.parseFloat(String(doingAfter["backgroundSize"]));
+  const stopPcts = [...String(doingAfter["backgroundImage"]).matchAll(/(\d+(?:\.\d+)?)%/g)].map((m) => Number(m[1]));
+  const windowPct = 100 / (sizePct / 100);
+  assert(stopPcts.length >= 2 && stopPcts[0]! > windowPct && stopPcts.at(-1)! < 100 - windowPct);
   assertEquals("&::after" in pending, false);
   assertEquals("&::after" in done, false);
   for (const style of [doing, pending, done, failed, interrupted]) {

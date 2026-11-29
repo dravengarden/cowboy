@@ -326,8 +326,8 @@ const TOOL_ICON_CENTER_STYLE: React.CSSProperties = { display: "inline-flex", al
 const TOOL_SUBTITLE_SX = { display: "block" } as const;
 const TOOL_ALERT_ICON_SX = { fontSize: "0.95em", flexShrink: 0 } as const;
 const TOOL_SPINNER_MOBILE_SX = {
-  "& .MuiCircularProgress-svg": { animation: "none", transform: "none" },
-  "& .MuiCircularProgress-circle": { animation: "cowboy-loading-dash 600ms linear infinite" },
+  "& .MuiCircularProgress-svg": { animation: "none", transform: "none", animationPlayState: "inherit" },
+  "& .MuiCircularProgress-circle": { animation: "cowboy-loading-dash 600ms linear infinite", animationPlayState: "inherit" },
   "@media (prefers-reduced-motion: reduce)": { "& .MuiCircularProgress-circle": { animation: "none" } },
 } as const;
 const TOOL_CHEVRON_SX = { transform: "rotate(-90deg)", fontSize: "1.125em", color: "text.secondary", opacity: 0.55, flexShrink: 0, mr: -0.25 } as const;
