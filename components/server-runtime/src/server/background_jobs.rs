@@ -392,8 +392,11 @@ pub fn bounded_incident_summary(value: &str) -> (String, bool) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum NonEventWriteOutcome {
     Committed,
-    TransientFailure,
-    NonTransientFailure,
+    /// Transient or unclassified global DB fault: retry indefinitely without dropping writes.
+    RetryableFailure,
+    /// Positively classified foreign-key constraint violation (`23503` / SQLite `787`).
+    ForeignKeyFailure,
+    /// Positively classified terminal validation/constraint violation.
     TerminalFailure,
     SessionInsertConflict,
 }
@@ -435,16 +438,16 @@ async fn retry_store_write_classified(store: &Store, write: &StoreWrite) -> NonE
             }
         }
     }
-    let transient = last_error
+    let fk_violation = last_error
         .as_ref()
-        .is_some_and(crate::store::is_transient_store_error);
+        .is_some_and(crate::store::is_foreign_key_violation_error);
     if let Some(error) = last_error {
-        tracing::error!(%error, ?write, transient, "store writer exhausted intent retries");
+        tracing::error!(%error, ?write, fk_violation, "store writer exhausted intent retries");
     }
-    if transient {
-        NonEventWriteOutcome::TransientFailure
+    if fk_violation {
+        NonEventWriteOutcome::ForeignKeyFailure
     } else {
-        NonEventWriteOutcome::NonTransientFailure
+        NonEventWriteOutcome::RetryableFailure
     }
 }
 
@@ -485,7 +488,7 @@ async fn apply_non_event_write(
         return if ok {
             NonEventWriteOutcome::Committed
         } else {
-            NonEventWriteOutcome::TransientFailure
+            NonEventWriteOutcome::RetryableFailure
         };
     }
     let outcome = retry_store_write_classified(store, write).await;

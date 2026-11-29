@@ -916,3 +916,158 @@ async fn store_writer_drops_terminal_validation_and_isolates_repeated_fk_poison(
     drop(tx);
     writer.await.expect("writer exited");
 }
+
+#[tokio::test]
+async fn store_writer_never_drops_writes_on_unclassified_global_db_fault() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("store-global-fault.sqlite3");
+    let url = format!("sqlite://{}?mode=rwc", db.display());
+    let store = Store::connect(&url, dir.path().join("artifacts"))
+        .await
+        .expect("connect sqlite store");
+    store.migrate().await.expect("migrate");
+
+    for id in ["sess-g1", "sess-g2"] {
+        store
+            .insert_session(&test_session_meta(id))
+            .await
+            .expect("insert session");
+    }
+    // Inject a non-allowlisted global fault on ALL event inserts (SQLITE_CONSTRAINT_TRIGGER
+    // code 1811: outside is_transient_store_error, is_terminal_store_write_error, and FK).
+    store
+        .execute_sql_for_test(
+            "CREATE TRIGGER test_global_event_fault BEFORE INSERT ON events              BEGIN SELECT RAISE(ABORT, 'simulated global db fault'); END;",
+        )
+        .await
+        .expect("create fault trigger");
+
+    let health = Arc::new(PersistenceHealth::default());
+    let (tx, rx) = crate::core::StoreSink::channel(64, health.clone());
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let acks = crate::core::StoreAckSink::default();
+    let writer = tokio::spawn(background_jobs::run_store_writer_with_acks(
+        store.clone(),
+        rx,
+        health,
+        shutdown_rx,
+        Some(acks.clone()),
+    ));
+
+    for sid in ["sess-g1", "sess-g2"] {
+        assert!(tx.send(StoreWrite::AppendEvent(Envelope {
+            session_id: sid.to_owned(),
+            seq: 1,
+            event: Event::TurnEnd {
+                stop_reason: "end_turn".to_owned(),
+                usage: None,
+            },
+            cmid: None,
+        })));
+    }
+    // Drive > MAX_FK_HEAD_FAILURES barrier drains while the global fault is active.
+    for _ in 0..5 {
+        let (bid, brx) = acks.allocate();
+        assert!(tx.send(StoreWrite::Barrier { ack_id: Some(bid) }));
+        let res = tokio::time::timeout(std::time::Duration::from_secs(5), brx)
+            .await
+            .expect("barrier returned")
+            .expect("channel open");
+        assert!(res.is_err(), "barrier must fail while global fault holds");
+    }
+
+    // Clear the global fault; BOTH sessions' queued events must still commit intact.
+    store
+        .execute_sql_for_test("DROP TRIGGER test_global_event_fault;")
+        .await
+        .expect("drop fault trigger");
+    let (ok_bid, ok_brx) = acks.allocate();
+    assert!(tx.send(StoreWrite::Barrier {
+        ack_id: Some(ok_bid),
+    }));
+    let ok_res = tokio::time::timeout(std::time::Duration::from_secs(10), ok_brx)
+        .await
+        .expect("recovery barrier returned")
+        .expect("channel open");
+    assert!(
+        ok_res.is_ok(),
+        "recovery barrier must succeed once global fault clears"
+    );
+
+    let _ = shutdown_tx.send(true);
+    drop(tx);
+    writer.await.expect("writer exited");
+
+    let loaded = store.load_all().await.expect("load_all");
+    for sid in ["sess-g1", "sess-g2"] {
+        let row = loaded
+            .iter()
+            .find(|r| r.meta.id == sid)
+            .expect("session row");
+        assert_eq!(
+            row.events.len(),
+            1,
+            "session {sid} must not lose queued events during unclassified global DB fault"
+        );
+    }
+}
+
+#[tokio::test]
+async fn freeze_lineage_prefix_fails_ack_when_target_session_events_were_dropped_as_poisoned() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("store-freeze-lost.sqlite3");
+    let url = format!("sqlite://{}?mode=rwc", db.display());
+    let store = Store::connect(&url, dir.path().join("artifacts"))
+        .await
+        .expect("connect sqlite store");
+    store.migrate().await.expect("migrate");
+
+    let health = Arc::new(PersistenceHealth::default());
+    let (tx, rx) = crate::core::StoreSink::channel(64, health.clone());
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let acks = crate::core::StoreAckSink::default();
+    let writer = tokio::spawn(background_jobs::run_store_writer_with_acks(
+        store.clone(),
+        rx,
+        health,
+        shutdown_rx,
+        Some(acks.clone()),
+    ));
+
+    // Missing session hits FK on drain 1 and drain 2, then drops as FK poison on drain 3.
+    assert!(tx.send(StoreWrite::AppendEvent(Envelope {
+        session_id: "sess-ghost".to_owned(),
+        seq: 1,
+        event: Event::TurnEnd {
+            stop_reason: "end_turn".to_owned(),
+            usage: None,
+        },
+        cmid: None,
+    })));
+    // Wait until the poisoned event is dropped (2 failed barriers, then 3rd drops it).
+    for _ in 0..2 {
+        let (bid, brx) = acks.allocate();
+        assert!(tx.send(StoreWrite::Barrier { ack_id: Some(bid) }));
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), brx)
+            .await
+            .expect("barrier returned");
+    }
+    let (freeze_id, freeze_rx) = acks.allocate();
+    assert!(tx.send(StoreWrite::FreezeLineagePrefix {
+        session_id: "sess-ghost".to_owned(),
+        before_seq: 5,
+        ack_id: Some(freeze_id),
+    }));
+    let freeze_res = tokio::time::timeout(std::time::Duration::from_secs(5), freeze_rx)
+        .await
+        .expect("freeze ack returned")
+        .expect("freeze channel open");
+    assert!(
+        freeze_res.is_err(),
+        "FreezeLineagePrefix must fail when target session's prefix events were dropped as poisoned"
+    );
+
+    let _ = shutdown_tx.send(true);
+    drop(tx);
+    writer.await.expect("writer exited");
+}

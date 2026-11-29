@@ -19,7 +19,7 @@ enum Binding {
 pub(super) enum EventAdmission {
     Admitted,
     Disconnected,
-    Retryable,
+    Retryable { transient_store: bool },
     DefinitiveDiscard,
 }
 
@@ -166,7 +166,13 @@ pub(super) async fn event(
                     EventAdmission::DefinitiveDiscard
                 } else {
                     // Worker snapshot has not been admitted yet; keep replayable.
-                    EventAdmission::Retryable
+                    EventAdmission::Retryable {
+                        transient_store: is_transient_snapshot_failure(
+                            shared,
+                            session_id,
+                            worker_epoch,
+                        ),
+                    }
                 };
             };
             if current.worker_epoch != worker_epoch
@@ -187,7 +193,9 @@ pub(super) async fn event(
         } else {
             // Named worker snapshot has not been admitted yet (or its admission
             // failed transiently); keep this sequence replayable.
-            EventAdmission::Retryable
+            EventAdmission::Retryable {
+                transient_store: is_transient_snapshot_failure(shared, session_id, worker_epoch),
+            }
         };
     };
     if worker.worker_epoch != worker_epoch {
@@ -230,7 +238,9 @@ pub(super) async fn event(
     if projected.load(Ordering::Acquire) {
         EventAdmission::Admitted
     } else if missing_worker.load(Ordering::Acquire) {
-        EventAdmission::Retryable
+        EventAdmission::Retryable {
+            transient_store: is_transient_snapshot_failure(shared, session_id, worker_epoch),
+        }
     } else if outcome == EventAdmission::Admitted {
         EventAdmission::DefinitiveDiscard
     } else {
@@ -262,6 +272,28 @@ fn clear_rejected_worker_epoch(shared: &Shared, session_id: &str, worker_epoch: 
         .remove(&(session_id.to_owned(), worker_epoch.to_owned()));
 }
 
+fn is_transient_snapshot_failure(shared: &Shared, session_id: &str, worker_epoch: &str) -> bool {
+    shared
+        .transient_snapshot_failures
+        .lock()
+        .contains(&(session_id.to_owned(), worker_epoch.to_owned()))
+}
+
+fn mark_transient_snapshot_failure(shared: &Shared, session_id: &str, worker_epoch: &str) {
+    let mut failed = shared.transient_snapshot_failures.lock();
+    if failed.len() >= MAX_REJECTED_WORKER_EPOCHS {
+        failed.clear();
+    }
+    failed.insert((session_id.to_owned(), worker_epoch.to_owned()));
+}
+
+fn clear_transient_snapshot_failure(shared: &Shared, session_id: &str, worker_epoch: &str) {
+    shared
+        .transient_snapshot_failures
+        .lock()
+        .remove(&(session_id.to_owned(), worker_epoch.to_owned()));
+}
+
 /// Project a snapshot only while its current native binding is admitted.
 /// The callback includes cache/declaration updates, not just Hub projection.
 pub(super) async fn snapshot(
@@ -272,6 +304,7 @@ pub(super) async fn snapshot(
     let outcome = snapshot_admission(shared, worker, project).await;
     match outcome {
         EventAdmission::Admitted => {
+            clear_transient_snapshot_failure(shared, &worker.session_id, &worker.worker_epoch);
             if shared.hub.matches_runtime_snapshot_binding(worker) {
                 clear_rejected_worker_epoch(shared, &worker.session_id, &worker.worker_epoch);
             } else {
@@ -280,10 +313,20 @@ pub(super) async fn snapshot(
             true
         }
         EventAdmission::DefinitiveDiscard => {
+            clear_transient_snapshot_failure(shared, &worker.session_id, &worker.worker_epoch);
             mark_rejected_worker_epoch(shared, &worker.session_id, &worker.worker_epoch);
             false
         }
-        EventAdmission::Disconnected | EventAdmission::Retryable => false,
+        EventAdmission::Retryable {
+            transient_store: true,
+        } => {
+            mark_transient_snapshot_failure(shared, &worker.session_id, &worker.worker_epoch);
+            false
+        }
+        EventAdmission::Disconnected
+        | EventAdmission::Retryable {
+            transient_store: false,
+        } => false,
     }
 }
 
@@ -319,7 +362,9 @@ async fn admit_portable_snapshot(
     {
         Ok(()) => EventAdmission::Admitted,
         Err(_) if disconnected.load(Ordering::Acquire) => EventAdmission::Disconnected,
-        Err(error) if is_transient_store_error(&error) => EventAdmission::Retryable,
+        Err(error) if is_transient_store_error(&error) => EventAdmission::Retryable {
+            transient_store: true,
+        },
         Err(_) => EventAdmission::DefinitiveDiscard,
     }
 }
@@ -372,7 +417,9 @@ async fn snapshot_admission(
                 session = %meta.id,
                 "transient error loading native session binding; withholding admission"
             );
-            return EventAdmission::Retryable;
+            return EventAdmission::Retryable {
+                transient_store: true,
+            };
         }
         Err(error) => {
             tracing::error!(
@@ -387,6 +434,32 @@ async fn snapshot_admission(
         return admit_portable_snapshot(shared, &store, owner, &machine, &meta, launch, project)
             .await;
     };
+    admit_native_snapshot(
+        shared,
+        &store,
+        owner,
+        &machine,
+        &operation,
+        &completion,
+        &meta,
+        launch,
+        project,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn admit_native_snapshot(
+    shared: &Shared,
+    store: &crate::store::Store,
+    owner: &str,
+    machine: &str,
+    operation: &str,
+    completion: &crate::store::provider_accounts::logins::NativeCompletion,
+    meta: &crate::model::SessionMeta,
+    launch: &StartSession,
+    project: impl FnOnce() + Send,
+) -> EventAdmission {
     let profile = &completion.profile;
     if !shared.auth_recipient_key.as_ref().is_some_and(|key| {
         crate::digest::hex_sha256(key.as_bytes()) == completion.recipient_fingerprint
@@ -399,7 +472,7 @@ async fn snapshot_admission(
     }
     let disconnected = AtomicBool::new(false);
     match store
-        .with_native_session_release_binding(owner, &operation, &completion, &meta, || async {
+        .with_native_session_release_binding(owner, operation, completion, meta, || async {
             let fenced = shared.projection_fence.lock();
             if *fenced || shared.shutdown.load(Ordering::Acquire) {
                 disconnected.store(true, Ordering::Release);
@@ -424,7 +497,9 @@ async fn snapshot_admission(
     {
         Ok(()) => EventAdmission::Admitted,
         Err(_) if disconnected.load(Ordering::Acquire) => EventAdmission::Disconnected,
-        Err(error) if is_transient_store_error(&error) => EventAdmission::Retryable,
+        Err(error) if is_transient_store_error(&error) => EventAdmission::Retryable {
+            transient_store: true,
+        },
         Err(_) => EventAdmission::DefinitiveDiscard,
     }
 }
@@ -1325,5 +1400,88 @@ mod tests {
             .filter(|env| matches!(env.event, crate::core::Event::TurnEnd { .. }))
             .count();
         assert_eq!(turn_ends, 0);
+    }
+
+    #[tokio::test]
+    async fn transient_store_outage_never_caps_or_acks_across_many_reconnects() {
+        use crate::store::provider_accounts::{Change, Mutation, MutationResult};
+        let root = tempfile::tempdir().unwrap();
+        let store = fixture_store(root.path()).await;
+        let MutationResult::Applied(created) = store
+            .mutate_provider_accounts(
+                OWNER,
+                "create-transient-outage",
+                &Mutation {
+                    expected_revision: 0,
+                    change: Change::Create {
+                        provider_id: "codex-deepseek".into(),
+                        label: "DeepSeek".into(),
+                    },
+                },
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("create portable account");
+        };
+        let account = created.account_id;
+        let packages = deepseek_packages();
+        let mut session = meta("codex-deepseek", &account, 1);
+        session.provider_behavior = Some(packages[1].manifest.runtime.behavior.clone());
+        persist(&store, &session).await.unwrap();
+        let hub = crate::core::Hub::new();
+        hub.project_persisted_session(session.clone());
+        let mut worker = super::super::tests::snapshot(&session.id);
+        worker.worker_epoch = "epoch-outage".into();
+        let launch = worker.launch.as_mut().unwrap();
+        launch.provider = session.provider.clone();
+        launch.provider_version = session.provider_version.clone();
+        launch.provider_generation_digest = session.provider_generation_digest.clone();
+        launch.provider_account_id = session.provider_account_id.clone();
+        launch.provider_auth_generation = session.provider_auth_generation;
+        launch.provider_behavior = session.provider_behavior.clone();
+        launch.cwd = session.cwd.clone();
+
+        // Close the pool to force a genuine transient `sqlx::Error::PoolClosed`.
+        store.close_for_test().await;
+        let shared_highwaters = Arc::new(super::super::RuntimeHighwaters::new());
+        let frame = super::super::Frame::WorkerEvent {
+            session_id: session.id.clone(),
+            worker_epoch: "epoch-outage".into(),
+            runtime_seq: 1,
+            event: super::super::RuntimeEvent::TurnEnded {
+                turn_id: "turn-outage".into(),
+                stop_reason: "end_turn".into(),
+                usage: None,
+            },
+            diagnostics: Vec::new(),
+        };
+        // Across 6 reconnects (> MAX_CROSS_RECONNECT_RETRIES), a transient store
+        // outage must never cap, advance highwater, or emit an ACK.
+        for cycle in 1..=6 {
+            let rt = RemoteRuntime::for_test(hub.clone(), Vec::new());
+            rt.attach_highwaters(Arc::clone(&shared_highwaters));
+            *rt.shared.native_store.lock() = Some(("hawk".into(), store.clone()));
+            assert!(
+                !rt.snapshot_native_test(worker.clone()).await,
+                "cycle {cycle}: snapshot admission must stay withheld during DB outage"
+            );
+            let mut written = Vec::new();
+            assert!(
+                super::super::handle_frame(&rt.shared, frame.clone(), &mut written)
+                    .await
+                    .is_err(),
+                "cycle {cycle}: transient outage must trigger reconnect instead of capping"
+            );
+            assert!(
+                written.is_empty(),
+                "cycle {cycle}: transient outage must never emit ACK"
+            );
+            assert_eq!(
+                shared_highwaters.get(&(session.id.clone(), "epoch-outage".into())),
+                None,
+                "cycle {cycle}: highwater must never advance during transient outage"
+            );
+        }
     }
 }

@@ -207,7 +207,39 @@ const RETRYABLE_EVENT_BACKOFF_MS: [u64; 3] = [25, 75, 150];
 enum EventAttempt {
     Settled,
     Disconnected,
-    Retryable,
+    Retryable { transient_store: bool },
+}
+
+enum CapOutcome {
+    NotCapped,
+    Disconnected,
+    Discarded,
+}
+
+async fn try_cap_unadmitted_event(
+    shared: &Shared,
+    highwaters: &RuntimeHighwaters,
+    key: &(String, String),
+    runtime_seq: u64,
+    event: &RuntimeEvent,
+) -> Result<CapOutcome> {
+    let reconnect_failures = highwaters.record_retry_exhaustion(&key.0, &key.1, runtime_seq);
+    if reconnect_failures <= MAX_CROSS_RECONNECT_RETRIES {
+        return Ok(CapOutcome::NotCapped);
+    }
+    tracing::error!(
+        session = %key.0,
+        worker_epoch = %key.1,
+        runtime_seq,
+        reconnect_failures,
+        "discarding persistently unadmitted runtime event after cross-reconnect retry cap to prevent Machine reconnect loop"
+    );
+    notice_recovery::settle_event_undelivered(shared, key, runtime_seq, event, false, None).await?;
+    if !advance_fenced_highwater(shared, highwaters, key.clone(), runtime_seq) {
+        return Ok(CapOutcome::Disconnected);
+    }
+    clear_unresolved_floor_if_settled(shared, key, runtime_seq);
+    Ok(CapOutcome::Discarded)
 }
 
 fn record_unresolved_floor(shared: &Shared, key: (String, String), runtime_seq: u64) {
@@ -293,7 +325,9 @@ async fn try_handle_new_worker_event(
     .await;
     match admission {
         native_admission::EventAdmission::Disconnected => Ok(EventAttempt::Disconnected),
-        native_admission::EventAdmission::Retryable => Ok(EventAttempt::Retryable),
+        native_admission::EventAdmission::Retryable { transient_store } => {
+            Ok(EventAttempt::Retryable { transient_store })
+        }
         native_admission::EventAdmission::Admitted
         | native_admission::EventAdmission::DefinitiveDiscard => {
             let admitted = admission == native_admission::EventAdmission::Admitted;
@@ -372,32 +406,33 @@ pub(super) async fn handle_worker_event<W: AsyncWrite + Unpin + Send>(
                     clear_unresolved_floor_if_settled(shared, &key, runtime_seq);
                     break;
                 }
-                EventAttempt::Retryable => {
+                EventAttempt::Retryable { transient_store } => {
                     if let Some(&delay_ms) = RETRYABLE_EVENT_BACKOFF_MS.get(attempt) {
                         tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
                         continue;
                     }
-                    let reconnect_failures =
-                        highwaters.record_retry_exhaustion(&session_id, &worker_epoch, runtime_seq);
-                    if reconnect_failures > MAX_CROSS_RECONNECT_RETRIES {
-                        tracing::error!(
-                            session = %session_id,
-                            worker_epoch = %worker_epoch,
+                    if !transient_store
+                        && match try_cap_unadmitted_event(
+                            shared,
+                            &highwaters,
+                            &key,
                             runtime_seq,
-                            reconnect_failures,
-                            "discarding persistently unresolvable runtime event after cross-reconnect retry cap to prevent Machine reconnect loop"
-                        );
-                        if !advance_fenced_highwater(shared, &highwaters, key.clone(), runtime_seq)
+                            &event,
+                        )
+                        .await?
                         {
-                            return Ok(());
+                            CapOutcome::NotCapped => false,
+                            CapOutcome::Disconnected => return Ok(()),
+                            CapOutcome::Discarded => true,
                         }
-                        clear_unresolved_floor_if_settled(shared, &key, runtime_seq);
+                    {
                         break;
                     }
-                    // Transient admission/settlement remained unresolved after
-                    // bounded retries: record the floor so later frames cannot
-                    // cumulatively ACK past it and fail the runtime stream so
-                    // the Machine reconnects with fresh snapshots and replays.
+                    // Transient DB outage or missing snapshot remained unresolved
+                    // after bounded inline retries: record the floor so later
+                    // frames cannot cumulatively ACK past it and fail the runtime
+                    // stream so the Machine reconnects with fresh snapshots and
+                    // replays. Transient store outages are never capped or ACKed.
                     record_unresolved_floor(shared, key, runtime_seq);
                     anyhow::bail!(
                         "retryable runtime event {session_id}/{worker_epoch}#{runtime_seq} remained unresolved; reconnecting for replay"

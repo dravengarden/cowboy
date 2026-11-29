@@ -193,6 +193,7 @@ pub struct Shared {
     /// sequence whose admission or call-notice settlement was retryable/unresolved.
     unresolved_highwater_floors: Mutex<HashMap<(String, String), u64>>,
     rejected_worker_epochs: Mutex<HashSet<(String, String)>>,
+    transient_snapshot_failures: Mutex<HashSet<(String, String)>>,
     notify: mpsc::UnboundedSender<()>,
     command_counter: AtomicU64,
     turn_counter: AtomicU64,
@@ -334,6 +335,7 @@ impl RemoteRuntime {
                 highwaters: Mutex::new(Arc::new(RuntimeHighwaters::new())),
                 unresolved_highwater_floors: Mutex::new(HashMap::new()),
                 rejected_worker_epochs: Mutex::new(HashSet::new()),
+                transient_snapshot_failures: Mutex::new(HashSet::new()),
                 notify,
                 command_counter: AtomicU64::new(seed_counter()),
                 turn_counter: AtomicU64::new(seed_counter()),
@@ -429,6 +431,7 @@ impl RemoteRuntime {
                 highwaters: Mutex::new(Arc::new(RuntimeHighwaters::new())),
                 unresolved_highwater_floors: Mutex::new(HashMap::new()),
                 rejected_worker_epochs: Mutex::new(HashSet::new()),
+                transient_snapshot_failures: Mutex::new(HashSet::new()),
                 notify,
                 command_counter: AtomicU64::new(seed_counter()),
                 turn_counter: AtomicU64::new(seed_counter()),

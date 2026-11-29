@@ -262,8 +262,12 @@ pub async fn resolve_durable_anchor(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BatchFlushOutcome {
     Committed,
-    TransientFailure,
-    NonTransientFailure,
+    /// Transient or unclassified global DB fault: retry indefinitely without dropping writes.
+    RetryableFailure,
+    /// Positively classified foreign-key constraint failure (`23503` / SQLite `787`).
+    ForeignKeyFailure,
+    /// Positively classified terminal validation/constraint violation.
+    TerminalFailure,
 }
 
 pub async fn flush_event_batch(
@@ -317,11 +321,17 @@ pub async fn flush_event_batch_classified(
             }
         }
     }
-    let transient = last_error
-        .as_ref()
-        .is_some_and(crate::store::is_transient_store_error);
+    let outcome = match last_error.as_ref() {
+        Some(error) if crate::store::is_terminal_store_write_error(error) => {
+            BatchFlushOutcome::TerminalFailure
+        }
+        Some(error) if crate::store::is_foreign_key_violation_error(error) => {
+            BatchFlushOutcome::ForeignKeyFailure
+        }
+        _ => BatchFlushOutcome::RetryableFailure,
+    };
     if let Some(error) = last_error {
-        tracing::error!(%error, rows = rows.len(), transient, "store writer exhausted event-batch retries");
+        tracing::error!(%error, rows = rows.len(), ?outcome, "store writer exhausted event-batch retries");
     }
     // Restore uncommitted batch state so subsequent operations (especially Clear)
     // never treat a failed flush as empty or archive an incomplete prefix.
@@ -339,11 +349,7 @@ pub async fn flush_event_batch_classified(
     }
     anchors.extend(new_anchors);
     occurrences.extend(new_occurrences);
-    if transient {
-        BatchFlushOutcome::TransientFailure
-    } else {
-        BatchFlushOutcome::NonTransientFailure
-    }
+    outcome
 }
 
 pub const fn lifecycle_incident_recovery_outcome(status: Status) -> Option<&'static str> {

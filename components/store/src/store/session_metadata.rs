@@ -80,6 +80,27 @@ pub fn decode_last_usage(
 }
 
 impl Store {
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn close_for_test(&self) {
+        match &self.backend {
+            StorageBackend::Postgres(backend) => backend.pool.close().await,
+            StorageBackend::Sqlite(backend) => backend.pool.close().await,
+        }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn execute_sql_for_test(&self, sql: &str) -> Result<()> {
+        match &self.backend {
+            StorageBackend::Postgres(backend) => {
+                sqlx::query(sql).execute(&backend.pool).await?;
+            }
+            StorageBackend::Sqlite(backend) => {
+                sqlx::query(sql).execute(&backend.pool).await?;
+            }
+        }
+        Ok(())
+    }
+
     /// Persist the session's last agent-reported context usage (`None` clears
     /// it). A display snapshot only: it is not activity and never touches the
     /// session's `updated_at`.
@@ -479,24 +500,46 @@ pub fn is_transient_store_error(error: &anyhow::Error) -> bool {
                         "08000"
                             | "08003"
                             | "08006"
+                            | "25006"
                             | "40001"
                             | "40P01"
                             | "53100"
                             | "53200"
                             | "53300"
+                            | "53400"
                             | "55P03"
                             | "57014"
                             | "57P01"
                             | "57P02"
                             | "57P03"
+                            | "58030"
                     )
                 } else {
                     code.parse::<u32>()
-                        .is_ok_and(|n| matches!(n & 0xff, 5 | 6 | 10 | 13 | 14))
+                        .is_ok_and(|n| matches!(n & 0xff, 5 | 6 | 7 | 8 | 10 | 13 | 14 | 15))
                 }
             }),
             _ => false,
         }
+    })
+}
+
+/// Returns `true` only for foreign-key constraint violations (PostgreSQL
+/// `23503`, SQLite `787` / `SQLITE_CONSTRAINT_FOREIGNKEY`). Unlike terminal
+/// validation errors, a brief out-of-band session-insert race may resolve on
+/// retry, while a permanently deleted session remains poisoned across bounded
+/// drain cycles.
+#[must_use]
+pub fn is_foreign_key_violation_error(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        let Some(sqlx::Error::Database(db)) = cause.downcast_ref::<sqlx::Error>() else {
+            return false;
+        };
+        db.is_foreign_key_violation()
+            || db
+                .code()
+                .as_deref()
+                .is_some_and(|code| matches!(code, "23503" | "787"))
     })
 }
 

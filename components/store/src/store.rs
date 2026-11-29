@@ -63,7 +63,8 @@ pub use session_lineage::{
 };
 pub use session_metadata::{
     NullableFieldUpdate, SessionInsertConflictError, SessionMetadataBatchEntry,
-    UnsupportedSettingKeyError, is_terminal_store_write_error, is_transient_store_error,
+    UnsupportedSettingKeyError, is_foreign_key_violation_error, is_terminal_store_write_error,
+    is_transient_store_error,
 };
 pub mod session_widgets;
 pub mod subagent_events;
