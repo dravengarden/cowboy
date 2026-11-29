@@ -1,8 +1,8 @@
 import { Box, CircularProgress } from "@mui/material";
 import { alpha, type Theme } from "@mui/material/styles";
-import { CheckRounded, ErrorOutline, WarningAmberRounded } from "@mui/icons-material";
+import { CheckCircleOutline, ErrorOutline, WarningAmberRounded } from "@mui/icons-material";
 
-const TOOL_STATUS_SLOT_SX = {
+export const TOOL_STATUS_SLOT_SX = {
   width: "1.05em",
   height: "1.05em",
   display: "inline-flex",
@@ -12,22 +12,16 @@ const TOOL_STATUS_SLOT_SX = {
   transition: "color 280ms ease-out",
 } as const;
 
-const TOOL_ALERT_ICON_SX = { fontSize: "0.95em", flexShrink: 0 } as const;
+export const TOOL_STATUS_ICON_SX = { fontSize: "0.95em", flexShrink: 0 } as const;
 
-const TOOL_DONE_ICON_SX = (theme: Theme) => ({
-  fontSize: "0.95em",
-  flexShrink: 0,
-  color: alpha(theme.palette.primary.main, theme.palette.mode === "dark" ? 0.78 : 0.72),
-});
-
-const TOOL_PENDING_DOT_SX = (theme: Theme) => ({
+export const TOOL_PENDING_DOT_SX = (theme: Theme) => ({
   width: 6,
   height: 6,
   borderRadius: "50%",
   bgcolor: alpha(theme.palette.text.secondary, theme.palette.mode === "dark" ? 0.45 : 0.38),
 });
 
-const TOOL_SPINNER_MOBILE_SX = {
+export const TOOL_SPINNER_MOBILE_SX = {
   "& .MuiCircularProgress-svg": {
     animation: "none",
     transform: "none",
@@ -43,7 +37,7 @@ const TOOL_SPINNER_MOBILE_SX = {
 } as const;
 
 /** Unified trailing status icon slot for collapsed tool cards.
- *  Keeps constant square geometry across pending -> in_progress ->
+ *  Keeps constant circular outline geometry across pending -> in_progress ->
  *  completed/failed/interrupted so text never shifts or reflows on change. */
 export function ToolStatusSlot({
   status,
@@ -69,17 +63,22 @@ export function ToolStatusSlot({
           color="error"
           aria-hidden
           data-tool-status-glyph="failed"
-          sx={TOOL_ALERT_ICON_SX}
+          sx={TOOL_STATUS_ICON_SX}
         />
       ) : interrupted ? (
         <WarningAmberRounded
           color="warning"
           aria-hidden
           data-tool-status-glyph="interrupted"
-          sx={TOOL_ALERT_ICON_SX}
+          sx={TOOL_STATUS_ICON_SX}
         />
       ) : status === "completed" ? (
-        <CheckRounded aria-hidden data-tool-status-glyph="completed" sx={TOOL_DONE_ICON_SX} />
+        <CheckCircleOutline
+          color="success"
+          aria-hidden
+          data-tool-status-glyph="completed"
+          sx={TOOL_STATUS_ICON_SX}
+        />
       ) : (
         <Box
           component="span"

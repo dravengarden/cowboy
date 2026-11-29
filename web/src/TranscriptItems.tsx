@@ -20,7 +20,7 @@ import { attachmentDisplayParts, isLoadablePreviewUrl } from "./attachments";
 import { applySendImagePreviews } from "./sendImagePreviews";
 import { toolCopyText, mcpHeading, mcpIdentity } from "./tools/presentation";
 import { extractRawShellCommand } from "./tools/shellPreview";
-import { ShellCommandPreview } from "./tools/ShellCommandPreview";
+import { renderBreakablePath, ShellCommandPreview } from "./tools/ShellCommandPreview";
 import { COMPACTING_NOTICE, type ContentChunk, isCompactionCommandText, isCompactionCompletionText, isHumanPrompt, type PromptOrigin, type RenderItem } from "./derive";
 import { prettifyCrashDetail, rpcErrorKind } from "./crashDetail";
 import { reportClientLog } from "./observability";
@@ -39,7 +39,7 @@ import type { Status } from "./protocol";
 import { discardMessage, type QueuedMessage, retryMessage, returnFailedMessage, submitPrompt, useConnected } from "./store";
 import { homeForOrigin, pendingSyncAppearance, returnLabelForHome } from "./localFirstDelivery";
 import { USER_BUBBLE_COLLAPSE_BUFFER_PX, USER_BUBBLE_COLLAPSE_PX, userBubbleShouldClamp } from "./userBubbleCollapse";
-import { MESSAGE_PREVIEW_MAX_WIDTH_PX, messageBubbleLayoutSx, messageBubbleSurfaceSx } from "./messageBubble";
+import { MESSAGE_PREVIEW_MAX_WIDTH_PX, messageBubbleLayoutSx, messageBubbleSurfaceSx, userBubbleFadeColor } from "./messageBubble";
 import { transcriptLifecycleLabel } from "./transcriptLoadingPresentation";
 import { ProtectedImageLightbox as ImageLightbox } from "./ProtectedImageLightbox";
 import { useReliableTouchTap } from "./useReliableTouchTap";
@@ -47,9 +47,12 @@ import { toolIcon } from "./ToolDetailsBrowser";
 import { ToolStatusSlot } from "./ToolStatusSlot";
 import { toolBreathSx, toolCardIconColor, toolCardStatusSx } from "./toolBreath";
 
-// Claude Code's "prompt keyword shimmer": a highlight band sweeps across the
-// verb word (color applied via background-clip:text in sx).
-export const shimmer = keyframes`to { background-position: -200% 0; }`;
+// Seamless left-to-right text shimmer across a 340%-wide non-repeating
+// gradient so looping never snaps backward at the seam.
+export const shimmer = keyframes`
+  from { background-position: 100% 0; }
+  to { background-position: 0% 0; }
+`;
 
 // Blinking text caret — Claude.ai / Cursor put one at the end of streaming
 // text so the user knows the model is still producing. `steps(2)` makes it
@@ -170,13 +173,14 @@ export function CompactingWidget({
             sx={{
               fontWeight: 500,
               letterSpacing: 0.2,
-              background:
-                `linear-gradient(90deg, ${muted} 0%, ${muted} 40%, ${accent} 50%, ${muted} 60%, ${muted} 100%)`,
-              backgroundSize: "200% 100%",
+              backgroundImage:
+                `linear-gradient(100deg, ${muted} 0%, ${muted} 40%, ${accent} 50%, ${muted} 60%, ${muted} 100%)`,
+              backgroundSize: "340% 100%",
+              backgroundRepeat: "no-repeat",
               WebkitBackgroundClip: "text",
               backgroundClip: "text",
               color: "transparent",
-              animation: `${shimmer} 2.4s linear infinite`,
+              animation: `${shimmer} 2.6s linear infinite`,
               "@media (prefers-reduced-motion: reduce)": {
                 animation: "none",
                 background: "none",
@@ -317,14 +321,32 @@ const TOOL_HEADER_DETAIL_SX = { position: "relative", zIndex: 1, pl: 1.25, pr: 0
 const TOOL_HEADER_DESKTOP_SX = {
   position: "relative", zIndex: 1, pl: 1.25, pr: 0.75, py: 0.875, cursor: "pointer", "&:hover": { bgcolor: "action.hover" }, outline: "none", "&:focus-visible": { bgcolor: "action.focus" },
 } as const;
-const TOOL_TITLE_BASE_STYLE: React.CSSProperties = {
-  flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: "inherit", lineHeight: 1.43,
+const TOOL_TITLE_CLAMP_BASE: React.CSSProperties = {
+  display: "-webkit-box", WebkitBoxOrient: "vertical", overflow: "hidden", fontSize: "inherit", lineHeight: 1.43, overflowWrap: "anywhere", wordBreak: "normal",
 };
-const TOOL_TITLE_PROSE_STYLE: React.CSSProperties = { ...TOOL_TITLE_BASE_STYLE, fontFamily: "var(--cowboy-reading-font, inherit)" };
-const TOOL_TITLE_MONO_STYLE: React.CSSProperties = { ...TOOL_TITLE_BASE_STYLE, fontSize: "0.86em", fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace" };
+const TOOL_TITLE_STYLE_CACHE = new Map<string, React.CSSProperties>();
+function toolTitleStyle(mono: boolean, maxLines: number): React.CSSProperties {
+  const key = `${mono ? 1 : 0}:${maxLines}`;
+  let cached = TOOL_TITLE_STYLE_CACHE.get(key);
+  if (!cached) {
+    cached = Object.freeze({
+      ...TOOL_TITLE_CLAMP_BASE,
+      WebkitLineClamp: maxLines,
+      ...(mono
+        ? { fontSize: "0.86em", fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace" }
+        : { fontFamily: "var(--cowboy-reading-font, inherit)" }),
+    });
+    TOOL_TITLE_STYLE_CACHE.set(key, cached);
+  }
+  return cached;
+}
 const TOOL_ICON_TOP_STYLE: React.CSSProperties = { display: "inline-flex", alignItems: "center", height: "1.23em", flexShrink: 0, alignSelf: "flex-start" };
 const TOOL_ICON_CENTER_STYLE: React.CSSProperties = { display: "inline-flex", alignItems: "center", flexShrink: 0 };
-const TOOL_SUBTITLE_SX = { display: "block" } as const;
+const TOOL_SUBTITLE_SX = {
+  display: "-webkit-box", WebkitBoxOrient: "vertical", WebkitLineClamp: 2, overflow: "hidden",
+  overflowWrap: "anywhere", wordBreak: "normal",
+  fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+} as const;
 const TOOL_CHEVRON_SX = { transform: "rotate(-90deg)", fontSize: "1.125em", color: "text.secondary", opacity: 0.55, flexShrink: 0, mr: -0.25, transition: "color 280ms ease-out" } as const;
 const TOOL_CHEVRON_ACTIVE_SX = { ...TOOL_CHEVRON_SX, color: "primary.main", opacity: 0.8 } as const;
 const toolCardIconSxCache = new Map<string, (theme: Theme) => Record<string, unknown>>();
@@ -409,7 +431,7 @@ export function CollapsibleUserBody({
               height: 44,
               pointerEvents: "none",
               background: (t) =>
-                `linear-gradient(to bottom, transparent, ${t.palette.primary.main})`,
+                `linear-gradient(to bottom, transparent, ${userBubbleFadeColor(t)})`,
             }}
           />
         )}
@@ -423,7 +445,7 @@ export function CollapsibleUserBody({
               setExpanded((e) => !e)}
             endIcon={expanded ? <ExpandLess /> : <ExpandMore />}
             sx={{
-              color: "primary.contrastText",
+              color: (t) => t.palette.mode === "dark" ? "text.primary" : "primary.contrastText",
               textTransform: "none",
               minWidth: 0,
               py: 0,
@@ -791,7 +813,7 @@ export function ToolCard({
         <Box
           component="span"
           data-tool-icon
-          style={shellCommand ? TOOL_ICON_TOP_STYLE : TOOL_ICON_CENTER_STYLE}
+          style={mcp ? TOOL_ICON_CENTER_STYLE : TOOL_ICON_TOP_STYLE}
           sx={toolCardIconSx(item.status)}
         >
           {toolIcon(mcp ? "mcp" : item.toolKind, true)}
@@ -800,13 +822,13 @@ export function ToolCard({
           {shellCommand
             ? <ShellCommandPreview command={shellCommand} maxLines={desktop ? 2 : 3} fontSize="0.86em" />
             : (
-              <div style={!mcp && item.toolKind === "execute" ? TOOL_TITLE_MONO_STYLE : TOOL_TITLE_PROSE_STYLE}>
-                {headerTitle}
+              <div data-tool-title-lines={String(mcp ? 1 : desktop ? 2 : 3)} style={toolTitleStyle(!mcp, mcp ? 1 : desktop ? 2 : 3)}>
+                {mcp ? headerTitle : renderBreakablePath(headerTitle)}
               </div>
             )}
           {mcp && (
-            <Typography variant="caption" color="text.secondary" noWrap sx={TOOL_SUBTITLE_SX}>
-              {mcp.server} · {toolCopyText({ title: mcp.tool, toolName: item.toolName, rawInput: item.rawInput }).split("\n")[0]}
+            <Typography variant="caption" color="text.secondary" sx={TOOL_SUBTITLE_SX}>
+              {mcp.server} · {renderBreakablePath(toolCopyText({ title: mcp.tool, toolName: item.toolName, rawInput: item.rawInput }).split("\n")[0] ?? "")}
             </Typography>
           )}
         </div>

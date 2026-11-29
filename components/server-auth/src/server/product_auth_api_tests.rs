@@ -1423,6 +1423,14 @@ fn classify_route_table_matches_capability_matrix() {
         RouteAuth::Public
     );
     assert_eq!(
+        classify_route(&Method::GET, "/api/auth/oidc/launch"),
+        RouteAuth::Public
+    );
+    assert_eq!(
+        classify_route(&Method::GET, "/api/auth/providers/cardea/launch"),
+        RouteAuth::Public
+    );
+    assert_eq!(
         classify_route(&Method::GET, "/api/auth/oidc/callback"),
         RouteAuth::Public
     );
@@ -3995,4 +4003,136 @@ async fn postgres_resolve_product_api_request_caller_classifies_every_credential
         resolve_product_api_request_caller_classifies_every_credential_body(),
     ))
     .await;
+}
+
+#[tokio::test]
+async fn oidc_launch_redirects_signed_in_sessions_home_and_starts_oidc_when_signed_out() {
+    install_rustls();
+    let (store, root) = test_store().await;
+    let now = auth_now_ms();
+    let user = crate::store::ProductUser {
+        id: "a".repeat(32),
+        username: "owner".to_owned(),
+        password_algo: crate::product_auth::PASSWORD_ALGO_ARGON2ID.to_owned(),
+        password_hash: crate::product_auth::hash_password("Correct-horse-bat1").unwrap(),
+        created_at_ms: now,
+        updated_at_ms: now,
+        disabled_at_ms: None,
+    };
+    store.insert_user(&user).await.unwrap();
+    let hub = Hub::new();
+    let _ = seed_admin(&hub);
+    let mut state = auth_state(hub, Some(store.clone()));
+    state.product_authentication =
+        Arc::new(crate::auth_plugins::ProductAuthentication::test_default(
+            Some(test_oidc_provider(&root, "owner", Some("owner"))),
+        ));
+    let (base, handle) = spawn_auth(state).await;
+    let no_redirect = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+
+    // 1. Signed-out request starts Cardea OIDC directly with no-store and transaction cookie.
+    let signed_out = no_redirect
+        .get(format!("{base}/api/auth/providers/cardea/launch"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(signed_out.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        signed_out
+            .headers()
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store")
+    );
+    assert!(
+        signed_out
+            .headers()
+            .get(header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|loc| loc.starts_with("https://cardea.example/oauth2/authorize"))
+    );
+    assert!(set_cookie(&signed_out, crate::oidc::TRANSACTION_COOKIE).is_some());
+
+    // 2. Unknown provider returns 404; native handoff query params rejected with 400.
+    let unknown = no_redirect
+        .get(format!("{base}/api/auth/providers/unknown/launch"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
+    let bad_query = no_redirect
+        .get(format!(
+            "{base}/api/auth/providers/cardea/launch?client=browser-shell"
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_query.status(), StatusCode::BAD_REQUEST);
+
+    // 3. Valid fresh product session redirects straight to `/` without starting OIDC.
+    let login = post_json(
+        &format!("{base}/api/auth/login"),
+        &origin_for(&base),
+        None,
+        serde_json::json!({
+            "account": "owner",
+            "password": "Correct-horse-bat1",
+        }),
+    )
+    .await;
+    assert_eq!(login.status(), StatusCode::OK);
+    let session_cookie = cookie_header(
+        &set_cookie(&login, crate::product_auth::USER_SESSION_COOKIE).expect("product cookie"),
+    );
+
+    let signed_in = no_redirect
+        .get(format!("{base}/api/auth/providers/cardea/launch"))
+        .header(header::COOKIE, &session_cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(signed_in.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        signed_in
+            .headers()
+            .get(header::LOCATION)
+            .and_then(|v| v.to_str().ok()),
+        Some("/")
+    );
+    assert_eq!(
+        signed_in
+            .headers()
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store")
+    );
+    assert!(set_cookie(&signed_in, crate::oidc::TRANSACTION_COOKIE).is_none());
+
+    // 4. Signed JSON probe returns {"redirect": "/"} when fresh and start path when signed out.
+    let probe_signed_in = no_redirect
+        .get(format!("{base}/api/auth/providers/cardea/launch"))
+        .header(header::COOKIE, &session_cookie)
+        .header(crate::browser_device::HEADER, "probe")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(probe_signed_in.status(), StatusCode::OK);
+    let body: serde_json::Value = probe_signed_in.json().await.unwrap();
+    assert_eq!(body["redirect"], "/");
+
+    let probe_signed_out = no_redirect
+        .get(format!("{base}/api/auth/providers/cardea/launch"))
+        .header(crate::browser_device::HEADER, "probe")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(probe_signed_out.status(), StatusCode::OK);
+    let body: serde_json::Value = probe_signed_out.json().await.unwrap();
+    assert_eq!(body["redirect"], "/api/auth/providers/cardea/start");
+
+    handle.abort();
+    let _ = std::fs::remove_dir_all(root);
 }

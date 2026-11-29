@@ -1004,9 +1004,23 @@ function CallPreview({ call, title, now, onOpen }: {
     >
       {/* Paint the permanent card surface inside the button: the touch theme
           clears ButtonBase hover/focus fills when a sheet returns focus. */}
-      <Stack spacing={0.25} sx={{
-        minWidth: 0, width: "100%", minHeight: 44, px: 1, py: 0.75,
-        borderRadius: "inherit", bgcolor: "action.hover", justifyContent: "center",
+      <Stack spacing={0.25} sx={(theme) => {
+        const dark = theme.palette.mode === "dark";
+        const paper = theme.palette.background.paper;
+        const fill = active
+          ? `color-mix(in srgb, ${paper} ${dark ? 88 : 90}%, ${theme.palette.primary.main})`
+          : tone === "error"
+          ? `color-mix(in srgb, ${paper} ${dark ? 90 : 95}%, ${theme.palette.error.main})`
+          : paper;
+        const shadow = dark
+          ? `0 1px 3px ${alpha(theme.palette.common.black, 0.28)}, inset 0 1px 0 rgba(255, 255, 255, ${active ? 0.09 : 0.055})`
+          : active
+          ? `0 2px 8px ${alpha(theme.palette.primary.main, 0.14)}, 0 1px 2px rgba(15, 23, 42, 0.04)`
+          : "0 1px 4px rgba(15, 23, 42, 0.045), 0 1px 2px rgba(15, 23, 42, 0.04)";
+        return {
+          minWidth: 0, width: "100%", minHeight: 44, px: 1, py: 0.75,
+          borderRadius: "inherit", bgcolor: fill, boxShadow: shadow, justifyContent: "center",
+        };
       }}>
         <Stack direction="row" spacing={0.75} alignItems="center" sx={{ minWidth: 0 }}>
           <ProviderIcon provider={call.provider} sx={{ fontSize: "1rem", flexShrink: 0 }} />
@@ -1030,7 +1044,7 @@ function CallPreview({ call, title, now, onOpen }: {
           )}
         </Box>
         <Stack direction="row" spacing={0.5} alignItems="center" sx={{ minWidth: 0 }}>
-          {active && <CircularProgress size="0.6875rem" />}
+          {active && <CircularProgress size="0.75rem" thickness={5} />}
           <Typography variant="caption" noWrap sx={{
             color: tone === "error" ? "error.main" : tone === "success" ? "success.main" : active ? "primary.main" : "text.secondary",
             fontSize: "0.75rem", flexShrink: 0,

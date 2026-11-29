@@ -130,15 +130,18 @@ export async function runSubagentsBrowserConformance(): Promise<string[]> {
   };
 
   // 1. A working subagent is one compact row: who, what it has done, and a
-  // chip that is always the last element.
+  // trailing status slot (loading icon) + chevron matching ToolCard.
   card([snapshot(1, RUNNING)]);
   const element = container.querySelector<HTMLElement>('[data-subagent-row="child"]');
   check(element, "the row renders");
   check(element.dataset["subagentState"] === "running", "the row carries its state");
   check(element.textContent?.includes("Explore"), "the row names the subagent");
-  check(element.textContent?.includes("Working"), "the row states that it works");
+  check(
+    element.querySelector("[data-task-status-slot]")?.getAttribute("data-task-status-label") === "Working",
+    "the row states that it works",
+  );
   check(element.textContent?.includes("2 tool calls · 1 message"), "the row counts its activity");
-  check(element.lastElementChild?.querySelector("[data-task-chip]"), "the chip is the row's last element");
+  check(element.lastElementChild?.querySelector("[data-task-status-slot]"), "the status slot is in the row's trailing group");
   check(!container.querySelector("[data-subagent-activity]"), "the row never holds the activity");
   passed.push("a working subagent is one compact row");
 
@@ -240,7 +243,10 @@ export async function runSubagentsBrowserConformance(): Promise<string[]> {
   ];
   card(settled, true, false);
   check(!container.querySelector("[data-subagent-stop]"), "an ended subagent has no Stop");
-  check(container.querySelector('[data-subagent-row="child"]')?.textContent?.includes("Done"), "it reads Done");
+  check(
+    container.querySelector('[data-subagent-row="child"] [data-task-status-slot]')?.getAttribute("data-task-status-label") === "Done",
+    "it reads Done",
+  );
   detail(settled);
   check(
     container.querySelector("[data-subagent-activity]")?.textContent?.includes("use the mock clock"),

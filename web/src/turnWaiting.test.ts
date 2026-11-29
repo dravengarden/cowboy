@@ -114,6 +114,86 @@ test("thoughts and retained history respect canonical turn boundaries", () => {
   assertEquals(isCurrentTurnStreamingItem(true, undefined, []), false);
 });
 
+test("mid-turn duplicate busy lifecycle does not strip streaming state from live thought or reply", () => {
+  const user: Envelope = {
+    session_id: "s",
+    seq: 46280,
+    kind: "update",
+    update: {
+      sessionUpdate: "user_message_chunk",
+      content: { type: "text", text: "Prompt" },
+    },
+  };
+  const busy1: Envelope = {
+    session_id: "s",
+    seq: 46281,
+    kind: "lifecycle",
+    status: "busy",
+    detail: null,
+  };
+  const thought1: Envelope = {
+    session_id: "s",
+    seq: 46282,
+    kind: "update",
+    update: {
+      sessionUpdate: "agent_thought_chunk",
+      content: { type: "text", text: "First paragraph" },
+    },
+  };
+  const busy2: Envelope = {
+    session_id: "s",
+    seq: 46287,
+    kind: "lifecycle",
+    status: "busy",
+    detail: null,
+  };
+  const thought2: Envelope = {
+    session_id: "s",
+    seq: 46288,
+    kind: "update",
+    update: {
+      sessionUpdate: "agent_thought_chunk",
+      content: { type: "text", text: "\n\nSecond paragraph" },
+    },
+  };
+
+  // Even right after a mid-turn duplicate busy (before next chunk arrives)
+  const midBusy = [user, busy1, thought1, busy2];
+  const itemMid = derive(midBusy).at(-1);
+  assertEquals(itemMid?.kind, "thought");
+  assertEquals(itemMid?.key, "46282");
+  assertEquals(isCurrentTurnStreamingItem(true, itemMid, midBusy), true);
+
+  // And after subsequent thought chunks keep landing into the same thought row
+  const continued = [...midBusy, thought2];
+  const itemContinued = derive(continued).at(-1);
+  assertEquals(itemContinued?.key, "46282");
+  assertEquals(isCurrentTurnStreamingItem(true, itemContinued, continued), true);
+
+  // Even when history before the thought was pruned, newer live chunks still prove it streams
+  assertEquals(
+    isCurrentTurnStreamingItem(true, itemContinued, [thought1, busy2, thought2]),
+    true,
+  );
+
+  // A non-busy lifecycle (running) followed by a new busy still fences the old turn
+  const fenced: Envelope[] = [
+    user,
+    busy1,
+    thought1,
+    { session_id: "s", seq: 46285, kind: "lifecycle", status: "running", detail: null },
+    busy2,
+  ];
+  assertEquals(isCurrentTurnStreamingItem(true, itemMid, fenced), false);
+
+  // Once turn_end arrives, streaming ends immediately
+  const ended: Envelope[] = [
+    ...continued,
+    { session_id: "s", seq: 46290, kind: "turn_end", stop_reason: "end_turn" },
+  ];
+  assertEquals(isCurrentTurnStreamingItem(true, itemContinued, ended), false);
+});
+
 test("agent wait activity names the provider immediately", () => {
   assertEquals(waitingActivityLabel("Grok", 0), "Waiting for Grok…");
   assertEquals(

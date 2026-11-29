@@ -2,6 +2,28 @@ import type { Envelope } from "./protocol";
 
 export const WAITING_ELAPSED_VISIBLE_SECONDS = 5;
 
+function hasPrecedingActiveBusy(
+  timeline: readonly Envelope[],
+  beforeIndex: number,
+  itemSeq: number,
+): boolean {
+  for (let j = beforeIndex - 1; j >= 0; j--) {
+    const prev = timeline[j]!;
+    if (prev.kind === "turn_end") return false;
+    if (prev.kind === "lifecycle") {
+      if (prev.status !== "busy") return false;
+      if (prev.seq < itemSeq) return true;
+      continue;
+    }
+    if (
+      prev.kind === "update" &&
+      prev.update.sessionUpdate === "user_message_chunk" &&
+      prev.seq > itemSeq
+    ) return false;
+  }
+  return false;
+}
+
 /** Busy can precede the new user echo. Never revive an older reply's caret.
  * Read canonical boundaries even when the rendered timeline is catching up. */
 export function isCurrentTurnStreamingItem(
@@ -16,12 +38,33 @@ export function isCurrentTurnStreamingItem(
   ) return false;
   const seq = Number(item.key);
   if (!Number.isSafeInteger(seq)) return false;
+  const liveChunkKind = item.kind === "thought"
+    ? "agent_thought_chunk"
+    : "agent_message_chunk";
   for (let i = timeline.length - 1; i >= 0; i--) {
     const event = timeline[i]!;
     // Older events cannot close this row's turn. Avoid scanning old history
     // on every streamed chunk.
     if (event.seq < seq) return true;
-    if (event.kind === "turn_end" || event.kind === "lifecycle") {
+    // A subsequent chunk merged into this same item proves it is actively
+    // streaming after any earlier mid-turn lifecycle refresh (e.g. a duplicate
+    // `busy` emitted while a thought/reply continues streaming).
+    if (
+      event.kind === "update" &&
+      event.update.sessionUpdate === liveChunkKind &&
+      event.seq > seq
+    ) return true;
+    if (event.kind === "turn_end") {
+      return seq > event.seq;
+    }
+    if (event.kind === "lifecycle") {
+      if (
+        event.status === "busy" &&
+        event.seq > seq &&
+        hasPrecedingActiveBusy(timeline, i, seq)
+      ) {
+        continue;
+      }
       return seq > event.seq;
     }
     // A new prompt is also a boundary when its lifecycle event was not retained.

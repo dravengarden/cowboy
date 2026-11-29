@@ -559,9 +559,10 @@ export function ToolDetailsBrowser({
               flex: 1,
               minWidth: 0,
               overflowWrap: "anywhere",
-              fontFamily: !run?.server && item.toolKind === "execute"
+              fontFamily: !run?.server
                 ? "ui-monospace, SFMono-Regular, Menlo, monospace"
                 : "var(--cowboy-reading-font, inherit)",
+              fontSize: !run?.server ? "0.9em" : undefined,
             }}
           >
             {heading}

@@ -1,9 +1,11 @@
 import { readFile } from "node:fs/promises";
 import { test } from "bun:test";
+import { createTheme } from "@mui/material/styles";
 import { assert, assertEquals } from "../../tools/test-assert.ts";
 import {
   messageBubbleBorderRadius,
   messageBubbleLayoutSx,
+  messageBubbleSurfaceSx,
 } from "./messageBubble.ts";
 import { readTranscriptSource } from "./appSource.test.ts";
 
@@ -60,4 +62,16 @@ test("a sent screenshot or file does not stretch the user bubble", async () => {
   assert(chip.includes("maxWidth: MESSAGE_PREVIEW_MAX_WIDTH_PX,"));
   assertEquals(transcript.includes('maxWidth: "min(360px, 100%)"'), false);
   assertEquals(chip.includes('maxWidth: "min(360px, 100%)"'), false);
+});
+
+test("dark mode user bubble uses deep primary-tinted surface with light text instead of pastel primary fill", () => {
+  const dark = createTheme({ palette: { mode: "dark" } });
+  const light = createTheme({ palette: { mode: "light" } });
+  const darkUser = messageBubbleSurfaceSx("user", dark);
+  const lightUser = messageBubbleSurfaceSx("user", light);
+  assertEquals(darkUser["color"], "text.primary");
+  assert(String(darkUser["bgcolor"]).includes("color-mix(in srgb"));
+  assertEquals(darkUser["border"], "1px solid");
+  assertEquals(lightUser["bgcolor"], "primary.main");
+  assertEquals(lightUser["color"], "primary.contrastText");
 });

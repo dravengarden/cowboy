@@ -215,12 +215,16 @@ export function ProviderThoughtSteps({
   provider,
   providerVersion,
   providerDigest,
+  contained = false,
 }: {
   sections: string[];
   streaming: boolean;
   provider: string;
   providerVersion?: string | undefined;
   providerDigest?: string | undefined;
+  /** True when an outer ThoughtCard already provides the tinted surface so the
+   *  active step stays flush without a nested inner box or layout shift. */
+  contained?: boolean | undefined;
 }): React.JSX.Element {
   const theme = useTheme();
   const { catalog } = useProviderCatalog();
@@ -246,7 +250,7 @@ export function ProviderThoughtSteps({
   const secondary = visual.secondary;
   const muted = theme.palette.text.secondary;
   const compact = presentation.density === "compact";
-  const currentSurface = presentation.current_surface === "soft";
+  const currentSurface = !contained && presentation.current_surface === "soft";
   const signalHeader = presentation.variant === "signal";
   const dualAccent = presentation.variant === "workcell" ||
     presentation.variant === "signal";
@@ -265,32 +269,27 @@ export function ProviderThoughtSteps({
           reserve the header for the brief state before the first step lands. */
       }
       {streaming && visible.length === 0 && presentation.active_label && (
-        <Box
-          data-provider-thought-header={presentation.variant}
-          sx={{
-            display: "grid",
-            gridTemplateColumns: signalHeader
-              ? `${desktopSize(geometry.size)} minmax(0, 1fr)`
-              : "auto minmax(0, 1fr)",
-            alignItems: "center",
-            columnGap: signalHeader ? desktopSize(geometry.gap) : 0.75,
-            minHeight: compact ? 16 : 18,
-            mb: compact ? 0.125 : 0.25,
-            pl: signalHeader ? desktopSize(geometry.paddingLeft) : 0,
-            pr: 0,
-            py: 0,
-            borderRadius: 0,
-            bgcolor: "transparent",
-            color: accent,
-          }}
-          aria-label={presentation.active_label}
-        >
-          <VariantGlyph
-            presentation={presentation}
-            manifest={manifest}
-            current
-            header
-          />
+          <Box
+            data-provider-thought-header={presentation.variant}
+            sx={{
+              display: "grid",
+              gridTemplateColumns: signalHeader
+                ? `${desktopSize(geometry.size)} minmax(0, 1fr)`
+                : "auto minmax(0, 1fr)",
+              alignItems: "center",
+              columnGap: signalHeader ? desktopSize(geometry.gap) : 0.75,
+              minHeight: compact ? 16 : 18,
+              mb: compact ? 0.125 : 0.25,
+              pl: signalHeader ? desktopSize(geometry.paddingLeft) : 0,
+              pr: 0,
+              py: 0,
+              borderRadius: 0,
+              bgcolor: "transparent",
+              color: accent,
+            }}
+            aria-label={presentation.active_label}
+          >
+            <VariantGlyph presentation={presentation} manifest={manifest} current header />
           <Typography
             aria-hidden
             variant="caption"
@@ -300,14 +299,14 @@ export function ProviderThoughtSteps({
                 ? "0.035em"
                 : "0.01em",
               backgroundImage: dualAccent
-                ? `linear-gradient(100deg, ${muted} 0%, ${muted} 34%, ${accent} 46%, ${secondary} 54%, ${muted} 66%, ${muted} 100%)`
-                : `linear-gradient(100deg, ${muted} 0%, ${muted} 36%, ${accent} 50%, ${muted} 64%, ${muted} 100%)`,
-              backgroundSize: "220% 100%",
+                ? `linear-gradient(100deg, ${muted} 0%, ${muted} 40%, ${accent} 47%, ${secondary} 53%, ${muted} 60%, ${muted} 100%)`
+                : `linear-gradient(100deg, ${muted} 0%, ${muted} 40%, ${accent} 50%, ${muted} 60%, ${muted} 100%)`,
+              backgroundSize: "340% 100%",
               backgroundRepeat: "no-repeat",
               WebkitBackgroundClip: "text",
               backgroundClip: "text",
               color: "transparent",
-              animation: `${thoughtShimmer} 3.1s linear infinite`,
+              animation: `${thoughtShimmer} 2.8s linear infinite`,
               "@media (prefers-reduced-motion: reduce)": {
                 animation: "none",
                 backgroundImage: "none",
@@ -372,18 +371,10 @@ export function ProviderThoughtSteps({
                   height: desktopSize(geometry.size),
                   display: "grid",
                   placeItems: "center",
-                  color: current
-                    ? accent
-                    : presentation.variant === "signal"
-                    ? alpha(accent, 0.72)
-                    : "text.disabled",
+                  color: current ? accent : presentation.variant === "signal" ? alpha(accent, 0.72) : "text.disabled",
                 }}
               >
-                <VariantGlyph
-                  presentation={presentation}
-                  manifest={manifest}
-                  current={current}
-                />
+                <VariantGlyph presentation={presentation} manifest={manifest} current={current} />
               </Box>
               {hasNext && (
                 <Box
@@ -416,14 +407,14 @@ export function ProviderThoughtSteps({
                 color: current ? "text.primary" : "text.secondary",
                 ...(current && {
                   backgroundImage: dualAccent
-                    ? `linear-gradient(100deg, ${muted} 0%, ${muted} 34%, ${accent} 46%, ${secondary} 54%, ${muted} 66%, ${muted} 100%)`
-                    : `linear-gradient(100deg, ${muted} 0%, ${muted} 34%, ${accent} 50%, ${muted} 66%, ${muted} 100%)`,
-                  backgroundSize: "240% 100%",
+                    ? `linear-gradient(100deg, ${muted} 0%, ${muted} 40%, ${accent} 47%, ${secondary} 53%, ${muted} 60%, ${muted} 100%)`
+                    : `linear-gradient(100deg, ${muted} 0%, ${muted} 40%, ${accent} 50%, ${muted} 60%, ${muted} 100%)`,
+                  backgroundSize: "340% 100%",
                   backgroundRepeat: "no-repeat",
                   WebkitBackgroundClip: "text",
                   backgroundClip: "text",
                   color: "transparent",
-                  animation: `${thoughtShimmer} 3.1s linear infinite`,
+                  animation: `${thoughtShimmer} 2.8s linear infinite`,
                   "& p, & p *": { color: "inherit" },
                   "@media (prefers-reduced-motion: reduce)": {
                     animation: "none",

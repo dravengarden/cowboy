@@ -362,33 +362,7 @@ pub fn classify_route(method: &Method, path: &str) -> RouteAuth {
     {
         return RouteAuth::ProductOrAdminOperator;
     }
-    if path == "/api/auth/setup"
-        || path == "/api/auth/oidc/start"
-        || path == "/api/auth/oidc/callback"
-        || path == "/api/auth/oidc/native/exchange"
-        || path == "/api/auth/oidc/native/poll"
-        || path == "/api/auth/oidc/native/events"
-        || path == "/api/auth/oidc/native/cancel"
-        || path == "/api/auth/oidc/native/complete"
-        || path == "/api/auth/oidc/passkey/options"
-        || path == "/api/auth/oidc/passkey/verify"
-        || authentication_provider_id(path, "passkey/options").is_some()
-        || authentication_provider_id(path, "passkey/verify").is_some()
-        || authentication_provider_id(path, "start").is_some()
-        || authentication_provider_id(path, "callback").is_some()
-        || authentication_provider_id(path, "native/exchange").is_some()
-        || authentication_provider_id(path, "native/poll").is_some()
-        || authentication_provider_id(path, "native/events").is_some()
-        || authentication_provider_id(path, "native/cancel").is_some()
-        || authentication_provider_id(path, "backchannel-logout").is_some()
-        || path == "/api/auth/logout"
-        || path == "/api/auth/logout/complete"
-        || path == "/api/admin/auth"
-        || path == "/api/admin/auth/setup"
-        || path == "/api/admin/auth/bootstrap"
-        || path == "/api/admin/auth/login"
-        || path == "/api/admin/auth/logout"
-    {
+    if is_public_auth_path(path) {
         return RouteAuth::Public;
     }
     if path == "/api/admin/permissions" || path.starts_with("/api/admin/accounts") {
@@ -412,6 +386,39 @@ pub fn classify_route(method: &Method, path: &str) -> RouteAuth {
         return RouteAuth::AdminOperator;
     }
     RouteAuth::Public
+}
+
+fn is_public_auth_path(path: &str) -> bool {
+    matches!(
+        path,
+        "/api/auth/setup"
+            | "/api/auth/oidc/start"
+            | "/api/auth/oidc/launch"
+            | "/api/auth/oidc/callback"
+            | "/api/auth/oidc/native/exchange"
+            | "/api/auth/oidc/native/poll"
+            | "/api/auth/oidc/native/events"
+            | "/api/auth/oidc/native/cancel"
+            | "/api/auth/oidc/native/complete"
+            | "/api/auth/oidc/passkey/options"
+            | "/api/auth/oidc/passkey/verify"
+            | "/api/auth/logout"
+            | "/api/auth/logout/complete"
+            | "/api/admin/auth"
+            | "/api/admin/auth/setup"
+            | "/api/admin/auth/bootstrap"
+            | "/api/admin/auth/login"
+            | "/api/admin/auth/logout"
+    ) || authentication_provider_id(path, "passkey/options").is_some()
+        || authentication_provider_id(path, "passkey/verify").is_some()
+        || authentication_provider_id(path, "start").is_some()
+        || authentication_provider_id(path, "launch").is_some()
+        || authentication_provider_id(path, "callback").is_some()
+        || authentication_provider_id(path, "native/exchange").is_some()
+        || authentication_provider_id(path, "native/poll").is_some()
+        || authentication_provider_id(path, "native/events").is_some()
+        || authentication_provider_id(path, "native/cancel").is_some()
+        || authentication_provider_id(path, "backchannel-logout").is_some()
 }
 
 fn public_route(path: &str) -> bool {

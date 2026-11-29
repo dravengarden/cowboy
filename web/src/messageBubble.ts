@@ -49,18 +49,54 @@ export function messageBubbleLayoutSx(role: "user" | "assistant"): {
   };
 }
 
+/** Bottom fill color of a user bubble, used by CollapsibleUserBody's gradient
+ *  fade so dark-mode clamped prompts fade into the velvet surface cleanly. */
+export function userBubbleFadeColor(theme: Theme): string {
+  if (theme.palette.mode === "dark") {
+    return `color-mix(in srgb, ${theme.palette.background.default} 84%, ${theme.palette.primary.main})`;
+  }
+  return theme.palette.primary.main;
+}
+
+/** Tactile elevated glass-paper surfaces matching ToolCard, TaskRow, and
+ *  ThoughtCard so the entire transcript reads as one cohesive material family. */
 export function messageBubbleSurfaceSx(
   role: "user" | "assistant",
   theme: Theme,
   failed = false,
 ): Record<string, unknown> {
   const borderRadius = messageBubbleBorderRadius(role);
+  const dark = theme.palette.mode === "dark";
   if (role === "user") {
+    if (dark) {
+      // Dark mode `primary.main` is lightened to a bright pastel for 4.6:1 text
+      // contrast on `#101014`. Painting an entire send bubble with it creates a
+      // glaring pastel slab and breaks `invert` white-on-dark markdown chips.
+      // Mix `primary.main` deeply into the obsidian canvas so the user bubble
+      // reads as rich velvet-tinted glass with crisp `text.primary` ink.
+      const canvas = theme.palette.background.default;
+      const primary = theme.palette.primary.main;
+      const top = `color-mix(in srgb, ${canvas} 78%, ${primary})`;
+      const bottom = userBubbleFadeColor(theme);
+      return {
+        border: "1px solid",
+        borderColor: failed ? "error.main" : alpha(primary, 0.28),
+        borderRadius,
+        bgcolor: bottom,
+        backgroundImage: `linear-gradient(165deg, ${top} 0%, ${bottom} 100%)`,
+        boxShadow: `0 2px 10px ${alpha(theme.palette.common.black, 0.34)}`,
+        color: "text.primary",
+        overflow: "hidden",
+      };
+    }
     return {
       border: failed ? "1px solid" : "none",
       borderColor: failed ? "error.main" : "transparent",
       borderRadius,
       bgcolor: "primary.main",
+      backgroundImage:
+        "linear-gradient(155deg, rgba(255, 255, 255, 0.12) 0%, transparent 58%)",
+      boxShadow: `0 2px 10px ${alpha(theme.palette.primary.main, 0.20)}`,
       color: "primary.contrastText",
       overflow: "hidden",
     };
@@ -68,10 +104,13 @@ export function messageBubbleSurfaceSx(
   return {
     border: "none",
     borderRadius,
-    bgcolor: alpha(
-      theme.palette.text.primary,
-      theme.palette.mode === "dark" ? 0.08 : 0.05,
-    ),
+    bgcolor: theme.palette.background.paper,
+    backgroundImage: dark
+      ? "linear-gradient(180deg, rgba(255, 255, 255, 0.025) 0%, transparent 45%)"
+      : "none",
+    boxShadow: dark
+      ? `0 2px 10px ${alpha(theme.palette.common.black, 0.30)}, inset 0 1px 0 rgba(255, 255, 255, 0.065)`
+      : "0 2px 10px rgba(15, 23, 42, 0.045), 0 1px 2px rgba(15, 23, 42, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.92)",
     color: "text.primary",
     overflow: "hidden",
   };

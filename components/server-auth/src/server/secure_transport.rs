@@ -95,6 +95,10 @@ fn oidc_callback(path: &str) -> bool {
         || (path.starts_with("/api/auth/providers/") && path.ends_with("/callback"))
 }
 
+fn oidc_launch(path: &str) -> bool {
+    path == "/api/auth/oidc/launch" || authentication_provider_id(path, "launch").is_some()
+}
+
 fn trusted_https(peer: SocketAddr, headers: &HeaderMap) -> bool {
     peer.ip().is_loopback() && crate::product_auth::request_is_https(headers)
 }
@@ -148,30 +152,100 @@ document.getElementById("detail").textContent = error instanceof Error
     response
 }
 
-pub async fn enforce(
-    State(state): State<Arc<SecureTransport>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    mut request: axum::extract::Request,
-    next: Next,
-) -> Response {
-    let path = request.uri().path().to_owned();
-    let local = peer.ip().is_loopback();
-    let device_bearer = crate::product_auth::bearer_token(request.headers()).is_some_and(|token| {
+// Returning browsers carry a device-bound `cowboy_user` cookie that top-level
+// GET navigations cannot sign directly. Run the same-origin signer to verify
+// whether the existing session is valid & bound before choosing `/` vs OIDC.
+fn launch_bridge(path: &str) -> Response {
+    let encoded_target =
+        serde_json::to_string(path).unwrap_or_else(|_| r#""/api/auth/oidc/launch""#.to_owned());
+    let mut response = axum::response::Html(format!(
+        r#"<!doctype html><meta charset="utf-8"><meta name="color-scheme" content="light dark"><meta name="referrer" content="no-referrer">
+<title>Opening Cowboy</title>
+<script src="/device-proof.js"></script><script>
+(async () => {{
+try {{
+CowboyDeviceProof.install();
+const response = await fetch({encoded_target}, {{ method: "GET", credentials: "same-origin", headers: {{ "Accept": "application/json" }} }});
+if (response.ok) {{
+  const result = await response.json();
+  if (typeof result.redirect === "string" && result.redirect.startsWith("/") && !result.redirect.startsWith("//")) {{
+    location.replace(result.redirect);
+    return;
+  }}
+}}
+location.replace("/");
+}} catch (_) {{
+location.replace("/");
+}}
+}})();</script>"#
+    ))
+    .into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+    response.headers_mut().insert(
+        header::CONTENT_SECURITY_POLICY,
+        "default-src 'none'; script-src 'self' 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'"
+            .parse()
+            .unwrap(),
+    );
+    response
+}
+
+#[expect(
+    clippy::result_large_err,
+    reason = "HTTP bridge response is an owned Axum response returned directly by enforce"
+)]
+async fn top_level_oidc_bridge(
+    path: &str,
+    request: axum::extract::Request,
+) -> Result<axum::extract::Request, Response> {
+    if proof_header(request.headers()).is_some() {
+        return Ok(request);
+    }
+    if oidc_callback(path) {
+        return Err(callback_bridge(request).await);
+    }
+    if oidc_launch(path)
+        && request.method() == Method::GET
+        && crate::product_auth::cookie_value(
+            request.headers(),
+            crate::product_auth::USER_SESSION_COOKIE,
+        )
+        .is_some()
+    {
+        return Err(launch_bridge(path));
+    }
+    Ok(request)
+}
+
+fn is_internal_request(peer: SocketAddr, method: &Method, path: &str, headers: &HeaderMap) -> bool {
+    let device_bearer = crate::product_auth::bearer_token(headers).is_some_and(|token| {
         token.starts_with(crate::client_auth::ACCESS_TOKEN_PREFIX)
             || token.starts_with(crate::client_auth::AUTOMATION_ACCESS_TOKEN_PREFIX)
     });
-    let internal = local
-        && !crate::product_auth::has_forwarded_client_headers(request.headers())
-        && (matches!(path.as_str(), "/healthz" | "/version" | "/metrics")
-            || (request.method() == Method::GET
+    peer.ip().is_loopback()
+        && !crate::product_auth::has_forwarded_client_headers(headers)
+        && (matches!(path, "/healthz" | "/version" | "/metrics")
+            || (*method == Method::GET
                 && (path == "/"
                     || (path.starts_with("/api/machines/")
                         && path.ends_with("/deployment-health"))))
             || path.starts_with("/api/machine/")
-            || (request.method() == Method::POST && machine_refresh_path(&path))
+            || (*method == Method::POST && machine_refresh_path(path))
             || device_bearer
             || path == "/api/auth/status"
-            || path.starts_with("/api/auth/device/"));
+            || path.starts_with("/api/auth/device/"))
+}
+
+pub async fn enforce(
+    State(state): State<Arc<SecureTransport>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    request: axum::extract::Request,
+    next: Next,
+) -> Response {
+    let path = request.uri().path().to_owned();
+    let internal = is_internal_request(peer, request.method(), &path, request.headers());
     // Forwarded headers are accepted only from the same-host TLS terminator.
     // A remote caller cannot bypass TLS with X-Forwarded-Proto: https.
     if !internal && !trusted_https(peer, request.headers()) {
@@ -192,9 +266,10 @@ pub async fn enforce(
         return (StatusCode::GONE, "Use registered device credentials").into_response();
     }
     let now = auth_now_ms();
-    if oidc_callback(&path) && proof_header(request.headers()).is_none() {
-        return callback_bridge(request).await;
-    }
+    let mut request = match top_level_oidc_bridge(&path, request).await {
+        Ok(request) => request,
+        Err(response) => return response,
+    };
     let proof = match proof_header(request.headers()) {
         Some(encoded) => match state.devices.verify(
             encoded,
@@ -609,5 +684,160 @@ mod tests {
             classify_route(&Method::POST, "/api/auth/providers/cardea/passkey/verify"),
             RouteAuth::Public
         );
+    }
+
+    #[tokio::test]
+    async fn oidc_launch_skips_bridge_without_cookie_and_enforces_device_binding_with_cookie() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let root = std::env::temp_dir().join(format!(
+            "cowboy-launch-{}",
+            crate::product_auth::new_user_id().unwrap()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let store = Store::connect(
+            &format!("sqlite://{}", root.join("state.sqlite3").display()),
+            root.join("artifacts"),
+        )
+        .await
+        .unwrap();
+        store.migrate().await.unwrap();
+        let transport = Arc::new(
+            SecureTransport::new(store.clone(), vec!["https://cowboy.example".to_owned()]).unwrap(),
+        );
+        let app = Router::new()
+            .route(
+                "/api/auth/login",
+                post(|| async {
+                    (
+                        StatusCode::OK,
+                        [(
+                            header::SET_COOKIE,
+                            "cowboy_user=fixture; Path=/; HttpOnly; Max-Age=60",
+                        )],
+                    )
+                }),
+            )
+            .route(
+                "/api/auth/providers/cardea/launch",
+                get(|headers: HeaderMap| async move {
+                    let has_cookie = crate::product_auth::user_cookie_token(&headers).as_deref()
+                        == Some("fixture");
+                    if headers.contains_key(HEADER) {
+                        let redirect = if has_cookie {
+                            "/"
+                        } else {
+                            "/api/auth/providers/cardea/start"
+                        };
+                        (
+                            StatusCode::OK,
+                            Json(serde_json::json!({ "redirect": redirect })),
+                        )
+                            .into_response()
+                    } else {
+                        (
+                            StatusCode::SEE_OTHER,
+                            [(header::LOCATION, "https://cardea.example/oauth2/authorize")],
+                        )
+                            .into_response()
+                    }
+                }),
+            )
+            .layer(middleware::from_fn_with_state(transport.clone(), enforce));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap();
+        });
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let device = SigningKey::random(&mut rand::rngs::OsRng);
+        let attacker = SigningKey::random(&mut rand::rngs::OsRng);
+        let proof = |key: &SigningKey, method: &str, path: &str| {
+            sign(key, &transport.devices.epoch, method, path, auth_now_ms())
+        };
+
+        // 1. Fresh browser with no cowboy_user cookie bypasses launch_bridge directly to 303 OIDC.
+        let fresh = http
+            .get(format!("{base}/api/auth/providers/cardea/launch"))
+            .header("x-forwarded-proto", "https")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(fresh.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            fresh
+                .headers()
+                .get(header::LOCATION)
+                .and_then(|v| v.to_str().ok()),
+            Some("https://cardea.example/oauth2/authorize")
+        );
+
+        // Bind fixture cookie to `device`.
+        let login = http
+            .post(format!("{base}/api/auth/login"))
+            .header("x-forwarded-proto", "https")
+            .header(HEADER, proof(&device, "POST", "/api/auth/login"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(login.status(), StatusCode::OK);
+
+        // 2. Top-level GET carrying cowboy_user cookie without proof serves the launch bridge.
+        let bridge = http
+            .get(format!("{base}/api/auth/providers/cardea/launch"))
+            .header("x-forwarded-proto", "https")
+            .header(header::COOKIE, "cowboy_user=fixture")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bridge.status(), StatusCode::OK);
+        let bridge_html = bridge.text().await.unwrap();
+        assert!(bridge_html.contains("CowboyDeviceProof.install()"));
+
+        // 3. Matching device proof preserves cookie -> redirect "/".
+        let valid_probe = http
+            .get(format!("{base}/api/auth/providers/cardea/launch"))
+            .header("x-forwarded-proto", "https")
+            .header(header::COOKIE, "cowboy_user=fixture")
+            .header(
+                HEADER,
+                proof(&device, "GET", "/api/auth/providers/cardea/launch"),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(valid_probe.status(), StatusCode::OK);
+        let valid_json: serde_json::Value = valid_probe.json().await.unwrap();
+        assert_eq!(valid_json["redirect"], "/");
+
+        // 4. Stolen cookie with wrong device proof strips cookie -> redirect to OIDC start.
+        let attacker_probe = http
+            .get(format!("{base}/api/auth/providers/cardea/launch"))
+            .header("x-forwarded-proto", "https")
+            .header(header::COOKIE, "cowboy_user=fixture")
+            .header(
+                HEADER,
+                proof(&attacker, "GET", "/api/auth/providers/cardea/launch"),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(attacker_probe.status(), StatusCode::OK);
+        let attacker_json: serde_json::Value = attacker_probe.json().await.unwrap();
+        assert_eq!(
+            attacker_json["redirect"],
+            "/api/auth/providers/cardea/start"
+        );
+
+        task.abort();
+        drop(store);
+        let _ = std::fs::remove_dir_all(root);
     }
 }

@@ -16,6 +16,7 @@ import {
 } from "@mui/material";
 import type { Theme } from "@mui/material/styles";
 import {
+  memo,
   useEffect,
   useId,
   useLayoutEffect,
@@ -49,7 +50,7 @@ import {
   type ProviderUiOwner,
 } from "./providerUiOwner";
 
-export function ProviderRuntimeSurface({
+export const ProviderRuntimeSurface = memo(function ProviderRuntimeSurface({
   provider,
   providerVersion,
   providerDigest,
@@ -98,7 +99,7 @@ export function ProviderRuntimeSurface({
       }}
     />
   );
-}
+});
 
 export function ProviderMark({
   manifest,
@@ -634,7 +635,13 @@ function ProviderNode({
   }
 }
 
-const activityShimmer = keyframes`to { background-position: -200% 0; }`;
+// Seamless left-to-right text shimmer across a 340%-wide non-repeating
+// gradient: with the highlight band inside 40%..60%, the visible 29.4% window
+// sees only muted text at both 0% and 100%, eliminating loop-seam jumps.
+const activityShimmer = keyframes`
+  from { background-position: 100% 0; }
+  to { background-position: 0% 0; }
+`;
 const activityFade = keyframes`
   0%, 100% { opacity: 0.34; }
   14%, 86% { opacity: 1; }
@@ -876,7 +883,9 @@ function ProviderActivity({
         {indicator}
       </Box>
       <Typography
-        key={node.label.kind === "phrase_cycle" ? phraseIndex : undefined}
+        key={node.label.kind === "phrase_cycle" && effect === "fade"
+          ? phraseIndex
+          : undefined}
         aria-hidden
         variant="caption"
         sx={{
@@ -885,15 +894,16 @@ function ProviderActivity({
           lineHeight: 1.2,
           ...(effect === "shimmer"
             ? {
-              background:
-                `linear-gradient(100deg, ${muted} 0%, ${muted} 24%, ${primary} 44%, ${secondary} 56%, ${muted} 74%, ${muted} 100%)`,
-              backgroundSize: "220% 100%",
+              backgroundImage:
+                `linear-gradient(100deg, ${muted} 0%, ${muted} 40%, ${primary} 47%, ${secondary} 53%, ${muted} 60%, ${muted} 100%)`,
+              backgroundSize: "340% 100%",
+              backgroundRepeat: "no-repeat",
               WebkitBackgroundClip: "text",
               backgroundClip: "text",
               color: "transparent",
               animation: reducedMotion
                 ? "none"
-                : `${activityShimmer} 3.2s linear infinite`,
+                : `${activityShimmer} 2.8s linear infinite`,
             }
             : effect === "fade"
             ? {
