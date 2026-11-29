@@ -161,3 +161,211 @@ impl SqliteStorage {
         Ok(())
     }
 }
+
+impl SqliteStorage {
+    pub(in crate::store) async fn apply_session_metadata_batch(
+        &self,
+        entries: &[crate::store::session_metadata::PreparedMetadataEntry],
+    ) -> Result<()> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let now = now_ms();
+        for entry in entries {
+            let has_status = entry.status.is_some();
+            let status = entry.status.map(status_to_str);
+            let (has_agent, agent) = entry.agent_session_id.as_update();
+            let agent = agent.map(String::as_str);
+            let has_options = entry.config_options.is_some();
+            let options = entry.config_options.as_ref();
+            let (has_usage, usage) = entry.last_usage.as_update();
+            sqlx::query(
+                "UPDATE sessions                  SET status = CASE WHEN ?2 THEN ?3 ELSE status END,                      agent_session_id = CASE WHEN ?4 THEN ?5 ELSE agent_session_id END,                      config_options = CASE WHEN ?6 THEN ?7 ELSE config_options END,                      last_usage = CASE WHEN ?8 THEN ?9 ELSE last_usage END,                      updated_at_ms = CASE WHEN (?2 OR ?4 OR ?6) THEN ?10 ELSE updated_at_ms END                  WHERE id = ?1",
+            )
+            .bind(&entry.session_id)
+            .bind(has_status)
+            .bind(status)
+            .bind(has_agent)
+            .bind(agent)
+            .bind(has_options)
+            .bind(options)
+            .bind(has_usage)
+            .bind(usage)
+            .bind(now)
+            .execute(&mut *tx)
+            .await
+            .with_context(|| {
+                format!("UPDATE SQLite session metadata batch {}", entry.session_id)
+            })?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::{NullableFieldUpdate, SessionMetadataBatchEntry, fixtures::session};
+
+    #[tokio::test]
+    async fn sqlite_events_count_uses_covering_index_and_tracks_mutations() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = dir.path().join("count-index.sqlite3");
+        let url = format!("sqlite://{}?mode=rwc", db.display());
+        let store = Store::connect(&url, dir.path().join("artifacts")).await?;
+        store.migrate().await?;
+        let StorageBackend::Sqlite(sqlite) = &store.backend else {
+            panic!("expected SQLite backend");
+        };
+        let plan: Vec<(i64, i64, i64, String)> =
+            sqlx::query_as("EXPLAIN QUERY PLAN SELECT count(*) FROM events")
+                .fetch_all(&sqlite.pool)
+                .await?;
+        assert!(
+            plan.iter()
+                .any(|(_, _, _, detail)| detail.contains("COVERING INDEX events_seq_idx")),
+            "expected covering index scan on events_seq_idx, got: {plan:?}"
+        );
+
+        let meta = session("sess-count");
+        store.insert_session(&meta).await?;
+        let (_, before, _) = store.storage_metrics().await?;
+        assert_eq!(before, 0);
+
+        let batch = vec![
+            Envelope {
+                session_id: "sess-count".to_owned(),
+                seq: 1,
+                event: Event::Update {
+                    update: serde_json::json!({
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": {"type": "text", "text": "a"}
+                    }),
+                },
+                cmid: None,
+            },
+            Envelope {
+                session_id: "sess-count".to_owned(),
+                seq: 2,
+                event: Event::TurnEnd {
+                    stop_reason: "end_turn".to_owned(),
+                    usage: None,
+                },
+                cmid: None,
+            },
+        ];
+        let hw = HashMap::from([("sess-count".to_owned(), 3)]);
+        store.upsert_event_batch(&batch, &hw).await?;
+        assert_eq!(store.storage_metrics().await?.1, 2);
+
+        // Upsert on existing (session_id, seq) keeps count exact.
+        let updated = vec![Envelope {
+            session_id: "sess-count".to_owned(),
+            seq: 1,
+            event: Event::Update {
+                update: serde_json::json!({
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": "ab"}
+                }),
+            },
+            cmid: None,
+        }];
+        store.upsert_event_batch(&updated, &hw).await?;
+        assert_eq!(store.storage_metrics().await?.1, 2);
+
+        store.clear_events("sess-count", i64::MAX).await?;
+        assert_eq!(store.storage_metrics().await?.1, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sqlite_session_metadata_batch_applies_fields_and_preserves_usage_timestamp()
+    -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = dir.path().join("meta-batch.sqlite3");
+        let url = format!("sqlite://{}?mode=rwc", db.display());
+        let store = Store::connect(&url, dir.path().join("artifacts")).await?;
+        store.migrate().await?;
+        let mut s1 = session("sess-1");
+        s1.agent_session_id = Some("old-agent".to_owned());
+        let s2 = session("sess-2");
+        store.insert_session(&s1).await?;
+        store.insert_session(&s2).await?;
+
+        let StorageBackend::Sqlite(sqlite) = &store.backend else {
+            panic!("expected SQLite backend");
+        };
+        let s2_updated_before: i64 =
+            sqlx::query_scalar("SELECT updated_at_ms FROM sessions WHERE id = 'sess-2'")
+                .fetch_one(&sqlite.pool)
+                .await?;
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+
+        let usage = crate::agent_model::SessionUsage {
+            used: 1234,
+            size: 200_000,
+            raw: serde_json::json!({"ok": "v\0"}),
+            observed_at_ms: 42,
+            compacted_at_ms: None,
+        };
+        store
+            .apply_session_metadata_batch(&[
+                SessionMetadataBatchEntry {
+                    session_id: "sess-1".to_owned(),
+                    status: Some(Status::Busy),
+                    agent_session_id: NullableFieldUpdate::Set(Some("new-agent".to_owned())),
+                    config_options: Some(serde_json::json!([{"id":"mode","value":"fast\0"}])),
+                    last_usage: NullableFieldUpdate::Set(Some(usage.clone())),
+                },
+                SessionMetadataBatchEntry {
+                    session_id: "sess-2".to_owned(),
+                    status: None,
+                    agent_session_id: NullableFieldUpdate::Unchanged,
+                    config_options: None,
+                    last_usage: NullableFieldUpdate::Set(Some(usage)),
+                },
+            ])
+            .await?;
+
+        let s2_updated_after: i64 =
+            sqlx::query_scalar("SELECT updated_at_ms FROM sessions WHERE id = 'sess-2'")
+                .fetch_one(&sqlite.pool)
+                .await?;
+        assert_eq!(
+            s2_updated_before, s2_updated_after,
+            "last_usage-only update must not bump updated_at_ms"
+        );
+
+        let loaded = store.load_all().await?;
+        let loaded_s1 = loaded.iter().find(|s| s.meta.id == "sess-1").expect("s1");
+        assert_eq!(loaded_s1.meta.status, Status::Busy);
+        assert_eq!(
+            loaded_s1.meta.agent_session_id.as_deref(),
+            Some("new-agent")
+        );
+        assert_eq!(loaded_s1.meta.context_used, 1234);
+        assert_eq!(
+            loaded_s1.config_options,
+            Some(serde_json::json!([{"id":"mode","value":"fast"}]))
+        );
+        let loaded_s2 = loaded.iter().find(|s| s.meta.id == "sess-2").expect("s2");
+        assert_eq!(loaded_s2.meta.status, s2.status);
+        assert_eq!(loaded_s2.meta.context_used, 1234);
+
+        // Explicit None clears agent_session_id and last_usage without touching status.
+        store
+            .apply_session_metadata_batch(&[SessionMetadataBatchEntry {
+                session_id: "sess-1".to_owned(),
+                status: None,
+                agent_session_id: NullableFieldUpdate::Set(None),
+                config_options: None,
+                last_usage: NullableFieldUpdate::Set(None),
+            }])
+            .await?;
+        let loaded = store.load_all().await?;
+        let loaded_s1 = loaded.iter().find(|s| s.meta.id == "sess-1").expect("s1");
+        assert_eq!(loaded_s1.meta.status, Status::Busy);
+        assert_eq!(loaded_s1.meta.agent_session_id, None);
+        assert_eq!(loaded_s1.meta.usage, None);
+        Ok(())
+    }
+}

@@ -2012,6 +2012,39 @@ async fn run_storage_contract(store: &Store, session_id: &str) -> Result<()> {
     tokio::time::sleep(Duration::from_millis(2)).await;
     assert!(store.purge_provider_usage(0).await? >= 3);
 
+    let batch_usage = crate::agent_model::SessionUsage {
+        used: 777,
+        size: 100_000,
+        raw: serde_json::json!({"batched": true}),
+        observed_at_ms: 99,
+        compacted_at_ms: None,
+    };
+    store
+        .apply_session_metadata_batch(&[SessionMetadataBatchEntry {
+            session_id: session_id.to_owned(),
+            status: Some(Status::Running),
+            agent_session_id: NullableFieldUpdate::Set(Some("batched-agent".to_owned())),
+            config_options: Some(serde_json::json!([{"id": "model", "value": "x"}])),
+            last_usage: NullableFieldUpdate::Set(Some(batch_usage)),
+        }])
+        .await?;
+    let batched_loaded = store
+        .load_all()
+        .await?
+        .into_iter()
+        .find(|row| row.meta.id == session_id)
+        .context("batched session missing")?;
+    assert_eq!(batched_loaded.meta.status, Status::Running);
+    assert_eq!(
+        batched_loaded.meta.agent_session_id.as_deref(),
+        Some("batched-agent")
+    );
+    assert_eq!(batched_loaded.meta.context_used, 777);
+    assert_eq!(
+        batched_loaded.config_options,
+        Some(serde_json::json!([{"id": "model", "value": "x"}]))
+    );
+
     let (_, event_count, _) = store.storage_metrics().await?;
     assert!(event_count >= 2);
     store.clear_events(&companion_id, i64::MAX).await?;

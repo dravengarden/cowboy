@@ -35,6 +35,8 @@ mod context_fence_tests;
 mod declarations;
 mod departing_cleanup;
 mod hibernation;
+mod highwaters;
+pub use highwaters::RuntimeHighwaters;
 mod native_admission;
 mod notice_recovery;
 mod pending_commands;
@@ -183,7 +185,7 @@ pub struct Shared {
     /// before the Machine reported its launch. A rejected declaration
     /// restores `Exited`; any worker snapshot replaces the projection.
     optimistic_revivals: Mutex<HashSet<String>>,
-    highwaters: Mutex<HashMap<(String, String), u64>>,
+    highwaters: Mutex<Arc<RuntimeHighwaters>>,
     notify: mpsc::UnboundedSender<()>,
     command_counter: AtomicU64,
     turn_counter: AtomicU64,
@@ -322,7 +324,7 @@ impl RemoteRuntime {
                 active_reset_commands: Mutex::new(HashMap::new()),
                 reset_replacements: Mutex::new(HashMap::new()),
                 optimistic_revivals: Mutex::new(HashSet::new()),
-                highwaters: Mutex::new(HashMap::new()),
+                highwaters: Mutex::new(Arc::new(RuntimeHighwaters::new())),
                 notify,
                 command_counter: AtomicU64::new(seed_counter()),
                 turn_counter: AtomicU64::new(seed_counter()),
@@ -415,7 +417,7 @@ impl RemoteRuntime {
                 active_reset_commands: Mutex::new(HashMap::new()),
                 reset_replacements: Mutex::new(HashMap::new()),
                 optimistic_revivals: Mutex::new(HashSet::new()),
-                highwaters: Mutex::new(HashMap::new()),
+                highwaters: Mutex::new(Arc::new(RuntimeHighwaters::new())),
                 notify,
                 command_counter: AtomicU64::new(seed_counter()),
                 turn_counter: AtomicU64::new(seed_counter()),
@@ -1837,6 +1839,9 @@ async fn connected(
     send_declarations(shared, &mut writer).await?;
     let mut buffered = VecDeque::from(buffered);
     while let Some(frame) = buffered.pop_front() {
+        if shared.shutdown.load(Ordering::Acquire) {
+            return Ok(());
+        }
         handle_frame(shared, frame, &mut writer).await?;
     }
     send_pending(shared, &mut writer).await?;
@@ -2171,119 +2176,14 @@ async fn handle_frame<W: tokio::io::AsyncWrite + Unpin + Send>(
             event,
             diagnostics,
         } => {
-            if foreign_session(shared, &session_id) {
-                // Never projected and never acknowledged: an honest worker
-                // cannot reach this, and an ACK would claim consumption.
-                reject_foreign_frame(shared, &session_id, "worker event");
-                return Ok(());
-            }
-            let key = (session_id.clone(), worker_epoch.clone());
-            let previous = shared.highwaters.lock().get(&key).copied();
-            // After a Cowboy restart the worker has already discarded every
-            // ACKed prefix, so the first replayed sequence may be greater than
-            // one. Once this controller observes a sequence, gaps are errors.
-            if let Some(previous) = previous
-                && runtime_seq > previous.saturating_add(1)
-            {
-                anyhow::bail!(
-                    "runtime event gap for {session_id}/{worker_epoch}: have {previous}, got {runtime_seq}"
-                );
-            }
-            if previous.is_none_or(|previous| runtime_seq > previous) {
-                let mut undelivered_ack = None;
-                snapshot::observe_crashed_event(shared, &key, runtime_seq, &event);
-                let admitted = native_admission::event(shared, &session_id, &worker_epoch, || {
-                    undelivered_ack =
-                        notice_recovery::suppressed_undelivered(&key, runtime_seq, &event, true);
-                    // Account signals and uncertain effects of an admitted
-                    // epoch are observed even while its transcript is not
-                    // projected (a reset).
-                    // A turn ending retires its own pending prompt by turn id,
-                    // also when Clear fences the epoch that ran it.
-                    turn_end::signal(shared, &session_id, &event);
-                    turn_end::ended(shared, &session_id, &event);
-                    snapshot::record_uncertain_effect(shared, &session_id, &worker_epoch, &event);
-                    let _projection = shared.hub.runtime_projection_guard();
-                    let resetting = shared.resetting.lock().contains(&session_id);
-                    let stale_idle = matches!(
-                        event,
-                        RuntimeEvent::Status {
-                            state: WorkerState::Running | WorkerState::Draining,
-                            ..
-                        }
-                    ) && shared
-                        .workers
-                        .lock()
-                        .get(&session_id)
-                        .is_some_and(|worker| worker.current_turn_id.is_some());
-                    if stale_idle {
-                        tracing::warn!(
-                            session = %session_id,
-                            runtime_seq,
-                            "ignoring stale idle status while a newer turn is active"
-                        );
-                    } else if !resetting
-                        && snapshot::admits_event(shared, &session_id, &worker_epoch, &event)
-                    {
-                        if let Some((machine, telemetry)) = shared.telemetry.lock().as_ref() {
-                            telemetry.record_runtime_spans(machine, &session_id, &diagnostics);
-                        }
-                        let auto_permission =
-                            snapshot::codex_full_access_permission(shared, &session_id, &event);
-                        let is_config_options =
-                            matches!(&event, RuntimeEvent::ConfigOptions { .. });
-                        resolve_steering_update(shared, &session_id, &event);
-                        update_snapshot_from_event(shared, &session_id, runtime_seq, &event);
-                        if let RuntimeEvent::Status {
-                            state: WorkerState::Crashed | WorkerState::Exited,
-                            detail,
-                        } = &event
-                        {
-                            fail_config_startup(
-                                shared,
-                                &session_id,
-                                detail
-                                    .as_deref()
-                                    .unwrap_or("worker exited before configuration completed"),
-                            );
-                        }
-                        let worker = shared.workers.lock().get(&session_id).cloned();
-                        let idle_guard = worker
-                            .as_ref()
-                            .and_then(|worker| idle_snapshot_guard(shared, worker));
-                        if is_config_options && let Some(worker) = worker.as_ref() {
-                            sync_config_for_worker(shared, worker);
-                        }
-                        undelivered_ack = notice_recovery::project_worker_outcome(
-                            shared,
-                            &key,
-                            &session_id,
-                            runtime_seq,
-                            event.clone(),
-                            idle_guard,
-                            auto_permission,
-                        );
-                    }
-                })
-                .await;
-                notice_recovery::settle_event_undelivered(
-                    shared,
-                    &key,
-                    runtime_seq,
-                    &event,
-                    admitted,
-                    undelivered_ack,
-                )
-                .await?;
-                shared.highwaters.lock().insert(key, runtime_seq);
-            }
-            write_broker_frame(
+            highwaters::handle_worker_event(
+                shared,
+                session_id,
+                worker_epoch,
+                runtime_seq,
+                event,
+                diagnostics,
                 writer,
-                &Frame::Ack {
-                    session_id,
-                    worker_epoch,
-                    runtime_seq,
-                },
             )
             .await?;
         }

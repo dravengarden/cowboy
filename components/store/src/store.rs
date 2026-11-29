@@ -61,6 +61,7 @@ pub use session_lineage::{
     ArchivedLineageSegment, ChildDisplayLineage, DuplicateReceipt, LineageEdge,
     LineageHistoryOutcome, LineageHistoryPage, ReserveOutcome, TurnCompletion,
 };
+pub use session_metadata::{NullableFieldUpdate, SessionMetadataBatchEntry};
 pub mod session_widgets;
 pub mod subagent_events;
 mod workspace_documents;

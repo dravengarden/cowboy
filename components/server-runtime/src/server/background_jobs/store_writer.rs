@@ -29,6 +29,22 @@ impl PendingNonEvents {
         self.queue.len() >= MAX_PENDING_NON_EVENTS
     }
 
+    fn push_retained(&mut self, write: StoreWrite) {
+        self.queue.push_back(write);
+    }
+
+    fn prepend_retained(&mut self, writes: Vec<StoreWrite>) {
+        for write in writes.into_iter().rev() {
+            self.queue.push_front(write);
+        }
+    }
+
+    fn has_for_session(&self, session_id: &str) -> bool {
+        self.queue
+            .iter()
+            .any(|write| store_write_session_id(write) == Some(session_id))
+    }
+
     fn is_retriable(write: &StoreWrite) -> bool {
         !matches!(
             write,
@@ -83,6 +99,179 @@ impl PendingNonEvents {
         } else {
             self.queue.push_back(write);
             false
+        }
+    }
+}
+
+fn store_write_session_id(write: &StoreWrite) -> Option<&str> {
+    match write {
+        StoreWrite::InsertSession(meta) | StoreWrite::ReloadProvider(meta) => Some(&meta.id),
+        StoreWrite::AppendEvent(env) => Some(&env.session_id),
+        StoreWrite::UpdateStatus { session_id, .. }
+        | StoreWrite::RecordSessionError { session_id, .. }
+        | StoreWrite::UpdateTitle { session_id, .. }
+        | StoreWrite::UpdateCwd { session_id, .. }
+        | StoreWrite::SetAgentSessionId { session_id, .. }
+        | StoreWrite::ClearAgentSession { session_id, .. }
+        | StoreWrite::UpdateConfigOptions { session_id, .. }
+        | StoreWrite::UpdateConfigPreferences { session_id, .. }
+        | StoreWrite::UpdateSessionUsage { session_id, .. }
+        | StoreWrite::ClearEvents { session_id, .. }
+        | StoreWrite::DeleteSession(session_id)
+        | StoreWrite::FreezeLineagePrefix { session_id, .. }
+        | StoreWrite::UpdatePending { session_id, .. }
+        | StoreWrite::UpdateMobileReviewState { session_id, .. }
+        | StoreWrite::UpsertWakeup { session_id, .. }
+        | StoreWrite::DeleteWakeup { session_id } => Some(session_id),
+        StoreWrite::RecordTurnCompletion(row) => Some(&row.session_id),
+        StoreWrite::Barrier { .. }
+        | StoreWrite::RecordOccurrence(_)
+        | StoreWrite::UpdateWorkspaceOrder { .. }
+        | StoreWrite::UpdateSessionOrder { .. }
+        | StoreWrite::ReplaceSessionFolders { .. }
+        | StoreWrite::UpdateSessionPlacement { .. }
+        | StoreWrite::SetSessionsTrashed { .. }
+        | StoreWrite::PutSetting { .. } => None,
+    }
+}
+
+/// Coalesces idempotent per-session metadata updates (`status`,
+/// `agent_session_id`, `config_options`, `last_usage`) within a writer batch
+/// so reconnect/replay bursts commit in one transaction without flushing
+/// interleaved `AppendEvent` rows on every field update.
+struct PendingSessionMetadata {
+    entries: BTreeMap<String, crate::store::SessionMetadataBatchEntry>,
+}
+
+impl PendingSessionMetadata {
+    fn new() -> Self {
+        Self {
+            entries: BTreeMap::new(),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    fn record(&mut self, write: StoreWrite) {
+        match write {
+            StoreWrite::UpdateStatus { session_id, status } => {
+                self.entries
+                    .entry(session_id.clone())
+                    .or_insert_with(|| crate::store::SessionMetadataBatchEntry {
+                        session_id,
+                        ..Default::default()
+                    })
+                    .status = Some(status);
+            }
+            StoreWrite::SetAgentSessionId {
+                session_id,
+                agent_session_id,
+            } => {
+                self.entries
+                    .entry(session_id.clone())
+                    .or_insert_with(|| crate::store::SessionMetadataBatchEntry {
+                        session_id,
+                        ..Default::default()
+                    })
+                    .agent_session_id = crate::store::NullableFieldUpdate::Set(agent_session_id);
+            }
+            StoreWrite::UpdateConfigOptions {
+                session_id,
+                options,
+            } => {
+                self.entries
+                    .entry(session_id.clone())
+                    .or_insert_with(|| crate::store::SessionMetadataBatchEntry {
+                        session_id,
+                        ..Default::default()
+                    })
+                    .config_options = Some(options);
+            }
+            StoreWrite::UpdateSessionUsage { session_id, usage } => {
+                self.entries
+                    .entry(session_id.clone())
+                    .or_insert_with(|| crate::store::SessionMetadataBatchEntry {
+                        session_id,
+                        ..Default::default()
+                    })
+                    .last_usage = crate::store::NullableFieldUpdate::Set(usage);
+            }
+            _ => {
+                unreachable!("only coalesced session metadata writes enter PendingSessionMetadata")
+            }
+        }
+    }
+
+    async fn flush(&mut self, store: &Store) -> bool {
+        if self.entries.is_empty() {
+            return true;
+        }
+        let entries: Vec<crate::store::SessionMetadataBatchEntry> =
+            std::mem::take(&mut self.entries).into_values().collect();
+        let mut last_error = None;
+        for attempt in 0..4 {
+            match store.apply_session_metadata_batch(&entries).await {
+                Ok(()) => return true,
+                Err(error) => {
+                    last_error = Some(error);
+                    tokio::time::sleep(std::time::Duration::from_millis(50 * (1 << attempt))).await;
+                }
+            }
+        }
+        if let Some(error) = last_error {
+            tracing::error!(
+                %error,
+                sessions = entries.len(),
+                "store writer exhausted session-metadata batch retries"
+            );
+        }
+        for entry in entries {
+            self.entries.insert(entry.session_id.clone(), entry);
+        }
+        false
+    }
+
+    fn take_as_writes(&mut self) -> Vec<StoreWrite> {
+        let mut writes = Vec::new();
+        for (session_id, entry) in std::mem::take(&mut self.entries) {
+            if let Some(status) = entry.status {
+                writes.push(StoreWrite::UpdateStatus {
+                    session_id: session_id.clone(),
+                    status,
+                });
+            }
+            if let crate::store::NullableFieldUpdate::Set(agent_session_id) = entry.agent_session_id
+            {
+                writes.push(StoreWrite::SetAgentSessionId {
+                    session_id: session_id.clone(),
+                    agent_session_id,
+                });
+            }
+            if let Some(options) = entry.config_options {
+                writes.push(StoreWrite::UpdateConfigOptions {
+                    session_id: session_id.clone(),
+                    options,
+                });
+            }
+            if let crate::store::NullableFieldUpdate::Set(usage) = entry.last_usage {
+                writes.push(StoreWrite::UpdateSessionUsage { session_id, usage });
+            }
+        }
+        writes
+    }
+
+    fn spill_into(&mut self, pending_non_events: &mut PendingNonEvents) {
+        for write in self.take_as_writes() {
+            pending_non_events.push_retained(write);
+        }
+    }
+
+    fn spill_before_front(&mut self, pending_non_events: &mut PendingNonEvents) {
+        let writes = self.take_as_writes();
+        if !writes.is_empty() {
+            pending_non_events.prepend_retained(writes);
         }
     }
 }
@@ -411,6 +600,19 @@ async fn apply_clear_events(
     cleared
 }
 
+async fn flush_or_spill_metadata(
+    store: &Store,
+    pending_metadata: &mut PendingSessionMetadata,
+    pending_non_events: &mut PendingNonEvents,
+) -> bool {
+    if pending_metadata.flush(store).await {
+        true
+    } else {
+        pending_metadata.spill_into(pending_non_events);
+        false
+    }
+}
+
 async fn apply_store_batch_with_acks(
     store: &Store,
     reducer: &mut EventReducer,
@@ -419,7 +621,7 @@ async fn apply_store_batch_with_acks(
     writes: Vec<StoreWrite>,
     acks: Option<&crate::core::StoreAckSink>,
 ) -> bool {
-    let mut usages: BTreeMap<String, StoreWrite> = BTreeMap::new();
+    let mut pending_metadata = PendingSessionMetadata::new();
     let mut ok = true;
     for write in writes {
         match write {
@@ -448,8 +650,14 @@ async fn apply_store_batch_with_acks(
             }
             StoreWrite::Barrier { ack_id: Some(id) } => {
                 let drained = pending_non_events.drain(store, acks).await;
+                let meta_flushed =
+                    flush_or_spill_metadata(store, &mut pending_metadata, pending_non_events).await;
                 let flushed = pending.flush(store, reducer).await && pending.is_empty();
-                let all_durable = drained && pending_non_events.is_clean() && flushed;
+                let all_durable = drained
+                    && pending_non_events.is_clean()
+                    && meta_flushed
+                    && pending_metadata.is_empty()
+                    && flushed;
                 ok &= all_durable;
                 if let Some(acks) = acks {
                     acks.complete(
@@ -464,26 +672,69 @@ async fn apply_store_batch_with_acks(
                 }
             }
             StoreWrite::RecordOccurrence(occurrence) => pending.occurrences.push(occurrence),
-            StoreWrite::UpdateSessionUsage { ref session_id, .. } => {
-                usages.insert(session_id.clone(), write);
+            StoreWrite::UpdateStatus { .. }
+            | StoreWrite::SetAgentSessionId { .. }
+            | StoreWrite::UpdateConfigOptions { .. }
+            | StoreWrite::UpdateSessionUsage { .. } => {
+                if !pending_non_events.is_clean() {
+                    ok &= pending_non_events.drain(store, acks).await;
+                }
+                if pending_non_events.is_clean() {
+                    pending_metadata.record(write);
+                } else {
+                    ok &= pending_non_events.apply_or_retain(store, write, acks).await;
+                }
             }
             StoreWrite::AppendEvent(env) => {
                 apply_append_event(store, reducer, pending, env).await;
             }
-            StoreWrite::ClearEvents { .. } => {
-                ok &= pending_non_events.drain(store, acks).await;
-                ok &= apply_clear_events(store, reducer, pending, &write, acks).await;
+            StoreWrite::ClearEvents {
+                ref session_id,
+                ack_id,
+                ..
+            } => {
+                let meta_flushed =
+                    flush_or_spill_metadata(store, &mut pending_metadata, pending_non_events).await;
+                let drained = pending_non_events.drain(store, acks).await;
+                ok &= meta_flushed && drained;
+                if pending_non_events.has_for_session(session_id) {
+                    if let (Some(id), Some(acks)) = (ack_id, acks) {
+                        acks.complete(
+                            id,
+                            Err(
+                                "Clear aborted: pending session metadata could not be flushed"
+                                    .to_owned(),
+                            ),
+                        );
+                    }
+                    ok = false;
+                } else {
+                    ok &= apply_clear_events(store, reducer, pending, &write, acks).await;
+                }
+            }
+            other @ (StoreWrite::ClearAgentSession { .. }
+            | StoreWrite::DeleteSession(_)
+            | StoreWrite::ReloadProvider(_)) => {
+                ok &=
+                    flush_or_spill_metadata(store, &mut pending_metadata, pending_non_events).await;
+                ok &= pending.flush(store, reducer).await;
+                ok &= pending_non_events.apply_or_retain(store, other, acks).await;
             }
             other => {
                 ok &= pending.flush(store, reducer).await;
-                ok &= pending_non_events.apply_or_retain(store, other, acks).await;
+                let applied = pending_non_events.apply_or_retain(store, other, acks).await;
+                ok &= applied;
+                if !pending_non_events.is_clean() && !pending_metadata.is_empty() {
+                    // `pending_metadata` only accumulates while `pending_non_events`
+                    // is clean, so every buffered metadata update preceded `other`.
+                    // Prepend them ahead of `other` to preserve exact FIFO order.
+                    pending_metadata.spill_before_front(pending_non_events);
+                }
             }
         }
     }
     ok &= pending_non_events.drain(store, acks).await;
     ok &= pending.flush(store, reducer).await;
-    for write in usages.into_values() {
-        ok &= retry_store_write(store, &write).await;
-    }
+    ok &= flush_or_spill_metadata(store, &mut pending_metadata, pending_non_events).await;
     ok
 }

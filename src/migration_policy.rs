@@ -524,6 +524,10 @@ const PUBLISHED_SQLITE_MIGRATIONS: &[(&str, &str)] = &[
         "0071_draft_trash_meta.sql",
         "456266d0e5fd03b7c9e1f828831ff21a60231ed1f2757f44e221655c304b39c4",
     ),
+    (
+        "0072_events_count_index.sql",
+        "396992081e1b311e438e3b5c2e5dfb156e412b338b43bffd82c9da6b8330f155",
+    ),
 ];
 
 fn assert_published_migrations_are_immutable(

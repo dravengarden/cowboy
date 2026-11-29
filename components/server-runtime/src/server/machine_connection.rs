@@ -1383,6 +1383,7 @@ fn install_machine_runtime(
         hello.encryption_public_key.clone(),
     );
     runtime.attach_connection(connection.clone());
+    runtime.attach_highwaters(router.highwaters_for(&machine_id));
     runtime.set_hibernation_epoch_supported(hibernation_epoch);
     runtime.attach_telemetry(machine_id.clone(), runtime_telemetry);
     runtime.attach_service_config(state.service_config.clone());

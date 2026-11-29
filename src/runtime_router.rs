@@ -12,12 +12,13 @@ use std::sync::Arc;
 
 use parking_lot::RwLock;
 
-use crate::remote_runtime::RemoteRuntime;
+use crate::remote_runtime::{RemoteRuntime, RuntimeHighwaters};
 
 /// Routes immutable session placement to the latest authenticated connection
 /// for that machine.
 pub struct RuntimeRouter {
     runtimes: RwLock<HashMap<String, Arc<RemoteRuntime>>>,
+    highwaters: RwLock<HashMap<String, Arc<RuntimeHighwaters>>>,
 }
 
 impl RuntimeRouter {
@@ -25,7 +26,23 @@ impl RuntimeRouter {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
             runtimes: RwLock::new(HashMap::new()),
+            highwaters: RwLock::new(HashMap::new()),
         })
+    }
+
+    /// Return the per-machine worker-event highwater table shared across
+    /// reconnects so unacknowledged replays do not duplicate events.
+    #[must_use]
+    pub fn highwaters_for(&self, machine_id: &str) -> Arc<RuntimeHighwaters> {
+        if let Some(existing) = self.highwaters.read().get(machine_id) {
+            return Arc::clone(existing);
+        }
+        let mut table = self.highwaters.write();
+        Arc::clone(
+            table
+                .entry(machine_id.to_owned())
+                .or_insert_with(|| Arc::new(RuntimeHighwaters::new())),
+        )
     }
 
     #[must_use]
@@ -107,6 +124,7 @@ impl RuntimeRouter {
         if let Some(runtime) = self.runtimes.write().remove(machine_id) {
             runtime.disconnect();
         }
+        self.highwaters.write().remove(machine_id);
     }
 
     pub fn remove_if_current(&self, machine_id: &str, runtime: &Arc<RemoteRuntime>) {
@@ -187,5 +205,27 @@ mod tests {
             &router.runtime("hawk").expect("current runtime preserved"),
             &current
         ));
+    }
+
+    #[tokio::test]
+    async fn highwaters_survive_transient_disconnect_and_clear_on_revoke() {
+        let router = RuntimeRouter::new();
+        let first = RemoteRuntime::for_test(Hub::new(), Vec::new());
+        let hw1 = router.highwaters_for("ovh");
+        hw1.advance(("sess-1".to_owned(), "epoch-1".to_owned()), 42);
+        router.install("ovh".to_owned(), Arc::clone(&first));
+
+        router.remove_if_current("ovh", &first);
+        let hw2 = router.highwaters_for("ovh");
+        assert!(Arc::ptr_eq(&hw1, &hw2));
+        assert_eq!(
+            hw2.get(&("sess-1".to_owned(), "epoch-1".to_owned())),
+            Some(42)
+        );
+
+        router.remove("ovh");
+        let hw3 = router.highwaters_for("ovh");
+        assert!(!Arc::ptr_eq(&hw1, &hw3));
+        assert_eq!(hw3.get(&("sess-1".to_owned(), "epoch-1".to_owned())), None);
     }
 }

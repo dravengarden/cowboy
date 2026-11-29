@@ -271,3 +271,141 @@ impl PostgresStorage {
         Ok(())
     }
 }
+
+/// Explicit three-state update for nullable session metadata columns:
+/// leave the column untouched, clear it to SQL `NULL`, or set a value.
+#[derive(Debug, Clone, Default)]
+pub enum NullableFieldUpdate<T> {
+    #[default]
+    Unchanged,
+    Set(Option<T>),
+}
+
+impl<T> NullableFieldUpdate<T> {
+    pub const fn is_unchanged(&self) -> bool {
+        matches!(self, Self::Unchanged)
+    }
+
+    pub fn as_update(&self) -> (bool, Option<&T>) {
+        match self {
+            Self::Unchanged => (false, None),
+            Self::Set(value) => (true, value.as_ref()),
+        }
+    }
+}
+
+/// Coalesced per-session metadata updates applied together in one transaction.
+///
+/// Only updated fields are written. `last_usage` is a display snapshot and
+/// never bumps `updated_at` / `updated_at_ms`; the other fields do.
+#[derive(Debug, Clone, Default)]
+pub struct SessionMetadataBatchEntry {
+    pub session_id: String,
+    pub status: Option<Status>,
+    pub agent_session_id: NullableFieldUpdate<String>,
+    pub config_options: Option<serde_json::Value>,
+    pub last_usage: NullableFieldUpdate<crate::agent_model::SessionUsage>,
+}
+
+pub(super) struct PreparedMetadataEntry {
+    pub session_id: String,
+    pub status: Option<Status>,
+    pub agent_session_id: NullableFieldUpdate<String>,
+    pub config_options: Option<serde_json::Value>,
+    pub last_usage: NullableFieldUpdate<serde_json::Value>,
+}
+
+impl SessionMetadataBatchEntry {
+    pub const fn is_empty(&self) -> bool {
+        self.status.is_none()
+            && self.agent_session_id.is_unchanged()
+            && self.config_options.is_none()
+            && self.last_usage.is_unchanged()
+    }
+
+    fn prepare(&self) -> Result<PreparedMetadataEntry> {
+        let config_options = self.config_options.clone().map(|mut value| {
+            strip_nul(&mut value);
+            value
+        });
+        let last_usage = match &self.last_usage {
+            NullableFieldUpdate::Unchanged => NullableFieldUpdate::Unchanged,
+            NullableFieldUpdate::Set(Some(usage)) => {
+                let mut value = serde_json::to_value(usage)?;
+                strip_nul(&mut value);
+                NullableFieldUpdate::Set(Some(value))
+            }
+            NullableFieldUpdate::Set(None) => NullableFieldUpdate::Set(None),
+        };
+        Ok(PreparedMetadataEntry {
+            session_id: self.session_id.clone(),
+            status: self.status,
+            agent_session_id: self.agent_session_id.clone(),
+            config_options,
+            last_usage,
+        })
+    }
+}
+
+impl Store {
+    /// Apply a batch of coalesced per-session metadata updates in a single
+    /// database transaction.
+    pub async fn apply_session_metadata_batch(
+        &self,
+        entries: &[SessionMetadataBatchEntry],
+    ) -> Result<()> {
+        let mut prepared = Vec::with_capacity(entries.len());
+        for entry in entries {
+            if !entry.is_empty() {
+                prepared.push(entry.prepare()?);
+            }
+        }
+        if prepared.is_empty() {
+            return Ok(());
+        }
+        prepared.sort_by(|a, b| a.session_id.cmp(&b.session_id));
+        match &self.backend {
+            StorageBackend::Postgres(backend) => {
+                backend.apply_session_metadata_batch(&prepared).await
+            }
+            StorageBackend::Sqlite(backend) => {
+                backend.apply_session_metadata_batch(&prepared).await
+            }
+        }
+    }
+}
+
+impl PostgresStorage {
+    pub(super) async fn apply_session_metadata_batch(
+        &self,
+        entries: &[PreparedMetadataEntry],
+    ) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        for entry in entries {
+            let has_status = entry.status.is_some();
+            let status = entry.status.map(status_to_str);
+            let (has_agent, agent) = entry.agent_session_id.as_update();
+            let agent = agent.map(String::as_str);
+            let has_options = entry.config_options.is_some();
+            let options = entry.config_options.as_ref();
+            let (has_usage, usage) = entry.last_usage.as_update();
+            sqlx::query(
+                "UPDATE sessions                  SET status = CASE WHEN $2 THEN $3 ELSE status END,                      agent_session_id = CASE WHEN $4 THEN $5 ELSE agent_session_id END,                      config_options = CASE WHEN $6 THEN $7 ELSE config_options END,                      last_usage = CASE WHEN $8 THEN $9 ELSE last_usage END,                      updated_at = CASE WHEN ($2 OR $4 OR $6) THEN now() ELSE updated_at END                  WHERE id = $1",
+            )
+            .bind(&entry.session_id)
+            .bind(has_status)
+            .bind(status)
+            .bind(has_agent)
+            .bind(agent)
+            .bind(has_options)
+            .bind(options)
+            .bind(has_usage)
+            .bind(usage)
+            .execute(&mut *tx)
+            .await
+            .with_context(|| format!("UPDATE session metadata batch {}", entry.session_id))?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+}
