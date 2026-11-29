@@ -44,7 +44,7 @@ import { transcriptLifecycleLabel } from "./transcriptLoadingPresentation";
 import { ProtectedImageLightbox as ImageLightbox } from "./ProtectedImageLightbox";
 import { useReliableTouchTap } from "./useReliableTouchTap";
 import { toolIcon } from "./ToolDetailsBrowser";
-import { toolBreathSx, toolCardIconColor, toolCardStatusSx } from "./toolBreath";
+import { toolBreathSx, toolCardIconColor, toolCardStatusSx, useToolSettled } from "./toolBreath";
 
 // Claude Code's "prompt keyword shimmer": a highlight band sweeps across the
 // verb word (color applied via background-clip:text in sx).
@@ -330,24 +330,20 @@ const TOOL_SPINNER_MOBILE_SX = {
   "& .MuiCircularProgress-circle": { animation: "cowboy-loading-dash 600ms linear infinite", animationPlayState: "inherit" },
   "@media (prefers-reduced-motion: reduce)": { "& .MuiCircularProgress-circle": { animation: "none" } },
 } as const;
-const TOOL_CHEVRON_SX = { transform: "rotate(-90deg)", fontSize: "1.125em", color: "text.secondary", opacity: 0.55, flexShrink: 0, mr: -0.25 } as const;
+const TOOL_CHEVRON_SX = { transform: "rotate(-90deg)", fontSize: "1.125em", color: "text.secondary", opacity: 0.55, flexShrink: 0, mr: -0.25, transition: "color 360ms ease-out" } as const;
 const TOOL_CHEVRON_ACTIVE_SX = { ...TOOL_CHEVRON_SX, color: "primary.main", opacity: 0.8 } as const;
 const toolCardIconSxCache = new Map<string, (theme: Theme) => Record<string, unknown>>();
 function toolCardIconSx(status: string): (theme: Theme) => Record<string, unknown> {
   let cached = toolCardIconSxCache.get(status);
   if (!cached) {
-    cached = (theme: Theme) => ({ color: toolCardIconColor(status, theme) });
+    cached = (theme: Theme) => ({ color: toolCardIconColor(status, theme), transition: "color 360ms ease-out" });
     toolCardIconSxCache.set(status, cached);
   }
   return cached;
 }
 const toolCardSxCache = new Map<string, (theme: Theme) => Record<string, unknown>>();
-function toolCardPaperSx(
-  status: string,
-  running: boolean,
-  desktop: boolean,
-): (theme: Theme) => Record<string, unknown> {
-  const key = `${status}:${running ? 1 : 0}:${desktop ? 1 : 0}`;
+function toolCardPaperSx(status: string, running: boolean, desktop: boolean, settling: boolean): (theme: Theme) => Record<string, unknown> {
+  const key = `${status}:${running ? 1 : 0}:${desktop ? 1 : 0}:${settling ? 1 : 0}`;
   let cached = toolCardSxCache.get(key);
   if (!cached) {
     cached = (theme: Theme) => ({
@@ -355,7 +351,7 @@ function toolCardPaperSx(
       alignSelf: "stretch",
       overflow: "hidden",
       ...toolBreathSx(running, theme),
-      ...toolCardStatusSx(status, theme),
+      ...toolCardStatusSx(status, theme, settling),
       borderRadius: desktop ? `${DESKTOP_INSET_RADIUS}px` : 1,
     });
     toolCardSxCache.set(key, cached);
@@ -748,6 +744,7 @@ export function ToolCard({
   };
   const openTap = useReliableTouchTap<HTMLDivElement>(openDetail);
   const running = item.status === "in_progress" || item.status === "pending";
+  const settling = useToolSettled(item.status);
   const statusLabel = toolStatusLabel(item.status);
   const failed = item.status === "failed";
   const interrupted = item.status === "interrupted" || item.status === "cancelled";
@@ -762,7 +759,7 @@ export function ToolCard({
     <Paper
       elevation={0}
       data-tool-status={item.status}
-      sx={toolCardPaperSx(item.status, running, desktop)}
+      sx={toolCardPaperSx(item.status, running, desktop, settling)}
     >
       <Stack
         {...(hasDetail

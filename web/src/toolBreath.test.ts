@@ -65,4 +65,17 @@ test("only a running card animates, and statuses stay visually distinct", () => 
   assert(toolCardIconColor("completed", theme) !== toolCardIconColor("interrupted", theme));
   assertEquals(toolCardIconColor("completed", theme), toolCardIconColor("pending", theme));
   assertEquals(toolCardIconColor("completed", theme).includes(theme.palette.success.main), false);
+
+  // Live transitions from running to completed/failed/interrupted get a
+  // one-shot paint-only settle bloom; historical cards stay static.
+  const doneSettling = toolCardStatusSx("completed", theme, true);
+  const failedSettling = toolCardStatusSx("failed", theme, true);
+  const interruptedSettling = toolCardStatusSx("interrupted", theme, true);
+  assertEquals("animation" in done, false);
+  assertEquals("animation" in failed, false);
+  assert(typeof doneSettling["animation"] === "string" && String(doneSettling["animation"]).includes("680ms"));
+  assert(typeof failedSettling["animation"] === "string" && String(failedSettling["animation"]).includes("680ms"));
+  assert(typeof interruptedSettling["animation"] === "string" && String(interruptedSettling["animation"]).includes("680ms"));
+  assert(doneSettling["--tool-settle-mid"] !== failedSettling["--tool-settle-mid"]);
+  assert(done["transition"] === failed["transition"] && String(done["transition"]).includes("background-color"));
 });
