@@ -2160,10 +2160,7 @@ impl Broker {
         if !lease_active(self) {
             return;
         }
-        // A reader-only journal lacks an in-memory deletion; never revive one.
-        if self.permanently_deleted(&session_id) {
-            let reason = "session was deleted; reset was not admitted".to_owned();
-            self.command_rejected(&session_id, command_id, reason);
+        if self.refuse_deleted_reset(&session_id, &command_id) {
             return;
         }
         if !self.account_binding_matches(&session, true).await {

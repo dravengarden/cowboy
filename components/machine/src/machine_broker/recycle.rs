@@ -150,6 +150,17 @@ impl Broker {
             .contains(session_id)
     }
 
+    /// Refuse a reset of a permanently deleted session. A reader-only journal
+    /// lacks the in-memory deletion, so a delayed reset must never revive it.
+    pub(super) fn refuse_deleted_reset(&self, session_id: &str, command_id: &str) -> bool {
+        let deleted = self.permanently_deleted(session_id);
+        if deleted {
+            let reason = "session was deleted; reset was not admitted".to_owned();
+            self.command_rejected(session_id, command_id.to_owned(), reason);
+        }
+        deleted
+    }
+
     /// Store `session` as the declaration of a session that a failed reset
     /// still fences, without adopting a worker or launching one. `false` when
     /// it is not adopt-only, would move the session's placement, or the
