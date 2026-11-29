@@ -18,7 +18,7 @@ import {
   providerPresentationEntry,
   useProviderCatalog,
 } from "./providerCatalog";
-import { ProviderMark } from "./ProviderSurface";
+import { ProviderMark, readableProviderMarkColor } from "./ProviderSurface";
 import { providerVisual } from "./providerVisual";
 
 type ThoughtPresentation = TranscriptPresentationContract["thought"];
@@ -42,6 +42,51 @@ const terminalCaret = keyframes`
   51%, 100% { opacity: 0; }
 `;
 const SIGNAL_THOUGHT_MARK_SIZE = 14;
+
+export function manifestHasIconMark(manifest?: ProviderUiManifest): boolean {
+  if (!manifest) return false;
+  const assetId = manifest.display.icon_asset;
+  return manifest.ui.assets.some(
+    (candidate) =>
+      (assetId !== undefined && candidate.id === assetId) ||
+      candidate.role === "icon",
+  );
+}
+
+function ProviderThoughtMark({
+  manifest,
+  current,
+}: {
+  manifest: ProviderUiManifest;
+  current: boolean;
+}): React.JSX.Element {
+  return (
+    <Box
+      component="span"
+      data-thought-provider-mark="true"
+      sx={{
+        width: SIGNAL_THOUGHT_MARK_SIZE,
+        height: SIGNAL_THOUGHT_MARK_SIZE,
+        display: "inline-flex",
+        alignItems: "center",
+        justifyContent: "center",
+        opacity: current ? 1 : 0.78,
+        animation: current
+          ? `${thoughtPulse} 1.8s ease-in-out infinite`
+          : "none",
+        "@media (prefers-reduced-motion: reduce)": {
+          animation: "none",
+        },
+      }}
+    >
+      <ProviderMark
+        manifest={manifest}
+        size={SIGNAL_THOUGHT_MARK_SIZE}
+        scaleWithFont={false}
+      />
+    </Box>
+  );
+}
 
 function WorkcellGlyph({ size = 16 }: { size?: number }): React.JSX.Element {
   return (
@@ -83,12 +128,17 @@ function VariantGlyph({
   manifest,
   current,
   header = false,
+  useProviderMark = false,
 }: {
   presentation: ThoughtPresentation;
   manifest?: ProviderUiManifest | undefined;
   current: boolean;
   header?: boolean;
+  useProviderMark?: boolean;
 }): React.JSX.Element {
+  if (useProviderMark && manifest) {
+    return <ProviderThoughtMark manifest={manifest} current={current} />;
+  }
   switch (presentation.variant) {
     case "timeline":
       return (
@@ -124,32 +174,8 @@ function VariantGlyph({
         />
       );
     case "signal":
-      return manifest
-        ? (
-          <Box
-            component="span"
-            sx={{
-              width: SIGNAL_THOUGHT_MARK_SIZE,
-              height: SIGNAL_THOUGHT_MARK_SIZE,
-              display: "inline-flex",
-              alignItems: "center",
-              justifyContent: "center",
-              opacity: current ? 1 : 0.78,
-              animation: current
-                ? `${thoughtPulse} 1.8s ease-in-out infinite`
-                : "none",
-              "@media (prefers-reduced-motion: reduce)": {
-                animation: "none",
-              },
-            }}
-          >
-            <ProviderMark
-              manifest={manifest}
-              size={SIGNAL_THOUGHT_MARK_SIZE}
-              scaleWithFont={false}
-            />
-          </Box>
-        )
+      return manifest && manifestHasIconMark(manifest)
+        ? <ProviderThoughtMark manifest={manifest} current={current} />
         : (
           <Box
             component="span"
@@ -239,19 +265,20 @@ export function ProviderThoughtSteps({
     ? manifest.host.transcript.thought
     : DEFAULT_THOUGHT_PRESENTATION;
   const visible = sections.filter((section) => section.trim() !== "");
-  const geometry = markerGeometry(presentation.variant);
+  const useProviderMark = Boolean(contained && manifest && manifestHasIconMark(manifest));
+  const geometry = useProviderMark ? markerGeometry("signal") : markerGeometry(presentation.variant);
   const visual = providerVisual(
     provider,
     theme.palette.mode,
     providerVersion,
     providerDigest,
   );
-  const accent = visual.primary;
-  const secondary = visual.secondary;
+  const accent = readableProviderMarkColor(visual.primary, theme);
+  const secondary = readableProviderMarkColor(visual.secondary, theme);
   const muted = theme.palette.text.secondary;
   const compact = presentation.density === "compact";
   const currentSurface = !contained && presentation.current_surface === "soft";
-  const signalHeader = presentation.variant === "signal";
+  const signalHeader = useProviderMark || presentation.variant === "signal";
   const dualAccent = presentation.variant === "workcell" ||
     presentation.variant === "signal";
 
@@ -289,7 +316,7 @@ export function ProviderThoughtSteps({
             }}
             aria-label={presentation.active_label}
           >
-            <VariantGlyph presentation={presentation} manifest={manifest} current header />
+            <VariantGlyph presentation={presentation} manifest={manifest} current header useProviderMark={useProviderMark} />
           <Typography
             aria-hidden
             variant="caption"
@@ -371,10 +398,10 @@ export function ProviderThoughtSteps({
                   height: desktopSize(geometry.size),
                   display: "grid",
                   placeItems: "center",
-                  color: current ? accent : presentation.variant === "signal" ? alpha(accent, 0.72) : "text.disabled",
+                  color: current ? accent : useProviderMark || presentation.variant === "signal" ? alpha(accent, 0.72) : "text.disabled",
                 }}
               >
-                <VariantGlyph presentation={presentation} manifest={manifest} current={current} />
+                <VariantGlyph presentation={presentation} manifest={manifest} current={current} useProviderMark={useProviderMark} />
               </Box>
               {hasNext && (
                 <Box

@@ -16,7 +16,7 @@ export function ToolStatusChip({ status }: { status: string }): React.JSX.Elemen
   // language as live managed calls and in-progress todos. Amber is reserved
   // for states that need attention (interrupted); next to red failures an
   // amber "Doing" read as an error.
-  const running = status === "in_progress";
+  const running = status === "in_progress" || status === "pending";
   return (
     <StatusChip
       color={toolColor(status)}
@@ -32,7 +32,7 @@ function toolColor(
 ): "default" | "primary" | "success" | "error" | "warning" {
   if (status === "completed") return "success";
   if (status === "failed") return "error";
-  if (status === "in_progress") return "primary";
+  if (status === "in_progress" || status === "pending") return "primary";
   if (status === "interrupted") return "warning";
   return "default";
 }

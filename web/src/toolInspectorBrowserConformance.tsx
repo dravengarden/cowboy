@@ -151,6 +151,11 @@ export async function verifyCollapsedShellPreviews(
         check(getComputedStyle(spinnerCircle).animationName !== "none", "mobile: running ToolCard spinner missing paint-only dash animation");
       }
       check(doingPaper.querySelector('[role="button"]')?.getAttribute("aria-label")?.includes("Doing"), `${surface}: running ToolCard lost accessible Doing label`);
+      const pendingPaper = scope.querySelector<HTMLElement>('[data-preview-case="pending"] [data-tool-status="pending"]')!;
+      check(pendingPaper, `${surface}: missing data-tool-status=pending`);
+      check(getComputedStyle(pendingPaper, "::after").animationName !== "none", `${surface}: pending ToolCard missing full-surface sheen animation`);
+      const pendingSpinner = pendingPaper.querySelector<HTMLElement>('[data-tool-status-slot] [data-tool-status-glyph="pending"]');
+      check(pendingSpinner?.querySelector(".MuiCircularProgress-svg"), `${surface}: pending ToolCard missing trailing loading spinner`);
       check(scope.querySelector('[data-preview-case="long"] [data-tool-status-slot] [data-tool-status-glyph="failed"]'), `${surface}: failed ToolCard missing trailing alert glyph`);
       check(scope.querySelector('[data-preview-case="heredoc"] [data-tool-status-slot] [data-tool-status-glyph="interrupted"]'), `${surface}: interrupted ToolCard missing trailing warning glyph`);
       const donePaper = scope.querySelector<HTMLElement>('[data-preview-case="short"] [data-tool-status="completed"]')!;

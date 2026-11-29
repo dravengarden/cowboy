@@ -49,12 +49,10 @@ export function toolBreathSx(running: boolean, theme: Theme) {
 }
 
 /** Leading kind-icon color for a collapsed transcript card.
- *  Always stays in the theme primary accent (even for error/interrupted) so
- *  the left column reads as one consistent action-kind spine while the card
+ *  Always stays in the theme primary accent (even for pending/error/interrupted)
+ *  so the left column reads as one consistent action-kind spine while the card
  *  tint and trailing status slot carry execution state. */
-export function toolCardIconColor(status: string, theme: Theme): string {
-  const dark = theme.palette.mode === "dark";
-  if (status === "pending") return alpha(theme.palette.primary.main, dark ? 0.62 : 0.56);
+export function toolCardIconColor(_status: string, theme: Theme): string {
   return theme.palette.primary.main;
 }
 
@@ -92,7 +90,7 @@ export function toolCardStatusSx(status: string, theme: Theme): Record<string, u
     },
   };
 
-  if (status === "in_progress") {
+  if (status === "in_progress" || status === "pending") {
     const accentLight = theme.palette.primary.light;
     const runningSurface = `color-mix(in srgb, ${fill} ${dark ? 86 : 88}%, ${accent})`;
     const runningShadow = cardShadow(
@@ -172,8 +170,7 @@ export function toolCardStatusSx(status: string, theme: Theme): Record<string, u
     };
   }
 
-  // Pending / unknown: quiet theme-tinted surface with no competing breath
-  // animation so pending -> in_progress transitions cleanly without stutter.
+  // Unknown status: quiet theme-tinted surface without active sweep.
   const base = `color-mix(in srgb, ${fill} ${dark ? 93 : 95}%, ${accent})`;
   return {
     ...baseMotion,

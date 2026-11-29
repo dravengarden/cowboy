@@ -101,6 +101,12 @@ export const ProviderRuntimeSurface = memo(function ProviderRuntimeSurface({
   );
 });
 
+function isMonochromeVectorAsset(asset: UiAsset): boolean {
+  return asset.content.kind === "vector_path" &&
+    asset.content.gradient === undefined &&
+    asset.content.fill === undefined;
+}
+
 export function ProviderMark({
   manifest,
   role = "icon",
@@ -129,9 +135,7 @@ export function ProviderMark({
     candidate.role === role
   );
   if (!asset) return null;
-  const markColor = monochromeColor === "accent" &&
-      asset.content.kind === "vector_path" &&
-      asset.content.gradient === undefined && asset.content.fill === undefined
+  const markColor = monochromeColor === "accent" && isMonochromeVectorAsset(asset)
     ? readableProviderMarkColor(manifest.display.accent, theme)
     : undefined;
   const graphic = (
@@ -833,6 +837,7 @@ function ProviderActivity({
                 asset={asset}
                 size={ACTIVITY_MARK_SIZE}
                 scaleWithFont={false}
+                {...(isMonochromeVectorAsset(asset) ? { sx: { color: primary } } : {})}
               />
             )}
           />

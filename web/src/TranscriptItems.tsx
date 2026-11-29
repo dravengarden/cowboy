@@ -834,7 +834,7 @@ export function ToolCard({
         </div>
         <ToolStatusSlot status={item.status} desktop={desktop} />
         {hasDetail && (
-          <ExpandMore sx={item.status === "in_progress" ? TOOL_CHEVRON_ACTIVE_SX : TOOL_CHEVRON_SX} />
+          <ExpandMore sx={running ? TOOL_CHEVRON_ACTIVE_SX : TOOL_CHEVRON_SX} />
         )}
       </Stack>
     </Paper>
