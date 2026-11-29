@@ -311,10 +311,10 @@ const RELATIVE_STYLE: React.CSSProperties = { position: "relative" };
 const FLEX_MIN_ZERO_STYLE: React.CSSProperties = { flex: 1, minWidth: 0 };
 const USER_BODY_CLAMPED_STYLE: React.CSSProperties = { maxHeight: USER_BUBBLE_COLLAPSE_PX, overflow: "hidden" };
 const USER_BODY_OPEN_STYLE: React.CSSProperties = { maxHeight: "none", overflow: "hidden" };
-const TOOL_HEADER_PLAIN_SX = { pl: 1.375, pr: 0.75, py: 0.875, cursor: "default" } as const;
-const TOOL_HEADER_DETAIL_SX = { pl: 1.375, pr: 0.75, py: 0.875, cursor: "pointer", "&:hover": { bgcolor: "action.hover" } } as const;
+const TOOL_HEADER_PLAIN_SX = { position: "relative", zIndex: 1, pl: 1.25, pr: 0.75, py: 0.875, cursor: "default" } as const;
+const TOOL_HEADER_DETAIL_SX = { position: "relative", zIndex: 1, pl: 1.25, pr: 0.75, py: 0.875, cursor: "pointer", "&:hover": { bgcolor: "action.hover" } } as const;
 const TOOL_HEADER_DESKTOP_SX = {
-  pl: 1.375, pr: 0.75, py: 0.875, cursor: "pointer", "&:hover": { bgcolor: "action.hover" }, outline: "none", "&:focus-visible": { bgcolor: "action.focus" },
+  position: "relative", zIndex: 1, pl: 1.25, pr: 0.75, py: 0.875, cursor: "pointer", "&:hover": { bgcolor: "action.hover" }, outline: "none", "&:focus-visible": { bgcolor: "action.focus" },
 } as const;
 const TOOL_TITLE_BASE_STYLE: React.CSSProperties = {
   flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: "inherit", lineHeight: 1.43,

@@ -132,18 +132,22 @@ export async function verifyCollapsedShellPreviews(
       check(previewPx < rootPx * 0.92 && previewPx > rootPx * 0.72, `${surface}: command preview did not scale relative to root font (${previewPx} vs ${rootPx})`);
       check(shortEl.getBoundingClientRect().height <= lineHeight + 2.5, `${surface}: short command grew beyond one line`);
 
-      // Collapsed ToolCard replaces Done/Doing pills with status rail, tint,
-      // and active sweep animation, reserving the text badge for Tool details.
+      // Collapsed ToolCard replaces Done/Doing pills with tonal card backgrounds
+      // and a full-surface active sheen, reserving the text badge for Tool details.
       check(scope.querySelectorAll(".MuiChip-root").length === 0, `${surface}: collapsed ToolCard should not spend row width on status pills`);
       const doingPaper = scope.querySelector<HTMLElement>('[data-preview-case="wrapped"] [data-tool-status="in_progress"]')!;
       check(doingPaper, `${surface}: missing data-tool-status=in_progress`);
-      check(getComputedStyle(doingPaper, "::after").animationName !== "none", `${surface}: running ToolCard missing bottom scan animation`);
+      const doingAfter = getComputedStyle(doingPaper, "::after");
+      check(doingAfter.animationName !== "none", `${surface}: running ToolCard missing full-surface sheen animation`);
+      check(Number.parseFloat(doingAfter.height) > 20, `${surface}: running sheen should span full card background, not a thin bar`);
       check(doingPaper.querySelector('[role="button"]')?.getAttribute("aria-label")?.includes("Doing"), `${surface}: running ToolCard lost accessible Doing label`);
       check(scope.querySelector('[data-preview-case="long"] [data-tool-status-glyph="failed"]'), `${surface}: failed ToolCard missing compact alert glyph`);
       check(scope.querySelector('[data-preview-case="heredoc"] [data-tool-status-glyph="interrupted"]'), `${surface}: interrupted ToolCard missing compact warning glyph`);
       check(!scope.querySelector('[data-preview-case="short"] [data-tool-status-glyph]'), `${surface}: completed ToolCard should stay free of alert glyphs`);
       const donePaper = scope.querySelector<HTMLElement>('[data-preview-case="short"] [data-tool-status="completed"]')!;
-      check(getComputedStyle(doingPaper).boxShadow !== getComputedStyle(donePaper).boxShadow, `${surface}: running and completed status rails are indistinguishable`);
+      check(!getComputedStyle(donePaper).boxShadow.includes("3px 0px 0px"), `${surface}: completed ToolCard should not draw a left accent bar`);
+      check(getComputedStyle(doingPaper).backgroundColor !== getComputedStyle(donePaper).backgroundColor, `${surface}: running and completed tinted backgrounds are indistinguishable`);
+      check(getComputedStyle(doingPaper).boxShadow !== getComputedStyle(donePaper).boxShadow, `${surface}: running and completed status hairlines are indistinguishable`);
 
       const longWrap = scope.querySelector<HTMLElement>('[data-preview-case="long"]')!;
       const longEl = longWrap.querySelector<HTMLElement>('[data-shell-preview="true"]')!;

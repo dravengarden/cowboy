@@ -40,8 +40,16 @@ test("only a running card animates, and statuses stay visually distinct", () => 
   const failed = toolCardStatusSx("failed", theme);
   const interrupted = toolCardStatusSx("interrupted", theme);
   assert("&::after" in doing);
+  assertEquals((doing["&::after"] as Record<string, unknown>)["inset"], 0);
   assertEquals("&::after" in pending, false);
   assertEquals("&::after" in done, false);
+  for (const style of [doing, pending, done, failed, interrupted]) {
+    assertEquals(String(style["boxShadow"]).includes("3px 0"), false);
+    assert(typeof style["bgcolor"] === "string" && String(style["bgcolor"]).includes("color-mix"));
+  }
+  assert(doing["bgcolor"] !== done["bgcolor"]);
+  assert(failed["bgcolor"] !== done["bgcolor"]);
+  assert(interrupted["bgcolor"] !== failed["bgcolor"]);
   assert(doing["boxShadow"] !== done["boxShadow"]);
   assert(failed["boxShadow"] !== done["boxShadow"]);
   assert(interrupted["boxShadow"] !== failed["boxShadow"]);
