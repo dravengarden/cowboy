@@ -251,3 +251,136 @@ async fn store_writer_coalesces_metadata_and_preserves_clear_ordering() {
         .expect("history after clear");
     assert!(events.is_empty());
 }
+
+#[tokio::test]
+async fn store_writer_flushes_metadata_before_turn_end_and_before_fork_setting() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("writer-order.sqlite3");
+    let url = format!("sqlite://{}?mode=rwc", db.display());
+    let store = Store::connect(&url, dir.path().join("artifacts"))
+        .await
+        .expect("connect sqlite");
+    store.migrate().await.expect("migrate");
+
+    let meta = cowboy::core::SessionMeta {
+        continued_from: None,
+        handoff_resumed: false,
+        forked_from: None,
+        trigger: None,
+        id: "sess-order".to_owned(),
+        provider: "antigravity".to_owned(),
+        provider_version: "0.2.47".to_owned(),
+        provider_generation_digest: "sha256:test".to_owned(),
+        provider_auth_generation: Some(1),
+        provider_account_id: crate::provider_account::ProviderAccountId::default(),
+        provider_behavior: None,
+        machine_id: "hawk".to_owned(),
+        workspace_id: None,
+        workspace_name: None,
+        workspace_source_path: None,
+        execution_binding: None,
+        cwd: "/tmp".to_owned(),
+        title: "order".to_owned(),
+        status: Status::Starting,
+        origin: cowboy::model::SessionOrigin::Web,
+        agent_session_id: None,
+        system: false,
+        paused: false,
+        closing: false,
+        context_used: 0,
+        context_size: 0,
+        usage: None,
+        attention: cowboy::model::SessionAttention::default(),
+        background_tasks: 0,
+        supports_current_turn: false,
+        wrap_up_steering: false,
+        provider_update: None,
+        provider_update_available: None,
+        resource_wait: None,
+        next_schedule_ms: None,
+        owner_user_id: None,
+        owner_username: None,
+        trashed_at_ms: None,
+    };
+
+    let mut reducer = EventReducer::default();
+    let ok = background_jobs::apply_store_batch(
+        &store,
+        &mut reducer,
+        vec![
+            StoreWrite::InsertSession(Box::new(meta)),
+            // Pre-TurnEnd ConfigOptions must commit before TurnEnd, while
+            // post-TurnEnd ConfigOptions must wait until TurnEnd commits.
+            StoreWrite::UpdateConfigOptions {
+                session_id: "sess-order".to_owned(),
+                options: serde_json::json!([{"id": "model", "currentValue": "model-a"}]),
+            },
+            StoreWrite::AppendEvent(Envelope {
+                session_id: "sess-order".to_owned(),
+                seq: 1,
+                event: Event::TurnEnd {
+                    stop_reason: "end_turn".to_owned(),
+                    usage: Some(crate::runtime_wire::TurnUsage {
+                        total_tokens: 120,
+                        input_tokens: 100,
+                        output_tokens: 20,
+                        cached_input_tokens: Some(40),
+                        uncached_input_tokens: Some(60),
+                        cache_write_tokens: None,
+                        reasoning_tokens: None,
+                    }),
+                },
+                cmid: None,
+            }),
+            StoreWrite::UpdateConfigOptions {
+                session_id: "sess-order".to_owned(),
+                options: serde_json::json!([{"id": "model", "currentValue": "model-b"}]),
+            },
+            StoreWrite::SetAgentSessionId {
+                session_id: "sess-order".to_owned(),
+                agent_session_id: Some("fork-native-1".to_owned()),
+            },
+            StoreWrite::PutSetting {
+                key: "session_fork:sess-order".to_owned(),
+                value: serde_json::json!({"state": "ready"}),
+            },
+        ],
+    )
+    .await;
+    assert!(ok, "ordered batch must succeed");
+
+    let loaded = store.load_all().await.expect("load sessions");
+    let row = loaded
+        .iter()
+        .find(|row| row.meta.id == "sess-order")
+        .expect("session persisted");
+    assert_eq!(row.meta.agent_session_id.as_deref(), Some("fork-native-1"));
+    assert_eq!(
+        row.config_options,
+        Some(serde_json::json!([{"id": "model", "currentValue": "model-b"}]))
+    );
+    let settings = store.load_settings().await.expect("load settings");
+    assert_eq!(
+        settings
+            .iter()
+            .find(|(key, _)| key == "session_fork:sess-order")
+            .map(|(_, value)| value),
+        Some(&serde_json::json!({"state": "ready"}))
+    );
+    let cache_metrics = store
+        .session_cache_metrics(
+            "sess-order",
+            None,
+            "antigravity",
+            crate::provider_account::ProviderAccountId::default().as_str(),
+            10,
+        )
+        .await
+        .expect("load session cache metrics");
+    assert_eq!(cache_metrics.recent_turns.len(), 1);
+    assert_eq!(
+        cache_metrics.recent_turns[0].model.as_deref(),
+        Some("model-a"),
+        "TurnEnd must project with pre-TurnEnd ConfigOptions, not post-TurnEnd ConfigOptions"
+    );
+}

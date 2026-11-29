@@ -18,7 +18,7 @@ use crate::remote_runtime::{RemoteRuntime, RuntimeHighwaters};
 /// for that machine.
 pub struct RuntimeRouter {
     runtimes: RwLock<HashMap<String, Arc<RemoteRuntime>>>,
-    highwaters: RwLock<HashMap<String, Arc<RuntimeHighwaters>>>,
+    highwaters: RwLock<HashMap<String, (String, Arc<RuntimeHighwaters>)>>,
 }
 
 impl RuntimeRouter {
@@ -31,18 +31,32 @@ impl RuntimeRouter {
     }
 
     /// Return the per-machine worker-event highwater table shared across
-    /// reconnects so unacknowledged replays do not duplicate events.
+    /// reconnects for the same verified Machine signing identity. Replacing
+    /// the Machine's enrollment key (e.g., after CLI `machine-revoke` and
+    /// re-enrollment) starts a fresh table.
     #[must_use]
-    pub fn highwaters_for(&self, machine_id: &str) -> Arc<RuntimeHighwaters> {
-        if let Some(existing) = self.highwaters.read().get(machine_id) {
+    pub fn highwaters_for(
+        &self,
+        machine_id: &str,
+        signing_identity: &str,
+    ) -> Arc<RuntimeHighwaters> {
+        if let Some((identity, existing)) = self.highwaters.read().get(machine_id)
+            && identity == signing_identity
+        {
             return Arc::clone(existing);
         }
         let mut table = self.highwaters.write();
-        Arc::clone(
-            table
-                .entry(machine_id.to_owned())
-                .or_insert_with(|| Arc::new(RuntimeHighwaters::new())),
-        )
+        if let Some((identity, existing)) = table.get(machine_id)
+            && identity == signing_identity
+        {
+            return Arc::clone(existing);
+        }
+        let fresh = Arc::new(RuntimeHighwaters::new());
+        table.insert(
+            machine_id.to_owned(),
+            (signing_identity.to_owned(), Arc::clone(&fresh)),
+        );
+        fresh
     }
 
     #[must_use]
@@ -208,24 +222,34 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn highwaters_survive_transient_disconnect_and_clear_on_revoke() {
+    async fn highwaters_survive_transient_disconnect_and_reset_on_revoke_or_reenroll() {
         let router = RuntimeRouter::new();
         let first = RemoteRuntime::for_test(Hub::new(), Vec::new());
-        let hw1 = router.highwaters_for("ovh");
+        let hw1 = router.highwaters_for("ovh", "pk-v1");
         hw1.advance(("sess-1".to_owned(), "epoch-1".to_owned()), 42);
         router.install("ovh".to_owned(), Arc::clone(&first));
 
         router.remove_if_current("ovh", &first);
-        let hw2 = router.highwaters_for("ovh");
+        let hw2 = router.highwaters_for("ovh", "pk-v1");
         assert!(Arc::ptr_eq(&hw1, &hw2));
         assert_eq!(
             hw2.get(&("sess-1".to_owned(), "epoch-1".to_owned())),
             Some(42)
         );
 
+        // CLI revoke + re-enrollment rotates the verified signing key; the new
+        // enrollment must not inherit the old enrollment's watermarks.
+        let hw_reenrolled = router.highwaters_for("ovh", "pk-v2");
+        assert!(!Arc::ptr_eq(&hw1, &hw_reenrolled));
+        assert_eq!(
+            hw_reenrolled.get(&("sess-1".to_owned(), "epoch-1".to_owned())),
+            None
+        );
+        hw_reenrolled.advance(("sess-2".to_owned(), "epoch-2".to_owned()), 7);
+
         router.remove("ovh");
-        let hw3 = router.highwaters_for("ovh");
-        assert!(!Arc::ptr_eq(&hw1, &hw3));
-        assert_eq!(hw3.get(&("sess-1".to_owned(), "epoch-1".to_owned())), None);
+        let hw3 = router.highwaters_for("ovh", "pk-v2");
+        assert!(!Arc::ptr_eq(&hw_reenrolled, &hw3));
+        assert_eq!(hw3.get(&("sess-2".to_owned(), "epoch-2".to_owned())), None);
     }
 }

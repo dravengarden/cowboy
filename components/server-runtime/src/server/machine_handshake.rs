@@ -7,6 +7,7 @@ use super::*;
 pub struct MachineHandshake {
     pub store: Store,
     pub hello: crate::machine_protocol::MachineHello,
+    pub signing_public_key: String,
     pub challenge_id: String,
     pub protocol: u16,
     pub connection_mode: &'static str,
@@ -27,14 +28,14 @@ pub async fn verified_machine_hello(
     socket: &mut WebSocket,
     store: &Store,
 ) -> Option<(crate::machine_protocol::MachineHello, String)> {
-    let (hello, challenge_id, _) = verified_machine_hello_with_presence(socket, store).await?;
+    let (hello, _, challenge_id, _) = verified_machine_hello_with_presence(socket, store).await?;
     Some((hello, challenge_id))
 }
 
 async fn verified_machine_hello_with_presence(
     socket: &mut WebSocket,
     store: &Store,
-) -> Option<(crate::machine_protocol::MachineHello, String, bool)> {
+) -> Option<(crate::machine_protocol::MachineHello, String, String, bool)> {
     let challenge_id = match random_machine_token() {
         Ok(value) => value,
         Err(error) => {
@@ -125,15 +126,16 @@ async fn verified_machine_hello_with_presence(
         crate::machine_protocol::challenge_proof_v1(&challenge_id, &nonce, expires_at_ms, &hello)
     };
     let signature = signature.to_owned();
+    let verify_key = public_key.clone();
     let verified = tokio::task::spawn_blocking(move || {
-        crate::machine_auth::verify(&public_key, &proof, &signature)
+        crate::machine_auth::verify(&verify_key, &proof, &signature)
     })
     .await;
     if !matches!(verified, Ok(Ok(true))) {
         tracing::warn!(machine = %hello.machine_id, "Machine challenge verification failed");
         return None;
     }
-    Some((hello, challenge_id, plugins_reported))
+    Some((hello, public_key, challenge_id, plugins_reported))
 }
 
 /// Per-Machine async mutex ordering durable `machine_connected` epoch writes
@@ -172,7 +174,7 @@ pub async fn machine_handshake(
         .await;
         return None;
     };
-    let (hello, challenge_id, plugins_reported) =
+    let (hello, signing_public_key, challenge_id, plugins_reported) =
         verified_machine_hello_with_presence(socket, &store).await?;
     if hello.max_protocol >= 3 {
         let Some(encryption_public_key) = hello.encryption_public_key.as_deref() else {
@@ -288,6 +290,7 @@ pub async fn machine_handshake(
     Some(MachineHandshake {
         store,
         hello,
+        signing_public_key,
         challenge_id,
         protocol,
         connection_mode,

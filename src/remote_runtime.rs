@@ -186,6 +186,10 @@ pub struct Shared {
     /// restores `Exited`; any worker snapshot replaces the projection.
     optimistic_revivals: Mutex<HashSet<String>>,
     highwaters: Mutex<Arc<RuntimeHighwaters>>,
+    /// Per-connection earliest unresolved `runtime_seq` per `(session_id, worker_epoch)`.
+    /// Withholds cumulative `Frame::Ack` and out-of-order projection past any
+    /// sequence whose admission or call-notice settlement was retryable/unresolved.
+    unresolved_highwater_floors: Mutex<HashMap<(String, String), u64>>,
     notify: mpsc::UnboundedSender<()>,
     command_counter: AtomicU64,
     turn_counter: AtomicU64,
@@ -325,6 +329,7 @@ impl RemoteRuntime {
                 reset_replacements: Mutex::new(HashMap::new()),
                 optimistic_revivals: Mutex::new(HashSet::new()),
                 highwaters: Mutex::new(Arc::new(RuntimeHighwaters::new())),
+                unresolved_highwater_floors: Mutex::new(HashMap::new()),
                 notify,
                 command_counter: AtomicU64::new(seed_counter()),
                 turn_counter: AtomicU64::new(seed_counter()),
@@ -418,6 +423,7 @@ impl RemoteRuntime {
                 reset_replacements: Mutex::new(HashMap::new()),
                 optimistic_revivals: Mutex::new(HashSet::new()),
                 highwaters: Mutex::new(Arc::new(RuntimeHighwaters::new())),
+                unresolved_highwater_floors: Mutex::new(HashMap::new()),
                 notify,
                 command_counter: AtomicU64::new(seed_counter()),
                 turn_counter: AtomicU64::new(seed_counter()),
@@ -971,7 +977,8 @@ impl RemoteRuntime {
         let admitted = native_admission::event(&self.shared, &worker.session_id, epoch, || {
             projected.store(true, Ordering::Release);
         })
-        .await;
+        .await
+            == native_admission::EventAdmission::Admitted;
         assert_eq!(admitted, projected.load(Ordering::Acquire));
         admitted
     }

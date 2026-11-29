@@ -165,6 +165,41 @@ fn project_admitted_worker_event(
     undelivered_ack
 }
 
+fn record_unresolved_floor(shared: &Shared, key: (String, String), runtime_seq: u64) {
+    shared
+        .unresolved_highwater_floors
+        .lock()
+        .entry(key)
+        .and_modify(|floor| *floor = (*floor).min(runtime_seq))
+        .or_insert(runtime_seq);
+}
+
+fn has_unresolved_floor_at_or_below(
+    shared: &Shared,
+    key: &(String, String),
+    runtime_seq: u64,
+) -> bool {
+    shared
+        .unresolved_highwater_floors
+        .lock()
+        .get(key)
+        .is_some_and(|floor| *floor <= runtime_seq)
+}
+
+fn advance_fenced_highwater(
+    shared: &Shared,
+    highwaters: &RuntimeHighwaters,
+    key: (String, String),
+    runtime_seq: u64,
+) -> bool {
+    let fenced = shared.projection_fence.lock();
+    if *fenced || shared.shutdown.load(Ordering::Acquire) {
+        return false;
+    }
+    highwaters.advance(key, runtime_seq);
+    true
+}
+
 pub(super) async fn handle_worker_event<W: AsyncWrite + Unpin + Send>(
     shared: &Shared,
     session_id: String,
@@ -182,6 +217,11 @@ pub(super) async fn handle_worker_event<W: AsyncWrite + Unpin + Send>(
     }
     let highwaters = std::sync::Arc::clone(&shared.highwaters.lock());
     let key = (session_id.clone(), worker_epoch.clone());
+    // Never project out of order or emit a cumulative ACK past an earlier
+    // unresolved sequence on this connection.
+    if has_unresolved_floor_at_or_below(shared, &key, runtime_seq) {
+        return Ok(());
+    }
     let previous = highwaters.get(&key);
     // After a Cowboy restart the worker has already discarded every
     // ACKed prefix, so the first replayed sequence may be greater than
@@ -201,7 +241,7 @@ pub(super) async fn handle_worker_event<W: AsyncWrite + Unpin + Send>(
         let mut already_seen = false;
         let mut advanced_in_fence = false;
         snapshot::observe_crashed_event(shared, &key, runtime_seq, &event);
-        let admitted = native_admission::event(shared, &session_id, &worker_epoch, || {
+        let admission = native_admission::event(shared, &session_id, &worker_epoch, || {
             // Re-check inside `projection_fence` in case a superseded runtime
             // advanced the shared per-machine highwater right before
             // `disconnect()` released this replacement runtime.
@@ -220,29 +260,48 @@ pub(super) async fn handle_worker_event<W: AsyncWrite + Unpin + Send>(
             }
         })
         .await;
-        if !admitted && shared.shutdown.load(Ordering::Acquire) {
-            // Disconnected before projecting this event: do not settle,
-            // advance shared highwaters, or ACK so the replacement connection
-            // replays and projects it once.
-            return Ok(());
-        }
-        if !already_seen {
-            notice_recovery::settle_event_undelivered(
-                shared,
-                &key,
-                runtime_seq,
-                &event,
-                admitted,
-                undelivered_ack,
-            )
-            .await?;
-            if !advanced_in_fence {
-                highwaters.advance(key, runtime_seq);
+        match admission {
+            native_admission::EventAdmission::Disconnected => return Ok(()),
+            native_admission::EventAdmission::Retryable => {
+                // Transient admission failure or unadmitted snapshot: withhold
+                // watermark advancement and cumulative ACK so a reconnect can
+                // replay and project this sequence once admission succeeds.
+                record_unresolved_floor(shared, key, runtime_seq);
+                return Ok(());
+            }
+            native_admission::EventAdmission::Admitted
+            | native_admission::EventAdmission::DefinitiveDiscard => {
+                let admitted = admission == native_admission::EventAdmission::Admitted;
+                if !already_seen {
+                    let settlement = notice_recovery::settle_event_undelivered(
+                        shared,
+                        &key,
+                        runtime_seq,
+                        &event,
+                        admitted,
+                        undelivered_ack,
+                    )
+                    .await?;
+                    if settlement == notice_recovery::NoticeSettlement::Unresolved {
+                        record_unresolved_floor(shared, key, runtime_seq);
+                        return Ok(());
+                    }
+                    if !advanced_in_fence
+                        && !advance_fenced_highwater(shared, &highwaters, key.clone(), runtime_seq)
+                    {
+                        return Ok(());
+                    }
+                }
             }
         }
         if shared.shutdown.load(Ordering::Acquire) {
             return Ok(());
         }
+    }
+    if shared.shutdown.load(Ordering::Acquire)
+        || has_unresolved_floor_at_or_below(shared, &key, runtime_seq)
+    {
+        return Ok(());
     }
     write_broker_frame(
         writer,
@@ -429,5 +488,113 @@ mod tests {
             .filter(|env| matches!(env.event, Event::TurnEnd { .. }))
             .count();
         assert_eq!(turn_ends, 1);
+    }
+
+    #[tokio::test]
+    async fn retryable_admission_withholds_watermark_and_cumulative_ack() {
+        let hub = Hub::new();
+        let binding = crate::execution_environment::ExecutionBinding::from_record(
+            serde_json::to_value(crate::execution_environment::ManagedChildV1 {
+                schema: 1,
+                phase: "managed_child".into(),
+                session_id: "sess-named-retry".into(),
+                parent_session_id: "parent".into(),
+                machine_id: "hawk".into(),
+                workspace_id: "cowboy".into(),
+                cwd: "/tmp".into(),
+                profile: cowboy_provider_sdk::ManagedRuntimeProfile::ReadOnlyV1,
+            })
+            .unwrap(),
+        );
+        hub.create_session(crate::core::SessionRegistration {
+            id: "sess-named-retry".to_owned(),
+            provider: "codex".to_owned(),
+            provider_account_id: crate::provider_account::ProviderAccountId::default(),
+            provider_version: "3.4.0".to_owned(),
+            provider_generation_digest: "generation".to_owned(),
+            provider_auth_generation: None,
+            provider_behavior: None,
+            machine_id: "hawk".to_owned(),
+            workspace_id: None,
+            workspace_name: None,
+            workspace_source_path: None,
+            execution_binding: Some(binding.clone()),
+            cwd: "/tmp".to_owned(),
+            title: "named retry".to_owned(),
+            origin: crate::model::SessionOrigin::Web,
+            system: false,
+            owner_user_id: None,
+            owner_username: None,
+        });
+        let shared_highwaters = Arc::new(RuntimeHighwaters::new());
+
+        // First runtime has NO admitted worker snapshot yet.
+        let first = RemoteRuntime::for_test(hub.clone(), Vec::new());
+        first.attach_highwaters(Arc::clone(&shared_highwaters));
+        let make_turn = |seq: u64| Frame::WorkerEvent {
+            session_id: "sess-named-retry".to_owned(),
+            worker_epoch: "epoch-1".to_owned(),
+            runtime_seq: seq,
+            event: RuntimeEvent::TurnEnded {
+                turn_id: format!("turn-{seq}"),
+                stop_reason: "end_turn".to_owned(),
+                usage: None,
+            },
+            diagnostics: Vec::new(),
+        };
+        let (seq1, seq2) = (make_turn(1), make_turn(2));
+        let mut written = Vec::new();
+        handle_frame(&first.shared, seq1.clone(), &mut written)
+            .await
+            .unwrap();
+        assert!(written.is_empty(), "retryable seq 1 must not be ACKed");
+        assert_eq!(
+            shared_highwaters.get(&("sess-named-retry".to_owned(), "epoch-1".to_owned())),
+            None,
+            "retryable seq 1 must not advance shared highwater"
+        );
+        // Even if seq 2 arrives on the same connection, cumulative ACK is withheld.
+        handle_frame(&first.shared, seq2.clone(), &mut written)
+            .await
+            .unwrap();
+        assert!(
+            written.is_empty(),
+            "must withhold cumulative ACK past unresolved seq 1"
+        );
+        assert_eq!(
+            shared_highwaters.get(&("sess-named-retry".to_owned(), "epoch-1".to_owned())),
+            None
+        );
+
+        // Replacement connection admits the matching worker snapshot and replays seq 1..2.
+        first.disconnect();
+        let mut snap = super::super::tests::snapshot("sess-named-retry");
+        snap.last_runtime_seq = 0;
+        let launch = snap.launch.as_mut().unwrap();
+        launch.provider_version = "3.4.0".to_owned();
+        launch.provider_generation_digest = "generation".to_owned();
+        launch.execution_binding = Some(binding);
+        let second = RemoteRuntime::for_test(hub.clone(), vec![snap]);
+        second.attach_highwaters(Arc::clone(&shared_highwaters));
+        let mut second_written = Vec::new();
+        handle_frame(&second.shared, seq1, &mut second_written)
+            .await
+            .unwrap();
+        handle_frame(&second.shared, seq2, &mut second_written)
+            .await
+            .unwrap();
+        assert!(!second_written.is_empty());
+        assert_eq!(
+            shared_highwaters.get(&("sess-named-retry".to_owned(), "epoch-1".to_owned())),
+            Some(2)
+        );
+        let turn_ends = hub
+            .history_page("sess-named-retry", u64::MAX)
+            .unwrap()
+            .0
+            .into_iter()
+            .filter(|env| matches!(env.event, Event::TurnEnd { .. }))
+            .count();
+        assert_eq!(turn_ends, 2);
     }
 }

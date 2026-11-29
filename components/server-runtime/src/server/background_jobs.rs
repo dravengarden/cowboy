@@ -411,6 +411,18 @@ async fn apply_non_event_write(
     write: &StoreWrite,
     acks: Option<&crate::core::StoreAckSink>,
 ) -> bool {
+    if let StoreWrite::SetAgentSessionId {
+        session_id,
+        agent_session_id: Some(id),
+    } = write
+        && id.contains('\0')
+    {
+        tracing::warn!(
+            session = %session_id,
+            "discarding malformed SetAgentSessionId containing NUL byte"
+        );
+        return true;
+    }
     if let StoreWrite::UpdatePending {
         session_id,
         queue,

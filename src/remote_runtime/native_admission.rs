@@ -15,18 +15,32 @@ enum Binding {
     Vault,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum EventAdmission {
+    Admitted,
+    Disconnected,
+    Retryable,
+    DefinitiveDiscard,
+}
+
+fn is_transient_store_error(error: &anyhow::Error) -> bool {
+    error
+        .chain()
+        .any(<dyn std::error::Error + 'static>::is::<sqlx::Error>)
+}
+
 async fn binding(
     store: &crate::store::Store,
     owner: &str,
     meta: &crate::model::SessionMeta,
-) -> Option<Binding> {
+) -> Result<Binding> {
     match store
         .native_login_for_registered_session(owner, &meta.id)
         .await
     {
-        Ok(Some((operation, completion))) => Some(Binding::Native(operation, Box::new(completion))),
-        Ok(None) => Some(Binding::Vault),
-        Err(_) => None,
+        Ok(Some((operation, completion))) => Ok(Binding::Native(operation, Box::new(completion))),
+        Ok(None) => Ok(Binding::Vault),
+        Err(error) => Err(error),
     }
 }
 
@@ -127,7 +141,7 @@ pub(super) async fn event(
     session_id: &str,
     worker_epoch: &str,
     project: impl FnOnce() + Send,
-) -> bool {
+) -> EventAdmission {
     let worker = shared.workers.lock().get(session_id).cloned();
     let named = shared
         .hub
@@ -144,7 +158,7 @@ pub(super) async fn event(
     if !named {
         let fenced = shared.projection_fence.lock();
         if *fenced || shared.shutdown.load(Ordering::Acquire) {
-            return false;
+            return EventAdmission::Disconnected;
         }
         if execution_bound {
             // Finding 5: an execution-bound default-account session must only
@@ -152,41 +166,57 @@ pub(super) async fn event(
             // so a rejected mismatched worker cannot persist native IDs or turn
             // state onto the session.
             let Some(current) = shared.workers.lock().get(session_id).cloned() else {
-                return false;
+                // Worker snapshot has not been admitted yet; keep replayable.
+                return EventAdmission::Retryable;
             };
             if current.worker_epoch != worker_epoch
                 || !shared.hub.matches_runtime_snapshot_binding(&current)
             {
-                return false;
+                return EventAdmission::DefinitiveDiscard;
             }
         }
         project();
-        return true;
+        return EventAdmission::Admitted;
+    }
+    if *shared.projection_fence.lock() || shared.shutdown.load(Ordering::Acquire) {
+        return EventAdmission::Disconnected;
     }
     let Some(worker) = worker else {
-        return false;
+        // Named worker snapshot has not been admitted yet (or its admission
+        // failed transiently); keep this sequence replayable.
+        return EventAdmission::Retryable;
     };
     if worker.worker_epoch != worker_epoch {
-        return false;
+        return EventAdmission::DefinitiveDiscard;
     }
     let projected = AtomicBool::new(false);
-    snapshot(shared, &worker, || {
+    let missing_worker = AtomicBool::new(false);
+    let outcome = snapshot_admission(shared, &worker, || {
         // Recheck after the asynchronous DB admission. Do not hold the cache
         // mutex across projection: projection itself updates that cache.
-        if shared
-            .workers
-            .lock()
-            .get(session_id)
-            .is_some_and(|current| {
-                current.worker_epoch == worker_epoch && current.launch == worker.launch
-            })
-        {
-            project();
-            projected.store(true, Ordering::Release);
+        match shared.workers.lock().get(session_id) {
+            Some(current)
+                if current.worker_epoch == worker_epoch && current.launch == worker.launch =>
+            {
+                project();
+                projected.store(true, Ordering::Release);
+            }
+            None => {
+                missing_worker.store(true, Ordering::Release);
+            }
+            Some(_) => {}
         }
     })
     .await;
-    projected.load(Ordering::Acquire)
+    if projected.load(Ordering::Acquire) {
+        EventAdmission::Admitted
+    } else if missing_worker.load(Ordering::Acquire) {
+        EventAdmission::Retryable
+    } else if outcome == EventAdmission::Admitted {
+        EventAdmission::DefinitiveDiscard
+    } else {
+        outcome
+    }
 }
 
 /// Project a snapshot only while its current native binding is admitted.
@@ -196,6 +226,51 @@ pub(super) async fn snapshot(
     worker: &WorkerSnapshot,
     project: impl FnOnce() + Send,
 ) -> bool {
+    snapshot_admission(shared, worker, project).await == EventAdmission::Admitted
+}
+
+async fn admit_portable_snapshot(
+    shared: &Shared,
+    store: &crate::store::Store,
+    owner: &str,
+    machine: &str,
+    meta: &crate::model::SessionMeta,
+    launch: &StartSession,
+    project: impl FnOnce() + Send,
+) -> EventAdmission {
+    let disconnected = AtomicBool::new(false);
+    match with_portable(shared, store, owner, meta, || async {
+        let fenced = shared.projection_fence.lock();
+        if *fenced || shared.shutdown.load(Ordering::Acquire) {
+            disconnected.store(true, Ordering::Release);
+            anyhow::bail!("runtime_disconnected");
+        }
+        anyhow::ensure!(
+            shared.hub.session_info(&meta.id).is_some_and(|info| {
+                !info.meta.closing
+                    && info.meta.owner_user_id == meta.owner_user_id
+                    && info.meta.machine_id == machine
+                    && matches(&info.meta, launch)
+            }),
+            "portable_session_binding_changed"
+        );
+        project();
+        Ok(())
+    })
+    .await
+    {
+        Ok(()) => EventAdmission::Admitted,
+        Err(_) if disconnected.load(Ordering::Acquire) => EventAdmission::Disconnected,
+        Err(error) if is_transient_store_error(&error) => EventAdmission::Retryable,
+        Err(_) => EventAdmission::DefinitiveDiscard,
+    }
+}
+
+async fn snapshot_admission(
+    shared: &Shared,
+    worker: &WorkerSnapshot,
+    project: impl FnOnce() + Send,
+) -> EventAdmission {
     let meta = shared
         .hub
         .session_info(&worker.session_id)
@@ -210,49 +285,41 @@ pub(super) async fn snapshot(
     if !named {
         let fenced = shared.projection_fence.lock();
         if *fenced || shared.shutdown.load(Ordering::Acquire) {
-            return false;
+            return EventAdmission::Disconnected;
         }
         project();
-        return true;
+        return EventAdmission::Admitted;
     }
     let (Some(meta), Some(launch)) = (meta, worker.launch.as_ref()) else {
-        return false;
+        return EventAdmission::DefinitiveDiscard;
     };
     if !matches(&meta, launch) || meta.provider_account_id.is_default() {
         warn_declined_launch(&meta, worker);
-        return false;
+        return EventAdmission::DefinitiveDiscard;
     }
     let Some(owner) = meta.owner_user_id.as_deref() else {
-        return false;
+        return EventAdmission::DefinitiveDiscard;
     };
     let Some((machine, store)) = shared.native_store.lock().clone() else {
-        return false;
+        return EventAdmission::DefinitiveDiscard;
     };
     if meta.machine_id != machine {
-        return false;
+        return EventAdmission::DefinitiveDiscard;
     }
-    let Some(selection) = binding(&store, owner, &meta).await else {
-        return false;
+    let selection = match binding(&store, owner, &meta).await {
+        Ok(selection) => selection,
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                session = %meta.id,
+                "transient error loading native session binding; withholding admission"
+            );
+            return EventAdmission::Retryable;
+        }
     };
     let Binding::Native(operation, completion) = selection else {
-        return with_portable(shared, &store, owner, &meta, || async {
-            let fenced = shared.projection_fence.lock();
-            anyhow::ensure!(
-                !*fenced
-                    && !shared.shutdown.load(Ordering::Acquire)
-                    && shared.hub.session_info(&meta.id).is_some_and(|info| {
-                        !info.meta.closing
-                            && info.meta.owner_user_id == meta.owner_user_id
-                            && info.meta.machine_id == machine
-                            && matches(&info.meta, launch)
-                    }),
-                "portable_session_binding_changed"
-            );
-            project();
-            Ok(())
-        })
-        .await
-        .is_ok();
+        return admit_portable_snapshot(shared, &store, owner, &machine, &meta, launch, project)
+            .await;
     };
     let profile = &completion.profile;
     if !shared.auth_recipient_key.as_ref().is_some_and(|key| {
@@ -262,15 +329,16 @@ pub(super) async fn snapshot(
         // the Machine re-verifies the authentication contract at launch.
         || meta.provider_auth_generation != Some(profile.generation)
     {
-        return false;
+        return EventAdmission::DefinitiveDiscard;
     }
-    store
+    let disconnected = AtomicBool::new(false);
+    match store
         .with_native_session_release_binding(owner, &operation, &completion, &meta, || async {
             let fenced = shared.projection_fence.lock();
-            anyhow::ensure!(
-                !*fenced && !shared.shutdown.load(Ordering::Acquire),
-                "runtime_disconnected"
-            );
+            if *fenced || shared.shutdown.load(Ordering::Acquire) {
+                disconnected.store(true, Ordering::Release);
+                anyhow::bail!("runtime_disconnected");
+            }
             let current = shared
                 .hub
                 .session_info(&meta.id)
@@ -287,7 +355,12 @@ pub(super) async fn snapshot(
             Ok(())
         })
         .await
-        .is_ok()
+    {
+        Ok(()) => EventAdmission::Admitted,
+        Err(_) if disconnected.load(Ordering::Acquire) => EventAdmission::Disconnected,
+        Err(error) if is_transient_store_error(&error) => EventAdmission::Retryable,
+        Err(_) => EventAdmission::DefinitiveDiscard,
+    }
 }
 
 /// The last worker epoch whose mismatched launch was reported, per session.
@@ -525,7 +598,7 @@ pub(super) async fn send<W: tokio::io::AsyncWrite + Unpin + Send>(
     if meta.machine_id != machine || meta.provider_account_id.is_default() {
         return Ok(SendOutcome::Denied);
     }
-    let Some(selection) = binding(&store, owner, &meta).await else {
+    let Ok(selection) = binding(&store, owner, &meta).await else {
         return Ok(SendOutcome::Denied);
     };
     let Binding::Native(operation, completion) = selection else {
@@ -798,7 +871,7 @@ mod tests {
             let session = meta(provider, &id, 1);
             assert!(matches!(
                 binding(&store, OWNER, &session).await,
-                Some(Binding::Vault)
+                Ok(Binding::Vault)
             ));
             persist(&store, &session).await.unwrap();
             assert!(portable_admitted(shared, &store, OWNER, &session).await);
@@ -815,7 +888,7 @@ mod tests {
         let subscription = meta("claude-code", &id, 1);
         assert!(matches!(
             binding(&store, OWNER, &subscription).await,
-            Some(Binding::Vault)
+            Ok(Binding::Vault)
         ));
         assert!(!portable_admitted(shared, &store, OWNER, &subscription).await);
         // A newer key keeps older sessions admitted, like the Service account.

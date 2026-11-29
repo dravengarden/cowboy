@@ -878,18 +878,10 @@ pub async fn handle_machine_ws(
     caps: MachineUpgradeCaps,
 ) {
     let (post_edit_token, post_edit_workspace) = (caps.post_edit_token, caps.post_edit_workspace);
-    let Some(MachineHandshake {
-        store,
-        hello,
-        challenge_id,
-        protocol,
-        connection_mode,
-        plugins_reported,
-    }) = machine_handshake(&mut socket, &state).await
-    else {
+    let Some(handshake) = machine_handshake(&mut socket, &state).await else {
         return;
     };
-    tracing::info!(machine = %hello.machine_id, chunked, compressed, paced, stream, "Machine connected");
+    tracing::info!(machine = %handshake.hello.machine_id, chunked, compressed, paced, stream, "Machine connected");
     // Keep WebSocket writes out of the Machine read loop. A runtime replay or
     // command response may fill the socket while the Machine is still sending
     // heartbeats; the read side must continue to make progress independently.
@@ -908,13 +900,13 @@ pub async fn handle_machine_ws(
     // explicit permission as well, so an enrolled remote Machine cannot name
     // Controller-host paths and have them read back.
     let colocated = colocated_execution_permitted(
-        connection_mode == "local",
-        &hello.machine_id,
+        handshake.connection_mode == "local",
+        &handshake.hello.machine_id,
         &state.colocated_machines,
     );
-    if connection_mode == "local" && !colocated {
+    if handshake.connection_mode == "local" && !colocated {
         tracing::warn!(
-            machine = %hello.machine_id,
+            machine = %handshake.hello.machine_id,
             "Machine declared local mode without colocation permission; \
              its reads will execute on the Machine"
         );
@@ -922,7 +914,7 @@ pub async fn handle_machine_ws(
     let (runtime_core, runtime_tunnel) = match UnixStream::pair() {
         Ok(pair) => pair,
         Err(error) => {
-            tracing::error!(%error, machine = %hello.machine_id, "creating Machine runtime tunnel");
+            tracing::error!(%error, machine = %handshake.hello.machine_id, "creating Machine runtime tunnel");
             return;
         }
     };
@@ -940,11 +932,8 @@ pub async fn handle_machine_ws(
     ));
     let Some((connection, connected_runtime)) = register_current_machine_connection(
         &state,
-        &store,
-        &hello,
-        &challenge_id,
+        &handshake,
         colocated,
-        protocol,
         (caps.hibernation_epoch, caps.managed_resume),
         machine_command_tx,
         runtime_core,
@@ -956,6 +945,13 @@ pub async fn handle_machine_ws(
         runtime_writer.abort();
         return;
     };
+    let MachineHandshake {
+        store,
+        hello,
+        challenge_id,
+        plugins_reported,
+        ..
+    } = handshake;
     let mut socket_writer = tokio::spawn(write_machine_messages_with_hints_until_retired(
         socket_sink,
         machine_write_rx,
@@ -1282,22 +1278,20 @@ fn spawn_machine_reconnect_sync(
 /// this Machine and atomically install both `machine_control` and
 /// `runtime_router` under the per-Machine registration lock so a delayed
 /// handshake can never supersede a newer connection.
-#[allow(clippy::too_many_arguments)]
 async fn register_current_machine_connection(
     state: &Arc<AppState>,
-    store: &crate::store::Store,
-    hello: &crate::machine_protocol::MachineHello,
-    challenge_id: &str,
+    handshake: &MachineHandshake,
     colocated: bool,
-    protocol: u16,
     (hibernation_epoch, managed_resume): (bool, bool),
     machine_command_tx: mpsc::UnboundedSender<crate::machine_protocol::MachineCommand>,
     runtime_core: UnixStream,
     hint_ws_tx: mpsc::Sender<String>,
 ) -> Option<(crate::machine_control::ConnectionToken, Arc<RemoteRuntime>)> {
+    let hello = &handshake.hello;
     let _reg_guard = super::machine_handshake::machine_registration_lock(&hello.machine_id).await;
-    if !store
-        .machine_connection_is_current(&hello.machine_id, challenge_id)
+    if !handshake
+        .store
+        .machine_connection_is_current(&hello.machine_id, &handshake.challenge_id)
         .await
         .unwrap_or(false)
     {
@@ -1309,9 +1303,9 @@ async fn register_current_machine_connection(
     }
     let connection = state.machine_control.install(
         hello.machine_id.clone(),
-        challenge_id.to_owned(),
+        handshake.challenge_id.clone(),
         colocated,
-        protocol,
+        handshake.protocol,
         machine_command_tx,
     );
     if hibernation_epoch {
@@ -1327,8 +1321,9 @@ async fn register_current_machine_connection(
     let Some(runtime) = install_machine_runtime(
         state,
         hello,
+        &handshake.signing_public_key,
         &connection,
-        protocol,
+        handshake.protocol,
         hibernation_epoch,
         runtime_core,
         hint_ws_tx,
@@ -1343,9 +1338,11 @@ async fn register_current_machine_connection(
 /// Installs the Machine's RemoteRuntime in the router if `connection` is still
 /// current, and finishes its broker handshake over the runtime tunnel in the
 /// background. Returns `None` if a newer connection already superseded this one.
+#[allow(clippy::too_many_arguments)]
 fn install_machine_runtime(
     state: &Arc<AppState>,
     hello: &crate::machine_protocol::MachineHello,
+    signing_public_key: &str,
     connection: &crate::machine_control::ConnectionToken,
     protocol: u16,
     hibernation_epoch: bool,
@@ -1383,7 +1380,7 @@ fn install_machine_runtime(
         hello.encryption_public_key.clone(),
     );
     runtime.attach_connection(connection.clone());
-    runtime.attach_highwaters(router.highwaters_for(&machine_id));
+    runtime.attach_highwaters(router.highwaters_for(&machine_id, signing_public_key));
     runtime.set_hibernation_epoch_supported(hibernation_epoch);
     runtime.attach_telemetry(machine_id.clone(), runtime_telemetry);
     runtime.attach_service_config(state.service_config.clone());

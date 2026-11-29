@@ -288,6 +288,12 @@ pub(super) fn handle_rejected_ack(
 /// worker event (`admitted == true`) or from an earlier worker epoch whose
 /// snapshot was already replaced (`admitted == false`, requiring durable
 /// `dispatch_worker_epoch` proof).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum NoticeSettlement {
+    Settled,
+    Unresolved,
+}
+
 pub(super) async fn settle_event_undelivered(
     shared: &Shared,
     key: &(String, String),
@@ -295,7 +301,7 @@ pub(super) async fn settle_event_undelivered(
     event: &RuntimeEvent,
     admitted: bool,
     pending: Option<PendingUndeliveredNotice>,
-) -> Result<()> {
+) -> Result<NoticeSettlement> {
     let pending = if admitted {
         pending
     } else {
@@ -662,9 +668,9 @@ fn match_undelivered_claim(
 pub(super) async fn settle_undelivered_notice(
     shared: &Shared,
     pending: Option<PendingUndeliveredNotice>,
-) -> Result<()> {
+) -> Result<NoticeSettlement> {
     let Some(pending) = pending else {
-        return Ok(());
+        return Ok(NoticeSettlement::Settled);
     };
     let _commit_guard = shared.hub.pending_commit_lock(&pending.session_id).await;
     let receipt_key = format!("worker:{}:{}", pending.worker_epoch, pending.runtime_seq);
@@ -672,7 +678,7 @@ pub(super) async fn settle_undelivered_notice(
         .hub
         .is_undelivered_key_seen(&pending.session_id, &pending.cmid, &receipt_key)
     {
-        return Ok(());
+        return Ok(NoticeSettlement::Settled);
     }
     let store = shared
         .native_store
@@ -686,10 +692,10 @@ pub(super) async fn settle_undelivered_notice(
                 .call_notice_by_parent_completion_id(&pending.session_id, &pending.cmid)
                 .await?
             else {
-                return Ok(());
+                return Ok(NoticeSettlement::Settled);
             };
             if delivery.last_undelivered_key.as_deref() == Some(receipt_key.as_str()) {
-                return reconcile_already_committed_undelivered(
+                reconcile_already_committed_undelivered(
                     shared,
                     store,
                     &pending,
@@ -697,7 +703,8 @@ pub(super) async fn settle_undelivered_notice(
                     &receipt_key,
                     legacy_unknown_cmd,
                 )
-                .await;
+                .await?;
+                return Ok(NoticeSettlement::Settled);
             }
             let Some((expected_cmd, require_epoch_match)) =
                 match_undelivered_claim(shared, &pending, &delivery, legacy_unknown_cmd)
@@ -708,18 +715,34 @@ pub(super) async fn settle_undelivered_notice(
                         &pending.cmid,
                         &receipt_key,
                     );
+                    return Ok(NoticeSettlement::Settled);
                 }
-                return Ok(());
+                let reopenable = delivery.state == NoticeDeliveryState::Enqueued
+                    || (delivery.state == NoticeDeliveryState::Unknown
+                        && delivery.reason.as_deref() == Some("dispatch_unconfirmed"));
+                let cmd_matches = legacy_unknown_cmd
+                    || delivery.dispatch_command_id.as_deref() == Some(pending.command_id.as_str());
+                if reopenable
+                    && delivery.dispatch_started_at_ms.is_some()
+                    && delivery.dispatch_worker_epoch.is_none()
+                    && cmd_matches
+                {
+                    // Unadmitted event cannot prove epoch ownership without
+                    // a persisted `dispatch_worker_epoch`; withhold highwater
+                    // advancement and ACK so it is not permanently consumed.
+                    return Ok(NoticeSettlement::Unresolved);
+                }
+                return Ok(NoticeSettlement::Settled);
             };
             let Some((text, content)) =
                 canonical_notice_payload(store, &pending.session_id, &pending.cmid).await?
             else {
-                return Ok(());
+                return Ok(NoticeSettlement::Settled);
             };
             (text, content, expected_cmd, require_epoch_match)
         } else {
             if !pending.admitted {
-                return Ok(());
+                return Ok(NoticeSettlement::Settled);
             }
             (
                 pending.text,
@@ -744,7 +767,7 @@ pub(super) async fn settle_undelivered_notice(
             shared
                 .hub
                 .broadcast_error(Some(pending.session_id), pending.error);
-            Ok(())
+            Ok(NoticeSettlement::Settled)
         }
         UndeliveredRequeue::Rejected(reason) => anyhow::bail!(
             "undelivered notice requeue rejected for {}: {reason}",
@@ -756,7 +779,7 @@ pub(super) async fn settle_undelivered_notice(
                 shared
                     .hub
                     .broadcast_error(Some(pending.session_id), pending.error);
-                Ok(())
+                Ok(NoticeSettlement::Settled)
             }
             Ok(Ok(false)) => {
                 // SQL rejected as duplicate or already-settled/reclaimed without
@@ -764,7 +787,7 @@ pub(super) async fn settle_undelivered_notice(
                 shared
                     .hub
                     .abort_undelivered_notice_requeue(&mut preview, true);
-                Ok(())
+                Ok(NoticeSettlement::Settled)
             }
             Ok(Err(error)) => {
                 shared

@@ -226,7 +226,9 @@ macro_rules! upsert_folders_by_owner_tx {
 
 macro_rules! update_pins_tx {
     ($tx:expr, $pins:expr, $now:expr, postgres) => {{
-        for (session_id, folder_id) in $pins {
+        let mut sorted_pins: Vec<_> = $pins.iter().collect();
+        sorted_pins.sort_by(|left, right| left.0.cmp(&right.0));
+        for (session_id, folder_id) in sorted_pins {
             sqlx::query("UPDATE sessions SET folder_id = $1, updated_at = now() WHERE id = $2")
                 .bind(folder_id.as_deref())
                 .bind(session_id)
@@ -235,7 +237,9 @@ macro_rules! update_pins_tx {
         }
     }};
     ($tx:expr, $pins:expr, $now:expr, sqlite) => {{
-        for (session_id, folder_id) in $pins {
+        let mut sorted_pins: Vec<_> = $pins.iter().collect();
+        sorted_pins.sort_by(|left, right| left.0.cmp(&right.0));
+        for (session_id, folder_id) in sorted_pins {
             sqlx::query("UPDATE sessions SET folder_id = ?1, updated_at_ms = ?2 WHERE id = ?3")
                 .bind(folder_id.as_deref())
                 .bind($now)

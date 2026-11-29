@@ -6146,17 +6146,22 @@ impl PostgresStorage {
     /// # Errors
     /// If the transaction or an UPDATE fails.
     pub async fn update_session_order(&self, order: &[String]) -> Result<()> {
+        let mut ordered: Vec<(i64, &str)> = order
+            .iter()
+            .enumerate()
+            .map(|(i, id)| (i64::try_from(i).unwrap_or(i64::MAX), id.as_str()))
+            .collect();
+        ordered.sort_by(|left, right| left.1.cmp(right.1));
         let mut tx = self.pool.begin().await.context("begin tx")?;
-        for (i, id) in order.iter().enumerate() {
-            let pos = i64::try_from(i).unwrap_or(i64::MAX);
+        for (pos, id) in ordered {
             sqlx::query(
                 "UPDATE sessions SET position = $1, updated_at = now()                  WHERE id = $2 AND position IS DISTINCT FROM $1",
             )
-                .bind(pos)
-                .bind(id)
-                .execute(&mut *tx)
-                .await
-                .with_context(|| format!("UPDATE position for {id}"))?;
+            .bind(pos)
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .with_context(|| format!("UPDATE position for {id}"))?;
         }
         tx.commit().await.context("commit update_session_order")?;
         Ok(())
@@ -6257,10 +6262,15 @@ impl PostgresStorage {
         &self,
         placements: &[(String, Option<String>)],
     ) -> Result<()> {
+        let mut ordered: Vec<(&str, Option<&str>)> = placements
+            .iter()
+            .map(|(session_id, folder_id)| (session_id.as_str(), folder_id.as_deref()))
+            .collect();
+        ordered.sort_by(|left, right| left.0.cmp(right.0));
         let mut tx = self.pool.begin().await.context("begin tx")?;
-        for (session_id, folder_id) in placements {
+        for (session_id, folder_id) in ordered {
             sqlx::query("UPDATE sessions SET folder_id = $1, updated_at = now() WHERE id = $2")
-                .bind(folder_id.as_deref())
+                .bind(folder_id)
                 .bind(session_id)
                 .execute(&mut *tx)
                 .await
@@ -6281,8 +6291,11 @@ impl PostgresStorage {
         session_ids: &[String],
         trashed_at_ms: Option<i64>,
     ) -> Result<()> {
+        let mut sorted: Vec<&str> = session_ids.iter().map(String::as_str).collect();
+        sorted.sort_unstable();
+        sorted.dedup();
         let mut tx = self.pool.begin().await.context("begin tx")?;
-        for session_id in session_ids {
+        for session_id in sorted {
             sqlx::query("UPDATE sessions SET trashed_at_ms = $1, updated_at = now() WHERE id = $2")
                 .bind(trashed_at_ms)
                 .bind(session_id)

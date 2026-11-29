@@ -337,10 +337,20 @@ impl SessionMetadataBatchEntry {
             }
             NullableFieldUpdate::Set(None) => NullableFieldUpdate::Set(None),
         };
+        let agent_session_id = match &self.agent_session_id {
+            NullableFieldUpdate::Set(Some(id)) if id.contains('\0') => {
+                tracing::warn!(
+                    session = %self.session_id,
+                    "skipping malformed agent_session_id containing NUL byte in metadata batch"
+                );
+                NullableFieldUpdate::Unchanged
+            }
+            other => other.clone(),
+        };
         Ok(PreparedMetadataEntry {
             session_id: self.session_id.clone(),
             status: self.status,
-            agent_session_id: self.agent_session_id.clone(),
+            agent_session_id,
             config_options,
             last_usage,
         })
@@ -357,7 +367,14 @@ impl Store {
         let mut prepared = Vec::with_capacity(entries.len());
         for entry in entries {
             if !entry.is_empty() {
-                prepared.push(entry.prepare()?);
+                let entry = entry.prepare()?;
+                if entry.status.is_some()
+                    || !entry.agent_session_id.is_unchanged()
+                    || entry.config_options.is_some()
+                    || !entry.last_usage.is_unchanged()
+                {
+                    prepared.push(entry);
+                }
             }
         }
         if prepared.is_empty() {

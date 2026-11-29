@@ -3501,38 +3501,6 @@ impl Hub {
         self.broadcast_session(session_id);
     }
 
-    /// Record the downstream agent's own session id for a session. Codex creates
-    /// the id before it creates the rollout, so keep it in memory until the
-    /// current context receives its first user turn; only then is it safe to
-    /// persist for a future `session/load`. Unknown ids are ignored.
-    pub fn set_agent_session_id(&self, session_id: &str, agent_session_id: String) {
-        // A fork's first thread holds the copied conversation before any prompt.
-        let forking = self.native_fork_pending(session_id);
-        let (changed, persist) = {
-            let mut sessions = self.inner.sessions.lock();
-            let Some(s) = sessions.get_mut(session_id) else {
-                return;
-            };
-            let changed = s.meta.agent_session_id.as_deref() != Some(agent_session_id.as_str());
-            s.meta.agent_session_id = Some(agent_session_id.clone());
-            (changed, forking || current_context_has_user_message(s))
-        };
-        if persist && let Some(tx) = self.inner.store_tx.as_ref() {
-            let _ = tx.send(StoreWrite::SetAgentSessionId {
-                session_id: session_id.to_owned(),
-                agent_session_id: Some(agent_session_id),
-            });
-        }
-        // Queued after the native ID on the same writer: a crash between the two
-        // leaves a pending fork whose ID is already saved, which never re-forks.
-        if forking {
-            self.settle_native_fork(session_id);
-        }
-        if changed {
-            self.broadcast_session(session_id);
-        }
-    }
-
     /// Retarget a Cowboy session to a replacement checkout while preserving its
     /// transcript, queue, Cowboy id, and native agent session id. A creation-time
     /// default title follows the cwd; user-authored and auto-derived titles do not.

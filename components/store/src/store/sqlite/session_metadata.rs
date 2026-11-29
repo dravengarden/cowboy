@@ -366,6 +366,45 @@ mod tests {
         assert_eq!(loaded_s1.meta.status, Status::Busy);
         assert_eq!(loaded_s1.meta.agent_session_id, None);
         assert_eq!(loaded_s1.meta.usage, None);
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sqlite_session_metadata_batch_skips_nul_agent_session_id_without_affecting_peers()
+    -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = dir.path().join("meta-nul.sqlite3");
+        let url = format!("sqlite://{}?mode=rwc", db.display());
+        let store = Store::connect(&url, dir.path().join("artifacts")).await?;
+        store.migrate().await?;
+        store.insert_session(&session("sess-1")).await?;
+        store.insert_session(&session("sess-2")).await?;
+        store
+            .apply_session_metadata_batch(&[
+                SessionMetadataBatchEntry {
+                    session_id: "sess-1".to_owned(),
+                    status: Some(Status::Running),
+                    agent_session_id: NullableFieldUpdate::Set(Some("bad\0id".to_owned())),
+                    config_options: None,
+                    last_usage: NullableFieldUpdate::Unchanged,
+                },
+                SessionMetadataBatchEntry {
+                    session_id: "sess-2".to_owned(),
+                    status: Some(Status::Busy),
+                    agent_session_id: NullableFieldUpdate::Set(Some("good-id".to_owned())),
+                    config_options: None,
+                    last_usage: NullableFieldUpdate::Unchanged,
+                },
+            ])
+            .await?;
+        let loaded = store.load_all().await?;
+        let loaded_s1 = loaded.iter().find(|s| s.meta.id == "sess-1").expect("s1");
+        let loaded_s2 = loaded.iter().find(|s| s.meta.id == "sess-2").expect("s2");
+        assert_eq!(loaded_s1.meta.status, Status::Running);
+        assert_eq!(loaded_s1.meta.agent_session_id, None);
+        assert_eq!(loaded_s2.meta.status, Status::Busy);
+        assert_eq!(loaded_s2.meta.agent_session_id.as_deref(), Some("good-id"));
         Ok(())
     }
 }
