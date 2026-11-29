@@ -362,7 +362,16 @@ impl MachinePluginStore {
         {
             return Ok(());
         }
-        let units = match account.account_sandbox_units() {
+        let (socket, service) = self.sandbox_host()?;
+        let key = daemon::account_key(service, account_id.as_str());
+        let mut client = match daemon::Client::connect(socket) {
+            Ok(client) => client,
+            Err(error) if daemon_unreachable(&error) => {
+                return confirm_without_daemon(&format!("cga-{key}-*"), &error, systemd_live_units);
+            }
+            Err(error) => return Err(error),
+        };
+        let units = match client.list_units(&key) {
             Ok(units) => units,
             // The daemon has no such account, so it runs no unit of it.
             Err(error) if daemon::DaemonError::code_of(&error) == Some("not_found") => {
@@ -370,8 +379,6 @@ impl MachinePluginStore {
             }
             Err(error) => return Err(error),
         };
-        let (socket, _) = self.sandbox_host()?;
-        let mut client = daemon::Client::connect(socket)?;
         for unit in units
             .units
             .iter()
@@ -398,7 +405,13 @@ impl MachinePluginStore {
     /// worker left it running.
     pub fn confirm_account_unit_gone(&self, unit: &str) -> Result<()> {
         let (socket, _) = self.sandbox_host()?;
-        let mut client = daemon::Client::connect(socket)?;
+        let mut client = match daemon::Client::connect(socket) {
+            Ok(client) => client,
+            Err(error) if daemon_unreachable(&error) => {
+                return confirm_without_daemon(unit, &error, systemd_live_units);
+            }
+            Err(error) => return Err(error),
+        };
         if client.unit_state(unit)?.alive {
             ensure!(
                 client.stop_unit(unit)?,
@@ -407,6 +420,83 @@ impl MachinePluginStore {
         }
         Ok(())
     }
+}
+
+/// Whether connecting failed because no daemon listens on its socket (absent
+/// file or refused connection), as opposed to an answer from a running one.
+fn daemon_unreachable(error: &anyhow::Error) -> bool {
+    error
+        .root_cause()
+        .downcast_ref::<std::io::Error>()
+        .is_some_and(|io| {
+            matches!(
+                io.kind(),
+                std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound
+            )
+        })
+}
+
+/// Confirm without the daemon (stopped, or retired after its accounts moved
+/// to direct execution) that no unit matching `pattern` runs. A unit outlives
+/// the daemon that started it, so only systemd can prove it gone; a live
+/// unit, or a listing that fails, keeps the stop unconfirmed.
+fn confirm_without_daemon(
+    pattern: &str,
+    unreachable: &anyhow::Error,
+    list: impl FnOnce(&str) -> Result<Vec<String>>,
+) -> Result<()> {
+    let live = list(pattern).with_context(|| {
+        format!("{unreachable:#}, and systemd could not confirm that no {pattern} unit runs")
+    })?;
+    ensure!(
+        live.is_empty(),
+        "{unreachable:#}, and systemd still runs {}",
+        live.join(", ")
+    );
+    tracing::info!(
+        pattern,
+        "account sandbox daemon is unreachable; systemd confirms no unit of it runs"
+    );
+    Ok(())
+}
+
+/// The system units matching `pattern` that systemd has not settled
+/// (`inactive` or `failed`).
+fn systemd_live_units(pattern: &str) -> Result<Vec<String>> {
+    let output = std::process::Command::new("systemctl")
+        .args([
+            "list-units",
+            "--all",
+            "--plain",
+            "--full",
+            "--no-legend",
+            "--no-pager",
+        ])
+        .arg(pattern)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .context("systemctl list-units could not run")?;
+    ensure!(
+        output.status.success(),
+        "systemctl list-units exited {}: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    Ok(live_units(&String::from_utf8_lossy(&output.stdout)))
+}
+
+/// Units of a `list-units --plain --no-legend` listing that are not settled.
+/// A line without a readable ACTIVE column counts as live.
+fn live_units(listing: &str) -> Vec<String> {
+    listing
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let unit = fields.next()?;
+            let active = fields.nth(1);
+            (!matches!(active, Some("inactive" | "failed"))).then(|| unit.to_owned())
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -422,6 +512,64 @@ mod tests {
 
     fn store(root: &Path) -> MachinePluginStore {
         MachinePluginStore::new(root, Platform::Linux, "x86_64".into()).unwrap()
+    }
+
+    #[test]
+    fn only_a_missing_listener_counts_as_an_unreachable_daemon() {
+        let root = tempfile::tempdir().unwrap();
+        let missing = daemon::Client::connect(&root.path().join("missing.sock")).unwrap_err();
+        assert!(daemon_unreachable(&missing), "{missing:#}");
+        // A stopped socket unit leaves its file behind: connections are refused.
+        let stale = root.path().join("stale.sock");
+        drop(std::os::unix::net::UnixListener::bind(&stale).unwrap());
+        let refused = daemon::Client::connect(&stale).unwrap_err();
+        assert!(daemon_unreachable(&refused), "{refused:#}");
+        assert!(!daemon_unreachable(&anyhow::anyhow!(
+            "not_found: no such account"
+        )));
+        let denied =
+            anyhow::Error::from(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+        assert!(!daemon_unreachable(&denied));
+    }
+
+    #[test]
+    fn without_a_daemon_only_systemd_can_confirm_the_units_gone() {
+        let unreachable = anyhow::anyhow!("the account sandbox daemon is unreachable");
+        assert!(live_units("").is_empty());
+        assert_eq!(
+            live_units(concat!(
+                "cga-k-runtime-1.service loaded active running agy\n",
+                "cga-k-runtime-2.service loaded failed failed agy\n",
+                "cga-k-usage-3.service not-found inactive dead cga-k-usage-3.service\n",
+                "cga-k-runtime-4.service loaded deactivating stop-sigterm agy\n",
+                "cga-k-runtime-5.service\n",
+            )),
+            [
+                "cga-k-runtime-1.service",
+                "cga-k-runtime-4.service",
+                "cga-k-runtime-5.service"
+            ]
+        );
+        let mut asked = None;
+        confirm_without_daemon("cga-k-*", &unreachable, |pattern| {
+            asked = Some(pattern.to_owned());
+            Ok(Vec::new())
+        })
+        .unwrap();
+        assert_eq!(asked.as_deref(), Some("cga-k-*"));
+        let live = confirm_without_daemon("cga-k-*", &unreachable, |_| {
+            Ok(vec!["cga-k-runtime-1.service".into()])
+        })
+        .unwrap_err();
+        assert!(format!("{live:#}").contains("still runs cga-k-runtime-1.service"));
+        let failed = confirm_without_daemon("cga-k-*", &unreachable, |_| {
+            anyhow::bail!("systemctl list-units could not run")
+        })
+        .unwrap_err();
+        assert!(
+            format!("{failed:#}").contains("could not confirm"),
+            "{failed:#}"
+        );
     }
 
     #[test]

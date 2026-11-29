@@ -42,6 +42,7 @@ mod mcp_launch;
 mod namespace;
 mod post_edit;
 mod readmission;
+mod recycle;
 mod systemd_exit;
 mod worker_environment;
 mod worker_launch;
@@ -414,6 +415,8 @@ struct Broker {
     launching: Mutex<HashSet<String>>,
     awaiting_reconnect: Mutex<HashSet<String>>,
     cancelled_sessions: Mutex<HashSet<String>>,
+    /// Tombstoned by a reset whose old worker stop is unconfirmed (`recycle`).
+    reset_fenced_sessions: Mutex<HashSet<String>>,
     permanently_deleted_sessions: Mutex<HashSet<String>>,
     dispatched_prompts: Mutex<wrap_up::DispatchedPrompts>,
     pending_core_commands: Mutex<HashMap<String, usize>>,
@@ -499,6 +502,7 @@ impl Broker {
             launching: Mutex::new(HashSet::new()),
             awaiting_reconnect: Mutex::new(HashSet::new()),
             cancelled_sessions: Mutex::new(HashSet::new()),
+            reset_fenced_sessions: Mutex::new(HashSet::new()),
             permanently_deleted_sessions: Mutex::new(HashSet::new()),
             dispatched_prompts: Mutex::new(wrap_up::DispatchedPrompts::default()),
             pending_core_commands: Mutex::new(HashMap::new()),
@@ -1970,6 +1974,9 @@ impl Broker {
         // A delayed controller declaration is not permission to undo deletion.
         // Reset owns its separate fence and clears the tombstone deliberately.
         if self.cancelled_sessions.lock().contains(&session.session_id) {
+            if self.redeclare_reset_fenced(&session) {
+                return;
+            }
             self.command_rejected(
                 &session.session_id,
                 format!("ensure:{}", session.session_id),
@@ -2215,6 +2222,7 @@ impl Broker {
             self.resetting_sessions.lock().remove(&session_id);
             self.sessions.lock().insert(session_id.clone(), session);
             self.release_departing_cleanup_and_republish(&mut departing_cleanup);
+            self.fence_failed_reset(&session_id);
             self.command_rejected(
                 &session_id,
                 command_id,
@@ -2243,6 +2251,7 @@ impl Broker {
             // later reset can still replace it instead of finding no metadata.
             self.sessions.lock().insert(session_id.clone(), session);
             self.release_departing_cleanup_and_republish(&mut departing_cleanup);
+            self.fence_failed_reset(&session_id);
             self.command_rejected(
                 &session_id,
                 command_id,
@@ -2260,6 +2269,7 @@ impl Broker {
         );
         self.clear_pending_commands_and_retire_unhanded(&session_id);
         self.cancelled_sessions.lock().remove(&session_id);
+        self.reset_fenced_sessions.lock().remove(&session_id);
         self.sessions
             .lock()
             .insert(session_id.clone(), session.clone());
@@ -2811,121 +2821,6 @@ impl Broker {
                 () = tokio::time::sleep(Duration::from_millis(50)) => {}
             }
         }
-    }
-
-    async fn force_recycle_failed_start(&self, session_id: &str) -> bool {
-        self.route_worker(
-            session_id,
-            WorkerCommand::Stop {
-                command_id: format!("failed-start-stop-{session_id}"),
-            },
-        );
-        if self.args.spawn_mode == SpawnMode::SystemdUser {
-            let unit = format!(
-                "{}.service",
-                worker_unit_name(&self.args.socket, session_id)
-            );
-            // Never stop a named unit whose incarnation has changed.
-            let stop_allowed = match systemd_exit::stop_allowed(
-                &self.args.provider_store,
-                session_id,
-                &unit,
-            )
-            .await
-            {
-                Ok(allowed) => allowed,
-                Err(error) => {
-                    tracing::warn!(session = session_id, %error, "systemd stop identity unconfirmed");
-                    return false;
-                }
-            };
-            let mut command = Command::new("systemctl");
-            command.kill_on_drop(true);
-            command.args([
-                "--user",
-                "stop",
-                &worker_unit_name(&self.args.socket, session_id),
-            ]);
-            let stopped = !stop_allowed
-                || matches!(tokio::time::timeout(Duration::from_secs(30), command.status()).await, Ok(Ok(status)) if status.success());
-            // Collected default workers have no account journal. Their exact
-            // unit's observed absence can recover a failed stop; named workers
-            // still require their durable, incarnation-scoped tree proof.
-            let confirmed =
-                systemd_exit::confirm_recycled(&self.args.provider_store, session_id, &unit)
-                    .await
-                    .is_ok();
-            if !stopped && !confirmed {
-                tracing::error!(
-                    session = session_id,
-                    "worker systemd stop was not confirmed"
-                );
-                self.cancelled_sessions.lock().insert(session_id.to_owned());
-                return false;
-            }
-        } else {
-            let workers = Arc::clone(&self.direct_worker_pids);
-            let pid = workers.lock().get(session_id).copied();
-            if let Some(pid) = pid
-                && !enforce_direct_worker_exit(
-                    workers,
-                    session_id.to_owned(),
-                    pid,
-                    DIRECT_WORKER_GRACEFUL_STOP_TIMEOUT,
-                    DIRECT_WORKER_TERM_TIMEOUT,
-                    DIRECT_WORKER_KILL_TIMEOUT,
-                )
-                .await
-            {
-                tracing::error!(session = %session_id, pid, "failed-start direct worker remained owned after KILL timeout");
-                self.cancelled_sessions.lock().insert(session_id.to_owned());
-                return false;
-            }
-        }
-        // A live Direct worker first gets its existing graceful/TERM/KILL
-        // ladder. Durable containment then finishes descendants or recovers an
-        // orphan after a Machine crash, when the PID map is no longer present.
-        if let Err(error) = self
-            .args
-            .provider_store
-            .terminate_account_worker_tree(session_id)
-            .await
-        {
-            tracing::error!(session = session_id, %error, "durable worker containment stop unconfirmed");
-            self.cancelled_sessions.lock().insert(session_id.to_owned());
-            return false;
-        }
-        if !self.confirm_account_unit_gone(session_id).await {
-            self.cancelled_sessions.lock().insert(session_id.to_owned());
-            return false;
-        }
-        if self.direct_worker_trees.lock().contains(session_id) {
-            tracing::error!(
-                session = session_id,
-                "direct worker subtree exit remains unconfirmed"
-            );
-            return false;
-        }
-        if let Err(error) = self
-            .args
-            .provider_store
-            .reconcile_account_worker_boot(session_id)
-        {
-            tracing::error!(session = session_id, %error, "worker boot evidence unconfirmed");
-            return false;
-        }
-        match self.args.provider_store.account_worker_exit(session_id) {
-            Ok(Some(receipt)) if !receipt.tree_exited => return false,
-            Err(error) => {
-                tracing::error!(session = session_id, %error, "worker exit journal unconfirmed");
-                return false;
-            }
-            Ok(_) => (), // Legacy workers have no tree proof; their ACK remains leader-only.
-        }
-        // Only confirmed process termination permits removing its IPC owner.
-        // An existing lifecycle fence belongs to the caller, not this helper.
-        self.workers.lock().remove(session_id);
-        true
     }
 
     fn direct_account_stop_recoverable(
@@ -7144,6 +7039,66 @@ mod tests {
                 .get("sess-gone")
                 .is_none()
         );
+    }
+
+    #[tokio::test]
+    async fn a_failed_reset_fence_takes_the_next_reset_declaration_but_not_a_deletion() {
+        let (broker, launch, _worker_rx) = reconnecting_worker_fixture();
+        let broker = Arc::new(broker);
+        let (controller_tx, mut controller_rx) = mpsc::unbounded_channel();
+        broker.install_controller(controller_tx);
+        // A reset whose old worker stop was unconfirmed restored the old
+        // declaration and kept its tombstone.
+        broker
+            .sessions
+            .lock()
+            .insert("sess-1".into(), launch.clone());
+        broker.cancelled_sessions.lock().insert("sess-1".into());
+        broker.fence_failed_reset("sess-1");
+        let declared = |broker: &Broker| broker.sessions.lock()["sess-1"].provider_version.clone();
+
+        // The Controller's next reload declares adopt-only ahead of its reset:
+        // stored for that reset, but nothing launches and the fence stays.
+        let mut next = launch;
+        next.provider_version = "0.2.44".into();
+        next.adopt_only = true;
+        broker.ensure_session(next.clone()).await;
+        assert_eq!(declared(&broker), "0.2.44");
+        assert!(!broker.sessions.lock()["sess-1"].adopt_only);
+        assert!(broker.cancelled_sessions.lock().contains("sess-1"));
+        assert!(!broker.launching.lock().contains("sess-1"));
+        while let Ok(frame) = controller_rx.try_recv() {
+            assert!(!matches!(
+                frame,
+                Frame::CommandAck {
+                    accepted: false,
+                    ..
+                }
+            ));
+        }
+
+        // A launching declaration is still refused by the fence.
+        let mut launching = next.clone();
+        launching.adopt_only = false;
+        launching.provider_version = "0.2.45".into();
+        broker.ensure_session(launching).await;
+        assert_eq!(declared(&broker), "0.2.44");
+        assert!(matches!(
+            controller_rx.try_recv(),
+            Ok(Frame::CommandAck {
+                accepted: false,
+                ..
+            })
+        ));
+
+        // A deletion's tombstone never takes a declaration.
+        broker
+            .permanently_deleted_sessions
+            .lock()
+            .insert("sess-1".into());
+        next.provider_version = "0.2.46".into();
+        broker.ensure_session(next).await;
+        assert_eq!(declared(&broker), "0.2.44");
     }
 
     #[tokio::test]
