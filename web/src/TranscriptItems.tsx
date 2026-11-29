@@ -14,7 +14,7 @@ import { PendingCallRow, TaskRow } from "./TaskRow";
 import { callKey, subagentKey } from "./backgroundTasks";
 import { type BackgroundTasks } from "./useBackgroundTasks";
 import { providerVisual } from "./providerVisual";
-import { ProviderThoughtSteps } from "./ProviderTranscript";
+import { ThoughtCard } from "./ThoughtCard";
 import { Markdown } from "./Markdown";
 import { attachmentDisplayParts, isLoadablePreviewUrl } from "./attachments";
 import { applySendImagePreviews } from "./sendImagePreviews";
@@ -44,7 +44,8 @@ import { transcriptLifecycleLabel } from "./transcriptLoadingPresentation";
 import { ProtectedImageLightbox as ImageLightbox } from "./ProtectedImageLightbox";
 import { useReliableTouchTap } from "./useReliableTouchTap";
 import { toolIcon } from "./ToolDetailsBrowser";
-import { toolBreathSx, toolCardIconColor, toolCardStatusSx, useToolSettled } from "./toolBreath";
+import { ToolStatusSlot } from "./ToolStatusSlot";
+import { toolBreathSx, toolCardIconColor, toolCardStatusSx } from "./toolBreath";
 
 // Claude Code's "prompt keyword shimmer": a highlight band sweeps across the
 // verb word (color applied via background-clip:text in sx).
@@ -324,26 +325,20 @@ const TOOL_TITLE_MONO_STYLE: React.CSSProperties = { ...TOOL_TITLE_BASE_STYLE, f
 const TOOL_ICON_TOP_STYLE: React.CSSProperties = { display: "inline-flex", alignItems: "center", height: "1.23em", flexShrink: 0, alignSelf: "flex-start" };
 const TOOL_ICON_CENTER_STYLE: React.CSSProperties = { display: "inline-flex", alignItems: "center", flexShrink: 0 };
 const TOOL_SUBTITLE_SX = { display: "block" } as const;
-const TOOL_ALERT_ICON_SX = { fontSize: "0.95em", flexShrink: 0 } as const;
-const TOOL_SPINNER_MOBILE_SX = {
-  "& .MuiCircularProgress-svg": { animation: "none", transform: "none", animationPlayState: "inherit" },
-  "& .MuiCircularProgress-circle": { animation: "cowboy-loading-dash 600ms linear infinite", animationPlayState: "inherit" },
-  "@media (prefers-reduced-motion: reduce)": { "& .MuiCircularProgress-circle": { animation: "none" } },
-} as const;
-const TOOL_CHEVRON_SX = { transform: "rotate(-90deg)", fontSize: "1.125em", color: "text.secondary", opacity: 0.55, flexShrink: 0, mr: -0.25, transition: "color 360ms ease-out" } as const;
+const TOOL_CHEVRON_SX = { transform: "rotate(-90deg)", fontSize: "1.125em", color: "text.secondary", opacity: 0.55, flexShrink: 0, mr: -0.25, transition: "color 280ms ease-out" } as const;
 const TOOL_CHEVRON_ACTIVE_SX = { ...TOOL_CHEVRON_SX, color: "primary.main", opacity: 0.8 } as const;
 const toolCardIconSxCache = new Map<string, (theme: Theme) => Record<string, unknown>>();
 function toolCardIconSx(status: string): (theme: Theme) => Record<string, unknown> {
   let cached = toolCardIconSxCache.get(status);
   if (!cached) {
-    cached = (theme: Theme) => ({ color: toolCardIconColor(status, theme), transition: "color 360ms ease-out" });
+    cached = (theme: Theme) => ({ color: toolCardIconColor(status, theme), transition: "color 280ms ease-out" });
     toolCardIconSxCache.set(status, cached);
   }
   return cached;
 }
 const toolCardSxCache = new Map<string, (theme: Theme) => Record<string, unknown>>();
-function toolCardPaperSx(status: string, running: boolean, desktop: boolean, settling: boolean): (theme: Theme) => Record<string, unknown> {
-  const key = `${status}:${running ? 1 : 0}:${desktop ? 1 : 0}:${settling ? 1 : 0}`;
+function toolCardPaperSx(status: string, running: boolean, desktop: boolean): (theme: Theme) => Record<string, unknown> {
+  const key = `${status}:${running ? 1 : 0}:${desktop ? 1 : 0}`;
   let cached = toolCardSxCache.get(key);
   if (!cached) {
     cached = (theme: Theme) => ({
@@ -351,7 +346,7 @@ function toolCardPaperSx(status: string, running: boolean, desktop: boolean, set
       alignSelf: "stretch",
       overflow: "hidden",
       ...toolBreathSx(running, theme),
-      ...toolCardStatusSx(status, theme, settling),
+      ...toolCardStatusSx(status, theme),
       borderRadius: desktop ? `${DESKTOP_INSET_RADIUS}px` : 1,
     });
     toolCardSxCache.set(key, cached);
@@ -744,10 +739,7 @@ export function ToolCard({
   };
   const openTap = useReliableTouchTap<HTMLDivElement>(openDetail);
   const running = item.status === "in_progress" || item.status === "pending";
-  const settling = useToolSettled(item.status);
   const statusLabel = toolStatusLabel(item.status);
-  const failed = item.status === "failed";
-  const interrupted = item.status === "interrupted" || item.status === "cancelled";
   const shellCommand = !mcp && item.toolKind === "execute"
     ? extractRawShellCommand(item.rawInput)
     : null;
@@ -759,7 +751,7 @@ export function ToolCard({
     <Paper
       elevation={0}
       data-tool-status={item.status}
-      sx={toolCardPaperSx(item.status, running, desktop, settling)}
+      sx={toolCardPaperSx(item.status, running, desktop)}
     >
       <Stack
         {...(hasDetail
@@ -802,18 +794,7 @@ export function ToolCard({
           style={shellCommand ? TOOL_ICON_TOP_STYLE : TOOL_ICON_CENTER_STYLE}
           sx={toolCardIconSx(item.status)}
         >
-          {item.status === "in_progress"
-            ? (
-              <CircularProgress
-                size="1em"
-                thickness={4.8}
-                color="inherit"
-                aria-hidden
-                data-tool-status-glyph="in_progress"
-                sx={desktop ? undefined : TOOL_SPINNER_MOBILE_SX}
-              />
-            )
-            : toolIcon(mcp ? "mcp" : item.toolKind, true)}
+          {toolIcon(mcp ? "mcp" : item.toolKind, true)}
         </Box>
         <div style={FLEX_MIN_ZERO_STYLE}>
           {shellCommand
@@ -829,8 +810,7 @@ export function ToolCard({
             </Typography>
           )}
         </div>
-        {failed && <ErrorOutline color="error" aria-hidden data-tool-status-glyph="failed" sx={TOOL_ALERT_ICON_SX} />}
-        {interrupted && <WarningAmberRounded color="warning" aria-hidden data-tool-status-glyph="interrupted" sx={TOOL_ALERT_ICON_SX} />}
+        <ToolStatusSlot status={item.status} desktop={desktop} />
         {hasDetail && (
           <ExpandMore sx={item.status === "in_progress" ? TOOL_CHEVRON_ACTIVE_SX : TOOL_CHEVRON_SX} />
         )}
@@ -1019,24 +999,14 @@ export const ItemView = memo(function ItemView({
     }
     case "thought":
       return (
-        <Box
-          sx={{
-            color: "text.secondary",
-            alignSelf: "stretch",
-            maxWidth: "100%",
-            px: 0,
-          }}
-        >
-          <Box sx={{ fontSize: "0.84rem", flex: 1, minWidth: 0 }}>
-            <ProviderThoughtSteps
-              sections={item.sections}
-              streaming={!!streaming}
-              provider={provider}
-              providerVersion={providerVersion}
-              providerDigest={providerDigest}
-            />
-          </Box>
-        </Box>
+        <ThoughtCard
+          sections={item.sections}
+          streaming={!!streaming}
+          provider={provider}
+          providerVersion={providerVersion}
+          providerDigest={providerDigest}
+          desktop={desktop}
+        />
       );
     case "tool":
       return (

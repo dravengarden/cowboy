@@ -132,17 +132,18 @@ export async function verifyCollapsedShellPreviews(
       check(previewPx < rootPx * 0.92 && previewPx > rootPx * 0.72, `${surface}: command preview did not scale relative to root font (${previewPx} vs ${rootPx})`);
       check(shortEl.getBoundingClientRect().height <= lineHeight + 2.5, `${surface}: short command grew beyond one line`);
 
-      // Collapsed ToolCard replaces Done/Doing pills with borderless tinted glass
-      // backgrounds, a leading live spinner, and a full-surface specular sheen,
-      // reserving the text badge for Tool details.
+      // Collapsed ToolCard replaces Done/Doing pills with a unified trailing
+      // status icon slot (spinner / done check / error / warning) in fixed
+      // geometry so transitions never shift text, while completed cards stay
+      // clean neutral paper and running cards keep the full-surface sheen.
       check(scope.querySelectorAll(".MuiChip-root").length === 0, `${surface}: collapsed ToolCard should not spend row width on status pills`);
       const doingPaper = scope.querySelector<HTMLElement>('[data-preview-case="wrapped"] [data-tool-status="in_progress"]')!;
       check(doingPaper, `${surface}: missing data-tool-status=in_progress`);
       const doingAfter = getComputedStyle(doingPaper, "::after");
       check(doingAfter.animationName !== "none", `${surface}: running ToolCard missing full-surface sheen animation`);
       check(Number.parseFloat(doingAfter.height) > 20, `${surface}: running sheen should span full card background, not a thin bar`);
-      const doingSpinner = doingPaper.querySelector<HTMLElement>('[data-tool-status-glyph="in_progress"]');
-      check(doingSpinner, `${surface}: running ToolCard missing leading loading spinner`);
+      const doingSpinner = doingPaper.querySelector<HTMLElement>('[data-tool-status-slot] [data-tool-status-glyph="in_progress"]');
+      check(doingSpinner, `${surface}: running ToolCard missing trailing loading spinner`);
       if (surface === "mobile") {
         const spinnerSvg = doingSpinner.querySelector<SVGElement>(".MuiCircularProgress-svg")!;
         const spinnerCircle = doingSpinner.querySelector<SVGElement>(".MuiCircularProgress-circle")!;
@@ -150,14 +151,17 @@ export async function verifyCollapsedShellPreviews(
         check(getComputedStyle(spinnerCircle).animationName !== "none", "mobile: running ToolCard spinner missing paint-only dash animation");
       }
       check(doingPaper.querySelector('[role="button"]')?.getAttribute("aria-label")?.includes("Doing"), `${surface}: running ToolCard lost accessible Doing label`);
-      check(scope.querySelector('[data-preview-case="long"] [data-tool-status-glyph="failed"]'), `${surface}: failed ToolCard missing compact alert glyph`);
-      check(scope.querySelector('[data-preview-case="heredoc"] [data-tool-status-glyph="interrupted"]'), `${surface}: interrupted ToolCard missing compact warning glyph`);
-      check(!scope.querySelector('[data-preview-case="short"] [data-tool-status-glyph]'), `${surface}: completed ToolCard should stay free of alert/loading glyphs`);
+      check(scope.querySelector('[data-preview-case="long"] [data-tool-status-slot] [data-tool-status-glyph="failed"]'), `${surface}: failed ToolCard missing trailing alert glyph`);
+      check(scope.querySelector('[data-preview-case="heredoc"] [data-tool-status-slot] [data-tool-status-glyph="interrupted"]'), `${surface}: interrupted ToolCard missing trailing warning glyph`);
       const donePaper = scope.querySelector<HTMLElement>('[data-preview-case="short"] [data-tool-status="completed"]')!;
+      check(donePaper.querySelector('[data-tool-status-slot] [data-tool-status-glyph="completed"]'), `${surface}: completed ToolCard missing trailing done glyph`);
+      const doingSlotRect = doingPaper.querySelector<HTMLElement>("[data-tool-status-slot]")!.getBoundingClientRect();
+      const doneSlotRect = donePaper.querySelector<HTMLElement>("[data-tool-status-slot]")!.getBoundingClientRect();
+      check(Math.abs(doingSlotRect.width - doneSlotRect.width) <= 1, `${surface}: trailing status slot width changed between running and completed`);
       check(!getComputedStyle(donePaper).boxShadow.includes("3px 0px 0px"), `${surface}: completed ToolCard should not draw a left accent bar`);
       check(!getComputedStyle(donePaper).boxShadow.includes("0px 0px 0px 1px"), `${surface}: completed ToolCard should stay borderless without colored outline`);
-      check(getComputedStyle(donePaper).backgroundImage.includes("linear-gradient"), `${surface}: completed ToolCard missing subtle emerald background mist`);
-      check(getComputedStyle(doingPaper).backgroundColor !== getComputedStyle(donePaper).backgroundColor, `${surface}: running and completed tinted backgrounds are indistinguishable`);
+      check(getComputedStyle(donePaper).backgroundImage === "none", `${surface}: completed ToolCard should stay neutral paper without emerald tint`);
+      check(getComputedStyle(doingPaper).backgroundColor !== getComputedStyle(donePaper).backgroundColor, `${surface}: running and completed backgrounds are indistinguishable`);
       check(getComputedStyle(doingPaper).boxShadow !== getComputedStyle(donePaper).boxShadow, `${surface}: running and completed elevations are indistinguishable`);
 
       const longWrap = scope.querySelector<HTMLElement>('[data-preview-case="long"]')!;
