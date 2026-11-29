@@ -22,12 +22,13 @@ import { DesktopShortcutBar } from "./desktop/DesktopShortcutBar";
 import { scrollableAncestor, useToolDetailReveal } from "./useToolDetailReveal";
 
 export { scrollableAncestor };
-export function toolIcon(kind: string): React.ReactElement {
-  // The tool-card leading icon tracks the theme accent (`color="primary"`,
-  // was the default text colour) and the reading-size setting
-  // (`fontSize="inherit"` sizes to the row's em like the title does, instead of
-  // a fixed 24px "medium") — so it adapts to both theme and font.
-  const props = { fontSize: "inherit" as const, color: "primary" as const };
+export function toolIcon(kind: string, inheritColor = false): React.ReactElement {
+  // The tool-card leading icon tracks the status color when inheritColor is
+  // set (otherwise theme accent) and scales with the reading-size setting via
+  // `fontSize="inherit"`.
+  const props = inheritColor
+    ? { fontSize: "inherit" as const }
+    : { fontSize: "inherit" as const, color: "primary" as const };
   switch (kind) {
     case "read":
       return <Folder {...props} />;

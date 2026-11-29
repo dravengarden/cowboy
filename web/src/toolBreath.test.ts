@@ -2,16 +2,20 @@ import { readFile } from "node:fs/promises";
 import { test } from "bun:test";
 import { createTheme } from "@mui/material/styles";
 import { assert, assertEquals } from "../../tools/test-assert.ts";
-import { toolBreathSx } from "./toolBreath.ts";
+import { toolBreathSx, toolCardIconColor, toolCardStatusSx } from "./toolBreath.ts";
 
 const source = await readFile(new URL("./toolBreath.ts", import.meta.url), "utf8");
 const items = await readFile(new URL("./TranscriptItems.tsx", import.meta.url), "utf8");
 
-test("a running tool card breathes by fill colour, never by a compositor property", () => {
-  const frames = source.match(/keyframes`([\s\S]*?)`/)?.[1] ?? "";
-  assert(frames.includes("background-color"));
-  for (const property of ["opacity", "transform", "filter", "will-change"]) {
-    assertEquals(frames.includes(property), false);
+test("a running tool card animates only non-compositor paint properties", () => {
+  const blocks = [...source.matchAll(/keyframes`([\s\S]*?)`/g)].map((m) => m[1] ?? "");
+  assert(blocks.length >= 2);
+  assert(blocks[0]!.includes("background-color"));
+  assert(blocks[1]!.includes("background-position"));
+  for (const frames of blocks) {
+    for (const property of ["opacity", "transform", "filter", "will-change"]) {
+      assertEquals(frames.includes(property), false);
+    }
   }
   // The card must not be dimmed or lifted into a layer in any other way.
   const card = items.slice(items.indexOf("...toolBreathSx(running, theme)"));
@@ -19,7 +23,7 @@ test("a running tool card breathes by fill colour, never by a compositor propert
   assert(card.length > 0);
 });
 
-test("only a running card animates, and it keeps its own paper fill", () => {
+test("only a running card animates, and statuses stay visually distinct", () => {
   const theme = createTheme();
   const idle = toolBreathSx(false, theme);
   assertEquals(idle.bgcolor, theme.palette.background.paper);
@@ -29,4 +33,18 @@ test("only a running card animates, and it keeps its own paper fill", () => {
   assertEquals(running["--tool-fill"], theme.palette.background.paper);
   assert(running["--tool-fill-dim"] !== running["--tool-fill"]);
   assert(running["animation"]?.includes("1.6s"));
+
+  const doing = toolCardStatusSx("in_progress", theme);
+  const pending = toolCardStatusSx("pending", theme);
+  const done = toolCardStatusSx("completed", theme);
+  const failed = toolCardStatusSx("failed", theme);
+  const interrupted = toolCardStatusSx("interrupted", theme);
+  assert("&::after" in doing);
+  assertEquals("&::after" in pending, false);
+  assertEquals("&::after" in done, false);
+  assert(doing["boxShadow"] !== done["boxShadow"]);
+  assert(failed["boxShadow"] !== done["boxShadow"]);
+  assert(interrupted["boxShadow"] !== failed["boxShadow"]);
+  assert(toolCardIconColor("in_progress", theme) !== toolCardIconColor("failed", theme));
+  assert(toolCardIconColor("completed", theme) !== toolCardIconColor("interrupted", theme));
 });

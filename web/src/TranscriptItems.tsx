@@ -34,7 +34,7 @@ import {
 } from "./turnRecovery";
 import { PromptOriginNote } from "./PromptOriginNote";
 import { TranscriptFileChip } from "./TranscriptFileChip";
-import { ToolStatusChip } from "./tools/ToolStatusChip";
+import { toolStatusLabel } from "./tools/ToolStatusChip";
 import type { Status } from "./protocol";
 import { discardMessage, type QueuedMessage, retryMessage, returnFailedMessage, submitPrompt, useConnected } from "./store";
 import { homeForOrigin, pendingSyncAppearance, returnLabelForHome } from "./localFirstDelivery";
@@ -44,7 +44,7 @@ import { transcriptLifecycleLabel } from "./transcriptLoadingPresentation";
 import { ProtectedImageLightbox as ImageLightbox } from "./ProtectedImageLightbox";
 import { useReliableTouchTap } from "./useReliableTouchTap";
 import { toolIcon } from "./ToolDetailsBrowser";
-import { toolBreathSx } from "./toolBreath";
+import { toolBreathSx, toolCardIconColor, toolCardStatusSx } from "./toolBreath";
 
 // Claude Code's "prompt keyword shimmer": a highlight band sweeps across the
 // verb word (color applied via background-clip:text in sx).
@@ -311,19 +311,31 @@ const RELATIVE_STYLE: React.CSSProperties = { position: "relative" };
 const FLEX_MIN_ZERO_STYLE: React.CSSProperties = { flex: 1, minWidth: 0 };
 const USER_BODY_CLAMPED_STYLE: React.CSSProperties = { maxHeight: USER_BUBBLE_COLLAPSE_PX, overflow: "hidden" };
 const USER_BODY_OPEN_STYLE: React.CSSProperties = { maxHeight: "none", overflow: "hidden" };
-const TOOL_HEADER_PLAIN_SX = { p: 1, cursor: "default" } as const;
-const TOOL_HEADER_DETAIL_SX = { p: 1, cursor: "pointer", "&:hover": { bgcolor: "action.hover" } } as const;
+const TOOL_HEADER_PLAIN_SX = { pl: 1.375, pr: 0.75, py: 0.875, cursor: "default" } as const;
+const TOOL_HEADER_DETAIL_SX = { pl: 1.375, pr: 0.75, py: 0.875, cursor: "pointer", "&:hover": { bgcolor: "action.hover" } } as const;
 const TOOL_HEADER_DESKTOP_SX = {
-  p: 1, cursor: "pointer", "&:hover": { bgcolor: "action.hover" }, outline: "none", "&:focus-visible": { bgcolor: "action.focus" },
+  pl: 1.375, pr: 0.75, py: 0.875, cursor: "pointer", "&:hover": { bgcolor: "action.hover" }, outline: "none", "&:focus-visible": { bgcolor: "action.focus" },
 } as const;
 const TOOL_TITLE_BASE_STYLE: React.CSSProperties = {
   flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: "inherit", lineHeight: 1.43,
 };
 const TOOL_TITLE_PROSE_STYLE: React.CSSProperties = { ...TOOL_TITLE_BASE_STYLE, fontFamily: "var(--cowboy-reading-font, inherit)" };
-const TOOL_TITLE_MONO_STYLE: React.CSSProperties = { ...TOOL_TITLE_BASE_STYLE, fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace" };
-const TOOL_ICON_TOP_STYLE: React.CSSProperties = { display: "inline-flex", alignItems: "center", height: "1.43em", flexShrink: 0, alignSelf: "flex-start" };
+const TOOL_TITLE_MONO_STYLE: React.CSSProperties = { ...TOOL_TITLE_BASE_STYLE, fontSize: "0.86em", fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace" };
+const TOOL_ICON_TOP_STYLE: React.CSSProperties = { display: "inline-flex", alignItems: "center", height: "1.23em", flexShrink: 0, alignSelf: "flex-start" };
+const TOOL_ICON_CENTER_STYLE: React.CSSProperties = { display: "inline-flex", alignItems: "center", flexShrink: 0 };
 const TOOL_SUBTITLE_SX = { display: "block" } as const;
-const TOOL_CHEVRON_SX = { transform: "rotate(-90deg)", color: "text.secondary", mr: -1 } as const;
+const TOOL_ALERT_ICON_SX = { fontSize: "0.95em", flexShrink: 0 } as const;
+const TOOL_CHEVRON_SX = { transform: "rotate(-90deg)", fontSize: "1.125em", color: "text.secondary", opacity: 0.55, flexShrink: 0, mr: -0.25 } as const;
+const TOOL_CHEVRON_ACTIVE_SX = { ...TOOL_CHEVRON_SX, color: "primary.main", opacity: 0.8 } as const;
+const toolCardIconSxCache = new Map<string, (theme: Theme) => Record<string, unknown>>();
+function toolCardIconSx(status: string): (theme: Theme) => Record<string, unknown> {
+  let cached = toolCardIconSxCache.get(status);
+  if (!cached) {
+    cached = (theme: Theme) => ({ color: toolCardIconColor(status, theme) });
+    toolCardIconSxCache.set(status, cached);
+  }
+  return cached;
+}
 const toolCardSxCache = new Map<string, (theme: Theme) => Record<string, unknown>>();
 function toolCardPaperSx(
   status: string,
@@ -334,17 +346,11 @@ function toolCardPaperSx(
   let cached = toolCardSxCache.get(key);
   if (!cached) {
     cached = (theme: Theme) => ({
+      position: "relative",
       alignSelf: "stretch",
       overflow: "hidden",
       ...toolBreathSx(running, theme),
-      backgroundImage: `linear-gradient(105deg, ${alpha(
-        toolStatusTone(status, theme),
-        theme.palette.mode === "dark" ? 0.1 : 0.055,
-      )}, transparent 48%)`,
-      boxShadow: `0 1px 3px ${alpha(
-        theme.palette.common.black,
-        theme.palette.mode === "dark" ? 0.16 : 0.06,
-      )}`,
+      ...toolCardStatusSx(status, theme),
       borderRadius: desktop ? `${DESKTOP_INSET_RADIUS}px` : 1,
     });
     toolCardSxCache.set(key, cached);
@@ -737,6 +743,9 @@ export function ToolCard({
   };
   const openTap = useReliableTouchTap<HTMLDivElement>(openDetail);
   const running = item.status === "in_progress" || item.status === "pending";
+  const statusLabel = toolStatusLabel(item.status);
+  const failed = item.status === "failed";
+  const interrupted = item.status === "interrupted" || item.status === "cancelled";
   const shellCommand = !mcp && item.toolKind === "execute"
     ? extractRawShellCommand(item.rawInput)
     : null;
@@ -745,7 +754,11 @@ export function ToolCard({
   // like `set -e` or `cd ...` no longer hide the actual command.
   const headerTitle = mcp ? mcpHeading(mcp) : (item.title || "").split("\n")[0] || item.title;
   return (
-    <Paper elevation={0} sx={toolCardPaperSx(item.status, running, desktop)}>
+    <Paper
+      elevation={0}
+      data-tool-status={item.status}
+      sx={toolCardPaperSx(item.status, running, desktop)}
+    >
       <Stack
         {...(hasDetail
           ? {
@@ -755,6 +768,8 @@ export function ToolCard({
             "data-haptic": "selection",
             "aria-expanded": selected,
             "aria-haspopup": "dialog" as const,
+            "aria-label": `${headerTitle || "Tool"} · ${statusLabel}`,
+            title: statusLabel,
             onKeyDown: (event: React.KeyboardEvent<HTMLDivElement>): void => {
               const key = shortcutKey(event.nativeEvent);
               if (key === "Enter" || key === " ") {
@@ -763,7 +778,7 @@ export function ToolCard({
               }
             },
           }
-          : {})}
+          : { title: statusLabel })}
         {...(hasDetail ? { "data-desktop-item-action": "default" } : {})}
         {...(desktop && hasDetail
           ? {
@@ -771,7 +786,7 @@ export function ToolCard({
           }
           : {})}
         direction="row"
-        spacing={1}
+        spacing={0.875}
         alignItems="center"
         sx={!hasDetail
           ? TOOL_HEADER_PLAIN_SX
@@ -779,12 +794,17 @@ export function ToolCard({
           ? TOOL_HEADER_DESKTOP_SX
           : TOOL_HEADER_DETAIL_SX}
       >
-        {shellCommand
-          ? <span style={TOOL_ICON_TOP_STYLE}>{toolIcon(item.toolKind)}</span>
-          : toolIcon(mcp ? "mcp" : item.toolKind)}
+        <Box
+          component="span"
+          data-tool-icon
+          style={shellCommand ? TOOL_ICON_TOP_STYLE : TOOL_ICON_CENTER_STYLE}
+          sx={toolCardIconSx(item.status)}
+        >
+          {toolIcon(mcp ? "mcp" : item.toolKind, true)}
+        </Box>
         <div style={FLEX_MIN_ZERO_STYLE}>
           {shellCommand
-            ? <ShellCommandPreview command={shellCommand} maxLines={desktop ? 2 : 3} />
+            ? <ShellCommandPreview command={shellCommand} maxLines={desktop ? 2 : 3} fontSize="0.86em" />
             : (
               <div style={!mcp && item.toolKind === "execute" ? TOOL_TITLE_MONO_STYLE : TOOL_TITLE_PROSE_STYLE}>
                 {headerTitle}
@@ -796,9 +816,10 @@ export function ToolCard({
             </Typography>
           )}
         </div>
-        <ToolStatusChip status={item.status} />
+        {failed && <ErrorOutline color="error" aria-hidden data-tool-status-glyph="failed" sx={TOOL_ALERT_ICON_SX} />}
+        {interrupted && <WarningAmberRounded color="warning" aria-hidden data-tool-status-glyph="interrupted" sx={TOOL_ALERT_ICON_SX} />}
         {hasDetail && (
-          <ExpandMore fontSize="medium" sx={TOOL_CHEVRON_SX} />
+          <ExpandMore sx={item.status === "in_progress" ? TOOL_CHEVRON_ACTIVE_SX : TOOL_CHEVRON_SX} />
         )}
       </Stack>
     </Paper>

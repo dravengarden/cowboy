@@ -1,7 +1,7 @@
 /** Actual Desktop tool inspector layout and image output in a real browser. */
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
-import { CssBaseline } from "@mui/material";
+import { CssBaseline, Paper, Stack } from "@mui/material";
 import { BrowserProductTheme } from "./browserProductTheme";
 import { DesktopCommandProvider } from "./desktop/commands/DesktopCommandProvider";
 import { DesktopWorkspaceProvider } from "./desktop/DesktopWorkspaceController";
@@ -11,6 +11,7 @@ import { derive, type RenderItem } from "./derive";
 import { toolRuns } from "./tools/runs";
 import { ToolBody } from "./tools/registry";
 import { CodeView } from "./tools/blocks";
+import { ToolStatusChip } from "./tools/ToolStatusChip";
 import { Markdown } from "./Markdown";
 import { checkScrollEdges } from "./scrollEdgesBrowserChecks";
 
@@ -80,12 +81,13 @@ export async function verifyCollapsedShellPreviews(
     rawInput,
   });
   const cases = [
-    makeCard("multi", "set -e …", { command: multiline }),
+    makeCard("multi", "set -e …", { command: multiline }, "completed"),
     makeCard("long", "set -e …", { command: veryLong }, "failed"),
-    makeCard("heredoc", "python3 - <<'PY' …", { command: heredoc }),
+    makeCard("heredoc", "python3 - <<'PY' …", { command: heredoc }, "interrupted"),
     makeCard("wrapped", "bash -lc …", { command: wrapped }, "in_progress"),
-    makeCard("short", "git status", { command: "git status" }),
-    makeCard("cont", "Continue cowboy-agy-e22237c7", { command_id: "cowboy-agy-e22237c7" }),
+    makeCard("pending", "bun run test", { command: "bun run test" }, "pending"),
+    makeCard("short", "git status", { command: "git status" }, "completed"),
+    makeCard("cont", "Continue cowboy-agy-e22237c7", { command_id: "cowboy-agy-e22237c7" }, "completed"),
   ];
   try {
     flushSync(() =>
@@ -125,7 +127,23 @@ export async function verifyCollapsedShellPreviews(
 
       const shortEl = scope.querySelector<HTMLElement>('[data-preview-case="short"] [data-shell-preview="true"]')!;
       const lineHeight = Number.parseFloat(getComputedStyle(shortEl).lineHeight);
+      const rootPx = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
+      const previewPx = Number.parseFloat(getComputedStyle(shortEl).fontSize);
+      check(previewPx < rootPx * 0.92 && previewPx > rootPx * 0.72, `${surface}: command preview did not scale relative to root font (${previewPx} vs ${rootPx})`);
       check(shortEl.getBoundingClientRect().height <= lineHeight + 2.5, `${surface}: short command grew beyond one line`);
+
+      // Collapsed ToolCard replaces Done/Doing pills with status rail, tint,
+      // and active sweep animation, reserving the text badge for Tool details.
+      check(scope.querySelectorAll(".MuiChip-root").length === 0, `${surface}: collapsed ToolCard should not spend row width on status pills`);
+      const doingPaper = scope.querySelector<HTMLElement>('[data-preview-case="wrapped"] [data-tool-status="in_progress"]')!;
+      check(doingPaper, `${surface}: missing data-tool-status=in_progress`);
+      check(getComputedStyle(doingPaper, "::after").animationName !== "none", `${surface}: running ToolCard missing bottom scan animation`);
+      check(doingPaper.querySelector('[role="button"]')?.getAttribute("aria-label")?.includes("Doing"), `${surface}: running ToolCard lost accessible Doing label`);
+      check(scope.querySelector('[data-preview-case="long"] [data-tool-status-glyph="failed"]'), `${surface}: failed ToolCard missing compact alert glyph`);
+      check(scope.querySelector('[data-preview-case="heredoc"] [data-tool-status-glyph="interrupted"]'), `${surface}: interrupted ToolCard missing compact warning glyph`);
+      check(!scope.querySelector('[data-preview-case="short"] [data-tool-status-glyph]'), `${surface}: completed ToolCard should stay free of alert glyphs`);
+      const donePaper = scope.querySelector<HTMLElement>('[data-preview-case="short"] [data-tool-status="completed"]')!;
+      check(getComputedStyle(doingPaper).boxShadow !== getComputedStyle(donePaper).boxShadow, `${surface}: running and completed status rails are indistinguishable`);
 
       const longWrap = scope.querySelector<HTMLElement>('[data-preview-case="long"]')!;
       const longEl = longWrap.querySelector<HTMLElement>('[data-shell-preview="true"]')!;
@@ -671,9 +689,9 @@ export async function runToolInspectorBrowserConformance(
       if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard);
       else Reflect.deleteProperty(navigator, "clipboard");
     }
-    // The app font scale shrinks rem geometry (65% by default). A tool status
-    // badge keeps MUI's 24px floor for its label inset, but it must sit inside
-    // the card's padding instead of growing the collapsed row.
+    // The app font scale shrinks rem geometry (65% by default). ToolStatusChip
+    // (shown once a tool opens in ToolDetailsBrowser) keeps MUI's 24px floor
+    // inside its 1.5rem slot without escaping a padded container.
     const rootFont = document.documentElement.style.fontSize;
     document.documentElement.style.fontSize = "65%";
     const cards = document.createElement("div");
@@ -681,21 +699,16 @@ export async function runToolInspectorBrowserConformance(
     container.append(cards);
     const cardsRoot = createRoot(cards);
     try {
-      const card = (key: string, status: string): RenderItem => ({
-        key,
-        kind: "tool",
-        id: key,
-        toolKind: "execute",
-        toolName: "Bash",
-        status,
-        title: `cd /srv/storage/fast0/agent/sessions/sess-1793434378404 && ${key}`,
-        rawInput: { command: key },
-      });
       flushSync(() =>
         cardsRoot.render(
           <BrowserProductTheme>
-            {[card("done", "completed"), card("queued", "pending")].map((item) => (
-              <ToolCard key={item.key} item={item as Extract<RenderItem, { kind: "tool" }>} desktop={false} selected={false} onOpen={() => {}} />
+            {(["completed", "pending"] as const).map((status) => (
+              <Paper key={status} elevation={0} sx={{ p: 1, mb: 0.5 }}>
+                <Stack direction="row" spacing={1} alignItems="center">
+                  <div style={{ flex: 1, minWidth: 0 }}>{status}</div>
+                  <ToolStatusChip status={status} />
+                </Stack>
+              </Paper>
             ))}
           </BrowserProductTheme>,
         )
@@ -732,6 +745,10 @@ export async function runToolInspectorBrowserConformance(
     check(
       document.querySelector('[data-tool-run-index="0"] [data-shell-preview="true"]'),
       "Desktop history rail did not render highlighted shell preview",
+    );
+    check(
+      document.querySelector('[role="dialog"] .MuiChip-root')?.textContent === "Done",
+      "Tool details header did not show full Done status badge on open",
     );
     if (keepFixture) await show("long-result", window.innerWidth >= 1000);
     return [
