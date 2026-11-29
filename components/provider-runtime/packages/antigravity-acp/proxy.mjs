@@ -2759,6 +2759,7 @@ export class AcpProxy {
               this.reportMode(message.params.sessionId, update);
             } else if (update?.sessionUpdate === "config_option_update") {
               this.reportMode(message.params.sessionId, update);
+              this.subagents.observedConfig(message.params.sessionId, update);
             }
           }
           // Only the proxy marks an update as after a structured answer.
@@ -3091,7 +3092,11 @@ export class AcpProxy {
       }
       this.compaction.opened(openedSessionId, record.projection);
       if (!runtime.managed) {
-        this.subagents.opened(openedSessionId, { cwd: record.cwd, projection: record.projection });
+        this.subagents.opened(openedSessionId, {
+          cwd: record.cwd,
+          projection: record.projection,
+          result: message.result,
+        });
       }
       if (record.channel && typeof openedSessionId === "string") {
         runtime.bindChannel(record.channel, openedSessionId);
@@ -3109,7 +3114,7 @@ export class AcpProxy {
       message.result !== undefined &&
       (record.method === "session/set_model" || record.method === "session/set_config_option")
     ) {
-      this.subagents.configured(record.method, record.params);
+      this.subagents.configured(record.method, record.params, message.result);
     }
     // Nothing is awaited before a non-prompt reply is forwarded, so it
     // reaches the worker before any notification read after it (the worker

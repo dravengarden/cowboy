@@ -4,6 +4,8 @@ import { createHash } from "node:crypto";
 import {
   mkdirSync,
   mkdtempSync,
+  existsSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -16,7 +18,14 @@ import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { Connection } from "../../execution-connection.mjs";
 import { Facade, LIMITS, Retained, ToolError } from "./facade.mjs";
-import { decodeText, HomeReads, imageType, splice } from "./facade-tools.mjs";
+import {
+  CwdMarkerFilter,
+  decodeText,
+  HomeReads,
+  imageType,
+  parsePdfPages,
+  splice,
+} from "./facade-tools.mjs";
 import { UNAVAILABLE_COMMANDS } from "./presentation.mjs";
 import {
   buildProjection,
@@ -622,7 +631,8 @@ test("projection reads guidance and skills concurrently, within a bound, in orde
     assert.match(projection, new RegExp(`- ${name}: the ${name} skill`));
   }
   assert.ok(endpoint.maxInflight() > 1, "reads overlap");
-  assert.ok(endpoint.maxInflight() <= 6, `${endpoint.maxInflight()} in flight`);
+  // 3 guidance + 3 skill slots, each issuing canonicalize+getMetadata together (<= 12 < 14 ordinary slots).
+  assert.ok(endpoint.maxInflight() <= 12, `${endpoint.maxInflight()} in flight`);
 });
 
 test("projection reads no guidance once its budget is spent", async (t) => {
@@ -1347,4 +1357,297 @@ test("a managed facade offers no write tools and refuses every other name", asyn
   }
   assert.equal(readFileSync(join(root, "hello.txt"), "utf8"), "hello target\n");
   assert.match((await call("RunCommand", { command: "echo managed" })).text, /managed/);
+});
+
+test("ReadFile supports 1-based line ranges, enforces mutual exclusion, and caches read bytes", async (t) => {
+  const { root, call, endpoint } = await fixture(t);
+  writeFileSync(join(root, "lines.txt"), "alpha\nbeta\ngamma\ndelta\n");
+  writeFileSync(join(root, "empty.txt"), "");
+  writeFileSync(join(root, "bin.dat"), Buffer.from([0x61, 0x00, 0x62]));
+
+  const slice = await call("ReadFile", { path: "lines.txt", start_line: 2, end_line: 3 });
+  assert.equal(slice.error, false);
+  assert.equal(
+    slice.text,
+    "2\tbeta\n3\tgamma\n[cowboy: lines 2-3 of 4; continue with start_line=4]",
+  );
+
+  const tail = await call("ReadFile", { path: "lines.txt", start_line: 3 });
+  assert.equal(tail.text, "3\tgamma\n4\tdelta\n[cowboy: lines 3-4 of 4]");
+
+  const past = await call("ReadFile", { path: "lines.txt", start_line: 99 });
+  assert.match(past.text, /file has 4 lines; start_line 99 is past end of file/);
+
+  const empty = await call("ReadFile", { path: "empty.txt", start_line: 1 });
+  assert.match(empty.text, /empty file \(0 lines\)/);
+
+  const binErr = await call("ReadFile", { path: "bin.dat", start_line: 1 });
+  assert.equal(binErr.error, true);
+  assert.match(binErr.text, /Binary file cannot be read by line range/);
+
+  for (const bad of [
+    { path: "lines.txt", offset: 0, start_line: 1 },
+    { path: "lines.txt", length: 10, end_line: 2 },
+    { path: "lines.txt", start_line: 1, pages: "1" },
+    { path: "lines.txt", offset: 0, pages: "1" },
+    { path: "lines.txt", start_line: 3, end_line: 2 },
+    { path: "lines.txt", start_line: 0 },
+  ]) {
+    const res = await call("ReadFile", bad);
+    assert.equal(res.error, true, JSON.stringify(bad));
+  }
+
+  const readsBefore = endpoint.calls.filter((c) => c.method === "fs/readFile").length;
+  const edited = await call("EditFile", {
+    path: "lines.txt",
+    old_string: "beta",
+    new_string: "BETA",
+  });
+  assert.equal(edited.error, false);
+  const readsAfter = endpoint.calls.filter((c) => c.method === "fs/readFile").length;
+  assert.equal(readsAfter, readsBefore, "EditFile after line-range ReadFile uses keyed cache");
+  assert.equal(readFileSync(join(root, "lines.txt"), "utf8"), "alpha\nBETA\ngamma\ndelta\n");
+});
+
+test("ReadFile renders bounded PDF pages on target and guarantees temp cleanup", async (t) => {
+  assert.deepEqual(parsePdfPages("3"), { firstPage: 3, lastPage: 3 });
+  assert.deepEqual(parsePdfPages("1-5"), { firstPage: 1, lastPage: 5 });
+  assert.throws(() => parsePdfPages("1-11"), /exceeds maximum/);
+  assert.throws(() => parsePdfPages("5-2"), /Invalid pages/);
+  assert.throws(() => parsePdfPages("1,3"), /Invalid pages/);
+  assert.throws(() => parsePdfPages("0"), /Invalid pages/);
+
+  const fakeBin = realpathSync(mkdtempSync(join(tmpdir(), "agy-pdf-bin-")));
+  t.after(() => rmSync(fakeBin, { recursive: true, force: true }));
+  const fakeJpegHex = "ffd8ffe000104a46494600010100000100010000ffd9";
+  writeFileSync(
+    join(fakeBin, "pdfinfo"),
+    `#!/bin/sh
+case "$1" in
+  *large.pdf) printf 'Pages:          12\\n' ;;
+  *) printf 'Pages:          2\\n' ;;
+esac
+`,
+    { mode: 0o755 },
+  );
+  writeFileSync(
+    join(fakeBin, "pdftoppm"),
+    [
+      "#!/bin/sh",
+      "f=1; l=1",
+      'while [ "$#" -gt 0 ]; do',
+      '  case "$1" in',
+      '    -f) f="$2"; shift 2 ;;',
+      '    -l) l="$2"; shift 2 ;;',
+      "    -r) shift 2 ;;",
+      "    --) shift; break ;;",
+      "    -*) shift ;;",
+      "    *) break ;;",
+      "  esac",
+      "done",
+      'src="$1"; prefix="$2"',
+      'case "$src" in',
+      '  *fail.pdf) echo "Syntax Error: Couldn\x27t find trailer dictionary" >&2; exit 1 ;;',
+      "esac",
+      'i="$f"',
+      'while [ "$i" -le "$l" ]; do',
+      "  printf '\\377\\330\\377\\340\\000\\020JFIF\\000\\001\\001\\000\\000\\001\\000\\001\\000\\000\\377\\331' > \"${prefix}-${i}.jpg\"",
+      "  i=$((i + 1))",
+      "done",
+      "",
+    ].join("\n"),
+    { mode: 0o755 },
+  );
+  const prevPath = process.env.PATH;
+  process.env.PATH = `${fakeBin}:${prevPath}`;
+  t.after(() => {
+    process.env.PATH = prevPath;
+  });
+
+  const targetHome = realpathSync(mkdtempSync(join(tmpdir(), "agy-pdf-home-")));
+  t.after(() => rmSync(targetHome, { recursive: true, force: true }));
+  const { root, facade } = await fixture(t, { home: targetHome });
+  writeFileSync(join(root, "sample.pdf"), "%PDF-1.4\n%%EOF\n");
+  writeFileSync(join(root, "large.pdf"), "%PDF-1.4\n%%EOF\n");
+  writeFileSync(join(root, "fail.pdf"), "%PDF-1.4\n%%EOF\n");
+
+  const rendered = await facade.call("s1", "ReadFile", { path: "sample.pdf", pages: "1-2" });
+  assert.equal(rendered.isError, undefined);
+  assert.equal(rendered.content.length, 3);
+  assert.equal(rendered.content[0].type, "text");
+  assert.match(rendered.content[0].text, /pages 1-2, 2 page\(s\)/);
+  assert.equal(rendered.content[1].type, "image");
+  assert.equal(rendered.content[1].mimeType, "image/jpeg");
+  assert.equal(Buffer.from(rendered.content[1].data, "base64").toString("hex"), fakeJpegHex);
+  const pdfCacheDir = join(targetHome, ".cache", "cowboy", "pdf");
+  assert.deepEqual(
+    existsSync(pdfCacheDir) ? readdirSync(pdfCacheDir) : [],
+    [],
+    "PDF temp dir cleaned up after success",
+  );
+
+  const tooMany = await facade.call("s1", "ReadFile", { path: "large.pdf" });
+  assert.equal(tooMany.isError, true);
+  assert.match(tooMany.content[0].text, /12 pages.*pages parameter/);
+
+  const rawPdf = await facade.call("s1", "ReadFile", { path: "sample.pdf", offset: 0, length: 8 });
+  assert.equal(rawPdf.isError, undefined);
+  assert.match(rawPdf.content[0].text, /^%PDF-1\.4/);
+
+  const failed = await facade.call("s1", "ReadFile", { path: "fail.pdf", pages: "1" });
+  assert.equal(failed.isError, true);
+  assert.match(failed.content[0].text, /PDF rendering failed/);
+  assert.deepEqual(
+    existsSync(pdfCacheDir) ? readdirSync(pdfCacheDir) : [],
+    [],
+    "PDF temp dir cleaned up after failure",
+  );
+});
+
+test("WriteFile/EditFile keyed read cache skips redundant reads, enforces first-write absence, and honors file_buffers policy", async (t) => {
+  const policyDir = realpathSync(mkdtempSync(join(tmpdir(), "agy-fb-policy-")));
+  t.after(() => rmSync(policyDir, { recursive: true, force: true }));
+  const disabledPolicy = join(policyDir, "disabled.json");
+  writeFileSync(
+    disabledPolicy,
+    JSON.stringify({
+      schema: 1,
+      enabled: false,
+      max_file_size: 2 * 1024 * 1024,
+      excluded: [],
+      cache_max_bytes: 1024 * 1024,
+      cache_max_age_seconds: 3600,
+      target_temp_max_age_seconds: 3600,
+    }),
+  );
+
+  const { root, call, endpoint, facade } = await fixture(t);
+  writeFileSync(join(root, "cached.txt"), "one two three\n");
+  writeFileSync(join(root, "unread-same.txt"), "same\n");
+  writeFileSync(join(root, ".env"), "TOKEN=old\n");
+
+  const unreadSame = await call("WriteFile", { path: "unread-same.txt", content: "same\n" });
+  assert.equal(unreadSame.error, true);
+  assert.match(unreadSame.text, /read it with ReadFile before replacing it/);
+
+  const countReads = (suffix) =>
+    endpoint.calls.filter(
+      (c) => c.method === "fs/readFile" && String(c.params?.path ?? "").endsWith(suffix),
+    ).length;
+  await call("ReadFile", { path: "cached.txt" });
+  assert.equal(countReads("/cached.txt"), 1);
+  assert.equal(
+    (await call("EditFile", { path: "cached.txt", old_string: "one", new_string: "ONE" })).error,
+    false,
+  );
+  assert.equal(countReads("/cached.txt"), 1, "first EditFile hits keyed cache");
+  assert.equal(
+    (await call("EditFile", { path: "cached.txt", old_string: "two", new_string: "TWO" })).error,
+    false,
+  );
+  assert.equal(countReads("/cached.txt"), 1, "second EditFile hits refreshed cache");
+  assert.equal(readFileSync(join(root, "cached.txt"), "utf8"), "ONE TWO three\n");
+
+  await call("ReadFile", { path: ".env" });
+  assert.equal(countReads("/.env"), 1);
+  assert.equal(
+    (await call("EditFile", { path: ".env", old_string: "old", new_string: "new" })).error,
+    false,
+  );
+  assert.equal(countReads("/.env"), 2, ".env bypasses read cache");
+
+  facade.fileBuffersPath = disabledPolicy;
+  facade.fileBufferPolicyRead = undefined;
+  assert.equal(
+    (await call("EditFile", { path: "cached.txt", old_string: "three", new_string: "THREE" }))
+      .error,
+    false,
+  );
+  assert.equal(countReads("/cached.txt"), 2, "disabled file_buffers policy re-reads from target");
+
+  facade.fileBuffersPath = undefined;
+  facade.fileBufferPolicyRead = undefined;
+  facade.beginTurn("s2");
+  await facade.call("s1", "ReadFile", { path: "cached.txt" });
+  await facade.call("s2", "ReadFile", { path: "cached.txt" });
+  assert.equal(
+    (
+      await facade.call("s2", "EditFile", {
+        path: "cached.txt",
+        old_string: "THREE",
+        new_string: "S2",
+      })
+    ).isError,
+    undefined,
+  );
+  const staleS1 = await facade.call("s1", "EditFile", {
+    path: "cached.txt",
+    old_string: "THREE",
+    new_string: "S1",
+  });
+  assert.equal(staleS1.isError, true);
+  assert.match(staleS1.content[0].text, /changed since it was read/);
+  await facade.endTurn("s2");
+});
+
+test("RunCommand persists cwd for foreground root session only, isolates subagents, and throttles chatty streams", async (t) => {
+  const filter = new CwdMarkerFilter("deadbeef");
+  const p1 = filter.push(Buffer.from("err1\n\x1e__COWBOY_CW"));
+  const p2 = filter.push(Buffer.from("D_deadbeef__/tmp/sub\x1eerr2\n"));
+  const tail = filter.flush();
+  assert.equal(Buffer.concat([p1, p2, tail]).toString("utf8"), "err1\nerr2\n");
+  assert.equal(filter.cwd, "/tmp/sub");
+
+  const { root, call, facade, endpoint } = await fixture(t);
+  mkdirSync(join(root, "sub", "nested"), { recursive: true });
+  writeFileSync(join(root, "sub", "marker.txt"), "IN_SUB\n");
+
+  const moved = await call("RunCommand", { command: "cd sub && pwd" });
+  assert.equal(moved.text, `Exit code: 0\n${join(root, "sub")}\n`);
+  const stayed = await call("RunCommand", { command: "pwd" });
+  assert.equal(stayed.text, `Exit code: 0\n${join(root, "sub")}\n`);
+
+  const failedCd = await call("RunCommand", { command: "cd nested && exit 2" });
+  assert.match(failedCd.text, /^Exit code: 2/);
+  assert.equal(
+    (await call("RunCommand", { command: "pwd" })).text,
+    `Exit code: 0\n${join(root, "sub")}\n`,
+  );
+
+  facade.link("child-1", "s1");
+  facade.beginTurn("child-1");
+  const childPwd = await facade.call("child-1", "RunCommand", { command: "pwd" });
+  assert.equal(childPwd.content[0].text, `Exit code: 0\n${root}\n`);
+  await facade.call("child-1", "RunCommand", { command: "cd sub/nested" });
+  const childPwd2 = await facade.call("child-1", "RunCommand", { command: "pwd" });
+  assert.equal(
+    childPwd2.content[0].text,
+    `Exit code: 0\n${root}\n`,
+    "subagent does not persist cwd",
+  );
+  await facade.endTurn("child-1");
+  assert.equal(
+    (await call("RunCommand", { command: "pwd" })).text,
+    `Exit code: 0\n${join(root, "sub")}\n`,
+    "parent cwd untouched by subagent",
+  );
+
+  const outside = await call("RunCommand", { command: "cd /tmp && pwd" });
+  assert.match(outside.text, /shell cwd reset to workspace root/);
+  assert.equal((await call("RunCommand", { command: "pwd" })).text, `Exit code: 0\n${root}\n`);
+
+  facade.settleAfterMs = 200;
+  facade.settleMs = 500;
+  const beforeReads = endpoint.calls.filter((c) => c.method === "process/read").length;
+  const chatty = await call("RunCommand", {
+    command: 'i=0; while [ "$i" -lt 20 ]; do echo "line $i"; sleep 0.08; i=$((i + 1)); done',
+  });
+  const afterReads = endpoint.calls.filter((c) => c.method === "process/read").length;
+  assert.match(chatty.text, /^Exit code: 0\n/);
+  assert.match(chatty.text, /line 0/);
+  assert.match(chatty.text, /line 19/);
+  assert.ok(
+    afterReads - beforeReads <= 10,
+    `throttled chatty stream should take <= 10 process/read calls, got ${afterReads - beforeReads}`,
+  );
 });

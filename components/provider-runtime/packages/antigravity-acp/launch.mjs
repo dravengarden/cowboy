@@ -44,7 +44,12 @@ import {
   managedMode,
 } from "./managed.mjs";
 import { callGuidance, openMemory } from "./memory.mjs";
-import { buildProjection, withUnavailableSkills } from "./projection.mjs";
+import {
+  buildProjection,
+  probeReadiness,
+  STARTUP_PROBE_TTL_MS,
+  withUnavailableSkills,
+} from "./projection.mjs";
 import { AcpProxy } from "./proxy.mjs";
 
 /** How long the proxy waits for in-flight execution requests before it
@@ -658,6 +663,7 @@ async function connectedRuntime({
     onLost: (sessionId, method) => proxy?.lost(sessionId, method),
     onResult: (call, result) => proxy?.toolResult(call, result),
     onProgress: (call, text) => proxy?.toolProgress(call, text),
+    fileBuffersPath: descriptor.file_buffers,
     onAdmit: (call) => proxy?.admitFacadeCall(call),
     authorize: (call, meta) =>
       proxy
@@ -695,8 +701,13 @@ async function connectedRuntime({
     ? { routing: withUnavailableSkills(MANAGED_ROUTING), skills: false, home: false }
     : { urlFetchConfined };
   // Readiness only (OS, workspace, Git probe): the session projection is
-  // built at session open, so initialize reads no skills and no home.
-  await buildProjection(facade, facade.root, { ...projecting, skills: false, home: false });
+  // built at session open, so initialize reads no repo guidance, skills, or
+  // home; the first matching session open reuses this probe once.
+  let startupProbe = {
+    cwd: facade.root,
+    probe: await probeReadiness(facade, facade.root),
+    at: Date.now(),
+  };
   const useNativeRelay = await isExecutable(paths.nativeRelay);
   const { server, socketPath, channels, channelSockets } = await listen(facade, temporary);
   const runtime = {
@@ -727,10 +738,20 @@ async function connectedRuntime({
     // for the projection to confine.
     sessionCwd: (cwd) => (cwd === descriptor.binding.runtime?.cwd ? facade.root : cwd),
     // A session starts with its extensions, or not at all.
-    projection: async (cwd) =>
-      [
+    projection: async (cwd) => {
+      let probe;
+      if (
+        startupProbe &&
+        startupProbe.cwd === cwd &&
+        Date.now() - startupProbe.at <= STARTUP_PROBE_TTL_MS
+      ) {
+        probe = startupProbe.probe;
+      }
+      startupProbe = undefined;
+      return [
         await buildProjection(facade, cwd, {
           ...projecting,
+          probe,
           onSkills: (skills) => {
             runtime.skills = skills;
           },
@@ -738,7 +759,8 @@ async function connectedRuntime({
         extensionGuidance(await extensions),
       ]
         .filter(Boolean)
-        .join("\n\n"),
+        .join("\n\n");
+    },
     /** The repository skills the latest projection listed. */
     skills: [],
     memory,

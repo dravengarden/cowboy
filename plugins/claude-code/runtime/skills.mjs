@@ -42,8 +42,10 @@ export const UNAVAILABLE_BUNDLED = {
   "workflow-authoring": "it writes scripts for the Workflow tool, which this session does not have",
 };
 
-// The directories native would search, in its order of precedence.
-export function skillRoots(cwd, home, repositoryRoot) {
+// The directories native would search, in its order of precedence. When
+// `includeAgents` is set, `.agents/skills` is searched after `.claude/skills`
+// at both user and project levels so native Claude skills retain priority.
+export function skillRoots(cwd, home, repositoryRoot, { includeAgents = false } = {}) {
   const projects = [];
   for (let directory = cwd; ; directory = posix.dirname(directory)) {
     if (directory === home) break;
@@ -51,10 +53,11 @@ export function skillRoots(cwd, home, repositoryRoot) {
     if (directory === repositoryRoot || directory === "/") break;
   }
   const at = (scope, kind, directory) => ({ scope, kind, directory });
+  const skillDirs = includeAgents ? [".claude", ".agents"] : [".claude"];
   return [
-    ...(home ? [at("user", "skill", posix.join(home, ".claude", "skills"))] : []),
-    ...projects.map((directory) =>
-      at("project", "skill", posix.join(directory, ".claude", "skills")),
+    ...(home ? skillDirs.map((dir) => at("user", "skill", posix.join(home, dir, "skills"))) : []),
+    ...projects.flatMap((directory) =>
+      skillDirs.map((dir) => at("project", "skill", posix.join(directory, dir, "skills"))),
     ),
     ...(home ? [at("user", "command", posix.join(home, ".claude", "commands"))] : []),
     ...projects.map((directory) =>

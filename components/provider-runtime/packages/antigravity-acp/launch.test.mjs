@@ -1076,3 +1076,66 @@ test("prepareRuntime selects native cowboy-agy-relay when executable and NODE_FL
   assert.deepEqual(srv2.args.slice(0, NODE_FLAGS.length), [...NODE_FLAGS]);
   assert.equal(srv2.args[NODE_FLAGS.length], setup.paths.relay);
 });
+
+test("initialize runs only readiness probe (no repo guidance) and first session/new reuses it once", async (t) => {
+  const setup = layout(t);
+  writeFileSync(join(setup.target, "AGENTS.md"), "REPO_GUIDANCE\n");
+  mkdirSync(join(setup.target, "sub"));
+  const endpoint = await fakeEndpoint(setup.socket, setup.target, {
+    virtual: setup.virtual,
+  });
+  t.after(() => endpoint.close());
+
+  const countProbes = () =>
+    endpoint.calls.filter(
+      (entry) =>
+        entry.method === "process/start" &&
+        Array.isArray(entry.params?.argv) &&
+        entry.params.argv[0] === "/bin/sh" &&
+        String(entry.params.argv[2] ?? "").includes("git rev-parse --show-toplevel"),
+    ).length;
+  const touchesRepoAgents = () =>
+    endpoint.calls.some(
+      (entry) =>
+        entry.method === "fs/readFile" && String(entry.params?.path ?? "").endsWith("/AGENTS.md"),
+    );
+
+  // Full proxy flow: initialize runs readiness probe only; first session/new reuses it.
+  {
+    const { call } = session(t, setup);
+    await call("initialize", { protocolVersion: 1, clientCapabilities: {} });
+    assert.equal(countProbes(), 1, "initialize runs readiness probe once");
+    assert.equal(touchesRepoAgents(), false, "initialize must not read repo AGENTS.md");
+
+    const first = await call("session/new", { cwd: setup.runtimeCwd, mcpServers: [] });
+    assert.equal(countProbes(), 1, "first session/new at workspace root reuses startup probe");
+    assert.equal(touchesRepoAgents(), true, "session/new reads repo AGENTS.md");
+    assert.match(first.result.seen.params._meta.antigravity.systemPrompt.append, /REPO_GUIDANCE/);
+  }
+
+  // Direct runtime flow: verify single-use probe reuse + fresh probe on second call & subdir.
+  const beforeDirect = countProbes();
+  const temp = mkdtempSync(join(tmpdir(), "agy-probe-reuse-"));
+  t.after(() => rmSync(temp, { recursive: true, force: true }));
+  const rt = await prepareRuntime({
+    paths: setup.paths,
+    home: setup.home,
+    temporary: temp,
+    credentials: setup.credentials,
+    connect: (descriptor) => Connection.open(descriptor, { clientName: "cowboy-antigravity" }),
+    agyPid: process.pid,
+    node: process.execPath,
+  });
+  t.after(() => {
+    rt.server.close();
+    rt.connection.close();
+  });
+  assert.equal(countProbes(), beforeDirect + 1, "prepareRuntime runs readiness probe once");
+  const p1 = await rt.projection(setup.virtual);
+  assert.match(p1, /REPO_GUIDANCE/);
+  assert.equal(countProbes(), beforeDirect + 1, "first projection at root reuses startup probe");
+  await rt.projection(setup.virtual);
+  assert.equal(countProbes(), beforeDirect + 2, "second projection at root runs a fresh probe");
+  await rt.projection(join(setup.virtual, "sub"));
+  assert.equal(countProbes(), beforeDirect + 3, "subdirectory projection probes fresh");
+});

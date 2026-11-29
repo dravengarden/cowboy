@@ -12,7 +12,7 @@ import {
   ROUTING,
   UNAVAILABLE_SKILLS_NOTE,
 } from "./projection.mjs";
-import { SUBAGENT_GUIDANCE } from "./subagents.mjs";
+import { modelQuotaGroup, SUBAGENT_GUIDANCE } from "./subagents.mjs";
 
 const tick = () => new Promise((done) => setImmediate(done));
 const flush = async (rounds = 6) => {
@@ -2342,4 +2342,116 @@ test("settled subagent reports stay retrievable past 64 children during the acti
   assert.equal(proxy.subagents.children.size, 66);
   await proxy.subagents.finish("s");
   assert.equal(proxy.subagents.children.size, 64);
+});
+
+test("modelQuotaGroup matches account_controls.rs quota groups", () => {
+  assert.equal(modelQuotaGroup("gemini-4-neon"), "gemini");
+  assert.equal(modelQuotaGroup("gemini-4-hydrogen"), "gemini");
+  assert.equal(modelQuotaGroup("gemini-4-argon"), undefined);
+  assert.equal(modelQuotaGroup("claude-opus-4-6"), "claude_gpt");
+  assert.equal(modelQuotaGroup("gpt-5.4"), "claude_gpt");
+  assert.equal(modelQuotaGroup("unknown-model"), undefined);
+});
+
+test("Subagent model override allows confirmed same-quota-group models and refuses cross-group or unconfirmed models", async () => {
+  const modelChoices = [
+    { value: "gemini-4-neon", name: "Gemini 4 Neon" },
+    { value: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
+    { value: "gemini-4-argon", name: "Gemini 4 Argon" },
+    { value: "claude-opus-4-6", name: "Claude Opus 4.6" },
+  ];
+  const makeModelOpt = (currentValue) => ({
+    id: "model",
+    name: "Model",
+    category: "model",
+    type: "select",
+    currentValue,
+    options: modelChoices,
+  });
+
+  const made = unit();
+  const { proxy, agent, client, control } = made;
+  await proxy.fromClient(
+    request(1, "initialize", { protocolVersion: 1, clientCapabilities: { subagents: {} } }),
+  );
+  await proxy.fromClient(request(2, "session/new", { cwd: "/work/repo", mcpServers: [] }));
+  await proxy.fromAgent({
+    jsonrpc: "2.0",
+    id: 2,
+    result: {
+      sessionId: "s",
+      modes: { currentModeId: "default" },
+      configOptions: [makeModelOpt("gemini-4-neon")],
+    },
+  });
+  await proxy.fromClient(
+    request(3, "session/set_config_option", {
+      sessionId: "s",
+      configId: "thought_level",
+      value: "high",
+    }),
+  );
+  await proxy.fromAgent({
+    jsonrpc: "2.0",
+    id: 3,
+    result: { configOptions: [makeModelOpt("gemini-4-neon")] },
+  });
+  await proxy.fromClient(
+    request(9, "session/prompt", { sessionId: "s", prompt: [{ type: "text", text: "go" }] }),
+  );
+  agent.length = 0;
+  client.length = 0;
+
+  // Cross-quota-group (Gemini -> Claude), Argon, and unconfirmed models fail before session/new.
+  await assert.rejects(
+    proxy.subagents.start("s", { prompt: "x", model: "claude-opus-4-6" }),
+    /outside the parent session's quota group/,
+  );
+  await assert.rejects(
+    proxy.subagents.start("s", { prompt: "x", model: "gemini-4-argon" }),
+    /outside the parent session's quota group/,
+  );
+  await assert.rejects(
+    proxy.subagents.start("s", { prompt: "x", model: "gemini-99-fake" }),
+    /not among this session's confirmed models/,
+  );
+  assert.equal(sent(agent, "session/new").length, 0, "invalid model overrides open no child");
+
+  // Same-quota-group override (gemini-4-neon -> gemini-4-hydrogen) succeeds and confirms label.
+  control.newResult = () => ({ configOptions: [makeModelOpt("gemini-4-neon")] });
+  control.replyResult = (message) => ({
+    configOptions: [
+      makeModelOpt(message.params?.configId === "model" ? message.params.value : "gemini-4-neon"),
+    ],
+  });
+  const childId = await startChild(made, {
+    prompt: "inspect fast",
+    description: "Fast check",
+    model: "gemini-4-hydrogen",
+  });
+  assert.equal(typeof childId, "string");
+  const configCalls = sent(agent, "session/set_config_option");
+  assert.deepEqual(
+    configCalls.map((m) => [m.params.configId, m.params.value]),
+    [
+      ["thought_level", "high"],
+      ["model", "gemini-4-hydrogen"],
+    ],
+  );
+  const childModelUpdates = updates(client, childId, "config_option_update");
+  assert.equal(childModelUpdates.length, 1);
+  assert.equal(
+    childModelUpdates[0].params.update.configOptions[0].currentValue,
+    "gemini-4-hydrogen",
+  );
+
+  // If agy fails to confirm the requested model, start fails closed.
+  control.replyResult = () => ({ configOptions: [makeModelOpt("gemini-4-neon")] });
+  await assert.rejects(
+    startChild(made, {
+      prompt: "bad confirm",
+      model: "gemini-4-hydrogen",
+    }),
+    /did not confirm the requested subagent model/,
+  );
 });

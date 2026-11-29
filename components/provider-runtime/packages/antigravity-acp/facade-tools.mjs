@@ -37,6 +37,20 @@ export const LIMITS = Object.freeze({
   // Provider's execution calls (OVH, 2026-11-22), against Claude's two.
   quietReads: 3,
   quietWaitMs: 15_000,
+  // Continuous-stream output throttling for RunCommand: drain larger bursts
+  // per read (256 KiB) and pace trickling commands after 2 s to ~1 read/s
+  // while still waking immediately on process exit or cancellation.
+  bulkReadBytes: 256 * 1024,
+  settleAfterMs: 2_000,
+  settleMs: 1_000,
+  // Bounded target-side PDF page rendering (pdftoppm -> JPEG blocks).
+  pdfMaxPages: 10,
+  pdfDefaultEndPage: 5,
+  pdfWholeBytes: 100 * 1024 * 1024,
+  pdfRenderBytes: 4 * 1024 * 1024,
+  pdfRenderTimeoutMs: 60_000,
+  // Per-session in-memory keyed read cache cap (never exceeds file_buffers policy).
+  readCacheMaxBytes: 32 * 1024 * 1024,
   // Subagents (design "Subagents"): no artificial concurrency or per-turn cap;
   // a wait call waits at most `subagentWaitSeconds` (default and maximum, like a command).
   subagentWaitSeconds: 600,
@@ -111,7 +125,7 @@ export const TOOLS = [
   {
     name: "ReadFile",
     description:
-      "Read a file: a path relative to the workspace root, or an absolute path anywhere the user can read. Returns at most 256 KiB per call; use offset to page through larger files. A PNG, JPEG, GIF or WebP image up to 5 MiB is returned as an image.",
+      "Read a file: a path relative to the workspace root, or an absolute path anywhere the user can read. Returns at most 256 KiB per call; use offset/length for 0-based byte paging, start_line/end_line for 1-based line ranges, or pages (e.g. '1-5') for bounded PDF rendering (these three modes are mutually exclusive). A PNG, JPEG, GIF or WebP image up to 5 MiB is returned as an image.",
     inputSchema: {
       type: "object",
       properties: {
@@ -119,8 +133,32 @@ export const TOOLS = [
           type: "string",
           description: "Path relative to the workspace root, or absolute (anywhere readable)",
         },
-        offset: { type: "integer", minimum: 0, description: "Byte offset to start at" },
-        length: { type: "integer", minimum: 1, maximum: LIMITS.readBytes },
+        offset: {
+          type: "integer",
+          minimum: 0,
+          description:
+            "0-based byte offset to start at (mutually exclusive with start_line/end_line/pages)",
+        },
+        length: {
+          type: "integer",
+          minimum: 1,
+          maximum: LIMITS.readBytes,
+          description: "Byte length to read (mutually exclusive with start_line/end_line/pages)",
+        },
+        start_line: {
+          type: "integer",
+          minimum: 1,
+          description: "1-based inclusive start line (mutually exclusive with offset/length/pages)",
+        },
+        end_line: {
+          type: "integer",
+          minimum: 1,
+          description: "1-based inclusive end line (mutually exclusive with offset/length/pages)",
+        },
+        pages: {
+          type: "string",
+          description: `PDF page range such as "1-5" or "3" (at most ${LIMITS.pdfMaxPages} pages per call; mutually exclusive with offset/length/start_line/end_line)`,
+        },
       },
       required: ["path"],
       additionalProperties: false,
@@ -187,7 +225,7 @@ export const TOOLS = [
   {
     name: "RunCommand",
     description:
-      "Run a shell command in the workspace root. Waits up to wait_seconds (default: until it ends); a command still running returns its command_id, which RunCommand continues and StopCommand stops. timeout_seconds (default 120, at most 600) ends the command. Each call is a turn, so wait in few long calls: a continuation may use wait_seconds up to 600. Output keeps at most 256 KiB (head and tail).",
+      "Run a shell command in the workspace (foreground sessions persist working directory changes within the workspace root across calls). Waits up to wait_seconds (default: until it ends); a command still running returns its command_id, which RunCommand continues and StopCommand stops. timeout_seconds (default 120, at most 600) ends the command. Each call is a turn, so wait in few long calls: a continuation may use wait_seconds up to 600. Output keeps at most 256 KiB (head and tail).",
     inputSchema: {
       type: "object",
       properties: {
@@ -248,6 +286,11 @@ export const TOOLS = [
         },
         subagent_id: { type: "string", description: "Keep waiting for a running subagent" },
         wait_seconds: { type: "integer", minimum: 0, maximum: LIMITS.subagentWaitSeconds },
+        model: {
+          type: "string",
+          description:
+            "Optional model ID override from this session's confirmed models within the same quota group as the parent session (omit to inherit the parent's model)",
+        },
       },
       additionalProperties: false,
     },
@@ -557,5 +600,271 @@ export class Retained {
     this.tail = Buffer.alloc(0);
     this.omitted = 0;
     return text;
+  }
+}
+
+/** Parse a 1-indexed PDF page selector ("3" or "1-5"), bounded to LIMITS.pdfMaxPages. */
+export function parsePdfPages(pages) {
+  if (typeof pages !== "string") {
+    throw new ToolError('pages must be a string such as "3" or "1-5"');
+  }
+  const value = pages.trim();
+  const parsePositive = (text) => {
+    if (!/^[1-9]\d*$/.test(text)) return undefined;
+    const parsed = Number.parseInt(text, 10);
+    return Number.isSafeInteger(parsed) && parsed >= 1 ? parsed : undefined;
+  };
+  let range;
+  if (!value.includes("-")) {
+    const page = parsePositive(value);
+    if (page !== undefined) range = { firstPage: page, lastPage: page };
+  } else {
+    const parts = value.split("-");
+    if (parts.length === 2) {
+      const first = parsePositive(parts[0].trim());
+      const last = parsePositive(parts[1].trim());
+      if (first !== undefined && last !== undefined && last >= first) {
+        range = { firstPage: first, lastPage: last };
+      }
+    }
+  }
+  if (!range) {
+    throw new ToolError(
+      `Invalid pages parameter "${pages}". Give one page ("3") or one range ("1-5"). Pages are 1-indexed.`,
+    );
+  }
+  const count = range.lastPage - range.firstPage + 1;
+  if (count > LIMITS.pdfMaxPages) {
+    throw new ToolError(
+      `Page range "${pages}" exceeds maximum of ${LIMITS.pdfMaxPages} pages per request. Use a smaller range.`,
+    );
+  }
+  return range;
+}
+
+/** Format 1-based inclusive line range [startLine, endLine] with line numbers, bounded to maxBytes. */
+export function formatLineRange(data, startLine, endLine, maxBytes = LIMITS.readBytes) {
+  if (data.includes(0)) {
+    throw new ToolError("Binary file cannot be read by line range; use byte offset/length.");
+  }
+  const text = data.toString("utf8");
+  if (text.length === 0) {
+    return "[cowboy: empty file (0 lines)]";
+  }
+  const lines = text.split(/\r?\n/);
+  if (text.endsWith("\n")) lines.pop();
+  const totalLines = lines.length;
+  if (totalLines === 0) {
+    return "[cowboy: empty file (0 lines)]";
+  }
+  if (startLine > totalLines) {
+    return `[cowboy: file has ${totalLines} lines; start_line ${startLine} is past end of file]`;
+  }
+  const stopLine = Math.min(endLine ?? totalLines, totalLines);
+  const out = [];
+  let bytesUsed = 0;
+  let lastShown = startLine - 1;
+  for (let lineNo = startLine; lineNo <= stopLine; lineNo += 1) {
+    const rendered = `${lineNo}\t${lines[lineNo - 1]}`;
+    const needed = Buffer.byteLength(rendered) + (out.length > 0 ? 1 : 0);
+    if (bytesUsed + needed > maxBytes) {
+      if (out.length === 0) {
+        // Clip oversized single line cleanly at a UTF-8 boundary so we never return empty.
+        const suffix = " [line truncated]";
+        const budget = Math.max(0, maxBytes - Buffer.byteLength(suffix));
+        const raw = Buffer.from(rendered, "utf8");
+        let end = Math.min(budget, raw.length);
+        while (end > 0 && end < raw.length && (raw[end] & 0xc0) === 0x80) end -= 1;
+        out.push(raw.subarray(0, end).toString("utf8") + suffix);
+        lastShown = lineNo;
+      }
+      break;
+    }
+    out.push(rendered);
+    bytesUsed += needed;
+    lastShown = lineNo;
+  }
+  const footer =
+    lastShown < totalLines
+      ? `\n[cowboy: lines ${startLine}-${lastShown} of ${totalLines}; continue with start_line=${lastShown + 1}]`
+      : `\n[cowboy: lines ${startLine}-${lastShown} of ${totalLines}]`;
+  return out.join("\n") + footer;
+}
+
+// Remote file_buffers policy (matching plugins/claude-code/runtime/tools.mjs &
+// docs/remote-file-buffers.md): controls whether ReadFile caches file bytes in
+// memory for subsequent EditFile/WriteFile calls without re-reading over the link.
+export const FILE_BUFFER_EXCLUDED = Object.freeze([
+  ".env",
+  ".env.*",
+  "*.pem",
+  "*.key",
+  "*.p12",
+  "*.pfx",
+  "*.kdbx",
+  "id_rsa*",
+  "id_ecdsa*",
+  "id_ed25519*",
+  "**/.ssh/**",
+  "**/.gnupg/**",
+  "*.png",
+  "*.jpg",
+  "*.jpeg",
+  "*.gif",
+  "*.webp",
+  "*.pdf",
+  "*.ipynb",
+  "*.db",
+  "*.sqlite",
+  "*.sqlite3",
+]);
+
+export function fileBufferMatcher(patterns) {
+  const compiled = patterns.map((pattern) => {
+    let source = "";
+    for (let index = 0; index < pattern.length; index++) {
+      const char = pattern[index];
+      if (char === "*" && pattern[index + 1] === "*") {
+        source += ".*";
+        index++;
+      } else if (char === "*") source += "[^/]*";
+      else if (char === "?") source += "[^/]";
+      else source += char.replace(/[\\^$.|+()[\]{}]/g, "\\$&");
+    }
+    return {
+      path: pattern.includes("/"),
+      regex: new RegExp(`^${source}$`, "i"),
+    };
+  });
+  return (path) =>
+    compiled.some(({ path: whole, regex }) => regex.test(whole ? path : posix.basename(path)));
+}
+
+export const FILE_BUFFER_DEFAULTS = Object.freeze({
+  schema: 1,
+  enabled: true,
+  max_file_size: 2 * 1024 * 1024,
+  excluded: FILE_BUFFER_EXCLUDED,
+  cache_max_bytes: 64 * 1024 * 1024,
+  cache_max_age_seconds: 24 * 3600,
+  target_temp_max_age_seconds: 3600,
+  matches: fileBufferMatcher(FILE_BUFFER_EXCLUDED),
+});
+
+export const FILE_BUFFERS_DISABLED = Object.freeze({
+  ...FILE_BUFFER_DEFAULTS,
+  enabled: false,
+});
+
+export function validFileBufferPolicy(value) {
+  const size = (number, max) => Number.isSafeInteger(number) && number >= 0 && number <= max;
+  return (
+    value?.schema === 1 &&
+    typeof value.enabled === "boolean" &&
+    size(value.max_file_size, LIMITS.wholeFile) &&
+    Array.isArray(value.excluded) &&
+    value.excluded.length <= 256 &&
+    value.excluded.every(
+      (pattern) =>
+        typeof pattern === "string" &&
+        pattern.length > 0 &&
+        pattern.length <= 256 &&
+        pattern.split("**").length <= 9,
+    ) &&
+    size(value.cache_max_bytes, 1024 ** 3) &&
+    size(value.cache_max_age_seconds, 366 * 24 * 3600) &&
+    size(value.target_temp_max_age_seconds, 8 * 24 * 3600)
+  );
+}
+
+/**
+ * Streaming filter for stderr that strips an unforgeable per-command cwd
+ * sentinel `\x1e__COWBOY_CWD_<nonce>__<path>\x1e` even when split across
+ * process/read chunks, returning only clean user bytes.
+ */
+export class CwdMarkerFilter {
+  constructor(nonce) {
+    this.prefix = Buffer.from(`\x1e__COWBOY_CWD_${nonce}__`, "utf8");
+    this.pending = Buffer.alloc(0);
+    this.capturing = false;
+    this.captured = [];
+    this.capturedBytes = 0;
+    this.cwd = undefined;
+  }
+
+  push(bytes) {
+    if (!bytes?.length) return Buffer.alloc(0);
+    const out = [];
+    let buf = this.pending.length ? Buffer.concat([this.pending, bytes]) : bytes;
+    this.pending = Buffer.alloc(0);
+    while (buf.length > 0) {
+      if (this.capturing) {
+        const end = buf.indexOf(0x1e);
+        if (end >= 0) {
+          this.captured.push(buf.subarray(0, end));
+          const text = Buffer.concat(this.captured).toString("utf8");
+          if (text.startsWith("/") && !/[\r\n\0]/.test(text)) {
+            this.cwd = text;
+          }
+          this.capturing = false;
+          this.captured = [];
+          this.capturedBytes = 0;
+          buf = buf.subarray(end + 1);
+          continue;
+        }
+        this.capturedBytes += buf.length;
+        if (this.capturedBytes > 8192) {
+          // Malformed/unterminated marker: release buffered bytes as ordinary output.
+          out.push(this.prefix, ...this.captured, buf);
+          this.capturing = false;
+          this.captured = [];
+          this.capturedBytes = 0;
+          return Buffer.concat(out);
+        }
+        this.captured.push(buf);
+        return out.length ? Buffer.concat(out) : Buffer.alloc(0);
+      }
+      const idx = buf.indexOf(this.prefix);
+      if (idx >= 0) {
+        if (idx > 0) out.push(buf.subarray(0, idx));
+        this.capturing = true;
+        this.captured = [];
+        this.capturedBytes = 0;
+        buf = buf.subarray(idx + this.prefix.length);
+        continue;
+      }
+      // Check if buf ends with a partial prefix of `this.prefix`.
+      let keep = 0;
+      const maxCheck = Math.min(buf.length, this.prefix.length - 1);
+      for (let len = maxCheck; len >= 1; len -= 1) {
+        if (buf.subarray(buf.length - len).equals(this.prefix.subarray(0, len))) {
+          keep = len;
+          break;
+        }
+      }
+      if (keep > 0) {
+        if (buf.length > keep) out.push(buf.subarray(0, buf.length - keep));
+        this.pending = Buffer.from(buf.subarray(buf.length - keep));
+      } else {
+        out.push(buf);
+      }
+      break;
+    }
+    return out.length ? Buffer.concat(out) : Buffer.alloc(0);
+  }
+
+  flush() {
+    const out = [];
+    if (this.capturing) {
+      out.push(this.prefix, ...this.captured);
+      this.capturing = false;
+      this.captured = [];
+      this.capturedBytes = 0;
+    }
+    if (this.pending.length > 0) {
+      out.push(this.pending);
+      this.pending = Buffer.alloc(0);
+    }
+    return out.length ? Buffer.concat(out) : Buffer.alloc(0);
   }
 }

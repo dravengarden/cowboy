@@ -274,3 +274,93 @@ test("a user rule under a home that contains the project is collected once", asy
   });
   assert.deepEqual(nested, []);
 });
+
+test("includeAgents loads ~/AGENTS.md and ancestor/nested AGENTS.md while deduplicating symlinks by canonical path", async () => {
+  const files = {
+    "/home/u/.claude/CLAUDE.md": "USER_SHARED\n",
+    "/home/u/AGENTS.md": "USER_SHARED\n",
+    "/w/parent/AGENTS.md": "PARENT_AGENTS\n",
+    "/w/parent/project/CLAUDE.md": "REPO_SHARED\n",
+    "/w/parent/project/AGENTS.md": "REPO_SHARED\n",
+    "/w/parent/project/sub/CLAUDE.md": "SUB_CLAUDE\n",
+    "/w/parent/project/sub/AGENTS.md": "SUB_AGENTS\n",
+    "/w/parent/project/sym/CLAUDE.md": "SYM_SHARED\n",
+    "/w/parent/project/sym/AGENTS.md": "SYM_SHARED\n",
+    "/w/parent/project/rev/CLAUDE.md": "REV_SHARED\n",
+    "/w/parent/project/rev/AGENTS.md": "REV_SHARED\n",
+  };
+  const canonMap = {
+    "/home/u/.claude/CLAUDE.md": "/home/u/AGENTS.md",
+    "/w/parent/project/CLAUDE.md": "/w/parent/project/AGENTS.md",
+    "/w/parent/project/sym/CLAUDE.md": "/w/parent/project/sym/AGENTS.md",
+    "/w/parent/project/rev/AGENTS.md": "/w/parent/project/rev/CLAUDE.md",
+  };
+  const canonical = async (path) => canonMap[path] ?? path;
+  const read = async (path) => files[path];
+  const {
+    files: initial,
+    conditional,
+    seen,
+  } = await instructionFiles({
+    cwd: "/w/parent/project",
+    home: "/home/u",
+    read,
+    rules: async () => [],
+    canonical,
+    includeAgents: true,
+  });
+  assert.deepEqual(
+    initial.map((f) => [f.path, f.kind]),
+    [
+      ["/home/u/.claude/CLAUDE.md", "user"],
+      ["/w/parent/AGENTS.md", "project"],
+      ["/w/parent/project/CLAUDE.md", "project"],
+    ],
+  );
+  assert.ok(seen.has("/home/u/AGENTS.md"));
+  assert.ok(seen.has("/w/parent/project/AGENTS.md"));
+
+  const attached = new Set(seen);
+  // Distinct nested CLAUDE.md + AGENTS.md both attach in order.
+  const nestedDistinct = await nestedInstructions({
+    cwd: "/w/parent/project",
+    path: "/w/parent/project/sub/file.rs",
+    read,
+    conditional,
+    attached,
+    canonical,
+    includeAgents: true,
+  });
+  assert.deepEqual(
+    nestedDistinct.map((f) => f.path),
+    ["/w/parent/project/sub/CLAUDE.md", "/w/parent/project/sub/AGENTS.md"],
+  );
+  // Symlinked CLAUDE.md -> AGENTS.md attaches once.
+  const nestedSym = await nestedInstructions({
+    cwd: "/w/parent/project",
+    path: "/w/parent/project/sym/file.rs",
+    read,
+    conditional,
+    attached,
+    canonical,
+    includeAgents: true,
+  });
+  assert.deepEqual(
+    nestedSym.map((f) => f.path),
+    ["/w/parent/project/sym/CLAUDE.md"],
+  );
+  // Reverse symlink AGENTS.md -> CLAUDE.md also attaches once.
+  const nestedRev = await nestedInstructions({
+    cwd: "/w/parent/project",
+    path: "/w/parent/project/rev/file.rs",
+    read,
+    conditional,
+    attached,
+    canonical,
+    includeAgents: true,
+  });
+  assert.deepEqual(
+    nestedRev.map((f) => f.path),
+    ["/w/parent/project/rev/CLAUDE.md"],
+  );
+});

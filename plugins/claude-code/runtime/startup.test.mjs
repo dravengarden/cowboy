@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { lstat, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -36,6 +46,13 @@ function localConnection(home, { refuse, path } = {}) {
             isSymlink: link.isSymbolicLink(),
             size: target.size,
           };
+        } catch (error) {
+          throw remote(error);
+        }
+      }
+      if (method === "fs/canonicalize") {
+        try {
+          return { path: pathToFileURL(await realpath(path)).href };
         } catch (error) {
           throw remote(error);
         }
@@ -450,4 +467,52 @@ test("a malformed survey falls back to the per-walk queries", () => {
   refused([...head, ...toplevel, ...tail].join("\n"));
   refused(survey(head, toplevel, tail), ["/a"]);
   refused(survey(head, toplevel, [...tail.slice(0, -1), "X"]));
+});
+
+test("startup loads AGENTS.md and .agents/skills and deduplicates symlinked CLAUDE.md -> AGENTS.md", async (t) => {
+  const paths = await tree(t);
+  const repository = dirname(paths.cwd);
+  // Replace repo CLAUDE.md with a symlink to repo AGENTS.md (Columbus layout),
+  // add ~/AGENTS.md, distinct subdir AGENTS.md, and .agents/skills.
+  await rm(join(repository, "CLAUDE.md"));
+  await writeFile(join(repository, "AGENTS.md"), "REPO_AGENTS_ONLY_ONCE\n@docs/imported.md\n");
+  await symlink("AGENTS.md", join(repository, "CLAUDE.md"));
+  await writeFile(join(paths.home, "AGENTS.md"), "HOME_AGENTS\n");
+  await writeFile(join(paths.cwd, "AGENTS.md"), "SUB_AGENTS\n");
+  await mkdir(join(paths.home, ".agents", "skills", "user-agent-skill"), { recursive: true });
+  await writeFile(
+    join(paths.home, ".agents", "skills", "user-agent-skill", "SKILL.md"),
+    "---\nname: user-agent-skill\ndescription: User agent skill\n---\nUSER_AGENT_SKILL\n",
+  );
+  await mkdir(join(repository, ".agents", "skills", "repo-agent-skill"), { recursive: true });
+  await writeFile(
+    join(repository, ".agents", "skills", "repo-agent-skill", "SKILL.md"),
+    "---\nname: repo-agent-skill\ndescription: Repo agent skill\n---\nREPO_AGENT_SKILL\n",
+  );
+  // Name collision: .claude/skills/beta must still win over .agents/skills/beta.
+  await mkdir(join(repository, ".agents", "skills", "beta"), { recursive: true });
+  await writeFile(
+    join(repository, ".agents", "skills", "beta", "SKILL.md"),
+    "---\nname: beta\ndescription: Shadowed\n---\nSHADOWED_BETA\n",
+  );
+
+  const surveyed = await discover(t, paths);
+  const queried = await discover(t, paths, {
+    refuse: (argv) => argv.some((arg) => arg.includes("survey()")),
+  });
+  assert.deepEqual(surveyed.result, queried.result);
+
+  const contents = surveyed.result.context.instructionFiles.map((file) => file.content);
+  assert.equal(
+    contents.filter((text) => text.includes("REPO_AGENTS_ONLY_ONCE")).length,
+    1,
+    "symlinked CLAUDE.md -> AGENTS.md must be injected exactly once",
+  );
+  assert.ok(contents.includes("HOME_AGENTS\n"), "~/AGENTS.md must be loaded");
+  assert.ok(contents.includes("SUB_AGENTS\n"), "distinct AGENTS.md must be loaded");
+  const skillNames = surveyed.result.skills.map((skill) => skill.name);
+  assert.ok(skillNames.includes("user-agent-skill"), "~/.agents/skills discovered");
+  assert.ok(skillNames.includes("repo-agent-skill"), ".agents/skills discovered");
+  const firstBeta = surveyed.result.skills.find((skill) => skill.name === "beta");
+  assert.ok(firstBeta.content.includes("BETA\n"), ".claude/skills precedes .agents/skills");
 });

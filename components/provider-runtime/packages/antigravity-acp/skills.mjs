@@ -68,15 +68,21 @@ export function parseFrontmatter(text) {
 async function canonicalDirectory(call, directory, root, home) {
   try {
     let canonical;
-    if (home) canonical = await home.target(directory);
-    else {
-      canonical = fileURLToPath(
-        (await call("fs/canonicalize", { path: pathToFileURL(directory).href })).path,
-      );
+    let metadata;
+    if (home) {
+      canonical = await home.target(directory);
+      if (!canonical) return undefined;
+      metadata = await call("fs/getMetadata", { path: pathToFileURL(canonical).href });
+    } else {
+      const at = pathToFileURL(directory).href;
+      const [canon, meta] = await Promise.all([
+        call("fs/canonicalize", { path: at }),
+        call("fs/getMetadata", { path: at }),
+      ]);
+      canonical = fileURLToPath(canon.path);
       if (canonical !== directory || !inside(root, canonical)) return undefined;
+      metadata = meta;
     }
-    if (!canonical) return undefined;
-    const metadata = await call("fs/getMetadata", { path: pathToFileURL(canonical).href });
     return metadata?.isDirectory && !metadata.isSymlink ? canonical : undefined;
   } catch {
     return undefined;
@@ -86,16 +92,24 @@ async function canonicalDirectory(call, directory, root, home) {
 async function frontmatterOf(call, file, root, home) {
   try {
     let source;
-    if (home) source = await home.target(file);
-    else {
-      const canonical = fileURLToPath(
-        (await call("fs/canonicalize", { path: pathToFileURL(file).href })).path,
-      );
-      if (canonical === file && inside(root, canonical)) source = file;
+    let metadata;
+    let at;
+    if (home) {
+      source = await home.target(file);
+      if (!source) return undefined;
+      at = pathToFileURL(source).href;
+      metadata = await call("fs/getMetadata", { path: at });
+    } else {
+      at = pathToFileURL(file).href;
+      const [canon, meta] = await Promise.all([
+        call("fs/canonicalize", { path: at }),
+        call("fs/getMetadata", { path: at }),
+      ]);
+      const canonical = fileURLToPath(canon.path);
+      if (canonical !== file || !inside(root, canonical)) return undefined;
+      source = file;
+      metadata = meta;
     }
-    if (!source) return undefined;
-    const at = pathToFileURL(source).href;
-    const metadata = await call("fs/getMetadata", { path: at });
     if (!metadata?.isFile || metadata.isSymlink || metadata.size > 1024 * 1024) return undefined;
     const read = await call("fs/readFile", { path: at });
     const bytes = Buffer.from(read.dataBase64, "base64");

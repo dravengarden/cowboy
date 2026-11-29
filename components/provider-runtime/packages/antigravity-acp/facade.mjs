@@ -17,6 +17,7 @@
 // E1, docs/uncertain-effect-recovery.md); that answered request is not a
 // lost one.
 import { createHash, randomUUID } from "node:crypto";
+import { lstat, readFile } from "node:fs/promises";
 import { posix } from "node:path";
 import { performance } from "node:perf_hooks";
 
@@ -25,9 +26,14 @@ const nowMs = () => performance.now();
 import { fileURLToPath } from "node:url";
 import {
   APPLY,
+  CwdMarkerFilter,
   decodeText,
   ENV_POLICY,
+  FILE_BUFFER_DEFAULTS,
+  FILE_BUFFERS_DISABLED,
+  fileBufferMatcher,
   forgotten,
+  formatLineRange,
   notSent,
   imageType,
   INLINE_APPLY,
@@ -35,6 +41,7 @@ import {
   LIMITS,
   lost,
   missing,
+  parsePdfPages,
   Retained,
   remoteMessage,
   sha256,
@@ -45,6 +52,7 @@ import {
   unknownOutcome,
   unreachable,
   url,
+  validFileBufferPolicy,
 } from "./facade-tools.mjs";
 import { MANAGED_FACADE_TOOLS } from "./managed.mjs";
 import {
@@ -181,6 +189,9 @@ export class Facade {
       publishTimeoutMs = LIMITS.publishTimeoutMs,
       diagnostics = undefined,
       canaryTrace = false,
+      fileBuffersPath = undefined,
+      settleMs = LIMITS.settleMs,
+      settleAfterMs = LIMITS.settleAfterMs,
       now = nowMs,
     },
   ) {
@@ -190,6 +201,13 @@ export class Facade {
     this.stopConfirmMs = stopConfirmMs;
     this.publishTimeoutMs = publishTimeoutMs;
     this.diagnostics = diagnostics;
+    this.fileBuffersPath =
+      typeof fileBuffersPath === "string" && posix.isAbsolute(fileBuffersPath)
+        ? fileBuffersPath
+        : undefined;
+    this.fileBufferPolicyRead = undefined;
+    this.settleMs = settleMs;
+    this.settleAfterMs = settleAfterMs;
     this.canaryTrace = Boolean(canaryTrace);
     this.canaryNonce =
       typeof canaryNonce === "string" && canaryNonce.length > 0 ? canaryNonce : undefined;
@@ -282,6 +300,12 @@ export class Facade {
         turn: undefined,
         quiescedInflight: new Set(),
         observed: new Map(),
+        // Per-session LRU byte cache keyed by (binding, canonicalPath, rawDigest).
+        readCache: new Map(),
+        readCacheBytes: 0,
+        // Persistent working directory for foreground root sessions only (never
+        // shared with subagents or managed calls).
+        shellCwd: undefined,
         commands: new Map(),
         parent: undefined,
         // The parent's turn that was open when the child started.
@@ -312,8 +336,11 @@ export class Facade {
       !session.turn &&
       session.commands.size === 0 &&
       session.quiescedInflight.size === 0
-    )
+    ) {
+      session.readCache?.clear();
+      session.readCacheBytes = 0;
       this.sessions.delete(sessionId);
+    }
   }
 
   registerRelay(sessionOf) {
@@ -1015,7 +1042,7 @@ ${WRAP_UP_NOTE}`,
       return failure(`${String(name)} is not available in a read-only Cowboy managed call.`);
     }
     const handlers = {
-      ReadFile: () => this.readFile(session, execArgs),
+      ReadFile: () => this.readFile(session, execArgs, turn),
       ListDirectory: () => this.listDirectory(execArgs),
       SearchFiles: () => this.searchFiles(turn, execArgs),
       WriteFile: (decision) => this.writeFile(session, turn, execArgs, { decision, signal }),
@@ -1341,6 +1368,135 @@ ${WRAP_UP_NOTE}`,
     return buf;
   }
 
+  /**
+   * Read the active `file_buffers` policy (from descriptor.file_buffers if set,
+   * defaulting to FILE_BUFFER_DEFAULTS when absent and failing closed to
+   * FILE_BUFFERS_DISABLED when a configured file is missing/invalid).
+   */
+  async fileBufferPolicy() {
+    if (this.managed) return FILE_BUFFERS_DISABLED;
+    const path = this.fileBuffersPath;
+    if (!path) return FILE_BUFFER_DEFAULTS;
+    let stat;
+    try {
+      stat = await lstat(path);
+    } catch {
+      return FILE_BUFFERS_DISABLED;
+    }
+    const stamp = `${stat.ino}:${stat.size}:${stat.mtimeMs}`;
+    if (this.fileBufferPolicyRead?.stamp === stamp) {
+      return this.fileBufferPolicyRead.policy;
+    }
+    let policy = FILE_BUFFERS_DISABLED;
+    try {
+      if (stat.isFile() && stat.size <= 65536 && stat.uid === process.getuid()) {
+        const value = JSON.parse(await readFile(path, "utf8"));
+        if (validFileBufferPolicy(value)) {
+          policy = Object.freeze({
+            ...value,
+            matches: fileBufferMatcher(value.excluded),
+          });
+        }
+      }
+    } catch {
+      // Fail closed to disabled on unreadable or malformed policy file.
+    }
+    this.fileBufferPolicyRead = { stamp, policy };
+    return policy;
+  }
+
+  cacheBindingKey() {
+    return `${this.connection?.sessionId ?? ""}\x00${this.root ?? ""}`;
+  }
+
+  cacheKey(file, digest) {
+    return `${this.cacheBindingKey()}\x00${file}\x00${digest}`;
+  }
+
+  evictSessionFileCache(session, file) {
+    if (!session?.readCache?.size) return;
+    for (const [key, entry] of session.readCache) {
+      if (entry.file === file) {
+        session.readCache.delete(key);
+        session.readCacheBytes = Math.max(0, (session.readCacheBytes ?? 0) - entry.size);
+      }
+    }
+  }
+
+  evictFileCache(file) {
+    for (const session of this.sessions.values()) {
+      this.evictSessionFileCache(session, file);
+    }
+  }
+
+  async cachePut(session, file, digest, bytes) {
+    if (!session?.readCache || !Buffer.isBuffer(bytes)) return;
+    const policy = await this.fileBufferPolicy();
+    if (!policy.enabled) {
+      if (session.readCache.size > 0) {
+        session.readCache.clear();
+        session.readCacheBytes = 0;
+      }
+      return;
+    }
+    const matches = policy.matches ?? fileBufferMatcher(policy.excluded);
+    if (bytes.length > policy.max_file_size || matches(file)) {
+      this.evictSessionFileCache(session, file);
+      return;
+    }
+    const budget = Math.min(policy.cache_max_bytes, LIMITS.readCacheMaxBytes);
+    if (bytes.length > budget) {
+      this.evictSessionFileCache(session, file);
+      return;
+    }
+    this.evictSessionFileCache(session, file);
+    const key = this.cacheKey(file, digest);
+    const stored = Buffer.from(bytes);
+    session.readCache.set(key, {
+      file,
+      digest,
+      bytes: stored,
+      size: stored.length,
+      storedAt: Date.now(),
+    });
+    session.readCacheBytes = (session.readCacheBytes ?? 0) + stored.length;
+    while (session.readCacheBytes > budget && session.readCache.size > 0) {
+      const oldestKey = session.readCache.keys().next().value;
+      const oldest = session.readCache.get(oldestKey);
+      session.readCache.delete(oldestKey);
+      session.readCacheBytes = Math.max(0, session.readCacheBytes - (oldest?.size ?? 0));
+    }
+  }
+
+  async cacheGet(session, file, digest) {
+    if (!session?.readCache || typeof digest !== "string" || !digest) return undefined;
+    const policy = await this.fileBufferPolicy();
+    if (!policy.enabled) {
+      if (session.readCache.size > 0) {
+        session.readCache.clear();
+        session.readCacheBytes = 0;
+      }
+      return undefined;
+    }
+    const matches = policy.matches ?? fileBufferMatcher(policy.excluded);
+    if (matches(file)) {
+      this.evictSessionFileCache(session, file);
+      return undefined;
+    }
+    const key = this.cacheKey(file, digest);
+    const entry = session.readCache.get(key);
+    if (!entry) return undefined;
+    const maxAgeMs = policy.cache_max_age_seconds * 1000;
+    if (Date.now() - entry.storedAt > maxAgeMs || entry.size > policy.max_file_size) {
+      session.readCache.delete(key);
+      session.readCacheBytes = Math.max(0, (session.readCacheBytes ?? 0) - entry.size);
+      return undefined;
+    }
+    session.readCache.delete(key);
+    session.readCache.set(key, entry);
+    return entry.bytes;
+  }
+
   recordMissingPath(session, path, resolvedFile = undefined) {
     const candidates = new Set();
     if (typeof resolvedFile === "string" && resolvedFile.length > 0) candidates.add(resolvedFile);
@@ -1353,6 +1509,7 @@ ${WRAP_UP_NOTE}`,
       if (normalized) candidates.add(normalized);
     }
     for (const candidate of candidates) {
+      this.evictFileCache(candidate);
       if (this.fileObservation.has(candidate) || session?.observed?.has(candidate)) {
         this.recordFileObservation(candidate, null);
         session?.observed?.delete(candidate);
@@ -1360,12 +1517,216 @@ ${WRAP_UP_NOTE}`,
     }
   }
 
-  async readFile(session, { path, offset = 0, length: asked }) {
-    // Only an omitted length defaults; `null` stays invalid.
+  targetHomeDir() {
+    const home = this.connection?.info?.userHomeDir;
+    if (typeof home !== "string" || !home) return undefined;
+    try {
+      const path = fileURLToPath(home);
+      return posix.isAbsolute(path) ? posix.resolve(path) : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Render bounded PDF page range on the target via pdftoppm with guaranteed temp cleanup. */
+  async readPdf(turn, file, path, metadata, pages) {
+    if (this.managed) {
+      throw new ToolError(
+        "PDF rendering is not available in read-only managed mode; pass offset/length for raw bytes.",
+      );
+    }
+    if (metadata.size === 0) throw new ToolError(`PDF file is empty: ${path}`);
+    if (metadata.size > LIMITS.pdfWholeBytes) {
+      throw new ToolError("PDF file exceeds maximum allowed size of 100 MiB.");
+    }
+    let range;
+    if (pages !== undefined) {
+      range = parsePdfPages(pages);
+    } else {
+      const info = await this.runBounded(
+        turn,
+        [
+          "/bin/sh",
+          "-c",
+          'command -v pdfinfo >/dev/null 2>&1 || exit 127; exec pdfinfo "$1"',
+          "sh",
+          file,
+        ],
+        { timeoutMs: 10_000, maxBytes: 32 * 1024 },
+      ).catch(() => undefined);
+      const total =
+        info?.exitCode === 0 ? Number(/^Pages:\s+(\d+)/m.exec(info.stdout)?.[1] ?? NaN) : NaN;
+      if (Number.isFinite(total) && total > LIMITS.pdfDefaultEndPage) {
+        throw new ToolError(
+          `This PDF has ${total} pages. Use the pages parameter to read specific pages (e.g. pages: "1-${LIMITS.pdfDefaultEndPage}", maximum ${LIMITS.pdfMaxPages} pages per request).`,
+        );
+      }
+      range = {
+        firstPage: 1,
+        lastPage: Number.isFinite(total) && total >= 1 ? total : LIMITS.pdfDefaultEndPage,
+      };
+    }
+    const home = this.targetHomeDir();
+    const parent = home ? posix.join(home, ".cache", "cowboy", "pdf") : "/tmp";
+    const directory = posix.join(parent, `cowboy-agy-pdf-${randomUUID()}`);
+    const renderScript = [
+      "set -eu",
+      "command -v pdftoppm >/dev/null 2>&1 || exit 127",
+      'parent="$1"; dir="$2"; shift 2',
+      "umask 077",
+      'mkdir -p -- "$parent"',
+      'test -d "$parent" && test ! -L "$parent"',
+      'mkdir -- "$dir" || exit 126',
+      'chmod 700 -- "$dir"',
+      'exec pdftoppm "$@"',
+    ].join("; ");
+    let createdDir = false;
+    const filesToClean = [];
+    try {
+      createdDir = true;
+      const rendered = await this.runBounded(
+        turn,
+        [
+          "/bin/sh",
+          "-c",
+          renderScript,
+          "sh",
+          parent,
+          directory,
+          "-jpeg",
+          "-r",
+          "100",
+          "-f",
+          String(range.firstPage),
+          "-l",
+          String(range.lastPage),
+          "--",
+          file,
+          posix.join(directory, "page"),
+        ],
+        { timeoutMs: LIMITS.pdfRenderTimeoutMs, maxBytes: 32 * 1024 },
+      );
+      if (rendered.exitCode === 127) {
+        throw new ToolError(
+          "pdftoppm is not installed on the target machine (install poppler-utils to enable PDF page rendering).",
+        );
+      }
+      if (rendered.timedOut) {
+        throw new ToolError("PDF rendering timed out; try requesting fewer pages.");
+      }
+      if (rendered.exitCode !== 0) {
+        const msg = (rendered.stderr || rendered.stdout || "").trim().slice(0, 400);
+        if (/password/i.test(msg)) {
+          throw new ToolError("PDF is password-protected.");
+        }
+        throw new ToolError(`PDF rendering failed: ${msg || `exit ${rendered.exitCode}`}`);
+      }
+      const listing = await this.rpc("fs/readDirectory", { path: url(directory) });
+      const names = (listing.entries ?? [])
+        .map((entry) => entry?.fileName)
+        .filter((name) => typeof name === "string" && name.endsWith(".jpg"))
+        .sort((left, right) => left.localeCompare(right, undefined, { numeric: true }));
+      if (!names.length) {
+        throw new ToolError(
+          "pdftoppm produced no output pages; the PDF or page range may be invalid.",
+        );
+      }
+      const images = [];
+      let totalBytes = 0;
+      for (const name of names) {
+        const pagePath = posix.join(directory, name);
+        filesToClean.push(pagePath);
+        const pageMeta = await this.rpc("fs/getMetadata", { path: url(pagePath) });
+        totalBytes += pageMeta.size ?? 0;
+        if (totalBytes > LIMITS.pdfRenderBytes) {
+          throw new ToolError(
+            `Rendered PDF pages exceed ${Math.round(LIMITS.pdfRenderBytes / (1024 * 1024))} MiB; request fewer pages.`,
+          );
+        }
+        const read = await this.rpc("fs/readFile", { path: url(pagePath) });
+        images.push({ type: "image", data: read.dataBase64, mimeType: "image/jpeg" });
+      }
+      const label =
+        range.firstPage === range.lastPage
+          ? `page ${range.firstPage}`
+          : `pages ${range.firstPage}-${range.lastPage}`;
+      return {
+        content: [
+          { type: "text", text: `PDF ${file} (${label}, ${images.length} page(s))` },
+          ...images,
+        ],
+      };
+    } finally {
+      if (createdDir) {
+        const cleanupScript = [
+          'dir="$1"; parent="$2"',
+          'if [ -d "$dir" ] && [ ! -L "$dir" ] && [ -O "$dir" ]; then rm -rf -- "$dir"; fi',
+          'if [ -d "$parent" ] && [ ! -L "$parent" ]; then find "$parent" -maxdepth 1 -mindepth 1 -type d -name "cowboy-agy-pdf-*" -mmin +60 -exec rm -rf -- {} + 2>/dev/null || true; fi',
+        ].join("; ");
+        let cleaned = false;
+        if (!this.isTurnClosed(turn) && !this.closing) {
+          const res = await this.runBounded(
+            turn,
+            ["/bin/sh", "-c", cleanupScript, "sh", directory, parent],
+            { timeoutMs: 10_000, maxBytes: 4096 },
+          ).catch(() => undefined);
+          cleaned = res?.exitCode === 0;
+        }
+        if (!cleaned) {
+          for (const item of filesToClean) {
+            await this.connection.call("fs/remove", { path: url(item) }).catch(() => {});
+          }
+          await this.connection.call("fs/remove", { path: url(directory) }).catch(() => {});
+        }
+      }
+    }
+  }
+
+  async readFile(
+    session,
+    {
+      path,
+      offset: rawOffset,
+      length: asked,
+      start_line: startLineArg,
+      end_line: endLineArg,
+      pages,
+    },
+    turn = session?.turn,
+  ) {
+    const hasByteArgs = rawOffset !== undefined || asked !== undefined;
+    const hasLineArgs = startLineArg !== undefined || endLineArg !== undefined;
+    const hasPages = pages !== undefined;
+    const modeCount = (hasByteArgs ? 1 : 0) + (hasLineArgs ? 1 : 0) + (hasPages ? 1 : 0);
+    if (modeCount > 1) {
+      throw new ToolError(
+        "Specify either byte range (offset/length), line range (start_line/end_line), or PDF pages — not a combination.",
+      );
+    }
+    const offset = rawOffset === undefined ? 0 : rawOffset;
     const length = asked === undefined ? LIMITS.readBytes : asked;
-    if (!Number.isInteger(offset) || offset < 0) throw new ToolError("Invalid offset");
-    if (!Number.isInteger(length) || length < 1 || length > LIMITS.readBytes) {
-      throw new ToolError(`length must be between 1 and ${LIMITS.readBytes}`);
+    if (!hasLineArgs && !hasPages) {
+      if (!Number.isInteger(offset) || offset < 0) throw new ToolError("Invalid offset");
+      if (!Number.isInteger(length) || length < 1 || length > LIMITS.readBytes) {
+        throw new ToolError(`length must be between 1 and ${LIMITS.readBytes}`);
+      }
+    }
+    let startLine;
+    let endLine;
+    if (hasLineArgs) {
+      startLine = startLineArg === undefined ? 1 : startLineArg;
+      if (!Number.isInteger(startLine) || startLine < 1) {
+        throw new ToolError("start_line must be an integer >= 1");
+      }
+      if (endLineArg !== undefined) {
+        if (!Number.isInteger(endLineArg) || endLineArg < startLine) {
+          throw new ToolError("end_line must be an integer >= start_line");
+        }
+        endLine = endLineArg;
+      }
+    }
+    if (hasPages) {
+      parsePdfPages(pages);
     }
     let file;
     try {
@@ -1386,9 +1747,32 @@ ${WRAP_UP_NOTE}`,
       throw error;
     }
     if (!metadata.isFile) throw new ToolError(`Not a regular file: ${path}`);
+    const isPdfExt = typeof path === "string" && path.toLowerCase().endsWith(".pdf");
+    if (hasPages) {
+      if (!isPdfExt) {
+        const head = await this.readBlock(file, 0, 5);
+        if (!head.subarray(0, 5).toString("latin1").startsWith("%PDF-")) {
+          throw new ToolError(`${path} is not a PDF file.`);
+        }
+      }
+      return await this.readPdf(turn, file, path, metadata, pages);
+    }
+    if (!hasByteArgs && !hasLineArgs && isPdfExt && !this.managed) {
+      const head =
+        metadata.size <= LIMITS.wholeFile
+          ? undefined
+          : await this.readBlock(file, 0, 5).catch(() => Buffer.alloc(0));
+      if (head && head.subarray(0, 5).toString("latin1").startsWith("%PDF-")) {
+        return await this.readPdf(turn, file, path, metadata, undefined);
+      }
+    }
     let size = metadata.size;
-    let bytes;
-    if (size <= LIMITS.wholeFile) {
+    if (hasLineArgs) {
+      if (size > LIMITS.wholeFile) {
+        throw new ToolError(
+          "Line-range reads require a file of at most 8 MiB; use byte offset/length for larger files.",
+        );
+      }
       const data = await this.current(file, metadata);
       if (data === undefined) {
         this.recordMissingPath(session, path, file);
@@ -1397,10 +1781,29 @@ ${WRAP_UP_NOTE}`,
       const digest = sha256(data);
       session.observed.set(file, digest);
       this.recordFileObservation(file, digest);
+      await this.cachePut(session, file, digest, data);
+      return formatLineRange(data, startLine, endLine, LIMITS.readBytes);
+    }
+    let bytes;
+    if (size <= LIMITS.wholeFile) {
+      const data = await this.current(file, metadata);
+      if (data === undefined) {
+        this.recordMissingPath(session, path, file);
+        throw new ToolError(`No such file: ${path}`);
+      }
+      if (
+        !hasByteArgs &&
+        isPdfExt &&
+        !this.managed &&
+        data.subarray(0, 5).toString("latin1").startsWith("%PDF-")
+      ) {
+        return await this.readPdf(turn, file, path, metadata, undefined);
+      }
+      const digest = sha256(data);
+      session.observed.set(file, digest);
+      this.recordFileObservation(file, digest);
+      await this.cachePut(session, file, digest, data);
       size = data.length;
-      // A whole image the model can see, as Claude's Read shows one, for an
-      // unpaged read; its type follows the name asked for (a symlink's
-      // target may be named otherwise), its bytes the canonical file.
       const mimeType =
         offset === 0 && asked === undefined && size <= LIMITS.imageBytes
           ? imageType(path, data)
@@ -1522,15 +1925,29 @@ ${WRAP_UP_NOTE}`,
       this.assertAuthorizedBeforeEffect(session, turn, decision, signal, fileCheck);
     return await this.withFileLock(file, async () => {
       beforeSend();
-      const current = await this.current(file, undefined, { beforeSend });
-      if (current && queuedObserved === undefined) {
-        this.recordFileObservation(file, sha256(current));
-        throw new ToolError(`${path} exists; read it with ReadFile before replacing it.`);
+      let current;
+      // Strict first-write absence validation: when the file was never read in
+      // this session (queuedObserved === undefined), ALWAYS verify absence via
+      // current() so file_helper's held_digest == expect fast-path can never
+      // silently accept an unread existing file.
+      if (
+        queuedObserved !== undefined &&
+        this.fileObservation.get(file)?.rawDigest === queuedObserved
+      ) {
+        current = await this.cacheGet(session, file, queuedObserved);
       }
-      const base = current ? sha256(current) : "absent";
-      if (queuedObserved !== undefined && queuedObserved !== base) {
-        this.recordFileObservation(file, current ? base : undefined);
-        throw new ToolError(`${path} changed since it was read; read it again first.`);
+      if (current === undefined) {
+        current = await this.current(file, undefined, { beforeSend });
+        if (current && queuedObserved === undefined) {
+          this.recordFileObservation(file, sha256(current));
+          throw new ToolError(`${path} exists; read it with ReadFile before replacing it.`);
+        }
+        const base = current ? sha256(current) : "absent";
+        if (queuedObserved !== undefined && queuedObserved !== base) {
+          this.evictFileCache(file);
+          this.recordFileObservation(file, current ? base : undefined);
+          throw new ToolError(`${path} changed since it was read; read it again first.`);
+        }
       }
       const published = await this.publish(session, turn, file, current, bytes, { beforeSend });
       const text = published.verified
@@ -1555,19 +1972,30 @@ ${WRAP_UP_NOTE}`,
       this.assertAuthorizedBeforeEffect(session, turn, decision, signal, fileCheck);
     return await this.withFileLock(file, async () => {
       beforeSend();
-      const current = await this.current(file, undefined, { beforeSend });
-      if (!current) {
-        this.recordFileObservation(file, undefined);
-        throw new ToolError(`No such file: ${path}`);
+      let current;
+      if (
+        queuedObserved !== undefined &&
+        this.fileObservation.get(file)?.rawDigest === queuedObserved
+      ) {
+        current = await this.cacheGet(session, file, queuedObserved);
       }
-      const base = sha256(current);
-      if (queuedObserved === undefined) {
-        this.recordFileObservation(file, base);
-        throw new ToolError(`Read ${path} with ReadFile before editing it.`);
-      }
-      if (queuedObserved !== base) {
-        this.recordFileObservation(file, base);
-        throw new ToolError(`${path} changed since it was read; read it again.`);
+      if (current === undefined) {
+        current = await this.current(file, undefined, { beforeSend });
+        if (!current) {
+          this.evictFileCache(file);
+          this.recordFileObservation(file, undefined);
+          throw new ToolError(`No such file: ${path}`);
+        }
+        const base = sha256(current);
+        if (queuedObserved === undefined) {
+          this.recordFileObservation(file, base);
+          throw new ToolError(`Read ${path} with ReadFile before editing it.`);
+        }
+        if (queuedObserved !== base) {
+          this.evictFileCache(file);
+          this.recordFileObservation(file, base);
+          throw new ToolError(`${path} changed since it was read; read it again.`);
+        }
       }
       // Editing as text must never rewrite bytes that are not valid UTF-8.
       const text = decodeText(current);
@@ -1615,6 +2043,8 @@ ${WRAP_UP_NOTE}`,
       if ((this.invalidations.get(file) ?? 0) === generation) {
         const rawDigest = sha256(bytes);
         session.observed.set(file, rawDigest);
+        this.evictFileCache(file);
+        await this.cachePut(session, file, rawDigest, bytes);
         const obs = this.recordFileObservation(file, rawDigest, { forceAdvance: true });
         const rev = (this.committedRevision.get(file) ?? 0) + 1;
         this.committedRevision.set(file, rev);
@@ -1640,6 +2070,7 @@ ${WRAP_UP_NOTE}`,
       if (error instanceof UncertainEffect) {
         this.invalidations.set(file, (this.invalidations.get(file) ?? 0) + 1);
         this.committedRevision.set(file, (this.committedRevision.get(file) ?? 0) + 1);
+        this.evictFileCache(file);
         this.recordFileObservation(file, undefined);
         for (const each of this.sessions.values()) each.observed.delete(file);
       }
@@ -1698,8 +2129,9 @@ ${WRAP_UP_NOTE}`,
     }
     if (outcome?.status === "applied") return false;
     if (outcome?.status === "conflict") {
+      this.evictFileCache(file);
       this.recordFileObservation(file, undefined);
-      throw new ToolError("The file changed on the target since it was read; read it again.");
+      throw new ToolError("The file changed since it was read on the target; read it again.");
     }
     if (result.stdinTimedOutBeforeDispatch) {
       // Stdin was never dispatched and the helper was confirmed stopped:
@@ -1781,6 +2213,7 @@ ${WRAP_UP_NOTE}`,
       cleanup = false,
       retryPreDispatch = false,
       enforceDeadline = false,
+      maxBytes = 65536,
     } = {},
   ) {
     // Checked when this read's turn in the chain comes: a reader ahead of
@@ -1822,7 +2255,7 @@ ${WRAP_UP_NOTE}`,
         {
           processId: process.processId,
           afterSeq: process.afterSeq,
-          maxBytes: 65536,
+          maxBytes,
           waitMs: readWaitMs,
         },
         callOpts,
@@ -1890,12 +2323,24 @@ ${WRAP_UP_NOTE}`,
         throw new ToolError("Repeated process output");
       }
       process.afterSeq = chunk.seq;
-      const bytes = Buffer.from(chunk.chunk, "base64");
-      process.output?.push(bytes);
-      chunks.push({ stream: chunk.stream, bytes });
+      let bytes = Buffer.from(chunk.chunk, "base64");
+      if (chunk.stream === "stderr" && process.cwdFilter) {
+        bytes = process.cwdFilter.push(bytes);
+      }
+      if (bytes.length > 0) {
+        process.output?.push(bytes);
+        chunks.push({ stream: chunk.stream, bytes });
+      }
     }
     if (result.exited) process.exitCode = result.exitCode;
     if (result.closed) {
+      if (process.cwdFilter) {
+        const tail = process.cwdFilter.flush();
+        if (tail.length > 0) {
+          process.output?.push(tail);
+          chunks.push({ stream: "stderr", bytes: tail });
+        }
+      }
       process.closed = true;
       // Another reader (StopCommand, expiry, cleanup) confirmed the close:
       // a quiet reader waiting on this process ends its wait.
@@ -1960,6 +2405,48 @@ ${WRAP_UP_NOTE}`,
     } finally {
       clearTimeout(timer);
       listeners.delete(listener);
+      process.wake = undefined;
+    }
+  }
+
+  /**
+   * Pace trickling RunCommand reads to `ms`, waking immediately on process exit,
+   * socket close, another reader confirming close, or turn/request abort.
+   */
+  async settle(process, ms, deadline, ...signals) {
+    const wait = Math.min(ms, Math.max(0, deadline - this.now()));
+    if (wait <= 0 || process.closed) return;
+    const listeners = this.connection.listeners;
+    let listener;
+    let timer;
+    const activeSignals = signals.filter(Boolean);
+    if (activeSignals.some((sig) => sig.aborted)) return;
+    let onAbort;
+    try {
+      await new Promise((resolve) => {
+        const done = () => resolve();
+        timer = setTimeout(done, wait);
+        process.wake = done;
+        onAbort = done;
+        for (const sig of activeSignals) sig.addEventListener("abort", onAbort, { once: true });
+        if (listeners) {
+          listener = (frame) => {
+            if (
+              frame.method === "closed" ||
+              (frame.method === "process/exited" && frame.params?.processId === process.processId)
+            ) {
+              done();
+            }
+          };
+          listeners.add(listener);
+        }
+      });
+    } finally {
+      clearTimeout(timer);
+      if (listener) listeners.delete(listener);
+      if (onAbort) {
+        for (const sig of activeSignals) sig.removeEventListener("abort", onAbort);
+      }
       process.wake = undefined;
     }
   }
@@ -2408,6 +2895,7 @@ ${WRAP_UP_NOTE}`,
   }
 
   async runCommand(session, turn, args, progress = () => {}, { decision, signal } = {}) {
+    const callStart = this.now();
     const { command, command_id: id, timeout_seconds: timeout, wait_seconds: wait } = args;
     // Validated before anything starts: a bad argument starts no process.
     if (
@@ -2432,10 +2920,26 @@ ${WRAP_UP_NOTE}`,
       // From its start to its registration the command is part of the turn:
       // the turn's end waits for it, so its cleanup always sees the handle.
       const beforeSend = () => this.assertAuthorizedBeforeEffect(session, turn, decision, signal);
+      // Persistent cwd is strictly scoped to a single foreground root session
+      // (never shared with subagents; managed calls keep snapshot cwd).
+      const persistCwd = !this.managed && session.parent === undefined;
+      const startDir = persistCwd ? (session.shellCwd ?? this.root) : this.root;
+      const tracksExitCwd =
+        persistCwd && /(?:^|[\s;&|()`])(?:cd|pushd|popd)(?=$|[\s;&|()`])/.test(command);
+      const cwdMarker =
+        tracksExitCwd || (persistCwd && startDir !== this.root)
+          ? randomUUID().replaceAll("-", "")
+          : undefined;
       const registering = (async () => {
         beforeSend();
-        const started = await this.start(turn, this.commandArgv(command), { beforeSend });
+        const started = await this.start(
+          turn,
+          this.commandArgv(command, { cwd: startDir, cwdMarker, trackExitCwd: tracksExitCwd }),
+          { beforeSend },
+        );
+        started.startedAt = this.now();
         started.deadline = this.now() + seconds * 1000;
+        if (cwdMarker) started.cwdFilter = new CwdMarkerFilter(cwdMarker);
         // Every reader's chunks land here (see `read`).
         started.output = new Retained(LIMITS.commandOutput);
         session.commands.set(started.processId, started);
@@ -2455,14 +2959,18 @@ ${WRAP_UP_NOTE}`,
     if (running.busy) throw new ToolError("Another call is reading this command");
     running.busy = true;
     try {
-      const until = Math.min(running.deadline, this.now() + (wait ?? Infinity) * 1000);
+      const until = Math.min(running.deadline, callStart + (wait ?? Infinity) * 1000);
       // Output so far is shown while the command runs: a bounded tail, at
       // most every `progressMs` and only when it changed. No extra request
       // reaches the target; the reads are the ones the command needs anyway.
       let shown = this.now();
       let changed = false;
       while (!running.closed && this.now() < until) {
-        for (const { bytes } of await this.poll(running, until - this.now())) {
+        let bytesRead = 0;
+        for (const { bytes } of await this.poll(running, until - this.now(), {
+          maxBytes: LIMITS.bulkReadBytes,
+        })) {
+          bytesRead += bytes.length;
           changed ||= bytes.length > 0;
         }
         if (changed && !running.closed && this.now() - shown >= LIMITS.progressMs) {
@@ -2470,13 +2978,41 @@ ${WRAP_UP_NOTE}`,
           changed = false;
           progress(running.output.peek(LIMITS.progressBytes));
         }
+        // Continuous-stream throttling: a long-running command that trickles
+        // less than half a bulk page settles briefly between reads (waking
+        // immediately on process/exited or cancel) instead of polling every RTT.
+        if (
+          bytesRead > 0 &&
+          !running.closed &&
+          bytesRead < LIMITS.bulkReadBytes / 2 &&
+          this.now() - (running.startedAt ?? this.now()) >= this.settleAfterMs &&
+          until - this.now() > this.settleMs
+        ) {
+          await this.settle(running, this.settleMs, until, turn.abort?.signal, signal);
+        }
       }
       let status;
+      let cwdNote = "";
       if (running.closed) {
         status = `Exit code: ${running.exitCode ?? "unknown"}`;
         if (running.forgotten) {
           status +=
             " (the command's process ended while the connection to the workspace Machine was interrupted; its remaining output is unavailable)";
+        }
+        // Update foreground root session cwd only on clean exit 0.
+        if (
+          !this.managed &&
+          session.parent === undefined &&
+          running.exitCode === 0 &&
+          running.cwdFilter?.cwd
+        ) {
+          const nextCwd = posix.resolve(running.cwdFilter.cwd);
+          if (inside(this.root, nextCwd)) {
+            session.shellCwd = nextCwd === this.root ? undefined : nextCwd;
+          } else if (session.shellCwd !== undefined) {
+            session.shellCwd = undefined;
+            cwdNote = `\n[cowboy: shell cwd reset to workspace root ${this.root}]`;
+          }
         }
       } else if (this.now() >= running.deadline) {
         let stopped;
@@ -2498,7 +3034,7 @@ ${WRAP_UP_NOTE}`,
           `Continue it with wait_seconds ${Math.min(left, LIMITS.commandMaxSeconds)} to wait for the rest of its ${left} s.`;
       }
       if (running.closed) this.forget(session, running);
-      return `${status}\n${running.output.take()}`;
+      return `${status}\n${running.output.take()}${cwdNote}`;
     } finally {
       running.busy = false;
     }
@@ -2512,35 +3048,36 @@ ${WRAP_UP_NOTE}`,
    * (read-only) call, and a shell whose syntax is unknown, keeps a plain
    * `-c`. Internal helpers stay `/bin/sh`.
    */
-  commandArgv(command) {
+  commandArgv(command, { cwd = this.root, cwdMarker = undefined, trackExitCwd = false } = {}) {
     const name = posix.basename(this.shell);
     if (this.managed) return [this.shell, "-c", command];
-    // The `cd` is part of the script, not an `eval` around it: the shell
-    // still execs the command's last simple command, so a stop reaches it.
-    // Only builtins run before the command (a profile's `cd` function or
-    // alias cannot replace them, and a minimal login PATH cannot break
-    // them), and the physical directory is checked against the canonical
-    // root before the command runs. A sentinel after `pwd -P` keeps the
-    // path exact (a command substitution would strip trailing newlines).
+    const startDir = cwd ?? this.root;
     if (name === "fish") {
-      return [
-        this.shell,
-        "-l",
-        "-c",
-        `builtin cd ${fishLiteral(this.root)}; or exit 1; builtin test (begin; builtin pwd -P; builtin printf x; end | builtin string collect) = ${fishLiteral(`${this.root}\nx`)}; or exit 1\n${command}`,
-      ];
+      const fallbackNotify = cwdMarker
+        ? `; builtin printf '\\x1e__COWBOY_CWD_${cwdMarker}__%s\\x1e' ${fishLiteral(this.root)} >&2`
+        : "";
+      const guard =
+        startDir === this.root
+          ? `builtin cd ${fishLiteral(this.root)}; or exit 1; builtin test (begin; builtin pwd -P; builtin printf x; end | builtin string collect) = ${fishLiteral(`${this.root}\nx`)}; or exit 1`
+          : `if not builtin cd ${fishLiteral(startDir)} 2>/dev/null; builtin cd ${fishLiteral(this.root)}; or exit 1${fallbackNotify}; end; set -l __cp (begin; builtin pwd -P; builtin printf x; end | builtin string collect); builtin test "$__cp" = ${fishLiteral(`${startDir}\nx`)}; or builtin test "$__cp" = ${fishLiteral(`${this.root}\nx`)}; or exit 1`;
+      const trap =
+        trackExitCwd && cwdMarker
+          ? `; function __cowboy_cwd_exit --on-process-exit %self; set -l __cs $status; if builtin test $__cs -eq 0; set -l __cp (builtin pwd -P 2>/dev/null); if builtin test -n "$__cp"; and builtin test "$__cp" != ${fishLiteral(startDir)}; builtin printf '\\x1e__COWBOY_CWD_${cwdMarker}__%s\\x1e' "$__cp" >&2; end; end; end`
+          : "";
+      return [this.shell, "-l", "-c", `${guard}${trap}\n${command}`];
     }
     if (POSIX_SHELLS.has(name)) {
-      // `builtin` in bash and zsh (zsh's `command` skips builtins); POSIX
-      // `command` elsewhere, which finds a builtin before PATH. The leading
-      // backslash keeps an alias from expanding.
       const b = name === "bash" || name === "zsh" ? "\\builtin" : "\\command";
-      return [
-        this.shell,
-        "-l",
-        "-c",
-        `${b} cd -- ${posixLiteral(this.root)} || exit 1; ${b} test "$(${b} pwd -P; ${b} printf x)" = ${posixLiteral(`${this.root}\nx`)} || exit 1\n${command}`,
-      ];
+      const fallbackNotify = cwdMarker
+        ? `; ${b} printf '\\036__COWBOY_CWD_${cwdMarker}__%s\\036' ${posixLiteral(this.root)} >&2`
+        : "";
+      const guard =
+        startDir === this.root
+          ? `${b} cd -- ${posixLiteral(this.root)} || exit 1; ${b} test "$(${b} pwd -P; ${b} printf x)" = ${posixLiteral(`${this.root}\nx`)} || exit 1`
+          : `${b} cd -- ${posixLiteral(startDir)} 2>/dev/null || { ${b} cd -- ${posixLiteral(this.root)} || exit 1${fallbackNotify}; }; __cowboy_d="$(${b} pwd -P; ${b} printf x)"; ${b} test "$__cowboy_d" = ${posixLiteral(`${startDir}\nx`)} || ${b} test "$__cowboy_d" = ${posixLiteral(`${this.root}\nx`)} || exit 1`;
+      const trapBody = `__cowboy_s=$?; __cowboy_p=$(${b} pwd -P 2>/dev/null || true); if [ "$__cowboy_s" -eq 0 ] && [ -n "$__cowboy_p" ] && [ "$__cowboy_p" != ${posixLiteral(startDir)} ]; then ${b} printf '\\036__COWBOY_CWD_${cwdMarker}__%s\\036' "$__cowboy_p" >&2; fi`;
+      const trap = trackExitCwd && cwdMarker ? `; ${b} trap ${posixLiteral(trapBody)} EXIT` : "";
+      return [this.shell, "-l", "-c", `${guard}${trap}\n${command}`];
     }
     return [this.shell, "-c", command];
   }
@@ -2602,7 +3139,7 @@ ${WRAP_UP_NOTE}`,
    * task returns its id to wait for again.
    */
   async subagent(sessionId, turn, args, { decision, signal } = {}) {
-    const { prompt, description, subagent_id: id, wait_seconds: wait } = args;
+    const { prompt, description, subagent_id: id, wait_seconds: wait, model } = args;
     const host = this.subagents;
     if (host === undefined) throw new ToolError("Subagents are not available in this session.");
     if (
@@ -2613,7 +3150,7 @@ ${WRAP_UP_NOTE}`,
     }
     let childId = id;
     if (id !== undefined) {
-      if (prompt !== undefined || description !== undefined) {
+      if (prompt !== undefined || description !== undefined || model !== undefined) {
         throw new ToolError("Give either prompt or subagent_id");
       }
       if (typeof id !== "string" || !id) throw new ToolError("Invalid subagent_id");
@@ -2627,9 +3164,15 @@ ${WRAP_UP_NOTE}`,
       if (description !== undefined && typeof description !== "string") {
         throw new ToolError("description must be text");
       }
+      if (
+        model !== undefined &&
+        (typeof model !== "string" || !model.trim() || model.length > 256)
+      ) {
+        throw new ToolError("model must be a non-empty model ID string");
+      }
       childId = await host.start(
         sessionId,
-        { prompt, description },
+        { prompt, description, ...(model !== undefined ? { model: model.trim() } : {}) },
         { parentFacadeTurn: turn, decision, signal },
       );
     }

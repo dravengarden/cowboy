@@ -88,6 +88,21 @@ adapter's lock moves `url` to 2.5.9 for RUSTSEC-2026-0592 (unbounded
 recursion in `Url::origin()` on nested `blob:` URLs). Native pins and its
 component release are unchanged.
 
+Component release 3.171.0 records provider-runtime 1.3.47, delivering Phase 2A and Phase 2B
+Antigravity <-> Claude convergence upgrades in `cowboy-antigravity-acp` 1.0.39 and
+`claude-code` 3.20.95: Antigravity eliminates duplicate initialize/session-open readiness
+probes and parallelizes `fs/canonicalize` + `fs/getMetadata` during projection/skill
+discovery, adds mutually exclusive 1-based line-range reads and bounded target-side PDF
+rendering (`ReadFile`) with guaranteed temp cleanup, adds a `file_buffers`-aware keyed read
+cache for `EditFile`/`WriteFile` preserving strict first-write absence validation, adds
+foreground-only persistent `cwd` and continuous-stream read throttling to `RunCommand`, and
+adds same-quota-group `Subagent` `model` overrides; Claude Code adds canonical-path
+deduplication (preventing `CLAUDE.md -> AGENTS.md` double injection) alongside opt-in
+`AGENTS.md` and `.agents/skills` discovery. `antigravity` advances to 0.2.51, `claude-code`
+to 3.20.95, and companion agent providers pinning `cowboy.provider-runtime` advance by one
+patch (`claude-deepseek` 3.1.112, `codex` 3.6.53, `codex-deepseek` 3.1.111,
+`deepseek-harness` 1.0.68, `grok` 3.2.53).
+
 Component release 3.170.0 records provider-runtime 1.3.46, slimming Antigravity's
 runtime in `cowboy-antigravity-acp` 1.0.38: switch Antigravity to the shared
 `acp_runtime` Node.js component (`bundle_node: false`), wrap `agy-proxy` with

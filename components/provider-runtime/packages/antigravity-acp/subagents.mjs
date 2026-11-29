@@ -87,6 +87,81 @@ export function modelOption(result) {
   };
 }
 
+/**
+ * Quota group of an Antigravity model ID, matching
+ * `components/store/src/account_controls.rs::quota_group`.
+ * Gemini and third-party (Claude/GPT) models draw on separate account quotas;
+ * Argon and unknown models belong to no shared group.
+ */
+export function modelQuotaGroup(modelId) {
+  if (typeof modelId !== "string") return undefined;
+  const normalized = modelId.trim().toLowerCase();
+  if (!normalized || normalized.includes("argon")) return undefined;
+  if (normalized.startsWith("gemini")) return "gemini";
+  if (normalized.startsWith("claude") || normalized.startsWith("gpt")) return "claude_gpt";
+  return undefined;
+}
+
+/** Confirmed model IDs advertised by a select `modelOption`. */
+export function confirmedModelChoices(option) {
+  const choices = new Set();
+  if (!isObject(option)) return choices;
+  if (typeof option.currentValue === "string" && option.currentValue) {
+    choices.add(option.currentValue);
+  }
+  const collect = (list) => {
+    if (!Array.isArray(list)) return;
+    for (const item of list) {
+      if (!isObject(item)) continue;
+      if (typeof item.value === "string" && item.value) choices.add(item.value);
+      if (Array.isArray(item.options)) collect(item.options);
+    }
+  };
+  collect(option.options);
+  return choices;
+}
+
+/**
+ * Validate an optional subagent `model` override against the parent session's
+ * confirmed model option: must be an already-confirmed choice within the same
+ * admitted quota group (preserving exact 429 attribution in controls.rs).
+ */
+function resolveModelOverride(setup, requestedModel) {
+  if (requestedModel === undefined) return undefined;
+  const parentOption = setup.model;
+  const parentModel = parentOption?.currentValue;
+  if (typeof parentModel !== "string" || !parentModel) {
+    throw new ToolError(
+      "Cannot override subagent model because the parent session's model has not been confirmed.",
+    );
+  }
+  const choices = confirmedModelChoices(parentOption);
+  if (!choices.has(requestedModel)) {
+    throw new ToolError(`Model "${requestedModel}" is not among this session's confirmed models.`);
+  }
+  if (requestedModel !== parentModel) {
+    const parentGroup = modelQuotaGroup(parentModel);
+    const requestedGroup = modelQuotaGroup(requestedModel);
+    if (!parentGroup || !requestedGroup || parentGroup !== requestedGroup) {
+      throw new ToolError(
+        `Model "${requestedModel}" is outside the parent session's quota group (${parentGroup ?? "unknown"}); subagents must stay within the same quota group.`,
+      );
+    }
+  }
+  if (setup.config.has("model") && !setup.config.has("option:model")) {
+    return {
+      method: "session/set_model",
+      params: { modelId: requestedModel },
+      requestedModel,
+    };
+  }
+  return {
+    method: "session/set_config_option",
+    params: { configId: parentOption.id || "model", value: requestedModel },
+    requestedModel,
+  };
+}
+
 /** `text` cut to `limit` characters, marked when it was. */
 function bounded(text, limit) {
   return text.length > limit ? `${text.slice(0, limit)}\n[cowboy: report truncated]` : text;
@@ -227,10 +302,20 @@ export class Subagents {
   }
 
   /** A session `agy` opened for the worker: what a child of it repeats. */
-  opened(sessionId, { cwd, projection }) {
+  opened(sessionId, { cwd, projection, result } = {}) {
     if (typeof sessionId !== "string" || this.owns(sessionId)) return;
     const previous = this.setups.get(sessionId);
-    this.setups.set(sessionId, { cwd, projection, config: previous?.config ?? new Map() });
+    const model = modelOption(result) ?? previous?.model;
+    this.setups.set(sessionId, { cwd, projection, config: previous?.config ?? new Map(), model });
+  }
+
+  /** Record a confirmed `config_option_update` on a root session (model choices/currentValue). */
+  observedConfig(sessionId, update) {
+    if (typeof sessionId !== "string" || this.owns(sessionId)) return;
+    const setup = this.setups.get(sessionId);
+    if (!setup) return;
+    const model = modelOption(update);
+    if (model) setup.model = model;
   }
 
   /**
@@ -238,9 +323,11 @@ export class Subagents {
    * never the mode): a child gets the same, so it does not silently run on
    * the account's default.
    */
-  configured(method, params) {
+  configured(method, params, result) {
     const setup = this.setups.get(params?.sessionId);
     if (!setup) return;
+    const updatedModel = modelOption(result);
+    if (updatedModel) setup.model = updatedModel;
     let key;
     let replay;
     if (method === "session/set_model" && typeof params.modelId === "string") {
@@ -530,7 +617,7 @@ export class Subagents {
    */
   async start(
     parentId,
-    { prompt, description },
+    { prompt, description, model },
     { parentFacadeTurn = undefined, decision = undefined, signal = undefined } = {},
   ) {
     const { proxy } = this;
@@ -557,6 +644,8 @@ export class Subagents {
       if (mode === "plan") throw new ToolError("Subagents are not available in plan mode.");
       throw new ToolError("The session's mode is not known yet.");
     }
+    // Validate optional same-quota-group model override before opening any native session.
+    const modelOverride = resolveModelOverride(setup, model);
     const group = this.group(parentId);
     group.started += 1;
     // Latched whatever the child settles to: its traffic shares the log.
@@ -660,7 +749,22 @@ export class Subagents {
       // configuration, then the full configuration the last replay answered
       // with. A replay whose answer lists no model leaves it unknown.
       let confirmed = modelOption(created.result);
-      for (const replay of setup.config.values()) {
+      const replays = [];
+      for (const [key, replay] of setup.config.entries()) {
+        if (
+          modelOverride &&
+          (key === "model" ||
+            key === "option:model" ||
+            key === `option:${setup.model?.id ?? "model"}`)
+        ) {
+          continue;
+        }
+        replays.push(replay);
+      }
+      if (modelOverride) {
+        replays.push({ method: modelOverride.method, params: modelOverride.params });
+      }
+      for (const replay of replays) {
         child.replayed = true;
         confirmed = undefined;
         const reply = await this.request(replay.method, { sessionId: nativeId, ...replay.params });
@@ -671,6 +775,11 @@ export class Subagents {
         }
         confirmed = modelOption(reply.result);
         check();
+      }
+      if (modelOverride && confirmed?.currentValue !== modelOverride.requestedModel) {
+        throw new ToolError(
+          `Antigravity did not confirm the requested subagent model "${modelOverride.requestedModel}"; nothing was started.`,
+        );
       }
       child.cursor = await runtime.evidence.mark();
       check();

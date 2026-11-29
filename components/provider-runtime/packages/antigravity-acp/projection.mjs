@@ -21,6 +21,8 @@ export const PROJECTION_LIMITS = Object.freeze({
   // Guidance files read at once (and as many skill reads beside them).
   concurrency: 3,
 });
+/** Maximum age of an initialize-time readiness probe reused by the first session open. */
+export const STARTUP_PROBE_TTL_MS = 30_000;
 const GUIDANCE_NAMES = ["AGENTS.md", "GEMINI.md"];
 /** The user's own guidance, relative to the target home, read before the repository's. */
 export const HOME_GUIDANCE = ["AGENTS.md", ".gemini/GEMINI.md"];
@@ -161,15 +163,21 @@ async function readGuidance(facade, file, root, home) {
   let source;
   let metadata;
   try {
-    if (home) source = await home.target(file);
-    else {
-      const canonical = fileURLToPath(
-        (await call("fs/canonicalize", { path: pathToFileURL(file).href })).path,
-      );
-      if (canonical === file && inside(root, canonical)) source = file;
+    if (home) {
+      source = await home.target(file);
+      if (!source) return undefined;
+      metadata = await call("fs/getMetadata", { path: pathToFileURL(source).href });
+    } else {
+      const at = pathToFileURL(file).href;
+      const [canon, meta] = await Promise.all([
+        call("fs/canonicalize", { path: at }),
+        call("fs/getMetadata", { path: at }),
+      ]);
+      const canonical = fileURLToPath(canon.path);
+      if (canonical !== file || !inside(root, canonical)) return undefined;
+      source = file;
+      metadata = meta;
     }
-    if (!source) return undefined;
-    metadata = await call("fs/getMetadata", { path: pathToFileURL(source).href });
     if (!metadata?.isFile || metadata.isSymlink) return undefined;
   } catch {
     return undefined;
@@ -227,6 +235,29 @@ export function clipUtf8(text, limit) {
  * `routing`, `skills: false` and `home: false`: it lists no skills and reads
  * none of the user's mutable home guidance.
  */
+/**
+ * Validate target OS + workspace confinement and run the bounded Git readiness
+ * probe for `cwd` (without reading repository guidance, home, or skills).
+ */
+export async function probeReadiness(facade, cwd) {
+  const info = facade.connection.info ?? {};
+  if (info.platformOs !== "linux") throw new Error("The target OS differs from the runtime OS");
+  if (!posix.isAbsolute(cwd) || !inside(facade.root, cwd)) {
+    throw new Error("Session directory is outside the bound workspace");
+  }
+  return await facade.runBounded(
+    { cancelled: false },
+    ["/bin/sh", "-c", READINESS_PROBE, "sh", cwd],
+    {
+      timeoutMs: PROJECTION_LIMITS.gitTimeoutMs,
+      maxBytes: 256 * 1024,
+      // A bounded readiness probe: it runs before any turn (at startup and at
+      // session/new), which the worker's ledger admits only for this purpose.
+      readiness: true,
+    },
+  );
+}
+
 export async function buildProjection(
   facade,
   cwd,
@@ -236,6 +267,7 @@ export async function buildProjection(
     onSkills,
     skills: listSkills = true,
     home: useHome = true,
+    probe: cachedProbe,
   } = {},
 ) {
   const effectiveRouting = routing ?? routingText({ urlFetchConfined });
@@ -244,15 +276,7 @@ export async function buildProjection(
   if (!posix.isAbsolute(cwd) || !inside(facade.root, cwd)) {
     throw new Error("Session directory is outside the bound workspace");
   }
-  const runProbe = () =>
-    facade.runBounded({ cancelled: false }, ["/bin/sh", "-c", READINESS_PROBE, "sh", cwd], {
-      timeoutMs: PROJECTION_LIMITS.gitTimeoutMs,
-      maxBytes: 256 * 1024,
-      // A bounded readiness probe: it runs before any turn (at startup and at
-      // session/new), which the worker's ledger admits only for this purpose.
-      readiness: true,
-    });
-  const probe = await runProbe();
+  const probe = cachedProbe ?? (await probeReadiness(facade, cwd));
   // Output of a probe that ended unseen (the executor forgot it) or timed out
   // may be incomplete: never parsed into a clean tree or "not a repository",
   // and never run again (`git status` can refresh the index).

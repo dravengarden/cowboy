@@ -170,16 +170,39 @@ export function importsOf(text, file, home) {
 }
 
 // `read(path)` resolves a file's text, or undefined when absent or unreadable;
-// `rules(directory)` the sorted rule files under it.
-export async function instructionFiles({ cwd, home, read, rules }) {
+// `rules(directory)` the sorted rule files under it; optional `canonical(path)`
+// resolves the target canonical path so symlinked aliases (e.g. CLAUDE.md ->
+// AGENTS.md) are injected once. `includeAgents` opts into loading ~/AGENTS.md
+// and ancestor AGENTS.md alongside CLAUDE.md (kept false by default so native
+// baseline tests keep measuring Claude's local behavior unchanged).
+export async function instructionFiles({
+  cwd,
+  home,
+  read,
+  rules,
+  canonical,
+  includeAgents = false,
+}) {
   const files = [];
   const seen = new Set();
   const conditional = [];
+  const conditionalSeen = new Set();
+  const canonicalOf = async (path) => {
+    if (!canonical) return undefined;
+    const resolved = await canonical(path);
+    return typeof resolved === "string" && resolved ? resolved : undefined;
+  };
   const add = async (path, kind, parent, depth = 0) => {
     if (seen.has(path)) return;
     const text = await read(path);
     if (text === undefined) return;
+    const real = await canonicalOf(path);
+    if (real && seen.has(real)) {
+      seen.add(path);
+      return;
+    }
     seen.add(path);
+    if (real) seen.add(real);
     files.push({ path, kind, content: text, ...(parent ? { parent } : {}) });
     if (depth >= MAX_IMPORT_DEPTH) return;
     for (const target of importsOf(text, path, home)) {
@@ -192,10 +215,16 @@ export async function instructionFiles({ cwd, home, read, rules }) {
       const text = await read(path);
       if (text === undefined) continue;
       const scoped = ruleScope(text);
+      const real = await canonicalOf(path);
       if (scoped.paths.length) {
         // Collected once: a home that is also an ancestor keeps the user
-        // rule's project-relative matching.
-        if (conditional.some((rule) => rule.path === path)) continue;
+        // rule's project-relative matching, and symlink aliases do not duplicate.
+        if (conditionalSeen.has(path) || (real && conditionalSeen.has(real))) {
+          conditionalSeen.add(path);
+          continue;
+        }
+        conditionalSeen.add(path);
+        if (real) conditionalSeen.add(real);
         conditional.push({
           path,
           root,
@@ -204,8 +233,12 @@ export async function instructionFiles({ cwd, home, read, rules }) {
         });
         continue;
       }
-      if (seen.has(path)) continue;
+      if (seen.has(path) || (real && seen.has(real))) {
+        seen.add(path);
+        continue;
+      }
       seen.add(path);
+      if (real) seen.add(real);
       files.push({ path, kind, content: scoped.content });
       // A rule's own imports follow it, as any instruction file's do.
       for (const target of importsOf(scoped.content, path, home)) {
@@ -215,6 +248,7 @@ export async function instructionFiles({ cwd, home, read, rules }) {
   };
   if (home) {
     await add(posix.join(home, ".claude", "CLAUDE.md"), "user");
+    if (includeAgents) await add(posix.join(home, "AGENTS.md"), "user");
     await addRules(home, "user", cwd);
   }
   const directories = [];
@@ -225,16 +259,27 @@ export async function instructionFiles({ cwd, home, read, rules }) {
   for (const directory of directories) {
     await add(posix.join(directory, "CLAUDE.md"), "project");
     await add(posix.join(directory, ".claude", "CLAUDE.md"), "project");
+    if (includeAgents) await add(posix.join(directory, "AGENTS.md"), "project");
     await addRules(directory, "project");
     await add(posix.join(directory, "CLAUDE.local.md"), "local");
   }
-  return { files, conditional };
+  return { files, conditional, seen };
 }
 
-// What a Read of `path` attaches natively: CLAUDE.md files of the directories
-// between the working directory and the file, then matching scoped rules;
-// `attached` holds what this session has already shown.
-export async function nestedInstructions({ cwd, path, read, conditional, attached, home }) {
+// What a Read of `path` attaches natively: CLAUDE.md (and AGENTS.md when
+// `includeAgents` is enabled) of the directories between the working directory
+// and the file, then matching scoped rules; `attached` holds the lexical and
+// canonical paths this session has already shown.
+export async function nestedInstructions({
+  cwd,
+  path,
+  read,
+  conditional,
+  attached,
+  home,
+  canonical,
+  includeAgents = false,
+}) {
   const relative = posix.relative(cwd, path);
   if (!relative || relative.startsWith("../") || relative === ".." || posix.isAbsolute(relative))
     return [];
@@ -243,12 +288,23 @@ export async function nestedInstructions({ cwd, path, read, conditional, attache
   // files for a later Read.
   const shown = new Set();
   const seen = (file) => attached.has(file) || shown.has(file);
+  const canonicalOf = async (file) => {
+    if (!canonical) return undefined;
+    const resolved = await canonical(file);
+    return typeof resolved === "string" && resolved ? resolved : undefined;
+  };
   // A nested file's own imports follow it, as at session start.
   const attach = async (file, depth) => {
     if (seen(file)) return;
     const text = await read(file);
     if (text === undefined) return;
+    const real = await canonicalOf(file);
+    if (real && seen(real)) {
+      shown.add(file);
+      return;
+    }
     shown.add(file);
+    if (real) shown.add(real);
     found.push({ path: file, content: text });
     if (depth >= MAX_IMPORT_DEPTH) return;
     for (const target of importsOf(text, file, home)) {
@@ -263,12 +319,19 @@ export async function nestedInstructions({ cwd, path, read, conditional, attache
   for (const part of parts) {
     directory = posix.join(directory, part);
     await attach(posix.join(directory, "CLAUDE.md"), 0);
+    if (includeAgents) await attach(posix.join(directory, "AGENTS.md"), 0);
   }
   for (const rule of conditional) {
     if (seen(rule.path)) continue;
     const local = posix.relative(rule.root, path);
     if (local.startsWith("../") || !rule.paths.some((glob) => globMatches(glob, local))) continue;
+    const real = await canonicalOf(rule.path);
+    if (real && seen(real)) {
+      shown.add(rule.path);
+      continue;
+    }
     shown.add(rule.path);
+    if (real) shown.add(real);
     found.push({ path: rule.path, content: rule.content });
     for (const target of importsOf(rule.content, rule.path, home)) {
       await attach(target, 1);

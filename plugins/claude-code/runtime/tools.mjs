@@ -103,6 +103,7 @@ b64() { base64 | tr -d '\n'; }
 g() { n=$1; shift; o=$(git --no-optional-locks "$@" 2>&1); c=$?; printf '\036git %s %s\n' "$n" "$c"; if [ "$n" = status ]; then printf %s "$o" | head -c 6000 | b64; else printf %s "$o" | b64; fi; printf '\n'; }
 survey() {
   p=0; find / -maxdepth 0 -printf '' >/dev/null 2>&1 && p=1
+  r=0; command -v readlink >/dev/null 2>&1 && readlink -f / >/dev/null 2>&1 && r=1
   for u in base64 tr head find uname $([ "$p" = 1 ] || echo sed wc); do command -v "$u" >/dev/null 2>&1 || return 3; done
   printf '\036platform\n%s\n' "$BASH"; uname -sr; printf '%s\n' "${"$"}{SHELL:-}" "${"$"}{COWBOY_EXECUTION_FILE_HELPER:-}"
   g inside rev-parse --is-inside-work-tree
@@ -122,7 +123,16 @@ survey() {
   done; shift
   printf '\036candidates\n'
   for f; do
-    if [ -f "$f" ]; then s=$(size "$f") && [ -n "$s" ] && printf 'F%s\n' "$s" || printf 'O\n'
+    if [ -f "$f" ]; then
+      s=$(size "$f")
+      if [ -n "$s" ]; then
+        c=''
+        if [ "$r" = 1 ]; then
+          c=$(readlink -f -- "$f" 2>/dev/null || true)
+          case $c in /*) case $c in *"$nl"*) c='';; esac;; *) c='';; esac
+        fi
+        if [ -n "$c" ]; then printf 'F%s\t%s\n' "$s" "$c"; else printf 'F%s\n' "$s"; fi
+      else printf 'O\n'; fi
     elif [ -e "$f" ] || [ -L "$f" ]; then printf 'O\n'
     else
       d=${"$"}{f%/*}; [ -n "$d" ] || d=/
@@ -218,6 +228,7 @@ export function parseStartupSurvey(output, candidates) {
     if (path === undefined) return undefined;
     skills.get(root).push(path);
   }
+  const canonical = new Map();
   const answers = answersSection.lines;
   if (answers.length !== candidates.length) return undefined;
   for (const [index, path] of candidates.entries()) {
@@ -230,11 +241,19 @@ export function parseStartupSurvey(output, candidates) {
         path.split("/").every((part) => Buffer.byteLength(part) <= 255)
       )
         facts.set(path, null);
-    } else if (/^F\s*\d+\s*$/.test(answer)) {
-      facts.set(path, { isFile: true, size: Number(answer.slice(1)) });
+    } else if (/^F\s*\d+\s*(?:\t\/.*)?$/.test(answer)) {
+      const tab = answer.indexOf("\t");
+      const sizeText = tab >= 0 ? answer.slice(1, tab) : answer.slice(1);
+      facts.set(path, { isFile: true, size: Number(sizeText) });
+      if (tab >= 0) {
+        const target = answer.slice(tab + 1);
+        if (target.startsWith("/") && !/[\r\n]/.test(target)) {
+          canonical.set(path, posix.resolve(target));
+        }
+      }
     } else if (answer !== "O") return undefined;
   }
-  return { platform: platform.lines.join("\n"), git, rules, skills, facts };
+  return { platform: platform.lines.join("\n"), git, rules, skills, facts, canonical };
 }
 
 const text = (value, native) => ({
@@ -2640,10 +2659,11 @@ export class WorkspaceTools {
   // candidates, project hook settings and MCP configurations.
   startupCandidates(home, directories) {
     return [
-      ...(home ? [posix.join(home, ".claude", "CLAUDE.md")] : []),
+      ...(home ? [posix.join(home, ".claude", "CLAUDE.md"), posix.join(home, "AGENTS.md")] : []),
       ...directories.flatMap((directory) => [
         posix.join(directory, "CLAUDE.md"),
         posix.join(directory, ".claude", "CLAUDE.md"),
+        posix.join(directory, "AGENTS.md"),
         posix.join(directory, "CLAUDE.local.md"),
       ]),
       ...["settings.json", "settings.local.json"].map((name) =>
@@ -2670,7 +2690,9 @@ export class WorkspaceTools {
       posix.join(directory, ".claude", "rules"),
     );
     // Every root a repository root can select: skillRoots stops there.
-    const skillDirectories = skillRoots(this.cwd, home, undefined).map((root) => root.directory);
+    const skillDirectories = skillRoots(this.cwd, home, undefined, { includeAgents: true }).map(
+      (root) => root.directory,
+    );
     const args = [...ruleRoots, "--", ...skillDirectories, "--", ...candidates];
     let survey;
     try {
@@ -2736,6 +2758,27 @@ export class WorkspaceTools {
     return this.bytes(path, true, fact);
   }
 
+  // Canonical target path for deduplicating symlinked instruction files (e.g.
+  // CLAUDE.md -> AGENTS.md). Uses the startup survey's realpath when available
+  // and falls back to fs/canonicalize; returns undefined on unsupported targets.
+  async canonicalPath(path, startup = false) {
+    if (startup && this.survey?.canonical?.has(path)) {
+      return this.survey.canonical.get(path);
+    }
+    try {
+      const result = await this.connection.call("fs/canonicalize", {
+        path: pathToFileURL(path).href,
+      });
+      if (typeof result?.path === "string") {
+        const resolved = fileURLToPath(result.path);
+        if (posix.isAbsolute(resolved)) return posix.resolve(resolved);
+      }
+    } catch {
+      // Fall back to lexical deduplication if the target lacks fs/canonicalize.
+    }
+    return undefined;
+  }
+
   // Reads after startup see the target as it is then, not the survey.
   endStartup() {
     this.survey = undefined;
@@ -2780,16 +2823,28 @@ export class WorkspaceTools {
       }
     };
     // The fixed candidates instructionFiles visits, in its order, read while
-    // the rules are listed.
-    const read = readAhead((path) => fresh(path, true), READ_AHEAD);
-    read.prefetch([
-      ...(home ? [posix.join(home, ".claude", "CLAUDE.md")] : []),
+    // the rules are listed. When the startup survey resolved canonical paths,
+    // skip prefetching aliases (e.g. AGENTS.md when CLAUDE.md -> AGENTS.md).
+    const fixedCandidates = [
+      ...(home ? [posix.join(home, ".claude", "CLAUDE.md"), posix.join(home, "AGENTS.md")] : []),
       ...directories.flatMap((directory) => [
         posix.join(directory, "CLAUDE.md"),
         posix.join(directory, ".claude", "CLAUDE.md"),
+        posix.join(directory, "AGENTS.md"),
         posix.join(directory, "CLAUDE.local.md"),
       ]),
-    ]);
+    ];
+    const prefetchSeen = new Set();
+    const prefetchCandidates = [];
+    for (const candidate of fixedCandidates) {
+      const target = this.survey?.canonical?.get(candidate);
+      if (prefetchSeen.has(candidate) || (target && prefetchSeen.has(target))) continue;
+      prefetchSeen.add(candidate);
+      if (target) prefetchSeen.add(target);
+      prefetchCandidates.push(candidate);
+    }
+    const read = readAhead((path) => fresh(path, true), READ_AHEAD);
+    read.prefetch(prefetchCandidates);
     // A listing that cannot run stops the session, as an unreadable
     // instruction file does. Entries find cannot follow (broken links,
     // unreadable directories) are skipped.
@@ -2811,17 +2866,19 @@ export class WorkspaceTools {
       .filter((line) => line.startsWith("/"))
       .sort((left, right) => (left < right ? -1 : left > right ? 1 : 0));
     read.prefetch(ruleFiles);
-    const { files, conditional } = await instructionFiles({
+    const { files, conditional, seen } = await instructionFiles({
       cwd: this.cwd,
       home,
       read,
       rules: async (directory) => ruleFiles.filter((path) => path.startsWith(directory + "/")),
+      canonical: (path) => this.canonicalPath(path, true),
+      includeAgents: true,
     });
     if (files.reduce((total, file) => total + Buffer.byteLength(file.content), 0) > MAX_FILE)
       throw new Error("Target instructions exceed limit");
     // Each conversation (the main one, each agent) is shown a nested file
-    // once; what started the session counts for all of them.
-    const initial = files.map((file) => file.path);
+    // once; what started the session (lexical + canonical) counts for all of them.
+    const initial = [...seen];
     // Later Reads see the target as it is then, not this startup snapshot.
     this.nested = {
       read: fresh,
@@ -3189,7 +3246,9 @@ export class WorkspaceTools {
   // or exceed the read limit.
   async skillFiles() {
     await this.beginning?.catch(() => {});
-    const roots = skillRoots(this.cwd, this.home(), await this.repositoryRoot());
+    const roots = skillRoots(this.cwd, this.home(), await this.repositoryRoot(), {
+      includeAgents: true,
+    });
     const surveyed = this.survey?.skills;
     let listed;
     if (roots.every((root) => surveyed?.has(root.directory))) {
@@ -3305,6 +3364,8 @@ export class WorkspaceTools {
         conditional: this.nested.conditional,
         attached: attached.get(owner),
         home: this.nested.home,
+        canonical: (file) => this.canonicalPath(file, false),
+        includeAgents: true,
       }),
     ).catch(() => null);
   }

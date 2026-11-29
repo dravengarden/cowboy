@@ -552,3 +552,36 @@ test("a skill's rules name its target directory, as native reads them", async (t
   assert.deepEqual(skills.entries[0].allowedTools, ["Bash(/t/.claude/skills/run/run.sh)"]);
   assert.ok(skillAllows("/t/.claude/skills/run/run.sh", skills.entries[0].allowedTools));
 });
+
+test("skillRoots with includeAgents adds .agents/skills after .claude/skills while preserving precedence", () => {
+  assert.deepEqual(
+    skillRoots("/w/repo/sub", "/home/u", "/w/repo", { includeAgents: true }).map(
+      (root) => `${root.scope}:${root.kind}:${root.directory}`,
+    ),
+    [
+      "user:skill:/home/u/.claude/skills",
+      "user:skill:/home/u/.agents/skills",
+      "project:skill:/w/repo/sub/.claude/skills",
+      "project:skill:/w/repo/sub/.agents/skills",
+      "project:skill:/w/repo/.claude/skills",
+      "project:skill:/w/repo/.agents/skills",
+      "user:command:/home/u/.claude/commands",
+      "project:command:/w/repo/sub/.claude/commands",
+      "project:command:/w/repo/.claude/commands",
+    ],
+  );
+  // Home directory is still excluded from project walks.
+  assert.deepEqual(
+    skillRoots("/home/u/p", "/home/u", undefined, { includeAgents: true }).map(
+      (root) => root.directory,
+    ),
+    [
+      "/home/u/.claude/skills",
+      "/home/u/.agents/skills",
+      "/home/u/p/.claude/skills",
+      "/home/u/p/.agents/skills",
+      "/home/u/.claude/commands",
+      "/home/u/p/.claude/commands",
+    ],
+  );
+});
