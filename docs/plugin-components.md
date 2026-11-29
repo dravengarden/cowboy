@@ -88,6 +88,14 @@ adapter's lock moves `url` to 2.5.9 for RUSTSEC-2026-0592 (unbounded
 recursion in `Url::origin()` on nested `blob:` URLs). Native pins and its
 component release are unchanged.
 
+Component release 3.169.0 records provider-runtime 1.3.45, advancing
+`google-antigravity-cli` to `1.5.20` (`1.5.20-6722198040346624`, linux-x64
+tarball verified against Google's `manifests/linux_amd64.json`). Antigravity
+0.2.49 pins it with recomputed vendor integrity; the other six Providers pinning
+provider-runtime advance one patch version with unchanged runtime bytes
+(claude-code 3.20.93, claude-deepseek 3.1.110, codex 3.6.51, codex-deepseek
+3.1.109, deepseek-harness 1.0.66, grok 3.2.51).
+
 Component release 3.168.0 records provider-runtime 1.3.44, extending
 Antigravity direct split-execution hardening in `cowboy-antigravity-acp`
 1.0.37: add `download_url(*)` to `settings.json` and inject `read_url(*)` into
