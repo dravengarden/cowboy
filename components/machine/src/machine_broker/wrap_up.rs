@@ -393,6 +393,7 @@ impl super::Broker {
     ) -> Vec<WorkerSnapshot> {
         let mut welcome = self.snapshots();
         for snapshot in &mut welcome {
+            annotate_departing_snapshot(self, snapshot);
             self.sanitize_snapshot_for_controller_protocols(snapshot, outer, ctrl_proto);
         }
         welcome

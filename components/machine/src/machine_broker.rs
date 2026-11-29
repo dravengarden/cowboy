@@ -564,7 +564,6 @@ impl Broker {
                 }
                 snapshot.crashed_drain_active =
                     self.has_crashed_drain_for_epoch(&snapshot.session_id, &worker.epoch);
-                wrap_up::annotate_departing_snapshot(self, &mut snapshot);
                 snapshot
             })
             .collect();
