@@ -12,7 +12,7 @@ const breath = keyframes`
   50%      { background-color: var(--tool-fill-dim); }
 `;
 
-// Seamless left-to-right liquid sheen across a 260%-wide background layer:
+// Seamless left-to-right specular sheen across a 240%-wide background layer:
 // at 100% the highlight sits off the left edge; at 0% it exits off the right.
 const sweep = keyframes`
   0%   { background-position: 100% 0; }
@@ -48,23 +48,31 @@ export function toolCardIconColor(status: string, theme: Theme): string {
   return theme.palette.text.secondary;
 }
 
-/** Tonal background surface, matching hairline, and full-card live sheen so
- *  collapsed tool rows express status natively through their background
- *  without a clipped left bar or width-hungry status pills. */
+/** Borderless tonal glass background and full-surface luminous sheen so
+ *  collapsed tool rows stay airy and unmistakable without colored borders,
+ *  side bars, or width-hungry status pills. */
 export function toolCardStatusSx(status: string, theme: Theme): Record<string, unknown> {
   const fill = theme.palette.background.paper;
   const dark = theme.palette.mode === "dark";
-  const elevation = `0 1px 3px ${alpha(theme.palette.common.black, dark ? 0.16 : 0.06)}`;
+  const elevation = dark
+    ? `0 1px 3px ${alpha(theme.palette.common.black, 0.28)}, inset 0 1px 0 rgba(255, 255, 255, 0.055)`
+    : "0 1px 2px rgba(15, 23, 42, 0.045), 0 2px 7px rgba(15, 23, 42, 0.03)";
 
   if (status === "in_progress") {
     const accent = theme.palette.primary.main;
-    const base = `color-mix(in srgb, ${fill} ${dark ? 91 : 92}%, ${accent})`;
-    const peak = `color-mix(in srgb, ${fill} 83%, ${accent})`;
+    const accentLight = theme.palette.primary.light;
+    const base = `color-mix(in srgb, ${fill} ${dark ? 89 : 88}%, ${accent})`;
+    const peak = `color-mix(in srgb, ${fill} ${dark ? 82 : 80}%, ${accent})`;
+    const sheen = dark
+      ? `linear-gradient(108deg, transparent 22%, ${alpha(accentLight, 0.16)} 38%, rgba(255, 255, 255, 0.18) 50%, ${alpha(accentLight, 0.16)} 62%, transparent 78%)`
+      : "linear-gradient(108deg, transparent 22%, rgba(255, 255, 255, 0.46) 38%, rgba(255, 255, 255, 0.92) 50%, rgba(255, 255, 255, 0.46) 62%, transparent 78%)";
     return {
       bgcolor: base,
       "--tool-fill": base,
       "--tool-fill-dim": peak,
-      boxShadow: `inset 0 0 0 1px ${alpha(accent, dark ? 0.38 : 0.28)}, 0 1px 4px ${alpha(accent, dark ? 0.2 : 0.11)}`,
+      boxShadow: dark
+        ? `0 2px 12px ${alpha(accent, 0.26)}, inset 0 1px 0 rgba(255, 255, 255, 0.08)`
+        : `0 2px 12px ${alpha(accent, 0.16)}, 0 1px 3px ${alpha(accent, 0.1)}`,
       "&::after": {
         content: '""',
         position: "absolute",
@@ -72,9 +80,9 @@ export function toolCardStatusSx(status: string, theme: Theme): Record<string, u
         zIndex: 0,
         borderRadius: "inherit",
         pointerEvents: "none",
-        backgroundImage: `linear-gradient(105deg, transparent 26%, ${alpha(accent, dark ? 0.12 : 0.08)} 40%, ${alpha(accent, dark ? 0.22 : 0.16)} 50%, ${alpha(accent, dark ? 0.12 : 0.08)} 60%, transparent 74%)`,
-        backgroundSize: "260% 100%",
-        animation: `${sweep} 1.65s ease-in-out infinite`,
+        backgroundImage: sheen,
+        backgroundSize: "240% 100%",
+        animation: `${sweep} 1.45s cubic-bezier(0.4, 0, 0.2, 1) infinite`,
         "@media (prefers-reduced-motion: reduce)": {
           animation: "none",
           backgroundImage: "none",
@@ -86,36 +94,43 @@ export function toolCardStatusSx(status: string, theme: Theme): Record<string, u
   if (status === "failed") {
     const tone = theme.palette.error.main;
     return {
-      bgcolor: `color-mix(in srgb, ${fill} ${dark ? 86 : 92}%, ${tone})`,
-      boxShadow: `inset 0 0 0 1px ${alpha(tone, dark ? 0.36 : 0.26)}, ${elevation}`,
+      bgcolor: `color-mix(in srgb, ${fill} ${dark ? 88 : 94.5}%, ${tone})`,
+      backgroundImage: `linear-gradient(135deg, ${alpha(tone, dark ? 0.14 : 0.085)} 0%, transparent 74%)`,
+      boxShadow: dark
+        ? elevation
+        : `0 1px 4px ${alpha(tone, 0.14)}, 0 1px 2px rgba(15, 23, 42, 0.04)`,
     };
   }
 
   if (status === "interrupted" || status === "cancelled") {
     const tone = theme.palette.warning.main;
     return {
-      bgcolor: `color-mix(in srgb, ${fill} ${dark ? 88 : 92}%, ${tone})`,
-      boxShadow: `inset 0 0 0 1px ${alpha(tone, dark ? 0.34 : 0.26)}, ${elevation}`,
+      bgcolor: `color-mix(in srgb, ${fill} ${dark ? 89 : 94.5}%, ${tone})`,
+      backgroundImage: `linear-gradient(135deg, ${alpha(tone, dark ? 0.14 : 0.09)} 0%, transparent 74%)`,
+      boxShadow: dark
+        ? elevation
+        : `0 1px 4px ${alpha(tone, 0.14)}, 0 1px 2px rgba(15, 23, 42, 0.04)`,
     };
   }
 
   if (status === "completed") {
     const tone = theme.palette.success.main;
     return {
-      bgcolor: `color-mix(in srgb, ${fill} ${dark ? 92.5 : 95}%, ${tone})`,
-      boxShadow: `inset 0 0 0 1px ${alpha(tone, dark ? 0.22 : 0.15)}, ${elevation}`,
+      bgcolor: fill,
+      backgroundImage: `linear-gradient(135deg, ${alpha(tone, dark ? 0.12 : 0.07)} 0%, ${alpha(tone, dark ? 0.04 : 0.024)} 48%, transparent 100%)`,
+      boxShadow: elevation,
     };
   }
 
   // Pending / unknown: quiet cool surface tint without the active sheen sweep.
   const waiting = theme.palette.primary.main;
   const base = `color-mix(in srgb, ${fill} ${dark ? 95 : 96.5}%, ${waiting})`;
-  const peak = `color-mix(in srgb, ${fill} ${dark ? 89 : 92}%, ${waiting})`;
+  const peak = `color-mix(in srgb, ${fill} ${dark ? 90 : 92.5}%, ${waiting})`;
   return {
     bgcolor: base,
     "--tool-fill": base,
     "--tool-fill-dim": peak,
-    boxShadow: `inset 0 0 0 1px ${alpha(waiting, dark ? 0.2 : 0.14)}, ${elevation}`,
+    boxShadow: elevation,
     "@media (prefers-reduced-motion: reduce)": {
       animation: "none",
       bgcolor: peak,

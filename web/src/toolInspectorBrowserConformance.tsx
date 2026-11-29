@@ -132,22 +132,33 @@ export async function verifyCollapsedShellPreviews(
       check(previewPx < rootPx * 0.92 && previewPx > rootPx * 0.72, `${surface}: command preview did not scale relative to root font (${previewPx} vs ${rootPx})`);
       check(shortEl.getBoundingClientRect().height <= lineHeight + 2.5, `${surface}: short command grew beyond one line`);
 
-      // Collapsed ToolCard replaces Done/Doing pills with tonal card backgrounds
-      // and a full-surface active sheen, reserving the text badge for Tool details.
+      // Collapsed ToolCard replaces Done/Doing pills with borderless tinted glass
+      // backgrounds, a leading live spinner, and a full-surface specular sheen,
+      // reserving the text badge for Tool details.
       check(scope.querySelectorAll(".MuiChip-root").length === 0, `${surface}: collapsed ToolCard should not spend row width on status pills`);
       const doingPaper = scope.querySelector<HTMLElement>('[data-preview-case="wrapped"] [data-tool-status="in_progress"]')!;
       check(doingPaper, `${surface}: missing data-tool-status=in_progress`);
       const doingAfter = getComputedStyle(doingPaper, "::after");
       check(doingAfter.animationName !== "none", `${surface}: running ToolCard missing full-surface sheen animation`);
       check(Number.parseFloat(doingAfter.height) > 20, `${surface}: running sheen should span full card background, not a thin bar`);
+      const doingSpinner = doingPaper.querySelector<HTMLElement>('[data-tool-status-glyph="in_progress"]');
+      check(doingSpinner, `${surface}: running ToolCard missing leading loading spinner`);
+      if (surface === "mobile") {
+        const spinnerSvg = doingSpinner.querySelector<SVGElement>(".MuiCircularProgress-svg")!;
+        const spinnerCircle = doingSpinner.querySelector<SVGElement>(".MuiCircularProgress-circle")!;
+        check(getComputedStyle(spinnerSvg).animationName === "none", "mobile: running ToolCard spinner must not rotate on compositor");
+        check(getComputedStyle(spinnerCircle).animationName !== "none", "mobile: running ToolCard spinner missing paint-only dash animation");
+      }
       check(doingPaper.querySelector('[role="button"]')?.getAttribute("aria-label")?.includes("Doing"), `${surface}: running ToolCard lost accessible Doing label`);
       check(scope.querySelector('[data-preview-case="long"] [data-tool-status-glyph="failed"]'), `${surface}: failed ToolCard missing compact alert glyph`);
       check(scope.querySelector('[data-preview-case="heredoc"] [data-tool-status-glyph="interrupted"]'), `${surface}: interrupted ToolCard missing compact warning glyph`);
-      check(!scope.querySelector('[data-preview-case="short"] [data-tool-status-glyph]'), `${surface}: completed ToolCard should stay free of alert glyphs`);
+      check(!scope.querySelector('[data-preview-case="short"] [data-tool-status-glyph]'), `${surface}: completed ToolCard should stay free of alert/loading glyphs`);
       const donePaper = scope.querySelector<HTMLElement>('[data-preview-case="short"] [data-tool-status="completed"]')!;
       check(!getComputedStyle(donePaper).boxShadow.includes("3px 0px 0px"), `${surface}: completed ToolCard should not draw a left accent bar`);
+      check(!getComputedStyle(donePaper).boxShadow.includes("0px 0px 0px 1px"), `${surface}: completed ToolCard should stay borderless without colored outline`);
+      check(getComputedStyle(donePaper).backgroundImage.includes("linear-gradient"), `${surface}: completed ToolCard missing subtle emerald background mist`);
       check(getComputedStyle(doingPaper).backgroundColor !== getComputedStyle(donePaper).backgroundColor, `${surface}: running and completed tinted backgrounds are indistinguishable`);
-      check(getComputedStyle(doingPaper).boxShadow !== getComputedStyle(donePaper).boxShadow, `${surface}: running and completed status hairlines are indistinguishable`);
+      check(getComputedStyle(doingPaper).boxShadow !== getComputedStyle(donePaper).boxShadow, `${surface}: running and completed elevations are indistinguishable`);
 
       const longWrap = scope.querySelector<HTMLElement>('[data-preview-case="long"]')!;
       const longEl = longWrap.querySelector<HTMLElement>('[data-shell-preview="true"]')!;

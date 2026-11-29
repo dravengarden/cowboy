@@ -325,6 +325,11 @@ const TOOL_ICON_TOP_STYLE: React.CSSProperties = { display: "inline-flex", align
 const TOOL_ICON_CENTER_STYLE: React.CSSProperties = { display: "inline-flex", alignItems: "center", flexShrink: 0 };
 const TOOL_SUBTITLE_SX = { display: "block" } as const;
 const TOOL_ALERT_ICON_SX = { fontSize: "0.95em", flexShrink: 0 } as const;
+const TOOL_SPINNER_MOBILE_SX = {
+  "& .MuiCircularProgress-svg": { animation: "none", transform: "none" },
+  "& .MuiCircularProgress-circle": { animation: "cowboy-loading-dash 600ms linear infinite" },
+  "@media (prefers-reduced-motion: reduce)": { "& .MuiCircularProgress-circle": { animation: "none" } },
+} as const;
 const TOOL_CHEVRON_SX = { transform: "rotate(-90deg)", fontSize: "1.125em", color: "text.secondary", opacity: 0.55, flexShrink: 0, mr: -0.25 } as const;
 const TOOL_CHEVRON_ACTIVE_SX = { ...TOOL_CHEVRON_SX, color: "primary.main", opacity: 0.8 } as const;
 const toolCardIconSxCache = new Map<string, (theme: Theme) => Record<string, unknown>>();
@@ -800,7 +805,18 @@ export function ToolCard({
           style={shellCommand ? TOOL_ICON_TOP_STYLE : TOOL_ICON_CENTER_STYLE}
           sx={toolCardIconSx(item.status)}
         >
-          {toolIcon(mcp ? "mcp" : item.toolKind, true)}
+          {item.status === "in_progress"
+            ? (
+              <CircularProgress
+                size="1em"
+                thickness={4.8}
+                color="inherit"
+                aria-hidden
+                data-tool-status-glyph="in_progress"
+                sx={desktop ? undefined : TOOL_SPINNER_MOBILE_SX}
+              />
+            )
+            : toolIcon(mcp ? "mcp" : item.toolKind, true)}
         </Box>
         <div style={FLEX_MIN_ZERO_STYLE}>
           {shellCommand
