@@ -1034,18 +1034,23 @@ async fn freeze_lineage_prefix_fails_ack_when_target_session_events_were_dropped
         Some(acks.clone()),
     ));
 
-    // Missing session hits FK on drain 1 and drain 2, then drops as FK poison on drain 3.
-    assert!(tx.send(StoreWrite::AppendEvent(Envelope {
-        session_id: "sess-ghost".to_owned(),
-        seq: 1,
-        event: Event::TurnEnd {
-            stop_reason: "end_turn".to_owned(),
-            usage: None,
-        },
-        cmid: None,
-    })));
-    // Wait until the poisoned event is dropped (2 failed barriers, then 3rd drops it).
-    for _ in 0..2 {
+    // Missing session has events 5 and 20 dropped in a PRIOR drain (spanning
+    // before_seq = 10); a later FreezeLineagePrefix{before_seq: 10} must STILL
+    // fail because min_seq (5) < before_seq (10).
+    for seq in [5u64, 20] {
+        assert!(tx.send(StoreWrite::AppendEvent(Envelope {
+            session_id: "sess-ghost".to_owned(),
+            seq,
+            event: Event::TurnEnd {
+                stop_reason: "end_turn".to_owned(),
+                usage: None,
+            },
+            cmid: None,
+        })));
+    }
+    // 3 barriers ensure the poisoned batch is already dropped in a prior drain
+    // before FreezeLineagePrefix even arrives.
+    for _ in 0..3 {
         let (bid, brx) = acks.allocate();
         assert!(tx.send(StoreWrite::Barrier { ack_id: Some(bid) }));
         let _ = tokio::time::timeout(std::time::Duration::from_secs(5), brx)
@@ -1055,7 +1060,7 @@ async fn freeze_lineage_prefix_fails_ack_when_target_session_events_were_dropped
     let (freeze_id, freeze_rx) = acks.allocate();
     assert!(tx.send(StoreWrite::FreezeLineagePrefix {
         session_id: "sess-ghost".to_owned(),
-        before_seq: 5,
+        before_seq: 10,
         ack_id: Some(freeze_id),
     }));
     let freeze_res = tokio::time::timeout(std::time::Duration::from_secs(5), freeze_rx)
@@ -1066,6 +1071,42 @@ async fn freeze_lineage_prefix_fails_ack_when_target_session_events_were_dropped
         freeze_res.is_err(),
         "FreezeLineagePrefix must fail when target session's prefix events were dropped as poisoned"
     );
+
+    // Also verify a coalesced multi-session Events unit where EVERY session is
+    // FK-poisoned drops all poisoned slices instead of wedging healthy writes behind it.
+    let peer = test_session_meta("sess-healthy-after-multi-poison");
+    store.insert_session(&peer).await.expect("insert peer");
+    for ghost in ["sess-ghost-a", "sess-ghost-b"] {
+        assert!(tx.send(StoreWrite::AppendEvent(Envelope {
+            session_id: ghost.to_owned(),
+            seq: 1,
+            event: Event::TurnEnd {
+                stop_reason: "end_turn".to_owned(),
+                usage: None,
+            },
+            cmid: None,
+        })));
+    }
+    assert!(tx.send(StoreWrite::UpdateTitle {
+        session_id: "sess-healthy-after-multi-poison".to_owned(),
+        title: "unblocked-after-multi-poison".to_owned(),
+    }));
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(12);
+    loop {
+        let loaded = store.load_all().await.expect("load_all");
+        let row = loaded
+            .iter()
+            .find(|r| r.meta.id == "sess-healthy-after-multi-poison")
+            .expect("peer row");
+        if row.meta.title == "unblocked-after-multi-poison" {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "all-poisoned multi-session unit must not wedge peer writes behind it"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
 
     let _ = shutdown_tx.send(true);
     drop(tx);

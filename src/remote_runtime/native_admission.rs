@@ -23,7 +23,7 @@ pub(super) enum EventAdmission {
     DefinitiveDiscard,
 }
 
-use crate::store::is_transient_store_error;
+use crate::store::is_retryable_native_store_error;
 
 async fn binding(
     store: &crate::store::Store,
@@ -362,7 +362,7 @@ async fn admit_portable_snapshot(
     {
         Ok(()) => EventAdmission::Admitted,
         Err(_) if disconnected.load(Ordering::Acquire) => EventAdmission::Disconnected,
-        Err(error) if is_transient_store_error(&error) => EventAdmission::Retryable {
+        Err(error) if is_retryable_native_store_error(&error) => EventAdmission::Retryable {
             transient_store: true,
         },
         Err(_) => EventAdmission::DefinitiveDiscard,
@@ -411,7 +411,7 @@ async fn snapshot_admission(
     }
     let selection = match binding(&store, owner, &meta).await {
         Ok(selection) => selection,
-        Err(error) if is_transient_store_error(&error) => {
+        Err(error) if is_retryable_native_store_error(&error) => {
             tracing::warn!(
                 %error,
                 session = %meta.id,
@@ -497,7 +497,7 @@ async fn admit_native_snapshot(
     {
         Ok(()) => EventAdmission::Admitted,
         Err(_) if disconnected.load(Ordering::Acquire) => EventAdmission::Disconnected,
-        Err(error) if is_transient_store_error(&error) => EventAdmission::Retryable {
+        Err(error) if is_retryable_native_store_error(&error) => EventAdmission::Retryable {
             transient_store: true,
         },
         Err(_) => EventAdmission::DefinitiveDiscard,

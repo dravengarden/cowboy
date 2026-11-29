@@ -524,6 +524,40 @@ pub fn is_transient_store_error(error: &anyhow::Error) -> bool {
     })
 }
 
+/// Returns `true` when an admission-path store error should be retried as a
+/// transient/global database fault rather than treated as a definitive session
+/// mismatch. Non-`sqlx` domain errors (`invalid_native_generation`,
+/// `portable_key_unavailable`, binding changes) and positively deterministic
+/// `sqlx` errors (`RowNotFound`, decode/type errors, terminal constraint
+/// violations) return `false`; all other `sqlx` errors (including unclassified
+/// global DB faults such as `57P04`, `XX000`, `SQLITE_CORRUPT`, or trigger
+/// aborts) fail closed by retrying without ACKing runtime events.
+#[must_use]
+pub fn is_retryable_native_store_error(error: &anyhow::Error) -> bool {
+    if is_terminal_store_write_error(error) || is_foreign_key_violation_error(error) {
+        return false;
+    }
+    let mut saw_sqlx = false;
+    for cause in error.chain() {
+        let Some(sqlx_error) = cause.downcast_ref::<sqlx::Error>() else {
+            continue;
+        };
+        saw_sqlx = true;
+        if matches!(
+            sqlx_error,
+            sqlx::Error::RowNotFound
+                | sqlx::Error::ColumnNotFound(_)
+                | sqlx::Error::ColumnIndexOutOfBounds { .. }
+                | sqlx::Error::ColumnDecode { .. }
+                | sqlx::Error::Decode(_)
+                | sqlx::Error::TypeNotFound { .. }
+        ) {
+            return false;
+        }
+    }
+    saw_sqlx
+}
+
 /// Returns `true` only for foreign-key constraint violations (PostgreSQL
 /// `23503`, SQLite `787` / `SQLITE_CONSTRAINT_FOREIGNKEY`). Unlike terminal
 /// validation errors, a brief out-of-band session-insert race may resolve on
@@ -664,5 +698,32 @@ impl PostgresStorage {
             "session {} already exists with a different creation identity",
             m.id
         ))))
+    }
+}
+
+#[cfg(test)]
+mod error_classification_tests {
+    use super::*;
+
+    #[test]
+    fn native_admission_classifier_fails_closed_on_unclassified_sqlx_errors() {
+        assert!(!is_retryable_native_store_error(&anyhow::anyhow!(
+            "invalid_native_generation"
+        )));
+        assert!(!is_retryable_native_store_error(&anyhow::Error::new(
+            UnsupportedSettingKeyError("bad.key".into())
+        )));
+        assert!(!is_retryable_native_store_error(&anyhow::Error::new(
+            sqlx::Error::RowNotFound
+        )));
+        assert!(!is_retryable_native_store_error(&anyhow::Error::new(
+            sqlx::Error::ColumnNotFound("col".into())
+        )));
+        assert!(is_retryable_native_store_error(&anyhow::Error::new(
+            sqlx::Error::PoolClosed
+        )));
+        assert!(is_retryable_native_store_error(&anyhow::Error::new(
+            sqlx::Error::Configuration("unclassified driver fault".into())
+        )));
     }
 }

@@ -278,8 +278,9 @@ impl PendingSessionMetadata {
                 }
             }
         }
-        if total > 1 && committed == 0 {
-            // Every slice failed: treat as a global DB fault and drop nothing.
+        if total > 1 && committed == 0 && saw_retryable {
+            // Zero slices committed alongside a retryable/unclassified error:
+            // treat as a global DB fault and drop nothing.
             for (entry, _) in poisoned {
                 self.restore_entry(entry, &saved_entry_bytes);
             }
@@ -292,7 +293,7 @@ impl PendingSessionMetadata {
                 session = %entry.session_id,
                 "dropping poisoned session-metadata entry after isolated constraint failure"
             );
-            dropped.push((entry.session_id, u64::MAX));
+            dropped.push((entry.session_id, 0));
         }
         (!saw_retryable, dropped)
     }
@@ -465,11 +466,15 @@ impl PendingEventBatch {
         self.occurrences.extend(slice.occurrences);
     }
 
-    fn max_event_seq(&self) -> u64 {
-        let max_ev = self.events.keys().map(|(_, seq)| *seq).max();
-        let max_hw = self.highwaters.values().copied().max();
-        let max_anchor = self.anchors.iter().map(|a| a.seq).max();
-        max_ev.or(max_hw).or(max_anchor).unwrap_or(u64::MAX)
+    fn min_event_seq(&self) -> u64 {
+        let min_ev = self.events.keys().map(|(_, seq)| *seq).min();
+        let min_anchor = self.anchors.iter().map(|a| a.seq).min();
+        match (min_ev, min_anchor) {
+            (Some(a), Some(b)) => a.min(b),
+            (Some(a), None) | (None, Some(a)) => a,
+            // Highwater-only or occurrence-only drop affects the prefix conservatively.
+            (None, None) => 0,
+        }
     }
 
     async fn isolate_and_drop_poisoned_sessions(
@@ -481,14 +486,13 @@ impl PendingEventBatch {
         let total = sessions.len();
         let mut committed = 0usize;
         let mut saw_retryable = false;
-        let mut poisoned: Vec<(String, PendingEventBatch, BatchFlushOutcome)> = Vec::new();
+        let mut poisoned: Vec<(String, PendingEventBatch)> = Vec::new();
         for sid in sessions {
             let mut slice = self.take_session_slice(&sid);
             match slice.flush(store, reducer).await {
                 BatchFlushOutcome::Committed if slice.is_empty() => committed += 1,
                 BatchFlushOutcome::ForeignKeyFailure | BatchFlushOutcome::TerminalFailure => {
-                    let outcome = BatchFlushOutcome::ForeignKeyFailure;
-                    poisoned.push((sid, slice, outcome));
+                    poisoned.push((sid, slice));
                 }
                 BatchFlushOutcome::Committed | BatchFlushOutcome::RetryableFailure => {
                     saw_retryable = true;
@@ -496,23 +500,24 @@ impl PendingEventBatch {
                 }
             }
         }
-        if total > 1 && committed == 0 {
-            // Every slice failed: treat as a global DB fault and drop nothing.
-            for (_, slice, _) in poisoned {
+        if total > 1 && committed == 0 && saw_retryable {
+            // Zero slices committed alongside a retryable/unclassified error:
+            // treat as a global DB fault and drop nothing.
+            for (_, slice) in poisoned {
                 self.merge_slice(slice);
             }
             return (false, Vec::new());
         }
         let mut dropped = Vec::new();
-        for (sid, slice, _) in poisoned {
-            let max_seq = slice.max_event_seq();
+        for (sid, slice) in poisoned {
+            let min_seq = slice.min_event_seq();
             tracing::error!(
                 session = %sid,
                 dropped_events = slice.events.len(),
-                max_seq,
+                min_seq,
                 "dropping poisoned session event slice after isolated constraint failure"
             );
-            dropped.push((sid, max_seq));
+            dropped.push((sid, min_seq));
         }
         (!saw_retryable, dropped)
     }
@@ -537,10 +542,11 @@ struct DrainResult {
 struct PendingQueue {
     units: VecDeque<PendingUnit>,
     quarantined_sessions: HashSet<String>,
-    /// Highest event sequence (or `u64::MAX` for unsequenced/metadata drops)
-    /// lost per session after poison isolation, so `FreezeLineagePrefix` never
-    /// acknowledges an incomplete prefix as durable.
-    dropped_session_max_seq: HashMap<String, u64>,
+    /// Lowest event sequence (or `0` for unsequenced/metadata drops) lost per
+    /// session after poison isolation, so `FreezeLineagePrefix` never
+    /// acknowledges a prefix `[0, before_seq)` as durable if any earlier event
+    /// below `before_seq` was dropped in this or a prior drain.
+    dropped_session_min_seq: HashMap<String, u64>,
     head_fk_failures: u32,
 }
 
@@ -549,7 +555,7 @@ impl PendingQueue {
         Self {
             units: VecDeque::new(),
             quarantined_sessions: HashSet::new(),
-            dropped_session_max_seq: HashMap::new(),
+            dropped_session_min_seq: HashMap::new(),
             head_fk_failures: 0,
         }
     }
@@ -558,26 +564,26 @@ impl PendingQueue {
         self.quarantined_sessions.contains(session_id)
     }
 
-    fn record_dropped_session(&mut self, session_id: String, max_seq: u64) {
-        if self.dropped_session_max_seq.len() >= MAX_QUARANTINED_SESSIONS
-            && !self.dropped_session_max_seq.contains_key(&session_id)
+    fn record_dropped_session(&mut self, session_id: String, min_seq: u64) {
+        if self.dropped_session_min_seq.len() >= MAX_QUARANTINED_SESSIONS
+            && !self.dropped_session_min_seq.contains_key(&session_id)
         {
-            self.dropped_session_max_seq.clear();
+            self.dropped_session_min_seq.clear();
         }
-        self.dropped_session_max_seq
+        self.dropped_session_min_seq
             .entry(session_id)
-            .and_modify(|cur| *cur = (*cur).max(max_seq))
-            .or_insert(max_seq);
+            .and_modify(|cur| *cur = (*cur).min(min_seq))
+            .or_insert(min_seq);
     }
 
     fn clear_dropped_session(&mut self, session_id: &str) {
-        self.dropped_session_max_seq.remove(session_id);
+        self.dropped_session_min_seq.remove(session_id);
     }
 
     fn lost_writes_before(&self, session_id: &str, before_seq: u64) -> bool {
-        self.dropped_session_max_seq
+        self.dropped_session_min_seq
             .get(session_id)
-            .is_some_and(|&max_seq| max_seq == u64::MAX || max_seq < before_seq || before_seq == 0)
+            .is_some_and(|&min_seq| min_seq < before_seq || before_seq == 0)
     }
 
     fn quarantine_session(
@@ -822,7 +828,7 @@ impl PendingQueue {
                                         "durable write dropped after repeated foreign-key failures",
                                     );
                                     if let Some(sid) = store_write_session_id(write) {
-                                        unit_dropped.push((sid.to_owned(), u64::MAX));
+                                        unit_dropped.push((sid.to_owned(), 0));
                                     }
                                     all_ok = false;
                                     true
@@ -833,7 +839,7 @@ impl PendingQueue {
                             if let StoreWrite::InsertSession(meta) = write {
                                 quarantined_sid = Some(meta.id.clone());
                             } else if let Some(sid) = store_write_session_id(write) {
-                                unit_dropped.push((sid.to_owned(), u64::MAX));
+                                unit_dropped.push((sid.to_owned(), 0));
                             }
                             all_ok = false;
                             true
@@ -848,9 +854,9 @@ impl PendingQueue {
                     }
                 }
             };
-            for (sid, max_seq) in unit_dropped {
+            for (sid, min_seq) in unit_dropped {
                 dropped_sessions.insert(sid.clone());
-                self.record_dropped_session(sid, max_seq);
+                self.record_dropped_session(sid, min_seq);
             }
             if !unit_done {
                 return DrainResult {
