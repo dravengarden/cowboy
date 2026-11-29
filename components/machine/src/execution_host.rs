@@ -5,6 +5,7 @@
 pub mod file_helper;
 mod identity;
 mod ledger;
+mod process_tree;
 mod read_only;
 pub mod user_mcp;
 
@@ -596,6 +597,10 @@ impl Host {
                 "user MCP server capacity reached",
             )));
         }
+        let native_params = match process_tree::marker(&self.scope.incarnation, &process_id) {
+            Some(marker) => process_tree::mark_start(&native_params, &marker),
+            None => native_params,
+        };
         let permit = self.writer.try_reserve().map_err(|_| Refusal::Capacity)?;
         let admission = ledger.admit(clean_invocation)?;
         let receiver = match admission {
@@ -788,9 +793,28 @@ impl Host {
         exited
     }
 
+    /// Admit one native invocation: a start carries its process mark, and an
+    /// admitted stop also ends what the process left running.
+    fn admit(&self, invocation: &wire::Invocation, native: &Value) -> Result<Admission, Refusal> {
+        if invocation.method == "process/start"
+            && let Some(marker) = self.process_marker(native)
+        {
+            return self.admit_native(invocation, &process_tree::mark_start(native, &marker));
+        }
+        let result = self.admit_native(invocation, native);
+        if invocation.method == "process/terminate" && result.is_ok() {
+            self.end_marked_tree(native);
+        }
+        result
+    }
+
     /// Reserve before admitting so a full local queue proves non-admission.
     /// Once admitted, the writer owns the call.
-    fn admit(&self, invocation: &wire::Invocation, native: &Value) -> Result<Admission, Refusal> {
+    fn admit_native(
+        &self,
+        invocation: &wire::Invocation,
+        native: &Value,
+    ) -> Result<Admission, Refusal> {
         let mut ledger = self.ledger.lock();
         if ledger.observe(&invocation.operation_id).is_some() || ledger.lost {
             return ledger.admit(invocation);
@@ -805,6 +829,30 @@ impl Host {
             permit.send(json!({"id": id, "method": invocation.method, "params": params}));
         }
         result
+    }
+
+    /// The mark of the native process `params` names in this incarnation.
+    fn process_marker(&self, params: &Value) -> Option<String> {
+        process_tree::marker(&self.scope.incarnation, process_tree::process_id(params)?)
+    }
+
+    /// Once a stop is admitted, kill whatever the named process started and
+    /// left running (see `process_tree`): the executor's own stop reaches only
+    /// a live process's group, and a tree that outlived its shell otherwise
+    /// keeps the process from ever closing.
+    fn end_marked_tree(&self, params: &Value) {
+        let Some(marker) = self.process_marker(params) else {
+            return;
+        };
+        let killed = process_tree::kill_marked(&marker);
+        if killed > 0 {
+            tracing::info!(
+                event_name = "cowboy.execution.tree_ended",
+                process = process_tree::process_id(params).unwrap_or_default(),
+                killed,
+                "killed processes a stopped native process left running"
+            );
+        }
     }
 
     /// Terminate the native processes of a worker that is gone. Each request
@@ -1448,6 +1496,29 @@ mod tests {
         );
         assert_eq!(methods.len(), 3);
         assert_eq!(host.reap_unattended(&mut sequence), 0);
+    }
+
+    #[test]
+    fn native_starts_carry_the_process_mark_and_the_ledger_keeps_the_admitted_params() {
+        let (host, mut frames) = host(std::time::Instant::now());
+        start(&host, "cowboy-agy-1");
+        let frame = frames.try_recv().unwrap();
+        assert_eq!(frame["method"], "process/start");
+        assert_eq!(
+            frame["params"]["env"][process_tree::MARKER_ENV],
+            "incarnation:cowboy-agy-1"
+        );
+        // A repeated start under the same operation is the admitted one.
+        let repeat = wire::Invocation {
+            operation_id: "start-cowboy-agy-1".into(),
+            method: "process/start".into(),
+            params: json!({"processId": "cowboy-agy-1", "argv": ["true"]}),
+        };
+        assert!(matches!(
+            host.admit(&repeat, &repeat.params),
+            Ok(Admission::Existing(_))
+        ));
+        assert!(frames.try_recv().is_err());
     }
 
     #[test]

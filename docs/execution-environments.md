@@ -420,6 +420,26 @@ exit status or closure notifications. Native input and output are polled
 independently so a large request cannot prevent draining the output pipe.
 Explicit shutdown and native process death still terminate ownership.
 
+A stop ends the whole tree a process started. The pinned executor's
+`process/terminate` kills only the process group, and only while it has not
+seen the process exit: once the started shell is gone, the stop answers
+`running: false` and kills nothing. Descendants that outlived the shell (a
+`just` waiting on a hung test, a `server &`) still hold the output pipes, so
+the executor never reports the process closed, every turn's stop stays
+unconfirmed and parks the session with an uncertain effect, and the tree runs
+indefinitely. Descendants in their own process group or session escape the
+group kill as well. The keeper therefore adds
+`COWBOY_EXECUTION_PROCESS=<incarnation>:<processId>` to every native start,
+user MCP servers included, and after admitting a `process/terminate` sends
+`SIGKILL` to every process of its own cgroup whose initial environment carries
+that entry, repeating until a pass finds none. Reparented and detached
+descendants are found the same way. A descendant that replaces its
+environment, or moves itself out of the keeper's cgroup (for example through
+`systemd-run`), is not found, and nothing outside that cgroup is signalled.
+Unlike a native local stop, a detached (`setsid`) descendant of a stopped
+command ends too; a command whose result must outlive its stop belongs in its
+own unit.
+
 Older keepers can already have discarded history. A `CursorExpired` response
 must clear the worker's saved cursor and close its local WebSocket with a
 restart code. The next connection resumes the same native executor session
