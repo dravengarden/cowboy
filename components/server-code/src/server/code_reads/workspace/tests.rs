@@ -43,6 +43,7 @@ impl Fixture {
         store
             .machine_connected(
                 "machine",
+                "ssh-ed25519 QUJD",
                 "epoch",
                 "linux",
                 "x86_64",

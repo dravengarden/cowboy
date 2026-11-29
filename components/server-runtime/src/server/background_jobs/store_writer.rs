@@ -7,136 +7,11 @@ use std::time::Duration;
 use super::super::*;
 use super::apply_non_event_write;
 
-/// Cap retained failed fire-and-forget non-event writes (such as InsertSession
-/// and PutSetting) so a sustained DB outage cannot grow memory unboundedly.
-const MAX_PENDING_NON_EVENTS: usize = 2048;
+/// Cap retained failed fire-and-forget units so a sustained DB outage cannot
+/// grow memory unboundedly.
+const MAX_PENDING_UNITS: usize = 2048;
 const IDLE_RETRY_INITIAL_MS: u64 = 250;
 const IDLE_RETRY_MAX_MS: u64 = 2000;
-
-struct QueuedNonEvent {
-    write: StoreWrite,
-    /// True when this write arrived after uncommitted rows in `PendingEventBatch`
-    /// and must not commit until `PendingEventBatch` has flushed cleanly (for
-    /// example, `ReloadProvider` or post-`TurnEnd` metadata updates).
-    after_pending_events: bool,
-}
-
-struct PendingNonEvents {
-    queue: VecDeque<QueuedNonEvent>,
-}
-
-impl PendingNonEvents {
-    fn new() -> Self {
-        Self {
-            queue: VecDeque::new(),
-        }
-    }
-
-    fn is_clean(&self) -> bool {
-        self.queue.is_empty()
-    }
-
-    fn at_capacity(&self) -> bool {
-        self.queue.len() >= MAX_PENDING_NON_EVENTS
-    }
-
-    fn has_ready_front(&self) -> bool {
-        self.queue
-            .front()
-            .is_some_and(|item| !item.after_pending_events)
-    }
-
-    fn push_retained(&mut self, write: StoreWrite) {
-        self.queue.push_back(QueuedNonEvent {
-            write,
-            after_pending_events: false,
-        });
-    }
-
-    fn push_after_pending_events(&mut self, write: StoreWrite) {
-        self.queue.push_back(QueuedNonEvent {
-            write,
-            after_pending_events: true,
-        });
-    }
-
-    fn has_for_session(&self, session_id: &str) -> bool {
-        self.queue
-            .iter()
-            .any(|item| store_write_session_id(&item.write) == Some(session_id))
-    }
-
-    fn is_retriable(write: &StoreWrite) -> bool {
-        !matches!(
-            write,
-            StoreWrite::UpdatePending {
-                ack_id: Some(_),
-                ..
-            } | StoreWrite::Barrier { .. }
-                | StoreWrite::ClearEvents { .. }
-                | StoreWrite::FreezeLineagePrefix { .. }
-        )
-    }
-
-    async fn drain(
-        &mut self,
-        store: &Store,
-        reducer: &mut EventReducer,
-        pending: &mut PendingEventBatch,
-        acks: Option<&crate::core::StoreAckSink>,
-    ) -> bool {
-        while let Some(front) = self.queue.front() {
-            if front.after_pending_events
-                && !pending.is_empty()
-                && (!pending.flush(store, reducer).await || !pending.is_empty())
-            {
-                return false;
-            }
-            if !apply_non_event_write(store, &front.write, acks).await {
-                return false;
-            }
-            self.queue.pop_front();
-        }
-        true
-    }
-
-    async fn apply_or_retain(
-        &mut self,
-        store: &Store,
-        reducer: &mut EventReducer,
-        pending: &mut PendingEventBatch,
-        write: StoreWrite,
-        acks: Option<&crate::core::StoreAckSink>,
-    ) -> bool {
-        let drained = self.drain(store, reducer, pending, acks).await;
-        if !Self::is_retriable(&write) {
-            if !drained {
-                if let StoreWrite::UpdatePending {
-                    ack_id: Some(id), ..
-                } = write
-                    && let Some(acks) = acks
-                {
-                    acks.complete(
-                        id,
-                        Err("Blocked by an earlier failed durable write; retry shortly".to_owned()),
-                    );
-                }
-                return false;
-            }
-            return apply_non_event_write(store, &write, acks).await;
-        }
-        if !self.queue.is_empty() {
-            self.push_retained(write);
-            return false;
-        }
-        if apply_non_event_write(store, &write, acks).await {
-            true
-        } else {
-            self.push_retained(write);
-            false
-        }
-    }
-}
 
 fn store_write_session_id(write: &StoreWrite) -> Option<&str> {
     match write {
@@ -170,10 +45,10 @@ fn store_write_session_id(write: &StoreWrite) -> Option<&str> {
     }
 }
 
-/// Coalesces idempotent per-session metadata updates (`status`,
-/// `agent_session_id`, `config_options`, `last_usage`) within a writer batch
-/// so reconnect/replay bursts commit in one transaction without flushing
-/// interleaved `AppendEvent` rows on every field update.
+/// Coalesces adjacent idempotent per-session metadata updates (`status`,
+/// `agent_session_id`, `config_options`, `last_usage`) so reconnect/replay
+/// bursts commit in one transaction while preserving strict FIFO ordering
+/// against interleaved events and non-metadata writes.
 struct PendingSessionMetadata {
     entries: BTreeMap<String, crate::store::SessionMetadataBatchEntry>,
 }
@@ -281,34 +156,6 @@ impl PendingSessionMetadata {
         }
         false
     }
-
-    fn spill_into(&mut self, pending_non_events: &mut PendingNonEvents) {
-        for (session_id, entry) in std::mem::take(&mut self.entries) {
-            if let Some(status) = entry.status {
-                pending_non_events.push_retained(StoreWrite::UpdateStatus {
-                    session_id: session_id.clone(),
-                    status,
-                });
-            }
-            if let crate::store::NullableFieldUpdate::Set(agent_session_id) = entry.agent_session_id
-            {
-                pending_non_events.push_retained(StoreWrite::SetAgentSessionId {
-                    session_id: session_id.clone(),
-                    agent_session_id,
-                });
-            }
-            if let Some(options) = entry.config_options {
-                pending_non_events.push_retained(StoreWrite::UpdateConfigOptions {
-                    session_id: session_id.clone(),
-                    options,
-                });
-            }
-            if let crate::store::NullableFieldUpdate::Set(usage) = entry.last_usage {
-                pending_non_events
-                    .push_retained(StoreWrite::UpdateSessionUsage { session_id, usage });
-            }
-        }
-    }
 }
 
 struct PendingEventBatch {
@@ -341,12 +188,6 @@ impl PendingEventBatch {
             || self.anchors.iter().any(|a| a.session_id == session_id)
     }
 
-    fn has_turn_end_for(&self, session_id: &str) -> bool {
-        self.events.values().any(|env| {
-            env.session_id == session_id && matches!(env.event, crate::core::Event::TurnEnd { .. })
-        })
-    }
-
     async fn flush(&mut self, store: &Store, reducer: &mut EventReducer) -> bool {
         flush_event_batch(
             store,
@@ -360,25 +201,102 @@ impl PendingEventBatch {
     }
 }
 
-async fn drain_retained_writes(
-    store: &Store,
-    reducer: &mut EventReducer,
-    pending: &mut PendingEventBatch,
-    pending_non_events: &mut PendingNonEvents,
-    acks: Option<&crate::core::StoreAckSink>,
-) -> bool {
-    let mut ok = pending_non_events
-        .drain(store, reducer, pending, acks)
-        .await;
-    if !pending_non_events.has_ready_front() {
-        ok &= pending.flush(store, reducer).await;
+/// Strictly-FIFO durable units queued in arrival order. Adjacent event batches
+/// coalesce into one `Events` unit and adjacent session metadata writes coalesce
+/// into one `Metadata` unit, while any barrier (`Other`, or an alternating
+/// `Events`/`Metadata` boundary) seals the preceding unit so later writes can
+/// never overtake an earlier session insert, pre-turn metadata, or failed batch.
+enum PendingUnit {
+    Events(PendingEventBatch),
+    Metadata(PendingSessionMetadata),
+    Other(StoreWrite),
+}
+
+struct PendingQueue {
+    units: VecDeque<PendingUnit>,
+}
+
+impl PendingQueue {
+    fn new() -> Self {
+        Self {
+            units: VecDeque::new(),
+        }
     }
-    if !pending_non_events.is_clean() && pending.is_empty() {
-        ok &= pending_non_events
-            .drain(store, reducer, pending, acks)
-            .await;
+
+    fn is_empty(&self) -> bool {
+        self.units.is_empty()
     }
-    ok && pending.is_empty() && pending_non_events.is_clean()
+
+    fn at_capacity(&self) -> bool {
+        self.units.len() >= MAX_PENDING_UNITS
+    }
+
+    fn has_uncommitted_for(&self, session_id: &str) -> bool {
+        self.units.iter().any(|unit| match unit {
+            PendingUnit::Events(batch) => batch.has_uncommitted_for(session_id),
+            PendingUnit::Metadata(meta) => meta.has_for_session(session_id),
+            PendingUnit::Other(write) => store_write_session_id(write) == Some(session_id),
+        })
+    }
+
+    fn pending_anchor(&self, session_id: &str, key: &str) -> Option<u64> {
+        self.units.iter().rev().find_map(|unit| match unit {
+            PendingUnit::Events(batch) => batch
+                .anchors
+                .iter()
+                .rev()
+                .find(|write| write.session_id == session_id && write.key == key)
+                .map(|write| write.seq),
+            PendingUnit::Metadata(_) | PendingUnit::Other(_) => None,
+        })
+    }
+
+    fn tail_events_mut(&mut self) -> &mut PendingEventBatch {
+        if !matches!(self.units.back(), Some(PendingUnit::Events(_))) {
+            self.units
+                .push_back(PendingUnit::Events(PendingEventBatch::new()));
+        }
+        match self.units.back_mut() {
+            Some(PendingUnit::Events(batch)) => batch,
+            _ => unreachable!("tail was just ensured to be PendingUnit::Events"),
+        }
+    }
+
+    fn push_metadata(&mut self, write: StoreWrite) {
+        if let Some(PendingUnit::Metadata(meta)) = self.units.back_mut() {
+            meta.record(write);
+            return;
+        }
+        let mut meta = PendingSessionMetadata::new();
+        meta.record(write);
+        if !meta.is_empty() {
+            self.units.push_back(PendingUnit::Metadata(meta));
+        }
+    }
+
+    fn push_other(&mut self, write: StoreWrite) {
+        self.units.push_back(PendingUnit::Other(write));
+    }
+
+    async fn drain(
+        &mut self,
+        store: &Store,
+        reducer: &mut EventReducer,
+        acks: Option<&crate::core::StoreAckSink>,
+    ) -> bool {
+        while let Some(front) = self.units.front_mut() {
+            let committed = match front {
+                PendingUnit::Events(batch) => batch.flush(store, reducer).await && batch.is_empty(),
+                PendingUnit::Metadata(meta) => meta.flush(store).await && meta.is_empty(),
+                PendingUnit::Other(write) => apply_non_event_write(store, write, acks).await,
+            };
+            if !committed {
+                return false;
+            }
+            self.units.pop_front();
+        }
+        true
+    }
 }
 
 /// Drain write-behind intents in small batches. Streaming text/tool updates are
@@ -437,22 +355,19 @@ pub async fn run_store_writer_with_floors(
     for (session_id, before_seq) in initial_freeze_floors {
         reducer.set_freeze_floor(&session_id, before_seq);
     }
-    // Retained across loop iterations so failed event batches and failed
-    // session/setting writes are retried in FIFO order and never silently
-    // acknowledged by a later Barrier or FreezeLineagePrefix.
-    let mut pending = PendingEventBatch::new();
-    let mut pending_non_events = PendingNonEvents::new();
+    // Retained across loop iterations in strict FIFO order so failed event,
+    // metadata, and session/setting writes retry cleanly without reordering or
+    // acknowledging a later Barrier / FreezeLineagePrefix early.
+    let mut queue = PendingQueue::new();
     let mut retry_backoff_ms = IDLE_RETRY_INITIAL_MS;
     let mut draining = *shutdown.borrow();
     if draining {
         rx.close();
     }
     loop {
-        if pending_non_events.at_capacity()
+        if queue.at_capacity()
             && !draining
-            && !pending_non_events
-                .drain(&store, &mut reducer, &mut pending, acks.as_ref())
-                .await
+            && !queue.drain(&store, &mut reducer, acks.as_ref()).await
         {
             health.mark_failed_batch();
             tokio::select! {
@@ -467,7 +382,7 @@ pub async fn run_store_writer_with_floors(
             }
             continue;
         }
-        let has_retained = !pending.is_empty() || !pending_non_events.is_clean();
+        let has_retained = !queue.is_empty();
         let first = tokio::select! {
             biased;
             changed = shutdown.changed(), if !draining => {
@@ -478,15 +393,7 @@ pub async fn run_store_writer_with_floors(
                 continue;
             }
             () = tokio::time::sleep(Duration::from_millis(retry_backoff_ms)), if !draining && has_retained => {
-                if drain_retained_writes(
-                    &store,
-                    &mut reducer,
-                    &mut pending,
-                    &mut pending_non_events,
-                    acks.as_ref(),
-                )
-                .await
-                {
+                if queue.drain(&store, &mut reducer, acks.as_ref()).await {
                     retry_backoff_ms = IDLE_RETRY_INITIAL_MS;
                 } else {
                     health.mark_failed_batch();
@@ -508,32 +415,16 @@ pub async fn run_store_writer_with_floors(
                 Ok(None) | Err(_) => break,
             }
         }
-        if apply_store_batch_with_acks(
-            &store,
-            &mut reducer,
-            &mut pending,
-            &mut pending_non_events,
-            batch,
-            acks.as_ref(),
-        )
-        .await
+        if apply_store_batch_with_acks(&store, &mut reducer, &mut queue, batch, acks.as_ref()).await
         {
-            if pending.is_empty() && pending_non_events.is_clean() {
+            if queue.is_empty() {
                 retry_backoff_ms = IDLE_RETRY_INITIAL_MS;
             }
         } else {
             health.mark_failed_batch();
         }
     }
-    if !drain_retained_writes(
-        &store,
-        &mut reducer,
-        &mut pending,
-        &mut pending_non_events,
-        acks.as_ref(),
-    )
-    .await
-    {
+    if !queue.drain(&store, &mut reducer, acks.as_ref()).await {
         health.mark_failed_batch();
     }
     if let Some(acks) = acks {
@@ -548,44 +439,32 @@ pub async fn apply_store_batch(
     reducer: &mut EventReducer,
     writes: Vec<StoreWrite>,
 ) -> bool {
-    let mut pending = PendingEventBatch::new();
-    let mut pending_non_events = PendingNonEvents::new();
-    apply_store_batch_with_acks(
-        store,
-        reducer,
-        &mut pending,
-        &mut pending_non_events,
-        writes,
-        None,
-    )
-    .await
+    let mut queue = PendingQueue::new();
+    apply_store_batch_with_acks(store, reducer, &mut queue, writes, None).await
 }
 
 async fn apply_append_event(
     store: &Store,
     reducer: &mut EventReducer,
-    pending: &mut PendingEventBatch,
+    queue: &mut PendingQueue,
     env: Envelope,
 ) {
+    let anchor = match &env.event {
+        Event::Update { update } => crate::transcript_anchors::anchor_key(update),
+        _ => None,
+    };
+    let pending_anchor = anchor
+        .as_deref()
+        .and_then(|key| queue.pending_anchor(&env.session_id, key));
+    let pending = queue.tail_events_mut();
     pending
         .occurrences
         .extend(notifications::occurrence_of(&env));
     pending
         .highwaters
         .entry(env.session_id.clone())
-        .and_modify(|seq| *seq = (*seq).max(env.seq.saturating_add(1)))
+        .and_modify(|n| *n = (*n).max(env.seq.saturating_add(1)))
         .or_insert_with(|| env.seq.saturating_add(1));
-    let anchor = match &env.event {
-        Event::Update { update } => crate::transcript_anchors::anchor_key(update),
-        _ => None,
-    };
-    let pending_anchor = anchor.as_deref().and_then(|key| {
-        pending
-            .anchors
-            .iter()
-            .find(|write| write.session_id == env.session_id && write.key == key)
-            .map(|write| write.seq)
-    });
     let mut unresolved = None;
     let floor = reducer.freeze_floor(&env.session_id);
     if let (Some(key), Some(seq)) = (anchor.as_deref(), pending_anchor) {
@@ -655,7 +534,7 @@ async fn apply_append_event(
 async fn apply_clear_events(
     store: &Store,
     reducer: &mut EventReducer,
-    pending: &mut PendingEventBatch,
+    queue: &mut PendingQueue,
     write: &StoreWrite,
     acks: Option<&crate::core::StoreAckSink>,
 ) -> bool {
@@ -665,12 +544,12 @@ async fn apply_clear_events(
     else {
         return true;
     };
-    let flushed = pending.flush(store, reducer).await && !pending.has_uncommitted_for(session_id);
-    if !flushed {
+    let drained = queue.drain(store, reducer, acks).await;
+    if queue.has_uncommitted_for(session_id) {
         if let (Some(id), Some(acks)) = (ack_id, acks) {
             acks.complete(
                 *id,
-                Err("Clear aborted: pending transcript events could not be flushed".to_owned()),
+                Err("Clear aborted: pending session writes could not be flushed".to_owned()),
             );
         }
         return false;
@@ -689,116 +568,16 @@ async fn apply_clear_events(
             },
         );
     }
-    cleared
-}
-
-async fn flush_or_spill_metadata(
-    store: &Store,
-    pending_metadata: &mut PendingSessionMetadata,
-    pending_non_events: &mut PendingNonEvents,
-) -> bool {
-    if pending_metadata.flush(store).await {
-        true
-    } else {
-        pending_metadata.spill_into(pending_non_events);
-        false
-    }
-}
-
-async fn handle_metadata_write(
-    store: &Store,
-    reducer: &mut EventReducer,
-    pending: &mut PendingEventBatch,
-    pending_non_events: &mut PendingNonEvents,
-    pending_metadata: &mut PendingSessionMetadata,
-    write: StoreWrite,
-    acks: Option<&crate::core::StoreAckSink>,
-) -> bool {
-    let mut ok = true;
-    let needs_turn_end_flush = matches!(
-        &write,
-        StoreWrite::UpdateConfigOptions { .. } | StoreWrite::UpdateSessionUsage { .. }
-    );
-    if needs_turn_end_flush
-        && let Some(session_id) = store_write_session_id(&write)
-        && pending.has_turn_end_for(session_id)
-    {
-        // Keep post-TurnEnd config/usage updates from overtaking an earlier
-        // TurnEnd whose live turn_cache_facts projection reads those columns.
-        ok &= flush_or_spill_metadata(store, pending_metadata, pending_non_events).await;
-        if pending_non_events.is_clean() {
-            ok &= pending.flush(store, reducer).await;
-        }
-        if pending.has_turn_end_for(session_id) {
-            pending_non_events.push_after_pending_events(write);
-            return false;
-        }
-    }
-    if !pending_non_events.is_clean() {
-        ok &= pending_non_events
-            .drain(store, reducer, pending, acks)
-            .await;
-    }
-    if pending_non_events.is_clean() {
-        pending_metadata.record(write);
-    } else {
-        ok &= pending_non_events
-            .apply_or_retain(store, reducer, pending, write, acks)
-            .await;
-    }
-    ok
-}
-
-async fn handle_other_write(
-    store: &Store,
-    reducer: &mut EventReducer,
-    pending: &mut PendingEventBatch,
-    pending_non_events: &mut PendingNonEvents,
-    pending_metadata: &mut PendingSessionMetadata,
-    write: StoreWrite,
-    acks: Option<&crate::core::StoreAckSink>,
-) -> bool {
-    let mut ok = flush_or_spill_metadata(store, pending_metadata, pending_non_events).await;
-    if !pending_non_events.is_clean() {
-        ok &= pending_non_events
-            .drain(store, reducer, pending, acks)
-            .await;
-    }
-    if !pending_non_events.has_ready_front() {
-        ok &= pending.flush(store, reducer).await;
-    }
-    if !pending.is_empty() {
-        // Never allow ReloadProvider, PutSetting (e.g. fork completion), or
-        // other non-event mutations to overtake an earlier failed event batch.
-        if PendingNonEvents::is_retriable(&write) {
-            pending_non_events.push_after_pending_events(write);
-        } else if let StoreWrite::UpdatePending {
-            ack_id: Some(id), ..
-        } = write
-            && let Some(acks) = acks
-        {
-            acks.complete(
-                id,
-                Err("Blocked by an earlier failed durable write; retry shortly".to_owned()),
-            );
-        }
-        return false;
-    }
-    ok &= pending_non_events
-        .apply_or_retain(store, reducer, pending, write, acks)
-        .await;
-    ok
+    drained && cleared
 }
 
 async fn apply_store_batch_with_acks(
     store: &Store,
     reducer: &mut EventReducer,
-    pending: &mut PendingEventBatch,
-    pending_non_events: &mut PendingNonEvents,
+    queue: &mut PendingQueue,
     writes: Vec<StoreWrite>,
     acks: Option<&crate::core::StoreAckSink>,
 ) -> bool {
-    let mut pending_metadata = PendingSessionMetadata::new();
     let mut ok = true;
     for write in writes {
         match write {
@@ -809,8 +588,8 @@ async fn apply_store_batch_with_acks(
             } => {
                 reducer.set_freeze_floor(&session_id, before_seq);
                 if let Some(id) = ack_id {
-                    let flushed = pending.flush(store, reducer).await
-                        && !pending.has_uncommitted_for(&session_id);
+                    let flushed = queue.drain(store, reducer, acks).await
+                        && !queue.has_uncommitted_for(&session_id);
                     ok &= flushed;
                     if let Some(acks) = acks {
                         acks.complete(
@@ -818,22 +597,17 @@ async fn apply_store_batch_with_acks(
                             if flushed {
                                 Ok(true)
                             } else {
-                                Err("Pending events could not be flushed before lineage freeze"
+                                Err("Pending writes could not be flushed before lineage freeze"
                                     .to_owned())
                             },
                         );
                     }
                 }
             }
-            StoreWrite::Barrier { ack_id: Some(id) } => {
-                let meta_flushed =
-                    flush_or_spill_metadata(store, &mut pending_metadata, pending_non_events).await;
-                let all_durable = meta_flushed
-                    && pending_metadata.is_empty()
-                    && drain_retained_writes(store, reducer, pending, pending_non_events, acks)
-                        .await;
+            StoreWrite::Barrier { ack_id } => {
+                let all_durable = queue.drain(store, reducer, acks).await && queue.is_empty();
                 ok &= all_durable;
-                if let Some(acks) = acks {
+                if let (Some(id), Some(acks)) = (ack_id, acks) {
                     acks.complete(
                         id,
                         if all_durable {
@@ -845,74 +619,43 @@ async fn apply_store_batch_with_acks(
                     );
                 }
             }
-            StoreWrite::RecordOccurrence(occurrence) => pending.occurrences.push(occurrence),
+            StoreWrite::RecordOccurrence(occurrence) => {
+                queue.tail_events_mut().occurrences.push(occurrence);
+            }
             StoreWrite::UpdateStatus { .. }
             | StoreWrite::SetAgentSessionId { .. }
             | StoreWrite::UpdateConfigOptions { .. }
             | StoreWrite::UpdateSessionUsage { .. } => {
-                ok &= handle_metadata_write(
-                    store,
-                    reducer,
-                    pending,
-                    pending_non_events,
-                    &mut pending_metadata,
-                    write,
-                    acks,
-                )
-                .await;
+                queue.push_metadata(write);
             }
             StoreWrite::AppendEvent(env) => {
-                if matches!(env.event, crate::core::Event::TurnEnd { .. })
-                    && pending_metadata.has_for_session(&env.session_id)
-                {
-                    // Commit earlier config_options/last_usage before TurnEnd
-                    // so live turn_cache_facts projection sees current model metadata.
-                    ok &= flush_or_spill_metadata(store, &mut pending_metadata, pending_non_events)
-                        .await;
-                }
-                apply_append_event(store, reducer, pending, env).await;
+                apply_append_event(store, reducer, queue, env).await;
             }
-            StoreWrite::ClearEvents {
-                ref session_id,
-                ack_id,
-                ..
+            StoreWrite::ClearEvents { .. } => {
+                ok &= apply_clear_events(store, reducer, queue, &write, acks).await;
+            }
+            StoreWrite::UpdatePending {
+                ack_id: Some(id), ..
             } => {
-                let meta_flushed =
-                    flush_or_spill_metadata(store, &mut pending_metadata, pending_non_events).await;
-                let drained = pending_non_events
-                    .drain(store, reducer, pending, acks)
-                    .await;
-                ok &= meta_flushed && drained;
-                if pending_non_events.has_for_session(session_id) {
-                    if let (Some(id), Some(acks)) = (ack_id, acks) {
+                let drained = queue.drain(store, reducer, acks).await;
+                if !drained || !queue.is_empty() {
+                    if let Some(acks) = acks {
                         acks.complete(
                             id,
-                            Err(
-                                "Clear aborted: pending session metadata could not be flushed"
-                                    .to_owned(),
-                            ),
+                            Err("Blocked by an earlier failed durable write; retry shortly"
+                                .to_owned()),
                         );
                     }
                     ok = false;
                 } else {
-                    ok &= apply_clear_events(store, reducer, pending, &write, acks).await;
+                    ok &= apply_non_event_write(store, &write, acks).await;
                 }
             }
             other => {
-                ok &= handle_other_write(
-                    store,
-                    reducer,
-                    pending,
-                    pending_non_events,
-                    &mut pending_metadata,
-                    other,
-                    acks,
-                )
-                .await;
+                queue.push_other(other);
             }
         }
     }
-    ok &= flush_or_spill_metadata(store, &mut pending_metadata, pending_non_events).await;
-    ok &= drain_retained_writes(store, reducer, pending, pending_non_events, acks).await;
+    ok &= queue.drain(store, reducer, acks).await;
     ok
 }

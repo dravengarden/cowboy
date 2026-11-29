@@ -506,9 +506,36 @@ async fn assert_machine_contract(store: &Store) -> Result<()> {
         Some(encryption_public.as_str())
     );
 
+    assert!(
+        store
+            .bind_machine_encryption_public_key(
+                "contract-machine",
+                "ssh-ed25519 WRONG",
+                &encryption_public,
+            )
+            .await
+            .is_err(),
+        "encryption key binding must reject a stale signing identity"
+    );
+    assert!(
+        store
+            .machine_connected(
+                "contract-machine",
+                "ssh-ed25519 WRONG",
+                "stale-epoch",
+                "linux",
+                "x86_64",
+                "outbound_wss",
+                &serde_json::json!([]),
+            )
+            .await
+            .is_err(),
+        "machine_connected must reject a stale signing identity after rotation"
+    );
     store
         .machine_connected(
             "contract-machine",
+            "ssh-ed25519 QUJD",
             "contract-epoch",
             "linux",
             "x86_64",

@@ -277,6 +277,7 @@ async fn connected_machine(store: &Store, machine: &str, epoch: &str) {
     store
         .machine_connected(
             machine,
+            "ssh-ed25519 QUJD",
             epoch,
             "linux",
             "x86_64",

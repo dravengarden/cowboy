@@ -1853,17 +1853,19 @@ impl SqliteStorage {
     pub(super) async fn bind_machine_encryption_public_key(
         &self,
         machine_id: &str,
+        signing_public_key: &str,
         encryption_public_key: &str,
     ) -> Result<()> {
         validate_encryption_public_key(encryption_public_key)?;
         let result = sqlx::query(
             "UPDATE machines SET encryption_public_key = ?2, updated_at_ms = ?3 \
-             WHERE id = ?1 AND revoked_at_ms IS NULL \
+             WHERE id = ?1 AND revoked_at_ms IS NULL AND public_key = ?4 \
              AND (encryption_public_key IS NULL OR encryption_public_key = ?2)",
         )
         .bind(machine_id)
         .bind(encryption_public_key)
         .bind(now_ms())
+        .bind(signing_public_key)
         .execute(&self.pool)
         .await
         .context("binding Machine encryption public key")?;
@@ -1953,9 +1955,11 @@ impl SqliteStorage {
         .context("checking Machine connection epoch")
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn machine_connected(
         &self,
         machine_id: &str,
+        signing_public_key: &str,
         connection_epoch: &str,
         platform: &str,
         architecture: &str,
@@ -1966,7 +1970,7 @@ impl SqliteStorage {
             "UPDATE machines SET connection_epoch = ?2, platform = ?3, architecture = ?4, \
              connection_mode = ?5, status = 'online', inventory = ?6, last_seen_at_ms = ?7, \
              reconnect_deadline_at_ms = NULL, updated_at_ms = ?7 \
-             WHERE id = ?1 AND revoked_at_ms IS NULL",
+             WHERE id = ?1 AND revoked_at_ms IS NULL AND public_key = ?8",
         )
         .bind(machine_id)
         .bind(connection_epoch)
@@ -1975,6 +1979,7 @@ impl SqliteStorage {
         .bind(connection_mode)
         .bind(inventory)
         .bind(now_ms())
+        .bind(signing_public_key)
         .execute(&self.pool)
         .await
         .context("recording Machine connection")?;

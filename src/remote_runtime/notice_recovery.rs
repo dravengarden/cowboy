@@ -709,14 +709,6 @@ pub(super) async fn settle_undelivered_notice(
             let Some((expected_cmd, require_epoch_match)) =
                 match_undelivered_claim(shared, &pending, &delivery, legacy_unknown_cmd)
             else {
-                if pending.admitted {
-                    shared.hub.mark_undelivered_key_seen(
-                        &pending.session_id,
-                        &pending.cmid,
-                        &receipt_key,
-                    );
-                    return Ok(NoticeSettlement::Settled);
-                }
                 let reopenable = delivery.state == NoticeDeliveryState::Enqueued
                     || (delivery.state == NoticeDeliveryState::Unknown
                         && delivery.reason.as_deref() == Some("dispatch_unconfirmed"));
@@ -727,10 +719,18 @@ pub(super) async fn settle_undelivered_notice(
                     && delivery.dispatch_worker_epoch.is_none()
                     && cmd_matches
                 {
-                    // Unadmitted event cannot prove epoch ownership without
-                    // a persisted `dispatch_worker_epoch`; withhold highwater
-                    // advancement and ACK so it is not permanently consumed.
+                    // Neither a persisted `dispatch_worker_epoch` nor a matching
+                    // current worker snapshot proves epoch ownership yet;
+                    // withhold highwater advancement and ACK so the receipt is
+                    // not permanently consumed before epoch proof arrives.
                     return Ok(NoticeSettlement::Unresolved);
+                }
+                if pending.admitted {
+                    shared.hub.mark_undelivered_key_seen(
+                        &pending.session_id,
+                        &pending.cmid,
+                        &receipt_key,
+                    );
                 }
                 return Ok(NoticeSettlement::Settled);
             };
@@ -1587,6 +1587,98 @@ mod tests {
         assert!(
             v4 > v3,
             "versions must remain strictly monotonic even after draining"
+        );
+    }
+
+    #[tokio::test]
+    async fn default_account_stale_epoch_receipt_without_dispatch_epoch_is_unresolved() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("notice-unresolved.sqlite3");
+        let url = format!("sqlite://{}?mode=rwc", db.display());
+        let store = crate::store::Store::connect(&url, dir.path().join("artifacts"))
+            .await
+            .unwrap();
+        store.migrate().await.unwrap();
+        let hub = crate::core::Hub::new();
+        hub.create_local_session(
+            "sess-parent".into(),
+            "codex".into(),
+            "/tmp".into(),
+            "parent".into(),
+            crate::model::SessionOrigin::Web,
+            false,
+        );
+        let mut parent_meta = hub.session_info("sess-parent").unwrap().meta;
+        parent_meta.machine_id = "hawk".into();
+        store.insert_session(&parent_meta).await.unwrap();
+        let now = chrono::Utc::now().timestamp_millis();
+        let req = crate::managed_calls::Request::parse(
+            br#"{"schema":1,"request_id":"req-1","purpose":"review","instruction":"check","context":{"scope":"current-worktree"},"access":"read-only","conversation":{"mode":"fresh"},"labels":{"notify":"parent"}}"#,
+        )
+        .unwrap();
+        let rec: crate::managed_calls::lifecycle::Record =
+            serde_json::from_value(serde_json::json!({
+                "schema": 1,
+                "call_id": "call-1",
+                "request_id": "req-1",
+                "request_digest": req.digest(),
+                "provider": "codex",
+                "purpose": req.purpose,
+                "access": req.access,
+                "labels": req.labels,
+                "placement": {
+                    "service_id": "svc-1",
+                    "parent_session_id": "sess-parent",
+                    "parent_revision": "r1",
+                    "machine_id": "hawk",
+                    "workspace_id": "project",
+                    "cwd": "/tmp"
+                },
+                "child_session_id": "child-call-1",
+                "state": "queued",
+                "revision": 1,
+                "created_at_ms": now,
+                "updated_at_ms": now
+            }))
+            .unwrap();
+        store.admit_managed_call(&rec, &req).await.unwrap();
+        store
+            .adopt_legacy_call_notice_atomic(
+                "sess-parent",
+                "call-1",
+                "call-notice:call-1",
+                "cmd-1",
+                now,
+            )
+            .await
+            .unwrap();
+        // Worker cache already moved to replacement epoch-2 while dispatch_worker_epoch is still None.
+        let mut snap = super::super::tests::snapshot("sess-parent");
+        snap.worker_epoch = "epoch-2".into();
+        let rt = super::super::RemoteRuntime::for_test(hub.clone(), vec![snap]);
+        *rt.shared.native_store.lock() = Some(("local".into(), store));
+        let pending = PendingUndeliveredNotice {
+            session_id: "sess-parent".into(),
+            worker_epoch: "epoch-1".into(),
+            runtime_seq: 1,
+            command_id: "cmd-1".into(),
+            cmid: "call-notice:call-1".into(),
+            text: "notice".into(),
+            content: Vec::new(),
+            error: "undelivered".into(),
+            admitted: true,
+        };
+        let settlement = settle_undelivered_notice(&rt.shared, Some(pending))
+            .await
+            .unwrap();
+        assert_eq!(
+            settlement,
+            NoticeSettlement::Unresolved,
+            "missing dispatch_worker_epoch with non-matching cached worker must stay Unresolved"
+        );
+        assert!(
+            !hub.is_undelivered_key_seen("sess-parent", "call-notice:call-1", "worker:epoch-1:1"),
+            "unresolved receipt must not be marked seen"
         );
     }
 }

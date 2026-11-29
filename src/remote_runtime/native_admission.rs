@@ -192,19 +192,34 @@ pub(super) async fn event(
     let projected = AtomicBool::new(false);
     let missing_worker = AtomicBool::new(false);
     let outcome = snapshot_admission(shared, &worker, || {
-        // Recheck after the asynchronous DB admission. Do not hold the cache
-        // mutex across projection: projection itself updates that cache.
-        match shared.workers.lock().get(session_id) {
-            Some(current)
-                if current.worker_epoch == worker_epoch && current.launch == worker.launch =>
-            {
+        // Recheck after the asynchronous DB admission. Drop the cache mutex
+        // before invoking `project()` because projection itself updates that
+        // cache (`update_snapshot_from_event`).
+        enum CachedWorkerState {
+            Matches,
+            Missing,
+            Changed,
+        }
+        let cached = {
+            match shared.workers.lock().get(session_id) {
+                Some(current)
+                    if current.worker_epoch == worker_epoch && current.launch == worker.launch =>
+                {
+                    CachedWorkerState::Matches
+                }
+                None => CachedWorkerState::Missing,
+                Some(_) => CachedWorkerState::Changed,
+            }
+        };
+        match cached {
+            CachedWorkerState::Matches => {
                 project();
                 projected.store(true, Ordering::Release);
             }
-            None => {
+            CachedWorkerState::Missing => {
                 missing_worker.store(true, Ordering::Release);
             }
-            Some(_) => {}
+            CachedWorkerState::Changed => {}
         }
     })
     .await;
@@ -1021,5 +1036,92 @@ mod tests {
             .unwrap();
         assert_eq!(denied, SendOutcome::Denied);
         assert!(denied_wire.is_empty());
+    }
+
+    #[tokio::test]
+    async fn admitted_named_worker_event_projects_without_deadlocking_workers_mutex() {
+        use crate::store::provider_accounts::{Change, Mutation, MutationResult};
+        let root = tempfile::tempdir().unwrap();
+        let store = fixture_store(root.path()).await;
+        let MutationResult::Applied(created) = store
+            .mutate_provider_accounts(
+                OWNER,
+                "create-named-event",
+                &Mutation {
+                    expected_revision: 0,
+                    change: Change::Create {
+                        provider_id: "codex-deepseek".into(),
+                        label: "DeepSeek".into(),
+                    },
+                },
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("create portable account");
+        };
+        let account = created.account_id;
+        let auth = Arc::new(
+            crate::provider_service::ProviderAuthService::open(&root.path().join("auth")).unwrap(),
+        );
+        let packages = deepseek_packages();
+        let bundle = crate::machine_protocol::PortableCredentialBundle {
+            portable_schema: "deepseek-api-key-v1".into(),
+            method_id: "api-key".into(),
+            values: std::collections::BTreeMap::from([("api_key".into(), "c2stbmFtZWQ=".into())]),
+        };
+        auth.account(&account)
+            .unwrap()
+            .commit_shared(&packages, &bundle, None, "codex-deepseek", Some(0))
+            .unwrap();
+        let mut session = meta("codex-deepseek", &account, 1);
+        session.provider_behavior = Some(packages[1].manifest.runtime.behavior.clone());
+        persist(&store, &session).await.unwrap();
+        let hub = crate::core::Hub::new();
+        hub.project_persisted_session(session.clone());
+        let mut worker = super::super::tests::snapshot(&session.id);
+        worker.last_runtime_seq = 0;
+        let launch = worker.launch.as_mut().unwrap();
+        launch.provider = session.provider.clone();
+        launch.provider_version = session.provider_version.clone();
+        launch.provider_generation_digest = session.provider_generation_digest.clone();
+        launch.provider_account_id = session.provider_account_id.clone();
+        launch.provider_auth_generation = session.provider_auth_generation;
+        launch.provider_behavior = session.provider_behavior.clone();
+        launch.cwd = session.cwd.clone();
+        let mut runtime = RemoteRuntime::for_test(hub.clone(), vec![worker]);
+        Arc::get_mut(&mut Arc::get_mut(&mut runtime).unwrap().shared)
+            .unwrap()
+            .provider_auth = Some(auth);
+        *runtime.shared.native_store.lock() = Some(("hawk".into(), store));
+
+        let frame = super::super::Frame::WorkerEvent {
+            session_id: session.id.clone(),
+            worker_epoch: "epoch-1".into(),
+            runtime_seq: 1,
+            event: super::super::RuntimeEvent::TurnEnded {
+                turn_id: "turn-1".into(),
+                stop_reason: "end_turn".into(),
+                usage: None,
+            },
+            diagnostics: Vec::new(),
+        };
+        let mut written = Vec::new();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            super::super::handle_frame(&runtime.shared, frame, &mut written),
+        )
+        .await
+        .expect("admitted named-worker event must not deadlock shared.workers")
+        .expect("handle_frame succeeded");
+        assert!(!written.is_empty(), "admitted named-worker event must ACK");
+        let turn_ends = hub
+            .history_page(&session.id, u64::MAX)
+            .unwrap()
+            .0
+            .into_iter()
+            .filter(|env| matches!(env.event, crate::core::Event::TurnEnd { .. }))
+            .count();
+        assert_eq!(turn_ends, 1);
     }
 }

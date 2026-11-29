@@ -182,7 +182,11 @@ pub async fn machine_handshake(
             return None;
         };
         if let Err(error) = store
-            .bind_machine_encryption_public_key(&hello.machine_id, encryption_public_key)
+            .bind_machine_encryption_public_key(
+                &hello.machine_id,
+                &signing_public_key,
+                encryption_public_key,
+            )
             .await
         {
             tracing::warn!(%error, machine = %hello.machine_id, "Machine encryption key rejected");
@@ -244,6 +248,7 @@ pub async fn machine_handshake(
         if let Err(error) = store
             .machine_connected(
                 &hello.machine_id,
+                &signing_public_key,
                 &challenge_id,
                 platform,
                 &hello.arch,

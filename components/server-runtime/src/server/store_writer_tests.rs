@@ -384,3 +384,146 @@ async fn store_writer_flushes_metadata_before_turn_end_and_before_fork_setting()
         "TurnEnd must project with pre-TurnEnd ConfigOptions, not post-TurnEnd ConfigOptions"
     );
 }
+
+fn test_session_meta(id: &str) -> cowboy::model::SessionMeta {
+    cowboy::model::SessionMeta {
+        continued_from: None,
+        handoff_resumed: false,
+        forked_from: None,
+        trigger: None,
+        id: id.to_owned(),
+        provider: "antigravity".to_owned(),
+        provider_version: "0.2.47".to_owned(),
+        provider_generation_digest: "gen".to_owned(),
+        provider_auth_generation: None,
+        provider_account_id: crate::provider_account::ProviderAccountId::default(),
+        provider_behavior: None,
+        machine_id: "hawk".to_owned(),
+        workspace_id: None,
+        workspace_name: None,
+        workspace_source_path: None,
+        execution_binding: None,
+        cwd: "/tmp".to_owned(),
+        title: id.to_owned(),
+        status: Status::Starting,
+        origin: cowboy::model::SessionOrigin::Web,
+        agent_session_id: None,
+        system: false,
+        paused: false,
+        closing: false,
+        context_used: 0,
+        context_size: 0,
+        usage: None,
+        attention: cowboy::model::SessionAttention::default(),
+        background_tasks: 0,
+        supports_current_turn: false,
+        wrap_up_steering: false,
+        provider_update: None,
+        provider_update_available: None,
+        resource_wait: None,
+        next_schedule_ms: None,
+        owner_user_id: None,
+        owner_username: None,
+        trashed_at_ms: None,
+    }
+}
+
+#[tokio::test]
+async fn store_writer_preserves_fifo_barrier_across_failed_event_batch_and_lineage_freeze() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("store-fifo.sqlite3");
+    let url = format!("sqlite://{}?mode=rwc", db.display());
+    let store = Store::connect(&url, dir.path().join("artifacts"))
+        .await
+        .expect("connect sqlite store");
+    store.migrate().await.expect("migrate");
+
+    // Session A starts missing so Events(A) fails transiently, while
+    // InsertSession(B) and Events(B) arrive behind it.
+    let health = Arc::new(PersistenceHealth::default());
+    let (tx, rx) = crate::core::StoreSink::channel(64, health.clone());
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let acks = crate::core::StoreAckSink::default();
+    let writer = tokio::spawn(background_jobs::run_store_writer_with_acks(
+        store.clone(),
+        rx,
+        health,
+        shutdown_rx,
+        Some(acks.clone()),
+    ));
+
+    let meta_a = test_session_meta("sess-a");
+    let meta_b = test_session_meta("sess-b");
+    let turn_usage = crate::runtime_wire::TurnUsage {
+        total_tokens: 120,
+        input_tokens: 100,
+        output_tokens: 20,
+        cached_input_tokens: Some(40),
+        uncached_input_tokens: Some(60),
+        cache_write_tokens: None,
+        reasoning_tokens: None,
+    };
+
+    let turn = |sid: &str, seq: u64, usage: Option<crate::runtime_wire::TurnUsage>| {
+        StoreWrite::AppendEvent(Envelope {
+            session_id: sid.to_owned(),
+            seq,
+            event: Event::TurnEnd {
+                stop_reason: "end_turn".to_owned(),
+                usage,
+            },
+            cmid: None,
+        })
+    };
+    let model = |sid: &str, name: &str| StoreWrite::UpdateConfigOptions {
+        session_id: sid.to_owned(),
+        options: serde_json::json!([{"id": "model", "currentValue": name}]),
+    };
+    assert!(tx.send(turn("sess-a", 1, None)));
+    assert!(tx.send(StoreWrite::InsertSession(Box::new(meta_b))));
+    assert!(tx.send(model("sess-b", "model-a")));
+    assert!(tx.send(turn("sess-b", 1, Some(turn_usage))));
+    assert!(tx.send(model("sess-b", "model-b")));
+    assert!(tx.send(turn("sess-b", 2, Some(turn_usage))));
+
+    // Give the initial batch time to fail on missing sess-a so the queue holds
+    // [Events(A), Other(InsertSession(B)), Metadata(model-a), Events(B#1), Metadata(model-b), Events(B#2)].
+    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+    // Now repair sess-a in the database; idle retry + FreezeLineagePrefix must
+    // drain everything strictly in FIFO order.
+    store.insert_session(&meta_a).await.expect("insert sess-a");
+
+    let (freeze_id, freeze_rx) = acks.allocate();
+    assert!(tx.send(StoreWrite::FreezeLineagePrefix {
+        session_id: "sess-b".to_owned(),
+        before_seq: 3,
+        ack_id: Some(freeze_id),
+    }));
+    assert_eq!(
+        tokio::time::timeout(std::time::Duration::from_secs(5), freeze_rx)
+            .await
+            .expect("freeze ack did not time out")
+            .expect("freeze ack channel open"),
+        Ok(true)
+    );
+
+    let _ = shutdown_tx.send(true);
+    drop(tx);
+    writer.await.expect("writer exited cleanly");
+
+    let metrics = store
+        .session_cache_metrics(
+            "sess-b",
+            None,
+            "antigravity",
+            crate::provider_account::ProviderAccountId::default().as_str(),
+            10,
+        )
+        .await
+        .expect("session cache metrics");
+    let mut turns = metrics.recent_turns;
+    turns.sort_by_key(|turn| turn.turn_end_seq);
+    assert_eq!(turns.len(), 2);
+    assert_eq!(turns[0].model.as_deref(), Some("model-a"));
+    assert_eq!(turns[1].model.as_deref(), Some("model-b"));
+}

@@ -1375,11 +1375,16 @@ impl Store {
     pub async fn bind_machine_encryption_public_key(
         &self,
         machine_id: &str,
+        signing_public_key: &str,
         encryption_public_key: &str,
     ) -> Result<()> {
         dispatch_storage!(
             self,
-            bind_machine_encryption_public_key(machine_id, encryption_public_key)
+            bind_machine_encryption_public_key(
+                machine_id,
+                signing_public_key,
+                encryption_public_key
+            )
         )
     }
 
@@ -1402,9 +1407,11 @@ impl Store {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn machine_connected(
         &self,
         machine_id: &str,
+        signing_public_key: &str,
         connection_epoch: &str,
         platform: &str,
         architecture: &str,
@@ -1415,6 +1422,7 @@ impl Store {
             self,
             machine_connected(
                 machine_id,
+                signing_public_key,
                 connection_epoch,
                 platform,
                 architecture,
@@ -2825,16 +2833,18 @@ impl PostgresStorage {
     pub async fn bind_machine_encryption_public_key(
         &self,
         machine_id: &str,
+        signing_public_key: &str,
         encryption_public_key: &str,
     ) -> Result<()> {
         validate_encryption_public_key(encryption_public_key)?;
         let result = sqlx::query(
             "UPDATE machines SET encryption_public_key = $2, updated_at = now() \
-             WHERE id = $1 AND revoked_at IS NULL \
+             WHERE id = $1 AND revoked_at IS NULL AND public_key = $3 \
              AND (encryption_public_key IS NULL OR encryption_public_key = $2)",
         )
         .bind(machine_id)
         .bind(encryption_public_key)
+        .bind(signing_public_key)
         .execute(&self.pool)
         .await
         .context("binding Machine encryption public key")?;
@@ -2939,9 +2949,11 @@ impl PostgresStorage {
     ///
     /// # Errors
     /// Returns when the database update fails.
+    #[allow(clippy::too_many_arguments)]
     pub async fn machine_connected(
         &self,
         machine_id: &str,
+        signing_public_key: &str,
         connection_epoch: &str,
         platform: &str,
         architecture: &str,
@@ -2952,7 +2964,7 @@ impl PostgresStorage {
             "UPDATE machines SET connection_epoch = $2, platform = $3, architecture = $4, \
              connection_mode = $5, status = 'online', inventory = $6, last_seen_at = now(), \
              reconnect_deadline_at = NULL, updated_at = now() \
-             WHERE id = $1 AND revoked_at IS NULL",
+             WHERE id = $1 AND revoked_at IS NULL AND public_key = $7",
         )
         .bind(machine_id)
         .bind(connection_epoch)
@@ -2960,6 +2972,7 @@ impl PostgresStorage {
         .bind(architecture)
         .bind(connection_mode)
         .bind(inventory)
+        .bind(signing_public_key)
         .execute(&self.pool)
         .await
         .context("recording Machine connection")?;
@@ -5997,8 +6010,13 @@ impl PostgresStorage {
             .await
             .with_context(|| format!("UPSERT event {}/{}", env.session_id, env.seq))?;
         }
-        for (session_id, next_seq) in highwaters {
-            let next_seq = i64::try_from(*next_seq).context("next_seq i64 overflow")?;
+        let mut sorted_highwaters: Vec<(&str, u64)> = highwaters
+            .iter()
+            .map(|(session_id, next_seq)| (session_id.as_str(), *next_seq))
+            .collect();
+        sorted_highwaters.sort_unstable_by_key(|(session_id, _)| *session_id);
+        for (session_id, next_seq) in sorted_highwaters {
+            let next_seq = i64::try_from(next_seq).context("next_seq i64 overflow")?;
             sqlx::query(
                 "UPDATE sessions SET next_seq = GREATEST(next_seq, $1), updated_at = now() \
                  WHERE id = $2",

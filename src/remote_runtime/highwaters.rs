@@ -165,6 +165,14 @@ fn project_admitted_worker_event(
     undelivered_ack
 }
 
+const RETRYABLE_EVENT_BACKOFF_MS: [u64; 3] = [25, 75, 150];
+
+enum EventAttempt {
+    Settled,
+    Disconnected,
+    Retryable,
+}
+
 fn record_unresolved_floor(shared: &Shared, key: (String, String), runtime_seq: u64) {
     shared
         .unresolved_highwater_floors
@@ -172,6 +180,14 @@ fn record_unresolved_floor(shared: &Shared, key: (String, String), runtime_seq: 
         .entry(key)
         .and_modify(|floor| *floor = (*floor).min(runtime_seq))
         .or_insert(runtime_seq);
+}
+
+fn has_unresolved_floor_below(shared: &Shared, key: &(String, String), runtime_seq: u64) -> bool {
+    shared
+        .unresolved_highwater_floors
+        .lock()
+        .get(key)
+        .is_some_and(|floor| *floor < runtime_seq)
 }
 
 fn has_unresolved_floor_at_or_below(
@@ -186,6 +202,13 @@ fn has_unresolved_floor_at_or_below(
         .is_some_and(|floor| *floor <= runtime_seq)
 }
 
+fn clear_unresolved_floor_if_settled(shared: &Shared, key: &(String, String), runtime_seq: u64) {
+    let mut floors = shared.unresolved_highwater_floors.lock();
+    if floors.get(key).is_some_and(|floor| *floor <= runtime_seq) {
+        floors.remove(key);
+    }
+}
+
 fn advance_fenced_highwater(
     shared: &Shared,
     highwaters: &RuntimeHighwaters,
@@ -198,6 +221,67 @@ fn advance_fenced_highwater(
     }
     highwaters.advance(key, runtime_seq);
     true
+}
+
+async fn try_handle_new_worker_event(
+    shared: &Shared,
+    highwaters: &RuntimeHighwaters,
+    key: &(String, String),
+    runtime_seq: u64,
+    event: &RuntimeEvent,
+    diagnostics: &[SpanRecord],
+) -> Result<EventAttempt> {
+    let mut undelivered_ack = None;
+    let mut already_seen = false;
+    let mut advanced_in_fence = false;
+    snapshot::observe_crashed_event(shared, key, runtime_seq, event);
+    let admission = native_admission::event(shared, &key.0, &key.1, || {
+        // Re-check inside `projection_fence` in case a superseded runtime
+        // advanced the shared per-machine highwater right before `disconnect()`
+        // released this replacement runtime.
+        if highwaters.get(key).is_some_and(|seen| runtime_seq <= seen) {
+            already_seen = true;
+            return;
+        }
+        undelivered_ack =
+            project_admitted_worker_event(shared, key, runtime_seq, event, diagnostics);
+        if undelivered_ack.is_none() {
+            // Record atomically while still holding `projection_fence` so
+            // `disconnect()` cannot unblock a replacement runtime before the
+            // shared highwater reflects this projection.
+            highwaters.advance(key.clone(), runtime_seq);
+            advanced_in_fence = true;
+        }
+    })
+    .await;
+    match admission {
+        native_admission::EventAdmission::Disconnected => Ok(EventAttempt::Disconnected),
+        native_admission::EventAdmission::Retryable => Ok(EventAttempt::Retryable),
+        native_admission::EventAdmission::Admitted
+        | native_admission::EventAdmission::DefinitiveDiscard => {
+            let admitted = admission == native_admission::EventAdmission::Admitted;
+            if !already_seen {
+                let settlement = notice_recovery::settle_event_undelivered(
+                    shared,
+                    key,
+                    runtime_seq,
+                    event,
+                    admitted,
+                    undelivered_ack,
+                )
+                .await?;
+                if settlement == notice_recovery::NoticeSettlement::Unresolved {
+                    return Ok(EventAttempt::Retryable);
+                }
+                if !advanced_in_fence
+                    && !advance_fenced_highwater(shared, highwaters, key.clone(), runtime_seq)
+                {
+                    return Ok(EventAttempt::Disconnected);
+                }
+            }
+            Ok(EventAttempt::Settled)
+        }
+    }
 }
 
 pub(super) async fn handle_worker_event<W: AsyncWrite + Unpin + Send>(
@@ -218,8 +302,9 @@ pub(super) async fn handle_worker_event<W: AsyncWrite + Unpin + Send>(
     let highwaters = std::sync::Arc::clone(&shared.highwaters.lock());
     let key = (session_id.clone(), worker_epoch.clone());
     // Never project out of order or emit a cumulative ACK past an earlier
-    // unresolved sequence on this connection.
-    if has_unresolved_floor_at_or_below(shared, &key, runtime_seq) {
+    // unresolved sequence on this connection, while allowing the unresolved
+    // sequence itself to retry and clear its floor once admission recovers.
+    if has_unresolved_floor_below(shared, &key, runtime_seq) {
         return Ok(());
     }
     let previous = highwaters.get(&key);
@@ -234,63 +319,38 @@ pub(super) async fn handle_worker_event<W: AsyncWrite + Unpin + Send>(
         );
     }
     if previous.is_none_or(|previous| runtime_seq > previous) {
-        if shared.shutdown.load(Ordering::Acquire) {
-            return Ok(());
-        }
-        let mut undelivered_ack = None;
-        let mut already_seen = false;
-        let mut advanced_in_fence = false;
-        snapshot::observe_crashed_event(shared, &key, runtime_seq, &event);
-        let admission = native_admission::event(shared, &session_id, &worker_epoch, || {
-            // Re-check inside `projection_fence` in case a superseded runtime
-            // advanced the shared per-machine highwater right before
-            // `disconnect()` released this replacement runtime.
-            if highwaters.get(&key).is_some_and(|seen| runtime_seq <= seen) {
-                already_seen = true;
-                return;
-            }
-            undelivered_ack =
-                project_admitted_worker_event(shared, &key, runtime_seq, &event, &diagnostics);
-            if undelivered_ack.is_none() {
-                // Record atomically while still holding `projection_fence` so
-                // `disconnect()` cannot unblock a replacement runtime before
-                // the shared highwater reflects this projection.
-                highwaters.advance(key.clone(), runtime_seq);
-                advanced_in_fence = true;
-            }
-        })
-        .await;
-        match admission {
-            native_admission::EventAdmission::Disconnected => return Ok(()),
-            native_admission::EventAdmission::Retryable => {
-                // Transient admission failure or unadmitted snapshot: withhold
-                // watermark advancement and cumulative ACK so a reconnect can
-                // replay and project this sequence once admission succeeds.
-                record_unresolved_floor(shared, key, runtime_seq);
+        for attempt in 0..=RETRYABLE_EVENT_BACKOFF_MS.len() {
+            if shared.shutdown.load(Ordering::Acquire) {
                 return Ok(());
             }
-            native_admission::EventAdmission::Admitted
-            | native_admission::EventAdmission::DefinitiveDiscard => {
-                let admitted = admission == native_admission::EventAdmission::Admitted;
-                if !already_seen {
-                    let settlement = notice_recovery::settle_event_undelivered(
-                        shared,
-                        &key,
-                        runtime_seq,
-                        &event,
-                        admitted,
-                        undelivered_ack,
-                    )
-                    .await?;
-                    if settlement == notice_recovery::NoticeSettlement::Unresolved {
-                        record_unresolved_floor(shared, key, runtime_seq);
-                        return Ok(());
+            match try_handle_new_worker_event(
+                shared,
+                &highwaters,
+                &key,
+                runtime_seq,
+                &event,
+                &diagnostics,
+            )
+            .await?
+            {
+                EventAttempt::Disconnected => return Ok(()),
+                EventAttempt::Settled => {
+                    clear_unresolved_floor_if_settled(shared, &key, runtime_seq);
+                    break;
+                }
+                EventAttempt::Retryable => {
+                    if let Some(&delay_ms) = RETRYABLE_EVENT_BACKOFF_MS.get(attempt) {
+                        tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                        continue;
                     }
-                    if !advanced_in_fence
-                        && !advance_fenced_highwater(shared, &highwaters, key.clone(), runtime_seq)
-                    {
-                        return Ok(());
-                    }
+                    // Transient admission/settlement remained unresolved after
+                    // bounded retries: record the floor so later frames cannot
+                    // cumulatively ACK past it and fail the runtime stream so
+                    // the Machine reconnects with fresh snapshots and replays.
+                    record_unresolved_floor(shared, key, runtime_seq);
+                    anyhow::bail!(
+                        "retryable runtime event {session_id}/{worker_epoch}#{runtime_seq} remained unresolved; reconnecting for replay"
+                    );
                 }
             }
         }
@@ -544,15 +604,15 @@ mod tests {
         };
         let (seq1, seq2) = (make_turn(1), make_turn(2));
         let mut written = Vec::new();
-        handle_frame(&first.shared, seq1.clone(), &mut written)
-            .await
-            .unwrap();
-        assert!(written.is_empty(), "retryable seq 1 must not be ACKed");
-        assert_eq!(
-            shared_highwaters.get(&("sess-named-retry".to_owned(), "epoch-1".to_owned())),
-            None,
-            "retryable seq 1 must not advance shared highwater"
+        assert!(
+            handle_frame(&first.shared, seq1.clone(), &mut written)
+                .await
+                .is_err(),
+            "exhausted retryable seq 1 must fail the stream to trigger replay"
         );
+        assert!(written.is_empty(), "retryable seq 1 must not be ACKed");
+        let key = ("sess-named-retry".to_owned(), "epoch-1".to_owned());
+        assert_eq!(shared_highwaters.get(&key), None);
         // Even if seq 2 arrives on the same connection, cumulative ACK is withheld.
         handle_frame(&first.shared, seq2.clone(), &mut written)
             .await
@@ -561,33 +621,29 @@ mod tests {
             written.is_empty(),
             "must withhold cumulative ACK past unresolved seq 1"
         );
-        assert_eq!(
-            shared_highwaters.get(&("sess-named-retry".to_owned(), "epoch-1".to_owned())),
-            None
-        );
+        assert_eq!(shared_highwaters.get(&key), None);
 
-        // Replacement connection admits the matching worker snapshot and replays seq 1..2.
-        first.disconnect();
+        // Once the matching snapshot is admitted on the SAME connection,
+        // retrying seq 1 clears its floor and unblocks seq 2.
         let mut snap = super::super::tests::snapshot("sess-named-retry");
         snap.last_runtime_seq = 0;
         let launch = snap.launch.as_mut().unwrap();
         launch.provider_version = "3.4.0".to_owned();
         launch.provider_generation_digest = "generation".to_owned();
         launch.execution_binding = Some(binding);
-        let second = RemoteRuntime::for_test(hub.clone(), vec![snap]);
-        second.attach_highwaters(Arc::clone(&shared_highwaters));
-        let mut second_written = Vec::new();
-        handle_frame(&second.shared, seq1, &mut second_written)
+        first
+            .shared
+            .workers
+            .lock()
+            .insert("sess-named-retry".to_owned(), snap);
+        handle_frame(&first.shared, seq1, &mut written)
             .await
             .unwrap();
-        handle_frame(&second.shared, seq2, &mut second_written)
+        handle_frame(&first.shared, seq2, &mut written)
             .await
             .unwrap();
-        assert!(!second_written.is_empty());
-        assert_eq!(
-            shared_highwaters.get(&("sess-named-retry".to_owned(), "epoch-1".to_owned())),
-            Some(2)
-        );
+        assert!(!written.is_empty());
+        assert_eq!(shared_highwaters.get(&key), Some(2));
         let turn_ends = hub
             .history_page("sess-named-retry", u64::MAX)
             .unwrap()
