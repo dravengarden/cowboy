@@ -28,10 +28,12 @@ Authentication is standard Google consumer subscriptions only
 Verified 2026-11-17:
 
 - `agy` replaced Gemini CLI on 2026-05-19. `install.sh` reads
-  `https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_x64.json`,
+  `https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json`,
   which returned version `1.5.9`, an immutable versioned
   `storage.googleapis.com/antigravity-public/antigravity-cli/...` tarball and a
-  SHA-512. The binary is closed source.
+  SHA-512. The binary is closed source. (The manifest was then named
+  `linux_x64.json`, which answers 404 since 2026-11-22; `darwin_arm64.json` and
+  `linux_arm64.json` sit beside `linux_amd64.json`.)
 - `agy acp` serves ACP over stdio; Google's ACP page says "Any ACP client can
   launch Antigravity CLI" and reuses credentials cached by an interactive `agy`
   session (or `agy acp --login` for clients with terminal authentication).

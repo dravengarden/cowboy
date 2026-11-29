@@ -1,7 +1,7 @@
 {
   "authoring_schema": 2,
   "id": "antigravity",
-  "version": "0.2.44",
+  "version": "0.2.45",
   "publisher": "cowboy-first-party",
   "sdk_version": "3.7.1",
   "display": {
@@ -288,9 +288,9 @@
       },
       {
         "id": "google-antigravity-cli",
-        "version": "1.5.14",
-        "source": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.14-5302690847260672/",
-        "integrity": "sha256:498e1ac7a9cfe2e1e566e9f929f5f6fec917ffbe99443189306435f955b95c9b",
+        "version": "1.5.19",
+        "source": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.19-4821414830800896/",
+        "integrity": "sha256:c6c652445c69e299d1ea2bbe066e59dfd6af919bc5b439286f605146b0a85e09",
         "private": true
       }
     ],

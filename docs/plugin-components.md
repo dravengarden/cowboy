@@ -88,6 +88,16 @@ adapter's lock moves `url` to 2.5.9 for RUSTSEC-2026-0592 (unbounded
 recursion in `Url::origin()` on nested `blob:` URLs). Native pins and its
 component release are unchanged.
 
+Component release 3.165.0 records provider-runtime 1.3.41, which pins `agy`
+(`google-antigravity-cli`) 1.5.19 from its versioned release directory
+`1.5.19-4821414830800896` (linux-x86_64 archive SHA-256 `971a4aa7…`, SHA-512
+equal to Google's `manifests/linux_amd64.json`; executable SHA-512
+`10f05a1b…6495e37`). `cowboy-antigravity-launch` 1.1.3 and
+`cowboy-antigravity-acp` 1.0.34 are unchanged. Antigravity 0.2.45 pins it; the
+other six Providers pinning provider-runtime advance one patch version with
+unchanged runtime bytes (claude-code 3.20.89, claude-deepseek 3.1.106, codex
+3.6.47, codex-deepseek 3.1.105, deepseek-harness 1.0.62, grok 3.2.47).
+
 Component release 3.164.0 retires `account_sandbox_v1` from `antigravity` 0.2.44
 (retaining `ipv4_only_v1` via the Machine's direct IPv4-only `systemd-run --user`
 unit wrapper and persistent per-account home) and updates `cowboy-antigravity-launch`
