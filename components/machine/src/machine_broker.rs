@@ -2160,6 +2160,12 @@ impl Broker {
         if !lease_active(self) {
             return;
         }
+        // A reader-only journal lacks an in-memory deletion; never revive one.
+        if self.permanently_deleted(&session_id) {
+            let reason = "session was deleted; reset was not admitted".to_owned();
+            self.command_rejected(&session_id, command_id, reason);
+            return;
+        }
         if !self.account_binding_matches(&session, true).await {
             self.command_rejected(
                 &session_id,
@@ -7131,6 +7137,18 @@ mod tests {
         broker.cancelled_sessions.lock().remove("sess-1");
         broker.ensure_session(next).await;
         assert_eq!(declared(&broker), "0.2.44");
+        // Nor does a reset revive it.
+        while controller_rx.try_recv().is_ok() {}
+        reset_session_for_lease(&broker, "sess-1", "reset-deleted".into()).await;
+        assert!(matches!(
+            controller_rx.try_recv(),
+            Ok(Frame::CommandAck {
+                accepted: false,
+                ..
+            })
+        ));
+        assert!(broker.permanently_deleted("sess-1"));
+        assert!(!broker.launching.lock().contains("sess-1"));
     }
 
     #[tokio::test]

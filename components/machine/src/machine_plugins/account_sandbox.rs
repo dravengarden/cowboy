@@ -442,10 +442,11 @@ fn daemon_unreachable(error: &anyhow::Error) -> bool {
         })
 }
 
-/// The daemon's own unit. While it (or a queued job of it) lives, a
-/// `systemd-run` it already started may still submit an account unit.
+/// The daemon's units. While the socket can start it, or it (or a queued
+/// job) lives, a `systemd-run` launcher in its cgroup may still submit an
+/// account unit.
+const DAEMON_SOCKET: &str = "cowboy-account-sandbox.socket";
 const DAEMON_UNIT: &str = "cowboy-account-sandbox.service";
-
 /// Confirm without the daemon (stopped, or retired after its accounts moved
 /// to direct execution) that nothing matching `pattern` can still run. A unit
 /// outlives the daemon that started it, so only systemd can prove it gone;
@@ -470,25 +471,59 @@ fn confirm_without_daemon(
     Ok(())
 }
 
-/// The units matching `pattern`, and the daemon's own unit, that systemd has
-/// not settled: each must be `inactive` or `failed` with no queued job and no
-/// process left anywhere in its cgroup subtree.
+/// The units matching `pattern` that systemd has not settled: each must be
+/// `inactive` or `failed` with no queued job and no process left anywhere in
+/// its cgroup subtree. The listing is bracketed by the daemon's fence, its
+/// socket stopped and the same daemon invocation settled before and after,
+/// so no launcher can submit a unit the listing missed.
 fn systemd_live_units(pattern: &str) -> Result<Vec<String>> {
+    let Some(fence) = daemon_fence()? else {
+        return Ok(vec![DAEMON_UNIT.to_owned()]);
+    };
     let listing = systemctl(
         &["list-units", "--all", "--plain", "--full", "--no-legend"],
         pattern,
     )?;
     let mut live = Vec::new();
-    for unit in unit_names(&listing)?
-        .into_iter()
-        .chain([DAEMON_UNIT.to_owned()])
-    {
-        let show = systemctl(&["show", "--property=ActiveState,Job,ControlGroup"], &unit)?;
-        if !unit_settled(&show, cgroup_populated)? {
+    for unit in unit_names(&listing)? {
+        if !unit_settled(&show_unit(&unit)?, cgroup_populated)? {
             live.push(unit);
         }
     }
+    if daemon_fence()?.as_ref() != Some(&fence) {
+        live.push(DAEMON_UNIT.to_owned());
+    }
     Ok(live)
+}
+
+/// The settled daemon's invocation when its socket cannot start it again;
+/// `None` while either may still launch a unit.
+fn daemon_fence() -> Result<Option<String>> {
+    let socket = show_unit(DAEMON_SOCKET)?;
+    let daemon = show_unit(DAEMON_UNIT)?;
+    let fenced =
+        unit_settled(&socket, cgroup_populated)? && unit_settled(&daemon, cgroup_populated)?;
+    Ok(fenced.then(|| {
+        property(&daemon, "InvocationID")
+            .unwrap_or_default()
+            .to_owned()
+    }))
+}
+
+fn show_unit(unit: &str) -> Result<String> {
+    systemctl(
+        &[
+            "show",
+            "--property=ActiveState,Job,ControlGroup,InvocationID",
+        ],
+        unit,
+    )
+}
+
+fn property<'a>(show: &'a str, name: &str) -> Result<&'a str> {
+    show.lines()
+        .find_map(|line| line.strip_prefix(name)?.strip_prefix('='))
+        .with_context(|| format!("systemctl show omitted {name}"))
 }
 
 fn systemctl(arguments: &[&str], unit: &str) -> Result<String> {
@@ -528,15 +563,10 @@ fn unit_names(listing: &str) -> Result<Vec<String>> {
 /// Whether a `systemctl show --property=ActiveState,Job,ControlGroup` reply
 /// describes a unit that is stopped, has no pending job and leaves no process.
 fn unit_settled(show: &str, populated: impl Fn(&str) -> Result<bool>) -> Result<bool> {
-    let property = |name: &str| {
-        show.lines()
-            .find_map(|line| line.strip_prefix(name)?.strip_prefix('='))
-            .with_context(|| format!("systemctl show omitted {name}"))
-    };
     let (active, job, cgroup) = (
-        property("ActiveState")?,
-        property("Job")?,
-        property("ControlGroup")?,
+        property(show, "ActiveState")?,
+        property(show, "Job")?,
+        property(show, "ControlGroup")?,
     );
     Ok(matches!(active, "inactive" | "failed")
         && job.is_empty()
