@@ -110,9 +110,134 @@ export async function runWidgetsBrowserConformance(): Promise<string[]> {
   passed.push(await desktopKeyChecks(container));
   passed.push(await imageChecks(container));
   passed.push(await interactionChecks(container));
+  passed.push(await mobileChoiceGeometryChecks(container));
 
   container.remove();
   return passed;
+}
+
+const mobileChoiceWidget = {
+  schema: "cowboy.widget/1",
+  title: "Icon 视觉构图调校",
+  presentation: { inline: true, height: "lg" as const },
+  root: {
+    type: "stack",
+    gap: "md",
+    children: [
+      {
+        type: "choice",
+        id: "framing",
+        label: "选择要上线发布的 Icon 构图方案",
+        options: [
+          {
+            value: "A",
+            label: "A · 挺拔帆姿居中（推荐）",
+            detail: "68% 宽 · +10% 纵向舒展 · 左右留白 17.1%/14.8% · 视觉重心上提居中，消除左右紧/上下空",
+          },
+          {
+            value: "B",
+            label: "B · 原比例对称居中",
+            detail: "66% 宽 · 严格保持原比例 · 左右留白 18.1%/15.9% · 视觉重心上提居中",
+          },
+          {
+            value: "C",
+            label: "C · Apple Pro 克制留白",
+            detail: "62% 宽 · +8% 纵向舒展 · 左右留白 20.0%/17.9% · https://example.invalid/very-long-unbreakable-asset-path-segment-for-overflow-check",
+          },
+        ],
+        submit: { label: "应用此构图并重新发布上线" },
+      },
+      {
+        type: "choice",
+        id: "checks",
+        label: "附加检查项",
+        multiple: true,
+        options: [
+          { value: "dark", label: "深色模式对比度", detail: "核验 32px / 64px / 180px 视觉边缘" },
+          { value: "mask", label: "Maskable 安全留白", detail: "四周保持 >= 14% 安全边距" },
+        ],
+      },
+    ],
+  },
+};
+
+/** Narrow mobile widths must never clip or squish Radio/Checkbox controls
+ *  inside Collapsible's overflow:hidden container, even with long details. */
+async function mobileChoiceGeometryChecks(container: HTMLElement): Promise<string> {
+  const parsed = parseWidgetValue(mobileChoiceWidget);
+  check(parsed.ok, "the mobile choice widget validates");
+  const phone: SurfaceProfile = {
+    kind: "mobile",
+    input: "touch",
+    touchCapable: true,
+    finePointer: false,
+    hover: false,
+  };
+  const root = createRoot(container);
+  try {
+    for (const width of [320, 375]) {
+      flushSync(() =>
+        root.render(
+          <SurfaceContext.Provider value={phone}>
+            <BrowserProductTheme>
+              <CssBaseline />
+              <Box sx={{ width, p: 1 }}>
+                <WidgetView
+                  document={parsed.document}
+                  verified
+                  handle="w14"
+                  interaction={{
+                    sessionId: "s",
+                    widgetId: "w14",
+                    revision: 1,
+                    closed: false,
+                    decided: {},
+                  }}
+                />
+              </Box>
+            </BrowserProductTheme>
+          </SurfaceContext.Provider>,
+        ),
+      );
+      const widget = await waitFor(
+        () => container.querySelector<HTMLElement>("[data-cowboy-widget]"),
+        `mobile choice widget at ${width}`,
+      );
+      const clipBox = widget.querySelector<HTMLElement>("[data-cowboy-widget] > div:nth-child(2) > div");
+      check(clipBox, "collapsible clip container exists");
+      const clipRect = clipBox.getBoundingClientRect();
+      const options = [...widget.querySelectorAll<HTMLElement>("[data-widget-choice-option]")];
+      check(options.length === 5, `all 5 choice options render at ${width}px`);
+      for (const option of options) {
+        const control = option.querySelector<HTMLElement>(".MuiRadio-root, .MuiCheckbox-root");
+        const svg = control?.querySelector<SVGElement>("svg");
+        check(control && svg, "each choice option draws its control svg");
+        const svgRect = svg.getBoundingClientRect();
+        check(
+          svgRect.left >= clipRect.left - 0.5,
+          `choice icon not clipped on left at ${width}px (${svgRect.left} < ${clipRect.left})`,
+        );
+        check(
+          svgRect.width >= 16 && Math.abs(svgRect.width - svgRect.height) <= 1,
+          `choice icon stays square and un-squished at ${width}px (${svgRect.width}x${svgRect.height})`,
+        );
+      }
+      check(
+        widget.scrollWidth <= widget.clientWidth + 1,
+        `no horizontal overflow in choice widget at ${width}px (${widget.scrollWidth} > ${widget.clientWidth})`,
+      );
+    }
+    const firstOption = container.querySelector<HTMLElement>("[data-widget-choice-option]");
+    check(firstOption, "first choice option exists");
+    firstOption.click();
+    await waitFor(
+      () => firstOption.getAttribute("data-selected") === "true",
+      "selected option marks its tile",
+    );
+    return "mobile choice radio/checkbox icons never clip or squish";
+  } finally {
+    root.unmount();
+  }
 }
 
 const pictureWidget = {

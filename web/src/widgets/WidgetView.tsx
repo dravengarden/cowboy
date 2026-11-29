@@ -68,7 +68,7 @@ function Header({
   const mono = { fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace" } as const;
   return (
     <Box sx={{ display: "flex", gap: 1, alignItems: "flex-start", minWidth: 0 }}>
-      <WidgetsOutlined fontSize="small" sx={{ color: "text.secondary", mt: "0.1em" }} aria-hidden />
+      <WidgetsOutlined fontSize="small" sx={{ color: "text.secondary", mt: "0.1em", flexShrink: 0 }} aria-hidden />
       <Box
         {...toggle}
         sx={{

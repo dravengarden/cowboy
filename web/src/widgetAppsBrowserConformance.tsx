@@ -505,7 +505,14 @@ async function imageChecks(container: HTMLElement): Promise<string> {
       (container.textContent ?? "").includes("no such image"),
       "an unknown key shows its alt text",
     );
-    return "an app draws preloaded images by key and never names a URL";
+    const trigger = container.querySelector<HTMLElement>("[data-widget-app-image]");
+    check(trigger, "app image is clickable for lightbox zoom");
+    trigger.click();
+    await waitFor(
+      () => document.querySelector("[role='dialog'] img[alt='a red dot']"),
+      "tapping an app image opens the lightbox",
+    );
+    return "an app draws preloaded images by key, opens the lightbox and never names a URL";
   } finally {
     root.unmount();
   }

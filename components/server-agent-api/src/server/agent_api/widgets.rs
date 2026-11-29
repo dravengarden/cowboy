@@ -298,18 +298,14 @@ pub(super) async fn read(
             .session_widgets(
                 &meta.id,
                 after,
+                include_closed,
                 i64::try_from(limit + 1).unwrap_or(i64::MAX),
             )
             .await
             .map_err(|_| "unavailable")?;
         let more = widgets.len() > limit;
         let next = more.then(|| widgets[limit - 1].widget_id.clone());
-        let items: Vec<Value> = widgets
-            .iter()
-            .take(limit)
-            .filter(|w| include_closed || !w.closed)
-            .map(meta_view)
-            .collect();
+        let items: Vec<Value> = widgets.iter().take(limit).map(meta_view).collect();
         return Ok(json!({"widgets":items,"next":next}));
     }
     only_keys(args, &["widget_id", "offset", "chars"])?;

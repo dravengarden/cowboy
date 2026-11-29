@@ -57,7 +57,12 @@ function Figure({
         />
       </ButtonBase>
       {picture.caption ? (
-        <Typography component="figcaption" variant="caption" color="text.secondary">
+        <Typography
+          component="figcaption"
+          variant="caption"
+          color="text.secondary"
+          sx={{ overflowWrap: "anywhere" }}
+        >
           {picture.caption}
         </Typography>
       ) : null}

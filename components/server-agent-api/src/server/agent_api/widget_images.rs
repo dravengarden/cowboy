@@ -9,6 +9,11 @@ use crate::widgets as rules;
 use base64::Engine as _;
 
 const EVENT_MIMES: &[&str] = &["image/png", "image/jpeg", "image/webp", "image/gif"];
+/// Max forward distance (in event seqs) from a `tool_call` to its matching
+/// `tool_call_update` carrying the completed image block.
+const TOOL_SPAN_SCAN_LIMIT: usize = 256;
+const TOOL_SPAN_PAGE_SIZE: usize = 64;
+const TOOL_SPAN_SCAN_PAGES: usize = 16;
 
 fn refusal(path: &str, message: &str) -> Value {
     json!({"schema":1,"state":"error","error":{"code":"invalid_widget","path":path,"message":message}})
@@ -83,23 +88,26 @@ fn collect_image_blocks<'v>(value: &'v Value, out: &mut Vec<&'v Value>) {
 
 /// The payload of this session's event at `seq`, from memory or storage.
 async fn event_payload(
-    state: &AppState,
+    hub: &crate::core::Hub,
+    store: Option<&crate::store::Store>,
     meta: &SessionMeta,
     seq: u64,
 ) -> Result<Option<Value>, &'static str> {
+    let Some(before) = seq.checked_add(1) else {
+        return Ok(None);
+    };
     let owner = meta.owner_user_id.clone();
     let visible = |session: &SessionMeta| !session.system && session.owner_user_id == owner;
-    let mut events = state
-        .hub
-        .log_window(&meta.id, None, Some(seq + 1), 1, visible)
+    let mut events = hub
+        .log_window(&meta.id, None, Some(before), 1, visible)
         .map(|(events, _)| events)
         .unwrap_or_default();
     events.retain(|event| event.seq == seq);
     if events.is_empty()
-        && let Some(store) = state.store.as_ref()
+        && let Some(store) = store
     {
         events = store
-            .history_page(&meta.id, seq + 1, 1)
+            .history_page(&meta.id, before, 1)
             .await
             .map_err(|_| "unavailable")?
             .0;
@@ -110,6 +118,109 @@ async fn event_payload(
         .next()
         .map(|event| serde_json::to_value(event.event).map_err(|_| "unavailable"))
         .transpose()
+}
+
+fn tool_call_id(payload: &Value) -> Option<&str> {
+    let update = payload.get("update")?;
+    match update.get("sessionUpdate").and_then(Value::as_str)? {
+        "tool_call" | "tool_call_update" => update
+            .get("toolCallId")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty()),
+        _ => None,
+    }
+}
+
+/// Find image `index` in a later `tool_call_update` of the same tool call.
+/// `session.events()` folds a tool call span into `{seq, to}` and agents
+/// naturally cite `seq`; when the tool result landed on a later update (`to`),
+/// resolve it from the newest matching update in this session.
+async fn tool_span_image(
+    hub: &crate::core::Hub,
+    store: Option<&crate::store::Store>,
+    meta: &SessionMeta,
+    artifacts: &cowboy::artifacts::ArtifactStore,
+    seq: u64,
+    call_id: &str,
+    index: usize,
+) -> Result<Option<String>, &'static str> {
+    let max_seq = seq.saturating_add(TOOL_SPAN_SCAN_LIMIT as u64);
+    let owner = meta.owner_user_id.clone();
+    let visible = |session: &SessionMeta| !session.system && session.owner_user_id == owner;
+    if let Some((events, _)) =
+        hub.log_window(&meta.id, Some(seq), None, TOOL_SPAN_SCAN_LIMIT, visible)
+    {
+        for envelope in events.into_iter().rev() {
+            if envelope.seq <= seq || envelope.seq > max_seq {
+                continue;
+            }
+            let payload = serde_json::to_value(envelope.event).map_err(|_| "unavailable")?;
+            if tool_call_id(&payload) == Some(call_id)
+                && let Some(url) = event_image(artifacts, &payload, index)?
+            {
+                return Ok(Some(url));
+            }
+        }
+    }
+    let Some(store) = store else {
+        return Ok(None);
+    };
+    let mut cursor = max_seq.saturating_add(1);
+    for _ in 0..TOOL_SPAN_SCAN_PAGES {
+        let (page, next_before, _) = store
+            .history_page(&meta.id, cursor, TOOL_SPAN_PAGE_SIZE)
+            .await
+            .map_err(|_| "unavailable")?;
+        if page.is_empty() {
+            break;
+        }
+        let oldest = page.first().map_or(0, |event| event.seq);
+        for envelope in page.into_iter().rev() {
+            if envelope.seq <= seq {
+                return Ok(None);
+            }
+            if envelope.seq > max_seq {
+                continue;
+            }
+            let payload = serde_json::to_value(envelope.event).map_err(|_| "unavailable")?;
+            if tool_call_id(&payload) == Some(call_id)
+                && let Some(url) = event_image(artifacts, &payload, index)?
+            {
+                return Ok(Some(url));
+            }
+        }
+        if oldest <= seq.saturating_add(1) {
+            break;
+        }
+        let Some(next) = next_before else {
+            break;
+        };
+        if next >= cursor {
+            break;
+        }
+        cursor = next;
+    }
+    Ok(None)
+}
+
+async fn resolve_event_image(
+    hub: &crate::core::Hub,
+    store: Option<&crate::store::Store>,
+    meta: &SessionMeta,
+    artifacts: &cowboy::artifacts::ArtifactStore,
+    seq: u64,
+    index: usize,
+) -> Result<Option<String>, &'static str> {
+    let Some(payload) = event_payload(hub, store, meta, seq).await? else {
+        return Ok(None);
+    };
+    if let Some(url) = event_image(artifacts, &payload, index)? {
+        return Ok(Some(url));
+    }
+    let Some(call_id) = tool_call_id(&payload) else {
+        return Ok(None);
+    };
+    tool_span_image(hub, store, meta, artifacts, seq, call_id, index).await
 }
 
 /// Pixels of a resolved app image, decoded completely (docs/widget-apps.md
@@ -177,14 +288,15 @@ pub(super) async fn resolve(
             Some("event") => {
                 let seq = source["seq"].as_u64().unwrap_or(u64::MAX);
                 let index = source["index"].as_u64().unwrap_or(0);
-                let image = match event_payload(state, meta, seq).await? {
-                    Some(payload) => event_image(
-                        &store,
-                        &payload,
-                        usize::try_from(index).unwrap_or(usize::MAX),
-                    )?,
-                    None => None,
-                };
+                let image = resolve_event_image(
+                    &state.hub,
+                    state.store.as_ref(),
+                    meta,
+                    &store,
+                    seq,
+                    usize::try_from(index).unwrap_or(usize::MAX),
+                )
+                .await?;
                 let Some(url) = image else {
                     return Ok(Some(refusal(
                         &path,
@@ -265,5 +377,111 @@ mod tests {
             "a vanished artifact"
         );
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn tool_call_seq_resolves_image_from_completed_tool_update_in_memory_and_store() {
+        use crate::core::{Event, Hub, SessionOrigin, SessionRegistration};
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::connect("sqlite::memory:", dir.path().to_owned())
+            .await
+            .unwrap();
+        store.migrate().await.unwrap();
+        let artifacts = store.artifacts();
+        let decoy = artifacts.put_bytes(b"decoy", "image/png").unwrap();
+        let target = artifacts.put_bytes(b"target", "image/png").unwrap();
+
+        let hub = Hub::new();
+        hub.create_session(SessionRegistration {
+            id: "s-img".into(),
+            provider: "codex".into(),
+            provider_version: String::new(),
+            provider_generation_digest: String::new(),
+            provider_account_id: crate::provider_account::ProviderAccountId::default(),
+            provider_auth_generation: None,
+            provider_behavior: None,
+            machine_id: "hawk".into(),
+            workspace_id: None,
+            workspace_name: None,
+            workspace_source_path: None,
+            execution_binding: None,
+            cwd: "/tmp".into(),
+            title: "t".into(),
+            origin: SessionOrigin::Web,
+            system: false,
+            owner_user_id: None,
+            owner_username: None,
+        });
+        let meta = hub.session_info("s-img").unwrap().meta;
+        store.insert_session(&meta).await.unwrap();
+
+        use crate::core::Envelope;
+        let raw_events = [
+            Event::Update {
+                update: json!({"sessionUpdate":"tool_call","toolCallId":"call_1","title":"Read img","status":"pending"}),
+            },
+            Event::Update {
+                update: json!({"sessionUpdate":"tool_call_update","toolCallId":"call_other","status":"completed","content":[{"type":"content","content":{"type":"image","url":decoy,"mimeType":"image/png"}}]}),
+            },
+            Event::Update {
+                update: json!({"sessionUpdate":"tool_call_update","toolCallId":"call_1","status":"in_progress"}),
+            },
+            Event::Update {
+                update: json!({"sessionUpdate":"tool_call_update","toolCallId":"call_1","status":"completed","content":[{"type":"content","content":{"type":"image","url":target,"mimeType":"image/png"}}]}),
+            },
+        ];
+        // Persist unreduced raw sequence (as AppendEvent writes to SQLite) at seq 10..=13.
+        let persisted: Vec<Envelope> = raw_events
+            .iter()
+            .cloned()
+            .enumerate()
+            .map(|(offset, event)| Envelope {
+                session_id: "s-img".into(),
+                seq: 10 + offset as u64,
+                event,
+                cmid: None,
+            })
+            .collect();
+        store
+            .upsert_event_batch(
+                &persisted,
+                &std::collections::HashMap::from([("s-img".to_owned(), 14)]),
+            )
+            .await
+            .unwrap();
+
+        // 1. Durable store fallback (hot log empty): citing start seq 10 resolves target from seq 13,
+        //    skipping decoy image belonging to `call_other` at seq 11.
+        let cold_hub = Hub::new();
+        let from_store = resolve_event_image(&cold_hub, Some(&store), &meta, &artifacts, 10, 0)
+            .await
+            .unwrap();
+        assert_eq!(from_store.as_deref(), Some(target.as_str()));
+
+        // Direct completion seq 13 still resolves directly.
+        let from_done = resolve_event_image(&cold_hub, Some(&store), &meta, &artifacts, 13, 0)
+            .await
+            .unwrap();
+        assert_eq!(from_done.as_deref(), Some(target.as_str()));
+
+        // Out-of-range index stays None.
+        assert_eq!(
+            resolve_event_image(&cold_hub, Some(&store), &meta, &artifacts, 10, 1)
+                .await
+                .unwrap(),
+            None
+        );
+
+        // 2. Live Hub hot log (after history_reducer collapses updates): citing the starting seq
+        //    also resolves the completed image cleanly.
+        for event in raw_events {
+            hub.push("s-img", event);
+        }
+        let (hot, _) = hub.log_window("s-img", None, None, 10, |_| true).unwrap();
+        let hot_start = hot[0].seq;
+        let from_mem = resolve_event_image(&hub, None, &meta, &artifacts, hot_start, 0)
+            .await
+            .unwrap();
+        assert_eq!(from_mem.as_deref(), Some(target.as_str()));
     }
 }

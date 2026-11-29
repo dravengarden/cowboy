@@ -152,7 +152,7 @@ function GridRows({
   onSort: (sort: SortState) => void;
   sticky: boolean;
 }): React.JSX.Element {
-  return (
+  const table = (
     <Table
       size="small"
       stickyHeader={sticky}
@@ -207,6 +207,10 @@ function GridRows({
       </TableBody>
     </Table>
   );
+  // Inline preview sits inside Collapsible (`overflow: hidden`): allow
+  // horizontal scrolling instead of silently slicing wide cells. Inspector
+  // keeps stickyHeader bound to the outer modal/sheet scroller.
+  return sticky ? table : <Box sx={{ overflowX: "auto", maxWidth: "100%" }}>{table}</Box>;
 }
 
 export function WidgetTable({ node }: { node: TableNode }): React.JSX.Element {

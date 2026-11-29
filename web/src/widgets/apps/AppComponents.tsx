@@ -9,6 +9,7 @@ import {
   Alert,
   Box,
   Button,
+  ButtonBase,
   Checkbox,
   Chip,
   Divider,
@@ -24,6 +25,7 @@ import {
   TextField,
   Typography,
 } from "@mui/material";
+import { ProtectedImageLightbox } from "../../ProtectedImageLightbox";
 import { AppChart } from "./AppChart";
 import { useAppImage } from "./appImages";
 import type { AppElement } from "./appTree";
@@ -122,12 +124,14 @@ function AppSlider({ node, dispatch }: { node: AppElement; dispatch: Dispatch })
 }
 
 /** `Image{source, alt, height}`: an image of the app's node, already loaded
- *  locally; an unknown key, or one that did not load, shows its alt text. */
+ *  locally; an unknown key, or one that did not load, shows its alt text.
+ *  Tapping opens the product lightbox directly from the local blob URL. */
 function AppImage({ node }: { node: AppElement }): React.JSX.Element {
   const p = node.props;
   const url = useAppImage(str(p["source"], 64));
   const alt = str(p["alt"], 200);
   const height = num(p["height"], 16, 1200, 0);
+  const [open, setOpen] = useState(false);
   if (!url) {
     return (
       <Typography variant="caption" color="text.secondary">
@@ -136,19 +140,44 @@ function AppImage({ node }: { node: AppElement }): React.JSX.Element {
     );
   }
   return (
-    <Box
-      component="img"
-      src={url}
-      alt={alt}
-      sx={{
-        display: "block",
-        maxWidth: "100%",
-        height: height || "auto",
-        maxHeight: height || 320,
-        objectFit: "contain",
-        borderRadius: 1,
-      }}
-    />
+    <>
+      <ButtonBase
+        aria-label={alt ? `Open image: ${alt}` : "Open image"}
+        data-widget-app-image=""
+        onClick={(): void => setOpen(true)}
+        sx={{
+          display: "inline-flex",
+          justifySelf: "start",
+          maxWidth: "100%",
+          borderRadius: 1,
+          overflow: "hidden",
+          cursor: "zoom-in",
+        }}
+      >
+        <Box
+          component="img"
+          src={url}
+          alt={alt}
+          sx={{
+            display: "block",
+            maxWidth: "100%",
+            height: height || "auto",
+            maxHeight: height || 320,
+            objectFit: "contain",
+          }}
+        />
+      </ButtonBase>
+      {open ? (
+        <ProtectedImageLightbox
+          images={[{ src: url, alt }]}
+          index={0}
+          onIndex={(next): void => {
+            if (next === null) setOpen(false);
+          }}
+          onClose={(): void => setOpen(false)}
+        />
+      ) : null}
+    </>
   );
 }
 
@@ -172,46 +201,53 @@ function AppTable({ node }: { node: AppElement }): React.JSX.Element {
     ? (node.props["rows"] as unknown[]).slice(0, 200)
     : [];
   return (
-    <Box component="table" sx={{ borderCollapse: "collapse", width: "100%", fontSize: "0.875rem" }}>
-      <thead>
-        <tr>
-          {columns.map((column, c) => (
-            <Box
-              component="th"
-              key={c}
-              sx={{
-                textAlign: "left",
-                p: 0.75,
-                borderBottom: 1,
-                borderColor: "divider",
-                color: "text.secondary",
-              }}
-            >
-              {column}
-            </Box>
-          ))}
-        </tr>
-      </thead>
-      <tbody>
-        {rows.map((row, r) => (
-          <tr key={r}>
-            {(Array.isArray(row) ? row.slice(0, 12) : []).map((cell, c) => (
+    <Box sx={{ overflowX: "auto", maxWidth: "100%", minWidth: 0 }}>
+      <Box
+        component="table"
+        sx={{ borderCollapse: "collapse", width: "100%", fontSize: "0.875rem" }}
+      >
+        <thead>
+          <tr>
+            {columns.map((column, c) => (
               <Box
-                component="td"
+                component="th"
                 key={c}
                 sx={{
+                  textAlign: "left",
                   p: 0.75,
                   borderBottom: 1,
                   borderColor: "divider",
-                  fontVariantNumeric: "tabular-nums",
+                  color: "text.secondary",
+                  overflowWrap: "anywhere",
                 }}
               >
-                {str(cell, 500)}
+                {column}
               </Box>
             ))}
           </tr>
-        ))}
-      </tbody>
+        </thead>
+        <tbody>
+          {rows.map((row, r) => (
+            <tr key={r}>
+              {(Array.isArray(row) ? row.slice(0, 12) : []).map((cell, c) => (
+                <Box
+                  component="td"
+                  key={c}
+                  sx={{
+                    p: 0.75,
+                    borderBottom: 1,
+                    borderColor: "divider",
+                    fontVariantNumeric: "tabular-nums",
+                    overflowWrap: "anywhere",
+                  }}
+                >
+                  {str(cell, 500)}
+                </Box>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </Box>
     </Box>
   );
 }
@@ -313,20 +349,27 @@ function controls(node: AppElement, dispatch: Dispatch, label: string): React.JS
   };
   switch (node.type) {
     case "Button":
-    case "IconButton":
+    case "IconButton": {
+      const variant = oneOf(p["variant"], ["contained", "outlined", "text"] as const, "outlined");
       return (
-        <Box>
+        <Box sx={{ minWidth: 0 }}>
           <Button
             size="small"
-            variant={oneOf(p["variant"], ["contained", "outlined", "text"] as const, "outlined")}
+            variant={variant}
             disabled={p["disabled"] === true}
             onClick={(): void => on("onPress", {})}
-            sx={{ textTransform: "none", minHeight: { xs: 44, sm: 32 } }}
+            sx={{
+              textTransform: "none",
+              minHeight: { xs: 44, sm: 32 },
+              maxWidth: "100%",
+              ...(variant === "text" ? {} : { px: { xs: 2, sm: 1.5 } }),
+            }}
           >
             {label || str(p["label"]) || "Button"}
           </Button>
         </Box>
       );
+    }
     case "TextField":
       return <AppTextField node={node} dispatch={dispatch} />;
     case "Select":
@@ -350,8 +393,19 @@ function controls(node: AppElement, dispatch: Dispatch, label: string): React.JS
       const Control = node.type === "Checkbox" ? Checkbox : Switch;
       return (
         <FormControlLabel
+          sx={{
+            display: "flex",
+            alignItems: "center",
+            gap: 0.75,
+            m: 0,
+            minWidth: 0,
+            "& .MuiCheckbox-root": { p: 0.5, flexShrink: 0 },
+            "& .MuiSwitch-root": { flexShrink: 0 },
+            "& .MuiFormControlLabel-label": { flex: 1, minWidth: 0, overflowWrap: "anywhere" },
+          }}
           control={
             <Control
+              size="small"
               checked={p["checked"] === true}
               onChange={(e): void => on("onChange", { checked: e.target.checked })}
             />

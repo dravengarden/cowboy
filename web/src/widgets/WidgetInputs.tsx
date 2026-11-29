@@ -6,7 +6,7 @@
 // decision inputs stay inert.
 
 import { lazy, Suspense, useState } from "react";
-import { Box, Button, Checkbox, FormControlLabel, Radio, Typography } from "@mui/material";
+import { alpha, Box, Button, Checkbox, FormControlLabel, Radio, Typography } from "@mui/material";
 import CheckRounded from "@mui/icons-material/CheckRounded";
 import { WIDGET_LIMITS } from "../../../contracts/widget-v1.ts";
 import { openExternalUrl, safeExternalUrl } from "../openExternal";
@@ -113,7 +113,7 @@ function ButtonInput({ node }: { node: Of<"button"> }): React.JSX.Element {
     }
   };
   return (
-    <Box sx={{ display: "grid", gap: 0.5, justifyItems: "start" }}>
+    <Box sx={{ display: "grid", gap: 0.5, justifyItems: "start", minWidth: 0 }}>
       <Button
         size="small"
         data-widget-button={node.id}
@@ -127,7 +127,12 @@ function ButtonInput({ node }: { node: Of<"button"> }): React.JSX.Element {
           enabled || chosen || flow.decided ? undefined : "Read-only widget: reply in the composer"
         }
         onClick={onClick}
-        sx={{ textTransform: "none", minHeight: { xs: 44, sm: 32 } }}
+        sx={{
+          textTransform: "none",
+          minHeight: { xs: 44, sm: 32 },
+          maxWidth: "100%",
+          ...(node.variant === "text" ? {} : { px: { xs: 2, sm: 1.5 } }),
+        }}
       >
         {copied ? "Copied" : node.label}
       </Button>
@@ -137,6 +142,10 @@ function ButtonInput({ node }: { node: Of<"button"> }): React.JSX.Element {
     </Box>
   );
 }
+
+// One line of choice label; the control box shares it so radio/checkbox stays
+// aligned with the first line at every font scale without negative margins.
+const CHOICE_LINE = "1.375rem";
 
 function ChoiceInput({ node }: { node: Of<"choice"> }): React.JSX.Element {
   const multiple = node.multiple === true;
@@ -161,37 +170,80 @@ function ChoiceInput({ node }: { node: Of<"choice"> }): React.JSX.Element {
     );
   };
   return (
-    <Box sx={{ display: "grid", gap: 0.25 }} data-widget-choice={node.id}>
-      <Typography variant="body2" sx={{ fontWeight: 600 }}>
+    <Box sx={{ display: "grid", gap: 0.75, minWidth: 0 }} data-widget-choice={node.id}>
+      <Typography variant="body2" sx={{ fontWeight: 600, overflowWrap: "anywhere" }}>
         {node.label}
       </Typography>
       <Box
         role={multiple ? "group" : "radiogroup"}
         aria-label={node.label}
-        sx={{ display: "grid" }}
+        sx={{ display: "grid", gap: 0.75, minWidth: 0 }}
       >
         {node.options.map((option) => {
           const checked = shown.includes(option.value);
+          const disabled = !editable || (multiple && !checked && selected.length >= max);
           const Control = multiple ? Checkbox : Radio;
           return (
             <FormControlLabel
               key={option.value}
-              sx={{ mr: 0, alignItems: "flex-start", "& .MuiFormControlLabel-label": { pt: 1 } }}
+              data-widget-choice-option=""
+              data-selected={checked ? "true" : undefined}
+              disabled={disabled}
+              sx={(t) => ({
+                display: "flex",
+                alignItems: "flex-start",
+                gap: 1,
+                m: 0,
+                minWidth: 0,
+                px: 1.25,
+                py: 0.875,
+                minHeight: { xs: 44, sm: "auto" },
+                borderRadius: 1.5,
+                border: 1,
+                borderColor: checked ? alpha(t.palette.primary.main, 0.55) : "divider",
+                bgcolor: checked
+                  ? alpha(t.palette.primary.main, t.palette.mode === "dark" ? 0.18 : 0.08)
+                  : alpha(t.palette.background.paper, 0.6),
+                transition: "background-color 120ms ease, border-color 120ms ease",
+                "@media (hover: hover)": {
+                  "&:hover": disabled ? {} : { borderColor: alpha(t.palette.primary.main, 0.4) },
+                },
+                "& .MuiFormControlLabel-label": { flex: 1, minWidth: 0 },
+                "& .MuiRadio-root, & .MuiCheckbox-root": {
+                  p: 0,
+                  flexShrink: 0,
+                  height: CHOICE_LINE,
+                  "& .MuiSvgIcon-root": { fontSize: "1.25rem" },
+                },
+              })}
               control={
                 <Control
                   size="small"
                   checked={checked}
-                  disabled={!editable || (multiple && !checked && selected.length >= max)}
+                  disabled={disabled}
                   onChange={(): void => toggle(option.value)}
                 />
               }
               label={
-                <Box component="span" sx={{ display: "grid" }}>
-                  <Typography variant="body2" component="span">
+                <Box component="span" sx={{ display: "grid", gap: 0.25, minWidth: 0 }}>
+                  <Typography
+                    variant="body2"
+                    component="span"
+                    sx={{
+                      lineHeight: CHOICE_LINE,
+                      fontWeight: checked ? 600 : 400,
+                      overflowWrap: "anywhere",
+                    }}
+                  >
                     {option.label}
                   </Typography>
                   {option.detail ? (
-                    <Typography variant="caption" color="text.secondary" component="span">
+                    <Typography
+                      variant="caption"
+                      color="text.secondary"
+                      component="span"
+                      sx={{ lineHeight: 1.4, overflowWrap: "anywhere" }}
+                    >
                       {option.detail}
                     </Typography>
                   ) : null}
@@ -204,14 +256,19 @@ function ChoiceInput({ node }: { node: Of<"choice"> }): React.JSX.Element {
       {decidedLabels || flow.sent ? (
         <SentNote labels={decidedLabels} />
       ) : flow.interaction ? (
-        <Box>
+        <Box sx={{ pt: 0.25 }}>
           <Button
             size="small"
             variant="contained"
             data-widget-choice-send={node.id}
             disabled={!editable || selected.length === 0}
             onClick={(): void => void flow.start(selected)}
-            sx={{ textTransform: "none", minHeight: { xs: 44, sm: 32 } }}
+            sx={{
+              textTransform: "none",
+              minHeight: { xs: 44, sm: 32 },
+              px: { xs: 2, sm: 1.5 },
+              maxWidth: "100%",
+            }}
           >
             {node.submit?.label ?? "Send"}
           </Button>

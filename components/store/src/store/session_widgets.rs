@@ -100,22 +100,24 @@ impl Store {
         row.map(widget).transpose()
     }
 
-    /// Live widgets of the session in creation order after `after`.
+    /// Live widgets of the session ordered by `widget_id` after `after`.
     pub async fn session_widgets(
         &self,
         session_id: &str,
         after: Option<&str>,
+        include_closed: bool,
         limit: i64,
     ) -> Result<Vec<StoredWidget>> {
         let sql = format!(
             "SELECT {COLUMNS} FROM session_widgets WHERE session_id = $1 AND cleared = FALSE \
-             AND ($2 IS NULL OR widget_id > $2) ORDER BY widget_id LIMIT $3"
+             AND ($2 IS NULL OR widget_id > $2) AND ($3 OR closed = FALSE) ORDER BY widget_id LIMIT $4"
         );
         macro_rules! read {
             ($db:expr) => {
                 sqlx::query_as::<_, Row>(&sql)
                     .bind(session_id)
                     .bind(after)
+                    .bind(include_closed)
                     .bind(limit)
                     .fetch_all(&$db.pool)
                     .await?
@@ -374,7 +376,7 @@ mod tests {
         assert!(store.session_widget("s1", "a").await.unwrap().is_none());
         assert!(
             store
-                .session_widgets("s1", None, 50)
+                .session_widgets("s1", None, true, 50)
                 .await
                 .unwrap()
                 .is_empty()
@@ -387,5 +389,20 @@ mod tests {
             panic!("not committed")
         };
         assert_eq!(again.handle, "w2", "handles are never reused after Clear");
+
+        // Closed widgets must not consume page slots when include_closed is false.
+        let _ = store
+            .publish_session_widget("s1", "c", &document, 16)
+            .await
+            .unwrap();
+        let _ = store
+            .update_session_widget("s1", "b", 1, WidgetWrite::Close(None), 17)
+            .await
+            .unwrap();
+        let open_page = store.session_widgets("s1", None, false, 1).await.unwrap();
+        assert_eq!(open_page.len(), 1);
+        assert_eq!(open_page[0].widget_id, "c");
+        let all_page = store.session_widgets("s1", None, true, 5).await.unwrap();
+        assert_eq!(all_page.len(), 2);
     }
 }

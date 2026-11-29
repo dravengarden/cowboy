@@ -752,8 +752,9 @@ type Id = string; // [A-Za-z0-9_-]{1,64}
 type Tone = "neutral"|"info"|"success"|"warning"|"error"|"running";
 type Ref = {kind:"url";url:string /* https: only */}|{kind:"file";path:string;line?:number};
 type Cell = string|number|boolean|null|{v:string|number|boolean|null;tone?:Tone;to?:Ref};
-// Img: {kind:"event";seq;index?} = the index-th image (default 0) of this session's event seq, e.g. a
-// screenshot a tool returned (stored as an artifact on write) | {kind:"artifact";url:"/api/artifacts/<sha256>.<ext>"}
+// Img: {kind:"event";seq;index?} = the index-th image (default 0) of this session's event seq (for a
+// tool call span from session.events(), either its starting `seq` or completion `to` works; stored as an artifact
+// on write) | {kind:"artifact";url:"/api/artifacts/<sha256>.<ext>"}
 // | {kind:"data";mime:"image/png";base64} (a still PNG ≤ 8 KiB, ≤ 256×256). Never a remote URL.
 type Img = {kind:"event";seq:number;index?:number}|{kind:"artifact";url:string}|{kind:"data";mime:"image/png";base64:string};
 type WidgetDocument = {schema:"cowboy.widget/1";title:string;summary?:string;root:Node;
@@ -783,17 +784,20 @@ type Node = {id?:Id;fallback?:string} & (
   | {type:"dom_app";id:Id;title:string;fallback:string;code:string;props?:object;images?:{[key:Id]:Img}});
 // Bounds: 24 KiB, 400 nodes, depth 12, table 200x12, 2000 cells/document; percent cells are 0..1, bytes integers,
 // duration seconds. Labels are one printable line; unknown node types are refused.
-// App: one per widget, a React component run in Cowboy's sandbox (no network, no DOM). Default-export it; it gets
-// `props`. Imports: react, @cowboy/ui. Elements: Stack{direction,gap,wrap,align} Box{padding} Grid{minColumn}
-// Card{title} Text{variant:"body2"|"caption",tone:"secondary",bold} Heading{level} Divider Chip/Badge{label,tone}
-// Alert{severity} Progress{value 0..1} Button{variant,disabled,onPress} TextField{label,value,multiline,onChange({value})}
-// Select{label,value,options,onChange({value})} Checkbox/Switch{label,checked,onChange({checked})}
-// Slider{value,min,max,step,onChange({value})} Tabs{value,options,onChange({value})} Table{columns,rows} List{items}
-// Chart{type:"line"|"bar"|"area",data:object[],series:{key,label}[]} Image{source:<images key>,alt,height}. Hooks: useHostContext(), useSend() — a send
-// is shown to the person to confirm. Patch `props` (by JSON Pointer through the app node) to update a running app.
+// Layout: inline rows fold past presentation.height (xs 160 / sm 240 / md 400 / lg 600 px); keep choices/buttons
+// reachable above the fold or concise. Tapping any `image`, `gallery` item, or `app` `<Image>` opens the lightbox.
+// App: one per widget, a React component run in Cowboy's sandbox (desktop Chromium + iOS/iPadOS 26+; no network/DOM).
+// Default-export it; it gets `props`. Imports: react, @cowboy/ui. Elements: Stack{direction,gap,wrap,align}
+// Box{padding} Grid{minColumn} Card{title} Text{variant:"body2"|"caption",tone:"secondary",bold} Heading{level}
+// Divider Chip/Badge{label,tone} Alert{severity} Progress{value 0..1} Button{variant,disabled,onPress}
+// TextField{label,value,multiline,onChange({value})} Select{label,value,options,onChange({value})}
+// Checkbox/Switch{label,checked,onChange({checked})} Slider{value,min,max,step,onChange({value})}
+// Tabs{value,options,onChange({value})} Table{columns,rows} List{items}
+// Chart{type:"line"|"bar"|"area",data:object[],series:{key,label}[]} Image{source:<images key>,alt,height}.
+// Hooks: useHostContext(), useSend() — a send is shown to the person to confirm. Patch `props` to update in place.
 // dom_app: the same bounds, but real DOM (canvas, WebGL, SVG, CSS) in an isolated frame with no network; it runs when
-// the person taps Run, on admitted desktop browsers only. Imports: react, react-dom/client, three, @cowboy/dom
-// ({useSend, images}: images[key] is a local URL). Prefer `app` unless you need canvas/WebGL or custom DOM.
+// the person taps Run, on admitted desktop browsers only (mobile shows `fallback`). Imports: react, react-dom/client,
+// three, @cowboy/dom ({useSend, images}: images[key] is a local URL). Prefer `app` for mobile+desktop interactivity.
 "##;
 
 #[cfg(test)]

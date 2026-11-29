@@ -165,12 +165,15 @@ function SectionNode({ node }: { node: Of<"section"> }): React.JSX.Element {
     <Box
       component="details"
       open={!node.collapsed}
-      sx={{ "& > summary": { cursor: "pointer", fontWeight: 600, minHeight: 32, py: 0.5 } }}
+      sx={{
+        minWidth: 0,
+        "& > summary": { cursor: "pointer", fontWeight: 600, minHeight: 32, py: 0.5 },
+      }}
     >
-      <Typography component="summary" variant="subtitle2">
+      <Typography component="summary" variant="subtitle2" sx={{ overflowWrap: "anywhere" }}>
         {node.title}
       </Typography>
-      <Box sx={{ display: "grid", gap: 1, pt: 0.5 }}>
+      <Box sx={{ display: "grid", gap: 1, pt: 0.5, minWidth: 0 }}>
         <Children nodes={node.children} />
       </Box>
     </Box>
@@ -193,6 +196,8 @@ function TextNode({ node }: { node: Of<"text"> }): React.JSX.Element {
       component="div"
       variant={variant}
       sx={{
+        minWidth: 0,
+        overflowWrap: "anywhere",
         ...(color ? { color } : {}),
         ...(node.variant === "title" ? { fontWeight: 600 } : {}),
         "& p": { m: 0 },
@@ -216,7 +221,7 @@ function MoreCaption({ hidden, noun }: { hidden: number; noun: string }): React.
 function ListNode({ node }: { node: Of<"list"> }): React.JSX.Element {
   const { shown, hidden } = previewSlice(node.items, WIDGET_LIMITS.previewItems, useWidgetMode());
   return (
-    <Typography component="div" variant="body2">
+    <Typography component="div" variant="body2" sx={{ minWidth: 0, overflowWrap: "anywhere" }}>
       <ListItems items={[...shown]} ordered={node.ordered ?? false} />
       <MoreCaption hidden={hidden} noun="item" />
     </Typography>
@@ -227,7 +232,7 @@ function KvNode({ node }: { node: Of<"kv"> }): React.JSX.Element {
   const theme = useTheme();
   const { shown, hidden } = previewSlice(node.items, WIDGET_LIMITS.previewItems, useWidgetMode());
   return (
-    <Box>
+    <Box sx={{ minWidth: 0 }}>
       <Box
         component="dl"
         data-widget-kv=""
@@ -387,7 +392,16 @@ function StepsNode({ node }: { node: Of<"steps"> }): React.JSX.Element {
 
 function AlertNode({ node }: { node: Of<"alert"> }): React.JSX.Element {
   return (
-    <Alert severity={node.severity} variant="outlined" sx={{ py: 0.25, "& p": { m: 0 } }}>
+    <Alert
+      severity={node.severity}
+      variant="outlined"
+      sx={{
+        py: 0.25,
+        minWidth: 0,
+        "& .MuiAlert-message": { minWidth: 0, overflowWrap: "anywhere" },
+        "& p": { m: 0 },
+      }}
+    >
       {node.title ? (
         <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>
           {node.title}

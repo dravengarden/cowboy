@@ -109,7 +109,7 @@ export function ImageNode({ node }: { node: Of<"image"> }): React.JSX.Element {
 export function GalleryNode({ node }: { node: Of<"gallery"> }): React.JSX.Element {
   const { shown, hidden } = previewSlice(node.images, WIDGET_LIMITS.previewImages, useWidgetMode());
   return (
-    <Box>
+    <Box sx={{ minWidth: 0 }}>
       <Pictures pictures={shown} height={HEIGHT.sm} fit="cover" grid />
       {hidden > 0 ? (
         <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 0.5 }}>
