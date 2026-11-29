@@ -15,7 +15,7 @@
 //      viewport while inner lists, transcripts, or editors scroll.
 //   4. Layered hierarchy: hardware-snapped 1px perimeter frame + whisper-soft
 //      feathered inner bloom (region) + calm pane header indicator (pane) +
-//      inner tonal/bar cursor (focused item).
+//      paint-only 1px perimeter border cursor (focused item).
 
 import { alpha, type Theme } from "@mui/material";
 import { desktopFocusBoundary, desktopFocusFill } from "../theme";
@@ -25,6 +25,22 @@ import { desktopFocusBoundary, desktopFocusFill } from "../theme";
  *  shaded headers, companion rails, and dark editor backgrounds. */
 export function desktopFocusEdgeColor(theme: Theme): string {
   return desktopFocusBoundary(theme);
+}
+
+/** Opaque primary-mixed accent edge for focused Desktop items/rows — one notch
+ *  crisper than `desktopFocusEdgeColor` so the active cursor reads clearly
+ *  inside a focused region (including over selected-row fills) without harsh
+ *  full-saturation chrome. */
+export function desktopItemFocusEdgeColor(theme: Theme): string {
+  const weight = theme.palette.mode === "dark" ? 56 : 50;
+  return `color-mix(in srgb, ${theme.palette.primary.main} ${String(weight)}%, ${theme.palette.background.default})`;
+}
+
+/** Paint-only 1px full-perimeter border for focused Desktop items and rows.
+ *  Follows any element's border-radius cleanly (rounded cards and flush rows
+ *  alike) with zero layout shift and never draws a lopsided left accent bar. */
+export function desktopItemFocusBoxShadow(theme: Theme): string {
+  return `inset 0 0 0 1px ${desktopItemFocusEdgeColor(theme)}`;
 }
 
 /** Whisper-soft inner bloom tint paired with the pixel-snapped 1px perimeter
@@ -173,10 +189,12 @@ export function desktopFocusRootSx(currentRowFill = 0.07): Record<string, unknow
       boxShadow: "none",
     },
     // Tier 3: Unified item-level keyboard cursor inside focused regions.
+    // Paint-only 1px perimeter border follows rounded and flush edges alike
+    // with zero layout shift.
     "& [data-desktop-item]:focus-visible": {
       outline: "none",
-      bgcolor: (t: Theme) => alpha(t.palette.primary.main, t.palette.mode === "dark" ? 0.12 : 0.09),
-      boxShadow: (t: Theme) => `inset 2px 0 0 ${t.palette.primary.main}`,
+      bgcolor: (t: Theme) => alpha(t.palette.primary.main, t.palette.mode === "dark" ? 0.12 : 0.08),
+      boxShadow: desktopItemFocusBoxShadow,
       "@media (forced-colors: active)": {
         outline: "2px solid Highlight",
         outlineOffset: "-2px",
@@ -190,7 +208,7 @@ export function desktopFocusRootSx(currentRowFill = 0.07): Record<string, unknow
     "& [data-desktop-region='sessions.list'][data-desktop-focused='true'] [data-desktop-item]:focus": {
       outline: "none",
       bgcolor: (t: Theme) => alpha(t.palette.primary.main, t.palette.mode === "dark" ? 0.08 : 0.05),
-      boxShadow: (t: Theme) => `inset 2px 0 0 ${t.palette.primary.main}`,
+      boxShadow: desktopItemFocusBoxShadow,
       "@media (forced-colors: active)": {
         outline: "2px solid Highlight",
         outlineOffset: "-2px",
@@ -203,13 +221,13 @@ export function desktopFocusRootSx(currentRowFill = 0.07): Record<string, unknow
       },
     },
     "& [data-desktop-region='sessions.list'][data-desktop-focused='true'] [data-desktop-item][data-desktop-current='true']:focus": {
-      bgcolor: (t: Theme) => alpha(t.palette.primary.main, currentRowFill + 0.06),
-      boxShadow: "none",
+      bgcolor: (t: Theme) => alpha(t.palette.primary.main, currentRowFill + 0.04),
+      boxShadow: desktopItemFocusBoxShadow,
     },
     "& [data-desktop-region='sessions.list'][data-desktop-pinned='true'] [data-desktop-item][data-desktop-pin-active='true']:focus": {
       bgcolor: (t: Theme) => alpha(t.palette.primary.main, 0.105),
       boxShadow: (t: Theme) =>
-        `inset 0 0 0 2px ${desktopFocusEdgeColor(t)}, 0 3px 14px ${alpha(t.palette.primary.main, 0.09)}`,
+        `inset 0 0 0 2px ${desktopItemFocusEdgeColor(t)}, 0 3px 14px ${alpha(t.palette.primary.main, 0.09)}`,
     },
   };
 }

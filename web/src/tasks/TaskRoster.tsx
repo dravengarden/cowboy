@@ -24,6 +24,7 @@ import {
   type TaskSummary,
 } from "../backgroundTasks";
 import { CallCleanup } from "../CallCleanup";
+import { desktopItemFocusBoxShadow } from "../desktop/desktopFocusPrimitives";
 import type { ManagedCallSummary } from "../managedCalls";
 import { taskToneColor } from "../SubagentCard";
 import { glyphSize } from "../surface/desktopSize";
@@ -174,8 +175,9 @@ function RosterRow({
           border: desktop ? 0 : 1,
           borderColor: selected ? "primary.main" : task.group === "needs_you" ? alpha(theme.palette.warning.main, 0.45) : task.attention === "failed_unseen" ? alpha(theme.palette.error.main, 0.4) : "divider",
           bgcolor: selected ? alpha(theme.palette.primary.main, theme.palette.mode === "dark" ? 0.16 : 0.1) : cursor ? "action.hover" : desktop ? "transparent" : alpha(theme.palette.background.paper, theme.palette.mode === "dark" ? 0.52 : 0.72),
-          outline: cursor && !selected ? `1px solid ${alpha(theme.palette.primary.main, 0.5)}` : "none",
-          transition: "background-color 100ms ease",
+          boxShadow: cursor && !selected ? desktopItemFocusBoxShadow(theme) : "none",
+          outline: "none",
+          transition: "background-color 100ms ease, box-shadow 100ms ease",
         })}
       >
         <RosterRowContent row={row} selected={selected} desktop={desktop} now={now} onSelect={onSelect} />

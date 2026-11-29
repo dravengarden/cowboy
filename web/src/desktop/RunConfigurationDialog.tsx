@@ -22,7 +22,7 @@ import { setSessionConfigOptions, useStoreSelector } from "../store";
 import { SessionToolsSection } from "../AgentToolsPanel";
 import { SessionContextSettings } from "../SessionContextSettings";
 import { SessionPromptCacheCard } from "../SessionPromptCacheCard";
-import { DESKTOP_INSET_RADIUS, DESKTOP_SURFACE_RADIUS } from "./DesktopEmbeddedControl";
+import { DESKTOP_INSET_RADIUS, DESKTOP_SURFACE_RADIUS, desktopItemFocusBoxShadow } from "./DesktopEmbeddedControl";
 import { DesktopModal } from "./DesktopModal";
 import type { SessionSettingsFocus } from "../sessionSettingsOpen";
 import type { DesktopShortcutGroup } from "./DesktopShortcutBar";
@@ -108,7 +108,7 @@ function RunConfigPane({
           mx: -1,
           px: 1,
           borderRadius: `${DESKTOP_INSET_RADIUS}px`,
-          transition: "background-color 120ms",
+          transition: "background-color 120ms, box-shadow 120ms",
         },
         "& [data-config-row]": { py: 0.5 },
         "& [data-config-row][data-config-changed]": {
@@ -118,7 +118,7 @@ function RunConfigPane({
         "& [data-config-row]:has(:focus-visible), & [data-settings-row]:has(:focus-visible)":
           {
             bgcolor: (theme) => alpha(theme.palette.primary.main, 0.08),
-            boxShadow: (theme) => `inset 3px 0 0 ${theme.palette.primary.main}`,
+            boxShadow: desktopItemFocusBoxShadow,
           },
       }}
     >

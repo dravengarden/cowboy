@@ -87,7 +87,7 @@ import { desktopKeyIntent, installNativeCompositionTracker } from "./desktop/com
 import { isModalTextField } from "./desktop/commands/modalNavigation";
 import { isInputVimNormal, subscribeInputVimMode } from "./desktop/vim/inputVim";
 import { workspaceCommandKey } from "./desktop/commands/workspaceCommandKey";
-import { desktopEmbeddedControlSx, desktopListItemSx } from "./desktop/DesktopEmbeddedControl";
+import { desktopEmbeddedControlSx, desktopItemFocusBoxShadow, desktopListItemSx } from "./desktop/DesktopEmbeddedControl";
 import { useSurfaceProfile } from "./surface/SurfaceProfile";
 import { SessionContextPicker } from "./SessionContextPicker";
 import { newUuid } from "./uuid";
@@ -1306,7 +1306,7 @@ export function SessionList({
             borderWidth: 0,
             borderRadius: 0,
             "&.Mui-focusVisible": {
-                boxShadow: (t: Theme) => `inset 0 0 0 1px ${t.palette.primary.main}`,
+                boxShadow: desktopItemFocusBoxShadow,
             },
         }
         : {};

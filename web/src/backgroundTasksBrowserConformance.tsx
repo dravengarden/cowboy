@@ -23,6 +23,7 @@ import { BrowserProductTheme } from "./browserProductTheme";
 import { DesktopCommandProvider } from "./desktop/commands/DesktopCommandProvider";
 import { DesktopCommandHost } from "./desktop/commands/DesktopCommandHost";
 import { DesktopWorkspace } from "./desktop/DesktopWorkspace";
+import { desktopFocusRootSx } from "./desktop/desktopFocusPrimitives";
 import { DesktopWorkspaceProvider } from "./desktop/DesktopWorkspaceController";
 import { desktopWorkView, requestDesktopWorkView } from "./desktop/review/desktopWorkView";
 import { getDraft, setDraft } from "./draftStore";
@@ -770,7 +771,7 @@ export async function runBackgroundTasksBrowserConformance(observe?: () => Promi
     document.querySelector<HTMLButtonElement>("[data-task-quote-prompt]")!.click();
     check(getDraft("s").text.includes("Regarding background task"), "Desktop Quote to Prompt appends reference to parent draft");
     render(
-      <Box data-desktop-pane="conversation" sx={{ width: 960, height: 600, display: "flex", flexDirection: "column" }}>
+      <Box data-desktop-pane="conversation" sx={{ width: 960, height: 600, display: "flex", flexDirection: "column", ...desktopFocusRootSx() }}>
         <DesktopTasksView sessionId="s" active providedBackground={endedBg} />
       </Box>,
     );
@@ -778,6 +779,30 @@ export async function runBackgroundTasksBrowserConformance(observe?: () => Promi
       () => document.querySelector("[data-desktop-tasks-layout='split'] [data-desktop-region='tasks.roster']"),
       "Desktop Tasks splits 236px roster beside reader at >= 900px Work Pane width",
     );
+    {
+      const rosterOption = document.querySelector<HTMLElement>(
+        "[data-desktop-region='tasks.roster'] [data-task-option]",
+      )!;
+      const beforeRect = rosterOption.getBoundingClientRect();
+      // Programmatic focus after a keyboard event enters :focus-visible in real browsers.
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
+      rosterOption.focus();
+      await waitFor(
+        () => {
+          const cs = getComputedStyle(rosterOption);
+          return cs.boxShadow.includes("0px 0px 0px 1px inset") && !cs.boxShadow.includes("2px 0px 0px") ? cs : null;
+        },
+        "Focused Tasks roster card paints a symmetrical 1px inset perimeter border",
+      );
+      const afterRect = rosterOption.getBoundingClientRect();
+      check(
+        beforeRect.x === afterRect.x &&
+          beforeRect.y === afterRect.y &&
+          beforeRect.width === afterRect.width &&
+          beforeRect.height === afterRect.height,
+        "Focused Tasks roster card has 0px layout shift",
+      );
+    }
     check(
       document.querySelector("[data-task-reader-mode='result']") !== null,
       "Ended task opens Result-First inside Desktop Tasks view",

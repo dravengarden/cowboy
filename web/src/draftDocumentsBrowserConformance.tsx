@@ -1719,6 +1719,28 @@ export async function runDraftDocumentsBrowserConformance(
           }
         };
         await assertFocusInvariant("sessions.list");
+        {
+          const sessionRow = container.querySelector<HTMLElement>(
+            '[data-desktop-region="sessions.list"] [data-desktop-item]',
+          )!;
+          const beforeRect = sessionRow.getBoundingClientRect();
+          sessionRow.focus();
+          await until(
+            () => {
+              const s = getComputedStyle(sessionRow).boxShadow;
+              return s.includes("0px 0px 0px 1px inset") && !s.includes("2px 0px 0px");
+            },
+            "focused sessions.list row paints a symmetrical 1px inset perimeter border",
+          );
+          const afterRect = sessionRow.getBoundingClientRect();
+          check(
+            beforeRect.x === afterRect.x &&
+              beforeRect.y === afterRect.y &&
+              beforeRect.width === afterRect.width &&
+              beforeRect.height === afterRect.height,
+            `0px layout shift on focused sessions.list row (${JSON.stringify(beforeRect)} vs ${JSON.stringify(afterRect)})`,
+          );
+        }
         await assertFocusInvariant("prompt.composer");
         await assertFocusInvariant("conversation.transcript");
         await assertFocusInvariant("topbar.controls");

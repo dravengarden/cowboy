@@ -39,12 +39,8 @@ import { setVimMode } from "./vimModeStore";
 import { useVimSetting } from "./vimSetting";
 import { DESKTOP_WORKSPACE_KEYS, desktopWorkspaceSequence } from "./desktop/commands/workspaceShortcuts";
 import { DESKTOP_PENDING_ROW_EDIT_EVENT } from "./desktop/promptBuffer";
-import {
-  DesktopEmptyDraftsRow,
-  DesktopPendingHeaderSummary,
-  DesktopPendingHeaderTrailing,
-  handleDesktopPendingRowEditEvent,
-} from "./desktop/DesktopPendingListChrome";
+import { DesktopEmptyDraftsRow, DesktopPendingHeaderSummary, DesktopPendingHeaderTrailing, handleDesktopPendingRowEditEvent } from "./desktop/DesktopPendingListChrome";
+import { desktopItemFocusBoxShadow } from "./desktop/desktopFocusPrimitives";
 import { documentNotice } from "./documents/DocumentNotifications";
 import { type Attachment, filesToAttachments, fileToAttachment, pendingImageAttachment, imageTokensInText, promoteUnplacedImageTokens, reconcileDeletedInlineImages, settlePendingAttachments, stripImageTokens } from "./attachments";
 import { getInlineAttachment, registerInlineAttachment, seedInlineAttachments } from "./inlineImages";
@@ -1751,12 +1747,12 @@ export function PendingPanel({
 export const ROW_ACTIONS_INLINE = "@container pendingPanel (min-width: 520px)";
 
 /** Desktop Queue/Draft rows read as lines of the Prompt, not cards: flat,
- *  hairline-separated, with the current row marked by a primary edge (an
- *  editor's current line) instead of an outlined capsule. */
+ *  hairline-separated, with the current row marked by a paint-only 1px
+ *  perimeter border instead of a leading left bar or outlined capsule. */
 export function desktopPendingRowSx(index: number, reorderable: boolean) {
   const current = {
     bgcolor: (t: Theme) => alpha(t.palette.primary.main, 0.05),
-    boxShadow: (t: Theme) => `inset 2px 0 0 ${t.palette.primary.main}`,
+    boxShadow: desktopItemFocusBoxShadow,
   };
   return {
     position: "relative",

@@ -1143,8 +1143,8 @@ the selected message in the unified Prompt canvas in Insert at end; `L`/`Enter`
 opens it in Normal; `Esc`/`H` returns to the Prompt canvas; `N` in Drafts
 starts a new Session draft (including at count 0). `O` pins Order reorder mode
 so `J/K` moves the message and `Esc` releases it; `Shift+J/K` moves it
-directly. The rows are flat lines of the Prompt with a primary edge on the
-current row; persistent 1-line headers stay glanceable with a first-line
+directly. The rows are flat lines of the Prompt with a paint-only 1px perimeter
+border on the current row; persistent 1-line headers stay glanceable with a first-line
 preview and `Auto-drain held` status. Row actions are `Mod+Enter` send/deliver,
 `R` return to drafts, `T` schedule, `M` move to another Session, `D` move to
 independent Drafts and `X` remove (instant with Undo toast for ordinary

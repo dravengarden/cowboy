@@ -22,6 +22,7 @@ import { revisionMatches } from "../../review/reviewProgress";
 import { notify } from "../../store";
 import { desktopSize } from "../../surface/desktopSize";
 import { desktopKeyIntent } from "../commands/keyIntent";
+import { desktopItemFocusBoxShadow } from "../desktopFocusPrimitives";
 import { desktopScrollbarSx } from "../desktopScrollbar";
 import { buildStreamCommentTarget } from "./reviewCommentTarget";
 import { entryKey } from "./ReviewChangesList";
@@ -194,7 +195,7 @@ function StreamDiffLines({
                   : isHunk ? alpha(theme.palette.primary.main, theme.palette.mode === "dark" ? 0.1 : 0.05) : "transparent",
                 color: isHunk ? "primary.main" : "text.primary",
                 "&:hover": canComment ? { bgcolor: alpha(theme.palette.primary.main, theme.palette.mode === "dark" ? 0.16 : 0.08) } : undefined,
-                "&:focus-visible": { bgcolor: alpha(theme.palette.primary.main, theme.palette.mode === "dark" ? 0.22 : 0.12), boxShadow: `inset 2px 0 0 ${theme.palette.primary.main}` },
+                "&:focus-visible": { bgcolor: alpha(theme.palette.primary.main, theme.palette.mode === "dark" ? 0.22 : 0.12), boxShadow: desktopItemFocusBoxShadow(theme) },
               })}
             >
               <Box component="span" sx={{ width: 34, flexShrink: 0, color: "text.disabled", userSelect: "none", textAlign: "right", pr: 1 }}>{String(idx + 1)}</Box>

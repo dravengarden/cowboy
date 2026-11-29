@@ -1,6 +1,7 @@
 import { alpha, type Theme } from "@mui/material";
 import { desktopSize } from "../surface/desktopSize";
-import { desktopControlFocusRing, desktopFocusEdgeColor, desktopFocusHaloColor } from "./desktopFocusPrimitives";
+import { desktopControlFocusRing, desktopFocusEdgeColor, desktopFocusHaloColor, desktopItemFocusBoxShadow } from "./desktopFocusPrimitives";
+export { desktopItemFocusBoxShadow };
 
 /** One geometry vocabulary for Desktop's keyboard-first surfaces. Outer
  * controls, panels, and first-level interactive rows share the same silhouette;
@@ -181,12 +182,13 @@ export function desktopModalBackdropSx() {
  * same findable edge. */
 /** Shared crisp keyboard-focus cue for focusable Desktop rows and inline
  *  triggers (task rows, widget headers, plan steps): tinted primary fill plus
- *  a 2px primary leading accent so focus is unmistakable in dark & light mode. */
+ *  a paint-only 1px perimeter border so focus follows rounded or flush edges
+ *  cleanly in dark & light mode with zero layout shift. */
 export function desktopRowFocusSx() {
   return {
     outline: "none",
     bgcolor: (theme: Theme) => alpha(theme.palette.primary.main, 0.08),
-    boxShadow: (theme: Theme) => `inset 2px 0 0 ${theme.palette.primary.main}`,
+    boxShadow: desktopItemFocusBoxShadow,
   };
 }
 

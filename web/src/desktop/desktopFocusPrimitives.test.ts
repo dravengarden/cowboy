@@ -7,6 +7,8 @@ import {
   desktopFocusEdgeColor,
   desktopFocusHaloColor,
   desktopFocusRootSx,
+  desktopItemFocusBoxShadow,
+  desktopItemFocusEdgeColor,
   desktopRegionFocusBoxShadow,
   PROMOTABLE_DESKTOP_PANE_SELECTOR,
   PROMOTED_DESKTOP_PANE_SELECTOR,
@@ -26,6 +28,12 @@ test("desktopFocusPrimitives applies one paint-only perimeter frame to every Des
   expect(desktopFocusEdgeColor(light)).toContain("38%");
   expect(desktopFocusEdgeColor(dark)).toContain("color-mix(in srgb");
   expect(desktopFocusEdgeColor(dark)).toContain("44%");
+  expect(desktopItemFocusEdgeColor(light)).toContain("color-mix(in srgb");
+  expect(desktopItemFocusEdgeColor(light)).toContain("50%");
+  expect(desktopItemFocusEdgeColor(dark)).toContain("color-mix(in srgb");
+  expect(desktopItemFocusEdgeColor(dark)).toContain("56%");
+  expect(desktopItemFocusBoxShadow(light)).toBe(`inset 0 0 0 1px ${desktopItemFocusEdgeColor(light)}`);
+  expect(desktopItemFocusBoxShadow(dark)).toBe(`inset 0 0 0 1px ${desktopItemFocusEdgeColor(dark)}`);
   expect(desktopRegionFocusBoxShadow(light)).toContain("inset 0 0 6px 0");
   expect(desktopRegionFocusBoxShadow(dark)).toContain("inset 0 0 6px 0");
   expect(desktopFocusHaloColor(light)).toContain("rgba");
@@ -65,6 +73,37 @@ test("desktopFocusPrimitives applies one paint-only perimeter frame to every Des
   ] as Record<string, unknown>;
   expect(suppressedInner.borderColor).toBe("transparent");
   expect(suppressedInner.boxShadow).toBe("none");
+
+  // Tier 3 focused items use the paint-only 1px perimeter border (never a left-only bar),
+  // including when the keyboard cursor coincides with the currently open Session row.
+  const genericItemFocus = root["& [data-desktop-item]:focus-visible"] as Record<string, unknown>;
+  expect(genericItemFocus.boxShadow).toBe(desktopItemFocusBoxShadow);
+  const sessionItemFocus = root[
+    "& [data-desktop-region='sessions.list'][data-desktop-focused='true'] [data-desktop-item]:focus"
+  ] as Record<string, unknown>;
+  expect(sessionItemFocus.boxShadow).toBe(desktopItemFocusBoxShadow);
+  const currentSessionFocus = root[
+    "& [data-desktop-region='sessions.list'][data-desktop-focused='true'] [data-desktop-item][data-desktop-current='true']:focus"
+  ] as Record<string, unknown>;
+  expect(currentSessionFocus.boxShadow).toBe(desktopItemFocusBoxShadow);
+});
+
+test("Desktop focused items never regress to lopsided left-only accent bars", async () => {
+  const files = [
+    "./desktopFocusPrimitives.ts",
+    "./DesktopEmbeddedControl.ts",
+    "./DesktopPaneCollapse.tsx",
+    "./RunConfigurationDialog.tsx",
+    "./review/ReviewAllChangesStream.tsx",
+    "../SessionList.tsx",
+    "../PendingPanel.tsx",
+    "../PlanDock.tsx",
+    "../tasks/TaskRoster.tsx",
+  ];
+  for (const rel of files) {
+    const src = await readFile(new URL(rel, import.meta.url), "utf8");
+    expect(src).not.toMatch(/inset [23]px 0 0/);
+  }
 });
 
 test("all Desktop workspaces mount desktopFocusRootSx, avoid duplicate DraftEditor regions, and keep scrollable regions wrapped cleanly", async () => {

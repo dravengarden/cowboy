@@ -25,7 +25,7 @@ import { useRef, useState } from "react";
 import { ShortcutKeycap } from "../ShortcutKeycap";
 import { ProviderIcon } from "../ProviderIcon";
 import type { SessionMeta } from "../protocol";
-import { DESKTOP_INSET_RADIUS, DESKTOP_SURFACE_RADIUS, DESKTOP_TOP_STRIP_HEIGHT } from "./DesktopEmbeddedControl";
+import { DESKTOP_INSET_RADIUS, DESKTOP_SURFACE_RADIUS, DESKTOP_TOP_STRIP_HEIGHT, desktopItemFocusBoxShadow } from "./DesktopEmbeddedControl";
 import { type DesktopPane, useDesktopWorkspace } from "./DesktopWorkspaceController";
 import { DesktopShortcut, LeaderKeycap } from "./commands/DesktopKeycap";
 import { DESKTOP_SHORTCUTS, DESKTOP_WORKSPACE_KEYS } from "./commands/workspaceShortcuts";
@@ -521,7 +521,7 @@ function RailGroupMenu({
                 // The open session reads like the current row in the list.
                 "&.Mui-focusVisible, &:focus-visible": {
                   bgcolor: (theme) => alpha(theme.palette.primary.main, 0.08),
-                  boxShadow: (theme) => `inset 2px 0 0 ${theme.palette.primary.main}`,
+                  boxShadow: desktopItemFocusBoxShadow,
                 },
                 "&.Mui-selected": {
                   bgcolor: (theme) => alpha(theme.palette.primary.main, 0.13),

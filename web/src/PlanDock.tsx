@@ -27,6 +27,7 @@ import type { PlanEntry } from "./protocol";
 import { memo, type ReactNode, useEffect, useRef } from "react";
 import { useStore } from "@cowboy/state-store";
 import { useReliableTouchTap } from "./useReliableTouchTap";
+import { desktopItemFocusBoxShadow } from "./desktop/desktopFocusPrimitives";
 import { desktopSize } from "./surface/desktopSize";
 import {
   mobileComposerPanelFrameSx,
@@ -453,7 +454,7 @@ function DesktopPlanStepRow({ entry, index }: { entry: PlanEntry; index: number 
         "&:hover": { bgcolor: (t) => alpha(t.palette.primary.main, 0.025) },
         "&:focus": {
           bgcolor: (t) => alpha(t.palette.primary.main, 0.05),
-          boxShadow: (t) => `inset 2px 0 0 ${t.palette.primary.main}`,
+          boxShadow: desktopItemFocusBoxShadow,
         },
       }}
     >
