@@ -812,7 +812,6 @@ pub fn delete(state: &AppState, session_id: &str) -> Result<(), String> {
         ) {
             supervisor.delete_session(&session_id);
             hub.delete_session(&session_id);
-            crate::server::native_conversation_gc::nudge();
         } else {
             hub.set_status(&session_id, Status::Crashed, Some("Remote environment stop is unconfirmed. The session and worktree are retained; retry deletion when the environment is reachable.".into()));
         }

@@ -230,8 +230,8 @@ test("suspension classifier matches explicit ErrorInfo reasons and structured 40
     `  }`,
     `}`,
   ].join("\n");
-  const prior = parseRecords(suspendedLog);
-  assert.deepEqual(prior, [
+  const parsedSuspended = parseRecords(suspendedLog);
+  assert.deepEqual(parsedSuspended, [
     {
       kind: "request_failure",
       status: "PERMISSION_DENIED",
@@ -240,13 +240,70 @@ test("suspension classifier matches explicit ErrorInfo reasons and structured 40
       suspendedMessage: true,
     },
   ]);
-  const turn = parseRecords(
-    `${glog}errorreport.go:88] generating and executing: PERMISSION_DENIED (code 403)`,
-  );
-  const settled = classify(turn, { prior });
+  const stepLine = `${glog}errorreport.go:88] generating and executing: PERMISSION_DENIED (code 403)`;
+  // Current-request suspension classifies suspended with content-free refusal output.
+  const settled = classify(parseRecords(`${suspendedLog}\n${stepLine}`));
   assert.equal(settled.class, "suspended");
-  // Content-free refusal output: no raw message text leaked into evidence.refusals.
-  assert.deepEqual(settled.refusals, [{ status: "PERMISSION_DENIED", code: 403, reasons: [] }]);
+  assert.deepEqual(settled.refusals, [
+    { status: "PERMISSION_DENIED", code: 403, reasons: [] },
+    { status: "PERMISSION_DENIED", code: 403, reasons: [] },
+  ]);
+
+  // H9: A generic 403 (or bare step_failure) MUST NEVER inherit suspension from prior window!
+  assert.equal(classify(parseRecords(stepLine), { prior: parsedSuspended }).class, "ok");
+  const ordinary403AfterPrior = [
+    `${glog}http_helpers.go:712] Failed to make code assist backend request (https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse): {`,
+    `  "error": { "code": 403, "message": "The caller does not have permission", "status": "PERMISSION_DENIED" }`,
+    `}`,
+    stepLine,
+  ].join("\n");
+  assert.equal(
+    classify(parseRecords(ordinary403AfterPrior), { prior: parsedSuspended }).class,
+    "ok",
+  );
+
+  // H10: Conditional suspension text never triggers suspension or overrides explicit ErrorInfo.
+  const conditionalGeo403 = [
+    `${glog}http_helpers.go:712] Failed to make code assist backend request (https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse): {`,
+    `  "error": {`,
+    `    "code": 403,`,
+    `    "message": "Unsupported region. If your account has been suspended, contact support.",`,
+    `    "status": "PERMISSION_DENIED",`,
+    `    "details": [{ "@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "UNSUPPORTED_LOCATION" }]`,
+    `  }`,
+    `}`,
+  ].join("\n");
+  assert.equal(classify(parseRecords(conditionalGeo403)).class, "location_unsupported");
+
+  const conditionalBare403 = [
+    `${glog}http_helpers.go:712] Failed to make code assist backend request (https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse): {`,
+    `  "error": {`,
+    `    "code": 403,`,
+    `    "message": "Access denied. If your account has been suspended, contact support.",`,
+    `    "status": "PERMISSION_DENIED"`,
+    `  }`,
+    `}`,
+  ].join("\n");
+  assert.equal(classify(parseRecords(conditionalBare403)).class, "ok");
+
+  // H10: Conflicting status/code (e.g. 429 or 400 with ACCOUNT_SUSPENDED) never classifies suspended.
+  assert.equal(
+    refusalClass({ status: "RESOURCE_EXHAUSTED", code: 429, reasons: ["ACCOUNT_SUSPENDED"] }),
+    "rate_limited",
+  );
+  assert.equal(
+    refusalClass({ status: "INVALID_ARGUMENT", code: 400, reasons: ["ACCOUNT_SUSPENDED"] }),
+    null,
+  );
+  assert.equal(
+    refusalClass({
+      status: "PERMISSION_DENIED",
+      code: 403,
+      reasons: ["UNSUPPORTED_LOCATION"],
+      suspendedMessage: true,
+    }),
+    "location_unsupported",
+  );
 
   // Precedence: suspended outranks verification_required, location_unsupported, and rate_limited
   const mixed = [

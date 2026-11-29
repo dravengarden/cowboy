@@ -621,6 +621,7 @@ async fn gc_unreferenced_segments_sqlite(tx: &mut Transaction<'_, Sqlite>) -> Re
 
 /// See `purge_deleted_pg`. Uses `BEGIN IMMEDIATE` so WAL write upgrades never
 /// fail with `SQLITE_BUSY_SNAPSHOT` under ordinary concurrent writes.
+#[allow(clippy::too_many_lines)]
 pub(in crate::store) async fn purge_deleted_sqlite(
     storage: &SqliteStorage,
     retention_days: i64,
@@ -669,19 +670,24 @@ pub(in crate::store) async fn purge_deleted_sqlite(
     for (session_id, max_before) in to_archive {
         seal_session_prefix_sqlite(&mut tx, &session_id, max_before, "purge", now_ms).await?;
     }
+    let mut native_scopes = std::collections::HashMap::new();
     for session_id in &purging {
         crate::store::turn_cache_facts::project_missing_for_session_sqlite(&mut tx, session_id)
             .await?;
-        crate::store::native_conversation_purges::enqueue_for_deleted_session_sqlite(
-            &mut tx, session_id, now_ms,
-        )
-        .await?;
+        if let Some(scope) =
+            crate::store::native_conversation_purges::writers::collect_purging_session_scope_sqlite(
+                &mut tx, session_id,
+            )
+            .await?
+        {
+            native_scopes.insert(session_id.clone(), scope);
+        }
     }
 
     let purged_count = if purging.is_empty() {
         0
     } else {
-        let done = sqlx::query(
+        let actually_purged: Vec<String> = sqlx::query_scalar(
             "DELETE FROM sessions WHERE id IN (SELECT value FROM json_each(?1)) \
              AND deleted_at_ms IS NOT NULL \
              AND COALESCE(purge_after_at_ms, deleted_at_ms + ?2) <= ?3 \
@@ -690,14 +696,23 @@ pub(in crate::store) async fn purge_deleted_sqlite(
                  AND call.state NOT IN ('completed', 'failed', 'cancelled')) \
              AND NOT EXISTS (SELECT 1 FROM plugin_uninstall_operations AS operation \
                  WHERE operation.machine_id = sessions.machine_id AND operation.plugin_id = sessions.provider \
-                 AND operation.phase NOT IN ('completed', 'compensated', 'aborted'))",
+                 AND operation.phase NOT IN ('completed', 'compensated', 'aborted')) \
+             RETURNING id",
         )
         .bind(&purging_json)
         .bind(retention_ms)
         .bind(now_ms)
-        .execute(&mut *tx)
+        .fetch_all(&mut *tx)
         .await
         .context("purge soft-deleted SQLite sessions")?;
+        for session_id in &actually_purged {
+            if let Some(scope) = native_scopes.get(session_id) {
+                crate::store::native_conversation_purges::writers::enqueue_purged_session_scope_sqlite(
+                    &mut tx, scope, now_ms,
+                )
+                .await?;
+            }
+        }
         sqlx::query(
             "UPDATE session_duplicate_receipts SET state = 'deleted', updated_at_ms = ?2 \
              WHERE destination_session_id IN (SELECT value FROM json_each(?1)) \
@@ -709,7 +724,7 @@ pub(in crate::store) async fn purge_deleted_sqlite(
         .execute(&mut *tx)
         .await
         .context("mark SQLite purged duplicate receipts deleted")?;
-        done.rows_affected()
+        u64::try_from(actually_purged.len()).unwrap_or(0)
     };
 
     gc_lineage_edges_sqlite(&mut tx).await?;

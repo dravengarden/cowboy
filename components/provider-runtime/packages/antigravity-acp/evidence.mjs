@@ -231,12 +231,31 @@ const SUSPENSION_REASONS = new Set([
   "TERMS_OF_SERVICE_VIOLATION",
   "ACCOUNT_DISABLED",
 ]);
-// High-confidence ToS suspension phrases ONLY evaluated inside structured
-// `http_helpers.go` JSON `error.message` payloads on HTTP 403 / PERMISSION_DENIED
+// Affirmative account-scoped ToS suspension sentences ONLY evaluated inside
+// structured `http_helpers.go` JSON `error.message` payloads on a consistent
+// HTTP 403 / PERMISSION_DENIED refusal when no competing ErrorInfo reason is present
 // (see docs/requirements.md: "disabled in this account for violation of Terms of Service").
-// Never applied to model output, agent text, or freeform log lines.
-const SUSPENSION_MESSAGE =
-  /\b(?:disabled in this account for violation of terms of service|account has been suspended|suspended for (?:a )?violation of (?:our )?terms of service)\b/i;
+// Conditional or hypothetical disclaimers ("If your account has been suspended...")
+// are explicitly rejected.
+const CONDITIONAL_OR_HYPOTHETICAL_SUSPENSION =
+  /\b(?:if|whether|in case|should)\b[^.!?\n]{0,80}\b(?:suspend|disabl|terminat|violat)|\b(?:may|might|could)\s+(?:have\s+been|be)\s+(?:suspended|disabled)\b/i;
+const AFFIRMATIVE_SUSPENSION_MESSAGE = [
+  /(?:^|[.!?]\s+)(?:(?:this\s+service|gemini\s+code\s+assist|antigravity|your\s+access)\s+has\s+been\s+)?disabled\s+in\s+this\s+account\s+for\s+(?:a\s+)?violation\s+of\s+(?:our\s+)?terms\s+of\s+service\b/i,
+  /(?:^|[.!?]\s+)(?:your|this)\s+account\s+has\s+been\s+(?:suspended|disabled)(?:\s+for\s+(?:a\s+)?violation\s+of\s+(?:our\s+)?terms\s+of\s+service)?(?=[.!,;\s]|$)/i,
+  /(?:^|[.!?]\s+)(?:your|this)\s+(?:account|access)\s+(?:is|was)\s+suspended\s+for\s+(?:a\s+)?violation\s+of\s+(?:our\s+)?terms\s+of\s+service\b/i,
+];
+
+function isSuspensionConsistentStatus(status, code) {
+  if (code === 403) return status === undefined || status === "PERMISSION_DENIED";
+  if (status === "PERMISSION_DENIED") return code === undefined || code === 403;
+  return false;
+}
+
+function isAffirmativeSuspensionMessage(message) {
+  if (typeof message !== "string" || !message.trim()) return false;
+  if (CONDITIONAL_OR_HYPOTHETICAL_SUSPENSION.test(message)) return false;
+  return AFFIRMATIVE_SUSPENSION_MESSAGE.some((pattern) => pattern.test(message));
+}
 
 function structuredError(block) {
   try {
@@ -254,9 +273,9 @@ function structuredError(block) {
     const status = typeof error?.status === "string" ? error.status : undefined;
     const code = Number.isInteger(error?.code) ? error.code : undefined;
     const suspendedMessage =
-      (code === 403 || status === "PERMISSION_DENIED") &&
-      typeof error?.message === "string" &&
-      SUSPENSION_MESSAGE.test(error.message);
+      isSuspensionConsistentStatus(status, code) &&
+      reasons.length === 0 &&
+      isAffirmativeSuspensionMessage(error?.message);
     return suspendedMessage
       ? { status, code, reasons, suspendedMessage: true }
       : { status, code, reasons };
@@ -270,12 +289,19 @@ function structuredError(block) {
  * when the failure is not a known account-level Google refusal.
  */
 export function refusalClass({ status, code, reasons = [], suspendedMessage = false }) {
-  if (suspendedMessage || reasons.some((reason) => SUSPENSION_REASONS.has(reason))) {
-    return "suspended";
-  }
+  // Explicit structured non-suspension refusals and rate limits take strict
+  // precedence over incidental message text or conflicting status codes.
   if (reasons.includes("VALIDATION_REQUIRED")) return "verification_required";
   if (reasons.includes("UNSUPPORTED_LOCATION")) return "location_unsupported";
   if (status === "RESOURCE_EXHAUSTED" || code === 429) return "rate_limited";
+  if (isSuspensionConsistentStatus(status, code)) {
+    if (reasons.some((reason) => SUSPENSION_REASONS.has(reason))) {
+      return "suspended";
+    }
+    if (suspendedMessage && reasons.length === 0) {
+      return "suspended";
+    }
+  }
   return null;
 }
 
@@ -288,11 +314,15 @@ export function refusalClass({ status, code, reasons = [], suspendedMessage = fa
 export function classify(records, { prior = [] } = {}) {
   const barrier = records.some((record) => record.kind === "barrier");
   const successes = records.filter((record) => record.kind === "success").length;
-  const known = [...prior, ...records].filter((record) => record.kind === "request_failure");
+  const priorFailures = prior
+    .filter((record) => record.kind === "request_failure")
+    .map((failure) => ({ failure, fromPrior: true }));
+  const seenFailures = [...priorFailures];
   const refusals = [];
   const classes = new Set();
   for (const record of records) {
     if (record.kind === "request_failure") {
+      seenFailures.push({ failure: record, fromPrior: false });
       const klass = refusalClass(record);
       if (klass) {
         refusals.push(record);
@@ -302,16 +332,25 @@ export function classify(records, { prior = [] } = {}) {
     }
     if (transient(record)) continue;
     if (record.kind === "step_failure" || record.kind === "retry") {
-      const source = known.findLast(
-        (failure) =>
-          failure.status === record.status &&
-          failure.code === record.code &&
-          (failure.reasons.length || failure.suspendedMessage),
+      // Match strictly against the MOST RECENT preceding request_failure with
+      // the same status/code — never skipping a newer generic failure and never
+      // inheriting suspension from an earlier log window (`prior`).
+      const matched = seenFailures.findLast(
+        ({ failure }) => failure.status === record.status && failure.code === record.code,
+      );
+      const source = matched?.failure;
+      const inheritedReasons = source
+        ? matched.fromPrior
+          ? source.reasons.filter((reason) => !SUSPENSION_REASONS.has(reason))
+          : source.reasons
+        : [];
+      const inheritedSuspendedMessage = Boolean(
+        source && !matched.fromPrior && source.suspendedMessage,
       );
       const enriched = {
         ...record,
-        reasons: source ? source.reasons : [],
-        ...(source?.suspendedMessage ? { suspendedMessage: true } : {}),
+        reasons: inheritedReasons,
+        ...(inheritedSuspendedMessage ? { suspendedMessage: true } : {}),
       };
       const klass = refusalClass(enriched);
       if (klass) {

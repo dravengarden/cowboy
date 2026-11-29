@@ -122,15 +122,9 @@ fn build(arguments: &[std::ffi::OsString]) -> Result<()> {
     let output = PathBuf::from(&arguments[1]);
     let manifest: PluginManifest = read_json(&root.join("plugin.json"))?;
     let payload = read_payload(&root, &manifest)?;
-    if let PluginPayload::AgentProvider(provider) = &payload {
-        ensure!(
-            provider.manifest.runtime.isolation
-                != Some(cowboy_provider_sdk::RuntimeIsolationPolicy::AccountSandboxV1),
-            "account_sandbox_v1 isolation is retired and cannot be packaged for new Provider releases"
-        );
-    }
     let component_release = manifest.component_release.clone();
     let package = PluginPackage::new(manifest, component_release, payload)?;
+    reject_retired_authoring_policies(&package)?;
     let bytes = package.canonical_bytes()?;
     let digest = PluginPackage::artifact_digest(&bytes);
     let supported_platforms = supported_platforms(&package);
@@ -230,6 +224,7 @@ fn set_artifact_url(arguments: &[std::ffi::OsString]) -> Result<()> {
     );
     let bytes = std::fs::read(&artifact)?;
     let package = PluginPackage::from_bytes(&bytes)?;
+    reject_retired_authoring_policies(&package)?;
     let mut release: PluginRelease = read_json(&release_path)?;
     ensure!(
         release.signature.is_empty(),
@@ -255,6 +250,7 @@ fn bind_host(arguments: &[std::ffi::OsString]) -> Result<()> {
     let host_bundle = PathBuf::from(&arguments[2]);
     let bytes = std::fs::read(&artifact)?;
     let package = PluginPackage::from_bytes(&bytes)?;
+    reject_retired_authoring_policies(&package)?;
     let mut release: PluginRelease = read_json(&release_path)?;
     ensure!(
         release.signature.is_empty(),
@@ -284,6 +280,7 @@ fn bind_runtime(arguments: &[std::ffi::OsString]) -> Result<()> {
     let release_path = PathBuf::from(&arguments[1]);
     let bytes = std::fs::read(&artifact)?;
     let package = PluginPackage::from_bytes(&bytes)?;
+    reject_retired_authoring_policies(&package)?;
     let mut release: PluginRelease = read_json(&release_path)?;
     ensure!(
         release.signature.is_empty(),
@@ -305,6 +302,7 @@ fn sign(arguments: &[std::ffi::OsString]) -> Result<()> {
     let artifact = PathBuf::from(&arguments[0]);
     let release_path = PathBuf::from(&arguments[1]);
     let bytes = std::fs::read(&artifact)?;
+    reject_retired_authoring_policies(&PluginPackage::from_bytes(&bytes)?)?;
     let mut release: PluginRelease = read_json(&release_path)?;
     "pending-signature".clone_into(&mut release.signature);
     let package = release.validate_bytes(&bytes)?;
@@ -331,6 +329,17 @@ fn verify(arguments: &[std::ffi::OsString]) -> Result<()> {
         "{}\t{}\tverified",
         release.plugin_id, release.artifact_digest
     );
+    Ok(())
+}
+
+fn reject_retired_authoring_policies(package: &PluginPackage) -> Result<()> {
+    if let PluginPayload::AgentProvider(provider) = &package.payload {
+        ensure!(
+            provider.manifest.runtime.isolation
+                != Some(cowboy_provider_sdk::RuntimeIsolationPolicy::AccountSandboxV1),
+            "account_sandbox_v1 isolation is retired and cannot be packaged or signed for new Provider releases"
+        );
+    }
     Ok(())
 }
 
@@ -836,5 +845,76 @@ mod tests {
             .is_err()
         );
         assert!(!output.path().join("wrong.cowboy-plugin").exists());
+    }
+
+    #[test]
+    fn phase4a_reject_retired_authoring_policies_blocks_account_sandbox_in_sign() {
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap();
+        let mut raw: serde_json::Value =
+            read_json(&repo_root.join("plugins/antigravity/provider.json")).unwrap();
+        raw["runtime"]["isolation"] = serde_json::json!("account_sandbox_v1");
+        let source: StandardProviderSource = serde_json::from_value(raw).expect("source parses");
+        let provider = build_package(source.compile().expect("compiles"))
+            .expect("historical account_sandbox_v1 package still builds for decode compat");
+        let plugin_manifest: PluginManifest =
+            read_json(&repo_root.join("plugins/antigravity/plugin.json")).unwrap();
+        let package = PluginPackage::new(
+            plugin_manifest.clone(),
+            plugin_manifest.component_release,
+            PluginPayload::AgentProvider(Box::new(provider)),
+        )
+        .expect("package constructs for historical inspection");
+        let err = reject_retired_authoring_policies(&package)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("account_sandbox_v1"), "{err}");
+
+        // End-to-end `sign()` also refuses a staged artifact with retired isolation.
+        let tmp = tempfile::tempdir().unwrap();
+        let artifact = tmp.path().join("legacy.cowboy-plugin");
+        let release_path = tmp.path().join("legacy.release.json");
+        let bytes = package.canonical_bytes().unwrap();
+        std::fs::write(&artifact, &bytes).unwrap();
+        let digest = format!("sha256:{:x}", Sha256::digest(&bytes));
+        let provider_pkg = package.agent_provider().unwrap();
+        let mut unsigned = PluginRelease {
+            release_schema: package.minimum_release_schema(),
+            plugin_id: package.manifest.id.clone(),
+            plugin_version: package.manifest.version.clone(),
+            plugin_kind: package.manifest.kind,
+            package_digest: digest,
+            artifact_digest: String::new(),
+            artifact_url: "https://example.invalid/legacy.cowboy-plugin".to_owned(),
+            publisher: package.manifest.publisher.clone(),
+            contract_fingerprint: package.contract_fingerprint.clone(),
+            component_release: package.component_release.clone(),
+            host_bundle_digest: None,
+            signature: String::new(),
+            supported_platforms: provider_pkg
+                .manifest
+                .runtime
+                .platforms
+                .iter()
+                .map(|p| PlatformTarget {
+                    os: p.os.clone(),
+                    architecture: p.architecture.clone(),
+                })
+                .collect(),
+            runtime_artifacts: Vec::new(),
+        };
+        unsigned.artifact_digest = unsigned.computed_artifact_digest().unwrap();
+        write_json_atomic(&release_path, &unsigned).unwrap();
+        let sign_err = sign(&[
+            artifact.into_os_string(),
+            release_path.into_os_string(),
+            tmp.path().join("unused.key").into_os_string(),
+        ])
+        .unwrap_err()
+        .to_string();
+        assert!(sign_err.contains("account_sandbox_v1"), "{sign_err}");
     }
 }

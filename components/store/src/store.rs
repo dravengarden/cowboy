@@ -5794,6 +5794,27 @@ impl PostgresStorage {
         }
         let mut value = value.clone();
         strip_nul(&mut value);
+        if key.starts_with(crate::model::settings_keys::SESSION_FORK_PREFIX) {
+            let mut tx = self.pool.begin().await?;
+            native_conversation_purges::writers::guard_or_rearm_fork_setting_pg(
+                &mut tx,
+                key,
+                &value,
+                Utc::now().timestamp_millis(),
+            )
+            .await?;
+            sqlx::query(
+                "INSERT INTO settings(key, value, updated_at) VALUES ($1, $2, now()) \
+                 ON CONFLICT (key) DO UPDATE SET value = $2, updated_at = now()",
+            )
+            .bind(key)
+            .bind(&value)
+            .execute(&mut *tx)
+            .await
+            .with_context(|| format!("UPSERT Hub setting {key}"))?;
+            tx.commit().await?;
+            return Ok(());
+        }
         sqlx::query(
             "INSERT INTO settings(key, value, updated_at) VALUES ($1, $2, now()) \
              ON CONFLICT (key) DO UPDATE SET value = $2, updated_at = now()",
@@ -5817,12 +5838,40 @@ impl PostgresStorage {
                 key.to_owned(),
             )));
         }
+        if key.starts_with(crate::model::settings_keys::SESSION_FORK_PREFIX) {
+            let mut tx = self.pool.begin().await?;
+            native_conversation_purges::writers::guard_or_rearm_fork_setting_pg(
+                &mut tx,
+                key,
+                value,
+                Utc::now().timestamp_millis(),
+            )
+            .await?;
+            let result = sqlx::query(
+                "INSERT INTO settings(key, value, updated_at) \
+                 SELECT $1, $2, now() WHERE $3::jsonb IS NULL OR EXISTS (SELECT 1 FROM settings WHERE key = $1) \
+                 ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at \
+                 WHERE settings.value = $3",
+            )
+            .bind(key)
+            .bind(value)
+            .bind(expected)
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            return Ok(result.rows_affected() == 1);
+        }
         let result = sqlx::query(
             "INSERT INTO settings(key, value, updated_at) \
              SELECT $1, $2, now() WHERE $3::jsonb IS NULL OR EXISTS (SELECT 1 FROM settings WHERE key = $1) \
              ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at \
              WHERE settings.value = $3",
-        ).bind(key).bind(value).bind(expected).execute(&self.pool).await?;
+        )
+        .bind(key)
+        .bind(value)
+        .bind(expected)
+        .execute(&self.pool)
+        .await?;
         Ok(result.rows_affected() == 1)
     }
 
@@ -5853,12 +5902,22 @@ impl PostgresStorage {
         session_id: &str,
         agent_session_id: Option<&str>,
     ) -> Result<()> {
+        let now_ms = Utc::now().timestamp_millis();
+        let mut tx = self.pool.begin().await?;
+        native_conversation_purges::writers::track_agent_session_id_change_pg(
+            &mut tx,
+            session_id,
+            agent_session_id,
+            now_ms,
+        )
+        .await?;
         sqlx::query("UPDATE sessions SET agent_session_id = $1, updated_at = now() WHERE id = $2")
             .bind(agent_session_id)
             .bind(session_id)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await
             .with_context(|| format!("UPDATE session agent_session_id {session_id}"))?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -5971,7 +6030,11 @@ impl PostgresStorage {
         anchors: &[crate::transcript_anchors::AnchorWrite],
         occurrences: &[crate::task_notifications::Occurrence],
     ) -> Result<()> {
+        let batch_children =
+            native_conversation_purges::writers::extract_batch_child_uuids(events, anchors);
         let mut tx = self.pool.begin().await.context("begin event batch")?;
+        native_conversation_purges::writers::guard_session_child_uuids_pg(&mut tx, &batch_children)
+            .await?;
         for env in events {
             let mut payload =
                 crate::persistence::persisted_event_payload(env).context("serialize event")?;
@@ -6312,11 +6375,8 @@ impl PostgresStorage {
     /// # Errors
     /// If the UPDATE fails.
     pub async fn delete_session(&self, session_id: &str) -> Result<()> {
-        let now_ms = Utc::now().timestamp_millis();
         let mut tx = self.pool.begin().await?;
         session_lineage::seal_lineage_on_delete_pg(&mut tx, session_id).await?;
-        native_conversation_purges::enqueue_for_deleted_session_pg(&mut tx, session_id, now_ms)
-            .await?;
         sqlx::query("UPDATE sessions SET deleted_at = now() WHERE id = $1 AND deleted_at IS NULL")
             .bind(session_id)
             .execute(&mut *tx)

@@ -126,7 +126,11 @@ impl Broker {
     /// never queues `WorkerCommand::Stop` into `pending_commands` (so a later
     /// `Admit` cannot flush a stale stop onto a replacement worker) and never
     /// installs a session-cancellation marker in `cancelled_sessions`.
-    async fn stop_account_worker_incumbent(&self, session_id: &str) -> Result<()> {
+    async fn stop_account_worker_incumbent(
+        &self,
+        session_id: &str,
+        provider_id: &str,
+    ) -> Result<()> {
         if let Some(worker) = self.workers.lock().get(session_id) {
             let _ = worker.tx.send(Frame::WorkerCommand {
                 session_id: session_id.to_owned(),
@@ -195,10 +199,12 @@ impl Broker {
             .with_context(|| {
                 format!("durable worker containment stop unconfirmed for {session_id}")
             })?;
-        anyhow::ensure!(
-            self.confirm_account_unit_gone(session_id).await,
-            "legacy account sandbox unit stop unconfirmed for {session_id}"
-        );
+        if crate::provider_account::named_only(provider_id) {
+            anyhow::ensure!(
+                self.confirm_account_unit_gone(session_id).await,
+                "legacy account sandbox unit stop unconfirmed for {session_id}"
+            );
+        }
         anyhow::ensure!(
             !self.direct_worker_trees.lock().contains(session_id),
             "direct worker subtree exit remains unconfirmed for {session_id}"
@@ -304,7 +310,10 @@ impl Broker {
             // its durable receipt or boot journal is corrupt (R3-M4), while
             // withholding confirmation via `failures`.
             if !has_local && !has_unit && !durable_unconfirmed {
-                if !journal_error && !self.confirm_account_unit_gone(&session_id).await {
+                if !journal_error
+                    && crate::provider_account::named_only(provider_id)
+                    && !self.confirm_account_unit_gone(&session_id).await
+                {
                     failures.push(format!(
                         "legacy account sandbox unit stop unconfirmed for {session_id}"
                     ));
@@ -312,19 +321,25 @@ impl Broker {
                 continue;
             }
             self.awaiting_reconnect.lock().remove(&session_id);
-            match self.stop_account_worker_incumbent(&session_id).await {
+            match self
+                .stop_account_worker_incumbent(&session_id, provider_id)
+                .await
+            {
                 Ok(()) if !journal_error => stopped.push(session_id),
                 Ok(()) => {}
                 Err(error) => failures.push(format!("{session_id}: {error:#}")),
             }
         }
-        let store = Arc::clone(&self.args.provider_store);
-        let acct = account_id.clone();
-        match tokio::task::spawn_blocking(move || store.confirm_account_cga_units_gone(&acct)).await
-        {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => failures.push(format!("legacy account units: {error:#}")),
-            Err(error) => failures.push(format!("legacy account unit check failed: {error}")),
+        if crate::provider_account::named_only(provider_id) {
+            let store = Arc::clone(&self.args.provider_store);
+            let acct = account_id.clone();
+            match tokio::task::spawn_blocking(move || store.confirm_account_cga_units_gone(&acct))
+                .await
+            {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => failures.push(format!("legacy account units: {error:#}")),
+                Err(error) => failures.push(format!("legacy account unit check failed: {error}")),
+            }
         }
         anyhow::ensure!(
             failures.is_empty(),
@@ -382,22 +397,28 @@ impl Broker {
                     "account session {session_id} worker exit is unconfirmed"
                 );
             }
-            anyhow::ensure!(
-                self.confirm_account_unit_gone(&session_id).await,
-                "legacy account sandbox unit remains for {session_id}"
-            );
+            if crate::provider_account::named_only(provider_id) {
+                anyhow::ensure!(
+                    self.confirm_account_unit_gone(&session_id).await,
+                    "legacy account sandbox unit remains for {session_id}"
+                );
+            }
         }
-        let store = Arc::clone(&self.args.provider_store);
-        let acct = account_id.clone();
-        tokio::task::spawn_blocking(move || store.confirm_account_cga_units_gone(&acct))
-            .await
-            .map_err(anyhow::Error::from)??;
+        if crate::provider_account::named_only(provider_id) {
+            let store = Arc::clone(&self.args.provider_store);
+            let acct = account_id.clone();
+            tokio::task::spawn_blocking(move || store.confirm_account_cga_units_gone(&acct))
+                .await
+                .map_err(anyhow::Error::from)??;
+        }
         Ok(())
     }
 
-    /// Verify that the deleted `source_session_id` has no live/unexited writer
-    /// and no other live or launching session of `(provider_id, account_id)`
-    /// holds `native_conversation_id`.
+    /// Verify that EVERY potentially relevant writer for `(provider_id, account_id)`
+    /// — including `source_session_id`, live/launching/reconnecting broker
+    /// sessions, and every durable `account_worker_exit` journal entry surviving
+    /// a broker restart — has confirmed tree exit before purging a conversation
+    /// in the account's shared `native/home`.
     pub(super) async fn native_conversation_writer_quiesced(
         &self,
         provider_id: &str,
@@ -405,71 +426,78 @@ impl Broker {
         source_session_id: &str,
         native_conversation_id: &str,
     ) -> Result<bool> {
-        let gate = self.session_lifecycle_gate(source_session_id);
-        let _guard = gate.lock().await;
-        if self.launching.lock().contains(source_session_id)
-            || self.workers.lock().contains_key(source_session_id)
-            || self
-                .direct_worker_pids
-                .lock()
-                .contains_key(source_session_id)
-            || self.direct_worker_trees.lock().contains(source_session_id)
-            || self.sessions.lock().contains_key(source_session_id)
-            || self.awaiting_reconnect.lock().contains(source_session_id)
-        {
-            return Ok(false);
-        }
-        if self.args.spawn_mode == SpawnMode::SystemdUser {
-            let unit = format!(
-                "{}.service",
-                worker_unit_name(&self.args.socket, source_session_id)
+        let (mut candidates, scan_errors) =
+            self.account_session_candidates(provider_id, account_id);
+        if !scan_errors.is_empty() {
+            anyhow::bail!(
+                "account worker exit journals unreadable: {}",
+                scan_errors.join("; ")
             );
-            if !systemd_exit::unit_inactive(&unit)
-                .await
-                .with_context(|| format!("checking worker unit state for {source_session_id}"))?
+        }
+        candidates.insert(source_session_id.to_owned());
+        for sid in candidates {
+            let gate = self.session_lifecycle_gate(&sid);
+            let _guard = gate.lock().await;
+            if self.launching.lock().contains(&sid)
+                || self.workers.lock().contains_key(&sid)
+                || self.direct_worker_pids.lock().contains_key(&sid)
+                || self.direct_worker_trees.lock().contains(&sid)
+                || self.sessions.lock().contains_key(&sid)
+                || self.awaiting_reconnect.lock().contains(&sid)
+            {
+                return Ok(false);
+            }
+            if self.args.spawn_mode == SpawnMode::SystemdUser {
+                let unit = format!("{}.service", worker_unit_name(&self.args.socket, &sid));
+                if !systemd_exit::unit_inactive(&unit)
+                    .await
+                    .with_context(|| format!("checking worker unit state for {sid}"))?
+                {
+                    return Ok(false);
+                }
+            }
+            self.args
+                .provider_store
+                .reconcile_account_worker_boot(&sid)?;
+            if let Some(receipt) = self.args.provider_store.account_worker_exit(&sid)?
+                && !receipt.tree_exited
+            {
+                return Ok(false);
+            }
+            if crate::provider_account::named_only(provider_id)
+                && !self.confirm_account_unit_gone(&sid).await
             {
                 return Ok(false);
             }
         }
-        self.args
-            .provider_store
-            .reconcile_account_worker_boot(source_session_id)?;
-        if let Some(receipt) = self
-            .args
-            .provider_store
-            .account_worker_exit(source_session_id)?
-            && !receipt.tree_exited
+        // Final check across broker maps for any un-scoped worker holding the UUID
+        // or newly declared session on this account.
         {
-            return Ok(false);
-        }
-        if !self.confirm_account_unit_gone(source_session_id).await {
-            return Ok(false);
-        }
-        // Check no live, reconnecting, or launching session on this account
-        // references `native_conversation_id` (or is mid-launch before reporting).
-        let launching = self.launching.lock().clone();
-        let sessions = self.sessions.lock();
-        for (sid, launch) in sessions.iter() {
-            if launch.provider == provider_id
-                && &launch.provider_account_id == account_id
-                && (launching.contains(sid)
-                    || launch.agent_session_id.as_deref() == Some(native_conversation_id)
-                    || launch
-                        .native_fork
-                        .as_ref()
-                        .is_some_and(|fork| fork.agent_session_id == native_conversation_id))
-            {
+            let sessions = self.sessions.lock();
+            if sessions.values().any(|launch| {
+                launch.provider == provider_id && &launch.provider_account_id == account_id
+            }) {
                 return Ok(false);
             }
         }
-        drop(sessions);
-        let workers = self.workers.lock();
-        for (sid, peer) in workers.iter() {
-            if peer.snapshot.agent_session_id.as_deref() == Some(native_conversation_id)
-                && sid != source_session_id
-            {
-                return Ok(false);
+        {
+            let workers = self.workers.lock();
+            for peer in workers.values() {
+                if peer.snapshot.agent_session_id.as_deref() == Some(native_conversation_id)
+                    || peer.snapshot.launch.as_ref().is_some_and(|launch| {
+                        launch.provider == provider_id && &launch.provider_account_id == account_id
+                    })
+                {
+                    return Ok(false);
+                }
             }
+        }
+        if crate::provider_account::named_only(provider_id) {
+            let store = Arc::clone(&self.args.provider_store);
+            let acct = account_id.clone();
+            tokio::task::spawn_blocking(move || store.confirm_account_cga_units_gone(&acct))
+                .await
+                .map_err(anyhow::Error::from)??;
         }
         Ok(true)
     }
@@ -1384,5 +1412,122 @@ mod account_fence_tests {
                 .await
                 .unwrap()
         );
+    }
+
+    #[tokio::test]
+    async fn native_conversation_writer_quiesced_blocks_unconfirmed_other_session_after_restart_and_purge_guard_blocks_admission()
+     {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Arc::new(MachinePluginStore::new_for_account_fence_test(dir.path()));
+        let broker = Arc::new(Broker::new(MachineBrokerArgs {
+            socket: dir.path().join("broker.sock"),
+            worker_command: PathBuf::from("false"),
+            desired_generation: String::new(),
+            spawn_mode: SpawnMode::Direct,
+            worker_environment: BTreeMap::new(),
+            provider_store: Arc::clone(&store),
+            worktree_root: dir.path().join("worktrees").into(),
+            worker_ready_timeout: Duration::from_secs(1),
+            call_context_root: None,
+            memory_relay: None,
+        }));
+        let view = DurableStateView::default();
+        view.attach(&broker);
+        let account: crate::provider_account::ProviderAccountId =
+            uuid::Uuid::new_v4().to_string().try_into().unwrap();
+        let conv_id = uuid::Uuid::new_v4().to_string();
+
+        // H6: Broker maps are empty (simulating restart), source session exited,
+        // but a second account session has an unconfirmed durable worker-exit journal.
+        let src_launch = store.begin_account_worker("sess-source", &account).unwrap();
+        store
+            .record_account_worker_exit("sess-source", &account, src_launch)
+            .unwrap();
+        let other_launch = store.begin_account_worker("sess-other", &account).unwrap();
+        assert!(
+            !view
+                .native_conversation_writer_quiesced(
+                    "antigravity",
+                    &account,
+                    "sess-source",
+                    &conv_id
+                )
+                .await
+                .unwrap(),
+            "surviving second worker without durable exit proof must block purge"
+        );
+        // Once the second worker records durable exit, quiescence succeeds.
+        store
+            .record_account_worker_exit("sess-other", &account, other_launch)
+            .unwrap();
+        assert!(
+            view.native_conversation_writer_quiesced(
+                "antigravity",
+                &account,
+                "sess-source",
+                &conv_id
+            )
+            .await
+            .unwrap()
+        );
+
+        // H5: While NativePurgeGuard is held, broker refuses both ensure/adopt and worker reconnect.
+        let guard = store.acquire_native_purge_guard(&account);
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let launch = StartSession {
+            session_id: "sess-adopt".to_owned(),
+            provider: "antigravity".to_owned(),
+            provider_version: String::new(),
+            provider_generation_digest: String::new(),
+            provider_account_id: account.clone(),
+            provider_auth_generation: None,
+            provider_behavior: None,
+            cwd: "/tmp".to_owned(),
+            agent_session_id: Some(conv_id.clone()),
+            system: false,
+            context_window: None,
+            auto_compact_token_limit: None,
+            cache_protection: None,
+            generation: String::new(),
+            fallback_for: None,
+            adopt_only: true,
+            execution_binding: None,
+            extensions: None,
+            mcp_plan: None,
+            native_fork: None,
+        };
+        broker.ensure_session(launch).await;
+        assert!(
+            !broker.sessions.lock().contains_key("sess-adopt"),
+            "adopt_only session must not be declared during active native purge"
+        );
+        // Reconnect for a session known in durable exit journal must also fail while guard is held.
+        // Drop guard first to open a new worker launch, then re-acquire guard and reject reconnect.
+        drop(guard);
+        let reconnect_launch = store
+            .begin_account_worker("sess-reconnect", &account)
+            .unwrap();
+        let guard2 = store.acquire_native_purge_guard(&account);
+        let reg_err = broker
+            .register_worker(WorkerRegistration {
+                session_id: "sess-reconnect".to_owned(),
+                epoch: "e1".to_owned(),
+                generation: "g1".to_owned(),
+                executable: None,
+                fallback_for: None,
+                connection_id: 1,
+                tx,
+            })
+            .unwrap_err();
+        assert!(
+            reg_err
+                .to_string()
+                .contains("native conversation purge is in progress"),
+            "unexpected reconnect error: {reg_err:#}"
+        );
+        drop(guard2);
+        store
+            .record_account_worker_exit("sess-reconnect", &account, reconnect_launch)
+            .unwrap();
     }
 }

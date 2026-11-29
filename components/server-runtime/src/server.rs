@@ -385,7 +385,10 @@ pub async fn run_purge_sweeper(store: Store) {
         tick.tick().await;
         match store.purge_deleted(PURGE_RETENTION_DAYS).await {
             Ok(0) => {}
-            Ok(n) => tracing::info!(purged = n, "swept soft-deleted sessions past retention"),
+            Ok(n) => {
+                tracing::info!(purged = n, "swept soft-deleted sessions past retention");
+                native_conversation_gc::nudge();
+            }
             Err(e) => tracing::warn!(error = %e, "purge sweep failed"),
         }
         match store.reclaim_free_pages().await {

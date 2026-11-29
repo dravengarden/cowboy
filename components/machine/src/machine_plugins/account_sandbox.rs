@@ -31,6 +31,29 @@ pub(super) type AccountFenceGates = std::sync::Arc<
     parking_lot::Mutex<BTreeMap<ProviderAccountId, std::sync::Weak<tokio::sync::Mutex<()>>>>,
 >;
 
+pub(super) type ActiveNativePurges =
+    std::sync::Arc<parking_lot::Mutex<BTreeMap<ProviderAccountId, usize>>>;
+
+/// RAII guard marking a native conversation purge active for `account_id`.
+/// While held, worker admission, adoption, reconnect, launch reservation,
+/// native auth, and native usage probes refuse to start on this account.
+pub struct NativePurgeGuard {
+    account_id: ProviderAccountId,
+    active: ActiveNativePurges,
+}
+
+impl Drop for NativePurgeGuard {
+    fn drop(&mut self) {
+        let mut active = self.active.lock();
+        if let Some(count) = active.get_mut(&self.account_id) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                active.remove(&self.account_id);
+            }
+        }
+    }
+}
+
 /// Host paths and test seams for verifying legacy `account-sandbox` absence
 /// and importing pre-retirement dispositions.
 #[derive(Clone)]
@@ -293,6 +316,49 @@ impl MachinePluginStore {
         gate.lock_owned().await
     }
 
+    /// Activate the per-account native purge guard under `auth_candidates` so
+    /// any in-flight launch reservation that already passed fence checks has
+    /// committed its unexited worker journal before purge revalidation begins.
+    pub fn acquire_native_purge_guard(&self, account: &ProviderAccountId) -> NativePurgeGuard {
+        let _launch_guard = self.auth_candidates.lock();
+        let mut active = self.active_native_purges.lock();
+        *active.entry(account.clone()).or_insert(0) += 1;
+        drop(active);
+        NativePurgeGuard {
+            account_id: account.clone(),
+            active: std::sync::Arc::clone(&self.active_native_purges),
+        }
+    }
+
+    /// Refuse worker admission, adoption, reconnect, or launch while a native
+    /// conversation purge holds the purge guard for `account`.
+    pub fn ensure_no_native_purge_active(&self, account: &ProviderAccountId) -> Result<()> {
+        if account.is_default() {
+            return Ok(());
+        }
+        let active = self.active_native_purges.lock();
+        ensure!(
+            active.get(account).copied().unwrap_or(0) == 0,
+            "native conversation purge is in progress for account {}",
+            account.as_str()
+        );
+        Ok(())
+    }
+
+    pub(in crate::machine_plugins) fn ensure_native_purge_active(
+        &self,
+        account: &ProviderAccountId,
+    ) -> Result<()> {
+        ensure!(!account.is_default(), "named account required");
+        let active = self.active_native_purges.lock();
+        ensure!(
+            active.get(account).copied().unwrap_or(0) > 0,
+            "native conversation purge guard must be held for account {}",
+            account.as_str()
+        );
+        Ok(())
+    }
+
     #[cfg(test)]
     pub(crate) fn new_for_account_fence_test(root: &Path) -> Self {
         let legacy_root = root.join("legacy-sandbox");
@@ -511,6 +577,7 @@ impl MachinePluginStore {
             return Ok(());
         }
         validate_plugin_id(provider_id)?;
+        self.ensure_no_native_purge_active(account_id)?;
         let record = match self.read_account_control(account_id, provider_id)? {
             Some(record) => Some(record),
             None if crate::provider_account::named_only(provider_id) => {

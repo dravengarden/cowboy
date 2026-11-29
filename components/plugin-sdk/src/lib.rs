@@ -1021,17 +1021,7 @@ impl PluginPackage {
         ) && usage.collector.is_named_native()
             && let Some(command) = usage.named_native_command.as_deref()
         {
-            for platform in &provider.manifest.runtime.platforms {
-                ensure!(
-                    platform
-                        .private_components
-                        .iter()
-                        .any(|component| component.command == command),
-                    "named-native usage command `{command}` is absent from platform {:?}-{:?} private_components",
-                    platform.os,
-                    platform.architecture
-                );
-            }
+            host_usage::validate_named_native_provider(provider, command)?;
         }
         Ok(())
     }

@@ -331,6 +331,7 @@ pub struct MachinePluginStore {
     browser_drain: machine_browser::DrainSlot,
     service_id: std::sync::Arc<std::sync::OnceLock<String>>,
     account_fence_gates: account_sandbox::AccountFenceGates,
+    active_native_purges: account_sandbox::ActiveNativePurges,
     legacy_sandbox: std::sync::Arc<account_sandbox::LegacySandboxEnv>,
     #[cfg(test)]
     runtime_verifications: std::sync::Arc<AtomicU64>,
@@ -408,6 +409,7 @@ impl MachinePluginStore {
             worker_command: std::sync::Arc::default(),
             service_id: std::sync::Arc::default(),
             account_fence_gates: std::sync::Arc::default(),
+            active_native_purges: std::sync::Arc::default(),
             legacy_sandbox: std::sync::Arc::new(account_sandbox::LegacySandboxEnv::default()),
             #[cfg(test)]
             runtime_verifications: std::sync::Arc::new(AtomicU64::new(0)),

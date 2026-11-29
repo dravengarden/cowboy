@@ -1,0 +1,732 @@
+//! Transactional reference checking, `'purging'` claim admission, and state
+//! transitions for `native_conversation_purges` on PostgreSQL and SQLite.
+
+use anyhow::{Context as _, Result};
+use sqlx::{Postgres, Sqlite, Transaction};
+
+use super::{
+    DEFERRED_RECHECK_MS, NativeConversationPurgeClaim, NativeConversationReferenceState,
+    PurgeTuple, fork_destination_id, fork_setting_references_native_id, fork_source_session_id,
+    tuple_to_record, uuid_advisory_lock_key,
+};
+use crate::store::{PostgresStorage, SqliteStorage, StorageBackend, Store};
+use crate::transcript_anchors::{BACKFILL_SENTINEL, SUBAGENT_PREFIX, SUBAGENT_UPDATE};
+
+fn deferred_detail(state: NativeConversationReferenceState) -> &'static str {
+    match state {
+        NativeConversationReferenceState::RetainedByLiveSession => {
+            "referenced by surviving session, subagent, or staging/pending fork"
+        }
+        NativeConversationReferenceState::ActiveManagedCall => {
+            "source session still pinned by active managed call"
+        }
+        NativeConversationReferenceState::PinnedByUninstall => {
+            "machine provider still pinned by unfinished plugin uninstall"
+        }
+        NativeConversationReferenceState::Unreferenced => "",
+    }
+}
+
+fn scope_matches(
+    found: Option<(String, String, String)>,
+    machine_id: &str,
+    provider_id: &str,
+    account_id: &str,
+) -> Option<bool> {
+    found.map(|(m, p, a)| m == machine_id && p == provider_id && a == account_id)
+}
+
+async fn fork_scope_retains_pg(
+    tx: &mut Transaction<'_, Postgres>,
+    key: &str,
+    value: &serde_json::Value,
+    machine_id: &str,
+    provider_id: &str,
+    account_id: &str,
+) -> Result<bool> {
+    let dest_scope: Option<(String, String, String)> = match fork_destination_id(key) {
+        Some(dest_id) => sqlx::query_as(
+            "SELECT machine_id, provider, provider_account_id FROM sessions WHERE id = $1",
+        )
+        .bind(dest_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .context("resolve PG fork destination scope")?,
+        None => None,
+    };
+    let source_scope: Option<(String, String, String)> = match fork_source_session_id(value) {
+        Some(source_id) => sqlx::query_as(
+            "SELECT machine_id, provider, provider_account_id FROM sessions WHERE id = $1",
+        )
+        .bind(source_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .context("resolve PG fork source scope")?,
+        None => None,
+    };
+    let dest_match = scope_matches(dest_scope, machine_id, provider_id, account_id);
+    let source_match = scope_matches(source_scope, machine_id, provider_id, account_id);
+    Ok(matches!(dest_match, Some(true))
+        || matches!(source_match, Some(true))
+        || (dest_match.is_none() && source_match.is_none()))
+}
+
+async fn fork_scope_retains_sqlite(
+    tx: &mut Transaction<'_, Sqlite>,
+    key: &str,
+    value: &serde_json::Value,
+    machine_id: &str,
+    provider_id: &str,
+    account_id: &str,
+) -> Result<bool> {
+    let dest_scope: Option<(String, String, String)> = match fork_destination_id(key) {
+        Some(dest_id) => sqlx::query_as(
+            "SELECT machine_id, provider, provider_account_id FROM sessions WHERE id = ?1",
+        )
+        .bind(dest_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .context("resolve SQLite fork destination scope")?,
+        None => None,
+    };
+    let source_scope: Option<(String, String, String)> = match fork_source_session_id(value) {
+        Some(source_id) => sqlx::query_as(
+            "SELECT machine_id, provider, provider_account_id FROM sessions WHERE id = ?1",
+        )
+        .bind(source_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .context("resolve SQLite fork source scope")?,
+        None => None,
+    };
+    let dest_match = scope_matches(dest_scope, machine_id, provider_id, account_id);
+    let source_match = scope_matches(source_scope, machine_id, provider_id, account_id);
+    Ok(matches!(dest_match, Some(true))
+        || matches!(source_match, Some(true))
+        || (dest_match.is_none() && source_match.is_none()))
+}
+
+pub(in crate::store) async fn check_references_pg_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    machine_id: &str,
+    provider_id: &str,
+    account_id: &str,
+    source_session_id: &str,
+    native_conversation_id: &str,
+) -> Result<NativeConversationReferenceState> {
+    let anchor_key = format!("{SUBAGENT_PREFIX}{native_conversation_id}");
+    let session_ref: bool = sqlx::query_scalar(
+        "SELECT EXISTS ( \
+           SELECT 1 FROM sessions s \
+           WHERE s.machine_id = $1 \
+             AND s.provider = $2 \
+             AND s.provider_account_id = $3 \
+             AND ( \
+               s.agent_session_id = $4 \
+               OR EXISTS (SELECT 1 FROM subagent_events se WHERE se.session_id = s.id AND se.child_id = $4) \
+               OR EXISTS (SELECT 1 FROM transcript_anchors ta WHERE ta.session_id = s.id AND ta.anchor_key = $5) \
+               OR ( \
+                 NOT EXISTS (SELECT 1 FROM transcript_anchors td WHERE td.session_id = s.id AND td.anchor_key = $6) \
+                 AND EXISTS ( \
+                   SELECT 1 FROM events e \
+                   WHERE e.session_id = s.id \
+                     AND e.payload->'update'->>'sessionUpdate' = $7 \
+                     AND e.payload->'update'->>'sessionId' = $4 \
+                 ) \
+               ) \
+             ) \
+         )",
+    )
+    .bind(machine_id)
+    .bind(provider_id)
+    .bind(account_id)
+    .bind(native_conversation_id)
+    .bind(&anchor_key)
+    .bind(BACKFILL_SENTINEL)
+    .bind(SUBAGENT_UPDATE)
+    .fetch_one(&mut **tx)
+    .await
+    .context("check PG surviving native conversation references")?;
+    if session_ref {
+        return Ok(NativeConversationReferenceState::RetainedByLiveSession);
+    }
+
+    let fork_rows: Vec<(String, serde_json::Value)> =
+        sqlx::query_as("SELECT key, value FROM settings WHERE key LIKE 'session_fork:%'")
+            .fetch_all(&mut **tx)
+            .await
+            .context("check PG staging/pending fork references")?;
+    for (key, value) in &fork_rows {
+        if fork_setting_references_native_id(value, native_conversation_id)
+            && fork_scope_retains_pg(tx, key, value, machine_id, provider_id, account_id).await?
+        {
+            return Ok(NativeConversationReferenceState::RetainedByLiveSession);
+        }
+    }
+
+    let active_call: bool = sqlx::query_scalar(
+        "SELECT EXISTS ( \
+           SELECT 1 FROM managed_agent_calls \
+           WHERE (parent_session_id = $1 OR child_session_id = $1) \
+             AND state NOT IN ('completed', 'failed', 'cancelled') \
+         )",
+    )
+    .bind(source_session_id)
+    .fetch_one(&mut **tx)
+    .await
+    .context("check PG active managed call references")?;
+    if active_call {
+        return Ok(NativeConversationReferenceState::ActiveManagedCall);
+    }
+
+    let active_uninstall: bool = sqlx::query_scalar(
+        "SELECT EXISTS ( \
+           SELECT 1 FROM plugin_uninstall_operations \
+           WHERE machine_id = $1 AND plugin_id = $2 \
+             AND phase NOT IN ('completed', 'compensated', 'aborted') \
+         )",
+    )
+    .bind(machine_id)
+    .bind(provider_id)
+    .fetch_one(&mut **tx)
+    .await
+    .context("check PG unfinished plugin uninstall operations")?;
+    if active_uninstall {
+        return Ok(NativeConversationReferenceState::PinnedByUninstall);
+    }
+    Ok(NativeConversationReferenceState::Unreferenced)
+}
+
+pub(in crate::store) async fn check_references_sqlite_tx(
+    tx: &mut Transaction<'_, Sqlite>,
+    machine_id: &str,
+    provider_id: &str,
+    account_id: &str,
+    source_session_id: &str,
+    native_conversation_id: &str,
+) -> Result<NativeConversationReferenceState> {
+    let anchor_key = format!("{SUBAGENT_PREFIX}{native_conversation_id}");
+    let session_ref: i64 = sqlx::query_scalar(
+        "SELECT EXISTS ( \
+           SELECT 1 FROM sessions s \
+           WHERE s.machine_id = ?1 \
+             AND s.provider = ?2 \
+             AND s.provider_account_id = ?3 \
+             AND ( \
+               s.agent_session_id = ?4 \
+               OR EXISTS (SELECT 1 FROM subagent_events se WHERE se.session_id = s.id AND se.child_id = ?4) \
+               OR EXISTS (SELECT 1 FROM transcript_anchors ta WHERE ta.session_id = s.id AND ta.anchor_key = ?5) \
+               OR ( \
+                 NOT EXISTS (SELECT 1 FROM transcript_anchors td WHERE td.session_id = s.id AND td.anchor_key = ?6) \
+                 AND EXISTS ( \
+                   SELECT 1 FROM events e \
+                   WHERE e.session_id = s.id \
+                     AND json_extract(e.payload, '$.update.sessionUpdate') = ?7 \
+                     AND json_extract(e.payload, '$.update.sessionId') = ?4 \
+                 ) \
+               ) \
+             ) \
+         )",
+    )
+    .bind(machine_id)
+    .bind(provider_id)
+    .bind(account_id)
+    .bind(native_conversation_id)
+    .bind(&anchor_key)
+    .bind(BACKFILL_SENTINEL)
+    .bind(SUBAGENT_UPDATE)
+    .fetch_one(&mut **tx)
+    .await
+    .context("check SQLite surviving native conversation references")?;
+    if session_ref != 0 {
+        return Ok(NativeConversationReferenceState::RetainedByLiveSession);
+    }
+
+    let fork_rows: Vec<(String, serde_json::Value)> =
+        sqlx::query_as("SELECT key, value FROM settings WHERE key LIKE 'session_fork:%'")
+            .fetch_all(&mut **tx)
+            .await
+            .context("check SQLite staging/pending fork references")?;
+    for (key, value) in &fork_rows {
+        if fork_setting_references_native_id(value, native_conversation_id)
+            && fork_scope_retains_sqlite(tx, key, value, machine_id, provider_id, account_id)
+                .await?
+        {
+            return Ok(NativeConversationReferenceState::RetainedByLiveSession);
+        }
+    }
+
+    let active_call: i64 = sqlx::query_scalar(
+        "SELECT EXISTS ( \
+           SELECT 1 FROM managed_agent_calls \
+           WHERE (parent_session_id = ?1 OR child_session_id = ?1) \
+             AND state NOT IN ('completed', 'failed', 'cancelled') \
+         )",
+    )
+    .bind(source_session_id)
+    .fetch_one(&mut **tx)
+    .await
+    .context("check SQLite active managed call references")?;
+    if active_call != 0 {
+        return Ok(NativeConversationReferenceState::ActiveManagedCall);
+    }
+
+    let active_uninstall: i64 = sqlx::query_scalar(
+        "SELECT EXISTS ( \
+           SELECT 1 FROM plugin_uninstall_operations \
+           WHERE machine_id = ?1 AND plugin_id = ?2 \
+             AND phase NOT IN ('completed', 'compensated', 'aborted') \
+         )",
+    )
+    .bind(machine_id)
+    .bind(provider_id)
+    .fetch_one(&mut **tx)
+    .await
+    .context("check SQLite unfinished plugin uninstall operations")?;
+    if active_uninstall != 0 {
+        return Ok(NativeConversationReferenceState::PinnedByUninstall);
+    }
+    Ok(NativeConversationReferenceState::Unreferenced)
+}
+
+#[allow(clippy::too_many_lines)]
+pub(super) async fn claim_pg(
+    pg: &PostgresStorage,
+    operation_id: &str,
+    now_ms: i64,
+    lease_ms: i64,
+) -> Result<NativeConversationPurgeClaim> {
+    let mut tx = pg.pool.begin().await?;
+    let row: Option<PurgeTuple> = sqlx::query_as(
+        "SELECT operation_id, machine_id, provider_id, account_id, source_session_id, \
+                native_conversation_id, state, attempts, last_detail, \
+                next_attempt_at_ms, created_at_ms, updated_at_ms \
+         FROM native_conversation_purges WHERE operation_id = $1 FOR UPDATE",
+    )
+    .bind(operation_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .with_context(|| format!("lock PG native purge {operation_id}"))?;
+    let Some(row) = row else {
+        return Ok(NativeConversationPurgeClaim::AlreadyClaimedOrSettled);
+    };
+    let mut record = tuple_to_record(row);
+    if record.state == "completed" || record.next_attempt_at_ms > now_ms {
+        return Ok(NativeConversationPurgeClaim::AlreadyClaimedOrSettled);
+    }
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(uuid_advisory_lock_key(&record.native_conversation_id))
+        .execute(&mut *tx)
+        .await
+        .context("acquire PG native purge advisory lock")?;
+
+    let lease_until = now_ms.saturating_add(lease_ms);
+    if record.state == "purging" {
+        sqlx::query(
+            "UPDATE native_conversation_purges \
+             SET next_attempt_at_ms = $2, updated_at_ms = $3 \
+             WHERE operation_id = $1 AND state = 'purging'",
+        )
+        .bind(operation_id)
+        .bind(lease_until)
+        .bind(now_ms)
+        .execute(&mut *tx)
+        .await
+        .context("extend PG native purge claim lease")?;
+        tx.commit().await?;
+        record.next_attempt_at_ms = lease_until;
+        record.updated_at_ms = now_ms;
+        return Ok(NativeConversationPurgeClaim::Claimed(record));
+    }
+
+    let other_purging: bool = sqlx::query_scalar(
+        "SELECT EXISTS ( \
+           SELECT 1 FROM native_conversation_purges \
+           WHERE machine_id = $1 AND provider_id = $2 AND account_id = $3 \
+             AND native_conversation_id = $4 AND state = 'purging' AND operation_id <> $5 \
+         )",
+    )
+    .bind(&record.machine_id)
+    .bind(&record.provider_id)
+    .bind(&record.account_id)
+    .bind(&record.native_conversation_id)
+    .bind(operation_id)
+    .fetch_one(&mut *tx)
+    .await
+    .context("check PG concurrent purging claim")?;
+    if other_purging {
+        return Ok(NativeConversationPurgeClaim::AlreadyClaimedOrSettled);
+    }
+
+    let ref_state = check_references_pg_tx(
+        &mut tx,
+        &record.machine_id,
+        &record.provider_id,
+        &record.account_id,
+        &record.source_session_id,
+        &record.native_conversation_id,
+    )
+    .await?;
+    if ref_state != NativeConversationReferenceState::Unreferenced {
+        let detail = deferred_detail(ref_state);
+        let next = now_ms.saturating_add(DEFERRED_RECHECK_MS);
+        sqlx::query(
+            "UPDATE native_conversation_purges \
+             SET state = 'deferred', next_attempt_at_ms = $2, last_detail = $3, updated_at_ms = $4 \
+             WHERE operation_id = $1 AND state IN ('pending', 'deferred')",
+        )
+        .bind(operation_id)
+        .bind(next)
+        .bind(detail)
+        .bind(now_ms)
+        .execute(&mut *tx)
+        .await
+        .context("defer PG native purge")?;
+        tx.commit().await?;
+        return Ok(NativeConversationPurgeClaim::Deferred {
+            state: ref_state,
+            detail: detail.to_owned(),
+        });
+    }
+
+    sqlx::query(
+        "UPDATE native_conversation_purges \
+         SET state = 'purging', next_attempt_at_ms = $2, updated_at_ms = $3 \
+         WHERE operation_id = $1 AND state IN ('pending', 'deferred')",
+    )
+    .bind(operation_id)
+    .bind(lease_until)
+    .bind(now_ms)
+    .execute(&mut *tx)
+    .await
+    .context("claim PG native purge")?;
+    tx.commit().await?;
+    "purging".clone_into(&mut record.state);
+    record.next_attempt_at_ms = lease_until;
+    record.updated_at_ms = now_ms;
+    Ok(NativeConversationPurgeClaim::Claimed(record))
+}
+
+#[allow(clippy::too_many_lines)]
+pub(super) async fn claim_sqlite(
+    db: &SqliteStorage,
+    operation_id: &str,
+    now_ms: i64,
+    lease_ms: i64,
+) -> Result<NativeConversationPurgeClaim> {
+    let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await?;
+    let row: Option<PurgeTuple> = sqlx::query_as(
+        "SELECT operation_id, machine_id, provider_id, account_id, source_session_id, \
+                native_conversation_id, state, attempts, last_detail, \
+                next_attempt_at_ms, created_at_ms, updated_at_ms \
+         FROM native_conversation_purges WHERE operation_id = ?1",
+    )
+    .bind(operation_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .with_context(|| format!("read SQLite native purge {operation_id}"))?;
+    let Some(row) = row else {
+        return Ok(NativeConversationPurgeClaim::AlreadyClaimedOrSettled);
+    };
+    let mut record = tuple_to_record(row);
+    if record.state == "completed" || record.next_attempt_at_ms > now_ms {
+        return Ok(NativeConversationPurgeClaim::AlreadyClaimedOrSettled);
+    }
+
+    let lease_until = now_ms.saturating_add(lease_ms);
+    if record.state == "purging" {
+        sqlx::query(
+            "UPDATE native_conversation_purges \
+             SET next_attempt_at_ms = ?2, updated_at_ms = ?3 \
+             WHERE operation_id = ?1 AND state = 'purging'",
+        )
+        .bind(operation_id)
+        .bind(lease_until)
+        .bind(now_ms)
+        .execute(&mut *tx)
+        .await
+        .context("extend SQLite native purge claim lease")?;
+        tx.commit().await?;
+        record.next_attempt_at_ms = lease_until;
+        record.updated_at_ms = now_ms;
+        return Ok(NativeConversationPurgeClaim::Claimed(record));
+    }
+
+    let other_purging: i64 = sqlx::query_scalar(
+        "SELECT EXISTS ( \
+           SELECT 1 FROM native_conversation_purges \
+           WHERE machine_id = ?1 AND provider_id = ?2 AND account_id = ?3 \
+             AND native_conversation_id = ?4 AND state = 'purging' AND operation_id <> ?5 \
+         )",
+    )
+    .bind(&record.machine_id)
+    .bind(&record.provider_id)
+    .bind(&record.account_id)
+    .bind(&record.native_conversation_id)
+    .bind(operation_id)
+    .fetch_one(&mut *tx)
+    .await
+    .context("check SQLite concurrent purging claim")?;
+    if other_purging != 0 {
+        return Ok(NativeConversationPurgeClaim::AlreadyClaimedOrSettled);
+    }
+
+    let ref_state = check_references_sqlite_tx(
+        &mut tx,
+        &record.machine_id,
+        &record.provider_id,
+        &record.account_id,
+        &record.source_session_id,
+        &record.native_conversation_id,
+    )
+    .await?;
+    if ref_state != NativeConversationReferenceState::Unreferenced {
+        let detail = deferred_detail(ref_state);
+        let next = now_ms.saturating_add(DEFERRED_RECHECK_MS);
+        sqlx::query(
+            "UPDATE native_conversation_purges \
+             SET state = 'deferred', next_attempt_at_ms = ?2, last_detail = ?3, updated_at_ms = ?4 \
+             WHERE operation_id = ?1 AND state IN ('pending', 'deferred')",
+        )
+        .bind(operation_id)
+        .bind(next)
+        .bind(detail)
+        .bind(now_ms)
+        .execute(&mut *tx)
+        .await
+        .context("defer SQLite native purge")?;
+        tx.commit().await?;
+        return Ok(NativeConversationPurgeClaim::Deferred {
+            state: ref_state,
+            detail: detail.to_owned(),
+        });
+    }
+
+    sqlx::query(
+        "UPDATE native_conversation_purges \
+         SET state = 'purging', next_attempt_at_ms = ?2, updated_at_ms = ?3 \
+         WHERE operation_id = ?1 AND state IN ('pending', 'deferred')",
+    )
+    .bind(operation_id)
+    .bind(lease_until)
+    .bind(now_ms)
+    .execute(&mut *tx)
+    .await
+    .context("claim SQLite native purge")?;
+    tx.commit().await?;
+    "purging".clone_into(&mut record.state);
+    record.next_attempt_at_ms = lease_until;
+    record.updated_at_ms = now_ms;
+    Ok(NativeConversationPurgeClaim::Claimed(record))
+}
+
+pub(super) async fn settle_completed(
+    store: &Store,
+    operation_id: &str,
+    detail: Option<&str>,
+    now_ms: i64,
+) -> Result<()> {
+    match &store.backend {
+        StorageBackend::Postgres(pg) => {
+            sqlx::query(
+                "UPDATE native_conversation_purges \
+                 SET state = 'completed', last_detail = $2, updated_at_ms = $3 \
+                 WHERE operation_id = $1 AND state IN ('purging', 'pending', 'deferred')",
+            )
+            .bind(operation_id)
+            .bind(detail)
+            .bind(now_ms)
+            .execute(&pg.pool)
+            .await
+            .with_context(|| format!("settle PG native purge {operation_id}"))?;
+        }
+        StorageBackend::Sqlite(db) => {
+            sqlx::query(
+                "UPDATE native_conversation_purges \
+                 SET state = 'completed', last_detail = ?2, updated_at_ms = ?3 \
+                 WHERE operation_id = ?1 AND state IN ('purging', 'pending', 'deferred')",
+            )
+            .bind(operation_id)
+            .bind(detail)
+            .bind(now_ms)
+            .execute(&db.pool)
+            .await
+            .with_context(|| format!("settle SQLite native purge {operation_id}"))?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) async fn defer_entry(
+    store: &Store,
+    operation_id: &str,
+    next_attempt_at_ms: i64,
+    detail: Option<&str>,
+    now_ms: i64,
+    allow_from_purging: bool,
+) -> Result<()> {
+    let filter = if allow_from_purging {
+        "state IN ('pending', 'deferred', 'purging')"
+    } else {
+        "state IN ('pending', 'deferred')"
+    };
+    match &store.backend {
+        StorageBackend::Postgres(pg) => {
+            let sql = format!(
+                "UPDATE native_conversation_purges \
+                 SET state = 'deferred', next_attempt_at_ms = $2, last_detail = $3, updated_at_ms = $4 \
+                 WHERE operation_id = $1 AND {filter}"
+            );
+            sqlx::query(&sql)
+                .bind(operation_id)
+                .bind(next_attempt_at_ms)
+                .bind(detail)
+                .bind(now_ms)
+                .execute(&pg.pool)
+                .await
+                .with_context(|| format!("defer PG native purge {operation_id}"))?;
+        }
+        StorageBackend::Sqlite(db) => {
+            let sql = format!(
+                "UPDATE native_conversation_purges \
+                 SET state = 'deferred', next_attempt_at_ms = ?2, last_detail = ?3, updated_at_ms = ?4 \
+                 WHERE operation_id = ?1 AND {filter}"
+            );
+            sqlx::query(&sql)
+                .bind(operation_id)
+                .bind(next_attempt_at_ms)
+                .bind(detail)
+                .bind(now_ms)
+                .execute(&db.pool)
+                .await
+                .with_context(|| format!("defer SQLite native purge {operation_id}"))?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) async fn release_claim_to_pending(
+    store: &Store,
+    operation_id: &str,
+    next_attempt_at_ms: i64,
+    detail: Option<&str>,
+    now_ms: i64,
+) -> Result<()> {
+    match &store.backend {
+        StorageBackend::Postgres(pg) => {
+            sqlx::query(
+                "UPDATE native_conversation_purges \
+                 SET state = 'pending', attempts = attempts + 1, next_attempt_at_ms = $2, \
+                     last_detail = $3, updated_at_ms = $4 \
+                 WHERE operation_id = $1 AND state = 'purging'",
+            )
+            .bind(operation_id)
+            .bind(next_attempt_at_ms)
+            .bind(detail)
+            .bind(now_ms)
+            .execute(&pg.pool)
+            .await
+            .with_context(|| format!("release PG native purge claim {operation_id}"))?;
+        }
+        StorageBackend::Sqlite(db) => {
+            sqlx::query(
+                "UPDATE native_conversation_purges \
+                 SET state = 'pending', attempts = attempts + 1, next_attempt_at_ms = ?2, \
+                     last_detail = ?3, updated_at_ms = ?4 \
+                 WHERE operation_id = ?1 AND state = 'purging'",
+            )
+            .bind(operation_id)
+            .bind(next_attempt_at_ms)
+            .bind(detail)
+            .bind(now_ms)
+            .execute(&db.pool)
+            .await
+            .with_context(|| format!("release SQLite native purge claim {operation_id}"))?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) async fn keep_claim_with_backoff(
+    store: &Store,
+    operation_id: &str,
+    next_attempt_at_ms: i64,
+    detail: Option<&str>,
+    now_ms: i64,
+) -> Result<()> {
+    match &store.backend {
+        StorageBackend::Postgres(pg) => {
+            sqlx::query(
+                "UPDATE native_conversation_purges \
+                 SET attempts = attempts + 1, next_attempt_at_ms = $2, \
+                     last_detail = $3, updated_at_ms = $4 \
+                 WHERE operation_id = $1 AND state = 'purging'",
+            )
+            .bind(operation_id)
+            .bind(next_attempt_at_ms)
+            .bind(detail)
+            .bind(now_ms)
+            .execute(&pg.pool)
+            .await
+            .with_context(|| format!("keep PG native purge claim {operation_id}"))?;
+        }
+        StorageBackend::Sqlite(db) => {
+            sqlx::query(
+                "UPDATE native_conversation_purges \
+                 SET attempts = attempts + 1, next_attempt_at_ms = ?2, \
+                     last_detail = ?3, updated_at_ms = ?4 \
+                 WHERE operation_id = ?1 AND state = 'purging'",
+            )
+            .bind(operation_id)
+            .bind(next_attempt_at_ms)
+            .bind(detail)
+            .bind(now_ms)
+            .execute(&db.pool)
+            .await
+            .with_context(|| format!("keep SQLite native purge claim {operation_id}"))?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) async fn reschedule_pending(
+    store: &Store,
+    operation_id: &str,
+    next_attempt_at_ms: i64,
+    detail: Option<&str>,
+    now_ms: i64,
+) -> Result<()> {
+    match &store.backend {
+        StorageBackend::Postgres(pg) => {
+            sqlx::query(
+                "UPDATE native_conversation_purges \
+                 SET attempts = attempts + 1, next_attempt_at_ms = $2, \
+                     last_detail = $3, updated_at_ms = $4 \
+                 WHERE operation_id = $1 AND state = 'pending'",
+            )
+            .bind(operation_id)
+            .bind(next_attempt_at_ms)
+            .bind(detail)
+            .bind(now_ms)
+            .execute(&pg.pool)
+            .await
+            .with_context(|| format!("reschedule PG native purge {operation_id}"))?;
+        }
+        StorageBackend::Sqlite(db) => {
+            sqlx::query(
+                "UPDATE native_conversation_purges \
+                 SET attempts = attempts + 1, next_attempt_at_ms = ?2, \
+                     last_detail = ?3, updated_at_ms = ?4 \
+                 WHERE operation_id = ?1 AND state = 'pending'",
+            )
+            .bind(operation_id)
+            .bind(next_attempt_at_ms)
+            .bind(detail)
+            .bind(now_ms)
+            .execute(&db.pool)
+            .await
+            .with_context(|| format!("reschedule SQLite native purge {operation_id}"))?;
+        }
+    }
+    Ok(())
+}

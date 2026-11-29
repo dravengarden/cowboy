@@ -112,3 +112,34 @@ pub(crate) fn validate_usage_collector(
     }
     Ok(())
 }
+
+/// Validate that a `named-native` usage collector is only declared by a Linux
+/// Agent Provider with `ipv4_only_v1` network containment and a matching
+/// private component binary on every target platform.
+pub(crate) fn validate_named_native_provider(
+    provider: &cowboy_provider_sdk::ProviderPackage,
+    command: &str,
+) -> Result<()> {
+    ensure!(
+        provider.manifest.runtime.network
+            == Some(cowboy_provider_sdk::RuntimeNetworkPolicy::Ipv4OnlyV1),
+        "named-native usage collector requires runtime.network = ipv4_only_v1"
+    );
+    for platform in &provider.manifest.runtime.platforms {
+        ensure!(
+            platform.os == cowboy_provider_sdk::OperatingSystem::Linux,
+            "named-native usage collector is supported only on Linux targets (found {:?})",
+            platform.os
+        );
+        ensure!(
+            platform
+                .private_components
+                .iter()
+                .any(|component| component.command == command),
+            "named-native usage command `{command}` is absent from platform {:?}-{:?} private_components",
+            platform.os,
+            platform.architecture
+        );
+    }
+    Ok(())
+}

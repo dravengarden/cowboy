@@ -1096,6 +1096,7 @@ export class WorkspaceTools {
     this.completedCalls = new Map();
     /** Worktree-relative path -> latest committed write receipt for `/diagnostics`. */
     this.lastWrites = new Map();
+    this.writesByCallId = new Map();
     this.writeSeq = 0;
     this.saves = Promise.resolve();
     this.fileBufferStats = { hits: 0, misses: 0, applies: 0, sentBytes: 0 };
@@ -4009,7 +4010,7 @@ Command is still running (ID: ${id}). Read ${TASK_OUTPUT_PREFIX}${id} for its fu
     }
     await this.rememberRead(path, expect);
     await this.fileBufferPut(written, buffers);
-    this.recordLastWrite(path, written);
+    this.recordLastWrite(path, written, call);
     const native =
       name === "write"
         ? {
@@ -4036,24 +4037,40 @@ Command is still running (ID: ${id}). Read ${TASK_OUTPUT_PREFIX}${id} for its fu
   }
 
   /** Record the latest committed workspace write for `/diagnostics` correlation. */
-  recordLastWrite(absPath, writtenBytes) {
+  recordLastWrite(absPath, writtenBytes, call) {
     const root = posix.resolve(this.cwd);
     if (root === "/" || !absPath.startsWith(root + "/")) return;
     const relPath = absPath.slice(root.length + 1);
     if (!relPath || relPath.split("/").includes("..")) return;
     const rev = ++this.writeSeq;
     const expectedLfSha256 = lfSha256(writtenBytes);
+    const owner = typeof call?.owner === "string" && call.owner ? call.owner : null;
+    const callId = typeof call?.id === "string" && call.id ? call.id : null;
+    const receipt = { absPath, relPath, expectedLfSha256, rev, owner, callId };
     this.lastWrites.delete(relPath);
     if (this.lastWrites.size >= 256) {
       this.lastWrites.delete(this.lastWrites.keys().next().value);
     }
-    this.lastWrites.set(relPath, { absPath, relPath, expectedLfSha256, rev });
+    this.lastWrites.set(relPath, receipt);
+    if (callId) {
+      this.writesByCallId.delete(callId);
+      if (this.writesByCallId.size >= 256) {
+        this.writesByCallId.delete(this.writesByCallId.keys().next().value);
+      }
+      this.writesByCallId.set(callId, receipt);
+    }
   }
 
   /** Look up the latest committed workspace write receipt for a worktree-relative path. */
   lastWriteFor(relPath) {
     if (typeof relPath !== "string" || !relPath) return null;
     return this.lastWrites.get(relPath) ?? null;
+  }
+
+  /** Look up the write receipt committed by a specific tool call ID. */
+  writeForCallId(callId) {
+    if (typeof callId !== "string" || !callId) return null;
+    return this.writesByCallId.get(callId) ?? null;
   }
 
   // Native snapshots the user's login shell once at startup (rc file,

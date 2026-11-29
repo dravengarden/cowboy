@@ -1106,6 +1106,7 @@ fn phase4c_classify_resume_cause_distinguishes_all_boundaries_without_guessing()
         has_prior_turn: true,
         renewed: false,
         compacted: false,
+        prev_compacted: false,
         hibernated_between: false,
         worker_restarted_between: false,
         live_correlation: true,
@@ -1113,6 +1114,8 @@ fn phase4c_classify_resume_cause_distinguishes_all_boundaries_without_guessing()
         curr_agent_session_id: Some("native-1"),
         prev_generation_digest: Some("gen-1"),
         curr_generation_digest: Some("gen-1"),
+        prev_model: Some("claude-opus-4-6"),
+        curr_model: Some("claude-opus-4-6"),
         prev_usage_observed: true,
         usage: Some(warm_miss),
     };
@@ -1213,6 +1216,44 @@ fn phase4c_classify_resume_cause_distinguishes_all_boundaries_without_guessing()
         }),
         None
     );
+    // M27: Predecessor turn emitted compaction_update before TurnEnd -> next prompt is NOT vendor retention.
+    assert_eq!(
+        classify_resume_cause(&ResumeCauseInput {
+            prev_compacted: true,
+            ..base
+        }),
+        None
+    );
+    // M25: Missing predecessor continuity (e.g. pre-migration historical row or model switch) -> None.
+    assert_eq!(
+        classify_resume_cause(&ResumeCauseInput {
+            prev_agent_session_id: None,
+            ..base
+        }),
+        None
+    );
+    assert_eq!(
+        classify_resume_cause(&ResumeCauseInput {
+            prev_generation_digest: None,
+            ..base
+        }),
+        None
+    );
+    assert_eq!(
+        classify_resume_cause(&ResumeCauseInput {
+            prev_model: Some("claude-sonnet-4-6"),
+            curr_model: Some("claude-opus-4-6"),
+            ..base
+        }),
+        None
+    );
+    assert_eq!(
+        classify_resume_cause(&ResumeCauseInput {
+            prev_model: None,
+            ..base
+        }),
+        None
+    );
 
     // Historical backfill only emits event-proved causes.
     assert_eq!(
@@ -1261,6 +1302,10 @@ async fn sqlite_phase4c_resume_cause_attribution_and_aggregation() {
         .update_agent_session_id("sess-800", Some("native-a"))
         .await
         .expect("set native-a");
+    store
+        .update_config_preferences("sess-800", &json!({"model": "claude-opus-4-6"}))
+        .await
+        .expect("set model");
 
     let usage_miss = || {
         Some(TurnUsage {
@@ -1535,4 +1580,121 @@ async fn sqlite_phase4c_resume_cause_attribution_and_aggregation() {
         .await
         .expect("account metrics");
     assert_eq!(acct_metrics.resume_causes, expected_causes);
+
+    // M27: Turn after a compacting turn (seq 5 had compaction_update before TurnEnd;
+    // test a fresh session where seq 2 is compacted and seq 3 is next metered zero-cache turn).
+    let mut meta2 = sample_meta("sess-801", owner, "antigravity", acct);
+    meta2.provider_generation_digest = "gen-a".to_owned();
+    store.insert_session(&meta2).await.expect("insert s801");
+    store
+        .update_agent_session_id("sess-801", Some("agy-native-1"))
+        .await
+        .expect("set agy-native-1");
+    store
+        .update_config_preferences("sess-801", &json!({"model": "gemini-4-neon"}))
+        .await
+        .expect("set agy model");
+    store
+        .upsert_event_batch(
+            &[
+                Envelope {
+                    session_id: "sess-801".into(),
+                    seq: 1,
+                    event: Event::TurnEnd {
+                        stop_reason: "EndTurn".into(),
+                        usage: usage_hit(),
+                    },
+                    cmid: None,
+                },
+                Envelope {
+                    session_id: "sess-801".into(),
+                    seq: 2,
+                    event: Event::Update {
+                        update: json!({"sessionUpdate": "compaction_update", "status": "completed"}),
+                    },
+                    cmid: None,
+                },
+                Envelope {
+                    session_id: "sess-801".into(),
+                    seq: 3,
+                    event: Event::TurnEnd {
+                        stop_reason: "EndTurn".into(),
+                        usage: usage_hit(),
+                    },
+                    cmid: None,
+                },
+                // M26: Controller restart writes Lifecycle::Interrupted without worker exit.
+                Envelope {
+                    session_id: "sess-801".into(),
+                    seq: 4,
+                    event: Event::Lifecycle {
+                        status: Status::Interrupted,
+                        detail: Some("controller restarted".to_owned()),
+                    },
+                    cmid: None,
+                },
+                // Next metered zero-cache turn after compacting turn seq=3 & Controller Interrupted seq=4 -> None!
+                Envelope {
+                    session_id: "sess-801".into(),
+                    seq: 5,
+                    event: Event::TurnEnd {
+                        stop_reason: "EndTurn".into(),
+                        usage: usage_miss(),
+                    },
+                    cmid: None,
+                },
+            ],
+            &HashMap::from([("sess-801".into(), 6)]),
+        )
+        .await
+        .expect("s801 turns");
+    let m801 = store
+        .session_cache_metrics("sess-801", Some(owner), "antigravity", acct, 10)
+        .await
+        .expect("m801");
+    assert!(
+        m801.resume_causes.is_empty(),
+        "compacting predecessor + Controller Interrupted must not invent causes: {:?}",
+        m801.resume_causes
+    );
+
+    // M28: Replaying an older TurnEnd (seq 1 on sess-800) AFTER thread, generation,
+    // and model changed MUST preserve seq 1's established attribution!
+    store
+        .update_config_preferences("sess-800", &json!({"model": "claude-sonnet-4-6"}))
+        .await
+        .expect("switch model on s800");
+    store
+        .upsert_event_batch(
+            &[Envelope {
+                session_id: "sess-800".into(),
+                seq: 1,
+                event: Event::TurnEnd {
+                    stop_reason: "EndTurn".into(),
+                    usage: usage_miss(),
+                },
+                cmid: None,
+            }],
+            &HashMap::from([("sess-800".into(), 18)]),
+        )
+        .await
+        .expect("replay seq 1");
+    let StorageBackend::Sqlite(db) = &store.backend else {
+        unreachable!();
+    };
+    let (replayed_thread, replayed_gen, replayed_model, replayed_cause): (
+        Option<String>,
+        String,
+        Option<String>,
+        Option<String>,
+    ) = sqlx::query_as(
+        "SELECT agent_session_id, provider_generation_digest, model, resume_cause          FROM turn_cache_facts WHERE session_id = 'sess-800' AND turn_end_seq = 1",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("read replayed seq 1");
+    assert_eq!(replayed_thread.as_deref(), Some("native-a"));
+    assert_eq!(replayed_gen, "gen-1");
+    assert_eq!(replayed_model.as_deref(), Some("claude-opus-4-6"));
+    assert_eq!(replayed_cause, None);
 }

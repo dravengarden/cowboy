@@ -182,15 +182,15 @@ fn fd_mount_id(fd: impl AsFd) -> Result<u64> {
     anyhow::bail!("fdinfo {path} missing mnt_id")
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct MountPin {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct MountPin {
     device: rustix::fs::Dev,
     #[cfg(target_os = "linux")]
     mount_id: u64,
 }
 
 impl MountPin {
-    fn of(fd: impl AsFd) -> Result<Self> {
+    pub(super) fn of(fd: impl AsFd) -> Result<Self> {
         let device = fstat(&fd)?.st_dev;
         #[cfg(target_os = "linux")]
         let mount_id = fd_mount_id(&fd)?;
@@ -201,7 +201,24 @@ impl MountPin {
         })
     }
 
-    fn verify(&self, fd: impl AsFd) -> Result<()> {
+    pub(super) fn device(&self) -> rustix::fs::Dev {
+        self.device
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_mismatched_mount_for_test(mut self) -> Self {
+        #[cfg(target_os = "linux")]
+        {
+            self.mount_id = self.mount_id.wrapping_add(1);
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.device = self.device.wrapping_add(1);
+        }
+        self
+    }
+
+    pub(super) fn verify(&self, fd: impl AsFd) -> Result<()> {
         ensure!(
             fstat(&fd)?.st_dev == self.device,
             "projection crosses a filesystem boundary"
@@ -213,6 +230,111 @@ impl MountPin {
         );
         Ok(())
     }
+}
+
+/// Verify a non-directory entry (regular file) stays on the pinned mount,
+/// including guarding against same-device single-file bind mounts on Linux.
+pub(super) fn verify_regular_entry_mount(
+    parent: impl AsFd,
+    name: &str,
+    pin: MountPin,
+) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        let flags = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let fd = match openat(parent, name, flags, Mode::empty()) {
+            Ok(fd) => fd,
+            Err(Errno::NOENT) => return Ok(()),
+            Err(error) => return Err(error.into()),
+        };
+        ensure!(
+            fd_mount_id(&fd)? == pin.mount_id,
+            "entry {name:?} crosses a mount boundary"
+        );
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        match rustix::fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(meta) => ensure!(
+                meta.st_dev == pin.device,
+                "entry {name:?} crosses a filesystem boundary"
+            ),
+            Err(Errno::NOENT) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
+}
+
+fn ensure_single_normal_segment(segment: &str, label: &str) -> Result<()> {
+    ensure!(
+        !segment.is_empty()
+            && segment != "."
+            && segment != ".."
+            && !segment.contains('/')
+            && !segment.contains('\0'),
+        "invalid {label} path segment"
+    );
+    Ok(())
+}
+
+fn owned_enrolled_child_pinned(
+    parent: impl AsFd,
+    name: &str,
+    owner_uid: u32,
+    pin: MountPin,
+) -> Result<Option<rustix::fd::OwnedFd>> {
+    let Some(child) = enrolled_child_pinned(parent, name, pin)? else {
+        return Ok(None);
+    };
+    let meta = fstat(&child)?;
+    ensure!(
+        meta.st_uid == owner_uid,
+        "confined directory {name:?} is not owned by this user"
+    );
+    Ok(Some(child))
+}
+
+/// Open `base/accounts/<account>/providers/<provider>/native` component-by-component
+/// with `openat(O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)` starting from `base`,
+/// checking owner UID and pinned mount identity at every step.
+pub(super) fn open_named_native_pinned(
+    base: &Path,
+    account: &str,
+    provider: &str,
+    owner_uid: u32,
+) -> Result<Option<(rustix::fd::OwnedFd, MountPin)>> {
+    ensure_single_normal_segment(account, "account")?;
+    ensure_single_normal_segment(provider, "provider")?;
+    let base_fd = match open(base, DIRECTORY, Mode::empty()) {
+        Ok(fd) => fd,
+        Err(Errno::NOENT) => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let base_meta = fstat(&base_fd)?;
+    ensure!(
+        base_meta.st_uid == owner_uid,
+        "confined auth base is not owned by this user"
+    );
+    let pin = MountPin::of(&base_fd)?;
+    let Some(accounts) = owned_enrolled_child_pinned(&base_fd, "accounts", owner_uid, pin)? else {
+        return Ok(None);
+    };
+    let Some(account_dir) = owned_enrolled_child_pinned(&accounts, account, owner_uid, pin)? else {
+        return Ok(None);
+    };
+    let Some(providers) = owned_enrolled_child_pinned(&account_dir, "providers", owner_uid, pin)?
+    else {
+        return Ok(None);
+    };
+    let Some(provider_dir) = owned_enrolled_child_pinned(&providers, provider, owner_uid, pin)?
+    else {
+        return Ok(None);
+    };
+    let Some(native) = owned_enrolled_child_pinned(&provider_dir, "native", owner_uid, pin)? else {
+        return Ok(None);
+    };
+    Ok(Some((native, pin)))
 }
 
 fn enrolled_child_pinned(

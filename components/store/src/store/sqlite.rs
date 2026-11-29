@@ -4813,6 +4813,15 @@ impl SqliteStorage {
         }
         let mut value = value.clone();
         strip_nul(&mut value);
+        if key.starts_with(crate::model::settings_keys::SESSION_FORK_PREFIX) {
+            return super::native_conversation_purges::writers::put_fork_setting_sqlite(
+                &self.pool,
+                key,
+                &value,
+                now_ms(),
+            )
+            .await;
+        }
         sqlx::query(
             "INSERT INTO settings(key, value, updated_at_ms) VALUES (?1, ?2, ?3) \
              ON CONFLICT (key) DO UPDATE SET value = excluded.value, \
@@ -4838,12 +4847,24 @@ impl SqliteStorage {
                 key.to_owned(),
             )));
         }
+        if key.starts_with(crate::model::settings_keys::SESSION_FORK_PREFIX) {
+            return super::native_conversation_purges::writers::compare_and_put_fork_setting_sqlite(
+                &self.pool, key, expected, value, now_ms(),
+            )
+            .await;
+        }
         let result = sqlx::query(
             "INSERT INTO settings(key, value, updated_at_ms) \
              SELECT ?1, ?2, ?3 WHERE ?4 IS NULL OR EXISTS (SELECT 1 FROM settings WHERE key = ?1) \
              ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at_ms = excluded.updated_at_ms \
              WHERE settings.value = ?4",
-        ).bind(key).bind(value).bind(now_ms()).bind(expected).execute(&self.pool).await?;
+        )
+        .bind(key)
+        .bind(value)
+        .bind(now_ms())
+        .bind(expected)
+        .execute(&self.pool)
+        .await?;
         Ok(result.rows_affected() == 1)
     }
 
@@ -4889,13 +4910,23 @@ impl SqliteStorage {
         session_id: &str,
         agent_session_id: Option<&str>,
     ) -> Result<()> {
+        let now = now_ms();
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        super::native_conversation_purges::writers::track_agent_session_id_change_sqlite(
+            &mut tx,
+            session_id,
+            agent_session_id,
+            now,
+        )
+        .await?;
         sqlx::query("UPDATE sessions SET agent_session_id = ?1, updated_at_ms = ?2 WHERE id = ?3")
             .bind(agent_session_id)
-            .bind(now_ms())
+            .bind(now)
             .bind(session_id)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await
             .with_context(|| format!("UPDATE SQLite session agent_session_id {session_id}"))?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -4975,11 +5006,18 @@ impl SqliteStorage {
         anchors: &[crate::transcript_anchors::AnchorWrite],
         occurrences: &[crate::task_notifications::Occurrence],
     ) -> Result<()> {
+        let batch_children =
+            super::native_conversation_purges::writers::extract_batch_child_uuids(events, anchors);
         let mut transaction = self
             .pool
-            .begin()
+            .begin_with("BEGIN IMMEDIATE")
             .await
             .context("begin SQLite event batch")?;
+        super::native_conversation_purges::writers::guard_session_child_uuids_sqlite(
+            &mut transaction,
+            &batch_children,
+        )
+        .await?;
         for envelope in events {
             let mut payload = crate::persistence::persisted_event_payload(envelope)
                 .context("serialize SQLite event")?;
@@ -5297,10 +5335,6 @@ impl SqliteStorage {
         let now = now_ms();
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         super::session_lineage::seal_lineage_on_delete_sqlite(&mut tx, session_id, now).await?;
-        super::native_conversation_purges::enqueue_for_deleted_session_sqlite(
-            &mut tx, session_id, now,
-        )
-        .await?;
         sqlx::query(
             "UPDATE sessions SET deleted_at_ms = ?2 WHERE id = ?1 AND deleted_at_ms IS NULL",
         )

@@ -165,8 +165,10 @@ async function writeTurnNonceFile(filePath, payload) {
   }
 }
 
-export async function readTurnNonceFile(filePath) {
-  if (typeof filePath !== "string" || !isAbsolute(filePath)) return null;
+export async function readTurnNonceState(filePath) {
+  if (typeof filePath !== "string" || !isAbsolute(filePath)) {
+    return { supported: false, turnNonce: null };
+  }
   try {
     const info = await lstat(filePath);
     const uid = process.getuid?.();
@@ -176,17 +178,24 @@ export async function readTurnNonceFile(filePath) {
       (info.mode & 0o077) !== 0 ||
       (uid !== undefined && info.uid !== uid)
     ) {
-      return null;
+      return { supported: false, turnNonce: null };
     }
     const parsed = JSON.parse(await readFile(filePath, "utf8"));
-    return typeof parsed?.turnNonce === "string" &&
+    const turnNonce =
+      typeof parsed?.turnNonce === "string" &&
       parsed.turnNonce.length > 0 &&
       parsed.turnNonce.length <= 256
-      ? parsed.turnNonce
-      : null;
+        ? parsed.turnNonce
+        : null;
+    const supported = parsed?.supported === true || turnNonce !== null;
+    return { supported, turnNonce };
   } catch {
-    return null;
+    return { supported: false, turnNonce: null };
   }
+}
+
+export async function readTurnNonceFile(filePath) {
+  return (await readTurnNonceState(filePath)).turnNonce;
 }
 
 // Advertise diagnostics-only attempt nonce eligibility (`cowboy.dev/postEditDiagnostics`)
@@ -217,6 +226,7 @@ export function installPostEditDiagnostics(
   }
   let activeSeq = 0;
   let activeSessionId = null;
+  let nonceSupported = false;
   const prompt = proto.prompt;
   if (typeof prompt === "function") {
     proto.prompt = async function (request, ...rest) {
@@ -243,18 +253,31 @@ export function installPostEditDiagnostics(
       const mySeq = ++activeSeq;
       const sessionId = typeof request?.sessionId === "string" ? request.sessionId : null;
       if (enabled && nonceFile && nonce) {
+        nonceSupported = true;
         activeSessionId = sessionId;
-        await writeTurnNonceFile(nonceFile, { sessionId, turnNonce: nonce }).catch(() => {});
+        await writeTurnNonceFile(nonceFile, {
+          supported: true,
+          sessionId,
+          turnNonce: nonce,
+        }).catch(() => {});
       } else if (enabled && nonceFile) {
         activeSessionId = null;
-        await writeTurnNonceFile(nonceFile, { sessionId: null, turnNonce: null }).catch(() => {});
+        await writeTurnNonceFile(nonceFile, {
+          supported: nonceSupported,
+          sessionId: null,
+          turnNonce: null,
+        }).catch(() => {});
       }
       try {
         return await prompt.call(this, forwarded, ...rest);
       } finally {
         if (enabled && nonceFile && activeSeq === mySeq) {
           activeSessionId = null;
-          await writeTurnNonceFile(nonceFile, { sessionId: null, turnNonce: null }).catch(() => {});
+          await writeTurnNonceFile(nonceFile, {
+            supported: nonceSupported,
+            sessionId: null,
+            turnNonce: null,
+          }).catch(() => {});
         }
       }
     };
@@ -266,7 +289,11 @@ export function installPostEditDiagnostics(
       if (enabled && nonceFile && (sessionId === null || sessionId === activeSessionId)) {
         activeSeq++;
         activeSessionId = null;
-        await writeTurnNonceFile(nonceFile, { sessionId: null, turnNonce: null }).catch(() => {});
+        await writeTurnNonceFile(nonceFile, {
+          supported: nonceSupported,
+          sessionId: null,
+          turnNonce: null,
+        }).catch(() => {});
       }
       return await cancel.call(this, request, ...rest);
     };
@@ -1463,7 +1490,7 @@ async function native(args) {
       onReady: () => startupPhase("module-ready"),
       transcriptRoot: join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"), "projects"),
       diagnostics,
-      readTurnNonce: () => readTurnNonceFile(turnNonceFile),
+      readTurnNonce: () => readTurnNonceState(turnNonceFile),
     });
     context.socketPath = modBridge.socketPath;
     context.diagnostics = Boolean(diagnostics);

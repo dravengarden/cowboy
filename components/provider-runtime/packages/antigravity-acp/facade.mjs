@@ -860,12 +860,20 @@ export class Facade {
     turn.pendingPostEditNotes?.delete(file);
 
     const controller = new AbortController();
+    const onCallerAbort = () => controller.abort();
+    if (signal) {
+      if (signal.aborted) {
+        return null;
+      }
+      signal.addEventListener("abort", onCallerAbort, { once: true });
+    }
     turn.postEditControllers?.add(controller);
     turn.postEditFileControllers?.set(file, controller);
 
     const pullPromise = this.pullPostEditNote(session, turn, postEditMeta, {
       signal: controller.signal,
     }).finally(() => {
+      signal?.removeEventListener("abort", onCallerAbort);
       turn.postEditControllers?.delete(controller);
       if (turn.postEditFileControllers?.get(file) === controller) {
         turn.postEditFileControllers.delete(file);
@@ -873,18 +881,20 @@ export class Facade {
     });
 
     const queueDeferred = () => {
+      if (controller.signal.aborted || signal?.aborted) return;
       pullPromise.then(
         (res) => {
           if (
             res?.note &&
             res.dedupeKey &&
             !controller.signal.aborted &&
+            !signal?.aborted &&
             session.turn === turn &&
             !turn.cancelled &&
             !turn.ended &&
             res.isFresh()
           ) {
-            turn.pendingPostEditNotes?.set(file, res);
+            turn.pendingPostEditNotes?.set(file, { ...res, signal: controller.signal });
           }
         },
         () => {},
@@ -897,15 +907,23 @@ export class Facade {
     }
 
     const DEFERRED = Symbol("deferred");
+    const CANCELLED = Symbol("cancelled");
     let timer;
+    let onRaceAbort;
     const outcome = await Promise.race([
       pullPromise.catch(() => null),
       new Promise((resolve) => {
         timer = setTimeout(() => resolve(DEFERRED), this.postEditInlineWaitMs);
         timer.unref?.();
+        onRaceAbort = () => resolve(CANCELLED);
+        controller.signal.addEventListener("abort", onRaceAbort, { once: true });
       }),
     ]);
     clearTimeout(timer);
+    if (onRaceAbort) controller.signal.removeEventListener("abort", onRaceAbort);
+    if (outcome === CANCELLED || controller.signal.aborted || signal?.aborted) {
+      return null;
+    }
     if (outcome === DEFERRED) {
       queueDeferred();
       return null;
@@ -937,7 +955,7 @@ export class Facade {
         callTurn.pendingPostEditNotes.delete(file);
         continue;
       }
-      if (!entry?.note || !entry.dedupeKey || !entry.isFresh()) {
+      if (!entry?.note || !entry.dedupeKey || entry.signal?.aborted || !entry.isFresh()) {
         callTurn.pendingPostEditNotes.delete(file);
         continue;
       }

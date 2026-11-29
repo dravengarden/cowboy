@@ -115,6 +115,14 @@ impl SqliteStorage {
     ) -> Result<()> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let now = now_ms();
+        crate::store::native_conversation_purges::writers::enqueue_released_on_clear_sqlite(
+            &mut tx,
+            session_id,
+            transcript.is_some(),
+            fence.is_some(),
+            now,
+        )
+        .await?;
         if let Some(calls_before_ms) = transcript {
             crate::store::session_lineage::seal_lineage_on_clear_sqlite(&mut tx, session_id, now)
                 .await?;
@@ -174,6 +182,15 @@ impl SqliteStorage {
             let status = entry.status.map(status_to_str);
             let (has_agent, agent) = entry.agent_session_id.as_update();
             let agent = agent.map(String::as_str);
+            if has_agent {
+                crate::store::native_conversation_purges::writers::track_agent_session_id_change_sqlite(
+                    &mut tx,
+                    &entry.session_id,
+                    agent,
+                    now,
+                )
+                .await?;
+            }
             let has_options = entry.config_options.is_some();
             let options = entry.config_options.as_ref();
             let (has_usage, usage) = entry.last_usage.as_update();

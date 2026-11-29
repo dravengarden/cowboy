@@ -1108,6 +1108,7 @@ test("Phase 3A: context.diagnostics routes explicit edits to /post-edit without 
           text: JSON.stringify({
             handled: true,
             note: `<system-reminder>\ndiag for ${body.path}\n</system-reminder>`,
+            ackToken: "abcdef012345",
           }),
         };
       }
@@ -1135,8 +1136,14 @@ test("Phase 3A: context.diagnostics routes explicit edits to /post-edit without 
       url.endsWith("/hook") &&
       JSON.parse(options.body).input?.params?.arguments?.action === "code.post_edit",
   );
+  const ackCalls = calls.filter(({ url }) => url.endsWith("/post-edit-ack"));
   assert.equal(diagCalls.length, 1);
-  assert.deepEqual(JSON.parse(diagCalls[0].options.body), { path: "src/a.rs" });
+  assert.deepEqual(JSON.parse(diagCalls[0].options.body), { path: "src/a.rs", callId: "w-diag-1" });
+  assert.equal(ackCalls.length, 1);
+  assert.deepEqual(JSON.parse(ackCalls[0].options.body), {
+    ackToken: "abcdef012345",
+    delivered: true,
+  });
   assert.equal(mcpCalls.length, 0);
   assert.equal(appended.length, 1);
   assert.ok(appended[0].message.content[0].text.includes("diag for src/a.rs"));

@@ -1,19 +1,20 @@
-//! Controller-authoritative background garbage collector for deleted sessions'
-//! native conversation artifacts (starting with Antigravity shared-home DBs,
-//! brain directories, and annotations).
+//! Controller-authoritative background garbage collector for hard-deleted or
+//! context-renewed native conversation artifacts (starting with Antigravity
+//! shared-home DBs, brain directories, and annotations).
 //!
-//! Reads the durable `native_conversation_purges` outbox, re-checks both
-//! in-memory `Hub` state and durable `Store` tables (active, hibernated,
-//! trashed sessions, pending/staging native forks, native subagents, and
-//! non-terminal managed calls), and only then dispatches
-//! `MachineCommand::PurgeNativeConversation` to the owning Machine.
+//! Reads the durable `native_conversation_purges` outbox, transactionally
+//! claims each unreferenced UUID (`state = 'purging'`) so reference writers
+//! cannot attach it mid-purge, re-verifies in-memory `Hub` state before the
+//! first dispatch, and reconciles the exact Machine outcome before releasing
+//! or settling the claim.
 
 use super::*;
 use crate::provider_account::{
     NativeConversationPurgeOutcome, NativeConversationPurgeRequest, ProviderAccountId,
 };
 use crate::store::native_conversation_purges::{
-    NativeConversationPurgeRecord, NativeConversationReferenceState,
+    DEFERRED_RECHECK_MS, NativeConversationPurgeClaim, NativeConversationPurgeRecord,
+    PURGE_CLAIM_LEASE_MS,
 };
 
 const STARTUP_DELAY: std::time::Duration = std::time::Duration::from_secs(10);
@@ -24,8 +25,8 @@ const MAX_BACKOFF_MS: i64 = 15 * 60 * 1_000;
 
 static WAKE: std::sync::LazyLock<tokio::sync::Notify> = std::sync::LazyLock::new(Default::default);
 
-/// Wake the sweeper after a session permanent deletion commits so reclaimed
-/// artifacts are collected promptly once the worker exits.
+/// Wake the sweeper after hard-deletion (`purge_deleted`) commits so reclaimed
+/// native artifacts are collected promptly once account writers quiesce.
 pub fn nudge() {
     WAKE.notify_one();
 }
@@ -93,75 +94,78 @@ async fn process_record(
     record: &NativeConversationPurgeRecord,
 ) {
     let now = chrono::Utc::now().timestamp_millis();
-    if hub_has_live_reference(&state.hub, record) {
+    let recovering_claim = record.state == "purging";
+    if !recovering_claim && hub_has_live_reference(&state.hub, record) {
         let _ = store
-            .settle_native_conversation_purge(
+            .defer_native_conversation_purge(
                 &record.operation_id,
-                "retained",
+                now.saturating_add(DEFERRED_RECHECK_MS),
                 Some("referenced by live hub session"),
                 now,
             )
             .await;
         return;
     }
-    match store
-        .check_native_conversation_references(
-            &record.machine_id,
-            &record.provider_id,
-            &record.account_id,
-            &record.source_session_id,
-            &record.native_conversation_id,
-        )
+
+    let claimed = match store
+        .claim_native_conversation_purge(&record.operation_id, now, PURGE_CLAIM_LEASE_MS)
         .await
     {
-        Ok(NativeConversationReferenceState::RetainedByLiveSession) => {
-            let _ = store
-                .settle_native_conversation_purge(
-                    &record.operation_id,
-                    "retained",
-                    Some("referenced by surviving session, subagent, or fork"),
-                    now,
-                )
-                .await;
-            return;
-        }
-        Ok(NativeConversationReferenceState::ActiveManagedCall) => {
-            let next = now.saturating_add(backoff_ms(record.attempts));
-            let _ = store
-                .reschedule_native_conversation_purge(
-                    &record.operation_id,
-                    next,
-                    Some("source session still pinned by active managed call"),
-                    now,
-                )
-                .await;
-            return;
-        }
-        Ok(NativeConversationReferenceState::Unreferenced) => {}
+        Ok(NativeConversationPurgeClaim::Claimed(claimed)) => claimed,
+        Ok(
+            NativeConversationPurgeClaim::Deferred { .. }
+            | NativeConversationPurgeClaim::AlreadyClaimedOrSettled,
+        ) => return,
         Err(error) => {
             tracing::warn!(
                 operation = %record.operation_id,
                 %error,
-                "failed checking native conversation references"
+                "failed claiming native conversation purge"
             );
             let next = now.saturating_add(backoff_ms(record.attempts));
-            let _ = store
-                .reschedule_native_conversation_purge(
-                    &record.operation_id,
-                    next,
-                    Some("reference check error"),
-                    now,
-                )
-                .await;
+            if recovering_claim {
+                let _ = store
+                    .keep_purge_claim_with_backoff(
+                        &record.operation_id,
+                        next,
+                        Some("claim lease extension error"),
+                        now,
+                    )
+                    .await;
+            } else {
+                let _ = store
+                    .reschedule_native_conversation_purge(
+                        &record.operation_id,
+                        next,
+                        Some("claim error"),
+                        now,
+                    )
+                    .await;
+            }
             return;
         }
+    };
+
+    // Re-check in-memory Hub state on a fresh claim before the first Machine
+    // dispatch so an un-flushed Hub reference aborts cleanly without ever
+    // asking the Machine to unlink.
+    if !recovering_claim && hub_has_live_reference(&state.hub, &claimed) {
+        let _ = store
+            .release_undispatched_claim_to_deferred(
+                &claimed.operation_id,
+                now.saturating_add(DEFERRED_RECHECK_MS),
+                Some("referenced by live hub session before dispatch"),
+                now,
+            )
+            .await;
+        return;
     }
 
-    let Ok(account_id) = ProviderAccountId::try_from(record.account_id.clone()) else {
+    let Ok(account_id) = ProviderAccountId::try_from(claimed.account_id.clone()) else {
         let _ = store
-            .settle_native_conversation_purge(
-                &record.operation_id,
-                "retained",
+            .release_undispatched_claim_to_deferred(
+                &claimed.operation_id,
+                now.saturating_add(DEFERRED_RECHECK_MS),
                 Some("invalid account_id"),
                 now,
             )
@@ -169,17 +173,17 @@ async fn process_record(
         return;
     };
     let request = NativeConversationPurgeRequest {
-        operation_id: record.operation_id.clone(),
-        provider_id: record.provider_id.clone(),
+        operation_id: claimed.operation_id.clone(),
+        provider_id: claimed.provider_id.clone(),
         account_id,
-        source_session_id: record.source_session_id.clone(),
-        native_conversation_id: record.native_conversation_id.clone(),
+        source_session_id: claimed.source_session_id.clone(),
+        native_conversation_id: claimed.native_conversation_id.clone(),
     };
     let outcome = state
         .machine_control
-        .purge_native_conversation(&record.machine_id, &request)
+        .purge_native_conversation(&claimed.machine_id, &request)
         .await;
-    apply_purge_result(store, record, outcome, now).await;
+    apply_purge_result(store, &claimed, outcome, now).await;
 }
 
 async fn apply_purge_result(
@@ -207,9 +211,11 @@ async fn apply_purge_result(
                     .await;
             }
             NativeConversationPurgeOutcome::Busy => {
+                // Machine explicitly proved nothing was unlinked; release claim
+                // back to `pending` so writers are unblocked until the next try.
                 let next = now.saturating_add(backoff_ms(record.attempts));
                 let _ = store
-                    .reschedule_native_conversation_purge(
+                    .release_purge_claim_to_pending(
                         &record.operation_id,
                         next,
                         observation.detail.as_deref(),
@@ -222,11 +228,11 @@ async fn apply_purge_result(
                     operation = %record.operation_id,
                     machine = %record.machine_id,
                     detail = ?observation.detail,
-                    "machine refused native conversation purge; keeping pending for inspection"
+                    "machine refused native conversation purge; keeping claim fenced for inspection"
                 );
                 let next = now.saturating_add(MAX_BACKOFF_MS);
                 let _ = store
-                    .reschedule_native_conversation_purge(
+                    .keep_purge_claim_with_backoff(
                         &record.operation_id,
                         next,
                         observation.detail.as_deref(),
@@ -236,14 +242,11 @@ async fn apply_purge_result(
             }
         },
         Err(detail) => {
+            // Transport failure / offline Machine: outcome is uncertain, so keep
+            // `state = 'purging'` active until the Machine reconciles it.
             let next = now.saturating_add(backoff_ms(record.attempts));
             let _ = store
-                .reschedule_native_conversation_purge(
-                    &record.operation_id,
-                    next,
-                    Some(&detail),
-                    now,
-                )
+                .keep_purge_claim_with_backoff(&record.operation_id, next, Some(&detail), now)
                 .await;
         }
     }
@@ -258,8 +261,6 @@ pub async fn run(state: Arc<AppState>) {
         tokio::select! {
             _ = tick.tick() => {}
             () = WAKE.notified() => {
-                // Brief settle so the async store writer commits `delete_session`
-                // and the Machine stops the worker before the first GC attempt.
                 tokio::time::sleep(std::time::Duration::from_secs(2)).await;
             }
         }

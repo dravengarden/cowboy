@@ -183,11 +183,35 @@ impl MachinePluginStore {
         args: &[String],
         home: &Path,
         network: Option<cowboy_provider_sdk::RuntimeNetworkPolicy>,
-        observation: tokio::sync::OwnedMutexGuard<()>,
+        lifecycle: &mut Option<super::LifecycleGuard>,
+        release_lifecycle_on_spawn: bool,
+        cancel_tx: Arc<tokio::sync::watch::Sender<u64>>,
+        cancel_rx: tokio::sync::watch::Receiver<u64>,
+    ) -> Result<Value> {
+        let (cmd, unit_guard) = direct_named_native_usage_command(command, args, home, network)?;
+        self.run_named_native_usage_command(
+            invocation,
+            cmd,
+            unit_guard,
+            lifecycle,
+            release_lifecycle_on_spawn,
+            cancel_tx,
+            cancel_rx,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    async fn run_named_native_usage_command(
+        &self,
+        invocation: &Invocation,
+        mut cmd: tokio::process::Command,
+        mut unit_guard: UsageUnitGuard,
+        lifecycle: &mut Option<super::LifecycleGuard>,
+        release_lifecycle_on_spawn: bool,
         cancel_tx: Arc<tokio::sync::watch::Sender<u64>>,
         mut cancel_rx: tokio::sync::watch::Receiver<u64>,
     ) -> Result<Value> {
-        let _observation = observation;
         let _cancel_tx = cancel_tx;
         let account_id = &invocation.profile.account_id;
         // Reconcile any previously unconfirmed transient usage unit first.
@@ -195,8 +219,6 @@ impl MachinePluginStore {
             .await
             .context("native_usage_busy")?;
         let remaining = invocation.remaining()?.min(Duration::from_secs(25));
-        let (mut cmd, mut unit_guard) =
-            direct_named_native_usage_command(command, args, home, network);
         cmd.stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
@@ -245,6 +267,9 @@ impl MachinePluginStore {
             };
             child
         };
+        if release_lifecycle_on_spawn {
+            drop(lifecycle.take());
+        }
         let mut stdout = child
             .stdout
             .take()
@@ -384,7 +409,7 @@ fn direct_named_native_usage_command(
     args: &[String],
     home: &Path,
     network: Option<cowboy_provider_sdk::RuntimeNetworkPolicy>,
-) -> (tokio::process::Command, UsageUnitGuard) {
+) -> Result<(tokio::process::Command, UsageUnitGuard)> {
     #[cfg(target_os = "linux")]
     if let Some(cowboy_provider_sdk::RuntimeNetworkPolicy::Ipv4OnlyV1) = network {
         let unit = format!("cowboy-usage-{}.service", uuid::Uuid::new_v4().simple());
@@ -437,41 +462,11 @@ fn direct_named_native_usage_command(
             }
         }
         cmd.arg("--").arg(command).args(args);
-        return (cmd, UsageUnitGuard::new(Some(unit)));
+        return Ok((cmd, UsageUnitGuard::new(Some(unit))));
     }
     #[cfg(not(target_os = "linux"))]
-    let _ = network;
-    let mut cmd = tokio::process::Command::new(command);
-    cmd.args(args)
-        .env_clear()
-        .env("HOME", home)
-        .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
-        .env(
-            "DBUS_SESSION_BUS_ADDRESS",
-            "unix:path=/nonexistent/cowboy-antigravity-no-bus",
-        )
-        .env("LANG", "C.UTF-8")
-        .env("TZ", "UTC")
-        .current_dir(home);
-    for keep in [
-        "PATH",
-        "SSL_CERT_FILE",
-        "SSL_CERT_DIR",
-        "NIX_SSL_CERT_FILE",
-        "HTTP_PROXY",
-        "HTTPS_PROXY",
-        "ALL_PROXY",
-        "NO_PROXY",
-        "http_proxy",
-        "https_proxy",
-        "all_proxy",
-        "no_proxy",
-    ] {
-        if let Some(value) = std::env::var_os(keep) {
-            cmd.env(keep, value);
-        }
-    }
-    (cmd, UsageUnitGuard::new(None))
+    let _ = (command, args, home, network);
+    bail!("native_usage_collector_unavailable")
 }
 
 #[derive(Debug, PartialEq)]
@@ -917,15 +912,40 @@ mod tests {
         let store_bg = store.clone();
         let home_bg = home.clone();
         let script_bg = script.clone();
+        // H12: Production admission must fail closed without Linux ipv4_only_v1 containment.
+        let mut no_life = None;
+        let refused = store
+            .collect_named_native_usage(
+                &invocation,
+                &script,
+                &["--cowboy-usage".to_owned()],
+                &home,
+                None,
+                &mut no_life,
+                false,
+                cancel_tx.clone(),
+                cancel_tx.subscribe(),
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            refused.contains("native_usage_collector_unavailable"),
+            "{refused}"
+        );
+
         let collector = tokio::spawn(async move {
+            let _obs = obs;
+            let mut cmd = tokio::process::Command::new(&script_bg);
+            cmd.arg("--cowboy-usage").current_dir(&home_bg);
+            let mut life = None;
             store_bg
-                .collect_named_native_usage(
+                .run_named_native_usage_command(
                     &invocation,
-                    &script_bg,
-                    &["--cowboy-usage".to_owned()],
-                    &home_bg,
-                    None,
-                    obs,
+                    cmd,
+                    UsageUnitGuard::new(None),
+                    &mut life,
+                    false,
                     cancel_tx,
                     cancel_rx,
                 )

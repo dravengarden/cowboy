@@ -3954,19 +3954,22 @@ test("Phase 3A: bounded postEditInlineWaitMs rides fast diagnostics inline and d
   );
   try {
     let mode = "fast";
+    let releaseSlow = null;
+    let slowStarted = null;
+    let slowFinished = false;
+    let lastSignal = null;
     const diagnostics = {
       async postEdit({ path, signal }) {
+        lastSignal = signal ?? null;
         if (mode === "slow") {
+          slowFinished = false;
           await new Promise((resolve) => {
-            const t = setTimeout(resolve, 120);
-            signal?.addEventListener(
-              "abort",
-              () => {
-                clearTimeout(t);
-                resolve();
-              },
-              { once: true },
-            );
+            releaseSlow = () => {
+              slowFinished = true;
+              resolve();
+            };
+            slowStarted?.();
+            signal?.addEventListener("abort", () => resolve(), { once: true });
           });
         }
         return {
@@ -4001,16 +4004,44 @@ test("Phase 3A: bounded postEditInlineWaitMs rides fast diagnostics inline and d
     const fastRes = await facade.call("s1", "WriteFile", { path: "a.rs", content: "bad1\n" });
     assert.ok(fastRes.content[0].text.includes("fast diag"));
 
-    // Slow diagnostic exceeds 30ms budget -> WriteFile returns quickly without note,
-    // and next ReadFile after 150ms receives the deferred note.
+    // Slow diagnostic exceeds 30ms budget -> WriteFile returns BEFORE slow
+    // diagnostic completes, and releasing it afterwards delivers on next ReadFile.
     mode = "slow";
-    const t0 = Date.now();
     const slowRes = await facade.call("s1", "WriteFile", { path: "a.rs", content: "bad2\n" });
-    assert.ok(Date.now() - t0 < 100, "slow diagnostic must not stall WriteFile past inline wait");
+    assert.equal(slowFinished, false, "slow diagnostic must not stall WriteFile past inline wait");
     assert.ok(!slowRes.content[0].text.includes("slow diag"));
-    await new Promise((r) => setTimeout(r, 150));
+    releaseSlow();
+    await new Promise((r) => setTimeout(r, 20));
     const afterRes = await facade.call("s1", "ReadFile", { path: "a.rs" });
     assert.ok(afterRes.content[0].text.includes("slow diag"));
+
+    // M23: Cancelling the tool call's caller signal during the inline wait
+    // aborts its post-edit pull and never queues or delivers a deferred note.
+    const ac = new AbortController();
+    const pullEntered = new Promise((r) => {
+      slowStarted = r;
+    });
+    const cancelCall = facade.call(
+      "s1",
+      "WriteFile",
+      { path: "a.rs", content: "bad3\n" },
+      undefined,
+      { signal: ac.signal },
+    );
+    await pullEntered;
+    ac.abort();
+    await cancelCall.catch(() => {});
+    assert.equal(
+      lastSignal?.aborted,
+      true,
+      "caller abort must propagate to diagnostics pull signal",
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    const postCancelRead = await facade.call("s1", "ReadFile", { path: "a.rs" });
+    assert.ok(
+      !postCancelRead.content[0].text.includes("slow diag"),
+      "cancelled tool call must never deliver a deferred post-edit note",
+    );
   } finally {
     conn.close();
     endpoint.close();

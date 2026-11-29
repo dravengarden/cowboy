@@ -691,12 +691,17 @@ pub(in crate::store) async fn purge_deleted_pg(
     for (session_id, max_before) in to_archive {
         seal_session_prefix_pg(&mut tx, &session_id, max_before, "purge", now_ms).await?;
     }
+    let mut native_scopes = std::collections::HashMap::new();
     for session_id in &purging {
         crate::store::turn_cache_facts::project_missing_for_session_pg(&mut tx, session_id).await?;
-        crate::store::native_conversation_purges::enqueue_for_deleted_session_pg(
-            &mut tx, session_id, now_ms,
-        )
-        .await?;
+        if let Some(scope) =
+            crate::store::native_conversation_purges::writers::collect_purging_session_scope_pg(
+                &mut tx, session_id,
+            )
+            .await?
+        {
+            native_scopes.insert(session_id.clone(), scope);
+        }
     }
 
     let actually_purged: Vec<String> = if purging.is_empty() {
@@ -720,6 +725,14 @@ pub(in crate::store) async fn purge_deleted_pg(
         .await
         .context("purge soft-deleted sessions")?
     };
+    for session_id in &actually_purged {
+        if let Some(scope) = native_scopes.get(session_id) {
+            crate::store::native_conversation_purges::writers::enqueue_purged_session_scope_pg(
+                &mut tx, scope, now_ms,
+            )
+            .await?;
+        }
+    }
     let purged_count = u64::try_from(actually_purged.len()).unwrap_or(0);
 
     if !actually_purged.is_empty() {

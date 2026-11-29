@@ -1204,6 +1204,7 @@ impl Broker {
         resumed_drain: Option<(String, crashed_drain::RetiredLaunch)>,
     ) -> Result<()> {
         self.check_deletion_journal()?;
+        let mut named_account = None;
         if let Some(exit) = self
             .args
             .provider_store
@@ -1213,6 +1214,15 @@ impl Broker {
                 !exit.tree_exited,
                 "account worker has no live launch reservation"
             );
+            named_account = Some(exit.account);
+        }
+        if named_account.is_none() {
+            named_account = self
+                .sessions
+                .lock()
+                .get(&registration.session_id)
+                .map(|launch| launch.provider_account_id.clone())
+                .filter(|account| !account.is_default());
         }
         ensure!(
             !self.account_session_stopped(&registration.session_id),
@@ -1276,6 +1286,11 @@ impl Broker {
                 .get_or_insert_with(|| generation.clone());
         }
         let mut workers = self.workers.lock();
+        if let Some(account) = &named_account {
+            self.args
+                .provider_store
+                .ensure_no_native_purge_active(account)?;
+        }
         if resumed_drain.is_some() && self.launching.lock().contains(&session_id) {
             anyhow::bail!("session {session_id} launch is already in progress");
         }
@@ -1918,6 +1933,42 @@ impl Broker {
         account_worker::account_binding_matches_async(self, session, replacing).await
     }
 
+    fn declare_session_if_unpurged(&self, session: &mut StartSession, adopt_only: bool) -> bool {
+        let mut sessions = self.sessions.lock();
+        if let Err(error) = self
+            .args
+            .provider_store
+            .ensure_no_native_purge_active(&session.provider_account_id)
+        {
+            drop(sessions);
+            self.command_rejected(
+                &session.session_id,
+                format!("ensure:{}", session.session_id),
+                error.to_string(),
+            );
+            return false;
+        }
+        mcp_launch::declare(&mut sessions, session, adopt_only);
+        true
+    }
+
+    fn insert_reset_session_if_unpurged(&self, session: &StartSession, command_id: String) -> bool {
+        let mut sessions = self.sessions.lock();
+        if let Err(error) = self
+            .args
+            .provider_store
+            .ensure_no_native_purge_active(&session.provider_account_id)
+        {
+            drop(sessions);
+            self.resetting_sessions.lock().remove(&session.session_id);
+            self.command_rejected(&session.session_id, command_id, error.to_string());
+            return false;
+        }
+        self.release_tombstone(&session.session_id);
+        sessions.insert(session.session_id.clone(), session.clone());
+        true
+    }
+
     async fn ensure_session(self: &Arc<Self>, session: StartSession) {
         let gate = self.session_lifecycle_gate(&session.session_id);
         let guard = gate.lock().await;
@@ -1935,6 +1986,18 @@ impl Broker {
                 &session.session_id,
                 format!("ensure:{}", session.session_id),
                 "account session is quiesced".into(),
+            );
+            return false;
+        }
+        if let Err(error) = self
+            .args
+            .provider_store
+            .ensure_no_native_purge_active(&session.provider_account_id)
+        {
+            self.command_rejected(
+                &session.session_id,
+                format!("ensure:{}", session.session_id),
+                error.to_string(),
             );
             return false;
         }
@@ -2015,7 +2078,9 @@ impl Broker {
         // `adopt_only` describes this controller message, not how a future
         // replacement worker should be launched or report its own snapshot.
         session.adopt_only = false;
-        mcp_launch::declare(&mut self.sessions.lock(), &mut session, adopt_only);
+        if !self.declare_session_if_unpurged(&mut session, adopt_only) {
+            return;
+        }
         let desired_generation = self.desired_generation.lock().clone();
         let (existing, launch_reserved) = match self
             .claim_ensure_slot(&session.session_id, adopt_only, &desired_generation)
@@ -2139,6 +2204,17 @@ impl Broker {
         });
     }
 
+    fn admit_reset_deletion_journal(&self, session_id: &str) -> Result<()> {
+        if let Some(journal) = self.deletion_journal.lock().as_ref() {
+            journal.check()?;
+            ensure!(
+                !journal.deleted().contains(session_id),
+                "Session ID is durably deleted"
+            );
+        }
+        Ok(())
+    }
+
     async fn reset_session(self: &Arc<Self>, mut session: StartSession, command_id: String) {
         let session_id = session.session_id.clone();
         session.adopt_only = false;
@@ -2182,17 +2258,15 @@ impl Broker {
             );
             return;
         }
-        let journal_admission = (|| -> Result<()> {
-            if let Some(journal) = self.deletion_journal.lock().as_ref() {
-                journal.check()?;
-                ensure!(
-                    !journal.deleted().contains(&session_id),
-                    "Session ID is durably deleted"
-                );
-            }
-            Ok(())
-        })();
-        if let Err(error) = journal_admission {
+        if let Err(error) = self
+            .args
+            .provider_store
+            .ensure_no_native_purge_active(&session.provider_account_id)
+        {
+            self.command_rejected(&session_id, command_id, error.to_string());
+            return;
+        }
+        if let Err(error) = self.admit_reset_deletion_journal(&session_id) {
             self.command_rejected(&session_id, command_id, error.to_string());
             return;
         }
@@ -2274,10 +2348,9 @@ impl Broker {
             false,
         );
         self.clear_pending_commands_and_retire_unhanded(&session_id);
-        self.release_tombstone(&session_id);
-        self.sessions
-            .lock()
-            .insert(session_id.clone(), session.clone());
+        if !self.insert_reset_session_if_unpurged(&session, command_id.clone()) {
+            return;
+        }
         self.resetting_sessions.lock().remove(&session_id);
         self.ensure_session_in_lifecycle(session, &_cleanup_guard, false)
             .await;
@@ -2527,8 +2600,17 @@ impl Broker {
         // the exit journal remains exited until a subsequent real spawn.
         self.args
             .provider_store
+            .ensure_no_native_purge_active(&session.provider_account_id)?;
+        self.args
+            .provider_store
             .readmit_native_session(binding, &session)?;
-        self.sessions.lock().insert(id.clone(), session.clone());
+        {
+            let mut sessions = self.sessions.lock();
+            self.args
+                .provider_store
+                .ensure_no_native_purge_active(&session.provider_account_id)?;
+            sessions.insert(id.clone(), session.clone());
+        }
         self.clear_pending_commands_and_retire_unhanded(id);
         self.awaiting_reconnect.lock().remove(id);
         let _ = self.mark_dormant_exited_and_invalidate_drain(id);

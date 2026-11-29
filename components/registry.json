@@ -47206,7 +47206,7 @@
           "sources": [
             "components/plugin-sdk"
           ],
-          "digest": "sha256:2ae5ebce5adab429659fb4f2592cb15c869a1d3b7e9adbf9438f6e60363b6eeb",
+          "digest": "sha256:3bb906b05ef8d5b1104dd029c147bc9d26428bbabe99c1c19e9c00d74c262387",
           "package": {
             "kind": "cargo",
             "name": "cowboy-plugin-sdk",
@@ -47318,7 +47318,7 @@
           "sources": [
             "components/provider-runtime"
           ],
-          "digest": "sha256:b6c794f791968fbdf339150dc01314d6ed0443d2e8184b1c8a31de31870742b8",
+          "digest": "sha256:7393c2566496957006f8ab9456b782d23ddc97cf1e54c2c613a5cafe4e0eecea",
           "package": {
             "kind": "npm",
             "name": "@cowboy/provider-runtime",
@@ -47438,7 +47438,7 @@
                 "version": "1.3.48"
               }
             ],
-            "source_digest": "sha256:191bb473e2ad91fdfd31d426ccbb65c03785d78c266af344d6e2b03fa4b7bb6c"
+            "source_digest": "sha256:625bd21ba37e96290cceafb5a28a519a29eee35639ccfe133ebae1685c4d5a14"
           },
           "claude-code": {
             "component_release": "3.172.0",
@@ -47472,7 +47472,7 @@
                 "version": "0.2.2"
               }
             ],
-            "source_digest": "sha256:007bfec0285658d43e30c47fe7aaee60d7e7cf03c24cd162a8c2af34fcb7b848"
+            "source_digest": "sha256:25932a3d9510f79e73e32d76a00dff81724a5d2b1e6e09a6e4890ceee840bdaf"
           },
           "claude-deepseek": {
             "component_release": "3.172.0",

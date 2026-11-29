@@ -70,6 +70,8 @@ async fn execute(
     }
 
     let _account_gate = providers.lock_account_fence_gate(&purge.account_id).await;
+    // Fast pre-check before arming the account purge guard so busy accounts
+    // defer without briefly rejecting concurrent session starts.
     match durable_state
         .native_conversation_writer_quiesced(
             &purge.provider_id,
@@ -82,11 +84,33 @@ async fn execute(
         Ok(true) => {}
         Ok(false) => {
             return busy(format!(
-                "writer or live reference for {} is not yet quiesced",
+                "account writers for {} are not yet quiesced",
                 purge.source_session_id
             ));
         }
         Err(error) => return busy(format!("writer quiescence check failed: {error:#}")),
+    }
+
+    // Hold the purge guard across final writer revalidation and blocking unlink
+    // so no worker launch, adoption, reconnect, or auth/usage probe can race.
+    let _purge_guard = providers.acquire_native_purge_guard(&purge.account_id);
+    match durable_state
+        .native_conversation_writer_quiesced(
+            &purge.provider_id,
+            &purge.account_id,
+            &purge.source_session_id,
+            &purge.native_conversation_id,
+        )
+        .await
+    {
+        Ok(true) => {}
+        Ok(false) => {
+            return busy(format!(
+                "account writers for {} became active before purge",
+                purge.source_session_id
+            ));
+        }
+        Err(error) => return busy(format!("writer quiescence revalidation failed: {error:#}")),
     }
 
     let providers_blocking = Arc::clone(providers);

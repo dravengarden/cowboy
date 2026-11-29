@@ -44,7 +44,8 @@ const BODY_KEYS = {
   "/hook": null,
   "/link": ["path"],
   "/local-release": ["path"],
-  "/post-edit": ["path"],
+  "/post-edit": ["path", "callId,path"],
+  "/post-edit-ack": ["ackToken,delivered"],
   "/mcp-start": ["env,server"],
   "/mcp-write": ["data,id"],
   "/mcp-read": ["afterSeq,id"],
@@ -112,6 +113,25 @@ export async function startModBridge(
   const admitted = new Map();
   const spent = new SpentCalls(directory);
   const postEditDedupe = new PostEditDedupe();
+  const pendingPostEditAcks = new Map();
+  const normalizeTurnNonce = (value) => {
+    if (value && typeof value === "object") {
+      const turnNonce =
+        typeof value.turnNonce === "string" && value.turnNonce.length > 0 ? value.turnNonce : null;
+      return { supported: value.supported === true || turnNonce !== null, turnNonce };
+    }
+    if (typeof value === "string" && value.length > 0) {
+      return { supported: true, turnNonce: value };
+    }
+    return { supported: false, turnNonce: null };
+  };
+  const releaseAllPostEditAcks = () => {
+    for (const entry of pendingPostEditAcks.values()) {
+      clearTimeout(entry.timer);
+      postEditDedupe.release(entry.token);
+    }
+    pendingPostEditAcks.clear();
+  };
   // Host approvals in progress; one request per native tool use.
   const approvals = new Map();
   let retainedBytes = 0;
@@ -241,13 +261,34 @@ export async function startModBridge(
         answer(200, { released: true });
         return;
       }
+      if (request.url === "/post-edit-ack") {
+        if (
+          typeof call.ackToken !== "string" ||
+          !/^[a-f0-9]{1,64}$/.test(call.ackToken) ||
+          typeof call.delivered !== "boolean"
+        ) {
+          answer(400, { deny: "Invalid execution call" });
+          return;
+        }
+        const pending = pendingPostEditAcks.get(call.ackToken);
+        if (pending) {
+          pendingPostEditAcks.delete(call.ackToken);
+          clearTimeout(pending.timer);
+          if (call.delivered) postEditDedupe.commit(pending.token);
+          else postEditDedupe.release(pending.token);
+        }
+        answer(200, { ok: true });
+        return;
+      }
       if (request.url === "/post-edit") {
         if (
           typeof call.path !== "string" ||
           !call.path ||
           call.path.length > 4096 ||
           call.path.startsWith("/") ||
-          call.path.split("/").includes("..")
+          call.path.split("/").includes("..") ||
+          (call.callId !== undefined &&
+            (typeof call.callId !== "string" || !/^[a-zA-Z0-9_-]{1,256}$/.test(call.callId)))
         ) {
           answer(400, { deny: "Invalid execution call" });
           return;
@@ -256,23 +297,50 @@ export async function startModBridge(
           answer(200, { handled: false, note: null });
           return;
         }
-        const meta = tools.lastWriteFor?.(call.path) ?? null;
-        if (!meta) {
+        // M20: Preserve fallback to `code.post_edit` when connected to a retained
+        // worker that never negotiated attempt-nonce support for Claude.
+        const turnState = normalizeTurnNonce(
+          await Promise.resolve(readTurnNonce?.()).catch(() => null),
+        );
+        if (!turnState.supported) {
           answer(200, { handled: false, note: null });
           return;
         }
-        if (!meta.expectedLfSha256) {
+        const turnNonce = turnState.turnNonce;
+        if (!turnNonce) {
           answer(200, { handled: true, note: null });
           return;
         }
-        const turnNonce = await Promise.resolve(readTurnNonce?.()).catch(() => null);
-        if (typeof turnNonce !== "string" || !turnNonce) {
+        // M21: Bind delivery strictly to the originating root write receipt so
+        // an intervening subagent or later edit can never swap its diagnostics.
+        const origin =
+          typeof call.callId === "string"
+            ? (tools.writeForCallId?.(call.callId) ?? null)
+            : (tools.lastWriteFor?.(call.path) ?? null);
+        if (!origin) {
+          answer(200, { handled: false, note: null });
+          return;
+        }
+        if ((origin.owner ?? null) !== null || origin.relPath !== call.path) {
+          answer(200, { handled: true, note: null });
+          return;
+        }
+        const currentBefore = tools.lastWriteFor?.(call.path) ?? null;
+        if (
+          !currentBefore ||
+          currentBefore.rev !== origin.rev ||
+          (currentBefore.owner ?? null) !== null
+        ) {
+          answer(200, { handled: true, note: null });
+          return;
+        }
+        if (!origin.expectedLfSha256) {
           answer(200, { handled: true, note: null });
           return;
         }
         const reply = await diagnostics.postEdit({
-          path: meta.relPath,
-          expectedLfSha256: meta.expectedLfSha256,
+          path: origin.relPath,
+          expectedLfSha256: origin.expectedLfSha256,
           turnNonce,
           timeoutMs: 4000,
         });
@@ -281,8 +349,15 @@ export async function startModBridge(
           return;
         }
         const latest = tools.lastWriteFor?.(call.path) ?? null;
-        const currentNonce = await Promise.resolve(readTurnNonce?.()).catch(() => null);
-        if (!latest || latest.rev !== meta.rev || currentNonce !== turnNonce) {
+        const currentAfter = normalizeTurnNonce(
+          await Promise.resolve(readTurnNonce?.()).catch(() => null),
+        );
+        if (
+          !latest ||
+          latest.rev !== origin.rev ||
+          (latest.owner ?? null) !== null ||
+          currentAfter.turnNonce !== turnNonce
+        ) {
           answer(200, { handled: true, note: null });
           return;
         }
@@ -297,14 +372,19 @@ export async function startModBridge(
         const formatted = formatPostEditNote({
           payload: reply.payload,
           matchesExpected: reply.matchesExpected,
-          expectedPath: meta.relPath,
+          expectedPath: origin.relPath,
         });
         if (!formatted) {
           answer(200, { handled: true, note: null });
           return;
         }
         const scope = typeof tools.state?.binding === "string" ? tools.state.binding : "";
-        const key = postEditDedupeKey(scope, meta.absPath, meta.expectedLfSha256, formatted.digest);
+        const key = postEditDedupeKey(
+          scope,
+          origin.absPath,
+          origin.expectedLfSha256,
+          formatted.digest,
+        );
         const token = postEditDedupe.reserve(key);
         if (token === null) {
           answer(200, { handled: true, note: null });
@@ -314,8 +394,27 @@ export async function startModBridge(
           postEditDedupe.release(token);
           return;
         }
-        answer(200, { handled: true, note: formatted.note });
-        postEditDedupe.commit(token);
+        // M22: Defer dedupe commit until the Mod confirms `session.append` succeeded.
+        const ackToken = randomBytes(12).toString("hex");
+        const timer = setTimeout(() => {
+          const stale = pendingPostEditAcks.get(ackToken);
+          if (stale) {
+            pendingPostEditAcks.delete(ackToken);
+            postEditDedupe.release(stale.token);
+          }
+        }, 30_000);
+        timer.unref?.();
+        if (pendingPostEditAcks.size >= 128) {
+          const oldestKey = pendingPostEditAcks.keys().next().value;
+          const oldest = pendingPostEditAcks.get(oldestKey);
+          pendingPostEditAcks.delete(oldestKey);
+          if (oldest) {
+            clearTimeout(oldest.timer);
+            postEditDedupe.release(oldest.token);
+          }
+        }
+        pendingPostEditAcks.set(ackToken, { token, timer });
+        answer(200, { handled: true, note: formatted.note, ackToken });
         return;
       }
       if (request.url === "/resolve") {
@@ -632,6 +731,7 @@ export async function startModBridge(
     moduleReady: () => moduleReady,
     async close() {
       active = false;
+      releaseAllPostEditAcks();
       for (const operation of admitted.values()) {
         clearTimeout(operation?.expiry);
       }

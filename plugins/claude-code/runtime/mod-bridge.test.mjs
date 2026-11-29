@@ -268,23 +268,29 @@ test("long operations are observed under one identity without repeating admissio
   assert.equal(effects, 1);
 });
 
-test("Phase 3A: /post-edit uses shared DiagnosticsClient, dedupes, checks supersession, and falls back when unsupported", async (t) => {
+test("Phase 3A: /post-edit uses shared DiagnosticsClient, binds root callId, two-phase acks dedupe, and preserves mixed-worker fallback", async (t) => {
   const writes = new Map();
+  const byCallId = new Map();
   let rev = 0;
-  let currentNonce = "nonce-1";
+  let currentTurnState = { supported: true, turnNonce: "nonce-1" };
   let replyMode = "projected";
   let onPostEditCalled = null;
-  const recordWrite = (relPath, lf) => {
-    writes.set(relPath, {
+  const recordWrite = (relPath, lf, { callId = null, owner = null } = {}) => {
+    const rec = {
       absPath: `/repo/${relPath}`,
       relPath,
       expectedLfSha256: lf,
       rev: ++rev,
-    });
+      owner,
+      callId,
+    };
+    writes.set(relPath, rec);
+    if (callId) byCallId.set(callId, rec);
   };
   const tools = {
     state: { binding: "binding-1" },
     lastWriteFor: (relPath) => writes.get(relPath) ?? null,
+    writeForCallId: (callId) => byCallId.get(callId) ?? null,
   };
   const diagnostics = {
     async postEdit(params) {
@@ -310,7 +316,7 @@ test("Phase 3A: /post-edit uses shared DiagnosticsClient, dedupes, checks supers
   };
   const bridge = await startModBridge(tools, {
     diagnostics,
-    readTurnNonce: () => currentNonce,
+    readTurnNonce: () => currentTurnState,
   });
   t.after(() => bridge.close());
 
@@ -322,34 +328,69 @@ test("Phase 3A: /post-edit uses shared DiagnosticsClient, dedupes, checks supers
     note: null,
   });
 
-  // Tracked write returns formatted note once and dedupes identical revision.
-  recordWrite("src/a.rs", "a".repeat(64));
-  const first = await post(bridge, "/post-edit", { path: "src/a.rs" });
+  // M22: Tracked write reserves dedupe until /post-edit-ack; delivered=false releases it, delivered=true commits it.
+  recordWrite("src/a.rs", "a".repeat(64), { callId: "root-edit-1" });
+  const first = await post(bridge, "/post-edit", { path: "src/a.rs", callId: "root-edit-1" });
   assert.equal(first.status, 200);
   assert.equal(first.body.handled, true);
   assert.ok(first.body.note.includes("<system-reminder>"));
   assert.ok(first.body.note.includes("type mismatch"));
-
-  const dup = await post(bridge, "/post-edit", { path: "src/a.rs" });
+  assert.equal(typeof first.body.ackToken, "string");
+  // While unacked, duplicate is held back; releasing with delivered=false allows retry!
+  assert.deepEqual(
+    (await post(bridge, "/post-edit", { path: "src/a.rs", callId: "root-edit-1" })).body,
+    { handled: true, note: null },
+  );
+  assert.equal(
+    (await post(bridge, "/post-edit-ack", { ackToken: first.body.ackToken, delivered: false }))
+      .status,
+    200,
+  );
+  const redelivered = await post(bridge, "/post-edit", { path: "src/a.rs", callId: "root-edit-1" });
+  assert.ok(redelivered.body.note?.includes("type mismatch"));
+  assert.equal(
+    (await post(bridge, "/post-edit-ack", { ackToken: redelivered.body.ackToken, delivered: true }))
+      .status,
+    200,
+  );
+  const dup = await post(bridge, "/post-edit", { path: "src/a.rs", callId: "root-edit-1" });
   assert.deepEqual(dup.body, { handled: true, note: null });
 
+  // M21: Intervening subagent write to same path before /post-edit rejects root's stale edit receipt.
+  recordWrite("src/shared.rs", "1".repeat(64), { callId: "root-shared-1" });
+  recordWrite("src/shared.rs", "2".repeat(64), { callId: "sub-shared-1", owner: "agent-sub-1" });
+  const subStolen = await post(bridge, "/post-edit", {
+    path: "src/shared.rs",
+    callId: "root-shared-1",
+  });
+  assert.deepEqual(subStolen.body, { handled: true, note: null });
+
   // Superseding write during in-flight diagnostics suppresses stale note.
-  recordWrite("src/b.rs", "b".repeat(64));
+  recordWrite("src/b.rs", "b".repeat(64), { callId: "root-b-1" });
   onPostEditCalled = () => {
-    recordWrite("src/b.rs", "c".repeat(64));
+    recordWrite("src/b.rs", "c".repeat(64), { callId: "root-b-2" });
   };
-  const superseded = await post(bridge, "/post-edit", { path: "src/b.rs" });
+  const superseded = await post(bridge, "/post-edit", { path: "src/b.rs", callId: "root-b-1" });
   assert.deepEqual(superseded.body, { handled: true, note: null });
   onPostEditCalled = null;
 
-  // Turn ended (missing nonce) suppresses delivery cleanly without fallback.
-  currentNonce = null;
-  const ended = await post(bridge, "/post-edit", { path: "src/b.rs" });
-  assert.deepEqual(ended.body, { handled: true, note: null });
+  // M20: Retained pre-3A worker (supported=false, turnNonce=null) falls back to code.post_edit.
+  currentTurnState = { supported: false, turnNonce: null };
+  assert.deepEqual(
+    (await post(bridge, "/post-edit", { path: "src/b.rs", callId: "root-b-2" })).body,
+    { handled: false, note: null },
+  );
 
-  // Unsupported worker signals handled: false for legacy fallback.
-  currentNonce = "nonce-2";
+  // M20: Supported 3A worker whose turn already ended suppresses delivery cleanly without fallback.
+  currentTurnState = { supported: true, turnNonce: null };
+  assert.deepEqual(
+    (await post(bridge, "/post-edit", { path: "src/b.rs", callId: "root-b-2" })).body,
+    { handled: true, note: null },
+  );
+
+  // Unsupported worker reply signals handled: false for legacy fallback.
+  currentTurnState = { supported: true, turnNonce: "nonce-2" };
   replyMode = "unsupported";
-  const unsup = await post(bridge, "/post-edit", { path: "src/b.rs" });
+  const unsup = await post(bridge, "/post-edit", { path: "src/b.rs", callId: "root-b-2" });
   assert.deepEqual(unsup.body, { handled: false, note: null });
 });

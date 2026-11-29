@@ -95,14 +95,25 @@ impl Store {
 }
 
 macro_rules! implementation {
-    ($backend:ty, $begin:literal) => {
+    ($backend:ty, $begin:literal, $guard_children:path, $rearm_delete:path) => {
         impl $backend {
             async fn upsert_subagent_events(&self, rows: &[ObservedRow]) -> Result<()> {
+                let mut by_session: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
+                    std::collections::BTreeMap::new();
+                for row in rows {
+                    if let Some(uuid) = crate::store::native_conversation_purges::canonical_uuid(&row.child_id) {
+                        by_session
+                            .entry(row.session_id.clone())
+                            .or_default()
+                            .insert(uuid);
+                    }
+                }
                 let mut tx = self
                     .pool
                     .begin_with($begin)
                     .await
                     .context("begin subagent events")?;
+                $guard_children(&mut tx, &by_session).await?;
                 for row in rows {
                     // PostgreSQL JSONB refuses U+0000; tool output may hold it.
                     let mut payload = row.payload.clone();
@@ -131,12 +142,19 @@ macro_rules! implementation {
             }
 
             async fn delete_subagent_events(&self, session_id: &str) -> Result<()> {
+                let now_ms = chrono::Utc::now().timestamp_millis();
+                let mut tx = self
+                    .pool
+                    .begin_with($begin)
+                    .await
+                    .context("begin delete subagent events")?;
+                $rearm_delete(&mut tx, session_id, now_ms).await?;
                 sqlx::query("DELETE FROM subagent_events WHERE session_id = $1")
                     .bind(session_id)
-                    .execute(&self.pool)
+                    .execute(&mut *tx)
                     .await
                     .context("DELETE observed subagent events")?;
-                Ok(())
+                tx.commit().await.context("commit delete subagent events")
             }
 
             async fn subagent_events_highwater(
@@ -227,5 +245,15 @@ macro_rules! implementation {
     };
 }
 
-implementation!(PostgresStorage, "BEGIN");
-implementation!(SqliteStorage, "BEGIN IMMEDIATE");
+implementation!(
+    PostgresStorage,
+    "BEGIN",
+    crate::store::native_conversation_purges::writers::guard_session_child_uuids_pg,
+    crate::store::native_conversation_purges::writers::rearm_on_delete_subagent_events_pg
+);
+implementation!(
+    SqliteStorage,
+    "BEGIN IMMEDIATE",
+    crate::store::native_conversation_purges::writers::guard_session_child_uuids_sqlite,
+    crate::store::native_conversation_purges::writers::rearm_on_delete_subagent_events_sqlite
+);

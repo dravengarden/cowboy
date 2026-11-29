@@ -545,7 +545,7 @@ macro_rules! impl_turn_cache_backend {
                 "SELECT \
                    CAST(COALESCE(MAX(CASE WHEN ", $lifecycle_status_expr, " = 'exited' \
                                      AND ", $lifecycle_detail_expr, " = 'hibernated' THEN 1 ELSE 0 END), 0) AS BIGINT), \
-                   CAST(COALESCE(MAX(CASE WHEN ", $lifecycle_status_expr, " IN ('starting', 'exited', 'crashed', 'interrupted') THEN 1 ELSE 0 END), 0) AS BIGINT) \
+                   CAST(COALESCE(MAX(CASE WHEN ", $lifecycle_status_expr, " IN ('starting', 'exited', 'crashed') THEN 1 ELSE 0 END), 0) AS BIGINT) \
                  FROM events \
                  WHERE session_id = $1 AND seq > $2 AND seq < $3 \
                    AND ", $kind_expr, " = 'lifecycle'"
@@ -559,21 +559,22 @@ macro_rules! impl_turn_cache_backend {
             let hibernated_between = hibernated_i != 0;
             let worker_restarted_between = restarted_i != 0;
 
-            let prev_fact: Option<(Option<String>, String, bool)> = match prev_turn_seq {
-                Some(prev_seq) => {
-                    sqlx::query_as(
-                        "SELECT agent_session_id, provider_generation_digest, usage_observed \
-                         FROM turn_cache_facts \
-                         WHERE session_id = $1 AND session_created_at_ms = $2 AND turn_end_seq = $3",
-                    )
-                    .bind(session_id)
-                    .bind(session.session_created_at_ms)
-                    .bind(prev_seq)
-                    .fetch_optional(&mut **tx)
-                    .await?
-                }
-                None => None,
-            };
+            let prev_fact: Option<(Option<String>, String, Option<String>, bool, bool)> =
+                match prev_turn_seq {
+                    Some(prev_seq) => {
+                        sqlx::query_as(
+                            "SELECT agent_session_id, provider_generation_digest, model, usage_observed, compacted \
+                             FROM turn_cache_facts \
+                             WHERE session_id = $1 AND session_created_at_ms = $2 AND turn_end_seq = $3",
+                        )
+                        .bind(session_id)
+                        .bind(session.session_created_at_ms)
+                        .bind(prev_seq)
+                        .fetch_optional(&mut **tx)
+                        .await?
+                    }
+                    None => None,
+                };
 
             let normalized = normalize_turn_usage_for_provider(&session.provider, usage);
             let usage_observed = normalized.is_some();
@@ -593,17 +594,24 @@ macro_rules! impl_turn_cache_backend {
                 has_prior_turn: prev_turn_end_ms.is_some(),
                 renewed,
                 compacted,
+                prev_compacted: prev_fact.as_ref().is_some_and(|(_, _, _, _, c)| *c),
                 hibernated_between,
                 worker_restarted_between,
                 live_correlation: matches!(mode, ProjectionMode::Live),
                 prev_agent_session_id: prev_fact
                     .as_ref()
-                    .and_then(|(id, _, _)| id.as_deref()),
+                    .and_then(|(id, _, _, _, _)| id.as_deref()),
                 curr_agent_session_id: agent_session_id,
-                prev_generation_digest: prev_fact.as_ref().map(|(_, digest, _)| digest.as_str()),
+                prev_generation_digest: prev_fact
+                    .as_ref()
+                    .map(|(_, digest, _, _, _)| digest.as_str()),
                 curr_generation_digest: (!provider_generation_digest.is_empty())
                     .then_some(provider_generation_digest),
-                prev_usage_observed: prev_fact.as_ref().is_some_and(|(_, _, obs)| *obs),
+                prev_model: prev_fact
+                    .as_ref()
+                    .and_then(|(_, _, prev_model, _, _)| prev_model.as_deref()),
+                curr_model: model,
+                prev_usage_observed: prev_fact.as_ref().is_some_and(|(_, _, _, obs, _)| *obs),
                 usage: normalized,
             })
             .map(|cause| cause.as_str());
@@ -626,9 +634,9 @@ macro_rules! impl_turn_cache_backend {
                         owner_user_id = EXCLUDED.owner_user_id, \
                         provider = EXCLUDED.provider, \
                         provider_account_id = EXCLUDED.provider_account_id, \
-                        provider_version = EXCLUDED.provider_version, \
-                        provider_generation_digest = EXCLUDED.provider_generation_digest, \
-                        model = COALESCE(EXCLUDED.model, turn_cache_facts.model), \
+                        provider_version = CASE WHEN turn_cache_facts.provider_version != '' THEN turn_cache_facts.provider_version ELSE EXCLUDED.provider_version END, \
+                        provider_generation_digest = CASE WHEN turn_cache_facts.provider_generation_digest != '' THEN turn_cache_facts.provider_generation_digest ELSE EXCLUDED.provider_generation_digest END, \
+                        model = COALESCE(turn_cache_facts.model, EXCLUDED.model), \
                         stop_reason = EXCLUDED.stop_reason, \
                         prompt_origin = EXCLUDED.prompt_origin, \
                         prev_turn_end_ms = EXCLUDED.prev_turn_end_ms, \
@@ -643,8 +651,8 @@ macro_rules! impl_turn_cache_backend {
                         other_uncached_input_tokens = EXCLUDED.other_uncached_input_tokens, \
                         output_tokens = EXCLUDED.output_tokens, \
                         reasoning_tokens = EXCLUDED.reasoning_tokens, \
-                        agent_session_id = COALESCE(EXCLUDED.agent_session_id, turn_cache_facts.agent_session_id), \
-                        resume_cause = EXCLUDED.resume_cause"
+                        agent_session_id = COALESCE(turn_cache_facts.agent_session_id, EXCLUDED.agent_session_id), \
+                        resume_cause = CASE WHEN turn_cache_facts.agent_session_id IS NOT NULL OR turn_cache_facts.provider_generation_digest != '' OR turn_cache_facts.resume_cause IS NOT NULL THEN turn_cache_facts.resume_cause ELSE EXCLUDED.resume_cause END"
                 }
                 ProjectionMode::BackfillMissing => {
                     "INSERT INTO turn_cache_facts ( \

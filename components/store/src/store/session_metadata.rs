@@ -219,7 +219,16 @@ impl PostgresStorage {
         fence: Option<ClearFence<'_>>,
         turn_lost: Option<ClearFence<'_>>,
     ) -> Result<()> {
+        let now_ms = chrono::Utc::now().timestamp_millis();
         let mut tx = self.pool.begin().await?;
+        crate::store::native_conversation_purges::writers::enqueue_released_on_clear_pg(
+            &mut tx,
+            session_id,
+            transcript.is_some(),
+            fence.is_some(),
+            now_ms,
+        )
+        .await?;
         if let Some(calls_before_ms) = transcript {
             session_lineage::seal_lineage_on_clear_pg(&mut tx, session_id).await?;
             turn_cache_facts::project_missing_for_session_pg(&mut tx, session_id).await?;
@@ -419,12 +428,22 @@ impl PostgresStorage {
         &self,
         entries: &[PreparedMetadataEntry],
     ) -> Result<()> {
+        let now_ms = chrono::Utc::now().timestamp_millis();
         let mut tx = self.pool.begin().await?;
         for entry in entries {
             let has_status = entry.status.is_some();
             let status = entry.status.map(status_to_str);
             let (has_agent, agent) = entry.agent_session_id.as_update();
             let agent = agent.map(String::as_str);
+            if has_agent {
+                crate::store::native_conversation_purges::writers::track_agent_session_id_change_pg(
+                    &mut tx,
+                    &entry.session_id,
+                    agent,
+                    now_ms,
+                )
+                .await?;
+            }
             let has_options = entry.config_options.is_some();
             let options = entry.config_options.as_ref();
             let (has_usage, usage) = entry.last_usage.as_update();

@@ -1534,9 +1534,12 @@ function scheduleShellChanges($) {
   if (!postEdit.running) runPostEdit($).catch(() => {});
 }
 
-function schedulePostEdit($, path) {
+function schedulePostEdit($, path, callId = null) {
   if (postEdit.pending.size >= 64 && !postEdit.pending.has(path)) return;
-  postEdit.pending.set(path, ++postEdit.edits);
+  postEdit.pending.set(path, {
+    seq: ++postEdit.edits,
+    callId: typeof callId === "string" && callId ? callId : null,
+  });
   if (!postEdit.running) runPostEdit($).catch(() => {});
 }
 
@@ -1552,8 +1555,9 @@ async function runPostEdit($) {
       let fallbackPaths = batch.map(([path]) => path);
       if (!changed && context?.diagnostics === true) {
         fallbackPaths = [];
-        for (const [path] of batch) {
-          const response = await bridgePost($, "/post-edit", { path }).catch(() => ({ ok: false }));
+        for (const [path, entry] of batch) {
+          const payload = entry?.callId ? { path, callId: entry.callId } : { path };
+          const response = await bridgePost($, "/post-edit", payload).catch(() => ({ ok: false }));
           let parsed;
           if (response.ok) {
             try {
@@ -1563,14 +1567,30 @@ async function runPostEdit($) {
             }
           }
           if (parsed?.handled === true) {
-            if (
-              typeof parsed.note === "string" &&
-              parsed.note.length > 0 &&
-              !postEdit.pending.has(path)
-            ) {
-              await $.session.append({
-                message: { type: "user", content: [{ type: "text", text: parsed.note }] },
-              });
+            const ackToken = typeof parsed.ackToken === "string" ? parsed.ackToken : null;
+            if (typeof parsed.note === "string" && parsed.note.length > 0) {
+              if (postEdit.pending.has(path)) {
+                if (ackToken) {
+                  await bridgePost($, "/post-edit-ack", { ackToken, delivered: false }).catch(
+                    () => {},
+                  );
+                }
+              } else {
+                let appended = false;
+                try {
+                  await $.session.append({
+                    message: { type: "user", content: [{ type: "text", text: parsed.note }] },
+                  });
+                  appended = true;
+                } catch {
+                  appended = false;
+                }
+                if (ackToken) {
+                  await bridgePost($, "/post-edit-ack", { ackToken, delivered: appended }).catch(
+                    () => {},
+                  );
+                }
+              }
             }
           } else {
             fallbackPaths.push(path);
@@ -1816,7 +1836,7 @@ export function register(on) {
             ...post.context,
           ];
           const edited = event.agentId === undefined && editedPath(event.tool, input, context);
-          if (edited) schedulePostEdit($, edited);
+          if (edited) schedulePostEdit($, edited, event.tool_use_id);
           else if (
             event.agentId === undefined &&
             event.tool === "Bash" &&

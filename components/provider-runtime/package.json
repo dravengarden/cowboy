@@ -13,6 +13,8 @@
     "check.ts",
     "owned-sources.ts",
     "execution-connection.mjs",
+    "post-edit-notes.mjs",
+    "diagnostics-client.mjs",
     "lock.json",
     "packages"
   ],

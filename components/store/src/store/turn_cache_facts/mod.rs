@@ -81,6 +81,7 @@ pub struct ResumeCauseInput<'a> {
     pub has_prior_turn: bool,
     pub renewed: bool,
     pub compacted: bool,
+    pub prev_compacted: bool,
     pub hibernated_between: bool,
     pub worker_restarted_between: bool,
     pub live_correlation: bool,
@@ -88,6 +89,8 @@ pub struct ResumeCauseInput<'a> {
     pub curr_agent_session_id: Option<&'a str>,
     pub prev_generation_digest: Option<&'a str>,
     pub curr_generation_digest: Option<&'a str>,
+    pub prev_model: Option<&'a str>,
+    pub curr_model: Option<&'a str>,
     pub prev_usage_observed: bool,
     pub usage: Option<NormalizedTurnCacheUsage>,
 }
@@ -115,27 +118,20 @@ pub fn classify_resume_cause(input: &ResumeCauseInput<'_>) -> Option<ResumeCause
         // attribution beyond durable event receipts above.
         return None;
     }
-    let generation_changed = matches!(
-        (
-            input.prev_generation_digest.filter(|s| !s.is_empty()),
-            input.curr_generation_digest.filter(|s| !s.is_empty()),
-        ),
-        (Some(prev), Some(curr)) if prev != curr
-    );
-    let same_native_thread = matches!(
-        (
-            input.prev_agent_session_id.filter(|s| !s.is_empty()),
-            input.curr_agent_session_id.filter(|s| !s.is_empty()),
-        ),
-        (Some(prev), Some(curr)) if prev == curr
-    );
-    let native_thread_changed = matches!(
-        (
-            input.prev_agent_session_id.filter(|s| !s.is_empty()),
-            input.curr_agent_session_id.filter(|s| !s.is_empty()),
-        ),
-        (Some(prev), Some(curr)) if prev != curr
-    );
+    let prev_gen = input.prev_generation_digest.filter(|s| !s.is_empty());
+    let curr_gen = input.curr_generation_digest.filter(|s| !s.is_empty());
+    let generation_changed =
+        matches!((prev_gen, curr_gen), (Some(prev), Some(curr)) if prev != curr);
+    let same_generation = matches!((prev_gen, curr_gen), (Some(prev), Some(curr)) if prev == curr);
+    let prev_thread = input.prev_agent_session_id.filter(|s| !s.is_empty());
+    let curr_thread = input.curr_agent_session_id.filter(|s| !s.is_empty());
+    let same_native_thread =
+        matches!((prev_thread, curr_thread), (Some(prev), Some(curr)) if prev == curr);
+    let native_thread_changed =
+        matches!((prev_thread, curr_thread), (Some(prev), Some(curr)) if prev != curr);
+    let prev_model = input.prev_model.filter(|s| !s.is_empty());
+    let curr_model = input.curr_model.filter(|s| !s.is_empty());
+    let same_model = matches!((prev_model, curr_model), (Some(prev), Some(curr)) if prev == curr);
     if generation_changed {
         return Some(ResumeCause::WorkerEpochChange);
     }
@@ -149,8 +145,16 @@ pub fn classify_resume_cause(input: &ResumeCauseInput<'_>) -> Option<ResumeCause
     if native_thread_changed {
         return Some(ResumeCause::NativeResume);
     }
+    // M25 + M27: Only attribute `unknown_vendor_retention` when continuity of
+    // native thread, worker generation, and model is positively proved on BOTH
+    // turns and neither this window nor the preceding compacting turn crossed a
+    // compaction boundary.
     if !input.compacted
+        && !input.prev_compacted
         && input.prev_usage_observed
+        && same_native_thread
+        && same_generation
+        && same_model
         && let Some(usage) = input.usage
         && usage.inclusive_input_tokens >= VENDOR_RETENTION_MIN_INPUT_TOKENS
         && usage.cached_read_tokens == Some(0)

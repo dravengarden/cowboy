@@ -79,6 +79,8 @@ impl Invocation {
 enum PreparedNativeUsage {
     NamedNative {
         active_digest: String,
+        installation_revision:
+            Option<crate::machine_protocol::installation_revision::InstallationRevision>,
         command: PathBuf,
         args: Vec<String>,
         home: PathBuf,
@@ -91,27 +93,65 @@ enum PreparedNativeUsage {
     },
 }
 
+/// Strictly pre-Phase-4B Antigravity versions (< 0.2.52) whose verified signed
+/// `host.json` predates `collector: "named-native"`.
+fn is_pre_phase4b_antigravity_version(version: &str) -> bool {
+    let mut parts = version.split('.').take(3);
+    let (Some(maj), Some(min), Some(pat)) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    let pat_digits = pat.split(['-', '+']).next().unwrap_or("");
+    match (
+        maj.parse::<u64>(),
+        min.parse::<u64>(),
+        pat_digits.parse::<u64>(),
+    ) {
+        (Ok(maj), Ok(min), Ok(pat)) => (maj, min, pat) < (0, 2, 52),
+        _ => false,
+    }
+}
+
 impl MachinePluginStore {
     /// Resolve a signed `named-native` usage collector from the installed
-    /// Plugin generation's verified `host.json`, if declared.
+    /// Plugin generation's verified `host.json`, failing closed on any
+    /// signature, digest, or parse error and restricting legacy pre-4B
+    /// fallback strictly to verified Antigravity releases `< 0.2.52`.
     fn installed_named_native_usage_spec(
         &self,
         provider_id: &str,
+        provider_version: &str,
         generation_digest: &str,
-    ) -> Option<(String, Vec<String>)> {
+    ) -> Result<Option<(String, Vec<String>)>> {
         let (plugin, release, content) = self
             .verified_plugin_generation(provider_id, generation_digest)
-            .ok()?;
-        let host = verified_plugin_host_bundle(&plugin, &release, &content).ok()??;
-        let spec = PluginHostSpec::from_json(host.files.get("host.json")?.as_bytes()).ok()?;
-        let usage = spec.usage?;
-        if usage.collector.is_named_native() {
-            let command = usage.named_native_command?;
-            if !usage.named_native_args.is_empty() {
-                return Some((command, usage.named_native_args));
+            .context("native_usage_collector_unavailable")?;
+        let host = verified_plugin_host_bundle(&plugin, &release, &content)
+            .context("native_usage_collector_unavailable")?;
+        if let Some(host) = host
+            && let Some(raw_host_json) = host.files.get("host.json")
+        {
+            let spec = PluginHostSpec::from_json(raw_host_json.as_bytes())
+                .context("native_usage_collector_unavailable")?;
+            if let Some(usage) = spec.usage
+                && usage.collector.is_named_native()
+            {
+                let command = usage
+                    .named_native_command
+                    .context("native_usage_collector_unavailable")?;
+                ensure!(
+                    !usage.named_native_args.is_empty(),
+                    "native_usage_collector_unavailable"
+                );
+                return Ok(Some((command, usage.named_native_args)));
             }
         }
-        None
+        if provider_id == "antigravity" && is_pre_phase4b_antigravity_version(provider_version) {
+            return Ok(Some((
+                "agy-proxy".to_owned(),
+                vec!["--cowboy-usage".to_owned()],
+            )));
+        }
+        Ok(None)
     }
 
     #[allow(clippy::too_many_lines)] // One fenced read from admission to the checked report.
@@ -122,25 +162,41 @@ impl MachinePluginStore {
         self.validate_native_usage(profile)
             .context("native_usage_profile_changed")?;
         let mut payload = serde_json::json!({"operation":"collect"});
+        self.operations
+            .ensure_unfenced(&profile.provider_id)
+            .context("native_usage_installation_changed")?;
         let (active, active_digest) = self
             .active_package(&profile.provider_id)?
             .context("native_usage_collector_unavailable")?;
         if account_sandbox::sandboxed(&active) {
             anyhow::bail!("native_usage_collector_unavailable");
         }
-        let named_native_spec = self
-            .installed_named_native_usage_spec(&profile.provider_id, &active_digest)
-            .or_else(|| {
-                // Backwards compatibility for retained pre-Phase-4B Antigravity
-                // packages whose signed host.json predated `collector: "named-native"`.
-                (profile.provider_id == "antigravity")
-                    .then(|| ("agy-proxy".to_owned(), vec!["--cowboy-usage".to_owned()]))
-            });
+        let named_native_spec = self.installed_named_native_usage_spec(
+            &profile.provider_id,
+            &active.manifest.version,
+            &active_digest,
+        )?;
         if let Some((command_name, args)) = named_native_spec {
+            // H13: Restrict named-native v1 collector execution to Antigravity
+            // so other providers (such as Claude Code) can never bypass their
+            // provider-specific live login & reported identity verification.
             ensure!(
-                !profile.account_id.is_default(),
+                profile.provider_id == "antigravity" && !profile.account_id.is_default(),
                 "native_usage_collector_unavailable"
             );
+            // H12: Named-native collection requires Linux ipv4_only_v1 cgroup
+            // containment and durable DirectUsageUnitRecord exit tracking.
+            ensure!(
+                cfg!(target_os = "linux")
+                    && active.manifest.runtime.network
+                        == Some(cowboy_provider_sdk::RuntimeNetworkPolicy::Ipv4OnlyV1),
+                "native_usage_collector_unavailable"
+            );
+            let installation_revision = self
+                .operations
+                .installations
+                .revision(&profile.provider_id, &active_digest)
+                .context("native_usage_installation_changed")?;
             {
                 let _guard = self.auth_candidates.lock();
                 self.ensure_named_account_not_fenced(&profile.account_id, &profile.provider_id)
@@ -165,6 +221,7 @@ impl MachinePluginStore {
                 .context("native_usage_profile_changed")?;
             return Ok(PreparedNativeUsage::NamedNative {
                 active_digest,
+                installation_revision,
                 command,
                 args,
                 home,
@@ -187,6 +244,47 @@ impl MachinePluginStore {
             resolved: Box::new(resolved),
             payload,
         })
+    }
+
+    async fn finish_native_usage_validation(
+        &self,
+        invocation: &Invocation,
+        active_digest: &str,
+        revision: Option<crate::machine_protocol::installation_revision::InstallationRevision>,
+        observation: &mut Option<tokio::sync::OwnedMutexGuard<()>>,
+        lifecycle: &mut Option<tokio::sync::OwnedMutexGuard<()>>,
+    ) -> Result<()> {
+        if lifecycle.is_none() {
+            *lifecycle = Some(
+                tokio::time::timeout(invocation.remaining()?, self.lock_lifecycle_owned())
+                    .await
+                    .context("native_usage_busy")?,
+            );
+        }
+        invocation.remaining()?;
+        let store = self.clone();
+        let profile_owned = invocation.profile.clone();
+        let digest_check = active_digest.to_owned();
+        let owned_obs = observation.take();
+        let owned_life = lifecycle.take();
+        tokio::task::spawn_blocking(move || -> Result<()> {
+            let _observation = owned_obs;
+            let _lifecycle = owned_life;
+            store
+                .validate_native_usage(&profile_owned)
+                .context("native_usage_profile_changed")?;
+            store
+                .validate_host_installation(
+                    &profile_owned.provider_id,
+                    &digest_check,
+                    revision.as_ref(),
+                )
+                .context("native_usage_installation_changed")?;
+            Ok(())
+        })
+        .await
+        .context("native_usage_installation_changed")??;
+        Ok(())
     }
 
     #[allow(clippy::too_many_lines)] // One fenced native usage collection flow.
@@ -227,13 +325,12 @@ impl MachinePluginStore {
         let (active_digest, resolved, payload) = match prepared {
             PreparedNativeUsage::NamedNative {
                 active_digest,
+                installation_revision,
                 command,
                 args,
                 home,
                 network,
             } => {
-                drop(lifecycle.take());
-                let owned_obs = observation.take().context("native_usage_busy")?;
                 let usage = self
                     .collect_named_native_usage(
                         &invocation,
@@ -241,13 +338,20 @@ impl MachinePluginStore {
                         &args,
                         &home,
                         network,
-                        owned_obs,
+                        &mut lifecycle,
+                        installation_revision.is_some(),
                         cancel_tx,
                         cancel_rx,
                     )
                     .await?;
-                self.verify_post_usage_active(&invocation, &active_digest)
-                    .await?;
+                self.finish_native_usage_validation(
+                    &invocation,
+                    &active_digest,
+                    installation_revision,
+                    &mut observation,
+                    &mut lifecycle,
+                )
+                .await?;
                 return Ok(usage);
             }
             PreparedNativeUsage::Direct {
@@ -541,36 +645,6 @@ impl MachinePluginStore {
             )? == *profile,
             "native usage profile changed"
         );
-        Ok(())
-    }
-
-    async fn verify_post_usage_active(
-        &self,
-        invocation: &Invocation,
-        active_digest: &str,
-    ) -> Result<()> {
-        let owned_life = tokio::time::timeout(invocation.remaining()?, self.lock_lifecycle_owned())
-            .await
-            .context("native_usage_busy")?;
-        invocation.remaining()?;
-        let store = self.clone();
-        let profile_owned = invocation.profile.clone();
-        let digest_check = active_digest.to_owned();
-        tokio::task::spawn_blocking(move || -> Result<()> {
-            let _lifecycle = owned_life;
-            store
-                .validate_native_usage(&profile_owned)
-                .context("native_usage_profile_changed")?;
-            ensure!(
-                store
-                    .active_package(&profile_owned.provider_id)?
-                    .is_some_and(|(_, digest)| digest == digest_check),
-                "native_usage_installation_changed"
-            );
-            Ok(())
-        })
-        .await
-        .context("native_usage_installation_changed")??;
         Ok(())
     }
 
@@ -1065,5 +1139,15 @@ mod tests {
         assert!(invocation.remaining().is_ok());
         connected.store(false, Ordering::Release);
         assert!(invocation.remaining().is_err());
+    }
+
+    #[test]
+    fn phase4b_legacy_antigravity_fallback_strictly_gates_on_pre_0_2_52() {
+        assert!(is_pre_phase4b_antigravity_version("0.2.44"));
+        assert!(is_pre_phase4b_antigravity_version("0.2.51"));
+        assert!(!is_pre_phase4b_antigravity_version("0.2.52"));
+        assert!(!is_pre_phase4b_antigravity_version("0.2.53"));
+        assert!(!is_pre_phase4b_antigravity_version("1.0.0"));
+        assert!(!is_pre_phase4b_antigravity_version("malformed"));
     }
 }
