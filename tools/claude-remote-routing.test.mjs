@@ -464,6 +464,7 @@ async function routingFixture({
   entries = [],
   omitted = [],
   taskWait,
+  diagnostics = false,
 } = {}) {
   // Each loaded native Mod has private state. Give every fixture its own module.
   const { register } = await import(
@@ -490,6 +491,7 @@ async function routingFixture({
     targetHome: "/home/target",
     hooks: { commands: [], tool: {} },
     ...(taskWait ? { taskWait } : {}),
+    ...(diagnostics ? { diagnostics: true } : {}),
     mcp: {
       servers: [
         {
@@ -1082,4 +1084,93 @@ test("reconcileCancellation sends terminate and confirming process/read cleanly 
     }
   }
   assert.equal(tools.state.jobs[started.processId]?.cancelRequested, false);
+});
+
+test("Phase 3A: context.diagnostics routes explicit edits to /post-edit without spawning cowboy mcp and falls back when unhandled", async () => {
+  const { hook, api, calls, next } = await routingFixture({ diagnostics: true });
+  const appended = [];
+  api.session = {
+    append: async (item) => {
+      appended.push(item);
+    },
+    id: async () => "s",
+  };
+  let postEditHandled = true;
+  api.http.fetch = async (url, options) => {
+    if (url.endsWith("/link")) return notLink;
+    calls.push({ url, options });
+    if (url.endsWith("/post-edit")) {
+      const body = JSON.parse(options.body);
+      if (postEditHandled) {
+        return {
+          ok: true,
+          status: 200,
+          text: JSON.stringify({
+            handled: true,
+            note: `<system-reminder>\ndiag for ${body.path}\n</system-reminder>`,
+          }),
+        };
+      }
+      return { ok: true, status: 200, text: JSON.stringify({ handled: false, note: null }) };
+    }
+    if (url.endsWith("/hook")) {
+      return {
+        ok: true,
+        status: 200,
+        text: JSON.stringify({ hook: { exitCode: 0, stdout: "", stderr: "" } }),
+      };
+    }
+    return { ok: true, status: 200, text: JSON.stringify({ result: {} }) };
+  };
+
+  await hook.handler(
+    api,
+    { tool: "Write", tool_use_id: "w-diag-1", file_path: "src/a.rs", content: "bad" },
+    next,
+  );
+  await new Promise((r) => setTimeout(r, 20));
+  const diagCalls = calls.filter(({ url }) => url.endsWith("/post-edit"));
+  const mcpCalls = calls.filter(
+    ({ url, options }) =>
+      url.endsWith("/hook") &&
+      JSON.parse(options.body).input?.params?.arguments?.action === "code.post_edit",
+  );
+  assert.equal(diagCalls.length, 1);
+  assert.deepEqual(JSON.parse(diagCalls[0].options.body), { path: "src/a.rs" });
+  assert.equal(mcpCalls.length, 0);
+  assert.equal(appended.length, 1);
+  assert.ok(appended[0].message.content[0].text.includes("diag for src/a.rs"));
+
+  // When /post-edit reports handled: false, falls back to cowboy mcp code.post_edit.
+  postEditHandled = false;
+  await hook.handler(
+    api,
+    { tool: "Write", tool_use_id: "w-diag-2", file_path: "src/b.rs", content: "bad" },
+    next,
+  );
+  await new Promise((r) => setTimeout(r, 20));
+  const fallbackMcp = calls.filter(
+    ({ url, options }) =>
+      url.endsWith("/hook") &&
+      JSON.parse(options.body).input?.params?.arguments?.action === "code.post_edit",
+  );
+  assert.equal(fallbackMcp.length, 1);
+  assert.deepEqual(JSON.parse(fallbackMcp[0].options.body).input.params.arguments.arguments, {
+    paths: ["src/b.rs"],
+  });
+
+  // Shell watcher stays strictly on code.post_edit { changed: true }, never /post-edit.
+  await hook.handler(
+    api,
+    { tool: "Bash", tool_use_id: "bash-diag-1", command: "gofmt -w ." },
+    next,
+  );
+  await new Promise((r) => setTimeout(r, 20));
+  const shellWatched = calls.filter(
+    ({ url, options }) =>
+      url.endsWith("/hook") &&
+      JSON.parse(options.body).input?.params?.arguments?.arguments?.changed === true,
+  );
+  assert.equal(shellWatched.length, 1);
+  assert.equal(calls.filter(({ url }) => url.endsWith("/post-edit")).length, 2);
 });

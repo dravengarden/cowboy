@@ -257,7 +257,9 @@ function structuredError(block) {
       (code === 403 || status === "PERMISSION_DENIED") &&
       typeof error?.message === "string" &&
       SUSPENSION_MESSAGE.test(error.message);
-    return suspendedMessage ? { status, code, reasons, suspendedMessage: true } : { status, code, reasons };
+    return suspendedMessage
+      ? { status, code, reasons, suspendedMessage: true }
+      : { status, code, reasons };
   } catch {
     return { status: undefined, code: undefined, reasons: [] };
   }

@@ -11,7 +11,7 @@ use tokio::sync::Notify;
 
 use crate::runtime_wire::{CURRENT_TURN_CAPABILITIES_UPDATE, DeliveryTarget};
 use crate::wrap_up::{
-    ATTEMPT_NONCE_META_KEY, WRAP_UP_STEERING_CAPABILITY_KEY,
+    ATTEMPT_NONCE_META_KEY, POST_EDIT_DIAGNOSTICS_CAPABILITY_KEY, WRAP_UP_STEERING_CAPABILITY_KEY,
     clamp_delivery_capabilities_for_provider, is_antigravity_provider,
 };
 
@@ -51,13 +51,38 @@ impl WrapUpHintSlot {
     }
 }
 
+/// Whether an adapter advertised `cowboy.dev/postEditDiagnostics` (`{ v: 1 }`)
+/// on ACP `initialize._meta` in an unmanaged session, opting into a
+/// diagnostics-only `cowboy.dev/attemptNonce` (stripped before vendor) without
+/// enabling Antigravity wrap-up steering.
+#[must_use]
+pub fn initialize_diagnostics_nonce_eligible(
+    initialize_meta: Option<&Map<String, Value>>,
+    managed_read_only: bool,
+) -> bool {
+    !managed_read_only
+        && initialize_meta
+            .and_then(|meta| meta.get(POST_EDIT_DIAGNOSTICS_CAPABILITY_KEY))
+            .is_some_and(|value| value.get("v").and_then(Value::as_u64) == Some(1))
+}
+
 /// Start a prompt attempt and return `(attempt_nonce, active_turn_nonce)` for
-/// Antigravity post-edit diagnostic binding (cleared when compacting or pre-P2).
+/// `/diagnostics` post-edit binding. When `raw_wrap_up_eligible` is false but
+/// `diagnostics_nonce_eligible` is true (e.g. Claude Code), mints a
+/// diagnostics-only attempt nonce without arming `wrap_up.claim_hint_nonce`
+/// (cleared when compacting).
 pub(crate) fn begin_attempt_for_diagnostics(
     wrap_up: &ActiveWrapUp,
     raw_wrap_up_eligible: bool,
+    diagnostics_nonce_eligible: bool,
 ) -> (Option<String>, Option<(String, String)>) {
-    let attempt_nonce = wrap_up.begin_attempt(raw_wrap_up_eligible);
+    let attempt_nonce = if raw_wrap_up_eligible {
+        wrap_up.begin_attempt(true)
+    } else {
+        let _ = wrap_up.begin_attempt(false);
+        (diagnostics_nonce_eligible && !wrap_up.compacting)
+            .then(|| uuid::Uuid::new_v4().simple().to_string())
+    };
     let active_turn_nonce = match (
         wrap_up.turn_id.as_ref(),
         attempt_nonce.as_ref(),
@@ -478,4 +503,37 @@ mod tests {
         let empty = serde_json::json!({"cowboy": {"uncertain_effect": ""}});
         assert_eq!(proxy_uncertain_effect_from_error_data(Some(&empty)), None);
     }
+    #[test]
+    fn diagnostics_only_capability_mints_attempt_nonce_without_enabling_wrap_up_steering() {
+        let mut meta = Map::new();
+        meta.insert(
+            POST_EDIT_DIAGNOSTICS_CAPABILITY_KEY.to_owned(),
+            serde_json::json!({"v": 1}),
+        );
+        assert!(initialize_diagnostics_nonce_eligible(Some(&meta), false));
+        assert!(!initialize_diagnostics_nonce_eligible(Some(&meta), true));
+        assert!(!initialize_diagnostics_nonce_eligible(None, false));
+
+        // Non-Antigravity provider stays ineligible for wrap-up steering.
+        let (update, raw_wrap_up) =
+            initialize_capabilities_update("claude-code", Some(&meta), false, false);
+        assert_eq!(update["wrapUpSteering"], false);
+        assert!(!raw_wrap_up);
+
+        let active = ActiveWrapUp::new(Some("turn-claude-1".to_owned()), false);
+        let (nonce, active_turn) = begin_attempt_for_diagnostics(&active, false, true);
+        let nonce = nonce.expect("diagnostics-only nonce minted");
+        assert_eq!(nonce.len(), 32);
+        assert_eq!(active_turn, Some(("turn-claude-1".to_owned(), nonce)));
+        // Wrap-up hint lane remains strictly disarmed.
+        assert_eq!(active.claim_hint_nonce("turn-claude-1"), None);
+
+        // Compacting turns never mint a diagnostics-only nonce.
+        let compacting = ActiveWrapUp::new(Some("turn-compact".to_owned()), true);
+        assert_eq!(
+            begin_attempt_for_diagnostics(&compacting, false, true),
+            (None, None)
+        );
+    }
+
 }

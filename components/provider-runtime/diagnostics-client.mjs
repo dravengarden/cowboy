@@ -11,7 +11,7 @@
 //   mutation `Connection` or `UncertainEffect` state.
 import { randomUUID } from "node:crypto";
 import WebSocket from "ws";
-import { executionDiagnosticsUrl } from "../../execution-connection.mjs";
+import { executionDiagnosticsUrl } from "./execution-connection.mjs";
 
 const MAX_DIAGNOSTICS_FRAME_BYTES = 64 * 1024;
 const MIN_REMAINING_MS = 250;

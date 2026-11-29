@@ -26,6 +26,12 @@ pub const WRAP_UP_STEERING_CAPABILITY_KEY: &str = "cowboy.dev/wrapUpSteering";
 /// for verified P2 Antigravity launches.
 pub const ATTEMPT_NONCE_META_KEY: &str = "cowboy.dev/attemptNonce";
 
+/// ACP `initialize._meta` capability advertising that an adapter consumes and
+/// strips `cowboy.dev/attemptNonce` before forwarding `session/prompt` to the
+/// vendor CLI solely to bind `/diagnostics` post-edit requests to the active
+/// turn attempt (independent of Antigravity wrap-up steering).
+pub const POST_EDIT_DIAGNOSTICS_CAPABILITY_KEY: &str = "cowboy.dev/postEditDiagnostics";
+
 #[must_use]
 pub fn is_antigravity_provider(provider: &str) -> bool {
     provider == "antigravity"

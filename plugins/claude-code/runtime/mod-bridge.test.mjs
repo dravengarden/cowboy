@@ -267,3 +267,89 @@ test("long operations are observed under one identity without repeating admissio
   assert.equal((await post(bridge, "/result", { id: call.id })).status, 409);
   assert.equal(effects, 1);
 });
+
+test("Phase 3A: /post-edit uses shared DiagnosticsClient, dedupes, checks supersession, and falls back when unsupported", async (t) => {
+  const writes = new Map();
+  let rev = 0;
+  let currentNonce = "nonce-1";
+  let replyMode = "projected";
+  let onPostEditCalled = null;
+  const recordWrite = (relPath, lf) => {
+    writes.set(relPath, {
+      absPath: `/repo/${relPath}`,
+      relPath,
+      expectedLfSha256: lf,
+      rev: ++rev,
+    });
+  };
+  const tools = {
+    state: { binding: "binding-1" },
+    lastWriteFor: (relPath) => writes.get(relPath) ?? null,
+  };
+  const diagnostics = {
+    async postEdit(params) {
+      if (onPostEditCalled) await onPostEditCalled(params);
+      if (replyMode === "unsupported") return { state: "refused", reason: "unsupported" };
+      return {
+        state: "projected",
+        matchesExpected: true,
+        payload: {
+          deliver: true,
+          files: [
+            {
+              path: params.path,
+              state: "document_current",
+              comparison: { state: "complete", introduced: 1, resolved: 0, escalated: 0 },
+              diagnostics: [{ severity: "error", line: 3, column: 2, message: "type mismatch" }],
+            },
+          ],
+          truncated: false,
+        },
+      };
+    },
+  };
+  const bridge = await startModBridge(tools, {
+    diagnostics,
+    readTurnNonce: () => currentNonce,
+  });
+  t.after(() => bridge.close());
+
+  // Path traversal rejected.
+  assert.equal((await post(bridge, "/post-edit", { path: "../escape.rs" })).status, 400);
+  // Untracked path signals fallback.
+  assert.deepEqual((await post(bridge, "/post-edit", { path: "src/untracked.rs" })).body, {
+    handled: false,
+    note: null,
+  });
+
+  // Tracked write returns formatted note once and dedupes identical revision.
+  recordWrite("src/a.rs", "a".repeat(64));
+  const first = await post(bridge, "/post-edit", { path: "src/a.rs" });
+  assert.equal(first.status, 200);
+  assert.equal(first.body.handled, true);
+  assert.ok(first.body.note.includes("<system-reminder>"));
+  assert.ok(first.body.note.includes("type mismatch"));
+
+  const dup = await post(bridge, "/post-edit", { path: "src/a.rs" });
+  assert.deepEqual(dup.body, { handled: true, note: null });
+
+  // Superseding write during in-flight diagnostics suppresses stale note.
+  recordWrite("src/b.rs", "b".repeat(64));
+  onPostEditCalled = () => {
+    recordWrite("src/b.rs", "c".repeat(64));
+  };
+  const superseded = await post(bridge, "/post-edit", { path: "src/b.rs" });
+  assert.deepEqual(superseded.body, { handled: true, note: null });
+  onPostEditCalled = null;
+
+  // Turn ended (missing nonce) suppresses delivery cleanly without fallback.
+  currentNonce = null;
+  const ended = await post(bridge, "/post-edit", { path: "src/b.rs" });
+  assert.deepEqual(ended.body, { handled: true, note: null });
+
+  // Unsupported worker signals handled: false for legacy fallback.
+  currentNonce = "nonce-2";
+  replyMode = "unsupported";
+  const unsup = await post(bridge, "/post-edit", { path: "src/b.rs" });
+  assert.deepEqual(unsup.body, { handled: false, note: null });
+});

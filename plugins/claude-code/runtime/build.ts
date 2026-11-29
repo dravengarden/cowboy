@@ -103,6 +103,14 @@ try {
           .replaceAll(
             '"../../../components/provider-runtime/execution-connection.mjs"',
             '"./execution-connection.mjs"',
+          )
+          .replaceAll(
+            '"../../../components/provider-runtime/diagnostics-client.mjs"',
+            '"./diagnostics-client.mjs"',
+          )
+          .replaceAll(
+            '"../../../components/provider-runtime/post-edit-notes.mjs"',
+            '"./post-edit-notes.mjs"',
           ),
       );
       digests[source] = await sha256(`${root}/${source}`);
@@ -124,6 +132,16 @@ try {
     digests["execution-connection.mjs"] = await sha256(
       `${destination}/app/execution-connection.mjs`,
     );
+    await copyFile(
+      `${repository}/components/provider-runtime/diagnostics-client.mjs`,
+      `${destination}/app/diagnostics-client.mjs`,
+    );
+    digests["diagnostics-client.mjs"] = await sha256(`${destination}/app/diagnostics-client.mjs`);
+    await copyFile(
+      `${repository}/components/provider-runtime/post-edit-notes.mjs`,
+      `${destination}/app/post-edit-notes.mjs`,
+    );
+    digests["post-edit-notes.mjs"] = await sha256(`${destination}/app/post-edit-notes.mjs`);
     // Where the host ships jemalloc (Ubuntu's libjemalloc2 on OVH), the two
     // resident Node processes return freed native memory within a second
     // instead of keeping glibc's fragmented peak. launch.mjs removes the

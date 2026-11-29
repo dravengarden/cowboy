@@ -187,7 +187,9 @@
         "tools/claude_mods_native_baseline.json",
         "tools/claude_permissions_native_baseline.json",
         "tools/claude_context_native_baseline.json",
-        "tools/claude_tools_native_baseline.json"
+        "tools/claude_tools_native_baseline.json",
+        "components/provider-runtime/diagnostics-client.mjs",
+        "components/provider-runtime/post-edit-notes.mjs"
       ],
       "native": [
         "claude"
@@ -311,7 +313,9 @@
         "components/memory-client/",
         "components/provider-runtime/execution-connection.mjs",
         "components/provider-runtime/execution-probe.mjs",
-        "components/provider-runtime/mcp-bindings.mjs"
+        "components/provider-runtime/mcp-bindings.mjs",
+        "components/provider-runtime/diagnostics-client.mjs",
+        "components/provider-runtime/post-edit-notes.mjs"
       ],
       "native": [
         "claude",

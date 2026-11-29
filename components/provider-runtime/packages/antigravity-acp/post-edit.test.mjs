@@ -21,7 +21,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { WebSocketServer } from "ws";
 import { Connection } from "../../execution-connection.mjs";
-import { DiagnosticsClient } from "./diagnostics-client.mjs";
+import { DiagnosticsClient } from "../../diagnostics-client.mjs";
 import { Facade, serveMcp } from "./facade.mjs";
 import { UncertainEffect } from "./facade-tools.mjs";
 import { MAX_WAITING, PlanGate } from "./plan-gate.mjs";
@@ -30,7 +30,7 @@ import {
   lfSha256,
   PostEditDedupe,
   postEditDedupeKey,
-} from "./post-edit-notes.mjs";
+} from "../../post-edit-notes.mjs";
 import { AcpProxy } from "./proxy.mjs";
 import { fakeEndpoint } from "./test-endpoint.mjs";
 
@@ -3810,6 +3810,207 @@ test("With 14 ordinary requests pending and a held confirming process/read, proc
     assert.equal(typeof stopResult.running, "boolean");
     // Clean up p1 too.
     await conn.call("process/terminate", { processId: p1.processId });
+  } finally {
+    conn.close();
+    endpoint.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("Phase 3A: async post-edit diagnostics do not block edit, deliver on next tool call, and never delay Stop/endTurn", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "phase3a-async-"));
+  const repo = join(dir, "repo");
+  const home = join(dir, "home");
+  await mkdir(repo);
+  await mkdir(home);
+  await writeFile(join(repo, "a.rs"), "fn main() {}\n");
+  await writeFile(join(repo, "b.rs"), "fn helper() {}\n");
+  const socket = join(dir, "exec.sock");
+  const endpoint = await fakeEndpoint(socket, repo, { home, notifications: false });
+  const conn = await Connection.open(
+    {
+      schema: 1,
+      endpoint: `unix:${socket}`,
+      bearer_token: "a".repeat(64),
+      binding: { schema: 1, environment: { id: "env" }, workspace: { cwd: repo } },
+    },
+    { clientName: "cowboy-antigravity-test", requestTimeoutMs: 20000 },
+  );
+  try {
+    let resolvePull;
+    const pullCalls = [];
+    const diagnostics = {
+      postEdit(params) {
+        pullCalls.push(params);
+        return new Promise((resolve) => {
+          const onAbort = () => resolve({ state: "refused", reason: "aborted" });
+          params.signal?.addEventListener("abort", onAbort, { once: true });
+          resolvePull = (reply) => {
+            params.signal?.removeEventListener("abort", onAbort);
+            resolve(reply);
+          };
+        });
+      },
+      close() {},
+    };
+    const facade = new Facade(conn, {
+      root: repo,
+      shell: "/bin/sh",
+      diagnostics,
+      postEditInlineWaitMs: 0,
+    });
+    facade.beginTurn("s1", { turnNonce: "nonce-1" });
+    await facade.call("s1", "ReadFile", { path: "a.rs" });
+
+    // Edit returns immediately without waiting for slow LSP diagnostics.
+    const writeRes = await facade.call("s1", "WriteFile", {
+      path: "a.rs",
+      content: "fn main() { broken }\n",
+    });
+    assert.equal(writeRes.isError, undefined);
+    assert.ok(!writeRes.content[0].text.includes("<system-reminder>"));
+    assert.equal(pullCalls.length, 1);
+
+    // Background diagnostic settles while the same root turn is still open.
+    resolvePull({
+      state: "projected",
+      matchesExpected: true,
+      payload: {
+        deliver: true,
+        files: [
+          {
+            path: "a.rs",
+            state: "document_current",
+            comparison: { state: "complete", introduced: 1, resolved: 0, escalated: 0 },
+            diagnostics: [{ severity: "error", line: 1, column: 13, message: "cannot find value" }],
+          },
+        ],
+        truncated: false,
+      },
+    });
+    await new Promise((r) => setImmediate(r));
+
+    // Next tool call in the same root attempt receives the ready deferred note.
+    const nextRes = await facade.call("s1", "ReadFile", { path: "b.rs" });
+    assert.ok(nextRes.content[0].text.includes("<system-reminder>"));
+    assert.ok(nextRes.content[0].text.includes("cannot find value"));
+
+    // Subsequent tool call does NOT duplicate the already-delivered note.
+    const thirdRes = await facade.call("s1", "ReadFile", { path: "b.rs" });
+    assert.ok(!thirdRes.content[0].text.includes("<system-reminder>"));
+
+    // A superseding edit aborts the prior in-flight background diagnostic pull.
+    await facade.call("s1", "WriteFile", {
+      path: "a.rs",
+      content: "fn main() { first_bad }\n",
+    });
+    assert.equal(pullCalls.length, 2);
+    const supersededSignal = pullCalls[1].signal;
+    assert.equal(supersededSignal.aborted, false);
+    await facade.call("s1", "WriteFile", {
+      path: "a.rs",
+      content: "fn main() { second_bad }\n",
+    });
+    assert.equal(supersededSignal.aborted, true);
+    assert.equal(pullCalls.length, 3);
+
+    // Stop / endTurn immediately aborts the in-flight diagnostic pull without blocking.
+    const thirdSignal = pullCalls[2].signal;
+    assert.equal(thirdSignal.aborted, false);
+    const t0 = Date.now();
+    await facade.endTurn("s1", { cancelled: true });
+    facade.detachTurn("s1", { cancelled: true });
+    assert.ok(Date.now() - t0 < 500, "endTurn must never wait for background diagnostics");
+    assert.equal(thirdSignal.aborted, true);
+
+    // New turn does not inherit stale deferred notes from the previous attempt.
+    facade.beginTurn("s1", { turnNonce: "nonce-2" });
+    const freshTurnRes = await facade.call("s1", "ReadFile", { path: "b.rs" });
+    assert.ok(!freshTurnRes.content[0].text.includes("<system-reminder>"));
+  } finally {
+    conn.close();
+    endpoint.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("Phase 3A: bounded postEditInlineWaitMs rides fast diagnostics inline and defers slow ones", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "phase3a-inline-"));
+  const repo = join(dir, "repo");
+  const home = join(dir, "home");
+  await mkdir(repo);
+  await mkdir(home);
+  await writeFile(join(repo, "a.rs"), "fn main() {}\n");
+  const socket = join(dir, "exec.sock");
+  const endpoint = await fakeEndpoint(socket, repo, { home, notifications: false });
+  const conn = await Connection.open(
+    {
+      schema: 1,
+      endpoint: `unix:${socket}`,
+      bearer_token: "a".repeat(64),
+      binding: { schema: 1, environment: { id: "env" }, workspace: { cwd: repo } },
+    },
+    { clientName: "cowboy-antigravity-test", requestTimeoutMs: 20000 },
+  );
+  try {
+    let mode = "fast";
+    const diagnostics = {
+      async postEdit({ path, signal }) {
+        if (mode === "slow") {
+          await new Promise((resolve) => {
+            const t = setTimeout(resolve, 120);
+            signal?.addEventListener(
+              "abort",
+              () => {
+                clearTimeout(t);
+                resolve();
+              },
+              { once: true },
+            );
+          });
+        }
+        return {
+          state: "projected",
+          matchesExpected: true,
+          payload: {
+            deliver: true,
+            files: [
+              {
+                path,
+                state: "document_current",
+                comparison: { state: "complete", introduced: 1, resolved: 0, escalated: 0 },
+                diagnostics: [{ severity: "error", line: 1, column: 1, message: `${mode} diag` }],
+              },
+            ],
+            truncated: false,
+          },
+        };
+      },
+      close() {},
+    };
+    const facade = new Facade(conn, {
+      root: repo,
+      shell: "/bin/sh",
+      diagnostics,
+      postEditInlineWaitMs: 30,
+    });
+    facade.beginTurn("s1", { turnNonce: "n-fast" });
+    await facade.call("s1", "ReadFile", { path: "a.rs" });
+
+    // Fast diagnostic completes within budget and attaches inline on WriteFile.
+    const fastRes = await facade.call("s1", "WriteFile", { path: "a.rs", content: "bad1\n" });
+    assert.ok(fastRes.content[0].text.includes("fast diag"));
+
+    // Slow diagnostic exceeds 30ms budget -> WriteFile returns quickly without note,
+    // and next ReadFile after 150ms receives the deferred note.
+    mode = "slow";
+    const t0 = Date.now();
+    const slowRes = await facade.call("s1", "WriteFile", { path: "a.rs", content: "bad2\n" });
+    assert.ok(Date.now() - t0 < 100, "slow diagnostic must not stall WriteFile past inline wait");
+    assert.ok(!slowRes.content[0].text.includes("slow diag"));
+    await new Promise((r) => setTimeout(r, 150));
+    const afterRes = await facade.call("s1", "ReadFile", { path: "a.rs" });
+    assert.ok(afterRes.content[0].text.includes("slow diag"));
   } finally {
     conn.close();
     endpoint.close();

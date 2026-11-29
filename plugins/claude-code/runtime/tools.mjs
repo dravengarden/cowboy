@@ -18,6 +18,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { instructionFiles, nestedInstructions } from "./instructions.mjs";
 import { skillName, skillRoots } from "./skills.mjs";
 import { projectConfigDirectories } from "./mcp.mjs";
+import { lfSha256 } from "../../../components/provider-runtime/post-edit-notes.mjs";
 
 const MAX_FILE = 4 * 1024 * 1024;
 const MAX_OUTPUT = 64 * 1024;
@@ -1093,6 +1094,9 @@ export class WorkspaceTools {
     this.operations = new Map();
     this.calls = new Map();
     this.completedCalls = new Map();
+    /** Worktree-relative path -> latest committed write receipt for `/diagnostics`. */
+    this.lastWrites = new Map();
+    this.writeSeq = 0;
     this.saves = Promise.resolve();
     this.fileBufferStats = { hits: 0, misses: 0, applies: 0, sentBytes: 0 };
     this.connection.listeners?.add((frame) => {
@@ -4005,6 +4009,7 @@ Command is still running (ID: ${id}). Read ${TASK_OUTPUT_PREFIX}${id} for its fu
     }
     await this.rememberRead(path, expect);
     await this.fileBufferPut(written, buffers);
+    this.recordLastWrite(path, written);
     const native =
       name === "write"
         ? {
@@ -4028,6 +4033,27 @@ Command is still running (ID: ${id}). Read ${TASK_OUTPUT_PREFIX}${id} for its fu
             }
           : { ...notebookResult, updated_file: content };
     return text(`Updated ${path}`, native);
+  }
+
+  /** Record the latest committed workspace write for `/diagnostics` correlation. */
+  recordLastWrite(absPath, writtenBytes) {
+    const root = posix.resolve(this.cwd);
+    if (root === "/" || !absPath.startsWith(root + "/")) return;
+    const relPath = absPath.slice(root.length + 1);
+    if (!relPath || relPath.split("/").includes("..")) return;
+    const rev = ++this.writeSeq;
+    const expectedLfSha256 = lfSha256(writtenBytes);
+    this.lastWrites.delete(relPath);
+    if (this.lastWrites.size >= 256) {
+      this.lastWrites.delete(this.lastWrites.keys().next().value);
+    }
+    this.lastWrites.set(relPath, { absPath, relPath, expectedLfSha256, rev });
+  }
+
+  /** Look up the latest committed workspace write receipt for a worktree-relative path. */
+  lastWriteFor(relPath) {
+    if (typeof relPath !== "string" || !relPath) return null;
+    return this.lastWrites.get(relPath) ?? null;
   }
 
   // Native snapshots the user's login shell once at startup (rc file,

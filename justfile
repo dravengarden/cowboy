@@ -785,7 +785,7 @@ provider-antigravity-check: claude-remote-prepare
 provider-runtime-scripts: claude-source-deps
     bun test ./tools/mcp-bindings_test.ts
     node --import ./tools/register-memory-client.mjs --test tools/execution-probe_test.mjs
-    bun x --no-install biome format components/provider-runtime/execution-connection.mjs components/provider-runtime/execution-probe.mjs tools/execution-probe_test.mjs plugins/codex/runtime/bindings.mjs
+    bun x --no-install biome format components/provider-runtime/execution-connection.mjs components/provider-runtime/execution-probe.mjs components/provider-runtime/diagnostics-client.mjs components/provider-runtime/post-edit-notes.mjs tools/execution-probe_test.mjs plugins/codex/runtime/bindings.mjs
     bun x --no-install biome format components/provider-runtime/mcp-bindings.mjs tools/mcp-bindings_test.ts
     node --test components/provider-runtime/packages/codex-acp/launch_test.mjs
     node --test components/provider-runtime/packages/deepseek-harness/launch_test.mjs

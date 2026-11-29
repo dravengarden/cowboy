@@ -1549,6 +1549,35 @@ async function runPostEdit($) {
       // Explicit edits first; the watcher's report follows on its own.
       const changed = !batch.length;
       if (changed) postEdit.changed = false;
+      let fallbackPaths = batch.map(([path]) => path);
+      if (!changed && context?.diagnostics === true) {
+        fallbackPaths = [];
+        for (const [path] of batch) {
+          const response = await bridgePost($, "/post-edit", { path }).catch(() => ({ ok: false }));
+          let parsed;
+          if (response.ok) {
+            try {
+              parsed = JSON.parse(response.text);
+            } catch {
+              parsed = undefined;
+            }
+          }
+          if (parsed?.handled === true) {
+            if (
+              typeof parsed.note === "string" &&
+              parsed.note.length > 0 &&
+              !postEdit.pending.has(path)
+            ) {
+              await $.session.append({
+                message: { type: "user", content: [{ type: "text", text: parsed.note }] },
+              });
+            }
+          } else {
+            fallbackPaths.push(path);
+          }
+        }
+        if (!fallbackPaths.length) continue;
+      }
       const input = {
         jsonrpc: "2.0",
         id: 1,
@@ -1557,7 +1586,7 @@ async function runPostEdit($) {
           name: "cowboy_execute",
           arguments: {
             action: "code.post_edit",
-            arguments: changed ? { changed: true } : { paths: batch.map(([path]) => path) },
+            arguments: changed ? { changed: true } : { paths: fallbackPaths },
             operation: "post-edit-" + crypto.randomUUID(),
           },
         },

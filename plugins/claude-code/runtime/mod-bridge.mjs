@@ -4,6 +4,11 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 import { AGENT_ID, NATIVE_TOOLS } from "./tools.mjs";
 import { SpentCalls } from "./mod-bridge-ledger.mjs";
+import {
+  formatPostEditNote,
+  PostEditDedupe,
+  postEditDedupeKey,
+} from "../../../components/provider-runtime/post-edit-notes.mjs";
 
 const MAX_FRAME = 16 * 1024 * 1024;
 
@@ -39,6 +44,7 @@ const BODY_KEYS = {
   "/hook": null,
   "/link": ["path"],
   "/local-release": ["path"],
+  "/post-edit": ["path"],
   "/mcp-start": ["env,server"],
   "/mcp-write": ["data,id"],
   "/mcp-read": ["afterSeq,id"],
@@ -96,7 +102,7 @@ async function transcriptCopy(path, root) {
 
 export async function startModBridge(
   tools,
-  { waitMs = 1000, permissions, transcriptRoot, onReady } = {},
+  { waitMs = 1000, permissions, transcriptRoot, onReady, diagnostics, readTurnNonce } = {},
 ) {
   const directory = await mkdtemp("/tmp/cowboy-claude-mod-");
   await chmod(directory, 0o700);
@@ -105,6 +111,7 @@ export async function startModBridge(
   const authorization = Buffer.from(`Bearer ${token}`);
   const admitted = new Map();
   const spent = new SpentCalls(directory);
+  const postEditDedupe = new PostEditDedupe();
   // Host approvals in progress; one request per native tool use.
   const approvals = new Map();
   let retainedBytes = 0;
@@ -232,6 +239,83 @@ export async function startModBridge(
           await tools.releaseLocal(call.path).catch(() => {});
         }
         answer(200, { released: true });
+        return;
+      }
+      if (request.url === "/post-edit") {
+        if (
+          typeof call.path !== "string" ||
+          !call.path ||
+          call.path.length > 4096 ||
+          call.path.startsWith("/") ||
+          call.path.split("/").includes("..")
+        ) {
+          answer(400, { deny: "Invalid execution call" });
+          return;
+        }
+        if (!diagnostics) {
+          answer(200, { handled: false, note: null });
+          return;
+        }
+        const meta = tools.lastWriteFor?.(call.path) ?? null;
+        if (!meta) {
+          answer(200, { handled: false, note: null });
+          return;
+        }
+        if (!meta.expectedLfSha256) {
+          answer(200, { handled: true, note: null });
+          return;
+        }
+        const turnNonce = await Promise.resolve(readTurnNonce?.()).catch(() => null);
+        if (typeof turnNonce !== "string" || !turnNonce) {
+          answer(200, { handled: true, note: null });
+          return;
+        }
+        const reply = await diagnostics.postEdit({
+          path: meta.relPath,
+          expectedLfSha256: meta.expectedLfSha256,
+          turnNonce,
+          timeoutMs: 4000,
+        });
+        if (!active) {
+          answer(200, { handled: true, note: null });
+          return;
+        }
+        const latest = tools.lastWriteFor?.(call.path) ?? null;
+        const currentNonce = await Promise.resolve(readTurnNonce?.()).catch(() => null);
+        if (!latest || latest.rev !== meta.rev || currentNonce !== turnNonce) {
+          answer(200, { handled: true, note: null });
+          return;
+        }
+        if (reply?.state === "refused" && reply.reason === "unsupported") {
+          answer(200, { handled: false, note: null });
+          return;
+        }
+        if (reply?.state !== "projected") {
+          answer(200, { handled: true, note: null });
+          return;
+        }
+        const formatted = formatPostEditNote({
+          payload: reply.payload,
+          matchesExpected: reply.matchesExpected,
+          expectedPath: meta.relPath,
+        });
+        if (!formatted) {
+          answer(200, { handled: true, note: null });
+          return;
+        }
+        const scope = typeof tools.state?.binding === "string" ? tools.state.binding : "";
+        const key = postEditDedupeKey(scope, meta.absPath, meta.expectedLfSha256, formatted.digest);
+        const token = postEditDedupe.reserve(key);
+        if (token === null) {
+          answer(200, { handled: true, note: null });
+          return;
+        }
+        if (response.destroyed) {
+          postEditDedupe.release(token);
+          return;
+        }
+        answer(200, { handled: true, note: formatted.note });
+        postEditDedupe.commit(token);
         return;
       }
       if (request.url === "/resolve") {

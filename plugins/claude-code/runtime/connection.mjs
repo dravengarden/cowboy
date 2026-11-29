@@ -36,3 +36,4 @@ export async function readDescriptor(path) {
 }
 
 export { Connection } from "../../../components/provider-runtime/execution-connection.mjs";
+export { DiagnosticsClient } from "../../../components/provider-runtime/diagnostics-client.mjs";

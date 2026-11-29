@@ -31,7 +31,7 @@ import { dirname, isAbsolute, join, posix, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Connection } from "../../execution-connection.mjs";
 import { AgyLog } from "./evidence.mjs";
-import { DiagnosticsClient } from "./diagnostics-client.mjs";
+import { DiagnosticsClient } from "../../diagnostics-client.mjs";
 import { Extensions } from "./extensions.mjs";
 import { Facade, serveMcp } from "./facade.mjs";
 import { URL_FETCH_CONFINED_ENV } from "./hook.mjs";
@@ -671,6 +671,7 @@ async function connectedRuntime({
         : { allowed: false, reason: "Antigravity proxy is not ready." },
     managed,
     diagnostics,
+    postEditInlineWaitMs: 350,
     canaryTrace: Boolean(canaryTraceFile),
   });
   const listed = facade.tools().map((tool) => tool.name);

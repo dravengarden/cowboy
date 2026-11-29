@@ -8,6 +8,10 @@ import test from "node:test";
 import {
   advertiseCurrentTurn,
   allowedControl,
+  ATTEMPT_NONCE_META_KEY,
+  installPostEditDiagnostics,
+  POST_EDIT_DIAGNOSTICS_CAPABILITY,
+  readTurnNonceFile,
   cowboyControlAnswer,
   dropPreloadedAllocator,
   hookPrefixScript,
@@ -443,4 +447,53 @@ test("stale native-* stages sweep ONLY verified ECONNREFUSED dead sockets and ke
   assert.equal(await exists(fresh), true);
   assert.equal(await exists(current), true);
   assert.equal(await exists(join(root, "state.json")), true);
+});
+
+test("Phase 3A: installPostEditDiagnostics advertises capability, strips attemptNonce before vendor, and manages private nonce file", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "claude-nonce-test-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const nonceFile = join(dir, "turn-nonce.json");
+  const seenPrompts = [];
+  let nonceDuringPrompt = null;
+  class FakeAgent {
+    async initialize() {
+      return { agentCapabilities: { loadSession: true }, _meta: { steering: { supported: true } } };
+    }
+    async prompt(request) {
+      seenPrompts.push(structuredClone(request));
+      nonceDuringPrompt = await readTurnNonceFile(nonceFile);
+      return { stopReason: "end_turn" };
+    }
+    async cancel() {
+      return {};
+    }
+  }
+  installPostEditDiagnostics(FakeAgent, { nonceFile, enabled: true });
+  const agent = new FakeAgent();
+  const init = await agent.initialize();
+  assert.deepEqual(init._meta[POST_EDIT_DIAGNOSTICS_CAPABILITY], { v: 1 });
+  assert.equal(init._meta.steering.supported, true);
+
+  await agent.prompt({
+    sessionId: "s-1",
+    prompt: [{ type: "text", text: "hi" }],
+    _meta: { [ATTEMPT_NONCE_META_KEY]: "nonce-abc", keep: "yes" },
+  });
+  assert.equal(nonceDuringPrompt, "nonce-abc");
+  assert.equal(seenPrompts.length, 1);
+  assert.equal(Object.hasOwn(seenPrompts[0]._meta, ATTEMPT_NONCE_META_KEY), false);
+  assert.equal(seenPrompts[0]._meta.keep, "yes");
+  // Cleared after prompt settles.
+  assert.equal(await readTurnNonceFile(nonceFile), null);
+  assert.equal((await stat(nonceFile)).mode & 0o777, 0o600);
+
+  // Prompt whose only _meta key was attemptNonce removes _meta completely.
+  await agent.prompt({
+    sessionId: "s-1",
+    prompt: [{ type: "text", text: "second" }],
+    _meta: { [ATTEMPT_NONCE_META_KEY]: "nonce-only" },
+  });
+  assert.equal(nonceDuringPrompt, "nonce-only");
+  assert.equal(Object.hasOwn(seenPrompts[1], "_meta"), false);
+  assert.equal(await readTurnNonceFile(nonceFile), null);
 });

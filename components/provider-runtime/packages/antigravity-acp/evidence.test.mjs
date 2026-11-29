@@ -257,7 +257,13 @@ test("suspension classifier matches explicit ErrorInfo reasons and structured 40
       code: 403,
       reasons: ["VALIDATION_REQUIRED"],
     },
-    { kind: "request_failure", status: "PERMISSION_DENIED", code: 403, reasons: [], suspendedMessage: true },
+    {
+      kind: "request_failure",
+      status: "PERMISSION_DENIED",
+      code: 403,
+      reasons: [],
+      suspendedMessage: true,
+    },
   ];
   assert.equal(classify(mixed).class, "suspended");
 

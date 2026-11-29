@@ -60,7 +60,7 @@ import {
   lfSha256,
   PostEditDedupe,
   postEditDedupeKey,
-} from "./post-edit-notes.mjs";
+} from "../../post-edit-notes.mjs";
 import { planUpdate } from "./presentation.mjs";
 
 /** The worker endpoint's own request recording an uncertain effect the
@@ -188,6 +188,7 @@ export class Facade {
       stopConfirmMs = LIMITS.stopConfirmMs,
       publishTimeoutMs = LIMITS.publishTimeoutMs,
       diagnostics = undefined,
+      postEditInlineWaitMs = null,
       canaryTrace = false,
       fileBuffersPath = undefined,
       settleMs = LIMITS.settleMs,
@@ -201,6 +202,12 @@ export class Facade {
     this.stopConfirmMs = stopConfirmMs;
     this.publishTimeoutMs = publishTimeoutMs;
     this.diagnostics = diagnostics;
+    this.postEditInlineWaitMs =
+      typeof postEditInlineWaitMs === "number" &&
+      Number.isFinite(postEditInlineWaitMs) &&
+      postEditInlineWaitMs >= 0
+        ? postEditInlineWaitMs
+        : null;
     this.fileBuffersPath =
       typeof fileBuffersPath === "string" && posix.isAbsolute(fileBuffersPath)
         ? fileBuffersPath
@@ -395,6 +402,7 @@ export class Facade {
       this.markAmbiguousRelays(sessionId);
     }
     if (session.turn) {
+      this.abortTurnPostEdits(session.turn);
       session.turn.ended = true;
       session.turn = undefined;
     }
@@ -426,6 +434,12 @@ export class Facade {
       // Aborted when the turn ends or is cancelled: a call waiting on a
       // subagent returns at once instead of holding the end of the turn.
       abort: new AbortController(),
+      /** Ready deferred post-edit diagnostic notes (`canonicalFile -> pulled`), drained on the next root tool reply. */
+      pendingPostEditNotes: new Map(),
+      /** Active background post-edit AbortControllers; never block `endTurn` or Stop. */
+      postEditControllers: new Set(),
+      /** Active per-file background post-edit controller for superseding edits. */
+      postEditFileControllers: new Map(),
     };
     if (turn.cancelled || turn.uncertain !== undefined) turn.abort.abort();
     session.turn = turn;
@@ -446,6 +460,7 @@ export class Facade {
       this.markAmbiguousRelays(sessionId);
     }
     if (turn) {
+      this.abortTurnPostEdits(turn);
       turn.cancelled ||= cancelled;
       if (turn.wrapUp) turn.wrapUp.pending = false;
       if (!cancelled) {
@@ -582,6 +597,7 @@ export class Facade {
           };
           work.then(done, done);
         }
+        this.abortTurnPostEdits(session.turn);
         session.turn.abort?.abort();
         session.turn = undefined;
       }
@@ -779,6 +795,157 @@ export class Facade {
     }
   }
 
+  /** Cancel any in-flight/queued post-edit diagnostics for a turn so Stop/endTurn never waits. */
+  abortTurnPostEdits(turn) {
+    if (!turn) return;
+    if (turn.postEditControllers) {
+      for (const controller of turn.postEditControllers) controller.abort();
+      turn.postEditControllers.clear();
+    }
+    turn.postEditFileControllers?.clear();
+    turn.pendingPostEditNotes?.clear();
+  }
+
+  /** Supersede any in-flight or queued post-edit diagnostics for `file` on a new write. */
+  supersedePostEdit(file) {
+    for (const session of this.sessions.values()) {
+      const turn = session.turn;
+      if (!turn) continue;
+      const active = turn.postEditFileControllers?.get(file);
+      if (active) {
+        turn.postEditFileControllers.delete(file);
+        turn.postEditControllers?.delete(active);
+        active.abort();
+      }
+      turn.pendingPostEditNotes?.delete(file);
+    }
+  }
+
+  /**
+   * Start a post-edit diagnostic pull. When `postEditInlineWaitMs` is configured,
+   * waits at most that bounded budget inline so fast diagnostics ride the edit
+   * reply while slow LSP responses continue asynchronously in the background and
+   * attach on the next tool reply of the same root attempt (re-verifying `isFresh()`
+   * synchronously before delivery). Background pulls are aborted immediately on
+   * superseding edits, `endTurn`, `detachTurn`, or `quiesce`, and never delay Stop.
+   */
+  async startPostEditPull(session, turn, postEditMeta, { signal = undefined } = {}) {
+    if (this.postEditInlineWaitMs === null) {
+      return await this.pullPostEditNote(session, turn, postEditMeta, { signal });
+    }
+    if (
+      this.managed ||
+      !postEditMeta ||
+      !session ||
+      session.parent !== undefined ||
+      !turn ||
+      session.turn !== turn ||
+      turn.cancelled ||
+      turn.ended ||
+      turn.uncertain !== undefined ||
+      !turn.turnNonce ||
+      signal?.aborted ||
+      turn.abort?.signal?.aborted ||
+      !this.diagnostics
+    ) {
+      return null;
+    }
+    const { file } = postEditMeta;
+    const prev = turn.postEditFileControllers?.get(file);
+    if (prev) {
+      turn.postEditFileControllers.delete(file);
+      turn.postEditControllers?.delete(prev);
+      prev.abort();
+    }
+    turn.pendingPostEditNotes?.delete(file);
+
+    const controller = new AbortController();
+    turn.postEditControllers?.add(controller);
+    turn.postEditFileControllers?.set(file, controller);
+
+    const pullPromise = this.pullPostEditNote(session, turn, postEditMeta, {
+      signal: controller.signal,
+    }).finally(() => {
+      turn.postEditControllers?.delete(controller);
+      if (turn.postEditFileControllers?.get(file) === controller) {
+        turn.postEditFileControllers.delete(file);
+      }
+    });
+
+    const queueDeferred = () => {
+      pullPromise.then(
+        (res) => {
+          if (
+            res?.note &&
+            res.dedupeKey &&
+            !controller.signal.aborted &&
+            session.turn === turn &&
+            !turn.cancelled &&
+            !turn.ended &&
+            res.isFresh()
+          ) {
+            turn.pendingPostEditNotes?.set(file, res);
+          }
+        },
+        () => {},
+      );
+    };
+
+    if (this.postEditInlineWaitMs === 0) {
+      queueDeferred();
+      return null;
+    }
+
+    const DEFERRED = Symbol("deferred");
+    let timer;
+    const outcome = await Promise.race([
+      pullPromise.catch(() => null),
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve(DEFERRED), this.postEditInlineWaitMs);
+        timer.unref?.();
+      }),
+    ]);
+    clearTimeout(timer);
+    if (outcome === DEFERRED) {
+      queueDeferred();
+      return null;
+    }
+    return outcome;
+  }
+
+  /**
+   * Collect ready deferred post-edit notes for the same root turn, dropping
+   * stale entries whose `isFresh()` no longer holds.
+   */
+  collectDeferredPostEditNotes(session, callTurn, { excludeFile = null } = {}) {
+    if (
+      this.managed ||
+      !session ||
+      session.parent !== undefined ||
+      !callTurn ||
+      session.turn !== callTurn ||
+      callTurn.cancelled ||
+      callTurn.ended ||
+      callTurn.uncertain !== undefined ||
+      !callTurn.pendingPostEditNotes?.size
+    ) {
+      return [];
+    }
+    const ready = [];
+    for (const [file, entry] of [...callTurn.pendingPostEditNotes.entries()]) {
+      if (file === excludeFile) {
+        callTurn.pendingPostEditNotes.delete(file);
+        continue;
+      }
+      if (!entry?.note || !entry.dedupeKey || !entry.isFresh()) {
+        callTurn.pendingPostEditNotes.delete(file);
+        continue;
+      }
+      ready.push({ file, entry });
+    }
+    return ready;
+  }
+
   /** Pull post-edit diagnostics over the separate `/diagnostics` channel when admissible. */
   async pullPostEditNote(session, turn, postEditMeta, { signal = undefined } = {}) {
     if (
@@ -895,8 +1062,22 @@ export class Facade {
       // A presentation failure must not fail the tool.
     }
     let result = cleanResult;
+    let pulled = null;
     if (!result?.isError && postEditMeta) {
-      const pulled = await this.pullPostEditNote(session, callTurn, postEditMeta, { signal });
+      pulled = await this.startPostEditPull(session, callTurn, postEditMeta, { signal });
+    }
+    if (!result?.isError) {
+      const deferred = this.collectDeferredPostEditNotes(session, callTurn, {
+        excludeFile: pulled?.note ? postEditMeta?.file : null,
+      });
+      for (const { file, entry } of deferred) {
+        callTurn.pendingPostEditNotes?.delete(file);
+        const token = this.postEditDedupe.reserve(entry.dedupeKey);
+        if (token !== null) {
+          result = this.appendTextNote(result, entry.note);
+          this.postEditDedupe.commit(token);
+        }
+      }
       if (pulled?.note && pulled.dedupeKey && pulled.isFresh()) {
         const token = this.postEditDedupe.reserve(pulled.dedupeKey);
         if (token !== null) {
@@ -936,18 +1117,33 @@ export class Facade {
     }
     let pulled = null;
     if (!cleanResult?.isError && postEditMeta) {
-      pulled = await this.pullPostEditNote(session, callTurn, postEditMeta, { signal });
+      pulled = await this.startPostEditPull(session, callTurn, postEditMeta, { signal });
     }
     let noteAttached = false;
-    let dedupeToken = null;
+    const reservedTokens = [];
+    const consumedDeferred = [];
     const delivered = await commitReply((entry) => {
       let finalResult = cleanResult;
-      if (pulled?.note && pulled.dedupeKey && !entry.cancelled && pulled.isFresh()) {
-        // M-Proxy-5: Reserve synchronously inside the !entry.committed handoff latch.
-        dedupeToken = this.postEditDedupe.reserve(pulled.dedupeKey);
-        if (dedupeToken !== null) {
-          finalResult = this.appendTextNote(finalResult, pulled.note);
-          noteAttached = true;
+      if (!cleanResult?.isError && !entry.cancelled) {
+        const deferred = this.collectDeferredPostEditNotes(session, callTurn, {
+          excludeFile: pulled?.note ? postEditMeta?.file : null,
+        });
+        for (const { file, entry: deferredEntry } of deferred) {
+          const token = this.postEditDedupe.reserve(deferredEntry.dedupeKey);
+          if (token !== null) {
+            finalResult = this.appendTextNote(finalResult, deferredEntry.note);
+            reservedTokens.push(token);
+            consumedDeferred.push({ file, entry: deferredEntry });
+          }
+        }
+        if (pulled?.note && pulled.dedupeKey && pulled.isFresh()) {
+          // M-Proxy-5: Reserve synchronously inside the !entry.committed handoff latch.
+          const token = this.postEditDedupe.reserve(pulled.dedupeKey);
+          if (token !== null) {
+            finalResult = this.appendTextNote(finalResult, pulled.note);
+            reservedTokens.push(token);
+            noteAttached = true;
+          }
         }
       }
       finalResult = this.maybeAttachWrapUpNote(session, callTurn, name, finalResult, relayId);
@@ -957,9 +1153,16 @@ export class Facade {
       }
       return envelope;
     });
-    if (dedupeToken !== null) {
-      if (delivered && noteAttached) this.postEditDedupe.commit(dedupeToken);
-      else this.postEditDedupe.release(dedupeToken);
+    for (const token of reservedTokens) {
+      if (delivered) this.postEditDedupe.commit(token);
+      else this.postEditDedupe.release(token);
+    }
+    if (delivered) {
+      for (const { file, entry: deferredEntry } of consumedDeferred) {
+        if (callTurn?.pendingPostEditNotes?.get(file) === deferredEntry) {
+          callTurn.pendingPostEditNotes.delete(file);
+        }
+      }
     }
     return delivered;
   }
@@ -2031,6 +2234,7 @@ ${WRAP_UP_NOTE}`,
    * is, and a failure leaves the file unchanged or exactly at the result.
    */
   async publish(session, turn, file, base, bytes, { beforeSend } = {}) {
+    this.supersedePostEdit(file);
     const generation = this.invalidations.get(file) ?? 0;
     const writeGen = (this.writeDispatchGen.get(file) ?? 0) + 1;
     this.writeDispatchGen.set(file, writeGen);

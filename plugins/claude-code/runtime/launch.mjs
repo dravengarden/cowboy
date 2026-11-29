@@ -55,6 +55,9 @@ import {
 } from "./memory.mjs";
 
 const privateCli = "COWBOY_PRIVATE_CLAUDE_EXECUTABLE";
+export const POST_EDIT_DIAGNOSTICS_CAPABILITY = "cowboy.dev/postEditDiagnostics";
+export const ATTEMPT_NONCE_META_KEY = "cowboy.dev/attemptNonce";
+export const TURN_NONCE_FILE_ENV = "COWBOY_CLAUDE_TURN_NONCE_FILE";
 
 // Every session keeps an adapter, a private CLI and one relay per target MCP
 // server resident, all idle-dominated. V8's size-optimized heap policy holds
@@ -150,6 +153,126 @@ export function advertiseCurrentTurn(Agent) {
     return result;
   };
 }
+async function writeTurnNonceFile(filePath, payload) {
+  const temp = `${filePath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
+  await writeFile(temp, JSON.stringify(payload), { mode: 0o600, flag: "wx" });
+  try {
+    await chmod(temp, 0o600);
+    await rename(temp, filePath);
+  } catch (error) {
+    await rm(temp, { force: true }).catch(() => {});
+    throw error;
+  }
+}
+
+export async function readTurnNonceFile(filePath) {
+  if (typeof filePath !== "string" || !isAbsolute(filePath)) return null;
+  try {
+    const info = await lstat(filePath);
+    const uid = process.getuid?.();
+    if (
+      !info.isFile() ||
+      info.size > 4096 ||
+      (info.mode & 0o077) !== 0 ||
+      (uid !== undefined && info.uid !== uid)
+    ) {
+      return null;
+    }
+    const parsed = JSON.parse(await readFile(filePath, "utf8"));
+    return typeof parsed?.turnNonce === "string" &&
+      parsed.turnNonce.length > 0 &&
+      parsed.turnNonce.length <= 256
+      ? parsed.turnNonce
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+// Advertise diagnostics-only attempt nonce eligibility (`cowboy.dev/postEditDiagnostics`)
+// to the Worker, strip `cowboy.dev/attemptNonce` before upstream vendor sees it, and
+// share the active turn nonce with Process B over a private 0600 file.
+export function installPostEditDiagnostics(
+  Agent,
+  {
+    nonceFile = process.env[TURN_NONCE_FILE_ENV],
+    enabled = Boolean(process.env.COWBOY_EXECUTION_DESCRIPTOR),
+  } = {},
+) {
+  const proto = Agent.prototype;
+  const initialize = proto.initialize;
+  if (typeof initialize === "function") {
+    proto.initialize = async function (...args) {
+      const result = await initialize.apply(this, args);
+      if (enabled && result && typeof result === "object") {
+        const meta =
+          result._meta && typeof result._meta === "object" && !Array.isArray(result._meta)
+            ? { ...result._meta }
+            : {};
+        meta[POST_EDIT_DIAGNOSTICS_CAPABILITY] = { v: 1 };
+        return { ...result, _meta: meta };
+      }
+      return result;
+    };
+  }
+  let activeSeq = 0;
+  let activeSessionId = null;
+  const prompt = proto.prompt;
+  if (typeof prompt === "function") {
+    proto.prompt = async function (request, ...rest) {
+      let forwarded = request;
+      let nonce = null;
+      if (
+        request &&
+        typeof request === "object" &&
+        request._meta &&
+        typeof request._meta === "object" &&
+        !Array.isArray(request._meta) &&
+        Object.hasOwn(request._meta, ATTEMPT_NONCE_META_KEY)
+      ) {
+        const raw = request._meta[ATTEMPT_NONCE_META_KEY];
+        if (typeof raw === "string" && raw.length > 0 && raw.length <= 256) {
+          nonce = raw;
+        }
+        const strippedMeta = { ...request._meta };
+        delete strippedMeta[ATTEMPT_NONCE_META_KEY];
+        forwarded = { ...request };
+        if (Object.keys(strippedMeta).length > 0) forwarded._meta = strippedMeta;
+        else delete forwarded._meta;
+      }
+      const mySeq = ++activeSeq;
+      const sessionId = typeof request?.sessionId === "string" ? request.sessionId : null;
+      if (enabled && nonceFile && nonce) {
+        activeSessionId = sessionId;
+        await writeTurnNonceFile(nonceFile, { sessionId, turnNonce: nonce }).catch(() => {});
+      } else if (enabled && nonceFile) {
+        activeSessionId = null;
+        await writeTurnNonceFile(nonceFile, { sessionId: null, turnNonce: null }).catch(() => {});
+      }
+      try {
+        return await prompt.call(this, forwarded, ...rest);
+      } finally {
+        if (enabled && nonceFile && activeSeq === mySeq) {
+          activeSessionId = null;
+          await writeTurnNonceFile(nonceFile, { sessionId: null, turnNonce: null }).catch(() => {});
+        }
+      }
+    };
+  }
+  const cancel = proto.cancel;
+  if (typeof cancel === "function") {
+    proto.cancel = async function (request, ...rest) {
+      const sessionId = typeof request?.sessionId === "string" ? request.sessionId : null;
+      if (enabled && nonceFile && (sessionId === null || sessionId === activeSessionId)) {
+        activeSeq++;
+        activeSessionId = null;
+        await writeTurnNonceFile(nonceFile, { sessionId: null, turnNonce: null }).catch(() => {});
+      }
+      return await cancel.call(this, request, ...rest);
+    };
+  }
+}
+
 const launched = performance.now();
 let trace;
 export function startupPhase(name) {
@@ -1229,7 +1352,8 @@ async function bridge(child, tools, context, memory, broker, managed, moduleRead
 }
 
 async function native(args) {
-  const { Connection, readDescriptor } = await import("./connection.mjs");
+  const { Connection, DiagnosticsClient, readDescriptor } = await import("./connection.mjs");
+  const turnNonceFile = process.env[TURN_NONCE_FILE_ENV];
   const executable = process.env[privateCli];
   if (!isAbsolute(executable ?? "")) {
     throw new Error("Claude requires its exact Machine-bound executable");
@@ -1256,7 +1380,15 @@ async function native(args) {
     throw new Error("Invalid private execution directory");
   }
   const stage = await mkdtemp(join(root, "native-"));
-  let stageOwner, child, connection, modBridge, memory, tools, extensions, memoryConfigured;
+  let stageOwner,
+    child,
+    connection,
+    diagnostics,
+    modBridge,
+    memory,
+    tools,
+    extensions,
+    memoryConfigured;
   try {
     stageOwner = await acquireStageOwner(stage);
     // The endpoint serves one connection; a restarted session can arrive
@@ -1320,14 +1452,21 @@ async function native(args) {
     for (const result of started) result.catch(() => {});
     const [projectHooksStarted, skillFilesStarted, mcpInputsStarted] = started;
     const context = await contextStarted;
+    diagnostics =
+      !managed && DiagnosticsClient.isSupported(descriptor)
+        ? new DiagnosticsClient(descriptor)
+        : undefined;
     // The exact native argv below sets the starting mode before any tool runs.
     const broker = new PermissionBroker("default");
     modBridge = await startModBridge(tools, {
       permissions: broker,
       onReady: () => startupPhase("module-ready"),
       transcriptRoot: join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"), "projects"),
+      diagnostics,
+      readTurnNonce: () => readTurnNonceFile(turnNonceFile),
     });
     context.socketPath = modBridge.socketPath;
+    context.diagnostics = Boolean(diagnostics);
     context.bridgeToken = modBridge.token;
     context.descriptions = DESCRIPTIONS;
     context.agents = tools.agentLocators();
@@ -1470,6 +1609,7 @@ async function native(args) {
     delete environment[privateCli];
     delete environment[MANAGED_PROFILE_ENV];
     delete environment[STARTUP_TRACE];
+    delete environment[TURN_NONCE_FILE_ENV];
     const ordinaryArgv = nativeArguments(
       args,
       plugin,
@@ -1510,6 +1650,7 @@ async function native(args) {
     // Target MCP servers end with the session, as natively.
     await tools?.stopMcpServers(true).catch(() => {});
     await tools?.drainHookRemovals?.(2000).catch(() => {});
+    diagnostics?.close();
     connection?.close();
     await memory?.close();
     await modBridge?.close();
@@ -1537,6 +1678,7 @@ export async function main(args) {
     delete environment.COWBOY_EXECUTION_DESCRIPTOR;
     delete environment[privateCli];
     delete environment[STARTUP_TRACE];
+    delete environment[TURN_NONCE_FILE_ENV];
     const child = spawn(executable, inspect, {
       env: environment,
       stdio: "inherit",
@@ -1576,6 +1718,13 @@ export async function main(args) {
       } catch {
         // Milestones are diagnostics; startup continues without them.
       }
+      try {
+        const nonceDir = mkdtempSync(join(tmpdir(), "cowboy-claude-nonce-"));
+        process.env[TURN_NONCE_FILE_ENV] = join(nonceDir, "turn-nonce.json");
+        process.once("exit", () => rmSync(nonceDir, { recursive: true, force: true }));
+      } catch {
+        // Diagnostics nonce channel is fail-open; startup continues without it.
+      }
       // Off the startup path; a failure leaves the directories in place.
       sweepStaleRuntimeDirectories().catch(() => {});
     }
@@ -1592,6 +1741,7 @@ export async function main(args) {
   const { ClaudeAcpAgent } = await import(new URL("./v1/acp-agent.js", pathToFileURL(upstream)));
   const { IdleCompaction } = await import(new URL("./idle-compaction.js", pathToFileURL(upstream)));
   advertiseCurrentTurn(ClaudeAcpAgent);
+  installPostEditDiagnostics(ClaudeAcpAgent);
   installConfigurationEquivalence(ClaudeAcpAgent);
   disableIdleCompaction(IdleCompaction);
   await import(upstream);
