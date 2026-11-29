@@ -388,13 +388,13 @@ unsent); and the Service Grok collector's equal-time reset tie-break is not
 aligned with the code-unit ordering of the named collectors (no Service Grok
 card is operated).
 
-Claude usage reads and resets (Service card and named accounts) contact
-Anthropic only from a Machine that host policy explicitly pins for
-`claude-code` (`--provider-runtime-machine claude-code=ovh`). Unlike session
-placement, a missing restriction fails closed: no Machine is eligible, so a
-lost or mistyped host argument can never move these requests to Hawk, Falcon
-or a laptop. The check runs at selection and again inside the dispatch
-transaction.
+Claude and Antigravity vendor requests (usage reads and resets, Service card
+and named accounts) contact the vendor only from a Machine that host policy
+explicitly pins for that Provider (`--provider-runtime-machine claude-code=ovh`,
+`--provider-runtime-machine antigravity=ovh`). Unlike session placement, a
+missing restriction fails closed: no Machine is eligible, so a lost or mistyped
+host argument can never move these requests to Hawk, Falcon or a laptop. The
+check runs at selection and again inside the dispatch transaction.
 
 These controls bound Cowboy's collection starts; they do
 not claim a published subscription polling allowance or guarantee against an

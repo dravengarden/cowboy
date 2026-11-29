@@ -1556,12 +1556,15 @@ mod tests {
         // A binding whose declaration a reload removed never runs locally.
         assert!(!bootstrap_admitted(std::iter::empty(), &none));
         assert!(bootstrap_admitted(["codex"].into_iter(), &none));
-        // Claude reaches Anthropic from the Controller only if `local` is pinned.
-        assert!(!bootstrap_admitted(["claude-code"].into_iter(), &none));
-        let ovh = RuntimeRestrictions::parse(&["claude-code=ovh".into()]).unwrap();
-        assert!(!bootstrap_admitted(["claude-code"].into_iter(), &ovh));
-        let local = RuntimeRestrictions::parse(&["claude-code=local".into()]).unwrap();
-        assert!(bootstrap_admitted(["claude-code"].into_iter(), &local));
+        // Pinned native-only Providers reach their vendor from the Controller
+        // only if `local` is pinned explicitly.
+        for provider in ["claude-code", "antigravity"] {
+            assert!(!bootstrap_admitted([provider].into_iter(), &none));
+            let ovh = RuntimeRestrictions::parse(&[format!("{provider}=ovh")]).unwrap();
+            assert!(!bootstrap_admitted([provider].into_iter(), &ovh));
+            let local = RuntimeRestrictions::parse(&[format!("{provider}=local")]).unwrap();
+            assert!(bootstrap_admitted([provider].into_iter(), &local));
+        }
     }
 
     use super::*;

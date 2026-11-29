@@ -267,7 +267,7 @@ impl Supervisor {
     pub fn runtime_allowed(&self, provider: &str, machine: &str) -> bool {
         self.runtime_restrictions.allows(provider, machine)
     }
-    /// See `RuntimeRestrictions::allows_vendor_request` (fail closed for Claude).
+    /// See `RuntimeRestrictions::allows_vendor_request` (fail closed for Claude and Antigravity).
     pub fn vendor_request_allowed(&self, provider: &str, machine: &str) -> bool {
         self.runtime_restrictions
             .allows_vendor_request(provider, machine)

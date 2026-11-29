@@ -14,7 +14,7 @@ pub struct RuntimeRestrictions(BTreeMap<String, BTreeSet<String>>);
 
 /// Providers whose usage reads and resets contact the vendor only from a
 /// Machine host policy names explicitly (fail closed without a pin).
-pub const PINNED_VENDOR_PROVIDERS: &[&str] = &["claude-code"];
+pub const PINNED_VENDOR_PROVIDERS: &[&str] = &["claude-code", "antigravity"];
 
 impl RuntimeRestrictions {
     pub fn parse(bindings: &[String]) -> anyhow::Result<Self> {
@@ -50,8 +50,9 @@ impl RuntimeRestrictions {
 
     /// Whether host policy names this exact Machine for the Provider. Unlike
     /// [`Self::allows`], an unrestricted Provider is refused: native-only
-    /// Providers (Claude) send vendor requests only from a pinned Machine,
-    /// so a missing restriction fails closed instead of allowing every Machine.
+    /// Providers (Claude and Antigravity) send vendor requests only from a
+    /// pinned Machine, so a missing restriction fails closed instead of
+    /// allowing every Machine.
     pub fn pinned(&self, provider: &str, machine: &str) -> bool {
         self.0
             .get(provider)
@@ -59,8 +60,8 @@ impl RuntimeRestrictions {
     }
 
     /// [`Self::allows`], and [`Self::pinned`] for a Provider whose vendor
-    /// requests must come from an explicitly pinned Machine (Claude). Other
-    /// native-only Providers (Antigravity) keep their runtime restrictions.
+    /// requests must come from an explicitly pinned Machine (Claude and
+    /// Antigravity).
     pub fn allows_vendor_request(&self, provider: &str, machine: &str) -> bool {
         if PINNED_VENDOR_PROVIDERS.contains(&provider) {
             self.pinned(provider, machine)
@@ -233,26 +234,24 @@ mod tests {
     }
 
     #[test]
-    fn claude_vendor_requests_need_an_explicit_pinned_machine() {
+    fn pinned_vendor_providers_need_an_explicit_pinned_machine() {
         let none = RuntimeRestrictions::parse(&[]).unwrap();
-        // Sessions of an unrestricted Provider may run anywhere, but Claude
-        // usage and resets never contact Anthropic without a pinned Machine.
+        // Sessions of an unrestricted Provider may run anywhere, but pinned
+        // native-only Providers never send vendor requests without a pin.
         assert!(none.allows("claude-code", "hawk"));
-        assert!(!none.allows_vendor_request("claude-code", "ovh"));
-        assert!(!none.allows_vendor_request("claude-code", "hawk"));
+        assert!(none.allows("antigravity", "hawk"));
         assert!(none.allows_vendor_request("codex", "hawk"));
-        let ovh = RuntimeRestrictions::parse(&["claude-code=ovh".into()]).unwrap();
-        assert!(ovh.allows_vendor_request("claude-code", "ovh"));
-        assert!(!ovh.allows_vendor_request("claude-code", "hawk"));
-        assert!(!ovh.allows_vendor_request("claude-code", "falcon"));
-        // Controller-local bootstrap is never pinned unless named.
-        assert!(!none.allows_vendor_request("claude-code", "local"));
-        assert!(!ovh.allows_vendor_request("claude-code", "local"));
-        // Antigravity keeps its ordinary runtime restrictions.
-        assert!(none.allows_vendor_request("antigravity", "hawk"));
-        let pinned = RuntimeRestrictions::parse(&["antigravity=ovh".into()]).unwrap();
-        assert!(pinned.allows_vendor_request("antigravity", "ovh"));
-        assert!(!pinned.allows_vendor_request("antigravity", "hawk"));
+        for provider in ["claude-code", "antigravity"] {
+            assert!(!none.allows_vendor_request(provider, "ovh"));
+            assert!(!none.allows_vendor_request(provider, "hawk"));
+            assert!(!none.allows_vendor_request(provider, "local"));
+            let ovh = RuntimeRestrictions::parse(&[format!("{provider}=ovh")]).unwrap();
+            assert!(ovh.allows_vendor_request(provider, "ovh"));
+            assert!(!ovh.allows_vendor_request(provider, "hawk"));
+            assert!(!ovh.allows_vendor_request(provider, "falcon"));
+            // Controller-local bootstrap is never pinned unless named.
+            assert!(!ovh.allows_vendor_request(provider, "local"));
+        }
     }
 
     #[test]
