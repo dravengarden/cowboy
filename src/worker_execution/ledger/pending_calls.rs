@@ -84,8 +84,7 @@ impl Ledger {
             let sentinel = format!("{PENDING_CALL_PREFIX}{call_id}");
             let sentinel_covered = state.reported_cutoff_sentinels.remove(&sentinel)
                 | state.record.covered_processes.remove(&sentinel);
-            let ob_covered =
-                obligation_id.is_some_and(|id| !state.reported_cutoff_obligations.insert(id));
+            let ob_covered = obligation_id.is_some_and(|id| !state.mark_obligation_reported(id));
             let existed = state.record.active_processes.remove(&sentinel);
             if existed && !sentinel_covered && !ob_covered {
                 any_unreported = true;
@@ -190,7 +189,8 @@ pub(super) async fn relay_local_cowboy(
                         .all(|byte| byte.is_ascii_graphic() || byte == b' ')
             })
             .unwrap_or("request");
-        ledger.mark_uncertain(reported);
+        let obligation_id = params.get("obligationId").and_then(Value::as_u64);
+        ledger.mark_proxy_uncertain(connection_id, obligation_id, reported);
         return Some((json!({"result": {}}), None, AckState::None));
     }
     if method.starts_with("cowboy/") {

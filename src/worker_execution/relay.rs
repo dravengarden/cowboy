@@ -21,10 +21,16 @@ pub(super) enum AckState {
     /// User-MCP reply awaiting correlated `cowboy/extensionCallAck({ callId })`.
     /// Top-level `cowboyAck` frame field is attached by `Done::frame()`.
     Pending(String),
-    /// Broker already converted or settled this user-MCP reply (e.g. socket
-    /// closed before registration or `MaybeSent` already converted the sentinel).
-    /// All four relay paths skip `unread_effects` to prevent duplicate uncertainty.
+    /// Worker or broker already settled this reply without needing a follow-up
+    /// proxy echo credit (e.g. non-effectful read unavailable, or socket closed
+    /// before user-MCP ack registration). Skips `unread_effects`.
     AlreadySettled,
+    /// Worker already recorded durable uncertainty for `method` and is delivering
+    /// a typed `outcome: "unknown"` reply to the proxy on this socket. Once the
+    /// frame is written (`Relays::delivered`), arms a one-shot connection-scoped
+    /// echo credit so the proxy's immediate `cowboy/uncertainEffect` report does
+    /// not bump `uncertain_sequence` a second time.
+    RecordedUnknown { method: String },
 }
 
 /// One finished relay: its request id, method and reply.
@@ -79,7 +85,7 @@ fn handle_undelivered(client: &Client, done: &Done) {
                 broker.fail_pending_ack(call_id);
             }
         }
-        AckState::AlreadySettled => {}
+        AckState::AlreadySettled | AckState::RecordedUnknown { .. } => {}
     }
 }
 
@@ -183,18 +189,29 @@ impl Relays {
     }
 
     pub fn delivered(&self, done: &Done) {
-        if !matches!(done.ack, AckState::None) {
-            return;
-        }
-        if self.client.relays.draining() {
-            let ob_id = done
-                ._ledger_guard
-                .as_ref()
-                .and_then(super::ledger::SettlementGuard::obligation_id);
-            self.client.relays.written_obligation(
-                ob_id,
-                &super::ledger::unread_effects(&done.method, done.carries_result, &done.reply),
-            );
+        match &done.ack {
+            AckState::None => {
+                if self.client.relays.draining() {
+                    let ob_id = done
+                        ._ledger_guard
+                        .as_ref()
+                        .and_then(super::ledger::SettlementGuard::obligation_id);
+                    self.client.relays.written_obligation(
+                        ob_id,
+                        &super::ledger::unread_effects(
+                            &done.method,
+                            done.carries_result,
+                            &done.reply,
+                        ),
+                    );
+                }
+            }
+            AckState::RecordedUnknown { method } => {
+                if let Some(ledger) = self.client.ledger() {
+                    ledger.arm_proxy_uncertain_echo(self.connection_id, method);
+                }
+            }
+            AckState::Pending(_) | AckState::AlreadySettled => {}
         }
     }
 
@@ -236,6 +253,9 @@ impl Drop for BrokerConnectionGuard {
     fn drop(&mut self) {
         if let Some(broker) = self.client.extensions.get() {
             broker.connection_closed(self.connection_id);
+        }
+        if let Some(ledger) = self.client.ledger() {
+            ledger.clear_connection_echoes(self.connection_id);
         }
     }
 }

@@ -74,11 +74,15 @@ trait LivenessBackend: Send + Sync + 'static {
         connection_epoch: &'a str,
     ) -> BoxFuture<'a, anyhow::Result<bool>>;
 
-    fn on_inventory_persisted<'a>(
-        &'a self,
-        machine_id: &'a str,
-        contradicted_deliveries: Option<ContradictedDeliveries>,
-    ) -> BoxFuture<'a, ()>;
+    /// Synchronously invalidate delivery receipts contradicted by a committed
+    /// inventory snapshot before any cancellable post-commit await runs.
+    fn apply_contradicted_deliveries(
+        &self,
+        machine_id: &str,
+        contradicted_deliveries: &ContradictedDeliveries,
+    );
+
+    fn publish_machine_snapshots(&self) -> BoxFuture<'_, ()>;
 
     /// Immediately retire the exact in-memory connection token and runtime
     /// router entry so runtime frames and bulk lanes lose authority right away.
@@ -118,29 +122,34 @@ impl LivenessBackend for LiveBackend {
         )
     }
 
-    fn on_inventory_persisted<'a>(
-        &'a self,
-        machine_id: &'a str,
-        contradicted_deliveries: Option<ContradictedDeliveries>,
-    ) -> BoxFuture<'a, ()> {
-        Box::pin(async move {
-            self.state.machine_snapshots.publish().await;
-            if let Some(contradicted) = contradicted_deliveries {
-                provider_auth_flow::reconciler::apply_contradicted_deliveries(
-                    &self.state,
-                    machine_id,
-                    &contradicted,
-                );
-            }
-        })
+    fn apply_contradicted_deliveries(
+        &self,
+        machine_id: &str,
+        contradicted_deliveries: &ContradictedDeliveries,
+    ) {
+        provider_auth_flow::reconciler::apply_contradicted_deliveries(
+            &self.state,
+            machine_id,
+            contradicted_deliveries,
+        );
+    }
+
+    fn publish_machine_snapshots(&self) -> BoxFuture<'_, ()> {
+        Box::pin(self.state.machine_snapshots.publish())
     }
 
     fn fence_connection(&self) {
+        // Retire the MachineControl token and abort the socket writer FIRST so
+        // buffered credentials cannot begin sending while runtime/browser
+        // teardown runs.
+        self.state
+            .machine_control
+            .remove_if_current(&self.connection);
+        self.writer_abort.abort();
         self.state
             .runtime_router
             .remove_if_current(&self.machine_id, &self.connected_runtime);
-        release_connection(&self.state, &self.connection);
-        self.writer_abort.abort();
+        self.state.accounts.browsers.disconnected(&self.connection);
     }
 }
 
@@ -470,11 +479,38 @@ impl LivenessWriteWorker {
         let Some((inv, contradictions)) = next else {
             return false;
         };
-        match self
-            .backend
-            .machine_seen(&self.machine_id, &self.challenge_id, Some(&inv.value))
-            .await
-        {
+        // Pair the DB commit with synchronous delivery-receipt invalidation on
+        // a detached task so aborting the liveness worker on socket disconnect
+        // during the commit or subsequent snapshot publish can never drop a
+        // committed credential contradiction.
+        let commit_backend = Arc::clone(&self.backend);
+        let commit_machine = self.machine_id.clone();
+        let commit_epoch = self.challenge_id.clone();
+        let commit_value = inv.value.clone();
+        let commit_contradictions: Option<ContradictedDeliveries> = (!contradictions.is_empty())
+            .then(|| {
+                contradictions
+                    .iter()
+                    .map(|(provider_id, observed)| (provider_id.clone(), observed.clone()))
+                    .collect()
+            });
+        let commit_outcome = tokio::spawn(async move {
+            let outcome = commit_backend
+                .machine_seen(&commit_machine, &commit_epoch, Some(&commit_value))
+                .await;
+            if matches!(outcome, Ok(true))
+                && let Some(contradicted) = commit_contradictions
+            {
+                commit_backend.apply_contradicted_deliveries(&commit_machine, &contradicted);
+            }
+            outcome
+        })
+        .await;
+        let outcome = match commit_outcome {
+            Ok(outcome) => outcome,
+            Err(error) => Err(anyhow::anyhow!("inventory commit task failed: {error}")),
+        };
+        match outcome {
             Ok(true) => {
                 let Some(now) = self.gate.confirm_or_fence(self.backend.as_ref()) else {
                     return true;
@@ -486,11 +522,7 @@ impl LivenessWriteWorker {
                 }
                 self.retry_after = None;
                 let _ = self.committed_inventory_tx.send_replace(inv.seq);
-                let contradicted =
-                    (!contradictions.is_empty()).then(|| contradictions.into_iter().collect());
-                self.backend
-                    .on_inventory_persisted(&self.machine_id, contradicted)
-                    .await;
+                self.backend.publish_machine_snapshots().await;
                 false
             }
             Ok(false) => {
@@ -698,6 +730,7 @@ mod tests {
         fenced_count: AtomicBool,
         hang_seen: AtomicBool,
         hang_current: AtomicBool,
+        hang_publish: AtomicBool,
     }
 
     impl StubBackend {
@@ -710,6 +743,7 @@ mod tests {
                 fenced_count: AtomicBool::new(false),
                 hang_seen: AtomicBool::new(false),
                 hang_current: AtomicBool::new(false),
+                hang_publish: AtomicBool::new(false),
             })
         }
     }
@@ -741,14 +775,20 @@ mod tests {
             Box::pin(async move { result })
         }
 
-        fn on_inventory_persisted<'a>(
-            &'a self,
-            _machine_id: &'a str,
-            contradicted_deliveries: Option<ContradictedDeliveries>,
-        ) -> BoxFuture<'a, ()> {
+        fn apply_contradicted_deliveries(
+            &self,
+            _machine_id: &str,
+            contradicted_deliveries: &ContradictedDeliveries,
+        ) {
             self.persisted_inventories
                 .lock()
-                .push(contradicted_deliveries);
+                .push(Some(contradicted_deliveries.clone()));
+        }
+
+        fn publish_machine_snapshots(&self) -> BoxFuture<'_, ()> {
+            if self.hang_publish.load(Ordering::Acquire) {
+                return Box::pin(std::future::pending());
+            }
             Box::pin(async {})
         }
 
@@ -938,5 +978,42 @@ mod tests {
         assert!(gate.deadline().is_none());
         // Even an earlier-timestamped confirmation cannot clear fenced state.
         assert!(!gate.confirm_or_fence_at(start + Duration::from_millis(10), backend.as_ref()));
+    }
+
+    #[tokio::test]
+    async fn disconnect_abort_during_snapshot_publish_still_applies_committed_contradictions() {
+        let backend = StubBackend::new();
+        backend.hang_publish.store(true, Ordering::Release);
+        let delivery = ObservedDelivery {
+            delivery: crate::provider_service::Delivery {
+                generation: 4,
+                enrollment: "enr-4".into(),
+            },
+            revision: 9,
+        };
+        let (handle, _fenced_rx, tasks) = spawn_with_backend(
+            Arc::clone(&backend) as Arc<dyn LivenessBackend>,
+            "ovh".into(),
+            "epoch-contradict".into(),
+            fast_timing(),
+        );
+        let seq = handle.queue_inventory(
+            serde_json::json!({"providers": []}),
+            Some(vec![("antigravity".into(), delivery.clone())]),
+        );
+        // Wait until the DB commit succeeded (while publish_machine_snapshots hangs).
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), handle.wait_inventory_committed(seq))
+                .await
+                .expect("inventory commit signaled")
+        );
+        // Abort liveness tasks as a socket disconnect does during publish().await.
+        tasks.abort();
+        let applied = backend.persisted_inventories.lock().clone();
+        assert_eq!(
+            applied,
+            vec![Some(vec![("antigravity".to_owned(), delivery)])],
+            "committed credential contradictions must be invalidated before cancellable snapshot publication"
+        );
     }
 }

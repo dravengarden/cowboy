@@ -92,7 +92,7 @@ impl Ledger {
             entry.start_obligation_id
         };
         if let Some(ob_id) = start_ob {
-            state.reported_cutoff_obligations.insert(ob_id);
+            state.mark_obligation_reported(ob_id);
         }
         state.reported_cutoff_sentinels.insert(process.to_owned());
         if state.record.active_processes.contains(process) {
@@ -163,7 +163,9 @@ impl Ledger {
             }
         }
         let active_obs: Vec<u64> = state.active_obligations.iter().copied().collect();
-        state.reported_cutoff_obligations.extend(active_obs);
+        for ob_id in active_obs {
+            state.mark_obligation_reported(ob_id);
+        }
         let active_sentinels: Vec<String> = state.record.active_processes.iter().cloned().collect();
         state
             .record
@@ -181,7 +183,7 @@ impl Ledger {
     /// Return the stable `operation_id` for `process/terminate` on `(process,
     /// generation)` and whether a dispatch was already attempted, minting one
     /// ID on first call so retries observe instead of reissuing.
-    pub(super) fn begin_terminate_op(
+    pub(in crate::worker_execution) fn begin_terminate_op(
         &self,
         process: &str,
         generation: u64,
@@ -240,7 +242,87 @@ impl Ledger {
                 }
                 return;
             }
-            state.reported_cutoff_obligations.insert(id);
+            state.mark_obligation_reported(id);
+        }
+        state.uncertain_reports_in_flight += 1;
+        let sequence = self.record_uncertain_locked(&mut state, method);
+        drop(state);
+        let _in_flight = self.uncertain_observer_guard();
+        if let Some(observer) = self.observer.get() {
+            observer(method, sequence);
+        }
+    }
+
+    /// Arm a one-shot echo credit after delivering a worker-recorded typed
+    /// `outcome: "unknown"` reply on `connection_id`.
+    pub(in crate::worker_execution) fn arm_proxy_uncertain_echo(
+        &self,
+        connection_id: u64,
+        method: &str,
+    ) {
+        let mut state = self.state.lock();
+        *state
+            .pending_proxy_echoes
+            .entry((connection_id, method.to_owned()))
+            .or_default() += 1;
+    }
+
+    /// Drop any unconsumed echo credits owned by a closed mutation socket.
+    pub(in crate::worker_execution) fn clear_connection_echoes(&self, connection_id: u64) {
+        self.state
+            .lock()
+            .pending_proxy_echoes
+            .retain(|(conn, _), _| *conn != connection_id);
+    }
+
+    /// Record proxy-reported uncertainty (`cowboy/uncertainEffect`), suppressing
+    /// duplicates ONLY when:
+    /// 1. an explicit `obligation_id` was ALREADY recorded by the trusted worker, OR
+    /// 2. no `obligation_id` was supplied and this exact `connection_id` holds a
+    ///    one-shot echo credit from delivering a worker-recorded `unknown` reply
+    ///    for the exact same `method`.
+    ///
+    /// Unrecognized or forged IDs are never inserted into
+    /// `reported_cutoff_obligations` and always fail closed.
+    pub(in crate::worker_execution) fn mark_proxy_uncertain(
+        &self,
+        connection_id: u64,
+        obligation_id: Option<u64>,
+        method: &str,
+    ) {
+        let mut state = self.state.lock();
+        let consume_echo = |state: &mut super::State| -> bool {
+            let key = (connection_id, method.to_owned());
+            if let Some(count) = state.pending_proxy_echoes.get_mut(&key)
+                && *count > 0
+            {
+                *count -= 1;
+                if *count == 0 {
+                    state.pending_proxy_echoes.remove(&key);
+                }
+                true
+            } else {
+                false
+            }
+        };
+        let deduplicated = match obligation_id {
+            Some(id) if state.reported_cutoff_obligations.contains(&id) => {
+                let _ = consume_echo(&mut state);
+                true
+            }
+            Some(_) => false,
+            None => consume_echo(&mut state),
+        };
+        if deduplicated {
+            if state.uncertain_persist_pending {
+                if let Err(error) = self.persist(&state.record) {
+                    tracing::warn!(%error, "execution ledger persistence retry failed");
+                    state.unwritable = true;
+                } else {
+                    state.uncertain_persist_pending = false;
+                }
+            }
+            return;
         }
         state.uncertain_reports_in_flight += 1;
         let sequence = self.record_uncertain_locked(&mut state, method);
@@ -710,7 +792,7 @@ impl Client {
         }
     }
 
-    async fn run_terminate_attempt(
+    pub(in crate::worker_execution) async fn run_terminate_attempt(
         self: &Arc<Self>,
         ledger: &Arc<Ledger>,
         process: &str,
@@ -754,9 +836,11 @@ impl Client {
                     if effective_reserve.load(Ordering::Acquire) > 0 {
                         return;
                     }
-                    if err == super::super::invoke::InvokeError::LocalUnadmitted {
-                        continue;
-                    }
+                    // Yield asynchronously before retrying on a saturated
+                    // transport so the enclosing teardown deadline and
+                    // cancellation selector regain control immediately.
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                    continue;
                 }
                 break;
             }

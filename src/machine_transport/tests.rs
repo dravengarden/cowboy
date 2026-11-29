@@ -897,3 +897,68 @@ async fn streamed_frames_interleave_with_a_chunked_frame_and_refuse_without_nego
             .is_err()
     );
 }
+
+#[cfg(feature = "full")]
+#[tokio::test]
+async fn retired_connection_token_blocks_queued_frames_from_sending() {
+    let control = crate::machine_control::MachineControl::default();
+    let (cmd_tx1, _cmd_rx1) = mpsc::unbounded_channel();
+    let token1 = control.install("ovh".into(), "epoch-1".into(), false, 1, cmd_tx1);
+    let retired1 = token1.subscribe_retired();
+
+    // Buffer an ApplyProviderAuth-shaped frame before the connection retires.
+    let (ws_tx, ws_rx) = mpsc::unbounded_channel();
+    ws_tx
+        .send(Ws::Text(
+            r#"{"type":"command","command":{"type":"applyProviderAuth","secret":"top-secret"}}"#
+                .into(),
+        ))
+        .unwrap();
+
+    // 1. Replacement via MachineControl::install retires token1 atomically.
+    let (cmd_tx2, _cmd_rx2) = mpsc::unbounded_channel();
+    let token2 = control.install("ovh".into(), "epoch-2".into(), false, 1, cmd_tx2);
+    assert!(token1.is_retired());
+    assert!(!token2.is_retired());
+
+    let output = Arc::new(Mutex::new(Vec::new()));
+    let captured = Arc::clone(&output);
+    let sink = futures::sink::unfold((), move |(), frame| {
+        captured.lock().unwrap().push(frame);
+        async { Ok::<_, std::io::Error>(()) }
+    });
+    write_with_hints_until_retired(Box::pin(sink), ws_rx, None, false, None, retired1)
+        .await
+        .unwrap();
+    assert!(
+        output.lock().unwrap().is_empty(),
+        "buffered credential frame must never begin sending on a replaced socket"
+    );
+
+    // 2. Administrative revocation via MachineControl::disconnect retires token2
+    // and cancels an already-waiting writer without sending buffered frames.
+    let retired2 = token2.subscribe_retired();
+    let (ws_tx2, ws_rx2) = mpsc::unbounded_channel();
+    ws_tx2
+        .send(Ws::Text(
+            r#"{"type":"command","command":{"type":"applyProviderAuth","secret":"revoked"}}"#
+                .into(),
+        ))
+        .unwrap();
+    control.disconnect("ovh");
+    assert!(token2.is_retired());
+
+    let output2 = Arc::new(Mutex::new(Vec::new()));
+    let captured2 = Arc::clone(&output2);
+    let sink2 = futures::sink::unfold((), move |(), frame| {
+        captured2.lock().unwrap().push(frame);
+        async { Ok::<_, std::io::Error>(()) }
+    });
+    write_with_hints_until_retired(Box::pin(sink2), ws_rx2, None, false, None, retired2)
+        .await
+        .unwrap();
+    assert!(
+        output2.lock().unwrap().is_empty(),
+        "buffered credential frame must never begin sending on a revoked socket"
+    );
+}

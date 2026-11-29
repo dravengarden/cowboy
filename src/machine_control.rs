@@ -224,6 +224,12 @@ struct Connection {
     connected_at: std::time::Instant,
 }
 
+impl Drop for Connection {
+    fn drop(&mut self) {
+        self.token.retire();
+    }
+}
+
 struct PluginInventorySnapshot {
     plugins: Vec<PluginInventory>,
     // Local observation fence, NOT a durable Machine installation generation.
@@ -314,7 +320,9 @@ impl LiveState {
     }
 
     fn disconnect(&mut self, machine_id: &str) {
-        self.connections.remove(machine_id);
+        if let Some(connection) = self.connections.remove(machine_id) {
+            connection.token.retire();
+        }
         self.plugin_inventory.remove(machine_id);
         self.workspace_inventory.remove(machine_id);
         // Drop only this channel's RPC observation resources. Do not cancel

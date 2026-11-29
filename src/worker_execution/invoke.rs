@@ -155,7 +155,11 @@ impl Client {
                     let Some(invoke) = fallback_invoke.take() else {
                         return Err(InvokeError::Unknown);
                     };
-                    admitted = false;
+                    // `Observe` can overtake an earlier `Invoke` still in the
+                    // forwarding pipeline, so `Missing` does not prove the
+                    // earlier dispatch was never admitted; keep `admitted`
+                    // sticky so fallback local capacity refusal preserves the
+                    // original operation ID.
                     command = Command::Invoke {
                         invocation: invoke,
                         wait_ms: wire::MAX_WAIT_MS,

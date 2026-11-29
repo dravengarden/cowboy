@@ -713,6 +713,28 @@ where
     crate::machine_transport::write_with_hints(sink, messages, Some(hints), features, credit).await
 }
 
+pub async fn write_machine_messages_with_hints_until_retired<S>(
+    sink: S,
+    messages: mpsc::UnboundedReceiver<Message>,
+    hints: mpsc::Receiver<String>,
+    features: impl Into<crate::machine_transport::Features>,
+    credit: Option<Arc<crate::machine_transport::Credit>>,
+    retired: tokio::sync::watch::Receiver<bool>,
+) -> anyhow::Result<()>
+where
+    S: SinkExt<Message> + Unpin,
+{
+    crate::machine_transport::write_with_hints_until_retired(
+        sink,
+        messages,
+        Some(hints),
+        features,
+        credit,
+        retired,
+    )
+    .await
+}
+
 #[allow(clippy::result_unit_err)]
 pub fn queue_machine_message(
     tx: &mpsc::UnboundedSender<Message>,
@@ -858,13 +880,6 @@ pub async fn handle_machine_ws(
     let (hint_ws_tx, hint_ws_rx) = mpsc::channel::<String>(32);
     let execution_calls = Arc::new(tokio::sync::Semaphore::new(64));
     let credit = Arc::new(crate::machine_transport::Credit::default());
-    let mut socket_writer = tokio::spawn(write_machine_messages_with_hints(
-        socket_sink,
-        machine_write_rx,
-        hint_ws_rx,
-        (chunked, compressed, paced, stream),
-        Some(Arc::clone(&credit)),
-    ));
     let (machine_command_tx, mut machine_command_rx) = mpsc::unbounded_channel();
     // A declared connection mode is a request to be read on this host, not
     // evidence of running on it: the transport is the same TCP socket either
@@ -887,7 +902,6 @@ pub async fn handle_machine_ws(
         Ok(pair) => pair,
         Err(error) => {
             tracing::error!(%error, machine = %hello.machine_id, "creating Machine runtime tunnel");
-            socket_writer.abort();
             return;
         }
     };
@@ -917,11 +931,18 @@ pub async fn handle_machine_ws(
     )
     .await
     else {
-        socket_writer.abort();
         runtime_forwarder.abort();
         runtime_writer.abort();
         return;
     };
+    let mut socket_writer = tokio::spawn(write_machine_messages_with_hints_until_retired(
+        socket_sink,
+        machine_write_rx,
+        hint_ws_rx,
+        (chunked, compressed, paced, stream),
+        Some(Arc::clone(&credit)),
+        connection.subscribe_retired(),
+    ));
     let (liveness, mut liveness_fenced, liveness_tasks) = liveness::spawn(
         Arc::clone(&state),
         store.clone(),
@@ -975,7 +996,7 @@ pub async fn handle_machine_ws(
             },
         );
     }
-    spawn_machine_reconnect_sync(&state, &hello, &connection);
+    spawn_machine_reconnect_sync(&state, &hello, &connection, plugins_reported);
     let mut inventory = MachineInventory::from_hello(&hello, plugins_reported);
     let (usage_tx, usage_task) = spawn_usage_worker(
         Arc::clone(&state),
@@ -1207,6 +1228,7 @@ fn spawn_machine_reconnect_sync(
     state: &Arc<AppState>,
     hello: &crate::machine_protocol::MachineHello,
     connection: &crate::machine_control::ConnectionToken,
+    plugins_reported: bool,
 ) {
     // Re-learn the browsers this Machine still holds; nothing from an
     // earlier connection is trusted.
@@ -1228,6 +1250,12 @@ fn spawn_machine_reconnect_sync(
         hello.machine_id.clone(),
         connection.clone(),
     ));
+    // Reconcile committed hello plugin inventory against delivery receipts so
+    // a Machine reporting an older or failed generation after disconnect never
+    // stays behind a stale receipt.
+    if plugins_reported {
+        provider_auth_flow::reconciler::observe_inventory(state, &hello.machine_id, &hello.plugins);
+    }
     // Only this recipient: the reconciler delivers whatever it has not
     // acknowledged, with session recovery on success; no fleet broadcast.
     provider_auth_flow::reconciler::nudge(Some(&hello.machine_id));

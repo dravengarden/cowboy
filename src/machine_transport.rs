@@ -314,12 +314,50 @@ where
     write_with_hints(sink, incoming, None, features, credit).await
 }
 
+fn is_retired(retired: &Option<tokio::sync::watch::Receiver<bool>>) -> bool {
+    retired.as_ref().is_some_and(|rx| *rx.borrow())
+}
+
+async fn wait_retired(retired: &mut Option<tokio::sync::watch::Receiver<bool>>) {
+    match retired {
+        Some(rx) => {
+            if *rx.borrow_and_update() {
+                return;
+            }
+            while rx.changed().await.is_ok() {
+                if *rx.borrow() {
+                    return;
+                }
+            }
+        }
+        None => std::future::pending().await,
+    }
+}
+
+async fn send_unless_retired<S, M>(
+    sink: &mut S,
+    message: M,
+    retired: &mut Option<tokio::sync::watch::Receiver<bool>>,
+) -> Result<bool>
+where
+    S: Sink<M> + Unpin,
+{
+    if is_retired(retired) {
+        return Ok(false);
+    }
+    tokio::select! {
+        biased;
+        () = wait_retired(retired) => Ok(false),
+        res = send(sink, message) => res.map(|()| true),
+    }
+}
+
 /// Write `incoming` to `sink`, selecting reliable messages `biased;` strictly
 /// ahead of bounded best-effort wrap-up `hints`.
 pub async fn write_with_hints<S, M>(
-    mut sink: S,
-    mut incoming: mpsc::UnboundedReceiver<M>,
-    mut hints: Option<mpsc::Receiver<String>>,
+    sink: S,
+    incoming: mpsc::UnboundedReceiver<M>,
+    hints: Option<mpsc::Receiver<String>>,
     features: impl Into<Features>,
     credit: Option<std::sync::Arc<Credit>>,
 ) -> Result<()>
@@ -327,133 +365,215 @@ where
     S: Sink<M> + Unpin,
     M: Message,
 {
-    let features = features.into();
-    let credit = credit.filter(|_| features.paced);
-    let first = |message: &M| {
-        message.urgent() || (credit.is_some() && message.text().is_some_and(overtakes))
-    };
-    let mut sent_chunks = 0_u64;
-    let mut open = true;
-    let mut queued = VecDeque::new();
-    let mut stream = features.stream.then(StreamEncoder::new);
-    // Every frame that is not a chunk leaves through here, in wire order,
-    // which is also the order the peer's stream decoder consumes them.
-    macro_rules! emit {
-        ($message:expr) => {{
-            let message = $message;
-            match (&mut stream, message.text()) {
-                (Some(encoder), Some(text)) if !message.urgent() && text.len() <= CHUNK_BYTES => {
-                    let frame = encoder.frame(text)?;
-                    send(&mut sink, M::binary(frame)).await
-                }
-                _ => send(&mut sink, message).await,
-            }
-        }};
+    write_with_hints_inner(sink, incoming, hints, features, credit, None).await
+}
+
+/// Write `incoming` to `sink`, stopping immediately once `retired` flips to
+/// `true` so already-buffered frames cannot begin sending on a retired socket.
+pub async fn write_with_hints_until_retired<S, M>(
+    sink: S,
+    incoming: mpsc::UnboundedReceiver<M>,
+    hints: Option<mpsc::Receiver<String>>,
+    features: impl Into<Features>,
+    credit: Option<std::sync::Arc<Credit>>,
+    retired: tokio::sync::watch::Receiver<bool>,
+) -> Result<()>
+where
+    S: Sink<M> + Unpin,
+    M: Message,
+{
+    write_with_hints_inner(sink, incoming, hints, features, credit, Some(retired)).await
+}
+
+struct WriteState<S, M> {
+    sink: S,
+    incoming: mpsc::UnboundedReceiver<M>,
+    credit: Option<std::sync::Arc<Credit>>,
+    retired: Option<tokio::sync::watch::Receiver<bool>>,
+    stream: Option<StreamEncoder>,
+    queued: VecDeque<M>,
+    sent_chunks: u64,
+    open: bool,
+}
+
+impl<S, M> WriteState<S, M>
+where
+    S: Sink<M> + Unpin,
+    M: Message,
+{
+    fn is_priority(&self, message: &M) -> bool {
+        message.urgent() || (self.credit.is_some() && message.text().is_some_and(overtakes))
     }
-    loop {
-        let message = match queued.pop_front() {
-            Some(message) => message,
-            None => match hints.as_mut() {
-                Some(hint_rx) => tokio::select! {
-                    biased;
-                    msg = incoming.recv() => match msg { Some(m) => m, None => return Ok(()) },
-                    hint = hint_rx.recv() => match hint {
-                        Some(text) => M::text_message(text),
-                        None => { hints = None; continue; }
-                    },
-                },
-                None => match incoming.recv().await {
-                    Some(message) => message,
-                    None => return Ok(()),
-                },
-            },
-        };
-        let text = message
-            .text()
-            .filter(|text| features.chunked && text.len() > CHUNK_BYTES);
-        let Some(text) = text else {
-            // Small-frame replays also build a backlog. Heartbeats arriving
-            // while that backlog drains must overtake it, just as they do
-            // between chunks of a large frame. Preserve the same negotiated
-            // execution priority here: putting a small RPC in `queued` hides
-            // it from the chunk loop behind any bulk frame already queued.
-            // Ordered application data stays FIFO.
-            for _ in 0..1024 {
-                let Ok(next) = incoming.try_recv() else { break };
-                if first(&next) {
-                    emit!(next)?;
-                } else {
-                    queued.push_back(next);
-                }
+
+    async fn emit(&mut self, message: M) -> Result<bool> {
+        if is_retired(&self.retired) {
+            return Ok(false);
+        }
+        match (&mut self.stream, message.text()) {
+            (Some(encoder), Some(text)) if !message.urgent() && text.len() <= CHUNK_BYTES => {
+                let frame = encoder.frame(text)?;
+                send_unless_retired(&mut self.sink, M::binary(frame), &mut self.retired).await
             }
-            emit!(message)?;
-            // A ready sink and the private queue need not yield on their own.
-            // Let heartbeat producers run before admitting the next frame.
-            tokio::task::yield_now().await;
-            continue;
+            _ => send_unless_retired(&mut self.sink, message, &mut self.retired).await,
+        }
+    }
+
+    async fn drain_priority(&mut self) -> Result<bool> {
+        for _ in 0..1024 {
+            if is_retired(&self.retired) {
+                return Ok(false);
+            }
+            let Ok(next) = self.incoming.try_recv() else {
+                break;
+            };
+            if self.is_priority(&next) {
+                if !self.emit(next).await? {
+                    return Ok(false);
+                }
+            } else {
+                self.queued.push_back(next);
+            }
+        }
+        Ok(true)
+    }
+
+    async fn wait_for_credit(&mut self) -> Result<bool> {
+        let Some(credit) = self.credit.clone() else {
+            return Ok(true);
         };
+        let mut progress = (credit.acknowledged(), tokio::time::Instant::now());
+        loop {
+            if is_retired(&self.retired) {
+                return Ok(false);
+            }
+            let changed = credit.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            let acknowledged = credit.acknowledged();
+            if self.sent_chunks.saturating_sub(acknowledged) < CREDIT_WINDOW {
+                return Ok(true);
+            }
+            if acknowledged != progress.0 {
+                progress = (acknowledged, tokio::time::Instant::now());
+            }
+            let priority = tokio::select! {
+                biased;
+                () = wait_retired(&mut self.retired) => return Ok(false),
+                () = &mut changed => None,
+                next = self.incoming.recv(), if self.open => match next {
+                    Some(next) if self.is_priority(&next) => Some(next),
+                    Some(next) => {
+                        self.queued.push_back(next);
+                        None
+                    }
+                    None => {
+                        self.open = false;
+                        None
+                    }
+                },
+                () = tokio::time::sleep_until(progress.1 + CREDIT_STALL) => {
+                    anyhow::bail!("Machine transport credit stalled");
+                }
+            };
+            if let Some(next) = priority
+                && !self.emit(next).await?
+            {
+                return Ok(false);
+            }
+        }
+    }
+
+    async fn write_chunked(&mut self, text: &str, compressed: bool) -> Result<bool> {
         ensure!(
             text.len() <= MAX_BYTES,
             "Machine transport frame exceeds limit"
         );
-        // Per-message dictionaries avoid cross-message state. Compression is
-        // off the async executor, bounded by the existing plaintext frame cap.
-        // A slow link otherwise holds every small tool reply behind this data.
-        let encoded = if features.compressed {
+        let encoded = if compressed {
             let input = text.as_bytes().to_vec();
-            let compressed = tokio::task::spawn_blocking(move || compress(&input)).await??;
-            (compressed.len() < text.len() * 9 / 10).then_some(compressed)
+            let packed = tokio::task::spawn_blocking(move || compress(&input)).await??;
+            (packed.len() < text.len() * 9 / 10).then_some(packed)
         } else {
             None
         };
         let payload = encoded.as_deref().unwrap_or(text.as_bytes());
         let total = u32::try_from(payload.len())? | if encoded.is_some() { COMPRESSED } else { 0 };
         for (index, bytes) in payload.chunks(CHUNK_BYTES).enumerate() {
-            // Heartbeats/control frames cannot wait behind a multi-MiB replay.
-            // Bound each drain so a busy producer cannot starve this transfer.
-            for _ in 0..1024 {
-                let Ok(next) = incoming.try_recv() else { break };
-                if first(&next) {
-                    emit!(next)?;
-                } else {
-                    queued.push_back(next);
-                }
-            }
-            // Paced: hold this chunk until the receiver has decoded all but a
-            // window of earlier ones, still sending frames allowed first.
-            if let Some(credit) = credit.as_deref() {
-                let mut progress = (credit.acknowledged(), tokio::time::Instant::now());
-                loop {
-                    let changed = credit.changed.notified();
-                    tokio::pin!(changed);
-                    changed.as_mut().enable();
-                    let acknowledged = credit.acknowledged();
-                    if sent_chunks.saturating_sub(acknowledged) < CREDIT_WINDOW {
-                        break;
-                    }
-                    if acknowledged != progress.0 {
-                        progress = (acknowledged, tokio::time::Instant::now());
-                    }
-                    tokio::select! {
-                        () = &mut changed => {}
-                        next = incoming.recv(), if open => match next {
-                            Some(next) if first(&next) => emit!(next)?,
-                            Some(next) => queued.push_back(next),
-                            None => open = false,
-                        },
-                        () = tokio::time::sleep_until(progress.1 + CREDIT_STALL) => {
-                            anyhow::bail!("Machine transport credit stalled");
-                        }
-                    }
-                }
+            if !self.drain_priority().await? || !self.wait_for_credit().await? {
+                return Ok(false);
             }
             let offset = u32::try_from(index * CHUNK_BYTES)?;
             let mut chunk = Vec::with_capacity(8 + bytes.len());
             chunk.extend_from_slice(&total.to_be_bytes());
             chunk.extend_from_slice(&offset.to_be_bytes());
             chunk.extend_from_slice(bytes);
-            send(&mut sink, M::binary(chunk)).await?;
-            sent_chunks += bytes.len() as u64;
+            if !send_unless_retired(&mut self.sink, M::binary(chunk), &mut self.retired).await? {
+                return Ok(false);
+            }
+            self.sent_chunks += bytes.len() as u64;
+            tokio::task::yield_now().await;
+        }
+        Ok(true)
+    }
+}
+
+async fn write_with_hints_inner<S, M>(
+    sink: S,
+    incoming: mpsc::UnboundedReceiver<M>,
+    mut hints: Option<mpsc::Receiver<String>>,
+    features: impl Into<Features>,
+    credit: Option<std::sync::Arc<Credit>>,
+    retired: Option<tokio::sync::watch::Receiver<bool>>,
+) -> Result<()>
+where
+    S: Sink<M> + Unpin,
+    M: Message,
+{
+    let features = features.into();
+    let mut state = WriteState {
+        sink,
+        incoming,
+        credit: credit.filter(|_| features.paced),
+        retired,
+        stream: features.stream.then(StreamEncoder::new),
+        queued: VecDeque::new(),
+        sent_chunks: 0,
+        open: true,
+    };
+    loop {
+        if is_retired(&state.retired) {
+            return Ok(());
+        }
+        let message = match state.queued.pop_front() {
+            Some(message) => message,
+            None => match hints.as_mut() {
+                Some(hint_rx) => tokio::select! {
+                    biased;
+                    () = wait_retired(&mut state.retired) => return Ok(()),
+                    msg = state.incoming.recv() => match msg { Some(m) => m, None => return Ok(()) },
+                    hint = hint_rx.recv() => match hint {
+                        Some(text) => M::text_message(text),
+                        None => { hints = None; continue; }
+                    },
+                },
+                None => tokio::select! {
+                    biased;
+                    () = wait_retired(&mut state.retired) => return Ok(()),
+                    msg = state.incoming.recv() => match msg { Some(m) => m, None => return Ok(()) },
+                },
+            },
+        };
+        let chunk_text = message
+            .text()
+            .filter(|text| features.chunked && text.len() > CHUNK_BYTES)
+            .map(str::to_owned);
+        if let Some(text) = chunk_text {
+            if !state.write_chunked(&text, features.compressed).await? {
+                return Ok(());
+            }
+        } else {
+            if !state.drain_priority().await? || !state.emit(message).await? {
+                return Ok(());
+            }
             tokio::task::yield_now().await;
         }
     }

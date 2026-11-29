@@ -13,15 +13,32 @@ pub(super) struct ConnectionIdentity {
     pub(super) machine_id: String,
     pub(super) epoch: String,
     conn_epoch: u64,
+    retired: tokio::sync::watch::Sender<bool>,
 }
 
 impl ConnectionToken {
     pub(super) fn new(machine_id: String, epoch: String) -> Self {
+        let (retired, _) = tokio::sync::watch::channel(false);
         Self(Arc::new(ConnectionIdentity {
             machine_id,
             epoch,
             conn_epoch: NEXT_CONNECTION_EPOCH.fetch_add(1, Ordering::Relaxed),
+            retired,
         }))
+    }
+
+    pub(super) fn retire(&self) {
+        let _ = self.0.retired.send_replace(true);
+    }
+
+    #[must_use]
+    pub fn is_retired(&self) -> bool {
+        *self.0.retired.borrow()
+    }
+
+    #[must_use]
+    pub fn subscribe_retired(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.0.retired.subscribe()
     }
 
     pub fn machine_id(&self) -> &str {

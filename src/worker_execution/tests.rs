@@ -3888,11 +3888,324 @@ async fn closed_if_confirmed_prunes_covered_processes_and_drain_receipt_deduplic
         .client
         .relays
         .written_obligation(Some(ob_id), &["fs/writeFile"]);
+    // Drop the settlement guard BEFORE forcing drain receipts, matching the
+    // production relay order where Done drops right after delivered().
+    drop(_guard);
     target.client.relays.forced();
     assert_eq!(
         seen.lock().len(),
         2,
-        "forced drain receipt for already-recorded obligation must not double-publish"
+        "forced drain receipt after guard settlement must still deduplicate"
     );
-    drop(_guard);
+}
+
+#[tokio::test]
+async fn foreground_terminate_honors_cancellation_when_transport_queue_is_full() {
+    let target = Target::new(Arc::new(|invocation| {
+        if invocation.method == "process/start" {
+            completed(json!({"result": {}}))
+        } else {
+            Reply::Hold
+        }
+    }));
+    let l = ledger(&target.client, None);
+    l.begin_turn("turn-1");
+    assert!(
+        target
+            .client
+            .relay("process/start".into(), start("full-q-proc"))
+            .await
+            .get("result")
+            .is_some()
+    );
+    let _ = l.fence(Some("turn-1"));
+
+    // Saturate all MAX_PENDING - 1 Invoke slots so foreground terminate hits
+    // LocalUnadmitted continuously.
+    let mut fillers = Vec::new();
+    for i in 0..(MAX_PENDING - 1) {
+        let client = Arc::clone(&target.client);
+        fillers.push(tokio::spawn(async move {
+            let _ = client
+                .invoke("fs/readFile".into(), json!({"path": format!("/f{i}")}))
+                .await;
+        }));
+    }
+    eventually(|| target.held.lock().len() == MAX_PENDING - 1).await;
+
+    let (cancel_tx, mut cancel_rx) = tokio::sync::watch::channel(false);
+    let term_client = Arc::clone(&target.client);
+    let term_ledger = Arc::clone(&l);
+    let generation = l
+        .live()
+        .into_iter()
+        .find(|p| p == "full-q-proc")
+        .map(|_| 1_u64)
+        .unwrap();
+    let term_task = tokio::spawn(async move {
+        let reserve = std::sync::atomic::AtomicUsize::new(0);
+        term_client
+            .run_terminate_attempt(
+                &term_ledger,
+                "full-q-proc",
+                generation,
+                Duration::from_secs(5),
+                &reserve,
+                &mut cancel_rx,
+            )
+            .await
+    });
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    cancel_tx.send_replace(true);
+    tokio::time::timeout(Duration::from_millis(500), term_task)
+        .await
+        .expect("foreground terminate must yield and honor cancellation when queue is full")
+        .unwrap();
+    for f in fillers {
+        f.abort();
+    }
+}
+
+#[tokio::test]
+async fn missing_observe_keeps_prior_dispatch_sticky_and_preserves_terminate_op() {
+    let (notify, mut notified) = mpsc::unbounded_channel();
+    let client = Client::new("session".into(), "worker".into(), binding(), notify);
+    let l = ledger(&client, None);
+    l.begin_turn("turn-1");
+
+    // Pre-populate a tracked process with a saved terminate_op, then fill all
+    // but 1 transport slot so the overtaking Observe runs, receives Missing,
+    // and the fallback Invoke hits local capacity refusal!
+    let client_for_task = Arc::clone(&client);
+    let observed_missing = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let observed_flag = Arc::clone(&observed_missing);
+    let filler_client = Arc::clone(&client);
+    let task = tokio::spawn(async move {
+        let mut observe_reqs = Vec::new();
+        while notified.recv().await.is_some() {
+            for frame in client_for_task.frames(false) {
+                client_for_task.sending(&frame);
+                let Frame::ExecutionRequest { request } = frame else {
+                    continue;
+                };
+                let request = *request;
+                match &request.command {
+                    Command::Invoke { invocation, .. } if invocation.method == "process/start" => {
+                        answer(
+                            &client_for_task,
+                            request,
+                            Response::Operation {
+                                outcome: Outcome::Completed {
+                                    reply: json!({"result": {}}),
+                                },
+                            },
+                        );
+                    }
+                    Command::Observe { .. } => {
+                        observe_reqs.push(request);
+                        if !observed_flag.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                            // Occupy the single remaining slot before answering
+                            // Missing so the fallback Invoke hits MAX_PENDING.
+                            let c = Arc::clone(&filler_client);
+                            tokio::spawn(async move {
+                                let _ = c
+                                    .invoke("fs/readFile".into(), json!({"path": "/fill"}))
+                                    .await;
+                            });
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                            let req = observe_reqs.remove(0);
+                            answer(
+                                &client_for_task,
+                                req,
+                                Response::Operation {
+                                    outcome: Outcome::Missing,
+                                },
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    });
+
+    assert!(
+        client
+            .relay("process/start".into(), start("overtake-proc"))
+            .await
+            .get("result")
+            .is_some()
+    );
+    let (op_id, first_observe, first_fallback) = l.begin_terminate_op("overtake-proc", 1).unwrap();
+    assert!(!first_observe);
+    assert!(first_fallback);
+    let (op_id_2, second_observe, second_fallback) =
+        l.begin_terminate_op("overtake-proc", 1).unwrap();
+    assert_eq!(op_id_2, op_id);
+    assert!(second_observe);
+    assert!(second_fallback);
+
+    // Fill MAX_PENDING - 1 slots so Observe fits, then the relay spawns 1 more
+    // filler right before returning Outcome::Missing.
+    let mut fillers = Vec::new();
+    for i in 0..(MAX_PENDING - 1) {
+        let c = Arc::clone(&client);
+        fillers.push(tokio::spawn(async move {
+            let _ = c
+                .invoke("fs/readFile".into(), json!({"path": format!("/hold{i}")}))
+                .await;
+        }));
+    }
+    tokio::time::sleep(Duration::from_millis(40)).await;
+
+    let reserve = std::sync::atomic::AtomicUsize::new(0);
+    let err = client
+        .invoke_operation_with_reserve(
+            op_id.clone(),
+            "process/terminate".into(),
+            json!({"processId": "overtake-proc"}),
+            &reserve,
+            true,
+            true,
+        )
+        .await
+        .expect_err("fallback invoke must fail locally when queue saturated");
+    assert_eq!(
+        err,
+        invoke::InvokeError::LocalAfterPriorDispatch,
+        "Outcome::Missing must keep prior-dispatch uncertainty sticky"
+    );
+    let (kept_op, kept_observe, kept_fallback) = l.begin_terminate_op("overtake-proc", 1).unwrap();
+    assert_eq!(kept_op, op_id);
+    assert!(kept_observe);
+    assert!(kept_fallback);
+
+    task.abort();
+    for f in fillers {
+        f.abort();
+    }
+}
+
+#[tokio::test]
+async fn proxy_uncertain_report_correlates_worker_obligation_id_without_double_bump() {
+    let target = Target::new(Arc::new(|_| Reply::Hold));
+    let l = ledger(&target.client, None);
+    let seen = Arc::new(Mutex::new(Vec::<(String, u64)>::new()));
+    let seen_cb = Arc::clone(&seen);
+    l.set_observer(Box::new(move |method, seq| {
+        seen_cb.lock().push((method.to_owned(), seq));
+    }));
+    l.begin_turn("turn-1");
+
+    // Start an ambiguous fs/writeFile whose reply is lost after admission.
+    let client = Arc::clone(&target.client);
+    let write_task = tokio::spawn(async move {
+        client
+            .relay_guarded(
+                "fs/writeFile".into(),
+                json!({"path": "/target/a.txt", "contentBase64": ""}),
+                1,
+            )
+            .await
+    });
+    eventually(|| target.held.lock().len() == 1).await;
+    let req = target.held.lock().remove(0);
+    answer(
+        &target.client,
+        req,
+        Response::Refused {
+            reason: wire::Refusal::Capacity,
+        },
+    );
+    let (reply, guard, ack) = write_task.await.unwrap();
+    assert_eq!(
+        ack,
+        relay::AckState::RecordedUnknown {
+            method: "fs/writeFile".to_owned(),
+        }
+    );
+    assert_eq!(
+        reply.pointer("/error/data/outcome"),
+        Some(&json!("unknown"))
+    );
+    let ob_id = reply
+        .pointer("/error/data/obligationId")
+        .and_then(Value::as_u64)
+        .expect("worker unknown reply must carry trusted obligationId");
+    drop(guard);
+    assert_eq!(seen.lock().len(), 1);
+
+    // 1. Delivering the worker's typed unknown reply on connection 1 arms a
+    //    one-shot echo credit so the live proxy's method-only cowboy/uncertainEffect
+    //    on that exact socket does not double-bump uncertain_sequence.
+    l.arm_proxy_uncertain_echo(1, "fs/writeFile");
+    let (echo_reply, _, _) = target
+        .client
+        .relay_guarded(
+            "cowboy/uncertainEffect".into(),
+            json!({"method": "fs/writeFile"}),
+            1,
+        )
+        .await;
+    assert!(echo_reply.get("result").is_some());
+    assert_eq!(
+        seen.lock().len(),
+        1,
+        "one-shot proxy echo on same socket must not double-bump"
+    );
+
+    // 2. A second method-only report on the same socket (credit spent) MUST bump.
+    let (second_reply, _, _) = target
+        .client
+        .relay_guarded(
+            "cowboy/uncertainEffect".into(),
+            json!({"method": "fs/writeFile"}),
+            1,
+        )
+        .await;
+    assert!(second_reply.get("result").is_some());
+    assert_eq!(seen.lock().len(), 2);
+
+    // 3. Explicit obligationId correlation also deduplicates cleanly.
+    let (ack_reply, _, _) = target
+        .client
+        .relay_guarded(
+            "cowboy/uncertainEffect".into(),
+            json!({"method": "fs/writeFile", "obligationId": ob_id}),
+            1,
+        )
+        .await;
+    assert!(ack_reply.get("result").is_some());
+    assert_eq!(seen.lock().len(), 2);
+
+    // 4. Unrecognized/forged obligationId fails closed and never poisons future IDs.
+    let (forged_reply, _, _) = target
+        .client
+        .relay_guarded(
+            "cowboy/uncertainEffect".into(),
+            json!({"method": "fs/writeFile", "obligationId": ob_id + 1}),
+            1,
+        )
+        .await;
+    assert!(forged_reply.get("result").is_some());
+    assert_eq!(seen.lock().len(), 3);
+
+    let next_admitted = l.admit_call().unwrap();
+    assert_eq!(next_admitted.obligation_id(), ob_id + 1);
+    l.mark_obligation_uncertain(Some(next_admitted.obligation_id()), "tools/call");
+    assert_eq!(seen.lock().len(), 4);
+
+    // 5. Closing a connection clears stale echo credits so fallback reports bump.
+    l.arm_proxy_uncertain_echo(2, "process/start");
+    l.clear_connection_echoes(2);
+    let (fallback_reply, _, _) = target
+        .client
+        .relay_guarded(
+            "cowboy/uncertainEffect".into(),
+            json!({"method": "process/start"}),
+            2,
+        )
+        .await;
+    assert!(fallback_reply.get("result").is_some());
+    assert_eq!(seen.lock().len(), 5);
 }

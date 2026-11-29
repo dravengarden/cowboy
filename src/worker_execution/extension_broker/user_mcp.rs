@@ -523,18 +523,18 @@ impl Broker {
                     reason = "call_timeout",
                     "user MCP tool outcome unknown"
                 );
-                ledger.convert_pending_calls_to_uncertain(&[(
-                    call_id,
-                    Some(admitted.obligation_id()),
-                )]);
+                let ob_id = admitted.obligation_id();
+                ledger.convert_pending_calls_to_uncertain(&[(call_id, Some(ob_id))]);
                 (
                     json!({"error": {
                         "code": -32000,
                         "message": "Extension call result unknown; no replay",
-                        "data": {"outcome": "unknown"},
+                        "data": {"outcome": "unknown", "obligationId": ob_id},
                     }}),
                     Some(ledger.guard_call(admitted)),
-                    AckState::AlreadySettled,
+                    AckState::RecordedUnknown {
+                        method: "tools/call".to_owned(),
+                    },
                 )
             }
         }

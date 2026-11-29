@@ -64,6 +64,9 @@ impl Backoff {
 
 static BACKOFF: LazyLock<parking_lot::Mutex<Backoff>> = LazyLock::new(Default::default);
 static NUDGE: LazyLock<tokio::sync::Notify> = LazyLock::new(tokio::sync::Notify::new);
+static PENDING_CONTRADICTIONS: LazyLock<
+    parking_lot::Mutex<BTreeMap<(String, String), crate::provider_service::ObservedDelivery>>,
+> = LazyLock::new(Default::default);
 
 /// A Machine's fresh inventory: forget each root acknowledgement it
 /// contradicts (the Provider's projection failed, or it reports an older
@@ -99,21 +102,70 @@ pub fn snapshot_contradicted_deliveries(
 }
 
 /// Forget only the exact delivery acknowledgements observed when the
-/// contradicting inventory arrived, then nudge the reconciler.
+/// contradicting inventory arrived, retaining any transient failures for
+/// retry by the reconciler loop, then nudge the reconciler.
 pub fn apply_contradicted_deliveries(
     state: &AppState,
     machine: &str,
     contradicted: &[(String, crate::provider_service::ObservedDelivery)],
 ) {
     for (provider_id, expected) in contradicted {
-        if let Err(error) = state
+        match state
             .provider_auth
             .forget_delivery_if(provider_id, machine, expected)
         {
-            tracing::warn!(%error, %machine, %provider_id, "forgetting a contradicted delivery acknowledgement");
+            Ok(_) => {
+                let mut pending = PENDING_CONTRADICTIONS.lock();
+                if pending
+                    .get(&(machine.to_owned(), provider_id.clone()))
+                    .is_some_and(|queued| queued == expected)
+                {
+                    pending.remove(&(machine.to_owned(), provider_id.clone()));
+                }
+            }
+            Err(error) => {
+                tracing::warn!(%error, %machine, %provider_id, "forgetting a contradicted delivery acknowledgement; queuing retry");
+                PENDING_CONTRADICTIONS
+                    .lock()
+                    .insert((machine.to_owned(), provider_id.clone()), expected.clone());
+            }
         }
     }
     nudge(None);
+}
+
+fn drain_pending_contradictions(state: &AppState) {
+    let entries: Vec<_> = {
+        let pending = PENDING_CONTRADICTIONS.lock();
+        if pending.is_empty() {
+            return;
+        }
+        pending
+            .iter()
+            .map(|((machine, provider), expected)| {
+                (machine.clone(), provider.clone(), expected.clone())
+            })
+            .collect()
+    };
+    for (machine, provider_id, expected) in entries {
+        match state
+            .provider_auth
+            .forget_delivery_if(&provider_id, &machine, &expected)
+        {
+            Ok(_) => {
+                let mut pending = PENDING_CONTRADICTIONS.lock();
+                if pending
+                    .get(&(machine.clone(), provider_id.clone()))
+                    .is_some_and(|queued| queued == &expected)
+                {
+                    pending.remove(&(machine, provider_id));
+                }
+            }
+            Err(error) => {
+                tracing::warn!(%error, %machine, %provider_id, "retrying contradicted delivery acknowledgement invalidation failed");
+            }
+        }
+    }
 }
 
 /// Whether `plugin`'s report contradicts an acknowledgement of `generation`.
@@ -196,6 +248,7 @@ fn scopes(
 }
 
 async fn pass(state: &Arc<AppState>) {
+    drain_pending_contradictions(state);
     let Some(store) = state.store.as_ref() else {
         return;
     };

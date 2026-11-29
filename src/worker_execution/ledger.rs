@@ -232,14 +232,23 @@ struct State {
     next_obligation_id: u64,
     /// Active admitted obligations (mutations, starts, result relays, calls).
     active_obligations: HashSet<u64>,
-    /// Active obligations already covered by an emitted cutoff/uncertainty.
-    reported_cutoff_obligations: HashSet<u64>,
+    /// Obligations already covered by an emitted cutoff or worker-recorded
+    /// uncertainty, retained across guard settlement (bounded) so unproven
+    /// drain receipts and correlated proxy reports deduplicate safely.
+    reported_cutoff_obligations: BTreeSet<u64>,
     /// Durable `active_processes` sentinels already covered by an emitted cutoff.
     reported_cutoff_sentinels: HashSet<String>,
+    /// One-shot connection- and method-scoped credits armed ONLY after the
+    /// worker recorded uncertainty and wrote a typed `unknown` reply to that
+    /// exact mutation socket, deduplicating the proxy's immediate
+    /// `cowboy/uncertainEffect` echo without touching proxy packages.
+    pending_proxy_echoes: HashMap<(u64, String), usize>,
     /// True when the latest uncertainty sequence could not be persisted to disk
     /// and should be retried with the same sequence at teardown cutoff.
     uncertain_persist_pending: bool,
 }
+
+const MAX_REPORTED_OBLIGATIONS: usize = 4096;
 
 impl State {
     fn alloc_obligation(&mut self) -> u64 {
@@ -247,6 +256,21 @@ impl State {
         let id = self.next_obligation_id;
         self.active_obligations.insert(id);
         id
+    }
+
+    pub(super) fn mark_obligation_reported(&mut self, id: u64) -> bool {
+        let inserted = self.reported_cutoff_obligations.insert(id);
+        if self.reported_cutoff_obligations.len() > MAX_REPORTED_OBLIGATIONS {
+            let evict = self
+                .reported_cutoff_obligations
+                .iter()
+                .copied()
+                .find(|candidate| !self.active_obligations.contains(candidate));
+            if let Some(old_id) = evict {
+                self.reported_cutoff_obligations.remove(&old_id);
+            }
+        }
+        inserted
     }
 
     fn fenced(&self, turn: &str) -> bool {
@@ -536,6 +560,7 @@ impl Ledger {
         let mut state = self.state.lock();
         state.current_turn = Some(turn.to_owned());
         state.readiness = false;
+        state.pending_proxy_echoes.clear();
     }
 
     /// Atomically verify `acknowledged_uncertain_sequence` (when negotiated /
@@ -559,6 +584,7 @@ impl Ledger {
         }
         state.current_turn = Some(turn.to_owned());
         state.readiness = false;
+        state.pending_proxy_echoes.clear();
         Ok(())
     }
 
@@ -720,7 +746,6 @@ impl Ledger {
     pub(super) fn settled(&self, admitted: &Admitted, start: Option<&str>) {
         let mut state = self.state.lock();
         state.active_obligations.remove(&admitted.id);
-        state.reported_cutoff_obligations.remove(&admitted.id);
         if let Some(process) = start {
             state.starting.remove(process);
             if let Some(entry) = state.processes.get_mut(process)
@@ -1043,10 +1068,21 @@ fn refused(message: &str) -> Value {
 /// The request may have been admitted before its reply was lost: its effect
 /// is unknown, typed so the agent side never reads it as a refusal.
 fn unavailable() -> Value {
+    unavailable_for(None)
+}
+
+/// Same as [`unavailable`], optionally carrying the trusted worker-recorded
+/// `obligationId` so the proxy's follow-up `cowboy/uncertainEffect` correlates
+/// with the already-recorded ledger obligation instead of bumping twice.
+fn unavailable_for(obligation_id: Option<u64>) -> Value {
+    let data = match obligation_id {
+        Some(id) => json!({"outcome": "unknown", "obligationId": id}),
+        None => json!({"outcome": "unknown"}),
+    };
     json!({"error": {
         "code": -32000,
         "message": "Execution unavailable or result unknown; no local fallback and no replay",
-        "data": {"outcome": "unknown"},
+        "data": data,
     }})
 }
 
@@ -1201,11 +1237,19 @@ impl Client {
                         AckState::None,
                     )
                 } else {
-                    if effectful(&method) || result_carrying {
+                    let (recorded_ob_id, ack) = if effectful(&method) || result_carrying {
                         let ob_id = guard.as_ref().and_then(SettlementGuard::obligation_id);
                         ledger.mark_obligation_uncertain(ob_id, &method);
-                    }
-                    (unavailable(), AckState::AlreadySettled)
+                        (
+                            ob_id,
+                            AckState::RecordedUnknown {
+                                method: method.clone(),
+                            },
+                        )
+                    } else {
+                        (None, AckState::AlreadySettled)
+                    };
+                    (unavailable_for(recorded_ob_id), ack)
                 }
             }
         };

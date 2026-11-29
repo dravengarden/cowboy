@@ -2672,15 +2672,17 @@ fn update_snapshot_from_event(
         | RuntimeEvent::CommandRejected { .. }
         | RuntimeEvent::Error { .. } => {}
     }
-    if matches!(
+    let exited_worker = matches!(
         event,
         RuntimeEvent::Status {
             state: WorkerState::Exited,
             ..
         }
-    ) && let Some(worker) = shared.workers.lock().get(session_id).cloned()
-    {
-        snapshot::observe_departing_cleanup_snapshot(shared, &worker);
+    )
+    .then(|| worker.clone());
+    drop(workers);
+    if let Some(exited_worker) = exited_worker {
+        snapshot::observe_departing_cleanup_snapshot(shared, &exited_worker);
     }
 }
 
@@ -7429,5 +7431,170 @@ mod tests {
         runtime.shared.connected.store(true, Ordering::Release);
         runtime.graceful_shutdown(Duration::ZERO).await;
         assert_eq!(hub.session_info("s").expect("session").queue_count, 0);
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn streamed_worker_exited_event_acknowledges_without_deadlocking() {
+        let hub = Hub::new();
+        hub.create_local_session(
+            "s".to_owned(),
+            "codex".to_owned(),
+            "/tmp".to_owned(),
+            "test".to_owned(),
+            crate::model::SessionOrigin::Web,
+            false,
+        );
+        let (left, _right) = UnixStream::pair().expect("socket pair");
+        let (reader, writer) = left.into_split();
+        let binding_v1 = crate::execution_environment::BindingV1 {
+            schema: 1,
+            id: "bind-exit".to_owned(),
+            revision: 1,
+            runtime: crate::execution_environment::RuntimeLocation {
+                machine_id: "ovh".to_owned(),
+                cwd: "/runtime".to_owned(),
+            },
+            environment: crate::execution_environment::EnvironmentLocation {
+                machine_id: "hawk".to_owned(),
+                id: "env-1".to_owned(),
+                incarnation: "inc-1".to_owned(),
+                executor_digest: format!("sha256:{}", "a".repeat(64)),
+                protocol: 1,
+            },
+            workspace: crate::execution_environment::WorkspaceLocation {
+                id: "proj".to_owned(),
+                worktree_id: "wt".to_owned(),
+                source_path: "/src".to_owned(),
+                cwd: "/wt".to_owned(),
+            },
+            access: crate::execution_environment::ExecutionAccess::Project,
+            managed: None,
+        };
+        let binding = crate::execution_environment::ExecutionBinding::from_record(
+            serde_json::to_value(&binding_v1).expect("serialize binding"),
+        );
+        let worker = WorkerSnapshot {
+            session_id: "s".to_owned(),
+            worker_epoch: "epoch-exit".to_owned(),
+            generation: "gen-1".to_owned(),
+            executable: Some("/bin/false".to_owned()),
+            launch: Some(StartSession {
+                session_id: "s".to_owned(),
+                provider: "antigravity".to_owned(),
+                provider_version: "1.0.0".to_owned(),
+                provider_generation_digest: "sha256:test".to_owned(),
+                provider_account_id: crate::provider_account::ProviderAccountId::default(),
+                provider_auth_generation: None,
+                provider_behavior: None,
+                cwd: "/tmp".to_owned(),
+                agent_session_id: Some("ag-1".to_owned()),
+                system: false,
+                context_window: None,
+                auto_compact_token_limit: None,
+                cache_protection: None,
+                generation: "gen-1".to_owned(),
+                fallback_for: None,
+                adopt_only: false,
+                execution_binding: Some(binding.clone()),
+                extensions: None,
+                mcp_plan: None,
+                native_fork: None,
+            }),
+            state: WorkerState::Running,
+            agent_session_id: Some("ag-1".to_owned()),
+            native_thread_materialized: None,
+            current_turn_id: None,
+            supports_current_turn: false,
+            delivery_controls: crate::runtime_wire::DeliveryControls::default(),
+            wrap_up_steering: false,
+            supports_subagent_cancel: false,
+            last_runtime_seq: 0,
+            pending_permissions: Vec::new(),
+            config_options: None,
+            context_used: None,
+            context_size: None,
+            pending_prompt_count: 0,
+            drain_requested: false,
+            exit_detail: None,
+            background_tasks: None,
+            native_cycle_id: None,
+            native_cycle_active: false,
+            incarnation: None,
+            account_unit: None,
+            uncertain_effect: None,
+            crashed_drain_active: false,
+        };
+        let bootstrap = RemoteBootstrap {
+            socket: PathBuf::from("/tmp/unused-machine-broker.sock"),
+            reader: FrameReader::new(reader),
+            writer,
+            workers: vec![worker],
+            buffered: Vec::new(),
+            protocol: PROTOCOL_VERSION,
+        };
+        let runtime = RemoteRuntime::new(
+            hub.clone(),
+            &bootstrap,
+            "gen-1".to_owned(),
+            Some("/bin/false".to_owned()),
+        );
+        let mut written = Vec::new();
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            handle_frame(
+                &runtime.shared,
+                Frame::WorkerEvent {
+                    session_id: "s".to_owned(),
+                    worker_epoch: "epoch-exit".to_owned(),
+                    runtime_seq: 1,
+                    event: RuntimeEvent::Status {
+                        state: WorkerState::Exited,
+                        detail: None,
+                    },
+                    diagnostics: Vec::new(),
+                },
+                &mut written,
+            ),
+        )
+        .await
+        .expect("streamed WorkerState::Exited must not deadlock shared.workers")
+        .expect("handle_frame succeeded");
+        let mut ack_reader = FrameReader::new(written.as_slice());
+        let ack = ack_reader
+            .next()
+            .await
+            .expect("read ack")
+            .expect("ack frame");
+        assert!(
+            matches!(
+                ack,
+                Frame::Ack {
+                    ref session_id,
+                    ref worker_epoch,
+                    runtime_seq: 1,
+                } if session_id == "s" && worker_epoch == "epoch-exit"
+            ),
+            "expected Frame::Ack for streamed WorkerState::Exited, got {ack:?}"
+        );
+
+        let cleanup_request = crate::execution_protocol::RuntimeRequest {
+            session_id: "s".to_owned(),
+            worker_epoch: "epoch-exit".to_owned(),
+            request_id: "req-1".to_owned(),
+            binding: binding_v1,
+            command: crate::execution_protocol::Command::Invoke {
+                invocation: crate::execution_protocol::Invocation {
+                    operation_id: "op-1".to_owned(),
+                    method: "process/terminate".to_owned(),
+                    params: serde_json::json!({"processId": "p1"}),
+                },
+                wait_ms: 1000,
+            },
+        };
+        assert!(
+            runtime.execution_owner_matches(&cleanup_request),
+            "streamed Exited event must preserve departing cleanup authorization"
+        );
     }
 }
