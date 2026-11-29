@@ -285,10 +285,14 @@ impl UsageService {
         self
     }
 
-    /// The bindings the Service itself collects: all but retired cards.
+    /// The bindings the Service itself collects: all but retired cards and
+    /// `named-native` collectors (which run exclusively per named account in
+    /// the account's native home).
     fn service_bindings(&self) -> Vec<PluginUsageSpec> {
         let mut bindings = self.bindings.current();
-        bindings.retain(|binding| !self.retired.contains(&binding.account));
+        bindings.retain(|binding| {
+            !self.retired.contains(&binding.account) && !binding.collector.is_named_native()
+        });
         bindings
     }
 
@@ -513,7 +517,7 @@ impl UsageService {
             let route = self.command_route(&binding.account, PluginHostOperation::CollectUsage);
             local_failure = matches!(route, PluginCommandRoute::Unavailable(_));
             collect_command(binding, self.store.as_ref(), route, &self.machine_control).await
-        } else if binding.collector.is_session() {
+        } else if binding.collector.is_session() || binding.collector.is_named_native() {
             placeholder_usage(binding)
         } else {
             local_failure = true;
@@ -1708,6 +1712,8 @@ mod tests {
                     cache_protection: None,
                     collector_sidecars: Vec::new(),
                     collector_argv: Vec::new(),
+                    named_native_command: None,
+                    named_native_args: Vec::new(),
                     reset_argv: Vec::new(),
                     activity: true,
                 },
@@ -2053,6 +2059,8 @@ mod tests {
             cache_protection: None,
             collector_sidecars: Vec::new(),
             collector_argv: Vec::new(),
+            named_native_command: None,
+            named_native_args: Vec::new(),
             reset_argv: Vec::new(),
             activity: false,
         }
@@ -2281,6 +2289,8 @@ mod tests {
                 cache_protection: None,
                 collector_sidecars: Vec::new(),
                 collector_argv: Vec::new(),
+                named_native_command: None,
+                named_native_args: Vec::new(),
                 reset_argv: Vec::new(),
                 activity: false,
             },
@@ -2321,6 +2331,8 @@ mod tests {
             cache_protection: None,
             collector_sidecars: Vec::new(),
             collector_argv: Vec::new(),
+            named_native_command: None,
+            named_native_args: Vec::new(),
             reset_argv: Vec::new(),
             activity: false,
         }
@@ -2386,6 +2398,8 @@ mod tests {
             cache_protection: None,
             collector_sidecars: Vec::new(),
             collector_argv: Vec::new(),
+            named_native_command: None,
+            named_native_args: Vec::new(),
             reset_argv: Vec::new(),
             activity: false,
         };
@@ -2588,5 +2602,23 @@ mod tests {
                 .map(|value| value.fire_at_ms),
             Some(100)
         );
+    }
+
+    #[tokio::test]
+    async fn phase4b_named_native_usage_collector_is_excluded_from_service_routing() {
+        let binding: PluginUsageSpec = serde_json::from_value(serde_json::json!({
+            "account": "antigravity",
+            "collector": "named-native",
+            "named_native_command": "agy-proxy",
+            "named_native_args": ["--cowboy-usage"],
+            "product": "Antigravity"
+        }))
+        .unwrap();
+        let service = UsageService::with_bindings(None, None, vec![binding]);
+        assert!(service.service_bindings().is_empty());
+        assert_eq!(service.plugin_bindings().len(), 1);
+        let snap = service.snapshot().await;
+        assert!(snap.providers.is_empty());
+        assert!(service.refresh_provider("antigravity").await.is_err());
     }
 }

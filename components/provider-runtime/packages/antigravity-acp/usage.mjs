@@ -1,5 +1,5 @@
 // `agy-proxy --cowboy-usage`: the account's quota report for the
-// account-sandbox daemon's `usage` unit (packaging/account-sandbox, "usage").
+// named-native `usage` unit (`cowboy-usage-*.service`, `ipv4_only_v1`).
 //
 // It first runs the pinned `agy` in print mode with the fixed `/usage`
 // command, which answers locally from Cloud Code's quota summary, and passes

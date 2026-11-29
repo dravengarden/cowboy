@@ -1,9 +1,8 @@
-//! Native quota of an account-sandbox Provider (Antigravity). The account's
-//! credential lives only in the daemon's account home, so no collector runs
-//! as the Machine user: the daemon runs the account's own read-only quota
-//! report in a `usage` unit and answers its validated projection, which this
-//! module maps onto the generic `rateLimitsByLimitId` usage document every
-//! account card already renders.
+//! First-class `named-native` usage collector running directly inside the
+//! named account's Machine-local `native/home`, enforcing `ipv4_only_v1` via a
+//! transient `systemd-run --user` unit and confirming cgroup exit via
+//! `DirectUsageUnitRecord` (`usage-unit.json`). Excluded from Service/default
+//! usage routing.
 use super::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -172,14 +171,16 @@ impl MachinePluginStore {
         Ok(())
     }
 
-    /// Collect Antigravity quota directly via `agy-proxy --cowboy-usage`
-    /// inside the account's persistent `native/home`, enforcing `ipv4_only_v1`
-    /// on Linux via a transient `systemd-run --user` unit.
+    /// Collect quota for a `named-native` Provider directly inside the named
+    /// account's Machine-local `native/home`, enforcing `ipv4_only_v1` on
+    /// Linux via a transient `systemd-run --user` unit with durable cgroup
+    /// exit confirmation (`DirectUsageUnitRecord`).
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
-    pub(super) async fn collect_direct_antigravity_usage(
+    pub(super) async fn collect_named_native_usage(
         &self,
         invocation: &Invocation,
-        proxy_command: &Path,
+        command: &Path,
+        args: &[String],
         home: &Path,
         network: Option<cowboy_provider_sdk::RuntimeNetworkPolicy>,
         observation: tokio::sync::OwnedMutexGuard<()>,
@@ -195,7 +196,7 @@ impl MachinePluginStore {
             .context("native_usage_busy")?;
         let remaining = invocation.remaining()?.min(Duration::from_secs(25));
         let (mut cmd, mut unit_guard) =
-            direct_antigravity_usage_command(proxy_command, home, network);
+            direct_named_native_usage_command(command, args, home, network);
         cmd.stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
@@ -378,8 +379,9 @@ impl Drop for UsageUnitGuard {
     }
 }
 
-fn direct_antigravity_usage_command(
-    proxy_command: &Path,
+fn direct_named_native_usage_command(
+    command: &Path,
+    args: &[String],
     home: &Path,
     network: Option<cowboy_provider_sdk::RuntimeNetworkPolicy>,
 ) -> (tokio::process::Command, UsageUnitGuard) {
@@ -434,13 +436,13 @@ fn direct_antigravity_usage_command(
                 cmd.arg(format!("--setenv={proxy_var}={value}"));
             }
         }
-        cmd.arg("--").arg(proxy_command).arg("--cowboy-usage");
+        cmd.arg("--").arg(command).args(args);
         return (cmd, UsageUnitGuard::new(Some(unit)));
     }
     #[cfg(not(target_os = "linux"))]
     let _ = network;
-    let mut cmd = tokio::process::Command::new(proxy_command);
-    cmd.arg("--cowboy-usage")
+    let mut cmd = tokio::process::Command::new(command);
+    cmd.args(args)
         .env_clear()
         .env("HOME", home)
         .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
@@ -917,9 +919,10 @@ mod tests {
         let script_bg = script.clone();
         let collector = tokio::spawn(async move {
             store_bg
-                .collect_direct_antigravity_usage(
+                .collect_named_native_usage(
                     &invocation,
                     &script_bg,
+                    &["--cowboy-usage".to_owned()],
                     &home_bg,
                     None,
                     obs,

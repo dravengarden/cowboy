@@ -197,6 +197,10 @@ pub enum UsageCollectorKind {
     #[default]
     Session,
     Command,
+    /// Per-account direct native usage collector running inside the named
+    /// account's Machine-local `native/home` (with `ipv4_only_v1` and durable
+    /// cgroup exit confirmation). Always excluded from Service/default routing.
+    NamedNative,
     Named(String),
 }
 
@@ -218,6 +222,7 @@ impl<'de> Deserialize<'de> for UsageCollectorKind {
         Ok(match value.as_str() {
             "session" => Self::Session,
             "command" => Self::Command,
+            "named-native" => Self::NamedNative,
             _ => Self::Named(value),
         })
     }
@@ -229,6 +234,7 @@ impl UsageCollectorKind {
         match self {
             Self::Session => "session",
             Self::Command => "command",
+            Self::NamedNative => "named-native",
             Self::Named(value) => value,
         }
     }
@@ -241,6 +247,11 @@ impl UsageCollectorKind {
     #[must_use]
     pub fn is_command(&self) -> bool {
         matches!(self, Self::Command)
+    }
+
+    #[must_use]
+    pub fn is_named_native(&self) -> bool {
+        matches!(self, Self::NamedNative)
     }
 }
 
@@ -319,6 +330,13 @@ pub struct PluginUsageSpec {
     pub collector: UsageCollectorKind,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub collector_argv: Vec<String>,
+    /// Signed private component command name for a `named-native` collector
+    /// (for example `"agy-proxy"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub named_native_command: Option<String>,
+    /// Fixed arguments passed to `named_native_command` (for example `["--cowboy-usage"]`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub named_native_args: Vec<String>,
     /// Optional plugin-owned reset command. It receives a JSON reset request
     /// on stdin and returns a JSON `ResetResult` on stdout.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -477,7 +495,8 @@ fn is_none_session_overlay(kind: &UsageSessionOverlay) -> bool {
 impl PluginUsageSpec {
     #[must_use]
     pub fn refreshable(&self) -> bool {
-        !self.collector.is_session() || !self.collector_argv.is_empty()
+        (!self.collector.is_session() && !self.collector.is_named_native())
+            || !self.collector_argv.is_empty()
     }
 
     #[must_use]
@@ -788,6 +807,35 @@ impl PluginHostSpec {
                     || (!usage.collector_argv.is_empty() && usage.collector.is_command()),
                 "plugin usage sidecars require a command collector"
             );
+            if usage.collector.is_named_native() {
+                ensure!(
+                    usage.collector_argv.is_empty() && usage.collector_sidecars.is_empty(),
+                    "named-native usage collector cannot declare Service collector_argv or sidecars"
+                );
+                let command = usage
+                    .named_native_command
+                    .as_deref()
+                    .context("named-native usage collector requires named_native_command")?;
+                validate_plugin_id(command)
+                    .context("invalid named_native_command identifier")?;
+                ensure!(
+                    !usage.named_native_args.is_empty() && usage.named_native_args.len() <= 16,
+                    "named-native usage collector requires 1..=16 named_native_args"
+                );
+                for arg in &usage.named_native_args {
+                    ensure!(
+                        !arg.is_empty()
+                            && arg.len() <= 128
+                            && !arg.bytes().any(|b| b.is_ascii_control() || b.is_ascii_whitespace()),
+                        "invalid named_native_args entry"
+                    );
+                }
+            } else {
+                ensure!(
+                    usage.named_native_command.is_none() && usage.named_native_args.is_empty(),
+                    "named_native_command and named_native_args require collector = named-native"
+                );
+            }
             if let Some(reset) = &usage.reset {
                 validate_usage_account(reset)?;
             }
@@ -2138,5 +2186,34 @@ mod tests {
         let spec = PluginHostSpec::load_optional(&root).unwrap().unwrap();
         assert_eq!(spec.slots, vec![PluginSlotId::LoginMethod]);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn phase4b_named_native_collector_validates_contract_and_excludes_service_refresh() {
+        let valid = PluginHostSpec::from_json(
+            br#"{"schema_version":1,"usage":{"account":"antigravity","collector":"named-native","named_native_command":"agy-proxy","named_native_args":["--cowboy-usage"]}}"#,
+        )
+        .unwrap();
+        let usage = valid.usage.unwrap();
+        assert!(usage.collector.is_named_native());
+        assert!(!usage.refreshable());
+        assert_eq!(usage.named_native_command.as_deref(), Some("agy-proxy"));
+        assert_eq!(usage.named_native_args, vec!["--cowboy-usage"]);
+
+        // Missing command or args -> rejected.
+        assert!(PluginHostSpec::from_json(
+            br#"{"schema_version":1,"usage":{"account":"x","collector":"named-native","named_native_args":["--usage"]}}"#,
+        ).is_err());
+        assert!(PluginHostSpec::from_json(
+            br#"{"schema_version":1,"usage":{"account":"x","collector":"named-native","named_native_command":"x-proxy"}}"#,
+        ).is_err());
+        // Mixing with Service collector_argv -> rejected.
+        assert!(PluginHostSpec::from_json(
+            br#"{"schema_version":1,"usage":{"account":"x","collector":"named-native","named_native_command":"x-proxy","named_native_args":["--usage"],"collector_argv":["@plugin-js","run","${PLUGIN_DIR}/collector/index.js"]}}"#,
+        ).is_err());
+        // Non-named-native carrying named_native_command -> rejected.
+        assert!(PluginHostSpec::from_json(
+            br#"{"schema_version":1,"usage":{"account":"x","collector":"session","named_native_command":"x-proxy"}}"#,
+        ).is_err());
     }
 }

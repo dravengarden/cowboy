@@ -858,15 +858,18 @@ These boundaries are mandatory and fail closed:
   authorization URL and pasted code, and never reads, parses, exports, copies,
   injects, refreshes or forwards Google OAuth credentials, nor calls Google
   backends directly. Usage is shown only from a documented `agy`/ACP surface.
-  One owner-approved exception (2026-11-20): when `agy` 1.5.9 print mode
+  One owner-approved exception (2026-11-20): when `agy` print mode
   refuses `/usage` at its eligibility check (an ineligible free tier listed
   beside the paid tier that serves the account, observed over IPv4 too), the
-  account-sandbox usage unit, as the account's own identity, reads the access
-  token `agy` just refreshed and asks Cloud Code's quota summary itself, with
-  the `User-Agent: antigravity` the endpoint requires (accepted by the owner,
-  2026-11-21, as the one qualification of the client-identity rule). It
-  never refreshes, writes, prints or forwards the token, the root daemon
-  never sees it, and every other path keeps the rule above. See
+  named-native usage unit (`cowboy-usage-*.service`, running directly inside
+  the account's Machine-local `native/home` under `ipv4_only_v1` with durable
+  cgroup exit confirmation and excluded from Service/default usage routing)
+  reads the access token `agy` just refreshed and asks Cloud Code's quota
+  summary itself, with the `User-Agent: antigravity` the endpoint requires
+  (accepted by the owner, 2026-11-21, as the one qualification of the
+  client-identity rule). It never refreshes, writes, prints or forwards the
+  token, never enters Controller credential custody, and every other path
+  keeps the rule above. See
   [Antigravity account quota](antigravity-real-accounts-design.md#account-quota-antigravity-0210).
 - Every Antigravity account uses Machine-local native-owned custody; its
   credentials never enter the Controller candidate, vault or replica pipeline
@@ -910,8 +913,8 @@ These boundaries are mandatory and fail closed:
   account, started inside one of the session's ordinary turns (owner-paced,
   see above), one level deep, stopped when that turn ends, shown and stoppable
   as ACP subagents and subject to the same tool gate, with no artificial
-  concurrency or per-turn cap (bounded instead by the host account-sandbox
-  resource budget). They are never offered to managed calls, background jobs,
+  concurrency or per-turn cap (bounded instead by the host per-account
+  resource budget in `cowboy-accounts.slice`). They are never offered to managed calls, background jobs,
   or any target other than the owner's session. Native `invoke_subagent`,
   swarms and workflows stay denied because `agy` does not surface their
   lifecycle over ACP or keep them inside the workspace turn boundary.

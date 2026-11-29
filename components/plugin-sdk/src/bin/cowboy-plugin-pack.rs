@@ -122,6 +122,13 @@ fn build(arguments: &[std::ffi::OsString]) -> Result<()> {
     let output = PathBuf::from(&arguments[1]);
     let manifest: PluginManifest = read_json(&root.join("plugin.json"))?;
     let payload = read_payload(&root, &manifest)?;
+    if let PluginPayload::AgentProvider(provider) = &payload {
+        ensure!(
+            provider.manifest.runtime.isolation
+                != Some(cowboy_provider_sdk::RuntimeIsolationPolicy::AccountSandboxV1),
+            "account_sandbox_v1 isolation is retired and cannot be packaged for new Provider releases"
+        );
+    }
     let component_release = manifest.component_release.clone();
     let package = PluginPackage::new(manifest, component_release, payload)?;
     let bytes = package.canonical_bytes()?;

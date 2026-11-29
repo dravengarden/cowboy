@@ -178,6 +178,8 @@ mod tests {
             cache_protection: None,
             collector_sidecars: Vec::new(),
             collector_argv: Vec::new(),
+            named_native_command: None,
+            named_native_args: Vec::new(),
             reset_argv: Vec::new(),
             activity: false,
         }

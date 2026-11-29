@@ -1014,6 +1014,24 @@ impl PluginPackage {
         if let Some(contract) = self.authentication_provider() {
             authentication_host::validate(contract, host.as_ref(), files)?;
         }
+        if let (Some(provider), Some(usage)) = (
+            self.agent_provider(),
+            host.as_ref().and_then(|spec| spec.usage.as_ref()),
+        ) && usage.collector.is_named_native()
+            && let Some(command) = usage.named_native_command.as_deref()
+        {
+            for platform in &provider.manifest.runtime.platforms {
+                ensure!(
+                    platform
+                        .private_components
+                        .iter()
+                        .any(|component| component.command == command),
+                    "named-native usage command `{command}` is absent from platform {:?}-{:?} private_components",
+                    platform.os,
+                    platform.architecture
+                );
+            }
+        }
         Ok(())
     }
 

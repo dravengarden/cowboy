@@ -7,7 +7,7 @@ tool facade, its stdio relay and the `PreToolUse` hook. Design:
 
 Released as the `node_npm` component `cowboy-antigravity-acp` (Antigravity's
 `provider_adapter` slot `antigravity-proxy`, command `agy-proxy`). The Machine
-places its tree below `proxy/` in the account-sandbox runtime archive and adds
+ships it directly inside the signed Antigravity Provider plugin (`provider_adapter-antigravity-proxy/content/app`) and adds
 `bin/agy-proxy` and `bin/agy-hook` entry scripts; `policy/hooks.json` and
 `policy/settings.json` come from this package.
 

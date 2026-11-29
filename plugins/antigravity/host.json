@@ -28,6 +28,11 @@
   },
   "usage": {
     "account": "antigravity",
+    "collector": "named-native",
+    "named_native_command": "agy-proxy",
+    "named_native_args": [
+      "--cowboy-usage"
+    ],
     "product": "Antigravity",
     "error_auth": "Antigravity usage authorization expired. Sign in to this account again.",
     "error_fetch": "Antigravity could not refresh account quota.",

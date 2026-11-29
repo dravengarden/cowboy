@@ -4,8 +4,8 @@ use crate::provider_account::{NativeProfileReceipt, ProviderAccountId};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Weak};
 
+mod named_native;
 mod portable;
-mod sandbox;
 pub use portable::{
     HostAdmission, PortableInvocation, PortableRenewalInvocation, PortableResetInvocation,
 };
@@ -77,9 +77,10 @@ impl Invocation {
 }
 
 enum PreparedNativeUsage {
-    DirectAntigravity {
+    NamedNative {
         active_digest: String,
-        proxy_command: PathBuf,
+        command: PathBuf,
+        args: Vec<String>,
         home: PathBuf,
         network: Option<cowboy_provider_sdk::RuntimeNetworkPolicy>,
     },
@@ -91,6 +92,28 @@ enum PreparedNativeUsage {
 }
 
 impl MachinePluginStore {
+    /// Resolve a signed `named-native` usage collector from the installed
+    /// Plugin generation's verified `host.json`, if declared.
+    fn installed_named_native_usage_spec(
+        &self,
+        provider_id: &str,
+        generation_digest: &str,
+    ) -> Option<(String, Vec<String>)> {
+        let (plugin, release, content) = self
+            .verified_plugin_generation(provider_id, generation_digest)
+            .ok()?;
+        let host = verified_plugin_host_bundle(&plugin, &release, &content).ok()??;
+        let spec = PluginHostSpec::from_json(host.files.get("host.json")?.as_bytes()).ok()?;
+        let usage = spec.usage?;
+        if usage.collector.is_named_native() {
+            let command = usage.named_native_command?;
+            if !usage.named_native_args.is_empty() {
+                return Some((command, usage.named_native_args));
+            }
+        }
+        None
+    }
+
     #[allow(clippy::too_many_lines)] // One fenced read from admission to the checked report.
     fn prepare_native_usage_blocking(
         &self,
@@ -105,7 +128,19 @@ impl MachinePluginStore {
         if account_sandbox::sandboxed(&active) {
             anyhow::bail!("native_usage_collector_unavailable");
         }
-        if profile.provider_id == "antigravity" {
+        let named_native_spec = self
+            .installed_named_native_usage_spec(&profile.provider_id, &active_digest)
+            .or_else(|| {
+                // Backwards compatibility for retained pre-Phase-4B Antigravity
+                // packages whose signed host.json predated `collector: "named-native"`.
+                (profile.provider_id == "antigravity")
+                    .then(|| ("agy-proxy".to_owned(), vec!["--cowboy-usage".to_owned()]))
+            });
+        if let Some((command_name, args)) = named_native_spec {
+            ensure!(
+                !profile.account_id.is_default(),
+                "native_usage_collector_unavailable"
+            );
             {
                 let _guard = self.auth_candidates.lock();
                 self.ensure_named_account_not_fenced(&profile.account_id, &profile.provider_id)
@@ -116,21 +151,22 @@ impl MachinePluginStore {
                 .context("native_usage_collector_unavailable")?;
             let platform = matching_payload(&active, &self.platform, &self.architecture)
                 .context("native_usage_collector_unavailable")?;
-            let proxy_component = platform
+            let component = platform
                 .private_components
                 .iter()
-                .find(|component| component.command == "agy-proxy")
+                .find(|component| component.command == command_name)
                 .context("native_usage_collector_unavailable")?;
-            let proxy_command = runtime_command(&package_path, &proxy_component.command)
+            let command = runtime_command(&package_path, &component.command)
                 .context("native_usage_collector_unavailable")?;
             let home = self
                 .for_account(&profile.account_id)
                 .context("native_usage_profile_changed")?
                 .native_profile_home(&active, profile.generation)
                 .context("native_usage_profile_changed")?;
-            return Ok(PreparedNativeUsage::DirectAntigravity {
+            return Ok(PreparedNativeUsage::NamedNative {
                 active_digest,
-                proxy_command,
+                command,
+                args,
                 home,
                 network: active.manifest.runtime.network,
             });
@@ -189,18 +225,20 @@ impl MachinePluginStore {
             result?
         };
         let (active_digest, resolved, payload) = match prepared {
-            PreparedNativeUsage::DirectAntigravity {
+            PreparedNativeUsage::NamedNative {
                 active_digest,
-                proxy_command,
+                command,
+                args,
                 home,
                 network,
             } => {
                 drop(lifecycle.take());
                 let owned_obs = observation.take().context("native_usage_busy")?;
                 let usage = self
-                    .collect_direct_antigravity_usage(
+                    .collect_named_native_usage(
                         &invocation,
-                        &proxy_command,
+                        &command,
+                        &args,
                         &home,
                         network,
                         owned_obs,
