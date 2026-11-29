@@ -1634,16 +1634,27 @@ mod tests {
             .await
             .unwrap();
         store.migrate().await.unwrap();
-        hub.create_local_session(
-            "sess-parent".into(),
-            "codex".into(),
-            "/tmp".into(),
-            "parent".into(),
-            crate::model::SessionOrigin::Web,
-            false,
-        );
-        let mut parent_meta = hub.session_info("sess-parent").unwrap().meta;
-        parent_meta.machine_id = "hawk".into();
+        hub.create_session(crate::core::SessionRegistration {
+            id: "sess-parent".into(),
+            provider: "codex".into(),
+            provider_account_id: crate::provider_account::ProviderAccountId::default(),
+            provider_version: "1.0.0".into(),
+            provider_generation_digest: "digest".into(),
+            provider_auth_generation: None,
+            provider_behavior: None,
+            machine_id: "hawk".into(),
+            workspace_id: None,
+            workspace_name: None,
+            workspace_source_path: None,
+            execution_binding: None,
+            cwd: "/tmp".into(),
+            title: "parent".into(),
+            origin: crate::model::SessionOrigin::Web,
+            system: false,
+            owner_user_id: None,
+            owner_username: None,
+        });
+        let parent_meta = hub.session_info("sess-parent").unwrap().meta;
         store.insert_session(&parent_meta).await.unwrap();
         let now = chrono::Utc::now().timestamp_millis();
         let req = crate::managed_calls::Request::parse(
@@ -1731,6 +1742,86 @@ mod tests {
         assert!(
             cleared.is_none() || cleared == Some(serde_json::Value::Null),
             "reconciled deferred receipt must be cleared from settings"
+        );
+    }
+
+    #[tokio::test]
+    async fn machine_reconnect_reconciles_deferred_receipt_for_dispatch_unconfirmed_notice() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = crate::core::Hub::new();
+        let store = seed_deferred_notice_fixture(dir.path(), &hub).await;
+
+        let delivery = store
+            .call_notice_by_parent_completion_id("sess-parent", "call-notice:call-1")
+            .await
+            .unwrap()
+            .unwrap();
+        let stamp = delivery.dispatch_started_at_ms.unwrap();
+        assert!(
+            store
+                .mark_call_notice_unknown_if(
+                    "sess-parent",
+                    "call-notice:call-1",
+                    crate::store::NoticeDeliveryState::Enqueued,
+                    Some(stamp),
+                    None,
+                    "dispatch_unconfirmed",
+                    None,
+                    stamp + 10,
+                )
+                .await
+                .unwrap()
+        );
+        // `unsettled_call_notices_page` intentionally omits `dispatch_unconfirmed`;
+        // machine reconnect reconciliation must still find and settle the receipt.
+        assert!(
+            store
+                .unsettled_call_notices_page(None, 200)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let mut snap = super::super::tests::snapshot("sess-parent");
+        snap.worker_epoch = "epoch-2".into();
+        let rt = super::super::RemoteRuntime::for_test(hub.clone(), vec![snap]);
+        *rt.shared.native_store.lock() = Some(("hawk".into(), store.clone()));
+        let pending = PendingUndeliveredNotice {
+            session_id: "sess-parent".into(),
+            worker_epoch: "epoch-1".into(),
+            runtime_seq: 1,
+            command_id: "cmd-1".into(),
+            cmid: "call-notice:call-1".into(),
+            text: "notice".into(),
+            content: Vec::new(),
+            error: "undelivered".into(),
+            admitted: true,
+        };
+        settle_undelivered_notice(&rt.shared, Some(pending))
+            .await
+            .expect("persist deferred receipt");
+        assert!(
+            store
+                .record_call_notice_dispatch_worker_epoch(
+                    "sess-parent",
+                    "call-notice:call-1",
+                    "cmd-1",
+                    "epoch-1",
+                )
+                .await
+                .unwrap()
+        );
+        super::super::deferred_notice_receipts::reconcile_deferred_undelivered_notices_for_machine(
+            &hub, &store, "hawk",
+        )
+        .await;
+        let key = format!(
+            "{}sess-parent",
+            crate::core::settings_keys::SESSION_PENDING_UNDELIVERED_NOTICES_PREFIX
+        );
+        let cleared = store.get_setting(&key).await.unwrap();
+        assert!(
+            cleared.is_none() || cleared == Some(serde_json::Value::Null),
+            "machine reconnect must reconcile dispatch_unconfirmed deferred receipt"
         );
     }
 }

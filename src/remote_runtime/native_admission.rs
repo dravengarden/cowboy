@@ -23,11 +23,7 @@ pub(super) enum EventAdmission {
     DefinitiveDiscard,
 }
 
-fn is_transient_store_error(error: &anyhow::Error) -> bool {
-    error
-        .chain()
-        .any(<dyn std::error::Error + 'static>::is::<sqlx::Error>)
-}
+use crate::store::is_transient_store_error;
 
 async fn binding(
     store: &crate::store::Store,
@@ -370,13 +366,21 @@ async fn snapshot_admission(
     }
     let selection = match binding(&store, owner, &meta).await {
         Ok(selection) => selection,
-        Err(error) => {
+        Err(error) if is_transient_store_error(&error) => {
             tracing::warn!(
                 %error,
                 session = %meta.id,
                 "transient error loading native session binding; withholding admission"
             );
             return EventAdmission::Retryable;
+        }
+        Err(error) => {
+            tracing::error!(
+                %error,
+                session = %meta.id,
+                "deterministic error loading native session binding; rejecting snapshot"
+            );
+            return EventAdmission::DefinitiveDiscard;
         }
     };
     let Binding::Native(operation, completion) = selection else {
@@ -1244,5 +1248,82 @@ mod tests {
             .filter(|env| matches!(env.event, crate::core::Event::TurnEnd { .. }))
             .count();
         assert_eq!(turn_ends, 0, "rejected worker event must not project");
+    }
+
+    #[tokio::test]
+    async fn deterministic_binding_error_discards_named_worker_instead_of_looping() {
+        use crate::store::provider_accounts::{Change, Mutation, MutationResult};
+        let root = tempfile::tempdir().unwrap();
+        let store = fixture_store(root.path()).await;
+        let MutationResult::Applied(created) = store
+            .mutate_provider_accounts(
+                OWNER,
+                "create-corrupt-gen",
+                &Mutation {
+                    expected_revision: 0,
+                    change: Change::Create {
+                        provider_id: "codex-deepseek".into(),
+                        label: "DeepSeek".into(),
+                    },
+                },
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("create portable account");
+        };
+        let account = created.account_id;
+        let packages = deepseek_packages();
+        // Generation 0 makes `native_login_for_registered_session` return the
+        // deterministic non-sqlx error `invalid_native_generation`.
+        let mut session = meta("codex-deepseek", &account, 0);
+        session.provider_behavior = Some(packages[1].manifest.runtime.behavior.clone());
+        store.insert_session(&session).await.unwrap();
+        let hub = crate::core::Hub::new();
+        hub.project_persisted_session(session.clone());
+        let mut worker = super::super::tests::snapshot(&session.id);
+        worker.worker_epoch = "epoch-corrupt-gen".into();
+        let launch = worker.launch.as_mut().unwrap();
+        launch.provider = session.provider.clone();
+        launch.provider_version = session.provider_version.clone();
+        launch.provider_generation_digest = session.provider_generation_digest.clone();
+        launch.provider_account_id = session.provider_account_id.clone();
+        launch.provider_auth_generation = session.provider_auth_generation;
+        launch.provider_behavior = session.provider_behavior.clone();
+        launch.cwd = session.cwd.clone();
+        let runtime = RemoteRuntime::for_test(hub.clone(), Vec::new());
+        *runtime.shared.native_store.lock() = Some(("hawk".into(), store));
+
+        assert!(
+            !runtime.snapshot_native_test(worker).await,
+            "deterministic binding error must reject snapshot"
+        );
+        let mut written = Vec::new();
+        super::super::handle_frame(
+            &runtime.shared,
+            super::super::Frame::WorkerEvent {
+                session_id: session.id.clone(),
+                worker_epoch: "epoch-corrupt-gen".into(),
+                runtime_seq: 1,
+                event: super::super::RuntimeEvent::TurnEnded {
+                    turn_id: "turn-corrupt".into(),
+                    stop_reason: "end_turn".into(),
+                    usage: None,
+                },
+                diagnostics: Vec::new(),
+            },
+            &mut written,
+        )
+        .await
+        .expect("deterministic binding error must discard & ACK instead of reconnecting");
+        assert!(!written.is_empty(), "discarded event must still be ACKed");
+        let turn_ends = hub
+            .history_page(&session.id, u64::MAX)
+            .unwrap()
+            .0
+            .into_iter()
+            .filter(|env| matches!(env.event, crate::core::Event::TurnEnd { .. }))
+            .count();
+        assert_eq!(turn_ends, 0);
     }
 }

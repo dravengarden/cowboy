@@ -4806,10 +4806,11 @@ impl SqliteStorage {
     }
 
     pub(super) async fn put_setting(&self, key: &str, value: &serde_json::Value) -> Result<()> {
-        anyhow::ensure!(
-            crate::model::settings_keys::is_persisted_setting_key(key),
-            "unsupported Hub setting"
-        );
+        if !crate::model::settings_keys::is_persisted_setting_key(key) {
+            return Err(anyhow::Error::new(UnsupportedSettingKeyError(
+                key.to_owned(),
+            )));
+        }
         let mut value = value.clone();
         strip_nul(&mut value);
         sqlx::query(
@@ -4832,10 +4833,11 @@ impl SqliteStorage {
         expected: Option<&serde_json::Value>,
         value: &serde_json::Value,
     ) -> Result<bool> {
-        anyhow::ensure!(
-            crate::model::settings_keys::is_persisted_setting_key(key),
-            "unsupported Hub setting"
-        );
+        if !crate::model::settings_keys::is_persisted_setting_key(key) {
+            return Err(anyhow::Error::new(UnsupportedSettingKeyError(
+                key.to_owned(),
+            )));
+        }
         let result = sqlx::query(
             "INSERT INTO settings(key, value, updated_at_ms) \
              SELECT ?1, ?2, ?3 WHERE ?4 IS NULL OR EXISTS (SELECT 1 FROM settings WHERE key = ?1) \

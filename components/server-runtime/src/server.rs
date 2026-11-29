@@ -259,6 +259,13 @@ pub async fn resolve_durable_anchor(
     Ok(None)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BatchFlushOutcome {
+    Committed,
+    TransientFailure,
+    NonTransientFailure,
+}
+
 pub async fn flush_event_batch(
     store: &Store,
     reducer: &mut EventReducer,
@@ -267,8 +274,20 @@ pub async fn flush_event_batch(
     anchors: &mut Vec<crate::transcript_anchors::AnchorWrite>,
     occurrences: &mut Vec<crate::task_notifications::Occurrence>,
 ) -> bool {
+    flush_event_batch_classified(store, reducer, events, highwaters, anchors, occurrences).await
+        == BatchFlushOutcome::Committed
+}
+
+pub async fn flush_event_batch_classified(
+    store: &Store,
+    reducer: &mut EventReducer,
+    events: &mut BTreeMap<(String, u64), Envelope>,
+    highwaters: &mut HashMap<String, u64>,
+    anchors: &mut Vec<crate::transcript_anchors::AnchorWrite>,
+    occurrences: &mut Vec<crate::task_notifications::Occurrence>,
+) -> BatchFlushOutcome {
     if events.is_empty() && highwaters.is_empty() && anchors.is_empty() && occurrences.is_empty() {
-        return true;
+        return BatchFlushOutcome::Committed;
     }
     let rows: Vec<Envelope> = std::mem::take(events).into_values().collect();
     let watermarks = std::mem::take(highwaters);
@@ -285,17 +304,24 @@ pub async fn flush_event_batch(
                     tracing::error!(%error, "recording lifecycle incidents failed");
                     last_error = Some(error);
                 } else {
-                    return true;
+                    return BatchFlushOutcome::Committed;
                 }
             }
             Err(e) => {
+                let terminal = crate::store::is_terminal_store_write_error(&e);
                 last_error = Some(e);
+                if terminal {
+                    break;
+                }
                 tokio::time::sleep(std::time::Duration::from_millis(50 * (1 << attempt))).await;
             }
         }
     }
+    let transient = last_error
+        .as_ref()
+        .is_some_and(crate::store::is_transient_store_error);
     if let Some(error) = last_error {
-        tracing::error!(%error, rows = rows.len(), "store writer exhausted event-batch retries");
+        tracing::error!(%error, rows = rows.len(), transient, "store writer exhausted event-batch retries");
     }
     // Restore uncommitted batch state so subsequent operations (especially Clear)
     // never treat a failed flush as empty or archive an incomplete prefix.
@@ -313,7 +339,11 @@ pub async fn flush_event_batch(
     }
     anchors.extend(new_anchors);
     occurrences.extend(new_occurrences);
-    false
+    if transient {
+        BatchFlushOutcome::TransientFailure
+    } else {
+        BatchFlushOutcome::NonTransientFailure
+    }
 }
 
 pub const fn lifecycle_incident_recovery_outcome(status: Status) -> Option<&'static str> {

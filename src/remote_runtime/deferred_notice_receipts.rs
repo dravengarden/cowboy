@@ -196,19 +196,27 @@ pub(super) async fn reconcile_session(hub: &Hub, store: &Store, session_id: &str
 }
 
 /// Reconcile persisted deferred `call-notice:` undelivered receipts for every
-/// session with an unsettled notice on `machine_id` (used on Machine reconnect
-/// and Controller restart).
+/// session owned by `machine_id` (used on Machine reconnect and Controller
+/// restart). Scans persisted settings directly so reconciliation is neither
+/// truncated by a page limit nor restricted to a subset of notice states.
 pub async fn reconcile_deferred_undelivered_notices_for_machine(
     hub: &Hub,
     store: &Store,
     machine_id: &str,
 ) {
-    let Ok(unsettled) = store.unsettled_call_notices_page(None, 200).await else {
+    let Ok(settings) = store.load_settings().await else {
         return;
     };
-    let sessions: BTreeSet<String> = unsettled
+    let sessions: BTreeSet<String> = settings
         .into_iter()
-        .map(|row| row.parent_session_id)
+        .filter_map(|(key, value)| {
+            if value.is_null() {
+                return None;
+            }
+            key.strip_prefix(crate::core::settings_keys::SESSION_PENDING_UNDELIVERED_NOTICES_PREFIX)
+                .filter(|session_id| !session_id.is_empty())
+                .map(str::to_owned)
+        })
         .filter(|session_id| {
             hub.session_info(session_id)
                 .is_some_and(|info| info.meta.machine_id == machine_id)

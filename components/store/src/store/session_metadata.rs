@@ -111,10 +111,11 @@ pub type ClearFence<'a> = (&'a str, &'a serde_json::Value);
 fn checked_fence(fence: Option<ClearFence<'_>>) -> Result<Option<(&str, serde_json::Value)>> {
     fence
         .map(|(key, value)| {
-            anyhow::ensure!(
-                crate::model::settings_keys::is_persisted_setting_key(key),
-                "unsupported Hub setting"
-            );
+            if !crate::model::settings_keys::is_persisted_setting_key(key) {
+                return Err(anyhow::Error::new(UnsupportedSettingKeyError(
+                    key.to_owned(),
+                )));
+            }
             let mut value = value.clone();
             strip_nul(&mut value);
             Ok((key, value))
@@ -439,6 +440,93 @@ impl std::fmt::Display for SessionInsertConflictError {
 }
 
 impl std::error::Error for SessionInsertConflictError {}
+
+/// Terminal validation error when a caller attempts to persist a Hub setting
+/// key outside `model::settings_keys`.
+#[derive(Debug, Clone)]
+pub struct UnsupportedSettingKeyError(pub String);
+
+impl std::fmt::Display for UnsupportedSettingKeyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "unsupported Hub setting: {}", self.0)
+    }
+}
+
+impl std::error::Error for UnsupportedSettingKeyError {}
+
+/// Returns `true` only for genuinely transient database/transport faults that
+/// may succeed on retry (connection drops, pool timeouts, SQLite busy/locked,
+/// PostgreSQL serialization/deadlock/shutdown/resource pressure). Deterministic
+/// errors such as decode failures, `RowNotFound`, constraint violations, or
+/// non-`sqlx` domain validation errors return `false`.
+#[must_use]
+pub fn is_transient_store_error(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        let Some(sqlx_error) = cause.downcast_ref::<sqlx::Error>() else {
+            return false;
+        };
+        match sqlx_error {
+            sqlx::Error::Io(_)
+            | sqlx::Error::PoolTimedOut
+            | sqlx::Error::PoolClosed
+            | sqlx::Error::Tls(_)
+            | sqlx::Error::Protocol(_)
+            | sqlx::Error::WorkerCrashed => true,
+            sqlx::Error::Database(db) => db.code().as_deref().is_some_and(|code| {
+                if code.len() == 5 {
+                    matches!(
+                        code,
+                        "08000"
+                            | "08003"
+                            | "08006"
+                            | "40001"
+                            | "40P01"
+                            | "53100"
+                            | "53200"
+                            | "53300"
+                            | "55P03"
+                            | "57014"
+                            | "57P01"
+                            | "57P02"
+                            | "57P03"
+                    )
+                } else {
+                    code.parse::<u32>()
+                        .is_ok_and(|n| matches!(n & 0xff, 5 | 6 | 10 | 13 | 14))
+                }
+            }),
+            _ => false,
+        }
+    })
+}
+
+/// Returns `true` for deterministic store write errors that cannot succeed on
+/// retry regardless of timing (unsupported setting keys, primary-key identity
+/// conflicts, CHECK/NOT NULL/UNIQUE violations, PostgreSQL class-22 data
+/// exceptions). Foreign-key violations (`23503` / SQLite `787`) are excluded so
+/// brief out-of-band session-insert races can still recover within the bounded
+/// non-transient retry budget.
+#[must_use]
+pub fn is_terminal_store_write_error(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        if cause.is::<SessionInsertConflictError>() || cause.is::<UnsupportedSettingKeyError>() {
+            return true;
+        }
+        let Some(sqlx::Error::Database(db)) = cause.downcast_ref::<sqlx::Error>() else {
+            return false;
+        };
+        if db.is_unique_violation() || db.is_check_violation() {
+            return true;
+        }
+        db.code().as_deref().is_some_and(|code| {
+            if code.len() == 5 {
+                code.starts_with("22") || code == "23502"
+            } else {
+                matches!(code, "275" | "1299" | "1555" | "2067")
+            }
+        })
+    })
+}
 
 pub(super) type CreationIdentityRow = (
     String,

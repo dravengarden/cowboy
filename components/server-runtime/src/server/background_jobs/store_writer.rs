@@ -1,7 +1,7 @@
 //! Write-behind store writer batching, transcript anchor rebasing, and
 //! acknowledged lineage-freeze / clear serialization.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::time::Duration;
 
 use super::super::*;
@@ -12,13 +12,22 @@ use super::{NonEventWriteOutcome, apply_non_event_write};
 /// streaming events accumulate in one tail unit.
 const MAX_PENDING_ITEMS: usize = 2048;
 const MAX_PENDING_BYTES: usize = crate::core::STORE_BATCH_MAX_BYTES;
+const MAX_QUARANTINED_SESSIONS: usize = 4096;
+/// Consecutive drain cycles a FIFO head unit may fail with a non-transient DB
+/// error (such as a foreign-key violation for a deleted session) before the
+/// poisoned unit/session is isolated and dropped so healthy sessions behind it
+/// are not wedged forever. Transient outages never advance this counter.
+const MAX_NON_TRANSIENT_HEAD_FAILURES: u32 = 3;
 const IDLE_RETRY_INITIAL_MS: u64 = 250;
 const IDLE_RETRY_MAX_MS: u64 = 2000;
+const QUARANTINED_WRITE_ERROR: &str =
+    "session creation conflicted with an existing session; write discarded";
 
 fn store_write_session_id(write: &StoreWrite) -> Option<&str> {
     match write {
         StoreWrite::InsertSession(meta) | StoreWrite::ReloadProvider(meta) => Some(&meta.id),
         StoreWrite::AppendEvent(env) => Some(&env.session_id),
+        StoreWrite::RecordOccurrence(occ) => Some(&occ.session_id),
         StoreWrite::UpdateStatus { session_id, .. }
         | StoreWrite::RecordSessionError { session_id, .. }
         | StoreWrite::UpdateTitle { session_id, .. }
@@ -36,14 +45,26 @@ fn store_write_session_id(write: &StoreWrite) -> Option<&str> {
         | StoreWrite::UpsertWakeup { session_id, .. }
         | StoreWrite::DeleteWakeup { session_id } => Some(session_id),
         StoreWrite::RecordTurnCompletion(row) => Some(&row.session_id),
+        StoreWrite::PutSetting { key, .. } => crate::core::settings_keys::session_setting_id(key),
         StoreWrite::Barrier { .. }
-        | StoreWrite::RecordOccurrence(_)
         | StoreWrite::UpdateWorkspaceOrder { .. }
         | StoreWrite::UpdateSessionOrder { .. }
         | StoreWrite::ReplaceSessionFolders { .. }
         | StoreWrite::UpdateSessionPlacement { .. }
-        | StoreWrite::SetSessionsTrashed { .. }
-        | StoreWrite::PutSetting { .. } => None,
+        | StoreWrite::SetSessionsTrashed { .. } => None,
+    }
+}
+
+fn fail_write_ack(write: &StoreWrite, acks: Option<&crate::core::StoreAckSink>, reason: &str) {
+    let ack_id = match write {
+        StoreWrite::Barrier { ack_id }
+        | StoreWrite::ClearEvents { ack_id, .. }
+        | StoreWrite::FreezeLineagePrefix { ack_id, .. }
+        | StoreWrite::UpdatePending { ack_id, .. } => *ack_id,
+        _ => None,
+    };
+    if let (Some(id), Some(acks)) = (ack_id, acks) {
+        acks.complete(id, Err(reason.to_owned()));
     }
 }
 
@@ -158,9 +179,16 @@ impl PendingSessionMetadata {
         }
     }
 
-    async fn flush(&mut self, store: &Store) -> bool {
+    fn remove_session(&mut self, session_id: &str) {
+        self.entries.remove(session_id);
+        if let Some(removed) = self.entry_bytes.remove(session_id) {
+            self.bytes = self.bytes.saturating_sub(removed);
+        }
+    }
+
+    async fn flush(&mut self, store: &Store) -> BatchFlushOutcome {
         if self.entries.is_empty() {
-            return true;
+            return BatchFlushOutcome::Committed;
         }
         let entries: Vec<crate::store::SessionMetadataBatchEntry> =
             std::mem::take(&mut self.entries).into_values().collect();
@@ -169,17 +197,25 @@ impl PendingSessionMetadata {
         let mut last_error = None;
         for attempt in 0..4 {
             match store.apply_session_metadata_batch(&entries).await {
-                Ok(()) => return true,
+                Ok(()) => return BatchFlushOutcome::Committed,
                 Err(error) => {
+                    let terminal = crate::store::is_terminal_store_write_error(&error);
                     last_error = Some(error);
+                    if terminal {
+                        break;
+                    }
                     tokio::time::sleep(Duration::from_millis(50 * (1 << attempt))).await;
                 }
             }
         }
+        let transient = last_error
+            .as_ref()
+            .is_some_and(crate::store::is_transient_store_error);
         if let Some(error) = last_error {
             tracing::error!(
                 %error,
                 sessions = entries.len(),
+                transient,
                 "store writer exhausted session-metadata batch retries"
             );
         }
@@ -188,7 +224,45 @@ impl PendingSessionMetadata {
         }
         self.entry_bytes = saved_entry_bytes;
         self.bytes = saved_bytes;
-        false
+        if transient {
+            BatchFlushOutcome::TransientFailure
+        } else {
+            BatchFlushOutcome::NonTransientFailure
+        }
+    }
+
+    async fn isolate_and_drop_poisoned_sessions(&mut self, store: &Store) -> bool {
+        let entries: Vec<crate::store::SessionMetadataBatchEntry> =
+            std::mem::take(&mut self.entries).into_values().collect();
+        let saved_entry_bytes = std::mem::take(&mut self.entry_bytes);
+        self.bytes = 0;
+        let mut saw_transient = false;
+        for entry in entries {
+            match store
+                .apply_session_metadata_batch(std::slice::from_ref(&entry))
+                .await
+            {
+                Ok(()) => {}
+                Err(error) if crate::store::is_transient_store_error(&error) => {
+                    saw_transient = true;
+                    let bytes = saved_entry_bytes
+                        .get(&entry.session_id)
+                        .copied()
+                        .unwrap_or_default();
+                    self.bytes = self.bytes.saturating_add(bytes);
+                    self.entry_bytes.insert(entry.session_id.clone(), bytes);
+                    self.entries.insert(entry.session_id.clone(), entry);
+                }
+                Err(error) => {
+                    tracing::error!(
+                        %error,
+                        session = %entry.session_id,
+                        "dropping poisoned session-metadata entry after repeated non-transient store failures"
+                    );
+                }
+            }
+        }
+        !saw_transient
     }
 }
 
@@ -252,8 +326,27 @@ impl PendingEventBatch {
             || self.anchors.iter().any(|a| a.session_id == session_id)
     }
 
-    async fn flush(&mut self, store: &Store, reducer: &mut EventReducer) -> bool {
-        let ok = flush_event_batch(
+    fn remove_session(&mut self, session_id: &str) {
+        let keys: Vec<(String, u64)> = self
+            .events
+            .keys()
+            .filter(|(sid, _)| sid == session_id)
+            .cloned()
+            .collect();
+        for key in keys {
+            self.events.remove(&key);
+            if let Some(removed) = self.event_bytes.remove(&key) {
+                self.bytes = self.bytes.saturating_sub(removed);
+            }
+        }
+        self.highwaters.remove(session_id);
+        self.anchors
+            .retain(|anchor| anchor.session_id != session_id);
+        self.occurrences.retain(|occ| occ.session_id != session_id);
+    }
+
+    async fn flush(&mut self, store: &Store, reducer: &mut EventReducer) -> BatchFlushOutcome {
+        let outcome = flush_event_batch_classified(
             store,
             reducer,
             &mut self.events,
@@ -266,7 +359,90 @@ impl PendingEventBatch {
             self.event_bytes.clear();
             self.bytes = 0;
         }
-        ok
+        outcome
+    }
+
+    async fn isolate_and_drop_poisoned_sessions(
+        &mut self,
+        store: &Store,
+        reducer: &mut EventReducer,
+    ) -> bool {
+        let mut sessions = BTreeSet::new();
+        for (sid, _) in self.events.keys() {
+            sessions.insert(sid.clone());
+        }
+        for sid in self.highwaters.keys() {
+            sessions.insert(sid.clone());
+        }
+        for anchor in &self.anchors {
+            sessions.insert(anchor.session_id.clone());
+        }
+        for occ in &self.occurrences {
+            sessions.insert(occ.session_id.clone());
+        }
+        let mut all_events = std::mem::take(&mut self.events);
+        let mut all_highwaters = std::mem::take(&mut self.highwaters);
+        let all_anchors = std::mem::take(&mut self.anchors);
+        let all_occurrences = std::mem::take(&mut self.occurrences);
+        self.event_bytes.clear();
+        self.bytes = 0;
+        let mut saw_transient = false;
+        for sid in sessions {
+            let mut slice_events = BTreeMap::new();
+            let keys: Vec<(String, u64)> = all_events
+                .keys()
+                .filter(|(k, _)| k == &sid)
+                .cloned()
+                .collect();
+            for key in keys {
+                if let Some(env) = all_events.remove(&key) {
+                    slice_events.insert(key, env);
+                }
+            }
+            let mut slice_highwaters = HashMap::new();
+            if let Some(hw) = all_highwaters.remove(&sid) {
+                slice_highwaters.insert(sid.clone(), hw);
+            }
+            let mut slice_anchors: Vec<_> = all_anchors
+                .iter()
+                .filter(|a| a.session_id == sid)
+                .cloned()
+                .collect();
+            let mut slice_occurrences: Vec<_> = all_occurrences
+                .iter()
+                .filter(|o| o.session_id == sid)
+                .cloned()
+                .collect();
+            match flush_event_batch_classified(
+                store,
+                reducer,
+                &mut slice_events,
+                &mut slice_highwaters,
+                &mut slice_anchors,
+                &mut slice_occurrences,
+            )
+            .await
+            {
+                BatchFlushOutcome::Committed => {}
+                BatchFlushOutcome::TransientFailure => {
+                    saw_transient = true;
+                    for (_, env) in slice_events {
+                        self.insert_event(env);
+                    }
+                    self.highwaters.extend(slice_highwaters);
+                    self.anchors.extend(slice_anchors);
+                    self.occurrences.extend(slice_occurrences);
+                }
+                BatchFlushOutcome::NonTransientFailure => {
+                    tracing::error!(
+                        session = %sid,
+                        dropped_events = slice_events.len(),
+                        "dropping poisoned session event batch after repeated non-transient store failures"
+                    );
+                }
+            }
+        }
+        !saw_transient
     }
 }
 
@@ -283,12 +459,99 @@ enum PendingUnit {
 
 struct PendingQueue {
     units: VecDeque<PendingUnit>,
+    quarantined_sessions: HashSet<String>,
+    head_non_transient_failures: u32,
 }
 
 impl PendingQueue {
     fn new() -> Self {
         Self {
             units: VecDeque::new(),
+            quarantined_sessions: HashSet::new(),
+            head_non_transient_failures: 0,
+        }
+    }
+
+    fn is_quarantined(&self, session_id: &str) -> bool {
+        self.quarantined_sessions.contains(session_id)
+    }
+
+    fn quarantine_session(
+        &mut self,
+        session_id: &str,
+        reducer: &mut EventReducer,
+        acks: Option<&crate::core::StoreAckSink>,
+    ) {
+        if self.quarantined_sessions.len() >= MAX_QUARANTINED_SESSIONS {
+            self.quarantined_sessions.clear();
+        }
+        self.quarantined_sessions.insert(session_id.to_owned());
+        reducer.clear_session(session_id);
+        let mut retained = VecDeque::with_capacity(self.units.len());
+        while let Some(unit) = self.units.pop_front() {
+            match unit {
+                PendingUnit::Events(mut batch) => {
+                    batch.remove_session(session_id);
+                    if !batch.is_empty() {
+                        retained.push_back(PendingUnit::Events(batch));
+                    }
+                }
+                PendingUnit::Metadata(mut meta) => {
+                    meta.remove_session(session_id);
+                    if !meta.is_empty() {
+                        retained.push_back(PendingUnit::Metadata(meta));
+                    }
+                }
+                PendingUnit::Other { write, .. } => {
+                    if let Some(filtered) = self.filter_incoming_write(write, acks) {
+                        let bytes = crate::core::estimated_store_write_bytes(&filtered);
+                        retained.push_back(PendingUnit::Other {
+                            write: filtered,
+                            bytes,
+                        });
+                    }
+                }
+            }
+        }
+        self.units = retained;
+    }
+
+    fn filter_incoming_write(
+        &self,
+        write: StoreWrite,
+        acks: Option<&crate::core::StoreAckSink>,
+    ) -> Option<StoreWrite> {
+        if let Some(sid) = store_write_session_id(&write)
+            && self.is_quarantined(sid)
+        {
+            tracing::warn!(
+                session = %sid,
+                "dropping write for session quarantined after InsertSession identity conflict"
+            );
+            fail_write_ack(&write, acks, QUARANTINED_WRITE_ERROR);
+            return None;
+        }
+        match write {
+            StoreWrite::SetSessionsTrashed {
+                mut session_ids,
+                trashed_at_ms,
+            } => {
+                session_ids.retain(|id| !self.is_quarantined(id));
+                (!session_ids.is_empty()).then_some(StoreWrite::SetSessionsTrashed {
+                    session_ids,
+                    trashed_at_ms,
+                })
+            }
+            StoreWrite::UpdateSessionPlacement { mut placements } => {
+                placements.retain(|(id, _)| !self.is_quarantined(id));
+                (!placements.is_empty())
+                    .then_some(StoreWrite::UpdateSessionPlacement { placements })
+            }
+            StoreWrite::UpdateSessionOrder { mut order } => {
+                order.retain(|id| !self.is_quarantined(id));
+                (!order.is_empty()).then_some(StoreWrite::UpdateSessionOrder { order })
+            }
+            other => Some(other),
         }
     }
 
@@ -378,32 +641,87 @@ impl PendingQueue {
     ) -> bool {
         let mut all_ok = true;
         while let Some(front) = self.units.front_mut() {
+            let mut quarantined_sid: Option<String> = None;
             match front {
-                PendingUnit::Events(batch) => {
-                    if !(batch.flush(store, reducer).await && batch.is_empty()) {
+                PendingUnit::Events(batch) => match batch.flush(store, reducer).await {
+                    BatchFlushOutcome::Committed if batch.is_empty() => {}
+                    BatchFlushOutcome::Committed | BatchFlushOutcome::TransientFailure => {
                         return false;
                     }
-                }
-                PendingUnit::Metadata(meta) => {
-                    if !(meta.flush(store).await && meta.is_empty()) {
+                    BatchFlushOutcome::NonTransientFailure => {
+                        self.head_non_transient_failures =
+                            self.head_non_transient_failures.saturating_add(1);
+                        if self.head_non_transient_failures < MAX_NON_TRANSIENT_HEAD_FAILURES {
+                            return false;
+                        }
+                        let isolated = batch
+                            .isolate_and_drop_poisoned_sessions(store, reducer)
+                            .await;
+                        all_ok = false;
+                        if !isolated || !batch.is_empty() {
+                            self.head_non_transient_failures = 0;
+                            return false;
+                        }
+                    }
+                },
+                PendingUnit::Metadata(meta) => match meta.flush(store).await {
+                    BatchFlushOutcome::Committed if meta.is_empty() => {}
+                    BatchFlushOutcome::Committed | BatchFlushOutcome::TransientFailure => {
                         return false;
                     }
-                }
+                    BatchFlushOutcome::NonTransientFailure => {
+                        self.head_non_transient_failures =
+                            self.head_non_transient_failures.saturating_add(1);
+                        if self.head_non_transient_failures < MAX_NON_TRANSIENT_HEAD_FAILURES {
+                            return false;
+                        }
+                        let isolated = meta.isolate_and_drop_poisoned_sessions(store).await;
+                        all_ok = false;
+                        if !isolated || !meta.is_empty() {
+                            self.head_non_transient_failures = 0;
+                            return false;
+                        }
+                    }
+                },
                 PendingUnit::Other { write, .. } => {
                     match apply_non_event_write(store, write, acks).await {
                         NonEventWriteOutcome::Committed => {}
-                        NonEventWriteOutcome::RetryableFailure => return false,
+                        NonEventWriteOutcome::TransientFailure => return false,
+                        NonEventWriteOutcome::NonTransientFailure => {
+                            self.head_non_transient_failures =
+                                self.head_non_transient_failures.saturating_add(1);
+                            if self.head_non_transient_failures < MAX_NON_TRANSIENT_HEAD_FAILURES {
+                                return false;
+                            }
+                            tracing::error!(
+                                ?write,
+                                failures = self.head_non_transient_failures,
+                                "store writer dropping poisoned FIFO head after repeated non-transient failures"
+                            );
+                            fail_write_ack(
+                                write,
+                                acks,
+                                "durable write dropped after repeated non-transient store failures",
+                            );
+                            all_ok = false;
+                        }
                         NonEventWriteOutcome::TerminalFailure => {
-                            // A permanently conflicting write (such as an
-                            // InsertSession primary-key collision with a
-                            // different session) must not strand unrelated
-                            // sessions behind it; drop it and report failure.
+                            all_ok = false;
+                        }
+                        NonEventWriteOutcome::SessionInsertConflict => {
+                            if let StoreWrite::InsertSession(meta) = write {
+                                quarantined_sid = Some(meta.id.clone());
+                            }
                             all_ok = false;
                         }
                     }
                 }
             }
             self.units.pop_front();
+            self.head_non_transient_failures = 0;
+            if let Some(sid) = quarantined_sid {
+                self.quarantine_session(&sid, reducer, acks);
+            }
         }
         all_ok
     }
@@ -657,6 +975,10 @@ async fn apply_clear_events(
         return true;
     };
     let drained = queue.drain(store, reducer, acks).await;
+    if queue.is_quarantined(session_id) {
+        fail_write_ack(write, acks, QUARANTINED_WRITE_ERROR);
+        return false;
+    }
     if !queue.is_empty() {
         if let (Some(id), Some(acks)) = (ack_id, acks) {
             acks.complete(
@@ -692,6 +1014,10 @@ async fn apply_store_batch_with_acks(
 ) -> bool {
     let mut ok = true;
     for write in writes {
+        let Some(write) = queue.filter_incoming_write(write, acks) else {
+            ok = false;
+            continue;
+        };
         match write {
             StoreWrite::FreezeLineagePrefix {
                 session_id,
@@ -701,6 +1027,13 @@ async fn apply_store_batch_with_acks(
                 reducer.set_freeze_floor(&session_id, before_seq);
                 if let Some(id) = ack_id {
                     let drained = queue.drain(store, reducer, acks).await;
+                    if queue.is_quarantined(&session_id) {
+                        if let Some(acks) = acks {
+                            acks.complete(id, Err(QUARANTINED_WRITE_ERROR.to_owned()));
+                        }
+                        ok = false;
+                        continue;
+                    }
                     let flushed = queue.is_empty() && !queue.has_uncommitted_for(&session_id);
                     ok &= drained && flushed;
                     if let Some(acks) = acks {
@@ -747,11 +1080,18 @@ async fn apply_store_batch_with_acks(
                 ok &= apply_clear_events(store, reducer, queue, &write, acks).await;
             }
             StoreWrite::UpdatePending {
-                ack_id: Some(id), ..
+                ref session_id,
+                ack_id: Some(id),
+                ..
             } => {
                 let drained = queue.drain(store, reducer, acks).await;
                 ok &= drained;
-                if !queue.is_empty() {
+                if queue.is_quarantined(session_id) {
+                    if let Some(acks) = acks {
+                        acks.complete(id, Err(QUARANTINED_WRITE_ERROR.to_owned()));
+                    }
+                    ok = false;
+                } else if !queue.is_empty() {
                     if let Some(acks) = acks {
                         acks.complete(
                             id,

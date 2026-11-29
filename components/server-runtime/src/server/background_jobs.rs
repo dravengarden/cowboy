@@ -392,11 +392,13 @@ pub fn bounded_incident_summary(value: &str) -> (String, bool) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum NonEventWriteOutcome {
     Committed,
-    RetryableFailure,
+    TransientFailure,
+    NonTransientFailure,
     TerminalFailure,
+    SessionInsertConflict,
 }
 
-fn is_terminal_store_write_error(error: &anyhow::Error) -> bool {
+fn is_session_insert_conflict(error: &anyhow::Error) -> bool {
     error
         .chain()
         .any(<dyn std::error::Error + 'static>::is::<crate::store::SessionInsertConflictError>)
@@ -411,11 +413,19 @@ async fn retry_store_write_classified(store: &Store, write: &StoreWrite) -> NonE
     for attempt in 0..4 {
         match apply_store_write(store, write).await {
             Ok(()) => return NonEventWriteOutcome::Committed,
-            Err(error) if is_terminal_store_write_error(&error) => {
+            Err(error) if is_session_insert_conflict(&error) => {
                 tracing::error!(
                     %error,
                     ?write,
-                    "store writer dropping terminally conflicting write"
+                    "store writer quarantining terminally conflicting session insert"
+                );
+                return NonEventWriteOutcome::SessionInsertConflict;
+            }
+            Err(error) if crate::store::is_terminal_store_write_error(&error) => {
+                tracing::error!(
+                    %error,
+                    ?write,
+                    "store writer dropping terminally invalid write"
                 );
                 return NonEventWriteOutcome::TerminalFailure;
             }
@@ -425,10 +435,17 @@ async fn retry_store_write_classified(store: &Store, write: &StoreWrite) -> NonE
             }
         }
     }
+    let transient = last_error
+        .as_ref()
+        .is_some_and(crate::store::is_transient_store_error);
     if let Some(error) = last_error {
-        tracing::error!(%error, ?write, "store writer exhausted intent retries");
+        tracing::error!(%error, ?write, transient, "store writer exhausted intent retries");
     }
-    NonEventWriteOutcome::RetryableFailure
+    if transient {
+        NonEventWriteOutcome::TransientFailure
+    } else {
+        NonEventWriteOutcome::NonTransientFailure
+    }
 }
 
 async fn apply_non_event_write(
@@ -468,7 +485,7 @@ async fn apply_non_event_write(
         return if ok {
             NonEventWriteOutcome::Committed
         } else {
-            NonEventWriteOutcome::RetryableFailure
+            NonEventWriteOutcome::TransientFailure
         };
     }
     let outcome = retry_store_write_classified(store, write).await;

@@ -116,6 +116,22 @@ pub const SESSION_TRIGGER_PREFIX: &str = "session_trigger:";
 /// `dispatch_worker_epoch` proof so receipts survive worker exit and restart.
 pub const SESSION_PENDING_UNDELIVERED_NOTICES_PREFIX: &str = "session_pending_undelivered_notices:";
 
+/// If `key` is a per-session Hub setting (`session_<kind>:<session_id>`),
+/// return the owning session id.
+#[must_use]
+pub fn session_setting_id(key: &str) -> Option<&str> {
+    SESSION_STATE_PREFIXES
+        .iter()
+        .copied()
+        .chain([
+            SESSION_PROVIDER_AUTO_UPDATE_PREFIX,
+            SESSION_CONTEXT_ROLLOVER_PREFIX,
+            SESSION_TOOLS_PREFIX,
+            SESSION_PROVIDER_UPDATE_WHEN_IDLE_PREFIX,
+        ])
+        .find_map(|prefix| key.strip_prefix(prefix).filter(|rest| !rest.is_empty()))
+}
+
 /// Settings tombstoned when their session is removed.
 pub const SESSION_STATE_PREFIXES: &[&str] = &[
     SESSION_RESOURCE_WAIT_PREFIX,

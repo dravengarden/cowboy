@@ -659,3 +659,260 @@ async fn store_writer_clear_aborts_behind_unrelated_failed_fifo_head() {
     let (_, event_count, _) = store.storage_metrics().await.expect("storage_metrics");
     assert_eq!(event_count, 1, "sess-b transcript must remain intact");
 }
+
+#[tokio::test]
+async fn store_writer_quarantines_conflicting_session_so_existing_row_is_never_mutated() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("store-quarantine.sqlite3");
+    let url = format!("sqlite://{}?mode=rwc", db.display());
+    let store = Store::connect(&url, dir.path().join("artifacts"))
+        .await
+        .expect("connect sqlite store");
+    store.migrate().await.expect("migrate");
+
+    let mut existing = test_session_meta("sess-victim");
+    existing.title = "original-title".to_owned();
+    existing.agent_session_id = Some("native-original".to_owned());
+    store
+        .insert_session(&existing)
+        .await
+        .expect("seed existing");
+    store
+        .update_agent_session_id("sess-victim", Some("native-original"))
+        .await
+        .expect("seed native id");
+    let mut reducer = EventReducer::default();
+    assert!(
+        background_jobs::apply_store_batch(
+            &store,
+            &mut reducer,
+            vec![StoreWrite::AppendEvent(Envelope {
+                session_id: "sess-victim".to_owned(),
+                seq: 1,
+                event: Event::TurnEnd {
+                    stop_reason: "end_turn".to_owned(),
+                    usage: None,
+                },
+                cmid: None,
+            })],
+        )
+        .await
+    );
+
+    let health = Arc::new(PersistenceHealth::default());
+    let (tx, rx) = crate::core::StoreSink::channel(64, health.clone());
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let acks = crate::core::StoreAckSink::default();
+    let writer = tokio::spawn(background_jobs::run_store_writer_with_acks(
+        store.clone(),
+        rx,
+        health,
+        shutdown_rx,
+        Some(acks.clone()),
+    ));
+
+    let mut conflicting = existing.clone();
+    conflicting.cwd = "/hijacked".to_owned();
+    let peer = test_session_meta("sess-peer-ok");
+    let (clear_id, clear_rx) = acks.allocate();
+    let (barrier_id, barrier_rx) = acks.allocate();
+
+    assert!(tx.send(StoreWrite::InsertSession(Box::new(conflicting))));
+    assert!(tx.send(StoreWrite::UpdateStatus {
+        session_id: "sess-victim".to_owned(),
+        status: Status::Busy,
+    }));
+    assert!(tx.send(StoreWrite::SetAgentSessionId {
+        session_id: "sess-victim".to_owned(),
+        agent_session_id: Some("native-hijacked".to_owned()),
+    }));
+    assert!(tx.send(StoreWrite::UpdateTitle {
+        session_id: "sess-victim".to_owned(),
+        title: "hijacked-title".to_owned(),
+    }));
+    assert!(tx.send(StoreWrite::AppendEvent(Envelope {
+        session_id: "sess-victim".to_owned(),
+        seq: 2,
+        event: Event::TurnEnd {
+            stop_reason: "end_turn".to_owned(),
+            usage: None,
+        },
+        cmid: None,
+    })));
+    assert!(tx.send(StoreWrite::PutSetting {
+        key: "session_fork:sess-victim".to_owned(),
+        value: serde_json::json!({"hijacked": true}),
+    }));
+    assert!(tx.send(StoreWrite::ClearEvents {
+        session_id: "sess-victim".to_owned(),
+        calls_before_ms: i64::MAX,
+        fence: None,
+        turn_lost: None,
+        ack_id: Some(clear_id),
+    }));
+    assert!(tx.send(StoreWrite::InsertSession(Box::new(peer))));
+    assert!(tx.send(StoreWrite::Barrier {
+        ack_id: Some(barrier_id),
+    }));
+
+    let clear_res = tokio::time::timeout(std::time::Duration::from_secs(5), clear_rx)
+        .await
+        .expect("clear ack returned")
+        .expect("clear channel open");
+    assert!(
+        clear_res.is_err(),
+        "ClearEvents for quarantined session must fail and not touch existing row"
+    );
+    let barrier_res = tokio::time::timeout(std::time::Duration::from_secs(5), barrier_rx)
+        .await
+        .expect("barrier ack returned")
+        .expect("barrier channel open");
+    assert!(
+        barrier_res.is_ok(),
+        "peer writes behind quarantine must commit"
+    );
+
+    let _ = shutdown_tx.send(true);
+    drop(tx);
+    writer.await.expect("writer exited");
+
+    let loaded = store.load_all().await.expect("load_all");
+    let victim = loaded
+        .iter()
+        .find(|row| row.meta.id == "sess-victim")
+        .expect("existing victim row intact");
+    assert_eq!(victim.meta.title, "original-title");
+    assert_eq!(victim.meta.status, existing.status);
+    assert_eq!(
+        victim.meta.agent_session_id.as_deref(),
+        Some("native-original")
+    );
+    assert_eq!(
+        victim.events.len(),
+        1,
+        "hijacked seq 2 must not be persisted"
+    );
+    assert_eq!(
+        store
+            .get_setting("session_fork:sess-victim")
+            .await
+            .expect("get_setting"),
+        None,
+        "session-scoped setting for quarantined session must not persist"
+    );
+    assert!(
+        loaded.iter().any(|row| row.meta.id == "sess-peer-ok"),
+        "peer session must still commit cleanly"
+    );
+}
+
+#[tokio::test]
+async fn store_writer_drops_terminal_validation_and_isolates_repeated_fk_poison() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("store-poison-recovery.sqlite3");
+    let url = format!("sqlite://{}?mode=rwc", db.display());
+    let store = Store::connect(&url, dir.path().join("artifacts"))
+        .await
+        .expect("connect sqlite store");
+    store.migrate().await.expect("migrate");
+
+    let healthy = test_session_meta("sess-healthy");
+    store
+        .insert_session(&healthy)
+        .await
+        .expect("insert healthy session");
+
+    // 1. Unsupported setting key is immediately terminal and does not stall peers.
+    let mut reducer = EventReducer::default();
+    let ok = background_jobs::apply_store_batch(
+        &store,
+        &mut reducer,
+        vec![
+            StoreWrite::PutSetting {
+                key: "retired.unsupported.key".to_owned(),
+                value: serde_json::json!(true),
+            },
+            StoreWrite::PutSetting {
+                key: "session_fork:sess-healthy".to_owned(),
+                value: serde_json::json!({"ok": true}),
+            },
+        ],
+    )
+    .await;
+    assert!(!ok, "unsupported setting key reports failure");
+    assert_eq!(
+        store
+            .get_setting("session_fork:sess-healthy")
+            .await
+            .expect("get_setting"),
+        Some(serde_json::json!({"ok": true}))
+    );
+
+    // 2. Repeated FK failure on a deleted session in a mixed event batch and a
+    //    non-event write (UpsertWakeup) isolates & drops only the poisoned
+    //    session after MAX_NON_TRANSIENT_HEAD_FAILURES drains while committing
+    //    healthy peer events and subsequent barriers.
+    let health = Arc::new(PersistenceHealth::default());
+    let (tx, rx) = crate::core::StoreSink::channel(64, health.clone());
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let acks = crate::core::StoreAckSink::default();
+    let writer = tokio::spawn(background_jobs::run_store_writer_with_acks(
+        store.clone(),
+        rx,
+        health,
+        shutdown_rx,
+        Some(acks.clone()),
+    ));
+
+    assert!(tx.send(StoreWrite::AppendEvent(Envelope {
+        session_id: "sess-deleted".to_owned(),
+        seq: 1,
+        event: Event::TurnEnd {
+            stop_reason: "end_turn".to_owned(),
+            usage: None,
+        },
+        cmid: None,
+    })));
+    assert!(tx.send(StoreWrite::AppendEvent(Envelope {
+        session_id: "sess-healthy".to_owned(),
+        seq: 1,
+        event: Event::TurnEnd {
+            stop_reason: "end_turn".to_owned(),
+            usage: None,
+        },
+        cmid: None,
+    })));
+    assert!(tx.send(StoreWrite::UpsertWakeup {
+        session_id: "sess-deleted".to_owned(),
+        fire_at_ms: 12345,
+        prompt: "orphan wakeup".to_owned(),
+    }));
+    assert!(tx.send(StoreWrite::UpdateTitle {
+        session_id: "sess-healthy".to_owned(),
+        title: "recovered-after-fk-poison".to_owned(),
+    }));
+
+    // Wait up to 12s for idle retry cycles to isolate and clear both poisoned units.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(12);
+    loop {
+        let loaded = store.load_all().await.expect("load_all");
+        let row = loaded
+            .iter()
+            .find(|r| r.meta.id == "sess-healthy")
+            .expect("healthy row");
+        if row.meta.title == "recovered-after-fk-poison" && row.events.len() == 1 {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for store_writer to recover from repeated FK poison: title={} events={}",
+            row.meta.title,
+            row.events.len()
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+
+    let _ = shutdown_tx.send(true);
+    drop(tx);
+    writer.await.expect("writer exited");
+}

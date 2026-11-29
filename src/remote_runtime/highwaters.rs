@@ -25,10 +25,16 @@ use super::{
 use crate::runtime_trace::SpanRecord;
 
 const MAX_RETAINED_HIGHWATERS: usize = 4096;
+/// Maximum consecutive cross-reconnect retryable-exhaustion cycles for a single
+/// `(session_id, worker_epoch, runtime_seq)` before discarding the poisoned
+/// event so one broken session can never trap an entire Machine in a reconnect
+/// loop.
+const MAX_CROSS_RECONNECT_RETRIES: u32 = 3;
 
 #[derive(Default)]
 struct HighwaterTable {
     entries: HashMap<(String, String), (u64, u64)>,
+    retry_counts: HashMap<(String, String, u64), (u32, u64)>,
     tick: u64,
 }
 
@@ -54,6 +60,9 @@ impl RuntimeHighwaters {
 
     fn advance_with_cap(&self, key: (String, String), runtime_seq: u64, cap: usize) {
         let mut table = self.inner.lock();
+        table.retry_counts.retain(|(sid, epoch, seq), _| {
+            !(sid == &key.0 && epoch == &key.1 && *seq <= runtime_seq)
+        });
         table.tick = table.tick.saturating_add(1);
         let tick = table.tick;
         if let Some((seq, touched)) = table.entries.get_mut(&key) {
@@ -72,6 +81,34 @@ impl RuntimeHighwaters {
             table.entries.remove(&oldest_key);
         }
         table.entries.insert(key, (runtime_seq, tick));
+    }
+
+    fn record_retry_exhaustion(
+        &self,
+        session_id: &str,
+        worker_epoch: &str,
+        runtime_seq: u64,
+    ) -> u32 {
+        let mut table = self.inner.lock();
+        table.tick = table.tick.saturating_add(1);
+        let tick = table.tick;
+        let key = (session_id.to_owned(), worker_epoch.to_owned(), runtime_seq);
+        if let Some((count, touched)) = table.retry_counts.get_mut(&key) {
+            *count = count.saturating_add(1);
+            *touched = tick;
+            return *count;
+        }
+        if table.retry_counts.len() >= MAX_RETAINED_HIGHWATERS
+            && let Some(oldest_key) = table
+                .retry_counts
+                .iter()
+                .min_by_key(|(_, (_, touched))| *touched)
+                .map(|(entry_key, _)| entry_key.clone())
+        {
+            table.retry_counts.remove(&oldest_key);
+        }
+        table.retry_counts.insert(key, (1, tick));
+        1
     }
 
     #[cfg(test)]
@@ -339,6 +376,23 @@ pub(super) async fn handle_worker_event<W: AsyncWrite + Unpin + Send>(
                     if let Some(&delay_ms) = RETRYABLE_EVENT_BACKOFF_MS.get(attempt) {
                         tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
                         continue;
+                    }
+                    let reconnect_failures =
+                        highwaters.record_retry_exhaustion(&session_id, &worker_epoch, runtime_seq);
+                    if reconnect_failures > MAX_CROSS_RECONNECT_RETRIES {
+                        tracing::error!(
+                            session = %session_id,
+                            worker_epoch = %worker_epoch,
+                            runtime_seq,
+                            reconnect_failures,
+                            "discarding persistently unresolvable runtime event after cross-reconnect retry cap to prevent Machine reconnect loop"
+                        );
+                        if !advance_fenced_highwater(shared, &highwaters, key.clone(), runtime_seq)
+                        {
+                            return Ok(());
+                        }
+                        clear_unresolved_floor_if_settled(shared, &key, runtime_seq);
+                        break;
                     }
                     // Transient admission/settlement remained unresolved after
                     // bounded retries: record the floor so later frames cannot
@@ -649,5 +703,87 @@ mod tests {
             .filter(|env| matches!(env.event, Event::TurnEnd { .. }))
             .count();
         assert_eq!(turn_ends, 2);
+    }
+
+    #[tokio::test]
+    async fn cross_reconnect_retry_cap_discards_poisoned_event_instead_of_looping_forever() {
+        let hub = Hub::new();
+        let binding = crate::execution_environment::ExecutionBinding::from_record(
+            serde_json::to_value(crate::execution_environment::ManagedChildV1 {
+                schema: 1,
+                phase: "managed_child".into(),
+                session_id: "sess-retry-cap".into(),
+                parent_session_id: "parent".into(),
+                machine_id: "hawk".into(),
+                workspace_id: "cowboy".into(),
+                cwd: "/tmp".into(),
+                profile: cowboy_provider_sdk::ManagedRuntimeProfile::ReadOnlyV1,
+            })
+            .unwrap(),
+        );
+        hub.create_session(crate::core::SessionRegistration {
+            id: "sess-retry-cap".to_owned(),
+            provider: "codex".to_owned(),
+            provider_account_id: crate::provider_account::ProviderAccountId::default(),
+            provider_version: "3.4.0".to_owned(),
+            provider_generation_digest: "generation".to_owned(),
+            provider_auth_generation: None,
+            provider_behavior: None,
+            machine_id: "hawk".to_owned(),
+            workspace_id: None,
+            workspace_name: None,
+            workspace_source_path: None,
+            execution_binding: Some(binding),
+            cwd: "/tmp".to_owned(),
+            title: "retry cap".to_owned(),
+            origin: crate::model::SessionOrigin::Web,
+            system: false,
+            owner_user_id: None,
+            owner_username: None,
+        });
+        let shared_highwaters = Arc::new(RuntimeHighwaters::new());
+        let frame = Frame::WorkerEvent {
+            session_id: "sess-retry-cap".to_owned(),
+            worker_epoch: "epoch-poison".to_owned(),
+            runtime_seq: 1,
+            event: RuntimeEvent::TurnEnded {
+                turn_id: "turn-1".to_owned(),
+                stop_reason: "end_turn".to_owned(),
+                usage: None,
+            },
+            diagnostics: Vec::new(),
+        };
+        for cycle in 1..=MAX_CROSS_RECONNECT_RETRIES {
+            let rt = RemoteRuntime::for_test(hub.clone(), Vec::new());
+            rt.attach_highwaters(Arc::clone(&shared_highwaters));
+            let mut written = Vec::new();
+            assert!(
+                handle_frame(&rt.shared, frame.clone(), &mut written)
+                    .await
+                    .is_err(),
+                "cycle {cycle} should still reconnect for replay"
+            );
+            assert!(written.is_empty());
+        }
+        // On the next reconnect past the cap, discard & ACK instead of looping.
+        let final_rt = RemoteRuntime::for_test(hub.clone(), Vec::new());
+        final_rt.attach_highwaters(Arc::clone(&shared_highwaters));
+        let mut written = Vec::new();
+        handle_frame(&final_rt.shared, frame, &mut written)
+            .await
+            .expect("exceeding cross-reconnect cap must discard & ACK cleanly");
+        assert!(!written.is_empty(), "capped event must be ACKed");
+        assert_eq!(
+            shared_highwaters.get(&("sess-retry-cap".to_owned(), "epoch-poison".to_owned())),
+            Some(1)
+        );
+        let turn_ends = hub
+            .history_page("sess-retry-cap", u64::MAX)
+            .unwrap()
+            .0
+            .into_iter()
+            .filter(|env| matches!(env.event, Event::TurnEnd { .. }))
+            .count();
+        assert_eq!(turn_ends, 0, "discarded poisoned event must not project");
     }
 }

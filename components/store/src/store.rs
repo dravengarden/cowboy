@@ -63,6 +63,7 @@ pub use session_lineage::{
 };
 pub use session_metadata::{
     NullableFieldUpdate, SessionInsertConflictError, SessionMetadataBatchEntry,
+    UnsupportedSettingKeyError, is_terminal_store_write_error, is_transient_store_error,
 };
 pub mod session_widgets;
 pub mod subagent_events;
@@ -5784,10 +5785,11 @@ impl PostgresStorage {
     }
 
     pub async fn put_setting(&self, key: &str, value: &serde_json::Value) -> Result<()> {
-        anyhow::ensure!(
-            crate::model::settings_keys::is_persisted_setting_key(key),
-            "unsupported Hub setting"
-        );
+        if !crate::model::settings_keys::is_persisted_setting_key(key) {
+            return Err(anyhow::Error::new(UnsupportedSettingKeyError(
+                key.to_owned(),
+            )));
+        }
         let mut value = value.clone();
         strip_nul(&mut value);
         sqlx::query(
@@ -5808,10 +5810,11 @@ impl PostgresStorage {
         expected: Option<&serde_json::Value>,
         value: &serde_json::Value,
     ) -> Result<bool> {
-        anyhow::ensure!(
-            crate::model::settings_keys::is_persisted_setting_key(key),
-            "unsupported Hub setting"
-        );
+        if !crate::model::settings_keys::is_persisted_setting_key(key) {
+            return Err(anyhow::Error::new(UnsupportedSettingKeyError(
+                key.to_owned(),
+            )));
+        }
         let result = sqlx::query(
             "INSERT INTO settings(key, value, updated_at) \
              SELECT $1, $2, now() WHERE $3::jsonb IS NULL OR EXISTS (SELECT 1 FROM settings WHERE key = $1) \
