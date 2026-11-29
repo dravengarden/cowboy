@@ -441,6 +441,8 @@ impl Broker {
             snap.crashed_drain_active = has_drain;
             snap.incarnation = self.reported_lineage(&snap.session_id);
             let declared_provider = sessions.get(&snap.session_id).map(|s| s.provider.as_str());
+            let departing = self.departing_cleanup.lock();
+            wrap_up::annotate_departing_snapshot_locked(&departing, &mut snap);
             wrap_up::sanitize_snapshot_for_controller(
                 &mut snap,
                 worker.raw_wrap_up_steering,

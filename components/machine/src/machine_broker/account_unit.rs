@@ -357,14 +357,34 @@ pub(super) fn departing_cleanup_allows(
             .is_some_and(|entry| entry.epoch == epoch && entry.binding == request.binding)
 }
 
-pub(super) fn annotate_departing_snapshot(broker: &super::Broker, snapshot: &mut WorkerSnapshot) {
-    if !snapshot.has_connected_owner()
+pub(super) fn backfill_departing_launch(broker: &super::Broker, snapshot: &mut WorkerSnapshot) {
+    if snapshot.launch.is_some()
+        || !snapshot.has_connected_owner()
         || snapshot.state == crate::runtime_wire::WorkerState::Crashed
         || snapshot.exit_detail.is_some()
     {
         return;
     }
     let departing = broker.departing_cleanup.lock();
+    if let Some(launch) = departing
+        .get(&snapshot.session_id)
+        .filter(|entry| entry.epoch == snapshot.worker_epoch)
+        .and_then(|entry| entry.launch.clone())
+    {
+        snapshot.launch = Some(launch);
+    }
+}
+
+pub(super) fn annotate_departing_snapshot_locked(
+    departing: &std::collections::HashMap<String, super::wrap_up::DepartingCleanup>,
+    snapshot: &mut WorkerSnapshot,
+) {
+    if !snapshot.has_connected_owner()
+        || snapshot.state == crate::runtime_wire::WorkerState::Crashed
+        || snapshot.exit_detail.is_some()
+    {
+        return;
+    }
     let Some(entry) = departing
         .get(&snapshot.session_id)
         .filter(|entry| entry.epoch == snapshot.worker_epoch)
@@ -378,6 +398,45 @@ pub(super) fn annotate_departing_snapshot(broker: &super::Broker, snapshot: &mut
     }
     snapshot.state = crate::runtime_wire::WorkerState::Exited;
     snapshot.exit_detail = None;
+}
+
+pub(super) fn annotate_departing_snapshot(broker: &super::Broker, snapshot: &mut WorkerSnapshot) {
+    let departing = broker.departing_cleanup.lock();
+    annotate_departing_snapshot_locked(&departing, snapshot);
+}
+
+impl Broker {
+    /// Release a departing-cleanup guard after an unconfirmed stop and
+    /// republish the still-live worker's un-annotated snapshot so Controller
+    /// restores `Running` (and clears broker-observed departing authority)
+    /// strictly before receiving the rejection `CommandAck`.
+    pub(super) fn release_departing_cleanup_and_republish(
+        &self,
+        guard: &mut Option<super::wrap_up::DepartingCleanupGuard>,
+    ) {
+        let Some(guard) = guard.take() else {
+            return;
+        };
+        let session_id = guard.session_id.clone();
+        let epoch = guard.epoch.clone();
+        drop(guard);
+        let mut snapshot = self
+            .workers
+            .lock()
+            .get(&session_id)
+            .filter(|worker| worker.epoch == epoch)
+            .map(|worker| worker.snapshot.clone());
+        if let Some(snapshot) = snapshot.as_mut()
+            && snapshot.launch.is_none()
+        {
+            snapshot.launch = self.sessions.lock().get(&session_id).cloned();
+        }
+        if let Some(snapshot) = snapshot {
+            self.send_controller(Frame::Snapshot {
+                worker: Box::new(snapshot),
+            });
+        }
+    }
 }
 
 /// Remove any queued prompt matching `command_id` on a definitive refusal;

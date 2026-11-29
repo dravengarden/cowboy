@@ -703,6 +703,7 @@ impl Broker {
     ) {
         let pending = self.pending_commands.lock();
         let state = self.crashed_drains.inner.lock();
+        let departing = self.departing_cleanup.lock();
         worker.pending_prompt_count = pending.get(&worker.session_id).map_or(0, |commands| {
             u64::try_from(
                 commands
@@ -718,6 +719,7 @@ impl Broker {
                 &worker.session_id,
                 &worker.worker_epoch,
             );
+        wrap_up::annotate_departing_snapshot_locked(&departing, &mut worker);
         let _ = tx.send(Frame::Snapshot { worker });
     }
 

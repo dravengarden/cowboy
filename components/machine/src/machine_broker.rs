@@ -1361,7 +1361,7 @@ impl Broker {
         mut frame: Frame,
     ) {
         if let Frame::Snapshot { mut worker } = frame {
-            wrap_up::annotate_departing_snapshot(self, &mut worker);
+            wrap_up::backfill_departing_launch(self, &mut worker);
             worker.incarnation = self.reported_lineage(&worker.session_id);
             self.sanitize_snapshot_for_controller_protocols(&mut worker, outer, protocol);
             self.send_snapshot_ordered_with_crashed_drain(tx, worker);
@@ -2202,7 +2202,7 @@ impl Broker {
 
         // Retain narrowly scoped target-cleanup authority for the departing
         // epoch until recycle finishes so terminate/read/uncertainty can settle.
-        let _departing_cleanup = wrap_up::capture_departing_cleanup(self, &session_id);
+        let mut departing_cleanup = wrap_up::capture_departing_cleanup(self, &session_id);
         // Fence both an attached worker and a launch that has not connected yet.
         // The tombstone remains set until every old launch task has observed it.
         self.cancelled_sessions.lock().insert(session_id.clone());
@@ -2215,6 +2215,7 @@ impl Broker {
         if !self.force_recycle_failed_start(&session_id).await {
             self.resetting_sessions.lock().remove(&session_id);
             self.sessions.lock().insert(session_id.clone(), session);
+            self.release_departing_cleanup_and_republish(&mut departing_cleanup);
             self.command_rejected(
                 &session_id,
                 command_id,
@@ -2242,6 +2243,7 @@ impl Broker {
             // Keep fencing the stale launch, but restore the declaration so a
             // later reset can still replace it instead of finding no metadata.
             self.sessions.lock().insert(session_id.clone(), session);
+            self.release_departing_cleanup_and_republish(&mut departing_cleanup);
             self.command_rejected(
                 &session_id,
                 command_id,
@@ -2324,7 +2326,7 @@ impl Broker {
             return;
         }
         // Retain narrowly scoped target cleanup while the hibernating worker stops.
-        let _departing_cleanup = wrap_up::capture_departing_cleanup(self, &session_id);
+        let mut departing_cleanup = wrap_up::capture_departing_cleanup(self, &session_id);
         self.cancelled_sessions.lock().insert(session_id.clone());
         let released = self.sessions.lock().remove(&session_id);
         self.awaiting_reconnect.lock().remove(&session_id);
@@ -2334,6 +2336,7 @@ impl Broker {
             if let Some(session) = released {
                 self.sessions.lock().insert(session_id.clone(), session);
             }
+            self.release_departing_cleanup_and_republish(&mut departing_cleanup);
             // Retain the launch fence and worker ownership for reconciliation.
             self.command_rejected(
                 &session_id,
@@ -2415,7 +2418,7 @@ impl Broker {
             );
             return;
         }
-        let _departing_cleanup = wrap_up::capture_departing_cleanup(self, &session_id);
+        let mut departing_cleanup = wrap_up::capture_departing_cleanup(self, &session_id);
         self.cancelled_sessions.lock().insert(session_id.clone());
         self.account_quiesced_sessions
             .lock()
@@ -2426,6 +2429,7 @@ impl Broker {
         // A concurrent launch can outlive its Stop command. Keep the fence and
         // let the caller retry once that launch has observed cancellation.
         if self.launching.lock().contains(&session_id) {
+            self.release_departing_cleanup_and_republish(&mut departing_cleanup);
             self.command_rejected(
                 &session_id,
                 command_id,
@@ -2439,6 +2443,7 @@ impl Broker {
             .get(&session_id)
             .map(|worker| worker.snapshot.clone());
         if !self.force_recycle_failed_start(&session_id).await {
+            self.release_departing_cleanup_and_republish(&mut departing_cleanup);
             self.command_rejected(
                 &session_id,
                 command_id,

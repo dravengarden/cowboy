@@ -518,12 +518,14 @@ pub(super) struct DepartingCleanup {
     pub(super) launch: Option<crate::runtime_wire::StartSession>,
 }
 
-pub(super) use super::account_unit::annotate_departing_snapshot;
+pub(super) use super::account_unit::{
+    annotate_departing_snapshot, annotate_departing_snapshot_locked, backfill_departing_launch,
+};
 
 pub(super) struct DepartingCleanupGuard {
     map: Arc<parking_lot::Mutex<std::collections::HashMap<String, DepartingCleanup>>>,
-    session_id: String,
-    epoch: String,
+    pub(super) session_id: String,
+    pub(super) epoch: String,
 }
 
 impl Drop for DepartingCleanupGuard {
@@ -3070,23 +3072,33 @@ mod tests {
                 peer_pid: None,
             },
         );
-        let (ctrl_tx, mut ctrl_rx) = mpsc::unbounded_channel();
-        *broker.controller.lock() = Some(super::super::Controller {
-            lease: 1,
-            tx: ctrl_tx,
-            protocol: crate::runtime_wire::PROTOCOL_VERSION,
-            outer_machine_protocol: Some(53),
-        });
-        let guard = capture_departing_cleanup(&broker, "s-depart-cache");
+        let mut guard = capture_departing_cleanup(&broker, "s-depart-cache");
         assert!(guard.is_some());
         // Worker sends a Running snapshot while stop is in progress.
         assert!(broker.update_snapshot(running_snap, 1));
-        // Outbound Controller Welcome view annotates Exited while guard is live.
-        let outbound = broker.snapshots();
-        assert_eq!(outbound.len(), 1);
-        assert_eq!(outbound[0].state, WorkerState::Exited);
+        // Controller reconnect handover while guard is live annotates Welcome
+        // as Exited and does NOT emit a spurious catch-up Running snapshot.
+        let (ctrl_tx, mut ctrl_rx) = mpsc::unbounded_channel();
+        broker.attach_controller_with_outer(
+            crate::runtime_wire::PROTOCOL_VERSION,
+            Some(53),
+            &ctrl_tx,
+            None,
+        );
+        match ctrl_rx.try_recv().expect("Welcome frame") {
+            Frame::Welcome { workers, .. } => {
+                assert_eq!(workers.len(), 1);
+                assert_eq!(workers[0].state, WorkerState::Exited);
+                assert_eq!(workers[0].exit_detail, None);
+            }
+            other => panic!("expected Frame::Welcome, got {other:?}"),
+        }
+        assert!(
+            ctrl_rx.try_recv().is_err(),
+            "handover reconciliation must not override departing Exited Welcome with Running"
+        );
         // Any Controller-bound Frame::Snapshot (e.g. DrainSession, provider roll,
-        // or lost-ack resend) is also annotated Exited at send_sanitized_to_controller
+        // or lost-ack resend) is also annotated Exited atomically at send time
         // without mutating the cached Running snapshot.
         let drain_copy = {
             let mut workers = broker.workers.lock();
@@ -3106,9 +3118,19 @@ mod tests {
             }
             other => panic!("expected Frame::Snapshot, got {other:?}"),
         }
-        // Dropping the guard (simulating an unconfirmed stop) must leave the
-        // cached worker state as Running so hibernation retry remains eligible.
-        drop(guard);
+        // Releasing the guard after an unconfirmed stop must leave the cached
+        // worker state as Running AND republish an un-annotated Running snapshot
+        // to Controller so hibernation retry and execution requests recover.
+        broker.release_departing_cleanup_and_republish(&mut guard);
+        assert!(guard.is_none());
+        match ctrl_rx.try_recv().expect("republished Running snapshot") {
+            Frame::Snapshot { worker } => {
+                assert_eq!(worker.state, WorkerState::Running);
+                assert!(worker.drain_requested);
+                assert_eq!(worker.exit_detail, None);
+            }
+            other => panic!("expected Frame::Snapshot, got {other:?}"),
+        }
         assert_eq!(
             broker.workers.lock()["s-depart-cache"].snapshot.state,
             WorkerState::Running
