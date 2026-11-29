@@ -25,6 +25,10 @@ use url::Url;
 use crate::credentials::new_session_token;
 use crate::digest::hex_sha256;
 
+#[path = "oidc_consumer_passkey.rs"]
+mod consumer_passkey;
+pub use consumer_passkey::*;
+
 pub const TRANSACTION_COOKIE: &str = "cowboy_oidc";
 pub const NATIVE_CALLBACK_SCHEME: &str = "xyz.stormbird.cowboy.manager";
 const CONFIG_SCHEMA: &str = "dravengarden.cowboy.cardea-oidc/v1";
@@ -218,6 +222,7 @@ pub struct StartedAuthorization {
 #[derive(Debug, Default)]
 pub struct OidcTransactions {
     entries: parking_lot::Mutex<HashMap<String, StoredTransaction>>,
+    passkey_entries: parking_lot::Mutex<HashMap<String, StoredPasskeyTransaction>>,
 }
 
 #[derive(Debug)]
@@ -290,69 +295,6 @@ struct TokenResponse {
     #[serde(default)]
     refresh_token: Option<String>,
     id_token: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CardeaDeviceIdentity {
-    schema: String,
-    subject_id: String,
-    client_id: String,
-    pub grant_id: String,
-    pub public_key: String,
-    grant_public_key: String,
-    generation: u64,
-    authenticated_at: u64,
-    pub expires_at: u64,
-    grant_expires_at: u64,
-}
-impl CardeaDeviceIdentity {
-    fn validate(&self, client: &str, subject: &str, key: &str, now: u64) -> Result<()> {
-        anyhow::ensure!(
-            self.schema == "dravengarden.cardea.device-identity/v1"
-                && self.client_id == client
-                && self.subject_id == subject
-                && self.public_key == key
-                && self.grant_id.len() == 36
-                && self.grant_id.bytes().enumerate().all(
-                    |(i, b)| if [8, 13, 18, 23].contains(&i) {
-                        b == b'-'
-                    } else {
-                        b.is_ascii_digit() || (b'a'..=b'f').contains(&b)
-                    }
-                )
-                && self.authenticated_at > 0
-                && self.authenticated_at <= now.saturating_add(60)
-                && self.expires_at > now
-                && self.expires_at <= now.saturating_add(360)
-                && self.expires_at <= self.grant_expires_at
-                && self.grant_expires_at <= self.authenticated_at.saturating_add(365 * 86400),
-            "invalid Cardea device identity"
-        );
-        crate::client_auth::decode_public_key(&self.grant_public_key)?;
-        let _ = self.generation;
-        Ok(())
-    }
-}
-async fn bounded_device_json(mut response: reqwest::Response) -> Result<serde_json::Value> {
-    anyhow::ensure!(
-        response.status().is_success()
-            && response
-                .headers()
-                .get(CONTENT_TYPE)
-                .and_then(|v| v.to_str().ok())
-                .is_some_and(|v| v.split(';').next() == Some("application/json")),
-        "Cardea device exchange rejected"
-    );
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await? {
-        anyhow::ensure!(
-            bytes.len() + chunk.len() <= MAX_TOKEN_RESPONSE_BYTES,
-            "Cardea device response is too large"
-        );
-        bytes.extend_from_slice(&chunk);
-    }
-    Ok(serde_json::from_slice(&bytes)?)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

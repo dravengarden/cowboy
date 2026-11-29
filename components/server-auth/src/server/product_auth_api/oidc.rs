@@ -766,3 +766,27 @@ pub fn oidc_callback_error(status: StatusCode, secure: bool) -> Response {
     )
         .into_response()
 }
+
+pub fn native_router() -> Router<ProductAuthState> {
+    Router::new()
+        .route(
+            "/api/auth/oidc/native/exchange",
+            post(api_auth_oidc_native_exchange),
+        )
+        .route(
+            "/api/auth/oidc/native/poll",
+            post(api_auth_oidc_native_poll),
+        )
+        .route(
+            "/api/auth/oidc/native/events",
+            get(api_auth_oidc_native_events),
+        )
+        .route(
+            "/api/auth/oidc/native/cancel",
+            post(api_auth_oidc_native_cancel),
+        )
+        .route(
+            "/api/auth/oidc/native/complete",
+            get(api_auth_oidc_native_complete),
+        )
+}

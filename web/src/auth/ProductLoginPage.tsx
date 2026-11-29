@@ -26,16 +26,19 @@ import { nativeOidcFlowSupported, runNativeOidc } from "./nativeOidcFlow";
 import { NativeAuthenticationBrowserOpenError } from "../openExternal";
 import { loginMethodLabel } from "./productReauthMethods";
 import { ExternalSignInButton } from "./ExternalSignInButton";
+import { CardeaPasskeyAction, CardeaShieldIcon } from "./CardeaPasskeyAction";
 import { SegmentedTabs } from "../SegmentedTabs";
 
 export type OidcLoginContext = {
   kind: "oidc";
+  providerId?: string;
   buttonLabel: string;
   startUrl: string;
   native: boolean;
   busy: boolean;
   onStart: () => void;
   onCancel: () => void;
+  onAuthed?: (me: ProductMe) => void;
   onRedirectBusy?: (busy: boolean) => void;
   onRedirectError?: (error: string | null) => void;
 };
@@ -220,15 +223,11 @@ export function ProductLoginPage({
 
   const loginContext: LoginMethodContext | null = selectedProvider
     ? {
-      kind: "oidc" as const,
-      buttonLabel: selectedProvider.button_label,
-      startUrl: selectedProvider.start_url,
-      native: useNativeProviderFlow,
-      busy,
-      onStart: submitProvider,
-      onCancel: () => providerAbort.current?.abort(),
-      onRedirectBusy: setBusy,
-      onRedirectError: setError,
+      kind: "oidc" as const, providerId: selectedProvider.id,
+      buttonLabel: selectedProvider.button_label, startUrl: selectedProvider.start_url,
+      native: useNativeProviderFlow, busy, onAuthed,
+      onStart: submitProvider, onCancel: () => providerAbort.current?.abort(),
+      onRedirectBusy: setBusy, onRedirectError: setError,
     }
     : passwordMode !== null
     ? {
@@ -435,21 +434,36 @@ export function ProductLoginPage({
 export function LoginMethodFallback(
   { context }: { context: LoginMethodContext },
 ): React.JSX.Element {
+  const [passkeyVisible, setPasskeyVisible] = useState(false);
   if (context.kind === "oidc") {
+    const isCardea = context.providerId === "cardea";
+    const showPasskey = isCardea && !context.native && context.onAuthed !== undefined;
     return (
       <Stack spacing={1.25}>
+        {showPasskey && context.onAuthed && (
+          <CardeaPasskeyAction
+            providerId={context.providerId ?? "cardea"}
+            startUrl={context.startUrl}
+            disabled={context.busy}
+            actionSx={loginActionSx}
+            onBusy={context.onRedirectBusy}
+            onAuthed={context.onAuthed}
+            onVisibleChange={setPasskeyVisible}
+          />
+        )}
         <ExternalSignInButton
           type="button"
           href={context.native ? undefined : context.startUrl}
           onClick={context.native ? context.onStart : undefined}
-          variant="contained"
+          variant={showPasskey && passkeyVisible ? "outlined" : "contained"}
           size="large"
           fullWidth
           disableElevation
           busy={context.busy}
           onRedirectBusy={context.onRedirectBusy}
           onRedirectError={context.onRedirectError}
-          endIcon={context.native && context.busy
+          startIcon={isCardea ? <CardeaShieldIcon /> : undefined}
+          endIcon={context.native && context.busy || isCardea
             ? undefined
             : <ArrowForwardRounded />}
           sx={loginActionSx}

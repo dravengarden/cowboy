@@ -7,6 +7,8 @@ mod login;
 pub use login::*;
 mod oidc;
 pub use oidc::*;
+mod cardea_passkey;
+pub use cardea_passkey::*;
 mod passkeys;
 pub use passkeys::*;
 mod devices;
@@ -25,26 +27,8 @@ pub fn product_auth_router(state: ProductAuthState) -> Router {
             "/api/auth/oidc/callback",
             get(api_auth_oidc_callback).post(api_auth_oidc_callback_form),
         )
-        .route(
-            "/api/auth/oidc/native/exchange",
-            post(api_auth_oidc_native_exchange),
-        )
-        .route(
-            "/api/auth/oidc/native/poll",
-            post(api_auth_oidc_native_poll),
-        )
-        .route(
-            "/api/auth/oidc/native/events",
-            get(api_auth_oidc_native_events),
-        )
-        .route(
-            "/api/auth/oidc/native/cancel",
-            post(api_auth_oidc_native_cancel),
-        )
-        .route(
-            "/api/auth/oidc/native/complete",
-            get(api_auth_oidc_native_complete),
-        )
+        .merge(oidc::native_router())
+        .merge(cardea_passkey::router())
         .route(
             "/api/auth/providers/{provider_id}/start",
             get(api_auth_oidc_start),

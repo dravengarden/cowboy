@@ -85,7 +85,9 @@ fn primary_login(path: &str) -> bool {
             | "/api/admin/auth/login"
             | "/api/admin/auth/bootstrap"
     ) || path.starts_with("/api/auth/")
-        && (path.ends_with("/native/poll") || path.ends_with("/native/exchange"))
+        && (path.ends_with("/native/poll")
+            || path.ends_with("/native/exchange")
+            || path.ends_with("/passkey/verify"))
 }
 
 fn oidc_callback(path: &str) -> bool {
@@ -583,5 +585,29 @@ mod tests {
             "cowboy-sync-v1, cowboy-device.fixture".parse().unwrap(),
         );
         assert_eq!(proof_header(&headers), Some("fixture"));
+    }
+
+    #[test]
+    fn cardea_passkey_verify_is_a_primary_login_and_both_endpoints_are_public() {
+        assert!(primary_login("/api/auth/oidc/passkey/verify"));
+        assert!(primary_login("/api/auth/providers/cardea/passkey/verify"));
+        assert!(!primary_login("/api/auth/oidc/passkey/options"));
+        assert!(!primary_login("/api/auth/providers/cardea/passkey/options"));
+        assert_eq!(
+            classify_route(&Method::POST, "/api/auth/oidc/passkey/options"),
+            RouteAuth::Public
+        );
+        assert_eq!(
+            classify_route(&Method::POST, "/api/auth/oidc/passkey/verify"),
+            RouteAuth::Public
+        );
+        assert_eq!(
+            classify_route(&Method::POST, "/api/auth/providers/cardea/passkey/options"),
+            RouteAuth::Public
+        );
+        assert_eq!(
+            classify_route(&Method::POST, "/api/auth/providers/cardea/passkey/verify"),
+            RouteAuth::Public
+        );
     }
 }

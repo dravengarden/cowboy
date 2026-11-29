@@ -370,6 +370,10 @@ pub fn classify_route(method: &Method, path: &str) -> RouteAuth {
         || path == "/api/auth/oidc/native/events"
         || path == "/api/auth/oidc/native/cancel"
         || path == "/api/auth/oidc/native/complete"
+        || path == "/api/auth/oidc/passkey/options"
+        || path == "/api/auth/oidc/passkey/verify"
+        || authentication_provider_id(path, "passkey/options").is_some()
+        || authentication_provider_id(path, "passkey/verify").is_some()
         || authentication_provider_id(path, "start").is_some()
         || authentication_provider_id(path, "callback").is_some()
         || authentication_provider_id(path, "native/exchange").is_some()
