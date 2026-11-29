@@ -7,7 +7,7 @@ import { retryWithRecentProductAuth } from "./recentAuth";
 /** Minimal product sign-out. Lives in auth/ so Desktop/Mobile can call it
  *  without importing store.ts. */
 export function ProductAccountMenu(): React.JSX.Element {
-  const { me, logout, reauthenticate, signOut } = useProductAuth();
+  const { me, providers, logout, reauthenticate, signOut } = useProductAuth();
   const [busy, setBusy] = useState<"current" | "provider" | "all" | null>(
     null,
   );
@@ -16,8 +16,12 @@ export function ProductAccountMenu(): React.JSX.Element {
       me.primary_auth_method !== "password"
     ? me.primary_auth_method
     : null;
+  const activeProvider = providerMethod
+    ? providers.find((provider) => provider.id === providerMethod)
+    : undefined;
   const canLogoutProvider = providerMethod !== null &&
-    logout?.provider_logout !== "never";
+    logout?.provider_logout !== "never" &&
+    activeProvider?.provider_logout_supported !== false;
   const providerLabel = providerMethod === "cardea"
     ? "Cardea"
     : providerMethod;

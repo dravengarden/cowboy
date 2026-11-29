@@ -43,6 +43,7 @@ export interface ProductOidcProvider {
   display_name: string;
   button_label: string;
   start_url: string;
+  provider_logout_supported?: boolean;
 }
 
 export interface AuthLoginFields {
@@ -339,30 +340,27 @@ export function authStatusFromJson(value: unknown): AuthStatus | undefined {
     };
   }
   if (Array.isArray(record.providers)) {
-    status.providers = record.providers.flatMap(
-      (provider): ProductOidcProvider[] => {
-        if (provider == null || typeof provider !== "object") return [];
-        const candidate = provider as Partial<ProductOidcProvider>;
-        return typeof candidate.id === "string" &&
-            candidate.id !== PASSWORD_LOGIN_METHOD &&
-            /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(candidate.id) &&
-            typeof candidate.display_name === "string" &&
-            candidate.display_name.length > 0 &&
-            typeof candidate.button_label === "string" &&
-            candidate.button_label.length > 0 &&
-            (candidate.start_url ===
-                `/api/auth/providers/${candidate.id}/start` ||
-              candidate.id === "cardea" &&
-                candidate.start_url === "/api/auth/oidc/start")
-          ? [{
-            id: candidate.id,
-            display_name: candidate.display_name,
-            button_label: candidate.button_label,
-            start_url: candidate.start_url,
-          }]
-          : [];
-      },
-    );
+    status.providers = record.providers.flatMap((provider): ProductOidcProvider[] => {
+      if (provider == null || typeof provider !== "object") return [];
+      const c = provider as Partial<ProductOidcProvider>;
+      if (
+        typeof c.id !== "string" || c.id === PASSWORD_LOGIN_METHOD ||
+        !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(c.id) ||
+        typeof c.display_name !== "string" || c.display_name.length === 0 ||
+        typeof c.button_label !== "string" || c.button_label.length === 0 ||
+        (c.start_url !== `/api/auth/providers/${c.id}/start` &&
+          !(c.id === "cardea" && c.start_url === "/api/auth/oidc/start"))
+      ) return [];
+      return [{
+        id: c.id,
+        display_name: c.display_name,
+        button_label: c.button_label,
+        start_url: c.start_url,
+        ...(typeof c.provider_logout_supported === "boolean"
+          ? { provider_logout_supported: c.provider_logout_supported }
+          : {}),
+      }];
+    });
   }
   status.login_method_order = resolveProductLoginMethodOrder(
     record.login_method_order,

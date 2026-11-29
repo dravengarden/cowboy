@@ -221,12 +221,29 @@ pub fn has_forwarded_client_headers(headers: &HeaderMap) -> bool {
 /// Same-origin allow-list for cookie POST/PUT/DELETE and cookie `/ws`.
 #[must_use]
 pub fn origin_allowed(headers: &HeaderMap, peer: SocketAddr, public_origins: &[String]) -> bool {
-    let Some(candidate) = request_candidate_origin(headers) else {
+    let fetch_site = headers
+        .get("sec-fetch-site")
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim);
+    if matches!(fetch_site, Some("cross-site" | "same-site")) {
         return false;
-    };
-    allowed_origins(headers, peer, public_origins)
-        .iter()
-        .any(|allowed| allowed == &candidate)
+    }
+    let allowed = allowed_origins(headers, peer, public_origins);
+    if let Some(candidate) = request_candidate_origin(headers) {
+        return allowed.iter().any(|entry| entry == &candidate);
+    }
+    // WebKit / standalone iOS PWAs can omit Origin or send `Origin: null` under
+    // `Referrer-Policy: no-referrer` on same-origin requests while independently
+    // asserting `Sec-Fetch-Site: same-origin`.
+    let raw_origin = headers
+        .get(header::ORIGIN)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim);
+    let raw_referer = headers.get(header::REFERER);
+    raw_referer.is_none()
+        && matches!(raw_origin, None | Some("null"))
+        && fetch_site == Some("same-origin")
+        && !allowed.is_empty()
 }
 
 #[must_use]
@@ -447,6 +464,33 @@ mod tests {
         assert!(!origin_allowed(&evil, loopback(), &[]));
         let missing = header_map(&[("host", "cowboy.example")]);
         assert!(!origin_allowed(&missing, loopback(), &[]));
+        let pwa_same_origin = header_map(&[
+            ("host", "cowboy.example"),
+            ("x-forwarded-proto", "https"),
+            ("origin", "null"),
+            ("sec-fetch-site", "same-origin"),
+        ]);
+        assert!(origin_allowed(&pwa_same_origin, loopback(), &[]));
+        let omitted_origin_same_origin = header_map(&[
+            ("host", "cowboy.example"),
+            ("x-forwarded-proto", "https"),
+            ("sec-fetch-site", "same-origin"),
+        ]);
+        assert!(origin_allowed(&omitted_origin_same_origin, loopback(), &[]));
+        let cross_site = header_map(&[
+            ("host", "cowboy.example"),
+            ("x-forwarded-proto", "https"),
+            ("origin", "https://cowboy.example"),
+            ("sec-fetch-site", "cross-site"),
+        ]);
+        assert!(!origin_allowed(&cross_site, loopback(), &[]));
+        let null_none = header_map(&[
+            ("host", "cowboy.example"),
+            ("x-forwarded-proto", "https"),
+            ("origin", "null"),
+            ("sec-fetch-site", "none"),
+        ]);
+        assert!(!origin_allowed(&null_none, loopback(), &[]));
     }
 
     #[test]

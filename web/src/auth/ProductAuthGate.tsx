@@ -71,6 +71,7 @@ import {
 
 export interface ProductAuthValue {
   me: ProductMe;
+  providers: ProductOidcProvider[];
   hostPlugins: AuthHostPlugin[];
   passkeys: ProductPasskeyServerPolicy | undefined;
   session: ProductSessionServerPolicy | undefined;
@@ -110,6 +111,8 @@ export async function signOutProductSession(options: {
     if (isRecentProductAuthRequired(reason)) throw reason;
     // Logout is best-effort: still drop the socket graph and local history.
   }
+  forgetAuthStatus();
+  clearBootSnapshot();
   clearLineageCache();
   const ending = announceProductSessionEnd();
   await Promise.all([deleteProductHistoryCache(), ending]);
@@ -455,6 +458,7 @@ export function ProductAuthGate({
   const runStatusProbe = useCallback(async (): Promise<void> => {
     const generation = ++generationRef.current;
     const probe = await authApi.status();
+    if (generation !== generationRef.current) return;
     if (probe.kind === "ok") {
       setProviders(probe.body.providers ?? []);
       setHostPlugins(probe.body.host_plugins ?? []);
@@ -468,7 +472,6 @@ export function ProductAuthGate({
     }
     const decision = classifyAuthStatus(probe);
     if (probe.kind === "ok") rememberAuthStatus(probe.body);
-    if (generation !== generationRef.current) return;
     // Cowboy unreachable: a still-valid cached principal opens the app on its
     // local replica instead of a retry page. Contact later decides for real.
     await applyDecision(meRef.current ? decision : cachedAuthDecision(decision) ?? decision);
@@ -543,8 +546,6 @@ export function ProductAuthGate({
     providerLogout?: boolean;
   } = {}): Promise<void> => {
     generationRef.current += 1;
-    forgetAuthStatus();
-    clearBootSnapshot();
     await signOutProductSession(options);
   }, []);
 
@@ -629,6 +630,7 @@ export function ProductAuthGate({
       <ProductAuthContext.Provider
         value={{
           me,
+          providers,
           hostPlugins,
           passkeys: passkeyPolicy,
           session: sessionPolicy,
