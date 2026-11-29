@@ -84,7 +84,7 @@ function RosterRowContent({
         "&:hover, &:focus-visible": { bgcolor: "action.hover" },
       }}
     >
-      <Stack direction="row" spacing={0.75} alignItems="center" sx={{ minWidth: 0 }}>
+      <Stack direction="row" spacing={0.75} alignItems="center" sx={{ width: "100%", minWidth: 0 }}>
         <Icon sx={(theme) => ({ fontSize: glyphSize(16), color: taskToneColor(tone, theme), flexShrink: 0 })} />
         <Typography variant="body2" noWrap sx={{ flex: 1, minWidth: 0, fontWeight: selected ? 700 : 620, fontSize: desktop ? "0.8125rem" : "0.875rem" }}>
           {task.title}
@@ -100,7 +100,7 @@ function RosterRowContent({
             {elapsed}
           </Typography>
         )}
-        <TaskChip task={task} />
+        <TaskChip task={task} compact />
       </Stack>
       <Stack direction="row" spacing={0.75} alignItems="center" sx={{ minWidth: 0, pl: 2.75 }}>
         <Typography variant="caption" noWrap data-task-headline sx={{ flex: 1, minWidth: 0, color: task.group === "failed" ? "error.main" : task.group === "needs_you" ? "warning.main" : "text.secondary" }}>
@@ -169,6 +169,7 @@ function RosterRow({
         sx={(theme) => ({
           flex: 1,
           minWidth: 0,
+          overflow: "hidden",
           display: "flex",
           flexDirection: "column",
           borderRadius: desktop ? 1 : 1.5,

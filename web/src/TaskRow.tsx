@@ -16,7 +16,7 @@ import { Kbd } from "./Kbd";
 import { SubagentStopConfirm, taskChipColor, taskToneColor } from "./SubagentCard";
 import { glyphSize } from "./surface/desktopSize";
 import { SUBAGENT_STOP_KEY, type DisplayGroup, type SubagentTone } from "./subagents";
-import { taskHeadline } from "./tasks/taskTree";
+import { compactTaskChipLabel, taskHeadline } from "./tasks/taskTree";
 import { STOP_MESSAGE, type StopState } from "./useBackgroundTasks";
 import { useBoundStopConfirm } from "./tasks/useBoundStopConfirm";
 
@@ -42,16 +42,34 @@ export function taskTone(group: DisplayGroup): SubagentTone {
 }
 
 export function TaskChip(
-  { task, size = "small" }: { task: Pick<TaskSummary, "chip" | "group" | "childAttention">; size?: "small" | "medium" },
+  {
+    task,
+    size = "small",
+    compact = false,
+  }: {
+    task: Pick<TaskSummary, "chip" | "group" | "childAttention">;
+    size?: "small" | "medium";
+    compact?: boolean;
+  },
 ): React.JSX.Element {
+  const label = compact ? compactTaskChipLabel(task) : task.chip;
   return (
-    <Box sx={{ position: "relative", display: "inline-flex", flexShrink: 0 }}>
+    <Box
+      sx={{
+        position: "relative",
+        display: "inline-flex",
+        flex: "0 1 auto",
+        minWidth: 0,
+        maxWidth: compact ? "52%" : "55%",
+      }}
+    >
       <StatusChip
         data-task-chip
         size={size}
         variant="outlined"
         color={taskChipColor(taskTone(task.group))}
-        label={task.chip}
+        label={label}
+        title={label !== task.chip ? task.chip : undefined}
       />
       {task.childAttention > 0 && (
         <Box
@@ -201,7 +219,7 @@ export const TaskRow = memo(function TaskRow({
         onClose={stopGuard.close}
         onConfirm={stopGuard.confirm}
       />
-      <TaskChip task={task} />
+      <TaskChip task={task} compact={task.source === "call"} />
     </Paper>
   );
 });

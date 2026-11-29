@@ -6,6 +6,7 @@ import type { Subagent } from "../subagents.ts";
 import {
   buildTaskForest,
   callVerdictLabel,
+  compactTaskChipLabel,
   compareTaskOrder,
   flattenTaskSections,
   formatTaskQuote,
@@ -524,3 +525,52 @@ test("resolveMobileActivityState unifies branches and background tasks without n
   );
   assertEquals(resolveMobileActivityState(mixed, 0, true).label, "Background tasks: 1 unconfirmed, 1 ended");
 });
+
+test("compactTaskChipLabel keeps roster/header pills short while taskHeadline retains full failure reasons", () => {
+  const tasks = buildTaskSummaries({
+    subagents: [
+      { subagent: subagent({ id: "refused", state: "idle", stopReason: "refusal", error: null, result: null }), anchorSeq: 1, reconciledBy: "live", reconciledAt: 100 },
+      { subagent: subagent({ id: "limited", state: "idle", stopReason: "max_tokens", error: null, result: null }), anchorSeq: 2, reconciledBy: "live", reconciledAt: 100 },
+      { subagent: subagent({ id: "ended", state: "idle", stopReason: null, result: null }), anchorSeq: 3, reconciledBy: "live", reconciledAt: 100 },
+      { subagent: subagent({ id: "gone", state: "running", unavailable: true }), anchorSeq: 4, reconciledBy: "not_found", reconciledAt: 100 },
+      { subagent: subagent({ id: "ask", state: "requires_action" }), anchorSeq: 5, reconciledBy: "live", reconciledAt: 100 },
+    ],
+    calls: [
+      call({
+        call_id: "bad-json",
+        labels: { title: "Carrack V2 Phase 4 review" },
+        state: "failed",
+        error: { code: "structured_output_invalid" },
+        started_at_ms: 1_700_000_000_000,
+        finished_at_ms: 1_700_000_645_000,
+      }),
+    ],
+    approval: null,
+    pending: [{ requestId: "p1", subagentId: "ask", title: "Approve", options: [] }],
+  });
+  const byKey = new Map(tasks.map((t) => [t.key, t]));
+
+  const badJson = byKey.get(callKey("bad-json"))!;
+  assertEquals(badJson.chip, "Failed: structured output invalid");
+  assertEquals(compactTaskChipLabel(badJson), "Failed");
+  assertEquals(taskHeadline(badJson), "Failed: structured output invalid");
+
+  const refused = byKey.get(subagentKey("refused"))!;
+  assertEquals(compactTaskChipLabel(refused), "Failed");
+  assertEquals(taskHeadline(refused), "Failed: declined");
+
+  const limited = byKey.get(subagentKey("limited"))!;
+  assertEquals(compactTaskChipLabel(limited), "Failed");
+  assertEquals(taskHeadline(limited), "Failed: hit its limit");
+
+  const ended = byKey.get(subagentKey("ended"))!;
+  assertEquals(compactTaskChipLabel(ended), "Ended");
+  assertEquals(taskHeadline(ended), "Outcome unreported");
+
+  const gone = byKey.get(subagentKey("gone"))!;
+  assertEquals(compactTaskChipLabel(gone), "Unavailable");
+
+  const ask = byKey.get(subagentKey("ask"))!;
+  assertEquals(compactTaskChipLabel(ask), "Needs you");
+});
+

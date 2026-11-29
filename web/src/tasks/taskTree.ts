@@ -352,7 +352,7 @@ export function taskHeadline(task: TaskSummary): string {
       return subagentLiveLine(subagent) ?? callStateLabelFallback(task);
     }
     if (task.group === "failed") {
-      return firstLine(subagent.error) ?? firstLine(subagent.result) ?? "Failed";
+      return firstLine(subagent.error) ?? firstLine(subagent.result) ?? task.chip;
     }
     if (task.group === "unavailable") {
       return "Outcome unreported";
@@ -361,7 +361,7 @@ export function taskHeadline(task: TaskSummary): string {
       return subagentLiveLine(subagent) ?? "Not reporting";
     }
     if (task.group === "ended") {
-      return firstLine(subagent.result) ?? "Outcome unreported";
+      return firstLine(subagent.result) ?? (subagent.stopReason ? task.chip : "Outcome unreported");
     }
     return firstLine(subagent.result) ?? (task.group === "done" ? "No result captured" : task.subtitle || task.chip);
   }
@@ -382,6 +382,25 @@ export function taskTimeLabel(task: TaskSummary, now = Date.now()): string | nul
   if (!Number.isFinite(start) || !Number.isFinite(end)) return null;
   const label = elapsedLabel(start, end);
   return call.state === "queued" ? `queued ${label}` : label;
+}
+
+/** Short pill label for narrow roster/header rows whose subtitle or detail
+ *  surface already renders the full failure code or outcome reason. */
+export function compactTaskChipLabel(
+  task: Pick<TaskSummary, "chip" | "group">,
+): string {
+  switch (task.group) {
+    case "failed":
+      return "Failed";
+    case "ended":
+      return "Ended";
+    case "unavailable":
+      return "Unavailable";
+    case "needs_you":
+      return task.chip === "Needs your answer" ? "Needs you" : task.chip;
+    default:
+      return task.chip;
+  }
 }
 
 /** Compact worker label for switcher chips. */

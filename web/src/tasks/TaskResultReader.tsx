@@ -110,7 +110,7 @@ function TaskReaderHeader({
       <Box sx={{ flex: 1, minWidth: 0 }}>
         <Stack direction="row" spacing={0.75} alignItems="center" sx={{ minWidth: 0 }}>
           <Typography variant={desktop ? "subtitle2" : "subtitle1"} noWrap sx={{ fontWeight: 700, minWidth: 0 }}>{task.title}</Typography>
-          <TaskChip task={task} />
+          <TaskChip task={task} compact />
           {elapsed && <Typography variant="caption" color="text.secondary" sx={{ flexShrink: 0, fontVariantNumeric: "tabular-nums" }}>{elapsed}</Typography>}
         </Stack>
         {(modelMeta || verdict || task.health || stopMessage) && (

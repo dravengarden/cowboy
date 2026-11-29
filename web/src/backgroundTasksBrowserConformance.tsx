@@ -8,6 +8,7 @@ import { Box, CssBaseline, Stack } from "@mui/material";
 import { MobileSheetContextDock } from "@cowboy/app-shell";
 import {
   buildTaskSummaries,
+  callKey,
   CALLS_DOCK_LEGACY_KEY,
   setCallsDockLegacy,
   subagentKey,
@@ -758,7 +759,18 @@ export async function runBackgroundTasksBrowserConformance(observe?: () => Promi
     await waitFor(() => desktopWorkView() === "conversation" ? true : null, "Enabling legacy rollback exits phantom Tasks view");
     setCallsDockLegacy(false);
 
-    const endedBg = backgroundOf([snapshot(2, "b", { state: "idle", stopReason: "end_turn", result: "Found stale cache." })]);
+    const endedBg = backgroundOf(
+      [snapshot(2, "b", { state: "idle", stopReason: "end_turn", result: "Found stale cache." })],
+      [call({
+        call_id: "call-failed-schema",
+        labels: { title: "Carrack V2 Phase 4 review" },
+        state: "failed",
+        error: { code: "structured_output_invalid" },
+        created_at_ms: Date.now() - 645_000,
+        started_at_ms: Date.now() - 645_000,
+        finished_at_ms: Date.now(),
+      })],
+    );
     render(
       <Box data-desktop-pane="conversation" sx={{ width: 560, height: 600, display: "flex", flexDirection: "column" }}>
         <DesktopTasksView sessionId="s" active providedBackground={background} />
@@ -802,6 +814,25 @@ export async function runBackgroundTasksBrowserConformance(observe?: () => Promi
           beforeRect.height === afterRect.height,
         "Focused Tasks roster card has 0px layout shift",
       );
+      // A failed call with a verbose error code keeps a compact "Failed" pill
+      // inside the 236px roster without overflowing the card or collapsing the
+      // title, while the full failure reason stays readable on the second line.
+      const failedOption = document.querySelector<HTMLElement>(
+        `[data-desktop-region='tasks.roster'] [data-task-option='${callKey("call-failed-schema")}']`,
+      )!;
+      const failedCard = failedOption.parentElement!;
+      const failedChip = failedOption.querySelector<HTMLElement>("[data-task-chip]")!;
+      const failedHeadline = failedOption.querySelector<HTMLElement>("[data-task-headline]")!;
+      const failedTitle = failedOption.querySelector<HTMLElement>("p, span, .MuiTypography-body2")!;
+      check(failedChip.textContent === "Failed", `Failed call roster chip should be compact "Failed" (got ${JSON.stringify(failedChip.textContent)})`);
+      check(failedChip.getAttribute("title") === "Failed: structured output invalid", "Failed chip preserves full reason in title tooltip");
+      check(failedHeadline.textContent === "Failed: structured output invalid", "Failed headline keeps full error code on second line");
+      check(failedCard.scrollWidth <= failedCard.clientWidth + 1, `Failed roster card overflowed horizontally (${failedCard.scrollWidth} > ${failedCard.clientWidth})`);
+      const cardRect = failedCard.getBoundingClientRect();
+      const chipRect = failedChip.getBoundingClientRect();
+      const titleRect = failedTitle.getBoundingClientRect();
+      check(chipRect.right <= cardRect.right + 0.5, `Failed chip escaped roster card right edge (${chipRect.right} > ${cardRect.right})`);
+      check(titleRect.width >= 48, `Failed chip crushed task title in 236px roster (title width ${titleRect.width}px)`);
     }
     check(
       document.querySelector("[data-task-reader-mode='result']") !== null,
