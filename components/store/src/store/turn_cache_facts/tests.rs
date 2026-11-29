@@ -1068,3 +1068,469 @@ async fn startup_reconcile_repairs_rollback_inserted_unmetered_zero_cache_writes
     assert_eq!(rows[2], ("sess-rb-2".into(), Some(0), Some(400))); // third-party-acp 0 preserved
     assert_eq!(rows[3], ("sess-rb-3".into(), Some(120), Some(280))); // codex positive preserved
 }
+
+
+#[test]
+fn phase4c_classify_resume_cause_distinguishes_all_boundaries_without_guessing() {
+    let warm_miss = NormalizedTurnCacheUsage {
+        total_tokens: 2_200,
+        inclusive_input_tokens: 2_000,
+        cached_read_tokens: Some(0),
+        cache_write_tokens: Some(2_000),
+        other_uncached_input_tokens: Some(0),
+        output_tokens: 200,
+        reasoning_tokens: None,
+    };
+    let warm_hit = NormalizedTurnCacheUsage {
+        cached_read_tokens: Some(1_500),
+        cache_write_tokens: Some(500),
+        ..warm_miss
+    };
+    let small_miss = NormalizedTurnCacheUsage {
+        total_tokens: 700,
+        inclusive_input_tokens: 500,
+        cached_read_tokens: Some(0),
+        cache_write_tokens: Some(500),
+        other_uncached_input_tokens: Some(0),
+        output_tokens: 200,
+        reasoning_tokens: None,
+    };
+    let unreported_cache = NormalizedTurnCacheUsage {
+        cached_read_tokens: None,
+        cache_write_tokens: None,
+        other_uncached_input_tokens: None,
+        ..warm_miss
+    };
+
+    let base = ResumeCauseInput {
+        has_prior_turn: true,
+        renewed: false,
+        compacted: false,
+        hibernated_between: false,
+        worker_restarted_between: false,
+        live_correlation: true,
+        prev_agent_session_id: Some("native-1"),
+        curr_agent_session_id: Some("native-1"),
+        prev_generation_digest: Some("gen-1"),
+        curr_generation_digest: Some("gen-1"),
+        prev_usage_observed: true,
+        usage: Some(warm_miss),
+    };
+
+    // First turn never gets a resume cause even if flags are set.
+    assert_eq!(
+        classify_resume_cause(&ResumeCauseInput {
+            has_prior_turn: false,
+            renewed: true,
+            hibernated_between: true,
+            ..base
+        }),
+        None
+    );
+
+    // Priority order: context_renewal > hibernation_resume > worker_epoch_change
+    // > native_resume > unknown_vendor_retention.
+    assert_eq!(
+        classify_resume_cause(&ResumeCauseInput {
+            renewed: true,
+            hibernated_between: true,
+            curr_generation_digest: Some("gen-2"),
+            ..base
+        }),
+        Some(ResumeCause::ContextRenewal)
+    );
+    assert_eq!(
+        classify_resume_cause(&ResumeCauseInput {
+            hibernated_between: true,
+            worker_restarted_between: true,
+            curr_generation_digest: Some("gen-2"),
+            ..base
+        }),
+        Some(ResumeCause::HibernationResume)
+    );
+    assert_eq!(
+        classify_resume_cause(&ResumeCauseInput {
+            curr_generation_digest: Some("gen-2"),
+            worker_restarted_between: true,
+            ..base
+        }),
+        Some(ResumeCause::WorkerEpochChange)
+    );
+    assert_eq!(
+        classify_resume_cause(&ResumeCauseInput {
+            worker_restarted_between: true,
+            ..base
+        }),
+        Some(ResumeCause::NativeResume)
+    );
+    assert_eq!(
+        classify_resume_cause(&ResumeCauseInput {
+            worker_restarted_between: true,
+            prev_agent_session_id: None,
+            ..base
+        }),
+        Some(ResumeCause::WorkerEpochChange)
+    );
+    assert_eq!(
+        classify_resume_cause(&ResumeCauseInput {
+            curr_agent_session_id: Some("native-2"),
+            ..base
+        }),
+        Some(ResumeCause::NativeResume)
+    );
+
+    // Continuous warm worker with zero cached reads -> unknown_vendor_retention.
+    assert_eq!(
+        classify_resume_cause(&base),
+        Some(ResumeCause::UnknownVendorRetention)
+    );
+    // Warm cache hit, small input, unreported cache, or post-compaction rewrite -> None.
+    assert_eq!(
+        classify_resume_cause(&ResumeCauseInput {
+            usage: Some(warm_hit),
+            ..base
+        }),
+        None
+    );
+    assert_eq!(
+        classify_resume_cause(&ResumeCauseInput {
+            usage: Some(small_miss),
+            ..base
+        }),
+        None
+    );
+    assert_eq!(
+        classify_resume_cause(&ResumeCauseInput {
+            usage: Some(unreported_cache),
+            ..base
+        }),
+        None
+    );
+    assert_eq!(
+        classify_resume_cause(&ResumeCauseInput {
+            compacted: true,
+            ..base
+        }),
+        None
+    );
+
+    // Historical backfill only emits event-proved causes.
+    assert_eq!(
+        classify_resume_cause(&ResumeCauseInput {
+            live_correlation: false,
+            hibernated_between: true,
+            ..base
+        }),
+        Some(ResumeCause::HibernationResume)
+    );
+    assert_eq!(
+        classify_resume_cause(&ResumeCauseInput {
+            live_correlation: false,
+            worker_restarted_between: true,
+            ..base
+        }),
+        None
+    );
+    assert_eq!(
+        classify_resume_cause(&ResumeCauseInput {
+            live_correlation: false,
+            ..base
+        }),
+        None
+    );
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn sqlite_phase4c_resume_cause_attribution_and_aggregation() {
+    use crate::store::StorageBackend;
+
+    let (_dir, store) = sqlite_test_store().await;
+    let owner = "ffffffffffffffffffffffffffffffff";
+    let acct = "66666666-6666-6666-6666-666666666666";
+    let now = chrono::Utc::now().timestamp_millis();
+    store
+        .insert_user(&sample_user(owner, "frank"))
+        .await
+        .expect("owner");
+
+    let mut meta = sample_meta("sess-800", owner, "claude-code", acct);
+    meta.provider_generation_digest = "gen-1".to_owned();
+    store.insert_session(&meta).await.expect("insert s800");
+    store
+        .update_agent_session_id("sess-800", Some("native-a"))
+        .await
+        .expect("set native-a");
+
+    let usage_miss = || {
+        Some(TurnUsage {
+            total_tokens: 2_200,
+            input_tokens: 2_000,
+            output_tokens: 200,
+            cached_input_tokens: Some(0),
+            uncached_input_tokens: Some(2_000),
+            cache_write_tokens: Some(2_000),
+            reasoning_tokens: None,
+        })
+    };
+    let usage_hit = || {
+        Some(TurnUsage {
+            total_tokens: 2_200,
+            input_tokens: 2_000,
+            output_tokens: 200,
+            cached_input_tokens: Some(1_800),
+            uncached_input_tokens: Some(200),
+            cache_write_tokens: Some(200),
+            reasoning_tokens: None,
+        })
+    };
+
+    // Turn 1 (seq 1): first turn -> None.
+    // Turn 2 (seq 2): warm cache hit -> None.
+    // Turn 3 (seq 3): warm zero-cached-read miss -> unknown_vendor_retention.
+    // Turn 4 (seq 5): after completed compaction -> None (not mislabeled).
+    // Turn 5 (seq 8): after hibernated exit + starting -> hibernation_resume.
+    // Turn 6 (seq 11): after crashed + starting on same native-a/gen-1 -> native_resume.
+    store
+        .upsert_event_batch(
+            &[
+                Envelope {
+                    session_id: "sess-800".into(),
+                    seq: 1,
+                    event: Event::TurnEnd {
+                        stop_reason: "EndTurn".into(),
+                        usage: usage_miss(),
+                    },
+                    cmid: None,
+                },
+                Envelope {
+                    session_id: "sess-800".into(),
+                    seq: 2,
+                    event: Event::TurnEnd {
+                        stop_reason: "EndTurn".into(),
+                        usage: usage_hit(),
+                    },
+                    cmid: None,
+                },
+                Envelope {
+                    session_id: "sess-800".into(),
+                    seq: 3,
+                    event: Event::TurnEnd {
+                        stop_reason: "EndTurn".into(),
+                        usage: usage_miss(),
+                    },
+                    cmid: None,
+                },
+                Envelope {
+                    session_id: "sess-800".into(),
+                    seq: 4,
+                    event: Event::Update {
+                        update: json!({
+                            "sessionUpdate": "compaction_update",
+                            "status": "completed"
+                        }),
+                    },
+                    cmid: None,
+                },
+                Envelope {
+                    session_id: "sess-800".into(),
+                    seq: 5,
+                    event: Event::TurnEnd {
+                        stop_reason: "EndTurn".into(),
+                        usage: usage_miss(),
+                    },
+                    cmid: None,
+                },
+                Envelope {
+                    session_id: "sess-800".into(),
+                    seq: 6,
+                    event: Event::Lifecycle {
+                        status: Status::Exited,
+                        detail: Some("hibernated".to_owned()),
+                    },
+                    cmid: None,
+                },
+                Envelope {
+                    session_id: "sess-800".into(),
+                    seq: 7,
+                    event: Event::Lifecycle {
+                        status: Status::Starting,
+                        detail: None,
+                    },
+                    cmid: None,
+                },
+                Envelope {
+                    session_id: "sess-800".into(),
+                    seq: 8,
+                    event: Event::TurnEnd {
+                        stop_reason: "EndTurn".into(),
+                        usage: usage_miss(),
+                    },
+                    cmid: None,
+                },
+                Envelope {
+                    session_id: "sess-800".into(),
+                    seq: 9,
+                    event: Event::Lifecycle {
+                        status: Status::Crashed,
+                        detail: Some("signal 9".to_owned()),
+                    },
+                    cmid: None,
+                },
+                Envelope {
+                    session_id: "sess-800".into(),
+                    seq: 10,
+                    event: Event::Lifecycle {
+                        status: Status::Starting,
+                        detail: None,
+                    },
+                    cmid: None,
+                },
+                Envelope {
+                    session_id: "sess-800".into(),
+                    seq: 11,
+                    event: Event::TurnEnd {
+                        stop_reason: "EndTurn".into(),
+                        usage: usage_hit(),
+                    },
+                    cmid: None,
+                },
+            ],
+            &HashMap::from([("sess-800".into(), 12)]),
+        )
+        .await
+        .expect("turns 1..6");
+
+    // Turn 7 (seq 13): provider generation rolls gen-1 -> gen-2 -> worker_epoch_change.
+    {
+        let StorageBackend::Sqlite(db) = &store.backend else {
+            unreachable!();
+        };
+        sqlx::query("UPDATE sessions SET provider_generation_digest = 'gen-2' WHERE id = 'sess-800'")
+            .execute(&db.pool)
+            .await
+            .expect("bump generation");
+    }
+    store
+        .upsert_event_batch(
+            &[
+                Envelope {
+                    session_id: "sess-800".into(),
+                    seq: 12,
+                    event: Event::Lifecycle {
+                        status: Status::Starting,
+                        detail: None,
+                    },
+                    cmid: None,
+                },
+                Envelope {
+                    session_id: "sess-800".into(),
+                    seq: 13,
+                    event: Event::TurnEnd {
+                        stop_reason: "EndTurn".into(),
+                        usage: usage_miss(),
+                    },
+                    cmid: None,
+                },
+            ],
+            &HashMap::from([("sess-800".into(), 14)]),
+        )
+        .await
+        .expect("turn 7");
+
+    // Turn 8 (seq 15): context rollover -> context_renewal.
+    // Turn 9 (seq 17): after context_cleared -> None (fresh baseline).
+    store
+        .update_agent_session_id("sess-800", Some("native-b"))
+        .await
+        .expect("set native-b");
+    store
+        .upsert_event_batch(
+            &[
+                Envelope {
+                    session_id: "sess-800".into(),
+                    seq: 14,
+                    event: Event::Update {
+                        update: json!({
+                            "sessionUpdate": "context_rolled_over"
+                        }),
+                    },
+                    cmid: None,
+                },
+                Envelope {
+                    session_id: "sess-800".into(),
+                    seq: 15,
+                    event: Event::TurnEnd {
+                        stop_reason: "EndTurn".into(),
+                        usage: usage_miss(),
+                    },
+                    cmid: None,
+                },
+                Envelope {
+                    session_id: "sess-800".into(),
+                    seq: 16,
+                    event: Event::Update {
+                        update: json!({
+                            "sessionUpdate": "context_cleared"
+                        }),
+                    },
+                    cmid: None,
+                },
+                Envelope {
+                    session_id: "sess-800".into(),
+                    seq: 17,
+                    event: Event::TurnEnd {
+                        stop_reason: "EndTurn".into(),
+                        usage: usage_miss(),
+                    },
+                    cmid: None,
+                },
+            ],
+            &HashMap::from([("sess-800".into(), 18)]),
+        )
+        .await
+        .expect("turns 8..9");
+
+    let sess = store
+        .session_cache_metrics("sess-800", Some(owner), "claude-code", acct, 20)
+        .await
+        .expect("session metrics");
+    assert_eq!(sess.totals.total_turns, 9);
+
+    let by_seq: HashMap<u64, Option<&str>> = sess
+        .recent_turns
+        .iter()
+        .map(|t| (t.turn_end_seq, t.resume_cause.as_deref()))
+        .collect();
+    assert_eq!(by_seq.get(&1), Some(&None));
+    assert_eq!(by_seq.get(&2), Some(&None));
+    assert_eq!(by_seq.get(&3), Some(&Some("unknown_vendor_retention")));
+    assert_eq!(by_seq.get(&5), Some(&None));
+    assert_eq!(by_seq.get(&8), Some(&Some("hibernation_resume")));
+    assert_eq!(by_seq.get(&11), Some(&Some("native_resume")));
+    assert_eq!(by_seq.get(&13), Some(&Some("worker_epoch_change")));
+    assert_eq!(by_seq.get(&15), Some(&Some("context_renewal")));
+    assert_eq!(by_seq.get(&17), Some(&None));
+
+    let expected_causes = BTreeMap::from([
+        ("context_renewal".to_owned(), 1_u64),
+        ("hibernation_resume".to_owned(), 1_u64),
+        ("native_resume".to_owned(), 1_u64),
+        ("unknown_vendor_retention".to_owned(), 1_u64),
+        ("worker_epoch_change".to_owned(), 1_u64),
+    ]);
+    assert_eq!(sess.resume_causes, expected_causes);
+
+    let acct_metrics = store
+        .account_cache_metrics(
+            owner,
+            "claude-code",
+            acct,
+            now - 86_400_000,
+            now + 60_000,
+            "24h",
+        )
+        .await
+        .expect("account metrics");
+    assert_eq!(acct_metrics.resume_causes, expected_causes);
+}

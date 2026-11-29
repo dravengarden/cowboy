@@ -3,6 +3,13 @@ import type { MetricSegment } from "./InfoMetricVisuals";
 
 export type CacheMetricsWindow = "24h" | "7d" | "30d";
 
+export type ResumeCause =
+  | "context_renewal"
+  | "hibernation_resume"
+  | "native_resume"
+  | "worker_epoch_change"
+  | "unknown_vendor_retention";
+
 export interface CacheMetricsTotals {
   total_turns: number;
   eligible_turns: number;
@@ -58,6 +65,7 @@ export interface TurnCacheFact {
   reasoning_tokens: number | null;
   cached_input_share: number | null;
   accounting_source: string;
+  resume_cause?: ResumeCause | null;
 }
 
 export interface CacheCapabilitiesView {
@@ -107,6 +115,7 @@ export interface AccountCacheMetricsResponse {
   to_ms: number;
   totals: CacheMetricsTotals;
   by_model: ModelCacheMetrics[];
+  resume_causes?: Partial<Record<ResumeCause, number>>;
   coverage: CacheMetricsCoverage;
   capabilities: CacheCapabilitiesView;
 }
@@ -118,6 +127,7 @@ export interface SessionCacheMetricsResponse {
   totals: CacheMetricsTotals;
   by_model: ModelCacheMetrics[];
   recent_turns: TurnCacheFact[];
+  resume_causes?: Partial<Record<ResumeCause, number>>;
   coverage: CacheMetricsCoverage;
   capabilities: CacheCapabilitiesView;
   strategy: SessionCacheStrategyView;

@@ -6,11 +6,13 @@ use anyhow::{Context as _, Result};
 use serde_json::Value;
 use sqlx::Row as _;
 
+use std::collections::BTreeMap;
+
 use super::{
     AccountCacheMetrics, BackfillProgress, CacheMetricsCoverage, CacheMetricsTotals,
-    DEFAULT_RETENTION_DAYS, MAX_MODELS_IN_RESPONSE, MAX_RECENT_TURNS, MAX_SAFE_TOKENS,
-    MAX_VERSION_BYTES, ModelCacheMetrics, SessionCacheMetrics, TurnCacheFact,
-    classify_prompt_origin, extract_session_model, normalize_stop_reason,
+    DEFAULT_RETENTION_DAYS, MAX_AGENT_SESSION_ID_BYTES, MAX_MODELS_IN_RESPONSE, MAX_RECENT_TURNS, MAX_SAFE_TOKENS,
+    MAX_VERSION_BYTES, ModelCacheMetrics, ResumeCauseInput, SessionCacheMetrics, TurnCacheFact,
+    classify_prompt_origin, classify_resume_cause, extract_session_model, normalize_stop_reason,
     normalize_turn_usage_for_provider, sanitize_text,
 };
 use crate::agent_model::{Event, TurnUsage};
@@ -53,6 +55,7 @@ struct SessionSnapshot {
     provider_account_id: String,
     provider_version: String,
     provider_generation_digest: String,
+    agent_session_id: Option<String>,
     model: Option<String>,
 }
 
@@ -292,6 +295,8 @@ macro_rules! impl_turn_cache_backend {
         $update_expr:literal,
         $status_expr:literal,
         $delivery_expr:literal,
+        $lifecycle_status_expr:literal,
+        $lifecycle_detail_expr:literal,
         $bool_true:literal,
         $owner_eq_expr:literal,
         $min_fn:literal
@@ -388,6 +393,7 @@ macro_rules! impl_turn_cache_backend {
                     .and_then(|v| u64::try_from(v).ok()),
                 cached_input_share,
                 accounting_source: row.try_get("accounting_source")?,
+                resume_cause: row.try_get("resume_cause")?,
             })
         }
 
@@ -398,7 +404,7 @@ macro_rules! impl_turn_cache_backend {
             let snap_sql = concat!(
                 "SELECT ", $sess_created_expr, " AS session_created_at_ms, \
                         owner_user_id, provider, provider_account_id, provider_version, \
-                        provider_generation_digest, last_usage, config_preferences, config_options \
+                        provider_generation_digest, agent_session_id, last_usage, config_preferences, config_options \
                  FROM sessions WHERE id = $1"
             );
             let row = sqlx::query(snap_sql)
@@ -422,6 +428,12 @@ macro_rules! impl_turn_cache_backend {
                 provider_account_id: row.try_get("provider_account_id")?,
                 provider_version: sanitize_text(&raw_version, MAX_VERSION_BYTES),
                 provider_generation_digest: sanitize_text(&raw_digest, MAX_VERSION_BYTES),
+                agent_session_id: row
+                    .try_get::<Option<String>, _>("agent_session_id")
+                    .ok()
+                    .flatten()
+                    .map(|id| sanitize_text(&id, MAX_AGENT_SESSION_ID_BYTES))
+                    .filter(|id| !id.is_empty()),
                 model: extract_session_model(
                     last_usage.as_ref(),
                     config_preferences.as_ref(),
@@ -458,7 +470,8 @@ macro_rules! impl_turn_cache_backend {
                 .fetch_optional(&mut **tx)
                 .await?;
 
-            let mut window_start = prev.map_or(-1_i64, |(prev_seq, _)| prev_seq);
+            let mut prev_turn_seq = prev.map(|(prev_seq, _)| prev_seq);
+            let mut window_start = prev_turn_seq.unwrap_or(-1_i64);
             let mut prev_turn_end_ms = prev.map(|(_, prev_ms)| prev_ms);
 
             // Resolve the latest `context_cleared` boundary FIRST so pre-clear
@@ -476,6 +489,7 @@ macro_rules! impl_turn_cache_backend {
                 .fetch_one(&mut **tx)
                 .await?;
             if let Some(cs) = cleared_seq {
+                prev_turn_seq = None;
                 prev_turn_end_ms = None;
                 window_start = cs;
             }
@@ -527,19 +541,72 @@ macro_rules! impl_turn_cache_backend {
                 None => ("unknown".to_owned(), None),
             };
 
+            let lifecycle_sql = concat!(
+                "SELECT \
+                   CAST(COALESCE(MAX(CASE WHEN ", $lifecycle_status_expr, " = 'exited' \
+                                     AND ", $lifecycle_detail_expr, " = 'hibernated' THEN 1 ELSE 0 END), 0) AS BIGINT), \
+                   CAST(COALESCE(MAX(CASE WHEN ", $lifecycle_status_expr, " IN ('starting', 'exited', 'crashed', 'interrupted') THEN 1 ELSE 0 END), 0) AS BIGINT) \
+                 FROM events \
+                 WHERE session_id = $1 AND seq > $2 AND seq < $3 \
+                   AND ", $kind_expr, " = 'lifecycle'"
+            );
+            let (hibernated_i, restarted_i): (i64, i64) = sqlx::query_as(lifecycle_sql)
+                .bind(session_id)
+                .bind(window_start)
+                .bind(seq)
+                .fetch_one(&mut **tx)
+                .await?;
+            let hibernated_between = hibernated_i != 0;
+            let worker_restarted_between = restarted_i != 0;
+
+            let prev_fact: Option<(Option<String>, String, bool)> = match prev_turn_seq {
+                Some(prev_seq) => {
+                    sqlx::query_as(
+                        "SELECT agent_session_id, provider_generation_digest, usage_observed \
+                         FROM turn_cache_facts \
+                         WHERE session_id = $1 AND session_created_at_ms = $2 AND turn_end_seq = $3",
+                    )
+                    .bind(session_id)
+                    .bind(session.session_created_at_ms)
+                    .bind(prev_seq)
+                    .fetch_optional(&mut **tx)
+                    .await?
+                }
+                None => None,
+            };
+
             let normalized = normalize_turn_usage_for_provider(&session.provider, usage);
             let usage_observed = normalized.is_some();
             let stop_reason_norm = normalize_stop_reason(stop_reason);
-            let (provider_version, provider_generation_digest, model) = match mode {
+            let (provider_version, provider_generation_digest, agent_session_id, model) = match mode {
                 ProjectionMode::Live => (
                     session.provider_version.as_str(),
                     session.provider_generation_digest.as_str(),
+                    session.agent_session_id.as_deref(),
                     session.model.as_deref(),
                 ),
-                // Backfill cannot prove what generation or model ran on a past
-                // turn after reloads/switches; leave historical attribution unknown.
-                ProjectionMode::BackfillMissing => ("", "", None),
+                // Backfill cannot prove what generation, native thread, or model
+                // ran on a past turn after reloads/switches; leave unknown.
+                ProjectionMode::BackfillMissing => ("", "", None, None),
             };
+            let resume_cause = classify_resume_cause(&ResumeCauseInput {
+                has_prior_turn: prev_turn_end_ms.is_some(),
+                renewed,
+                compacted,
+                hibernated_between,
+                worker_restarted_between,
+                live_correlation: matches!(mode, ProjectionMode::Live),
+                prev_agent_session_id: prev_fact
+                    .as_ref()
+                    .and_then(|(id, _, _)| id.as_deref()),
+                curr_agent_session_id: agent_session_id,
+                prev_generation_digest: prev_fact.as_ref().map(|(_, digest, _)| digest.as_str()),
+                curr_generation_digest: (!provider_generation_digest.is_empty())
+                    .then_some(provider_generation_digest),
+                prev_usage_observed: prev_fact.as_ref().is_some_and(|(_, _, obs)| *obs),
+                usage: normalized,
+            })
+            .map(|cause| cause.as_str());
 
             let upsert_sql = match mode {
                 ProjectionMode::Live => {
@@ -550,10 +617,10 @@ macro_rules! impl_turn_cache_backend {
                         prev_turn_end_ms, idle_gap_ms, renewed, compacted, usage_observed, \
                         total_tokens, inclusive_input_tokens, cached_read_tokens, \
                         cache_write_tokens, other_uncached_input_tokens, output_tokens, \
-                        reasoning_tokens, accounting_source \
+                        reasoning_tokens, accounting_source, agent_session_id, resume_cause \
                      ) VALUES ( \
                         $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, \
-                        $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, 'turn_end' \
+                        $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, 'turn_end', $25, $26 \
                      ) ON CONFLICT (session_id, session_created_at_ms, turn_end_seq) DO UPDATE SET \
                         occurred_at_ms = EXCLUDED.occurred_at_ms, \
                         owner_user_id = EXCLUDED.owner_user_id, \
@@ -575,7 +642,9 @@ macro_rules! impl_turn_cache_backend {
                         cache_write_tokens = EXCLUDED.cache_write_tokens, \
                         other_uncached_input_tokens = EXCLUDED.other_uncached_input_tokens, \
                         output_tokens = EXCLUDED.output_tokens, \
-                        reasoning_tokens = EXCLUDED.reasoning_tokens"
+                        reasoning_tokens = EXCLUDED.reasoning_tokens, \
+                        agent_session_id = COALESCE(EXCLUDED.agent_session_id, turn_cache_facts.agent_session_id), \
+                        resume_cause = EXCLUDED.resume_cause"
                 }
                 ProjectionMode::BackfillMissing => {
                     "INSERT INTO turn_cache_facts ( \
@@ -585,10 +654,10 @@ macro_rules! impl_turn_cache_backend {
                         prev_turn_end_ms, idle_gap_ms, renewed, compacted, usage_observed, \
                         total_tokens, inclusive_input_tokens, cached_read_tokens, \
                         cache_write_tokens, other_uncached_input_tokens, output_tokens, \
-                        reasoning_tokens, accounting_source \
+                        reasoning_tokens, accounting_source, agent_session_id, resume_cause \
                      ) VALUES ( \
                         $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, \
-                        $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, 'turn_end' \
+                        $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, 'turn_end', $25, $26 \
                      ) ON CONFLICT (session_id, session_created_at_ms, turn_end_seq) DO NOTHING"
                 }
             };
@@ -618,6 +687,8 @@ macro_rules! impl_turn_cache_backend {
                 .bind(normalized.and_then(|n| n.other_uncached_input_tokens))
                 .bind(normalized.map(|n| n.output_tokens))
                 .bind(normalized.and_then(|n| n.reasoning_tokens))
+                .bind(agent_session_id)
+                .bind(resume_cause)
                 .execute(&mut **tx)
                 .await
                 .with_context(|| format!("UPSERT turn_cache_facts {session_id}/{seq}"))?;
@@ -991,6 +1062,22 @@ macro_rules! impl_turn_cache_backend {
                     });
                 }
 
+                let cause_rows: Vec<(String, i64)> = sqlx::query_as(
+                    "SELECT resume_cause, CAST(COUNT(*) AS BIGINT)                      FROM turn_cache_facts                      WHERE owner_user_id = $1                        AND provider = $2                        AND provider_account_id = $3                        AND occurred_at_ms >= $4                        AND occurred_at_ms <= $5                        AND resume_cause IS NOT NULL                      GROUP BY resume_cause",
+                )
+                .bind(owner_user_id)
+                .bind(provider)
+                .bind(provider_account_id)
+                .bind(from_ms)
+                .bind(to_ms)
+                .fetch_all(&mut *tx)
+                .await
+                .context("aggregate account turn_cache_facts resume_causes")?;
+                let resume_causes: BTreeMap<String, u64> = cause_rows
+                    .into_iter()
+                    .map(|(cause, count)| (cause, to_u64(count)))
+                    .collect();
+
                 let backfill = $backfill_state_fn(&mut *tx).await?;
                 let _ = tx.rollback().await;
                 let totals = agg_to_totals(&agg);
@@ -1003,6 +1090,7 @@ macro_rules! impl_turn_cache_backend {
                     to_ms,
                     totals,
                     by_model,
+                    resume_causes,
                     coverage,
                 })
             }
@@ -1085,7 +1173,7 @@ macro_rules! impl_turn_cache_backend {
                             idle_gap_ms, renewed, compacted, usage_observed, \
                             inclusive_input_tokens, cached_read_tokens, cache_write_tokens, \
                             other_uncached_input_tokens, output_tokens, reasoning_tokens, \
-                            accounting_source \
+                            accounting_source, resume_cause \
                      FROM turn_cache_facts \
                      WHERE session_id = $1 \
                        AND provider = $2 \
@@ -1110,6 +1198,23 @@ macro_rules! impl_turn_cache_backend {
                     recent_turns.push($decode_turn_fn(row)?);
                 }
 
+                let cause_sql = concat!(
+                    "SELECT resume_cause, CAST(COUNT(*) AS BIGINT)                      FROM turn_cache_facts                      WHERE session_id = $1                        AND provider = $2                        AND provider_account_id = $3                        AND ", $owner_eq_expr, "                        AND ($5 IS NULL OR session_created_at_ms = $5)                        AND resume_cause IS NOT NULL                      GROUP BY resume_cause"
+                );
+                let cause_rows: Vec<(String, i64)> = sqlx::query_as(cause_sql)
+                    .bind(session_id)
+                    .bind(provider)
+                    .bind(provider_account_id)
+                    .bind(owner_user_id)
+                    .bind(live_incarnation)
+                    .fetch_all(&mut *tx)
+                    .await
+                    .context("aggregate session turn_cache_facts resume_causes")?;
+                let resume_causes: BTreeMap<String, u64> = cause_rows
+                    .into_iter()
+                    .map(|(cause, count)| (cause, to_u64(count)))
+                    .collect();
+
                 let backfill = $backfill_state_fn(&mut *tx).await?;
                 let _ = tx.rollback().await;
                 let totals = agg_to_totals(&agg);
@@ -1121,6 +1226,7 @@ macro_rules! impl_turn_cache_backend {
                     totals,
                     by_model,
                     recent_turns,
+                    resume_causes,
                     coverage,
                 })
             }
@@ -1150,6 +1256,8 @@ impl_turn_cache_backend!(
     "(payload #>> '{update,sessionUpdate}')",
     "(payload #>> '{update,status}')",
     "(payload #>> '{update,_meta,cowboyDelivery}')",
+    "(payload ->> 'status')",
+    "(payload ->> 'detail')",
     "TRUE",
     "owner_user_id IS NOT DISTINCT FROM $4",
     "LEAST"
@@ -1177,6 +1285,8 @@ impl_turn_cache_backend!(
     "json_extract(payload, '$.update.sessionUpdate')",
     "json_extract(payload, '$.update.status')",
     "json_extract(payload, '$.update._meta.cowboyDelivery')",
+    "json_extract(payload, '$.status')",
+    "json_extract(payload, '$.detail')",
     "1",
     "owner_user_id IS $4",
     "min"

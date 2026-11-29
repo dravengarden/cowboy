@@ -15,6 +15,10 @@ const PUBLISHED_POSTGRES_MIGRATIONS: &[(&str, &str)] = &[
         "7e08b50b3c44e7daab9ba98a5f5b3dc6adfa29c332e59811f2eca4c03f62fb28",
     ),
     (
+        "0099_turn_cache_resume_attribution.sql",
+        "ac07178d5f5ccb00d0d3a659245bf7cf0b8e10305c7502300b5a2556771f25a7",
+    ),
+    (
         "0085_provider_account_controls.sql",
         "58e089b713ba517ecf6f0bc8e6548b82f1f2c581cdfb8fd870205c74f1358566",
     ),
@@ -275,6 +279,10 @@ const PUBLISHED_SQLITE_MIGRATIONS: &[(&str, &str)] = &[
     (
         "0073_native_conversation_purges.sql",
         "0f103498c7a9163edc39969f98de138d6f2f32b38cac8b12d6e296ebea8282c9",
+    ),
+    (
+        "0074_turn_cache_resume_attribution.sql",
+        "39b7c0957042f723a276b1ff9d90ec5c4dd03cbe8242a182bcc89bebe1ab39d9",
     ),
     (
         "0059_provider_account_controls.sql",

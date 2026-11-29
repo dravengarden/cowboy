@@ -17,6 +17,8 @@ mod queries;
 #[cfg(test)]
 mod tests;
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -34,8 +36,128 @@ pub(super) const MAX_SAFE_TOKENS: u64 = 9_007_199_254_740_991;
 const MAX_MODEL_BYTES: usize = 120;
 const MAX_PROMPT_ORIGIN_BYTES: usize = 32;
 const MAX_VERSION_BYTES: usize = 128;
+const MAX_AGENT_SESSION_ID_BYTES: usize = 256;
 const MAX_MODELS_IN_RESPONSE: i64 = 16;
 const MAX_RECENT_TURNS: usize = 100;
+
+/// Closed vocabulary classifying why a turn's prompt cache may have reset or
+/// resumed across a lifecycle boundary, strictly derived from durable Cowboy
+/// lifecycle receipts and native session ID correlation rather than guessing
+/// from token counters alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResumeCause {
+    /// Cowboy explicitly rolled over context (`context_rolled_over`).
+    ContextRenewal,
+    /// Durable `Lifecycle { Exited, detail: "hibernated" }` receipt between turns.
+    HibernationResume,
+    /// Non-hibernation native thread resume/switch correlated via `agent_session_id`.
+    NativeResume,
+    /// Worker generation/epoch rolled or exited without hibernation or proved same-thread resume.
+    WorkerEpochChange,
+    /// Continuous warm worker saw a zero-cached-read miss on substantial input
+    /// with no Cowboy lifecycle, generation, or native-thread boundary.
+    UnknownVendorRetention,
+}
+
+impl ResumeCause {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ContextRenewal => "context_renewal",
+            Self::HibernationResume => "hibernation_resume",
+            Self::NativeResume => "native_resume",
+            Self::WorkerEpochChange => "worker_epoch_change",
+            Self::UnknownVendorRetention => "unknown_vendor_retention",
+        }
+    }
+}
+
+/// Inputs for classifying a turn's cache-resume cause strictly from durable
+/// receipts and native thread correlation.
+#[derive(Debug, Clone, Copy)]
+pub struct ResumeCauseInput<'a> {
+    pub has_prior_turn: bool,
+    pub renewed: bool,
+    pub compacted: bool,
+    pub hibernated_between: bool,
+    pub worker_restarted_between: bool,
+    pub live_correlation: bool,
+    pub prev_agent_session_id: Option<&'a str>,
+    pub curr_agent_session_id: Option<&'a str>,
+    pub prev_generation_digest: Option<&'a str>,
+    pub curr_generation_digest: Option<&'a str>,
+    pub prev_usage_observed: bool,
+    pub usage: Option<NormalizedTurnCacheUsage>,
+}
+
+/// Minimum inclusive input tokens before a zero-cached-read turn on an
+/// unbroken warm worker is classified as `unknown_vendor_retention`.
+const VENDOR_RETENTION_MIN_INPUT_TOKENS: i64 = 1024;
+
+/// Classify a turn's cache-resume cause without mislabeling vendor-side misses
+/// as Cowboy cold resumes or vice versa.
+#[must_use]
+pub fn classify_resume_cause(input: &ResumeCauseInput<'_>) -> Option<ResumeCause> {
+    if !input.has_prior_turn {
+        return None;
+    }
+    if input.renewed {
+        return Some(ResumeCause::ContextRenewal);
+    }
+    if input.hibernated_between {
+        return Some(ResumeCause::HibernationResume);
+    }
+    if !input.live_correlation {
+        // Historical backfill cannot observe the past turn's generation digest
+        // or native conversation ID; avoid fabricating epoch/thread/vendor
+        // attribution beyond durable event receipts above.
+        return None;
+    }
+    let generation_changed = matches!(
+        (
+            input.prev_generation_digest.filter(|s| !s.is_empty()),
+            input.curr_generation_digest.filter(|s| !s.is_empty()),
+        ),
+        (Some(prev), Some(curr)) if prev != curr
+    );
+    let same_native_thread = matches!(
+        (
+            input.prev_agent_session_id.filter(|s| !s.is_empty()),
+            input.curr_agent_session_id.filter(|s| !s.is_empty()),
+        ),
+        (Some(prev), Some(curr)) if prev == curr
+    );
+    let native_thread_changed = matches!(
+        (
+            input.prev_agent_session_id.filter(|s| !s.is_empty()),
+            input.curr_agent_session_id.filter(|s| !s.is_empty()),
+        ),
+        (Some(prev), Some(curr)) if prev != curr
+    );
+    if generation_changed {
+        return Some(ResumeCause::WorkerEpochChange);
+    }
+    if input.worker_restarted_between {
+        return if same_native_thread {
+            Some(ResumeCause::NativeResume)
+        } else {
+            Some(ResumeCause::WorkerEpochChange)
+        };
+    }
+    if native_thread_changed {
+        return Some(ResumeCause::NativeResume);
+    }
+    if !input.compacted
+        && input.prev_usage_observed
+        && let Some(usage) = input.usage
+        && usage.inclusive_input_tokens >= VENDOR_RETENTION_MIN_INPUT_TOKENS
+        && usage.cached_read_tokens == Some(0)
+    {
+        return Some(ResumeCause::UnknownVendorRetention);
+    }
+    None
+}
 
 /// Disjoint token breakdown for one turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -445,6 +567,8 @@ pub struct TurnCacheFact {
     pub reasoning_tokens: Option<u64>,
     pub cached_input_share: Option<f64>,
     pub accounting_source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_cause: Option<String>,
 }
 
 /// Account-scoped cache efficiency read model.
@@ -457,6 +581,8 @@ pub struct AccountCacheMetrics {
     pub to_ms: i64,
     pub totals: CacheMetricsTotals,
     pub by_model: Vec<ModelCacheMetrics>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub resume_causes: BTreeMap<String, u64>,
     pub coverage: CacheMetricsCoverage,
 }
 
@@ -469,6 +595,8 @@ pub struct SessionCacheMetrics {
     pub totals: CacheMetricsTotals,
     pub by_model: Vec<ModelCacheMetrics>,
     pub recent_turns: Vec<TurnCacheFact>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub resume_causes: BTreeMap<String, u64>,
     pub coverage: CacheMetricsCoverage,
 }
 
