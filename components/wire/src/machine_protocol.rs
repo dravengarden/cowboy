@@ -31,7 +31,9 @@ pub mod telemetry_recovery;
 pub mod telemetry_recovery_audit;
 
 mod challenge_proof;
+mod convergence;
 pub use challenge_proof::{challenge_proof_v1, challenge_proof_v2, challenge_proof_v3};
+pub use convergence::{ComponentConvergence, ComponentConvergenceState, PluginLifecycleOwner};
 
 /// An owner-confirmed or owner-scheduled reset of a named native account's
 /// banked usage limit (`ConsumeNativeReset`), sent only by that account's
@@ -537,47 +539,6 @@ pub struct MachineSummary {
     /// from a Service-side document; its clients offer no lifecycle action.
     #[serde(default)]
     pub plugin_lifecycle: PluginLifecycleOwner,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PluginLifecycleOwner {
-    /// Installed and removed per Machine by whoever operates it.
-    #[default]
-    Manual,
-    /// Declared Service-side and converged onto the Machine.
-    Managed,
-}
-
-/// One automatic component's distance from the Controller's desired state.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ComponentConvergence {
-    pub id: ComponentId,
-    pub state: ComponentConvergenceState,
-    #[serde(default)]
-    pub attempts: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub next_attempt_at_ms: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub detail: Option<String>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ComponentConvergenceState {
-    /// Eligible now; the Controller dispatches it on this pass.
-    Pending,
-    /// A live session still leases the installed generation.
-    Draining,
-    /// A previous attempt failed; waiting out its backoff.
-    Retrying,
-    /// The Machine acknowledged the Reconcile; waiting for the inventory that
-    /// proves the exact digest is active.
-    Verifying,
-    /// Repeated failure against this exact digest. Needs a person.
-    Blocked,
-    /// Automatic convergence is stopped Service-wide.
-    Frozen,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2088,16 +2049,17 @@ mod tests {
         const { assert!(NATIVE_CONVERSATION_PURGE_PROTOCOL_VERSION <= MACHINE_PROTOCOL_VERSION) };
         let event = MachineEvent::NativeConversationPurged {
             request_id: "req-purge-1".into(),
-            observation: Some(crate::provider_account::NativeConversationPurgeObservation {
-                request: purge,
-                outcome: crate::provider_account::NativeConversationPurgeOutcome::Purged,
-                detail: None,
-            }),
+            observation: Some(
+                crate::provider_account::NativeConversationPurgeObservation {
+                    request: purge,
+                    outcome: crate::provider_account::NativeConversationPurgeOutcome::Purged,
+                    detail: None,
+                },
+            ),
             detail: None,
         };
         let decoded: MachineEvent =
             serde_json::from_slice(&serde_json::to_vec(&event).unwrap()).unwrap();
         assert_eq!(decoded, event);
     }
-
 }

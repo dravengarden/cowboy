@@ -56,6 +56,26 @@ impl WrapUpHintSlot {
 /// diagnostics-only `cowboy.dev/attemptNonce` (stripped before vendor) without
 /// enabling Antigravity wrap-up steering.
 #[must_use]
+pub(crate) fn initialize_capabilities_and_diagnostics(
+    provider_id: &str,
+    initialize_meta: Option<&Map<String, Value>>,
+    managed_read_only: bool,
+    raw_wrap_up_launch_eligible: bool,
+) -> (serde_json::Value, (bool, bool)) {
+    let (cap_update, raw_wrap_up_eligible) = initialize_capabilities_update(
+        provider_id,
+        initialize_meta,
+        managed_read_only,
+        raw_wrap_up_launch_eligible,
+    );
+    let diagnostics_nonce_eligible = raw_wrap_up_eligible
+        || initialize_diagnostics_nonce_eligible(initialize_meta, managed_read_only);
+    (
+        cap_update,
+        (raw_wrap_up_eligible, diagnostics_nonce_eligible),
+    )
+}
+
 pub fn initialize_diagnostics_nonce_eligible(
     initialize_meta: Option<&Map<String, Value>>,
     managed_read_only: bool,
@@ -535,5 +555,4 @@ mod tests {
             (None, None)
         );
     }
-
 }

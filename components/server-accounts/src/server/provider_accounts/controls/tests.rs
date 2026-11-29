@@ -897,8 +897,12 @@ async fn phase3b_named_claude_account_supports_kill_switch_without_service_admis
     claude_default.provider = "claude-code".into();
     claude_default.machine_id = "ovh".into();
     claude_default.owner_user_id = Some("owner".into());
-    fake.sessions.lock().insert("s-claude-named".into(), (claude_named.clone(), false));
-    fake.sessions.lock().insert("s-claude-default".into(), (claude_default.clone(), false));
+    fake.sessions
+        .lock()
+        .insert("s-claude-named".into(), (claude_named.clone(), false));
+    fake.sessions
+        .lock()
+        .insert("s-claude-default".into(), (claude_default.clone(), false));
 
     // Named Claude appears in read_value with requires_admission=false, supports_logout=false, admitted=true
     // even though it is NOT in accounts.antigravity_admitted.
@@ -933,7 +937,10 @@ async fn phase3b_named_claude_account_supports_kill_switch_without_service_admis
         )
         .await
         .unwrap();
-    let err = controls.before_dispatch("s-claude-named").await.unwrap_err();
+    let err = controls
+        .before_dispatch("s-claude-named")
+        .await
+        .unwrap_err();
     assert!(
         err.contains("this account is blocked by its owner") && !err.contains("Antigravity"),
         "unexpected blocked wait: {err}"

@@ -76,6 +76,7 @@ impl ResumeCause {
 /// Inputs for classifying a turn's cache-resume cause strictly from durable
 /// receipts and native thread correlation.
 #[derive(Debug, Clone, Copy)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct ResumeCauseInput<'a> {
     pub has_prior_turn: bool,
     pub renewed: bool,

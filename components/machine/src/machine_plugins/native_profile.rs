@@ -857,27 +857,27 @@ fn open_owned_dir_opt(
         Ok(fd) => fd,
         Err(rustix::io::Errno::NOENT) => return Ok(None),
         Err(error) => {
-            return Err(anyhow::Error::new(error))
-                .with_context(|| format!("opening confined directory {path:?}"));
+            return Err(anyhow::Error::new(error)).with_context(|| {
+                format!("opening confined directory {}", Path::new(path).display())
+            });
         }
     };
-    let meta = fstat(&fd).with_context(|| format!("fstat confined directory {path:?}"))?;
+    let meta = fstat(&fd)
+        .with_context(|| format!("fstat confined directory {}", Path::new(path).display()))?;
     ensure!(
         FileType::from_raw_mode(meta.st_mode) == FileType::Directory,
-        "confined path {path:?} is not a directory"
+        "confined path {} is not a directory",
+        Path::new(path).display()
     );
     ensure!(
         meta.st_uid == owner_uid,
-        "confined directory {path:?} is not owned by this user"
+        "confined directory {} is not owned by this user",
+        Path::new(path).display()
     );
     Ok(Some(fd))
 }
 
-fn unlink_owned_regular_file(
-    dir: &rustix::fd::OwnedFd,
-    name: &str,
-    owner_uid: u32,
-) -> Result<()> {
+fn unlink_owned_regular_file(dir: &rustix::fd::OwnedFd, name: &str, owner_uid: u32) -> Result<()> {
     use rustix::fs::{AtFlags, FileType, statat, unlinkat};
     let meta = match statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
         Ok(meta) => meta,
@@ -903,7 +903,7 @@ fn unlink_owned_regular_file(
 }
 
 fn remove_confined_dir_tree(
-    dir_fd: rustix::fd::OwnedFd,
+    dir_fd: &rustix::fd::OwnedFd,
     owner_uid: u32,
     depth: usize,
 ) -> Result<()> {
@@ -913,7 +913,7 @@ fn remove_confined_dir_tree(
         "confined directory tree exceeded maximum depth"
     );
     let mut entries = Vec::new();
-    let dir_reader = Dir::read_from(&dir_fd).context("reading confined directory")?;
+    let dir_reader = Dir::read_from(dir_fd).context("reading confined directory")?;
     for entry in dir_reader {
         let entry = entry.context("iterating confined directory")?;
         let name = entry.file_name().to_bytes();
@@ -923,7 +923,7 @@ fn remove_confined_dir_tree(
         entries.push(std::ffi::CString::new(name).context("invalid confined entry name")?);
     }
     for name in entries {
-        let meta = match statat(&dir_fd, name.as_c_str(), AtFlags::SYMLINK_NOFOLLOW) {
+        let meta = match statat(dir_fd, name.as_c_str(), AtFlags::SYMLINK_NOFOLLOW) {
             Ok(meta) => meta,
             Err(rustix::io::Errno::NOENT) => continue,
             Err(error) => {
@@ -938,10 +938,10 @@ fn remove_confined_dir_tree(
         );
         if kind == FileType::Directory {
             let os_name = std::os::unix::ffi::OsStrExt::from_bytes(name.as_bytes());
-            if let Some(child_fd) = open_owned_dir_opt(Some(&dir_fd), os_name, owner_uid)? {
-                remove_confined_dir_tree(child_fd, owner_uid, depth + 1)?;
+            if let Some(child_fd) = open_owned_dir_opt(Some(dir_fd), os_name, owner_uid)? {
+                remove_confined_dir_tree(&child_fd, owner_uid, depth + 1)?;
             }
-            match unlinkat(&dir_fd, name.as_c_str(), AtFlags::REMOVEDIR) {
+            match unlinkat(dir_fd, name.as_c_str(), AtFlags::REMOVEDIR) {
                 Ok(()) | Err(rustix::io::Errno::NOENT) => {}
                 Err(error) => {
                     return Err(anyhow::Error::new(error))
@@ -950,7 +950,7 @@ fn remove_confined_dir_tree(
             }
         } else {
             // Unlink regular files, symlinks, etc. directly without traversing.
-            match unlinkat(&dir_fd, name.as_c_str(), AtFlags::empty()) {
+            match unlinkat(dir_fd, name.as_c_str(), AtFlags::empty()) {
                 Ok(()) | Err(rustix::io::Errno::NOENT) => {}
                 Err(error) => {
                     return Err(anyhow::Error::new(error))
@@ -970,7 +970,8 @@ fn purge_antigravity_conversation_under(native_root: &Path, native_session_id: &
     };
     let mut cursor = root_fd;
     for segment in ["home", ".gemini", "antigravity-cli"] {
-        let Some(next) = open_owned_dir_opt(Some(&cursor), std::ffi::OsStr::new(segment), owner_uid)?
+        let Some(next) =
+            open_owned_dir_opt(Some(&cursor), std::ffi::OsStr::new(segment), owner_uid)?
         else {
             return Ok(());
         };
@@ -994,7 +995,9 @@ fn purge_antigravity_conversation_under(native_root: &Path, native_session_id: &
         for file in &unit_files {
             match statat(&conv_fd, file.as_str(), AtFlags::SYMLINK_NOFOLLOW) {
                 Err(rustix::io::Errno::NOENT) => {}
-                Ok(_) => anyhow::bail!("conversation SQLite unit file {file} still exists after unlink"),
+                Ok(_) => {
+                    anyhow::bail!("conversation SQLite unit file {file} still exists after unlink")
+                }
                 Err(error) => {
                     return Err(anyhow::Error::new(error))
                         .with_context(|| format!("verifying removal of {file}"));
@@ -1013,14 +1016,15 @@ fn purge_antigravity_conversation_under(native_root: &Path, native_session_id: &
     }
 
     // 3. Brain directory (`brain/<uuid>`), confined recursive removal.
-    if let Some(brain_fd) = open_owned_dir_opt(Some(&cursor), std::ffi::OsStr::new("brain"), owner_uid)?
+    if let Some(brain_fd) =
+        open_owned_dir_opt(Some(&cursor), std::ffi::OsStr::new("brain"), owner_uid)?
         && let Some(target_fd) = open_owned_dir_opt(
             Some(&brain_fd),
             std::ffi::OsStr::new(native_session_id),
             owner_uid,
         )?
     {
-        remove_confined_dir_tree(target_fd, owner_uid, 0)?;
+        remove_confined_dir_tree(&target_fd, owner_uid, 0)?;
         match unlinkat(&brain_fd, native_session_id, AtFlags::REMOVEDIR) {
             Ok(()) | Err(rustix::io::Errno::NOENT) => {}
             Err(error) => {
@@ -2345,6 +2349,7 @@ pub(in crate::machine_plugins) mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn non_sandbox_antigravity_keeps_persistent_home_across_logout_and_cleans_conversations() {
         let temp = tempfile::tempdir().unwrap();
         let store = MachinePluginStore::new(
@@ -2385,12 +2390,20 @@ pub(in crate::machine_plugins) mod tests {
         fs::write(base.join("installation_id"), b"keep-me").unwrap();
 
         // Invalid non-UUID ids are refused safely.
-        assert!(scoped.purge_antigravity_conversation_confined("../installation_id").is_err());
+        assert!(
+            scoped
+                .purge_antigravity_conversation_confined("../installation_id")
+                .is_err()
+        );
         assert!(base.join("installation_id").exists());
 
         // Valid UUID deletes only that conversation's artifacts (including nested brain subdirs).
         fs::create_dir_all(base.join("brain").join(&conv_id).join("sub")).unwrap();
-        fs::write(base.join("brain").join(&conv_id).join("sub").join("a.txt"), b"a").unwrap();
+        fs::write(
+            base.join("brain").join(&conv_id).join("sub").join("a.txt"),
+            b"a",
+        )
+        .unwrap();
         fs::write(
             base.join("conversations").join(format!("{conv_id}.db-shm")),
             b"shm",
@@ -2409,13 +2422,25 @@ pub(in crate::machine_plugins) mod tests {
         let victim = outside.path().join("victim.txt");
         fs::write(&victim, b"keep").unwrap();
         let sym_id = uuid::Uuid::new_v4().to_string();
-        std::os::unix::fs::symlink(&victim, base.join("conversations").join(format!("{sym_id}.db"))).unwrap();
-        assert!(scoped.purge_antigravity_conversation_confined(&sym_id).is_err());
+        std::os::unix::fs::symlink(
+            &victim,
+            base.join("conversations").join(format!("{sym_id}.db")),
+        )
+        .unwrap();
+        assert!(
+            scoped
+                .purge_antigravity_conversation_confined(&sym_id)
+                .is_err()
+        );
         assert!(victim.exists());
         fs::remove_file(base.join("conversations").join(format!("{sym_id}.db"))).unwrap();
 
         std::os::unix::fs::symlink(outside.path(), base.join("brain").join(&sym_id)).unwrap();
-        assert!(scoped.purge_antigravity_conversation_confined(&sym_id).is_err());
+        assert!(
+            scoped
+                .purge_antigravity_conversation_confined(&sym_id)
+                .is_err()
+        );
         assert!(victim.exists());
         fs::remove_file(base.join("brain").join(&sym_id)).unwrap();
         assert!(

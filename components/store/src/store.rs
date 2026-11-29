@@ -66,8 +66,8 @@ pub use session_metadata::{
     UnsupportedSettingKeyError, is_foreign_key_violation_error, is_retryable_native_store_error,
     is_terminal_store_write_error, is_transient_store_error,
 };
-pub mod session_widgets;
 pub mod native_conversation_purges;
+pub mod session_widgets;
 pub mod subagent_events;
 mod workspace_documents;
 pub use core_security::HandoffPoint;

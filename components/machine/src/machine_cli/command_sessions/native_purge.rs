@@ -64,7 +64,9 @@ async fn execute(
         return refused("native_conversation_id must be a canonical UUID".into());
     };
     if parsed.hyphenated().to_string() != purge.native_conversation_id {
-        return refused("native_conversation_id must be canonical lowercase hyphenated UUID".into());
+        return refused(
+            "native_conversation_id must be canonical lowercase hyphenated UUID".into(),
+        );
     }
 
     let _account_gate = providers.lock_account_fence_gate(&purge.account_id).await;

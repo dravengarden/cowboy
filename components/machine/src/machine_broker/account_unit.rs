@@ -409,7 +409,10 @@ impl Broker {
         let _guard = gate.lock().await;
         if self.launching.lock().contains(source_session_id)
             || self.workers.lock().contains_key(source_session_id)
-            || self.direct_worker_pids.lock().contains_key(source_session_id)
+            || self
+                .direct_worker_pids
+                .lock()
+                .contains_key(source_session_id)
             || self.direct_worker_trees.lock().contains(source_session_id)
             || self.sessions.lock().contains_key(source_session_id)
             || self.awaiting_reconnect.lock().contains(source_session_id)
@@ -1382,5 +1385,4 @@ mod account_fence_tests {
                 .unwrap()
         );
     }
-
 }

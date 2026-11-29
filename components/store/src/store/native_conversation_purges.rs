@@ -139,7 +139,9 @@ pub(in crate::store) async fn enqueue_for_deleted_session_sqlite(
             .bind(session_id)
             .fetch_all(&mut **tx)
             .await
-            .with_context(|| format!("read SQLite subagent_events for native purge {session_id}"))?;
+            .with_context(|| {
+                format!("read SQLite subagent_events for native purge {session_id}")
+            })?;
     let anchors: Vec<String> = sqlx::query_scalar(
         "SELECT DISTINCT anchor_key FROM transcript_anchors \
          WHERE session_id = ?1 AND anchor_key LIKE 'subagent:%'",
@@ -329,6 +331,7 @@ impl Store {
     /// Re-verify in the durable store whether any surviving (active, hibernated,
     /// trashed, or pending-fork) session or active managed call still references
     /// `native_conversation_id` on `(machine_id, provider_id, account_id)`.
+    #[allow(clippy::too_many_lines)]
     pub async fn check_native_conversation_references(
         &self,
         machine_id: &str,
@@ -630,6 +633,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines)]
     async fn delete_session_enqueues_parent_and_subagents_and_respects_live_references() {
         let (_dir, store) = test_sqlite_store().await;
         let account: ProviderAccountId = uuid::Uuid::new_v4().to_string().try_into().unwrap();
@@ -697,7 +701,11 @@ mod tests {
             .collect();
         assert_eq!(
             ids,
-            BTreeSet::from([parent_uuid.as_str(), child_uuid.as_str(), shared_uuid.as_str()])
+            BTreeSet::from([
+                parent_uuid.as_str(),
+                child_uuid.as_str(),
+                shared_uuid.as_str()
+            ])
         );
 
         // Parent & subagent are unreferenced; fork-referenced UUID is retained!

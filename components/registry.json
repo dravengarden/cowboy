@@ -47206,7 +47206,7 @@
           "sources": [
             "components/plugin-sdk"
           ],
-          "digest": "sha256:63b178f9d997493095be55aa39adc55d6e713fde61be0ff03fe7958023fe2b28",
+          "digest": "sha256:2ae5ebce5adab429659fb4f2592cb15c869a1d3b7e9adbf9438f6e60363b6eeb",
           "package": {
             "kind": "cargo",
             "name": "cowboy-plugin-sdk",

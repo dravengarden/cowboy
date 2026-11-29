@@ -175,11 +175,20 @@ async fn process_record(
         source_session_id: record.source_session_id.clone(),
         native_conversation_id: record.native_conversation_id.clone(),
     };
-    match state
+    let outcome = state
         .machine_control
         .purge_native_conversation(&record.machine_id, &request)
-        .await
-    {
+        .await;
+    apply_purge_result(store, record, outcome, now).await;
+}
+
+async fn apply_purge_result(
+    store: &crate::store::Store,
+    record: &NativeConversationPurgeRecord,
+    result: Result<crate::provider_account::NativeConversationPurgeObservation, String>,
+    now: i64,
+) {
+    match result {
         Ok(observation) => match observation.outcome {
             NativeConversationPurgeOutcome::Purged => {
                 tracing::info!(

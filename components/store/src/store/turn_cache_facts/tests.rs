@@ -1069,8 +1069,8 @@ async fn startup_reconcile_repairs_rollback_inserted_unmetered_zero_cache_writes
     assert_eq!(rows[3], ("sess-rb-3".into(), Some(120), Some(280))); // codex positive preserved
 }
 
-
 #[test]
+#[allow(clippy::too_many_lines)]
 fn phase4c_classify_resume_cause_distinguishes_all_boundaries_without_guessing() {
     let warm_miss = NormalizedTurnCacheUsage {
         total_tokens: 2_200,
@@ -1406,10 +1406,12 @@ async fn sqlite_phase4c_resume_cause_attribution_and_aggregation() {
         let StorageBackend::Sqlite(db) = &store.backend else {
             unreachable!();
         };
-        sqlx::query("UPDATE sessions SET provider_generation_digest = 'gen-2' WHERE id = 'sess-800'")
-            .execute(&db.pool)
-            .await
-            .expect("bump generation");
+        sqlx::query(
+            "UPDATE sessions SET provider_generation_digest = 'gen-2' WHERE id = 'sess-800'",
+        )
+        .execute(&db.pool)
+        .await
+        .expect("bump generation");
     }
     store
         .upsert_event_batch(

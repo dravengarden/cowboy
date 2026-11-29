@@ -535,7 +535,7 @@ impl Controls {
         let admitted = !crate::provider_account::requires_service_admission(&meta.provider)
             || self.env.admitted(&meta.provider_account_id);
         policy::revival_allowed(admitted, control.as_ref(), now_ms())
-        .map_err(|reason| wait(&reason))
+            .map_err(|reason| wait(&reason))
     }
 
     /// The Machines that may run units of `account`: those holding its

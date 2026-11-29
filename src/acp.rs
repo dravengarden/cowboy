@@ -4031,18 +4031,12 @@ async fn run_session(
             )
         })?;
     let initialize_meta = init.meta.clone();
-    let managed_read_only = state.sink.session_is_managed_read_only(&session_id);
-    let (cap_update, raw_wrap_up_eligible) = crate::acp_wrap_up::initialize_capabilities_update(
+    let (cap_update, wrap_up_elig) = crate::acp_wrap_up::initialize_capabilities_and_diagnostics(
         provider_id,
         initialize_meta.as_ref(),
-        managed_read_only,
+        state.sink.session_is_managed_read_only(&session_id),
         state.sink.raw_wrap_up_launch_eligible(&session_id),
     );
-    let diagnostics_nonce_eligible = raw_wrap_up_eligible
-        || crate::acp_wrap_up::initialize_diagnostics_nonce_eligible(
-            initialize_meta.as_ref(),
-            managed_read_only,
-        );
     let supports_current_turn = cap_update["currentTurn"].as_bool().unwrap_or(false);
     let supports_next_checkpoint = cap_update["nextCheckpoint"].as_bool().unwrap_or(false);
     state
@@ -4675,11 +4669,7 @@ async fn run_session(
                             Some(gate) => gate,
                             None => state.steering_gate.lock().await,
                         };
-                        let (attempt_nonce, active_turn_nonce) = crate::acp_wrap_up::begin_attempt_for_diagnostics(
-                            &prompt.wrap_up,
-                            raw_wrap_up_eligible,
-                            diagnostics_nonce_eligible,
-                        );
+                        let (attempt_nonce, active_turn_nonce) = crate::acp_wrap_up::begin_attempt_for_diagnostics(&prompt.wrap_up, wrap_up_elig.0, wrap_up_elig.1);
                         sink.set_active_turn_nonce(&sid, active_turn_nonce);
                         let prompt_request = crate::acp_wrap_up::attach_prompt_meta(PromptRequest::new(acp.clone(), blocks.clone()), managed_meta.as_ref().ok().and_then(Option::as_ref), attempt_nonce.as_deref());
                         let request = cx.send_request(prompt_request);

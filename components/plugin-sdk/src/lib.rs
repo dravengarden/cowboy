@@ -11,6 +11,7 @@ mod code_intelligence;
 #[cfg(test)]
 mod execution_tests;
 pub mod host;
+mod host_usage;
 mod machine_browser;
 mod mcp_discovery;
 mod mcp_server;

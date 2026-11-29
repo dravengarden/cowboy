@@ -377,8 +377,10 @@ pub fn native_only(provider: &str) -> bool {
 /// (`named_only` / `native_only`): `claude-code` keeps its default account
 /// and per-generation native home while opting named accounts into kill-switch
 /// and fence controls.
+#[cfg(any(feature = "full", feature = "machine-host", test))]
 pub const ACCOUNT_CONTROL_PROVIDERS: &[&str] = &["antigravity", "claude-code"];
 
+#[cfg(any(feature = "full", feature = "machine-host", test))]
 #[must_use]
 pub fn supports_account_controls(provider: &str) -> bool {
     ACCOUNT_CONTROL_PROVIDERS.contains(&provider)
@@ -387,6 +389,7 @@ pub fn supports_account_controls(provider: &str) -> bool {
 /// Whether a Provider requires explicit Service admission
 /// (`accounts.antigravity_admitted`) and supports `admit`/`unadmit` and
 /// history-preserving kill-switch `logout`.
+#[cfg(any(feature = "full", feature = "machine-host", test))]
 #[must_use]
 pub fn requires_service_admission(provider: &str) -> bool {
     named_only(provider)

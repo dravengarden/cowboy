@@ -2,9 +2,7 @@
 
 use super::{MachineControl, Reply, ReplyKind};
 use crate::machine_protocol::MachineCommand;
-use crate::provider_account::{
-    NativeConversationPurgeObservation, NativeConversationPurgeRequest,
-};
+use crate::provider_account::{NativeConversationPurgeObservation, NativeConversationPurgeRequest};
 
 const PURGE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
