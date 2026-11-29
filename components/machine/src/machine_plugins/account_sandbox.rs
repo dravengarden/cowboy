@@ -379,6 +379,8 @@ impl MachinePluginStore {
             }
             Err(error) => return Err(error),
         };
+        // One request per connection, as before the unreachable fallback.
+        let mut client = daemon::Client::connect(socket)?;
         for unit in units
             .units
             .iter()
