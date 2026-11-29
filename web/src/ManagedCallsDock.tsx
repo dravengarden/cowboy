@@ -1030,7 +1030,7 @@ function CallPreview({ call, title, now, onOpen }: {
           )}
         </Box>
         <Stack direction="row" spacing={0.5} alignItems="center" sx={{ minWidth: 0 }}>
-          {active && <CircularProgress size="0.6875rem" />}
+          {active && <CircularProgress size="0.75rem" thickness={5} />}
           <Typography variant="caption" noWrap sx={{
             color: tone === "error" ? "error.main" : tone === "success" ? "success.main" : active ? "primary.main" : "text.secondary",
             fontSize: "0.75rem", flexShrink: 0,

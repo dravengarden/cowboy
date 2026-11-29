@@ -1,22 +1,40 @@
 import { StatusChip } from "./StatusChip";
 // One compact transcript row per background task anchor (a subagent child or
-// an accepted Call): icon, title, subtitle and a chip that is always the last
-// element. Opening details never expands the transcript — they open in the
+// an accepted Call): leading kind icon, title, subtitle, optional Stop action,
+// and a unified trailing status icon slot + chevron matching ToolCard.
+// Opening details never expands the transcript — they open in the
 // background-tasks inspector (Desktop Dialog, Mobile Sheet). The row keeps a
 // minimum height, not a fixed one, so text scaling may grow it.
 
 import { memo, useState } from "react";
-import { Box, ButtonBase, Chip, IconButton, Paper, Typography } from "@mui/material";
-import { activityRowSurface } from "./activityRowStyle";
-import { AccountTreeOutlined, CallSplitOutlined, StopCircleOutlined } from "@mui/icons-material";
+import { Box, ButtonBase, CircularProgress, IconButton, Paper, Typography } from "@mui/material";
+import { alpha, type Theme } from "@mui/material/styles";
+import {
+  AccountTreeOutlined,
+  Block,
+  CallSplitOutlined,
+  CheckCircleOutline,
+  ChevronRight,
+  ErrorOutline,
+  StopCircleOutlined,
+  WarningAmberRounded,
+} from "@mui/icons-material";
 import type { TaskSummary } from "./backgroundTasks";
 import { openBackgroundTask } from "./backgroundTaskInspectorState";
 import { DESKTOP_INSET_RADIUS, desktopRowFocusSx } from "./desktop/DesktopEmbeddedControl";
 import { Kbd } from "./Kbd";
-import { SubagentStopConfirm, taskChipColor, taskToneColor } from "./SubagentCard";
+import { SubagentStopConfirm, taskChipColor } from "./SubagentCard";
 import { glyphSize } from "./surface/desktopSize";
 import { SUBAGENT_STOP_KEY, type DisplayGroup, type SubagentTone } from "./subagents";
 import { compactTaskChipLabel, taskHeadline } from "./tasks/taskTree";
+import { toolCardIconColor, toolCardStatusSx } from "./toolBreath";
+import {
+  TOOL_PENDING_DOT_SX,
+  TOOL_SPINNER_MOBILE_SX,
+  TOOL_STATUS_ICON_SX,
+  TOOL_STATUS_SLOT_SX,
+  ToolStatusSlot,
+} from "./ToolStatusSlot";
 import { STOP_MESSAGE, type StopState } from "./useBackgroundTasks";
 import { useBoundStopConfirm } from "./tasks/useBoundStopConfirm";
 
@@ -41,6 +59,22 @@ export function taskTone(group: DisplayGroup): SubagentTone {
   }
 }
 
+function taskSurfaceStatus(tone: SubagentTone): string {
+  if (tone === "working") return "in_progress";
+  if (tone === "failed") return "failed";
+  if (tone === "waiting") return "interrupted";
+  return "completed";
+}
+
+function taskLeadingIconColor(tone: SubagentTone, theme: Theme): string {
+  if (tone === "stopped" || tone === "unknown") {
+    return alpha(theme.palette.primary.main, theme.palette.mode === "dark" ? 0.6 : 0.54);
+  }
+  return theme.palette.primary.main;
+}
+
+/** Pill status chip retained for inspector/roster views (`TaskRoster`,
+ *  `TaskResultReader`), mirroring `ToolStatusChip` in tool detail views. */
 export function TaskChip(
   {
     task,
@@ -90,9 +124,114 @@ export function TaskChip(
   );
 }
 
+/** Unified trailing status icon slot for collapsed transcript task rows,
+ *  matching `ToolStatusSlot` so loading / done / failed / warning states
+ *  share identical visual weight without bulky outlined pills. */
+function TaskStatusSlot({
+  task,
+  desktop,
+}: {
+  task: Pick<TaskSummary, "chip" | "group" | "childAttention">;
+  desktop: boolean;
+}): React.JSX.Element {
+  const tone = taskTone(task.group);
+  const label = compactTaskChipLabel(task);
+  return (
+    <Box
+      component="span"
+      data-task-status-slot
+      data-task-status-glyph={tone}
+      data-task-status-label={label}
+      title={task.chip}
+      aria-label={label}
+      sx={{ ...TOOL_STATUS_SLOT_SX, position: "relative" }}
+    >
+      {tone === "working" ? (
+        <CircularProgress
+          size="0.92em"
+          color="primary"
+          aria-hidden
+          sx={desktop ? undefined : TOOL_SPINNER_MOBILE_SX}
+        />
+      ) : tone === "done" ? (
+        <CheckCircleOutline color="success" aria-hidden sx={TOOL_STATUS_ICON_SX} />
+      ) : tone === "failed" ? (
+        <ErrorOutline color="error" aria-hidden sx={TOOL_STATUS_ICON_SX} />
+      ) : tone === "waiting" ? (
+        <WarningAmberRounded color="warning" aria-hidden sx={TOOL_STATUS_ICON_SX} />
+      ) : tone === "stopped" ? (
+        <Block aria-hidden sx={{ ...TOOL_STATUS_ICON_SX, color: "text.secondary" }} />
+      ) : (
+        <Box component="span" aria-hidden sx={TOOL_PENDING_DOT_SX} />
+      )}
+      {task.childAttention > 0 && (
+        <Box
+          data-task-child-attention={task.childAttention}
+          aria-label={`${String(task.childAttention)} nested task${task.childAttention === 1 ? "" : "s"} need attention`}
+          sx={{
+            position: "absolute",
+            top: -2,
+            right: -2,
+            width: 7,
+            height: 7,
+            borderRadius: "50%",
+            bgcolor: "warning.main",
+          }}
+        />
+      )}
+    </Box>
+  );
+}
+
 function stopLine(stop: StopState | undefined): string | null {
   if (!stop || stop.outcome === "stopping") return null;
   return stop.message ? `${STOP_MESSAGE[stop.outcome]}: ${stop.message}` : STOP_MESSAGE[stop.outcome];
+}
+
+const TASK_TRAILING_SX = {
+  position: "relative",
+  zIndex: 1,
+  display: "inline-flex",
+  alignItems: "center",
+  gap: 0.625,
+  flexShrink: 0,
+  pointerEvents: "none",
+} as const;
+
+const TASK_ROW_OPEN_SX = {
+  position: "relative",
+  zIndex: 1,
+  flex: 1,
+  minWidth: 0,
+  alignSelf: "stretch",
+  justifyContent: "flex-start",
+  textAlign: "left",
+  gap: 0.875,
+  pl: 1.25,
+  py: 0.625,
+  borderRadius: "inherit",
+  "&:focus-visible": desktopRowFocusSx(),
+} as const;
+
+const TASK_ROW_STOP_SX = {
+  position: "relative",
+  zIndex: 1,
+  flexShrink: 0,
+  minWidth: { xs: 36, sm: 28 },
+  minHeight: { xs: 36, sm: 28 },
+} as const;
+
+function taskRowSubtitle(task: TaskSummary, stop: StopState | undefined): string | null {
+  const stopText = stopLine(stop);
+  if (stopText) return stopText;
+  if (task.source === "call") return taskHeadline(task);
+  if (
+    task.group === "stopped" || task.group === "ended" ||
+    task.group === "not_reporting" || task.group === "unavailable"
+  ) {
+    return [task.chip, task.subtitle].filter(Boolean).join(" · ");
+  }
+  return task.subtitle;
 }
 
 export const TaskRow = memo(function TaskRow({
@@ -112,7 +251,8 @@ export const TaskRow = memo(function TaskRow({
   const stopGuard = useBoundStopConfirm(sessionId, task, { stop, stopSender });
   const [focused, setFocused] = useState(false);
   const tone = taskTone(task.group);
-  const subtitle = stopLine(stop) ?? (task.source === "call" ? taskHeadline(task) : task.subtitle);
+  const surfaceStatus = taskSurfaceStatus(tone);
+  const subtitle = taskRowSubtitle(task, stop);
   const nested = task.source === "subagent" && task.parentKey !== null;
   const Icon = task.source === "call" ? CallSplitOutlined : AccountTreeOutlined;
   return (
@@ -132,16 +272,18 @@ export const TaskRow = memo(function TaskRow({
       onBlur={(event: React.FocusEvent<HTMLElement>): void => {
         if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFocused(false);
       }}
-      sx={{
-        ...activityRowSurface,
+      sx={(theme) => ({
+        position: "relative",
         alignSelf: "stretch",
         display: "flex",
         alignItems: "center",
-        gap: 0.75,
-        pr: 1,
+        gap: 0.625,
+        pr: 1.25,
         minHeight: desktop ? 40 : 44,
         overflow: "hidden",
-      }}
+        ...toolCardStatusSx(surfaceStatus, theme),
+        borderRadius: desktop ? `${DESKTOP_INSET_RADIUS}px` : 1,
+      })}
     >
       <ButtonBase
         data-desktop-item-action="default"
@@ -152,25 +294,21 @@ export const TaskRow = memo(function TaskRow({
         aria-label={`${task.title}: ${task.chip}. Open details`}
         onClick={(event): void =>
           openBackgroundTask(sessionId, task.key, "row", event.currentTarget)}
-        sx={{
-          flex: 1,
-          minWidth: 0,
-          alignSelf: "stretch",
-          justifyContent: "flex-start",
-          textAlign: "left",
-          gap: 1,
-          pl: 1,
-          py: 0.5,
-          borderRadius: "inherit",
-          "&:focus-visible": desktopRowFocusSx(),
-        }}
+        sx={TASK_ROW_OPEN_SX}
       >
-        <Icon sx={(theme) => ({ fontSize: glyphSize(18), color: taskToneColor(tone, theme), flexShrink: 0 })} />
+        <Icon
+          sx={(theme) => ({
+            fontSize: glyphSize(17),
+            color: taskLeadingIconColor(tone, theme),
+            flexShrink: 0,
+            transition: "color 280ms ease-out",
+          })}
+        />
         <Box sx={{ flex: 1, minWidth: 0 }}>
           <Typography
             variant="body2"
             noWrap
-            sx={{ fontSize: "inherit", fontWeight: 650, fontFamily: "var(--cowboy-reading-font, inherit)" }}
+            sx={{ fontSize: "inherit", fontWeight: 600, fontFamily: "var(--cowboy-reading-font, inherit)" }}
           >
             {nested ? "↳ " : ""}
             {task.title}
@@ -193,7 +331,7 @@ export const TaskRow = memo(function TaskRow({
         </Box>
       </ButtonBase>
       {task.health && (
-        <Typography variant="caption" data-task-health sx={{ color: "warning.main", flexShrink: 0 }}>
+        <Typography variant="caption" data-task-health sx={{ position: "relative", zIndex: 1, color: "warning.main", flexShrink: 0 }}>
           {task.health}
         </Typography>
       )}
@@ -206,7 +344,7 @@ export const TaskRow = memo(function TaskRow({
           disabled={stop?.outcome === "stopping"}
           aria-label={`Stop ${task.source === "call" ? "call" : "subagent"} ${task.title}`}
           onClick={stopGuard.trigger}
-          sx={{ flexShrink: 0, minWidth: { xs: 40, sm: 30 }, minHeight: { xs: 40, sm: 30 } }}
+          sx={TASK_ROW_STOP_SX}
         >
           <StopCircleOutlined fontSize="small" />
           {desktop && focused && <Kbd keys={SUBAGENT_STOP_KEY} variant="context" />}
@@ -219,7 +357,13 @@ export const TaskRow = memo(function TaskRow({
         onClose={stopGuard.close}
         onConfirm={stopGuard.confirm}
       />
-      <TaskChip task={task} compact={task.source === "call"} />
+      <Box component="span" sx={TASK_TRAILING_SX}>
+        <TaskStatusSlot task={task} desktop={desktop} />
+        <ChevronRight
+          aria-hidden
+          sx={{ fontSize: "1.1em", color: tone === "working" ? "text.secondary" : "text.disabled", opacity: tone === "working" ? 0.85 : 0.65, flexShrink: 0 }}
+        />
+      </Box>
     </Paper>
   );
 });
@@ -231,21 +375,35 @@ export function PendingCallRow({ desktop }: { desktop: boolean }): React.JSX.Ele
     <Paper
       elevation={0}
       data-call-row-pending
-      sx={{
+      sx={(theme) => ({
+        position: "relative",
         alignSelf: "stretch",
         minHeight: desktop ? 40 : 44,
         display: "flex",
         alignItems: "center",
-        gap: 1,
-        px: 1,
+        gap: 0.875,
+        px: 1.25,
+        overflow: "hidden",
         color: "text.secondary",
-        bgcolor: "background.paper",
+        ...toolCardStatusSx("in_progress", theme),
         borderRadius: desktop ? `${DESKTOP_INSET_RADIUS}px` : 1,
-      }}
+      })}
     >
-      <CallSplitOutlined sx={{ fontSize: glyphSize(18) }} />
-      <Typography variant="body2" sx={{ flex: 1 }}>Call</Typography>
-      <Chip size="small" variant="outlined" label="Loading" />
+      <CallSplitOutlined
+        sx={(theme) => ({
+          position: "relative",
+          zIndex: 1,
+          fontSize: glyphSize(17),
+          color: toolCardIconColor("in_progress", theme),
+          flexShrink: 0,
+        })}
+      />
+      <Typography variant="body2" sx={{ position: "relative", zIndex: 1, flex: 1, fontWeight: 500 }}>
+        Call
+      </Typography>
+      <Box component="span" sx={TASK_TRAILING_SX}>
+        <ToolStatusSlot status="in_progress" desktop={desktop} />
+      </Box>
     </Paper>
   );
 }

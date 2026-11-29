@@ -253,7 +253,7 @@ export async function runBackgroundTasksBrowserConformance(observe?: () => Promi
         () => document.querySelector<HTMLElement>(`[data-task-row="${subagentKey("a")}"]`),
         "the subagent row renders",
       );
-      check(row.lastElementChild?.querySelector("[data-task-chip]"), "the chip is the last element");
+      check(row.lastElementChild?.querySelector("[data-task-status-slot]"), "the status slot is in the trailing group");
       check(row.textContent?.includes("(+1)"), "a nested child is counted");
       check(row.querySelector("[data-task-child-attention]"), "a failed nested child marks its parent");
       check(document.querySelector("[data-call-row='call-1']"), "the call anchor row renders");
@@ -395,7 +395,10 @@ export async function runBackgroundTasksBrowserConformance(observe?: () => Promi
       () => document.querySelector(`[data-task-row="${subagentKey("a")}"]`)?.textContent?.includes("Disconnected"),
       "T9 a Stop that could not be sent says Disconnected",
     );
-    check(document.querySelector(`[data-task-row="${subagentKey("a")}"]`)?.textContent?.includes("Working"), "state unchanged");
+    check(
+      document.querySelector(`[data-task-row="${subagentKey("a")}"] [data-task-status-slot]`)?.getAttribute("data-task-status-label") === "Working",
+      "state unchanged",
+    );
     setStopState(task.key, { outcome: "timed_out", message: null, at: Date.now() - STOP_TIMEOUT_MS });
     await waitFor(
       () => document.querySelector(`[data-task-row="${subagentKey("a")}"]`)?.textContent?.includes("Timed out, still running"),
@@ -406,7 +409,8 @@ export async function runBackgroundTasksBrowserConformance(observe?: () => Promi
     // useBackgroundTasks feeds accepted stops into the summaries.
     scene(backgroundOf([snapshot(1, "a", { state: "running", cancellable: true })], [], { stopping: [task.key] }), true);
     await waitFor(
-      () => document.querySelector(`[data-task-row="${subagentKey("a")}"] [data-task-chip]`)?.textContent === "Stopping",
+      () =>
+        document.querySelector(`[data-task-row="${subagentKey("a")}"] [data-task-status-slot]`)?.getAttribute("data-task-status-label") === "Stopping",
       "an accepted Stop reads Stopping",
     );
     // The adapter emitted end_turn while the Stop was in flight: Done wins.
@@ -418,7 +422,7 @@ export async function runBackgroundTasksBrowserConformance(observe?: () => Promi
     scene(finished, true);
     await settle();
     check(
-      document.querySelector(`[data-task-row="${subagentKey("a")}"] [data-task-chip]`)?.textContent === "Done",
+      document.querySelector(`[data-task-row="${subagentKey("a")}"] [data-task-status-slot]`)?.getAttribute("data-task-status-label") === "Done",
       "T8 the source's final state wins; no lingering Stopping",
     );
     passed.push("T8/T9 stop outcomes are explicit and never claim Stopped");
@@ -428,7 +432,10 @@ export async function runBackgroundTasksBrowserConformance(observe?: () => Promi
     await settle();
     const callRow = document.querySelector<HTMLElement>("[data-call-row='call-1']");
     check(callRow?.querySelector("[data-task-health]")?.textContent === "Reconnecting", "T12 a Reconnecting badge");
-    check(callRow.querySelector("[data-task-chip]")?.textContent === "Working", "T12 no terminal claim");
+    check(
+      callRow.querySelector("[data-task-status-slot]")?.getAttribute("data-task-status-label") === "Working",
+      "T12 no terminal claim",
+    );
     passed.push("T12 call ledger state is kept while reconnecting");
 
     // 6. T10 an expired approval is not actionable in the bar.

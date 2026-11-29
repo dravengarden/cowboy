@@ -71,11 +71,13 @@ test("only a running card animates, completed cards stay neutral, and statuses s
     assert(interrupted["bgcolor"] !== failed["bgcolor"]);
     assert(doing["boxShadow"] !== done["boxShadow"]);
 
-    // Completed and running tool-kind icons use the theme primary accent.
+    // Leading tool-kind icons stay in the theme primary accent across active,
+    // completed, failed, and interrupted states so the left spine stays
+    // consistent while card tint and trailing status slot carry state.
     assertEquals(toolCardIconColor("completed", theme), theme.palette.primary.main);
     assertEquals(toolCardIconColor("in_progress", theme), theme.palette.primary.main);
+    assertEquals(toolCardIconColor("failed", theme), theme.palette.primary.main);
+    assertEquals(toolCardIconColor("interrupted", theme), theme.palette.primary.main);
     assert(toolCardIconColor("completed", theme) !== toolCardIconColor("pending", theme));
-    assert(toolCardIconColor("in_progress", theme) !== toolCardIconColor("failed", theme));
-    assert(toolCardIconColor("completed", theme) !== toolCardIconColor("interrupted", theme));
   }
 });

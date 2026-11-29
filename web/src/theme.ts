@@ -1,5 +1,5 @@
 import { desktopSize } from "./surface/desktopSize";
-import { loadingProgress } from "./loadingProgress";
+import { loadingProgress, loadingProgressKeyframes } from "./loadingProgress";
 // cowboy's MUI theme. The dark/light/system *selection* is shared (app-shell
 // SDK's useThemeMode — persistence + OS resolution); this file only builds the
 // theme object and the status-bar colour from the resolved mode.
@@ -172,6 +172,7 @@ export function useThemeMode(): ThemeControls {
           // document root before any control can inherit the default grey.
           MuiCssBaseline: {
             styleOverrides: {
+              ...loadingProgressKeyframes,
               html: { WebkitTapHighlightColor: "transparent" },
               body: { WebkitTapHighlightColor: "transparent" },
               "#root": { WebkitTapHighlightColor: "transparent" },

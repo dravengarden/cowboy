@@ -384,7 +384,7 @@ async function mountRunningToolScenario(): Promise<{ container: HTMLElement; tea
     toolCallId: "running",
     title: "timeout 900 nix develop -c bash -c 'for s in elicitation subagents'",
     kind: "execute",
-    status: "pending",
+    status: "in_progress",
   });
   await until(() => mobile.container.querySelector("[data-transcript-tail-row=activity]"), "the activity row under the running card");
   await delay(300);
@@ -404,12 +404,14 @@ function runningToolGeometry(container: HTMLElement) {
   check(row && card, "the running tool row is missing");
   const activity = container.querySelector("[data-transcript-tail-row=activity]");
   check(activity, "the activity row is missing");
-  const animation = card.getAnimations()[0];
+  const animations = card.getAnimations({ subtree: true });
   return {
     cardBottom: Math.round(card.getBoundingClientRect().bottom),
     activityTop: Math.round(activity.getBoundingClientRect().top),
-    animated: animation
-      ? (animation.effect as KeyframeEffect).getKeyframes().flatMap((frame) => Object.keys(frame))
+    animated: animations.length > 0
+      ? animations.flatMap((animation) =>
+        (animation.effect as KeyframeEffect).getKeyframes().flatMap((frame) => Object.keys(frame))
+      )
       : null,
     opacity: getComputedStyle(card).opacity,
   };
@@ -678,12 +680,19 @@ export async function runComposerSurfacesBrowserConformance(): Promise<string[]>
   question.teardown();
   passed.push("A long question stays whole above the keyboard and owns the stack only while its answer is typed");
 
-  // A running tool card breathes by its fill only. An opacity animation makes
-  // it an iOS compositor layer that was left painted one row low, over the
-  // activity row beneath it, once that row changed height.
+  // A running tool card animates paint-only properties (backgroundPosition sheen
+  // + strokeDashoffset ring). An opacity or transform animation makes it an iOS
+  // compositor layer that was left painted one row low, over the activity row
+  // beneath it, once that row changed height.
   const tail = await mountRunningToolScenario();
   const running = runningToolGeometry(tail.container);
-  check(running.animated !== null && running.animated.includes("backgroundColor"), `the running card breathes (${String(running.animated)})`);
+  check(
+    running.animated !== null &&
+      running.animated.some((property: string) =>
+        property === "backgroundPositionX" || property === "backgroundPosition" || property === "backgroundColor"
+      ),
+    `the running card animates paint-only sheen (${String(running.animated)})`,
+  );
   check(!running.animated.some((property: string) => ["opacity", "transform", "filter", "backdropFilter"].includes(property)), `the breath stays off the compositor (${running.animated.join(",")})`);
   check(running.opacity === "1", `the card itself is never dimmed (${running.opacity})`);
   check(running.cardBottom <= running.activityTop, `the card ends above the activity row (${running.cardBottom} > ${running.activityTop})`);

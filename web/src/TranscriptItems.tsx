@@ -47,9 +47,12 @@ import { toolIcon } from "./ToolDetailsBrowser";
 import { ToolStatusSlot } from "./ToolStatusSlot";
 import { toolBreathSx, toolCardIconColor, toolCardStatusSx } from "./toolBreath";
 
-// Claude Code's "prompt keyword shimmer": a highlight band sweeps across the
-// verb word (color applied via background-clip:text in sx).
-export const shimmer = keyframes`to { background-position: -200% 0; }`;
+// Seamless left-to-right text shimmer across a 340%-wide non-repeating
+// gradient so looping never snaps backward at the seam.
+export const shimmer = keyframes`
+  from { background-position: 100% 0; }
+  to { background-position: 0% 0; }
+`;
 
 // Blinking text caret — Claude.ai / Cursor put one at the end of streaming
 // text so the user knows the model is still producing. `steps(2)` makes it
@@ -170,13 +173,14 @@ export function CompactingWidget({
             sx={{
               fontWeight: 500,
               letterSpacing: 0.2,
-              background:
-                `linear-gradient(90deg, ${muted} 0%, ${muted} 40%, ${accent} 50%, ${muted} 60%, ${muted} 100%)`,
-              backgroundSize: "200% 100%",
+              backgroundImage:
+                `linear-gradient(100deg, ${muted} 0%, ${muted} 40%, ${accent} 50%, ${muted} 60%, ${muted} 100%)`,
+              backgroundSize: "340% 100%",
+              backgroundRepeat: "no-repeat",
               WebkitBackgroundClip: "text",
               backgroundClip: "text",
               color: "transparent",
-              animation: `${shimmer} 2.4s linear infinite`,
+              animation: `${shimmer} 2.6s linear infinite`,
               "@media (prefers-reduced-motion: reduce)": {
                 animation: "none",
                 background: "none",

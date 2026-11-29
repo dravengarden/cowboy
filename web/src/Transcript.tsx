@@ -225,6 +225,8 @@ const toolLocateFlash = keyframes`
   100% { box-shadow: 0 0 0 0 transparent; }
 `;
 
+const THINKING_FALLBACK = <CircularProgress data-session-activity="true" size="1rem" />;
+
 function ThinkingIndicator({
   provider,
   providerVersion,
@@ -234,6 +236,32 @@ function ThinkingIndicator({
   provider: string;
   providerVersion?: string | undefined;
   providerDigest?: string | undefined;
+  activityKey: string;
+}): React.JSX.Element {
+  const agentName = providerPresentation(
+    provider,
+    providerVersion,
+    providerDigest,
+  ).agent;
+  return (
+    <Stack spacing={0.25} sx={{ alignSelf: "flex-start" }}>
+      <ProviderRuntimeSurface
+        provider={provider}
+        providerVersion={providerVersion}
+        providerDigest={providerDigest}
+        slot="loading"
+        fallback={THINKING_FALLBACK}
+      />
+      <WaitingElapsedCaption agentName={agentName} activityKey={activityKey} />
+    </Stack>
+  );
+}
+
+function WaitingElapsedCaption({
+  agentName,
+  activityKey,
+}: {
+  agentName: string;
   activityKey: string;
 }): React.JSX.Element {
   const startedAtRef = useRef(Date.now());
@@ -248,28 +276,14 @@ function ThinkingIndicator({
     }, 1_000);
     return () => globalThis.clearInterval(timer);
   }, [activityKey]);
-  const agentName = providerPresentation(
-    provider,
-    providerVersion,
-    providerDigest,
-  ).agent;
   return (
-    <Stack spacing={0.25} sx={{ alignSelf: "flex-start" }}>
-      <ProviderRuntimeSurface
-        provider={provider}
-        providerVersion={providerVersion}
-        providerDigest={providerDigest}
-        slot="loading"
-        fallback={<CircularProgress data-session-activity="true" size="1rem" />}
-      />
-      <Typography
-        data-agent-waiting-label
-        variant="caption"
-        color="text.secondary"
-      >
-        {waitingActivityLabel(agentName, elapsedSeconds)}
-      </Typography>
-    </Stack>
+    <Typography
+      data-agent-waiting-label
+      variant="caption"
+      color="text.secondary"
+    >
+      {waitingActivityLabel(agentName, elapsedSeconds)}
+    </Typography>
   );
 }
 

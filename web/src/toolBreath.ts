@@ -48,15 +48,14 @@ export function toolBreathSx(running: boolean, theme: Theme) {
   };
 }
 
-/** Semantic leading-icon color for a collapsed tool card.
- *  Running and completed tool-kind icons stay in the theme primary accent;
- *  failed/interrupted carry error/warning accents and pending stays neutral. */
+/** Leading kind-icon color for a collapsed transcript card.
+ *  Always stays in the theme primary accent (even for error/interrupted) so
+ *  the left column reads as one consistent action-kind spine while the card
+ *  tint and trailing status slot carry execution state. */
 export function toolCardIconColor(status: string, theme: Theme): string {
   const dark = theme.palette.mode === "dark";
-  if (status === "in_progress" || status === "completed") return theme.palette.primary.main;
-  if (status === "failed") return theme.palette.error.main;
-  if (status === "interrupted" || status === "cancelled") return theme.palette.warning.main;
-  return alpha(theme.palette.text.secondary, dark ? 0.58 : 0.56);
+  if (status === "pending") return alpha(theme.palette.primary.main, dark ? 0.62 : 0.56);
+  return theme.palette.primary.main;
 }
 
 function cardShadow(

@@ -23,6 +23,24 @@ const MOBILE_SWIPE_RING_SELECTOR = [
   '[data-obsidian-sheet] &:not([data-session-starting="true"])',
 ].join(", ");
 
+/** Declared once in MuiCssBaseline so mounting another CircularProgress with
+ *  a different size/thickness/color never re-injects duplicate @keyframes
+ *  rules (which makes WebKit/Blink restart running spinners mid-rotation). */
+export const loadingProgressKeyframes = {
+  "@keyframes cowboy-loading-rotate": {
+    from: { transform: "rotate(0deg)" },
+    to: { transform: "rotate(360deg)" },
+  },
+  "@keyframes cowboy-loading-dash": {
+    from: { strokeDashoffset: 0 },
+    to: { strokeDashoffset: "calc(-1 * var(--cowboy-loading-circumference))" },
+  },
+  "@keyframes cowboy-starting-wave": {
+    "0%, 60%, 100%": { transform: "scaleY(0.4)" },
+    "30%": { transform: "scaleY(1)" },
+  },
+} as const;
+
 // Agent work and general waits use MUI's native ring; startup keeps its blue bars.
 export const loadingProgress: Components<Theme>["MuiCircularProgress"] = {
   defaultProps: { disableShrink: true, enableTrackSlot: true },
@@ -45,15 +63,7 @@ export const loadingProgress: Components<Theme>["MuiCircularProgress"] = {
           // the child <circle> alone (which WebKit clips to the arc's initial
           // bbox). Mobile swipe surfaces override this to paint-only below.
           animation: "none",
-          "@keyframes cowboy-loading-rotate": {
-            from: { transform: "rotate(0deg)" },
-            to: { transform: "rotate(360deg)" },
-          },
           "--cowboy-loading-circumference": `${circumference}px`,
-          "@keyframes cowboy-loading-dash": {
-            from: { strokeDashoffset: 0 },
-            to: { strokeDashoffset: "calc(-1 * var(--cowboy-loading-circumference))" },
-          },
           "& .MuiCircularProgress-svg": {
             overflow: "visible",
             transformOrigin: "center",
@@ -96,10 +106,6 @@ export const loadingProgress: Components<Theme>["MuiCircularProgress"] = {
           '&[data-session-starting="true"]': {
             position: "relative",
             animation: "none",
-            "@keyframes cowboy-starting-wave": {
-              "0%, 60%, 100%": { transform: "scaleY(0.4)" },
-              "30%": { transform: "scaleY(1)" },
-            },
             "&::before, &::after, & .MuiCircularProgress-svg": {
               position: "absolute",
               top: "18%",

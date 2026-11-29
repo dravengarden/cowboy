@@ -1,7 +1,7 @@
 import { Box, ButtonBase, Typography } from "@mui/material";
-import { activityRowSurface } from "./activityRowStyle";
 import {
   Block,
+  CallSplitOutlined,
   CheckCircleOutline,
   ChevronRight,
   ErrorOutline,
@@ -13,20 +13,29 @@ import {
   callNoticeStateLabel,
   callNoticeTone,
 } from "./callNotice";
+import { toolCardIconColor, toolCardStatusSx } from "./toolBreath";
+import { TOOL_STATUS_ICON_SX, TOOL_STATUS_SLOT_SX } from "./ToolStatusSlot";
 
 export { pendingCallNotice } from "./callNotice";
 
-const ICONS = {
+const STATUS_ICONS = {
   success: CheckCircleOutline,
   error: ErrorOutline,
   warning: Block,
 } as const;
 
+function noticeCardStatus(tone: "success" | "error" | "warning"): string {
+  if (tone === "error") return "failed";
+  if (tone === "warning") return "interrupted";
+  return "completed";
+}
+
 /** Compact system activity with a title and secondary status line.
+ *  Standalone transcript rows share ToolCard's borderless tonal surface,
+ *  primary leading kind icon, and trailing status icon + chevron.
  *  Embedded queue rows borrow the panel surface instead of nesting a card.
- *  A tap opens that call
- *  in the background-task inspector of `sessionId`, or of the enclosing
- *  transcript (`data-transcript-session`). */
+ *  A tap opens that call in the background-task inspector of `sessionId`,
+ *  or of the enclosing transcript (`data-transcript-session`). */
 export function CallNoticeLine({
   notice,
   sessionId,
@@ -37,14 +46,56 @@ export function CallNoticeLine({
   embedded?: boolean;
 }): React.JSX.Element {
   const tone = callNoticeTone(notice);
-  const Icon = ICONS[tone];
+  const StatusIcon = STATUS_ICONS[tone];
+  const cardStatus = noticeCardStatus(tone);
   const title = notice.title ?? notice.callId;
   const state = callNoticeStateLabel(notice);
-  const content = (
-    <>
-      <Icon
+  return (
+    <ButtonBase
+      data-call-notice={notice.callId}
+      data-call-notice-tone={tone}
+      aria-haspopup="dialog"
+      aria-label={`Call ${title}: ${state}. Open details`}
+      onClick={(event): void => {
+        const owner = sessionId ??
+          event.currentTarget.closest("[data-transcript-session]")
+            ?.getAttribute("data-transcript-session");
+        if (owner) {
+          openBackgroundTask(
+            owner,
+            `call:${notice.callId}`,
+            "row",
+            event.currentTarget,
+          );
+        }
+      }}
+      sx={(theme) => ({
+        ...(embedded
+          ? { border: 0, bgcolor: "transparent", borderRadius: "6px" }
+          : {
+            ...toolCardStatusSx(cardStatus, theme),
+            borderRadius: 1,
+          }),
+        width: "100%",
+        minWidth: 0,
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "flex-start",
+        gap: 0.875,
+        minHeight: 48,
+        px: 1.25,
+        py: 0.75,
+        textAlign: "left",
+        "&:hover, &:focus-visible": { bgcolor: "action.hover" },
+      })}
+    >
+      <CallSplitOutlined
         aria-hidden
-        sx={{ fontSize: glyphSize(16), color: `${tone}.main`, flexShrink: 0 }}
+        sx={(theme) => ({
+          fontSize: glyphSize(17),
+          color: toolCardIconColor(cardStatus, theme),
+          flexShrink: 0,
+        })}
       />
       <Box component="span" sx={{ flex: 1, minWidth: 0 }}>
         <Typography
@@ -75,49 +126,26 @@ export function CallNoticeLine({
           Call · {state}
         </Typography>
       </Box>
-      <ChevronRight
-        aria-hidden
-        sx={{ fontSize: glyphSize(16), color: "text.disabled", flexShrink: 0 }}
-      />
-    </>
-  );
-  const sx = {
-    ...activityRowSurface,
-    ...(embedded && { border: 0, bgcolor: "transparent", borderRadius: "6px" }),
-    width: "100%",
-    minWidth: 0,
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "flex-start",
-    gap: 1,
-    minHeight: 48,
-    pl: 1,
-    pr: 1,
-    py: 0.75,
-    textAlign: "left",
-  } as const;
-  return (
-    <ButtonBase
-      data-call-notice={notice.callId}
-      data-call-notice-tone={tone}
-      aria-haspopup="dialog"
-      aria-label={`Call ${title}: ${state}. Open details`}
-      onClick={(event): void => {
-        const owner = sessionId ??
-          event.currentTarget.closest("[data-transcript-session]")
-            ?.getAttribute("data-transcript-session");
-        if (owner) {
-          openBackgroundTask(
-            owner,
-            `call:${notice.callId}`,
-            "row",
-            event.currentTarget,
-          );
-        }
-      }}
-      sx={{ ...sx, "&:hover, &:focus-visible": { bgcolor: "action.hover" } }}
-    >
-      {content}
+      <Box
+        component="span"
+        sx={{
+          display: "inline-flex",
+          alignItems: "center",
+          gap: 0.625,
+          flexShrink: 0,
+        }}
+      >
+        <Box component="span" sx={TOOL_STATUS_SLOT_SX}>
+          <StatusIcon
+            aria-hidden
+            sx={{ ...TOOL_STATUS_ICON_SX, color: `${tone}.main` }}
+          />
+        </Box>
+        <ChevronRight
+          aria-hidden
+          sx={{ fontSize: "1.1em", color: "text.disabled", opacity: 0.65, flexShrink: 0 }}
+        />
+      </Box>
     </ButtonBase>
   );
 }
