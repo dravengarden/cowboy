@@ -888,6 +888,9 @@
       cowboy-mcp-relay-portable = import ./plugins/claude-code/relay/default.nix {
         inherit pkgs rustToolchain;
       };
+      cowboy-agy-relay-portable = import ./plugins/antigravity/relay/default.nix {
+        inherit pkgs rustToolchain;
+      };
       cowboy-browser-launcher-portable = import ./plugins/machine-browser/runtime/default.nix {
         inherit pkgs rustToolchain;
       };
@@ -1273,6 +1276,7 @@
         cowboy-zed-adapter-portable = cowboy-zed-adapter-portable;
         cowboy-zed-server = cowboy-zed-server;
         cowboy-mcp-relay-portable = cowboy-mcp-relay-portable;
+        cowboy-agy-relay-portable = cowboy-agy-relay-portable;
         cowboy-browser-launcher-portable = cowboy-browser-launcher-portable;
         cowboy-web = cowboy-web;
         # Optional local conformance tool, never part of a product runtime.

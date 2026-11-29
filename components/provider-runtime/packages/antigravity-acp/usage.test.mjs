@@ -8,6 +8,7 @@ import {
   AGY_VERSION_ARGUMENTS,
   accessToken,
   agyVersion,
+  cleanUsageEnvironment,
   envelope,
   GEMINI_GROUP,
   geminiGroup,
@@ -394,4 +395,17 @@ test("print mode runs with private per-invocation log dir and bounded output", a
   writeFileSync(slow, "#!/bin/sh\nexec sleep 30\n", { mode: 0o755 });
   assert.equal((await runAgy(slow, { timeoutMs: 100, tmpRoot })).code, null);
   assert.deepEqual(readdirSync(tmpRoot), []);
+});
+
+test("cleanUsageEnvironment strips proxy jemalloc preload before spawning agy", () => {
+  const cleaned = cleanUsageEnvironment({
+    HOME: "/tmp/h",
+    LD_PRELOAD: "/usr/lib/x86_64-linux-gnu/libjemalloc.so.2",
+    MALLOC_CONF: "narenas:1",
+    COWBOY_NODE_ALLOCATOR: "jemalloc",
+  });
+  assert.equal(cleaned.HOME, "/tmp/h");
+  assert.equal("LD_PRELOAD" in cleaned, false);
+  assert.equal("MALLOC_CONF" in cleaned, false);
+  assert.equal("COWBOY_NODE_ALLOCATOR" in cleaned, false);
 });

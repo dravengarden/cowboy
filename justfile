@@ -735,6 +735,14 @@ claude-remote-relay:
     COWBOY_MCP_RELAY="$PWD/plugins/claude-code/relay/target/release/cowboy-mcp-relay" node --test tools/claude-mcp-relay.test.mjs
     bun x --no-install biome format tools/claude-mcp-relay.test.mjs
 
+antigravity-remote-relay:
+    cargo fmt --manifest-path plugins/antigravity/relay/Cargo.toml -- --check
+    cargo clippy --locked --manifest-path plugins/antigravity/relay/Cargo.toml --all-targets
+    cargo test --locked --manifest-path plugins/antigravity/relay/Cargo.toml
+    cargo build --locked --release --manifest-path plugins/antigravity/relay/Cargo.toml
+    COWBOY_AGY_RELAY="$PWD/plugins/antigravity/relay/target/release/cowboy-agy-relay" node --test tools/antigravity-relay.test.mjs
+    bun x --no-install biome format tools/antigravity-relay.test.mjs
+
 # Node and Python suites over sources and the prepared execution host.
 claude-remote-scripts: claude-remote-prepare
     node --import ./tools/register-memory-client.mjs --test plugins/claude-code/runtime/*.test.mjs components/memory-client/*.test.mjs tools/memory-provider.test.mjs tools/claude-remote-routing.test.mjs tools/claude-remote-agents.test.mjs tools/claude-remote-permissions.test.mjs tools/claude-remote-hooks.test.mjs tools/claude-remote-shell.test.mjs tools/claude-remote-shell-jobs.test.mjs tools/claude-remote-context.test.mjs tools/claude-remote-skills.test.mjs tools/claude-remote-mcp.test.mjs tools/claude-remote-native-baseline.test.mjs tools/claude-remote-hooks-baseline.test.mjs tools/claude-remote-mods-baseline.test.mjs tools/claude-remote-permissions-baseline.test.mjs tools/claude-remote-context-baseline.test.mjs tools/claude-remote-tools-baseline.test.mjs
@@ -751,7 +759,7 @@ provider-check: plugin-check claude-remote-check provider-scripts-check provider
 
 # The Bun, Node and Python suites of `provider-check`; they share no build
 # directory, so `check` runs them in the background.
-provider-scripts-check: provider-antigravity-check provider-runtime-scripts
+provider-scripts-check: provider-antigravity-check antigravity-remote-relay provider-runtime-scripts
 
 # Its facade suite waits out real command deadlines; sharding facade.test.mjs
 # across processes keeps the hashed plugin source untouched while cutting the
@@ -865,12 +873,14 @@ fmt:
     rustfmt --edition 2024 --check plugins/zed/runtime/server/cowboy_worktree_attempts.rs plugins/zed/runtime/server/worktree_attempts_tests.rs
     cd plugins/zed/adapter && cargo fmt --check
     cd plugins/claude-code/relay && cargo fmt --check
+    cd plugins/antigravity/relay && cargo fmt --check
     rustfmt --edition 2024 --check plugins/zed/runtime/server/cowboy_sync.rs plugins/zed/runtime/server/cowboy_bounded.rs plugins/zed/runtime/server/cowboy_lsp_input.rs plugins/zed/runtime/server/cowboy_navigation.rs plugins/zed/runtime/server/navigation_tests.rs plugins/zed/runtime/server/tests.rs plugins/zed/runtime/server/cowboy_close.rs plugins/zed/runtime/server/close_tests.rs plugins/zed/runtime/server/reload_tests.rs plugins/zed/runtime/server/cowboy_buffer_budget.rs plugins/zed/runtime/server/cowboy_acquisition.rs plugins/zed/runtime/server/acquisition_tests.rs plugins/zed/runtime/server/cowboy_replacement.rs plugins/zed/runtime/server/replacement_tests.rs plugins/zed/runtime/server/cowboy_full_offsets.rs plugins/zed/runtime/server/cowboy_remote_edits.rs plugins/zed/runtime/server/remote_edits_tests.rs plugins/zed/runtime/server/cowboy_frontier.rs plugins/zed/runtime/server/frontier_tests.rs plugins/zed/runtime/server/cowboy_open_attempts.rs plugins/zed/runtime/server/open_attempts_tests.rs
 
 fmt-write:
     cargo fmt
     cd plugins/zed/adapter && cargo fmt
     cd plugins/claude-code/relay && cargo fmt
+    cd plugins/antigravity/relay && cargo fmt
 
 lint: clippy zed-lint lint-plugins
 
@@ -902,6 +912,7 @@ lint-plugins:
     else
       (cd web && bun run lint)
       (cd plugins/claude-code/relay && cargo clippy --all-targets --locked -- -D warnings)
+      (cd plugins/antigravity/relay && cargo clippy --all-targets --locked -- -D warnings)
     fi
 
 dependencies:
@@ -924,6 +935,7 @@ dependencies:
     PY
     (cd plugins/zed/adapter && cargo deny check && cargo machete --with-metadata)
     (cd plugins/claude-code/relay && cargo deny check && cargo machete --with-metadata)
+    (cd plugins/antigravity/relay && cargo deny check && cargo machete --with-metadata)
 
 typecheck:
     cd web && bun run typecheck
@@ -1152,6 +1164,8 @@ check: toolchain-check
     background dependencies
     # The MCP relay is a Cargo workspace of its own (plugins/claude-code/relay).
     background claude-remote-relay "$cargo_js"
+    # Antigravity's native facade relay and PreToolUse hook live in their own workspace too.
+    background antigravity-remote-relay "$cargo_js"
     just fmt structure-check docs-index-check protocol-contract-check typecheck
     reap
     just idb-conformance-check site-check native-shell-check lint-plugins plugin-check
@@ -1290,6 +1304,7 @@ warm-lanes:
     lane release-sources-check &
     lane zed-check &
     lane claude-remote-relay &
+    lane antigravity-remote-relay &
     wait
 
 # Run RECIPE through the private compiler cache described above.

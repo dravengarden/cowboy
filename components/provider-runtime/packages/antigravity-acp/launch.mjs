@@ -21,10 +21,11 @@ import {
   readFile,
   rename,
   rm,
+  symlink,
   unlink,
   writeFile,
 } from "node:fs/promises";
-import { createServer } from "node:net";
+import { createConnection, createServer } from "node:net";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, posix, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -68,6 +69,28 @@ const EXPECTED_TOOLS = [
   "StopSubagent",
 ];
 const MAX_FRAME = 32 * 1024 * 1024;
+/** V8 size-optimized heap flag for fallback Node helper invocations. */
+export const NODE_FLAGS = Object.freeze(["--optimize-for-size"]);
+
+/**
+ * Strip the host jemalloc preload the `bin/agy-proxy` wrapper enables for
+ * Node only, so vendor `agy` and any child process keep their clean default
+ * allocator environment.
+ */
+export function dropPreloadedAllocator(environment) {
+  if (!environment || environment.COWBOY_NODE_ALLOCATOR !== "jemalloc") return;
+  delete environment.LD_PRELOAD;
+  delete environment.MALLOC_CONF;
+  delete environment.COWBOY_NODE_ALLOCATOR;
+}
+
+async function isExecutable(path) {
+  if (typeof path !== "string" || path.length === 0) return false;
+  return await access(path, constants.X_OK).then(
+    () => true,
+    () => false,
+  );
+}
 
 /**
  * Paths of the Antigravity runtime components. Detects both the legacy
@@ -75,6 +98,8 @@ const MAX_FRAME = 32 * 1024 * 1024;
  * direct installed Cowboy plugin layout (`provider_adapter-antigravity-proxy/content/app`).
  */
 export function runtimePaths(appDirectory) {
+  const contentRoot = resolve(appDirectory, "..");
+  const nativeRelay = join(contentRoot, "bin", "cowboy-agy-relay");
   const archive = resolve(appDirectory, "..", "..");
   const isArchive =
     existsSync(join(archive, "cowboy-runtime.json")) || existsSync(join(archive, "bin", "agy"));
@@ -87,9 +112,9 @@ export function runtimePaths(appDirectory) {
       hooks: join(archive, "policy", "hooks.json"),
       settings: join(archive, "policy", "settings.json"),
       relay: join(appDirectory, "facade-relay.mjs"),
+      nativeRelay,
     };
   }
-  const contentRoot = resolve(appDirectory, "..");
   return {
     direct: true,
     archive: contentRoot,
@@ -98,6 +123,7 @@ export function runtimePaths(appDirectory) {
     hooks: join(appDirectory, "hooks.json"),
     settings: join(appDirectory, "settings.json"),
     relay: join(appDirectory, "facade-relay.mjs"),
+    nativeRelay,
   };
 }
 
@@ -275,7 +301,7 @@ function isPidAlive(pid) {
  */
 export async function sweepOldLogs(
   home,
-  { maxAgeMs = 14 * 24 * 60 * 60 * 1000, excludePid, pidAlive = isPidAlive } = {},
+  { maxAgeMs = 7 * 24 * 60 * 60 * 1000, excludePid, pidAlive = isPidAlive } = {},
 ) {
   const dir = join(home, ".gemini", "antigravity-cli", "log");
   const names = await readdir(dir).catch(() => []);
@@ -291,6 +317,121 @@ export async function sweepOldLogs(
       await unlink(full).catch(() => {});
     }
   }
+}
+
+const RUNTIME_DIR_RE = /^cowboy-agy-[A-Za-z0-9]{6}$/;
+const LEGACY_BIN_DIR_RE = /^cowboy-agy-bin-[A-Za-z0-9]{6}$/;
+const LEGACY_FACADE_DIR_RE = /^cowboy-facade-[A-Za-z0-9]{6}$/;
+const OWNER_SOCKET_NAME = "owner.sock";
+const MAX_UNIX_SOCKET_BYTES = 107;
+
+/**
+ * Bind an unref'd per-instance owner socket inside `temporary`. While this
+ * proxy process lives, any probe gets a live connection; after a SIGKILL or
+ * crash the stale socket inode returns `ECONNREFUSED`, giving future launches
+ * kernel-level proof that the directory's owner is dead.
+ */
+export async function openOwnerSocket(temporary) {
+  const socketPath = join(temporary, OWNER_SOCKET_NAME);
+  if (Buffer.byteLength(socketPath) > MAX_UNIX_SOCKET_BYTES) {
+    return { socketPath: undefined, close: async () => {} };
+  }
+  const server = createServer((socket) => {
+    socket.on("error", () => {});
+    socket.end();
+  });
+  server.on("error", () => {});
+  await new Promise((resolveListen, rejectListen) => {
+    server.once("error", rejectListen);
+    server.listen(socketPath, () => {
+      server.off("error", rejectListen);
+      resolveListen();
+    });
+  });
+  await chmod(socketPath, 0o600);
+  server.unref();
+  return {
+    socketPath,
+    close: () => new Promise((done) => server.close(() => done())),
+  };
+}
+
+function probeSocketState(socketPath) {
+  return new Promise((resolveState) => {
+    const connection = createConnection(socketPath);
+    const settle = (state) => {
+      connection.destroy();
+      resolveState(state);
+    };
+    connection.once("connect", () => settle("live"));
+    connection.once("error", (error) =>
+      settle(error?.code === "ECONNREFUSED" ? "dead" : "unknown"),
+    );
+    connection.setTimeout(1500, () => settle("unknown"));
+  });
+}
+
+async function runtimeDirSockets(directory) {
+  const ownerSocket = join(directory, OWNER_SOCKET_NAME);
+  const ownerInfo = await lstat(ownerSocket).catch(() => undefined);
+  if (ownerInfo?.isSocket()) return [ownerSocket];
+  const entries = await readdir(directory).catch(() => []);
+  const sockets = [];
+  for (const entry of entries) {
+    if (!LEGACY_FACADE_DIR_RE.test(entry)) continue;
+    const candidate = join(directory, entry, "facade.sock");
+    const info = await lstat(candidate).catch(() => undefined);
+    if (info?.isSocket()) sockets.push(candidate);
+  }
+  return sockets;
+}
+
+/**
+ * Best-effort cleanup of orphaned `cowboy-agy-*` temporary runtime directories
+ * owned by this UID. Removes a runtime directory ONLY when at least one owner
+ * or legacy facade socket inside it proves `ECONNREFUSED` (dead owner) and none
+ * is live or unknown. Also reaps legacy `cowboy-agy-bin-*` shim-only dirs from
+ * pre-0.2.50 generations after a conservative grace period.
+ */
+export async function sweepStaleRuntimeDirs(
+  tmpRoot,
+  {
+    currentDir,
+    olderThanMs = 10 * 60 * 1000,
+    legacyBinOlderThanMs = 24 * 60 * 60 * 1000,
+    now = Date.now(),
+    uid = process.getuid?.(),
+  } = {},
+) {
+  const names = await readdir(tmpRoot).catch(() => []);
+  let removed = 0;
+  for (const name of names) {
+    const isRuntime = RUNTIME_DIR_RE.test(name);
+    const isLegacyBin = !isRuntime && LEGACY_BIN_DIR_RE.test(name);
+    if (!isRuntime && !isLegacyBin) continue;
+    const directory = join(tmpRoot, name);
+    if (currentDir && directory === currentDir) continue;
+    try {
+      const info = await lstat(directory);
+      if (!info.isDirectory() || (uid !== undefined && info.uid !== uid)) continue;
+      if (isRuntime) {
+        if (now - info.mtimeMs < olderThanMs) continue;
+        const sockets = await runtimeDirSockets(directory);
+        if (sockets.length === 0) continue;
+        const states = await Promise.all(sockets.map(probeSocketState));
+        if (!states.every((state) => state === "dead")) continue;
+      } else {
+        if (now - info.mtimeMs < legacyBinOlderThanMs) continue;
+        const children = await readdir(directory).catch(() => undefined);
+        if (!children || children.length > 1 || !children.every((c) => c === "agy-hook")) continue;
+      }
+      await rm(directory, { recursive: true, force: true });
+      removed += 1;
+    } catch {
+      // Directory raced with another process; leave it untouched.
+    }
+  }
+  return removed;
 }
 
 /**
@@ -556,6 +697,7 @@ async function connectedRuntime({
   // Readiness only (OS, workspace, Git probe): the session projection is
   // built at session open, so initialize reads no skills and no home.
   await buildProjection(facade, facade.root, { ...projecting, skills: false, home: false });
+  const useNativeRelay = await isExecutable(paths.nativeRelay);
   const { server, socketPath, channels, channelSockets } = await listen(facade, temporary);
   const runtime = {
     facade,
@@ -615,21 +757,28 @@ async function connectedRuntime({
         for (const socket of sockets) socket.destroy();
       }
     },
-    mcpServer: (channel) => ({
-      name: "cowboy",
-      command: node,
-      args: canaryTraceFile
+    mcpServer: (channel) => {
+      const canaryArgs = canaryTraceFile
         ? [
-            paths.relay,
-            socketPath,
-            channel,
             "--canary-trace-file",
             canaryTraceFile,
             ...(canaryNonce ? ["--canary-nonce", canaryNonce] : []),
           ]
-        : [paths.relay, socketPath, channel],
-      env: [],
-    }),
+        : [];
+      return useNativeRelay
+        ? {
+            name: "cowboy",
+            command: paths.nativeRelay,
+            args: ["relay", socketPath, channel, ...canaryArgs],
+            env: [],
+          }
+        : {
+            name: "cowboy",
+            command: node,
+            args: [...NODE_FLAGS, paths.relay, socketPath, channel, ...canaryArgs],
+            env: [],
+          };
+    },
     evidence: new AgyLog(join(home, ".gemini", "antigravity-cli", "log"), agyPid),
   };
   return runtime;
@@ -730,35 +879,44 @@ export async function runProxy({
   } catch (error) {
     return await refuseAll({ input, output, error });
   }
-  let hookBin;
   if (paths.direct) {
     try {
       if (!environment.HOME || !isAbsolute(environment.HOME)) {
         throw new Error("HOME is required");
       }
       await checkPolicy(environment.HOME, paths);
-      hookBin = await mkdtemp(join(environment.TMPDIR ?? "/tmp", "cowboy-agy-bin-"));
-      await chmod(hookBin, 0o700);
-      const shim = join(hookBin, "agy-hook");
-      await writeFile(
-        shim,
-        `#!/bin/sh\nexec ${shellQuote(process.execPath)} ${shellQuote(paths.hook)}\n`,
-        { mode: 0o700 },
-      );
     } catch (error) {
-      if (hookBin) await rm(hookBin, { recursive: true, force: true }).catch(() => {});
       return await refuseAll({ input, output, error });
     }
   }
   let temporary;
+  let owner;
   try {
+    const tmpDir = environment.TMPDIR ?? "/tmp";
+    temporary = await mkdtemp(join(tmpDir, "cowboy-agy-"));
+    await chmod(temporary, 0o700);
+    owner = await openOwnerSocket(temporary);
+    let hookBin;
+    if (paths.direct) {
+      hookBin = join(temporary, "bin");
+      await mkdir(hookBin, { mode: 0o700 });
+      await chmod(hookBin, 0o700);
+      const shim = join(hookBin, "agy-hook");
+      if (await isExecutable(paths.nativeRelay)) {
+        await symlink(paths.nativeRelay, shim);
+      } else {
+        await writeFile(
+          shim,
+          `#!/bin/sh\nexec ${shellQuote(process.execPath)} --optimize-for-size ${shellQuote(paths.hook)}\n`,
+          { mode: 0o700 },
+        );
+      }
+    }
     const env = agyEnvironment(environment, paths.archive, {
       managed: hookManaged,
       pathPrefix: hookBin,
       direct: paths.direct,
     });
-    temporary = await mkdtemp(join(env.TMPDIR, "cowboy-agy-"));
-    await chmod(temporary, 0o700);
     const workspaceDir = join(temporary, "workspace");
     await mkdir(workspaceDir, { mode: 0o700 });
     await chmod(workspaceDir, 0o700);
@@ -769,6 +927,7 @@ export async function runProxy({
     });
     if (paths.direct) {
       sweepOldLogs(environment.HOME, { excludePid: agy.pid }).catch(() => {});
+      sweepStaleRuntimeDirs(env.TMPDIR, { currentDir: temporary }).catch(() => {});
     }
     let canaryTraceFile;
     let rawCanaryNonce;
@@ -928,8 +1087,8 @@ export async function runProxy({
     ready?.connection.close();
     return signal ? 1 : (code ?? 1);
   } finally {
+    if (owner) await owner.close().catch(() => {});
     if (temporary) await rm(temporary, { recursive: true, force: true }).catch(() => {});
-    if (hookBin) await rm(hookBin, { recursive: true, force: true }).catch(() => {});
   }
 }
 

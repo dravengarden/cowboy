@@ -1,0 +1,330 @@
+//! Fail-closed `PreToolUse` gate matching `antigravity-acp/hook.mjs` & `managed.mjs`.
+
+use std::io::{self, Write};
+use std::os::fd::RawFd;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use url::Url;
+
+const MAX_INPUT: usize = 1024 * 1024;
+const READ_TIMEOUT: Duration = Duration::from_millis(5000);
+const MAX_URL_LEN: usize = 8192;
+
+const HOOK_PROFILE_ENV: &str = "COWBOY_HOOK_PROFILE";
+const HOOK_PROFILE_ORDINARY: &str = "ordinary";
+const URL_FETCH_CONFINED_ENV: &str = "COWBOY_URL_FETCH_CONFINED";
+
+const MANAGED_ALLOWED: &[&str] = &[
+    "mcp_cowboy_ReadFile",
+    "mcp_cowboy_ListDirectory",
+    "mcp_cowboy_SearchFiles",
+    "mcp_cowboy_RunCommand",
+    "mcp_cowboy_UpdatePlan",
+];
+
+const ALWAYS_ALLOWED: &[&str] = &[
+    "mcp_cowboy_ReadFile",
+    "mcp_cowboy_ListDirectory",
+    "mcp_cowboy_SearchFiles",
+    "mcp_cowboy_WriteFile",
+    "mcp_cowboy_EditFile",
+    "mcp_cowboy_RunCommand",
+    "mcp_cowboy_StopCommand",
+    "mcp_cowboy_UpdatePlan",
+    "ask_question",
+    "search_web",
+];
+
+const URL_FETCH_TOOLS: &[&str] = &["read_url_content", "view_content_chunk"];
+
+const DELEGATION_TOOLS: &[&str] = &[
+    "invoke_subagent",
+    "define_subagent",
+    "manage_subagents",
+    "send_message",
+    "swarm",
+    "post_message",
+    "read_board",
+    "swarm_wait",
+    "claim_next",
+    "run_workflow",
+];
+
+const SCHEDULE_TOOLS: &[&str] = &["schedule", "manage_task"];
+
+const BROWSER_TOOLS: &[&str] = &[
+    "execute_url",
+    "browser_subagent",
+    "open_browser_url",
+    "capture_browser_screenshot",
+];
+
+pub const MANAGED_DENIAL_REASON: &str = "This is a read-only Cowboy managed call. Only mcp_cowboy_ReadFile, mcp_cowboy_ListDirectory, mcp_cowboy_SearchFiles, mcp_cowboy_RunCommand (read-only, without network) and mcp_cowboy_UpdatePlan are available; answer from what they show.";
+
+pub const DENIAL_REASON: &str = "Cowboy runs this session's workspace on another machine, so built-in file, command, subagent, schedule and workflow tools are disabled. Use only the tools of the `cowboy` MCP server (ReadFile, ListDirectory, SearchFiles, WriteFile, EditFile, RunCommand, StopCommand, and the session's Cowboy, memory and folder tools); search_web remains available for web search.";
+
+const DELEGATION_REASON: &str = "Antigravity subagents, swarms and workflows are disabled in Cowboy: they run in the background after your turn, where the workspace tools are closed and the owner cannot see them. To delegate a self-contained task, use mcp_cowboy_Subagent: it works in the same workspace, shows to the owner as a subagent and returns its report; wait for it, because it is stopped when your turn ends (mcp_cowboy_StopSubagent stops one). A subagent cannot start one: it does the work itself. To delegate read-only work (review, analysis) to another session, use Cowboy managed calls (mcp_cowboy_cowboy_execute with action calls.start or review.start); to delegate work that edits files, queue it into another Cowboy session (control.apply queue.submit). Either way pass notify:true and end your turn; Cowboy starts your next turn when it finishes. Otherwise do the work yourself with the cowboy tools.";
+
+const SCHEDULE_REASON: &str = "Timers and background tasks are disabled in Cowboy: they end when this Antigravity process stops, which Cowboy does when the session idles. Use RunCommand with wait_seconds for a long command, notify:true on a Cowboy call or session prompt to be woken when it finishes, and a scheduled Cowboy message for later work.";
+
+const BROWSER_REASON: &str = "No browser or desktop is available in a Cowboy session. Use search_web, mcp_cowboy_RunCommand (e.g. curl) on the target machine, or a browser tool of the cowboy MCP server when one is listed.";
+
+pub const URL_DENIAL_REASON: &str =
+    "read_url_content reads only public http:// and https:// URLs in a Cowboy session.";
+
+pub const DIRECT_URL_DENIAL_REASON: &str = "read_url_content and view_content_chunk are disabled because this session has no network-level private-IP confinement. Use search_web for web search, or fetch URLs explicitly on the target machine with mcp_cowboy_RunCommand.";
+
+fn is_cowboy_tool(name: &str) -> bool {
+    let Some(suffix) = name.strip_prefix("mcp_cowboy_") else {
+        return false;
+    };
+    !suffix.is_empty()
+        && suffix.len() <= 64
+        && suffix
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+}
+
+fn contains_ascii_url(key: &str) -> bool {
+    let bytes = key.as_bytes();
+    bytes.windows(3).any(|w| w.eq_ignore_ascii_case(b"url"))
+}
+
+pub fn web_url_arguments(args: Option<&Value>) -> bool {
+    let Some(map) = args.and_then(Value::as_object) else {
+        return false;
+    };
+    let mut found = false;
+    for (key, value) in map {
+        if !contains_ascii_url(key) {
+            continue;
+        }
+        found = true;
+        let Some(raw) = value.as_str() else {
+            return false;
+        };
+        if raw.encode_utf16().count() > MAX_URL_LEN {
+            return false;
+        }
+        let Ok(parsed) = Url::parse(raw) else {
+            return false;
+        };
+        if !matches!(parsed.scheme(), "http" | "https") {
+            return false;
+        }
+    }
+    found
+}
+
+fn specific_reason(name: &str) -> &'static str {
+    if DELEGATION_TOOLS.contains(&name) {
+        DELEGATION_REASON
+    } else if SCHEDULE_TOOLS.contains(&name) {
+        SCHEDULE_REASON
+    } else if BROWSER_TOOLS.contains(&name) {
+        BROWSER_REASON
+    } else {
+        DENIAL_REASON
+    }
+}
+
+pub fn decide(input: Option<&str>, managed: bool, url_fetch_confined: bool) -> Value {
+    let parsed = input
+        .filter(|text| text.len() <= MAX_INPUT)
+        .and_then(|text| serde_json::from_str::<Value>(text).ok());
+    let tool_call = parsed.as_ref().and_then(|v| v.get("toolCall"));
+    let name = tool_call
+        .and_then(|tc| tc.get("name"))
+        .and_then(Value::as_str);
+    let args = tool_call.and_then(|tc| tc.get("args"));
+
+    if managed {
+        return match name {
+            Some(tool) if MANAGED_ALLOWED.contains(&tool) => json!({ "decision": "allow" }),
+            _ => json!({ "decision": "deny", "reason": MANAGED_DENIAL_REASON }),
+        };
+    }
+
+    let Some(tool) = name else {
+        return json!({ "decision": "deny", "reason": DENIAL_REASON });
+    };
+
+    if URL_FETCH_TOOLS.contains(&tool) {
+        if !url_fetch_confined {
+            return json!({ "decision": "deny", "reason": DIRECT_URL_DENIAL_REASON });
+        }
+        if tool == "read_url_content" && !web_url_arguments(args) {
+            return json!({ "decision": "deny", "reason": URL_DENIAL_REASON });
+        }
+        return json!({ "decision": "allow" });
+    }
+
+    if ALWAYS_ALLOWED.contains(&tool) || is_cowboy_tool(tool) {
+        return json!({ "decision": "allow" });
+    }
+
+    json!({ "decision": "deny", "reason": specific_reason(tool) })
+}
+
+fn read_fd_bounded(fd: RawFd, max_bytes: usize, timeout: Duration) -> Option<String> {
+    let deadline = Instant::now() + timeout;
+    let mut out = Vec::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        let remaining = deadline.checked_duration_since(Instant::now())?;
+        let wait_ms = remaining.as_millis().min(i32::MAX as u128) as i32;
+        let mut pfd = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let ready = unsafe { libc::poll(&mut pfd, 1, wait_ms) };
+        if ready < 0 {
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return None;
+        }
+        if ready == 0 {
+            return None;
+        }
+        if (pfd.revents & libc::POLLNVAL) != 0 {
+            return None;
+        }
+        let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
+        if n < 0 {
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return None;
+        }
+        if n == 0 {
+            break;
+        }
+        let count = n as usize;
+        if out.len().saturating_add(count) > max_bytes {
+            return None;
+        }
+        out.extend_from_slice(&buf[..count]);
+    }
+    String::from_utf8(out).ok()
+}
+
+pub fn run() -> i32 {
+    let managed = std::env::var(HOOK_PROFILE_ENV).ok().as_deref() != Some(HOOK_PROFILE_ORDINARY);
+    let url_fetch_confined = std::env::var(URL_FETCH_CONFINED_ENV).ok().as_deref() == Some("1");
+    let input = read_fd_bounded(libc::STDIN_FILENO, MAX_INPUT, READ_TIMEOUT);
+    let decision = decide(input.as_deref(), managed, url_fetch_confined);
+    let mut stdout = io::stdout().lock();
+    let _ = writeln!(stdout, "{decision}");
+    let _ = stdout.flush();
+    0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn call(name: &str, args: Value) -> String {
+        json!({ "toolCall": { "name": name, "args": args } }).to_string()
+    }
+
+    #[test]
+    fn ordinary_policy_matches_hook_mjs() {
+        for tool in ALWAYS_ALLOWED {
+            assert_eq!(
+                decide(Some(&call(tool, json!({}))), false, false)["decision"],
+                "allow"
+            );
+        }
+        assert_eq!(
+            decide(
+                Some(&call("mcp_cowboy_custom-1_2", json!({}))),
+                false,
+                false
+            )["decision"],
+            "allow"
+        );
+        for bad in [
+            "read_file",
+            "mcp_cowboy_",
+            "mcp_cowboy_a b",
+            "mcp_cowboy_x.y",
+            "mcp_other_ReadFile",
+        ] {
+            assert_eq!(
+                decide(Some(&call(bad, json!({}))), false, false)["decision"],
+                "deny"
+            );
+        }
+        assert_eq!(
+            decide(Some(&call("invoke_subagent", json!({}))), false, false)["reason"],
+            DELEGATION_REASON
+        );
+        assert_eq!(
+            decide(Some(&call("schedule", json!({}))), false, false)["reason"],
+            SCHEDULE_REASON
+        );
+        assert_eq!(
+            decide(Some(&call("execute_url", json!({}))), false, false)["reason"],
+            BROWSER_REASON
+        );
+    }
+
+    #[test]
+    fn url_fetch_requires_confinement_and_http_scheme() {
+        let req = call(
+            "read_url_content",
+            json!({ "Url": "https://example.com/a" }),
+        );
+        let denied = decide(Some(&req), false, false);
+        assert_eq!(denied["decision"], "deny");
+        assert_eq!(denied["reason"], DIRECT_URL_DENIAL_REASON);
+
+        assert_eq!(decide(Some(&req), false, true)["decision"], "allow");
+
+        let file_req = call("read_url_content", json!({ "Url": "file:///etc/passwd" }));
+        let bad = decide(Some(&file_req), false, true);
+        assert_eq!(bad["decision"], "deny");
+        assert_eq!(bad["reason"], URL_DENIAL_REASON);
+
+        assert_eq!(
+            decide(Some(&call("view_content_chunk", json!({}))), false, false)["reason"],
+            DIRECT_URL_DENIAL_REASON
+        );
+        assert_eq!(
+            decide(Some(&call("view_content_chunk", json!({}))), false, true)["decision"],
+            "allow"
+        );
+    }
+
+    #[test]
+    fn managed_policy_fails_closed() {
+        for tool in MANAGED_ALLOWED {
+            assert_eq!(
+                decide(Some(&call(tool, json!({}))), true, true)["decision"],
+                "allow"
+            );
+        }
+        for denied in [
+            "mcp_cowboy_WriteFile",
+            "mcp_cowboy_EditFile",
+            "search_web",
+            "ask_question",
+        ] {
+            let reply = decide(Some(&call(denied, json!({}))), true, true);
+            assert_eq!(reply["decision"], "deny");
+            assert_eq!(reply["reason"], MANAGED_DENIAL_REASON);
+        }
+    }
+
+    #[test]
+    fn malformed_or_missing_input_fails_closed() {
+        assert_eq!(decide(None, false, false)["decision"], "deny");
+        assert_eq!(decide(Some("{"), false, false)["decision"], "deny");
+        assert_eq!(decide(Some("{}"), false, false)["decision"], "deny");
+    }
+}

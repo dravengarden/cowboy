@@ -66,6 +66,20 @@ const AGY_TIMEOUT_MS = 15_000;
 const REQUEST_TIMEOUT_MS = 8_000;
 
 /**
+ * Strip the host jemalloc preload the `bin/agy-proxy` wrapper enables for
+ * Node only before spawning `agy` for usage or version probes.
+ */
+export function cleanUsageEnvironment(environment = process.env) {
+  const clean = { ...environment };
+  if (clean.COWBOY_NODE_ALLOCATOR === "jemalloc") {
+    delete clean.LD_PRELOAD;
+    delete clean.MALLOC_CONF;
+    delete clean.COWBOY_NODE_ALLOCATOR;
+  }
+  return clean;
+}
+
+/**
  * `agy`'s report: exit code and bounded stdout (stderr is dropped).
  * Uses a private 0700 per-invocation directory for `--log-file` so concurrent
  * accounts never share or follow a fixed `/tmp/agy-usage.log` path, and cleans
@@ -77,7 +91,10 @@ export async function runAgy(agy, { timeoutMs = AGY_TIMEOUT_MS, tmpRoot = tmpdir
   try {
     await chmod(logDir, 0o700);
     return await new Promise((done) => {
-      const child = spawn(agy, usageArguments(logFile), { stdio: ["ignore", "pipe", "ignore"] });
+      const child = spawn(agy, usageArguments(logFile), {
+        env: cleanUsageEnvironment(),
+        stdio: ["ignore", "pipe", "ignore"],
+      });
       const chunks = [];
       let size = 0;
       let overflow = false;
@@ -107,7 +124,10 @@ export async function runAgy(agy, { timeoutMs = AGY_TIMEOUT_MS, tmpRoot = tmpdir
 /** The pinned `agy`'s version (`1.5.9`), or `undefined`. */
 export function agyVersion(agy, { timeoutMs = VERSION_TIMEOUT_MS } = {}) {
   return new Promise((done) => {
-    const child = spawn(agy, AGY_VERSION_ARGUMENTS, { stdio: ["ignore", "pipe", "ignore"] });
+    const child = spawn(agy, AGY_VERSION_ARGUMENTS, {
+      env: cleanUsageEnvironment(),
+      stdio: ["ignore", "pipe", "ignore"],
+    });
     let text = "";
     child.stdout.on("data", (chunk) => {
       if (text.length < 256) text += chunk.toString("utf8");

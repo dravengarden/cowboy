@@ -88,6 +88,19 @@ adapter's lock moves `url` to 2.5.9 for RUSTSEC-2026-0592 (unbounded
 recursion in `Url::origin()` on nested `blob:` URLs). Native pins and its
 component release are unchanged.
 
+Component release 3.170.0 records provider-runtime 1.3.46, slimming Antigravity's
+runtime in `cowboy-antigravity-acp` 1.0.38: switch Antigravity to the shared
+`acp_runtime` Node.js component (`bundle_node: false`), wrap `agy-proxy` with
+V8 `--optimize-for-size` and host-scoped `jemalloc` (stripped before spawning
+`agy` in both `launch.mjs` and `usage.mjs`), ship the standalone static musl
+`cowboy-agy-relay` binary (`plugins/antigravity/relay/`) for both the MCP
+facade relay and `agy-hook` `PreToolUse` gate, and add per-instance `owner.sock`
+liveness markers with safe `ECONNREFUSED`-verified orphan `/tmp/cowboy-agy-*`
+and 7-day dead-PID log cleanup. Antigravity 0.2.50 pins it; the other six
+Providers pinning provider-runtime advance one patch version with unchanged
+runtime bytes (claude-code 3.20.94, claude-deepseek 3.1.111, codex 3.6.52,
+codex-deepseek 3.1.110, deepseek-harness 1.0.67, grok 3.2.52).
+
 Component release 3.169.0 records provider-runtime 1.3.45, advancing
 `google-antigravity-cli` to `1.5.20` (`1.5.20-6722198040346624`, linux-x64
 tarball verified against Google's `manifests/linux_amd64.json`). Antigravity

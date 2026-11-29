@@ -26,12 +26,18 @@ import {
   checkMirror,
   checkPolicy,
   directSettingsBytes,
+  dropPreloadedAllocator,
+  NODE_FLAGS,
+  openOwnerSocket,
+  prepareRuntime,
   readDescriptor,
   resolveDirectAgentCwd,
   runProxy,
   sweepOldLogs,
+  sweepStaleRuntimeDirs,
 } from "./launch.mjs";
 import { routingText } from "./projection.mjs";
+import { Connection } from "../../execution-connection.mjs";
 import { fakeEndpoint } from "./test-endpoint.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -932,4 +938,141 @@ test("direct runProxy isolates agy process cwd, handles colliding target cwd, an
   });
   assert.equal(exitCode, 1);
   assert.deepEqual(readdirSync(tmp), []);
+});
+
+test("dropPreloadedAllocator strips host jemalloc vars and agyEnvironment never forwards them", () => {
+  const env = {
+    HOME: "/tmp/h",
+    LD_PRELOAD: "/usr/lib/x86_64-linux-gnu/libjemalloc.so.2",
+    MALLOC_CONF: "narenas:1",
+    COWBOY_NODE_ALLOCATOR: "jemalloc",
+    OTHER: "keep",
+  };
+  const agyEnv = agyEnvironment(env, "/opt/archive", { direct: true });
+  assert.equal("LD_PRELOAD" in agyEnv, false);
+  assert.equal("MALLOC_CONF" in agyEnv, false);
+  assert.equal("COWBOY_NODE_ALLOCATOR" in agyEnv, false);
+
+  dropPreloadedAllocator(env);
+  assert.equal("LD_PRELOAD" in env, false);
+  assert.equal("MALLOC_CONF" in env, false);
+  assert.equal("COWBOY_NODE_ALLOCATOR" in env, false);
+  assert.equal(env.OTHER, "keep");
+
+  const unrelated = { LD_PRELOAD: "/custom.so" };
+  dropPreloadedAllocator(unrelated);
+  assert.equal(unrelated.LD_PRELOAD, "/custom.so");
+});
+
+test("sweepStaleRuntimeDirs removes only verified ECONNREFUSED dead sockets and old legacy shims", async (t) => {
+  const tmpRoot = realpathSync(mkdtempSync(join(tmpdir(), "agy-sweep-dirs-")));
+  t.after(() => rmSync(tmpRoot, { recursive: true, force: true }));
+  const old = new Date(Date.now() - 2 * 60 * 60 * 1000);
+  const veryOld = new Date(Date.now() - 48 * 60 * 60 * 1000);
+
+  // 1. Live owner.sock -> retained even when old.
+  const liveDir = join(tmpRoot, "cowboy-agy-LIVE01");
+  mkdirSync(liveDir);
+  const liveOwner = await openOwnerSocket(liveDir);
+  t.after(async () => {
+    await liveOwner.close().catch(() => {});
+  });
+  utimesSync(liveDir, old, old);
+
+  // 2. Dead owner.sock left after SIGKILL -> ECONNREFUSED -> removed.
+  const deadDir = join(tmpRoot, "cowboy-agy-DEAD02");
+  mkdirSync(deadDir);
+  const deadSock = join(deadDir, "owner.sock");
+  spawnSync(
+    process.execPath,
+    [
+      "-e",
+      `const net = require("node:net"); const s = net.createServer(); s.listen(${JSON.stringify(deadSock)}, () => process.kill(process.pid, "SIGKILL"));`,
+    ],
+    { stdio: "ignore" },
+  );
+  utimesSync(deadDir, old, old);
+
+  // 3. Socketless directory -> retained (no dead-owner proof).
+  const noSockDir = join(tmpRoot, "cowboy-agy-NOSK03");
+  mkdirSync(noSockDir);
+  utimesSync(noSockDir, old, old);
+
+  // 4. Current directory -> retained even if old.
+  const currentDir = join(tmpRoot, "cowboy-agy-CURR04");
+  mkdirSync(currentDir);
+  utimesSync(currentDir, old, old);
+
+  // 5. Legacy cowboy-agy-bin-* shim-only dir older than 24h -> removed; extra files or fresh -> retained.
+  const oldBin = join(tmpRoot, "cowboy-agy-bin-OLD005");
+  mkdirSync(oldBin);
+  writeFileSync(join(oldBin, "agy-hook"), "#!/bin/sh\n");
+  utimesSync(oldBin, veryOld, veryOld);
+
+  const dirtyBin = join(tmpRoot, "cowboy-agy-bin-DIRT06");
+  mkdirSync(dirtyBin);
+  writeFileSync(join(dirtyBin, "agy-hook"), "#!/bin/sh\n");
+  writeFileSync(join(dirtyBin, "extra"), "keep");
+  utimesSync(dirtyBin, veryOld, veryOld);
+
+  const freshBin = join(tmpRoot, "cowboy-agy-bin-NEW007");
+  mkdirSync(freshBin);
+  writeFileSync(join(freshBin, "agy-hook"), "#!/bin/sh\n");
+
+  const removed = await sweepStaleRuntimeDirs(tmpRoot, { currentDir });
+  assert.equal(removed, 2);
+  assert.equal(existsSync(liveDir), true);
+  assert.equal(existsSync(deadDir), false);
+  assert.equal(existsSync(noSockDir), true);
+  assert.equal(existsSync(currentDir), true);
+  assert.equal(existsSync(oldBin), false);
+  assert.equal(existsSync(dirtyBin), true);
+  assert.equal(existsSync(freshBin), true);
+});
+
+test("prepareRuntime selects native cowboy-agy-relay when executable and NODE_FLAGS fallback otherwise", async (t) => {
+  const setup = layout(t);
+  const endpoint = await fakeEndpoint(setup.socket, setup.target, { virtual: setup.virtual });
+  t.after(() => endpoint.close());
+  mkdirSync(join(setup.base, "bin"), { recursive: true });
+  const nativeBin = join(setup.base, "bin", "cowboy-agy-relay");
+  writeFileSync(nativeBin, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const connect = (descriptor) => Connection.open(descriptor, { clientName: "cowboy-antigravity" });
+  const rtNative = await prepareRuntime({
+    paths: { ...setup.paths, nativeRelay: nativeBin },
+    home: setup.home,
+    temporary: setup.tmp,
+    credentials: setup.credentials,
+    connect,
+    agyPid: process.pid,
+    node: process.execPath,
+  });
+  t.after(() => {
+    rtNative.server.close();
+    rtNative.connection.close();
+  });
+  const ch1 = rtNative.newChannel();
+  const srv1 = rtNative.mcpServer(ch1);
+  assert.equal(srv1.command, nativeBin);
+  assert.equal(srv1.args[0], "relay");
+  assert.equal(srv1.args[2], ch1);
+
+  const rtFallback = await prepareRuntime({
+    paths: { ...setup.paths, nativeRelay: join(setup.base, "missing-relay") },
+    home: setup.home,
+    temporary: setup.tmp,
+    credentials: setup.credentials,
+    connect,
+    agyPid: process.pid,
+    node: process.execPath,
+  });
+  t.after(() => {
+    rtFallback.server.close();
+    rtFallback.connection.close();
+  });
+  const ch2 = rtFallback.newChannel();
+  const srv2 = rtFallback.mcpServer(ch2);
+  assert.equal(srv2.command, process.execPath);
+  assert.deepEqual(srv2.args.slice(0, NODE_FLAGS.length), [...NODE_FLAGS]);
+  assert.equal(srv2.args[NODE_FLAGS.length], setup.paths.relay);
 });

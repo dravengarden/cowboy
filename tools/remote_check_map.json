@@ -161,6 +161,9 @@
     "components/provider-runtime/packages/deepseek-harness/",
     "components/provider-runtime/packages/antigravity-launch/",
     "components/provider-runtime/packages/antigravity-acp/",
+    "plugins/antigravity/relay/",
+    "plugins/antigravity/runtime/",
+    "tools/antigravity-relay.test.mjs",
     "components/provider-runtime/check.ts",
     "plugins/codex/runtime/resume_conformance.py",
     "third_party/claude-agent-acp/"
