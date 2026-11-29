@@ -286,11 +286,10 @@ export function ProviderThoughtSteps({
               borderRadius: 0,
               bgcolor: "transparent",
               color: accent,
-              ...(contained && { gridTemplateColumns: "minmax(0, 1fr)", columnGap: 0, pl: 0 }),
             }}
             aria-label={presentation.active_label}
           >
-            {!contained && <VariantGlyph presentation={presentation} manifest={manifest} current header />}
+            <VariantGlyph presentation={presentation} manifest={manifest} current header />
           <Typography
             aria-hidden
             variant="caption"
@@ -329,10 +328,8 @@ export function ProviderThoughtSteps({
             sx={{
               position: "relative",
               display: "grid",
-              gridTemplateColumns: contained
-                ? "minmax(0, 1fr)"
-                : `${desktopSize(geometry.size)} minmax(0, 1fr)`,
-              columnGap: contained ? 0 : desktopSize(geometry.gap),
+              gridTemplateColumns: `${desktopSize(geometry.size)} minmax(0, 1fr)`,
+              columnGap: desktopSize(geometry.gap),
               pl: current && currentSurface ? 0.5 : 0,
               pr: current && currentSurface ? 1.25 : 0,
               py: current && currentSurface ? (compact ? 0.375 : 0.5) : 0,
@@ -354,49 +351,47 @@ export function ProviderThoughtSteps({
                 : "transparent",
             }}
           >
-            {!contained && (
+            <Box
+              aria-hidden="true"
+              data-thought-step-indicator-lane
+              sx={{
+                position: "relative",
+                alignSelf: "stretch",
+                minHeight: "1lh",
+              }}
+            >
               <Box
-                aria-hidden="true"
-                data-thought-step-indicator-lane
+                data-thought-step-indicator
                 sx={{
-                  position: "relative",
-                  alignSelf: "stretch",
-                  minHeight: "1lh",
+                  position: "absolute",
+                  left: "50%",
+                  top: `calc(0.5lh - ${desktopSize(geometry.size / 2)})`,
+                  transform: "translateX(-50%)",
+                  width: desktopSize(geometry.size),
+                  height: desktopSize(geometry.size),
+                  display: "grid",
+                  placeItems: "center",
+                  color: current ? accent : presentation.variant === "signal" ? alpha(accent, 0.72) : "text.disabled",
                 }}
               >
+                <VariantGlyph presentation={presentation} manifest={manifest} current={current} />
+              </Box>
+              {hasNext && (
                 <Box
-                  data-thought-step-indicator
+                  aria-hidden="true"
+                  data-thought-step-connector
                   sx={{
                     position: "absolute",
                     left: "50%",
-                    top: `calc(0.5lh - ${desktopSize(geometry.size / 2)})`,
+                    top: `calc(0.5lh + ${geometry.size / 2}px)`,
+                    bottom: -2,
+                    width: "1px",
                     transform: "translateX(-50%)",
-                    width: desktopSize(geometry.size),
-                    height: desktopSize(geometry.size),
-                    display: "grid",
-                    placeItems: "center",
-                    color: current ? accent : presentation.variant === "signal" ? alpha(accent, 0.72) : "text.disabled",
+                    bgcolor: "divider",
                   }}
-                >
-                  <VariantGlyph presentation={presentation} manifest={manifest} current={current} />
-                </Box>
-                {hasNext && (
-                  <Box
-                    aria-hidden="true"
-                    data-thought-step-connector
-                    sx={{
-                      position: "absolute",
-                      left: "50%",
-                      top: `calc(0.5lh + ${geometry.size / 2}px)`,
-                      bottom: -2,
-                      width: "1px",
-                      transform: "translateX(-50%)",
-                      bgcolor: "divider",
-                    }}
-                  />
-                )}
-              </Box>
-            )}
+                />
+              )}
+            </Box>
             <Box
               data-thought-step-content
               sx={{

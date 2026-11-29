@@ -21,8 +21,8 @@ function thoughtCardPaperSx(
       maxWidth: "100%",
       overflow: "hidden",
       color: "text.secondary",
-      px: 1.5,
-      py: 0.9,
+      px: 1.25,
+      py: 0.875,
       borderRadius: desktop ? `${DESKTOP_INSET_RADIUS}px` : 1.25,
       ...thoughtCardSurfaceSx(streaming, theme, levitate),
     });
