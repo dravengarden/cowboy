@@ -286,6 +286,30 @@ test("suspension classifier matches explicit ErrorInfo reasons and structured 40
   ].join("\n");
   assert.equal(classify(parseRecords(conditionalBare403)).class, "ok");
 
+  // F5: Trailing conditional and historical/restored wording must NEVER suspend an account.
+  for (const nonSuspensionMessage of [
+    "Your account has been suspended if this error persists.",
+    "Your account has been suspended previously, but access has since been restored.",
+    "Your account has been suspended. Access has since been restored.",
+    "Your account has been suspended? Contact support.",
+    "Your account has been suspended unless you complete verification.",
+  ]) {
+    const log = [
+      `${glog}http_helpers.go:712] Failed to make code assist backend request (https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse): {`,
+      `  "error": {`,
+      `    "code": 403,`,
+      `    "message": ${JSON.stringify(nonSuspensionMessage)},`,
+      `    "status": "PERMISSION_DENIED"`,
+      `  }`,
+      `}`,
+    ].join("\n");
+    assert.equal(
+      classify(parseRecords(log)).class,
+      "ok",
+      `must not suspend on: ${nonSuspensionMessage}`,
+    );
+  }
+
   // H10: Conflicting status/code (e.g. 429 or 400 with ACCOUNT_SUSPENDED) never classifies suspended.
   assert.equal(
     refusalClass({ status: "RESOURCE_EXHAUSTED", code: 429, reasons: ["ACCOUNT_SUSPENDED"] }),

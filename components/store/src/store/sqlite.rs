@@ -5006,8 +5006,18 @@ impl SqliteStorage {
         anchors: &[crate::transcript_anchors::AnchorWrite],
         occurrences: &[crate::task_notifications::Occurrence],
     ) -> Result<()> {
+        let mut prepared = Vec::with_capacity(events.len());
+        for envelope in events {
+            let mut payload = crate::persistence::persisted_event_payload(envelope)
+                .context("serialize SQLite event")?;
+            strip_nul(&mut payload);
+            let sequence = i64::try_from(envelope.seq).context("seq i64 overflow")?;
+            prepared.push((envelope, sequence, payload));
+        }
         let batch_children =
-            super::native_conversation_purges::writers::extract_batch_child_uuids(events, anchors);
+            super::native_conversation_purges::writers::extract_persisted_batch_child_uuids(
+                &prepared, anchors,
+            );
         let mut transaction = self
             .pool
             .begin_with("BEGIN IMMEDIATE")
@@ -5018,12 +5028,8 @@ impl SqliteStorage {
             &batch_children,
         )
         .await?;
-        for envelope in events {
-            let mut payload = crate::persistence::persisted_event_payload(envelope)
-                .context("serialize SQLite event")?;
-            strip_nul(&mut payload);
+        for (envelope, sequence, mut payload) in prepared {
             self.artifacts.externalize_images(&mut payload)?;
-            let sequence = i64::try_from(envelope.seq).context("seq i64 overflow")?;
             sqlx::query(
                 "INSERT INTO events(session_id, seq, payload) VALUES (?1, ?2, ?3) \
                  ON CONFLICT(session_id, seq) DO UPDATE SET payload = excluded.payload",

@@ -275,7 +275,11 @@ test("Phase 3A: /post-edit uses shared DiagnosticsClient, binds root callId, two
   let currentTurnState = { supported: true, turnNonce: "nonce-1" };
   let replyMode = "projected";
   let onPostEditCalled = null;
-  const recordWrite = (relPath, lf, { callId = null, owner = null } = {}) => {
+  const recordWrite = (
+    relPath,
+    lf,
+    { callId = null, owner = null, turnNonce = currentTurnState?.turnNonce ?? null } = {},
+  ) => {
     const rec = {
       absPath: `/repo/${relPath}`,
       relPath,
@@ -283,6 +287,7 @@ test("Phase 3A: /post-edit uses shared DiagnosticsClient, binds root callId, two
       rev: ++rev,
       owner,
       callId,
+      turnNonce,
     };
     writes.set(relPath, rec);
     if (callId) byCallId.set(callId, rec);
@@ -390,7 +395,81 @@ test("Phase 3A: /post-edit uses shared DiagnosticsClient, binds root callId, two
 
   // Unsupported worker reply signals handled: false for legacy fallback.
   currentTurnState = { supported: true, turnNonce: "nonce-2" };
+  recordWrite("src/b.rs", "d".repeat(64), { callId: "root-b-3" });
   replyMode = "unsupported";
-  const unsup = await post(bridge, "/post-edit", { path: "src/b.rs", callId: "root-b-2" });
+  const unsup = await post(bridge, "/post-edit", { path: "src/b.rs", callId: "root-b-3" });
   assert.deepEqual(unsup.body, { handled: false, note: null });
+});
+
+test("F15: /post-edit refuses to pair a write admitted in turn A with turn B's nonce", async (t) => {
+  const writes = new Map();
+  const byCallId = new Map();
+  let rev = 0;
+  let currentTurnState = { supported: true, turnNonce: "nonce-turn-a" };
+  let diagnosticsCalls = 0;
+  const tools = {
+    state: { binding: "binding-f15" },
+    async nativeCall(tool, input, call) {
+      if (tool === "Write") {
+        const rec = {
+          absPath: `/repo/${input.path}`,
+          relPath: input.path,
+          expectedLfSha256: "f".repeat(64),
+          rev: ++rev,
+          owner: call.owner ?? null,
+          callId: call.id,
+          turnNonce: call.turnNonce ?? null,
+        };
+        writes.set(input.path, rec);
+        byCallId.set(call.id, rec);
+      }
+      return { ok: true };
+    },
+    lastWriteFor: (relPath) => writes.get(relPath) ?? null,
+    writeForCallId: (callId) => byCallId.get(callId) ?? null,
+  };
+  const diagnostics = {
+    async postEdit() {
+      diagnosticsCalls += 1;
+      return {
+        state: "projected",
+        matchesExpected: true,
+        payload: {
+          deliver: true,
+          files: [
+            {
+              path: "src/stale.rs",
+              state: "document_current",
+              comparison: { state: "complete", introduced: 1, resolved: 0, escalated: 0 },
+              diagnostics: [{ severity: "error", line: 1, column: 1, message: "err" }],
+            },
+          ],
+          truncated: false,
+        },
+      };
+    },
+  };
+  const bridge = await startModBridge(tools, {
+    diagnostics,
+    readTurnNonce: () => currentTurnState,
+  });
+  t.after(() => bridge.close());
+
+  const toolRes = await post(bridge, "/tool", {
+    id: "call-turn-a",
+    tool: "Write",
+    input: { path: "src/stale.rs" },
+  });
+  assert.equal(toolRes.status, 200);
+  assert.equal(byCallId.get("call-turn-a")?.turnNonce, "nonce-turn-a");
+
+  currentTurnState = { supported: true, turnNonce: "nonce-turn-b" };
+  const peRes = await post(bridge, "/post-edit", { path: "src/stale.rs", callId: "call-turn-a" });
+  assert.equal(peRes.status, 200);
+  assert.deepEqual(peRes.body, { handled: true, note: null });
+  assert.equal(
+    diagnosticsCalls,
+    0,
+    "old turn A write must never trigger diagnostics under turn B's nonce",
+  );
 });

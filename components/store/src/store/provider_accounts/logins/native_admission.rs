@@ -1,5 +1,8 @@
 //! Current binding checks under the same locks as cancellation and revocation.
 use super::{NativeCompletion, Receipt, Registry, Result, StorageBackend, Store};
+use crate::store::native_conversation_purges::writers::{
+    track_agent_session_id_change_pg as track_pg, track_agent_session_id_change_sqlite as track_sq,
+};
 
 enum BindingUse<'a> {
     Latest,
@@ -370,7 +373,7 @@ impl Store {
             .identity
             .fingerprint(&profile.provider_id)
             .map_err(anyhow::Error::msg)?;
-        macro_rules! admit { ($db:expr, $revoked:literal) => {{
+        macro_rules! admit { ($db:expr, $revoked:literal, $track_root_release:path) => {{
             let mut tx = $db.pool.begin().await?;
             let locked = sqlx::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
                 .bind(owner).execute(&mut *tx).await?;
@@ -465,23 +468,18 @@ impl Store {
                         evidence.require_transition_stop(operation)?;
                         anyhow::ensure!(evidence.account_id == r.account_id && evidence.session_id == r.session_id
                             && evidence.machine_id == r.machine_id && evidence.recipient_fingerprint == completion.recipient_fingerprint, "transition_stop_scope_mismatch");
-                        // Same account and Machine keep the conversation only in a persistent
-                        // home of the same signed generation (old row digest; R3-13, rev 5).
+                        let keeps = profile.account_id == r.account_id && crate::account_controls::keeps_conversation_across_sign_ins(&r.provider);
+                        if !(keeps && r.from_digest == profile.generation_digest) { $track_root_release(&mut tx, &r.session_id, None, chrono::Utc::now().timestamp_millis()).await?; }
                         sqlx::query("UPDATE sessions SET provider_version=$1,provider_generation_digest=$2,provider_auth_generation=$3,provider_behavior=$4,agent_session_id=CASE WHEN $6 AND provider_generation_digest=$2 THEN agent_session_id ELSE NULL END,status='exited' WHERE id=$5")
                             .bind(&profile.provider_version).bind(&profile.generation_digest).bind(i64::try_from(profile.generation)?)
-                            .bind(serde_json::to_value(&commit.behavior)?).bind(&r.session_id).bind(profile.account_id == r.account_id && crate::account_controls::keeps_conversation_across_sign_ins(&r.provider)).execute(&mut *tx).await?;
+                            .bind(serde_json::to_value(&commit.behavior)?).bind(&r.session_id).bind(keeps).execute(&mut *tx).await?;
                         sqlx::query("INSERT INTO provider_session_transition_commits(owner_user_id,operation_id,value) VALUES ($1,$2,$3)")
                             .bind(owner).bind(operation).bind(serde_json::to_string(commit)?).execute(&mut *tx).await?;
                     }
                     if let BindingUse::TransitionStop(_, _, evidence) = usage {
-                    let old: Option<String> = sqlx::query_scalar("SELECT value FROM provider_session_transition_stops WHERE owner_user_id=$1 AND operation_id=$2")
-                        .bind(owner).bind(operation).fetch_optional(&mut *tx).await?;
-                    if let Some(old) = old {
-                        anyhow::ensure!(serde_json::from_str::<super::super::revocation::stops::Evidence>(&old)? == *evidence, "transition_stop_conflict");
-                    } else {
-                        sqlx::query("INSERT INTO provider_session_transition_stops(owner_user_id,operation_id,value) VALUES ($1,$2,$3)")
-                            .bind(owner).bind(operation).bind(serde_json::to_string(evidence)?).execute(&mut *tx).await?;
-                    }
+                        let old: Option<String> = sqlx::query_scalar("SELECT value FROM provider_session_transition_stops WHERE owner_user_id=$1 AND operation_id=$2").bind(owner).bind(operation).fetch_optional(&mut *tx).await?;
+                        if let Some(old) = old { anyhow::ensure!(serde_json::from_str::<super::super::revocation::stops::Evidence>(&old)? == *evidence, "transition_stop_conflict"); }
+                        else { sqlx::query("INSERT INTO provider_session_transition_stops(owner_user_id,operation_id,value) VALUES ($1,$2,$3)").bind(owner).bind(operation).bind(serde_json::to_string(evidence)?).execute(&mut *tx).await?; }
                     }
                 } else {
                     sqlx::query("INSERT INTO provider_session_transitions(owner_user_id,operation_id,session_id,value) VALUES ($1,$2,$3,$4)")
@@ -506,8 +504,12 @@ impl Store {
             result
         }}; }
         match &self.backend {
-            StorageBackend::Postgres(db) => admit!(db, "revoked_at"),
-            StorageBackend::Sqlite(db) => admit!(db, "revoked_at_ms"),
+            StorageBackend::Postgres(db) => {
+                admit!(db, "revoked_at", track_pg);
+            }
+            StorageBackend::Sqlite(db) => {
+                admit!(db, "revoked_at_ms", track_sq);
+            }
         }
         Ok(())
     }

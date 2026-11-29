@@ -190,13 +190,15 @@ pub async fn contract(store: &Store, old: &NativeCompletion, meta: &crate::model
         .unwrap();
 }
 
+#[allow(clippy::too_many_lines)]
 async fn commit_contract(
     store: &Store,
     intent: &crate::store::provider_accounts::transitions::Intent,
     commit: &crate::store::provider_accounts::transitions::BindingCommit,
 ) {
+    let old_native_root = uuid::Uuid::new_v4().to_string();
     store
-        .update_agent_session_id(&intent.request.session_id, Some("old-native-thread"))
+        .update_agent_session_id(&intent.request.session_id, Some(&old_native_root))
         .await
         .unwrap();
     assert!(
@@ -285,6 +287,20 @@ async fn commit_contract(
     assert_eq!(status, "exited");
     assert_eq!(native_id, None);
     assert_eq!(behavior, serde_json::to_value(&commit.behavior).unwrap());
+    if intent.request.provider == "antigravity" {
+        let due = store
+            .list_due_native_conversation_purges(i64::MAX, 32)
+            .await
+            .unwrap();
+        assert!(
+            due.iter().any(|row| {
+                row.source_session_id == intent.request.session_id
+                    && row.native_conversation_id == old_native_root
+                    && row.state == "pending"
+            }),
+            "F14: generation-changing transition must record and enqueue released native root immediately"
+        );
+    }
 }
 
 async fn assert_stage(store: &Store, expected: &str) {

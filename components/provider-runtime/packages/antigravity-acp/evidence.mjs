@@ -235,14 +235,15 @@ const SUSPENSION_REASONS = new Set([
 // structured `http_helpers.go` JSON `error.message` payloads on a consistent
 // HTTP 403 / PERMISSION_DENIED refusal when no competing ErrorInfo reason is present
 // (see docs/requirements.md: "disabled in this account for violation of Terms of Service").
-// Conditional or hypothetical disclaimers ("If your account has been suspended...")
-// are explicitly rejected.
-const CONDITIONAL_OR_HYPOTHETICAL_SUSPENSION =
-  /\b(?:if|whether|in case|should)\b[^.!?\n]{0,80}\b(?:suspend|disabl|terminat|violat)|\b(?:may|might|could)\s+(?:have\s+been|be)\s+(?:suspended|disabled)\b/i;
-const AFFIRMATIVE_SUSPENSION_MESSAGE = [
-  /(?:^|[.!?]\s+)(?:(?:this\s+service|gemini\s+code\s+assist|antigravity|your\s+access)\s+has\s+been\s+)?disabled\s+in\s+this\s+account\s+for\s+(?:a\s+)?violation\s+of\s+(?:our\s+)?terms\s+of\s+service\b/i,
-  /(?:^|[.!?]\s+)(?:your|this)\s+account\s+has\s+been\s+(?:suspended|disabled)(?:\s+for\s+(?:a\s+)?violation\s+of\s+(?:our\s+)?terms\s+of\s+service)?(?=[.!,;\s]|$)/i,
-  /(?:^|[.!?]\s+)(?:your|this)\s+(?:account|access)\s+(?:is|was)\s+suspended\s+for\s+(?:a\s+)?violation\s+of\s+(?:our\s+)?terms\s+of\s+service\b/i,
+// Only complete, allowlisted affirmative sentences match; conditional,
+// hypothetical, trailing-condition, question, or historical/restored wording
+// is strictly rejected so accounts are never stopped on false positives.
+const HISTORICAL_OR_RESTORED_QUALIFIER =
+  /\b(?:previously|formerly|earlier|prior|restored|reinstated|lifted|resolved|no\s+longer|was\s+once|used\s+to\s+be|had\s+been|in\s+the\s+past)\b/i;
+const ALLOWLISTED_SUSPENSION_SENTENCES = [
+  /^(?:(?:this\s+service|gemini\s+code\s+assist|antigravity|your\s+access)\s+has\s+been\s+)?disabled\s+in\s+this\s+account\s+for\s+(?:a\s+)?violation\s+of\s+(?:our\s+|the\s+)?terms\s+of\s+service$/i,
+  /^(?:your|this)\s+account\s+has\s+been\s+(?:suspended|disabled)(?:\s+for\s+(?:a\s+)?violation\s+of\s+(?:our\s+|the\s+)?terms\s+of\s+service)?$/i,
+  /^(?:your|this)\s+(?:account|access)\s+(?:is|was)\s+suspended\s+for\s+(?:a\s+)?violation\s+of\s+(?:our\s+|the\s+)?terms\s+of\s+service$/i,
 ];
 
 function isSuspensionConsistentStatus(status, code) {
@@ -253,8 +254,16 @@ function isSuspensionConsistentStatus(status, code) {
 
 function isAffirmativeSuspensionMessage(message) {
   if (typeof message !== "string" || !message.trim()) return false;
-  if (CONDITIONAL_OR_HYPOTHETICAL_SUSPENSION.test(message)) return false;
-  return AFFIRMATIVE_SUSPENSION_MESSAGE.some((pattern) => pattern.test(message));
+  if (HISTORICAL_OR_RESTORED_QUALIFIER.test(message)) return false;
+  // Split strictly on declarative sentence boundaries (`.` / `!` / newline),
+  // intentionally leaving `?` attached so interrogative wording never matches.
+  const sentences = message
+    .split(/(?:[.!]+(?:\s+|$)|\r?\n+)/)
+    .map((segment) => segment.trim())
+    .filter(Boolean);
+  return sentences.some((sentence) =>
+    ALLOWLISTED_SUSPENSION_SENTENCES.some((pattern) => pattern.test(sentence)),
+  );
 }
 
 function structuredError(block) {

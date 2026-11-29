@@ -321,7 +321,12 @@ export async function startModBridge(
           answer(200, { handled: false, note: null });
           return;
         }
-        if ((origin.owner ?? null) !== null || origin.relPath !== call.path) {
+        if (
+          (origin.owner ?? null) !== null ||
+          origin.relPath !== call.path ||
+          typeof origin.turnNonce !== "string" ||
+          origin.turnNonce !== turnNonce
+        ) {
           answer(200, { handled: true, note: null });
           return;
         }
@@ -329,7 +334,8 @@ export async function startModBridge(
         if (
           !currentBefore ||
           currentBefore.rev !== origin.rev ||
-          (currentBefore.owner ?? null) !== null
+          (currentBefore.owner ?? null) !== null ||
+          currentBefore.turnNonce !== origin.turnNonce
         ) {
           answer(200, { handled: true, note: null });
           return;
@@ -341,7 +347,7 @@ export async function startModBridge(
         const reply = await diagnostics.postEdit({
           path: origin.relPath,
           expectedLfSha256: origin.expectedLfSha256,
-          turnNonce,
+          turnNonce: origin.turnNonce,
           timeoutMs: 4000,
         });
         if (!active) {
@@ -353,10 +359,12 @@ export async function startModBridge(
           await Promise.resolve(readTurnNonce?.()).catch(() => null),
         );
         if (
+          !currentAfter.supported ||
+          currentAfter.turnNonce !== origin.turnNonce ||
           !latest ||
           latest.rev !== origin.rev ||
           (latest.owner ?? null) !== null ||
-          currentAfter.turnNonce !== turnNonce
+          latest.turnNonce !== origin.turnNonce
         ) {
           answer(200, { handled: true, note: null });
           return;
@@ -619,6 +627,15 @@ export async function startModBridge(
           ...(call.owner === undefined ? {} : { owner: call.owner }),
           ...(call.shell === undefined ? {} : { shell: call.shell }),
         };
+        // F15: Capture the active attempt nonce at tool admission (never at
+        // later `/post-edit` drain time) so an old write from turn A can never
+        // pair with turn B's nonce even if it remains the latest file revision.
+        const admissionTurnNonce =
+          request.url === "/hook"
+            ? null
+            : Promise.resolve()
+                .then(() => readTurnNonce?.())
+                .catch(() => null);
         // A target hook command shares admission, observation and
         // cancellation with tools; the session's mode completes its input.
         operation.ready = Promise.resolve()
@@ -650,7 +667,15 @@ export async function startModBridge(
                     }),
                   )
                   .then((hook) => ({ hook }))
-              : tools.nativeCall(call.tool, call.input, owned),
+              : admissionTurnNonce.then((rawTurnState) => {
+                  const turnState = normalizeTurnNonce(rawTurnState);
+                  return tools.nativeCall(call.tool, call.input, {
+                    ...owned,
+                    ...(turnState.supported && turnState.turnNonce
+                      ? { turnNonce: turnState.turnNonce }
+                      : {}),
+                  });
+                }),
           )
           .catch((error) => ({
             code: executionFailureCode(error),

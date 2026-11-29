@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 mod failed;
 mod logout;
 mod processes;
-mod purge;
+pub(crate) mod purge;
 pub use logout::LogoutPreparation;
 
 pub struct PreparedNativeLogin {

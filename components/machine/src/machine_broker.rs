@@ -1953,6 +1953,9 @@ impl Broker {
     }
 
     fn insert_reset_session_if_unpurged(&self, session: &StartSession, command_id: String) -> bool {
+        // Keep the canonical `cancelled_sessions -> sessions` lock order
+        // matching worker snapshot validation so reset can never AB-BA deadlock.
+        let mut cancelled = self.cancelled_sessions.lock();
         let mut sessions = self.sessions.lock();
         if let Err(error) = self
             .args
@@ -1960,12 +1963,18 @@ impl Broker {
             .ensure_no_native_purge_active(&session.provider_account_id)
         {
             drop(sessions);
+            drop(cancelled);
             self.resetting_sessions.lock().remove(&session.session_id);
             self.command_rejected(&session.session_id, command_id, error.to_string());
             return false;
         }
-        self.release_tombstone(&session.session_id);
+        cancelled.remove(&session.session_id);
         sessions.insert(session.session_id.clone(), session.clone());
+        drop(sessions);
+        drop(cancelled);
+        self.reset_fenced_sessions
+            .lock()
+            .remove(&session.session_id);
         true
     }
 
@@ -2573,6 +2582,19 @@ impl Broker {
         session: StartSession,
         binding: &crate::provider_account::PreparedBinding,
     ) -> Result<()> {
+        // Serialize durable stop-marker release and broker declaration against
+        // account-scoped purge/fence operations, always taking the account gate
+        // before the per-session lifecycle lock.
+        let _account_gate = if !session.provider_account_id.is_default() {
+            Some(
+                self.args
+                    .provider_store
+                    .lock_account_fence_gate(&session.provider_account_id)
+                    .await,
+            )
+        } else {
+            None
+        };
         let id = &session.session_id;
         let gate = self.session_lifecycle_gate(id);
         let _guard = gate.lock().await;

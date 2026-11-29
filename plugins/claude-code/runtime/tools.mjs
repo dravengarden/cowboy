@@ -4046,7 +4046,8 @@ Command is still running (ID: ${id}). Read ${TASK_OUTPUT_PREFIX}${id} for its fu
     const expectedLfSha256 = lfSha256(writtenBytes);
     const owner = typeof call?.owner === "string" && call.owner ? call.owner : null;
     const callId = typeof call?.id === "string" && call.id ? call.id : null;
-    const receipt = { absPath, relPath, expectedLfSha256, rev, owner, callId };
+    const turnNonce = typeof call?.turnNonce === "string" && call.turnNonce ? call.turnNonce : null;
+    const receipt = { absPath, relPath, expectedLfSha256, rev, owner, callId, turnNonce };
     this.lastWrites.delete(relPath);
     if (this.lastWrites.size >= 256) {
       this.lastWrites.delete(this.lastWrites.keys().next().value);

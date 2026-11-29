@@ -364,22 +364,19 @@ fn provider_declared_equivalences(option: &Value, expected: &str) -> Vec<String>
     }
 }
 
-fn extract_selected_model(
-    config_preferences: Option<&Value>,
-    config_options: Option<&Value>,
-) -> Option<String> {
-    if let Some(model) = config_preferences
-        .and_then(|value| value.get("model"))
-        .and_then(Value::as_str)
-        .map(normalize_model_value)
-        .filter(|value| !value.is_empty())
-    {
-        return Some(model);
-    }
+fn extract_worker_confirmed_model(config_options: Option<&Value>) -> Option<String> {
     let option = active_model_option(config_options)?;
     let current = option.get("currentValue").and_then(Value::as_str)?;
     let normalized = normalize_model_value(current);
     (!normalized.is_empty()).then_some(normalized)
+}
+
+fn extract_preference_model(config_preferences: Option<&Value>) -> Option<String> {
+    config_preferences
+        .and_then(|value| value.get("model"))
+        .and_then(Value::as_str)
+        .map(normalize_model_value)
+        .filter(|value| !value.is_empty())
 }
 
 fn matches_selected_model(
@@ -393,24 +390,29 @@ fn matches_selected_model(
             .any(|candidate| candidate.eq_ignore_ascii_case(observed))
 }
 
-/// Extract the best unambiguous live turn-time model identifier from session
-/// metadata.
+/// Extract the best unambiguous worker-confirmed live turn-time model
+/// identifier from session metadata.
 ///
-/// Matches strictly by exact identifier or the active `"model"` option's
-/// provider-declared `cowboy.dev/configuration-equivalence` metadata (never
-/// fuzzy substrings). Returns `None` (`unknown`) whenever cumulative usage
-/// conflicts with the active selection.
+/// Uses worker-confirmed `last_usage.raw._cowboy.modelUsage` and
+/// `config_options` (`id == "model"`), matching strictly by exact identifier
+/// or the active `"model"` option's provider-declared
+/// `cowboy.dev/configuration-equivalence` metadata (never fuzzy substrings).
+/// Never falls back to unconfirmed user `config_preferences` when worker model
+/// evidence is absent, and returns `None` (`unknown`) whenever a pending user
+/// preference switch conflicts with the worker-confirmed option or cumulative
+/// usage so a real model switch can never be misclassified as vendor cache loss.
 #[must_use]
 pub fn extract_session_model(
     last_usage: Option<&Value>,
     config_preferences: Option<&Value>,
     config_options: Option<&Value>,
 ) -> Option<String> {
-    let selected = extract_selected_model(config_preferences, config_options);
-    let equivalences = selected
+    let worker_model = extract_worker_confirmed_model(config_options);
+    let pref_model = extract_preference_model(config_preferences);
+    let equivalences = worker_model
         .as_deref()
-        .and_then(|sel| active_model_option(config_options).map(|opt| (opt, sel)))
-        .map(|(opt, sel)| provider_declared_equivalences(opt, sel))
+        .and_then(|wm| active_model_option(config_options).map(|opt| (opt, wm)))
+        .map(|(opt, wm)| provider_declared_equivalences(opt, wm))
         .unwrap_or_default();
 
     let usage_models: Vec<String> = last_usage
@@ -429,17 +431,38 @@ pub fn extract_session_model(
         .unwrap_or_default();
 
     match usage_models.as_slice() {
-        [] => selected,
-        [only] => match selected.as_deref() {
-            None => Some(only.clone()),
-            Some(sel) if matches_selected_model(sel, only, &equivalences) => Some(only.clone()),
-            Some(_) => None,
-        },
+        [] => {
+            let wm = worker_model?;
+            if let Some(pm) = pref_model.as_deref()
+                && !matches_selected_model(&wm, pm, &equivalences)
+            {
+                return None;
+            }
+            Some(wm)
+        }
+        [only] => {
+            if let Some(wm) = worker_model.as_deref()
+                && !matches_selected_model(wm, only, &equivalences)
+            {
+                return None;
+            }
+            if let Some(pm) = pref_model.as_deref()
+                && !matches_selected_model(pm, only, &equivalences)
+            {
+                return None;
+            }
+            Some(only.clone())
+        }
         many => {
-            let sel = selected.as_deref()?;
+            let wm = worker_model.as_deref()?;
+            if let Some(pm) = pref_model.as_deref()
+                && !matches_selected_model(wm, pm, &equivalences)
+            {
+                return None;
+            }
             let mut matches = many
                 .iter()
-                .filter(|observed| matches_selected_model(sel, observed, &equivalences));
+                .filter(|observed| matches_selected_model(wm, observed, &equivalences));
             let first = matches.next()?;
             if matches.next().is_some() {
                 return None;

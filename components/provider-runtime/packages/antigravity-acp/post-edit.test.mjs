@@ -4048,3 +4048,78 @@ test("Phase 3A: bounded postEditInlineWaitMs rides fast diagnostics inline and d
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("F16: Antigravity deferred note is dropped if originating caller aborts after pull resolves", async () => {
+  let releasePull;
+  const diag = {
+    async postEdit() {
+      await new Promise((resolve) => {
+        releasePull = resolve;
+      });
+      return {
+        state: "projected",
+        matchesExpected: true,
+        payload: {
+          deliver: true,
+          truncated: false,
+          files: [
+            {
+              path: "src/deferred.rs",
+              state: "document_current",
+              comparison: { state: "complete", introduced: 1, escalated: 0, resolved: 0 },
+              diagnostics: [{ severity: "error", line: 4, column: 1, message: "post-pull abort" }],
+            },
+          ],
+        },
+      };
+    },
+  };
+  const conn = {
+    async call() {
+      throw new Error("unexpected conn.call");
+    },
+  };
+  const facade = new Facade(conn, {
+    root: "/repo",
+    shell: "/bin/sh",
+    diagnostics: diag,
+    postEditInlineWaitMs: 0,
+  });
+  facade.beginTurn("s1", { turnNonce: "n-f16" });
+  const session = facade.session("s1");
+  const turn = session.turn;
+  const rawDigest = createHash("sha256").update(Buffer.from("v1\n")).digest("hex");
+  const obs = facade.recordFileObservation("/repo/src/deferred.rs", rawDigest, {
+    forceAdvance: true,
+  });
+  facade.committedRevision.set("/repo/src/deferred.rs", 1);
+  facade.writeDispatchGen.set("/repo/src/deferred.rs", 1);
+
+  const callerAbort = new AbortController();
+  const inline = await facade.startPostEditPull(
+    session,
+    turn,
+    {
+      file: "/repo/src/deferred.rs",
+      relPath: "src/deferred.rs",
+      expectedLfSha256: lfSha256(Buffer.from("v1\n")),
+      rawDigest,
+      rev: 1,
+      obsGen: obs.gen,
+      writeGen: 1,
+      invalidationGen: 0,
+    },
+    { signal: callerAbort.signal },
+  );
+  assert.equal(inline, null);
+  assert.ok(releasePull);
+  releasePull();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(turn.pendingPostEditNotes.size, 1, "deferred note should be queued");
+
+  // Caller aborts AFTER pull resolved (and after onCallerAbort listener was detached).
+  callerAbort.abort();
+  const collected = facade.collectDeferredPostEditNotes(session, turn);
+  assert.deepEqual(collected, [], "aborted caller signal must prevent deferred note delivery");
+  assert.equal(turn.pendingPostEditNotes.size, 0);
+});

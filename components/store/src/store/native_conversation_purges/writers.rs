@@ -7,13 +7,14 @@
 //!   `upsert_subagent_events`, `upsert_event_batch`, `put_setting` for `session_fork:*`)
 //! - Explicit rearming of `'deferred'` purge rows when references are released.
 
-use anyhow::{Context as _, Result, ensure};
+use anyhow::{Context as _, Result};
 use sqlx::{Postgres, Sqlite, Transaction};
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::queries::{resolve_fork_scopes_pg, resolve_fork_scopes_sqlite};
 use super::{
-    PurgedSessionNativeScope, canonical_uuid, collect_candidate_uuids, extract_fork_source_uuid,
-    fork_destination_id, fork_setting_is_active, fork_source_session_id, purge_operation_id,
+    NativeConversationPurgeConflictError, PurgedSessionNativeScope, canonical_uuid,
+    collect_candidate_uuids, extract_fork_source_uuid, fork_setting_is_active, purge_operation_id,
     supports_native_conversation_purge, uuid_advisory_lock_key,
 };
 use crate::model::settings_keys::SESSION_FORK_PREFIX;
@@ -50,10 +51,11 @@ async fn ensure_not_purging_pg(
     .fetch_one(&mut **tx)
     .await
     .context("check PG active native purge claim")?;
-    ensure!(
-        !active,
-        "native conversation {native_id} is currently claimed for purge"
-    );
+    if active {
+        return Err(anyhow::Error::new(
+            NativeConversationPurgeConflictError::new(native_id),
+        ));
+    }
     Ok(())
 }
 
@@ -78,10 +80,11 @@ async fn ensure_not_purging_sqlite(
     .fetch_one(&mut **tx)
     .await
     .context("check SQLite active native purge claim")?;
-    ensure!(
-        active == 0,
-        "native conversation {native_id} is currently claimed for purge"
-    );
+    if active != 0 {
+        return Err(anyhow::Error::new(
+            NativeConversationPurgeConflictError::new(native_id),
+        ));
+    }
     Ok(())
 }
 
@@ -321,8 +324,9 @@ pub(in crate::store) async fn collect_purging_session_scope_sqlite(
     let event_children: Vec<String> = sqlx::query_scalar(
         "SELECT DISTINCT json_extract(payload, '$.update.sessionId') FROM events \
          WHERE session_id = ?1 \
+           AND json_type(payload, '$.update.sessionUpdate') = 'text' \
            AND json_extract(payload, '$.update.sessionUpdate') = ?2 \
-           AND json_extract(payload, '$.update.sessionId') IS NOT NULL",
+           AND json_type(payload, '$.update.sessionId') = 'text'",
     )
     .bind(session_id)
     .bind(SUBAGENT_UPDATE)
@@ -629,8 +633,12 @@ pub(in crate::store) async fn enqueue_released_on_clear_sqlite(
     Ok(())
 }
 
-pub(in crate::store) fn extract_batch_child_uuids(
-    events: &[crate::model::Envelope],
+/// Extract canonical subagent conversation UUIDs from the EXACT persisted
+/// `strip_nul`-normalized event payloads and anchors about to be written, so
+/// malformed pre-normalization fields (such as embedded NUL bytes) can never
+/// slip past the `'purging'` guard and materialize a canonical UUID on disk.
+pub(in crate::store) fn extract_persisted_batch_child_uuids(
+    persisted_events: &[(&crate::model::Envelope, i64, serde_json::Value)],
     anchors: &[crate::transcript_anchors::AnchorWrite],
 ) -> BTreeMap<String, BTreeSet<String>> {
     let mut by_session: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
@@ -644,8 +652,8 @@ pub(in crate::store) fn extract_batch_child_uuids(
                 .insert(uuid);
         }
     }
-    for env in events {
-        if let crate::agent_model::Event::Update { update } = &env.event
+    for (env, _, payload) in persisted_events {
+        if let Some(update) = payload.get("update")
             && update
                 .get("sessionUpdate")
                 .and_then(serde_json::Value::as_str)
@@ -730,60 +738,54 @@ pub(in crate::store) async fn guard_session_child_uuids_sqlite(
     Ok(())
 }
 
-pub(in crate::store) async fn guard_or_rearm_fork_setting_pg(
+async fn guard_active_fork_setting_pg(
     tx: &mut Transaction<'_, Postgres>,
     key: &str,
     value: &serde_json::Value,
-    now_ms: i64,
 ) -> Result<()> {
-    if !key.starts_with(SESSION_FORK_PREFIX) {
+    if !key.starts_with(SESSION_FORK_PREFIX) || !fork_setting_is_active(value) {
         return Ok(());
     }
     let Some(uuid) = extract_fork_source_uuid(value) else {
         return Ok(());
     };
-    let mut resolved = None;
-    for candidate in [fork_destination_id(key), fork_source_session_id(value)]
-        .into_iter()
-        .flatten()
-    {
-        if let Some(scope) = sqlx::query_as::<_, (String, String, String)>(
-            "SELECT machine_id, provider, provider_account_id FROM sessions WHERE id = $1",
+    let scopes = resolve_fork_scopes_pg(tx, key, value).await?;
+    lock_uuid_pg(tx, &uuid).await?;
+    if scopes.is_empty() {
+        let active: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM native_conversation_purges \
+             WHERE native_conversation_id = $1 AND state = 'purging')",
         )
-        .bind(candidate)
-        .fetch_optional(&mut **tx)
+        .bind(&uuid)
+        .fetch_one(&mut **tx)
         .await
-        .context("resolve PG fork setting scope")?
-        {
-            resolved = Some(scope);
-            break;
+        .context("check PG unscoped fork purge claim")?;
+        if active {
+            return Err(anyhow::Error::new(
+                NativeConversationPurgeConflictError::new(uuid),
+            ));
         }
-    }
-    if fork_setting_is_active(value) {
-        lock_uuid_pg(tx, &uuid).await?;
-        if let Some((machine_id, provider_id, account_id)) = resolved {
+    } else {
+        for (machine_id, provider_id, account_id) in scopes {
             if supports_native_conversation_purge(&provider_id, &account_id) {
                 ensure_not_purging_pg(tx, &machine_id, &provider_id, &account_id, &uuid).await?;
             }
-        } else {
-            let active: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM native_conversation_purges \
-                 WHERE native_conversation_id = $1 AND state = 'purging')",
-            )
-            .bind(&uuid)
-            .fetch_one(&mut **tx)
-            .await
-            .context("check PG unscoped fork purge claim")?;
-            ensure!(
-                !active,
-                "native conversation {uuid} is currently claimed for purge"
-            );
         }
-    } else if let Some((machine_id, provider_id, account_id)) = resolved {
-        if supports_native_conversation_purge(&provider_id, &account_id) {
-            rearm_deferred_pg(tx, &machine_id, &provider_id, &account_id, &uuid, now_ms).await?;
-        }
-    } else {
+    }
+    Ok(())
+}
+
+async fn rearm_fork_setting_value_pg(
+    tx: &mut Transaction<'_, Postgres>,
+    key: &str,
+    value: &serde_json::Value,
+    now_ms: i64,
+) -> Result<()> {
+    let Some(uuid) = extract_fork_source_uuid(value) else {
+        return Ok(());
+    };
+    let scopes = resolve_fork_scopes_pg(tx, key, value).await?;
+    if scopes.is_empty() {
         sqlx::query(
             "UPDATE native_conversation_purges \
              SET state = 'pending', next_attempt_at_ms = $2, updated_at_ms = $2 \
@@ -794,65 +796,86 @@ pub(in crate::store) async fn guard_or_rearm_fork_setting_pg(
         .execute(&mut **tx)
         .await
         .context("rearm PG unscoped deferred fork purges")?;
+    } else {
+        for (machine_id, provider_id, account_id) in scopes {
+            if supports_native_conversation_purge(&provider_id, &account_id) {
+                rearm_deferred_pg(tx, &machine_id, &provider_id, &account_id, &uuid, now_ms)
+                    .await?;
+            }
+        }
     }
     Ok(())
 }
 
-pub(in crate::store) async fn guard_or_rearm_fork_setting_sqlite(
+async fn rearm_after_fork_replacement_pg(
+    tx: &mut Transaction<'_, Postgres>,
+    key: &str,
+    previous: Option<&serde_json::Value>,
+    new_value: &serde_json::Value,
+    now_ms: i64,
+) -> Result<()> {
+    let new_active = fork_setting_is_active(new_value);
+    if !new_active {
+        rearm_fork_setting_value_pg(tx, key, new_value, now_ms).await?;
+    }
+    if let Some(prev) = previous
+        && let Some(prev_uuid) = extract_fork_source_uuid(prev)
+        && (!new_active
+            || extract_fork_source_uuid(new_value).as_deref() != Some(prev_uuid.as_str()))
+    {
+        rearm_fork_setting_value_pg(tx, key, prev, now_ms).await?;
+    }
+    Ok(())
+}
+
+async fn guard_active_fork_setting_sqlite(
     tx: &mut Transaction<'_, Sqlite>,
     key: &str,
     value: &serde_json::Value,
-    now_ms: i64,
 ) -> Result<()> {
-    if !key.starts_with(SESSION_FORK_PREFIX) {
+    if !key.starts_with(SESSION_FORK_PREFIX) || !fork_setting_is_active(value) {
         return Ok(());
     }
     let Some(uuid) = extract_fork_source_uuid(value) else {
         return Ok(());
     };
-    let mut resolved = None;
-    for candidate in [fork_destination_id(key), fork_source_session_id(value)]
-        .into_iter()
-        .flatten()
-    {
-        if let Some(scope) = sqlx::query_as::<_, (String, String, String)>(
-            "SELECT machine_id, provider, provider_account_id FROM sessions WHERE id = ?1",
+    let scopes = resolve_fork_scopes_sqlite(tx, key, value).await?;
+    if scopes.is_empty() {
+        let active: i64 = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM native_conversation_purges \
+             WHERE native_conversation_id = ?1 AND state = 'purging')",
         )
-        .bind(candidate)
-        .fetch_optional(&mut **tx)
+        .bind(&uuid)
+        .fetch_one(&mut **tx)
         .await
-        .context("resolve SQLite fork setting scope")?
-        {
-            resolved = Some(scope);
-            break;
+        .context("check SQLite unscoped fork purge claim")?;
+        if active != 0 {
+            return Err(anyhow::Error::new(
+                NativeConversationPurgeConflictError::new(uuid),
+            ));
         }
-    }
-    if fork_setting_is_active(value) {
-        if let Some((machine_id, provider_id, account_id)) = resolved {
+    } else {
+        for (machine_id, provider_id, account_id) in scopes {
             if supports_native_conversation_purge(&provider_id, &account_id) {
                 ensure_not_purging_sqlite(tx, &machine_id, &provider_id, &account_id, &uuid)
                     .await?;
             }
-        } else {
-            let active: i64 = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM native_conversation_purges \
-                 WHERE native_conversation_id = ?1 AND state = 'purging')",
-            )
-            .bind(&uuid)
-            .fetch_one(&mut **tx)
-            .await
-            .context("check SQLite unscoped fork purge claim")?;
-            ensure!(
-                active == 0,
-                "native conversation {uuid} is currently claimed for purge"
-            );
         }
-    } else if let Some((machine_id, provider_id, account_id)) = resolved {
-        if supports_native_conversation_purge(&provider_id, &account_id) {
-            rearm_deferred_sqlite(tx, &machine_id, &provider_id, &account_id, &uuid, now_ms)
-                .await?;
-        }
-    } else {
+    }
+    Ok(())
+}
+
+async fn rearm_fork_setting_value_sqlite(
+    tx: &mut Transaction<'_, Sqlite>,
+    key: &str,
+    value: &serde_json::Value,
+    now_ms: i64,
+) -> Result<()> {
+    let Some(uuid) = extract_fork_source_uuid(value) else {
+        return Ok(());
+    };
+    let scopes = resolve_fork_scopes_sqlite(tx, key, value).await?;
+    if scopes.is_empty() {
         sqlx::query(
             "UPDATE native_conversation_purges \
              SET state = 'pending', next_attempt_at_ms = ?2, updated_at_ms = ?2 \
@@ -863,6 +886,34 @@ pub(in crate::store) async fn guard_or_rearm_fork_setting_sqlite(
         .execute(&mut **tx)
         .await
         .context("rearm SQLite unscoped deferred fork purges")?;
+    } else {
+        for (machine_id, provider_id, account_id) in scopes {
+            if supports_native_conversation_purge(&provider_id, &account_id) {
+                rearm_deferred_sqlite(tx, &machine_id, &provider_id, &account_id, &uuid, now_ms)
+                    .await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn rearm_after_fork_replacement_sqlite(
+    tx: &mut Transaction<'_, Sqlite>,
+    key: &str,
+    previous: Option<&serde_json::Value>,
+    new_value: &serde_json::Value,
+    now_ms: i64,
+) -> Result<()> {
+    let new_active = fork_setting_is_active(new_value);
+    if !new_active {
+        rearm_fork_setting_value_sqlite(tx, key, new_value, now_ms).await?;
+    }
+    if let Some(prev) = previous
+        && let Some(prev_uuid) = extract_fork_source_uuid(prev)
+        && (!new_active
+            || extract_fork_source_uuid(new_value).as_deref() != Some(prev_uuid.as_str()))
+    {
+        rearm_fork_setting_value_sqlite(tx, key, prev, now_ms).await?;
     }
     Ok(())
 }
@@ -928,6 +979,68 @@ pub(in crate::store) async fn rearm_on_delete_subagent_events_sqlite(
     Ok(())
 }
 
+pub(in crate::store) async fn put_fork_setting_pg(
+    pool: &sqlx::PgPool,
+    key: &str,
+    value: &serde_json::Value,
+    now_ms: i64,
+) -> Result<()> {
+    let mut tx = pool.begin().await?;
+    let previous: Option<serde_json::Value> =
+        sqlx::query_scalar("SELECT value FROM settings WHERE key = $1 FOR UPDATE")
+            .bind(key)
+            .fetch_optional(&mut *tx)
+            .await
+            .with_context(|| format!("read previous PG fork setting {key}"))?;
+    guard_active_fork_setting_pg(&mut tx, key, value).await?;
+    sqlx::query(
+        "INSERT INTO settings(key, value, updated_at) VALUES ($1, $2, now()) \
+         ON CONFLICT (key) DO UPDATE SET value = $2, updated_at = now()",
+    )
+    .bind(key)
+    .bind(value)
+    .execute(&mut *tx)
+    .await
+    .with_context(|| format!("UPSERT Hub setting {key}"))?;
+    rearm_after_fork_replacement_pg(&mut tx, key, previous.as_ref(), value, now_ms).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+pub(in crate::store) async fn compare_and_put_fork_setting_pg(
+    pool: &sqlx::PgPool,
+    key: &str,
+    expected: Option<&serde_json::Value>,
+    value: &serde_json::Value,
+    now_ms: i64,
+) -> Result<bool> {
+    let mut tx = pool.begin().await?;
+    let previous: Option<serde_json::Value> =
+        sqlx::query_scalar("SELECT value FROM settings WHERE key = $1 FOR UPDATE")
+            .bind(key)
+            .fetch_optional(&mut *tx)
+            .await
+            .with_context(|| format!("read previous PG fork setting {key}"))?;
+    guard_active_fork_setting_pg(&mut tx, key, value).await?;
+    let result = sqlx::query(
+        "INSERT INTO settings(key, value, updated_at) \
+         SELECT $1, $2, now() WHERE $3::jsonb IS NULL OR EXISTS (SELECT 1 FROM settings WHERE key = $1) \
+         ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at \
+         WHERE settings.value = $3",
+    )
+    .bind(key)
+    .bind(value)
+    .bind(expected)
+    .execute(&mut *tx)
+    .await?;
+    let applied = result.rows_affected() == 1;
+    if applied {
+        rearm_after_fork_replacement_pg(&mut tx, key, previous.as_ref(), value, now_ms).await?;
+    }
+    tx.commit().await?;
+    Ok(applied)
+}
+
 pub(in crate::store) async fn put_fork_setting_sqlite(
     pool: &sqlx::SqlitePool,
     key: &str,
@@ -935,7 +1048,13 @@ pub(in crate::store) async fn put_fork_setting_sqlite(
     now_ms: i64,
 ) -> Result<()> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    guard_or_rearm_fork_setting_sqlite(&mut tx, key, value, now_ms).await?;
+    let previous: Option<serde_json::Value> =
+        sqlx::query_scalar("SELECT value FROM settings WHERE key = ?1")
+            .bind(key)
+            .fetch_optional(&mut *tx)
+            .await
+            .with_context(|| format!("read previous SQLite fork setting {key}"))?;
+    guard_active_fork_setting_sqlite(&mut tx, key, value).await?;
     sqlx::query(
         "INSERT INTO settings(key, value, updated_at_ms) VALUES (?1, ?2, ?3) \
          ON CONFLICT (key) DO UPDATE SET value = excluded.value, \
@@ -947,6 +1066,7 @@ pub(in crate::store) async fn put_fork_setting_sqlite(
     .execute(&mut *tx)
     .await
     .with_context(|| format!("UPSERT SQLite Hub setting {key}"))?;
+    rearm_after_fork_replacement_sqlite(&mut tx, key, previous.as_ref(), value, now_ms).await?;
     tx.commit().await?;
     Ok(())
 }
@@ -959,7 +1079,13 @@ pub(in crate::store) async fn compare_and_put_fork_setting_sqlite(
     now_ms: i64,
 ) -> Result<bool> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    guard_or_rearm_fork_setting_sqlite(&mut tx, key, value, now_ms).await?;
+    let previous: Option<serde_json::Value> =
+        sqlx::query_scalar("SELECT value FROM settings WHERE key = ?1")
+            .bind(key)
+            .fetch_optional(&mut *tx)
+            .await
+            .with_context(|| format!("read previous SQLite fork setting {key}"))?;
+    guard_active_fork_setting_sqlite(&mut tx, key, value).await?;
     let result = sqlx::query(
         "INSERT INTO settings(key, value, updated_at_ms) \
          SELECT ?1, ?2, ?3 WHERE ?4 IS NULL OR EXISTS (SELECT 1 FROM settings WHERE key = ?1) \
@@ -972,6 +1098,10 @@ pub(in crate::store) async fn compare_and_put_fork_setting_sqlite(
     .bind(expected)
     .execute(&mut *tx)
     .await?;
+    let applied = result.rows_affected() == 1;
+    if applied {
+        rearm_after_fork_replacement_sqlite(&mut tx, key, previous.as_ref(), value, now_ms).await?;
+    }
     tx.commit().await?;
-    Ok(result.rows_affected() == 1)
+    Ok(applied)
 }

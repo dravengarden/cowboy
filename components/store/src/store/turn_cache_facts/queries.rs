@@ -545,7 +545,7 @@ macro_rules! impl_turn_cache_backend {
                 "SELECT \
                    CAST(COALESCE(MAX(CASE WHEN ", $lifecycle_status_expr, " = 'exited' \
                                      AND ", $lifecycle_detail_expr, " = 'hibernated' THEN 1 ELSE 0 END), 0) AS BIGINT), \
-                   CAST(COALESCE(MAX(CASE WHEN ", $lifecycle_status_expr, " IN ('starting', 'exited', 'crashed') THEN 1 ELSE 0 END), 0) AS BIGINT) \
+                   CAST(COALESCE(MAX(CASE WHEN ", $lifecycle_status_expr, " IN ('starting', 'exited') THEN 1 ELSE 0 END), 0) AS BIGINT) \
                  FROM events \
                  WHERE session_id = $1 AND seq > $2 AND seq < $3 \
                    AND ", $kind_expr, " = 'lifecycle'"
@@ -634,9 +634,6 @@ macro_rules! impl_turn_cache_backend {
                         owner_user_id = EXCLUDED.owner_user_id, \
                         provider = EXCLUDED.provider, \
                         provider_account_id = EXCLUDED.provider_account_id, \
-                        provider_version = CASE WHEN turn_cache_facts.provider_version != '' THEN turn_cache_facts.provider_version ELSE EXCLUDED.provider_version END, \
-                        provider_generation_digest = CASE WHEN turn_cache_facts.provider_generation_digest != '' THEN turn_cache_facts.provider_generation_digest ELSE EXCLUDED.provider_generation_digest END, \
-                        model = COALESCE(turn_cache_facts.model, EXCLUDED.model), \
                         stop_reason = EXCLUDED.stop_reason, \
                         prompt_origin = EXCLUDED.prompt_origin, \
                         prev_turn_end_ms = EXCLUDED.prev_turn_end_ms, \
@@ -650,9 +647,7 @@ macro_rules! impl_turn_cache_backend {
                         cache_write_tokens = EXCLUDED.cache_write_tokens, \
                         other_uncached_input_tokens = EXCLUDED.other_uncached_input_tokens, \
                         output_tokens = EXCLUDED.output_tokens, \
-                        reasoning_tokens = EXCLUDED.reasoning_tokens, \
-                        agent_session_id = COALESCE(turn_cache_facts.agent_session_id, EXCLUDED.agent_session_id), \
-                        resume_cause = CASE WHEN turn_cache_facts.agent_session_id IS NOT NULL OR turn_cache_facts.provider_generation_digest != '' OR turn_cache_facts.resume_cause IS NOT NULL THEN turn_cache_facts.resume_cause ELSE EXCLUDED.resume_cause END"
+                        reasoning_tokens = EXCLUDED.reasoning_tokens"
                 }
                 ProjectionMode::BackfillMissing => {
                     "INSERT INTO turn_cache_facts ( \

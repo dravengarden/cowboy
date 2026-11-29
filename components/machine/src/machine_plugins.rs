@@ -36,7 +36,7 @@ mod mcp_servers;
 #[cfg(all(test, target_os = "linux", feature = "full"))]
 pub(crate) use mcp_servers::tests::conformance as mcp_conformance;
 mod native_identity;
-mod native_profile;
+pub(crate) mod native_profile;
 pub mod native_usage;
 #[cfg(target_os = "linux")]
 pub use mcp_servers::{McpProcess, McpSessions};

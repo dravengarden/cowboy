@@ -57,6 +57,9 @@ pub mod preferences;
 pub mod provider_accounts;
 pub mod session_lineage;
 mod session_metadata;
+pub use native_conversation_purges::{
+    NativeConversationPurgeConflictError, is_native_conversation_purge_conflict,
+};
 pub use session_lineage::{
     ArchivedLineageSegment, ChildDisplayLineage, DuplicateReceipt, LineageEdge,
     LineageHistoryOutcome, LineageHistoryPage, ReserveOutcome, TurnCompletion,
@@ -5795,25 +5798,13 @@ impl PostgresStorage {
         let mut value = value.clone();
         strip_nul(&mut value);
         if key.starts_with(crate::model::settings_keys::SESSION_FORK_PREFIX) {
-            let mut tx = self.pool.begin().await?;
-            native_conversation_purges::writers::guard_or_rearm_fork_setting_pg(
-                &mut tx,
+            return native_conversation_purges::writers::put_fork_setting_pg(
+                &self.pool,
                 key,
                 &value,
                 Utc::now().timestamp_millis(),
             )
-            .await?;
-            sqlx::query(
-                "INSERT INTO settings(key, value, updated_at) VALUES ($1, $2, now()) \
-                 ON CONFLICT (key) DO UPDATE SET value = $2, updated_at = now()",
-            )
-            .bind(key)
-            .bind(&value)
-            .execute(&mut *tx)
-            .await
-            .with_context(|| format!("UPSERT Hub setting {key}"))?;
-            tx.commit().await?;
-            return Ok(());
+            .await;
         }
         sqlx::query(
             "INSERT INTO settings(key, value, updated_at) VALUES ($1, $2, now()) \
@@ -5839,27 +5830,14 @@ impl PostgresStorage {
             )));
         }
         if key.starts_with(crate::model::settings_keys::SESSION_FORK_PREFIX) {
-            let mut tx = self.pool.begin().await?;
-            native_conversation_purges::writers::guard_or_rearm_fork_setting_pg(
-                &mut tx,
+            return native_conversation_purges::writers::compare_and_put_fork_setting_pg(
+                &self.pool,
                 key,
+                expected,
                 value,
                 Utc::now().timestamp_millis(),
             )
-            .await?;
-            let result = sqlx::query(
-                "INSERT INTO settings(key, value, updated_at) \
-                 SELECT $1, $2, now() WHERE $3::jsonb IS NULL OR EXISTS (SELECT 1 FROM settings WHERE key = $1) \
-                 ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at \
-                 WHERE settings.value = $3",
-            )
-            .bind(key)
-            .bind(value)
-            .bind(expected)
-            .execute(&mut *tx)
-            .await?;
-            tx.commit().await?;
-            return Ok(result.rows_affected() == 1);
+            .await;
         }
         let result = sqlx::query(
             "INSERT INTO settings(key, value, updated_at) \
@@ -6030,17 +6008,23 @@ impl PostgresStorage {
         anchors: &[crate::transcript_anchors::AnchorWrite],
         occurrences: &[crate::task_notifications::Occurrence],
     ) -> Result<()> {
-        let batch_children =
-            native_conversation_purges::writers::extract_batch_child_uuids(events, anchors);
-        let mut tx = self.pool.begin().await.context("begin event batch")?;
-        native_conversation_purges::writers::guard_session_child_uuids_pg(&mut tx, &batch_children)
-            .await?;
+        let mut prepared = Vec::with_capacity(events.len());
         for env in events {
             let mut payload =
                 crate::persistence::persisted_event_payload(env).context("serialize event")?;
             strip_nul(&mut payload);
-            self.artifacts.externalize_images(&mut payload)?;
             let seq = i64::try_from(env.seq).context("seq i64 overflow")?;
+            prepared.push((env, seq, payload));
+        }
+        let batch_children =
+            native_conversation_purges::writers::extract_persisted_batch_child_uuids(
+                &prepared, anchors,
+            );
+        let mut tx = self.pool.begin().await.context("begin event batch")?;
+        native_conversation_purges::writers::guard_session_child_uuids_pg(&mut tx, &batch_children)
+            .await?;
+        for (env, seq, mut payload) in prepared {
+            self.artifacts.externalize_images(&mut payload)?;
             sqlx::query(
                 "INSERT INTO events(session_id, seq, payload) VALUES ($1, $2, $3) \
                  ON CONFLICT(session_id, seq) DO UPDATE SET payload = EXCLUDED.payload",

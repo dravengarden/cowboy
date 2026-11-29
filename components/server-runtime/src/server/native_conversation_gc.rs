@@ -211,8 +211,10 @@ async fn apply_purge_result(
                     .await;
             }
             NativeConversationPurgeOutcome::Busy => {
-                // Machine explicitly proved nothing was unlinked; release claim
-                // back to `pending` so writers are unblocked until the next try.
+                // Machine verified by operation ID (absent durable `started`
+                // journal) that this operation never began unlinking; release
+                // the claim back to `pending` so writers are unblocked until
+                // the next retry.
                 let next = now.saturating_add(backoff_ms(record.attempts));
                 let _ = store
                     .release_purge_claim_to_pending(
@@ -264,5 +266,137 @@ pub async fn run(state: Arc<AppState>) {
                 tokio::time::sleep(std::time::Duration::from_secs(2)).await;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::provider_account::NativeConversationPurgeObservation;
+
+    #[tokio::test]
+    async fn apply_purge_result_keeps_claim_fenced_on_unknown_and_refused_and_releases_on_busy() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("store.sqlite");
+        let store = Store::connect(
+            &format!("sqlite://{}?mode=rwc", db.display()),
+            dir.path().join("artifacts"),
+        )
+        .await
+        .unwrap();
+        store.migrate().await.unwrap();
+        let now = chrono::Utc::now().timestamp_millis() + 1_000;
+        let acct = uuid::Uuid::new_v4().to_string();
+        let conv = uuid::Uuid::new_v4().to_string();
+        let mut meta = super::store_writer_tests::test_session_meta("sess-gc-apply");
+        meta.provider = "antigravity".into();
+        meta.provider_account_id = acct.clone().try_into().unwrap();
+        meta.status = crate::core::Status::Exited;
+        store.insert_session(&meta).await.unwrap();
+        store
+            .update_agent_session_id(&meta.id, Some(&conv))
+            .await
+            .unwrap();
+        // Release root to enqueue pending purge row.
+        let conv2 = uuid::Uuid::new_v4().to_string();
+        store
+            .update_agent_session_id(&meta.id, Some(&conv2))
+            .await
+            .unwrap();
+        let due = store
+            .list_due_native_conversation_purges(i64::MAX, 10)
+            .await
+            .unwrap();
+        assert_eq!(due.len(), 1);
+        let op_id = due[0].operation_id.clone();
+
+        let claim = store
+            .claim_native_conversation_purge(&op_id, now, PURGE_CLAIM_LEASE_MS)
+            .await
+            .unwrap();
+        let NativeConversationPurgeClaim::Claimed(claimed) = claim else {
+            panic!("expected Claimed");
+        };
+
+        // Unknown / transport / blocking-task join failure keeps claim fenced in 'purging'.
+        apply_purge_result(&store, &claimed, Err("purge task join error".into()), now).await;
+        let row = store
+            .list_due_native_conversation_purges(i64::MAX, 10)
+            .await
+            .unwrap();
+        assert_eq!(row[0].state, "purging");
+
+        // Refused also keeps claim fenced in 'purging'.
+        let req = NativeConversationPurgeRequest {
+            operation_id: op_id.clone(),
+            provider_id: "antigravity".into(),
+            account_id: acct.clone().try_into().unwrap(),
+            source_session_id: meta.id.clone(),
+            native_conversation_id: conv.clone(),
+        };
+        apply_purge_result(
+            &store,
+            &claimed,
+            Ok(NativeConversationPurgeObservation {
+                request: req.clone(),
+                outcome: NativeConversationPurgeOutcome::Refused,
+                detail: Some("symlink".into()),
+            }),
+            now,
+        )
+        .await;
+        let row = store
+            .list_due_native_conversation_purges(i64::MAX, 10)
+            .await
+            .unwrap();
+        assert_eq!(row[0].state, "purging");
+
+        // Busy (Machine verified op never started unlinking) releases back to 'pending'.
+        apply_purge_result(
+            &store,
+            &claimed,
+            Ok(NativeConversationPurgeObservation {
+                request: req.clone(),
+                outcome: NativeConversationPurgeOutcome::Busy,
+                detail: Some("busy".into()),
+            }),
+            now,
+        )
+        .await;
+        let row = store
+            .list_due_native_conversation_purges(i64::MAX, 10)
+            .await
+            .unwrap();
+        assert_eq!(row[0].state, "pending");
+
+        // Re-claim and settle Purged -> completed (no longer due).
+        let claim2 = store
+            .claim_native_conversation_purge(
+                &op_id,
+                i64::MAX - PURGE_CLAIM_LEASE_MS - 1,
+                PURGE_CLAIM_LEASE_MS,
+            )
+            .await
+            .unwrap();
+        let NativeConversationPurgeClaim::Claimed(claimed2) = claim2 else {
+            panic!("expected Claimed");
+        };
+        apply_purge_result(
+            &store,
+            &claimed2,
+            Ok(NativeConversationPurgeObservation {
+                request: req,
+                outcome: NativeConversationPurgeOutcome::Purged,
+                detail: None,
+            }),
+            now,
+        )
+        .await;
+        let due_after = store
+            .list_due_native_conversation_purges(i64::MAX, 10)
+            .await
+            .unwrap();
+        assert!(due_after.is_empty());
+        meta.id.clear();
     }
 }

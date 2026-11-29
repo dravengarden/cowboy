@@ -27,13 +27,56 @@ fn deferred_detail(state: NativeConversationReferenceState) -> &'static str {
     }
 }
 
-fn scope_matches(
-    found: Option<(String, String, String)>,
-    machine_id: &str,
-    provider_id: &str,
-    account_id: &str,
-) -> Option<bool> {
-    found.map(|(m, p, a)| m == machine_id && p == provider_id && a == account_id)
+/// Resolve EVERY surviving session scope (`(machine_id, provider, provider_account_id)`)
+/// referenced by a `session_fork:<dest>` setting (both destination and source).
+/// Shared between reference checking and fork-setting writers so both fence and
+/// retain the exact same set of scopes.
+pub(super) async fn resolve_fork_scopes_pg(
+    tx: &mut Transaction<'_, Postgres>,
+    key: &str,
+    value: &serde_json::Value,
+) -> Result<std::collections::BTreeSet<(String, String, String)>> {
+    let mut scopes = std::collections::BTreeSet::new();
+    for candidate in [fork_destination_id(key), fork_source_session_id(value)]
+        .into_iter()
+        .flatten()
+    {
+        if let Some(scope) = sqlx::query_as::<_, (String, String, String)>(
+            "SELECT machine_id, provider, provider_account_id FROM sessions WHERE id = $1",
+        )
+        .bind(candidate)
+        .fetch_optional(&mut **tx)
+        .await
+        .context("resolve PG fork setting scope")?
+        {
+            scopes.insert(scope);
+        }
+    }
+    Ok(scopes)
+}
+
+pub(super) async fn resolve_fork_scopes_sqlite(
+    tx: &mut Transaction<'_, Sqlite>,
+    key: &str,
+    value: &serde_json::Value,
+) -> Result<std::collections::BTreeSet<(String, String, String)>> {
+    let mut scopes = std::collections::BTreeSet::new();
+    for candidate in [fork_destination_id(key), fork_source_session_id(value)]
+        .into_iter()
+        .flatten()
+    {
+        if let Some(scope) = sqlx::query_as::<_, (String, String, String)>(
+            "SELECT machine_id, provider, provider_account_id FROM sessions WHERE id = ?1",
+        )
+        .bind(candidate)
+        .fetch_optional(&mut **tx)
+        .await
+        .context("resolve SQLite fork setting scope")?
+        {
+            scopes.insert(scope);
+        }
+    }
+    Ok(scopes)
 }
 
 async fn fork_scope_retains_pg(
@@ -44,31 +87,11 @@ async fn fork_scope_retains_pg(
     provider_id: &str,
     account_id: &str,
 ) -> Result<bool> {
-    let dest_scope: Option<(String, String, String)> = match fork_destination_id(key) {
-        Some(dest_id) => sqlx::query_as(
-            "SELECT machine_id, provider, provider_account_id FROM sessions WHERE id = $1",
-        )
-        .bind(dest_id)
-        .fetch_optional(&mut **tx)
-        .await
-        .context("resolve PG fork destination scope")?,
-        None => None,
-    };
-    let source_scope: Option<(String, String, String)> = match fork_source_session_id(value) {
-        Some(source_id) => sqlx::query_as(
-            "SELECT machine_id, provider, provider_account_id FROM sessions WHERE id = $1",
-        )
-        .bind(source_id)
-        .fetch_optional(&mut **tx)
-        .await
-        .context("resolve PG fork source scope")?,
-        None => None,
-    };
-    let dest_match = scope_matches(dest_scope, machine_id, provider_id, account_id);
-    let source_match = scope_matches(source_scope, machine_id, provider_id, account_id);
-    Ok(matches!(dest_match, Some(true))
-        || matches!(source_match, Some(true))
-        || (dest_match.is_none() && source_match.is_none()))
+    let scopes = resolve_fork_scopes_pg(tx, key, value).await?;
+    Ok(scopes.is_empty()
+        || scopes
+            .iter()
+            .any(|(m, p, a)| m == machine_id && p == provider_id && a == account_id))
 }
 
 async fn fork_scope_retains_sqlite(
@@ -79,31 +102,11 @@ async fn fork_scope_retains_sqlite(
     provider_id: &str,
     account_id: &str,
 ) -> Result<bool> {
-    let dest_scope: Option<(String, String, String)> = match fork_destination_id(key) {
-        Some(dest_id) => sqlx::query_as(
-            "SELECT machine_id, provider, provider_account_id FROM sessions WHERE id = ?1",
-        )
-        .bind(dest_id)
-        .fetch_optional(&mut **tx)
-        .await
-        .context("resolve SQLite fork destination scope")?,
-        None => None,
-    };
-    let source_scope: Option<(String, String, String)> = match fork_source_session_id(value) {
-        Some(source_id) => sqlx::query_as(
-            "SELECT machine_id, provider, provider_account_id FROM sessions WHERE id = ?1",
-        )
-        .bind(source_id)
-        .fetch_optional(&mut **tx)
-        .await
-        .context("resolve SQLite fork source scope")?,
-        None => None,
-    };
-    let dest_match = scope_matches(dest_scope, machine_id, provider_id, account_id);
-    let source_match = scope_matches(source_scope, machine_id, provider_id, account_id);
-    Ok(matches!(dest_match, Some(true))
-        || matches!(source_match, Some(true))
-        || (dest_match.is_none() && source_match.is_none()))
+    let scopes = resolve_fork_scopes_sqlite(tx, key, value).await?;
+    Ok(scopes.is_empty()
+        || scopes
+            .iter()
+            .any(|(m, p, a)| m == machine_id && p == provider_id && a == account_id))
 }
 
 pub(in crate::store) async fn check_references_pg_tx(
@@ -221,7 +224,9 @@ pub(in crate::store) async fn check_references_sqlite_tx(
                  AND EXISTS ( \
                    SELECT 1 FROM events e \
                    WHERE e.session_id = s.id \
+                     AND json_type(e.payload, '$.update.sessionUpdate') = 'text' \
                      AND json_extract(e.payload, '$.update.sessionUpdate') = ?7 \
+                     AND json_type(e.payload, '$.update.sessionId') = 'text' \
                      AND json_extract(e.payload, '$.update.sessionId') = ?4 \
                  ) \
                ) \

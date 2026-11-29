@@ -1,8 +1,12 @@
 //! Controller-authoritative native conversation purge (`PurgeNativeConversation`),
 //! serialized under the per-account fence gate and `auth_candidates` launch lock,
-//! gated on confirmed writer exit and descriptor-confined removal.
+//! gated on confirmed writer exit, durable per-operation journaling, and
+//! descriptor-confined removal.
 
 use super::*;
+use crate::machine_plugins::native_profile::purge::{
+    NativePurgeDispatchResult, NativePurgeOpState,
+};
 use crate::provider_account::{
     NativeConversationPurgeObservation, NativeConversationPurgeOutcome,
     NativeConversationPurgeRequest,
@@ -25,11 +29,14 @@ async fn run(
     request_id: String,
     purge: NativeConversationPurgeRequest,
 ) {
-    let observation = execute(&providers, &durable_state, &purge).await;
+    let (observation, detail) = match execute(&providers, &durable_state, &purge).await {
+        NativePurgeDispatchResult::Observation(obs) => (Some(obs), None),
+        NativePurgeDispatchResult::Uncertain(detail) => (None, Some(detail)),
+    };
     let _ = events.send(MachineEvent::NativeConversationPurged {
         request_id,
-        observation: Some(observation),
-        detail: None,
+        observation,
+        detail,
     });
 }
 
@@ -37,16 +44,20 @@ async fn execute(
     providers: &Arc<MachinePluginStore>,
     durable_state: &crate::machine_broker::DurableStateView,
     purge: &NativeConversationPurgeRequest,
-) -> NativeConversationPurgeObservation {
-    let refused = |detail: String| NativeConversationPurgeObservation {
-        request: purge.clone(),
-        outcome: NativeConversationPurgeOutcome::Refused,
-        detail: Some(detail),
+) -> NativePurgeDispatchResult {
+    let refused = |detail: String| {
+        NativePurgeDispatchResult::Observation(NativeConversationPurgeObservation {
+            request: purge.clone(),
+            outcome: NativeConversationPurgeOutcome::Refused,
+            detail: Some(detail),
+        })
     };
-    let busy = |detail: String| NativeConversationPurgeObservation {
-        request: purge.clone(),
-        outcome: NativeConversationPurgeOutcome::Busy,
-        detail: Some(detail),
+    let busy = |detail: String| {
+        NativePurgeDispatchResult::Observation(NativeConversationPurgeObservation {
+            request: purge.clone(),
+            outcome: NativeConversationPurgeOutcome::Busy,
+            detail: Some(detail),
+        })
     };
     if purge.operation_id.trim().is_empty() || purge.source_session_id.trim().is_empty() {
         return refused("operation_id and source_session_id are required".into());
@@ -70,6 +81,52 @@ async fn execute(
     }
 
     let _account_gate = providers.lock_account_fence_gate(&purge.account_id).await;
+
+    // Reconcile any persisted operation journal BEFORE checking live writers:
+    // an already-completed operation replays `Purged` immediately, while an
+    // interrupted `started` operation must NEVER report `Busy`.
+    let providers_journal = Arc::clone(providers);
+    let purge_journal = purge.clone();
+    let prior_state = match tokio::task::spawn_blocking(move || {
+        providers_journal.read_native_purge_op_state(&purge_journal)
+    })
+    .await
+    {
+        Ok(Ok(state)) => state,
+        Ok(Err(error)) => {
+            let msg = format!("{error:#}");
+            return if msg.contains("scope mismatch") {
+                refused(msg)
+            } else {
+                NativePurgeDispatchResult::Uncertain(format!(
+                    "native purge op journal check failed: {msg}"
+                ))
+            };
+        }
+        Err(error) => {
+            return NativePurgeDispatchResult::Uncertain(format!(
+                "native purge op journal join error: {error}"
+            ));
+        }
+    };
+    if prior_state == Some(NativePurgeOpState::Completed) {
+        return NativePurgeDispatchResult::Observation(NativeConversationPurgeObservation {
+            request: purge.clone(),
+            outcome: NativeConversationPurgeOutcome::Purged,
+            detail: None,
+        });
+    }
+    let already_started = prior_state == Some(NativePurgeOpState::Started);
+    let defer_or_uncertain = |detail: String| {
+        if already_started {
+            NativePurgeDispatchResult::Uncertain(format!(
+                "purge operation already started unlinking; {detail}"
+            ))
+        } else {
+            busy(detail)
+        }
+    };
+
     // Fast pre-check before arming the account purge guard so busy accounts
     // defer without briefly rejecting concurrent session starts.
     match durable_state
@@ -83,12 +140,14 @@ async fn execute(
     {
         Ok(true) => {}
         Ok(false) => {
-            return busy(format!(
+            return defer_or_uncertain(format!(
                 "account writers for {} are not yet quiesced",
                 purge.source_session_id
             ));
         }
-        Err(error) => return busy(format!("writer quiescence check failed: {error:#}")),
+        Err(error) => {
+            return defer_or_uncertain(format!("writer quiescence check failed: {error:#}"));
+        }
     }
 
     // Hold the purge guard across final writer revalidation and blocking unlink
@@ -105,12 +164,14 @@ async fn execute(
     {
         Ok(true) => {}
         Ok(false) => {
-            return busy(format!(
+            return defer_or_uncertain(format!(
                 "account writers for {} became active before purge",
                 purge.source_session_id
             ));
         }
-        Err(error) => return busy(format!("writer quiescence revalidation failed: {error:#}")),
+        Err(error) => {
+            return defer_or_uncertain(format!("writer quiescence revalidation failed: {error:#}"));
+        }
     }
 
     let providers_blocking = Arc::clone(providers);
@@ -120,8 +181,10 @@ async fn execute(
     })
     .await
     {
-        Ok(Ok(outcome)) => outcome,
+        Ok(Ok(result)) => result,
         Ok(Err(error)) => refused(format!("{error:#}")),
-        Err(error) => busy(format!("purge task join error: {error}")),
+        Err(error) => {
+            NativePurgeDispatchResult::Uncertain(format!("purge task join error: {error}"))
+        }
     }
 }

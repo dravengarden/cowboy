@@ -39,6 +39,45 @@ pub const DEFERRED_RECHECK_MS: i64 = 6 * 60 * 60 * 1_000;
 /// reconciliation with the same `operation_id`.
 pub const PURGE_CLAIM_LEASE_MS: i64 = 5 * 60 * 1_000;
 
+/// Terminal write conflict raised when a delayed metadata, event, subagent, or
+/// fork write attempts to attach a native conversation UUID that is already
+/// transactionally claimed for purge (`state = 'purging'`). Classified as a
+/// terminal store write error so the global store writer isolates and drops
+/// only the conflicting session's write instead of stalling unrelated sessions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeConversationPurgeConflictError {
+    pub native_conversation_id: String,
+}
+
+impl NativeConversationPurgeConflictError {
+    #[must_use]
+    pub fn new(native_conversation_id: impl Into<String>) -> Self {
+        Self {
+            native_conversation_id: native_conversation_id.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for NativeConversationPurgeConflictError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "native conversation {} is currently claimed for purge",
+            self.native_conversation_id
+        )
+    }
+}
+
+impl std::error::Error for NativeConversationPurgeConflictError {}
+
+/// Returns `true` when `error` is a typed [`NativeConversationPurgeConflictError`].
+#[must_use]
+pub fn is_native_conversation_purge_conflict(error: &anyhow::Error) -> bool {
+    error
+        .chain()
+        .any(<dyn std::error::Error + 'static>::is::<NativeConversationPurgeConflictError>)
+}
+
 /// Durable outbox entry awaiting or recording Machine-side native cleanup.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativeConversationPurgeRecord {
@@ -196,9 +235,12 @@ pub(super) fn extract_fork_source_uuid(value: &serde_json::Value) -> Option<Stri
 }
 
 pub(super) fn fork_setting_is_active(value: &serde_json::Value) -> bool {
+    if !value.is_object() {
+        return false;
+    }
     !matches!(
         value.get("state").and_then(serde_json::Value::as_str),
-        Some("forked" | "failed" | "cancelled" | "abandoned")
+        Some("forked" | "discarded" | "refused" | "failed" | "cancelled" | "abandoned")
     )
 }
 

@@ -385,7 +385,7 @@ async fn store_writer_flushes_metadata_before_turn_end_and_before_fork_setting()
     );
 }
 
-fn test_session_meta(id: &str) -> cowboy::model::SessionMeta {
+pub(super) fn test_session_meta(id: &str) -> cowboy::model::SessionMeta {
     cowboy::model::SessionMeta {
         continued_from: None,
         handoff_resumed: false,
@@ -1111,4 +1111,129 @@ async fn freeze_lineage_prefix_fails_ack_when_target_session_events_were_dropped
     let _ = shutdown_tx.send(true);
     drop(tx);
     writer.await.expect("writer exited");
+}
+
+#[tokio::test]
+async fn native_conversation_purge_conflict_isolates_conflicting_session_without_stalling_peers() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("store.sqlite");
+    let store = Store::connect(
+        &format!("sqlite://{}?mode=rwc", db.display()),
+        dir.path().join("artifacts"),
+    )
+    .await
+    .unwrap();
+    store.migrate().await.unwrap();
+    let acct = uuid::Uuid::new_v4().to_string();
+    let purging_uuid = uuid::Uuid::new_v4().to_string();
+    let peer_uuid = uuid::Uuid::new_v4().to_string();
+
+    let make_ag = |id: &str| {
+        let mut meta = test_session_meta(id);
+        meta.provider = "antigravity".to_owned();
+        meta.provider_account_id = acct.clone().try_into().unwrap();
+        meta
+    };
+    store.insert_session(&make_ag("sess-del")).await.unwrap();
+    store
+        .update_agent_session_id("sess-del", Some(&purging_uuid))
+        .await
+        .unwrap();
+    store.delete_session("sess-del").await.unwrap();
+    assert_eq!(store.purge_deleted(0).await.unwrap(), 1);
+    let op_id = store
+        .list_due_native_conversation_purges(i64::MAX, 16)
+        .await
+        .unwrap()[0]
+        .operation_id
+        .clone();
+    let claim = store
+        .claim_native_conversation_purge(
+            &op_id,
+            chrono::Utc::now().timestamp_millis() + 1_000,
+            crate::store::native_conversation_purges::PURGE_CLAIM_LEASE_MS,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        claim,
+        crate::store::native_conversation_purges::NativeConversationPurgeClaim::Claimed(_)
+    ));
+
+    store
+        .insert_session(&make_ag("sess-conflict"))
+        .await
+        .unwrap();
+    store
+        .insert_session(&make_ag("sess-healthy"))
+        .await
+        .unwrap();
+
+    let mut reducer = EventReducer::default();
+    // Same batch carries conflicting root metadata, conflicting subagent event,
+    // and conflicting fork setting alongside healthy peer metadata + event + title.
+    let writes = vec![
+        StoreWrite::SetAgentSessionId {
+            session_id: "sess-conflict".to_owned(),
+            agent_session_id: Some(purging_uuid.clone()),
+        },
+        StoreWrite::SetAgentSessionId {
+            session_id: "sess-healthy".to_owned(),
+            agent_session_id: Some(peer_uuid.clone()),
+        },
+        StoreWrite::AppendEvent(Envelope {
+            session_id: "sess-conflict".to_owned(),
+            seq: 1,
+            event: Event::Update {
+                update: serde_json::json!({
+                    "sessionUpdate": "cowboy_subagent",
+                    "sessionId": purging_uuid,
+                }),
+            },
+            cmid: None,
+        }),
+        StoreWrite::AppendEvent(Envelope {
+            session_id: "sess-healthy".to_owned(),
+            seq: 1,
+            event: Event::Update {
+                update: serde_json::json!({
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": "healthy-persisted"},
+                }),
+            },
+            cmid: None,
+        }),
+        StoreWrite::PutSetting {
+            key: "session_fork:sess-conflict".to_owned(),
+            value: serde_json::json!({
+                "source_session_id": "sess-conflict",
+                "source_agent_session_id": purging_uuid,
+                "state": "pending",
+            }),
+        },
+        StoreWrite::UpdateTitle {
+            session_id: "sess-healthy".to_owned(),
+            title: "healthy-after-purge-conflict".to_owned(),
+        },
+    ];
+    let _ = apply_store_batch(&store, &mut reducer, writes).await;
+
+    let loaded = store.load_all().await.unwrap();
+    let healthy = loaded
+        .iter()
+        .find(|row| row.meta.id == "sess-healthy")
+        .expect("healthy session");
+    assert_eq!(
+        healthy.meta.agent_session_id.as_deref(),
+        Some(peer_uuid.as_str())
+    );
+    assert_eq!(healthy.meta.title, "healthy-after-purge-conflict");
+    assert_eq!(healthy.events.len(), 1);
+
+    let conflict = loaded
+        .iter()
+        .find(|row| row.meta.id == "sess-conflict")
+        .expect("conflict session");
+    assert_eq!(conflict.meta.agent_session_id, None);
+    assert!(conflict.events.is_empty());
 }

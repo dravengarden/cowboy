@@ -47318,7 +47318,7 @@
           "sources": [
             "components/provider-runtime"
           ],
-          "digest": "sha256:7393c2566496957006f8ab9456b782d23ddc97cf1e54c2c613a5cafe4e0eecea",
+          "digest": "sha256:c43b14d26051329264ac87cf56a94eb3686e0cc575413e44d9b3fed59393b404",
           "package": {
             "kind": "npm",
             "name": "@cowboy/provider-runtime",
@@ -47438,7 +47438,7 @@
                 "version": "1.3.48"
               }
             ],
-            "source_digest": "sha256:625bd21ba37e96290cceafb5a28a519a29eee35639ccfe133ebae1685c4d5a14"
+            "source_digest": "sha256:42a57c317486e453a49345b57285e1855409d9ca16b70b461fd75ed3fae37f76"
           },
           "claude-code": {
             "component_release": "3.172.0",
@@ -47472,7 +47472,7 @@
                 "version": "0.2.2"
               }
             ],
-            "source_digest": "sha256:25932a3d9510f79e73e32d76a00dff81724a5d2b1e6e09a6e4890ceee840bdaf"
+            "source_digest": "sha256:76b9e3080c7a34b4adc7b127951e26c60e4d3cf2beca2719cccde6554d831d84"
           },
           "claude-deepseek": {
             "component_release": "3.172.0",

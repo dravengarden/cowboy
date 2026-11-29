@@ -138,6 +138,7 @@ impl MachinePluginStore {
         let _guard = self.auth_candidates.lock();
         let request = &binding.stopped.request;
         let target = &binding.target;
+        self.ensure_no_native_purge_active(&target.account_id)?;
         let admitted = Admission {
             operation: binding.operation.clone(),
             launch: binding.stopped.launch_id,

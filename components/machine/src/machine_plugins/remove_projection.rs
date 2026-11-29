@@ -232,13 +232,16 @@ impl MountPin {
     }
 }
 
-/// Verify a non-directory entry (regular file) stays on the pinned mount,
-/// including guarding against same-device single-file bind mounts on Linux.
-pub(super) fn verify_regular_entry_mount(
+/// Verify a non-directory entry (regular file, symlink, etc., including
+/// non-UTF-8 names) stays on the pinned device and kernel mount, including
+/// guarding against same-device single-entry bind mounts on Linux.
+pub(super) fn verify_entry_mount(
     parent: impl AsFd,
-    name: &str,
+    name: impl rustix::path::Arg,
     pin: MountPin,
 ) -> Result<()> {
+    let name = name.into_c_str()?;
+    let name = name.as_ref();
     #[cfg(target_os = "linux")]
     {
         let flags = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
@@ -247,6 +250,10 @@ pub(super) fn verify_regular_entry_mount(
             Err(Errno::NOENT) => return Ok(()),
             Err(error) => return Err(error.into()),
         };
+        ensure!(
+            fstat(&fd)?.st_dev == pin.device,
+            "entry {name:?} crosses a filesystem boundary"
+        );
         ensure!(
             fd_mount_id(&fd)? == pin.mount_id,
             "entry {name:?} crosses a mount boundary"

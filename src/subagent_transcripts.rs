@@ -348,6 +348,29 @@ impl Writer {
     async fn flush(&mut self, store: &Store, rows: &mut Vec<ObservedRow>) {
         let written = std::mem::take(rows);
         if let Err(error) = store.upsert_subagent_events(&written).await {
+            if crate::store::is_native_conversation_purge_conflict(&error) {
+                let mut grouped: std::collections::BTreeMap<(String, String), Vec<ObservedRow>> =
+                    std::collections::BTreeMap::new();
+                for row in written {
+                    grouped
+                        .entry((row.session_id.clone(), row.child_id.clone()))
+                        .or_default()
+                        .push(row);
+                }
+                for ((session_id, child_id), slice) in grouped {
+                    if let Err(slice_err) = store.upsert_subagent_events(&slice).await {
+                        tracing::warn!(
+                            session = %session_id,
+                            child = %child_id,
+                            %slice_err,
+                            rows = slice.len(),
+                            "isolating observed subagent write blocked by native conversation purge"
+                        );
+                        self.children.remove(&(session_id, child_id));
+                    }
+                }
+                return;
+            }
             tracing::warn!(%error, rows = written.len(), "writing observed subagent events");
             // The store is authoritative: reload these children next time.
             for row in &written {

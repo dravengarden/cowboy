@@ -435,15 +435,34 @@ impl Broker {
             );
         }
         candidates.insert(source_session_id.to_owned());
+        let declaration_pins_target = |launch: &StartSession| {
+            launch.provider == provider_id
+                && &launch.provider_account_id == account_id
+                && (launch.agent_session_id.as_deref() == Some(native_conversation_id)
+                    || launch
+                        .native_fork
+                        .as_ref()
+                        .is_some_and(|fork| fork.agent_session_id == native_conversation_id))
+        };
         for sid in candidates {
             let gate = self.session_lifecycle_gate(&sid);
             let _guard = gate.lock().await;
+            // Dormant launch declarations retained after an account stop do NOT
+            // block unrelated conversation GC once their worker exit is proved
+            // (and NativePurgeGuard excludes new launches during unlink). Only
+            // active launch reservations, peers, PIDs/trees, reconnects, active
+            // units, unconfirmed exit receipts, or a declaration explicitly
+            // referencing `native_conversation_id` defer reclamation.
             if self.launching.lock().contains(&sid)
                 || self.workers.lock().contains_key(&sid)
                 || self.direct_worker_pids.lock().contains_key(&sid)
                 || self.direct_worker_trees.lock().contains(&sid)
-                || self.sessions.lock().contains_key(&sid)
                 || self.awaiting_reconnect.lock().contains(&sid)
+                || self
+                    .sessions
+                    .lock()
+                    .get(&sid)
+                    .is_some_and(declaration_pins_target)
             {
                 return Ok(false);
             }
@@ -471,12 +490,38 @@ impl Broker {
             }
         }
         // Final check across broker maps for any un-scoped worker holding the UUID
-        // or newly declared session on this account.
-        {
+        // or active launch/declaration referencing the target conversation.
+        let account_sids: Vec<String> = {
             let sessions = self.sessions.lock();
-            if sessions.values().any(|launch| {
-                launch.provider == provider_id && &launch.provider_account_id == account_id
-            }) {
+            if sessions.values().any(declaration_pins_target) {
+                return Ok(false);
+            }
+            sessions
+                .iter()
+                .filter(|(_, launch)| {
+                    launch.provider == provider_id && &launch.provider_account_id == account_id
+                })
+                .map(|(sid, _)| sid.clone())
+                .collect()
+        };
+        if !account_sids.is_empty() {
+            let launching = self.launching.lock();
+            if account_sids.iter().any(|sid| launching.contains(sid)) {
+                return Ok(false);
+            }
+            drop(launching);
+            let reconnect = self.awaiting_reconnect.lock();
+            if account_sids.iter().any(|sid| reconnect.contains(sid)) {
+                return Ok(false);
+            }
+            drop(reconnect);
+            let pids = self.direct_worker_pids.lock();
+            if account_sids.iter().any(|sid| pids.contains_key(sid)) {
+                return Ok(false);
+            }
+            drop(pids);
+            let trees = self.direct_worker_trees.lock();
+            if account_sids.iter().any(|sid| trees.contains(sid)) {
                 return Ok(false);
             }
         }
@@ -1529,5 +1574,96 @@ mod account_fence_tests {
         store
             .record_account_worker_exit("sess-reconnect", &account, reconnect_launch)
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn dormant_stopped_declaration_for_unrelated_conversation_does_not_block_gc() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Arc::new(MachinePluginStore::new_for_account_fence_test(dir.path()));
+        let broker = Arc::new(Broker::new(MachineBrokerArgs {
+            socket: dir.path().join("broker.sock"),
+            worker_command: PathBuf::from("false"),
+            desired_generation: String::new(),
+            spawn_mode: SpawnMode::Direct,
+            worker_environment: BTreeMap::new(),
+            provider_store: Arc::clone(&store),
+            worktree_root: dir.path().join("worktrees").into(),
+            worker_ready_timeout: Duration::from_secs(1),
+            call_context_root: None,
+            memory_relay: None,
+        }));
+        let view = DurableStateView::default();
+        view.attach(&broker);
+        let account: crate::provider_account::ProviderAccountId =
+            uuid::Uuid::new_v4().to_string().try_into().unwrap();
+        let target_conv = uuid::Uuid::new_v4().to_string();
+        let other_conv = uuid::Uuid::new_v4().to_string();
+
+        // Simulate an account stop that retained a dormant launch declaration
+        // after confirming worker tree exit for an UNRELATED conversation.
+        let other_launch = store
+            .begin_account_worker("sess-dormant", &account)
+            .unwrap();
+        store
+            .record_account_worker_exit("sess-dormant", &account, other_launch)
+            .unwrap();
+        let mut dormant = StartSession {
+            session_id: "sess-dormant".to_owned(),
+            provider: "antigravity".to_owned(),
+            provider_version: String::new(),
+            provider_generation_digest: String::new(),
+            provider_account_id: account.clone(),
+            provider_auth_generation: None,
+            provider_behavior: None,
+            cwd: "/tmp".to_owned(),
+            agent_session_id: Some(other_conv),
+            system: false,
+            context_window: None,
+            auto_compact_token_limit: None,
+            cache_protection: None,
+            generation: String::new(),
+            fallback_for: None,
+            adopt_only: false,
+            execution_binding: None,
+            extensions: None,
+            mcp_plan: None,
+            native_fork: None,
+        };
+        broker
+            .sessions
+            .lock()
+            .insert("sess-dormant".to_owned(), dormant.clone());
+
+        assert!(
+            view.native_conversation_writer_quiesced(
+                "antigravity",
+                &account,
+                "sess-deleted",
+                &target_conv
+            )
+            .await
+            .unwrap(),
+            "dormant stopped declaration for an unrelated conversation must not indefinitely block GC"
+        );
+
+        // If a dormant declaration explicitly pins the target conversation ID,
+        // GC must still defer.
+        dormant.agent_session_id = Some(target_conv.clone());
+        broker
+            .sessions
+            .lock()
+            .insert("sess-dormant".to_owned(), dormant);
+        assert!(
+            !view
+                .native_conversation_writer_quiesced(
+                    "antigravity",
+                    &account,
+                    "sess-deleted",
+                    &target_conv
+                )
+                .await
+                .unwrap(),
+            "dormant declaration explicitly pinning target conversation must still block GC"
+        );
     }
 }

@@ -894,7 +894,11 @@ export class Facade {
             !turn.ended &&
             res.isFresh()
           ) {
-            turn.pendingPostEditNotes?.set(file, { ...res, signal: controller.signal });
+            turn.pendingPostEditNotes?.set(file, {
+              ...res,
+              signal: controller.signal,
+              callerSignal: signal ?? null,
+            });
           }
         },
         () => {},
@@ -935,7 +939,7 @@ export class Facade {
    * Collect ready deferred post-edit notes for the same root turn, dropping
    * stale entries whose `isFresh()` no longer holds.
    */
-  collectDeferredPostEditNotes(session, callTurn, { excludeFile = null } = {}) {
+  collectDeferredPostEditNotes(session, callTurn, { excludeFile = null, signal = undefined } = {}) {
     if (
       this.managed ||
       !session ||
@@ -945,6 +949,7 @@ export class Facade {
       callTurn.cancelled ||
       callTurn.ended ||
       callTurn.uncertain !== undefined ||
+      signal?.aborted ||
       !callTurn.pendingPostEditNotes?.size
     ) {
       return [];
@@ -955,7 +960,13 @@ export class Facade {
         callTurn.pendingPostEditNotes.delete(file);
         continue;
       }
-      if (!entry?.note || !entry.dedupeKey || entry.signal?.aborted || !entry.isFresh()) {
+      if (
+        !entry?.note ||
+        !entry.dedupeKey ||
+        entry.signal?.aborted ||
+        entry.callerSignal?.aborted ||
+        !entry.isFresh()
+      ) {
         callTurn.pendingPostEditNotes.delete(file);
         continue;
       }
@@ -1087,6 +1098,7 @@ export class Facade {
     if (!result?.isError) {
       const deferred = this.collectDeferredPostEditNotes(session, callTurn, {
         excludeFile: pulled?.note ? postEditMeta?.file : null,
+        signal,
       });
       for (const { file, entry } of deferred) {
         callTurn.pendingPostEditNotes?.delete(file);

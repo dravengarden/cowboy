@@ -605,7 +605,10 @@ pub fn is_foreign_key_violation_error(error: &anyhow::Error) -> bool {
 #[must_use]
 pub fn is_terminal_store_write_error(error: &anyhow::Error) -> bool {
     error.chain().any(|cause| {
-        if cause.is::<SessionInsertConflictError>() || cause.is::<UnsupportedSettingKeyError>() {
+        if cause.is::<SessionInsertConflictError>()
+            || cause.is::<UnsupportedSettingKeyError>()
+            || cause.is::<super::native_conversation_purges::NativeConversationPurgeConflictError>()
+        {
             return true;
         }
         let Some(sqlx::Error::Database(db)) = cause.downcast_ref::<sqlx::Error>() else {

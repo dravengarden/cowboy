@@ -217,6 +217,30 @@ fn extract_session_model_uses_exact_and_provider_declared_equivalences_only() {
         extract_session_model(None, None, Some(&dsh_options)).as_deref(),
         Some("deepseek-v4-flash")
     );
+    // F17: Unconfirmed user config_preferences alone NEVER establish a turn-time model,
+    // and a preference diverging from worker-confirmed config_options leaves model unknown.
+    assert_eq!(
+        extract_session_model(None, Some(&json!({"model": "model-b"})), None),
+        None
+    );
+    let model_a_options = json!([{ "id": "model", "currentValue": "model-a" }]);
+    assert_eq!(
+        extract_session_model(
+            None,
+            Some(&json!({"model": "model-b"})),
+            Some(&model_a_options)
+        ),
+        None
+    );
+    assert_eq!(
+        extract_session_model(
+            None,
+            Some(&json!({"model": "model-a"})),
+            Some(&model_a_options)
+        )
+        .as_deref(),
+        Some("model-a")
+    );
 }
 
 #[test]
@@ -256,7 +280,10 @@ async fn assert_projection_contract(store: &Store) {
         .await
         .expect("insert s_unobs");
     store
-        .update_config_preferences("sess-100", &json!({"model": "claude-opus-4-6"}))
+        .update_config_options(
+            "sess-100",
+            &json!([{ "id": "model", "currentValue": "claude-opus-4-6" }]),
+        )
         .await
         .expect("prefs s1");
 
@@ -601,7 +628,10 @@ async fn sqlite_pre_delete_and_startup_reconcile_preserve_unprojected_turns() {
         .await
         .expect("s502");
     store
-        .update_config_preferences("sess-502", &json!({"model": "claude-opus-4-6"}))
+        .update_config_options(
+            "sess-502",
+            &json!([{ "id": "model", "currentValue": "claude-opus-4-6" }]),
+        )
         .await
         .expect("prefs s502");
 
@@ -843,7 +873,10 @@ async fn sqlite_reused_session_id_incarnations_and_pre_clear_rollover_stay_isola
         .await
         .expect("s700-1");
     store
-        .update_config_preferences("sess-700", &json!({"model": "claude-opus-4-6"}))
+        .update_config_options(
+            "sess-700",
+            &json!([{ "id": "model", "currentValue": "claude-opus-4-6" }]),
+        )
         .await
         .expect("prefs 1");
     store
@@ -1303,7 +1336,10 @@ async fn sqlite_phase4c_resume_cause_attribution_and_aggregation() {
         .await
         .expect("set native-a");
     store
-        .update_config_preferences("sess-800", &json!({"model": "claude-opus-4-6"}))
+        .update_config_options(
+            "sess-800",
+            &json!([{ "id": "model", "currentValue": "claude-opus-4-6" }]),
+        )
         .await
         .expect("set model");
 
@@ -1591,7 +1627,10 @@ async fn sqlite_phase4c_resume_cause_attribution_and_aggregation() {
         .await
         .expect("set agy-native-1");
     store
-        .update_config_preferences("sess-801", &json!({"model": "gemini-4-neon"}))
+        .update_config_options(
+            "sess-801",
+            &json!([{ "id": "model", "currentValue": "gemini-4-neon" }]),
+        )
         .await
         .expect("set agy model");
     store
@@ -1661,7 +1700,10 @@ async fn sqlite_phase4c_resume_cause_attribution_and_aggregation() {
     // M28: Replaying an older TurnEnd (seq 1 on sess-800) AFTER thread, generation,
     // and model changed MUST preserve seq 1's established attribution!
     store
-        .update_config_preferences("sess-800", &json!({"model": "claude-sonnet-4-6"}))
+        .update_config_options(
+            "sess-800",
+            &json!([{ "id": "model", "currentValue": "claude-sonnet-4-6" }]),
+        )
         .await
         .expect("switch model on s800");
     store
@@ -1696,5 +1738,243 @@ async fn sqlite_phase4c_resume_cause_attribution_and_aggregation() {
     assert_eq!(replayed_thread.as_deref(), Some("native-a"));
     assert_eq!(replayed_gen, "gen-1");
     assert_eq!(replayed_model.as_deref(), Some("claude-opus-4-6"));
+    assert_eq!(replayed_cause, None);
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn r2_f17_f18_f19_preference_switch_live_refusal_and_null_replay_safety() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = Store::connect(
+        &format!(
+            "sqlite://{}?mode=rwc",
+            dir.path().join("tcf-r2.db").display()
+        ),
+        dir.path().join("artifacts"),
+    )
+    .await
+    .expect("connect sqlite");
+    store.migrate().await.expect("migrate");
+
+    let owner = "11111111111111111111111111111111";
+    let acct = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+    store
+        .insert_user(&sample_user(owner, "r2"))
+        .await
+        .expect("owner");
+
+    let mut meta = sample_meta("sess-r2-tcf", owner, "claude-code", acct);
+    meta.provider_generation_digest = "gen-1".to_owned();
+    store.insert_session(&meta).await.expect("insert");
+    store
+        .update_agent_session_id("sess-r2-tcf", Some("native-1"))
+        .await
+        .expect("set native-1");
+    store
+        .update_config_options(
+            "sess-r2-tcf",
+            &json!([{ "id": "model", "currentValue": "model-a" }]),
+        )
+        .await
+        .expect("worker confirms model-a");
+
+    let usage_hit = || {
+        Some(TurnUsage {
+            total_tokens: 2_200,
+            input_tokens: 2_000,
+            output_tokens: 200,
+            cached_input_tokens: Some(1_800),
+            uncached_input_tokens: Some(200),
+            cache_write_tokens: Some(200),
+            reasoning_tokens: None,
+        })
+    };
+    let usage_miss = || {
+        Some(TurnUsage {
+            total_tokens: 2_200,
+            input_tokens: 2_000,
+            output_tokens: 200,
+            cached_input_tokens: Some(0),
+            uncached_input_tokens: Some(2_000),
+            cache_write_tokens: Some(2_000),
+            reasoning_tokens: None,
+        })
+    };
+
+    // F17: User selects model-b in config_preferences while model-a is still running
+    // (no modelUsage in last_usage). Turn 1 must record model = None, NOT model-b!
+    store
+        .update_config_preferences("sess-r2-tcf", &json!({"model": "model-b"}))
+        .await
+        .expect("pending user pref switch");
+    store
+        .upsert_event_batch(
+            &[Envelope {
+                session_id: "sess-r2-tcf".into(),
+                seq: 1,
+                event: Event::TurnEnd {
+                    stop_reason: "EndTurn".into(),
+                    usage: usage_hit(),
+                },
+                cmid: None,
+            }],
+            &HashMap::from([("sess-r2-tcf".into(), 2)]),
+        )
+        .await
+        .expect("turn 1");
+
+    // Now worker confirms switch to model-b and Turn 2 sees zero cached reads
+    // (expected after a real model switch!). Continuity must stay unknown (None),
+    // NEVER unknown_vendor_retention!
+    store
+        .update_config_options(
+            "sess-r2-tcf",
+            &json!([{ "id": "model", "currentValue": "model-b" }]),
+        )
+        .await
+        .expect("worker confirms model-b");
+    store
+        .upsert_event_batch(
+            &[Envelope {
+                session_id: "sess-r2-tcf".into(),
+                seq: 2,
+                event: Event::TurnEnd {
+                    stop_reason: "EndTurn".into(),
+                    usage: usage_miss(),
+                },
+                cmid: None,
+            }],
+            &HashMap::from([("sess-r2-tcf".into(), 3)]),
+        )
+        .await
+        .expect("turn 2");
+
+    // F18: Live-worker model refusal emits Lifecycle { Crashed } WITHOUT
+    // `exited` or `starting` (worker stays alive!). Explicit retry Turn 3 on
+    // the same warm worker must NOT be labeled `native_resume`!
+    store
+        .upsert_event_batch(
+            &[
+                Envelope {
+                    session_id: "sess-r2-tcf".into(),
+                    seq: 3,
+                    event: Event::Lifecycle {
+                        status: Status::Crashed,
+                        detail: Some("The model refused to respond to this prompt.".to_owned()),
+                    },
+                    cmid: None,
+                },
+                Envelope {
+                    session_id: "sess-r2-tcf".into(),
+                    seq: 4,
+                    event: Event::TurnEnd {
+                        stop_reason: "EndTurn".into(),
+                        usage: usage_hit(),
+                    },
+                    cmid: None,
+                },
+            ],
+            &HashMap::from([("sess-r2-tcf".into(), 5)]),
+        )
+        .await
+        .expect("refusal + retry turn 3");
+
+    let metrics = store
+        .session_cache_metrics("sess-r2-tcf", Some(owner), "claude-code", acct, 10)
+        .await
+        .expect("session metrics");
+    let turn1 = metrics
+        .recent_turns
+        .iter()
+        .find(|t| t.turn_end_seq == 1)
+        .unwrap();
+    let turn2 = metrics
+        .recent_turns
+        .iter()
+        .find(|t| t.turn_end_seq == 2)
+        .unwrap();
+    let turn3 = metrics
+        .recent_turns
+        .iter()
+        .find(|t| t.turn_end_seq == 4)
+        .unwrap();
+    assert_eq!(
+        turn1.model, None,
+        "F17: mid-turn pref change must leave turn 1 model unknown"
+    );
+    assert_eq!(turn2.model.as_deref(), Some("model-b"));
+    assert_eq!(
+        turn2.resume_cause, None,
+        "F17: real model switch must not emit unknown_vendor_retention"
+    );
+    assert_eq!(
+        turn3.resume_cause, None,
+        "F18: live-worker refusal without worker exit/start must not be labeled native_resume"
+    );
+
+    // F19: Simulate a pre-migration row whose agent_session_id IS NULL while
+    // provider_generation_digest and model are populated, then change the
+    // session's current thread & model and replay seq 1's TurnEnd!
+    let crate::store::StorageBackend::Sqlite(db) = &store.backend else {
+        unreachable!();
+    };
+    sqlx::query(
+        "UPDATE turn_cache_facts SET agent_session_id = NULL, model = 'model-legacy' \
+         WHERE session_id = 'sess-r2-tcf' AND turn_end_seq = 1",
+    )
+    .execute(&db.pool)
+    .await
+    .expect("seed pre-migration null agent_session_id");
+
+    store
+        .update_agent_session_id("sess-r2-tcf", Some("native-2"))
+        .await
+        .expect("switch native thread");
+    store
+        .update_config_options(
+            "sess-r2-tcf",
+            &json!([{ "id": "model", "currentValue": "model-c" }]),
+        )
+        .await
+        .expect("switch worker model");
+    store
+        .update_config_preferences("sess-r2-tcf", &json!({"model": "model-c"}))
+        .await
+        .expect("switch pref model");
+
+    store
+        .upsert_event_batch(
+            &[Envelope {
+                session_id: "sess-r2-tcf".into(),
+                seq: 1,
+                event: Event::TurnEnd {
+                    stop_reason: "EndTurn".into(),
+                    usage: usage_hit(),
+                },
+                cmid: None,
+            }],
+            &HashMap::from([("sess-r2-tcf".into(), 5)]),
+        )
+        .await
+        .expect("replay seq 1");
+
+    let (replayed_thread, replayed_gen, replayed_model, replayed_cause): (
+        Option<String>,
+        String,
+        Option<String>,
+        Option<String>,
+    ) = sqlx::query_as(
+        "SELECT agent_session_id, provider_generation_digest, model, resume_cause \
+         FROM turn_cache_facts WHERE session_id = 'sess-r2-tcf' AND turn_end_seq = 1",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("read replayed row");
+    assert_eq!(
+        replayed_thread, None,
+        "F19: replay must preserve historical NULL agent_session_id instead of filling current thread"
+    );
+    assert_eq!(replayed_gen, "gen-1");
+    assert_eq!(replayed_model.as_deref(), Some("model-legacy"));
     assert_eq!(replayed_cause, None);
 }

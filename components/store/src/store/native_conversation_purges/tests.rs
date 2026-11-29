@@ -448,3 +448,294 @@ async fn h8_m17_m18_m19_legacy_events_staging_forks_context_renewal_and_rearm() 
         .unwrap();
     assert!(matches!(claim2, NativeConversationPurgeClaim::Claimed(_)));
 }
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn sqlite_r2_nul_event_guard_numeric_sweep_fork_states_and_cross_scope_fencing() {
+    let (_dir, store) = test_sqlite_store().await;
+    let acct_a: ProviderAccountId = uuid::Uuid::new_v4().to_string().try_into().unwrap();
+    let acct_b: ProviderAccountId = uuid::Uuid::new_v4().to_string().try_into().unwrap();
+    let root_purging = uuid::Uuid::new_v4().to_string();
+    let child_valid = uuid::Uuid::new_v4().to_string();
+    let fork_uuid = uuid::Uuid::new_v4().to_string();
+
+    // Seed sessions:
+    // - sess-del (antigravity, acct_a) with root_purging, valid child event, AND numeric malformed sessionId event (F11)
+    // - sess-surv (antigravity, acct_a) that will try to attach NUL-padded root_purging (F10)
+    // - sess-dest-b (antigravity, acct_b) + sess-src-a (antigravity, acct_a) for cross-scope fork fencing (F13)
+    store
+        .insert_session(&agy_session("sess-del", &acct_a))
+        .await
+        .unwrap();
+    store
+        .update_agent_session_id("sess-del", Some(&root_purging))
+        .await
+        .unwrap();
+    store
+        .insert_session(&agy_session("sess-surv", &acct_a))
+        .await
+        .unwrap();
+    store
+        .insert_session(&agy_session("sess-src-a", &acct_a))
+        .await
+        .unwrap();
+    store
+        .insert_session(&agy_session("sess-dest-b", &acct_b))
+        .await
+        .unwrap();
+
+    // F11: Insert BOTH a valid subagent event and a malformed numeric sessionId event on sess-del.
+    let valid_ev = crate::model::Envelope {
+        session_id: "sess-del".into(),
+        seq: 1,
+        event: crate::agent_model::Event::Update {
+            update: serde_json::json!({
+                "sessionUpdate": "cowboy_subagent",
+                "sessionId": child_valid,
+            }),
+        },
+        cmid: None,
+    };
+    let numeric_ev = crate::model::Envelope {
+        session_id: "sess-del".into(),
+        seq: 2,
+        event: crate::agent_model::Event::Update {
+            update: serde_json::json!({
+                "sessionUpdate": "cowboy_subagent",
+                "sessionId": 12345,
+            }),
+        },
+        cmid: None,
+    };
+    store
+        .upsert_event_batch_with_anchors(
+            &[valid_ev, numeric_ev],
+            &std::collections::HashMap::default(),
+            &[],
+            &[],
+        )
+        .await
+        .unwrap();
+
+    // Soft-delete & hard-purge sess-del: must NOT fail on numeric sessionId,
+    // and must enqueue both root_purging and child_valid.
+    store.delete_session("sess-del").await.unwrap();
+    assert_eq!(store.purge_deleted(0).await.unwrap(), 1);
+
+    let due = store
+        .list_due_native_conversation_purges(i64::MAX, 32)
+        .await
+        .unwrap();
+    let op_root = due
+        .iter()
+        .find(|r| r.native_conversation_id == root_purging)
+        .expect("root_purging enqueued")
+        .operation_id
+        .clone();
+    assert!(
+        due.iter().any(|r| r.native_conversation_id == child_valid),
+        "F11: valid child UUID must still be enqueued alongside malformed numeric event"
+    );
+
+    // Claim root_purging -> state = 'purging'.
+    let now = Utc::now().timestamp_millis() + 1_000;
+    assert!(matches!(
+        store
+            .claim_native_conversation_purge(&op_root, now, PURGE_CLAIM_LEASE_MS)
+            .await
+            .unwrap(),
+        NativeConversationPurgeClaim::Claimed(_)
+    ));
+
+    // F10 + F4: Attempting to write a cowboy_subagent event whose sessionId has
+    // an embedded NUL byte must be caught AFTER strip_nul normalization and
+    // rejected with typed NativeConversationPurgeConflictError!
+    let nul_ev = crate::model::Envelope {
+        session_id: "sess-surv".into(),
+        seq: 1,
+        event: crate::agent_model::Event::Update {
+            update: serde_json::json!({
+                "sessionUpdate": "cowboy_subagent",
+                "sessionId": format!("{root_purging}\0"),
+            }),
+        },
+        cmid: None,
+    };
+    let err = store
+        .upsert_event_batch_with_anchors(&[nul_ev], &std::collections::HashMap::default(), &[], &[])
+        .await
+        .unwrap_err();
+    assert!(
+        is_native_conversation_purge_conflict(&err),
+        "F10+F4: expected typed NativeConversationPurgeConflictError, got {err:#}"
+    );
+    assert!(crate::store::is_terminal_store_write_error(&err));
+
+    // F13: Cross-scope fork setting where dest is in acct_b and source is in
+    // acct_a (where root_purging is 'purging') MUST still be fenced!
+    let fork_err = store
+        .put_setting(
+            "session_fork:sess-dest-b",
+            &serde_json::json!({
+                "source_session_id": "sess-src-a",
+                "source_agent_session_id": root_purging,
+                "state": "pending"
+            }),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        is_native_conversation_purge_conflict(&fork_err),
+        "F13: cross-scope fork write referencing purging source scope must fail with typed conflict: {fork_err:#}"
+    );
+
+    // F12: Test real ForkState terminal values (`discarded`, `refused`) and null tombstones!
+    store
+        .insert_session(&agy_session("sess-fork-owner", &acct_a))
+        .await
+        .unwrap();
+    store
+        .update_agent_session_id("sess-fork-owner", Some(&fork_uuid))
+        .await
+        .unwrap();
+    store
+        .put_setting(
+            "session_fork:sess-fork-dest-1",
+            &serde_json::json!({
+                "source_session_id": "sess-fork-owner",
+                "source_agent_session_id": fork_uuid,
+                "state": "staging"
+            }),
+        )
+        .await
+        .unwrap();
+    store
+        .update_agent_session_id("sess-fork-owner", None)
+        .await
+        .unwrap();
+    let op_fork = store
+        .list_due_native_conversation_purges(i64::MAX, 32)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|r| r.native_conversation_id == fork_uuid)
+        .expect("fork_uuid enqueued")
+        .operation_id;
+
+    // Staging fork keeps fork_uuid deferred.
+    assert!(matches!(
+        store
+            .claim_native_conversation_purge(&op_fork, now, PURGE_CLAIM_LEASE_MS)
+            .await
+            .unwrap(),
+        NativeConversationPurgeClaim::Deferred {
+            state: NativeConversationReferenceState::RetainedByLiveSession,
+            ..
+        }
+    ));
+
+    // Transitioning fork to `discarded` MUST immediately rearm to `pending` and allow claim.
+    store
+        .put_setting(
+            "session_fork:sess-fork-dest-1",
+            &serde_json::json!({
+                "source_session_id": "sess-fork-owner",
+                "source_agent_session_id": fork_uuid,
+                "state": "discarded"
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(
+        store
+            .list_due_native_conversation_purges(Utc::now().timestamp_millis() + 1_000, 32)
+            .await
+            .unwrap()
+            .iter()
+            .any(|r| r.operation_id == op_fork && r.state == "pending"),
+        "F12: discarded fork must rearm deferred purge immediately"
+    );
+
+    // Re-pin with a second active fork, defer, then transition to `refused`.
+    store
+        .put_setting(
+            "session_fork:sess-fork-dest-2",
+            &serde_json::json!({
+                "source_session_id": "sess-fork-owner",
+                "source_agent_session_id": fork_uuid,
+                "state": "pending"
+            }),
+        )
+        .await
+        .unwrap();
+    let now2 = Utc::now().timestamp_millis() + 2_000;
+    assert!(matches!(
+        store
+            .claim_native_conversation_purge(&op_fork, now2, PURGE_CLAIM_LEASE_MS)
+            .await
+            .unwrap(),
+        NativeConversationPurgeClaim::Deferred { .. }
+    ));
+    store
+        .put_setting(
+            "session_fork:sess-fork-dest-2",
+            &serde_json::json!({
+                "source_session_id": "sess-fork-owner",
+                "source_agent_session_id": fork_uuid,
+                "state": "refused"
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(
+        store
+            .list_due_native_conversation_purges(Utc::now().timestamp_millis() + 2_000, 32)
+            .await
+            .unwrap()
+            .iter()
+            .any(|r| r.operation_id == op_fork && r.state == "pending"),
+        "F12: refused fork must rearm deferred purge immediately"
+    );
+
+    // Re-pin with a third active fork, defer, then overwrite with Value::Null tombstone!
+    store
+        .put_setting(
+            "session_fork:sess-fork-dest-3",
+            &serde_json::json!({
+                "source_session_id": "sess-fork-owner",
+                "source_agent_session_id": fork_uuid,
+                "state": "pending"
+            }),
+        )
+        .await
+        .unwrap();
+    let now3 = Utc::now().timestamp_millis() + 3_000;
+    assert!(matches!(
+        store
+            .claim_native_conversation_purge(&op_fork, now3, PURGE_CLAIM_LEASE_MS)
+            .await
+            .unwrap(),
+        NativeConversationPurgeClaim::Deferred { .. }
+    ));
+    store
+        .put_setting("session_fork:sess-fork-dest-3", &serde_json::Value::Null)
+        .await
+        .unwrap();
+    assert!(
+        store
+            .list_due_native_conversation_purges(Utc::now().timestamp_millis() + 3_000, 32)
+            .await
+            .unwrap()
+            .iter()
+            .any(|r| r.operation_id == op_fork && r.state == "pending"),
+        "F12: null tombstone replacing active fork must rearm from previous value"
+    );
+    // And claiming now succeeds because discarded, refused, and null are all terminal!
+    assert!(matches!(
+        store
+            .claim_native_conversation_purge(&op_fork, now3 + 1_000, PURGE_CLAIM_LEASE_MS)
+            .await
+            .unwrap(),
+        NativeConversationPurgeClaim::Claimed(_)
+    ));
+}
