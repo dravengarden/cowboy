@@ -201,6 +201,87 @@ impl SqliteStorage {
     }
 }
 
+impl SqliteStorage {
+    pub(in crate::store) async fn get_setting(
+        &self,
+        key: &str,
+    ) -> Result<Option<serde_json::Value>> {
+        if !crate::model::settings_keys::is_persisted_setting_key(key) {
+            return Ok(None);
+        }
+        sqlx::query_scalar("SELECT value FROM settings WHERE key = ?1")
+            .bind(key)
+            .fetch_optional(&self.pool)
+            .await
+            .with_context(|| format!("SELECT SQLite Hub setting {key}"))
+    }
+
+    pub(in crate::store) async fn insert_session_idempotent(
+        &self,
+        meta: &SessionMeta,
+    ) -> Result<()> {
+        let result = sqlx::query(
+            "INSERT INTO sessions(id, provider, provider_version, provider_generation_digest, \
+             provider_auth_generation, provider_behavior, machine_id, workspace_id, workspace_name, \
+             workspace_source_path, cwd, title, origin, status, next_seq, system, owner_user_id, execution_binding, provider_account_id) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 0, ?15, ?16, ?17, ?18) \
+             ON CONFLICT (id) DO NOTHING",
+        )
+        .bind(&meta.id)
+        .bind(&meta.provider)
+        .bind(&meta.provider_version)
+        .bind(&meta.provider_generation_digest)
+        .bind(
+            meta.provider_auth_generation
+                .and_then(|value| i64::try_from(value).ok()),
+        )
+        .bind(
+            meta.provider_behavior
+                .as_ref()
+                .map(serde_json::to_value)
+                .transpose()?,
+        )
+        .bind(&meta.machine_id)
+        .bind(meta.workspace_id.as_deref())
+        .bind(meta.workspace_name.as_deref())
+        .bind(meta.workspace_source_path.as_deref())
+        .bind(&meta.cwd)
+        .bind(strip_nul_str(&meta.title))
+        .bind(origin_to_str(meta.origin))
+        .bind(status_to_str(meta.status))
+        .bind(meta.system)
+        .bind(meta.owner_user_id.as_deref())
+        .bind(meta.execution_binding.as_ref().map(crate::execution_environment::ExecutionBinding::record))
+        .bind(meta.provider_account_id.as_str())
+        .execute(&self.pool)
+        .await
+        .with_context(|| format!("INSERT SQLite session {}", meta.id))?;
+        if result.rows_affected() == 1 {
+            return Ok(());
+        }
+        let existing: Option<crate::store::session_metadata::CreationIdentityRow> = sqlx::query_as(
+            "SELECT provider, machine_id, cwd, origin, system, owner_user_id, \
+             execution_binding, provider_account_id FROM sessions WHERE id = ?1",
+        )
+        .bind(&meta.id)
+        .fetch_optional(&self.pool)
+        .await
+        .with_context(|| format!("verify existing SQLite session {}", meta.id))?;
+        if existing
+            .as_ref()
+            .is_some_and(|row| crate::store::session_metadata::creation_identity_matches(meta, row))
+        {
+            return Ok(());
+        }
+        Err(anyhow::Error::new(
+            crate::store::SessionInsertConflictError(format!(
+                "session {} already exists with a different creation identity",
+                meta.id
+            )),
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

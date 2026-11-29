@@ -2607,42 +2607,7 @@ impl SqliteStorage {
     }
 
     pub(super) async fn insert_session(&self, meta: &SessionMeta) -> Result<()> {
-        sqlx::query(
-            "INSERT INTO sessions(id, provider, provider_version, provider_generation_digest, \
-             provider_auth_generation, provider_behavior, machine_id, workspace_id, workspace_name, \
-             workspace_source_path, cwd, title, origin, status, next_seq, system, owner_user_id, execution_binding, provider_account_id) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 0, ?15, ?16, ?17, ?18)",
-        )
-        .bind(&meta.id)
-        .bind(&meta.provider)
-        .bind(&meta.provider_version)
-        .bind(&meta.provider_generation_digest)
-        .bind(
-            meta.provider_auth_generation
-                .and_then(|value| i64::try_from(value).ok()),
-        )
-        .bind(
-            meta.provider_behavior
-                .as_ref()
-                .map(serde_json::to_value)
-                .transpose()?,
-        )
-        .bind(&meta.machine_id)
-        .bind(meta.workspace_id.as_deref())
-        .bind(meta.workspace_name.as_deref())
-        .bind(meta.workspace_source_path.as_deref())
-        .bind(&meta.cwd)
-        .bind(strip_nul_str(&meta.title))
-        .bind(origin_to_str(meta.origin))
-        .bind(status_to_str(meta.status))
-        .bind(meta.system)
-        .bind(meta.owner_user_id.as_deref())
-        .bind(meta.execution_binding.as_ref().map(crate::execution_environment::ExecutionBinding::record))
-        .bind(meta.provider_account_id.as_str())
-        .execute(&self.pool)
-        .await
-        .with_context(|| format!("INSERT SQLite session {}", meta.id))?;
-        Ok(())
+        self.insert_session_idempotent(meta).await
     }
 }
 

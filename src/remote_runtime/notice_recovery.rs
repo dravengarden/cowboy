@@ -52,15 +52,15 @@ pub(super) enum RecoveryFenceState {
 }
 
 pub(super) struct PendingUndeliveredNotice {
-    session_id: String,
-    worker_epoch: String,
-    runtime_seq: u64,
-    command_id: String,
-    cmid: String,
-    text: String,
-    content: Vec<serde_json::Value>,
-    error: String,
-    admitted: bool,
+    pub(super) session_id: String,
+    pub(super) worker_epoch: String,
+    pub(super) runtime_seq: u64,
+    pub(super) command_id: String,
+    pub(super) cmid: String,
+    pub(super) text: String,
+    pub(super) content: Vec<serde_json::Value>,
+    pub(super) error: String,
+    pub(super) admitted: bool,
 }
 
 /// Clear in-flight send/attempt/fence tracking once `CommandAck` arrives.
@@ -288,12 +288,6 @@ pub(super) fn handle_rejected_ack(
 /// worker event (`admitted == true`) or from an earlier worker epoch whose
 /// snapshot was already replaced (`admitted == false`, requiring durable
 /// `dispatch_worker_epoch` proof).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum NoticeSettlement {
-    Settled,
-    Unresolved,
-}
-
 pub(super) async fn settle_event_undelivered(
     shared: &Shared,
     key: &(String, String),
@@ -301,7 +295,7 @@ pub(super) async fn settle_event_undelivered(
     event: &RuntimeEvent,
     admitted: bool,
     pending: Option<PendingUndeliveredNotice>,
-) -> Result<NoticeSettlement> {
+) -> Result<()> {
     let pending = if admitted {
         pending
     } else {
@@ -353,9 +347,13 @@ pub(super) async fn record_dispatch_worker_epoch_if_notice(shared: &Shared, comm
     let Some((_, store)) = shared.native_store.lock().clone() else {
         return;
     };
-    let _ = store
+    if store
         .record_call_notice_dispatch_worker_epoch(session_id, cid, command_id, &worker_epoch)
-        .await;
+        .await
+        .unwrap_or(false)
+    {
+        super::deferred_notice_receipts::reconcile_session(&shared.hub, &store, session_id).await;
+    }
 }
 
 /// When a cold-revived worker's first admitted snapshot arrives while a
@@ -405,16 +403,25 @@ pub(super) fn spawn_record_snapshot_worker_epoch_if_notice(
     };
     let session_id = session_id.to_owned();
     let worker_epoch = worker_epoch.to_owned();
+    let hub = shared.hub.clone();
     handle.spawn(async move {
+        let mut recorded = false;
         for (cid, command_id) in active_notices {
-            let _ = store
+            if store
                 .record_call_notice_dispatch_worker_epoch(
                     &session_id,
                     &cid,
                     &command_id,
                     &worker_epoch,
                 )
-                .await;
+                .await
+                .unwrap_or(false)
+            {
+                recorded = true;
+            }
+        }
+        if recorded {
+            super::deferred_notice_receipts::reconcile_session(&hub, &store, &session_id).await;
         }
     });
 }
@@ -538,7 +545,7 @@ pub(super) fn suppressed_undelivered(
 
 /// Rebuild the canonical completion-notice payload from the authoritative Call
 /// ledger record rather than trusting worker-echoed content (Finding 2).
-async fn canonical_notice_payload(
+pub(super) async fn canonical_notice_payload(
     store: &crate::store::Store,
     session_id: &str,
     cmid: &str,
@@ -668,9 +675,9 @@ fn match_undelivered_claim(
 pub(super) async fn settle_undelivered_notice(
     shared: &Shared,
     pending: Option<PendingUndeliveredNotice>,
-) -> Result<NoticeSettlement> {
+) -> Result<()> {
     let Some(pending) = pending else {
-        return Ok(NoticeSettlement::Settled);
+        return Ok(());
     };
     let _commit_guard = shared.hub.pending_commit_lock(&pending.session_id).await;
     let receipt_key = format!("worker:{}:{}", pending.worker_epoch, pending.runtime_seq);
@@ -678,7 +685,7 @@ pub(super) async fn settle_undelivered_notice(
         .hub
         .is_undelivered_key_seen(&pending.session_id, &pending.cmid, &receipt_key)
     {
-        return Ok(NoticeSettlement::Settled);
+        return Ok(());
     }
     let store = shared
         .native_store
@@ -692,7 +699,7 @@ pub(super) async fn settle_undelivered_notice(
                 .call_notice_by_parent_completion_id(&pending.session_id, &pending.cmid)
                 .await?
             else {
-                return Ok(NoticeSettlement::Settled);
+                return Ok(());
             };
             if delivery.last_undelivered_key.as_deref() == Some(receipt_key.as_str()) {
                 reconcile_already_committed_undelivered(
@@ -704,7 +711,7 @@ pub(super) async fn settle_undelivered_notice(
                     legacy_unknown_cmd,
                 )
                 .await?;
-                return Ok(NoticeSettlement::Settled);
+                return Ok(());
             }
             let Some((expected_cmd, require_epoch_match)) =
                 match_undelivered_claim(shared, &pending, &delivery, legacy_unknown_cmd)
@@ -719,11 +726,26 @@ pub(super) async fn settle_undelivered_notice(
                     && delivery.dispatch_worker_epoch.is_none()
                     && cmd_matches
                 {
-                    // Neither a persisted `dispatch_worker_epoch` nor a matching
-                    // current worker snapshot proves epoch ownership yet;
-                    // withhold highwater advancement and ACK so the receipt is
-                    // not permanently consumed before epoch proof arrives.
-                    return Ok(NoticeSettlement::Unresolved);
+                    // Persist the receipt identity before acknowledging so a
+                    // worker exit or broker reconnect cannot drop the only copy
+                    // of this receipt, then re-read dispatch_worker_epoch once
+                    // to close the concurrent-commit race.
+                    super::deferred_notice_receipts::persist_deferred_receipt(store, &pending)
+                        .await?;
+                    if store
+                        .call_notice_by_parent_completion_id(&pending.session_id, &pending.cmid)
+                        .await?
+                        .and_then(|refreshed| refreshed.dispatch_worker_epoch)
+                        .is_some()
+                    {
+                        super::deferred_notice_receipts::reconcile_session_locked(
+                            &shared.hub,
+                            store,
+                            &pending.session_id,
+                        )
+                        .await;
+                    }
+                    return Ok(());
                 }
                 if pending.admitted {
                     shared.hub.mark_undelivered_key_seen(
@@ -732,25 +754,47 @@ pub(super) async fn settle_undelivered_notice(
                         &receipt_key,
                     );
                 }
-                return Ok(NoticeSettlement::Settled);
+                return Ok(());
             };
             let Some((text, content)) =
                 canonical_notice_payload(store, &pending.session_id, &pending.cmid).await?
             else {
-                return Ok(NoticeSettlement::Settled);
+                return Ok(());
             };
             (text, content, expected_cmd, require_epoch_match)
         } else {
             if !pending.admitted {
-                return Ok(NoticeSettlement::Settled);
+                return Ok(());
             }
             (
-                pending.text,
-                pending.content,
+                pending.text.clone(),
+                pending.content.clone(),
                 (!legacy_unknown_cmd).then(|| pending.command_id.clone()),
                 false,
             )
         };
+    apply_validated_undelivered_requeue(
+        &shared.hub,
+        pending,
+        requeue_text,
+        requeue_content,
+        expected_command_id,
+        require_worker_epoch_match,
+        receipt_key,
+    )
+    .await?;
+    Ok(())
+}
+
+pub(super) async fn apply_validated_undelivered_requeue(
+    hub: &crate::core::Hub,
+    pending: PendingUndeliveredNotice,
+    requeue_text: String,
+    requeue_content: Vec<serde_json::Value>,
+    expected_command_id: Option<String>,
+    require_worker_epoch_match: bool,
+    receipt_key: String,
+) -> Result<()> {
     let req = NoticeRequeueRequest {
         session_id: pending.session_id.clone(),
         text: requeue_text,
@@ -762,12 +806,10 @@ pub(super) async fn settle_undelivered_notice(
         receipt_key,
         require_claim_release: true,
     };
-    match shared.hub.preview_and_send_undelivered_notice_requeue(req) {
+    match hub.preview_and_send_undelivered_notice_requeue(req) {
         UndeliveredRequeue::NoStore => {
-            shared
-                .hub
-                .broadcast_error(Some(pending.session_id), pending.error);
-            Ok(NoticeSettlement::Settled)
+            hub.broadcast_error(Some(pending.session_id), pending.error);
+            Ok(())
         }
         UndeliveredRequeue::Rejected(reason) => anyhow::bail!(
             "undelivered notice requeue rejected for {}: {reason}",
@@ -775,33 +817,25 @@ pub(super) async fn settle_undelivered_notice(
         ),
         UndeliveredRequeue::Pending(mut preview, rx) => match rx.await {
             Ok(Ok(true)) => {
-                shared.hub.commit_undelivered_notice_requeue(&mut preview);
-                shared
-                    .hub
-                    .broadcast_error(Some(pending.session_id), pending.error);
-                Ok(NoticeSettlement::Settled)
+                hub.commit_undelivered_notice_requeue(&mut preview);
+                hub.broadcast_error(Some(pending.session_id), pending.error);
+                Ok(())
             }
             Ok(Ok(false)) => {
                 // SQL rejected as duplicate or already-settled/reclaimed without
                 // touching `sessions.queue`; keep Hub state untouched and mark seen.
-                shared
-                    .hub
-                    .abort_undelivered_notice_requeue(&mut preview, true);
-                Ok(NoticeSettlement::Settled)
+                hub.abort_undelivered_notice_requeue(&mut preview, true);
+                Ok(())
             }
             Ok(Err(error)) => {
-                shared
-                    .hub
-                    .abort_undelivered_notice_requeue(&mut preview, false);
+                hub.abort_undelivered_notice_requeue(&mut preview, false);
                 anyhow::bail!(
                     "durable undelivered prompt requeue failed for {}: {error}",
                     pending.session_id
                 )
             }
             Err(_) => {
-                shared
-                    .hub
-                    .abort_undelivered_notice_requeue(&mut preview, false);
+                hub.abort_undelivered_notice_requeue(&mut preview, false);
                 anyhow::bail!(
                     "store writer closed before confirming undelivered prompt requeue for {}",
                     pending.session_id
@@ -1590,16 +1624,16 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn default_account_stale_epoch_receipt_without_dispatch_epoch_is_unresolved() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = dir.path().join("notice-unresolved.sqlite3");
+    async fn seed_deferred_notice_fixture(
+        root: &std::path::Path,
+        hub: &crate::core::Hub,
+    ) -> crate::store::Store {
+        let db = root.join("notice-unresolved.sqlite3");
         let url = format!("sqlite://{}?mode=rwc", db.display());
-        let store = crate::store::Store::connect(&url, dir.path().join("artifacts"))
+        let store = crate::store::Store::connect(&url, root.join("artifacts"))
             .await
             .unwrap();
         store.migrate().await.unwrap();
-        let hub = crate::core::Hub::new();
         hub.create_local_session(
             "sess-parent".into(),
             "codex".into(),
@@ -1618,27 +1652,12 @@ mod tests {
         .unwrap();
         let rec: crate::managed_calls::lifecycle::Record =
             serde_json::from_value(serde_json::json!({
-                "schema": 1,
-                "call_id": "call-1",
-                "request_id": "req-1",
-                "request_digest": req.digest(),
-                "provider": "codex",
-                "purpose": req.purpose,
-                "access": req.access,
-                "labels": req.labels,
-                "placement": {
-                    "service_id": "svc-1",
-                    "parent_session_id": "sess-parent",
-                    "parent_revision": "r1",
-                    "machine_id": "hawk",
-                    "workspace_id": "project",
-                    "cwd": "/tmp"
-                },
-                "child_session_id": "child-call-1",
-                "state": "queued",
-                "revision": 1,
-                "created_at_ms": now,
-                "updated_at_ms": now
+                "schema": 1, "call_id": "call-1", "request_id": "req-1",
+                "request_digest": req.digest(), "provider": "codex", "purpose": req.purpose,
+                "access": req.access, "labels": req.labels, "child_session_id": "child-call-1",
+                "placement": {"service_id": "svc-1", "parent_session_id": "sess-parent",
+                    "parent_revision": "r1", "machine_id": "hawk", "workspace_id": "project", "cwd": "/tmp"},
+                "state": "queued", "revision": 1, "created_at_ms": now, "updated_at_ms": now
             }))
             .unwrap();
         store.admit_managed_call(&rec, &req).await.unwrap();
@@ -1652,6 +1671,14 @@ mod tests {
             )
             .await
             .unwrap();
+        store
+    }
+
+    #[tokio::test]
+    async fn default_account_stale_epoch_receipt_without_dispatch_epoch_is_unresolved() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = crate::core::Hub::new();
+        let store = seed_deferred_notice_fixture(dir.path(), &hub).await;
         // Worker cache already moved to replacement epoch-2 while dispatch_worker_epoch is still None.
         let mut snap = super::super::tests::snapshot("sess-parent");
         snap.worker_epoch = "epoch-2".into();
@@ -1668,17 +1695,42 @@ mod tests {
             error: "undelivered".into(),
             admitted: true,
         };
-        let settlement = settle_undelivered_notice(&rt.shared, Some(pending))
+        let store_check = rt.shared.native_store.lock().as_ref().unwrap().1.clone();
+        settle_undelivered_notice(&rt.shared, Some(pending))
             .await
-            .unwrap();
-        assert_eq!(
-            settlement,
-            NoticeSettlement::Unresolved,
-            "missing dispatch_worker_epoch with non-matching cached worker must stay Unresolved"
-        );
+            .expect("unresolved receipt must be durably persisted before acknowledging the frame");
         assert!(
             !hub.is_undelivered_key_seen("sess-parent", "call-notice:call-1", "worker:epoch-1:1"),
-            "unresolved receipt must not be marked seen"
+            "deferred receipt must not be marked seen before epoch proof arrives"
+        );
+        let key = format!(
+            "{}sess-parent",
+            crate::core::settings_keys::SESSION_PENDING_UNDELIVERED_NOTICES_PREFIX
+        );
+        let persisted = store_check.get_setting(&key).await.unwrap().unwrap();
+        assert_eq!(persisted.as_array().unwrap().len(), 1);
+        // Once dispatch_worker_epoch commits, deferred reconciliation settles & clears it.
+        assert!(
+            store_check
+                .record_call_notice_dispatch_worker_epoch(
+                    "sess-parent",
+                    "call-notice:call-1",
+                    "cmd-1",
+                    "epoch-1",
+                )
+                .await
+                .unwrap()
+        );
+        super::super::deferred_notice_receipts::reconcile_session(
+            &hub,
+            &store_check,
+            "sess-parent",
+        )
+        .await;
+        let cleared = store_check.get_setting(&key).await.unwrap();
+        assert!(
+            cleared.is_none() || cleared == Some(serde_json::Value::Null),
+            "reconciled deferred receipt must be cleared from settings"
         );
     }
 }

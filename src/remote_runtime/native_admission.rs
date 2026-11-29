@@ -166,8 +166,12 @@ pub(super) async fn event(
             // so a rejected mismatched worker cannot persist native IDs or turn
             // state onto the session.
             let Some(current) = shared.workers.lock().get(session_id).cloned() else {
-                // Worker snapshot has not been admitted yet; keep replayable.
-                return EventAdmission::Retryable;
+                return if is_rejected_worker_epoch(shared, session_id, worker_epoch) {
+                    EventAdmission::DefinitiveDiscard
+                } else {
+                    // Worker snapshot has not been admitted yet; keep replayable.
+                    EventAdmission::Retryable
+                };
             };
             if current.worker_epoch != worker_epoch
                 || !shared.hub.matches_runtime_snapshot_binding(&current)
@@ -182,9 +186,13 @@ pub(super) async fn event(
         return EventAdmission::Disconnected;
     }
     let Some(worker) = worker else {
-        // Named worker snapshot has not been admitted yet (or its admission
-        // failed transiently); keep this sequence replayable.
-        return EventAdmission::Retryable;
+        return if is_rejected_worker_epoch(shared, session_id, worker_epoch) {
+            EventAdmission::DefinitiveDiscard
+        } else {
+            // Named worker snapshot has not been admitted yet (or its admission
+            // failed transiently); keep this sequence replayable.
+            EventAdmission::Retryable
+        };
     };
     if worker.worker_epoch != worker_epoch {
         return EventAdmission::DefinitiveDiscard;
@@ -234,6 +242,30 @@ pub(super) async fn event(
     }
 }
 
+const MAX_REJECTED_WORKER_EPOCHS: usize = 4096;
+
+fn is_rejected_worker_epoch(shared: &Shared, session_id: &str, worker_epoch: &str) -> bool {
+    shared
+        .rejected_worker_epochs
+        .lock()
+        .contains(&(session_id.to_owned(), worker_epoch.to_owned()))
+}
+
+fn mark_rejected_worker_epoch(shared: &Shared, session_id: &str, worker_epoch: &str) {
+    let mut rejected = shared.rejected_worker_epochs.lock();
+    if rejected.len() >= MAX_REJECTED_WORKER_EPOCHS {
+        rejected.clear();
+    }
+    rejected.insert((session_id.to_owned(), worker_epoch.to_owned()));
+}
+
+fn clear_rejected_worker_epoch(shared: &Shared, session_id: &str, worker_epoch: &str) {
+    shared
+        .rejected_worker_epochs
+        .lock()
+        .remove(&(session_id.to_owned(), worker_epoch.to_owned()));
+}
+
 /// Project a snapshot only while its current native binding is admitted.
 /// The callback includes cache/declaration updates, not just Hub projection.
 pub(super) async fn snapshot(
@@ -241,7 +273,22 @@ pub(super) async fn snapshot(
     worker: &WorkerSnapshot,
     project: impl FnOnce() + Send,
 ) -> bool {
-    snapshot_admission(shared, worker, project).await == EventAdmission::Admitted
+    let outcome = snapshot_admission(shared, worker, project).await;
+    match outcome {
+        EventAdmission::Admitted => {
+            if shared.hub.matches_runtime_snapshot_binding(worker) {
+                clear_rejected_worker_epoch(shared, &worker.session_id, &worker.worker_epoch);
+            } else {
+                mark_rejected_worker_epoch(shared, &worker.session_id, &worker.worker_epoch);
+            }
+            true
+        }
+        EventAdmission::DefinitiveDiscard => {
+            mark_rejected_worker_epoch(shared, &worker.session_id, &worker.worker_epoch);
+            false
+        }
+        EventAdmission::Disconnected | EventAdmission::Retryable => false,
+    }
 }
 
 async fn admit_portable_snapshot(
@@ -1123,5 +1170,79 @@ mod tests {
             .filter(|env| matches!(env.event, crate::core::Event::TurnEnd { .. }))
             .count();
         assert_eq!(turn_ends, 1);
+    }
+
+    #[tokio::test]
+    async fn definitively_rejected_named_worker_discards_events_without_reconnect_loop() {
+        use crate::store::provider_accounts::{Change, Mutation, MutationResult};
+        let root = tempfile::tempdir().unwrap();
+        let store = fixture_store(root.path()).await;
+        let MutationResult::Applied(created) = store
+            .mutate_provider_accounts(
+                OWNER,
+                "create-rejected",
+                &Mutation {
+                    expected_revision: 0,
+                    change: Change::Create {
+                        provider_id: "codex-deepseek".into(),
+                        label: "DeepSeek".into(),
+                    },
+                },
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("create portable account");
+        };
+        let account = created.account_id;
+        let packages = deepseek_packages();
+        let mut session = meta("codex-deepseek", &account, 1);
+        session.provider_behavior = Some(packages[1].manifest.runtime.behavior.clone());
+        persist(&store, &session).await.unwrap();
+        let hub = crate::core::Hub::new();
+        hub.project_persisted_session(session.clone());
+        // Surviving worker reports a DIFFERENT launch cwd -> definitive snapshot rejection.
+        let mut bad_worker = super::super::tests::snapshot(&session.id);
+        bad_worker.worker_epoch = "epoch-bad".into();
+        let launch = bad_worker.launch.as_mut().unwrap();
+        launch.provider = session.provider.clone();
+        launch.provider_account_id = session.provider_account_id.clone();
+        launch.cwd = "/wrong-cwd".into();
+        let runtime = RemoteRuntime::for_test(hub.clone(), Vec::new());
+        *runtime.shared.native_store.lock() = Some(("hawk".into(), store));
+
+        assert!(
+            !runtime.snapshot_native_test(bad_worker).await,
+            "mismatched named worker snapshot must be definitively rejected"
+        );
+        // Subsequent WorkerEvent from that rejected epoch must discard & ACK
+        // without returning a reconnect error or projecting into Hub.
+        let mut written = Vec::new();
+        super::super::handle_frame(
+            &runtime.shared,
+            super::super::Frame::WorkerEvent {
+                session_id: session.id.clone(),
+                worker_epoch: "epoch-bad".into(),
+                runtime_seq: 1,
+                event: super::super::RuntimeEvent::TurnEnded {
+                    turn_id: "turn-bad".into(),
+                    stop_reason: "end_turn".into(),
+                    usage: None,
+                },
+                diagnostics: Vec::new(),
+            },
+            &mut written,
+        )
+        .await
+        .expect("definitively rejected worker event must not tear down the stream");
+        assert!(!written.is_empty(), "discarded event must still be ACKed");
+        let turn_ends = hub
+            .history_page(&session.id, u64::MAX)
+            .unwrap()
+            .0
+            .into_iter()
+            .filter(|env| matches!(env.event, crate::core::Event::TurnEnd { .. }))
+            .count();
+        assert_eq!(turn_ends, 0, "rejected worker event must not project");
     }
 }

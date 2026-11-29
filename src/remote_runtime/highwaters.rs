@@ -261,7 +261,7 @@ async fn try_handle_new_worker_event(
         | native_admission::EventAdmission::DefinitiveDiscard => {
             let admitted = admission == native_admission::EventAdmission::Admitted;
             if !already_seen {
-                let settlement = notice_recovery::settle_event_undelivered(
+                notice_recovery::settle_event_undelivered(
                     shared,
                     key,
                     runtime_seq,
@@ -270,9 +270,6 @@ async fn try_handle_new_worker_event(
                     undelivered_ack,
                 )
                 .await?;
-                if settlement == notice_recovery::NoticeSettlement::Unresolved {
-                    return Ok(EventAttempt::Retryable);
-                }
                 if !advanced_in_fence
                     && !advance_fenced_highwater(shared, highwaters, key.clone(), runtime_seq)
                 {

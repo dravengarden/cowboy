@@ -33,6 +33,8 @@ mod config_sync;
 #[cfg(test)]
 mod context_fence_tests;
 mod declarations;
+mod deferred_notice_receipts;
+pub use deferred_notice_receipts::reconcile_deferred_undelivered_notices_for_machine;
 mod departing_cleanup;
 mod hibernation;
 mod highwaters;
@@ -190,6 +192,7 @@ pub struct Shared {
     /// Withholds cumulative `Frame::Ack` and out-of-order projection past any
     /// sequence whose admission or call-notice settlement was retryable/unresolved.
     unresolved_highwater_floors: Mutex<HashMap<(String, String), u64>>,
+    rejected_worker_epochs: Mutex<HashSet<(String, String)>>,
     notify: mpsc::UnboundedSender<()>,
     command_counter: AtomicU64,
     turn_counter: AtomicU64,
@@ -330,6 +333,7 @@ impl RemoteRuntime {
                 optimistic_revivals: Mutex::new(HashSet::new()),
                 highwaters: Mutex::new(Arc::new(RuntimeHighwaters::new())),
                 unresolved_highwater_floors: Mutex::new(HashMap::new()),
+                rejected_worker_epochs: Mutex::new(HashSet::new()),
                 notify,
                 command_counter: AtomicU64::new(seed_counter()),
                 turn_counter: AtomicU64::new(seed_counter()),
@@ -424,6 +428,7 @@ impl RemoteRuntime {
                 optimistic_revivals: Mutex::new(HashSet::new()),
                 highwaters: Mutex::new(Arc::new(RuntimeHighwaters::new())),
                 unresolved_highwater_floors: Mutex::new(HashMap::new()),
+                rejected_worker_epochs: Mutex::new(HashSet::new()),
                 notify,
                 command_counter: AtomicU64::new(seed_counter()),
                 turn_counter: AtomicU64::new(seed_counter()),

@@ -389,11 +389,36 @@ pub fn bounded_incident_summary(value: &str) -> (String, bool) {
     (value[..end].to_owned(), end < value.len())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum NonEventWriteOutcome {
+    Committed,
+    RetryableFailure,
+    TerminalFailure,
+}
+
+fn is_terminal_store_write_error(error: &anyhow::Error) -> bool {
+    error
+        .chain()
+        .any(<dyn std::error::Error + 'static>::is::<crate::store::SessionInsertConflictError>)
+}
+
 pub async fn retry_store_write(store: &Store, write: &StoreWrite) -> bool {
+    retry_store_write_classified(store, write).await == NonEventWriteOutcome::Committed
+}
+
+async fn retry_store_write_classified(store: &Store, write: &StoreWrite) -> NonEventWriteOutcome {
     let mut last_error = None;
     for attempt in 0..4 {
         match apply_store_write(store, write).await {
-            Ok(()) => return true,
+            Ok(()) => return NonEventWriteOutcome::Committed,
+            Err(error) if is_terminal_store_write_error(&error) => {
+                tracing::error!(
+                    %error,
+                    ?write,
+                    "store writer dropping terminally conflicting write"
+                );
+                return NonEventWriteOutcome::TerminalFailure;
+            }
             Err(e) => {
                 last_error = Some(e);
                 tokio::time::sleep(std::time::Duration::from_millis(50 * (1 << attempt))).await;
@@ -403,14 +428,14 @@ pub async fn retry_store_write(store: &Store, write: &StoreWrite) -> bool {
     if let Some(error) = last_error {
         tracing::error!(%error, ?write, "store writer exhausted intent retries");
     }
-    false
+    NonEventWriteOutcome::RetryableFailure
 }
 
 async fn apply_non_event_write(
     store: &Store,
     write: &StoreWrite,
     acks: Option<&crate::core::StoreAckSink>,
-) -> bool {
+) -> NonEventWriteOutcome {
     if let StoreWrite::SetAgentSessionId {
         session_id,
         agent_session_id: Some(id),
@@ -421,7 +446,7 @@ async fn apply_non_event_write(
             session = %session_id,
             "discarding malformed SetAgentSessionId containing NUL byte"
         );
-        return true;
+        return NonEventWriteOutcome::Committed;
     }
     if let StoreWrite::UpdatePending {
         session_id,
@@ -440,9 +465,14 @@ async fn apply_non_event_write(
         if let (Some(id), Some(acks)) = (ack_id, acks) {
             acks.complete(*id, outcome);
         }
-        return ok;
+        return if ok {
+            NonEventWriteOutcome::Committed
+        } else {
+            NonEventWriteOutcome::RetryableFailure
+        };
     }
-    let succeeded = retry_store_write(store, write).await;
+    let outcome = retry_store_write_classified(store, write).await;
+    let succeeded = outcome == NonEventWriteOutcome::Committed;
     if let StoreWrite::Barrier { ack_id: Some(id) } = write
         && let Some(acks) = acks
     {
@@ -462,7 +492,7 @@ async fn apply_non_event_write(
             },
         );
     }
-    succeeded
+    outcome
 }
 
 async fn retry_conditional_pending_write(

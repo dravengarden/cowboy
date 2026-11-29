@@ -61,7 +61,9 @@ pub use session_lineage::{
     ArchivedLineageSegment, ChildDisplayLineage, DuplicateReceipt, LineageEdge,
     LineageHistoryOutcome, LineageHistoryPage, ReserveOutcome, TurnCompletion,
 };
-pub use session_metadata::{NullableFieldUpdate, SessionMetadataBatchEntry};
+pub use session_metadata::{
+    NullableFieldUpdate, SessionInsertConflictError, SessionMetadataBatchEntry,
+};
 pub mod session_widgets;
 pub mod subagent_events;
 mod workspace_documents;
@@ -1585,6 +1587,10 @@ impl Store {
 
     pub async fn load_settings(&self) -> Result<Vec<(String, serde_json::Value)>> {
         dispatch_storage!(self, load_settings())
+    }
+
+    pub async fn get_setting(&self, key: &str) -> Result<Option<serde_json::Value>> {
+        dispatch_storage!(self, get_setting(key))
     }
 
     pub async fn put_setting(&self, key: &str, value: &serde_json::Value) -> Result<()> {
@@ -3788,39 +3794,7 @@ impl PostgresStorage {
     /// # Errors
     /// If the row already exists or the INSERT fails.
     pub async fn insert_session(&self, m: &SessionMeta) -> Result<()> {
-        sqlx::query(
-            "INSERT INTO sessions(id, provider, provider_version, provider_generation_digest, \
-             provider_auth_generation, provider_behavior, machine_id, workspace_id, workspace_name, \
-             workspace_source_path, cwd, title, origin, status, next_seq, system, owner_user_id, execution_binding, provider_account_id) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 0, $15, $16, $17, $18)",
-        )
-        .bind(&m.id)
-        .bind(&m.provider)
-        .bind(&m.provider_version)
-        .bind(&m.provider_generation_digest)
-        .bind(m.provider_auth_generation.and_then(|value| i64::try_from(value).ok()))
-        .bind(
-            m.provider_behavior
-                .as_ref()
-                .map(serde_json::to_value)
-                .transpose()?,
-        )
-        .bind(&m.machine_id)
-        .bind(m.workspace_id.as_deref())
-        .bind(m.workspace_name.as_deref())
-        .bind(m.workspace_source_path.as_deref())
-        .bind(&m.cwd)
-        .bind(strip_nul_str(&m.title))
-        .bind(origin_to_str(m.origin))
-        .bind(status_to_str(m.status))
-        .bind(m.system)
-        .bind(m.owner_user_id.as_deref())
-        .bind(m.execution_binding.as_ref().map(crate::execution_environment::ExecutionBinding::record))
-        .bind(m.provider_account_id.as_str())
-        .execute(&self.pool)
-        .await
-        .with_context(|| format!("INSERT session {}", m.id))?;
-        Ok(())
+        self.insert_session_idempotent(m).await
     }
 }
 

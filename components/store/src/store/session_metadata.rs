@@ -426,3 +426,112 @@ impl PostgresStorage {
         Ok(())
     }
 }
+
+/// Terminal primary-key conflict when `insert_session` encounters an existing
+/// session row whose creation identity differs from the incoming intent.
+#[derive(Debug, Clone)]
+pub struct SessionInsertConflictError(pub String);
+
+impl std::fmt::Display for SessionInsertConflictError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for SessionInsertConflictError {}
+
+pub(super) type CreationIdentityRow = (
+    String,
+    String,
+    String,
+    String,
+    bool,
+    Option<String>,
+    Option<serde_json::Value>,
+    String,
+);
+
+pub(super) fn creation_identity_matches(meta: &SessionMeta, row: &CreationIdentityRow) -> bool {
+    let expected_binding = meta
+        .execution_binding
+        .as_ref()
+        .map(crate::execution_environment::ExecutionBinding::record);
+    row.0 == meta.provider
+        && row.1 == meta.machine_id
+        && row.2 == meta.cwd
+        && row.3 == origin_to_str(meta.origin)
+        && row.4 == meta.system
+        && row.5 == meta.owner_user_id
+        && row.6.as_ref() == expected_binding
+        && row.7 == meta.provider_account_id.as_str()
+}
+
+impl PostgresStorage {
+    pub(super) async fn get_setting(&self, key: &str) -> Result<Option<serde_json::Value>> {
+        if !crate::model::settings_keys::is_persisted_setting_key(key) {
+            return Ok(None);
+        }
+        sqlx::query_scalar("SELECT value FROM settings WHERE key = $1")
+            .bind(key)
+            .fetch_optional(&self.pool)
+            .await
+            .with_context(|| format!("SELECT Hub setting {key}"))
+    }
+
+    pub(super) async fn insert_session_idempotent(&self, m: &SessionMeta) -> Result<()> {
+        let result = sqlx::query(
+            "INSERT INTO sessions(id, provider, provider_version, provider_generation_digest, \
+             provider_auth_generation, provider_behavior, machine_id, workspace_id, workspace_name, \
+             workspace_source_path, cwd, title, origin, status, next_seq, system, owner_user_id, execution_binding, provider_account_id) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 0, $15, $16, $17, $18) \
+             ON CONFLICT (id) DO NOTHING",
+        )
+        .bind(&m.id)
+        .bind(&m.provider)
+        .bind(&m.provider_version)
+        .bind(&m.provider_generation_digest)
+        .bind(m.provider_auth_generation.and_then(|value| i64::try_from(value).ok()))
+        .bind(
+            m.provider_behavior
+                .as_ref()
+                .map(serde_json::to_value)
+                .transpose()?,
+        )
+        .bind(&m.machine_id)
+        .bind(m.workspace_id.as_deref())
+        .bind(m.workspace_name.as_deref())
+        .bind(m.workspace_source_path.as_deref())
+        .bind(&m.cwd)
+        .bind(strip_nul_str(&m.title))
+        .bind(origin_to_str(m.origin))
+        .bind(status_to_str(m.status))
+        .bind(m.system)
+        .bind(m.owner_user_id.as_deref())
+        .bind(m.execution_binding.as_ref().map(crate::execution_environment::ExecutionBinding::record))
+        .bind(m.provider_account_id.as_str())
+        .execute(&self.pool)
+        .await
+        .with_context(|| format!("INSERT session {}", m.id))?;
+        if result.rows_affected() == 1 {
+            return Ok(());
+        }
+        let existing: Option<CreationIdentityRow> = sqlx::query_as(
+            "SELECT provider, machine_id, cwd, origin, system, owner_user_id, \
+             execution_binding, provider_account_id FROM sessions WHERE id = $1",
+        )
+        .bind(&m.id)
+        .fetch_optional(&self.pool)
+        .await
+        .with_context(|| format!("verify existing session {}", m.id))?;
+        if existing
+            .as_ref()
+            .is_some_and(|row| creation_identity_matches(m, row))
+        {
+            return Ok(());
+        }
+        Err(anyhow::Error::new(SessionInsertConflictError(format!(
+            "session {} already exists with a different creation identity",
+            m.id
+        ))))
+    }
+}

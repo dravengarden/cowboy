@@ -527,3 +527,135 @@ async fn store_writer_preserves_fifo_barrier_across_failed_event_batch_and_linea
     assert_eq!(turns[0].model.as_deref(), Some("model-a"));
     assert_eq!(turns[1].model.as_deref(), Some("model-b"));
 }
+
+#[tokio::test]
+async fn store_writer_insert_retry_and_terminal_conflict_do_not_stall_peers() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("store-insert-conflict.sqlite3");
+    let url = format!("sqlite://{}?mode=rwc", db.display());
+    let store = Store::connect(&url, dir.path().join("artifacts"))
+        .await
+        .expect("connect sqlite store");
+    store.migrate().await.expect("migrate");
+
+    let existing = test_session_meta("sess-existing");
+    store
+        .insert_session(&existing)
+        .await
+        .expect("seed existing");
+    let mut conflicting = existing.clone();
+    conflicting.cwd = "/conflicting".to_owned();
+    let peer = test_session_meta("sess-peer");
+
+    let mut reducer = EventReducer::default();
+    // 1. Idempotent retry of the already-committed session succeeds cleanly.
+    assert!(
+        background_jobs::apply_store_batch(
+            &store,
+            &mut reducer,
+            vec![StoreWrite::InsertSession(Box::new(existing))],
+        )
+        .await
+    );
+    // 2. A terminally conflicting InsertSession reports failure (so health degrades)
+    //    yet is dropped so subsequent peer writes and settings still commit.
+    let ok = background_jobs::apply_store_batch(
+        &store,
+        &mut reducer,
+        vec![
+            StoreWrite::InsertSession(Box::new(conflicting)),
+            StoreWrite::InsertSession(Box::new(peer)),
+            StoreWrite::PutSetting {
+                key: "session_fork:sess-peer".to_owned(),
+                value: serde_json::json!({"ok": true}),
+            },
+        ],
+    )
+    .await;
+    assert!(!ok, "terminal conflict must report batch failure");
+    let loaded = store.load_all().await.expect("load sessions");
+    assert!(loaded.iter().any(|row| row.meta.id == "sess-peer"));
+    assert_eq!(
+        store
+            .get_setting("session_fork:sess-peer")
+            .await
+            .expect("get_setting"),
+        Some(serde_json::json!({"ok": true}))
+    );
+}
+
+#[tokio::test]
+async fn store_writer_clear_aborts_behind_unrelated_failed_fifo_head() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("store-clear-fifo.sqlite3");
+    let url = format!("sqlite://{}?mode=rwc", db.display());
+    let store = Store::connect(&url, dir.path().join("artifacts"))
+        .await
+        .expect("connect sqlite store");
+    store.migrate().await.expect("migrate");
+
+    let meta_b = test_session_meta("sess-b");
+    store.insert_session(&meta_b).await.expect("insert sess-b");
+    let mut reducer = EventReducer::default();
+    assert!(
+        background_jobs::apply_store_batch(
+            &store,
+            &mut reducer,
+            vec![StoreWrite::AppendEvent(Envelope {
+                session_id: "sess-b".to_owned(),
+                seq: 1,
+                event: Event::TurnEnd {
+                    stop_reason: "end_turn".to_owned(),
+                    usage: None,
+                },
+                cmid: None,
+            })],
+        )
+        .await
+    );
+
+    let health = Arc::new(PersistenceHealth::default());
+    let (tx, rx) = crate::core::StoreSink::channel(64, health.clone());
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let acks = crate::core::StoreAckSink::default();
+    let writer = tokio::spawn(background_jobs::run_store_writer_with_acks(
+        store.clone(),
+        rx,
+        health,
+        shutdown_rx,
+        Some(acks.clone()),
+    ));
+
+    // Head write for missing sess-a fails FK and stays at the FIFO head.
+    assert!(tx.send(StoreWrite::AppendEvent(Envelope {
+        session_id: "sess-a".to_owned(),
+        seq: 1,
+        event: Event::TurnEnd {
+            stop_reason: "end_turn".to_owned(),
+            usage: None,
+        },
+        cmid: None,
+    })));
+    let (clear_id, clear_rx) = acks.allocate();
+    assert!(tx.send(StoreWrite::ClearEvents {
+        session_id: "sess-b".to_owned(),
+        calls_before_ms: i64::MAX,
+        fence: None,
+        turn_lost: None,
+        ack_id: Some(clear_id),
+    }));
+    let clear_result = tokio::time::timeout(std::time::Duration::from_secs(5), clear_rx)
+        .await
+        .expect("clear ack did not time out")
+        .expect("clear ack channel open");
+    assert!(
+        clear_result.is_err(),
+        "ClearEvents for sess-b must abort while an unrelated FIFO head failed"
+    );
+
+    let _ = shutdown_tx.send(true);
+    drop(tx);
+    writer.await.expect("writer exited");
+    let (_, event_count, _) = store.storage_metrics().await.expect("storage_metrics");
+    assert_eq!(event_count, 1, "sess-b transcript must remain intact");
+}

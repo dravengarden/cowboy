@@ -112,6 +112,9 @@ pub const SESSION_CONFIG_REVERT_PREFIX: &str = "session_config_revert:";
 pub const SESSION_PROVIDER_UPDATE_WHEN_IDLE_PREFIX: &str = "session_provider_update_when_idle:";
 /// Product-neutral external Trigger run metadata; the session id follows.
 pub const SESSION_TRIGGER_PREFIX: &str = "session_trigger:";
+/// Deferred `call-notice:` undelivered receipts awaiting durable
+/// `dispatch_worker_epoch` proof so receipts survive worker exit and restart.
+pub const SESSION_PENDING_UNDELIVERED_NOTICES_PREFIX: &str = "session_pending_undelivered_notices:";
 
 /// Settings tombstoned when their session is removed.
 pub const SESSION_STATE_PREFIXES: &[&str] = &[
@@ -140,6 +143,7 @@ pub const SESSION_STATE_PREFIXES: &[&str] = &[
     SESSION_REVIEW_EFFORT_PREFIX,
     SESSION_TURN_BUDGET_PREFIX,
     SESSION_TRIGGER_PREFIX,
+    SESSION_PENDING_UNDELIVERED_NOTICES_PREFIX,
 ];
 
 #[must_use]
@@ -183,6 +187,7 @@ pub fn is_persisted_setting_key(key: &str) -> bool {
             SESSION_PROVIDER_UPDATE_WHEN_IDLE_PREFIX,
             SESSION_CONFIG_REVERT_PREFIX,
             SESSION_TRIGGER_PREFIX,
+            SESSION_PENDING_UNDELIVERED_NOTICES_PREFIX,
         ]
         .into_iter()
         .any(|prefix| {
@@ -233,6 +238,7 @@ pub fn examples() -> Vec<String> {
         format!("{SESSION_PROVIDER_UPDATE_WHEN_IDLE_PREFIX}sess-1"),
         format!("{SESSION_CONFIG_REVERT_PREFIX}sess-1"),
         format!("{SESSION_TRIGGER_PREFIX}sess-1"),
+        format!("{SESSION_PENDING_UNDELIVERED_NOTICES_PREFIX}sess-1"),
     ]
 }
 

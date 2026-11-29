@@ -841,6 +841,12 @@ async fn transition_unknown_if(
 /// Wake dormant (`Exited`) parents whose queue head is an unsettled
 /// `call-notice:` targeting a Machine whose runtime just connected.
 pub async fn wake_notices_for_machine(hub: &Hub, store: Option<&Store>, machine_id: &str) {
+    if let Some(store) = store {
+        crate::remote_runtime::reconcile_deferred_undelivered_notices_for_machine(
+            hub, store, machine_id,
+        )
+        .await;
+    }
     for meta in hub.session_list() {
         if meta.status != Status::Exited {
             continue;

@@ -38,7 +38,33 @@ async fn execution_binding_restore_contract(url: &str, root: &std::path::Path) {
         let mut meta = session(&format!("execution-binding-{index}"));
         meta.execution_binding = record.clone().map(ExecutionBinding::from_record);
         store.insert_session(&meta).await.unwrap();
+        // Retrying an already-committed insert with the same creation identity is idempotent.
+        store.insert_session(&meta).await.unwrap();
+        let mut conflicting = meta.clone();
+        conflicting.cwd = "/different-cwd".to_owned();
+        let conflict = store
+            .insert_session(&conflicting)
+            .await
+            .expect_err("different creation identity must fail with SessionInsertConflictError");
+        assert!(conflict.chain().any(
+            <dyn std::error::Error + 'static>::is::<crate::store::SessionInsertConflictError>
+        ));
     }
+    let pending_key = format!(
+        "{}execution-binding-0",
+        crate::model::settings_keys::SESSION_PENDING_UNDELIVERED_NOTICES_PREFIX
+    );
+    store
+        .put_setting(
+            &pending_key,
+            &serde_json::json!([{"cmid": "call-notice:1"}]),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        store.get_setting(&pending_key).await.unwrap(),
+        Some(serde_json::json!([{"cmid": "call-notice:1"}]))
+    );
     drop(store);
     // A second real database open exercises the persisted column, rather
     // than a cached Hub copy. Unknown records survive alongside local ones.

@@ -5,11 +5,13 @@ use std::collections::VecDeque;
 use std::time::Duration;
 
 use super::super::*;
-use super::apply_non_event_write;
+use super::{NonEventWriteOutcome, apply_non_event_write};
 
-/// Cap retained failed fire-and-forget units so a sustained DB outage cannot
-/// grow memory unboundedly.
-const MAX_PENDING_UNITS: usize = 2048;
+/// Cap retained failed fire-and-forget items and payload bytes so a sustained
+/// DB outage cannot grow Controller memory unboundedly even when consecutive
+/// streaming events accumulate in one tail unit.
+const MAX_PENDING_ITEMS: usize = 2048;
+const MAX_PENDING_BYTES: usize = crate::core::STORE_BATCH_MAX_BYTES;
 const IDLE_RETRY_INITIAL_MS: u64 = 250;
 const IDLE_RETRY_MAX_MS: u64 = 2000;
 
@@ -51,12 +53,16 @@ fn store_write_session_id(write: &StoreWrite) -> Option<&str> {
 /// against interleaved events and non-metadata writes.
 struct PendingSessionMetadata {
     entries: BTreeMap<String, crate::store::SessionMetadataBatchEntry>,
+    entry_bytes: HashMap<String, usize>,
+    bytes: usize,
 }
 
 impl PendingSessionMetadata {
     fn new() -> Self {
         Self {
             entries: BTreeMap::new(),
+            entry_bytes: HashMap::new(),
+            bytes: 0,
         }
     }
 
@@ -68,9 +74,30 @@ impl PendingSessionMetadata {
         self.entries.contains_key(session_id)
     }
 
+    fn item_count(&self) -> usize {
+        self.entries.len()
+    }
+
+    fn estimated_bytes(&self) -> usize {
+        self.bytes
+    }
+
+    fn account_session_bytes(&mut self, session_id: &str, added: usize) {
+        let prev = self
+            .entry_bytes
+            .get(session_id)
+            .copied()
+            .unwrap_or_default();
+        let next = prev.max(added);
+        self.bytes = self.bytes.saturating_sub(prev).saturating_add(next);
+        self.entry_bytes.insert(session_id.to_owned(), next);
+    }
+
     fn record(&mut self, write: StoreWrite) {
+        let write_bytes = crate::core::estimated_store_write_bytes(&write);
         match write {
             StoreWrite::UpdateStatus { session_id, status } => {
+                self.account_session_bytes(&session_id, write_bytes);
                 self.entries
                     .entry(session_id.clone())
                     .or_insert_with(|| crate::store::SessionMetadataBatchEntry {
@@ -93,6 +120,7 @@ impl PendingSessionMetadata {
                     );
                     return;
                 }
+                self.account_session_bytes(&session_id, write_bytes);
                 self.entries
                     .entry(session_id.clone())
                     .or_insert_with(|| crate::store::SessionMetadataBatchEntry {
@@ -105,6 +133,7 @@ impl PendingSessionMetadata {
                 session_id,
                 options,
             } => {
+                self.account_session_bytes(&session_id, write_bytes);
                 self.entries
                     .entry(session_id.clone())
                     .or_insert_with(|| crate::store::SessionMetadataBatchEntry {
@@ -114,6 +143,7 @@ impl PendingSessionMetadata {
                     .config_options = Some(options);
             }
             StoreWrite::UpdateSessionUsage { session_id, usage } => {
+                self.account_session_bytes(&session_id, write_bytes);
                 self.entries
                     .entry(session_id.clone())
                     .or_insert_with(|| crate::store::SessionMetadataBatchEntry {
@@ -134,6 +164,8 @@ impl PendingSessionMetadata {
         }
         let entries: Vec<crate::store::SessionMetadataBatchEntry> =
             std::mem::take(&mut self.entries).into_values().collect();
+        let saved_entry_bytes = std::mem::take(&mut self.entry_bytes);
+        let saved_bytes = std::mem::replace(&mut self.bytes, 0);
         let mut last_error = None;
         for attempt in 0..4 {
             match store.apply_session_metadata_batch(&entries).await {
@@ -154,24 +186,30 @@ impl PendingSessionMetadata {
         for entry in entries {
             self.entries.insert(entry.session_id.clone(), entry);
         }
+        self.entry_bytes = saved_entry_bytes;
+        self.bytes = saved_bytes;
         false
     }
 }
 
 struct PendingEventBatch {
     events: BTreeMap<(String, u64), Envelope>,
+    event_bytes: HashMap<(String, u64), usize>,
     highwaters: HashMap<String, u64>,
     anchors: Vec<crate::transcript_anchors::AnchorWrite>,
     occurrences: Vec<crate::task_notifications::Occurrence>,
+    bytes: usize,
 }
 
 impl PendingEventBatch {
     fn new() -> Self {
         Self {
             events: BTreeMap::new(),
+            event_bytes: HashMap::new(),
             highwaters: HashMap::new(),
             anchors: Vec::new(),
             occurrences: Vec::new(),
+            bytes: 0,
         }
     }
 
@@ -182,6 +220,32 @@ impl PendingEventBatch {
             && self.occurrences.is_empty()
     }
 
+    fn item_count(&self) -> usize {
+        self.events
+            .len()
+            .max(self.highwaters.len())
+            .saturating_add(self.occurrences.len())
+    }
+
+    fn estimated_bytes(&self) -> usize {
+        self.bytes
+            .saturating_add(self.anchors.len().saturating_mul(64))
+            .saturating_add(self.occurrences.len().saturating_mul(128))
+            .saturating_add(self.highwaters.len().saturating_mul(64))
+    }
+
+    fn insert_event(&mut self, reduced: Envelope) {
+        let key = (reduced.session_id.clone(), reduced.seq);
+        let new_bytes =
+            crate::core::estimated_store_write_bytes(&StoreWrite::AppendEvent(reduced.clone()));
+        let old_bytes = self.event_bytes.insert(key.clone(), new_bytes).unwrap_or(0);
+        self.bytes = self
+            .bytes
+            .saturating_sub(old_bytes)
+            .saturating_add(new_bytes);
+        self.events.insert(key, reduced);
+    }
+
     fn has_uncommitted_for(&self, session_id: &str) -> bool {
         self.events.keys().any(|(sid, _)| sid == session_id)
             || self.highwaters.contains_key(session_id)
@@ -189,7 +253,7 @@ impl PendingEventBatch {
     }
 
     async fn flush(&mut self, store: &Store, reducer: &mut EventReducer) -> bool {
-        flush_event_batch(
+        let ok = flush_event_batch(
             store,
             reducer,
             &mut self.events,
@@ -197,7 +261,12 @@ impl PendingEventBatch {
             &mut self.anchors,
             &mut self.occurrences,
         )
-        .await
+        .await;
+        if self.events.is_empty() {
+            self.event_bytes.clear();
+            self.bytes = 0;
+        }
+        ok
     }
 }
 
@@ -209,7 +278,7 @@ impl PendingEventBatch {
 enum PendingUnit {
     Events(PendingEventBatch),
     Metadata(PendingSessionMetadata),
-    Other(StoreWrite),
+    Other { write: StoreWrite, bytes: usize },
 }
 
 struct PendingQueue {
@@ -227,15 +296,37 @@ impl PendingQueue {
         self.units.is_empty()
     }
 
+    fn retained_items(&self) -> usize {
+        self.units
+            .iter()
+            .map(|unit| match unit {
+                PendingUnit::Events(batch) => batch.item_count(),
+                PendingUnit::Metadata(meta) => meta.item_count(),
+                PendingUnit::Other { .. } => 1,
+            })
+            .fold(0usize, usize::saturating_add)
+    }
+
+    fn retained_bytes(&self) -> usize {
+        self.units
+            .iter()
+            .map(|unit| match unit {
+                PendingUnit::Events(batch) => batch.estimated_bytes(),
+                PendingUnit::Metadata(meta) => meta.estimated_bytes(),
+                PendingUnit::Other { bytes, .. } => *bytes,
+            })
+            .fold(0usize, usize::saturating_add)
+    }
+
     fn at_capacity(&self) -> bool {
-        self.units.len() >= MAX_PENDING_UNITS
+        self.retained_items() >= MAX_PENDING_ITEMS || self.retained_bytes() >= MAX_PENDING_BYTES
     }
 
     fn has_uncommitted_for(&self, session_id: &str) -> bool {
         self.units.iter().any(|unit| match unit {
             PendingUnit::Events(batch) => batch.has_uncommitted_for(session_id),
             PendingUnit::Metadata(meta) => meta.has_for_session(session_id),
-            PendingUnit::Other(write) => store_write_session_id(write) == Some(session_id),
+            PendingUnit::Other { write, .. } => store_write_session_id(write) == Some(session_id),
         })
     }
 
@@ -247,7 +338,7 @@ impl PendingQueue {
                 .rev()
                 .find(|write| write.session_id == session_id && write.key == key)
                 .map(|write| write.seq),
-            PendingUnit::Metadata(_) | PendingUnit::Other(_) => None,
+            PendingUnit::Metadata(_) | PendingUnit::Other { .. } => None,
         })
     }
 
@@ -275,7 +366,8 @@ impl PendingQueue {
     }
 
     fn push_other(&mut self, write: StoreWrite) {
-        self.units.push_back(PendingUnit::Other(write));
+        let bytes = crate::core::estimated_store_write_bytes(&write);
+        self.units.push_back(PendingUnit::Other { write, bytes });
     }
 
     async fn drain(
@@ -284,18 +376,36 @@ impl PendingQueue {
         reducer: &mut EventReducer,
         acks: Option<&crate::core::StoreAckSink>,
     ) -> bool {
+        let mut all_ok = true;
         while let Some(front) = self.units.front_mut() {
-            let committed = match front {
-                PendingUnit::Events(batch) => batch.flush(store, reducer).await && batch.is_empty(),
-                PendingUnit::Metadata(meta) => meta.flush(store).await && meta.is_empty(),
-                PendingUnit::Other(write) => apply_non_event_write(store, write, acks).await,
-            };
-            if !committed {
-                return false;
+            match front {
+                PendingUnit::Events(batch) => {
+                    if !(batch.flush(store, reducer).await && batch.is_empty()) {
+                        return false;
+                    }
+                }
+                PendingUnit::Metadata(meta) => {
+                    if !(meta.flush(store).await && meta.is_empty()) {
+                        return false;
+                    }
+                }
+                PendingUnit::Other { write, .. } => {
+                    match apply_non_event_write(store, write, acks).await {
+                        NonEventWriteOutcome::Committed => {}
+                        NonEventWriteOutcome::RetryableFailure => return false,
+                        NonEventWriteOutcome::TerminalFailure => {
+                            // A permanently conflicting write (such as an
+                            // InsertSession primary-key collision with a
+                            // different session) must not strand unrelated
+                            // sessions behind it; drop it and report failure.
+                            all_ok = false;
+                        }
+                    }
+                }
             }
             self.units.pop_front();
         }
-        true
+        all_ok
     }
 }
 
@@ -404,9 +514,13 @@ pub async fn run_store_writer_with_floors(
             write = rx.recv() => write,
         };
         let Some(first) = first else { break };
+        let byte_budget = MAX_PENDING_BYTES.saturating_sub(queue.retained_bytes());
+        let item_budget = MAX_PENDING_ITEMS
+            .saturating_sub(queue.retained_items())
+            .clamp(1, 256);
         let mut bytes = crate::core::estimated_store_write_bytes(&first);
         let mut batch = vec![first];
-        while batch.len() < 256 && bytes < crate::core::STORE_BATCH_MAX_BYTES {
+        while batch.len() < item_budget && bytes < byte_budget {
             match tokio::time::timeout(Duration::from_millis(10), rx.recv()).await {
                 Ok(Some(write)) => {
                     bytes = bytes.saturating_add(crate::core::estimated_store_write_bytes(&write));
@@ -522,9 +636,7 @@ async fn apply_append_event(
         }
     }
     if let Some(reduced) = reducer.reduce(env) {
-        pending
-            .events
-            .insert((reduced.session_id.clone(), reduced.seq), reduced);
+        pending.insert_event(reduced);
     }
     if let Some((session_id, key)) = unresolved {
         reducer.forget_anchor(&session_id, &key);
@@ -545,11 +657,11 @@ async fn apply_clear_events(
         return true;
     };
     let drained = queue.drain(store, reducer, acks).await;
-    if queue.has_uncommitted_for(session_id) {
+    if !queue.is_empty() {
         if let (Some(id), Some(acks)) = (ack_id, acks) {
             acks.complete(
                 *id,
-                Err("Clear aborted: pending session writes could not be flushed".to_owned()),
+                Err("Clear aborted: earlier pending writes could not be flushed".to_owned()),
             );
         }
         return false;
@@ -588,9 +700,9 @@ async fn apply_store_batch_with_acks(
             } => {
                 reducer.set_freeze_floor(&session_id, before_seq);
                 if let Some(id) = ack_id {
-                    let flushed = queue.drain(store, reducer, acks).await
-                        && !queue.has_uncommitted_for(&session_id);
-                    ok &= flushed;
+                    let drained = queue.drain(store, reducer, acks).await;
+                    let flushed = queue.is_empty() && !queue.has_uncommitted_for(&session_id);
+                    ok &= drained && flushed;
                     if let Some(acks) = acks {
                         acks.complete(
                             id,
@@ -638,7 +750,8 @@ async fn apply_store_batch_with_acks(
                 ack_id: Some(id), ..
             } => {
                 let drained = queue.drain(store, reducer, acks).await;
-                if !drained || !queue.is_empty() {
+                ok &= drained;
+                if !queue.is_empty() {
                     if let Some(acks) = acks {
                         acks.complete(
                             id,
@@ -648,7 +761,8 @@ async fn apply_store_batch_with_acks(
                     }
                     ok = false;
                 } else {
-                    ok &= apply_non_event_write(store, &write, acks).await;
+                    ok &= apply_non_event_write(store, &write, acks).await
+                        == NonEventWriteOutcome::Committed;
                 }
             }
             other => {
@@ -658,4 +772,41 @@ async fn apply_store_batch_with_acks(
     }
     ok &= queue.drain(store, reducer, acks).await;
     ok
+}
+
+#[cfg(test)]
+mod queue_budget_tests {
+    use super::*;
+
+    #[test]
+    fn retained_queue_enforces_byte_budget_for_single_tail_event_unit() {
+        let mut queue = PendingQueue::new();
+        let big_payload = "x".repeat(2 * 1024 * 1024);
+        for seq in 1..=5 {
+            queue.tail_events_mut().insert_event(Envelope {
+                session_id: "sess-big".to_owned(),
+                seq,
+                event: Event::Update {
+                    update: serde_json::json!({
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": {"type": "text", "text": big_payload}
+                    }),
+                },
+                cmid: None,
+            });
+        }
+        assert_eq!(
+            queue.units.len(),
+            1,
+            "all events coalesced in one tail unit"
+        );
+        assert!(
+            queue.retained_bytes() >= MAX_PENDING_BYTES,
+            "retained byte charge must track event payloads"
+        );
+        assert!(
+            queue.at_capacity(),
+            "at_capacity must trip on retained byte budget even with 1 unit"
+        );
+    }
 }
