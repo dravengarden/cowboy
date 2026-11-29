@@ -341,9 +341,12 @@ function toolTitleStyle(mono: boolean, maxLines: number): React.CSSProperties {
   return cached;
 }
 const TOOL_ICON_TOP_STYLE: React.CSSProperties = { display: "inline-flex", alignItems: "center", height: "1.23em", flexShrink: 0, alignSelf: "flex-start" };
-const TOOL_ICON_PROSE_TOP_STYLE: React.CSSProperties = { display: "inline-flex", alignItems: "center", height: "1.43em", flexShrink: 0, alignSelf: "flex-start" };
 const TOOL_ICON_CENTER_STYLE: React.CSSProperties = { display: "inline-flex", alignItems: "center", flexShrink: 0 };
-const TOOL_SUBTITLE_SX = { display: "-webkit-box", WebkitBoxOrient: "vertical", WebkitLineClamp: 2, overflow: "hidden", overflowWrap: "anywhere", wordBreak: "normal" } as const;
+const TOOL_SUBTITLE_SX = {
+  display: "-webkit-box", WebkitBoxOrient: "vertical", WebkitLineClamp: 2, overflow: "hidden",
+  overflowWrap: "anywhere", wordBreak: "normal",
+  fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+} as const;
 const TOOL_CHEVRON_SX = { transform: "rotate(-90deg)", fontSize: "1.125em", color: "text.secondary", opacity: 0.55, flexShrink: 0, mr: -0.25, transition: "color 280ms ease-out" } as const;
 const TOOL_CHEVRON_ACTIVE_SX = { ...TOOL_CHEVRON_SX, color: "primary.main", opacity: 0.8 } as const;
 const toolCardIconSxCache = new Map<string, (theme: Theme) => Record<string, unknown>>();
@@ -810,7 +813,7 @@ export function ToolCard({
         <Box
           component="span"
           data-tool-icon
-          style={mcp ? TOOL_ICON_CENTER_STYLE : (shellCommand || item.toolKind === "execute" ? TOOL_ICON_TOP_STYLE : TOOL_ICON_PROSE_TOP_STYLE)}
+          style={mcp ? TOOL_ICON_CENTER_STYLE : TOOL_ICON_TOP_STYLE}
           sx={toolCardIconSx(item.status)}
         >
           {toolIcon(mcp ? "mcp" : item.toolKind, true)}
@@ -819,7 +822,7 @@ export function ToolCard({
           {shellCommand
             ? <ShellCommandPreview command={shellCommand} maxLines={desktop ? 2 : 3} fontSize="0.86em" />
             : (
-              <div data-tool-title-lines={String(mcp ? 1 : desktop ? 2 : 3)} style={toolTitleStyle(!mcp && item.toolKind === "execute", mcp ? 1 : desktop ? 2 : 3)}>
+              <div data-tool-title-lines={String(mcp ? 1 : desktop ? 2 : 3)} style={toolTitleStyle(!mcp, mcp ? 1 : desktop ? 2 : 3)}>
                 {mcp ? headerTitle : renderBreakablePath(headerTitle)}
               </div>
             )}

@@ -55,11 +55,12 @@ function containerStyleFor(maxLines: number, fontSize?: string): CSSProperties {
   return cached;
 }
 
-/** Split a path after `/` with `<wbr />` so long paths wrap at directory
- *  boundaries without injecting zero-width characters into textContent/copy. */
+/** Split a path or regex alternation after `/` or `|` with `<wbr />` so long
+ *  paths and search patterns wrap at clean boundaries without injecting
+ *  zero-width characters into textContent/copy. */
 export function renderBreakablePath(text: string): React.ReactNode {
-  if (!text.includes("/")) return text;
-  const parts = text.split(/(?<=\/)(?=[^/\s])/u);
+  if (!text.includes("/") && !text.includes("|")) return text;
+  const parts = text.split(/(?<=[/|])(?=[^/|\s])/u);
   if (parts.length <= 1) return text;
   return parts.map((part, index) => (
     <Fragment key={index}>
