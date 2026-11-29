@@ -31,6 +31,7 @@ fn broker_observed_departing(worker: &WorkerSnapshot) -> Option<DepartingCleanup
     })
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn seed_departing_cleanup_epochs(
     workers: &[WorkerSnapshot],
 ) -> std::collections::HashMap<String, Vec<DepartingCleanupEpoch>> {

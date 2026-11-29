@@ -717,11 +717,12 @@ pub(super) fn execution_owner_matches(
         })
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub(super) use super::departing_cleanup::seed_departing_cleanup_epochs;
 pub(super) use super::departing_cleanup::{
     DepartingCleanupEpoch, capture_departing_cleanup_for_command, clear_departing_cleanup_by_ids,
     clear_departing_cleanup_if_matches, clear_departing_cleanup_on_ack,
     observe_departing_cleanup_snapshot, retain_departing_cleanup_after_welcome,
-    seed_departing_cleanup_epochs,
 };
 
 pub(super) fn is_draining_crashed_epoch(
