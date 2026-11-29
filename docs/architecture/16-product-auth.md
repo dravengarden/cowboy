@@ -227,6 +227,7 @@ visible id is never dropped (`[A,B,C]` + `[C,A]` → `[C,B,A]`).
 | `POST` | `/api/auth/register` | public; setup cookie | create the only user + `cowboy_user` |
 | `POST` | `/api/auth/login` | public | cookie + `me` |
 | `GET` | `/api/auth/oidc/start` | public | fixed Cardea Authorization Code + PKCE start |
+| `GET` | `/api/auth/providers/{id}/launch`, `/api/auth/oidc/launch` | public | idempotent browser launch entry: redirects signed-in fresh sessions to `/` and starts OIDC otherwise |
 | `GET` | `/api/auth/oidc/callback` | public; transaction cookie | verify Cardea response and issue Cowboy session |
 | `POST` | `/api/auth/oidc/native/exchange` | same-origin; one-time handoff + PKCE | issue Manager product/admin cookies |
 | `POST` | `/api/auth/oidc/native/poll` | same-origin; two retained secrets | poll and consume an iOS browser-shell handoff; issue product/admin cookies only in the original app window |

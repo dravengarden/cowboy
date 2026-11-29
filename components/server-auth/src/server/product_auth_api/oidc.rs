@@ -3,45 +3,18 @@
 
 use super::*;
 
-pub async fn api_auth_oidc_start(
-    State(state): State<ProductAuthState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    uri: Uri,
-    headers: HeaderMap,
-    Query(query): Query<OidcStartQuery>,
+async fn start_oidc_authorization(
+    state: &ProductAuthState,
+    peer: SocketAddr,
+    headers: &HeaderMap,
+    provider_id: &str,
+    provider: &crate::oidc::OidcProvider,
+    target: crate::oidc::AuthorizationTarget,
 ) -> Response {
-    if !state.product_auth_enabled {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    let provider_id = authentication_provider_id(uri.path(), "start").unwrap_or("cardea");
-    let Some(provider) = state
-        .product_authentication
-        .provider(provider_id)
-        .map(AsRef::as_ref)
-    else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
     let Some(store) = durable_store(&state.store) else {
         return missing_store();
     };
-    let target = match (
-        query.client.as_deref(),
-        query.code_challenge,
-        query.handoff_challenge,
-    ) {
-        (None, None, None) => crate::oidc::AuthorizationTarget::Browser,
-        (Some("macos-manager"), Some(code_challenge), None) => {
-            crate::oidc::AuthorizationTarget::MacOs { code_challenge }
-        }
-        (Some("browser-shell"), Some(code_challenge), Some(handoff_challenge)) => {
-            crate::oidc::AuthorizationTarget::BrowserShell {
-                code_challenge,
-                handoff_challenge,
-            }
-        }
-        _ => return (StatusCode::BAD_REQUEST, "invalid OIDC client request").into_response(),
-    };
-    if instance_needs_setup(&state).await {
+    if instance_needs_setup(state).await {
         return (StatusCode::CONFLICT, "complete Cowboy account setup first").into_response();
     }
     let user = match store.user_by_username(provider.account()).await {
@@ -61,9 +34,9 @@ pub async fn api_auth_oidc_start(
         tracing::error!(admin_account, "oidc_admin_mapping_unavailable");
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
-    let source_ip = crate::product_auth::client_ip(&headers, peer);
+    let source_ip = crate::product_auth::client_ip(headers, peer);
     let rate_key = format!("oidc:{provider_id}:start");
-    let secure = crate::product_auth::request_is_https(&headers);
+    let secure = crate::product_auth::request_is_https(headers);
     if provider.requires_cross_site_post_cookie() && !secure {
         return (
             StatusCode::BAD_REQUEST,
@@ -71,7 +44,7 @@ pub async fn api_auth_oidc_start(
         )
             .into_response();
     }
-    apply_rate_limit(&state, &rate_key, &source_ip.to_string()).await;
+    apply_rate_limit(state, &rate_key, &source_ip.to_string()).await;
     let started = match state
         .oidc_transactions
         .begin(provider, source_ip, target.clone())
@@ -101,6 +74,7 @@ pub async fn api_auth_oidc_start(
         StatusCode::SEE_OTHER,
         [
             (header::LOCATION, started.location),
+            (header::CACHE_CONTROL, "no-store".to_owned()),
             (
                 header::SET_COOKIE,
                 crate::oidc::transaction_cookie(
@@ -112,6 +86,115 @@ pub async fn api_auth_oidc_start(
         ],
     )
         .into_response()
+}
+
+pub async fn api_auth_oidc_start(
+    State(state): State<ProductAuthState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    uri: Uri,
+    headers: HeaderMap,
+    Query(query): Query<OidcStartQuery>,
+) -> Response {
+    if !state.product_auth_enabled {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let provider_id = authentication_provider_id(uri.path(), "start").unwrap_or("cardea");
+    let Some(provider) = state
+        .product_authentication
+        .provider(provider_id)
+        .map(AsRef::as_ref)
+    else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let target = match (
+        query.client.as_deref(),
+        query.code_challenge,
+        query.handoff_challenge,
+    ) {
+        (None, None, None) => crate::oidc::AuthorizationTarget::Browser,
+        (Some("macos-manager"), Some(code_challenge), None) => {
+            crate::oidc::AuthorizationTarget::MacOs { code_challenge }
+        }
+        (Some("browser-shell"), Some(code_challenge), Some(handoff_challenge)) => {
+            crate::oidc::AuthorizationTarget::BrowserShell {
+                code_challenge,
+                handoff_challenge,
+            }
+        }
+        _ => return (StatusCode::BAD_REQUEST, "invalid OIDC client request").into_response(),
+    };
+    start_oidc_authorization(&state, peer, &headers, provider_id, provider, target).await
+}
+
+/// Idempotent browser launch entry point for IdP app launchers (e.g. Cardea):
+/// returns straight to `/` when the browser already holds a valid, fresh
+/// product session, and otherwise starts the provider's OIDC login flow.
+pub async fn api_auth_oidc_launch(
+    State(state): State<ProductAuthState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    uri: Uri,
+    headers: HeaderMap,
+    Query(query): Query<OidcStartQuery>,
+) -> Response {
+    if !state.product_auth_enabled {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let provider_id = authentication_provider_id(uri.path(), "launch").unwrap_or("cardea");
+    let Some(provider) = state
+        .product_authentication
+        .provider(provider_id)
+        .map(AsRef::as_ref)
+    else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if query.client.is_some() || query.code_challenge.is_some() || query.handoff_challenge.is_some()
+    {
+        return (StatusCode::BAD_REQUEST, "invalid OIDC client request").into_response();
+    }
+    let has_fresh_session = if let Some((session, user)) =
+        product_session_and_user_from_cookie(&state, &headers).await
+    {
+        user.disabled_at_ms.is_none()
+            && match state.store.as_ref() {
+                Some(store) => {
+                    ensure_product_session_fresh(store, &session, &state.product_authentication)
+                        .await
+                        .is_ok()
+                }
+                None => false,
+            }
+    } else {
+        false
+    };
+    if headers.contains_key(crate::browser_device::HEADER) {
+        let redirect = if has_fresh_session {
+            "/".to_owned()
+        } else if uri.path() == "/api/auth/oidc/launch" {
+            "/api/auth/oidc/start".to_owned()
+        } else {
+            format!("/api/auth/providers/{provider_id}/start")
+        };
+        return no_store_json(StatusCode::OK, serde_json::json!({ "redirect": redirect }));
+    }
+    if has_fresh_session {
+        return (
+            StatusCode::SEE_OTHER,
+            [
+                (header::LOCATION, "/".to_owned()),
+                (header::CACHE_CONTROL, "no-store".to_owned()),
+            ],
+        )
+            .into_response();
+    }
+    start_oidc_authorization(
+        &state,
+        peer,
+        &headers,
+        provider_id,
+        provider,
+        crate::oidc::AuthorizationTarget::Browser,
+    )
+    .await
 }
 
 pub async fn api_auth_oidc_callback(
@@ -769,6 +852,11 @@ pub fn oidc_callback_error(status: StatusCode, secure: bool) -> Response {
 
 pub fn native_router() -> Router<ProductAuthState> {
     Router::new()
+        .route("/api/auth/oidc/launch", get(api_auth_oidc_launch))
+        .route(
+            "/api/auth/providers/{provider_id}/launch",
+            get(api_auth_oidc_launch),
+        )
         .route(
             "/api/auth/oidc/native/exchange",
             post(api_auth_oidc_native_exchange),
