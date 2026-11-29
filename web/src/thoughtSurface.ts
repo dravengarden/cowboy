@@ -74,7 +74,7 @@ export function thoughtCardSurfaceSx(
       ? "0 2px 12px rgba(59, 130, 246, 0.28), inset 0 1px 0 rgba(147, 197, 253, 0.14)"
       : "0 2px 12px rgba(59, 130, 246, 0.16), 0 1px 3px rgba(59, 130, 246, 0.10)";
     const sheen = dark
-      ? "linear-gradient(104deg, transparent 40%, rgba(96, 165, 250, 0.10) 45%, rgba(219, 234, 254, 0.16) 50%, rgba(96, 165, 250, 0.10) 55%, transparent 60%)"
+      ? "linear-gradient(104deg, transparent 40%, rgba(96, 165, 250, 0.12) 45%, rgba(219, 234, 254, 0.20) 50%, rgba(96, 165, 250, 0.12) 55%, transparent 60%)"
       : "linear-gradient(104deg, transparent 40%, rgba(191, 219, 254, 0.24) 45%, rgba(255, 255, 255, 0.66) 50%, rgba(191, 219, 254, 0.24) 55%, transparent 60%)";
 
     return {
