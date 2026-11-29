@@ -238,27 +238,12 @@ struct State {
     reported_cutoff_obligations: BTreeSet<u64>,
     /// Durable `active_processes` sentinels already covered by an emitted cutoff.
     reported_cutoff_sentinels: HashSet<String>,
-    /// One-shot worker-issued receipts bound to exact delivered `unknown`
-    /// responses `(turn, connection_id, method)`. Cleared on every new turn.
-    issued_uncertain_receipts: HashMap<String, IssuedUncertainReceipt>,
-    issued_receipt_order: VecDeque<String>,
     /// True when the latest uncertainty sequence could not be persisted to disk
     /// and should be retried with the same sequence at teardown cutoff.
     uncertain_persist_pending: bool,
 }
 
 const MAX_REPORTED_OBLIGATIONS: usize = 4096;
-const MAX_ISSUED_RECEIPTS: usize = 256;
-
-#[derive(Debug, Clone)]
-pub(super) struct IssuedUncertainReceipt {
-    pub(super) turn: Option<String>,
-    pub(super) connection_id: u64,
-    pub(super) method: String,
-    pub(super) delivered: bool,
-    pub(super) execution_consumed: bool,
-    pub(super) acp_consumed: bool,
-}
 
 impl State {
     fn alloc_obligation(&mut self) -> u64 {
@@ -570,8 +555,6 @@ impl Ledger {
         let mut state = self.state.lock();
         state.current_turn = Some(turn.to_owned());
         state.readiness = false;
-        state.issued_uncertain_receipts.clear();
-        state.issued_receipt_order.clear();
     }
 
     /// Atomically verify `acknowledged_uncertain_sequence` (when negotiated /
@@ -595,8 +578,6 @@ impl Ledger {
         }
         state.current_turn = Some(turn.to_owned());
         state.readiness = false;
-        state.issued_uncertain_receipts.clear();
-        state.issued_receipt_order.clear();
         Ok(())
     }
 
@@ -1080,20 +1061,10 @@ fn refused(message: &str) -> Value {
 /// The request may have been admitted before its reply was lost: its effect
 /// is unknown, typed so the agent side never reads it as a refusal.
 fn unavailable() -> Value {
-    unavailable_for(None)
-}
-
-/// Same as [`unavailable`], optionally carrying a one-shot worker-issued
-/// `uncertaintyReceipt` bound to this exact response, socket, turn, and method.
-fn unavailable_for(receipt: Option<&str>) -> Value {
-    let data = match receipt {
-        Some(token) => json!({"outcome": "unknown", "uncertaintyReceipt": token}),
-        None => json!({"outcome": "unknown"}),
-    };
     json!({"error": {
         "code": -32000,
         "message": "Execution unavailable or result unknown; no local fallback and no replay",
-        "data": data,
+        "data": {"outcome": "unknown"},
     }})
 }
 
@@ -1248,15 +1219,11 @@ impl Client {
                         AckState::None,
                     )
                 } else {
-                    let (receipt, ack) = if effectful(&method) || result_carrying {
+                    if effectful(&method) || result_carrying {
                         let ob_id = guard.as_ref().and_then(SettlementGuard::obligation_id);
                         ledger.mark_obligation_uncertain(ob_id, &method);
-                        let receipt = ledger.issue_uncertain_receipt(connection_id, &method);
-                        (Some(receipt.clone()), AckState::RecordedUnknown { receipt })
-                    } else {
-                        (None, AckState::AlreadySettled)
-                    };
-                    (unavailable_for(receipt.as_deref()), ack)
+                    }
+                    (unavailable(), AckState::AlreadySettled)
                 }
             }
         };

@@ -358,7 +358,10 @@ pub(super) fn departing_cleanup_allows(
 }
 
 pub(super) fn annotate_departing_snapshot(broker: &super::Broker, snapshot: &mut WorkerSnapshot) {
-    if !snapshot.has_connected_owner() {
+    if !snapshot.has_connected_owner()
+        || snapshot.state == crate::runtime_wire::WorkerState::Crashed
+        || snapshot.exit_detail.is_some()
+    {
         return;
     }
     let departing = broker.departing_cleanup.lock();

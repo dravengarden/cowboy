@@ -1361,6 +1361,7 @@ impl Broker {
         mut frame: Frame,
     ) {
         if let Frame::Snapshot { mut worker } = frame {
+            wrap_up::annotate_departing_snapshot(self, &mut worker);
             worker.incarnation = self.reported_lineage(&worker.session_id);
             self.sanitize_snapshot_for_controller_protocols(&mut worker, outer, protocol);
             self.send_snapshot_ordered_with_crashed_drain(tx, worker);
@@ -4918,7 +4919,6 @@ async fn handle_worker(
                     broker.has_crashed_drain_for_epoch(session_id, &worker.worker_epoch);
                 let flush_crashed_rollout =
                     worker.state == WorkerState::Crashed && worker.drain_requested;
-                wrap_up::annotate_departing_snapshot(&broker, &mut worker);
                 broker.send_controller(Frame::Snapshot {
                     worker: Box::new(worker),
                 });

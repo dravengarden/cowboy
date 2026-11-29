@@ -21,15 +21,11 @@ pub(super) enum AckState {
     /// User-MCP reply awaiting correlated `cowboy/extensionCallAck({ callId })`.
     /// Top-level `cowboyAck` frame field is attached by `Done::frame()`.
     Pending(String),
-    /// Worker or broker already settled this reply without needing a follow-up
-    /// proxy echo credit (e.g. non-effectful read unavailable, or socket closed
-    /// before user-MCP ack registration). Skips `unread_effects`.
+    /// Worker or broker already settled this reply (e.g. `relay_guarded` /
+    /// extension `MaybeSent` already recorded uncertainty in the ledger, or
+    /// socket closed before user-MCP ack registration). All relay paths skip
+    /// `unread_effects` to prevent worker-side duplicate uncertainty.
     AlreadySettled,
-    /// Worker already recorded durable uncertainty and attached a one-shot
-    /// `uncertaintyReceipt` bound to this exact response, socket, turn, and
-    /// method. Activated ONLY when `Relays::delivered` actually writes the
-    /// frame; revoked immediately if delivery fails (`handle_undelivered`).
-    RecordedUnknown { receipt: String },
 }
 
 /// One finished relay: its request id, method and reply.
@@ -85,11 +81,6 @@ fn handle_undelivered(client: &Client, done: &Done) {
             }
         }
         AckState::AlreadySettled => {}
-        AckState::RecordedUnknown { receipt } => {
-            if let Some(ledger) = client.ledger() {
-                ledger.revoke_uncertain_receipt(receipt);
-            }
-        }
     }
 }
 
@@ -210,11 +201,6 @@ impl Relays {
                     );
                 }
             }
-            AckState::RecordedUnknown { receipt } => {
-                if let Some(ledger) = self.client.ledger() {
-                    ledger.mark_uncertain_receipt_delivered(receipt, self.connection_id);
-                }
-            }
             AckState::Pending(_) | AckState::AlreadySettled => {}
         }
     }
@@ -257,9 +243,6 @@ impl Drop for BrokerConnectionGuard {
     fn drop(&mut self) {
         if let Some(broker) = self.client.extensions.get() {
             broker.connection_closed(self.connection_id);
-        }
-        if let Some(ledger) = self.client.ledger() {
-            ledger.invalidate_connection_uncertain_receipts(self.connection_id);
         }
     }
 }

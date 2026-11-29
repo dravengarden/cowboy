@@ -3070,6 +3070,13 @@ mod tests {
                 peer_pid: None,
             },
         );
+        let (ctrl_tx, mut ctrl_rx) = mpsc::unbounded_channel();
+        *broker.controller.lock() = Some(super::super::Controller {
+            lease: 1,
+            tx: ctrl_tx,
+            protocol: crate::runtime_wire::PROTOCOL_VERSION,
+            outer_machine_protocol: Some(53),
+        });
         let guard = capture_departing_cleanup(&broker, "s-depart-cache");
         assert!(guard.is_some());
         // Worker sends a Running snapshot while stop is in progress.
@@ -3078,6 +3085,27 @@ mod tests {
         let outbound = broker.snapshots();
         assert_eq!(outbound.len(), 1);
         assert_eq!(outbound[0].state, WorkerState::Exited);
+        // Any Controller-bound Frame::Snapshot (e.g. DrainSession, provider roll,
+        // or lost-ack resend) is also annotated Exited at send_sanitized_to_controller
+        // without mutating the cached Running snapshot.
+        let drain_copy = {
+            let mut workers = broker.workers.lock();
+            let peer = workers.get_mut("s-depart-cache").unwrap();
+            peer.snapshot.drain_requested = true;
+            peer.snapshot.clone()
+        };
+        assert_eq!(drain_copy.state, WorkerState::Running);
+        broker.send_controller(Frame::Snapshot {
+            worker: Box::new(drain_copy),
+        });
+        match ctrl_rx.try_recv().expect("outbound DrainSession snapshot") {
+            Frame::Snapshot { worker } => {
+                assert_eq!(worker.state, WorkerState::Exited);
+                assert!(worker.drain_requested);
+                assert_eq!(worker.exit_detail, None);
+            }
+            other => panic!("expected Frame::Snapshot, got {other:?}"),
+        }
         // Dropping the guard (simulating an unconfirmed stop) must leave the
         // cached worker state as Running so hibernation retry remains eligible.
         drop(guard);

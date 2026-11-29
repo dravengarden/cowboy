@@ -132,7 +132,7 @@ impl AgentSink for RemoteSink {
             execution.set_active_turn_nonce(turn);
         }
     }
-    fn record_proxy_uncertain_effect(&self, session_id: &str, method: &str, receipt: Option<&str>) {
+    fn record_proxy_uncertain_effect(&self, session_id: &str, method: &str) {
         if session_id != self.shared.session_id {
             return;
         }
@@ -142,7 +142,7 @@ impl AgentSink for RemoteSink {
             .as_ref()
             .and_then(|execution| execution.ledger())
         {
-            ledger.mark_acp_proxy_uncertain(receipt, method);
+            ledger.mark_uncertain(method);
         } else {
             let prev = self
                 .shared

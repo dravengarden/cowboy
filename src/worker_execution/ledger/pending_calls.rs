@@ -189,8 +189,7 @@ pub(super) async fn relay_local_cowboy(
                         .all(|byte| byte.is_ascii_graphic() || byte == b' ')
             })
             .unwrap_or("request");
-        let receipt = params.get("uncertaintyReceipt").and_then(Value::as_str);
-        ledger.mark_proxy_uncertain(connection_id, receipt, reported);
+        ledger.mark_uncertain(reported);
         return Some((json!({"result": {}}), None, AckState::None));
     }
     if method.starts_with("cowboy/") {

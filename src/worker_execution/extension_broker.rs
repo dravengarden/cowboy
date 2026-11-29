@@ -592,16 +592,14 @@ impl Broker {
                 AckState::None,
             ),
             Err(Failure::MaybeSent(_)) => {
-                let ob_id = admitted.obligation_id();
-                ledger.mark_obligation_uncertain(Some(ob_id), "tools/call");
-                let receipt = ledger.issue_uncertain_receipt(connection_id, "tools/call");
+                ledger.mark_obligation_uncertain(Some(admitted.obligation_id()), "tools/call");
                 (
                     json!({"error": {
                         "code": -32000,
                         "message": "Extension call result unknown; no replay",
-                        "data": {"outcome": "unknown", "uncertaintyReceipt": receipt},
+                        "data": {"outcome": "unknown"},
                     }}),
-                    AckState::RecordedUnknown { receipt },
+                    AckState::AlreadySettled,
                 )
             }
         };

@@ -1019,10 +1019,10 @@ fn finish_prompt_state(
     if let Some(memory) = &state.memory {
         memory.finish();
     }
-    if let Some((method, receipt)) =
-        crate::acp_wrap_up::proxy_uncertain_effect_with_receipt(meta, err_data)
+    if let Some(method) = crate::acp_wrap_up::proxy_uncertain_effect_from_meta(meta)
+        .or_else(|| crate::acp_wrap_up::proxy_uncertain_effect_from_error_data(err_data))
     {
-        sink.record_proxy_uncertain_effect(sid, method, receipt);
+        sink.record_proxy_uncertain_effect(sid, method);
     } else if !terminal_reply {
         sink.record_unconfirmed_exit_if_sandboxed(sid);
     }

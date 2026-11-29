@@ -34,13 +34,7 @@ pub trait AgentSink: Send + Sync + 'static {
     }
     /// Record a validated proxy fallback `cowboy.uncertain_effect` into the
     /// worker's trusted ledger before `Event::TurnEnd` is published.
-    fn record_proxy_uncertain_effect(
-        &self,
-        _session_id: &str,
-        _method: &str,
-        _receipt: Option<&str>,
-    ) {
-    }
+    fn record_proxy_uncertain_effect(&self, _session_id: &str, _method: &str) {}
     /// If the agent subprocess exited while a sandboxed prompt remained
     /// unanswered after bounded drain, durably hold the session uncertain.
     fn record_unconfirmed_exit_if_sandboxed(&self, _session_id: &str) {}
