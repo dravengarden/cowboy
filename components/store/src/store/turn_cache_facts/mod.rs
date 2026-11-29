@@ -26,7 +26,7 @@ use crate::agent_model::TurnUsage;
 
 pub(in crate::store) use queries::{
     project_events_pg, project_events_sqlite, project_missing_for_session_pg,
-    project_missing_for_session_sqlite,
+    project_missing_for_session_sqlite, upsert_event_row_pg, upsert_event_row_sqlite,
 };
 
 /// Default retention window for `turn_cache_facts` rows (days).
@@ -430,24 +430,24 @@ pub fn extract_session_model(
         })
         .unwrap_or_default();
 
+    // R3-F12: Validate any pending user preference against the worker-confirmed
+    // model and its declared equivalence set BEFORE inspecting usage rows so
+    // `worker_model`'s alias list can never hide a conflicting preference.
+    if let (Some(wm), Some(pm)) = (worker_model.as_deref(), pref_model.as_deref())
+        && !matches_selected_model(wm, pm, &equivalences)
+    {
+        return None;
+    }
+
     match usage_models.as_slice() {
-        [] => {
-            let wm = worker_model?;
-            if let Some(pm) = pref_model.as_deref()
-                && !matches_selected_model(&wm, pm, &equivalences)
-            {
-                return None;
-            }
-            Some(wm)
-        }
+        [] => worker_model,
         [only] => {
-            if let Some(wm) = worker_model.as_deref()
-                && !matches_selected_model(wm, only, &equivalences)
-            {
-                return None;
-            }
-            if let Some(pm) = pref_model.as_deref()
-                && !matches_selected_model(pm, only, &equivalences)
+            if let Some(wm) = worker_model.as_deref() {
+                if !matches_selected_model(wm, only, &equivalences) {
+                    return None;
+                }
+            } else if let Some(pm) = pref_model.as_deref()
+                && !pm.eq_ignore_ascii_case(only)
             {
                 return None;
             }
@@ -455,11 +455,6 @@ pub fn extract_session_model(
         }
         many => {
             let wm = worker_model.as_deref()?;
-            if let Some(pm) = pref_model.as_deref()
-                && !matches_selected_model(wm, pm, &equivalences)
-            {
-                return None;
-            }
             let mut matches = many
                 .iter()
                 .filter(|observed| matches_selected_model(wm, observed, &equivalences));

@@ -1977,4 +1977,107 @@ async fn r2_f17_f18_f19_preference_switch_live_refusal_and_null_replay_safety() 
     assert_eq!(replayed_gen, "gen-1");
     assert_eq!(replayed_model.as_deref(), Some("model-legacy"));
     assert_eq!(replayed_cause, None);
+
+    // R3-F12: Worker selection `fable` with declared alias `claude-fable-5-2`,
+    // sole usage row `claude-fable-5-2`, and conflicting pending user preference
+    // `sonnet` must return None (never accept old model via worker alias list).
+    let fable_opts = json!([{
+        "id": "model",
+        "currentValue": "fable",
+        "_meta": {
+            "cowboy.dev/configuration-equivalence": {
+                "schema": 1,
+                "value": "fable",
+                "equivalent_values": ["claude-fable-5-2"]
+            }
+        }
+    }]);
+    let fable_usage = json!({
+        "raw": { "_cowboy": { "modelUsage": [{ "model": "claude-fable-5-2" }] } }
+    });
+    assert_eq!(
+        extract_session_model(
+            Some(&fable_usage),
+            Some(&json!({ "model": "sonnet" })),
+            Some(&fable_opts),
+        ),
+        None,
+        "R3-F12: conflicting user preference must override worker alias match"
+    );
+    assert_eq!(
+        extract_session_model(
+            Some(&fable_usage),
+            Some(&json!({ "model": "fable" })),
+            Some(&fable_opts),
+        )
+        .as_deref(),
+        Some("claude-fable-5-2"),
+        "R3-F12: matching worker preference must still accept declared alias usage"
+    );
+    assert_eq!(
+        extract_session_model(
+            Some(&fable_usage),
+            Some(&json!({ "model": "claude-fable-5-2" })),
+            Some(&fable_opts),
+        )
+        .as_deref(),
+        Some("claude-fable-5-2"),
+        "R3-F12: preference naming declared alias itself must still match"
+    );
+
+    // R3-F13: Replaying an already-persisted TurnEnd that has NO row in
+    // `turn_cache_facts` yet (e.g. unprojected historical turn before backfill)
+    // must create the fact using historical (unknown) attribution, NOT stamping
+    // today's current model, native thread, or generation!
+    sqlx::query(
+        "DELETE FROM turn_cache_facts WHERE session_id = 'sess-r2-tcf' AND turn_end_seq = 1",
+    )
+    .execute(&db.pool)
+    .await
+    .expect("simulate unprojected historical TurnEnd");
+    store
+        .upsert_event_batch(
+            &[Envelope {
+                session_id: "sess-r2-tcf".into(),
+                seq: 1,
+                event: Event::TurnEnd {
+                    stop_reason: "EndTurn".into(),
+                    usage: usage_hit(),
+                },
+                cmid: None,
+            }],
+            &HashMap::from([("sess-r2-tcf".into(), 5)]),
+        )
+        .await
+        .expect("replay unprojected historical TurnEnd");
+    let (hist_ver, hist_gen, hist_model, hist_thread, hist_cause): (
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    ) = sqlx::query_as(
+        "SELECT provider_version, provider_generation_digest, model, agent_session_id, resume_cause \
+         FROM turn_cache_facts WHERE session_id = 'sess-r2-tcf' AND turn_end_seq = 1",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("read unprojected replayed row");
+    assert_eq!(
+        hist_ver, "",
+        "R3-F13: replay of unprojected TurnEnd must not stamp live provider_version"
+    );
+    assert_eq!(
+        hist_gen, "",
+        "R3-F13: replay of unprojected TurnEnd must not stamp live generation"
+    );
+    assert_eq!(
+        hist_model, None,
+        "R3-F13: replay of unprojected TurnEnd must not stamp live model"
+    );
+    assert_eq!(
+        hist_thread, None,
+        "R3-F13: replay of unprojected TurnEnd must not stamp live thread"
+    );
+    assert_eq!(hist_cause, None);
 }

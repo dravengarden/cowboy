@@ -326,19 +326,25 @@ pub(super) async fn claim_pg(
         .context("acquire PG native purge advisory lock")?;
 
     let lease_until = now_ms.saturating_add(lease_ms);
+    let next_attempt = record
+        .attempts
+        .checked_add(1)
+        .context("PG native purge attempt counter overflow")?;
     if record.state == "purging" {
         sqlx::query(
             "UPDATE native_conversation_purges \
-             SET next_attempt_at_ms = $2, updated_at_ms = $3 \
+             SET attempts = $2, next_attempt_at_ms = $3, updated_at_ms = $4 \
              WHERE operation_id = $1 AND state = 'purging'",
         )
         .bind(operation_id)
+        .bind(next_attempt)
         .bind(lease_until)
         .bind(now_ms)
         .execute(&mut *tx)
         .await
         .context("extend PG native purge claim lease")?;
         tx.commit().await?;
+        record.attempts = next_attempt;
         record.next_attempt_at_ms = lease_until;
         record.updated_at_ms = now_ms;
         return Ok(NativeConversationPurgeClaim::Claimed(record));
@@ -396,10 +402,11 @@ pub(super) async fn claim_pg(
 
     sqlx::query(
         "UPDATE native_conversation_purges \
-         SET state = 'purging', next_attempt_at_ms = $2, updated_at_ms = $3 \
+         SET state = 'purging', attempts = $2, next_attempt_at_ms = $3, updated_at_ms = $4 \
          WHERE operation_id = $1 AND state IN ('pending', 'deferred')",
     )
     .bind(operation_id)
+    .bind(next_attempt)
     .bind(lease_until)
     .bind(now_ms)
     .execute(&mut *tx)
@@ -407,6 +414,7 @@ pub(super) async fn claim_pg(
     .context("claim PG native purge")?;
     tx.commit().await?;
     "purging".clone_into(&mut record.state);
+    record.attempts = next_attempt;
     record.next_attempt_at_ms = lease_until;
     record.updated_at_ms = now_ms;
     Ok(NativeConversationPurgeClaim::Claimed(record))
@@ -439,19 +447,25 @@ pub(super) async fn claim_sqlite(
     }
 
     let lease_until = now_ms.saturating_add(lease_ms);
+    let next_attempt = record
+        .attempts
+        .checked_add(1)
+        .context("SQLite native purge attempt counter overflow")?;
     if record.state == "purging" {
         sqlx::query(
             "UPDATE native_conversation_purges \
-             SET next_attempt_at_ms = ?2, updated_at_ms = ?3 \
+             SET attempts = ?2, next_attempt_at_ms = ?3, updated_at_ms = ?4 \
              WHERE operation_id = ?1 AND state = 'purging'",
         )
         .bind(operation_id)
+        .bind(next_attempt)
         .bind(lease_until)
         .bind(now_ms)
         .execute(&mut *tx)
         .await
         .context("extend SQLite native purge claim lease")?;
         tx.commit().await?;
+        record.attempts = next_attempt;
         record.next_attempt_at_ms = lease_until;
         record.updated_at_ms = now_ms;
         return Ok(NativeConversationPurgeClaim::Claimed(record));
@@ -509,10 +523,11 @@ pub(super) async fn claim_sqlite(
 
     sqlx::query(
         "UPDATE native_conversation_purges \
-         SET state = 'purging', next_attempt_at_ms = ?2, updated_at_ms = ?3 \
+         SET state = 'purging', attempts = ?2, next_attempt_at_ms = ?3, updated_at_ms = ?4 \
          WHERE operation_id = ?1 AND state IN ('pending', 'deferred')",
     )
     .bind(operation_id)
+    .bind(next_attempt)
     .bind(lease_until)
     .bind(now_ms)
     .execute(&mut *tx)
@@ -520,6 +535,7 @@ pub(super) async fn claim_sqlite(
     .context("claim SQLite native purge")?;
     tx.commit().await?;
     "purging".clone_into(&mut record.state);
+    record.attempts = next_attempt;
     record.next_attempt_at_ms = lease_until;
     record.updated_at_ms = now_ms;
     Ok(NativeConversationPurgeClaim::Claimed(record))
@@ -528,170 +544,192 @@ pub(super) async fn claim_sqlite(
 pub(super) async fn settle_completed(
     store: &Store,
     operation_id: &str,
+    expected_attempts: i32,
     detail: Option<&str>,
     now_ms: i64,
-) -> Result<()> {
-    match &store.backend {
-        StorageBackend::Postgres(pg) => {
-            sqlx::query(
-                "UPDATE native_conversation_purges \
-                 SET state = 'completed', last_detail = $2, updated_at_ms = $3 \
-                 WHERE operation_id = $1 AND state IN ('purging', 'pending', 'deferred')",
-            )
-            .bind(operation_id)
-            .bind(detail)
-            .bind(now_ms)
-            .execute(&pg.pool)
-            .await
-            .with_context(|| format!("settle PG native purge {operation_id}"))?;
-        }
-        StorageBackend::Sqlite(db) => {
-            sqlx::query(
-                "UPDATE native_conversation_purges \
-                 SET state = 'completed', last_detail = ?2, updated_at_ms = ?3 \
-                 WHERE operation_id = ?1 AND state IN ('purging', 'pending', 'deferred')",
-            )
-            .bind(operation_id)
-            .bind(detail)
-            .bind(now_ms)
-            .execute(&db.pool)
-            .await
-            .with_context(|| format!("settle SQLite native purge {operation_id}"))?;
-        }
-    }
-    Ok(())
+) -> Result<bool> {
+    let rows = match &store.backend {
+        StorageBackend::Postgres(pg) => sqlx::query(
+            "UPDATE native_conversation_purges \
+             SET state = 'completed', last_detail = $3, updated_at_ms = $4 \
+             WHERE operation_id = $1 AND state = 'purging' AND attempts = $2",
+        )
+        .bind(operation_id)
+        .bind(expected_attempts)
+        .bind(detail)
+        .bind(now_ms)
+        .execute(&pg.pool)
+        .await
+        .with_context(|| format!("settle PG native purge {operation_id}"))?
+        .rows_affected(),
+        StorageBackend::Sqlite(db) => sqlx::query(
+            "UPDATE native_conversation_purges \
+             SET state = 'completed', last_detail = ?3, updated_at_ms = ?4 \
+             WHERE operation_id = ?1 AND state = 'purging' AND attempts = ?2",
+        )
+        .bind(operation_id)
+        .bind(expected_attempts)
+        .bind(detail)
+        .bind(now_ms)
+        .execute(&db.pool)
+        .await
+        .with_context(|| format!("settle SQLite native purge {operation_id}"))?
+        .rows_affected(),
+    };
+    Ok(rows == 1)
 }
 
 pub(super) async fn defer_entry(
     store: &Store,
     operation_id: &str,
+    purging_expected_attempts: Option<i32>,
     next_attempt_at_ms: i64,
     detail: Option<&str>,
     now_ms: i64,
-    allow_from_purging: bool,
-) -> Result<()> {
-    let filter = if allow_from_purging {
-        "state IN ('pending', 'deferred', 'purging')"
-    } else {
-        "state IN ('pending', 'deferred')"
+) -> Result<bool> {
+    let rows = match (&store.backend, purging_expected_attempts) {
+        (StorageBackend::Postgres(pg), Some(expected_attempts)) => sqlx::query(
+            "UPDATE native_conversation_purges \
+             SET state = 'deferred', next_attempt_at_ms = $3, last_detail = $4, updated_at_ms = $5 \
+             WHERE operation_id = $1 AND state = 'purging' AND attempts = $2",
+        )
+        .bind(operation_id)
+        .bind(expected_attempts)
+        .bind(next_attempt_at_ms)
+        .bind(detail)
+        .bind(now_ms)
+        .execute(&pg.pool)
+        .await
+        .with_context(|| format!("release PG undispatched native purge {operation_id}"))?
+        .rows_affected(),
+        (StorageBackend::Postgres(pg), None) => sqlx::query(
+            "UPDATE native_conversation_purges \
+             SET state = 'deferred', next_attempt_at_ms = $2, last_detail = $3, updated_at_ms = $4 \
+             WHERE operation_id = $1 AND state IN ('pending', 'deferred')",
+        )
+        .bind(operation_id)
+        .bind(next_attempt_at_ms)
+        .bind(detail)
+        .bind(now_ms)
+        .execute(&pg.pool)
+        .await
+        .with_context(|| format!("defer PG native purge {operation_id}"))?
+        .rows_affected(),
+        (StorageBackend::Sqlite(db), Some(expected_attempts)) => sqlx::query(
+            "UPDATE native_conversation_purges \
+             SET state = 'deferred', next_attempt_at_ms = ?3, last_detail = ?4, updated_at_ms = ?5 \
+             WHERE operation_id = ?1 AND state = 'purging' AND attempts = ?2",
+        )
+        .bind(operation_id)
+        .bind(expected_attempts)
+        .bind(next_attempt_at_ms)
+        .bind(detail)
+        .bind(now_ms)
+        .execute(&db.pool)
+        .await
+        .with_context(|| format!("release SQLite undispatched native purge {operation_id}"))?
+        .rows_affected(),
+        (StorageBackend::Sqlite(db), None) => sqlx::query(
+            "UPDATE native_conversation_purges \
+             SET state = 'deferred', next_attempt_at_ms = ?2, last_detail = ?3, updated_at_ms = ?4 \
+             WHERE operation_id = ?1 AND state IN ('pending', 'deferred')",
+        )
+        .bind(operation_id)
+        .bind(next_attempt_at_ms)
+        .bind(detail)
+        .bind(now_ms)
+        .execute(&db.pool)
+        .await
+        .with_context(|| format!("defer SQLite native purge {operation_id}"))?
+        .rows_affected(),
     };
-    match &store.backend {
-        StorageBackend::Postgres(pg) => {
-            let sql = format!(
-                "UPDATE native_conversation_purges \
-                 SET state = 'deferred', next_attempt_at_ms = $2, last_detail = $3, updated_at_ms = $4 \
-                 WHERE operation_id = $1 AND {filter}"
-            );
-            sqlx::query(&sql)
-                .bind(operation_id)
-                .bind(next_attempt_at_ms)
-                .bind(detail)
-                .bind(now_ms)
-                .execute(&pg.pool)
-                .await
-                .with_context(|| format!("defer PG native purge {operation_id}"))?;
-        }
-        StorageBackend::Sqlite(db) => {
-            let sql = format!(
-                "UPDATE native_conversation_purges \
-                 SET state = 'deferred', next_attempt_at_ms = ?2, last_detail = ?3, updated_at_ms = ?4 \
-                 WHERE operation_id = ?1 AND {filter}"
-            );
-            sqlx::query(&sql)
-                .bind(operation_id)
-                .bind(next_attempt_at_ms)
-                .bind(detail)
-                .bind(now_ms)
-                .execute(&db.pool)
-                .await
-                .with_context(|| format!("defer SQLite native purge {operation_id}"))?;
-        }
-    }
-    Ok(())
+    Ok(rows == 1)
 }
 
 pub(super) async fn release_claim_to_pending(
     store: &Store,
     operation_id: &str,
+    expected_attempts: i32,
     next_attempt_at_ms: i64,
     detail: Option<&str>,
     now_ms: i64,
-) -> Result<()> {
-    match &store.backend {
-        StorageBackend::Postgres(pg) => {
-            sqlx::query(
-                "UPDATE native_conversation_purges \
-                 SET state = 'pending', attempts = attempts + 1, next_attempt_at_ms = $2, \
-                     last_detail = $3, updated_at_ms = $4 \
-                 WHERE operation_id = $1 AND state = 'purging'",
-            )
-            .bind(operation_id)
-            .bind(next_attempt_at_ms)
-            .bind(detail)
-            .bind(now_ms)
-            .execute(&pg.pool)
-            .await
-            .with_context(|| format!("release PG native purge claim {operation_id}"))?;
-        }
-        StorageBackend::Sqlite(db) => {
-            sqlx::query(
-                "UPDATE native_conversation_purges \
-                 SET state = 'pending', attempts = attempts + 1, next_attempt_at_ms = ?2, \
-                     last_detail = ?3, updated_at_ms = ?4 \
-                 WHERE operation_id = ?1 AND state = 'purging'",
-            )
-            .bind(operation_id)
-            .bind(next_attempt_at_ms)
-            .bind(detail)
-            .bind(now_ms)
-            .execute(&db.pool)
-            .await
-            .with_context(|| format!("release SQLite native purge claim {operation_id}"))?;
-        }
-    }
-    Ok(())
+) -> Result<bool> {
+    let rows = match &store.backend {
+        StorageBackend::Postgres(pg) => sqlx::query(
+            "UPDATE native_conversation_purges \
+             SET state = 'pending', next_attempt_at_ms = $3, \
+                 last_detail = $4, updated_at_ms = $5 \
+             WHERE operation_id = $1 AND state = 'purging' AND attempts = $2",
+        )
+        .bind(operation_id)
+        .bind(expected_attempts)
+        .bind(next_attempt_at_ms)
+        .bind(detail)
+        .bind(now_ms)
+        .execute(&pg.pool)
+        .await
+        .with_context(|| format!("release PG native purge claim {operation_id}"))?
+        .rows_affected(),
+        StorageBackend::Sqlite(db) => sqlx::query(
+            "UPDATE native_conversation_purges \
+             SET state = 'pending', next_attempt_at_ms = ?3, \
+                 last_detail = ?4, updated_at_ms = ?5 \
+             WHERE operation_id = ?1 AND state = 'purging' AND attempts = ?2",
+        )
+        .bind(operation_id)
+        .bind(expected_attempts)
+        .bind(next_attempt_at_ms)
+        .bind(detail)
+        .bind(now_ms)
+        .execute(&db.pool)
+        .await
+        .with_context(|| format!("release SQLite native purge claim {operation_id}"))?
+        .rows_affected(),
+    };
+    Ok(rows == 1)
 }
 
 pub(super) async fn keep_claim_with_backoff(
     store: &Store,
     operation_id: &str,
+    expected_attempts: i32,
     next_attempt_at_ms: i64,
     detail: Option<&str>,
     now_ms: i64,
-) -> Result<()> {
-    match &store.backend {
-        StorageBackend::Postgres(pg) => {
-            sqlx::query(
-                "UPDATE native_conversation_purges \
-                 SET attempts = attempts + 1, next_attempt_at_ms = $2, \
-                     last_detail = $3, updated_at_ms = $4 \
-                 WHERE operation_id = $1 AND state = 'purging'",
-            )
-            .bind(operation_id)
-            .bind(next_attempt_at_ms)
-            .bind(detail)
-            .bind(now_ms)
-            .execute(&pg.pool)
-            .await
-            .with_context(|| format!("keep PG native purge claim {operation_id}"))?;
-        }
-        StorageBackend::Sqlite(db) => {
-            sqlx::query(
-                "UPDATE native_conversation_purges \
-                 SET attempts = attempts + 1, next_attempt_at_ms = ?2, \
-                     last_detail = ?3, updated_at_ms = ?4 \
-                 WHERE operation_id = ?1 AND state = 'purging'",
-            )
-            .bind(operation_id)
-            .bind(next_attempt_at_ms)
-            .bind(detail)
-            .bind(now_ms)
-            .execute(&db.pool)
-            .await
-            .with_context(|| format!("keep SQLite native purge claim {operation_id}"))?;
-        }
-    }
-    Ok(())
+) -> Result<bool> {
+    let rows = match &store.backend {
+        StorageBackend::Postgres(pg) => sqlx::query(
+            "UPDATE native_conversation_purges \
+             SET next_attempt_at_ms = $3, \
+                 last_detail = $4, updated_at_ms = $5 \
+             WHERE operation_id = $1 AND state = 'purging' AND attempts = $2",
+        )
+        .bind(operation_id)
+        .bind(expected_attempts)
+        .bind(next_attempt_at_ms)
+        .bind(detail)
+        .bind(now_ms)
+        .execute(&pg.pool)
+        .await
+        .with_context(|| format!("keep PG native purge claim {operation_id}"))?
+        .rows_affected(),
+        StorageBackend::Sqlite(db) => sqlx::query(
+            "UPDATE native_conversation_purges \
+             SET next_attempt_at_ms = ?3, \
+                 last_detail = ?4, updated_at_ms = ?5 \
+             WHERE operation_id = ?1 AND state = 'purging' AND attempts = ?2",
+        )
+        .bind(operation_id)
+        .bind(expected_attempts)
+        .bind(next_attempt_at_ms)
+        .bind(detail)
+        .bind(now_ms)
+        .execute(&db.pool)
+        .await
+        .with_context(|| format!("keep SQLite native purge claim {operation_id}"))?
+        .rows_affected(),
+    };
+    Ok(rows == 1)
 }
 
 pub(super) async fn reschedule_pending(

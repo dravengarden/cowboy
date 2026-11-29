@@ -286,11 +286,15 @@ test("suspension classifier matches explicit ErrorInfo reasons and structured 40
   ].join("\n");
   assert.equal(classify(parseRecords(conditionalBare403)).class, "ok");
 
-  // F5: Trailing conditional and historical/restored wording must NEVER suspend an account.
+  // F5 & R3-F5: Past-tense, multi-sentence reversal, trailing conditional, and
+  // historical/restored wording must NEVER suspend an active account.
   for (const nonSuspensionMessage of [
     "Your account has been suspended if this error persists.",
     "Your account has been suspended previously, but access has since been restored.",
     "Your account has been suspended. Access has since been restored.",
+    "Your account has been suspended. Your account is now active.",
+    "Your account was suspended for a violation of our Terms of Service. Your account is now active.",
+    "Your account was suspended for a violation of our Terms of Service.",
     "Your account has been suspended? Contact support.",
     "Your account has been suspended unless you complete verification.",
   ]) {

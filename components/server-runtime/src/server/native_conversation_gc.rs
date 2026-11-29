@@ -9,6 +9,7 @@
 //! or settling the claim.
 
 use super::*;
+use crate::machine_control::NativePurgeRpcError;
 use crate::provider_account::{
     NativeConversationPurgeOutcome, NativeConversationPurgeRequest, ProviderAccountId,
 };
@@ -32,7 +33,7 @@ pub fn nudge() {
 }
 
 fn backoff_ms(attempts: i32) -> i64 {
-    let shift = u32::try_from(attempts.clamp(0, 6)).unwrap_or(0);
+    let shift = u32::try_from(attempts.saturating_sub(1).clamp(0, 6)).unwrap_or(0);
     BASE_BACKOFF_MS
         .saturating_mul(1_i64 << shift)
         .min(MAX_BACKOFF_MS)
@@ -127,6 +128,7 @@ async fn process_record(
                 let _ = store
                     .keep_purge_claim_with_backoff(
                         &record.operation_id,
+                        record.attempts,
                         next,
                         Some("claim lease extension error"),
                         now,
@@ -153,6 +155,7 @@ async fn process_record(
         let _ = store
             .release_undispatched_claim_to_deferred(
                 &claimed.operation_id,
+                claimed.attempts,
                 now.saturating_add(DEFERRED_RECHECK_MS),
                 Some("referenced by live hub session before dispatch"),
                 now,
@@ -162,34 +165,43 @@ async fn process_record(
     }
 
     let Ok(account_id) = ProviderAccountId::try_from(claimed.account_id.clone()) else {
-        let _ = store
-            .release_undispatched_claim_to_deferred(
-                &claimed.operation_id,
-                now.saturating_add(DEFERRED_RECHECK_MS),
-                Some("invalid account_id"),
-                now,
-            )
-            .await;
+        if !recovering_claim {
+            let _ = store
+                .release_undispatched_claim_to_deferred(
+                    &claimed.operation_id,
+                    claimed.attempts,
+                    now.saturating_add(DEFERRED_RECHECK_MS),
+                    Some("invalid account_id"),
+                    now,
+                )
+                .await;
+        }
         return;
     };
+    let attempt = u64::try_from(claimed.attempts).unwrap_or(0);
     let request = NativeConversationPurgeRequest {
         operation_id: claimed.operation_id.clone(),
         provider_id: claimed.provider_id.clone(),
         account_id,
         source_session_id: claimed.source_session_id.clone(),
         native_conversation_id: claimed.native_conversation_id.clone(),
+        attempt,
     };
     let outcome = state
         .machine_control
         .purge_native_conversation(&claimed.machine_id, &request)
         .await;
-    apply_purge_result(store, &claimed, outcome, now).await;
+    apply_purge_result(store, &claimed, recovering_claim, outcome, now).await;
 }
 
 async fn apply_purge_result(
     store: &crate::store::Store,
     record: &NativeConversationPurgeRecord,
-    result: Result<crate::provider_account::NativeConversationPurgeObservation, String>,
+    recovering_claim: bool,
+    result: Result<
+        crate::provider_account::NativeConversationPurgeObservation,
+        NativePurgeRpcError,
+    >,
     now: i64,
 ) {
     match result {
@@ -204,6 +216,7 @@ async fn apply_purge_result(
                 let _ = store
                     .settle_native_conversation_purge(
                         &record.operation_id,
+                        record.attempts,
                         "completed",
                         observation.detail.as_deref(),
                         now,
@@ -211,14 +224,31 @@ async fn apply_purge_result(
                     .await;
             }
             NativeConversationPurgeOutcome::Busy => {
-                // Machine verified by operation ID (absent durable `started`
-                // journal) that this operation never began unlinking; release
-                // the claim back to `pending` so writers are unblocked until
-                // the next retry.
+                // Machine verified monotonic attempt fencing (earlier queued
+                // dispatches cannot run) and absent durable `started` journal
+                // before reporting `Busy`. Compare-and-set release only the
+                // matching claim attempt back to `pending`.
+                let expected_attempt = u64::try_from(record.attempts).unwrap_or(0);
+                if observation.request.attempt == 0
+                    || observation.request.attempt != expected_attempt
+                {
+                    let next = now.saturating_add(backoff_ms(record.attempts));
+                    let _ = store
+                        .keep_purge_claim_with_backoff(
+                            &record.operation_id,
+                            record.attempts,
+                            next,
+                            Some("busy observation attempt mismatch"),
+                            now,
+                        )
+                        .await;
+                    return;
+                }
                 let next = now.saturating_add(backoff_ms(record.attempts));
                 let _ = store
                     .release_purge_claim_to_pending(
                         &record.operation_id,
+                        record.attempts,
                         next,
                         observation.detail.as_deref(),
                         now,
@@ -236,6 +266,7 @@ async fn apply_purge_result(
                 let _ = store
                     .keep_purge_claim_with_backoff(
                         &record.operation_id,
+                        record.attempts,
                         next,
                         observation.detail.as_deref(),
                         now,
@@ -243,12 +274,37 @@ async fn apply_purge_result(
                     .await;
             }
         },
-        Err(detail) => {
-            // Transport failure / offline Machine: outcome is uncertain, so keep
-            // `state = 'purging'` active until the Machine reconciles it.
+        Err(NativePurgeRpcError::NotDispatched(detail)) if !recovering_claim => {
+            // Fresh claim failed strictly before enqueue (e.g. protocol-55
+            // Machine or offline before send): provably undispatched, so CAS-
+            // release back to `pending` so writers are not wedged during a
+            // mixed-version rollout.
             let next = now.saturating_add(backoff_ms(record.attempts));
             let _ = store
-                .keep_purge_claim_with_backoff(&record.operation_id, next, Some(&detail), now)
+                .release_purge_claim_to_pending(
+                    &record.operation_id,
+                    record.attempts,
+                    next,
+                    Some(&detail),
+                    now,
+                )
+                .await;
+        }
+        Err(
+            NativePurgeRpcError::NotDispatched(detail) | NativePurgeRpcError::Uncertain(detail),
+        ) => {
+            // Post-dispatch uncertainty OR pre-dispatch failure on a recovered
+            // claim (an earlier attempt may have reached the Machine): keep
+            // `state = 'purging'` fenced until reconciled.
+            let next = now.saturating_add(backoff_ms(record.attempts));
+            let _ = store
+                .keep_purge_claim_with_backoff(
+                    &record.operation_id,
+                    record.attempts,
+                    next,
+                    Some(&detail),
+                    now,
+                )
                 .await;
         }
     }
@@ -318,27 +374,114 @@ mod tests {
             panic!("expected Claimed");
         };
 
-        // Unknown / transport / blocking-task join failure keeps claim fenced in 'purging'.
-        apply_purge_result(&store, &claimed, Err("purge task join error".into()), now).await;
+        assert_eq!(claimed.attempts, 1);
+
+        // R3-F9: Fresh NotDispatched (e.g. protocol-55 Machine) releases to 'pending'.
+        apply_purge_result(
+            &store,
+            &claimed,
+            false,
+            Err(NativePurgeRpcError::NotDispatched(
+                "Machine protocol 55 does not support PurgeNativeConversation".into(),
+            )),
+            now,
+        )
+        .await;
+        let row = store
+            .list_due_native_conversation_purges(i64::MAX, 10)
+            .await
+            .unwrap();
+        assert_eq!(row[0].state, "pending");
+
+        // Re-claim (attempt 2): post-dispatch Uncertain keeps claim fenced in 'purging'.
+        let NativeConversationPurgeClaim::Claimed(claimed2) = store
+            .claim_native_conversation_purge(
+                &op_id,
+                i64::MAX - PURGE_CLAIM_LEASE_MS - 10,
+                PURGE_CLAIM_LEASE_MS,
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected Claimed");
+        };
+        assert_eq!(claimed2.attempts, 2);
+        apply_purge_result(
+            &store,
+            &claimed2,
+            false,
+            Err(NativePurgeRpcError::Uncertain(
+                "purge task join error".into(),
+            )),
+            now,
+        )
+        .await;
         let row = store
             .list_due_native_conversation_purges(i64::MAX, 10)
             .await
             .unwrap();
         assert_eq!(row[0].state, "purging");
 
-        // Refused also keeps claim fenced in 'purging'.
-        let req = NativeConversationPurgeRequest {
+        // R3-F9: Recovered claim hitting NotDispatched stays fenced in 'purging'.
+        apply_purge_result(
+            &store,
+            &claimed2,
+            true,
+            Err(NativePurgeRpcError::NotDispatched(
+                "Machine is not connected".into(),
+            )),
+            now,
+        )
+        .await;
+        let row = store
+            .list_due_native_conversation_purges(i64::MAX, 10)
+            .await
+            .unwrap();
+        assert_eq!(row[0].state, "purging");
+
+        // R3-F1: Stale attempt 1 Busy cannot release attempt 2's active 'purging' fence.
+        let req_stale = NativeConversationPurgeRequest {
             operation_id: op_id.clone(),
             provider_id: "antigravity".into(),
             account_id: acct.clone().try_into().unwrap(),
             source_session_id: meta.id.clone(),
             native_conversation_id: conv.clone(),
+            attempt: 1,
         };
         apply_purge_result(
             &store,
             &claimed,
+            true,
             Ok(NativeConversationPurgeObservation {
-                request: req.clone(),
+                request: req_stale,
+                outcome: NativeConversationPurgeOutcome::Busy,
+                detail: Some("stale busy".into()),
+            }),
+            now,
+        )
+        .await;
+        let row = store
+            .list_due_native_conversation_purges(i64::MAX, 10)
+            .await
+            .unwrap();
+        assert_eq!(row[0].state, "purging");
+        assert_eq!(row[0].attempts, 2);
+
+        // Refused also keeps claim fenced in 'purging'.
+        let req2 = NativeConversationPurgeRequest {
+            operation_id: op_id.clone(),
+            provider_id: "antigravity".into(),
+            account_id: acct.clone().try_into().unwrap(),
+            source_session_id: meta.id.clone(),
+            native_conversation_id: conv.clone(),
+            attempt: 2,
+        };
+        apply_purge_result(
+            &store,
+            &claimed2,
+            true,
+            Ok(NativeConversationPurgeObservation {
+                request: req2.clone(),
                 outcome: NativeConversationPurgeOutcome::Refused,
                 detail: Some("symlink".into()),
             }),
@@ -351,12 +494,13 @@ mod tests {
             .unwrap();
         assert_eq!(row[0].state, "purging");
 
-        // Busy (Machine verified op never started unlinking) releases back to 'pending'.
+        // Matching-attempt Busy (Machine fenced earlier attempts & proved op never started) releases to 'pending'.
         apply_purge_result(
             &store,
-            &claimed,
+            &claimed2,
+            true,
             Ok(NativeConversationPurgeObservation {
-                request: req.clone(),
+                request: req2,
                 outcome: NativeConversationPurgeOutcome::Busy,
                 detail: Some("busy".into()),
             }),
@@ -369,8 +513,8 @@ mod tests {
             .unwrap();
         assert_eq!(row[0].state, "pending");
 
-        // Re-claim and settle Purged -> completed (no longer due).
-        let claim2 = store
+        // Re-claim (attempt 3) and settle Purged -> completed (no longer due).
+        let claim3 = store
             .claim_native_conversation_purge(
                 &op_id,
                 i64::MAX - PURGE_CLAIM_LEASE_MS - 1,
@@ -378,14 +522,24 @@ mod tests {
             )
             .await
             .unwrap();
-        let NativeConversationPurgeClaim::Claimed(claimed2) = claim2 else {
+        let NativeConversationPurgeClaim::Claimed(claimed3) = claim3 else {
             panic!("expected Claimed");
+        };
+        assert_eq!(claimed3.attempts, 3);
+        let req3 = NativeConversationPurgeRequest {
+            operation_id: op_id.clone(),
+            provider_id: "antigravity".into(),
+            account_id: acct.clone().try_into().unwrap(),
+            source_session_id: meta.id.clone(),
+            native_conversation_id: conv.clone(),
+            attempt: 3,
         };
         apply_purge_result(
             &store,
-            &claimed2,
+            &claimed3,
+            false,
             Ok(NativeConversationPurgeObservation {
-                request: req,
+                request: req3,
                 outcome: NativeConversationPurgeOutcome::Purged,
                 detail: None,
             }),

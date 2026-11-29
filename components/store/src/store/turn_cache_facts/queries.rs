@@ -21,9 +21,15 @@ use crate::store::{PostgresStorage, SqliteStorage, StorageBackend, Store};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ProjectionMode {
-    /// Live `TurnEnd` inside `upsert_event_batch`: captures live session
-    /// version/generation/model and updates on batch retry.
+    /// Newly inserted live `TurnEnd` inside `upsert_event_batch`: captures live
+    /// session version/generation/thread/model on insert and preserves existing
+    /// turn-time attribution on conflict.
     Live,
+    /// Replay of an already-persisted `TurnEnd` inside `upsert_event_batch`:
+    /// uses historical (unknown) attribution if creating a previously
+    /// unprojected fact, and preserves existing turn-time attribution on
+    /// conflict while refreshing counters.
+    Replay,
     /// Historical backfill or pre-Clear/pre-Purge preservation: inserts only
     /// missing keys (`ON CONFLICT DO NOTHING`) and leaves unverifiable
     /// historical version/generation/model attribution unknown (`""` / `NULL`).
@@ -270,6 +276,78 @@ macro_rules! agg_select_exprs {
             "MAX(occurred_at_ms) AS newest_fact_ms"
         )
     };
+}
+
+/// Insert or update one canonical event row inside an event-batch transaction,
+/// returning `true` iff this row is a newly inserted `Event::TurnEnd` (as
+/// opposed to a replay of an already-persisted `(session_id, seq)`).
+pub(in crate::store) async fn upsert_event_row_pg(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    env: &Envelope,
+    seq: i64,
+    payload: &serde_json::Value,
+) -> Result<bool> {
+    if matches!(env.event, Event::TurnEnd { .. }) {
+        let inserted = sqlx::query(
+            "INSERT INTO events(session_id, seq, payload) VALUES ($1, $2, $3) \
+             ON CONFLICT(session_id, seq) DO NOTHING",
+        )
+        .bind(&env.session_id)
+        .bind(seq)
+        .bind(payload)
+        .execute(&mut **tx)
+        .await
+        .with_context(|| format!("INSERT TurnEnd event {}/{}", env.session_id, env.seq))?;
+        if inserted.rows_affected() == 1 {
+            return Ok(true);
+        }
+    }
+    sqlx::query(
+        "INSERT INTO events(session_id, seq, payload) VALUES ($1, $2, $3) \
+         ON CONFLICT(session_id, seq) DO UPDATE SET payload = EXCLUDED.payload",
+    )
+    .bind(&env.session_id)
+    .bind(seq)
+    .bind(payload)
+    .execute(&mut **tx)
+    .await
+    .with_context(|| format!("UPSERT event {}/{}", env.session_id, env.seq))?;
+    Ok(false)
+}
+
+/// SQLite counterpart of [`upsert_event_row_pg`].
+pub(in crate::store) async fn upsert_event_row_sqlite(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    env: &Envelope,
+    seq: i64,
+    payload: &serde_json::Value,
+) -> Result<bool> {
+    if matches!(env.event, Event::TurnEnd { .. }) {
+        let inserted = sqlx::query(
+            "INSERT INTO events(session_id, seq, payload) VALUES (?1, ?2, ?3) \
+             ON CONFLICT(session_id, seq) DO NOTHING",
+        )
+        .bind(&env.session_id)
+        .bind(seq)
+        .bind(payload)
+        .execute(&mut **tx)
+        .await
+        .with_context(|| format!("INSERT SQLite TurnEnd {}/{}", env.session_id, env.seq))?;
+        if inserted.rows_affected() == 1 {
+            return Ok(true);
+        }
+    }
+    sqlx::query(
+        "INSERT INTO events(session_id, seq, payload) VALUES (?1, ?2, ?3) \
+         ON CONFLICT(session_id, seq) DO UPDATE SET payload = excluded.payload",
+    )
+    .bind(&env.session_id)
+    .bind(seq)
+    .bind(payload)
+    .execute(&mut **tx)
+    .await
+    .with_context(|| format!("UPSERT SQLite event {}/{}", env.session_id, env.seq))?;
+    Ok(false)
 }
 
 macro_rules! impl_turn_cache_backend {
@@ -586,9 +664,9 @@ macro_rules! impl_turn_cache_backend {
                     session.agent_session_id.as_deref(),
                     session.model.as_deref(),
                 ),
-                // Backfill cannot prove what generation, native thread, or model
-                // ran on a past turn after reloads/switches; leave unknown.
-                ProjectionMode::BackfillMissing => ("", "", None, None),
+                // Replays and backfill cannot prove what generation, native
+                // thread, or model ran on a historical turn; leave unknown.
+                ProjectionMode::Replay | ProjectionMode::BackfillMissing => ("", "", None, None),
             };
             let resume_cause = classify_resume_cause(&ResumeCauseInput {
                 has_prior_turn: prev_turn_end_ms.is_some(),
@@ -617,7 +695,7 @@ macro_rules! impl_turn_cache_backend {
             .map(|cause| cause.as_str());
 
             let upsert_sql = match mode {
-                ProjectionMode::Live => {
+                ProjectionMode::Live | ProjectionMode::Replay => {
                     "INSERT INTO turn_cache_facts ( \
                         session_id, session_created_at_ms, turn_end_seq, occurred_at_ms, \
                         owner_user_id, provider, provider_account_id, provider_version, \
@@ -701,6 +779,7 @@ macro_rules! impl_turn_cache_backend {
         pub(in crate::store) async fn $project_fn(
             tx: &mut sqlx::Transaction<'_, $db>,
             events: &[Envelope],
+            newly_inserted_turn_ends: &std::collections::HashSet<(String, u64)>,
             now_ms: i64,
         ) -> Result<()> {
             let mut turn_ends: Vec<&Envelope> = events
@@ -725,6 +804,13 @@ macro_rules! impl_turn_cache_backend {
                     .fetch_optional(&mut **tx)
                     .await?
                     .unwrap_or(now_ms);
+                let mode = if newly_inserted_turn_ends
+                    .contains(&(envelope.session_id.clone(), envelope.seq))
+                {
+                    ProjectionMode::Live
+                } else {
+                    ProjectionMode::Replay
+                };
                 $project_one_fn(
                     tx,
                     &envelope.session_id,
@@ -732,7 +818,7 @@ macro_rules! impl_turn_cache_backend {
                     occurred_at_ms,
                     stop_reason,
                     usage.as_ref(),
-                    ProjectionMode::Live,
+                    mode,
                 )
                 .await?;
             }

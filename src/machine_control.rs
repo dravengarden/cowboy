@@ -35,6 +35,7 @@ pub use native_mcp::{
     NativeMcpLaunchPlan, NativeMcpLaunchPreparation, NativeMcpPreparation,
     NativeMcpSessionPreparation,
 };
+pub use native_purge::NativePurgeRpcError;
 pub use native_reset::NativeResetFailure;
 #[cfg(test)]
 mod projects_tests;

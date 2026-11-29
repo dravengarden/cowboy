@@ -284,6 +284,11 @@ pub struct NativeConversationPurgeRequest {
     pub account_id: ProviderAccountId,
     pub source_session_id: String,
     pub native_conversation_id: String,
+    /// Strictly monotonic Controller claim attempt (>= 1) for `operation_id`.
+    /// Machines fence out any queued or delayed dispatch with an older attempt
+    /// before unlinking or reporting `Busy`.
+    #[serde(default)]
+    pub attempt: u64,
 }
 
 /// Closed Machine outcome for [`NativeConversationPurgeRequest`].

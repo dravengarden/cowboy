@@ -34,6 +34,9 @@ pub(super) type AccountFenceGates = std::sync::Arc<
 pub(super) type ActiveNativePurges =
     std::sync::Arc<parking_lot::Mutex<BTreeMap<ProviderAccountId, usize>>>;
 
+pub(super) type NativePurgeFences =
+    std::sync::Arc<parking_lot::Mutex<std::collections::HashMap<String, u64>>>;
+
 /// RAII guard marking a native conversation purge active for `account_id`.
 /// While held, worker admission, adoption, reconnect, launch reservation,
 /// native auth, and native usage probes refuse to start on this account.
@@ -314,6 +317,37 @@ impl MachinePluginStore {
             }
         };
         gate.lock_owned().await
+    }
+
+    /// Record a strictly monotonic Controller claim attempt for `operation_id`
+    /// synchronously upon command arrival, fencing out any earlier queued or
+    /// delayed dispatch for the same operation. Returns `false` if `attempt`
+    /// is 0 or already superseded.
+    pub fn fence_native_purge_attempt(&self, operation_id: &str, attempt: u64) -> bool {
+        if attempt == 0 {
+            return false;
+        }
+        let mut fences = self.native_purge_fences.lock();
+        if fences
+            .get(operation_id)
+            .is_some_and(|&current| current >= attempt)
+        {
+            return false;
+        }
+        fences.insert(operation_id.to_owned(), attempt);
+        true
+    }
+
+    /// Returns `true` iff `attempt` is non-zero and has not been superseded by
+    /// a newer Controller dispatch for `operation_id` on this Machine.
+    pub fn is_current_native_purge_attempt(&self, operation_id: &str, attempt: u64) -> bool {
+        if attempt == 0 {
+            return false;
+        }
+        let fences = self.native_purge_fences.lock();
+        fences
+            .get(operation_id)
+            .is_none_or(|&current| current <= attempt)
     }
 
     /// Activate the per-account native purge guard under `auth_candidates` so

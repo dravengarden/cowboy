@@ -5028,23 +5028,19 @@ impl SqliteStorage {
             &batch_children,
         )
         .await?;
+        let mut newly_inserted_turn_ends = std::collections::HashSet::new();
         for (envelope, sequence, mut payload) in prepared {
             self.artifacts.externalize_images(&mut payload)?;
-            sqlx::query(
-                "INSERT INTO events(session_id, seq, payload) VALUES (?1, ?2, ?3) \
-                 ON CONFLICT(session_id, seq) DO UPDATE SET payload = excluded.payload",
+            if super::turn_cache_facts::upsert_event_row_sqlite(
+                &mut transaction,
+                envelope,
+                sequence,
+                &payload,
             )
-            .bind(&envelope.session_id)
-            .bind(sequence)
-            .bind(&payload)
-            .execute(&mut *transaction)
-            .await
-            .with_context(|| {
-                format!(
-                    "UPSERT SQLite event {}/{}",
-                    envelope.session_id, envelope.seq
-                )
-            })?;
+            .await?
+            {
+                newly_inserted_turn_ends.insert((envelope.session_id.clone(), envelope.seq));
+            }
         }
         let timestamp = now_ms();
         for (session_id, next_seq) in highwaters {
@@ -5094,7 +5090,13 @@ impl SqliteStorage {
                 .context("INSERT SQLite notification intent")?;
         }
         super::managed_calls::project_events_sqlite(&mut transaction, events, now_ms()).await?;
-        super::turn_cache_facts::project_events_sqlite(&mut transaction, events, timestamp).await?;
+        super::turn_cache_facts::project_events_sqlite(
+            &mut transaction,
+            events,
+            &newly_inserted_turn_ends,
+            timestamp,
+        )
+        .await?;
         transaction
             .commit()
             .await

@@ -73,9 +73,51 @@ impl std::error::Error for NativeConversationPurgeConflictError {}
 /// Returns `true` when `error` is a typed [`NativeConversationPurgeConflictError`].
 #[must_use]
 pub fn is_native_conversation_purge_conflict(error: &anyhow::Error) -> bool {
-    error
-        .chain()
-        .any(<dyn std::error::Error + 'static>::is::<NativeConversationPurgeConflictError>)
+    native_conversation_purge_conflict_id(error).is_some()
+}
+
+/// Returns the conflicting `native_conversation_id` when `error` carries a
+/// typed [`NativeConversationPurgeConflictError`].
+#[must_use]
+pub fn native_conversation_purge_conflict_id(error: &anyhow::Error) -> Option<&str> {
+    error.chain().find_map(|cause| {
+        cause
+            .downcast_ref::<NativeConversationPurgeConflictError>()
+            .map(|conflict| conflict.native_conversation_id.as_str())
+    })
+}
+
+/// Extract the canonical subagent conversation UUID from a transcript envelope
+/// using the exact persisted `strip_nul`-normalized payload representation
+/// checked by `upsert_event_batch`.
+#[must_use]
+pub fn envelope_subagent_child_uuid(env: &crate::model::Envelope) -> Option<String> {
+    let mut payload = crate::persistence::persisted_event_payload(env).ok()?;
+    crate::store::strip_nul(&mut payload);
+    let update = payload.get("update")?;
+    if update
+        .get("sessionUpdate")
+        .and_then(serde_json::Value::as_str)
+        != Some(crate::transcript_anchors::SUBAGENT_UPDATE)
+    {
+        return None;
+    }
+    update
+        .get("sessionId")
+        .and_then(serde_json::Value::as_str)
+        .and_then(canonical_uuid)
+}
+
+/// Extract the canonical subagent conversation UUID from a transcript anchor
+/// write when its key targets a subagent anchor.
+#[must_use]
+pub fn anchor_subagent_child_uuid(
+    anchor: &crate::transcript_anchors::AnchorWrite,
+) -> Option<String> {
+    anchor
+        .key
+        .strip_prefix(crate::transcript_anchors::SUBAGENT_PREFIX)
+        .and_then(canonical_uuid)
 }
 
 /// Durable outbox entry awaiting or recording Machine-side native cleanup.
@@ -402,20 +444,21 @@ impl Store {
         }
     }
 
-    /// Transition an outbox entry to terminal `'completed'` after the Machine
-    /// confirms `Purged`.
+    /// Compare-and-set transition of a claimed `'purging'` entry to terminal
+    /// `'completed'` after the Machine confirms `Purged` for `expected_attempts`.
     pub async fn settle_native_conversation_purge(
         &self,
         operation_id: &str,
+        expected_attempts: i32,
         state: &str,
         detail: Option<&str>,
         now_ms: i64,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         anyhow::ensure!(
             state == "completed",
             "only 'completed' is a terminal native_conversation_purges state, got {state:?}"
         );
-        queries::settle_completed(self, operation_id, detail, now_ms).await
+        queries::settle_completed(self, operation_id, expected_attempts, detail, now_ms).await
     }
 
     /// Move a non-claimed (`pending`/`deferred`) entry to non-terminal
@@ -428,53 +471,72 @@ impl Store {
         detail: Option<&str>,
         now_ms: i64,
     ) -> Result<()> {
+        queries::defer_entry(self, operation_id, None, next_attempt_at_ms, detail, now_ms).await?;
+        Ok(())
+    }
+
+    /// Compare-and-set release of a freshly claimed `'purging'` entry back to
+    /// `'deferred'` ONLY when nothing was dispatched to the Machine and the
+    /// claim attempt still matches `expected_attempts`.
+    pub async fn release_undispatched_claim_to_deferred(
+        &self,
+        operation_id: &str,
+        expected_attempts: i32,
+        next_attempt_at_ms: i64,
+        detail: Option<&str>,
+        now_ms: i64,
+    ) -> Result<bool> {
         queries::defer_entry(
             self,
             operation_id,
+            Some(expected_attempts),
             next_attempt_at_ms,
             detail,
             now_ms,
-            false,
         )
         .await
     }
 
-    /// Release a freshly claimed `'purging'` entry back to `'deferred'` ONLY
-    /// when nothing was dispatched to the Machine.
-    pub async fn release_undispatched_claim_to_deferred(
-        &self,
-        operation_id: &str,
-        next_attempt_at_ms: i64,
-        detail: Option<&str>,
-        now_ms: i64,
-    ) -> Result<()> {
-        queries::defer_entry(self, operation_id, next_attempt_at_ms, detail, now_ms, true).await
-    }
-
-    /// Release a `'purging'` claim back to `'pending'` with backoff after the
-    /// Machine explicitly reported `Busy` (proving nothing was unlinked).
+    /// Compare-and-set release of a `'purging'` claim back to `'pending'` with
+    /// backoff ONLY when the claim attempt still matches `expected_attempts`.
     pub async fn release_purge_claim_to_pending(
         &self,
         operation_id: &str,
+        expected_attempts: i32,
         next_attempt_at_ms: i64,
         detail: Option<&str>,
         now_ms: i64,
-    ) -> Result<()> {
-        queries::release_claim_to_pending(self, operation_id, next_attempt_at_ms, detail, now_ms)
-            .await
+    ) -> Result<bool> {
+        queries::release_claim_to_pending(
+            self,
+            operation_id,
+            expected_attempts,
+            next_attempt_at_ms,
+            detail,
+            now_ms,
+        )
+        .await
     }
 
-    /// Keep a `'purging'` claim active while scheduling a retry after an
-    /// unconfirmed transport failure, offline Machine, or `Refused` response.
+    /// Compare-and-set backoff update keeping a `'purging'` claim active while
+    /// scheduling a retry for the matching `expected_attempts` claim.
     pub async fn keep_purge_claim_with_backoff(
         &self,
         operation_id: &str,
+        expected_attempts: i32,
         next_attempt_at_ms: i64,
         detail: Option<&str>,
         now_ms: i64,
-    ) -> Result<()> {
-        queries::keep_claim_with_backoff(self, operation_id, next_attempt_at_ms, detail, now_ms)
-            .await
+    ) -> Result<bool> {
+        queries::keep_claim_with_backoff(
+            self,
+            operation_id,
+            expected_attempts,
+            next_attempt_at_ms,
+            detail,
+            now_ms,
+        )
+        .await
     }
 
     /// Keep a `pending` outbox row retryable with backoff on transient check error.

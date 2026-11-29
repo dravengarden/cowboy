@@ -473,3 +473,124 @@ test("F15: /post-edit refuses to pair a write admitted in turn A with turn B's n
     "old turn A write must never trigger diagnostics under turn B's nonce",
   );
 });
+
+test("R3-F4: owned subagent tool skips nonce I/O and registers owner synchronously for /agent-stop", async (t) => {
+  const registeredOwners = new Map();
+  let cancelledOwners = [];
+  let nonceReads = 0;
+  let releaseTool;
+  const tools = {
+    state: { binding: "binding-r3f4" },
+    nativeCall(_tool, _input, call) {
+      registeredOwners.set(call.id, call.owner ?? null);
+      return new Promise((resolve) => {
+        releaseTool = () => resolve({ ok: true });
+      });
+    },
+    async cancelOwner(agentId) {
+      cancelledOwners.push(agentId);
+      const matching = [...registeredOwners.entries()]
+        .filter(([, owner]) => owner === agentId)
+        .map(([id]) => id);
+      if (matching.length > 0 && releaseTool) releaseTool();
+      return matching;
+    },
+    async cancelCall() {
+      return [];
+    },
+  };
+  const bridge = await startModBridge(tools, {
+    waitMs: 50,
+    // Slow/never-resolving nonce reader must NOT delay owned subagent registration.
+    readTurnNonce: () => {
+      nonceReads += 1;
+      return new Promise(() => {});
+    },
+  });
+  t.after(() => bridge.close());
+
+  const toolPending = await post(bridge, "/tool", {
+    id: "sub-call-1",
+    tool: "Bash",
+    owner: "agent-sub-42",
+    input: { command: "sleep 10" },
+  });
+  assert.equal(toolPending.status, 202);
+  assert.equal(nonceReads, 0, "owned subagent tool must not wait on readTurnNonce");
+  assert.equal(
+    registeredOwners.get("sub-call-1"),
+    "agent-sub-42",
+    "owned subagent call must register owner synchronously before /tool returns",
+  );
+
+  const stopRes = await post(bridge, "/agent-stop", { agentId: "agent-sub-42" });
+  assert.equal(stopRes.status, 200);
+  assert.deepEqual(cancelledOwners, ["agent-sub-42"]);
+});
+
+test("R3-F11: /post-edit suppresses note when a superseding edit commits during the second nonce read", async (t) => {
+  const writes = new Map();
+  const byCallId = new Map();
+  let rev = 0;
+  const recordWrite = (relPath, sha, { callId, owner = null } = {}) => {
+    const rec = {
+      absPath: `/repo/${relPath}`,
+      relPath,
+      expectedLfSha256: sha,
+      rev: ++rev,
+      owner,
+      callId,
+      turnNonce: "nonce-same",
+    };
+    writes.set(relPath, rec);
+    if (callId) byCallId.set(callId, rec);
+  };
+  const tools = {
+    state: { binding: "binding-r3f11" },
+    lastWriteFor: (relPath) => writes.get(relPath) ?? null,
+    writeForCallId: (callId) => byCallId.get(callId) ?? null,
+  };
+  const diagnostics = {
+    async postEdit() {
+      return {
+        state: "projected",
+        matchesExpected: true,
+        payload: {
+          deliver: true,
+          files: [
+            {
+              path: "src/race.rs",
+              state: "document_current",
+              comparison: { state: "complete", introduced: 1, resolved: 0, escalated: 0 },
+              diagnostics: [{ severity: "error", line: 1, column: 1, message: "stale err" }],
+            },
+          ],
+          truncated: false,
+        },
+      };
+    },
+  };
+  let nonceReadCount = 0;
+  const bridge = await startModBridge(tools, {
+    diagnostics,
+    async readTurnNonce() {
+      nonceReadCount += 1;
+      if (nonceReadCount === 2) {
+        // Superseding write commits DURING the post-diagnostics nonce read
+        // while the turn nonce itself stays unchanged!
+        recordWrite("src/race.rs", "2".repeat(64), { callId: "root-edit-2" });
+      }
+      return { supported: true, turnNonce: "nonce-same" };
+    },
+  });
+  t.after(() => bridge.close());
+
+  recordWrite("src/race.rs", "1".repeat(64), { callId: "root-edit-1" });
+  const res = await post(bridge, "/post-edit", { path: "src/race.rs", callId: "root-edit-1" });
+  assert.equal(res.status, 200);
+  assert.deepEqual(
+    res.body,
+    { handled: true, note: null },
+    "R3-F11: note for superseded edit must be suppressed even when turnNonce is unchanged",
+  );
+});

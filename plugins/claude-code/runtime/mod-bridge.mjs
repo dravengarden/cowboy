@@ -350,14 +350,18 @@ export async function startModBridge(
           turnNonce: origin.turnNonce,
           timeoutMs: 4000,
         });
+        // R3-F11: Await the post-diagnostics nonce read FIRST, then verify
+        // bridge liveness and the latest write revision synchronously so a
+        // superseding root or subagent write committing during the nonce read
+        // can never let a stale diagnostic note through.
+        const currentAfter = normalizeTurnNonce(
+          await Promise.resolve(readTurnNonce?.()).catch(() => null),
+        );
         if (!active) {
           answer(200, { handled: true, note: null });
           return;
         }
         const latest = tools.lastWriteFor?.(call.path) ?? null;
-        const currentAfter = normalizeTurnNonce(
-          await Promise.resolve(readTurnNonce?.()).catch(() => null),
-        );
         if (
           !currentAfter.supported ||
           currentAfter.turnNonce !== origin.turnNonce ||
@@ -439,6 +443,11 @@ export async function startModBridge(
         if (typeof call.agentId !== "string" || !AGENT_ID.test(call.agentId)) {
           answer(400, { deny: "Invalid execution call" });
           return;
+        }
+        for (const operation of admitted.values()) {
+          if (operation.owner === call.agentId && !operation.result) {
+            operation.cancelled = true;
+          }
         }
         tools.cancelOwner(call.agentId).catch(() => {});
         answer(200, { cancelled: true });
@@ -589,6 +598,7 @@ export async function startModBridge(
             tools.cancelDiscarded(call.id).catch(() => {});
           }
         } else if (!operation.result) {
+          operation.cancelled = true;
           tools.cancelCall(call.id).catch(() => {});
         } else {
           // Settled, but native abandoned it before delivery.
@@ -619,7 +629,7 @@ export async function startModBridge(
           });
           return;
         }
-        const operation = { bytes: 0 };
+        const operation = { bytes: 0, owner: call.owner ?? null, cancelled: false };
         outstanding++;
         admitted.set(call.id, operation);
         const owned = {
@@ -627,56 +637,70 @@ export async function startModBridge(
           ...(call.owner === undefined ? {} : { owner: call.owner }),
           ...(call.shell === undefined ? {} : { shell: call.shell }),
         };
-        // F15: Capture the active attempt nonce at tool admission (never at
-        // later `/post-edit` drain time) so an old write from turn A can never
-        // pair with turn B's nonce even if it remains the latest file revision.
-        const admissionTurnNonce =
-          request.url === "/hook"
-            ? null
-            : Promise.resolve()
-                .then(() => readTurnNonce?.())
-                .catch(() => null);
+        // R3-F4: Owned (subagent) tool calls are ineligible for root post-edit
+        // diagnostics and MUST register their call owner synchronously before
+        // any async I/O so `/agent-stop` (`cancelOwner`) can never miss them.
+        // Root calls capture the active attempt nonce at admission (F15) and
+        // abort before starting if `/cancel` arrives during the nonce read.
+        let dispatchPromise;
+        if (request.url === "/hook") {
+          dispatchPromise = Promise.resolve().then(() =>
+            Promise.all([
+              transcriptCopy(call.transcriptPath, transcriptRoot),
+              transcriptCopy(call.agentTranscriptPath, transcriptRoot),
+            ])
+              .then(([transcript, agentTranscript]) =>
+                tools.runHook({
+                  transcript: transcript && {
+                    bytes: transcript,
+                    key: transcriptKey(call.transcriptPath),
+                  },
+                  agentTranscript: agentTranscript && {
+                    bytes: agentTranscript,
+                    key: transcriptKey(call.agentTranscriptPath),
+                  },
+                  argv: call.argv,
+                  command: call.command,
+                  // The launcher's live mode, not one recorded at the last prompt.
+                  input: JSON.stringify({
+                    ...call.input,
+                    ...(permissions?.mode ? { permission_mode: permissions.mode } : {}),
+                  }),
+                  timeoutMs: call.timeout * 1000,
+                  call: owned,
+                }),
+              )
+              .then((hook) => ({ hook })),
+          );
+        } else if (call.owner !== undefined) {
+          try {
+            dispatchPromise = Promise.resolve(tools.nativeCall(call.tool, call.input, owned));
+          } catch (error) {
+            dispatchPromise = Promise.reject(error);
+          }
+        } else {
+          dispatchPromise = Promise.resolve()
+            .then(() => readTurnNonce?.())
+            .catch(() => null)
+            .then((rawTurnState) => {
+              if (operation.cancelled) {
+                return {
+                  code: "call_cancelled",
+                  deny: "Tool call was cancelled before the target received it",
+                };
+              }
+              const turnState = normalizeTurnNonce(rawTurnState);
+              return tools.nativeCall(call.tool, call.input, {
+                ...owned,
+                ...(turnState.supported && turnState.turnNonce
+                  ? { turnNonce: turnState.turnNonce }
+                  : {}),
+              });
+            });
+        }
         // A target hook command shares admission, observation and
         // cancellation with tools; the session's mode completes its input.
-        operation.ready = Promise.resolve()
-          .then(() =>
-            request.url === "/hook"
-              ? Promise.all([
-                  transcriptCopy(call.transcriptPath, transcriptRoot),
-                  transcriptCopy(call.agentTranscriptPath, transcriptRoot),
-                ])
-                  .then(([transcript, agentTranscript]) =>
-                    tools.runHook({
-                      transcript: transcript && {
-                        bytes: transcript,
-                        key: transcriptKey(call.transcriptPath),
-                      },
-                      agentTranscript: agentTranscript && {
-                        bytes: agentTranscript,
-                        key: transcriptKey(call.agentTranscriptPath),
-                      },
-                      argv: call.argv,
-                      command: call.command,
-                      // The launcher's live mode, not one recorded at the last prompt.
-                      input: JSON.stringify({
-                        ...call.input,
-                        ...(permissions?.mode ? { permission_mode: permissions.mode } : {}),
-                      }),
-                      timeoutMs: call.timeout * 1000,
-                      call: owned,
-                    }),
-                  )
-                  .then((hook) => ({ hook }))
-              : admissionTurnNonce.then((rawTurnState) => {
-                  const turnState = normalizeTurnNonce(rawTurnState);
-                  return tools.nativeCall(call.tool, call.input, {
-                    ...owned,
-                    ...(turnState.supported && turnState.turnNonce
-                      ? { turnNonce: turnState.turnNonce }
-                      : {}),
-                  });
-                }),
-          )
+        operation.ready = dispatchPromise
           .catch((error) => ({
             code: executionFailureCode(error),
             deny: "Execution result unavailable; inspect state before repeating a mutation",

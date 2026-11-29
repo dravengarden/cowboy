@@ -2227,6 +2227,9 @@ impl Broker {
     async fn reset_session(self: &Arc<Self>, mut session: StartSession, command_id: String) {
         let session_id = session.session_id.clone();
         session.adopt_only = false;
+        let _account_gate = self
+            .lock_optional_account_fence(&session.provider_account_id)
+            .await;
         let cleanup_gate = self.session_lifecycle_gate(&session_id);
         let _cleanup_guard = match self
             .wait_for_crashed_drain_before_reset(
@@ -2585,16 +2588,9 @@ impl Broker {
         // Serialize durable stop-marker release and broker declaration against
         // account-scoped purge/fence operations, always taking the account gate
         // before the per-session lifecycle lock.
-        let _account_gate = if !session.provider_account_id.is_default() {
-            Some(
-                self.args
-                    .provider_store
-                    .lock_account_fence_gate(&session.provider_account_id)
-                    .await,
-            )
-        } else {
-            None
-        };
+        let _account_gate = self
+            .lock_optional_account_fence(&session.provider_account_id)
+            .await;
         let id = &session.session_id;
         let gate = self.session_lifecycle_gate(id);
         let _guard = gate.lock().await;

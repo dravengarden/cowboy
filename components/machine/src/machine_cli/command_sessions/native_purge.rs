@@ -19,6 +19,20 @@ pub(super) fn spawn(
     request_id: String,
     purge: NativeConversationPurgeRequest,
 ) {
+    // R3-F1: Advance the per-operation monotonic attempt fence synchronously
+    // on the command reader before spawning so an earlier queued dispatch can
+    // never outrace a newer attempt into unlinking or reporting `Busy`.
+    if !providers.fence_native_purge_attempt(&purge.operation_id, purge.attempt) {
+        let _ = events.send(MachineEvent::NativeConversationPurged {
+            request_id,
+            observation: None,
+            detail: Some(format!(
+                "purge attempt {} is invalid or superseded for {}",
+                purge.attempt, purge.operation_id
+            )),
+        });
+        return;
+    }
     tokio::spawn(run(providers, durable_state, events, request_id, purge));
 }
 
@@ -40,6 +54,28 @@ async fn run(
     });
 }
 
+fn validate_purge_request(purge: &NativeConversationPurgeRequest) -> Option<String> {
+    if purge.operation_id.trim().is_empty() || purge.source_session_id.trim().is_empty() {
+        return Some("operation_id and source_session_id are required".into());
+    }
+    if purge.provider_id != "antigravity" {
+        return Some(format!(
+            "native conversation purge unsupported for provider {}",
+            purge.provider_id
+        ));
+    }
+    if purge.account_id.is_default() {
+        return Some("named account required".into());
+    }
+    let Ok(parsed) = uuid::Uuid::parse_str(&purge.native_conversation_id) else {
+        return Some("native_conversation_id must be a canonical UUID".into());
+    };
+    if parsed.hyphenated().to_string() != purge.native_conversation_id {
+        return Some("native_conversation_id must be canonical lowercase hyphenated UUID".into());
+    }
+    None
+}
+
 async fn execute(
     providers: &Arc<MachinePluginStore>,
     durable_state: &crate::machine_broker::DurableStateView,
@@ -59,28 +95,17 @@ async fn execute(
             detail: Some(detail),
         })
     };
-    if purge.operation_id.trim().is_empty() || purge.source_session_id.trim().is_empty() {
-        return refused("operation_id and source_session_id are required".into());
-    }
-    if purge.provider_id != "antigravity" {
-        return refused(format!(
-            "native conversation purge unsupported for provider {}",
-            purge.provider_id
-        ));
-    }
-    if purge.account_id.is_default() {
-        return refused("named account required".into());
-    }
-    let Ok(parsed) = uuid::Uuid::parse_str(&purge.native_conversation_id) else {
-        return refused("native_conversation_id must be a canonical UUID".into());
-    };
-    if parsed.hyphenated().to_string() != purge.native_conversation_id {
-        return refused(
-            "native_conversation_id must be canonical lowercase hyphenated UUID".into(),
-        );
+    if let Some(reason) = validate_purge_request(purge) {
+        return refused(reason);
     }
 
     let _account_gate = providers.lock_account_fence_gate(&purge.account_id).await;
+    if !providers.is_current_native_purge_attempt(&purge.operation_id, purge.attempt) {
+        return NativePurgeDispatchResult::Uncertain(format!(
+            "purge attempt {} superseded before execution",
+            purge.attempt
+        ));
+    }
 
     // Reconcile any persisted operation journal BEFORE checking live writers:
     // an already-completed operation replays `Purged` immediately, while an
@@ -153,6 +178,12 @@ async fn execute(
     // Hold the purge guard across final writer revalidation and blocking unlink
     // so no worker launch, adoption, reconnect, or auth/usage probe can race.
     let _purge_guard = providers.acquire_native_purge_guard(&purge.account_id);
+    if !providers.is_current_native_purge_attempt(&purge.operation_id, purge.attempt) {
+        return NativePurgeDispatchResult::Uncertain(format!(
+            "purge attempt {} superseded before purge guard revalidation",
+            purge.attempt
+        ));
+    }
     match durable_state
         .native_conversation_writer_quiesced(
             &purge.provider_id,

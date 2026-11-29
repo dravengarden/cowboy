@@ -2037,6 +2037,7 @@ mod tests {
             account_id: uuid::Uuid::new_v4().to_string().try_into().unwrap(),
             source_session_id: "sess-1".into(),
             native_conversation_id: uuid::Uuid::new_v4().to_string(),
+            attempt: 1,
         };
         let command = MachineCommand::PurgeNativeConversation {
             request_id: "req-purge-1".into(),

@@ -102,11 +102,13 @@ fn read_purge_op_journal(
         return Ok(None);
     };
     let name = op_journal_filename(&purge.operation_id);
-    verify_entry_mount(&ops_fd, name.as_str(), pin)?;
+    // R3-F8: Open with `O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC` so a preexisting
+    // FIFO cannot hang while holding `auth_candidates`, then validate the
+    // actual opened file descriptor (file type, owner, mount pin, size bound).
     let file_fd = match openat(
         &ops_fd,
         name.as_str(),
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
         Mode::empty(),
     ) {
         Ok(fd) => fd,
@@ -126,14 +128,24 @@ fn read_purge_op_journal(
         "native purge op journal is not owned by this user"
     );
     ensure!(
+        meta.st_dev == pin.device(),
+        "native purge op journal crosses filesystem boundary"
+    );
+    pin.verify(&file_fd)?;
+    ensure!(
         meta.st_size >= 0
             && usize::try_from(meta.st_size).unwrap_or(usize::MAX) <= MAX_PURGE_OP_BYTES,
         "native purge op journal exceeds size bound"
     );
-    let mut file = std::fs::File::from(file_fd);
+    let file = std::fs::File::from(file_fd);
     let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)
+    file.take(u64::try_from(MAX_PURGE_OP_BYTES + 1).unwrap_or(u64::MAX))
+        .read_to_end(&mut bytes)
         .context("reading native purge op journal")?;
+    ensure!(
+        bytes.len() <= MAX_PURGE_OP_BYTES,
+        "native purge op journal exceeded size bound while reading"
+    );
     let record: NativePurgeOpJournal =
         serde_json::from_slice(&bytes).context("parsing native purge op journal")?;
     ensure!(
@@ -153,15 +165,17 @@ fn write_purge_op_journal(
     purge: &crate::provider_account::NativeConversationPurgeRequest,
     state: NativePurgeOpState,
 ) -> Result<()> {
-    use rustix::fs::{Mode, OFlags, mkdirat, openat, renameat};
+    use rustix::fs::{AtFlags, Mode, OFlags, mkdirat, openat, renameat, unlinkat};
     let owner_uid = rustix::process::geteuid().as_raw();
     let (base_fd, pin) = open_auth_base_pinned(auth_base, owner_uid)?
         .ok_or_else(|| anyhow::anyhow!("auth base missing while recording native purge journal"))?;
+    // R3-F7: Sync `auth_base` on BOTH mkdir success and EEXIST so an
+    // interrupted mkdir-then-fsync retry never writes `Started` or unlinks
+    // before the journal directory entry itself is durable on disk.
     match mkdirat(&base_fd, PURGE_OPS_DIR, Mode::from_bits_truncate(0o700)) {
-        Ok(()) => {
-            rustix::fs::fsync(&base_fd).context("fsync auth base after creating purge ops dir")?;
+        Ok(()) | Err(rustix::io::Errno::EXIST) => {
+            rustix::fs::fsync(&base_fd).context("fsync auth base for purge ops dir")?;
         }
-        Err(rustix::io::Errno::EXIST) => {}
         Err(error) => {
             return Err(anyhow::Error::new(error)).context("creating native purge ops dir");
         }
@@ -174,7 +188,14 @@ fn write_purge_op_journal(
     )?
     .ok_or_else(|| anyhow::anyhow!("native purge ops dir vanished"))?;
     let name = op_journal_filename(&purge.operation_id);
-    let tmp_name = format!("{name}.tmp.{}", std::process::id());
+    // R3-F8: Create a fresh unique temp file with `O_CREAT | O_EXCL` (never
+    // `O_TRUNC` on a preexisting name) so a preexisting hard link can never be
+    // mutated or truncated outside the journal namespace.
+    let tmp_name = format!(
+        "{name}.tmp.{}.{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    );
     let payload = serde_json::to_vec(&NativePurgeOpJournal {
         schema: PURGE_OP_SCHEMA,
         operation_id: purge.operation_id.clone(),
@@ -187,18 +208,25 @@ fn write_purge_op_journal(
     let tmp_fd = openat(
         &ops_fd,
         tmp_name.as_str(),
-        OFlags::WRONLY | OFlags::CREATE | OFlags::TRUNC | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::from_bits_truncate(0o600),
     )
     .context("creating native purge op journal temp file")?;
-    let mut file = std::fs::File::from(tmp_fd);
-    file.write_all(&payload)
-        .context("writing native purge op journal temp file")?;
-    file.sync_all()
-        .context("syncing native purge op journal temp file")?;
-    drop(file);
-    renameat(&ops_fd, tmp_name.as_str(), &ops_fd, name.as_str())
-        .context("atomically installing native purge op journal")?;
+    let write_res: Result<()> = (|| {
+        let mut file = std::fs::File::from(tmp_fd);
+        file.write_all(&payload)
+            .context("writing native purge op journal temp file")?;
+        file.sync_all()
+            .context("syncing native purge op journal temp file")?;
+        drop(file);
+        renameat(&ops_fd, tmp_name.as_str(), &ops_fd, name.as_str())
+            .context("atomically installing native purge op journal")?;
+        Ok(())
+    })();
+    if let Err(error) = write_res {
+        let _ = unlinkat(&ops_fd, tmp_name.as_str(), AtFlags::empty());
+        return Err(error);
+    }
     rustix::fs::fsync(&ops_fd).context("fsync native purge ops dir")?;
     Ok(())
 }
@@ -219,14 +247,18 @@ impl MachinePluginStore {
     /// as one verified unit, `brain/<uuid>`, and `annotations/<uuid>.pbtxt`) in
     /// this account's persistent `native/home`.
     pub fn purge_antigravity_conversation_confined(&self, native_session_id: &str) -> Result<()> {
-        let _ =
-            self.purge_antigravity_conversation_confined_with_hook(native_session_id, &|| Ok(()))?;
+        let _ = self.purge_antigravity_conversation_confined_with_hook(
+            native_session_id,
+            false,
+            &|| Ok(()),
+        )?;
         Ok(())
     }
 
     fn purge_antigravity_conversation_confined_with_hook(
         &self,
         native_session_id: &str,
+        recovering_started: bool,
         before_first_unlink: &dyn Fn() -> Result<()>,
     ) -> Result<bool> {
         ensure!(
@@ -243,16 +275,18 @@ impl MachinePluginStore {
             &self.auth_base,
             self.account_id.as_str(),
             native_session_id,
+            recovering_started,
             before_first_unlink,
         )
     }
 
     /// Hold the `auth_candidates` launch serialization lock while verifying
-    /// the caller holds the account purge guard, reconciling any durable
-    /// per-operation purge journal, scanning EVERY durable worker exit journal
-    /// (plus auth & direct usage units) for `(account_id, provider_id)`, and
-    /// removing the conversation artifacts through confined traversal without
-    /// creating or chmod'ing directories beforehand.
+    /// the caller holds the account purge guard and current monotonic attempt
+    /// fence, reconciling any durable per-operation purge journal, scanning
+    /// EVERY durable worker exit journal (plus auth & direct usage units) for
+    /// `(account_id, provider_id)`, and removing the conversation artifacts
+    /// through confined traversal without creating or chmod'ing directories
+    /// beforehand.
     pub fn purge_native_conversation_fenced(
         &self,
         purge: &crate::provider_account::NativeConversationPurgeRequest,
@@ -262,6 +296,12 @@ impl MachinePluginStore {
         };
         let _launch_guard = self.auth_candidates.lock();
         self.ensure_native_purge_active(&purge.account_id)?;
+        if !self.is_current_native_purge_attempt(&purge.operation_id, purge.attempt) {
+            return Ok(NativePurgeDispatchResult::Uncertain(format!(
+                "purge attempt {} is invalid or superseded for {}",
+                purge.attempt, purge.operation_id
+            )));
+        }
         let prior_state = read_purge_op_journal(&self.auth_base, purge)?;
         if prior_state == Some(NativePurgeOpState::Completed) {
             return Ok(NativePurgeDispatchResult::Observation(
@@ -274,9 +314,11 @@ impl MachinePluginStore {
         }
         let already_started = prior_state == Some(NativePurgeOpState::Started);
         let defer_or_uncertain = |detail: String| -> Result<NativePurgeDispatchResult> {
-            if already_started {
+            if already_started
+                || !self.is_current_native_purge_attempt(&purge.operation_id, purge.attempt)
+            {
                 Ok(NativePurgeDispatchResult::Uncertain(format!(
-                    "purge operation already started unlinking; {detail}"
+                    "purge operation cannot safely release claim; {detail}"
                 )))
             } else {
                 Ok(NativePurgeDispatchResult::Observation(
@@ -317,10 +359,24 @@ impl MachinePluginStore {
         if let Err(error) = self.ensure_direct_usage_unit_absent_locked(&purge.account_id) {
             return defer_or_uncertain(format!("direct native usage unit unconfirmed: {error:#}"));
         }
-        let unlinked = scoped.purge_antigravity_conversation_confined_with_hook(
+        let superseded = std::cell::Cell::new(false);
+        let unlinked = match scoped.purge_antigravity_conversation_confined_with_hook(
             &purge.native_conversation_id,
-            &|| write_purge_op_journal(&self.auth_base, purge, NativePurgeOpState::Started),
-        )?;
+            already_started,
+            &|| {
+                if !self.is_current_native_purge_attempt(&purge.operation_id, purge.attempt) {
+                    superseded.set(true);
+                    anyhow::bail!("purge attempt {} superseded before unlink", purge.attempt);
+                }
+                write_purge_op_journal(&self.auth_base, purge, NativePurgeOpState::Started)
+            },
+        ) {
+            Ok(unlinked) => unlinked,
+            Err(error) if superseded.get() => {
+                return Ok(NativePurgeDispatchResult::Uncertain(format!("{error:#}")));
+            }
+            Err(error) => return Err(error),
+        };
         if unlinked || already_started {
             write_purge_op_journal(&self.auth_base, purge, NativePurgeOpState::Completed)?;
         }
@@ -624,6 +680,7 @@ fn purge_antigravity_conversation_from_base(
     auth_base: &Path,
     account: &str,
     native_session_id: &str,
+    recovering_started: bool,
     before_first_unlink: &dyn Fn() -> Result<()>,
 ) -> Result<bool> {
     use rustix::fs::{AtFlags, unlinkat};
@@ -676,42 +733,63 @@ fn purge_antigravity_conversation_from_base(
         validate_confined_dir_tree(target_fd, owner_uid, pin, 0)?;
     }
 
-    if !has_sqlite && !has_ann && brain_target_fd.is_none() {
+    let found_artifacts = has_sqlite || has_ann || brain_target_fd.is_some();
+    if !found_artifacts && !recovering_started {
         return Ok(false);
     }
 
     // Phase 2: Persist durable `"started"` operation marker BEFORE the first unlink.
-    before_first_unlink()?;
+    if found_artifacts {
+        before_first_unlink()?;
+    }
 
     // Phase 3: Atomic-order confined removal + directory fsyncs.
-    if let Some(conv_fd) = conv_fd.as_ref()
-        && has_sqlite
-    {
-        purge_sqlite_unit_atomic(conv_fd, native_session_id, owner_uid, pin)?;
-    }
-
-    if let Some(ann_fd) = ann_fd.as_ref()
-        && has_ann
-    {
-        unlink_regular_ignore_enoent(ann_fd, &ann)?;
-        ensure_entry_absent(ann_fd, &ann)?;
-        rustix::fs::fsync(ann_fd).context("fsync annotations dir")?;
-    }
-
-    if let (Some(brain_fd), Some(target_fd)) = (brain_fd.as_ref(), brain_target_fd.as_ref()) {
-        remove_confined_dir_tree(target_fd, owner_uid, pin, 0)?;
-        match unlinkat(brain_fd, native_session_id, AtFlags::REMOVEDIR) {
-            Ok(()) | Err(rustix::io::Errno::NOENT) => {}
-            Err(error) => {
-                return Err(anyhow::Error::new(error))
-                    .with_context(|| format!("removing brain directory {native_session_id}"));
+    // R3-F6: On recovery from an interrupted `Started` purge, verify absence
+    // and sync EVERY existing relevant parent directory (even when its entries
+    // were already unlinked before the interruption) so no entry can reappear
+    // on power loss after recording `Completed`.
+    if let Some(conv_fd) = conv_fd.as_ref() {
+        if has_sqlite {
+            purge_sqlite_unit_atomic(conv_fd, native_session_id, owner_uid, pin)?;
+        } else if recovering_started {
+            for suffix in [".db", ".db-wal", ".db-shm"] {
+                ensure_entry_absent(conv_fd, &format!("{native_session_id}{suffix}"))?;
             }
+            rustix::fs::fsync(conv_fd)
+                .context("fsync conversations dir on native purge recovery")?;
         }
-        ensure_entry_absent(brain_fd, native_session_id)?;
-        rustix::fs::fsync(brain_fd).context("fsync brain dir")?;
     }
 
-    Ok(true)
+    if let Some(ann_fd) = ann_fd.as_ref() {
+        if has_ann {
+            unlink_regular_ignore_enoent(ann_fd, &ann)?;
+            ensure_entry_absent(ann_fd, &ann)?;
+            rustix::fs::fsync(ann_fd).context("fsync annotations dir")?;
+        } else if recovering_started {
+            ensure_entry_absent(ann_fd, &ann)?;
+            rustix::fs::fsync(ann_fd).context("fsync annotations dir on native purge recovery")?;
+        }
+    }
+
+    if let Some(brain_fd) = brain_fd.as_ref() {
+        if let Some(target_fd) = brain_target_fd.as_ref() {
+            remove_confined_dir_tree(target_fd, owner_uid, pin, 0)?;
+            match unlinkat(brain_fd, native_session_id, AtFlags::REMOVEDIR) {
+                Ok(()) | Err(rustix::io::Errno::NOENT) => {}
+                Err(error) => {
+                    return Err(anyhow::Error::new(error))
+                        .with_context(|| format!("removing brain directory {native_session_id}"));
+                }
+            }
+            ensure_entry_absent(brain_fd, native_session_id)?;
+            rustix::fs::fsync(brain_fd).context("fsync brain dir")?;
+        } else if recovering_started {
+            ensure_entry_absent(brain_fd, native_session_id)?;
+            rustix::fs::fsync(brain_fd).context("fsync brain dir on native purge recovery")?;
+        }
+    }
+
+    Ok(found_artifacts)
 }
 
 #[cfg(test)]
@@ -861,6 +939,7 @@ mod tests {
             account_id: account.clone(),
             source_session_id: "sess-deleted".into(),
             native_conversation_id: conv_id,
+            attempt: 1,
         };
         let _guard = store.acquire_native_purge_guard(&account);
         let res = store.purge_native_conversation_fenced(&req).unwrap();
@@ -908,6 +987,7 @@ mod tests {
             account_id: account.clone(),
             source_session_id: "sess-deleted".into(),
             native_conversation_id: conv_id.clone(),
+            attempt: 1,
         };
 
         // Calling fenced purge without holding NativePurgeGuard fails closed.
@@ -981,5 +1061,137 @@ mod tests {
 
         drop(guard);
         assert!(store.ensure_no_native_purge_active(&account).is_ok());
+    }
+
+    #[test]
+    fn purge_journal_rejects_fifo_without_blocking_and_preserves_hardlink_temp_targets() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = MachinePluginStore::new(dir.path(), Platform::Linux, "x86_64".into()).unwrap();
+        let account: ProviderAccountId = uuid::Uuid::new_v4().to_string().try_into().unwrap();
+        let conv_id = uuid::Uuid::new_v4().to_string();
+        let ops_dir = store.auth_base.join(PURGE_OPS_DIR);
+        fs::create_dir_all(&ops_dir).unwrap();
+
+        // R3-F8: A FIFO placed at the op journal path must fail immediately via
+        // O_NONBLOCK without hanging while holding `auth_candidates`.
+        let req_fifo = NativeConversationPurgeRequest {
+            operation_id: "op-fifo".into(),
+            provider_id: "antigravity".into(),
+            account_id: account.clone(),
+            source_session_id: "sess-deleted".into(),
+            native_conversation_id: conv_id.clone(),
+            attempt: 1,
+        };
+        let fifo_path = ops_dir.join(op_journal_filename(&req_fifo.operation_id));
+        let ops_fd = rustix::fs::open(
+            &ops_dir,
+            rustix::fs::OFlags::RDONLY
+                | rustix::fs::OFlags::DIRECTORY
+                | rustix::fs::OFlags::NOFOLLOW
+                | rustix::fs::OFlags::CLOEXEC,
+            rustix::fs::Mode::empty(),
+        )
+        .unwrap();
+        rustix::fs::mknodat(
+            &ops_fd,
+            fifo_path.file_name().unwrap(),
+            rustix::fs::FileType::Fifo,
+            rustix::fs::Mode::from_bits_truncate(0o600),
+            0,
+        )
+        .unwrap();
+        assert!(
+            store.read_native_purge_op_state(&req_fifo).is_err(),
+            "FIFO at purge journal path must fail nonblockingly as non-regular file"
+        );
+
+        // R3-F8: A preexisting hard link at the old predictable `.tmp.<pid>` name
+        // must never be truncated or modified by write_purge_op_journal.
+        let req_link = NativeConversationPurgeRequest {
+            operation_id: "op-hardlink".into(),
+            provider_id: "antigravity".into(),
+            account_id: account.clone(),
+            source_session_id: "sess-deleted".into(),
+            native_conversation_id: conv_id,
+            attempt: 1,
+        };
+        let outside = dir.path().join("victim.txt");
+        fs::write(&outside, b"do-not-truncate").unwrap();
+        let predictable_tmp = ops_dir.join(format!(
+            "{}.tmp.{}",
+            op_journal_filename(&req_link.operation_id),
+            std::process::id()
+        ));
+        fs::hard_link(&outside, &predictable_tmp).unwrap();
+        write_purge_op_journal(&store.auth_base, &req_link, NativePurgeOpState::Started).unwrap();
+        assert_eq!(
+            fs::read(&outside).unwrap(),
+            b"do-not-truncate",
+            "O_EXCL unique temp file must never truncate a preexisting hard link"
+        );
+        assert_eq!(
+            store.read_native_purge_op_state(&req_link).unwrap(),
+            Some(NativePurgeOpState::Started)
+        );
+    }
+
+    #[test]
+    fn monotonic_attempt_fence_blocks_superseded_purge_and_recovery_syncs_absent_parents() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = MachinePluginStore::new(dir.path(), Platform::Linux, "x86_64".into()).unwrap();
+        let account: ProviderAccountId = uuid::Uuid::new_v4().to_string().try_into().unwrap();
+        let conv_id = uuid::Uuid::new_v4().to_string();
+        let scoped = store.for_account(&account).unwrap();
+        let agy_root = scoped
+            .native_profile_root("antigravity")
+            .join("home/.gemini/antigravity-cli");
+        fs::create_dir_all(agy_root.join("conversations")).unwrap();
+        fs::create_dir_all(agy_root.join("annotations")).unwrap();
+        fs::create_dir_all(agy_root.join("brain")).unwrap();
+        let db = agy_root.join("conversations").join(format!("{conv_id}.db"));
+        fs::write(&db, b"sqlite-main").unwrap();
+
+        let req1 = NativeConversationPurgeRequest {
+            operation_id: "op-fenced-1".into(),
+            provider_id: "antigravity".into(),
+            account_id: account.clone(),
+            source_session_id: "sess-deleted".into(),
+            native_conversation_id: conv_id.clone(),
+            attempt: 1,
+        };
+        let req2 = NativeConversationPurgeRequest {
+            attempt: 2,
+            ..req1.clone()
+        };
+
+        // R3-F1: Attempt 1 arrives, then Attempt 2 supersedes it before Attempt 1 runs.
+        assert!(store.fence_native_purge_attempt(&req1.operation_id, req1.attempt));
+        assert!(store.fence_native_purge_attempt(&req2.operation_id, req2.attempt));
+        assert!(!store.fence_native_purge_attempt(&req1.operation_id, req1.attempt));
+        let _guard = store.acquire_native_purge_guard(&account);
+        let superseded = store.purge_native_conversation_fenced(&req1).unwrap();
+        assert!(
+            matches!(superseded, NativePurgeDispatchResult::Uncertain(_)),
+            "superseded attempt 1 must return Uncertain without unlinking: {superseded:?}"
+        );
+        assert!(db.exists(), "superseded attempt 1 must not unlink files");
+
+        // R3-F6: Simulate an interrupted `Started` purge where all target files
+        // were already unlinked before parent fsyncs ran; recovery verifies
+        // absence, syncs existing parents, and records Completed.
+        write_purge_op_journal(&store.auth_base, &req2, NativePurgeOpState::Started).unwrap();
+        fs::remove_file(&db).unwrap();
+        let recovered = store.purge_native_conversation_fenced(&req2).unwrap();
+        assert!(matches!(
+            recovered,
+            NativePurgeDispatchResult::Observation(NativeConversationPurgeObservation {
+                outcome: NativeConversationPurgeOutcome::Purged,
+                ..
+            })
+        ));
+        assert_eq!(
+            store.read_native_purge_op_state(&req2).unwrap(),
+            Some(NativePurgeOpState::Completed)
+        );
     }
 }

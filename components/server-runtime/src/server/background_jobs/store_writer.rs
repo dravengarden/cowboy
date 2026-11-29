@@ -210,13 +210,22 @@ impl PendingSessionMetadata {
             }
         }
         let outcome = match last_error.as_ref() {
-            Some(error) if crate::store::is_terminal_store_write_error(error) => {
-                BatchFlushOutcome::TerminalFailure
+            Some(error) => {
+                if let Some(uuid) =
+                    crate::store::native_conversation_purges::native_conversation_purge_conflict_id(
+                        error,
+                    )
+                {
+                    BatchFlushOutcome::PurgeConflict(uuid.to_owned())
+                } else if crate::store::is_terminal_store_write_error(error) {
+                    BatchFlushOutcome::TerminalFailure
+                } else if crate::store::is_foreign_key_violation_error(error) {
+                    BatchFlushOutcome::ForeignKeyFailure
+                } else {
+                    BatchFlushOutcome::RetryableFailure
+                }
             }
-            Some(error) if crate::store::is_foreign_key_violation_error(error) => {
-                BatchFlushOutcome::ForeignKeyFailure
-            }
-            _ => BatchFlushOutcome::RetryableFailure,
+            None => BatchFlushOutcome::RetryableFailure,
         };
         if let Some(error) = last_error {
             tracing::error!(
@@ -260,12 +269,45 @@ impl PendingSessionMetadata {
         let mut committed = 0usize;
         let mut saw_retryable = false;
         let mut poisoned = Vec::new();
-        for entry in entries {
+        let mut dropped = Vec::new();
+        for mut entry in entries {
             match store
                 .apply_session_metadata_batch(std::slice::from_ref(&entry))
                 .await
             {
                 Ok(()) => committed += 1,
+                Err(error)
+                    if crate::store::native_conversation_purges::is_native_conversation_purge_conflict(&error)
+                        && !entry.agent_session_id.is_unchanged() =>
+                {
+                    tracing::warn!(
+                        %error,
+                        session = %entry.session_id,
+                        "dropping blocked purging agent_session_id update; preserving remaining metadata fields"
+                    );
+                    entry.agent_session_id = crate::store::NullableFieldUpdate::Unchanged;
+                    dropped.push((entry.session_id.clone(), 0));
+                    if entry.is_empty() {
+                        committed += 1;
+                    } else {
+                        match store
+                            .apply_session_metadata_batch(std::slice::from_ref(&entry))
+                            .await
+                        {
+                            Ok(()) => committed += 1,
+                            Err(err)
+                                if crate::store::is_terminal_store_write_error(&err)
+                                    || crate::store::is_foreign_key_violation_error(&err) =>
+                            {
+                                poisoned.push((entry, err));
+                            }
+                            Err(_) => {
+                                saw_retryable = true;
+                                self.restore_entry(entry, &saved_entry_bytes);
+                            }
+                        }
+                    }
+                }
                 Err(error)
                     if crate::store::is_terminal_store_write_error(&error)
                         || crate::store::is_foreign_key_violation_error(&error) =>
@@ -286,7 +328,6 @@ impl PendingSessionMetadata {
             }
             return (false, Vec::new());
         }
-        let mut dropped = Vec::new();
         for (entry, error) in poisoned {
             tracing::error!(
                 %error,
@@ -477,6 +518,79 @@ impl PendingEventBatch {
         }
     }
 
+    fn remove_purge_conflict_reference(
+        &mut self,
+        blocked_uuid: &str,
+        reducer: &mut EventReducer,
+    ) -> Option<u64> {
+        let mut min_seq: Option<u64> = None;
+        let blocked_keys: Vec<(String, u64)> = self
+            .events
+            .iter()
+            .filter(|(_, env)| {
+                crate::store::native_conversation_purges::envelope_subagent_child_uuid(env)
+                    .as_deref()
+                    == Some(blocked_uuid)
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in blocked_keys {
+            min_seq = Some(min_seq.map_or(key.1, |cur| cur.min(key.1)));
+            self.events.remove(&key);
+            if let Some(removed) = self.event_bytes.remove(&key) {
+                self.bytes = self.bytes.saturating_sub(removed);
+            }
+        }
+        let mut kept_anchors = Vec::with_capacity(self.anchors.len());
+        for anchor in std::mem::take(&mut self.anchors) {
+            if crate::store::native_conversation_purges::anchor_subagent_child_uuid(&anchor)
+                .as_deref()
+                == Some(blocked_uuid)
+            {
+                min_seq = Some(min_seq.map_or(anchor.seq, |cur| cur.min(anchor.seq)));
+                reducer.forget_anchor(&anchor.session_id, &anchor.key);
+            } else {
+                kept_anchors.push(anchor);
+            }
+        }
+        self.anchors = kept_anchors;
+        min_seq
+    }
+
+    async fn flush_session_slice_isolating_purge_conflicts(
+        &mut self,
+        sid: &str,
+        store: &Store,
+        reducer: &mut EventReducer,
+    ) -> (BatchFlushOutcome, Option<u64>) {
+        let mut dropped_min_seq: Option<u64> = None;
+        loop {
+            match self.flush(store, reducer).await {
+                BatchFlushOutcome::PurgeConflict(blocked_uuid) => {
+                    let Some(seq) = self.remove_purge_conflict_reference(&blocked_uuid, reducer)
+                    else {
+                        return (
+                            BatchFlushOutcome::PurgeConflict(blocked_uuid),
+                            dropped_min_seq,
+                        );
+                    };
+                    dropped_min_seq = Some(dropped_min_seq.map_or(seq, |cur| cur.min(seq)));
+                    tracing::warn!(
+                        session = %sid,
+                        blocked_uuid = %blocked_uuid,
+                        min_seq = seq,
+                        remaining_events = self.events.len(),
+                        "isolated blocked purging subagent reference; retrying remaining healthy session events"
+                    );
+                    if self.is_empty() {
+                        return (BatchFlushOutcome::Committed, dropped_min_seq);
+                    }
+                }
+                other => return (other, dropped_min_seq),
+            }
+        }
+    }
+
     async fn isolate_and_drop_poisoned_sessions(
         &mut self,
         store: &Store,
@@ -487,11 +601,20 @@ impl PendingEventBatch {
         let mut committed = 0usize;
         let mut saw_retryable = false;
         let mut poisoned: Vec<(String, PendingEventBatch)> = Vec::new();
+        let mut dropped: Vec<(String, u64)> = Vec::new();
         for sid in sessions {
             let mut slice = self.take_session_slice(&sid);
-            match slice.flush(store, reducer).await {
+            let (outcome, partial_dropped) = slice
+                .flush_session_slice_isolating_purge_conflicts(&sid, store, reducer)
+                .await;
+            if let Some(seq) = partial_dropped {
+                dropped.push((sid.clone(), seq));
+            }
+            match outcome {
                 BatchFlushOutcome::Committed if slice.is_empty() => committed += 1,
-                BatchFlushOutcome::ForeignKeyFailure | BatchFlushOutcome::TerminalFailure => {
+                BatchFlushOutcome::ForeignKeyFailure
+                | BatchFlushOutcome::TerminalFailure
+                | BatchFlushOutcome::PurgeConflict(_) => {
                     poisoned.push((sid, slice));
                 }
                 BatchFlushOutcome::Committed | BatchFlushOutcome::RetryableFailure => {
@@ -508,7 +631,6 @@ impl PendingEventBatch {
             }
             return (false, Vec::new());
         }
-        let mut dropped = Vec::new();
         for (sid, slice) in poisoned {
             let min_seq = slice.min_event_seq();
             tracing::error!(
@@ -769,7 +891,8 @@ impl PendingQueue {
                             false
                         }
                         BatchFlushOutcome::ForeignKeyFailure
-                        | BatchFlushOutcome::TerminalFailure => {
+                        | BatchFlushOutcome::TerminalFailure
+                        | BatchFlushOutcome::PurgeConflict(_) => {
                             let (isolated, dropped) = batch
                                 .isolate_and_drop_poisoned_sessions(store, reducer)
                                 .await;
@@ -794,7 +917,8 @@ impl PendingQueue {
                             false
                         }
                         BatchFlushOutcome::ForeignKeyFailure
-                        | BatchFlushOutcome::TerminalFailure => {
+                        | BatchFlushOutcome::TerminalFailure
+                        | BatchFlushOutcome::PurgeConflict(_) => {
                             let (isolated, dropped) =
                                 meta.isolate_and_drop_poisoned_sessions(store).await;
                             unit_dropped.extend(dropped);

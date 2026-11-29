@@ -260,7 +260,7 @@ pub async fn resolve_durable_anchor(
     Ok(None)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BatchFlushOutcome {
     Committed,
     /// Transient or unclassified global DB fault: retry indefinitely without dropping writes.
@@ -269,6 +269,10 @@ pub enum BatchFlushOutcome {
     ForeignKeyFailure,
     /// Positively classified terminal validation/constraint violation.
     TerminalFailure,
+    /// Typed native conversation purge fence conflict identifying the exact
+    /// blocked UUID so the writer can drop only the conflicting reference and
+    /// persist unrelated healthy events/projections for the same session.
+    PurgeConflict(String),
 }
 
 pub async fn flush_event_batch(
@@ -323,13 +327,22 @@ pub async fn flush_event_batch_classified(
         }
     }
     let outcome = match last_error.as_ref() {
-        Some(error) if crate::store::is_terminal_store_write_error(error) => {
-            BatchFlushOutcome::TerminalFailure
+        Some(error) => {
+            if let Some(uuid) =
+                crate::store::native_conversation_purges::native_conversation_purge_conflict_id(
+                    error,
+                )
+            {
+                BatchFlushOutcome::PurgeConflict(uuid.to_owned())
+            } else if crate::store::is_terminal_store_write_error(error) {
+                BatchFlushOutcome::TerminalFailure
+            } else if crate::store::is_foreign_key_violation_error(error) {
+                BatchFlushOutcome::ForeignKeyFailure
+            } else {
+                BatchFlushOutcome::RetryableFailure
+            }
         }
-        Some(error) if crate::store::is_foreign_key_violation_error(error) => {
-            BatchFlushOutcome::ForeignKeyFailure
-        }
-        _ => BatchFlushOutcome::RetryableFailure,
+        None => BatchFlushOutcome::RetryableFailure,
     };
     if let Some(error) = last_error {
         tracing::error!(%error, rows = rows.len(), ?outcome, "store writer exhausted event-batch retries");

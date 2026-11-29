@@ -6023,18 +6023,12 @@ impl PostgresStorage {
         let mut tx = self.pool.begin().await.context("begin event batch")?;
         native_conversation_purges::writers::guard_session_child_uuids_pg(&mut tx, &batch_children)
             .await?;
+        let mut newly_inserted_turn_ends = std::collections::HashSet::new();
         for (env, seq, mut payload) in prepared {
             self.artifacts.externalize_images(&mut payload)?;
-            sqlx::query(
-                "INSERT INTO events(session_id, seq, payload) VALUES ($1, $2, $3) \
-                 ON CONFLICT(session_id, seq) DO UPDATE SET payload = EXCLUDED.payload",
-            )
-            .bind(&env.session_id)
-            .bind(seq)
-            .bind(&payload)
-            .execute(&mut *tx)
-            .await
-            .with_context(|| format!("UPSERT event {}/{}", env.session_id, env.seq))?;
+            if turn_cache_facts::upsert_event_row_pg(&mut tx, env, seq, &payload).await? {
+                newly_inserted_turn_ends.insert((env.session_id.clone(), env.seq));
+            }
         }
         let mut sorted_highwaters: Vec<(&str, u64)> = highwaters
             .iter()
@@ -6087,7 +6081,13 @@ impl PostgresStorage {
                 .context("INSERT notification intent")?;
         }
         managed_calls::project_events_pg(&mut tx, events, created_at_ms).await?;
-        turn_cache_facts::project_events_pg(&mut tx, events, created_at_ms).await?;
+        turn_cache_facts::project_events_pg(
+            &mut tx,
+            events,
+            &newly_inserted_turn_ends,
+            created_at_ms,
+        )
+        .await?;
         tx.commit().await.context("commit event batch")?;
         Ok(())
     }

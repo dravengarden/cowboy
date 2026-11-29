@@ -1170,12 +1170,19 @@ async fn native_conversation_purge_conflict_isolates_conflicting_session_without
         .unwrap();
 
     let mut reducer = EventReducer::default();
-    // Same batch carries conflicting root metadata, conflicting subagent event,
-    // and conflicting fork setting alongside healthy peer metadata + event + title.
+    // Same batch carries:
+    // - sess-conflict: conflicting root agent_session_id + healthy status update,
+    //   PLUS a healthy transcript chunk (seq 1), blocked subagent update (seq 2),
+    //   and healthy TurnEnd with usage (seq 3) in the SAME session event slice!
+    // - sess-healthy: healthy peer metadata + event + title.
     let writes = vec![
         StoreWrite::SetAgentSessionId {
             session_id: "sess-conflict".to_owned(),
             agent_session_id: Some(purging_uuid.clone()),
+        },
+        StoreWrite::UpdateStatus {
+            session_id: "sess-conflict".to_owned(),
+            status: Status::Busy,
         },
         StoreWrite::SetAgentSessionId {
             session_id: "sess-healthy".to_owned(),
@@ -1186,8 +1193,36 @@ async fn native_conversation_purge_conflict_isolates_conflicting_session_without
             seq: 1,
             event: Event::Update {
                 update: serde_json::json!({
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": "same-session-healthy-chunk"},
+                }),
+            },
+            cmid: None,
+        }),
+        StoreWrite::AppendEvent(Envelope {
+            session_id: "sess-conflict".to_owned(),
+            seq: 2,
+            event: Event::Update {
+                update: serde_json::json!({
                     "sessionUpdate": "cowboy_subagent",
                     "sessionId": purging_uuid,
+                }),
+            },
+            cmid: None,
+        }),
+        StoreWrite::AppendEvent(Envelope {
+            session_id: "sess-conflict".to_owned(),
+            seq: 3,
+            event: Event::TurnEnd {
+                stop_reason: "end_turn".to_owned(),
+                usage: Some(crate::agent_model::TurnUsage {
+                    total_tokens: 150,
+                    input_tokens: 100,
+                    output_tokens: 50,
+                    cached_input_tokens: Some(80),
+                    uncached_input_tokens: Some(20),
+                    cache_write_tokens: Some(0),
+                    reasoning_tokens: None,
                 }),
             },
             cmid: None,
@@ -1235,5 +1270,37 @@ async fn native_conversation_purge_conflict_isolates_conflicting_session_without
         .find(|row| row.meta.id == "sess-conflict")
         .expect("conflict session");
     assert_eq!(conflict.meta.agent_session_id, None);
-    assert!(conflict.events.is_empty());
+    assert_eq!(
+        conflict.meta.status,
+        Status::Busy,
+        "R3-F2: non-conflicting metadata fields in same session must persist"
+    );
+    let seqs: Vec<u64> = conflict.events.iter().map(|e| e.seq).collect();
+    assert_eq!(
+        seqs,
+        vec![1, 3],
+        "R3-F2: healthy chunk (seq 1) and TurnEnd (seq 3) in same session must persist while blocked subagent (seq 2) is isolated and dropped"
+    );
+    assert_eq!(
+        store
+            .transcript_anchor(
+                "sess-conflict",
+                &format!(
+                    "{}{purging_uuid}",
+                    crate::transcript_anchors::SUBAGENT_PREFIX
+                ),
+            )
+            .await
+            .unwrap(),
+        None,
+        "R3-F2: blocked subagent anchor must not persist"
+    );
+    let cache = store
+        .session_cache_metrics("sess-conflict", None, "antigravity", &acct, 10)
+        .await
+        .unwrap();
+    assert_eq!(
+        cache.totals.total_turns, 1,
+        "R3-F2: TurnEnd projection (turn_cache_facts) for healthy seq 3 must persist"
+    );
 }

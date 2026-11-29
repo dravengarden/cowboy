@@ -263,11 +263,33 @@ async fn h4_transactional_purging_claim_blocks_reference_writers_until_reconcile
     assert_eq!(expired.len(), 1);
     assert_eq!(expired[0].state, "purging");
 
-    // Once Machine reports `Busy` and releases claim to `pending`, writers work again.
-    store
-        .release_purge_claim_to_pending(&op_id, after_lease + 60_000, Some("busy"), after_lease)
-        .await
-        .unwrap();
+    // R3-F1: Stale attempt CAS must NEVER release a newer claim fence.
+    assert!(
+        !store
+            .release_purge_claim_to_pending(
+                &op_id,
+                expired[0].attempts + 99,
+                after_lease + 60_000,
+                Some("stale"),
+                after_lease,
+            )
+            .await
+            .unwrap(),
+        "mismatched claim attempt must not release active purge fence"
+    );
+    // Once Machine reports `Busy` for the matching claim attempt, writers work again.
+    assert!(
+        store
+            .release_purge_claim_to_pending(
+                &op_id,
+                expired[0].attempts,
+                after_lease + 60_000,
+                Some("busy"),
+                after_lease,
+            )
+            .await
+            .unwrap()
+    );
     store
         .update_agent_session_id("sess-live", Some(&target_uuid))
         .await
