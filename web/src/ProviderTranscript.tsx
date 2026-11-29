@@ -19,7 +19,6 @@ import {
   useProviderCatalog,
 } from "./providerCatalog";
 import { ProviderMark } from "./ProviderSurface";
-import { LevitateThoughtGlyph, manifestUsesLevitation } from "./LevitateThoughtGlyph";
 import { providerVisual } from "./providerVisual";
 
 type ThoughtPresentation = TranscriptPresentationContract["thought"];
@@ -82,15 +81,11 @@ function TerminalGlyph({ current }: { current: boolean }): React.JSX.Element {
 function VariantGlyph({
   presentation,
   manifest,
-  accent,
-  secondary,
   current,
   header = false,
 }: {
   presentation: ThoughtPresentation;
   manifest?: ProviderUiManifest | undefined;
-  accent: string;
-  secondary: string;
   current: boolean;
   header?: boolean;
 }): React.JSX.Element {
@@ -129,27 +124,6 @@ function VariantGlyph({
         />
       );
     case "signal":
-      if (manifest && manifestUsesLevitation(manifest)) {
-        return (
-          <Box
-            component="span"
-            sx={{
-              width: SIGNAL_THOUGHT_MARK_SIZE,
-              height: SIGNAL_THOUGHT_MARK_SIZE,
-              display: "inline-flex",
-              alignItems: "center",
-              justifyContent: "center",
-            }}
-          >
-            <LevitateThoughtGlyph
-              current={current}
-              accent={accent}
-              secondary={secondary}
-              size={SIGNAL_THOUGHT_MARK_SIZE}
-            />
-          </Box>
-        );
-      }
       return manifest
         ? (
           <Box
@@ -295,27 +269,28 @@ export function ProviderThoughtSteps({
           reserve the header for the brief state before the first step lands. */
       }
       {streaming && visible.length === 0 && presentation.active_label && (
-        <Box
-          data-provider-thought-header={presentation.variant}
-          sx={{
-            display: "grid",
-            gridTemplateColumns: signalHeader
-              ? `${desktopSize(geometry.size)} minmax(0, 1fr)`
-              : "auto minmax(0, 1fr)",
-            alignItems: "center",
-            columnGap: signalHeader ? desktopSize(geometry.gap) : 0.75,
-            minHeight: compact ? 16 : 18,
-            mb: compact ? 0.125 : 0.25,
-            pl: signalHeader ? desktopSize(geometry.paddingLeft) : 0,
-            pr: 0,
-            py: 0,
-            borderRadius: 0,
-            bgcolor: "transparent",
-            color: accent,
-          }}
-          aria-label={presentation.active_label}
-        >
-          <VariantGlyph presentation={presentation} manifest={manifest} accent={accent} secondary={secondary} current header />
+          <Box
+            data-provider-thought-header={presentation.variant}
+            sx={{
+              display: "grid",
+              gridTemplateColumns: signalHeader
+                ? `${desktopSize(geometry.size)} minmax(0, 1fr)`
+                : "auto minmax(0, 1fr)",
+              alignItems: "center",
+              columnGap: signalHeader ? desktopSize(geometry.gap) : 0.75,
+              minHeight: compact ? 16 : 18,
+              mb: compact ? 0.125 : 0.25,
+              pl: signalHeader ? desktopSize(geometry.paddingLeft) : 0,
+              pr: 0,
+              py: 0,
+              borderRadius: 0,
+              bgcolor: "transparent",
+              color: accent,
+              ...(contained && { gridTemplateColumns: "minmax(0, 1fr)", columnGap: 0, pl: 0 }),
+            }}
+            aria-label={presentation.active_label}
+          >
+            {!contained && <VariantGlyph presentation={presentation} manifest={manifest} current header />}
           <Typography
             aria-hidden
             variant="caption"
@@ -354,8 +329,10 @@ export function ProviderThoughtSteps({
             sx={{
               position: "relative",
               display: "grid",
-              gridTemplateColumns: `${desktopSize(geometry.size)} minmax(0, 1fr)`,
-              columnGap: desktopSize(geometry.gap),
+              gridTemplateColumns: contained
+                ? "minmax(0, 1fr)"
+                : `${desktopSize(geometry.size)} minmax(0, 1fr)`,
+              columnGap: contained ? 0 : desktopSize(geometry.gap),
               pl: current && currentSurface ? 0.5 : 0,
               pr: current && currentSurface ? 1.25 : 0,
               py: current && currentSurface ? (compact ? 0.375 : 0.5) : 0,
@@ -377,47 +354,49 @@ export function ProviderThoughtSteps({
                 : "transparent",
             }}
           >
-            <Box
-              aria-hidden="true"
-              data-thought-step-indicator-lane
-              sx={{
-                position: "relative",
-                alignSelf: "stretch",
-                minHeight: "1lh",
-              }}
-            >
+            {!contained && (
               <Box
-                data-thought-step-indicator
+                aria-hidden="true"
+                data-thought-step-indicator-lane
                 sx={{
-                  position: "absolute",
-                  left: "50%",
-                  top: `calc(0.5lh - ${desktopSize(geometry.size / 2)})`,
-                  transform: "translateX(-50%)",
-                  width: desktopSize(geometry.size),
-                  height: desktopSize(geometry.size),
-                  display: "grid",
-                  placeItems: "center",
-                  color: current ? accent : presentation.variant === "signal" ? alpha(accent, 0.72) : "text.disabled",
+                  position: "relative",
+                  alignSelf: "stretch",
+                  minHeight: "1lh",
                 }}
               >
-                <VariantGlyph presentation={presentation} manifest={manifest} accent={accent} secondary={secondary} current={current} />
-              </Box>
-              {hasNext && (
                 <Box
-                  aria-hidden="true"
-                  data-thought-step-connector
+                  data-thought-step-indicator
                   sx={{
                     position: "absolute",
                     left: "50%",
-                    top: `calc(0.5lh + ${geometry.size / 2}px)`,
-                    bottom: -2,
-                    width: "1px",
+                    top: `calc(0.5lh - ${desktopSize(geometry.size / 2)})`,
                     transform: "translateX(-50%)",
-                    bgcolor: "divider",
+                    width: desktopSize(geometry.size),
+                    height: desktopSize(geometry.size),
+                    display: "grid",
+                    placeItems: "center",
+                    color: current ? accent : presentation.variant === "signal" ? alpha(accent, 0.72) : "text.disabled",
                   }}
-                />
-              )}
-            </Box>
+                >
+                  <VariantGlyph presentation={presentation} manifest={manifest} current={current} />
+                </Box>
+                {hasNext && (
+                  <Box
+                    aria-hidden="true"
+                    data-thought-step-connector
+                    sx={{
+                      position: "absolute",
+                      left: "50%",
+                      top: `calc(0.5lh + ${geometry.size / 2}px)`,
+                      bottom: -2,
+                      width: "1px",
+                      transform: "translateX(-50%)",
+                      bgcolor: "divider",
+                    }}
+                  />
+                )}
+              </Box>
+            )}
             <Box
               data-thought-step-content
               sx={{

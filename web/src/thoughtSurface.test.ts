@@ -2,64 +2,63 @@ import { readFile } from "node:fs/promises";
 import { test } from "bun:test";
 import { createTheme } from "@mui/material/styles";
 import { assert, assertEquals } from "../../tools/test-assert.ts";
-import { thoughtCardSurfaceSx } from "./thoughtSurface.ts";
+import { thoughtCardSurfaceSx, thoughtLensGlobals } from "./thoughtSurface.ts";
 
 const source = await readFile(new URL("./thoughtSurface.ts", import.meta.url), "utf8");
-const glyphSource = await readFile(new URL("./LevitateThoughtGlyph.tsx", import.meta.url), "utf8");
+const themeSource = await readFile(new URL("./theme.ts", import.meta.url), "utf8");
 
-test("thought surface and levitation glyph animations stay strictly paint-only for iOS WebKit", () => {
-  const surfaceBlocks = [...source.matchAll(/keyframes`([\s\S]*?)`/g)].map((m) => m[1] ?? "");
-  assertEquals(surfaceBlocks.length, 2);
-  for (const frames of surfaceBlocks) {
-    for (const property of ["opacity", "transform", "filter", "will-change"]) {
+test("thought lens globals hoist @property and @keyframes once into MuiCssBaseline and stay paint-only", () => {
+  assert("@property --cowboy-lens-angle" in thoughtLensGlobals);
+  assert("@keyframes cowboy-lens-orbit" in thoughtLensGlobals);
+  assert(themeSource.includes("...thoughtLensGlobals"));
+
+  const blocks = [...source.matchAll(/keyframes`([\s\S]*?)`/g)].map((m) => m[1] ?? "");
+  assertEquals(blocks.length, 1);
+  for (const frames of blocks) {
+    for (const property of ["opacity", "transform", "filter", "will-change", "mask"]) {
       assertEquals(frames.includes(property), false);
     }
   }
-  const glyphBlocks = [...glyphSource.matchAll(/keyframes`([\s\S]*?)`/g)].map((m) => m[1] ?? "");
-  assertEquals(glyphBlocks.length, 1);
-  assert(glyphBlocks[0]!.includes("stroke-dashoffset"));
-  for (const property of ["opacity", "transform", "filter", "will-change"]) {
-    assertEquals(glyphBlocks[0]!.includes(property), false);
-  }
-  // Never hardcode provider IDs in thought glyph logic.
-  assertEquals(glyphSource.includes('"antigravity"'), false);
+  assertEquals(source.includes("maskImage"), false);
+  assertEquals(source.includes("WebkitMask"), false);
+  assertEquals(source.includes('"antigravity"'), false);
 });
 
-test("thought cards keep a soft blue surface when settled and show seamless sheen while streaming", () => {
+test("thought lens cards keep identical 1.5px border geometry across streaming and settled without layout shift", () => {
   for (const mode of ["light", "dark"] as const) {
     const theme = createTheme({ palette: { mode } });
     for (const levitate of [false, true]) {
       const active = thoughtCardSurfaceSx(true, theme, levitate);
       const settled = thoughtCardSurfaceSx(false, theme, levitate);
 
-      assert(typeof settled["bgcolor"] === "string");
+      assertEquals(active["border"], "1.5px solid transparent");
+      assertEquals(settled["border"], "1.5px solid transparent");
+      assertEquals(active["backgroundOrigin"], "border-box");
+      assertEquals(settled["backgroundOrigin"], "border-box");
+      assert(String(active["backgroundClip"]).endsWith("border-box"));
+      assert(String(settled["backgroundClip"]).endsWith("border-box"));
+
       assert(
-        typeof settled["backgroundImage"] === "string" &&
-          String(settled["backgroundImage"]).includes("linear-gradient"),
+        String(active["backgroundImage"]).includes("conic-gradient(from var(--cowboy-lens-angle)"),
       );
+      assert(String(active["animation"]).includes("cowboy-lens-orbit"));
+      assert(String(active["animation"]).includes("linear"));
+      assertEquals("animation" in settled, false);
+      assertEquals("&::before" in active, false);
       assertEquals("&::before" in settled, false);
       assertEquals("&::after" in settled, false);
-      assertEquals("animation" in settled, false);
-      assert(String(settled["transition"]).includes("background-color"));
-
-      assertEquals("&::before" in active, false);
-      assert("&::after" in active);
-      assert(active["bgcolor"] !== settled["bgcolor"]);
       assert(active["boxShadow"] !== settled["boxShadow"]);
+      assert(String(settled["transition"]).includes("box-shadow"));
 
-      const sheen = active["&::after"] as Record<string, unknown>;
-      const bgSize = String(sheen["backgroundSize"]);
-      const sizePct = levitate
-        ? Number.parseFloat(bgSize.split(/\s+/)[1] ?? "")
-        : Number.parseFloat(bgSize);
-      const stopPcts = [...String(sheen["backgroundImage"]).matchAll(/(\d+(?:\.\d+)?)%/g)].map(
-        (m) => Number(m[1]),
-      );
-      const windowPct = 100 / (sizePct / 100);
-      assert(
-        stopPcts.length >= 2 && stopPcts[0]! > windowPct && stopPcts.at(-1)! < 100 - windowPct,
-      );
-      assert(String(sheen["animation"]).includes("linear"));
+      if (levitate) {
+        assert("&::after" in active);
+        const halo = active["&::after"] as Record<string, unknown>;
+        assertEquals(halo["backgroundSize"], "340% 100%");
+        assertEquals(halo["backgroundRepeat"], "no-repeat");
+        assert(String(halo["animation"]).includes("linear"));
+      } else {
+        assertEquals("&::after" in active, false);
+      }
     }
   }
 });

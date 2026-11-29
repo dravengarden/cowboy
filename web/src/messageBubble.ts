@@ -49,18 +49,26 @@ export function messageBubbleLayoutSx(role: "user" | "assistant"): {
   };
 }
 
+/** Tactile elevated glass-paper surfaces matching ToolCard, TaskRow, and
+ *  ThoughtCard so the entire transcript reads as one cohesive material family. */
 export function messageBubbleSurfaceSx(
   role: "user" | "assistant",
   theme: Theme,
   failed = false,
 ): Record<string, unknown> {
   const borderRadius = messageBubbleBorderRadius(role);
+  const dark = theme.palette.mode === "dark";
   if (role === "user") {
     return {
       border: failed ? "1px solid" : "none",
       borderColor: failed ? "error.main" : "transparent",
       borderRadius,
       bgcolor: "primary.main",
+      backgroundImage:
+        "linear-gradient(155deg, rgba(255, 255, 255, 0.14) 0%, transparent 58%)",
+      boxShadow: dark
+        ? `0 2px 10px ${alpha(theme.palette.primary.main, 0.28)}, inset 0 1px 0 rgba(255, 255, 255, 0.20)`
+        : `0 2px 10px ${alpha(theme.palette.primary.main, 0.22)}, inset 0 1px 0 rgba(255, 255, 255, 0.24)`,
       color: "primary.contrastText",
       overflow: "hidden",
     };
@@ -68,10 +76,13 @@ export function messageBubbleSurfaceSx(
   return {
     border: "none",
     borderRadius,
-    bgcolor: alpha(
-      theme.palette.text.primary,
-      theme.palette.mode === "dark" ? 0.08 : 0.05,
-    ),
+    bgcolor: theme.palette.background.paper,
+    backgroundImage: dark
+      ? "linear-gradient(180deg, rgba(255, 255, 255, 0.025) 0%, transparent 45%)"
+      : "none",
+    boxShadow: dark
+      ? `0 2px 10px ${alpha(theme.palette.common.black, 0.30)}, inset 0 1px 0 rgba(255, 255, 255, 0.065)`
+      : "0 2px 10px rgba(15, 23, 42, 0.045), 0 1px 2px rgba(15, 23, 42, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.92)",
     color: "text.primary",
     overflow: "hidden",
   };

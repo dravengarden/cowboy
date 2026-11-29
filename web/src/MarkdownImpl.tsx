@@ -29,7 +29,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { Box, IconButton, Link, Menu, MenuItem, useTheme } from "@mui/material";
+import { alpha, Box, IconButton, Link, Menu, MenuItem, type Theme, useTheme } from "@mui/material";
 import { BrokenImageOutlined, Check, ContentCopy } from "@mui/icons-material";
 import ReactMarkdown, { type Components } from "react-markdown";
 import rehypeKatex from "rehype-katex";
@@ -736,8 +736,12 @@ const MARKDOWN_BASE_SX = {
   "& [data-md-p='true']": { my: 0.5, lineHeight: "inherit" },
   "& [data-md-list='true']": { pl: 3, my: 0.5 },
   "& [data-md-inline-code='true']": {
-    px: 0.5, py: 0.1, borderRadius: 0.5, bgcolor: "action.hover", fontSize: "0.85em",
-    fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", wordBreak: "break-word",
+    px: "0.4em",
+    py: "0.06em",
+    borderRadius: "5px",
+    fontSize: "0.85em",
+    fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+    wordBreak: "break-word",
   },
   "& [data-md-quote='true']": {
     m: 0, borderLeft: 3, borderColor: "primary.light", pl: 1.5, my: 1, color: "text.secondary", fontStyle: "italic",
@@ -754,9 +758,33 @@ const MARKDOWN_BASE_SX = {
   "& .katex-error": { color: "inherit !important", overflowWrap: "anywhere", whiteSpace: "normal" },
 } as const;
 
+const MARKDOWN_SURFACE_SX = (theme: Theme) => {
+  const dark = theme.palette.mode === "dark";
+  const accent = theme.palette.primary.main;
+  const accentSoft = dark ? theme.palette.primary.light : theme.palette.primary.dark;
+  return {
+    ...MARKDOWN_BASE_SX,
+    "& ul[data-md-list='true'] > li::marker": {
+      color: alpha(accent, dark ? 0.72 : 0.65),
+    },
+    "& [data-md-inline-code='true']": {
+      ...MARKDOWN_BASE_SX["& [data-md-inline-code='true']"],
+      bgcolor: dark
+        ? `color-mix(in srgb, ${accent} 13%, rgba(255, 255, 255, 0.04))`
+        : alpha(accent, 0.07),
+      border: `1px solid ${alpha(dark ? theme.palette.primary.light : accent, dark ? 0.16 : 0.14)}`,
+      color: `color-mix(in srgb, ${theme.palette.text.primary} ${dark ? 82 : 76}%, ${accentSoft})`,
+    },
+  };
+};
+
 const MARKDOWN_INVERT_SX = {
   ...MARKDOWN_BASE_SX,
-  "& [data-md-inline-code='true']": { ...MARKDOWN_BASE_SX["& [data-md-inline-code='true']"], bgcolor: "rgba(255,255,255,0.18)" },
+  "& [data-md-inline-code='true']": {
+    ...MARKDOWN_BASE_SX["& [data-md-inline-code='true']"],
+    bgcolor: "rgba(255, 255, 255, 0.18)",
+    border: "1px solid rgba(255, 255, 255, 0.22)",
+  },
   "& [data-md-quote='true']": { ...MARKDOWN_BASE_SX["& [data-md-quote='true']"], borderColor: "rgba(255,255,255,0.4)", color: "rgba(255,255,255,0.85)" },
 } as const;
 
@@ -961,8 +989,8 @@ const MarkdownImpl = memo(function MarkdownImpl({
       <Box
         ref={rootRef}
         sx={fitTables
-          ? { ...(fitTables && markdownTableFitSx), ...(invert ? MARKDOWN_INVERT_SX : MARKDOWN_BASE_SX) }
-          : (invert ? MARKDOWN_INVERT_SX : MARKDOWN_BASE_SX)}
+          ? (t) => ({ ...(fitTables && markdownTableFitSx), ...(invert ? MARKDOWN_INVERT_SX : MARKDOWN_SURFACE_SX(t)) })
+          : (invert ? MARKDOWN_INVERT_SX : MARKDOWN_SURFACE_SX)}
       >
         <ReactMarkdown
           remarkPlugins={markdownRemarkPlugins(frontmatter)}

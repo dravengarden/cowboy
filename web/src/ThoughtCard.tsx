@@ -1,10 +1,9 @@
 import { Box } from "@mui/material";
 import type { Theme } from "@mui/material/styles";
 import { DESKTOP_INSET_RADIUS } from "./desktop/DesktopEmbeddedControl";
-import { manifestUsesLevitation } from "./LevitateThoughtGlyph";
 import { providerPresentationEntry, useProviderCatalog } from "./providerCatalog";
 import { ProviderThoughtSteps } from "./ProviderTranscript";
-import { thoughtCardSurfaceSx } from "./thoughtSurface";
+import { manifestUsesLevitation, thoughtCardSurfaceSx } from "./thoughtSurface";
 
 const thoughtCardSxCache = new Map<string, (theme: Theme) => Record<string, unknown>>();
 
@@ -22,9 +21,9 @@ function thoughtCardPaperSx(
       maxWidth: "100%",
       overflow: "hidden",
       color: "text.secondary",
-      px: 1.25,
-      py: 0.875,
-      borderRadius: desktop ? `${DESKTOP_INSET_RADIUS}px` : 1,
+      px: 1.5,
+      py: 0.9,
+      borderRadius: desktop ? `${DESKTOP_INSET_RADIUS}px` : 1.25,
       ...thoughtCardSurfaceSx(streaming, theme, levitate),
     });
     thoughtCardSxCache.set(key, cached);

@@ -50,18 +50,19 @@ function CowboyOriginNote({
         {cowboyOriginCaption(origin)}
       </Typography>
       <Box
-        sx={{
+        sx={(theme) => ({
           width: "100%",
           px: 1.25,
           py: 0.75,
           borderRadius: 1.5,
-          border: 1,
-          borderColor: "divider",
-          bgcolor: "action.hover",
+          bgcolor: theme.palette.background.paper,
+          boxShadow: theme.palette.mode === "dark"
+            ? "0 1px 3px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.055)"
+            : "0 2px 7px rgba(15, 23, 42, 0.032), 0 1px 2px rgba(15, 23, 42, 0.045)",
           color: "text.secondary",
           // Message text: rem follows the global font size on every surface.
           fontSize: "0.8125rem",
-        }}
+        })}
       >
         <Markdown text={text} />
       </Box>
@@ -118,15 +119,16 @@ function AgentOriginNote({
       }}
     >
       <Box
-        sx={{
+        sx={(theme) => ({
           px: 1.25,
           py: 0.875,
           borderRadius: 1,
-          border: 1,
-          borderColor: "divider",
-          bgcolor: "action.hover",
+          bgcolor: theme.palette.background.paper,
+          boxShadow: theme.palette.mode === "dark"
+            ? "0 1px 3px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.055)"
+            : "0 2px 7px rgba(15, 23, 42, 0.032), 0 1px 2px rgba(15, 23, 42, 0.045)",
           color: "text.primary",
-        }}
+        })}
       >
         <Stack direction="row" spacing={0.75} alignItems="center" sx={{ minWidth: 0 }}>
           <Box
