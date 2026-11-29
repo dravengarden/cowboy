@@ -52,7 +52,7 @@ printf 'branch\\t%s\\n' "$(git symbolic-ref --short -q HEAD || git rev-parse --s
 git -c core.quotePath=true status --short 2>/dev/null | head -n 201 | sed 's/^/status\\t/'
 `;
 
-const ROUTING_HEAD = [
+const ROUTING_HEAD_BASE = [
   "This session's workspace is on another machine. Every file and command operation must use",
   "the tools of the `cowboy` MCP server: mcp_cowboy_ReadFile, mcp_cowboy_ListDirectory,",
   "mcp_cowboy_SearchFiles, mcp_cowboy_WriteFile, mcp_cowboy_EditFile, mcp_cowboy_RunCommand and",
@@ -61,9 +61,17 @@ const ROUTING_HEAD = [
   "below or absolute: relative paths stay inside the working directory, while explicit",
   "absolute paths work anywhere on the target machine the user can access (including other",
   "worktrees). The local directory of this process is not the workspace.",
-  "Web search (search_web) and reading public http(s) URLs (read_url_content) remain available.",
-  "For a multi-step task, keep the owner's checklist current with mcp_cowboy_UpdatePlan.",
 ];
+
+export function routingHead({ urlFetchConfined = false } = {}) {
+  return [
+    ...ROUTING_HEAD_BASE,
+    urlFetchConfined
+      ? "Web search (search_web) and reading public http(s) URLs (read_url_content) remain available."
+      : "Web search (search_web) remains available; to fetch a URL, run curl explicitly on the target machine with mcp_cowboy_RunCommand.",
+    "For a multi-step task, keep the owner's checklist current with mcp_cowboy_UpdatePlan.",
+  ];
+}
 
 /**
  * What only a session that can start subagents is told. A subagent has the
@@ -84,12 +92,16 @@ const ROUTING_TAIL = [
 
 export { UNAVAILABLE_SKILLS_NOTE };
 
-export const ROUTING = [
-  ...ROUTING_HEAD,
-  UNAVAILABLE_SKILLS_NOTE,
-  ROOT_DELEGATION,
-  ...ROUTING_TAIL,
-].join("\n");
+export function routingText({ urlFetchConfined = false } = {}) {
+  return [
+    ...routingHead({ urlFetchConfined }),
+    UNAVAILABLE_SKILLS_NOTE,
+    ROOT_DELEGATION,
+    ...ROUTING_TAIL,
+  ].join("\n");
+}
+
+export const ROUTING = routingText({ urlFetchConfined: false });
 
 /**
  * A managed call's own routing plus the note every session gets (its routing
@@ -218,8 +230,15 @@ export function clipUtf8(text, limit) {
 export async function buildProjection(
   facade,
   cwd,
-  { routing = ROUTING, onSkills, skills: listSkills = true, home: useHome = true } = {},
+  {
+    routing,
+    urlFetchConfined = false,
+    onSkills,
+    skills: listSkills = true,
+    home: useHome = true,
+  } = {},
 ) {
+  const effectiveRouting = routing ?? routingText({ urlFetchConfined });
   const info = facade.connection.info ?? {};
   if (info.platformOs !== "linux") throw new Error("The target OS differs from the runtime OS");
   if (!posix.isAbsolute(cwd) || !inside(facade.root, cwd)) {
@@ -319,7 +338,7 @@ export async function buildProjection(
   onSkills?.(skills);
   const sections = [
     "<cowboy_routing>",
-    routing,
+    effectiveRouting,
     "</cowboy_routing>",
     "<cowboy_environment>",
     ...environment,

@@ -315,10 +315,24 @@ export function classify(records, { prior = [] } = {}) {
 }
 
 const STEP_TIMINGS = new WeakMap();
+const INCOMPLETE_OBSERVATIONS = new WeakSet();
 
 /** Retrieve content-free step timings associated with a `settle()` result. */
 export function stepTimingsFor(classified) {
   return classified && typeof classified === "object" ? STEP_TIMINGS.get(classified) : undefined;
+}
+
+/** Mark a classified backend observation as incomplete (missing cursor, unreadable, or truncated). */
+export function markIncompleteObservation(classified) {
+  if (classified && typeof classified === "object") INCOMPLETE_OBSERVATIONS.add(classified);
+  return classified;
+}
+
+/** Whether a classified backend observation came from a missing, unreadable, or truncated log window. */
+export function isIncompleteObservation(classified) {
+  return Boolean(
+    classified && typeof classified === "object" && INCOMPLETE_OBSERVATIONS.has(classified),
+  );
 }
 
 /**
@@ -375,7 +389,7 @@ export class AgyLog {
    * the child exited mid-read). Missing or unreadable logs cleanly return `ok`.
    */
   async settle(cursor, _sessionId, _stopReason) {
-    if (cursor === undefined) return classify([]);
+    if (cursor === undefined) return markIncompleteObservation(classify([]));
     try {
       let windowText;
       let truncated = false;
@@ -397,13 +411,15 @@ export class AgyLog {
         ? parseRecords(await this.read(Math.max(0, cursor - MAX_WINDOW), cursor))
         : [];
       const result = classify(records, { prior });
-      if (!truncated) {
+      if (truncated) {
+        markIncompleteObservation(result);
+      } else {
         const timings = parseStepTimings(windowText);
         if (timings) STEP_TIMINGS.set(result, timings);
       }
       return result;
     } catch {
-      return classify([]);
+      return markIncompleteObservation(classify([]));
     }
   }
 }

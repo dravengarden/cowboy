@@ -47,9 +47,10 @@ places its tree below `proxy/` in the account-sandbox runtime archive and adds
   than falling back to chat mode.
 - Agent requests: only `session/request_permission` and form-mode
   `elicitation/create`. Permissions are allowed only for the facade tools,
-  `ask_question` and the web built-ins (`search_web`, `read_url_content` for
-  http(s) URLs, `view_content_chunk`; see the design's "Web search and URL
-  reading"); any other tool's request is rejected by the proxy without
+  `ask_question`, `search_web`, and — only when the unit enforces kernel-level
+  private-IP confinement (`COWBOY_URL_FETCH_CONFINED=1`, disabled in direct
+  mode) — `read_url_content` for http(s) URLs and `view_content_chunk`; any
+  other tool's request is rejected by the proxy without
   reaching the worker. A facade tool's request is approved by the proxy itself
   (Cowboy's default, like Claude's `bypassPermissions`) unless the worker
   selected `agy`'s `plan` mode; only then, and for `ask_question`, does it

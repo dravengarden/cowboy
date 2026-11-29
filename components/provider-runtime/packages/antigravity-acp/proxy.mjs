@@ -12,7 +12,12 @@ import {
   managedConfigAllowed,
   managedPrompt,
 } from "./managed.mjs";
-import { PRECEDENCE, stepTimingsFor } from "./evidence.mjs";
+import {
+  isIncompleteObservation,
+  markIncompleteObservation,
+  PRECEDENCE,
+  stepTimingsFor,
+} from "./evidence.mjs";
 import { EVIDENCE_LIMITS, promptText, recall, updateObservation } from "./memory.mjs";
 import {
   agyNotice,
@@ -601,6 +606,8 @@ export class AcpProxy {
      * runtime settles, when nothing `agy` asks for is allowed.
      */
     this.managed = undefined;
+    /** Whether the unit enforces kernel-level `IPAddressDeny=` for native URL reads. */
+    this.urlFetchConfined = false;
     /** A managed child's one native session, from `session/new` or trusted resume/load. */
     this.managedSession = undefined;
     /** Exact native session ID trusted Machine metadata authorized this managed proxy to restore. */
@@ -621,6 +628,7 @@ export class AcpProxy {
         if (this.closing) ready?.facade?.quiesce?.();
         /** A managed read-only child (`managed.mjs`): its own allow-list. */
         this.managed = ready?.managed === true;
+        this.urlFetchConfined = !this.managed && ready?.urlFetchConfined === true;
         this.managedResumeSessionId =
           this.managed && typeof ready?.managedResumeSessionId === "string"
             ? ready.managedResumeSessionId
@@ -641,7 +649,9 @@ export class AcpProxy {
    */
   allows(name) {
     if (this.managed === undefined) return false;
-    return this.managed ? managedAllowedTool(name) : allowedTool(name);
+    return this.managed
+      ? managedAllowedTool(name)
+      : allowedTool(name, { urlFetchConfined: this.urlFetchConfined });
   }
 
   /**
@@ -3539,7 +3549,7 @@ function attempts(turn, settled) {
   if (!earlier.length) return settled;
   const all = [...earlier, settled];
   const total = (key) => all.reduce((sum, item) => sum + (Number(item[key]) || 0), 0);
-  return {
+  const merged = {
     ...settled,
     successes: total("successes"),
     transient: total("transient"),
@@ -3548,6 +3558,10 @@ function attempts(turn, settled) {
     refusals: all.flatMap((item) => (Array.isArray(item.refusals) ? item.refusals : [])),
     attempts: all.length,
   };
+  if (all.some((item) => isIncompleteObservation(item))) {
+    markIncompleteObservation(merged);
+  }
+  return merged;
 }
 
 /** Generic JSON-RPC labels a wrapped local error may carry beside its text. */
@@ -3610,7 +3624,9 @@ function statedRejection(error) {
  */
 export function localRejection(error, backend, params) {
   if (
-    backend?.successes !== 0 ||
+    isIncompleteObservation(backend) ||
+    backend?.prompts !== 1 ||
+    backend.successes !== 0 ||
     backend.transient !== 0 ||
     backend.dispatches !== 0 ||
     !Array.isArray(backend.refusals) ||
@@ -3639,7 +3655,9 @@ function withChildren(turn, backend) {
   const worst = all.reduce((best, item) => (rank(item) < rank(best) ? item : best));
   if (worst === backend) return backend;
   const refusals = all.flatMap((item) => (Array.isArray(item.refusals) ? item.refusals : []));
-  return { ...backend, class: worst.class, refusals };
+  const merged = { ...backend, class: worst.class, refusals };
+  if (isIncompleteObservation(backend)) markIncompleteObservation(merged);
+  return merged;
 }
 
 /** Optional ACP usage counters, published only when every attempt has one. */

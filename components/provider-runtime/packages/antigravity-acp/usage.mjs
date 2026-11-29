@@ -25,18 +25,17 @@
 // to Cloud Code, and never refreshes, writes or prints it. Without a usable
 // token it keeps `agy`'s own report, so the daemon's answer is unchanged.
 import { spawn } from "node:child_process";
-import { readFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm } from "node:fs/promises";
 import { request } from "node:https";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-export const AGY_USAGE_ARGUMENTS = Object.freeze([
-  "-p",
-  "/usage",
-  "--output-format",
-  "json",
-  "--log-file",
-  "/tmp/agy-usage.log",
-]);
+export const AGY_USAGE_BASE_ARGUMENTS = Object.freeze(["-p", "/usage", "--output-format", "json"]);
+
+/** Build the print-mode `/usage` arguments targeting one private per-invocation log file. */
+export function usageArguments(logFile) {
+  return [...AGY_USAGE_BASE_ARGUMENTS, "--log-file", logFile];
+}
 const CLOUD_CODE = "https://daily-cloudcode-pa.googleapis.com/v1internal";
 export const QUOTA_URL = `${CLOUD_CODE}:retrieveUserQuotaSummary`;
 export const MODELS_URL = `${CLOUD_CODE}:fetchAvailableModels`;
@@ -66,31 +65,43 @@ const MAX_TOKEN_FILE = 64 * 1024;
 const AGY_TIMEOUT_MS = 15_000;
 const REQUEST_TIMEOUT_MS = 8_000;
 
-/** `agy`'s report: exit code and bounded stdout (stderr is dropped). */
-export function runAgy(agy, { timeoutMs = AGY_TIMEOUT_MS } = {}) {
-  return new Promise((done) => {
-    const child = spawn(agy, AGY_USAGE_ARGUMENTS, { stdio: ["ignore", "pipe", "ignore"] });
-    const chunks = [];
-    let size = 0;
-    let overflow = false;
-    child.stdout.on("data", (chunk) => {
-      size += chunk.length;
-      if (size > MAX_OUTPUT) overflow = true;
-      else chunks.push(chunk);
-    });
-    const timer = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
-    child.once("error", () => {
-      clearTimeout(timer);
-      done({ code: null, output: Buffer.alloc(0) });
-    });
-    child.once("close", (code) => {
-      clearTimeout(timer);
-      done({
-        code: overflow ? null : code,
-        output: overflow ? Buffer.alloc(0) : Buffer.concat(chunks),
+/**
+ * `agy`'s report: exit code and bounded stdout (stderr is dropped).
+ * Uses a private 0700 per-invocation directory for `--log-file` so concurrent
+ * accounts never share or follow a fixed `/tmp/agy-usage.log` path, and cleans
+ * it up only after the child process exits.
+ */
+export async function runAgy(agy, { timeoutMs = AGY_TIMEOUT_MS, tmpRoot = tmpdir() } = {}) {
+  const logDir = await mkdtemp(join(tmpRoot, "cowboy-agy-usage-"));
+  const logFile = join(logDir, "agy-usage.log");
+  try {
+    await chmod(logDir, 0o700);
+    return await new Promise((done) => {
+      const child = spawn(agy, usageArguments(logFile), { stdio: ["ignore", "pipe", "ignore"] });
+      const chunks = [];
+      let size = 0;
+      let overflow = false;
+      child.stdout.on("data", (chunk) => {
+        size += chunk.length;
+        if (size > MAX_OUTPUT) overflow = true;
+        else chunks.push(chunk);
+      });
+      const timer = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
+      child.once("error", () => {
+        clearTimeout(timer);
+        done({ code: null, output: Buffer.alloc(0) });
+      });
+      child.once("close", (code) => {
+        clearTimeout(timer);
+        done({
+          code: overflow ? null : code,
+          output: overflow ? Buffer.alloc(0) : Buffer.concat(chunks),
+        });
       });
     });
-  });
+  } finally {
+    await rm(logDir, { recursive: true, force: true }).catch(() => {});
+  }
 }
 
 /** The pinned `agy`'s version (`1.5.9`), or `undefined`. */

@@ -7,6 +7,7 @@ import {
   AgyLog,
   BARRIER_METHOD,
   classify,
+  isIncompleteObservation,
   parseRecords,
   parseStepTimings,
   refusalClass,
@@ -111,6 +112,7 @@ test("AgyLog settles immediately without barrier RPC polling and attaches step t
   const r1 = await log.settle(c1, OK_SESSION, "end_turn");
   assert.equal(r1.class, "ok");
   assert.equal(r1.successes, 5);
+  assert.equal(isIncompleteObservation(r1), false);
   const timings = stepTimingsFor(r1);
   assert.equal(timings?.barrier_matched, true);
   assert.equal(timings?.backend_steps, 5);
@@ -123,11 +125,26 @@ test("AgyLog settles immediately without barrier RPC polling and attaches step t
   appendFileSync(path, `${lines.slice(start, start + 15).join("\n")}\n`);
   const r2 = await log.settle(c2, REFUSED_SESSION, "end_turn");
   assert.equal(r2.class, "verification_required");
+  assert.equal(isIncompleteObservation(r2), false);
 
-  // Missing log or undefined cursor cleanly settles ok immediately
+  // Turn 3: truncated (>4 MiB) window is marked incomplete so localRejection never fires
+  const c3 = await log.mark();
+  appendFileSync(path, `${"x".repeat(4 * 1024 * 1024 + 64)}\n`);
+  appendFileSync(
+    path,
+    "I1124 23:17:44.130546  176836 server.go:213] ACP Request received: session/prompt\n",
+  );
+  const r3 = await log.settle(c3, OK_SESSION, "end_turn");
+  assert.equal(r3.class, "ok");
+  assert.equal(isIncompleteObservation(r3), true);
+  assert.equal(stepTimingsFor(r3), undefined);
+
+  // Missing log or undefined cursor cleanly settles ok immediately, marked incomplete
   const missing = new AgyLog(directory, 99999);
   assert.equal(await missing.mark(), undefined);
-  assert.equal((await missing.settle(undefined, "s", "end_turn")).class, "ok");
+  const rMissing = await missing.settle(undefined, "s", "end_turn");
+  assert.equal(rMissing.class, "ok");
+  assert.equal(isIncompleteObservation(rMissing), true);
 });
 
 test("prompt receipts and dispatches are counted cleanly", () => {

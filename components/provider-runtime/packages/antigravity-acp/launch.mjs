@@ -32,6 +32,7 @@ import { AgyLog } from "./evidence.mjs";
 import { DiagnosticsClient } from "./diagnostics-client.mjs";
 import { Extensions } from "./extensions.mjs";
 import { Facade, serveMcp } from "./facade.mjs";
+import { URL_FETCH_CONFINED_ENV } from "./hook.mjs";
 import {
   MANAGED_FACADE_TOOLS,
   hookEnvironment,
@@ -216,16 +217,34 @@ export async function checkPolicy(home, paths) {
   await access(paths.hook, constants.X_OK);
 }
 
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return true;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code !== "ESRCH";
+  }
+}
+
 /**
- * Best-effort retention sweep for old `acp-server-*.log` files (>14 days) in
- * direct mode's persistent `$HOME/.gemini/antigravity-cli/log`.
+ * Best-effort retention sweep for old `acp-server-*-<pid>.log` files (>14 days)
+ * in direct mode's persistent `$HOME/.gemini/antigravity-cli/log`. Skips any
+ * log whose PID still exists (or matches `excludePid`), symlinks, and files
+ * without a recognizable PID suffix so a long-lived `agy` never loses its log.
  */
-async function sweepOldLogs(home, maxAgeMs = 14 * 24 * 60 * 60 * 1000) {
+export async function sweepOldLogs(
+  home,
+  { maxAgeMs = 14 * 24 * 60 * 60 * 1000, excludePid, pidAlive = isPidAlive } = {},
+) {
   const dir = join(home, ".gemini", "antigravity-cli", "log");
   const names = await readdir(dir).catch(() => []);
   const cutoff = Date.now() - maxAgeMs;
   for (const name of names) {
-    if (!/^acp-server-.*\.log$/.test(name)) continue;
+    const match = /^acp-server-.*-(\d+)\.log$/.exec(name);
+    if (!match) continue;
+    const pid = Number(match[1]);
+    if (pid === excludePid || pidAlive(pid)) continue;
     const full = join(dir, name);
     const info = await lstat(full).catch(() => undefined);
     if (info?.isFile() && info.mtimeMs < cutoff) {
@@ -431,11 +450,13 @@ async function connectedRuntime({
         return ready;
       });
   extensions.catch(() => {});
+  // Only legacy sandboxed units enforce kernel-level `IPAddressDeny=`.
+  const urlFetchConfined = !paths.direct && !managed;
   // A managed call gets its own routing, no skills and no home guidance (it
   // runs no slash command and reads only what its request names).
   const projecting = managed
     ? { routing: withUnavailableSkills(MANAGED_ROUTING), skills: false, home: false }
-    : {};
+    : { urlFetchConfined };
   // Readiness only (OS, workspace, Git probe): the session projection is
   // built at session open, so initialize reads no skills and no home.
   await buildProjection(facade, facade.root, { ...projecting, skills: false, home: false });
@@ -444,6 +465,7 @@ async function connectedRuntime({
     facade,
     connection,
     managed,
+    urlFetchConfined,
     managedResumeSessionId,
     server,
     attach(value) {
@@ -534,7 +556,11 @@ function frames(stream, onMessage, onEnd) {
  * The closed environment `agy` runs with: nothing else is inherited. A
  * managed child's carries the marker its `PreToolUse` hook reads.
  */
-export function agyEnvironment(environment, archive, { managed = false, pathPrefix } = {}) {
+export function agyEnvironment(
+  environment,
+  archive,
+  { managed = false, pathPrefix, direct = false } = {},
+) {
   const closed = {
     HOME: environment.HOME,
     PATH: `${pathPrefix ?? join(archive, "bin")}:/usr/bin:/bin`,
@@ -546,6 +572,9 @@ export function agyEnvironment(environment, archive, { managed = false, pathPref
   };
   if (!closed.HOME || !isAbsolute(closed.HOME)) throw new Error("HOME is required");
   Object.assign(closed, hookEnvironment(managed));
+  if (!direct && !managed) {
+    closed[URL_FETCH_CONFINED_ENV] = "1";
+  }
   return closed;
 }
 
@@ -610,7 +639,6 @@ export async function runProxy({
         `#!/bin/sh\nexec ${shellQuote(process.execPath)} ${shellQuote(paths.hook)}\n`,
         { mode: 0o700 },
       );
-      sweepOldLogs(environment.HOME).catch(() => {});
     } catch (error) {
       if (hookBin) await rm(hookBin, { recursive: true, force: true }).catch(() => {});
       return await refuseAll({ input, output, error });
@@ -619,6 +647,7 @@ export async function runProxy({
   const env = agyEnvironment(environment, paths.archive, {
     managed: hookManaged,
     pathPrefix: hookBin,
+    direct: paths.direct,
   });
   const temporary = await mkdtemp(join(env.TMPDIR, "cowboy-agy-"));
   const agy = spawn(paths.agy, AGY_ARGUMENTS, {
@@ -626,6 +655,9 @@ export async function runProxy({
     env,
     stdio: ["pipe", "pipe", "inherit"],
   });
+  if (paths.direct) {
+    sweepOldLogs(environment.HOME, { excludePid: agy.pid }).catch(() => {});
+  }
   let canaryTraceFile;
   let rawCanaryNonce;
   if (Array.isArray(args)) {

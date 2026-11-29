@@ -34,15 +34,26 @@ export const ALLOWED_TOOLS = Object.freeze([
   "mcp_cowboy_UpdatePlan",
   "ask_question",
 ]);
+/** Environment marker set only when the unit enforces kernel-level private-IP confinement (`IPAddressDeny=`). */
+export const URL_FETCH_CONFINED_ENV = "COWBOY_URL_FETCH_CONFINED";
+/** `agy` URL-fetching built-ins that dial hosts directly from the runtime machine. */
+export const URL_FETCH_TOOLS = Object.freeze(["read_url_content", "view_content_chunk"]);
 /** `agy` built-ins that only reach the network, never the Machine's files. */
-export const WEB_TOOLS = Object.freeze(["search_web", "read_url_content", "view_content_chunk"]);
-const ALLOWED = new Set([...ALLOWED_TOOLS, ...WEB_TOOLS]);
+export const WEB_TOOLS = Object.freeze(["search_web", ...URL_FETCH_TOOLS]);
+const ALWAYS_ALLOWED = new Set([...ALLOWED_TOOLS, "search_web"]);
+const URL_FETCH_SET = new Set(URL_FETCH_TOOLS);
 /** A tool of the `cowboy` MCP server, as `agy` names it. */
 const COWBOY_TOOL = /^mcp_cowboy_[A-Za-z0-9_-]{1,64}$/;
 
-/** Whether `agy` may run the tool named `name`. */
-export function allowedTool(name) {
-  return typeof name === "string" && (ALLOWED.has(name) || COWBOY_TOOL.test(name));
+/**
+ * Whether `agy` may run the tool named `name`.
+ * `read_url_content` and `view_content_chunk` fail closed unless the runtime
+ * unit establishes network-level private-IP confinement (`urlFetchConfined: true`).
+ */
+export function allowedTool(name, { urlFetchConfined = false } = {}) {
+  if (typeof name !== "string") return false;
+  if (ALWAYS_ALLOWED.has(name) || COWBOY_TOOL.test(name)) return true;
+  return urlFetchConfined === true && URL_FETCH_SET.has(name);
 }
 const MAX_INPUT = 1024 * 1024;
 const READ_TIMEOUT_MS = 5000;
@@ -51,8 +62,8 @@ export const DENIAL_REASON =
   "Cowboy runs this session's workspace on another machine, so built-in file, command, " +
   "subagent, schedule and workflow tools are disabled. Use only the tools of the `cowboy` " +
   "MCP server (ReadFile, ListDirectory, SearchFiles, WriteFile, EditFile, RunCommand, " +
-  "StopCommand, and the session's Cowboy, memory and folder tools); search_web and " +
-  "read_url_content remain available for the web.";
+  "StopCommand, and the session's Cowboy, memory and folder tools); search_web remains " +
+  "available for web search.";
 /**
  * Why a denied built-in has a Cowboy alternative, said only when the model
  * tries it (the routing projection already names the rule): native
@@ -81,8 +92,8 @@ const SCHEDULE_REASON =
   "wait_seconds for a long command, notify:true on a Cowboy call or session prompt to be " +
   "woken when it finishes, and a scheduled Cowboy message for later work.";
 const BROWSER_REASON =
-  "No browser or desktop is available in a Cowboy session. Use search_web and " +
-  "read_url_content, or a browser tool of the cowboy MCP server when one is listed.";
+  "No browser or desktop is available in a Cowboy session. Use search_web, " +
+  "mcp_cowboy_RunCommand (e.g. curl) on the target machine, or a browser tool of the cowboy MCP server when one is listed.";
 const REASONS = new Map([
   ...[
     "invoke_subagent",
@@ -104,6 +115,10 @@ const REASONS = new Map([
 
 export const URL_DENIAL_REASON =
   "read_url_content reads only public http:// and https:// URLs in a Cowboy session.";
+export const DIRECT_URL_DENIAL_REASON =
+  "read_url_content and view_content_chunk are disabled because this session has no " +
+  "network-level private-IP confinement. Use search_web for web search, or fetch URLs " +
+  "explicitly on the target machine with mcp_cowboy_RunCommand.";
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 
@@ -130,9 +145,10 @@ export function webUrlArguments(args) {
 
 /**
  * The decision for one hook input (a string as read from stdin); `managed`
- * applies a managed child's read-only allow-list instead.
+ * applies a managed child's read-only allow-list instead, and `urlFetchConfined`
+ * defaults false (fail-closed) unless kernel-level `IPAddressDeny=` is active.
  */
-export function decide(input, { managed = false } = {}) {
+export function decide(input, { managed = false, urlFetchConfined = false } = {}) {
   let name;
   let args;
   try {
@@ -148,10 +164,15 @@ export function decide(input, { managed = false } = {}) {
       ? { decision: "allow" }
       : { decision: "deny", reason: MANAGED_DENIAL_REASON };
   }
-  if (name === "read_url_content" && !webUrlArguments(args)) {
-    return { decision: "deny", reason: URL_DENIAL_REASON };
+  if (URL_FETCH_SET.has(name)) {
+    if (urlFetchConfined !== true) {
+      return { decision: "deny", reason: DIRECT_URL_DENIAL_REASON };
+    }
+    if (name === "read_url_content" && !webUrlArguments(args)) {
+      return { decision: "deny", reason: URL_DENIAL_REASON };
+    }
   }
-  if (allowedTool(name)) {
+  if (allowedTool(name, { urlFetchConfined })) {
     return { decision: "allow" };
   }
   return { decision: "deny", reason: REASONS.get(name) ?? DENIAL_REASON };
@@ -180,6 +201,7 @@ async function main() {
   try {
     decision = decide(await readInput(process.stdin), {
       managed: hookManaged(process.env),
+      urlFetchConfined: process.env[URL_FETCH_CONFINED_ENV] === "1",
     });
   } catch {
     // Already a denial.

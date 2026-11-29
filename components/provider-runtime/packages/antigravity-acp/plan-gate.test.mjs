@@ -73,6 +73,7 @@ async function integratedHarness(t, options = {}) {
   const runtime = {
     facade,
     managed,
+    urlFetchConfined: options.urlFetchConfined ?? false,
     evidence: {
       mark: async () => 1,
       settle: async () => ({ class: "ok", successes: 1, barrier: true, refusals: [] }),
@@ -351,7 +352,7 @@ test("end-to-end R3: two identical concurrent MCP RunCommand calls get isolated 
 });
 
 test("end-to-end R3: recycled agy IDs, stripped allow_always, web reads, ask_question, and tier redaction (High #2, Medium #9, #10, #14, #15)", async (t) => {
-  const h = await integratedHarness(t, { mode: "plan" });
+  const h = await integratedHarness(t, { mode: "plan", urlFetchConfined: true });
   try {
     const optsWithStanding = [
       {
@@ -461,6 +462,61 @@ test("end-to-end R3: recycled agy IDs, stripped allow_always, web reads, ask_que
     assert.equal(h.agent.length, agyCountBeforeLate);
   } finally {
     await h.cleanup();
+  }
+
+  // In direct mode (default urlFetchConfined: false), search_web still forwards to owner,
+  // while read_url_content and view_content_chunk are denied immediately without prompting.
+  const direct = await integratedHarness(t, { mode: "plan" });
+  try {
+    const opts = [
+      { optionId: "allow", name: "Allow", kind: "allow_once" },
+      { optionId: "deny", name: "Deny", kind: "reject_once" },
+    ];
+    await direct.proxy.fromAgent(
+      rpcRequest(70, "session/request_permission", {
+        sessionId: "s",
+        toolCall: { toolCallId: "w-search", name: "search_web", rawInput: { query: "test" } },
+        options: opts,
+      }),
+    );
+    const searchReq = direct.client.at(-1);
+    assert.equal(searchReq.method, "session/request_permission");
+    await direct.proxy.fromClient({
+      jsonrpc: "2.0",
+      id: searchReq.id,
+      result: { outcome: { outcome: "selected", optionId: "allow" } },
+    });
+    assert.deepEqual(direct.agent.at(-1), {
+      jsonrpc: "2.0",
+      id: 70,
+      result: { outcome: { outcome: "selected", optionId: "allow" } },
+    });
+
+    const clientCountBefore = direct.client.length;
+    for (const [id, tool] of [
+      [71, "read_url_content"],
+      [72, "view_content_chunk"],
+    ]) {
+      await direct.proxy.fromAgent(
+        rpcRequest(id, "session/request_permission", {
+          sessionId: "s",
+          toolCall: {
+            toolCallId: `w-${tool}`,
+            name: tool,
+            rawInput: { Url: "https://example.com" },
+          },
+          options: opts,
+        }),
+      );
+      assert.deepEqual(direct.agent.at(-1), {
+        jsonrpc: "2.0",
+        id,
+        result: { outcome: { outcome: "selected", optionId: "deny" } },
+      });
+    }
+    assert.equal(direct.client.length, clientCountBefore);
+  } finally {
+    await direct.cleanup();
   }
 });
 

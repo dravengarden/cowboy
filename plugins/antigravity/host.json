@@ -30,6 +30,7 @@
     "account": "antigravity",
     "product": "Antigravity",
     "error_auth": "Antigravity usage authorization expired. Sign in to this account again.",
+    "error_fetch": "Antigravity could not refresh account quota.",
     "order": 7,
     "widget_shape": "percent",
     "empty": "No Antigravity quota reported for this account yet."

@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import {
-  AGY_USAGE_ARGUMENTS,
+  AGY_USAGE_BASE_ARGUMENTS,
   AGY_VERSION_ARGUMENTS,
   accessToken,
   agyVersion,
@@ -14,6 +14,7 @@ import {
   quotaDocument,
   refusedEligibility,
   runAgy,
+  usageArguments,
   usageReport,
   userAgent,
 } from "./usage.mjs";
@@ -351,16 +352,46 @@ test("the client identity is agy's own version, else the bare name", async (t) =
   assert.equal(await agyVersion(script("slow", "exec sleep 30"), { timeoutMs: 100 }), undefined);
 });
 
-test("print mode runs with the fixed arguments and bounded output", async (t) => {
+test("print mode runs with private per-invocation log dir and bounded output", async (t) => {
   const base = home(t);
+  const tmpRoot = join(base, "tmp");
+  mkdirSync(tmpRoot, { recursive: true });
   const agy = join(base, "agy");
-  writeFileSync(agy, `#!/bin/sh\nprintf '%s\\n' "$*"\nexit 3\n`, { mode: 0o755 });
-  const { code, output } = await runAgy(agy);
+  writeFileSync(
+    agy,
+    [
+      "#!/bin/sh",
+      `printf '%s\n' "$*"`,
+      'log_file="$6"',
+      'log_dir=$(dirname "$log_file")',
+      `stat -c '%a' "$log_dir" 2>/dev/null || stat -f '%Lp' "$log_dir"`,
+      'printf "log" > "$log_file"',
+      "exit 3",
+      "",
+    ].join("\n"),
+    { mode: 0o755 },
+  );
+  const { code, output } = await runAgy(agy, { tmpRoot });
   assert.equal(code, 3);
-  assert.equal(output.toString(), `${AGY_USAGE_ARGUMENTS.join(" ")}\n`);
-  const missing = await runAgy(join(base, "missing"));
+  const [argvLine, modeLine] = output.toString().trim().split("\n");
+  assert.equal(modeLine, "700");
+  const prefix = `${AGY_USAGE_BASE_ARGUMENTS.join(" ")} --log-file `;
+  assert.ok(argvLine.startsWith(prefix), argvLine);
+  const logFile = argvLine.slice(prefix.length);
+  assert.notEqual(logFile, "/tmp/agy-usage.log");
+  assert.ok(logFile.startsWith(join(tmpRoot, "cowboy-agy-usage-")), logFile);
+  assert.ok(logFile.endsWith("/agy-usage.log"), logFile);
+  assert.deepEqual(usageArguments(logFile), [...AGY_USAGE_BASE_ARGUMENTS, "--log-file", logFile]);
+  // Private log directory is cleaned up after child exit.
+  assert.equal(existsSync(logFile), false);
+  assert.deepEqual(readdirSync(tmpRoot), []);
+
+  const missing = await runAgy(join(base, "missing"), { tmpRoot });
   assert.equal(missing.code, null);
+  assert.deepEqual(readdirSync(tmpRoot), []);
+
   const slow = join(base, "slow");
   writeFileSync(slow, "#!/bin/sh\nexec sleep 30\n", { mode: 0o755 });
-  assert.equal((await runAgy(slow, { timeoutMs: 100 })).code, null);
+  assert.equal((await runAgy(slow, { timeoutMs: 100, tmpRoot })).code, null);
+  assert.deepEqual(readdirSync(tmpRoot), []);
 });

@@ -9,6 +9,8 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -23,7 +25,9 @@ import {
   checkPolicy,
   readDescriptor,
   runProxy,
+  sweepOldLogs,
 } from "./launch.mjs";
+import { routingText } from "./projection.mjs";
 import { fakeEndpoint } from "./test-endpoint.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -312,7 +316,17 @@ test("descriptor, policy, mirror and environment checks", async (t) => {
       AGY_CLI_DISABLE_AUTO_UPDATE: "true",
       DBUS_SESSION_BUS_ADDRESS: "unix:path=/nonexistent",
       COWBOY_HOOK_PROFILE: "ordinary",
+      COWBOY_URL_FETCH_CONFINED: "1",
     },
+  );
+  // Direct mode (no systemd IPAddressDeny=) never advertises URL fetch confinement.
+  assert.equal(
+    agyEnvironment({ HOME: "/h" }, "/rt", { direct: true }).COWBOY_URL_FETCH_CONFINED,
+    undefined,
+  );
+  assert.equal(
+    agyEnvironment({ HOME: "/h" }, "/rt", { managed: true }).COWBOY_URL_FETCH_CONFINED,
+    undefined,
   );
   assert.deepEqual(AGY_ARGUMENTS, [
     "acp",
@@ -415,15 +429,87 @@ test("a managed binding, its target and the launch profile must agree", async (t
   );
 });
 
-test("the launcher refuses every managed profile", () => {
+test("the launcher refuses every managed profile and any unbound direct ACP launch", (t) => {
   const launcher = join(here, "..", "antigravity-launch", "launch.sh");
   for (const profile of ["read-only-v1", "image-v1"]) {
     const result = spawnSync("/bin/sh", [launcher, "acp", `--cowboy-managed-profile=${profile}`], {
       encoding: "utf8",
     });
     assert.equal(result.status, 64, profile);
-    assert.match(result.stderr, /account-sandbox runtime unit/);
+    assert.match(result.stderr, /agy-proxy with COWBOY_EXECUTION_DESCRIPTOR/);
   }
+
+  // Unbound direct `acp` must exit 64, start no bare `agy`, and leave an existing
+  // shared `$HOME/.gemini/config/hooks.json` untouched.
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "agy-launch-unbound-")));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const home = join(base, "home");
+  const configDir = join(home, ".gemini", "config");
+  const launchDir = join(base, "runtime", "provider_adapter-antigravity-launch", "content");
+  const cliDir = join(base, "runtime", "provider_cli-antigravity", "content");
+  mkdirSync(configDir, { recursive: true });
+  mkdirSync(join(launchDir, "bin"), { recursive: true });
+  mkdirSync(join(launchDir, "share"), { recursive: true });
+  mkdirSync(cliDir, { recursive: true });
+  copyFileSync(launcher, join(launchDir, "bin", "agy-launch"));
+  chmodSync(join(launchDir, "bin", "agy-launch"), 0o755);
+  copyFileSync(
+    join(here, "..", "antigravity-launch", "hooks.json"),
+    join(launchDir, "share", "hooks.json"),
+  );
+  const sentinelHooks = '{"cowboy-facade-gate":{"PreToolUse":[{"matcher":"*","hooks":[]}]}}\n';
+  writeFileSync(join(configDir, "hooks.json"), sentinelHooks);
+  const markerFile = join(base, "agy-ran");
+  writeFileSync(join(cliDir, "antigravity"), `#!/bin/sh\ntouch "${markerFile}"\n`, {
+    mode: 0o755,
+  });
+  const env = { ...process.env, HOME: home };
+  delete env.COWBOY_EXECUTION_DESCRIPTOR;
+  const unbound = spawnSync("/bin/sh", [join(launchDir, "bin", "agy-launch"), "acp"], {
+    encoding: "utf8",
+    env,
+  });
+  assert.equal(unbound.status, 64);
+  assert.match(unbound.stderr, /COWBOY_EXECUTION_DESCRIPTOR/);
+  assert.equal(existsSync(markerFile), false);
+  assert.equal(readFileSync(join(configDir, "hooks.json"), "utf8"), sentinelHooks);
+});
+
+test("sweepOldLogs removes only expired logs of dead PIDs", async (t) => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "agy-sweep-")));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const logDir = join(base, ".gemini", "antigravity-cli", "log");
+  mkdirSync(logDir, { recursive: true });
+  const oldTime = new Date(Date.now() - 20 * 24 * 60 * 60 * 1000);
+  const freshTime = new Date(Date.now() - 60 * 1000);
+  const mk = (name, time) => {
+    const p = join(logDir, name);
+    writeFileSync(p, "log");
+    utimesSync(p, time, time);
+    return p;
+  };
+  const deadOld = mk("acp-server-20261001-11111.log", oldTime);
+  const deadFresh = mk("acp-server-20261128-22222.log", freshTime);
+  const aliveOld = mk("acp-server-20261001-33333.log", oldTime);
+  const excludedOld = mk("acp-server-20261001-44444.log", oldTime);
+  const noPidOld = mk("acp-server-20261001.log", oldTime);
+  const target = join(base, "target.log");
+  writeFileSync(target, "keep");
+  const linkOld = join(logDir, "acp-server-20261001-55555.log");
+  symlinkSync(target, linkOld);
+
+  await sweepOldLogs(base, {
+    excludePid: 44444,
+    pidAlive: (pid) => pid === 33333,
+  });
+
+  assert.equal(existsSync(deadOld), false);
+  assert.equal(existsSync(deadFresh), true);
+  assert.equal(existsSync(aliveOld), true);
+  assert.equal(existsSync(excludedOld), true);
+  assert.equal(existsSync(noPidOld), true);
+  assert.equal(existsSync(linkOld), true);
+  assert.equal(existsSync(target), true);
 });
 
 test("a descriptor that does not validate starts no agy", async (t) => {
@@ -623,4 +709,12 @@ test("direct mode validates 0600 loopback descriptors, installs policy atomicall
     delegated.stdout.trim(),
     "PROXY:acp --disable-telemetry --cowboy-managed-profile=read-only-v1",
   );
+});
+
+test("routingText reflects whether URL fetch confinement is active", () => {
+  const direct = routingText({ urlFetchConfined: false });
+  assert.match(direct, /Web search \(search_web\) remains available/);
+  assert.doesNotMatch(direct, /read_url_content/);
+  const confined = routingText({ urlFetchConfined: true });
+  assert.match(confined, /reading public http\(s\) URLs \(read_url_content\) remain available/);
 });

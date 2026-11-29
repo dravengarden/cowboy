@@ -88,6 +88,22 @@ adapter's lock moves `url` to 2.5.9 for RUSTSEC-2026-0592 (unbounded
 recursion in `Url::origin()` on nested `blob:` URLs). Native pins and its
 component release are unchanged.
 
+Component release 3.167.0 records provider-runtime 1.3.43, hardening
+Antigravity direct split-execution safety in `cowboy-antigravity-launch` 1.1.4
+and `cowboy-antigravity-acp` 1.0.36: refuse unbound direct `acp` launches
+without `COWBOY_EXECUTION_DESCRIPTOR` (never overwriting shared
+`$HOME/.gemini/config/hooks.json` or falling through to bare `agy`), use a
+private per-invocation `0700` temp directory for `--cowboy-usage` logs instead
+of shared `/tmp/agy-usage.log`, fail-close `read_url_content` and
+`view_content_chunk` when kernel `IPAddressDeny=` confinement is absent
+(keeping `search_web` available), require positive non-truncated `agy` log
+observation for `localRejection` (`not_dispatched`), skip live PIDs and
+symlinks during old log sweeps, and add `error_fetch` to
+`plugins/antigravity/host.json`. Antigravity 0.2.47 pins it; the other six
+Providers pinning provider-runtime advance one patch version with unchanged
+runtime bytes (claude-code 3.20.91, claude-deepseek 3.1.108, codex 3.6.49,
+codex-deepseek 3.1.107, deepseek-harness 1.0.64, grok 3.2.49).
+
 Component release 3.166.0 records provider-runtime 1.3.42, whose
 `cowboy-antigravity-acp` 1.0.35 allows `WriteFile` and `EditFile` on explicit
 absolute paths outside the session workspace root (such as external task

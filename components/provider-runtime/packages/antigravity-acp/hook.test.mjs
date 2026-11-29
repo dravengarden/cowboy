@@ -2,7 +2,16 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { ALLOWED_TOOLS, DENIAL_REASON, decide, URL_DENIAL_REASON, WEB_TOOLS } from "./hook.mjs";
+import {
+  ALLOWED_TOOLS,
+  DENIAL_REASON,
+  DIRECT_URL_DENIAL_REASON,
+  decide,
+  URL_DENIAL_REASON,
+  URL_FETCH_CONFINED_ENV,
+  URL_FETCH_TOOLS,
+  WEB_TOOLS,
+} from "./hook.mjs";
 
 const hook = fileURLToPath(new URL("./hook.mjs", import.meta.url));
 const input = (name, args = {}) => JSON.stringify({ toolCall: { name, args } });
@@ -68,22 +77,58 @@ test("a denied built-in with a Cowboy alternative names it", () => {
   assert.equal(decide(input("constructor")).reason, DENIAL_REASON);
 });
 
-test("the network-only web built-ins are allowed", () => {
+test("search_web is allowed; URL fetches require network-level confinement", () => {
   assert.deepEqual(WEB_TOOLS, ["search_web", "read_url_content", "view_content_chunk"]);
+  assert.deepEqual(URL_FETCH_TOOLS, ["read_url_content", "view_content_chunk"]);
   assert.deepEqual(decide(input("search_web", { query: "acp spec" })), { decision: "allow" });
+
+  // Without kernel private-IP confinement (direct mode / default), URL fetches fail closed.
   assert.deepEqual(decide(input("view_content_chunk", { document_id: "d1", position: 2 })), {
-    decision: "allow",
+    decision: "deny",
+    reason: DIRECT_URL_DENIAL_REASON,
   });
+  assert.deepEqual(decide(input("read_url_content", { Url: "https://example.com/docs" })), {
+    decision: "deny",
+    reason: DIRECT_URL_DENIAL_REASON,
+  });
+
+  // With network-level confinement enabled, public http(s) URL reads and chunks are allowed.
+  assert.deepEqual(
+    decide(input("view_content_chunk", { document_id: "d1", position: 2 }), {
+      urlFetchConfined: true,
+    }),
+    { decision: "allow" },
+  );
   for (const args of [
     { Url: "https://example.com/docs" },
     { url: "http://example.com" },
     { Url: "https://example.com", toolSummary: "Read the docs" },
   ]) {
-    assert.deepEqual(decide(input("read_url_content", args)), { decision: "allow" }, args);
+    assert.deepEqual(
+      decide(input("read_url_content", args), { urlFetchConfined: true }),
+      { decision: "allow" },
+      JSON.stringify(args),
+    );
   }
+
+  // Managed read-only calls still deny URL fetches even if urlFetchConfined is set.
+  assert.equal(
+    decide(input("read_url_content", { Url: "https://example.com" }), {
+      managed: true,
+      urlFetchConfined: true,
+    }).decision,
+    "deny",
+  );
+  assert.equal(
+    decide(input("view_content_chunk", { document_id: "d1", position: 2 }), {
+      managed: true,
+      urlFetchConfined: true,
+    }).decision,
+    "deny",
+  );
 });
 
-test("a URL read names only http(s) URLs", () => {
+test("a confined URL read names only http(s) URLs", () => {
   for (const args of [
     {},
     undefined,
@@ -95,7 +140,7 @@ test("a URL read names only http(s) URLs", () => {
     { Url: "https://example.com", BaseUrl: "file:///home" },
     { Url: `https://example.com/${"a".repeat(9000)}` },
   ]) {
-    const decision = decide(input("read_url_content", args));
+    const decision = decide(input("read_url_content", args), { urlFetchConfined: true });
     assert.equal(decision.decision, "deny", JSON.stringify(args));
     assert.equal(decision.reason, URL_DENIAL_REASON);
   }
@@ -121,16 +166,46 @@ test("malformed input is denied", () => {
 });
 
 test("the hook process prints one decision and fails closed", () => {
-  const run = (stdin) => {
+  const run = (stdin, extraEnv = {}) => {
+    const env = { ...process.env, COWBOY_HOOK_PROFILE: "ordinary", ...extraEnv };
+    if (!(URL_FETCH_CONFINED_ENV in extraEnv)) delete env[URL_FETCH_CONFINED_ENV];
     const result = spawnSync(process.execPath, [hook], {
       input: stdin,
-      env: { ...process.env, COWBOY_HOOK_PROFILE: "ordinary" },
+      env,
       encoding: "utf8",
     });
     assert.equal(result.status, 0);
     return JSON.parse(result.stdout).decision;
   };
   assert.equal(run(input("mcp_cowboy_RunCommand")), "allow");
+  assert.equal(run(input("search_web", { query: "acp" })), "allow");
+  assert.equal(run(input("read_url_content", { Url: "https://example.com" })), "deny");
+  assert.equal(run(input("view_content_chunk", { document_id: "d1", position: 1 })), "deny");
+  assert.equal(
+    run(input("read_url_content", { Url: "https://example.com" }), {
+      [URL_FETCH_CONFINED_ENV]: "1",
+    }),
+    "allow",
+  );
+  assert.equal(
+    run(input("view_content_chunk", { document_id: "d1", position: 1 }), {
+      [URL_FETCH_CONFINED_ENV]: "1",
+    }),
+    "allow",
+  );
+  assert.equal(
+    run(input("read_url_content", { Url: "file:///etc/passwd" }), {
+      [URL_FETCH_CONFINED_ENV]: "1",
+    }),
+    "deny",
+  );
+  assert.equal(
+    run(input("read_url_content", { Url: "https://example.com" }), {
+      COWBOY_HOOK_PROFILE: "read-only-v1",
+      [URL_FETCH_CONFINED_ENV]: "1",
+    }),
+    "deny",
+  );
   assert.equal(run(input("run_command")), "deny");
   assert.equal(run("not json"), "deny");
   assert.equal(run(""), "deny");

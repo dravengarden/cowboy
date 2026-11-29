@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { markIncompleteObservation } from "./evidence.mjs";
 import {
   AcpProxy,
   accountPlan,
@@ -20,7 +21,9 @@ function harness({
   backend = { class: "ok", successes: 1, barrier: true, refusals: [] },
   memory = null,
   managed = false,
+  urlFetchConfined = false,
   managedResumeSessionId = null,
+  backendIncomplete = false,
 } = {}) {
   const agent = [];
   const client = [];
@@ -29,6 +32,7 @@ function harness({
   const runtime = {
     memory,
     managed,
+    urlFetchConfined,
     managedResumeSessionId,
     facade: {
       beginTurn: (id) => turns.push(["begin", id]),
@@ -50,12 +54,15 @@ function harness({
     }),
     evidence: {
       mark: async () => 42,
-      settle: async (cursor, sessionId, stopReason) => ({
-        ...backend,
-        cursor,
-        sessionId,
-        stopReason,
-      }),
+      settle: async (cursor, sessionId, stopReason) => {
+        const result = {
+          ...backend,
+          cursor,
+          sessionId,
+          stopReason,
+        };
+        return backendIncomplete ? markIncompleteObservation(result) : result;
+      },
     },
   };
   const proxy = new AcpProxy({
@@ -347,6 +354,10 @@ test("a prompt agy refused before dispatching it is not a refusal", async () => 
     { ...clean, dispatches: 1 },
     { ...clean, successes: 1 },
     { ...clean, transient: 1 },
+    { ...clean, prompts: 0 },
+    { ...clean, prompts: 2 },
+    { ...clean, prompts: undefined },
+    markIncompleteObservation({ ...clean }),
     { ...clean, refusals: [{ status: "PERMISSION_DENIED", code: 403, reasons: [] }] },
     { ...clean, dispatches: undefined },
   ]) {
@@ -387,6 +398,15 @@ test("a prompt agy refused before dispatching it is not a refusal", async () => 
   assert.equal(reply.error.data.message, LOCAL_REJECTIONS[0].owner);
   assert.equal(reply.error.data.cowboy.prompt_rejected, "image_answer");
   assert.equal(reply.error.data.cowboy.antigravity_backend.class, "not_dispatched");
+
+  // Missing, unreadable, or truncated log windows must NOT synthesize not_dispatched.
+  const incomplete = harness({ backend: clean, backendIncomplete: true });
+  await incomplete.proxy.fromClient(request(10, "session/prompt", { sessionId: "s", ...image }));
+  await incomplete.proxy.fromAgent({ jsonrpc: "2.0", id: 10, error });
+  const incompleteReply = incomplete.client.at(-1);
+  assert.equal(incompleteReply.id, 10);
+  assert.equal(incompleteReply.error.data?.cowboy?.prompt_rejected, undefined);
+  assert.notEqual(incompleteReply.error.data?.cowboy?.antigravity_backend?.class, "not_dispatched");
 
   const unproven = async (setup, backend = clean, failure = error) => {
     const made = harness({ backend });
@@ -529,27 +549,66 @@ test("a built-in the hook denied never ran and is not a violation", async () => 
   assert.equal(client.at(-1).result._meta.cowboy.policy_violation, undefined);
 });
 
-test("agy's web built-ins run without a violation", async () => {
-  const { proxy, agent, client } = harness();
-  await proxy.fromClient(request(9, "session/prompt", { sessionId: "s", prompt: [] }));
+test("agy's web built-ins: search_web always runs; URL fetches require confinement", async () => {
+  // With network-level confinement enabled, all three web built-ins run cleanly.
+  const confined = harness({ urlFetchConfined: true });
+  await confined.proxy.fromClient(request(9, "session/prompt", { sessionId: "s", prompt: [] }));
   for (const [toolCallId, name] of [
     ["q", "search_web"],
     ["u", "read_url_content"],
     ["c", "view_content_chunk"],
   ]) {
-    await proxy.fromAgent(
+    await confined.proxy.fromAgent(
       toolUpdate({ sessionUpdate: "tool_call", toolCallId, name, status: "in_progress" }),
     );
-    await proxy.fromAgent(
+    await confined.proxy.fromAgent(
       toolUpdate({ sessionUpdate: "tool_call_update", toolCallId, status: "in_progress" }),
     );
-    await proxy.fromAgent(
+    await confined.proxy.fromAgent(
       toolUpdate({ sessionUpdate: "tool_call_update", toolCallId, status: "completed" }),
     );
   }
-  assert.equal(agent.filter((message) => message.method === "session/cancel").length, 0);
-  await proxy.fromAgent({ jsonrpc: "2.0", id: 9, result: { stopReason: "end_turn" } });
-  assert.equal(client.at(-1).result._meta.cowboy.policy_violation, undefined);
+  assert.equal(confined.agent.filter((message) => message.method === "session/cancel").length, 0);
+  await confined.proxy.fromAgent({ jsonrpc: "2.0", id: 9, result: { stopReason: "end_turn" } });
+  assert.equal(confined.client.at(-1).result._meta.cowboy.policy_violation, undefined);
+
+  // In direct mode (default urlFetchConfined: false), search_web runs cleanly...
+  const direct = harness();
+  await direct.proxy.fromClient(request(10, "session/prompt", { sessionId: "s", prompt: [] }));
+  await direct.proxy.fromAgent(
+    toolUpdate({
+      sessionUpdate: "tool_call",
+      toolCallId: "q",
+      name: "search_web",
+      status: "in_progress",
+    }),
+  );
+  await direct.proxy.fromAgent(
+    toolUpdate({ sessionUpdate: "tool_call_update", toolCallId: "q", status: "completed" }),
+  );
+  assert.equal(direct.agent.filter((message) => message.method === "session/cancel").length, 0);
+  await direct.proxy.fromAgent({ jsonrpc: "2.0", id: 10, result: { stopReason: "end_turn" } });
+  assert.equal(direct.client.at(-1).result._meta.cowboy.policy_violation, undefined);
+
+  // ...while read_url_content / view_content_chunk fail closed as policy violations.
+  for (const blocked of ["read_url_content", "view_content_chunk"]) {
+    const h = harness();
+    await h.proxy.fromClient(request(11, "session/prompt", { sessionId: "s", prompt: [] }));
+    await h.proxy.fromAgent(
+      toolUpdate({
+        sessionUpdate: "tool_call",
+        toolCallId: "u",
+        name: blocked,
+        status: "in_progress",
+      }),
+    );
+    await h.proxy.fromAgent(
+      toolUpdate({ sessionUpdate: "tool_call_update", toolCallId: "u", status: "completed" }),
+    );
+    await h.proxy.fromAgent({ jsonrpc: "2.0", id: 11, result: { stopReason: "end_turn" } });
+    assert.equal(h.agent.at(-1).method, "session/cancel");
+    assert.equal(h.client.at(-1).error.message, `${VIOLATION_PREFIX}${blocked}`);
+  }
 });
 
 test("a built-in tool read in the same chunk as the prompt result is a violation", async () => {
