@@ -410,6 +410,10 @@ impl MachinePluginStore {
         let mut client = match daemon::Client::connect(socket) {
             Ok(client) => client,
             Err(error) if daemon_unreachable(&error) => {
+                ensure!(
+                    sandbox_unit_name(unit),
+                    "{error:#}, and {unit:?} is not an account sandbox unit"
+                );
                 return confirm_without_daemon(unit, &error, systemd_live_units);
             }
             Err(error) => return Err(error),
@@ -438,10 +442,14 @@ fn daemon_unreachable(error: &anyhow::Error) -> bool {
         })
 }
 
+/// The daemon's own unit. While it (or a queued job of it) lives, a
+/// `systemd-run` it already started may still submit an account unit.
+const DAEMON_UNIT: &str = "cowboy-account-sandbox.service";
+
 /// Confirm without the daemon (stopped, or retired after its accounts moved
-/// to direct execution) that no unit matching `pattern` runs. A unit outlives
-/// the daemon that started it, so only systemd can prove it gone; a live
-/// unit, or a listing that fails, keeps the stop unconfirmed.
+/// to direct execution) that nothing matching `pattern` can still run. A unit
+/// outlives the daemon that started it, so only systemd can prove it gone;
+/// an unsettled unit, or a query that fails, keeps the stop unconfirmed.
 fn confirm_without_daemon(
     pattern: &str,
     unreachable: &anyhow::Error,
@@ -462,43 +470,108 @@ fn confirm_without_daemon(
     Ok(())
 }
 
-/// The system units matching `pattern` that systemd has not settled
-/// (`inactive` or `failed`).
+/// The units matching `pattern`, and the daemon's own unit, that systemd has
+/// not settled: each must be `inactive` or `failed` with no queued job and no
+/// process left anywhere in its cgroup subtree.
 fn systemd_live_units(pattern: &str) -> Result<Vec<String>> {
+    let listing = systemctl(
+        &["list-units", "--all", "--plain", "--full", "--no-legend"],
+        pattern,
+    )?;
+    let mut live = Vec::new();
+    for unit in unit_names(&listing)?
+        .into_iter()
+        .chain([DAEMON_UNIT.to_owned()])
+    {
+        let show = systemctl(&["show", "--property=ActiveState,Job,ControlGroup"], &unit)?;
+        if !unit_settled(&show, cgroup_populated)? {
+            live.push(unit);
+        }
+    }
+    Ok(live)
+}
+
+fn systemctl(arguments: &[&str], unit: &str) -> Result<String> {
     let output = std::process::Command::new("systemctl")
-        .args([
-            "list-units",
-            "--all",
-            "--plain",
-            "--full",
-            "--no-legend",
-            "--no-pager",
-        ])
-        .arg(pattern)
+        .args(arguments)
+        .args(["--no-pager", "--", unit])
         .stdin(std::process::Stdio::null())
         .output()
-        .context("systemctl list-units could not run")?;
+        .with_context(|| format!("systemctl {} could not run", arguments[0]))?;
     ensure!(
         output.status.success(),
-        "systemctl list-units exited {}: {}",
+        "systemctl {} {unit} exited {}: {}",
+        arguments[0],
         output.status,
         String::from_utf8_lossy(&output.stderr).trim()
     );
-    Ok(live_units(&String::from_utf8_lossy(&output.stdout)))
+    String::from_utf8(output.stdout).context("systemctl wrote non-UTF-8 output")
 }
 
-/// Units of a `list-units --plain --no-legend` listing that are not settled.
-/// A line without a readable ACTIVE column counts as live.
-fn live_units(listing: &str) -> Vec<String> {
+/// Unit names of a `list-units --plain --no-legend` listing. Any line whose
+/// first column is not an account sandbox unit fails the whole proof.
+fn unit_names(listing: &str) -> Result<Vec<String>> {
     listing
         .lines()
-        .filter_map(|line| {
-            let mut fields = line.split_whitespace();
-            let unit = fields.next()?;
-            let active = fields.nth(1);
-            (!matches!(active, Some("inactive" | "failed"))).then(|| unit.to_owned())
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| {
+            let unit = line.split_whitespace().next().unwrap_or_default();
+            ensure!(
+                sandbox_unit_name(unit),
+                "unexpected systemctl listing line {line:?}"
+            );
+            Ok(unit.to_owned())
         })
         .collect()
+}
+
+/// Whether a `systemctl show --property=ActiveState,Job,ControlGroup` reply
+/// describes a unit that is stopped, has no pending job and leaves no process.
+fn unit_settled(show: &str, populated: impl Fn(&str) -> Result<bool>) -> Result<bool> {
+    let property = |name: &str| {
+        show.lines()
+            .find_map(|line| line.strip_prefix(name)?.strip_prefix('='))
+            .with_context(|| format!("systemctl show omitted {name}"))
+    };
+    let (active, job, cgroup) = (
+        property("ActiveState")?,
+        property("Job")?,
+        property("ControlGroup")?,
+    );
+    Ok(matches!(active, "inactive" | "failed")
+        && job.is_empty()
+        && (cgroup.is_empty() || !populated(cgroup)?))
+}
+
+/// cgroup v2 `populated` covers the whole subtree; a removed cgroup is empty.
+fn cgroup_populated(cgroup: &str) -> Result<bool> {
+    let path = Path::new("/sys/fs/cgroup").join(cgroup.trim_start_matches('/'));
+    let events = match std::fs::read_to_string(path.join("cgroup.events")) {
+        Ok(events) => events,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error).context("cgroup.events is unreadable"),
+    };
+    match events
+        .lines()
+        .find_map(|line| line.strip_prefix("populated "))
+    {
+        Some("0") => Ok(false),
+        Some("1") => Ok(true),
+        _ => anyhow::bail!("cgroup.events of {cgroup} has no populated flag"),
+    }
+}
+
+/// A canonical account sandbox unit name (`cga-<key>-<mode>-<id>.service`),
+/// so a malformed handle never reaches systemd as a pattern.
+fn sandbox_unit_name(unit: &str) -> bool {
+    unit.strip_prefix("cga-")
+        .and_then(|rest| rest.strip_suffix(".service"))
+        .is_some_and(|stem| {
+            !stem.is_empty()
+                && stem
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        })
 }
 
 #[cfg(test)]
@@ -537,21 +610,44 @@ mod tests {
     #[test]
     fn without_a_daemon_only_systemd_can_confirm_the_units_gone() {
         let unreachable = anyhow::anyhow!("the account sandbox daemon is unreachable");
-        assert!(live_units("").is_empty());
+        assert!(unit_names("").unwrap().is_empty());
         assert_eq!(
-            live_units(concat!(
+            unit_names(concat!(
                 "cga-k-runtime-1.service loaded active running agy\n",
-                "cga-k-runtime-2.service loaded failed failed agy\n",
                 "cga-k-usage-3.service not-found inactive dead cga-k-usage-3.service\n",
-                "cga-k-runtime-4.service loaded deactivating stop-sigterm agy\n",
-                "cga-k-runtime-5.service\n",
-            )),
-            [
-                "cga-k-runtime-1.service",
-                "cga-k-runtime-4.service",
-                "cga-k-runtime-5.service"
-            ]
+            ))
+            .unwrap(),
+            ["cga-k-runtime-1.service", "cga-k-usage-3.service"]
         );
+        // An unexpected first column (a status bullet, a foreign unit) fails.
+        assert!(unit_names("● cga-k-runtime-1.service loaded failed failed agy").is_err());
+        assert!(unit_names("other.service loaded active running x").is_err());
+        assert!(sandbox_unit_name(
+            "cga-a2b7caa47d14df3e-runtime-939edf3a1342dd16.service"
+        ));
+        for malformed in [
+            "cga-*",
+            "cga-k-runtime-1.socket",
+            "cga-.service",
+            "x-k.service",
+            "cga-K.service",
+        ] {
+            assert!(!sandbox_unit_name(malformed), "{malformed}");
+        }
+
+        let show = |active: &str, job: &str, cgroup: &str| {
+            format!("ActiveState={active}\nJob={job}\nControlGroup={cgroup}\n")
+        };
+        let populated = |cgroup: &str| Ok(cgroup == "/full");
+        assert!(unit_settled(&show("inactive", "", ""), populated).unwrap());
+        assert!(unit_settled(&show("failed", "", "/empty"), populated).unwrap());
+        // A failed unit whose stop left processes, a queued start, or a live
+        // unit is not settled.
+        assert!(!unit_settled(&show("failed", "", "/full"), populated).unwrap());
+        assert!(!unit_settled(&show("inactive", "12", ""), populated).unwrap());
+        assert!(!unit_settled(&show("deactivating", "", ""), populated).unwrap());
+        assert!(unit_settled("ActiveState=inactive\nJob=\n", populated).is_err());
+        assert!(unit_settled(&show("failed", "", "/x"), |_| anyhow::bail!("unreadable")).is_err());
         let mut asked = None;
         confirm_without_daemon("cga-k-*", &unreachable, |pattern| {
             asked = Some(pattern.to_owned());

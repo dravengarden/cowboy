@@ -121,13 +121,33 @@ impl Broker {
 
     /// Keep a reset's tombstone after its old worker stop stayed unconfirmed,
     /// but let the Controller's next adopt-only declaration (sent ahead of its
-    /// next reset) replace the restored one. Otherwise that reset relaunches
-    /// the superseded declaration, e.g. an old Provider release, once the stop
-    /// is finally confirmed.
-    pub(super) fn fence_failed_reset(&self, session_id: &str) {
+    /// next reset) replace the restored one. After an unconfirmed stop no
+    /// reset runs until it arrives (`await_declaration`): the stop may stay
+    /// unconfirmed past the Controller's own declaration, and relaunching the
+    /// superseded one, e.g. an old Provider release, must wait for the next.
+    pub(super) fn fence_failed_reset(&self, session_id: &str, await_declaration: bool) {
         self.reset_fenced_sessions
             .lock()
-            .insert(session_id.to_owned());
+            .insert(session_id.to_owned(), !await_declaration);
+    }
+
+    /// Whether a failed reset fences `session_id` and the Controller has not
+    /// declared the next reset's session since.
+    pub(super) fn reset_awaits_declaration(&self, session_id: &str) -> bool {
+        self.reset_fenced_sessions.lock().get(session_id) == Some(&false)
+    }
+
+    /// Drop the session's lifecycle tombstone and any failed-reset fence: the
+    /// operation that set them has confirmed its stop or been superseded.
+    pub(super) fn release_tombstone(&self, session_id: &str) {
+        self.cancelled_sessions.lock().remove(session_id);
+        self.reset_fenced_sessions.lock().remove(session_id);
+    }
+
+    pub(super) fn permanently_deleted(&self, session_id: &str) -> bool {
+        self.permanently_deleted_sessions
+            .lock()
+            .contains(session_id)
     }
 
     /// Store `session` as the declaration of a session that a failed reset
@@ -145,7 +165,7 @@ impl Broker {
             let deleted = self.permanently_deleted_sessions.lock();
             if !cancelled.contains(id)
                 || deleted.contains(id)
-                || !self.reset_fenced_sessions.lock().contains(id)
+                || !self.reset_fenced_sessions.lock().contains_key(id)
             {
                 return false;
             }
@@ -153,6 +173,9 @@ impl Broker {
         let mut declared = session.clone();
         declared.adopt_only = false;
         mcp_launch::declare(&mut self.sessions.lock(), &mut declared, true);
+        if let Some(redeclared) = self.reset_fenced_sessions.lock().get_mut(id) {
+            *redeclared = true;
+        }
         tracing::info!(
             session = %id,
             provider_version = %declared.provider_version,

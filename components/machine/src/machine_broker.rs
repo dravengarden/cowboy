@@ -415,8 +415,9 @@ struct Broker {
     launching: Mutex<HashSet<String>>,
     awaiting_reconnect: Mutex<HashSet<String>>,
     cancelled_sessions: Mutex<HashSet<String>>,
-    /// Tombstoned by a reset whose old worker stop is unconfirmed (`recycle`).
-    reset_fenced_sessions: Mutex<HashSet<String>>,
+    /// Tombstoned by a reset whose old worker stop is unconfirmed, with whether
+    /// the next reset's declaration has arrived (`recycle`). A leaf lock.
+    reset_fenced_sessions: Mutex<HashMap<String, bool>>,
     permanently_deleted_sessions: Mutex<HashSet<String>>,
     dispatched_prompts: Mutex<wrap_up::DispatchedPrompts>,
     pending_core_commands: Mutex<HashMap<String, usize>>,
@@ -502,7 +503,7 @@ impl Broker {
             launching: Mutex::new(HashSet::new()),
             awaiting_reconnect: Mutex::new(HashSet::new()),
             cancelled_sessions: Mutex::new(HashSet::new()),
-            reset_fenced_sessions: Mutex::new(HashSet::new()),
+            reset_fenced_sessions: Mutex::new(HashMap::new()),
             permanently_deleted_sessions: Mutex::new(HashSet::new()),
             dispatched_prompts: Mutex::new(wrap_up::DispatchedPrompts::default()),
             pending_core_commands: Mutex::new(HashMap::new()),
@@ -1973,7 +1974,9 @@ impl Broker {
         }
         // A delayed controller declaration is not permission to undo deletion.
         // Reset owns its separate fence and clears the tombstone deliberately.
-        if self.cancelled_sessions.lock().contains(&session.session_id) {
+        if self.cancelled_sessions.lock().contains(&session.session_id)
+            || self.permanently_deleted(&session.session_id)
+        {
             if self.redeclare_reset_fenced(&session) {
                 return;
             }
@@ -2222,7 +2225,7 @@ impl Broker {
             self.resetting_sessions.lock().remove(&session_id);
             self.sessions.lock().insert(session_id.clone(), session);
             self.release_departing_cleanup_and_republish(&mut departing_cleanup);
-            self.fence_failed_reset(&session_id);
+            self.fence_failed_reset(&session_id, true);
             self.command_rejected(
                 &session_id,
                 command_id,
@@ -2251,7 +2254,7 @@ impl Broker {
             // later reset can still replace it instead of finding no metadata.
             self.sessions.lock().insert(session_id.clone(), session);
             self.release_departing_cleanup_and_republish(&mut departing_cleanup);
-            self.fence_failed_reset(&session_id);
+            self.fence_failed_reset(&session_id, false);
             self.command_rejected(
                 &session_id,
                 command_id,
@@ -2268,8 +2271,7 @@ impl Broker {
             false,
         );
         self.clear_pending_commands_and_retire_unhanded(&session_id);
-        self.cancelled_sessions.lock().remove(&session_id);
-        self.reset_fenced_sessions.lock().remove(&session_id);
+        self.release_tombstone(&session_id);
         self.sessions
             .lock()
             .insert(session_id.clone(), session.clone());
@@ -2297,11 +2299,11 @@ impl Broker {
     ) {
         let cleanup_gate = self.session_lifecycle_gate(&session_id);
         let _cleanup_guard = cleanup_gate.lock().await;
-        if self.account_session_stopped(&session_id) {
+        if self.account_session_stopped(&session_id) || self.permanently_deleted(&session_id) {
             self.command_rejected(
                 &session_id,
                 command_id,
-                "account session is quiesced; reconcile the account stop first".into(),
+                "account session is quiesced or deleted; nothing to hibernate".into(),
             );
             return;
         }
@@ -2360,7 +2362,7 @@ impl Broker {
             self.revoke_cache_protection(session, &session_id, "session_hibernated");
         }
         self.clear_pending_commands_and_retire_unhanded(&session_id);
-        self.cancelled_sessions.lock().remove(&session_id);
+        self.release_tombstone(&session_id);
         self.session_states.lock().remove(&session_id);
         snapshot.state = WorkerState::Exited;
         snapshot.exit_detail = Some("hibernated".to_owned());
@@ -2528,7 +2530,7 @@ impl Broker {
         self.awaiting_reconnect.lock().remove(id);
         let _ = self.mark_dormant_exited_and_invalidate_drain(id);
         self.account_quiesced_sessions.lock().remove(id);
-        self.cancelled_sessions.lock().remove(id);
+        self.release_tombstone(id);
         Ok(())
     }
 
@@ -3170,20 +3172,26 @@ impl Broker {
             });
             return;
         };
-        let Some(mut session) = self.sessions.lock().get(&session_id).cloned() else {
-            return;
+        let desired_generation = self.desired_generation.lock().clone();
+        let session = {
+            // In place: a failed reset's next declaration is never overwritten.
+            let mut sessions = self.sessions.lock();
+            let Some(session) = sessions
+                .get_mut(&session_id)
+                .filter(|_| !self.reset_fenced_sessions.lock().contains_key(&session_id))
+            else {
+                return;
+            };
+            // A thread that never received a prompt has no Provider transcript;
+            // the replacement opens a fresh one instead of a strict resume.
+            session.agent_session_id = peer.snapshot.resumable_agent_session_id();
+            session.generation = desired_generation;
+            session.fallback_for = None;
+            session.clone()
         };
-        // A thread that never received a prompt has no Provider transcript;
-        // the replacement opens a fresh one instead of a strict resume.
-        session.agent_session_id = peer.snapshot.resumable_agent_session_id();
-        session.generation = self.desired_generation.lock().clone();
-        session.fallback_for = None;
         self.session_states
             .lock()
             .insert(session_id.clone(), WorkerState::Starting);
-        self.sessions
-            .lock()
-            .insert(session_id.clone(), session.clone());
         if !self.launching.lock().insert(session_id.clone()) {
             return;
         }
@@ -4309,7 +4317,8 @@ fn active_command_lease() -> Option<u64> {
 }
 
 async fn reset_session_for_lease(broker: &Arc<Broker>, session_id: &str, command_id: String) {
-    let Some(session) = broker.sessions.lock().get(session_id).cloned() else {
+    let declared = broker.sessions.lock().get(session_id).cloned();
+    let Some(session) = declared.filter(|_| !broker.reset_awaits_declaration(session_id)) else {
         broker.command_rejected(
             session_id,
             command_id,
@@ -7054,8 +7063,20 @@ mod tests {
             .lock()
             .insert("sess-1".into(), launch.clone());
         broker.cancelled_sessions.lock().insert("sess-1".into());
-        broker.fence_failed_reset("sess-1");
+        broker.fence_failed_reset("sess-1", true);
         let declared = |broker: &Broker| broker.sessions.lock()["sess-1"].provider_version.clone();
+
+        // Until the next declaration arrives, a reset would relaunch the
+        // superseded one, so it is refused.
+        reset_session_for_lease(&broker, "sess-1", "reset-early".into()).await;
+        assert!(matches!(
+            controller_rx.try_recv(),
+            Ok(Frame::CommandAck {
+                accepted: false,
+                ..
+            })
+        ));
+        assert!(broker.reset_awaits_declaration("sess-1"));
 
         // The Controller's next reload declares adopt-only ahead of its reset:
         // stored for that reset, but nothing launches and the fence stays.
@@ -7067,6 +7088,7 @@ mod tests {
         assert!(!broker.sessions.lock()["sess-1"].adopt_only);
         assert!(broker.cancelled_sessions.lock().contains("sess-1"));
         assert!(!broker.launching.lock().contains("sess-1"));
+        assert!(!broker.reset_awaits_declaration("sess-1"));
         while let Ok(frame) = controller_rx.try_recv() {
             assert!(!matches!(
                 frame,
@@ -7097,6 +7119,16 @@ mod tests {
             .lock()
             .insert("sess-1".into());
         next.provider_version = "0.2.46".into();
+        broker.ensure_session(next.clone()).await;
+        assert_eq!(declared(&broker), "0.2.44");
+        // Nor does a deleted session hibernate, which would lift its tombstone.
+        broker
+            .hibernate_session("sess-1".into(), "hibernate-1".into(), None)
+            .await;
+        assert!(broker.cancelled_sessions.lock().contains("sess-1"));
+
+        // Without a cancelled tombstone, permanent deletion alone still refuses.
+        broker.cancelled_sessions.lock().remove("sess-1");
         broker.ensure_session(next).await;
         assert_eq!(declared(&broker), "0.2.44");
     }
