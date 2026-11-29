@@ -522,7 +522,7 @@ export function stripTier(message) {
  * @param send.agent write one message to `agy`
  * @param send.client write one message to the worker
  * @param runtime a promise of the ready runtime: `{ facade, mcpServer(channel),
- *   sessionCwd(cwd), projection(cwd), checkMirror(cwd), bindChannel(channel, sessionId),
+ *   sessionCwd(cwd), projection(cwd), checkMirror(cwd), agentCwd(cwd), bindChannel(channel, sessionId),
  *   newChannel(), evidence: { mark(), settle(cursor, sessionId, stopReason) } }`
  */
 export class AcpProxy {
@@ -2089,10 +2089,14 @@ export class AcpProxy {
         ) {
           throw new Error("session sessionId is required");
         }
-        params.cwd = runtime.sessionCwd(params.cwd);
-        record.cwd = params.cwd;
-        runtime.checkMirror(params.cwd);
-        const projection = await runtime.projection(params.cwd);
+        const targetCwd = runtime.sessionCwd(params.cwd);
+        const agentCwd =
+          typeof runtime.agentCwd === "function"
+            ? runtime.agentCwd(targetCwd)
+            : (runtime.checkMirror(targetCwd), targetCwd);
+        params.cwd = agentCwd;
+        record.cwd = agentCwd;
+        const projection = await runtime.projection(targetCwd);
         record.projection = projection;
         this.skills = runtime.skills ?? [];
         record.channel = runtime.newChannel();

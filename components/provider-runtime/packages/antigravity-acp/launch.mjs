@@ -10,7 +10,7 @@
 // is refused; there is no local fallback.
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { constants, existsSync, readdirSync } from "node:fs";
+import { constants, existsSync, lstatSync, readdirSync, realpathSync } from "node:fs";
 import {
   access,
   chmod,
@@ -25,7 +25,8 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { createServer } from "node:net";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { homedir } from "node:os";
+import { dirname, isAbsolute, join, posix, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Connection } from "../../execution-connection.mjs";
 import { AgyLog } from "./evidence.mjs";
@@ -161,12 +162,49 @@ function shellQuote(value) {
   return `'${String(value).replaceAll("'", "'\"'\"'")}'`;
 }
 
-async function atomicInstallPolicy(target, source) {
-  const bytes = await readFile(source);
+/**
+ * Build the Layer 2 `settings.json` bytes for direct worker-unit mode (where no
+ * kernel `IPAddressDeny=` sandbox exists): preserve every base deny rule and
+ * add `read_url(*)` and `download_url(*)` so `agy`'s own permission engine
+ * independently refuses URL fetches even if the hook layer fails.
+ */
+export function directSettingsBytes(rawSettings) {
+  const parsed = JSON.parse(
+    Buffer.isBuffer(rawSettings) ? rawSettings.toString("utf8") : String(rawSettings),
+  );
+  const permissions =
+    parsed.permissions &&
+    typeof parsed.permissions === "object" &&
+    !Array.isArray(parsed.permissions)
+      ? { ...parsed.permissions }
+      : {};
+  const deny = Array.isArray(permissions.deny) ? [...permissions.deny] : [];
+  for (const rule of ["read_url(*)", "download_url(*)"]) {
+    if (!deny.includes(rule)) deny.push(rule);
+  }
+  permissions.deny = deny;
+  return Buffer.from(
+    `${JSON.stringify({ ...parsed, permissions }, null, 2)}
+`,
+    "utf8",
+  );
+}
+
+async function atomicInstallPolicy(target, bytes) {
+  const existing = await lstat(target).catch(() => undefined);
+  if (
+    existing?.isFile() &&
+    !existing.isSymbolicLink() &&
+    (existing.mode & 0o777) === 0o600 &&
+    (await readFile(target).catch(() => undefined))?.equals(bytes)
+  ) {
+    return;
+  }
   await mkdir(dirname(target), { recursive: true, mode: 0o700 });
   const temp = `${target}.cowboy.${process.pid}.${randomUUID().slice(0, 8)}`;
   await writeFile(temp, bytes, { mode: 0o600 });
   try {
+    await chmod(temp, 0o600);
     await rename(temp, target);
   } catch (error) {
     await unlink(temp).catch(() => {});
@@ -177,25 +215,27 @@ async function atomicInstallPolicy(target, source) {
 /**
  * Validate Cowboy's hooks and settings policy files. In sandbox mode they are
  * bind-mounted read-only over `$HOME`; in direct worker-unit mode they are
- * atomically installed (0600) into `$HOME`.
+ * atomically installed (0600) into `$HOME`, with `read_url(*)` and
+ * `download_url(*)` added to `settings.json` as Layer 2 SSRF defense.
  */
 export async function checkPolicy(home, paths) {
   // `agy` silently runs without hooks when hooks.json does not parse, so the
   // gate's exact shape is checked before anything runs.
-  const gate = JSON.parse(await readFile(paths.hooks, "utf8"))?.["cowboy-facade-gate"];
+  const hooksBytes = await readFile(paths.hooks);
+  const gate = JSON.parse(hooksBytes.toString("utf8"))?.["cowboy-facade-gate"];
   const hook = gate?.PreToolUse?.[0]?.hooks?.[0];
   if (gate?.PreToolUse?.[0]?.matcher !== "*" || hook?.command !== "agy-hook") {
     throw new Error("the PreToolUse gate is not Cowboy's");
   }
-  JSON.parse(await readFile(paths.settings, "utf8"));
+  const settingsBytes = await readFile(paths.settings);
+  JSON.parse(settingsBytes.toString("utf8"));
   const installed = [
     [join(home, ".gemini", "config", "hooks.json"), paths.hooks],
     [join(home, ".gemini", "antigravity-cli", "settings.json"), paths.settings],
   ];
   if (paths.direct) {
-    for (const [target, source] of installed) {
-      await atomicInstallPolicy(target, source);
-    }
+    await atomicInstallPolicy(installed[0][0], hooksBytes);
+    await atomicInstallPolicy(installed[1][0], directSettingsBytes(settingsBytes));
     await access(paths.hook, constants.R_OK);
     return;
   }
@@ -286,6 +326,59 @@ export function checkMirror(cwd) {
   if (entries.length) throw new Error("the runtime directory at the session path is not empty");
 }
 
+function normalizeAbsolute(pathValue) {
+  const normalized = posix.normalize(pathValue);
+  return normalized.length > 1 && normalized.endsWith("/") ? normalized.slice(0, -1) : normalized;
+}
+
+function isWithinRoot(pathValue, root) {
+  return pathValue === root || pathValue.startsWith(`${root}/`);
+}
+
+/**
+ * Choose the `cwd` forwarded to `agy` in direct worker-unit mode.
+ *
+ * When `targetCwd` does not exist on the runtime Machine (the normal split
+ * Hawk/Falcon -> OVH case) or is an empty real directory outside runtime-host
+ * home/temp roots, keep `targetCwd` so `agy`'s `<user_information>` matches
+ * the target workspace path while seeing zero local files. When `targetCwd`
+ * collides with a non-empty, non-directory, symlinked, unreadable, or
+ * runtime-home path on the runtime Machine (such as `/tmp` or a co-located
+ * target), substitute the proxy's private empty `emptyDir` instead of
+ * refusing the session or letting `agy` discover local files.
+ */
+export function resolveDirectAgentCwd(cwd, { emptyDir, avoidRoots = [] } = {}) {
+  if (!isAbsolute(cwd)) throw new Error("session cwd must be absolute");
+  if (!emptyDir || !isAbsolute(emptyDir)) throw new Error("empty workspace dir must be absolute");
+  const normalized = normalizeAbsolute(cwd);
+  const blocked = new Set();
+  for (const root of avoidRoots) {
+    if (typeof root !== "string" || !isAbsolute(root)) continue;
+    const normRoot = normalizeAbsolute(root);
+    if (normRoot !== "/") blocked.add(normRoot);
+    try {
+      const realRoot = normalizeAbsolute(realpathSync(root));
+      if (realRoot !== "/") blocked.add(realRoot);
+    } catch {}
+  }
+  for (const root of blocked) {
+    if (isWithinRoot(normalized, root)) return emptyDir;
+  }
+  let stat;
+  try {
+    stat = lstatSync(normalized);
+  } catch (error) {
+    if (error?.code === "ENOENT") return cwd;
+    return emptyDir;
+  }
+  if (!stat.isDirectory() || stat.isSymbolicLink()) return emptyDir;
+  try {
+    return readdirSync(normalized).length === 0 ? cwd : emptyDir;
+  } catch {
+    return emptyDir;
+  }
+}
+
 /** Serve the facade to relays over a unit-private socket under $TMPDIR. */
 async function listen(facade, temporary) {
   const directory = await mkdtemp(join(temporary, "cowboy-facade-"));
@@ -348,6 +441,7 @@ export async function prepareRuntime({
   paths,
   home,
   temporary,
+  workspaceDir = temporary,
   credentials,
   descriptorPath,
   connect,
@@ -370,6 +464,7 @@ export async function prepareRuntime({
       paths,
       home,
       temporary,
+      workspaceDir,
       agyPid,
       node,
       hookManaged,
@@ -390,6 +485,7 @@ async function connectedRuntime({
   paths,
   home,
   temporary,
+  workspaceDir = temporary,
   agyPid,
   node,
   hookManaged,
@@ -472,6 +568,16 @@ async function connectedRuntime({
       proxy = value;
     },
     checkMirror,
+    agentCwd: paths.direct
+      ? (cwd) =>
+          resolveDirectAgentCwd(cwd, {
+            emptyDir: workspaceDir,
+            avoidRoots: [home, temporary, homedir()],
+          })
+      : (cwd) => {
+          checkMirror(cwd);
+          return cwd;
+        },
     // The worker opens every session at its runtime directory on this
     // Machine, as for any Provider with an execution binding; `agy` works
     // in the target's workspace instead, so that one path is rewritten to
@@ -644,166 +750,187 @@ export async function runProxy({
       return await refuseAll({ input, output, error });
     }
   }
-  const env = agyEnvironment(environment, paths.archive, {
-    managed: hookManaged,
-    pathPrefix: hookBin,
-    direct: paths.direct,
-  });
-  const temporary = await mkdtemp(join(env.TMPDIR, "cowboy-agy-"));
-  const agy = spawn(paths.agy, AGY_ARGUMENTS, {
-    cwd: temporary,
-    env,
-    stdio: ["pipe", "pipe", "inherit"],
-  });
-  if (paths.direct) {
-    sweepOldLogs(environment.HOME, { excludePid: agy.pid }).catch(() => {});
-  }
-  let canaryTraceFile;
-  let rawCanaryNonce;
-  if (Array.isArray(args)) {
-    for (let i = 0; i < args.length; i += 1) {
-      if (
-        args[i] === "--canary-trace-file" &&
-        typeof args[i + 1] === "string" &&
-        !args[i + 1].startsWith("-") &&
-        isAbsolute(args[i + 1])
-      ) {
-        canaryTraceFile = args[i + 1];
-        i += 1;
-      } else if (
-        args[i] === "--canary-nonce" &&
-        typeof args[i + 1] === "string" &&
-        args[i + 1].length > 0 &&
-        !args[i + 1].startsWith("-")
-      ) {
-        rawCanaryNonce = args[i + 1];
-        i += 1;
-      }
-    }
-  }
-  const canaryNonce = canaryTraceFile ? rawCanaryNonce : undefined;
-  const runtime = prepareRuntime({
-    paths,
-    home: env.HOME,
-    temporary,
-    credentials: environment.CREDENTIALS_DIRECTORY,
-    descriptorPath: environment.COWBOY_EXECUTION_DESCRIPTOR,
-    connect,
-    agyPid: agy.pid,
-    node: process.execPath,
-    hookManaged,
-    launchManaged,
-    descriptor,
-    canaryTraceFile,
-    canaryNonce,
-  });
-  runtime.catch((error) =>
-    process.stderr.write(`cowboy: Antigravity unavailable: ${error.message}\n`),
-  );
-  // The worker may close the ACP output first at exit; a late update must not
-  // end this process while its execution replies still drain.
-  output.on?.("error", () => {});
-  const write = (stream) => (message) => {
-    if (!stream.destroyed && stream.writable !== false) {
-      stream.write(`${JSON.stringify(message)}\n`);
-    }
-  };
-  const proxy = new AcpProxy({
-    agent: write(agy.stdin),
-    client: write(output),
-    runtime,
-    log: (line) => process.stderr.write(`cowboy: ${line}\n`),
-    // Nothing can show that a subagent `agy` did not stop has stopped: end it.
-    terminate: () => agy.kill("SIGKILL"),
-  });
-  let readyRuntime;
-  runtime.then(
-    (ready) => {
-      readyRuntime = ready;
-      ready.attach(proxy);
-      if (proxy.closing) {
-        ready.server.close();
-        ready.facade.quiesce();
-      }
-    },
-    () => {},
-  );
-  // Fence accepted MCP relays and proxy shutdown synchronously on child exit,
-  // without waiting for stdout EOF (`close`).
-  agy.once("exit", () => {
-    proxy.beginShutdown();
-    readyRuntime?.evidence?.markExited?.();
-    readyRuntime?.server.close();
-    readyRuntime?.facade.quiesce();
-  });
-  frames(
-    agy.stdout,
-    (message) => {
-      proxy.trackAgentMessage(message);
-    },
-    () => {},
-  );
-  frames(
-    input,
-    (message) => proxy.fromClient(message),
-    () => {
-      proxy.closeInput();
-      agy.stdin.end();
-    },
-  );
-  agy.stdin.on("error", () => {});
-  // `close`: after agy's last output was read, so nothing it said is lost.
-  const [code, signal] = await new Promise((done) =>
-    agy.once("close", (...result) => done(result)),
-  );
-  proxy.beginShutdown();
-  const ready = await runtime.catch(() => undefined);
-  ready?.server.close();
-  // Drain in-flight facade work and execution replies BEFORE publishing exit
-  // replies so any uncertainty from `attemptCleanup` settles ahead of TurnEnd.
-  ready?.evidence?.markExited?.();
-  ready?.facade.quiesce();
-  const settledOk = await ready?.facade.settled(DRAIN_MS);
-  if (ready && !settledOk) {
-    await ready.facade.reportUnsettledOnTimeout(2000);
-  }
-  if (ready) {
-    const flushBudgetMs = settledOk
-      ? Math.max(DRAIN_MS, ready.facade.remainingRootStopMs())
-      : Math.min(DRAIN_MS, 3000);
-    const flushDeadline = Date.now() + flushBudgetMs;
-    if (await ready.connection.idle(Math.max(1, flushDeadline - Date.now()))) {
-      await ready.connection.drained(Math.max(1, flushDeadline - Date.now()));
-    }
-  }
-  // Join any buffered terminal `fromAgent` replies through `endPrompt` before fallback exit.
-  const handlersSettled = await proxy.settleAgentHandlers(DRAIN_MS);
-  // Always finalize any remaining open/settling prompt before exit so the worker
-  // never sees bare EOF instead of a terminal reply.
-  proxy.settleExit({ force: !handlersSettled || proxy.hasOpenPrompts() });
-  if (
-    !output.destroyed &&
-    output.writable !== false &&
-    (output.writableNeedDrain || output.writableLength > 0)
-  ) {
-    await new Promise((resolve) => {
-      const done = () => {
-        clearTimeout(timer);
-        output.off?.("drain", done);
-        output.off?.("close", done);
-        output.off?.("error", done);
-        resolve();
-      };
-      const timer = setTimeout(done, 1000);
-      output.once?.("drain", done);
-      output.once?.("close", done);
-      output.once?.("error", done);
+  let temporary;
+  try {
+    const env = agyEnvironment(environment, paths.archive, {
+      managed: hookManaged,
+      pathPrefix: hookBin,
+      direct: paths.direct,
     });
+    temporary = await mkdtemp(join(env.TMPDIR, "cowboy-agy-"));
+    await chmod(temporary, 0o700);
+    const workspaceDir = join(temporary, "workspace");
+    await mkdir(workspaceDir, { mode: 0o700 });
+    await chmod(workspaceDir, 0o700);
+    const agy = spawn(paths.agy, AGY_ARGUMENTS, {
+      cwd: workspaceDir,
+      env,
+      stdio: ["pipe", "pipe", "inherit"],
+    });
+    if (paths.direct) {
+      sweepOldLogs(environment.HOME, { excludePid: agy.pid }).catch(() => {});
+    }
+    let canaryTraceFile;
+    let rawCanaryNonce;
+    if (Array.isArray(args)) {
+      for (let i = 0; i < args.length; i += 1) {
+        if (
+          args[i] === "--canary-trace-file" &&
+          typeof args[i + 1] === "string" &&
+          !args[i + 1].startsWith("-") &&
+          isAbsolute(args[i + 1])
+        ) {
+          canaryTraceFile = args[i + 1];
+          i += 1;
+        } else if (
+          args[i] === "--canary-nonce" &&
+          typeof args[i + 1] === "string" &&
+          args[i + 1].length > 0 &&
+          !args[i + 1].startsWith("-")
+        ) {
+          rawCanaryNonce = args[i + 1];
+          i += 1;
+        }
+      }
+    }
+    const canaryNonce = canaryTraceFile ? rawCanaryNonce : undefined;
+    const runtime = prepareRuntime({
+      paths,
+      home: env.HOME,
+      temporary,
+      workspaceDir,
+      credentials: environment.CREDENTIALS_DIRECTORY,
+      descriptorPath: environment.COWBOY_EXECUTION_DESCRIPTOR,
+      connect,
+      agyPid: agy.pid,
+      node: process.execPath,
+      hookManaged,
+      launchManaged,
+      descriptor,
+      canaryTraceFile,
+      canaryNonce,
+    });
+    runtime.catch((error) =>
+      process.stderr.write(`cowboy: Antigravity unavailable: ${error.message}\n`),
+    );
+    // The worker may close the ACP output first at exit; a late update must not
+    // end this process while its execution replies still drain.
+    output.on?.("error", () => {});
+    const write = (stream) => (message) => {
+      if (!stream.destroyed && stream.writable !== false) {
+        stream.write(`${JSON.stringify(message)}\n`);
+      }
+    };
+    const proxy = new AcpProxy({
+      agent: write(agy.stdin),
+      client: write(output),
+      runtime,
+      log: (line) => process.stderr.write(`cowboy: ${line}\n`),
+      // Nothing can show that a subagent `agy` did not stop has stopped: end it.
+      terminate: () => agy.kill("SIGKILL"),
+    });
+    let readyRuntime;
+    runtime.then(
+      (ready) => {
+        readyRuntime = ready;
+        ready.attach(proxy);
+        if (proxy.closing) {
+          ready.server.close();
+          ready.facade.quiesce();
+        }
+      },
+      () => {},
+    );
+    // Fence accepted MCP relays and proxy shutdown synchronously on child exit,
+    // without waiting for stdout EOF (`close`).
+    agy.once("exit", () => {
+      proxy.beginShutdown();
+      readyRuntime?.evidence?.markExited?.();
+      readyRuntime?.server.close();
+      readyRuntime?.facade.quiesce();
+    });
+    frames(
+      agy.stdout,
+      (message) => {
+        proxy.trackAgentMessage(message);
+      },
+      () => {},
+    );
+    frames(
+      input,
+      (message) => proxy.fromClient(message),
+      () => {
+        proxy.closeInput();
+        agy.stdin.end();
+      },
+    );
+    agy.stdin.on("error", () => {});
+    // `close`: after agy's last output was read, so nothing it said is lost.
+    // Also handle `error` (e.g. ENOENT/EACCES on spawn) so cleanup always runs.
+    const [code, signal] = await new Promise((done) => {
+      let settled = false;
+      const finish = (result) => {
+        if (settled) return;
+        settled = true;
+        done(result);
+      };
+      agy.once("error", (error) => {
+        process.stderr.write(`cowboy: Antigravity spawn failed: ${error.message}
+`);
+        finish([null, null]);
+      });
+      agy.once("close", (...result) => finish(result));
+    });
+    proxy.beginShutdown();
+    const ready = await runtime.catch(() => undefined);
+    ready?.server.close();
+    // Drain in-flight facade work and execution replies BEFORE publishing exit
+    // replies so any uncertainty from `attemptCleanup` settles ahead of TurnEnd.
+    ready?.evidence?.markExited?.();
+    ready?.facade.quiesce();
+    const settledOk = await ready?.facade.settled(DRAIN_MS);
+    if (ready && !settledOk) {
+      await ready.facade.reportUnsettledOnTimeout(2000);
+    }
+    if (ready) {
+      const flushBudgetMs = settledOk
+        ? Math.max(DRAIN_MS, ready.facade.remainingRootStopMs())
+        : Math.min(DRAIN_MS, 3000);
+      const flushDeadline = Date.now() + flushBudgetMs;
+      if (await ready.connection.idle(Math.max(1, flushDeadline - Date.now()))) {
+        await ready.connection.drained(Math.max(1, flushDeadline - Date.now()));
+      }
+    }
+    // Join any buffered terminal `fromAgent` replies through `endPrompt` before fallback exit.
+    const handlersSettled = await proxy.settleAgentHandlers(DRAIN_MS);
+    // Always finalize any remaining open/settling prompt before exit so the worker
+    // never sees bare EOF instead of a terminal reply.
+    proxy.settleExit({ force: !handlersSettled || proxy.hasOpenPrompts() });
+    if (
+      !output.destroyed &&
+      output.writable !== false &&
+      (output.writableNeedDrain || output.writableLength > 0)
+    ) {
+      await new Promise((resolve) => {
+        const done = () => {
+          clearTimeout(timer);
+          output.off?.("drain", done);
+          output.off?.("close", done);
+          output.off?.("error", done);
+          resolve();
+        };
+        const timer = setTimeout(done, 1000);
+        output.once?.("drain", done);
+        output.once?.("close", done);
+        output.once?.("error", done);
+      });
+    }
+    ready?.connection.close();
+    return signal ? 1 : (code ?? 1);
+  } finally {
+    if (temporary) await rm(temporary, { recursive: true, force: true }).catch(() => {});
+    if (hookBin) await rm(hookBin, { recursive: true, force: true }).catch(() => {});
   }
-  ready?.connection.close();
-  await rm(temporary, { recursive: true, force: true }).catch(() => {});
-  if (hookBin) await rm(hookBin, { recursive: true, force: true }).catch(() => {});
-  return signal ? 1 : (code ?? 1);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

@@ -49,7 +49,9 @@ places its tree below `proxy/` in the account-sandbox runtime archive and adds
   `elicitation/create`. Permissions are allowed only for the facade tools,
   `ask_question`, `search_web`, and — only when the unit enforces kernel-level
   private-IP confinement (`COWBOY_URL_FETCH_CONFINED=1`, disabled in direct
-  mode) — `read_url_content` for http(s) URLs and `view_content_chunk`; any
+  mode, where `settings.json` also adds `read_url(*)` and `download_url(*)` as
+  Layer 2 defense) — `read_url_content` for http(s) URLs and
+  `view_content_chunk`; any
   other tool's request is rejected by the proxy without
   reaching the worker. A facade tool's request is approved by the proxy itself
   (Cowboy's default, like Claude's `bypassPermissions`) unless the worker

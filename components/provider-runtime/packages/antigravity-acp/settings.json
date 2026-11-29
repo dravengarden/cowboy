@@ -5,7 +5,8 @@
       "write_file(*)",
       "command(*)",
       "unsandboxed(*)",
-      "execute_url(*)"
+      "execute_url(*)",
+      "download_url(*)"
     ]
   },
   "allowNonWorkspaceAccess": false

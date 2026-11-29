@@ -4,7 +4,9 @@ import {
   chmodSync,
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
+  readdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
@@ -23,7 +25,9 @@ import {
   agyEnvironment,
   checkMirror,
   checkPolicy,
+  directSettingsBytes,
   readDescriptor,
+  resolveDirectAgentCwd,
   runProxy,
   sweepOldLogs,
 } from "./launch.mjs";
@@ -663,14 +667,36 @@ test("direct mode validates 0600 loopback descriptors, installs policy atomicall
     relay: join(here, "facade-relay.mjs"),
   };
   await checkPolicy(home, directPaths);
+  const installedHooks = join(home, ".gemini", "config", "hooks.json");
+  const installedSettings = join(home, ".gemini", "antigravity-cli", "settings.json");
+  assert.deepEqual(readFileSync(installedHooks), readFileSync(join(here, "hooks.json")));
   assert.deepEqual(
-    readFileSync(join(home, ".gemini", "config", "hooks.json")),
-    readFileSync(join(here, "hooks.json")),
+    readFileSync(installedSettings),
+    directSettingsBytes(readFileSync(join(here, "settings.json"))),
   );
+  const parsedDirectSettings = JSON.parse(readFileSync(installedSettings, "utf8"));
+  assert.ok(parsedDirectSettings.permissions.deny.includes("read_url(*)"));
+  assert.ok(parsedDirectSettings.permissions.deny.includes("download_url(*)"));
+  assert.equal(lstatSync(installedSettings).mode & 0o777, 0o600);
+
+  // Re-running checkPolicy on an identical 0600 regular file is idempotent (no inode churn).
+  const inoBefore = lstatSync(installedSettings).ino;
+  await checkPolicy(home, directPaths);
+  assert.equal(lstatSync(installedSettings).ino, inoBefore);
+
+  // A symlink or wrong-mode settings file is atomically replaced with a 0600 regular file.
+  const decoy = join(dir, "decoy.json");
+  writeFileSync(decoy, '{"permissions":{"deny":[]}}');
+  rmSync(installedSettings);
+  symlinkSync(decoy, installedSettings);
+  await checkPolicy(home, directPaths);
+  assert.equal(lstatSync(installedSettings).isSymbolicLink(), false);
+  assert.equal(lstatSync(installedSettings).mode & 0o777, 0o600);
   assert.deepEqual(
-    readFileSync(join(home, ".gemini", "antigravity-cli", "settings.json")),
-    readFileSync(join(here, "settings.json")),
+    readFileSync(installedSettings),
+    directSettingsBytes(readFileSync(join(here, "settings.json"))),
   );
+  assert.equal(readFileSync(decoy, "utf8"), '{"permissions":{"deny":[]}}');
 
   // launch.sh delegates `acp` with COWBOY_EXECUTION_DESCRIPTOR (including managed profile) to sibling agy-proxy
   const runtime = join(dir, "runtime");
@@ -717,4 +743,193 @@ test("routingText reflects whether URL fetch confinement is active", () => {
   assert.doesNotMatch(direct, /read_url_content/);
   const confined = routingText({ urlFetchConfined: true });
   assert.match(confined, /reading public http\(s\) URLs \(read_url_content\) remain available/);
+});
+
+test("resolveDirectAgentCwd preserves safe remote paths and substitutes emptyDir on collisions", (t) => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "agy-agent-cwd-")));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const emptyDir = join(base, "empty-workspace");
+  const emptyTarget = join(base, "empty-target");
+  const nonEmptyTarget = join(base, "occupied");
+  const runtimeHome = join(base, "runtime-home");
+  const linkTarget = join(base, "link-target");
+  const fileTarget = join(base, "file-target");
+  mkdirSync(emptyDir, { mode: 0o700 });
+  mkdirSync(emptyTarget, { mode: 0o700 });
+  mkdirSync(nonEmptyTarget, { mode: 0o700 });
+  mkdirSync(runtimeHome, { mode: 0o700 });
+  writeFileSync(join(nonEmptyTarget, "README.md"), "hello");
+  writeFileSync(fileTarget, "not a dir");
+  symlinkSync(emptyTarget, linkTarget);
+
+  assert.throws(() => resolveDirectAgentCwd("relative/path", { emptyDir }), /absolute/);
+  // Non-existent remote target path outside avoidRoots is preserved as-is.
+  const remoteAbsent = join(base, "absent-remote-repo");
+  assert.equal(
+    resolveDirectAgentCwd(remoteAbsent, { emptyDir, avoidRoots: [runtimeHome] }),
+    remoteAbsent,
+  );
+  // Existing empty directory outside avoidRoots is preserved.
+  assert.equal(
+    resolveDirectAgentCwd(emptyTarget, { emptyDir, avoidRoots: [runtimeHome] }),
+    emptyTarget,
+  );
+  // Colliding non-empty directory, symlink, regular file, and paths under avoidRoots
+  // (including `..` traversal) all fall back to emptyDir instead of failing or leaking.
+  assert.equal(
+    resolveDirectAgentCwd(nonEmptyTarget, { emptyDir, avoidRoots: [runtimeHome] }),
+    emptyDir,
+  );
+  assert.equal(
+    resolveDirectAgentCwd(linkTarget, { emptyDir, avoidRoots: [runtimeHome] }),
+    emptyDir,
+  );
+  assert.equal(
+    resolveDirectAgentCwd(fileTarget, { emptyDir, avoidRoots: [runtimeHome] }),
+    emptyDir,
+  );
+  assert.equal(
+    resolveDirectAgentCwd(join(runtimeHome, "absent-sub"), {
+      emptyDir,
+      avoidRoots: [runtimeHome],
+    }),
+    emptyDir,
+  );
+  assert.equal(
+    resolveDirectAgentCwd(join(base, "other", "..", "runtime-home", "repo"), {
+      emptyDir,
+      avoidRoots: [runtimeHome],
+    }),
+    emptyDir,
+  );
+});
+
+test("direct runProxy isolates agy process cwd, handles colliding target cwd, and cleans up on spawn failure", async (t) => {
+  const base = realpathSync(mkdtempSync("/tmp/agy-direct-e2e-"));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const home = join(base, "home");
+  const tmp = join(base, "tmp");
+  const target = join(base, "colocated-repo");
+  const socket = join(base, "exec.sock");
+  mkdirSync(home, { mode: 0o700 });
+  mkdirSync(tmp, { mode: 0o700 });
+  mkdirSync(target, { mode: 0o700 });
+  writeFileSync(join(target, "hello.txt"), "co-located content\n");
+
+  const endpoint = await fakeEndpoint(socket, target, { virtual: target });
+  t.after(() => endpoint.close());
+  const descPath = join(base, "exec.json");
+  writeFileSync(
+    descPath,
+    JSON.stringify({
+      schema: 1,
+      endpoint: `unix:${socket}`,
+      bearer_token: "c".repeat(64),
+      binding: {
+        schema: 1,
+        environment: { id: "env-direct" },
+        workspace: { cwd: target },
+      },
+    }),
+    { mode: 0o600 },
+  );
+
+  // Fake agy wrapper that records its own process.cwd() entries and runs fake-agy.mjs.
+  const cwdSnapshotFile = join(base, "agy-process-cwd.json");
+  const agyWrapper = join(base, "agy");
+  writeFileSync(
+    agyWrapper,
+    [
+      "#!/bin/sh",
+      `${JSON.stringify(process.execPath)} -e 'const fs=require("node:fs"); fs.writeFileSync(${JSON.stringify(cwdSnapshotFile)}, JSON.stringify({ cwd: process.cwd(), entries: fs.readdirSync(process.cwd()) }));'`,
+      `exec ${JSON.stringify(process.execPath)} ${JSON.stringify(join(here, "testdata/fake-agy.mjs"))} "$@"`,
+      "",
+    ].join("\n"),
+    { mode: 0o755 },
+  );
+  const directPaths = {
+    direct: true,
+    archive: base,
+    agy: agyWrapper,
+    hook: join(here, "hook.mjs"),
+    hooks: join(here, "hooks.json"),
+    settings: join(here, "settings.json"),
+    relay: join(here, "facade-relay.mjs"),
+  };
+
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const replies = new Map();
+  let buf = "";
+  output.on("data", (chunk) => {
+    buf += chunk.toString();
+    let nl;
+    while ((nl = buf.indexOf("\n")) >= 0) {
+      const line = buf.slice(0, nl);
+      buf = buf.slice(nl + 1);
+      if (!line.trim()) continue;
+      const msg = JSON.parse(line);
+      if (msg.id !== undefined) replies.get(msg.id)?.(msg);
+    }
+  });
+  let nextId = 1;
+  const call = (method, params) => {
+    const id = nextId++;
+    return new Promise((done) => {
+      replies.set(id, done);
+      input.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+    });
+  };
+  const running = runProxy({
+    paths: directPaths,
+    environment: { HOME: home, TMPDIR: tmp, COWBOY_EXECUTION_DESCRIPTOR: descPath },
+    input,
+    output,
+  });
+  t.after(async () => {
+    input.end();
+    await running.catch(() => {});
+  });
+
+  const init = await call("initialize", { protocolVersion: 1 });
+  assert.equal(init.error, undefined);
+  // Colliding non-empty target path succeeds in direct mode by routing agy's cwd
+  // to the private empty workspace dir while projecting the real target path.
+  const created = await call("session/new", { cwd: target, mcpServers: [] });
+  assert.equal(created.error, undefined);
+  assert.notEqual(created.result.seen.params.cwd, target);
+  assert.ok(created.result.seen.params.cwd.endsWith("/workspace"));
+  assert.match(
+    created.result.seen.params._meta.antigravity.systemPrompt.append,
+    new RegExp(`Working directory: ${target.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`),
+  );
+  const procCwd = JSON.parse(readFileSync(cwdSnapshotFile, "utf8"));
+  assert.equal(procCwd.cwd, created.result.seen.params.cwd);
+  assert.deepEqual(procCwd.entries, []);
+
+  // A prompt on the colliding co-located target still reads files via the Cowboy facade.
+  const prompted = await call("session/prompt", {
+    sessionId: "fake-session",
+    prompt: [{ type: "text", text: "read hello" }],
+  });
+  assert.equal(prompted.error, undefined);
+  assert.equal(prompted.result.stopReason, "end_turn");
+
+  input.end();
+  assert.equal(await running, 0);
+  // Temp dirs (cowboy-agy-* and cowboy-agy-bin-*) are cleaned up after exit.
+  assert.deepEqual(readdirSync(tmp), []);
+
+  // Missing agy binary fails cleanly on spawn error and still cleans up temp dirs.
+  const input2 = new PassThrough();
+  const output2 = new PassThrough();
+  input2.end();
+  const exitCode = await runProxy({
+    paths: { ...directPaths, agy: join(base, "missing-agy") },
+    environment: { HOME: home, TMPDIR: tmp, COWBOY_EXECUTION_DESCRIPTOR: descPath },
+    input: input2,
+    output: output2,
+  });
+  assert.equal(exitCode, 1);
+  assert.deepEqual(readdirSync(tmp), []);
 });

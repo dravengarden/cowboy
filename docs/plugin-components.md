@@ -88,6 +88,22 @@ adapter's lock moves `url` to 2.5.9 for RUSTSEC-2026-0592 (unbounded
 recursion in `Url::origin()` on nested `blob:` URLs). Native pins and its
 component release are unchanged.
 
+Component release 3.168.0 records provider-runtime 1.3.44, extending
+Antigravity direct split-execution hardening in `cowboy-antigravity-acp`
+1.0.37: add `download_url(*)` to `settings.json` and inject `read_url(*)` into
+the direct-mode `settings.json` installed by `checkPolicy` as Layer 2 SSRF
+defense (with idempotent 0600 atomic installation), isolate `agy`'s process
+`cwd` in a dedicated empty `0700` `workspace` directory separate from the
+facade socket directory, substitute that private empty directory for `agy`'s
+session `cwd` in direct mode whenever the target path collides with a
+non-empty, symlinked, or runtime-home directory on the runtime host (while
+preserving the real target workspace path in `<cowboy_environment>`), and
+harden `runProxy` spawn-error handling and `try/finally` temp-directory
+cleanup. Antigravity 0.2.48 pins it; the other six Providers pinning
+provider-runtime advance one patch version with unchanged runtime bytes
+(claude-code 3.20.92, claude-deepseek 3.1.109, codex 3.6.50, codex-deepseek
+3.1.108, deepseek-harness 1.0.65, grok 3.2.50).
+
 Component release 3.167.0 records provider-runtime 1.3.43, hardening
 Antigravity direct split-execution safety in `cowboy-antigravity-launch` 1.1.4
 and `cowboy-antigravity-acp` 1.0.36: refuse unbound direct `acp` launches

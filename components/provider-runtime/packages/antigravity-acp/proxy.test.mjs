@@ -24,6 +24,7 @@ function harness({
   urlFetchConfined = false,
   managedResumeSessionId = null,
   backendIncomplete = false,
+  agentCwd = undefined,
 } = {}) {
   const agent = [];
   const client = [];
@@ -39,6 +40,7 @@ function harness({
       endTurn: async (id, options) => turns.push(["end", id, options?.cancelled === true]),
     },
     sessionCwd: (cwd) => (cwd === "/runtime/session" ? "/work/repo" : cwd),
+    ...(agentCwd ? { agentCwd } : {}),
     checkMirror: (cwd) => {
       if (cwd === "/occupied")
         throw new Error("the runtime directory at the session path is not empty");
@@ -3607,4 +3609,23 @@ test("a resumed managed proxy reopens only its trusted managedResumeSessionId an
   );
   assert.equal(agent.length, 1);
   assert.match(client.at(-1).error.message, /only its own Antigravity session/);
+});
+
+test("agentCwd rewrites agy session cwd on new/load/resume while projection keeps the target workspace path", async () => {
+  const { proxy, agent } = harness({
+    agentCwd: (cwd) => (cwd === "/occupied" ? "/tmp/private-empty/workspace" : cwd),
+  });
+  await proxy.fromClient(request(1, "session/new", { cwd: "/occupied", mcpServers: [] }));
+  assert.equal(agent.at(-1).params.cwd, "/tmp/private-empty/workspace");
+  assert.equal(agent.at(-1).params._meta.antigravity.systemPrompt.append, "PROJECTION /occupied");
+  await proxy.fromClient(
+    request(2, "session/load", { sessionId: "s-1", cwd: "/occupied", mcpServers: [] }),
+  );
+  assert.equal(agent.at(-1).params.cwd, "/tmp/private-empty/workspace");
+  assert.equal(agent.at(-1).params._meta.antigravity.systemPrompt.append, "PROJECTION /occupied");
+  await proxy.fromClient(
+    request(3, "session/resume", { sessionId: "s-1", cwd: "/occupied", mcpServers: [] }),
+  );
+  assert.equal(agent.at(-1).params.cwd, "/tmp/private-empty/workspace");
+  assert.equal(agent.at(-1).params._meta.antigravity.systemPrompt.append, "PROJECTION /occupied");
 });
