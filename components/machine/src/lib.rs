@@ -12,21 +12,21 @@ pub use cowboy::session_workspace;
     any(feature = "full", feature = "machine-host")
 ))]
 pub use cowboy::test_fifo;
+#[cfg(feature = "full")]
+pub use cowboy::{
+    acp, agent_model, agent_sink, artifacts, core, machine_control, observability, provider,
+    remote_runtime, telemetry_file, worker, worker_execution,
+};
 #[cfg(any(feature = "full", feature = "machine-host"))]
 pub use cowboy::{
-    account_sandbox, cgroup, claude_shell, code_buffer_read, config, deepseek_cache,
-    deepseek_context, durable_state, execution_environment, execution_protocol,
+    cgroup, claude_shell, code_buffer_read, config, deepseek_cache, deepseek_context,
+    durable_state, execution_environment, execution_protocol, execution_relay,
     execution_target_environment, generation_retention, legacy_provider_release, machine_auth,
     machine_lanes, machine_protocol, machine_transport, managed_calls, mcp_binding,
     operation_budget, otlp, owned_json, plugin_auth_probe, plugin_host, plugin_host_bundle,
     plugin_process, plugin_runtime_args, post_edit_inspect, provider_account, provider_behavior,
     runtime_trace, runtime_wire, service_identity, session_deletion_admission, telemetry_plugin,
     workspace_extensions, workspace_roots, wrap_up,
-};
-#[cfg(feature = "full")]
-pub use cowboy::{
-    acp, agent_model, agent_sink, artifacts, core, machine_control, observability, provider,
-    remote_runtime, telemetry_file, worker, worker_execution,
 };
 #[cfg(feature = "machine-host")]
 pub use cowboy_cli::machine_components;

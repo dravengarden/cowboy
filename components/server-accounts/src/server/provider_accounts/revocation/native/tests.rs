@@ -397,3 +397,73 @@ async fn native_logout_refuses_legacy_protocol_without_enqueuing() {
     assert!(!permits_cleanup(&result));
     assert!(rx.try_recv().is_err());
 }
+
+#[tokio::test]
+async fn native_logout_fences_named_only_account_before_logout_on_same_connection() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::connect("sqlite::memory:", dir.path().join("artifacts"))
+        .await
+        .unwrap();
+    fixture_for(&store, "antigravity").await;
+    let control = MachineControl::default();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let connection = control.install(
+        "machine".into(),
+        "epoch".into(),
+        false,
+        crate::machine_protocol::MACHINE_PROTOCOL_VERSION,
+        tx,
+    );
+    let (result, ()) = tokio::join!(run(&store, &control, "owner", "revoke"), async {
+        // R3-H2: Must dispatch an enrollment-bound Stop fence (`revision: None`)
+        // on this exact connection BEFORE dispatching NativeLogout.
+        let MachineCommand::AccountSandboxFence { request_id, fence } =
+            tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+                .await
+                .expect("timed out waiting for AccountSandboxFence")
+                .unwrap()
+        else {
+            panic!("expected AccountSandboxFence before NativeLogout")
+        };
+        assert_eq!(fence.provider_id, "antigravity");
+        assert_eq!(
+            fence.action,
+            crate::provider_account::AccountFenceAction::Stop
+        );
+        assert_eq!(fence.revision, None);
+        control.record_remote(
+            &connection,
+            MachineEvent::AccountSandboxFenceObserved {
+                request_id,
+                observation: Some(crate::provider_account::AccountFenceObservation {
+                    fenced: true,
+                    fence_epoch: Some(1),
+                    stopped: Vec::new(),
+                    request: fence,
+                }),
+                detail: None,
+            },
+        );
+        let MachineCommand::NativeLogout { request_id, logout } = rx.recv().await.unwrap() else {
+            panic!("expected NativeLogout after confirmed Stop fence")
+        };
+        assert_eq!(logout.provider_id, "antigravity");
+        control.record_remote(
+            &connection,
+            MachineEvent::NativeLogoutObserved {
+                request_id,
+                observation: Some(NativeLogoutObservation {
+                    profile_cleaned: true,
+                    process_trees_exited: true,
+                    credential_cleared: Some(true),
+                    history_retained: Some(true),
+                    request: logout,
+                    succeeded: Some(true),
+                }),
+            },
+        );
+    });
+    let result = result.unwrap();
+    assert!(permits_cleanup(&result));
+    assert_eq!(result[0].state, State::ProfileCleaned);
+}

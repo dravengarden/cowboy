@@ -35,7 +35,7 @@ use tokio::sync::watch;
 
 use super::Client;
 
-pub use crate::account_sandbox::EXECUTION_LEDGER_ENV as LEDGER_ENV;
+pub use crate::execution_relay::EXECUTION_LEDGER_ENV as LEDGER_ENV;
 const SCHEMA: u16 = 1;
 /// Live processes one session may hold; a start beyond it is refused.
 pub const MAX_PROCESSES: usize = 256;
@@ -1129,11 +1129,11 @@ impl Client {
         connection_id: u64,
     ) -> (Value, Option<SettlementGuard>, super::relay::AckState) {
         use super::relay::AckState;
-        if method == crate::account_sandbox::DRAINED {
+        if method == crate::execution_relay::DRAINED {
             self.relays.acknowledge();
             return (json!({"result": {}}), None, AckState::None);
         }
-        if method == crate::account_sandbox::EXTENSION_CALL_ACK {
+        if method == crate::execution_relay::EXTENSION_CALL_ACK {
             let reply = match self.extensions.get() {
                 Some(broker) => broker.acknowledge_call(&params),
                 None => json!({"result": {"acknowledged": false}}),

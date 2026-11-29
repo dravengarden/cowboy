@@ -22,7 +22,6 @@ use pre_auth::classify_request_line;
 use pre_auth::{PrefixedHandshakeStream, RequestLineRoute, peek_request_line};
 
 use std::collections::BTreeMap;
-use std::os::fd::OwnedFd;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -33,7 +32,7 @@ use futures::StreamExt as _;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::net::{TcpListener, UnixListener};
+use tokio::net::TcpListener;
 use tokio::sync::{Semaphore, mpsc, oneshot};
 use tokio_tungstenite::tungstenite::{
     Message,
@@ -80,7 +79,7 @@ pub struct Client {
     /// The session's extension servers, run by the worker for the unit.
     extensions: OnceLock<Arc<ExtensionBroker>>,
     /// Relays whose reply the unit is still owed (design L1c).
-    relays: Arc<crate::account_sandbox::RelayQuiet>,
+    relays: Arc<crate::execution_relay::RelayQuiet>,
     /// Unsequenced Antigravity post-edit diagnostic pull state (R4).
     post_edit: post_edit::State,
 }
@@ -89,7 +88,7 @@ pub struct Client {
 const SLOW_CALL: Duration = Duration::from_secs(5);
 
 impl Client {
-    pub(crate) fn relays(&self) -> &Arc<crate::account_sandbox::RelayQuiet> {
+    pub(crate) fn relays(&self) -> &Arc<crate::execution_relay::RelayQuiet> {
         &self.relays
     }
 
@@ -532,7 +531,7 @@ impl Drop for PreAuthCleanup {
 /// (`socket_ended`) exclusively for mutation sockets — never for `/diagnostics`
 /// or unauthenticated/pre-auth sockets.
 struct MutationSocketGuard {
-    relays: Arc<crate::account_sandbox::RelayQuiet>,
+    relays: Arc<crate::execution_relay::RelayQuiet>,
     _permit: tokio::sync::OwnedSemaphorePermit,
 }
 
@@ -761,105 +760,10 @@ impl Endpoint {
         })
     }
 
-    /// The endpoint of an account-sandboxed unit (design R3-11): no loopback
-    /// listener and no descriptor file. The returned bridge carries the
-    /// descriptor the daemon hands the unit, naming the socket bound into it,
-    /// and takes the listening socket each started unit returns; the newest
-    /// one is served with the same token, one-connection limit and frame
-    /// bounds as the loopback endpoint.
-    pub fn start_unix(
-        client: Arc<Client>,
-        extensions: Option<Value>,
-        managed_session_id: Option<&str>,
-    ) -> Result<(Self, crate::account_sandbox::ExecutionBridge)> {
-        let token = bearer_token();
-        let mut descriptor = json!({"schema": 1, "binding": client.binding,
-            "endpoint": format!("unix:{}", crate::account_sandbox::UNIT_EXEC_SOCKET),
-            "bearer_token": token});
-        if client.binding.managed.is_none() {
-            descriptor["diagnostics"] = json!({"schema": 1, "path": DIAGNOSTICS_PATH});
-        } else if let Some(native_id) = managed_session_id.filter(|id| !id.trim().is_empty()) {
-            descriptor["managed_session_id"] = json!(native_id);
-        }
-        // What the session's extensions offer the unit; never a relay
-        // address, token or host path (`extensions::unit_summary`).
-        if let Some(extensions) = extensions {
-            descriptor["extensions"] = extensions;
-        }
-        let descriptor = serde_json::to_vec(&descriptor)?;
-        let relays = Arc::clone(&client.relays);
-        let weak = Arc::downgrade(&client);
-        relays.set_obligation_recorder(Box::new(move |effects| {
-            if let Some(client) = weak.upgrade() {
-                client.unread_obligations(effects);
-            }
-        }));
-        let (listeners, mut received) = mpsc::unbounded_channel::<OwnedFd>();
-        let mut admission = Admission::new(token, Arc::clone(&client));
-        let listener = tokio::spawn(async move {
-            let mut listener: Option<(UnixListener, u64)> = None;
-            let mut open = true;
-            loop {
-                tokio::select! {
-                    next = received.recv(), if open => match next {
-                        Some(fd) => match unix_listener(fd) {
-                            Ok(next) => {
-                                let unit_generation = admission.client.relays.drain_generation();
-                                listener = Some((next, unit_generation));
-                            }
-                            Err(error) => tracing::warn!(%error, "unusable execution socket from the account sandbox"),
-                        },
-                        None => open = false,
-                    },
-                    accepted = accept_unix(listener.as_ref()) => {
-                        match accepted {
-                            Ok((socket, unit_generation)) => admission.admit(socket, unit_generation),
-                            Err(error) => {
-                                tracing::warn!(%error, "execution socket accept failed");
-                                tokio::time::sleep(Duration::from_millis(100)).await;
-                            }
-                        }
-                    }
-                    () = admission.reap() => {}
-                }
-            }
-        });
-        Ok((
-            Self {
-                client,
-                descriptor: None,
-                listener,
-            },
-            crate::account_sandbox::ExecutionBridge {
-                descriptor,
-                listeners,
-                relays,
-            },
-        ))
-    }
-
     /// The loopback descriptor file; `None` for a sandboxed unit's endpoint.
     #[must_use]
     pub fn descriptor(&self) -> Option<&Path> {
         self.descriptor.as_deref()
-    }
-}
-
-fn unix_listener(fd: OwnedFd) -> Result<UnixListener> {
-    let listener = std::os::unix::net::UnixListener::from(fd);
-    listener.set_nonblocking(true)?;
-    Ok(UnixListener::from_std(listener)?)
-}
-
-async fn accept_unix(
-    listener: Option<&(UnixListener, u64)>,
-) -> std::io::Result<(tokio::net::UnixStream, u64)> {
-    match listener {
-        Some((listener, unit_generation)) => listener
-            .accept()
-            .await
-            .map(|(socket, _)| (socket, *unit_generation)),
-        None => std::future::pending().await,
     }
 }
 
@@ -1268,7 +1172,7 @@ where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     let mut drain = client.relays.subscribe_drain();
-    let is_fenced = |state: &crate::account_sandbox::DrainState| {
+    let is_fenced = |state: &crate::execution_relay::DrainState| {
         state.draining || state.generation != unit_generation
     };
     if client.binding.managed.is_some() || is_fenced(&drain.borrow()) {

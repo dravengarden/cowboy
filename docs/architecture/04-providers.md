@@ -174,43 +174,34 @@ dispatch and every worker revival. The Controller's account controls
 keep a durable state per account, one active turn per account, and the kill
 switch that fences the account's daemon units on its Machines.
 
-Antigravity 0.2.0 also signs `runtime.isolation: "account_sandbox_v1"`
-(Provider SDK 3.6.0, requires native custody and `ipv4_only_v1`). Every
-process of an account then runs as that account's own system identity in a
-unit of the host's `cowboy-account-sandbox` daemon
-([`packaging/account-sandbox/README.md`](../../packaging/account-sandbox/README.md)),
-never as the Machine user. The Machine (`--account-sandbox-socket`, default
-`/run/cowboy-account-sandbox/control.sock`) builds one runtime archive per
-installed generation (`bin/agy`, the launcher tree, `policy/hooks.json`,
-`policy/settings.json`) and registers it once; the worker starts a `runtime`
-unit on the session's native credential generation and relays ACP over the
-returned pipes, and teardown confirms the unit gone with the daemon. Native
-login and logout run `login`/`logout` units with the same challenge I/O;
-login completes only when the daemon records the reserved generation
-`signed_in`, and logout clears only the vendor token (`credential_cleared`,
-`history_retained`). A Machine without a reachable daemon reports the Provider
-`incompatible`.
+Since Antigravity 0.2.44 (release 3.164.0), `account_sandbox_v1` and the
+`cowboy-account-sandbox` root daemon are retired. Each Antigravity session
+runs directly inside its Cowboy ACP worker's `systemd-run --user` unit under
+the account's persistent `<state-dir>/provider-auth/accounts/<id>/providers/antigravity/native/home`
+with `runtime.network: "ipv4_only_v1"` (`RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK`
+on Linux). Native login, logout (`credential_cleared`, `history_retained`),
+and direct quota collection (`agy-proxy --cowboy-usage`) run under the same
+`ipv4_only_v1` confinement without a root daemon; legacy packages declaring
+`account_sandbox_v1` are refused as retired. Account kill-switch fences
+persist a monotonic ordered disposition and effective fence state outside
+`native/` at `<state-dir>/provider-auth/account-controls/<account>/<provider>.json`
+and stop live workers, active logins, and direct usage collectors of that
+account via the Machine broker; account revocation deletes the persistent
+`native/home` (along with any migration backup/staging projections) while
+retaining the control record's revision high-water mark and removal tombstone
+so delayed admits remain conflicted, completed removals replay idempotently,
+and Plugin maintenance preserves the record.
 
-A sandboxed session's execution binding uses no loopback endpoint: the
-worker serves its execution endpoint on the listening `exec.sock` the daemon
-binds into the unit at `/run/cowboy-exec.sock` (same bearer token, one
-connection, 14 MiB frames), and the descriptor the daemon passes the unit as
-its `descriptor` credential names `unix:/run/cowboy-exec.sock`. The endpoint
-is the trusted process ledger: every `process/start` is recorded under the
-current Cowboy turn before it is forwarded, and process starts and
-filesystem mutations outside an active turn are refused (the readiness Git
-probe only while the worker starts its session); a cancellation, turn end or
-teardown fences the turn (later effects are refused) and terminates its
-processes best-effort. The turn's `TurnEnded` is emitted after its admitted
-requests drained. Nothing a dead worker left is inherited; the target
-keeper's unattended reap is the backstop. A lost reply to a mutation, start,
-termination or turn-process read marks the session `uncertain_effect` in the
-worker snapshot, kept across workers in the Machine-owned file
-`<state-dir>/execution-ledgers/<session>.json`. The prompt watchdog's hard recycle stops the unit through the
-daemon and waits for its confirmation. Install probes run each vendor
-component sealed (disposable empty HOME, closed environment, nothing may be
-written) and skip the HOME-touching launcher probe
-([design](../antigravity-real-accounts-design.md)).
+An Antigravity session's execution binding uses the worker's loopback endpoint
+(`Endpoint::start_with_options`, bearer token, 14 MiB frames, carrying optional
+extension summaries and managed-continuation bindings). The endpoint keeps the
+trusted process ledger: every `process/start` is recorded under the current
+Cowboy turn before it is forwarded, and process starts and filesystem mutations
+outside an active turn are refused (the readiness Git probe only while the
+worker starts its session); a cancellation, turn end or teardown fences the
+turn and terminates its processes best-effort. The turn's `TurnEnded` is
+emitted after its admitted requests drain, and unresolved target effects are
+recorded in `<state-dir>/execution-ledgers/<session>.json`.
 
 For `codex-deepseek`, the Service's `DEEPSEEK_API_KEY` projection is explicitly
 forwarded only to the gateway sidecar; it is not added to the ACP adapter's

@@ -5,75 +5,177 @@
 //! module maps onto the generic `rateLimitsByLimitId` usage document every
 //! account card already renders.
 use super::*;
-use crate::account_sandbox as daemon;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+const DIRECT_USAGE_UNIT_FILE: &str = "usage-unit.json";
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DirectUsageUnitRecord {
+    schema: u32,
+    unit: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cgroup: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    boot: Option<uuid::Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    launcher_owner: Option<crate::cgroup::ProcessOwner>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    launcher_containment: Option<crate::cgroup::ContainmentIdentity>,
+}
+
+fn current_linux_boot_id() -> Option<uuid::Uuid> {
+    #[cfg(target_os = "linux")]
+    {
+        fs::read_to_string("/proc/sys/kernel/random/boot_id")
+            .ok()
+            .and_then(|raw| raw.trim().parse::<uuid::Uuid>().ok())
+            .filter(|id| !id.is_nil())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
+fn unit_boot_superseded(recorded: Option<uuid::Uuid>) -> bool {
+    matches!(
+        (recorded, current_linux_boot_id()),
+        (Some(old), Some(now)) if old != now
+    )
+}
+
 impl MachinePluginStore {
-    /// Collect through the daemon on the Provider's active generation
-    /// `active_digest` (the account's credential does not belong to a
-    /// release; the daemon checks its signed-in generation). `observation` (this account's usage
-    /// guard) is held until the daemon answered, even when the admission
-    /// deadline ends the wait first, so reports of one account never overlap.
-    pub(super) async fn collect_sandbox_usage(
+    fn read_direct_usage_unit_locked(
         &self,
-        invocation: &Invocation,
-        active_digest: &str,
-        observation: tokio::sync::OwnedMutexGuard<()>,
-    ) -> Result<Value> {
-        let profile = invocation.profile.clone();
-        let digest = active_digest.to_owned();
-        let account = self
-            .for_account(&profile.account_id)
-            .context("native_usage_profile_changed")?;
-        let report = tokio::time::timeout(
-            invocation.remaining()?,
-            tokio::task::spawn_blocking(move || {
-                let _observation = observation;
-                let mut connection =
-                    account.account_sandbox_connection(&profile.provider_id, &digest)?;
-                let collect = |client: &mut daemon::Client| {
-                    client.collect_usage(
-                        &connection.key,
-                        profile.generation,
-                        &connection.runtime_sha256,
-                    )
-                };
-                match collect(&mut connection.client) {
-                    // The daemon evicted this generation's runtime from its
-                    // bounded store: register it again and retry once.
-                    Err(error) if daemon::DaemonError::code_of(&error) == Some("not_found") => {
-                        daemon::register_file(
-                            &mut connection.client,
-                            &connection.runtime_archive,
-                            &connection.runtime_sha256,
-                        )?;
-                        collect(&mut connection.client)
-                    }
-                    result => result,
-                }
-            }),
-        )
-        .await
-        .context("native_usage_busy")?
-        .context("native_usage_collector_failed")?
-        .map_err(|error| {
-            let code = sandbox_error_code(&error);
-            tracing::debug!(error = %format!("{error:#}"), code, "account sandbox usage failed");
-            anyhow::anyhow!(code)
-        })?;
-        if report.outcome == "authentication_required" {
-            bail!("native_usage_authentication_required");
+        account_id: &ProviderAccountId,
+    ) -> Result<Option<DirectUsageUnitRecord>> {
+        let dir = self.account_control_dir(account_id);
+        let path = dir.join(DIRECT_USAGE_UNIT_FILE);
+        match fs::symlink_metadata(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            result => ensure!(result?.is_file(), "invalid direct usage unit record"),
         }
-        if report.outcome == "location_unsupported" {
-            bail!("native_usage_location_unsupported");
+        let bytes = native_identity::read_login_file(&dir, DIRECT_USAGE_UNIT_FILE, 4096)?;
+        let record: DirectUsageUnitRecord =
+            serde_json::from_slice(&bytes).context("corrupt direct usage unit record")?;
+        ensure!(
+            record.schema == 1
+                && record.unit.starts_with("cowboy-usage-")
+                && record.unit.ends_with(".service"),
+            "invalid direct usage unit record scope"
+        );
+        Ok(Some(record))
+    }
+
+    fn record_direct_usage_unit_locked(
+        &self,
+        account_id: &ProviderAccountId,
+        unit: &str,
+        cgroup: Option<&str>,
+        launcher: Option<&crate::cgroup::ContainmentIdentity>,
+    ) -> Result<()> {
+        let controls_root = self.auth_base.join("account-controls");
+        let dir = self.account_control_dir(account_id);
+        for candidate in [&controls_root, &dir] {
+            crate::provider_account::prepare_private_directory(candidate)?;
         }
-        let quota = report.quota.context("native_usage_collector_failed")?;
-        Ok(json!({"status": "available", "rate_limits": rate_limits(&quota)}))
+        let record = DirectUsageUnitRecord {
+            schema: 1,
+            unit: unit.to_owned(),
+            cgroup: cgroup.map(str::to_owned),
+            boot: current_linux_boot_id(),
+            launcher_owner: launcher.map(|id| id.owner().clone()),
+            launcher_containment: launcher.cloned(),
+        };
+        atomic_write(
+            &dir.join(DIRECT_USAGE_UNIT_FILE),
+            &serde_json::to_vec(&record)?,
+            0o600,
+        )?;
+        self.sync_account_control_ancestors(&dir)
+    }
+
+    fn clear_direct_usage_unit_locked(&self, account_id: &ProviderAccountId) -> Result<()> {
+        let dir = self.account_control_dir(account_id);
+        let path = dir.join(DIRECT_USAGE_UNIT_FILE);
+        match fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error.into()),
+        }
+        self.sync_account_control_ancestors(&dir)
+    }
+
+    /// Synchronous quiescence check (caller holds `auth_candidates`): fails
+    /// closed whenever a same-boot (or unknown-boot) `cowboy-usage-*` record
+    /// remains unresolved on disk (R2-H2).
+    pub(in crate::machine_plugins) fn ensure_direct_usage_unit_absent_locked(
+        &self,
+        account_id: &ProviderAccountId,
+    ) -> Result<()> {
+        let Some(record) = self.read_direct_usage_unit_locked(account_id)? else {
+            return Ok(());
+        };
+        if unit_boot_superseded(record.boot) {
+            self.clear_direct_usage_unit_locked(account_id)?;
+            return Ok(());
+        }
+        bail!(
+            "direct native usage unit {} exit is unconfirmed",
+            record.unit
+        );
+    }
+
+    /// Stop and verify exit of any durably recorded `cowboy-usage-*` unit for
+    /// `account_id`, clearing `usage-unit.json` only after confirmed exit.
+    pub async fn reconcile_direct_usage_unit(&self, account_id: &ProviderAccountId) -> Result<()> {
+        let record = {
+            let _guard = self.auth_candidates.lock();
+            self.read_direct_usage_unit_locked(account_id)?
+        };
+        let Some(record) = record else {
+            return Ok(());
+        };
+        if unit_boot_superseded(record.boot) {
+            let _guard = self.auth_candidates.lock();
+            if self.read_direct_usage_unit_locked(account_id)?.as_ref() == Some(&record) {
+                self.clear_direct_usage_unit_locked(account_id)?;
+            }
+            return Ok(());
+        }
+        // Prove the `systemd-run` launcher has exited and its containment is
+        // terminated BEFORE confirming the transient unit (R3-H4), so a live
+        // launcher cannot submit the unit after recovery observes `not-found`.
+        if let Some(owner) = &record.launcher_owner {
+            if let Some(identity) = &record.launcher_containment {
+                ensure!(
+                    identity.owner() == owner,
+                    "direct native usage launcher owner mismatch"
+                );
+            }
+            ensure!(
+                owner.exited()?,
+                "direct native usage launcher process is still active"
+            );
+        }
+        if let Some(identity) = &record.launcher_containment {
+            identity.terminate().await?;
+        }
+        self.confirm_user_systemd_unit_exited(&record.unit, record.cgroup.as_deref(), true)
+            .await?;
+        let _guard = self.auth_candidates.lock();
+        if self.read_direct_usage_unit_locked(account_id)?.as_ref() == Some(&record) {
+            self.clear_direct_usage_unit_locked(account_id)?;
+        }
+        Ok(())
     }
 
     /// Collect Antigravity quota directly via `agy-proxy --cowboy-usage`
     /// inside the account's persistent `native/home`, enforcing `ipv4_only_v1`
     /// on Linux via a transient `systemd-run --user` unit.
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     pub(super) async fn collect_direct_antigravity_usage(
         &self,
         invocation: &Invocation,
@@ -81,8 +183,16 @@ impl MachinePluginStore {
         home: &Path,
         network: Option<cowboy_provider_sdk::RuntimeNetworkPolicy>,
         observation: tokio::sync::OwnedMutexGuard<()>,
+        cancel_tx: Arc<tokio::sync::watch::Sender<u64>>,
+        mut cancel_rx: tokio::sync::watch::Receiver<u64>,
     ) -> Result<Value> {
         let _observation = observation;
+        let _cancel_tx = cancel_tx;
+        let account_id = &invocation.profile.account_id;
+        // Reconcile any previously unconfirmed transient usage unit first.
+        self.reconcile_direct_usage_unit(account_id)
+            .await
+            .context("native_usage_busy")?;
         let remaining = invocation.remaining()?.min(Duration::from_secs(25));
         let (mut cmd, mut unit_guard) =
             direct_antigravity_usage_command(proxy_command, home, network);
@@ -90,7 +200,50 @@ impl MachinePluginStore {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
             .kill_on_drop(true);
-        let mut child = cmd.spawn().context("native_usage_collector_unavailable")?;
+        // Pin deterministic `app.slice` cgroup AND prepare launcher containment
+        // before spawning `systemd-run --user` (R3-H4, R3-H8).
+        let launcher_containment = if unit_guard.unit_name().is_some() {
+            unit_guard
+                .bind_cgroup(self)
+                .await
+                .context("native_usage_collector_unavailable")?;
+            Some(
+                crate::cgroup::Containment::prepare(&mut cmd)
+                    .context("native_usage_collector_unavailable")?,
+            )
+        } else {
+            None
+        };
+        // Serialize cancel check, fence check, durable usage-unit + launcher
+        // recording, and synchronous spawn under `auth_candidates` (R2-H2/M2, R3-H4).
+        let mut child = {
+            let _guard = self.auth_candidates.lock();
+            ensure!(
+                !cancel_rx.has_changed().unwrap_or(true),
+                "native_usage_busy"
+            );
+            self.ensure_named_account_not_fenced(account_id, &invocation.profile.provider_id)
+                .context("native_usage_busy")?;
+            if let Some((unit, cgroup)) = unit_guard.unit_binding() {
+                self.record_direct_usage_unit_locked(
+                    account_id,
+                    unit,
+                    cgroup,
+                    launcher_containment
+                        .as_ref()
+                        .map(crate::cgroup::Containment::identity),
+                )
+                .context("native_usage_collector_unavailable")?;
+            }
+            let Ok(child) = cmd.spawn() else {
+                if unit_guard.unit_name().is_some() {
+                    let _ = self.clear_direct_usage_unit_locked(account_id);
+                    unit_guard.disarm();
+                }
+                bail!("native_usage_collector_unavailable");
+            };
+            child
+        };
         let mut stdout = child
             .stdout
             .take()
@@ -103,11 +256,49 @@ impl MachinePluginStore {
             ensure!(n as u64 <= limit, "usage report exceeded output limit");
             Ok::<Vec<u8>, anyhow::Error>(buf)
         });
-        let status = tokio::time::timeout(remaining, child.wait())
-            .await
-            .map_err(|_| anyhow::anyhow!("native_usage_busy"))?
-            .context("native_usage_collector_failed")?;
-        unit_guard.disarm();
+        let outcome: Result<std::process::ExitStatus, &'static str> = tokio::select! {
+            waited = tokio::time::timeout(remaining, child.wait()) => {
+                match waited {
+                    Ok(Ok(status)) => Ok(status),
+                    Ok(Err(_)) => Err("native_usage_collector_failed"),
+                    Err(_) => Err("native_usage_busy"),
+                }
+            }
+            _ = cancel_rx.changed() => Err("native_usage_busy"),
+        };
+        let status = match outcome {
+            Ok(status) => {
+                let launcher_done = match launcher_containment {
+                    Some(guard) => guard.finish().await.is_ok(),
+                    None => true,
+                };
+                let unit_done = unit_guard.finish(self, false).await.is_ok();
+                if !(launcher_done && unit_done) {
+                    read_task.abort();
+                    bail!("native_usage_collector_failed");
+                }
+                let _guard = self.auth_candidates.lock();
+                let _ = self.clear_direct_usage_unit_locked(account_id);
+                status
+            }
+            Err(code) => {
+                let _ = child.start_kill();
+                let launcher_done = match launcher_containment {
+                    Some(guard) => guard.finish().await.is_ok(),
+                    None => true,
+                };
+                let child_reaped = tokio::time::timeout(Duration::from_secs(5), child.wait())
+                    .await
+                    .is_ok_and(|res| res.is_ok());
+                let unit_stopped = unit_guard.finish(self, true).await.is_ok();
+                read_task.abort();
+                if launcher_done && child_reaped && unit_stopped {
+                    let _guard = self.auth_candidates.lock();
+                    let _ = self.clear_direct_usage_unit_locked(account_id);
+                }
+                bail!(code);
+            }
+        };
         let output = tokio::time::timeout(Duration::from_secs(2), read_task)
             .await
             .context("native_usage_collector_failed")?
@@ -127,18 +318,56 @@ impl MachinePluginStore {
     }
 }
 
-struct UsageUnitGuard(Option<String>);
+struct UsageUnitGuard {
+    unit: Option<String>,
+    cgroup: Option<String>,
+}
 
 impl UsageUnitGuard {
+    fn new(unit: Option<String>) -> Self {
+        Self { unit, cgroup: None }
+    }
+
+    fn unit_name(&self) -> Option<&str> {
+        self.unit.as_deref()
+    }
+
+    fn unit_binding(&self) -> Option<(&str, Option<&str>)> {
+        self.unit
+            .as_deref()
+            .map(|unit| (unit, self.cgroup.as_deref()))
+    }
+
+    async fn bind_cgroup(&mut self, store: &MachinePluginStore) -> Result<()> {
+        if let Some(unit) = self.unit.as_deref() {
+            self.cgroup = store.expected_user_systemd_unit_cgroup(unit).await?;
+        }
+        Ok(())
+    }
+
     fn disarm(&mut self) {
-        self.0 = None;
+        self.unit = None;
+        self.cgroup = None;
+    }
+
+    /// Confirm the transient `cowboy-usage-*` unit and its bound cgroup have
+    /// exited (stopping it first when `stop_first` is true). Disarms only on success.
+    async fn finish(&mut self, store: &MachinePluginStore, stop_first: bool) -> Result<()> {
+        if let Some(unit) = self.unit.as_deref() {
+            store
+                .confirm_user_systemd_unit_exited(unit, self.cgroup.as_deref(), stop_first)
+                .await?;
+            self.unit = None;
+            self.cgroup = None;
+        }
+        Ok(())
     }
 }
 
 impl Drop for UsageUnitGuard {
     fn drop(&mut self) {
         #[cfg(target_os = "linux")]
-        if let Some(unit) = self.0.take() {
+        if let Some(unit) = self.unit.take() {
             let _ = std::process::Command::new("systemctl")
                 .args(["--user", "stop", "--no-block", &unit])
                 .stdin(std::process::Stdio::null())
@@ -176,6 +405,7 @@ fn direct_antigravity_usage_command(
             "--property=RuntimeMaxSec=30s",
             "--property=TimeoutStopSec=5s",
             "--property=RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK",
+            "--slice=app.slice",
             &format!("--unit={unit}"),
             &format!("--working-directory={}", home.display()),
             &format!("--setenv=HOME={}", home.display()),
@@ -205,7 +435,7 @@ fn direct_antigravity_usage_command(
             }
         }
         cmd.arg("--").arg(proxy_command).arg("--cowboy-usage");
-        return (cmd, UsageUnitGuard(Some(unit)));
+        return (cmd, UsageUnitGuard::new(Some(unit)));
     }
     #[cfg(not(target_os = "linux"))]
     let _ = network;
@@ -239,7 +469,7 @@ fn direct_antigravity_usage_command(
             cmd.env(keep, value);
         }
     }
-    (cmd, UsageUnitGuard(None))
+    (cmd, UsageUnitGuard::new(None))
 }
 
 #[derive(Debug, PartialEq)]
@@ -399,20 +629,6 @@ fn clean_quota_label(value: Option<&Value>, limit: usize) -> Result<Option<Strin
     }))
 }
 
-/// The closed native usage code of a daemon failure.
-fn sandbox_error_code(error: &anyhow::Error) -> &'static str {
-    match daemon::DaemonError::code_of(error) {
-        // Another unit holds the account (its runtime bound or a sign-in).
-        Some("limit" | "fenced") => "native_usage_busy",
-        // The daemon's credential is not this login's generation.
-        Some("precondition") => "native_usage_profile_changed",
-        // A daemon that predates `collect_usage`.
-        Some("invalid_request") => "machine_usage_update_required",
-        Some(_) => "native_usage_collector_failed",
-        None => "native_usage_collector_unavailable",
-    }
-}
-
 /// One card row: buckets of a group sharing the same quota.
 struct Row<'a> {
     names: Vec<&'a str>,
@@ -421,11 +637,7 @@ struct Row<'a> {
     window: Option<u32>,
 }
 
-/// The daemon's quota projection as `rateLimitsByLimitId`. Each vendor group
-/// (a model family such as Gemini Pro or Flash) becomes one row when its
-/// buckets share one quota, otherwise one row per distinct quota. Disabled
-/// buckets and buckets without a remaining fraction are not shown. Keys
-/// keep the vendor's order.
+/// The quota projection as `rateLimitsByLimitId`.
 pub(super) fn rate_limits(quota: &Value) -> Value {
     let mut limits = serde_json::Map::new();
     let groups = quota["groups"].as_array().map_or(&[][..], Vec::as_slice);
@@ -618,39 +830,6 @@ mod tests {
     }
 
     #[test]
-    fn daemon_refusals_map_to_closed_codes() {
-        let refusal = |code: &str| {
-            anyhow::Error::new(daemon::DaemonError {
-                code: code.into(),
-                message: "x".into(),
-            })
-        };
-        assert_eq!(sandbox_error_code(&refusal("limit")), "native_usage_busy");
-        assert_eq!(sandbox_error_code(&refusal("fenced")), "native_usage_busy");
-        assert_eq!(
-            sandbox_error_code(&refusal("precondition")),
-            "native_usage_profile_changed"
-        );
-        assert_eq!(
-            sandbox_error_code(&refusal("invalid_request")),
-            "machine_usage_update_required"
-        );
-        assert_eq!(
-            sandbox_error_code(&refusal("internal")),
-            "native_usage_collector_failed"
-        );
-        assert_eq!(
-            sandbox_error_code(&anyhow::anyhow!("unreachable")),
-            "native_usage_collector_unavailable"
-        );
-        // A refusal under added context keeps its code.
-        assert_eq!(
-            sandbox_error_code(&refusal("limit").context("collecting")),
-            "native_usage_busy"
-        );
-    }
-
-    #[test]
     fn direct_antigravity_usage_interprets_quota_auth_and_location() {
         let ok = serde_json::json!({
             "status": "SUCCESS",
@@ -695,5 +874,66 @@ mod tests {
             DirectUsageOutcome::LocationUnsupported
         );
         assert!(interpret_antigravity_usage(Some(0), b"{}").is_err());
+    }
+
+    #[tokio::test]
+    async fn cancel_and_drain_native_usage_terminates_in_flight_direct_collector() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = MachinePluginStore::new_for_account_fence_test(dir.path());
+        let account: crate::provider_account::ProviderAccountId =
+            uuid::Uuid::new_v4().to_string().try_into().unwrap();
+        let home = dir.path().join("home");
+        fs::create_dir_all(&home).unwrap();
+        let script = dir.path().join("slow-agy-proxy");
+        fs::write(&script, "#!/bin/sh\nsleep 30\n").unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let profile = crate::provider_account::NativeProfileReceipt {
+            account_id: account.clone(),
+            provider_id: "antigravity".into(),
+            request_id: "login-1".into(),
+            generation: 1,
+            method: "google-oauth".into(),
+            provider_version: "0.2.44".into(),
+            generation_digest: "sha256:4e4bf3eb".into(),
+            auth_contract_fingerprint: "fp".into(),
+            identity: crate::provider_account::NativeIdentity {
+                authority: "antigravity".into(),
+                subject: account.as_str().to_owned(),
+                tenant: None,
+            },
+        };
+        let connected = Arc::new(AtomicBool::new(true));
+        let invocation = Invocation::new(profile, connected);
+        let obs = store
+            .native_observations
+            .account(&account)
+            .lock_owned()
+            .await;
+        let cancel_tx = store.native_observations.cancel_channel(&account);
+        let cancel_rx = cancel_tx.subscribe();
+        let store_bg = store.clone();
+        let home_bg = home.clone();
+        let script_bg = script.clone();
+        let collector = tokio::spawn(async move {
+            store_bg
+                .collect_direct_antigravity_usage(
+                    &invocation,
+                    &script_bg,
+                    &home_bg,
+                    None,
+                    obs,
+                    cancel_tx,
+                    cancel_rx,
+                )
+                .await
+        });
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        // Stop fence cancels & waits until the collector exits and releases its slot.
+        store.cancel_and_drain_native_usage(&account).await.unwrap();
+        let err = collector.await.unwrap().unwrap_err().to_string();
+        assert!(err.contains("native_usage_busy"), "{err}");
+        // Slot is now free for removal quiescence.
+        assert!(store.try_lock_native_usage(&account).is_ok());
     }
 }

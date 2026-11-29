@@ -14,13 +14,14 @@ pub(in crate::machine_plugins) use portable::{PRIVATE_HOMES, remove_private_home
 /// Native processes share a home only within one account. They must not hold
 /// the global installation lock or serialize independent accounts.
 #[derive(Default)]
-pub(super) struct Observations(
-    parking_lot::Mutex<BTreeMap<ProviderAccountId, Weak<tokio::sync::Mutex<()>>>>,
-);
+pub(super) struct Observations {
+    locks: parking_lot::Mutex<BTreeMap<ProviderAccountId, Weak<tokio::sync::Mutex<()>>>>,
+    cancels: parking_lot::Mutex<BTreeMap<ProviderAccountId, Weak<tokio::sync::watch::Sender<u64>>>>,
+}
 
 impl Observations {
     fn account(&self, id: &ProviderAccountId) -> Arc<tokio::sync::Mutex<()>> {
-        let mut locks = self.0.lock();
+        let mut locks = self.locks.lock();
         locks.retain(|_, lock| lock.strong_count() > 0);
         if let Some(lock) = locks.get(id).and_then(Weak::upgrade) {
             return lock;
@@ -28,6 +29,25 @@ impl Observations {
         let lock = Arc::new(tokio::sync::Mutex::new(()));
         locks.insert(id.clone(), Arc::downgrade(&lock));
         lock
+    }
+
+    fn cancel_channel(&self, id: &ProviderAccountId) -> Arc<tokio::sync::watch::Sender<u64>> {
+        let mut cancels = self.cancels.lock();
+        cancels.retain(|_, tx| tx.strong_count() > 0);
+        if let Some(tx) = cancels.get(id).and_then(Weak::upgrade) {
+            return tx;
+        }
+        let (tx, _) = tokio::sync::watch::channel(0_u64);
+        let tx = Arc::new(tx);
+        cancels.insert(id.clone(), Arc::downgrade(&tx));
+        tx
+    }
+
+    fn trigger_cancel(&self, id: &ProviderAccountId) {
+        let tx = self.cancels.lock().get(id).and_then(Weak::upgrade);
+        if let Some(tx) = tx {
+            tx.send_modify(|generation| *generation = generation.wrapping_add(1));
+        }
     }
 }
 
@@ -57,9 +77,6 @@ impl Invocation {
 }
 
 enum PreparedNativeUsage {
-    Sandboxed {
-        active_digest: String,
-    },
     DirectAntigravity {
         active_digest: String,
         proxy_command: PathBuf,
@@ -86,9 +103,14 @@ impl MachinePluginStore {
             .active_package(&profile.provider_id)?
             .context("native_usage_collector_unavailable")?;
         if account_sandbox::sandboxed(&active) {
-            return Ok(PreparedNativeUsage::Sandboxed { active_digest });
+            anyhow::bail!("native_usage_collector_unavailable");
         }
         if profile.provider_id == "antigravity" {
+            {
+                let _guard = self.auth_candidates.lock();
+                self.ensure_named_account_not_fenced(&profile.account_id, &profile.provider_id)
+                    .context("native_usage_busy")?;
+            }
             let (_, package_path) = self
                 .package_for_generation(&profile.provider_id, &active_digest)
                 .context("native_usage_collector_unavailable")?;
@@ -142,6 +164,8 @@ impl MachinePluginStore {
         )
         .await
         .context("native_usage_busy")?;
+        let cancel_tx = self.native_observations.cancel_channel(&profile.account_id);
+        let cancel_rx = cancel_tx.subscribe();
         let mut lifecycle = Some(
             tokio::time::timeout(invocation.remaining()?, self.lock_lifecycle_owned())
                 .await
@@ -165,16 +189,6 @@ impl MachinePluginStore {
             result?
         };
         let (active_digest, resolved, payload) = match prepared {
-            PreparedNativeUsage::Sandboxed { active_digest } => {
-                drop(lifecycle.take());
-                let owned_obs = observation.take().context("native_usage_busy")?;
-                let usage = self
-                    .collect_sandbox_usage(&invocation, &active_digest, owned_obs)
-                    .await?;
-                self.verify_post_usage_active(&invocation, &active_digest)
-                    .await?;
-                return Ok(usage);
-            }
             PreparedNativeUsage::DirectAntigravity {
                 active_digest,
                 proxy_command,
@@ -190,6 +204,8 @@ impl MachinePluginStore {
                         &home,
                         network,
                         owned_obs,
+                        cancel_tx,
+                        cancel_rx,
                     )
                     .await?;
                 self.verify_post_usage_active(&invocation, &active_digest)
@@ -526,6 +542,36 @@ impl MachinePluginStore {
             .account(&self.account_id)
             .lock_owned()
             .await
+    }
+
+    /// Signal any in-flight native usage collector for `account_id` to stop
+    /// and wait until its per-account observation slot drains (proving the
+    /// collector process and transient `cowboy-usage-*` unit have exited).
+    pub async fn cancel_and_drain_native_usage(
+        &self,
+        account_id: &ProviderAccountId,
+    ) -> Result<()> {
+        self.native_observations.trigger_cancel(account_id);
+        let _guard = tokio::time::timeout(
+            Duration::from_secs(15),
+            self.native_observations.account(account_id).lock_owned(),
+        )
+        .await
+        .context("native usage collector for account did not exit")?;
+        self.reconcile_direct_usage_unit(account_id).await?;
+        Ok(())
+    }
+
+    /// Acquire the per-account usage observation slot without waiting, failing
+    /// closed when a usage collector is still active on the account's home.
+    pub fn try_lock_native_usage(
+        &self,
+        account_id: &ProviderAccountId,
+    ) -> Result<tokio::sync::OwnedMutexGuard<()>> {
+        self.native_observations
+            .account(account_id)
+            .try_lock_owned()
+            .map_err(|_| anyhow::anyhow!("native usage collector is active for account"))
     }
 }
 

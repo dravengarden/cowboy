@@ -13,7 +13,6 @@
 )]
 
 mod account_sandbox;
-pub use account_sandbox::AccountConnection;
 mod artifact_cache;
 mod auth_export;
 mod auth_refresh;
@@ -329,8 +328,10 @@ pub struct MachinePluginStore {
     device_config: std::sync::Arc<std::sync::OnceLock<crate::config::Handle>>,
     /// The worker build new sessions launch with; see `worker_contract`.
     worker_command: std::sync::Arc<parking_lot::Mutex<Option<PathBuf>>>,
-    account_sandbox: std::sync::Arc<std::sync::OnceLock<account_sandbox::Host>>,
     browser_drain: machine_browser::DrainSlot,
+    service_id: std::sync::Arc<std::sync::OnceLock<String>>,
+    account_fence_gates: account_sandbox::AccountFenceGates,
+    legacy_sandbox: std::sync::Arc<account_sandbox::LegacySandboxEnv>,
     #[cfg(test)]
     runtime_verifications: std::sync::Arc<AtomicU64>,
     #[cfg(test)]
@@ -381,6 +382,9 @@ impl MachinePluginStore {
                 .with_context(|| format!("creating {}", directory.display()))?;
             fs::set_permissions(directory, fs::Permissions::from_mode(0o700))?;
         }
+        for directory in [&auth_providers_root, &auth_root, state_dir] {
+            fs::File::open(directory)?.sync_all()?;
+        }
         let encryption = MachineEncryptionIdentity::load_or_create(&auth_root.join("identity"))?;
         let store = Self {
             root,
@@ -400,9 +404,11 @@ impl MachinePluginStore {
             operations: std::sync::Arc::new(operations),
             runtime_proofs: std::sync::Arc::default(),
             device_config: std::sync::Arc::default(),
-            account_sandbox: std::sync::Arc::default(),
             browser_drain: std::sync::Arc::default(),
             worker_command: std::sync::Arc::default(),
+            service_id: std::sync::Arc::default(),
+            account_fence_gates: std::sync::Arc::default(),
+            legacy_sandbox: std::sync::Arc::new(account_sandbox::LegacySandboxEnv::default()),
             #[cfg(test)]
             runtime_verifications: std::sync::Arc::new(AtomicU64::new(0)),
             #[cfg(test)]
@@ -655,6 +661,11 @@ impl MachinePluginStore {
             &desired.release.signature,
         )?;
         ensure!(signature_valid, "Plugin publisher signature is invalid");
+        if let Some(agent) = package.agent_provider()
+            && let Some(detail) = Self::account_sandbox_unavailable(agent)
+        {
+            bail!("{detail}");
+        }
         let (host_bundle, host_bundle_bytes) = desired_plugin_host_bundle(desired, &package)?;
         Ok(VerifiedInstallPackage {
             package,
@@ -742,6 +753,11 @@ impl MachinePluginStore {
                 move || {
                     store.operations.ensure_legacy_allowed(&pid)?;
                     let (pkg, _, content) = store.verified_plugin_generation(&pid, &digest)?;
+                    if let Some(agent) = pkg.agent_provider()
+                        && let Some(detail) = Self::account_sandbox_unavailable(agent)
+                    {
+                        bail!("{detail}");
+                    }
                     Ok((pkg, content))
                 },
             )
@@ -1805,8 +1821,7 @@ impl MachinePluginStore {
         admission: Option<&native_usage::HostAdmission>,
     ) -> Result<ProviderLaunchContext> {
         let payload = matching_payload(package, &self.platform, &self.architecture)?;
-        let (account_sandbox, home) =
-            self.launch_account(package, auth_generation, generation_digest, admission)?;
+        let home = self.launch_account(package, auth_generation, generation_digest, admission)?;
         let mut environment = BTreeMap::new();
         if let Some(current) = home.as_ref().and_then(|home| home.parent()) {
             let env_path = current.join("environment.json");
@@ -1902,7 +1917,6 @@ impl MachinePluginStore {
                 .clone(),
             home,
             network: package.manifest.runtime.network,
-            account_sandbox,
         })
     }
 
@@ -2731,7 +2745,7 @@ impl MachinePluginStore {
                         ProviderMaterializationState::Failed
                     }
                 });
-        let unavailable = self.account_sandbox_unavailable(&package);
+        let unavailable = Self::account_sandbox_unavailable(&package);
         let detail = (materialization_state == ProviderMaterializationState::Failed).then(|| {
             if replica.as_ref().is_some_and(|envelope| envelope.action == ProviderAuthAction::Wipe) {
                 "Provider credential wipe is incomplete; waiting for credential reconciliation to remove the rest."

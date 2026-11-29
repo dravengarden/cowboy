@@ -44,11 +44,13 @@ mod installation;
 mod liveness;
 mod login_process;
 mod login_sessions;
-use login_sessions::{LoginConnection, LoginIo, request_login_cancel, submit_login_code};
+use login_sessions::{
+    LoginConnection, LoginIo, cancel_and_wait_account_logins, has_active_account_login,
+    request_login_cancel, submit_login_code,
+};
 pub(crate) use login_sessions::{LoginSession, LoginSessions};
 mod native_login;
 mod native_logout;
-mod native_sandbox;
 mod network_policy;
 #[cfg(target_os = "linux")]
 mod observation;
@@ -397,14 +399,6 @@ pub struct Args {
     /// Unix socket of the Cowboy-managed versioned Zed adapter payload.
     #[arg(long, env = "COWBOY_MACHINE_ZED_ADAPTER_SOCKET")]
     zed_adapter_socket: Option<PathBuf>,
-    /// Control socket of the host's `cowboy-account-sandbox` daemon, which
-    /// runs every process of an `account_sandbox_v1` Provider.
-    #[arg(
-        long,
-        env = "COWBOY_MACHINE_ACCOUNT_SANDBOX_SOCKET",
-        default_value = crate::account_sandbox::DEFAULT_SOCKET
-    )]
-    account_sandbox_socket: PathBuf,
     /// Unix socket of the Cowboy-managed filesystem/Git adapter payload.
     #[arg(long, env = "COWBOY_MACHINE_CODE_ADAPTER_SOCKET")]
     code_adapter_socket: Option<PathBuf>,
@@ -794,7 +788,9 @@ async fn start_plugin_runtime(
         current_platform(),
         std::env::consts::ARCH.to_owned(),
     )?);
-    providers.set_account_sandbox(args.account_sandbox_socket.clone(), args.service_id.clone());
+    if let Some(service_id) = args.service_id.as_deref() {
+        providers.set_service_id(service_id.to_owned());
+    }
     let code_maintenance = providers.configure_code_maintenance(device_config.clone());
     let browsers = crate::machine_browser::BrowserManager::new(
         state_dir,

@@ -3042,8 +3042,7 @@ async fn agent_main(
         std::path::absolute(&cwd).with_context(|| format!("resolving cwd {}", cwd.display()))?;
     tracing::info!(provider = spec.id, session = session_id, cwd = %cwd.display(), "spawning agent");
 
-    let (mut process, pipes) =
-        process::AgentProcess::spawn(spec, session_id, &cwd, sink.as_ref()).await?;
+    let (mut process, pipes) = process::AgentProcess::spawn(spec, session_id, &cwd, sink.as_ref())?;
     let recycler = process.recycler();
     let child_stderr = pipes.stderr;
     let stderr_session = session_id.to_owned();
@@ -3403,7 +3402,7 @@ async fn agent_main(
     // it leaked) on EVERY exit path — clean teardown, a crashed/Exited race, or
     // a watchdog hard-recycle that already SIGKILLed it; a sandboxed unit is
     // stopped and confirmed by its daemon.
-    process.shutdown().await;
+    process.shutdown();
     stderr_task.abort();
     result
 }
@@ -3646,7 +3645,7 @@ async fn await_prompt_with_idle_watchdog<R>(
             () = tokio::time::sleep(wait) => {
                 if cancel_deadline.is_some() {
                     // An unconfirmed account-unit stop is retried, never dropped.
-                    cancel_deadline = state.recycler.hard_recycle(&state.session_id).await;
+                    cancel_deadline = state.recycler.hard_recycle(&state.session_id);
                     recycled = cancel_deadline.is_none();
                 } else if !cancelled {
                     // Silence the provider already explained is not a wedge.

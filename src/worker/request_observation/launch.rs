@@ -37,7 +37,6 @@ pub(super) async fn open_listener(
     codex_opt_in: bool,
 ) -> Option<TcpListener> {
     if args.provider_generation_digest.is_empty()
-        || spec.account_sandbox.is_some()
         || owns_telemetry_environment(spec)
         || [
             "HTTP_PROXY",

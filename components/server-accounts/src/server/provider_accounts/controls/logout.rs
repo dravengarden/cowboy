@@ -207,6 +207,9 @@ impl Controls {
                 let key = format!("{}:{}", record.operation_id, target.machine_id);
                 if target.state != LogoutTargetState::Pending
                     || !self.env.machine_connected(&target.machine_id)
+                    || self
+                        .confirmed_stop_conn_epoch(&account, &target.machine_id)
+                        .is_none()
                     || !self.cache.fencing.lock().insert(key.clone())
                 {
                     continue;
@@ -283,6 +286,9 @@ impl Controls {
     }
 
     pub async fn deliver_logout(&self, account: &str, operation: &str, machine: &str) {
+        let Some(mut expected_conn_epoch) = self.confirmed_stop_conn_epoch(account, machine) else {
+            return;
+        };
         // Decided under the writer lock, which every state write holds until
         // the cache shows it: only the block this logout belongs to (still
         // in force, at or after the requesting revision) dispatches it; an
@@ -290,7 +296,13 @@ impl Controls {
         // have reached the Machine keeps its operation.
         let Some((record, target)) = self
             .update_logout_target(account, operation, machine, |controls, record, target| {
-                if target.state != LogoutTargetState::Pending || target.dispatched {
+                if target.state != LogoutTargetState::Pending {
+                    return;
+                }
+                if target.dispatched {
+                    if let Some(epoch) = controls.confirmed_stop_conn_epoch(account, machine) {
+                        expected_conn_epoch = epoch;
+                    }
                     return;
                 }
                 // Exactly the block that requested it: a blocked account's
@@ -300,18 +312,19 @@ impl Controls {
                 let current = controls.cache.control(account).is_some_and(|control| {
                     control.state == AccountState::Blocked && control.revision == record.revision
                 });
-                if current {
-                    target.dispatched = true;
-                } else {
+                if !current {
                     target.state = LogoutTargetState::Cancelled;
                     target.detail = Some("the account was unblocked first".into());
+                } else if let Some(epoch) = controls.confirmed_stop_conn_epoch(account, machine) {
+                    expected_conn_epoch = epoch;
+                    target.dispatched = true;
                 }
             })
             .await
         else {
             return;
         };
-        if target.state != LogoutTargetState::Pending {
+        if target.state != LogoutTargetState::Pending || !target.dispatched {
             return;
         }
         let Ok(account_id) = account.parse::<ProviderAccountId>() else {
@@ -327,11 +340,15 @@ impl Controls {
                 .clone()
                 .unwrap_or_else(|| operation.to_owned()),
         };
+        // Pass the exact Stop-confirmed `expected_conn_epoch` into the enqueue
+        // boundary so any reconnect mismatch fails as definitive `UNSENT`,
+        // resetting `target.dispatched = false` cleanly (R3-H9).
         let observation = match self
             .env
             .native_logout(
                 machine.to_owned(),
                 target.recipient_fingerprint.clone(),
+                expected_conn_epoch,
                 request,
             )
             .await

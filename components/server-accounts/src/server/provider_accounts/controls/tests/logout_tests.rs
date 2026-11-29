@@ -423,3 +423,84 @@ async fn a_refused_unblock_keeps_a_valid_pending_logout() {
     let record = controls.logout_record(account.as_str()).unwrap();
     assert_eq!(record.targets[0].state, LogoutTargetState::Pending);
 }
+
+#[tokio::test]
+async fn logout_waits_for_confirmed_stop_replay_after_machine_reconnect() {
+    let (fake, controls, _root) = fixture().await;
+    let (account, _) = signed_in(&controls.store).await;
+    let ok = initial(account.as_str(), OWNER, "claude-code");
+    let blocked = controls
+        .enter(&ok, AccountState::Blocked, "owner_block", None, None, false)
+        .await
+        .unwrap();
+    fake.connected.lock().insert(MACHINE.into());
+    fake.conn_epochs.lock().insert(MACHINE.into(), 1);
+    controls.run_fences();
+    settle(&controls).await;
+    assert!(controls.stop_confirmed(account.as_str()));
+
+    // Machine disconnects; owner requests logout while offline.
+    fake.connected.lock().clear();
+    controls
+        .request_logout(&blocked, OWNER, true)
+        .await
+        .unwrap();
+    settle_logouts(&controls).await;
+    assert!(fake.logouts.lock().is_empty());
+
+    // R2-H5: Machine reconnects on a NEW connection epoch (2), but Stop replay fails.
+    // Logout MUST NOT dispatch while stop replay on epoch 2 is unconfirmed!
+    *fake.fail_fences.lock() = true;
+    fake.conn_epochs.lock().insert(MACHINE.into(), 2);
+    fake.connected.lock().insert(MACHINE.into());
+    controls.tick().await;
+    settle_logouts(&controls).await;
+    assert!(fake.logouts.lock().is_empty());
+    let record = controls.logout_record(account.as_str()).unwrap();
+    assert!(!record.targets[0].dispatched);
+    assert_eq!(record.targets[0].state, LogoutTargetState::Pending);
+
+    // Once Stop replay succeeds on epoch 2, logout dispatches automatically and completes.
+    *fake.fail_fences.lock() = false;
+    controls.tick().await;
+    settle_logouts(&controls).await;
+    assert_eq!(fake.logouts.lock().len(), 1);
+    assert_eq!(
+        controls.logout_value(account.as_str())["state"],
+        "signed_out"
+    );
+}
+
+#[tokio::test]
+async fn logout_refuses_dispatch_on_connection_epoch_mismatch_and_stays_unsent() {
+    let (fake, controls, _root) = fixture().await;
+    let (account, _) = signed_in(&controls.store).await;
+    let ok = initial(account.as_str(), OWNER, "claude-code");
+    let blocked = controls
+        .enter(&ok, AccountState::Blocked, "owner_block", None, None, false)
+        .await
+        .unwrap();
+    fake.connected.lock().insert(MACHINE.into());
+    fake.conn_epochs.lock().insert(MACHINE.into(), 1);
+    controls.run_fences();
+    settle(&controls).await;
+    assert!(controls.stop_confirmed(account.as_str()));
+
+    // R3-H9: Simulate Machine reconnecting to epoch 2 right between the
+    // stop-confirmed check and `Env::native_logout`. Dispatch is refused
+    // before enqueue (`UNSENT`) and `target.dispatched` stays false.
+    *fake.bump_epoch_before_logout.lock() = true;
+    controls
+        .request_logout(&blocked, OWNER, true)
+        .await
+        .unwrap();
+    settle_logouts(&controls).await;
+    assert!(fake.logouts.lock().is_empty());
+    let record = controls.logout_record(account.as_str()).unwrap();
+    assert!(!record.targets[0].dispatched);
+    assert_eq!(record.targets[0].state, LogoutTargetState::Pending);
+    assert_eq!(
+        record.targets[0].detail.as_deref(),
+        Some(format!("{}machine_stop_not_confirmed_on_connection", logout::UNSENT).as_str())
+    );
+}

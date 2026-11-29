@@ -2,18 +2,58 @@
 //! login and logout commands via transient `systemd-run --user` units.
 use super::*;
 
-pub(super) struct TransientUnitGuard(Option<String>);
+pub(super) struct TransientUnitGuard {
+    unit: Option<String>,
+    cgroup: Option<String>,
+}
 
 impl TransientUnitGuard {
+    fn new(unit: Option<String>) -> Self {
+        Self { unit, cgroup: None }
+    }
+
+    pub(super) fn unit_binding(&self) -> Option<(&str, Option<&str>)> {
+        self.unit
+            .as_deref()
+            .map(|unit| (unit, self.cgroup.as_deref()))
+    }
+
+    /// Resolve and pin the deterministic `app.slice` cgroup path for this
+    /// transient user unit before spawn (R3-H8).
+    pub(super) async fn bind_cgroup(&mut self, store: &MachinePluginStore) -> anyhow::Result<()> {
+        if let Some(unit) = self.unit.as_deref() {
+            self.cgroup = store.expected_user_systemd_unit_cgroup(unit).await?;
+        }
+        Ok(())
+    }
+
     pub(super) fn disarm(&mut self) {
-        self.0 = None;
+        self.unit = None;
+        self.cgroup = None;
+    }
+
+    /// Confirm the transient user unit and its pinned cgroup have exited
+    /// (stopping it first when `stop_first` is true). Disarms only on success.
+    pub(super) async fn finish(
+        &mut self,
+        store: &MachinePluginStore,
+        stop_first: bool,
+    ) -> anyhow::Result<()> {
+        if let Some(unit) = self.unit.as_deref() {
+            store
+                .confirm_user_systemd_unit_exited(unit, self.cgroup.as_deref(), stop_first)
+                .await?;
+            self.unit = None;
+            self.cgroup = None;
+        }
+        Ok(())
     }
 }
 
 impl Drop for TransientUnitGuard {
     fn drop(&mut self) {
         #[cfg(target_os = "linux")]
-        if let Some(unit) = self.0.take() {
+        if let Some(unit) = self.unit.take() {
             let _ = std::process::Command::new("systemctl")
                 .args(["--user", "stop", "--no-block", &unit])
                 .stdin(std::process::Stdio::null())
@@ -53,6 +93,7 @@ pub(super) fn authentication_process_with_network(
             "--property=Restart=no",
             "--property=TimeoutStopSec=5s",
             "--property=RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK",
+            "--slice=app.slice",
             &format!("--unit={unit}"),
             &format!("--working-directory={}", home.display()),
         ]);
@@ -122,12 +163,12 @@ pub(super) fn authentication_process_with_network(
             use std::os::unix::process::CommandExt as _;
             process.as_std_mut().process_group(0);
         }
-        return (process, TransientUnitGuard(Some(unit)));
+        return (process, TransientUnitGuard::new(Some(unit)));
     }
     #[cfg(not(target_os = "linux"))]
     let _ = network;
     (
         authentication_process(command, arguments, environment, terminal, home),
-        TransientUnitGuard(None),
+        TransientUnitGuard::new(None),
     )
 }

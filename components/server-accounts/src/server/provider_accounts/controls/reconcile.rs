@@ -214,33 +214,128 @@ impl Controls {
     }
 
     /// Deliver every pending fence whose Machine is connected, one command
-    /// per operation at a time. The same operation ID is retried until
-    /// confirmed.
+    /// per operation at a time, and replay active confirmed `Stop` fences once
+    /// per Machine connection epoch so direct-mode cutovers and restarts never
+    /// lose a confirmed stop.
     pub fn run_fences(&self) {
-        let pending: Vec<Fence> = self
-            .cache
-            .fences
-            .read()
-            .iter()
-            .filter(|fence| fence.state == FenceState::Pending)
-            .cloned()
-            .collect();
-        for fence in pending {
+        let all_fences = self.cache.fences.read().clone();
+        for fence in all_fences.iter().filter(|f| f.state == FenceState::Pending) {
             if !self.env.machine_connected(&fence.machine_id)
                 || !self.cache.fencing.lock().insert(fence.operation_id.clone())
             {
                 continue;
             }
             let controls = self.clone();
+            let fence = fence.clone();
             tokio::spawn(async move {
                 controls.deliver(&fence).await;
                 controls.cache.fencing.lock().remove(&fence.operation_id);
                 let _ = controls.refresh().await;
             });
         }
+        for fence in all_fences
+            .into_iter()
+            .filter(|f| f.state == FenceState::Confirmed && f.action == AccountFenceAction::Stop)
+        {
+            let still_stopped = self
+                .cache
+                .control(&fence.account_id)
+                .is_some_and(|control| control.state.stops_units());
+            if !still_stopped {
+                continue;
+            }
+            let Some(conn_epoch) = self.env.machine_connection_epoch(&fence.machine_id) else {
+                continue;
+            };
+            let key = (
+                fence.machine_id.clone(),
+                conn_epoch,
+                fence.operation_id.clone(),
+            );
+            if self.cache.replayed_stop_fences.lock().contains(&key)
+                || !self.cache.fencing.lock().insert(fence.operation_id.clone())
+            {
+                continue;
+            }
+            let controls = self.clone();
+            tokio::spawn(async move {
+                controls.replay_confirmed_stop(&fence, conn_epoch).await;
+                controls.cache.fencing.lock().remove(&fence.operation_id);
+            });
+        }
+    }
+
+    /// Connection epoch on which `machine` has confirmed an active `Stop`
+    /// fence for `account` (via fresh delivery or reconnect replay), or `None`
+    /// when Stop has not been confirmed on the current connection (R3-H9).
+    pub(super) fn confirmed_stop_conn_epoch(&self, account: &str, machine: &str) -> Option<u64> {
+        let conn_epoch = self.env.machine_connection_epoch(machine)?;
+        let replayed = self.cache.replayed_stop_fences.lock();
+        self.cache
+            .account_fences(account)
+            .iter()
+            .any(|fence| {
+                fence.machine_id == machine
+                    && fence.action == AccountFenceAction::Stop
+                    && fence.state == FenceState::Confirmed
+                    && replayed.contains(&(
+                        fence.machine_id.clone(),
+                        conn_epoch,
+                        fence.operation_id.clone(),
+                    ))
+            })
+            .then_some(conn_epoch)
+    }
+
+    /// Re-send an already-confirmed `Stop` fence once per Machine connection
+    /// epoch without mutating durable Controller state.
+    async fn replay_confirmed_stop(&self, fence: &Fence, conn_epoch: u64) {
+        let Ok(account_id) = fence.account_id.parse::<ProviderAccountId>() else {
+            return;
+        };
+        let Some((revision, provider_id)) =
+            self.cache.control(&fence.account_id).and_then(|control| {
+                Some((
+                    policy::fence_revision(fence, control.revision)?,
+                    control.provider_id,
+                ))
+            })
+        else {
+            return;
+        };
+        let request = AccountFenceRequest {
+            operation_id: fence.operation_id.clone(),
+            provider_id,
+            account_id,
+            action: AccountFenceAction::Stop,
+            revision: Some(revision),
+        };
+        match self.env.fence(fence.machine_id.clone(), request).await {
+            Ok(_) => {
+                {
+                    let mut replayed = self.cache.replayed_stop_fences.lock();
+                    replayed.retain(|(m, epoch, _)| m != &fence.machine_id || *epoch == conn_epoch);
+                    replayed.insert((
+                        fence.machine_id.clone(),
+                        conn_epoch,
+                        fence.operation_id.clone(),
+                    ));
+                }
+                self.run_logouts();
+            }
+            Err(detail) => {
+                tracing::warn!(
+                    account = %fence.account_id,
+                    machine = %fence.machine_id,
+                    detail,
+                    "replaying confirmed stop fence failed; will retry"
+                );
+            }
+        }
     }
 
     pub async fn deliver(&self, fence: &Fence) {
+        let conn_epoch = self.env.machine_connection_epoch(&fence.machine_id);
         let Ok(account_id) = fence.account_id.parse::<ProviderAccountId>() else {
             return;
         };
@@ -285,6 +380,14 @@ impl Controls {
             ),
             Err(detail) => (false, detail.clone()),
         };
+        if confirmed
+            && fence.action == AccountFenceAction::Stop
+            && let Some(epoch) = conn_epoch
+        {
+            let mut replayed = self.cache.replayed_stop_fences.lock();
+            replayed.retain(|(m, e, _)| m != &fence.machine_id || *e == epoch);
+            replayed.insert((fence.machine_id.clone(), epoch, fence.operation_id.clone()));
+        }
         match self
             .store
             .record_account_fence(fence, confirmed, &detail, now_ms())

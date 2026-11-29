@@ -232,11 +232,7 @@ fn pending_login() -> (
     let (input_tx, input) = mpsc::channel(1);
     sessions.lock().insert(
         "fixture".into(),
-        super::super::LoginSession {
-            cancel: cancel_tx.clone(),
-            input: input_tx,
-            candidate: None,
-        },
+        super::super::LoginSession::new(cancel_tx.clone(), input_tx),
     );
     (
         super::super::LoginIo {
@@ -325,11 +321,7 @@ async fn losing_the_authenticated_connection_revokes_all_pending_logins() {
     let (input_tx, _input_rx) = mpsc::channel(1);
     sessions.lock().insert(
         "fixture".into(),
-        super::super::LoginSession {
-            cancel: cancel_tx,
-            input: input_tx,
-            candidate: None,
-        },
+        super::super::LoginSession::new(cancel_tx, input_tx),
     );
     drop(connection);
     assert!(sessions.lock().is_empty());

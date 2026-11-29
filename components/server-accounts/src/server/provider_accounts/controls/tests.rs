@@ -13,14 +13,19 @@ struct Fake {
     enrollment: parking_lot::Mutex<Option<String>>,
     workers: parking_lot::Mutex<HashMap<String, WorkerSnapshot>>,
     connected: parking_lot::Mutex<HashSet<String>>,
+    conn_epochs: parking_lot::Mutex<HashMap<String, u64>>,
     admitted: parking_lot::Mutex<HashSet<String>>,
     settings: parking_lot::Mutex<HashMap<String, Value>>,
     /// Every fence command a Machine received, in order.
     fences: parking_lot::Mutex<Vec<(String, AccountFenceRequest)>>,
     /// Every native logout a Machine received, in order.
     logouts: parking_lot::Mutex<Vec<(String, crate::provider_account::NativeLogoutRequest)>>,
+    /// When true, `fence` returns an error (simulating unconfirmed stop replay).
+    fail_fences: parking_lot::Mutex<bool>,
     /// The next native logout reaches the Machine but its reply is lost.
     lose_logout_reply: parking_lot::Mutex<bool>,
+    /// Advance the Machine's connection epoch right before sending native_logout (R3-H9).
+    bump_epoch_before_logout: parking_lot::Mutex<bool>,
     /// Each session's current model.
     models: parking_lot::Mutex<HashMap<String, String>>,
     /// The account's last usage observation's `rate_limits`.
@@ -43,6 +48,12 @@ impl Env for Fake {
     }
     fn machine_connected(&self, machine: &str) -> bool {
         self.connected.lock().contains(machine)
+    }
+    fn machine_connection_epoch(&self, machine: &str) -> Option<u64> {
+        if !self.connected.lock().contains(machine) {
+            return None;
+        }
+        Some(self.conn_epochs.lock().get(machine).copied().unwrap_or(1))
     }
     fn admitted(&self, account: &ProviderAccountId) -> bool {
         self.admitted.lock().contains(account.as_str())
@@ -74,6 +85,11 @@ impl Env for Fake {
         request: AccountFenceRequest,
     ) -> futures::future::BoxFuture<'static, Result<AccountFenceObservation, String>> {
         self.fences.lock().push((machine, request.clone()));
+        if *self.fail_fences.lock() {
+            return Box::pin(std::future::ready(Err(
+                "stop replay unconfirmed on reconnect".to_owned(),
+            )));
+        }
         Box::pin(async move {
             Ok(AccountFenceObservation {
                 fenced: request.action == AccountFenceAction::Stop,
@@ -87,11 +103,23 @@ impl Env for Fake {
         &self,
         machine: String,
         recipient_fingerprint: String,
+        expected_conn_epoch: u64,
         request: crate::provider_account::NativeLogoutRequest,
     ) -> futures::future::BoxFuture<
         'static,
         Result<crate::provider_account::NativeLogoutObservation, String>,
     > {
+        if std::mem::take(&mut *self.bump_epoch_before_logout.lock()) {
+            let mut epochs = self.conn_epochs.lock();
+            let entry = epochs.entry(machine.clone()).or_insert(1);
+            *entry += 1;
+        }
+        if self.machine_connection_epoch(&machine) != Some(expected_conn_epoch) {
+            return Box::pin(std::future::ready(Err(format!(
+                "{}machine_stop_not_confirmed_on_connection",
+                logout::UNSENT
+            ))));
+        }
         if self
             .enrollment
             .lock()
@@ -809,4 +837,48 @@ async fn the_account_card_shows_the_newest_plan_its_sessions_reported() {
         controls.read_value(&[(account, "antigravity".into())])["accounts"][0]["plan"]["name"],
         "Google AI Ultra"
     );
+}
+
+#[tokio::test]
+async fn confirmed_stop_fence_replays_once_per_machine_reconnect() {
+    let (fake, controls, _root) = fixture().await;
+    fake.connected.lock().insert("ovh".into());
+    fake.conn_epochs.lock().insert("ovh".into(), 1);
+    let current = control(&controls).await;
+    controls
+        .enter(
+            &current,
+            AccountState::Blocked,
+            "owner_block",
+            None,
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+    controls.run_fences();
+    settle(&controls).await;
+    assert!(controls.stop_confirmed(ACCOUNT));
+    assert_eq!(fake.fences.lock().len(), 1);
+
+    // Same connection epoch does NOT redundantly re-send.
+    controls.run_fences();
+    settle(&controls).await;
+    assert_eq!(fake.fences.lock().len(), 1);
+
+    // Reconnecting with a new connection epoch replays the confirmed Stop fence once.
+    fake.conn_epochs.lock().insert("ovh".into(), 2);
+    controls.run_fences();
+    settle(&controls).await;
+    {
+        let fences = fake.fences.lock();
+        assert_eq!(fences.len(), 2);
+        assert_eq!(fences[1].1.action, AccountFenceAction::Stop);
+        assert_eq!(fences[1].1.operation_id, fences[0].1.operation_id);
+    }
+
+    // Subsequent tick on epoch 2 does not duplicate.
+    controls.run_fences();
+    settle(&controls).await;
+    assert_eq!(fake.fences.lock().len(), 2);
 }

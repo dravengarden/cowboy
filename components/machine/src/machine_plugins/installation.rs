@@ -561,6 +561,9 @@ impl MachinePluginStore {
             .agent_provider()
             .context("Machine Agent installer received a non-Agent Plugin")?
             .clone();
+        if let Some(detail) = Self::account_sandbox_unavailable(&package) {
+            bail!("{detail}");
+        }
         let provider_release = desired.release.agent_provider_binding(plugin_package)?;
         let payload = matching_payload(&package, &self.platform, &self.architecture)?;
         let runtime_artifacts =

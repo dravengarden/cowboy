@@ -1,299 +1,1032 @@
-//! Machine side of the `account_sandbox_v1` runtime isolation
-//! (`docs/antigravity-real-accounts-design.md`, "Machine changes"): the
-//! daemon this Machine uses, the per-generation runtime archive, the worker
-//! launch of a sandboxed named session and the daemon's credential evidence.
+//! Retired `account_sandbox_v1` guard plus direct-execution named-account
+//! fence, removal, legacy disposition fail-closed checks, and scoped legacy
+//! `cga-*` / slice systemd verification.
 //!
-//! A sandboxed Provider never runs as the Machine user and its account home
-//! lives in the daemon. The Machine keeps only the native profile metadata
-//! and an empty reservation directory, so generation retention, revocation
-//! and logout tombstones keep their existing meaning; credential evidence
-//! comes from the daemon instead of a local home.
+//! Named-only Providers (Antigravity) now run directly inside the Cowboy
+//! worker's user unit with a persistent `.../providers/<id>/native/home` and
+//! `ipv4_only_v1` network confinement; the root `cowboy-account-sandbox` daemon
+//! is retired.
 use super::*;
-use crate::account_sandbox as daemon;
+use crate::provider_account::{AccountFenceAction, ProviderAccountId};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
 
-mod runtime_archive;
+#[path = "account_sandbox_systemd.rs"]
+mod systemd;
 
-/// The daemon this Machine reaches and the Service its accounts belong to.
-#[derive(Debug, Clone)]
-pub(super) struct Host {
-    socket: PathBuf,
-    service_id: Option<String>,
+#[cfg(all(test, target_os = "linux"))]
+#[path = "account_sandbox_tests.rs"]
+mod tests;
+
+const LEGACY_KEY_DOMAIN: &[u8] = b"cowboy-account-v1";
+const LEGACY_KEY_LEN: usize = 16;
+#[cfg(target_os = "linux")]
+const LEGACY_USER_PREFIX: &str = "cga-";
+
+#[cfg(all(test, target_os = "linux"))]
+pub(super) type SystemctlHook =
+    std::sync::Arc<dyn Fn(&[&str]) -> Result<std::process::Output> + Send + Sync>;
+
+pub(super) type AccountFenceGates = std::sync::Arc<
+    parking_lot::Mutex<BTreeMap<ProviderAccountId, std::sync::Weak<tokio::sync::Mutex<()>>>>,
+>;
+
+/// Host paths and test seams for verifying legacy `account-sandbox` absence
+/// and importing pre-retirement dispositions.
+#[derive(Clone)]
+pub(super) struct LegacySandboxEnv {
+    pub(super) root: PathBuf,
+    #[cfg(target_os = "linux")]
+    pub(super) passwd: PathBuf,
+    #[cfg(all(test, target_os = "linux"))]
+    pub(super) systemctl: Option<SystemctlHook>,
+    #[cfg(all(test, target_os = "linux"))]
+    pub(super) cgroup_root: Option<PathBuf>,
 }
 
-/// One daemon connection for a named account, its key and the generation's
-/// registered runtime.
-pub struct AccountConnection {
-    pub client: daemon::Client,
-    pub key: String,
-    pub runtime_sha256: String,
-    pub runtime_archive: PathBuf,
+impl Default for LegacySandboxEnv {
+    fn default() -> Self {
+        Self {
+            root: PathBuf::from("/var/lib/cowboy-account-sandbox"),
+            #[cfg(target_os = "linux")]
+            passwd: PathBuf::from("/etc/passwd"),
+            #[cfg(all(test, target_os = "linux"))]
+            systemctl: None,
+            #[cfg(all(test, target_os = "linux"))]
+            cgroup_root: None,
+        }
+    }
 }
 
-/// Whether the signed manifest requires the account sandbox.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum FenceActionKind {
+    Stop,
+    Admit,
+}
+
+impl From<AccountFenceAction> for FenceActionKind {
+    fn from(action: AccountFenceAction) -> Self {
+        match action {
+            AccountFenceAction::Stop => Self::Stop,
+            AccountFenceAction::Admit => Self::Admit,
+        }
+    }
+}
+
+/// Last Controller-ordered fence disposition applied to an account. Kept
+/// separate from effective `fenced` state so unordered stops can tighten
+/// without consuming or poisoning Controller revisions, and unordered admits
+/// cannot undo a Controller-owned fence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OrderedDisposition {
+    revision: u64,
+    operation_id: String,
+    action: FenceActionKind,
+}
+
+/// Durable record of a started or completed account removal, tracking the
+/// direct-home deletion phase separately from legacy cleanup so retries while
+/// waiting for legacy image/user removal never delete a newly restored home.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RemovalTombstone {
+    operation_id: String,
+    #[serde(default)]
+    direct_home_removed: bool,
+    home_removed: bool,
+    user_removed: bool,
+}
+
+/// Durable per-account control state stored outside `native/` at
+/// `<auth_base>/account-controls/<account_id>/<provider_id>.json`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AccountControlRecord {
+    schema: u32,
+    fence_epoch: u64,
+    fenced: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    disposition: Option<OrderedDisposition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    removal: Option<RemovalTombstone>,
+    /// Set when a local `Stop` tightened onto direct state while root-owned
+    /// legacy sandbox metadata was unreadable. Prevents any `Admit` from
+    /// clearing the fence until legacy ordering/removal state is resolved.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    legacy_disposition_unresolved: bool,
+    /// Authoritative privileged migration watermark: legacy `account_sandbox`
+    /// generations strictly below this number were superseded in legacy image
+    /// custody when direct migration ran with zero live `cga-*` units (R3-M5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    legacy_superseded_before_generation: Option<u64>,
+}
+
+/// Minimal subset of legacy `accounts/<key>/meta.json` and `fences/<key>.json`
+/// needed to honor pre-retirement fences, ordered revisions, and removals.
+#[derive(Debug, Deserialize)]
+struct LegacyFenceDoc {
+    #[serde(default)]
+    fence_epoch: u64,
+    #[serde(default)]
+    fenced: Option<u64>,
+    #[serde(default)]
+    disposition: Option<OrderedDisposition>,
+    #[serde(default)]
+    removal: Option<LegacyRemovalDoc>,
+}
+
+#[derive(Debug, Deserialize)]
+struct LegacyRemovalDoc {
+    #[serde(default)]
+    operation_id: Option<String>,
+}
+
+/// Whether the signed manifest declares the retired `account_sandbox_v1` policy.
 pub(super) fn sandboxed(package: &ProviderPackage) -> bool {
     package.manifest.runtime.isolation
         == Some(cowboy_provider_sdk::RuntimeIsolationPolicy::AccountSandboxV1)
 }
 
-impl MachinePluginStore {
-    /// Wire the daemon. Without it, or without a pinned Service id, every
-    /// sandboxed Provider is unavailable on this Machine.
-    pub fn set_account_sandbox(&self, socket: PathBuf, service_id: Option<String>) {
-        let _ = self.account_sandbox.set(Host { socket, service_id });
-    }
+pub(super) fn retired_error(display_name: &str) -> String {
+    format!(
+        "{display_name} generation requires retired account_sandbox_v1 isolation; update the session to the current Provider release"
+    )
+}
 
-    fn sandbox_host(&self) -> Result<(&Path, &str)> {
-        let host = self
-            .account_sandbox
-            .get()
-            .context("this Machine has no account sandbox configured")?;
-        let service = host
-            .service_id
-            .as_deref()
-            .context("the account sandbox requires a pinned Cowboy Service id")?;
-        Ok((&host.socket, service))
-    }
+/// Exact legacy account key:
+/// `hex(sha256("cowboy-account-v1" || 0x00 || service_id || 0x00 || account_id))[..16]`.
+pub(super) fn derive_legacy_account_key(service_id: &str, account_id: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(LEGACY_KEY_DOMAIN);
+    hasher.update([0]);
+    hasher.update(service_id.as_bytes());
+    hasher.update([0]);
+    hasher.update(account_id.as_bytes());
+    let digest = format!("{:x}", hasher.finalize());
+    digest[..LEGACY_KEY_LEN].to_owned()
+}
 
-    /// Why a sandboxed Provider cannot run here; `None` when it can, or when
-    /// the Provider is not sandboxed.
-    pub(super) fn account_sandbox_unavailable(&self, package: &ProviderPackage) -> Option<String> {
-        if !sandboxed(package) {
-            return None;
+/// Entries under `native/` owned by direct account storage or migration backups
+/// that can hold OAuth tokens and must be deleted on account revocation (R2-H7).
+fn is_revoked_direct_home_entry(name: &str) -> bool {
+    name == "home"
+        || name.starts_with("home.pre-migration.")
+        || name.starts_with(".home.migrating.")
+}
+
+fn sync_dir_and_ancestors(stop_at: &Path, dir: &Path) -> Result<()> {
+    let mut cursor = Some(dir);
+    while let Some(path) = cursor {
+        fs::File::open(path)
+            .with_context(|| format!("opening {} for fsync", path.display()))?
+            .sync_all()
+            .with_context(|| format!("syncing {}", path.display()))?;
+        if path == stop_at {
+            break;
         }
-        self.sandbox_host()
-            .and_then(|(socket, _)| daemon::Client::connect(socket).map(drop))
-            .err()
-            .map(|error| {
-                format!(
-                    "{} runs only in the account sandbox, which is unavailable: {error:#}",
-                    package.manifest.display.name
-                )
-            })
+        cursor = path.parent();
+    }
+    Ok(())
+}
+
+fn read_legacy_fence_doc(path: &Path) -> Result<Option<LegacyFenceDoc>> {
+    match fs::read(path) {
+        Ok(bytes) => {
+            ensure!(bytes.len() <= 16 * 1024, "legacy fence file too large");
+            let doc: LegacyFenceDoc = serde_json::from_slice(&bytes)
+                .with_context(|| format!("invalid legacy fence {}", path.display()))?;
+            Ok(Some(doc))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error).with_context(|| format!("reading {}", path.display())),
+    }
+}
+
+fn merge_legacy_docs(
+    account_doc: Option<LegacyFenceDoc>,
+    tombstone_doc: Option<LegacyFenceDoc>,
+) -> Option<AccountControlRecord> {
+    let mut merged: Option<AccountControlRecord> = None;
+    for doc in [account_doc, tombstone_doc].into_iter().flatten() {
+        let entry = merged.get_or_insert(AccountControlRecord {
+            schema: 1,
+            fence_epoch: 0,
+            fenced: false,
+            disposition: None,
+            removal: None,
+            legacy_disposition_unresolved: false,
+            legacy_superseded_before_generation: None,
+        });
+        entry.fence_epoch = entry.fence_epoch.max(doc.fence_epoch);
+        entry.fenced |= doc.fenced.is_some();
+        if let Some(disp) = doc.disposition {
+            let replace = entry
+                .disposition
+                .as_ref()
+                .is_none_or(|cur| disp.revision > cur.revision);
+            if replace {
+                entry.disposition = Some(disp);
+            }
+        }
+        if let Some(rem) = doc.removal.and_then(|r| r.operation_id) {
+            entry.fenced = true;
+            entry.removal = Some(RemovalTombstone {
+                operation_id: rem,
+                direct_home_removed: false,
+                home_removed: false,
+                user_removed: false,
+            });
+        }
+    }
+    merged
+}
+
+fn merge_record_with_legacy(current: &mut AccountControlRecord, legacy: AccountControlRecord) {
+    current.fence_epoch = current.fence_epoch.max(legacy.fence_epoch);
+    current.fenced |= legacy.fenced;
+    if let Some(disp) = legacy.disposition {
+        let replace = current
+            .disposition
+            .as_ref()
+            .is_none_or(|cur| disp.revision > cur.revision);
+        if replace {
+            current.disposition = Some(disp);
+        }
+    }
+    if current.removal.is_none()
+        && let Some(rem) = legacy.removal
+    {
+        current.fenced = true;
+        current.removal = Some(rem);
+    }
+    current.legacy_disposition_unresolved = false;
+}
+
+impl MachinePluginStore {
+    /// Record the enrolled Cowboy Service id used for legacy `cga-<key>`
+    /// account identity checks (first call wins).
+    pub fn set_service_id(&self, service_id: String) {
+        if !service_id.is_empty() {
+            let _ = self.service_id.set(service_id);
+        }
     }
 
-    /// Connect for this named account and make sure the daemon has the
-    /// runtime of generation `digest`, registering it once per generation.
-    pub fn account_sandbox_connection(
+    /// Serialize `Stop`, `Admit`, `Remove`, and named-only `NativeLogout`
+    /// operations for one account.
+    pub async fn lock_account_fence_gate(
         &self,
-        provider_id: &str,
-        digest: &str,
-    ) -> Result<AccountConnection> {
-        ensure!(
-            !self.account_id.is_default(),
-            "the account sandbox serves only named accounts"
-        );
-        let (socket, service) = self.sandbox_host()?;
-        let (package, package_path) = self.package_for_generation(provider_id, digest)?;
-        ensure!(
-            sandboxed(&package),
-            "Provider generation does not run in the account sandbox"
-        );
-        let mut client = daemon::Client::connect(socket)?;
-        let account = client.ensure_account(service, self.account_id.as_str())?;
-        let generation = package_path
-            .parent()
-            .and_then(Path::parent)
-            .context("Provider generation has no directory")?;
-        let runtime = if let Some(cached) = runtime_archive::cached(generation)? {
-            cached
-        } else {
-            let payload = matching_payload(&package, &self.platform, &self.architecture)?;
-            let components = runtime_archive::Components::select(payload, |command| {
-                runtime_command(&package_path, command)
-            })?;
-            let archive = runtime_archive::build(&components, generation)?;
-            daemon::register_file(&mut client, &archive.path, &archive.sha256)?;
-            // The generation's vendor code first runs here, confined in the
-            // daemon's probe identity; a failed probe refuses the generation.
-            let probe = client.probe_runtime(&archive.sha256)?;
-            ensure!(
-                probe.passed,
-                "the account sandbox probe of this Provider generation exited {:?}",
-                probe.exit_code
-            );
-            runtime_archive::record_registered(generation, &archive)?;
-            archive
+        account: &ProviderAccountId,
+    ) -> tokio::sync::OwnedMutexGuard<()> {
+        let gate = {
+            let mut gates = self.account_fence_gates.lock();
+            gates.retain(|_, weak| weak.strong_count() > 0);
+            if let Some(existing) = gates.get(account).and_then(std::sync::Weak::upgrade) {
+                existing
+            } else {
+                let gate = std::sync::Arc::new(tokio::sync::Mutex::new(()));
+                gates.insert(account.clone(), std::sync::Arc::downgrade(&gate));
+                gate
+            }
         };
-        Ok(AccountConnection {
-            client,
-            key: account.key,
-            runtime_sha256: runtime.sha256,
-            runtime_archive: runtime.path,
-        })
+        gate.lock_owned().await
     }
 
-    /// The worker launch of a sandboxed named session on its exact native
-    /// credential generation. The worker starts the unit itself.
-    pub(super) fn account_sandbox_launch(
+    #[cfg(test)]
+    pub(crate) fn new_for_account_fence_test(root: &Path) -> Self {
+        let legacy_root = root.join("legacy-sandbox");
+        #[cfg(target_os = "linux")]
+        let env = {
+            use std::os::unix::process::ExitStatusExt as _;
+            let passwd = root.join("passwd");
+            let cgroup_root = root.join("cgroup");
+            let _ = fs::write(&passwd, "root:x:0:0:root:/root:/bin/sh\n");
+            let _ = fs::create_dir_all(&cgroup_root);
+            let _ = fs::write(cgroup_root.join("cgroup.controllers"), "cpu memory pids\n");
+            LegacySandboxEnv {
+                root: legacy_root,
+                passwd,
+                systemctl: Some(std::sync::Arc::new(|args| {
+                    let stdout = if args.contains(&"show") {
+                        let unit = args.last().copied().unwrap_or("");
+                        if unit == systemd::DIRECT_USER_UNIT_SLICE {
+                            format!(
+                                "Id={unit}\nLoadState=loaded\nControlGroup=/user.slice/user-1000.slice/user@1000.service/app.slice\n"
+                            )
+                            .into_bytes()
+                        } else {
+                            format!(
+                                "Id={unit}\nLoadState=not-found\nActiveState=inactive\nJob=\nControlGroup=\n"
+                            )
+                            .into_bytes()
+                        }
+                    } else {
+                        Vec::new()
+                    };
+                    Ok(std::process::Output {
+                        status: std::process::ExitStatus::from_raw(0),
+                        stdout,
+                        stderr: Vec::new(),
+                    })
+                })),
+                cgroup_root: Some(cgroup_root),
+            }
+        };
+        #[cfg(not(target_os = "linux"))]
+        let env = LegacySandboxEnv { root: legacy_root };
+        let store = Self::new(root, Platform::Linux, "x86_64".into())
+            .expect("test MachinePluginStore")
+            .with_legacy_sandbox_env(env);
+        store.set_service_id("svc-test".into());
+        store
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_legacy_sandbox_env(&self, env: LegacySandboxEnv) -> Self {
+        let mut copy = self.clone();
+        copy.legacy_sandbox = std::sync::Arc::new(env);
+        copy
+    }
+
+    /// Why a retired sandboxed Provider cannot run here; `None` for direct
+    /// Providers.
+    pub(super) fn account_sandbox_unavailable(package: &ProviderPackage) -> Option<String> {
+        sandboxed(package).then(|| retired_error(&package.manifest.display.name))
+    }
+
+    pub(super) fn legacy_account_key(&self, account_id: &ProviderAccountId) -> Result<String> {
+        ensure!(!account_id.is_default(), "named account required");
+        let service_id = self
+            .service_id
+            .get()
+            .context("service_id is required to derive legacy account sandbox identity")?;
+        Ok(derive_legacy_account_key(service_id, account_id.as_str()))
+    }
+
+    pub(super) fn account_control_dir(&self, account_id: &ProviderAccountId) -> PathBuf {
+        self.auth_base
+            .join("account-controls")
+            .join(account_id.as_str())
+    }
+
+    fn account_control_path(&self, account_id: &ProviderAccountId, provider_id: &str) -> PathBuf {
+        self.account_control_dir(account_id)
+            .join(format!("{provider_id}.json"))
+    }
+
+    /// Durability boundary includes both `provider-auth` AND its parent
+    /// `state_dir` so a fresh store cannot lose the namespace after a crash.
+    pub(super) fn sync_account_control_ancestors(&self, dir: &Path) -> Result<()> {
+        let stop_at = self.auth_base.parent().unwrap_or(&self.auth_base);
+        sync_dir_and_ancestors(stop_at, dir)
+    }
+
+    fn read_account_control(
         &self,
-        package: &ProviderPackage,
-        generation_digest: &str,
-        auth_generation: Option<u64>,
-    ) -> Result<daemon::Launch> {
-        let generation = auth_generation.context("session has no Provider auth generation")?;
-        ensure!(
-            self.native_session(package, generation),
-            "the account sandbox runs only native named sessions"
+        account_id: &ProviderAccountId,
+        provider_id: &str,
+    ) -> Result<Option<AccountControlRecord>> {
+        let rel = format!(
+            "account-controls/{}/{provider_id}.json",
+            account_id.as_str()
         );
-        self.ensure_native_release(package, generation, generation_digest)?;
-        // Profile metadata, bound identity and the daemon's signed-in evidence.
-        self.native_profile_home(package, generation)?;
-        let (socket, service) = self.sandbox_host()?;
-        let connection =
-            self.account_sandbox_connection(&package.manifest.id, generation_digest)?;
-        Ok(daemon::Launch {
-            socket: socket.to_path_buf(),
-            service_id: service.to_owned(),
-            account_id: self.account_id.as_str().to_owned(),
-            credential_generation: generation,
-            runtime_sha256: connection.runtime_sha256,
-            runtime_archive: connection.runtime_archive,
-        })
+        match native_identity::read_login_file(&self.auth_base, &rel, 16 * 1024) {
+            Ok(bytes) => {
+                let record: AccountControlRecord = serde_json::from_slice(&bytes)
+                    .with_context(|| format!("invalid account control {rel}"))?;
+                ensure!(record.schema == 1, "unsupported account control schema");
+                Ok(Some(record))
+            }
+            Err(error)
+                if error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
     }
 
-    /// The daemon socket and this named account's key.
-    pub fn account_sandbox_address(&self) -> Result<(PathBuf, String)> {
-        let (socket, service) = self.sandbox_host()?;
-        Ok((
-            socket.to_path_buf(),
-            daemon::account_key(service, self.account_id.as_str()),
-        ))
+    /// Inspect legacy `account-sandbox` state so previously confirmed stops,
+    /// ordered revisions, and removals cannot be dropped across cutover.
+    fn read_legacy_control(
+        &self,
+        account_id: &ProviderAccountId,
+    ) -> Result<Option<AccountControlRecord>> {
+        match fs::symlink_metadata(&self.legacy_sandbox.root) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => {
+                return Err(error).with_context(|| {
+                    format!(
+                        "checking legacy sandbox root {}",
+                        self.legacy_sandbox.root.display()
+                    )
+                });
+            }
+            Ok(meta) => {
+                ensure!(
+                    meta.is_dir(),
+                    "legacy sandbox root {} is not a directory",
+                    self.legacy_sandbox.root.display()
+                );
+            }
+        }
+        let key = self.legacy_account_key(account_id)?;
+        let meta_path = self
+            .legacy_sandbox
+            .root
+            .join("accounts")
+            .join(&key)
+            .join("meta.json");
+        let fence_path = self
+            .legacy_sandbox
+            .root
+            .join("fences")
+            .join(format!("{key}.json"));
+        let account_doc = read_legacy_fence_doc(&meta_path)?;
+        let tombstone_doc = read_legacy_fence_doc(&fence_path)?;
+        Ok(merge_legacy_docs(account_doc, tombstone_doc))
     }
 
-    /// The daemon's record of this named account: its credential and units.
-    /// A missing account is never created here (`not_found`).
-    pub fn account_sandbox_units(&self) -> Result<daemon::AccountUnits> {
-        let (socket, service) = self.sandbox_host()?;
-        daemon::Client::connect(socket)?
-            .list_units(&daemon::account_key(service, self.account_id.as_str()))
+    fn write_account_control_and_sync(
+        &self,
+        account_id: &ProviderAccountId,
+        provider_id: &str,
+        record: &AccountControlRecord,
+    ) -> Result<()> {
+        let controls_root = self.auth_base.join("account-controls");
+        let account_dir = self.account_control_dir(account_id);
+        for dir in [&controls_root, &account_dir] {
+            crate::provider_account::prepare_private_directory(dir)?;
+        }
+        atomic_write(
+            &self.account_control_path(account_id, provider_id),
+            &serde_json::to_vec(record)?,
+            0o600,
+        )?;
+        self.sync_account_control_ancestors(&account_dir)
     }
 
-    /// The daemon's evidence that `generation` is this account's current
-    /// signed-in credential. A missing account is never created here.
-    pub(super) fn account_sandbox_signed_in(&self, generation: u64) -> Result<()> {
-        let units = self.account_sandbox_units()?;
+    /// Refuse launches, logins, and usage collection for a fenced named account.
+    pub(super) fn ensure_account_not_fenced(&self, provider_id: &str) -> Result<()> {
+        self.ensure_named_account_not_fenced(&self.account_id, provider_id)
+    }
+
+    /// Verify a named-only account is durably fenced before executing a
+    /// history-preserving native logout on its persistent direct home (R2-H5).
+    pub fn ensure_account_fenced_for_logout(
+        &self,
+        account_id: &ProviderAccountId,
+        provider_id: &str,
+    ) -> Result<()> {
+        if account_id.is_default() || !crate::provider_account::named_only(provider_id) {
+            return Ok(());
+        }
+        validate_plugin_id(provider_id)?;
+        let _guard = self.auth_candidates.lock();
+        let record = match self.read_account_control(account_id, provider_id)? {
+            Some(record) => Some(record),
+            None => self.read_legacy_control(account_id)?,
+        };
         ensure!(
-            units.credential.signed_in(generation),
-            "the account sandbox holds no signed-in credential of generation {generation}"
+            record.is_some_and(|r| r.fenced),
+            "account {} must be fenced before native logout",
+            account_id.as_str()
         );
         Ok(())
     }
 
-    /// Fence or admit one account in the daemon for the Controller's account
-    /// controls. `stop_account` answers only after the fence is durable (as
-    /// a tombstone for an account the daemon has not created yet, which the
-    /// account adopts when it is created) and every unit of the account is
-    /// confirmed gone; a daemon refusal, including `not_found`, is never a
-    /// confirmation. A revisioned request is ordered by the daemon (a stale
-    /// one is refused with `conflict`).
+    /// Explicit-account variant usable while holding `auth_candidates` at the
+    /// final worker launch admission and release-gate boundaries.
+    pub(super) fn ensure_named_account_not_fenced(
+        &self,
+        account_id: &ProviderAccountId,
+        provider_id: &str,
+    ) -> Result<()> {
+        if account_id.is_default() || !crate::provider_account::named_only(provider_id) {
+            return Ok(());
+        }
+        validate_plugin_id(provider_id)?;
+        let record = match self.read_account_control(account_id, provider_id)? {
+            Some(record) => Some(record),
+            None => self.read_legacy_control(account_id)?,
+        };
+        if let Some(record) = record {
+            ensure!(
+                !record.legacy_disposition_unresolved,
+                "account {} has unresolved legacy sandbox disposition; import legacy state before direct admission",
+                account_id.as_str()
+            );
+            ensure!(
+                record.removal.is_none(),
+                "account {} has been removed",
+                account_id.as_str()
+            );
+            ensure!(
+                !record.fenced,
+                "account {} is fenced (epoch {})",
+                account_id.as_str(),
+                record.fence_epoch
+            );
+        }
+        Ok(())
+    }
+
+    /// Persist a monotonic account fence (`Stop` or `Admit`) for a named-only
+    /// Provider outside `native/` (`account-controls/<account>/<provider>.json`).
+    /// Callers must hold `lock_account_fence_gate(&request.account_id)` across
+    /// fence persistence, teardown, and confirmation.
+    #[allow(clippy::too_many_lines)] // One monotonic fence admission and persistence transaction.
     pub fn account_sandbox_fence(
         &self,
         request: &crate::provider_account::AccountFenceRequest,
     ) -> Result<crate::provider_account::AccountFenceObservation> {
-        use crate::provider_account::{AccountFenceAction, AccountFenceObservation};
+        use crate::provider_account::AccountFenceObservation;
         ensure!(
-            !request.account_id.is_default()
-                && crate::provider_account::named_only(&request.provider_id),
-            "account fences apply only to named accounts of account-sandbox Providers"
+            !request.account_id.is_default(),
+            "named account fence required"
         );
-        if self
-            .account_sandbox
-            .get()
-            .is_none_or(|host| !host.socket.exists())
-            && !self
-                .for_account(&request.account_id)?
-                .has_sandboxed_native_profile(&request.provider_id)?
-        {
-            return Ok(AccountFenceObservation {
-                request: request.clone(),
-                fence_epoch: Some(0),
-                fenced: request.action == AccountFenceAction::Stop,
-                stopped: Vec::new(),
-            });
-        }
-        let (socket, service) = self.sandbox_host()?;
-        let key = daemon::account_key(service, request.account_id.as_str());
-        let mut client = daemon::Client::connect(socket)?;
-        // The daemon orders revisioned operations under the account lock: an
-        // older revision, or another operation at the applied one, is its
-        // `conflict`, which is an error here and never a confirmation.
-        let order = request.revision.map(|revision| daemon::FenceOrder {
-            revision,
-            operation_id: &request.operation_id,
-        });
-        let fence = match request.action {
-            AccountFenceAction::Stop => client.stop_account(&key, order)?,
-            AccountFenceAction::Admit => client.admit_account(&key, order)?,
+        validate_plugin_id(&request.provider_id)?;
+        ensure!(
+            crate::provider_account::named_only(&request.provider_id),
+            "only named-only Providers use account fences"
+        );
+        let _guard = self.auth_candidates.lock();
+        let action_kind = FenceActionKind::from(request.action);
+        let desired_fenced = matches!(request.action, AccountFenceAction::Stop);
+        let existing_local =
+            self.read_account_control(&request.account_id, &request.provider_id)?;
+        let mut merged_legacy = false;
+        let mut current = match existing_local.clone() {
+            Some(mut record) => {
+                // If an earlier local Stop tightened while legacy metadata was
+                // unreadable, resolve legacy state before admitting (R2-H4/R3-H6).
+                if record.legacy_disposition_unresolved {
+                    match self.read_legacy_control(&request.account_id) {
+                        Ok(Some(legacy)) => {
+                            merge_record_with_legacy(&mut record, legacy);
+                            merged_legacy = true;
+                        }
+                        // Disappearing legacy files must NOT silently clear an
+                        // unresolved legacy high-water mark (R3-H6); require
+                        // authoritative import or readable legacy reconciliation.
+                        Ok(None) if !desired_fenced => {
+                            bail!(
+                                "conflict: legacy account-sandbox disposition is unresolved and legacy metadata is absent; import legacy state before admitting"
+                            );
+                        }
+                        Err(error) if !desired_fenced => {
+                            return Err(error.context(
+                                "conflict: legacy account-sandbox disposition is unresolved; import legacy state before admitting",
+                            ));
+                        }
+                        Ok(None) | Err(_) => {}
+                    }
+                }
+                record
+            }
+            None => match self.read_legacy_control(&request.account_id) {
+                Ok(Some(legacy)) => legacy,
+                Ok(None) => AccountControlRecord {
+                    schema: 1,
+                    ..AccountControlRecord::default()
+                },
+                // An unreadable root-owned legacy file must never allow Admit,
+                // while Stop may tighten locally and mark legacy unresolved so
+                // a delayed Admit can never bypass a higher legacy revision.
+                Err(_) if desired_fenced => AccountControlRecord {
+                    schema: 1,
+                    legacy_disposition_unresolved: true,
+                    ..AccountControlRecord::default()
+                },
+                Err(error) => return Err(error),
+            },
         };
+
+        if current.removal.is_some() && !desired_fenced {
+            bail!("conflict: removed account cannot be readmitted");
+        }
+
+        if let Some(rev) = request.revision {
+            if let Some(disp) = &current.disposition {
+                if rev < disp.revision {
+                    bail!(
+                        "conflict: account fence revision {rev} is superseded by {}",
+                        disp.revision
+                    );
+                }
+                if rev == disp.revision {
+                    if disp.operation_id == request.operation_id
+                        && disp.action == action_kind
+                        && current.fenced == desired_fenced
+                    {
+                        if existing_local.is_some() && !merged_legacy {
+                            self.sync_account_control_ancestors(
+                                &self.account_control_dir(&request.account_id),
+                            )?;
+                        } else {
+                            self.write_account_control_and_sync(
+                                &request.account_id,
+                                &request.provider_id,
+                                &current,
+                            )?;
+                        }
+                        return Ok(AccountFenceObservation {
+                            request: request.clone(),
+                            fence_epoch: Some(current.fence_epoch),
+                            fenced: current.fenced,
+                            stopped: Vec::new(),
+                        });
+                    }
+                    bail!(
+                        "conflict: account fence revision {rev} already applied another operation"
+                    );
+                }
+            }
+            current.disposition = Some(OrderedDisposition {
+                revision: rev,
+                operation_id: request.operation_id.clone(),
+                action: action_kind,
+            });
+            current.fence_epoch = current.fence_epoch.saturating_add(1);
+            current.fenced = desired_fenced;
+        } else if desired_fenced {
+            if !current.fenced || current.fence_epoch == 0 {
+                current.fence_epoch = current.fence_epoch.saturating_add(1);
+            }
+            current.fenced = true;
+        } else {
+            if let Some(disp) = &current.disposition {
+                bail!(
+                    "conflict: account fence is owned by control revision {}; admit needs a revision",
+                    disp.revision
+                );
+            }
+            current.fence_epoch = current.fence_epoch.saturating_add(1);
+            current.fenced = false;
+        }
+
+        current.schema = 1;
+        self.write_account_control_and_sync(&request.account_id, &request.provider_id, &current)?;
         Ok(AccountFenceObservation {
             request: request.clone(),
-            fence_epoch: Some(fence.fence_epoch),
-            fenced: fence.fenced,
-            stopped: fence.stopped,
+            fence_epoch: Some(current.fence_epoch),
+            fenced: current.fenced,
+            stopped: Vec::new(),
         })
     }
 
-    /// Remove a revoked account's persistent home and system user. The
-    /// revocation has stopped its sessions and logged out its credential;
-    /// the account fence `remove_account` requires is set here first (an
-    /// unrevisioned stop only tightens and stops every unit of the account),
-    /// then the daemon removes both under the revocation's operation ID, so
-    /// a retry is the same removal's replay. A daemon refusal is an error. A
-    /// Machine without an account sandbox, or whose daemon never created the
-    /// account, holds nothing of it and answers the removal confirmed.
+    /// Fast-path idempotent replay of an already-completed removal tombstone
+    /// without running live process/systemd probes (R2-M4). Re-syncs the
+    /// control directory and its ancestors through `state_dir`.
+    pub fn replay_completed_account_removal(
+        &self,
+        request: &crate::provider_account::AccountRemoveRequest,
+    ) -> Result<Option<crate::provider_account::AccountRemoveObservation>> {
+        ensure!(
+            !request.account_id.is_default(),
+            "named account removal required"
+        );
+        validate_plugin_id(&request.provider_id)?;
+        ensure!(
+            crate::provider_account::named_only(&request.provider_id),
+            "only named-only Providers use account removal"
+        );
+        let _guard = self.auth_candidates.lock();
+        let Some(record) = self.read_account_control(&request.account_id, &request.provider_id)?
+        else {
+            return Ok(None);
+        };
+        let Some(removal) = &record.removal else {
+            return Ok(None);
+        };
+        ensure!(
+            removal.operation_id == request.operation_id,
+            "conflict: account removal already recorded for operation {}",
+            removal.operation_id
+        );
+        if removal.direct_home_removed && removal.home_removed && removal.user_removed {
+            self.sync_account_control_ancestors(&self.account_control_dir(&request.account_id))?;
+            return Ok(Some(crate::provider_account::AccountRemoveObservation {
+                request: request.clone(),
+                home_removed: true,
+                user_removed: true,
+            }));
+        }
+        Ok(None)
+    }
+
+    /// Establish a revocation-scoped local fence (`fenced = true`) before
+    /// stopping live processes and deleting the home, so unblocked accounts can
+    /// be revoked cleanly without modifying Controller `disposition` (R2-H3).
+    pub fn fence_for_removal(
+        &self,
+        request: &crate::provider_account::AccountRemoveRequest,
+    ) -> Result<()> {
+        ensure!(
+            !request.account_id.is_default(),
+            "named account removal required"
+        );
+        validate_plugin_id(&request.provider_id)?;
+        ensure!(
+            crate::provider_account::named_only(&request.provider_id),
+            "only named-only Providers use account removal"
+        );
+        let _guard = self.auth_candidates.lock();
+        let mut record =
+            match self.read_account_control(&request.account_id, &request.provider_id)? {
+                Some(record) => record,
+                None => match self.read_legacy_control(&request.account_id) {
+                    Ok(Some(legacy)) => legacy,
+                    Ok(None) => AccountControlRecord {
+                        schema: 1,
+                        ..AccountControlRecord::default()
+                    },
+                    Err(_) => AccountControlRecord {
+                        schema: 1,
+                        legacy_disposition_unresolved: true,
+                        ..AccountControlRecord::default()
+                    },
+                },
+            };
+        if let Some(removal) = &record.removal {
+            ensure!(
+                removal.operation_id == request.operation_id,
+                "conflict: account removal already recorded for operation {}",
+                removal.operation_id
+            );
+        } else {
+            // Persist the operation-scoped revocation marker on the very first
+            // fence write so a delayed Admit cannot reopen the account if
+            // teardown fails or the Machine restarts before deletion (R3-H7).
+            record.removal = Some(RemovalTombstone {
+                operation_id: request.operation_id.clone(),
+                direct_home_removed: false,
+                home_removed: false,
+                user_removed: false,
+            });
+        }
+        if !record.fenced || record.fence_epoch == 0 {
+            record.fence_epoch = record.fence_epoch.saturating_add(1);
+        }
+        record.schema = 1;
+        record.fenced = true;
+        self.write_account_control_and_sync(&request.account_id, &request.provider_id, &record)
+    }
+
+    /// Verify legacy `/var/lib/cowboy-account-sandbox/accounts/<key>` and
+    /// system user `cga-<key>` are both absent on Linux before confirming a
+    /// revocation removal receipt.
+    fn verify_legacy_sandbox_absent(&self, account_id: &ProviderAccountId) -> Result<(bool, bool)> {
+        #[cfg(target_os = "linux")]
+        {
+            let key = self.legacy_account_key(account_id)?;
+            let legacy_account_dir = self.legacy_sandbox.root.join("accounts").join(&key);
+            let legacy_home_absent = matches!(
+                fs::symlink_metadata(&legacy_account_dir),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound
+            );
+            let legacy_user = format!("{LEGACY_USER_PREFIX}{key}");
+            let passwd = fs::read_to_string(&self.legacy_sandbox.passwd).with_context(|| {
+                format!(
+                    "reading {} to verify legacy user absence",
+                    self.legacy_sandbox.passwd.display()
+                )
+            })?;
+            let legacy_user_absent = !passwd
+                .lines()
+                .any(|line| line.split(':').next() == Some(legacy_user.as_str()));
+            Ok((legacy_home_absent, legacy_user_absent))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = account_id;
+            Ok((true, true))
+        }
+    }
+
+    /// Remove a revoked named-only account's persistent direct `native/home`
+    /// (plus any migration backup/staging projections) while preserving a
+    /// durable revocation tombstone with independent `direct_home_removed` and
+    /// legacy absence phases.
+    #[allow(clippy::too_many_lines)] // One fenced revocation removal transaction.
     pub fn account_sandbox_remove(
         &self,
         request: &crate::provider_account::AccountRemoveRequest,
     ) -> Result<crate::provider_account::AccountRemoveObservation> {
         ensure!(
-            !request.account_id.is_default()
-                && crate::provider_account::named_only(&request.provider_id),
-            "account removal applies only to named accounts of account-sandbox Providers"
+            !request.account_id.is_default(),
+            "named account removal required"
         );
-        if self
-            .account_sandbox
-            .get()
-            .is_none_or(|host| !host.socket.exists())
-            && !self
-                .for_account(&request.account_id)?
-                .has_sandboxed_native_profile(&request.provider_id)?
-        {
-            // No daemon is installed here (its socket is absent) and no
-            // native profile of the account was ever sandboxed, so none of
-            // the account exists (a historical sign-in ran unsandboxed). An
-            // installed daemon that does not answer keeps the removal
-            // pending.
-            return Ok(crate::provider_account::AccountRemoveObservation {
-                request: request.clone(),
-                home_removed: true,
-                user_removed: true,
-            });
-        }
-        let (socket, service) = self.sandbox_host()?;
-        let key = daemon::account_key(service, request.account_id.as_str());
-        let mut client = daemon::Client::connect(socket)?;
-        match client.stop_account(&key, None) {
-            // The daemon never created the account: `remove_account`
-            // confirms its absence (and any leftover user's removal).
-            Err(error) if daemon::DaemonError::code_of(&error) == Some("not_found") => {}
-            other => {
-                other?;
+        validate_plugin_id(&request.provider_id)?;
+        ensure!(
+            crate::provider_account::named_only(&request.provider_id),
+            "only named-only Providers use account removal"
+        );
+        let _guard = self.auth_candidates.lock();
+        let existing_local =
+            self.read_account_control(&request.account_id, &request.provider_id)?;
+        let mut record = match existing_local.clone() {
+            Some(record) => record,
+            None => {
+                self.read_legacy_control(&request.account_id)?
+                    .unwrap_or(AccountControlRecord {
+                        schema: 1,
+                        ..AccountControlRecord::default()
+                    })
             }
+        };
+
+        let mut direct_already_removed = false;
+        if let Some(removal) = &record.removal {
+            ensure!(
+                removal.operation_id == request.operation_id,
+                "conflict: account removal already recorded for operation {}",
+                removal.operation_id
+            );
+            if removal.direct_home_removed && removal.home_removed && removal.user_removed {
+                if existing_local.is_some() {
+                    self.sync_account_control_ancestors(
+                        &self.account_control_dir(&request.account_id),
+                    )?;
+                } else {
+                    self.write_account_control_and_sync(
+                        &request.account_id,
+                        &request.provider_id,
+                        &record,
+                    )?;
+                }
+                return Ok(crate::provider_account::AccountRemoveObservation {
+                    request: request.clone(),
+                    home_removed: true,
+                    user_removed: true,
+                });
+            }
+            direct_already_removed = removal.direct_home_removed;
         }
-        let removed = client.remove_account(&key, &request.operation_id)?;
+
+        ensure!(record.fenced, "account removal requires a fenced account");
+        let scan =
+            self.account_worker_exits_scan_locked(&request.account_id, &request.provider_id)?;
+        ensure!(
+            scan.errors.is_empty(),
+            "account worker exit journals unreadable: {}",
+            scan.errors.join("; ")
+        );
+        for exit in scan.exits {
+            ensure!(
+                exit.tree_exited,
+                "account worker session {} exit is unconfirmed",
+                exit.session
+            );
+        }
+        self.for_account_readonly(&request.account_id)
+            .ensure_native_auth_trees_exited_locked(&request.provider_id)?;
+        self.ensure_direct_usage_unit_absent_locked(&request.account_id)?;
+        self.confirm_account_cga_units_gone(&request.account_id)?;
+
+        record.schema = 1;
+        record.fenced = true;
+        if record.fence_epoch == 0 {
+            record.fence_epoch = 1;
+        }
+        if !direct_already_removed {
+            // Persist tombstone BEFORE touching native/ so the revision
+            // high-water mark and operation_id survive any mid-delete crash.
+            record.removal = Some(RemovalTombstone {
+                operation_id: request.operation_id.clone(),
+                direct_home_removed: false,
+                home_removed: false,
+                user_removed: false,
+            });
+            self.write_account_control_and_sync(
+                &request.account_id,
+                &request.provider_id,
+                &record,
+            )?;
+
+            remove_projection::remove_matching_below_named_native(
+                &self.auth_base,
+                request.account_id.as_str(),
+                &request.provider_id,
+                is_revoked_direct_home_entry,
+            )?;
+
+            // Commit completion of the direct-home phase BEFORE legacy checks
+            // so retries waiting on legacy cleanup never delete a newer home.
+            record.removal = Some(RemovalTombstone {
+                operation_id: request.operation_id.clone(),
+                direct_home_removed: true,
+                home_removed: false,
+                user_removed: false,
+            });
+            self.write_account_control_and_sync(
+                &request.account_id,
+                &request.provider_id,
+                &record,
+            )?;
+        }
+
+        let (legacy_home_absent, legacy_user_absent) =
+            self.verify_legacy_sandbox_absent(&request.account_id)?;
+        record.removal = Some(RemovalTombstone {
+            operation_id: request.operation_id.clone(),
+            direct_home_removed: true,
+            home_removed: legacy_home_absent,
+            user_removed: legacy_user_absent,
+        });
+        self.write_account_control_and_sync(&request.account_id, &request.provider_id, &record)?;
         Ok(crate::provider_account::AccountRemoveObservation {
             request: request.clone(),
-            home_removed: removed.removed && removed.home_removed,
-            user_removed: removed.removed && removed.user_removed,
+            home_removed: legacy_home_absent,
+            user_removed: legacy_user_absent,
         })
     }
 
-    /// Confirm with the daemon that no unit of `session` remains, from the
-    /// session's durable worker launch record rather than the worker's
-    /// snapshot (a lost worker reports none): every unit the daemon recorded
-    /// for the session is stopped and confirmed gone, and no unrecorded unit
-    /// of the account is alive. A session whose bound Provider is not
-    /// sandboxed has no unit.
+    /// Lightweight scoped view that never creates directories on disk.
+    pub(crate) fn for_account_readonly(&self, account: &ProviderAccountId) -> Self {
+        let mut scoped = self.clone();
+        scoped.account_id = account.clone();
+        scoped.auth_root = if account.is_default() {
+            self.auth_base.clone()
+        } else {
+            self.auth_base.join("accounts").join(account.as_str())
+        };
+        scoped
+    }
+
+    /// Confirm no retired `cga-<key>-*` unit, queued job, or descendant process
+    /// inside `cowboy-accounts-<key>.slice` remains for `account_id` on Linux.
+    pub fn confirm_account_cga_units_gone(&self, account_id: &ProviderAccountId) -> Result<()> {
+        if account_id.is_default() {
+            return Ok(());
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let key = self.legacy_account_key(account_id)?;
+            systemd::confirm_legacy_account_units_and_slice_gone(&self.legacy_sandbox, &key)?;
+        }
+        Ok(())
+    }
+
+    /// Whether an older legacy `account_sandbox` generation was authoritatively
+    /// superseded in legacy image custody by privileged migration to direct
+    /// execution (R3-M5). Caller holds `auth_candidates`.
+    pub(in crate::machine_plugins) fn legacy_generation_superseded_locked(
+        &self,
+        provider_id: &str,
+        generation: u64,
+    ) -> Result<bool> {
+        if self.account_id.is_default() || !crate::provider_account::named_only(provider_id) {
+            return Ok(false);
+        }
+        let Some(record) = self.read_account_control(&self.account_id, provider_id)? else {
+            return Ok(false);
+        };
+        Ok(record
+            .legacy_superseded_before_generation
+            .is_some_and(|migrated| generation < migrated))
+    }
+
+    /// Resolve the deterministic cgroup v2 path for a transient user unit
+    /// under `app.slice` before spawn (R3-H8).
+    pub async fn expected_user_systemd_unit_cgroup(&self, unit: &str) -> Result<Option<String>> {
+        let env = std::sync::Arc::clone(&self.legacy_sandbox);
+        let unit = unit.to_owned();
+        tokio::task::spawn_blocking(move || {
+            systemd::expected_user_unit_cgroup_blocking(&env, &unit)
+        })
+        .await
+        .map_err(anyhow::Error::from)?
+    }
+
+    /// Confirm a direct transient user unit (`cowboy-auth-*.service` or
+    /// `cowboy-usage-*.service`) has exited and its bound/deterministic cgroup
+    /// is empty on cgroup v2 (R2-H1/H2, R3-H8).
+    pub async fn confirm_user_systemd_unit_exited(
+        &self,
+        unit: &str,
+        expected_cgroup: Option<&str>,
+        stop_first: bool,
+    ) -> Result<()> {
+        let env = std::sync::Arc::clone(&self.legacy_sandbox);
+        let unit = unit.to_owned();
+        let expected_cgroup = expected_cgroup.map(str::to_owned);
+        tokio::task::spawn_blocking(move || {
+            systemd::confirm_user_unit_exited_blocking(
+                &env,
+                &unit,
+                expected_cgroup.as_deref(),
+                stop_first,
+            )
+        })
+        .await
+        .map_err(anyhow::Error::from)?
+    }
+
+    /// Confirm no retired `cga-*` unit remains for `session`.
     pub fn confirm_session_account_units_gone(&self, session: &str) -> Result<()> {
         let Some(receipt) = self.account_worker_exit(session)? else {
             return Ok(());
@@ -302,17 +1035,11 @@ impl MachinePluginStore {
             return Ok(());
         };
         let (provider, digest) = binding.provider_generation();
-        self.confirm_session_account_units_gone_for_binding(
-            session,
-            &receipt.account,
-            provider,
-            digest,
-        )
+        self.confirm_session_account_units_gone_for_binding(&receipt.account, provider, digest)
     }
 
     /// Launch-UUID-scoped variant holding `auth_candidates` across receipt
-    /// validation and unit teardown so a competing launch cannot publish in
-    /// between and have its sandbox stopped (R4-M2).
+    /// validation and legacy `cga-*` check.
     pub fn confirm_session_account_units_gone_for_launch(
         &self,
         session: &str,
@@ -329,728 +1056,26 @@ impl MachinePluginStore {
             return Ok(());
         };
         let (provider, digest) = binding.provider_generation();
-        self.confirm_session_account_units_gone_for_binding(
-            session,
-            &receipt.account,
-            provider,
-            digest,
-        )
+        self.confirm_session_account_units_gone_for_binding(&receipt.account, provider, digest)
     }
 
     fn confirm_session_account_units_gone_for_binding(
         &self,
-        session: &str,
-        account_id: &crate::provider_account::ProviderAccountId,
+        account: &ProviderAccountId,
         provider: &str,
         digest: &str,
     ) -> Result<()> {
-        // A retained generation decides; without it, a named-only Provider
-        // is assumed sandboxed so a lost unit is never skipped.
-        let isolated = self.package_for_generation(provider, digest).map_or_else(
-            |_| crate::provider_account::named_only(provider),
-            |(package, _)| sandboxed(&package),
-        );
-        if !isolated {
+        if !crate::provider_account::named_only(provider) {
             return Ok(());
         }
-        let account = self.for_account(account_id)?;
-        if self
-            .account_sandbox
-            .get()
-            .is_none_or(|host| !host.socket.exists())
-            && !account.has_sandboxed_native_profile(provider)?
-        {
-            return Ok(());
+        match self.package_for_generation(provider, digest) {
+            Ok((package, _)) if !sandboxed(&package) => Ok(()),
+            Ok(_) | Err(_) => self.confirm_account_cga_units_gone(account),
         }
-        let (socket, service) = self.sandbox_host()?;
-        let key = daemon::account_key(service, account_id.as_str());
-        let mut client = match daemon::Client::connect(socket) {
-            Ok(client) => client,
-            Err(error) if daemon_unreachable(&error) => {
-                return confirm_without_daemon(&format!("cga-{key}-*"), &error, systemd_live_units);
-            }
-            Err(error) => return Err(error),
-        };
-        let units = match client.list_units(&key) {
-            Ok(units) => units,
-            // The daemon has no such account, so it runs no unit of it.
-            Err(error) if daemon::DaemonError::code_of(&error) == Some("not_found") => {
-                return Ok(());
-            }
-            Err(error) => return Err(error),
-        };
-        // One request per connection, as before the unreachable fallback.
-        let mut client = daemon::Client::connect(socket)?;
-        for unit in units
-            .units
-            .iter()
-            .filter(|unit| unit.session_id.as_deref() == Some(session))
-        {
-            ensure!(
-                client.stop_unit(&unit.unit)?,
-                "the account sandbox did not stop {}",
-                unit.unit
-            );
-        }
-        // A unit of the account the daemon holds no record of (its own
-        // reconciliation stops it) may still be this session's: the worker's
-        // exit stays unconfirmed until it is gone.
-        ensure!(
-            units.unrecorded.is_empty(),
-            "unrecorded account sandbox units remain: {}",
-            units.unrecorded.join(", ")
-        );
-        Ok(())
     }
 
-    /// Confirm with the daemon that `unit` is gone, stopping it if a lost
-    /// worker left it running.
+    /// Confirm a legacy `cga-*` unit named on an older worker snapshot is gone.
     pub fn confirm_account_unit_gone(&self, unit: &str) -> Result<()> {
-        let (socket, _) = self.sandbox_host()?;
-        let mut client = match daemon::Client::connect(socket) {
-            Ok(client) => client,
-            Err(error) if daemon_unreachable(&error) => {
-                ensure!(
-                    sandbox_unit_name(unit),
-                    "{error:#}, and {unit:?} is not an account sandbox unit"
-                );
-                return confirm_without_daemon(unit, &error, systemd_live_units);
-            }
-            Err(error) => return Err(error),
-        };
-        if client.unit_state(unit)?.alive {
-            ensure!(
-                client.stop_unit(unit)?,
-                "the account sandbox did not stop {unit}"
-            );
-        }
-        Ok(())
-    }
-}
-
-/// Whether connecting failed because no daemon listens on its socket (absent
-/// file or refused connection), as opposed to an answer from a running one.
-fn daemon_unreachable(error: &anyhow::Error) -> bool {
-    error
-        .root_cause()
-        .downcast_ref::<std::io::Error>()
-        .is_some_and(|io| {
-            matches!(
-                io.kind(),
-                std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound
-            )
-        })
-}
-
-/// The daemon's units. While the socket can start it, or it (or a queued
-/// job) lives, a `systemd-run` launcher in its cgroup may still submit an
-/// account unit.
-const DAEMON_SOCKET: &str = "cowboy-account-sandbox.socket";
-const DAEMON_UNIT: &str = "cowboy-account-sandbox.service";
-/// Confirm without the daemon (stopped, or retired after its accounts moved
-/// to direct execution) that nothing matching `pattern` can still run. A unit
-/// outlives the daemon that started it, so only systemd can prove it gone;
-/// an unsettled unit, or a query that fails, keeps the stop unconfirmed.
-fn confirm_without_daemon(
-    pattern: &str,
-    unreachable: &anyhow::Error,
-    list: impl FnOnce(&str) -> Result<Vec<String>>,
-) -> Result<()> {
-    let live = list(pattern).with_context(|| {
-        format!("{unreachable:#}, and systemd could not confirm that no {pattern} unit runs")
-    })?;
-    ensure!(
-        live.is_empty(),
-        "{unreachable:#}, and systemd still runs {}",
-        live.join(", ")
-    );
-    tracing::info!(
-        pattern,
-        "account sandbox daemon is unreachable; systemd confirms no unit of it runs"
-    );
-    Ok(())
-}
-
-/// The units matching `pattern` that systemd has not settled: each must be
-/// `inactive` or `failed` with no queued job and no process left anywhere in
-/// its cgroup subtree. Each of two listings follows a daemon fence (its
-/// socket stopped and the daemon settled, the same invocation both times): a
-/// unit a restarted daemon submitted after the first listing and that still
-/// runs is in the second, and one submitted after the second postdates this
-/// proof, as it would postdate the daemon's own confirmation.
-fn systemd_live_units(pattern: &str) -> Result<Vec<String>> {
-    let mut live = Vec::new();
-    let mut fenced = None;
-    for _ in 0..2 {
-        let fence = daemon_fence()?;
-        if fence.is_none() || fenced.is_some() && fenced != fence {
-            return Ok(vec![DAEMON_UNIT.to_owned()]);
-        }
-        fenced = fence;
-        let listing = systemctl(
-            &["list-units", "--all", "--plain", "--full", "--no-legend"],
-            pattern,
-        )?;
-        for unit in unit_names(&listing)? {
-            if !unit_settled(&show_unit(&unit)?, cgroup_populated)? && !live.contains(&unit) {
-                live.push(unit);
-            }
-        }
-    }
-    Ok(live)
-}
-
-/// The settled daemon's invocation when its socket cannot start it again;
-/// `None` while either may still launch a unit.
-fn daemon_fence() -> Result<Option<String>> {
-    let socket = show_unit(DAEMON_SOCKET)?;
-    let daemon = show_unit(DAEMON_UNIT)?;
-    let fenced =
-        unit_settled(&socket, cgroup_populated)? && unit_settled(&daemon, cgroup_populated)?;
-    Ok(fenced.then(|| {
-        property(&daemon, "InvocationID")
-            .unwrap_or_default()
-            .to_owned()
-    }))
-}
-
-fn show_unit(unit: &str) -> Result<String> {
-    systemctl(
-        &[
-            "show",
-            "--property=ActiveState,Job,ControlGroup,InvocationID",
-        ],
-        unit,
-    )
-}
-
-fn property<'a>(show: &'a str, name: &str) -> Result<&'a str> {
-    show.lines()
-        .find_map(|line| line.strip_prefix(name)?.strip_prefix('='))
-        .with_context(|| format!("systemctl show omitted {name}"))
-}
-
-fn systemctl(arguments: &[&str], unit: &str) -> Result<String> {
-    let output = std::process::Command::new("systemctl")
-        .args(arguments)
-        .args(["--no-pager", "--", unit])
-        .stdin(std::process::Stdio::null())
-        .output()
-        .with_context(|| format!("systemctl {} could not run", arguments[0]))?;
-    ensure!(
-        output.status.success(),
-        "systemctl {} {unit} exited {}: {}",
-        arguments[0],
-        output.status,
-        String::from_utf8_lossy(&output.stderr).trim()
-    );
-    String::from_utf8(output.stdout).context("systemctl wrote non-UTF-8 output")
-}
-
-/// Unit names of a `list-units --plain --no-legend` listing. Any line whose
-/// first column is not an account sandbox unit fails the whole proof.
-fn unit_names(listing: &str) -> Result<Vec<String>> {
-    listing
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .map(|line| {
-            let unit = line.split_whitespace().next().unwrap_or_default();
-            ensure!(
-                sandbox_unit_name(unit),
-                "unexpected systemctl listing line {line:?}"
-            );
-            Ok(unit.to_owned())
-        })
-        .collect()
-}
-
-/// Whether a `systemctl show --property=ActiveState,Job,ControlGroup` reply
-/// describes a unit that is stopped, has no pending job and leaves no process.
-fn unit_settled(show: &str, populated: impl Fn(&str) -> Result<bool>) -> Result<bool> {
-    let (active, job, cgroup) = (
-        property(show, "ActiveState")?,
-        property(show, "Job")?,
-        property(show, "ControlGroup")?,
-    );
-    Ok(matches!(active, "inactive" | "failed")
-        && job.is_empty()
-        && (cgroup.is_empty() || !populated(cgroup)?))
-}
-
-/// cgroup v2 `populated` covers the whole subtree; a removed cgroup is empty.
-fn cgroup_populated(cgroup: &str) -> Result<bool> {
-    let path = Path::new("/sys/fs/cgroup").join(cgroup.trim_start_matches('/'));
-    let events = match std::fs::read_to_string(path.join("cgroup.events")) {
-        Ok(events) => events,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(error).context("cgroup.events is unreadable"),
-    };
-    match events
-        .lines()
-        .find_map(|line| line.strip_prefix("populated "))
-    {
-        Some("0") => Ok(false),
-        Some("1") => Ok(true),
-        _ => anyhow::bail!("cgroup.events of {cgroup} has no populated flag"),
-    }
-}
-
-/// A canonical account sandbox unit name (`cga-<key>-<mode>-<id>.service`),
-/// so a malformed handle never reaches systemd as a pattern.
-fn sandbox_unit_name(unit: &str) -> bool {
-    unit.strip_prefix("cga-")
-        .and_then(|rest| rest.strip_suffix(".service"))
-        .is_some_and(|stem| {
-            !stem.is_empty()
-                && stem
-                    .bytes()
-                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
-        })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::io::{BufRead as _, Write as _};
-
-    fn package(source: &str) -> ProviderPackage {
-        let source: cowboy_provider_sdk::StandardProviderSource =
-            serde_json::from_str(source).unwrap();
-        cowboy_provider_sdk::build_package(source.compile().unwrap()).unwrap()
-    }
-
-    fn store(root: &Path) -> MachinePluginStore {
-        MachinePluginStore::new(root, Platform::Linux, "x86_64".into()).unwrap()
-    }
-
-    #[test]
-    fn only_a_missing_listener_counts_as_an_unreachable_daemon() {
-        let root = tempfile::tempdir().unwrap();
-        let missing = daemon::Client::connect(&root.path().join("missing.sock")).unwrap_err();
-        assert!(daemon_unreachable(&missing), "{missing:#}");
-        // A stopped socket unit leaves its file behind: connections are refused.
-        let stale = root.path().join("stale.sock");
-        drop(std::os::unix::net::UnixListener::bind(&stale).unwrap());
-        let refused = daemon::Client::connect(&stale).unwrap_err();
-        assert!(daemon_unreachable(&refused), "{refused:#}");
-        assert!(!daemon_unreachable(&anyhow::anyhow!(
-            "not_found: no such account"
-        )));
-        let denied =
-            anyhow::Error::from(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
-        assert!(!daemon_unreachable(&denied));
-    }
-
-    #[test]
-    fn without_a_daemon_only_systemd_can_confirm_the_units_gone() {
-        let unreachable = anyhow::anyhow!("the account sandbox daemon is unreachable");
-        assert!(unit_names("").unwrap().is_empty());
-        assert_eq!(
-            unit_names(concat!(
-                "cga-k-runtime-1.service loaded active running agy\n",
-                "cga-k-usage-3.service not-found inactive dead cga-k-usage-3.service\n",
-            ))
-            .unwrap(),
-            ["cga-k-runtime-1.service", "cga-k-usage-3.service"]
-        );
-        // An unexpected first column (a status bullet, a foreign unit) fails.
-        assert!(unit_names("● cga-k-runtime-1.service loaded failed failed agy").is_err());
-        assert!(unit_names("other.service loaded active running x").is_err());
-        assert!(sandbox_unit_name(
-            "cga-a2b7caa47d14df3e-runtime-939edf3a1342dd16.service"
-        ));
-        for malformed in [
-            "cga-*",
-            "cga-k-runtime-1.socket",
-            "cga-.service",
-            "x-k.service",
-            "cga-K.service",
-        ] {
-            assert!(!sandbox_unit_name(malformed), "{malformed}");
-        }
-
-        let show = |active: &str, job: &str, cgroup: &str| {
-            format!("ActiveState={active}\nJob={job}\nControlGroup={cgroup}\n")
-        };
-        let populated = |cgroup: &str| Ok(cgroup == "/full");
-        assert!(unit_settled(&show("inactive", "", ""), populated).unwrap());
-        assert!(unit_settled(&show("failed", "", "/empty"), populated).unwrap());
-        // A failed unit whose stop left processes, a queued start, or a live
-        // unit is not settled.
-        assert!(!unit_settled(&show("failed", "", "/full"), populated).unwrap());
-        assert!(!unit_settled(&show("inactive", "12", ""), populated).unwrap());
-        assert!(!unit_settled(&show("deactivating", "", ""), populated).unwrap());
-        assert!(unit_settled("ActiveState=inactive\nJob=\n", populated).is_err());
-        assert!(unit_settled(&show("failed", "", "/x"), |_| anyhow::bail!("unreadable")).is_err());
-        let mut asked = None;
-        confirm_without_daemon("cga-k-*", &unreachable, |pattern| {
-            asked = Some(pattern.to_owned());
-            Ok(Vec::new())
-        })
-        .unwrap();
-        assert_eq!(asked.as_deref(), Some("cga-k-*"));
-        let live = confirm_without_daemon("cga-k-*", &unreachable, |_| {
-            Ok(vec!["cga-k-runtime-1.service".into()])
-        })
-        .unwrap_err();
-        assert!(format!("{live:#}").contains("still runs cga-k-runtime-1.service"));
-        let failed = confirm_without_daemon("cga-k-*", &unreachable, |_| {
-            anyhow::bail!("systemctl list-units could not run")
-        })
-        .unwrap_err();
-        assert!(
-            format!("{failed:#}").contains("could not confirm"),
-            "{failed:#}"
-        );
-    }
-
-    #[test]
-    fn sandboxed_providers_are_unavailable_without_a_reachable_daemon() {
-        let mut antigravity = package(include_str!(
-            "../../../../plugins/antigravity/provider.json"
-        ));
-        assert!(!sandboxed(&antigravity));
-        antigravity.manifest.runtime.isolation =
-            Some(cowboy_provider_sdk::RuntimeIsolationPolicy::AccountSandboxV1);
-        let codex = package(include_str!("../../../../plugins/codex/provider.json"));
-        assert!(sandboxed(&antigravity) && !sandboxed(&codex));
-        let root = tempfile::tempdir().unwrap();
-        let store = store(root.path());
-        assert!(store.account_sandbox_unavailable(&codex).is_none());
-        let detail = store.account_sandbox_unavailable(&antigravity).unwrap();
-        assert!(detail.contains("no account sandbox configured"), "{detail}");
-        store.set_account_sandbox(root.path().join("missing.sock"), Some("service".into()));
-        let detail = store.account_sandbox_unavailable(&antigravity).unwrap();
-        assert!(detail.contains("unreachable"), "{detail}");
-    }
-
-    #[test]
-    fn account_fences_drive_the_daemon_and_report_its_confirmation() {
-        use crate::provider_account::{AccountFenceAction, AccountFenceRequest};
-        let root = tempfile::tempdir().unwrap();
-        let socket = root.path().join("control.sock");
-        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-        let account: crate::provider_account::ProviderAccountId =
-            uuid::Uuid::new_v4().to_string().try_into().unwrap();
-        let key = daemon::account_key("service", account.as_str());
-        let server = std::thread::spawn(move || {
-            let mut requests = Vec::new();
-            for reply in [
-                serde_json::json!({"ok": true, "result": {
-                    "key": "k", "fence_epoch": 4, "fenced": true,
-                    "stopped": ["cga-k-runtime-1.service"]}}),
-                serde_json::json!({"ok": false, "error": {
-                    "code": "not_found", "message": "unknown account"}}),
-                serde_json::json!({"ok": false, "error": {
-                    "code": "internal", "message": "units still running: u"}}),
-            ] {
-                let (mut stream, _) = listener.accept().unwrap();
-                let mut line = String::new();
-                std::io::BufReader::new(&stream)
-                    .read_line(&mut line)
-                    .unwrap();
-                requests.push(serde_json::from_str::<serde_json::Value>(&line).unwrap());
-                writeln!(stream, "{reply}").unwrap();
-            }
-            requests
-        });
-        let store = store(root.path());
-        store.set_account_sandbox(socket, Some("service".into()));
-        let request = |action| AccountFenceRequest {
-            operation_id: "op".into(),
-            provider_id: "antigravity".into(),
-            account_id: account.clone(),
-            action,
-            revision: None,
-        };
-        let stopped = store
-            .account_sandbox_fence(&request(AccountFenceAction::Stop))
-            .unwrap();
-        assert_eq!(stopped.fence_epoch, Some(4));
-        assert!(stopped.fenced);
-        assert_eq!(stopped.stopped, ["cga-k-runtime-1.service"]);
-        // A daemon refusal is never fence evidence, `not_found` included.
-        let error = store
-            .account_sandbox_fence(&request(AccountFenceAction::Admit))
-            .unwrap_err();
-        assert!(format!("{error:#}").contains("not_found"), "{error:#}");
-        let error = store
-            .account_sandbox_fence(&request(AccountFenceAction::Stop))
-            .unwrap_err();
-        assert!(format!("{error:#}").contains("still running"), "{error:#}");
-        let ops: Vec<_> = server.join().unwrap();
-        assert_eq!(
-            ops[0],
-            serde_json::json!({"op": "stop_account", "key": key})
-        );
-        assert_eq!(
-            ops[1],
-            serde_json::json!({"op": "admit_account", "key": key})
-        );
-        // Only named accounts of account-sandbox Providers are fenced.
-        let mut codex = request(AccountFenceAction::Stop);
-        codex.provider_id = "codex".into();
-        assert!(store.account_sandbox_fence(&codex).is_err());
-    }
-
-    /// A fake daemon that orders fence operations like the real one
-    /// (`packaging/account-sandbox/src/fence.rs`): it keeps the applied
-    /// disposition and refuses an older revision, or another operation at the
-    /// applied one, with `conflict`.
-    fn ordering_daemon(
-        socket: &Path,
-        requests: usize,
-    ) -> std::thread::JoinHandle<Vec<serde_json::Value>> {
-        let listener = std::os::unix::net::UnixListener::bind(socket).unwrap();
-        std::thread::spawn(move || {
-            let mut applied: Option<(u64, String, String)> = None;
-            let mut seen = Vec::new();
-            for _ in 0..requests {
-                let (mut stream, _) = listener.accept().unwrap();
-                let mut line = String::new();
-                std::io::BufReader::new(&stream)
-                    .read_line(&mut line)
-                    .unwrap();
-                let request: serde_json::Value = serde_json::from_str(&line).unwrap();
-                let op = request["op"].as_str().unwrap().to_owned();
-                let revision = request["revision"].as_u64().unwrap();
-                let id = request["operation_id"].as_str().unwrap().to_owned();
-                let conflict = applied.as_ref().is_some_and(|(r, i, o)| {
-                    revision < *r || (revision == *r && (i != &id || o != &op))
-                });
-                let reply = if conflict {
-                    serde_json::json!({"ok": false, "error": {
-                        "code": "conflict", "message": "stale fence operation"}})
-                } else {
-                    let replayed = applied
-                        .as_ref()
-                        .is_some_and(|(r, i, _)| *r == revision && *i == id);
-                    let fenced = op == "stop_account";
-                    applied = Some((revision, id, op));
-                    serde_json::json!({"ok": true, "result": {
-                        "key": request["key"], "fence_epoch": revision, "fenced": fenced,
-                        "stopped": [], "replayed": replayed, "account_present": true}})
-                };
-                writeln!(stream, "{reply}").unwrap();
-                seen.push(request);
-            }
-            seen
-        })
-    }
-
-    #[test]
-    fn a_delayed_admit_never_undoes_a_newer_confirmed_stop() {
-        use crate::provider_account::{AccountFenceAction, AccountFenceRequest};
-        let root = tempfile::tempdir().unwrap();
-        let socket = root.path().join("control.sock");
-        let server = ordering_daemon(&socket, 4);
-        let store = store(root.path());
-        store.set_account_sandbox(socket, Some("service".into()));
-        let account: crate::provider_account::ProviderAccountId =
-            uuid::Uuid::new_v4().to_string().try_into().unwrap();
-        let request = |action, revision: u64| AccountFenceRequest {
-            operation_id: format!("op-{revision}"),
-            provider_id: "antigravity".into(),
-            account_id: account.clone(),
-            action,
-            revision: Some(revision),
-        };
-        let stop = request(AccountFenceAction::Stop, 5);
-        let observed = store.account_sandbox_fence(&stop).unwrap();
-        assert!(observed.fenced && observed.request == stop);
-        // The admit of revision 4 arrives late: refused, never confirmed.
-        let error = store
-            .account_sandbox_fence(&request(AccountFenceAction::Admit, 4))
-            .unwrap_err();
-        assert!(format!("{error:#}").contains("conflict"), "{error:#}");
-        // A retry of the applied stop repeats it; a newer admit applies.
-        assert!(store.account_sandbox_fence(&stop).unwrap().fenced);
-        let admitted = store
-            .account_sandbox_fence(&request(AccountFenceAction::Admit, 6))
-            .unwrap();
-        assert!(!admitted.fenced);
-        let requests = server.join().unwrap();
-        assert_eq!(requests[0]["revision"], 5);
-        assert_eq!(requests[0]["operation_id"], "op-5");
-        assert_eq!(requests[1]["op"], "admit_account");
-    }
-
-    #[test]
-    fn a_revocation_fences_then_removes_the_account_under_its_operation() {
-        let root = tempfile::tempdir().unwrap();
-        let socket = root.path().join("control.sock");
-        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-        let account: crate::provider_account::ProviderAccountId =
-            uuid::Uuid::new_v4().to_string().try_into().unwrap();
-        let key = daemon::account_key("service", account.as_str());
-        let server = std::thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
-            let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
-            let mut writer = stream;
-            let mut requests = Vec::new();
-            for _ in 0..2 {
-                let mut line = String::new();
-                reader.read_line(&mut line).unwrap();
-                let request: serde_json::Value = serde_json::from_str(&line).unwrap();
-                let reply = if request["op"] == "stop_account" {
-                    serde_json::json!({"ok": true, "result": {"key": request["key"],
-                        "fence_epoch": 1, "fenced": true, "stopped": []}})
-                } else {
-                    serde_json::json!({"ok": true, "result": {"key": request["key"],
-                        "removed": true, "home_removed": true, "user_removed": true,
-                        "operation_id": request["operation_id"], "replayed": false}})
-                };
-                writeln!(writer, "{reply}").unwrap();
-                requests.push(request);
-            }
-            requests
-        });
-        let store = store(root.path());
-        store.set_account_sandbox(socket, Some("service".into()));
-        let request = crate::provider_account::AccountRemoveRequest {
-            operation_id: "revoke-op".into(),
-            provider_id: "antigravity".into(),
-            account_id: account,
-        };
-        let removed = store.account_sandbox_remove(&request).unwrap();
-        assert!(removed.home_removed && removed.user_removed && removed.request == request);
-        let requests = server.join().unwrap();
-        assert_eq!(
-            requests,
-            [
-                serde_json::json!({"op": "stop_account", "key": key}),
-                serde_json::json!({"op": "remove_account", "key": key,
-                    "operation_id": "revoke-op"}),
-            ]
-        );
-        let mut codex = request;
-        codex.provider_id = "codex".into();
-        assert!(store.account_sandbox_remove(&codex).is_err());
-    }
-
-    #[test]
-    fn a_machine_without_the_daemon_confirms_removal_only_without_sandboxed_profiles() {
-        let root = tempfile::tempdir().unwrap();
-        let store = store(root.path());
-        // Production always configures the socket path, installed or not.
-        store.set_account_sandbox(root.path().join("absent.sock"), Some("service".into()));
-        let account: crate::provider_account::ProviderAccountId =
-            uuid::Uuid::new_v4().to_string().try_into().unwrap();
-        let request = crate::provider_account::AccountRemoveRequest {
-            operation_id: "revoke-op".into(),
-            provider_id: "antigravity".into(),
-            account_id: account.clone(),
-        };
-        let removed = store.account_sandbox_remove(&request).unwrap();
-        assert!(removed.home_removed && removed.user_removed);
-        // An unreadable profile may be sandboxed: the removal stays pending.
-        let scoped = store.for_account(&account).unwrap();
-        std::fs::create_dir_all(
-            scoped
-                .native_profile_root("antigravity")
-                .join("generations/1"),
-        )
-        .unwrap();
-        assert!(store.account_sandbox_remove(&request).is_err());
-    }
-
-    #[test]
-    fn credential_evidence_comes_from_the_daemon_without_creating_the_account() {
-        let root = tempfile::tempdir().unwrap();
-        let socket = root.path().join("control.sock");
-        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-        let account: crate::provider_account::ProviderAccountId =
-            uuid::Uuid::new_v4().to_string().try_into().unwrap();
-        let key = daemon::account_key("service", account.as_str());
-        let server = std::thread::spawn(move || {
-            let mut requests = Vec::new();
-            for _ in 0..2 {
-                let (mut stream, _) = listener.accept().unwrap();
-                let mut line = String::new();
-                std::io::BufReader::new(&stream)
-                    .read_line(&mut line)
-                    .unwrap();
-                let request: serde_json::Value = serde_json::from_str(&line).unwrap();
-                let reply = serde_json::json!({"ok": true, "result": {
-                    "key": request["key"], "boot_id": "boot", "fenced": null,
-                    "credential": {"generation": 3, "state": "signed_in"},
-                    "units": [], "unrecorded": [],
-                }});
-                writeln!(stream, "{reply}").unwrap();
-                requests.push(request);
-            }
-            requests
-        });
-        let store = store(root.path()).for_account(&account).unwrap();
-        store.set_account_sandbox(socket, Some("service".into()));
-        store.account_sandbox_signed_in(3).unwrap();
-        let error = store.account_sandbox_signed_in(2).unwrap_err().to_string();
-        assert!(error.contains("generation 2"), "{error}");
-        for request in server.join().unwrap() {
-            assert_eq!(request, serde_json::json!({"op": "list_units", "key": key}));
-        }
-    }
-
-    #[test]
-    fn a_lost_workers_units_are_found_by_its_session_record() {
-        let root = tempfile::tempdir().unwrap();
-        let socket = root.path().join("control.sock");
-        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-        let unit = |name: &str, session: &str| {
-            serde_json::json!({"unit": name, "mode": "runtime", "invocation_id": "i",
-                "boot_id": "b", "credential_generation": 7, "session_id": session,
-                "state": "active", "alive": true, "owned": false})
-        };
-        let units = serde_json::json!({"ok": true, "result": {
-            "key": "k", "boot_id": "b", "fenced": null,
-            "credential": {"generation": 7, "state": "signed_in"},
-            "units": [unit("cga-k-runtime-1.service", "lost"),
-                      unit("cga-k-runtime-2.service", "other")],
-            "unrecorded": [],
-        }});
-        let server = std::thread::spawn(move || {
-            let mut requests = Vec::new();
-            for reply in [
-                units,
-                serde_json::json!({"ok": true, "result": {"unit": "u", "stopped": true}}),
-            ] {
-                let (mut stream, _) = listener.accept().unwrap();
-                let mut line = String::new();
-                std::io::BufReader::new(&stream)
-                    .read_line(&mut line)
-                    .unwrap();
-                requests.push(serde_json::from_str::<serde_json::Value>(&line).unwrap());
-                writeln!(stream, "{reply}").unwrap();
-            }
-            requests
-        });
-        let store = store(root.path());
-        store.set_account_sandbox(socket, Some("service".into()));
-        let launch = |session: &str, provider: &str| -> crate::runtime_wire::StartSession {
-            serde_json::from_value(serde_json::json!({
-                "session_id": session, "provider": provider,
-                "provider_account_id": uuid::Uuid::new_v4().to_string(),
-                "provider_version": "1", "provider_generation_digest": "digest",
-                "provider_auth_generation": 7, "cwd": "/fixture", "generation": "worker"
-            }))
-            .unwrap()
-        };
-        // No worker snapshot: the durable launch record names the session.
-        store
-            .begin_bound_account_worker(&launch("lost", "antigravity"))
-            .unwrap();
-        store.confirm_session_account_units_gone("lost").unwrap();
-        let requests = server.join().unwrap();
-        assert_eq!(requests[0]["op"], "list_units");
-        assert_eq!(
-            requests[1],
-            serde_json::json!({"op": "stop_unit", "unit": "cga-k-runtime-1.service"})
-        );
-        // An unsandboxed binding and an unknown session have no unit.
-        store
-            .begin_bound_account_worker(&launch("codex", "codex"))
-            .unwrap();
-        store.confirm_session_account_units_gone("codex").unwrap();
-        store.confirm_session_account_units_gone("unknown").unwrap();
+        systemd::confirm_cga_unit_inactive_with(&self.legacy_sandbox, unit)
     }
 }

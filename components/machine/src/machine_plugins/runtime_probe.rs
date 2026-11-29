@@ -22,11 +22,7 @@ pub(super) async fn probe_provider_runtime(
         "unsupported Provider driver protocol"
     );
     if runtime.isolation == Some(cowboy_provider_sdk::RuntimeIsolationPolicy::AccountSandboxV1) {
-        tracing::info!(
-            command = %command.display(),
-            "launcher probe skipped for an account-sandboxed Provider; the daemon probes its runtime"
-        );
-        return Ok(true);
+        anyhow::bail!("Provider generation requires retired account_sandbox_v1 isolation");
     }
     let mut cmd = tokio::process::Command::new(command);
     cmd.arg("--version")
@@ -82,7 +78,7 @@ mod tests {
         let mut runtime: RuntimeContract =
             serde_json::from_value(authored["runtime"].clone()).unwrap();
         runtime.isolation = Some(cowboy_provider_sdk::RuntimeIsolationPolicy::AccountSandboxV1);
-        assert!(probe_provider_runtime(&runtime, &launcher).await.unwrap());
+        assert!(probe_provider_runtime(&runtime, &launcher).await.is_err());
         assert!(!touched.exists());
         runtime.isolation = None;
         probe_provider_runtime(&runtime, &launcher).await.unwrap();

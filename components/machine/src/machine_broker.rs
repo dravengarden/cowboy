@@ -3323,9 +3323,13 @@ impl Broker {
                     // The stable unit is collected: prove the previous named
                     // incarnation's tree exit before the journal admits this
                     // launch (its own reaper is lost across a host restart).
-                    systemd_exit::confirm_replaced(&self.args.provider_store, &session.session_id)
-                        .await
-                        .context("previous named worker tree exit unconfirmed")?;
+                    systemd_exit::confirm_replaced_unit(
+                        &self.args.provider_store,
+                        &session.session_id,
+                        &format!("{unit}.service"),
+                    )
+                    .await
+                    .context("previous named worker tree exit unconfirmed")?;
                 }
                 command.args([
                     "--user",
@@ -3527,26 +3531,14 @@ impl Broker {
         tokio::spawn(async move {
             // Taking stdin gives this scope ownership on success, error and
             // cancellation. Dropping an incomplete token refuses startup.
-            if let Some(unit) = &systemd_unit
-                && let Some(mut input) = child.stdin.take()
-                && let Err(error) = systemd_exit::release_gate(
-                    &provider_store,
-                    &session_id,
-                    unit,
-                    contained_launch.expect("named systemd launch"),
-                    &mut input,
-                )
-                .await
-            {
-                tracing::warn!(session = %session_id, %error, "worker launch gate refused");
-            }
-            let result = child.wait().await.map_err(|error| error.to_string());
-            if systemd_unit.is_some()
-                && result.is_ok()
-                && let Err(error) = systemd_exit::confirm(&provider_store, &session_id).await
-            {
-                tracing::warn!(session = %session_id, %error, "systemd worker tree exit unconfirmed");
-            }
+            let result = systemd_exit::wait_with_launch_gate(
+                &provider_store,
+                &session_id,
+                systemd_unit.as_deref(),
+                contained_launch,
+                &mut child,
+            )
+            .await;
             if let Some(containment) = containment {
                 let tree_exited = containment.finish().await.is_ok();
                 let recorded = tree_exited

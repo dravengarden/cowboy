@@ -344,44 +344,9 @@ async fn a_login_abandoned_by_an_exited_owner_is_retired_before_the_next_login()
     validate_reservation(&store.native_profile_root("claude-code"), "login-2").unwrap();
 }
 
-/// A fake account-sandbox daemon answering one `list_units` per connection.
-fn daemon_units(
-    socket: &Path,
-    replies: Vec<serde_json::Value>,
-) -> std::thread::JoinHandle<Vec<serde_json::Value>> {
-    use std::io::{BufRead as _, Write as _};
-    let listener = std::os::unix::net::UnixListener::bind(socket).unwrap();
-    std::thread::spawn(move || {
-        let mut requests = Vec::new();
-        for reply in replies {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut line = String::new();
-            std::io::BufReader::new(&stream)
-                .read_line(&mut line)
-                .unwrap();
-            requests.push(serde_json::from_str(&line).unwrap());
-            writeln!(stream, "{reply}").unwrap();
-        }
-        requests
-    })
-}
-
-fn units(state: &str, login_alive: bool) -> serde_json::Value {
-    let login = serde_json::json!({"unit": "cga-k-login-1.service", "mode": "login",
-        "invocation_id": "i", "boot_id": "b", "credential_generation": 1,
-        "session_id": null, "state": "active", "alive": true, "owned": false});
-    serde_json::json!({"ok": true, "result": {
-        "key": "k", "boot_id": "b", "fenced": null,
-        "credential": {"generation": 1, "state": state},
-        "units": if login_alive { vec![login] } else { vec![] },
-        "unrecorded": [],
-    }})
-}
-
 #[tokio::test]
-async fn an_abandoned_sandboxed_login_takes_the_daemon_record_of_its_generation() {
+async fn interrupted_legacy_account_sandbox_login_is_left_unresolved() {
     let temp = tempfile::tempdir().unwrap();
-    let socket = temp.path().join("control.sock");
     let account = uuid::Uuid::new_v4().to_string().try_into().unwrap();
     let store = MachinePluginStore::new(
         temp.path(),
@@ -391,52 +356,356 @@ async fn an_abandoned_sandboxed_login_takes_the_daemon_record_of_its_generation(
     .unwrap()
     .for_account(&account)
     .unwrap();
-    store.set_account_sandbox(socket.clone(), Some("service".into()));
     let (directory, mut profile) = pending(&store);
     profile.account_sandbox = true;
     past_owner(profile.process.as_mut().unwrap());
     logout::persist(&directory, &profile).unwrap();
-    let server = daemon_units(
-        &socket,
-        vec![units("logging_in", true), units("signed_in", false)],
-    );
-    // The login's own retry recovers it: only the daemon knows its outcome.
-    let own = profile.request.clone();
-    let recover = || store.recover_abandoned_native_logins("claude-code", &own);
-    // Its login unit is still being stopped: the reservation stays.
-    recover().await.unwrap();
-    assert!(
-        !store
-            .read_native_profile_metadata("claude-code", 1)
-            .unwrap()
-            .1
-            .leader_exited
-    );
-    // The daemon recorded the generation signed in: never a failed login.
-    recover().await.unwrap();
-    let (_, recovered) = store
+
+    // M13: Legacy account_sandbox profiles must NOT be marked failed when
+    // recovering abandoned direct logins.
+    store
+        .recover_abandoned_native_logins("claude-code", "login-2")
+        .await
+        .unwrap();
+    let (_, after) = store
         .read_native_profile_metadata("claude-code", 1)
         .unwrap();
-    assert!(recovered.leader_exited && recovered.process_tree_exited);
-    assert!(recovered.login_succeeded);
-    for request in server.join().unwrap() {
-        assert_eq!(request["op"], "list_units");
-    }
-    // An unreachable daemon decides nothing.
-    let (directory, mut profile) = store
-        .read_native_profile_metadata("claude-code", 1)
-        .unwrap();
-    profile.leader_exited = false;
-    profile.process_tree_exited = false;
-    profile.login_succeeded = false;
-    profile.identity = None;
+    assert!(!after.leader_exited);
+    assert!(!after.process_tree_exited);
+    assert!(after.account_sandbox);
+}
+
+#[tokio::test]
+async fn recover_native_auth_processes_refuses_legacy_account_sandbox_profile() {
+    let temp = tempfile::tempdir().unwrap();
+    let account = uuid::Uuid::new_v4().to_string().try_into().unwrap();
+    let store = MachinePluginStore::new(
+        temp.path(),
+        crate::machine_protocol::Platform::Linux,
+        "x86_64".into(),
+    )
+    .unwrap()
+    .for_account(&account)
+    .unwrap();
+    let (directory, mut profile) = pending(&store);
+    profile.account_sandbox = true;
+    past_owner(profile.process.as_mut().unwrap());
     logout::persist(&directory, &profile).unwrap();
-    recover().await.unwrap();
+
+    // R2-M7: recover_native_auth_processes must fail closed for legacy account_sandbox profiles.
+    let err = store
+        .recover_native_auth_processes("claude-code", 1, &profile.request, "logout-1")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("legacy account_sandbox"), "{err}");
+    let (_, after) = store
+        .read_native_profile_metadata("claude-code", 1)
+        .unwrap();
+    assert!(!after.process_tree_exited);
+}
+
+fn synthetic_containment_identity() -> ContainmentIdentity {
+    use std::os::unix::fs::MetadataExt as _;
+    let owner = ProcessOwner::current().unwrap();
+    let root_meta = std::fs::metadata(crate::cgroup::CGROUP_ROOT).unwrap();
+    ContainmentIdentity {
+        owner,
+        directory: PathBuf::from(crate::cgroup::CGROUP_ROOT)
+            .join(format!("agent-contained-{}", uuid::Uuid::new_v4())),
+        device: root_meta.dev(),
+        inode: 1,
+        root_inode: Some(root_meta.ino()),
+    }
+}
+
+#[tokio::test]
+async fn auth_reservation_persists_systemd_unit_and_recovers_only_when_exited() {
+    use std::os::unix::process::ExitStatusExt as _;
+    let temp = tempfile::tempdir().unwrap();
+    let account: crate::provider_account::ProviderAccountId =
+        uuid::Uuid::new_v4().to_string().try_into().unwrap();
+    let base = MachinePluginStore::new_for_account_fence_test(temp.path());
+    let store = base.for_account(&account).unwrap();
+    let (directory, _) = pending(&store);
+    let identity = synthetic_containment_identity();
+    let unit = "cowboy-auth-deadbeef1234.service";
+    let expected_cg = format!("/user.slice/user-1000.slice/user@1000.service/app.slice/{unit}");
+    store
+        .bind_native_login_process_with_unit(
+            "claude-code",
+            1,
+            "login-1",
+            &identity,
+            Some((unit, Some(expected_cg.as_str()))),
+        )
+        .unwrap();
+
+    // Mark owner exited (same boot) so recovery checks the recorded transient unit.
+    let (_, mut profile) = store
+        .read_native_profile_metadata("claude-code", 1)
+        .unwrap();
+    let next_start = profile
+        .process
+        .as_ref()
+        .unwrap()
+        .owner
+        .start
+        .wrapping_add(1);
+    let res = profile.process.as_mut().unwrap();
+    res.owner.start = next_start;
+    if let Some(identity) = res.containment.as_mut() {
+        identity.owner.start = next_start;
+    }
+    logout::persist(&directory, &profile).unwrap();
+
+    // Active unit hook -> R2-H1 fails closed!
+    let mut env = (*store.legacy_sandbox).clone();
+    env.systemctl = Some(std::sync::Arc::new(move |args| {
+        let stdout = if args.contains(&"show") {
+            format!("Id={unit}\nLoadState=loaded\nActiveState=active\nJob=\nControlGroup=\n")
+                .into_bytes()
+        } else {
+            Vec::new()
+        };
+        Ok(std::process::Output {
+            status: std::process::ExitStatus::from_raw(0),
+            stdout,
+            stderr: Vec::new(),
+        })
+    }));
+    let active_store = store.with_legacy_sandbox_env(env);
+    assert!(
+        active_store
+            .recover_fenced_native_auth_processes("claude-code")
+            .await
+            .is_err()
+    );
     assert!(
         !store
             .read_native_profile_metadata("claude-code", 1)
             .unwrap()
             .1
-            .leader_exited
+            .process_tree_exited
     );
+
+    // R3-H8: Even when `systemctl --user show` reports `not-found` with empty
+    // `ControlGroup=`, a populated recorded `<app.slice>/<unit>` cgroup fails closed!
+    let residual_cg = store
+        .legacy_sandbox
+        .cgroup_root
+        .as_ref()
+        .unwrap()
+        .join(expected_cg.trim_start_matches('/'));
+    std::fs::create_dir_all(&residual_cg).unwrap();
+    std::fs::write(residual_cg.join("cgroup.procs"), "4242\n").unwrap();
+    assert!(
+        store
+            .recover_fenced_native_auth_processes("claude-code")
+            .await
+            .is_err()
+    );
+    assert!(
+        !store
+            .read_native_profile_metadata("claude-code", 1)
+            .unwrap()
+            .1
+            .process_tree_exited
+    );
+
+    // Once the residual cgroup is empty/gone, recovery confirms unit exit.
+    std::fs::remove_dir_all(&residual_cg).unwrap();
+    store
+        .recover_fenced_native_auth_processes("claude-code")
+        .await
+        .unwrap();
+    assert!(
+        store
+            .read_native_profile_metadata("claude-code", 1)
+            .unwrap()
+            .1
+            .process_tree_exited
+    );
+}
+
+#[test]
+fn bind_and_spawn_native_login_settles_unstarted_on_fence_or_spawn_failure() {
+    let temp = tempfile::tempdir().unwrap();
+    let account: crate::provider_account::ProviderAccountId =
+        uuid::Uuid::new_v4().to_string().try_into().unwrap();
+    let base = MachinePluginStore::new_for_account_fence_test(temp.path());
+    let store = base.for_account(&account).unwrap();
+    let (_, _) = pending(&store);
+
+    // R2-M2 / R3-M6: Synchronous spawn error settles reservation as exited & failed
+    // without requiring a writable delegated cgroup on the test host.
+    let identity = synthetic_containment_identity();
+    assert!(
+        store
+            .bind_and_spawn_native_login_process(
+                "claude-code",
+                1,
+                "login-1",
+                &identity,
+                None,
+                || Err(std::io::Error::new(std::io::ErrorKind::NotFound, "missing")),
+            )
+            .is_err()
+    );
+    let (_, after) = store
+        .read_native_profile_metadata("claude-code", 1)
+        .unwrap();
+    assert!(after.leader_exited && after.process_tree_exited && !after.login_succeeded);
+}
+
+fn write_antigravity_generation(
+    native_root: &Path,
+    account: &crate::provider_account::ProviderAccountId,
+    generation: u64,
+    request: &str,
+    account_sandbox: bool,
+    completed: bool,
+) {
+    let dir = native_root.join("generations").join(generation.to_string());
+    prepare_private_directory(&dir).unwrap();
+    let mut res = Reservation::new().unwrap();
+    past_owner(&mut res);
+    let profile = Profile {
+        schema: 1,
+        account: account.clone(),
+        provider: "antigravity".into(),
+        generation,
+        request: request.into(),
+        contract: "contract".into(),
+        version: "0.2.44".into(),
+        digest: "digest".into(),
+        method: "native".into(),
+        identity: completed.then(|| crate::provider_account::NativeIdentity {
+            authority: "google".into(),
+            subject: "husky@example.com".into(),
+            tenant: None,
+        }),
+        revoked: false,
+        leader_exited: completed,
+        process_tree_exited: completed,
+        login_succeeded: completed,
+        logout: None,
+        process: (!completed).then_some(res),
+        account_sandbox,
+    };
+    logout::persist(&dir, &profile).unwrap();
+}
+
+#[tokio::test]
+async fn superseded_legacy_and_direct_generations_resolve_without_wiping_newer_home() {
+    let temp = tempfile::tempdir().unwrap();
+    let account: crate::provider_account::ProviderAccountId =
+        uuid::Uuid::new_v4().to_string().try_into().unwrap();
+    let base = MachinePluginStore::new_for_account_fence_test(temp.path());
+    let store = base.for_account(&account).unwrap();
+
+    // Write privileged migration watermark: legacy generations < 2 were superseded.
+    let control_dir = temp
+        .path()
+        .join("provider-auth/account-controls")
+        .join(account.as_str());
+    std::fs::create_dir_all(&control_dir).unwrap();
+    std::fs::write(
+        control_dir.join("antigravity.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema": 1,
+            "fence_epoch": 1,
+            "fenced": false,
+            "legacy_superseded_before_generation": 2
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    // Shared persistent direct home (`native/home`) holding newer gen 3's active credential.
+    let native_root = store.native_profile_root("antigravity");
+    std::fs::create_dir_all(native_root.join("generations")).unwrap();
+    let shared_home = native_root.join("home");
+    prepare_private_directory(&shared_home).unwrap();
+    let active_token = shared_home.join("token");
+    std::fs::write(&active_token, "gen3-live-credential").unwrap();
+    let write_gen = |generation, request, account_sandbox, completed| {
+        write_antigravity_generation(
+            &native_root,
+            &account,
+            generation,
+            request,
+            account_sandbox,
+            completed,
+        );
+    };
+
+    // Gen 1: legacy `account_sandbox: true` before watermark 2 (not yet tree-exited).
+    write_gen(1, "login-1", true, false);
+    // Gen 2: direct generation superseded by newer completed gen 3.
+    write_gen(2, "login-2", false, true);
+    // Gen 3: active completed direct generation owning `native/home`.
+    write_gen(3, "login-3", false, true);
+
+    // R3-M5: Superseded legacy gen 1 recovers & resolves logout cleanly without touching `native/home`.
+    store
+        .recover_native_auth_processes("antigravity", 1, "login-1", "logout-1")
+        .await
+        .unwrap();
+    assert!(matches!(
+        store
+            .prepare_native_logout("antigravity", 1, "login-1", "logout-1")
+            .unwrap(),
+        LogoutPreparation::Observed(Some(true))
+    ));
+    store
+        .cleanup_logged_out_native_profile("antigravity", 1, "login-1", "logout-1")
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&active_token).unwrap(),
+        "gen3-live-credential"
+    );
+
+    // R3-H3: Delayed logout of superseded direct gen 2 resolves via supersession without
+    // wiping gen 3's active credential in shared `native/home`.
+    assert!(matches!(
+        store
+            .prepare_native_logout("antigravity", 2, "login-2", "logout-2")
+            .unwrap(),
+        LogoutPreparation::Observed(Some(true))
+    ));
+    store
+        .cleanup_logged_out_native_profile("antigravity", 2, "login-2", "logout-2")
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&active_token).unwrap(),
+        "gen3-live-credential"
+    );
+
+    // R3-M2: `record_native_logout_tree_exited_unknown` records confirmed tree exit while
+    // preserving `succeeded = None` (unknown command outcome).
+    let (gen3_dir, mut gen3) = store
+        .read_native_profile_metadata("antigravity", 3)
+        .unwrap();
+    gen3.logout = Some(logout::Record {
+        request: "logout-3".into(),
+        succeeded: None,
+        process_tree_exited: false,
+        process: None,
+    });
+    logout::persist(&gen3_dir, &gen3).unwrap();
+    store
+        .record_native_logout_tree_exited_unknown("antigravity", 3, "logout-3")
+        .unwrap();
+    assert!(
+        store
+            .native_auth_trees_exited("antigravity", 3, "login-3", "logout-3")
+            .unwrap()
+    );
+    assert!(matches!(
+        store
+            .prepare_native_logout("antigravity", 3, "login-3", "logout-3")
+            .unwrap(),
+        LogoutPreparation::Observed(None)
+    ));
 }

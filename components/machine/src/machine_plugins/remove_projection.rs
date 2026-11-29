@@ -163,6 +163,164 @@ pub(super) fn remove_below_provider(base: &Path, provider: &str, leaf: &str) -> 
     remove_entry(&provider, leaf, device, 0, &|| Ok(()))
 }
 
+/// Kernel mount identity of an opened directory descriptor on Linux
+/// (`/proc/self/fdinfo/<fd>` `mnt_id:`), preventing traversal across both
+/// cross-device mounts and same-device bind mounts.
+#[cfg(target_os = "linux")]
+fn fd_mount_id(fd: impl AsFd) -> Result<u64> {
+    use std::os::fd::AsRawFd as _;
+    let path = format!("/proc/self/fdinfo/{}", fd.as_fd().as_raw_fd());
+    let text = std::fs::read_to_string(&path)?;
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("mnt_id:") {
+            return rest
+                .trim()
+                .parse::<u64>()
+                .map_err(|error| anyhow::anyhow!("invalid fdinfo mnt_id: {error}"));
+        }
+    }
+    anyhow::bail!("fdinfo {path} missing mnt_id")
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct MountPin {
+    device: rustix::fs::Dev,
+    #[cfg(target_os = "linux")]
+    mount_id: u64,
+}
+
+impl MountPin {
+    fn of(fd: impl AsFd) -> Result<Self> {
+        let device = fstat(&fd)?.st_dev;
+        #[cfg(target_os = "linux")]
+        let mount_id = fd_mount_id(&fd)?;
+        Ok(Self {
+            device,
+            #[cfg(target_os = "linux")]
+            mount_id,
+        })
+    }
+
+    fn verify(&self, fd: impl AsFd) -> Result<()> {
+        ensure!(
+            fstat(&fd)?.st_dev == self.device,
+            "projection crosses a filesystem boundary"
+        );
+        #[cfg(target_os = "linux")]
+        ensure!(
+            fd_mount_id(&fd)? == self.mount_id,
+            "projection crosses a mount boundary"
+        );
+        Ok(())
+    }
+}
+
+fn enrolled_child_pinned(
+    parent: impl AsFd,
+    name: impl rustix::path::Arg,
+    pin: MountPin,
+) -> Result<Option<rustix::fd::OwnedFd>> {
+    let Some(child) = enrolled_child(parent, name)? else {
+        return Ok(None);
+    };
+    pin.verify(&child)?;
+    Ok(Some(child))
+}
+
+fn remove_entry_pinned(
+    parent: impl AsFd,
+    name: impl rustix::path::Arg,
+    pin: MountPin,
+    depth: usize,
+) -> Result<()> {
+    ensure!(depth < 256, "projection nesting limit exceeded");
+    let name = name.into_c_str()?;
+    let name = name.as_ref();
+    let directory = match openat(&parent, name, DIRECTORY, Mode::empty()) {
+        Ok(directory) => directory,
+        Err(Errno::NOENT) => return Ok(()),
+        Err(Errno::NOTDIR | Errno::LOOP) => {
+            unlinkat(parent, name, AtFlags::empty())?;
+            return Ok(());
+        }
+        Err(error) => return Err(error.into()),
+    };
+    pin.verify(&directory)?;
+    let metadata = fstat(&directory)?;
+    let mode = Mode::from_raw_mode(metadata.st_mode);
+    fchmod(&directory, mode | Mode::RWXU)?;
+    for attempt in 1.. {
+        for child in entries(&directory)? {
+            remove_entry_pinned(&directory, child.as_c_str(), pin, depth + 1)?;
+        }
+        match unlinkat(&parent, name, AtFlags::REMOVEDIR) {
+            Ok(()) | Err(Errno::NOENT) => return Ok(()),
+            Err(Errno::NOTEMPTY) if attempt < REMOVE_ATTEMPTS => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    unreachable!("the removal loop returns")
+}
+
+/// Remove every entry matching `predicate` below
+/// `base/accounts/<account>/providers/<provider>/native` strictly through
+/// opened `NOFOLLOW` descriptors pinned to `base`'s device and kernel mount
+/// ID. Refuses any intermediate symlink, non-directory, or mount crossing,
+/// verifies no matching entries remain, and fsyncs the pinned `native`
+/// descriptor before returning.
+pub(super) fn remove_matching_below_named_native(
+    base: &Path,
+    account: &str,
+    provider: &str,
+    predicate: impl Fn(&str) -> bool,
+) -> Result<()> {
+    let base = match open(base, DIRECTORY, Mode::empty()) {
+        Ok(base) => base,
+        Err(Errno::NOENT) => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    let pin = MountPin::of(&base)?;
+    let Some(accounts) = enrolled_child_pinned(&base, "accounts", pin)? else {
+        return Ok(());
+    };
+    let Some(account_dir) = enrolled_child_pinned(&accounts, account, pin)? else {
+        return Ok(());
+    };
+    let Some(providers) = enrolled_child_pinned(&account_dir, "providers", pin)? else {
+        return Ok(());
+    };
+    let Some(provider_dir) = enrolled_child_pinned(&providers, provider, pin)? else {
+        return Ok(());
+    };
+    let Some(native) = enrolled_child_pinned(&provider_dir, "native", pin)? else {
+        return Ok(());
+    };
+    for name in entries(&native)? {
+        if name.to_str().is_ok_and(&predicate) {
+            remove_entry_pinned(&native, name.as_c_str(), pin, 0)?;
+        }
+    }
+    for remaining in entries(&native)? {
+        ensure!(
+            !remaining.to_str().is_ok_and(&predicate),
+            "account projection entries remain after removal"
+        );
+    }
+    rustix::fs::fsync(&native)?;
+    Ok(())
+}
+
+/// Convenience wrapper for removing a single named leaf under `native/`.
+#[cfg(test)]
+pub(super) fn remove_below_named_native(
+    base: &Path,
+    account: &str,
+    provider: &str,
+    leaf: &str,
+) -> Result<()> {
+    remove_matching_below_named_native(base, account, provider, |name| name == leaf)
+}
+
 fn visit_named_providers(
     base: &Path,
     account: &dyn Fn(&str) -> bool,
@@ -342,6 +500,45 @@ mod tests {
         .unwrap();
         assert!(written.get());
         assert!(!projection.exists());
+    }
+
+    #[test]
+    fn remove_below_named_native_refuses_intermediate_symlinks() {
+        let root = tempfile::tempdir().unwrap();
+        let victim = root
+            .path()
+            .join("accounts/victim/providers/antigravity/native/home");
+        fs::create_dir_all(&victim).unwrap();
+        fs::write(victim.join("keep"), b"victim-data").unwrap();
+
+        let attacker_providers = root.path().join("accounts/attacker/providers");
+        fs::create_dir_all(&attacker_providers).unwrap();
+        symlink(
+            root.path().join("accounts/victim/providers/antigravity"),
+            attacker_providers.join("antigravity"),
+        )
+        .unwrap();
+        assert!(remove_below_named_native(root.path(), "attacker", "antigravity", "home").is_err());
+        assert!(victim.join("keep").exists());
+
+        // Symlink at `native` level is also refused.
+        let attacker2 = root.path().join("accounts/attacker2/providers/antigravity");
+        fs::create_dir_all(&attacker2).unwrap();
+        symlink(
+            root.path()
+                .join("accounts/victim/providers/antigravity/native"),
+            attacker2.join("native"),
+        )
+        .unwrap();
+        assert!(
+            remove_below_named_native(root.path(), "attacker2", "antigravity", "home").is_err()
+        );
+        assert!(victim.join("keep").exists());
+
+        // Real hierarchy removes `home` cleanly and is idempotent.
+        remove_below_named_native(root.path(), "victim", "antigravity", "home").unwrap();
+        assert!(!victim.exists());
+        remove_below_named_native(root.path(), "victim", "antigravity", "home").unwrap();
     }
 
     #[test]

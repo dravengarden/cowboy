@@ -17,14 +17,14 @@ pub use tikv_jemallocator::Jemalloc;
 
 #[cfg(feature = "full")]
 pub use cowboy_store::account_controls;
-#[cfg(any(feature = "full", feature = "machine-host"))]
-pub mod account_sandbox;
 #[cfg(feature = "full")]
 pub mod acp;
 #[cfg(feature = "full")]
 pub mod acp_memory;
 #[cfg(feature = "full")]
 pub mod acp_wrap_up;
+#[cfg(any(feature = "full", feature = "machine-host"))]
+pub mod execution_relay;
 #[cfg(feature = "full")]
 pub use cowboy_store::admin;
 #[cfg(all(unix, any(feature = "full", feature = "machine-host")))]

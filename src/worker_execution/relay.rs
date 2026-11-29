@@ -38,7 +38,7 @@ pub(super) struct Done {
     ack: AckState,
     /// Counted in flight until this reply was handled (written to the unit,
     /// or recorded undelivered): dropped with it.
-    _in_flight: crate::account_sandbox::RelayGuard,
+    _in_flight: crate::execution_relay::RelayGuard,
     /// Keeps the ledger admission/result-relay count held until delivery or
     /// undelivered classification completes (dropped after `delivered`/`undelivered`).
     _ledger_guard: Option<super::ledger::SettlementGuard>,
@@ -114,10 +114,10 @@ impl Relays {
         id: Value,
         method: String,
         params: Value,
-        in_flight: crate::account_sandbox::RelayGuard,
+        in_flight: crate::execution_relay::RelayGuard,
     ) {
-        let ingress_guard = if method == crate::account_sandbox::DRAINED
-            || method == crate::account_sandbox::EXTENSION_CALL_ACK
+        let ingress_guard = if method == crate::execution_relay::DRAINED
+            || method == crate::execution_relay::EXTENSION_CALL_ACK
         {
             None
         } else if let Some(ledger) = self.client.ledger() {
@@ -273,12 +273,12 @@ impl MutationInflightIds {
     pub fn is_control(method: &str) -> bool {
         matches!(
             method,
-            super::ledger::UNCERTAIN_REPORT | crate::account_sandbox::DRAINED
+            super::ledger::UNCERTAIN_REPORT | crate::execution_relay::DRAINED
         )
     }
 
     pub fn is_ack(method: &str) -> bool {
-        method == crate::account_sandbox::EXTENSION_CALL_ACK
+        method == crate::execution_relay::EXTENSION_CALL_ACK
     }
 
     pub fn try_admit(&mut self, id: &Value, method: &str) -> Result<bool> {

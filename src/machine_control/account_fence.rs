@@ -3,7 +3,7 @@
 //! through the Machine's `cowboy-account-sandbox` daemon, and clearing the
 //! account admits it again (`docs/antigravity-real-accounts-design.md`).
 
-use super::{MachineControl, Reply, ReplyKind};
+use super::{ConnectionToken, MachineControl, Reply, ReplyKind};
 use crate::machine_protocol::MachineCommand;
 use crate::provider_account::{
     AccountFenceObservation, AccountFenceRequest, AccountRemoveObservation, AccountRemoveRequest,
@@ -25,6 +25,27 @@ impl MachineControl {
         machine: &str,
         fence: &AccountFenceRequest,
     ) -> Result<AccountFenceObservation, String> {
+        self.account_sandbox_fence_inner(machine, fence, None).await
+    }
+
+    /// Send an `AccountSandboxFence` bound to a specific verified Machine
+    /// `connection` (for example before dispatching revocation `NativeLogout`).
+    pub async fn account_sandbox_fence_on(
+        &self,
+        connection: &ConnectionToken,
+        machine: &str,
+        fence: &AccountFenceRequest,
+    ) -> Result<AccountFenceObservation, String> {
+        self.account_sandbox_fence_inner(machine, fence, Some(connection))
+            .await
+    }
+
+    async fn account_sandbox_fence_inner(
+        &self,
+        machine: &str,
+        fence: &AccountFenceRequest,
+        connection: Option<&ConnectionToken>,
+    ) -> Result<AccountFenceObservation, String> {
         if fence.account_id.is_default() {
             return Err("named_account_required".into());
         }
@@ -37,7 +58,7 @@ impl MachineControl {
                 fence: fence.clone(),
             },
             ReplyKind::AccountFence,
-            None,
+            connection.map(super::RequestBinding::Connection),
         )?;
         match tokio::time::timeout(FENCE_TIMEOUT, rx).await {
             Ok(Ok(Reply::AccountFence(Ok(observation)))) if observation.request == *fence => {

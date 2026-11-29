@@ -220,6 +220,7 @@
       "command": "cargo test --locked --all-features --workspace --lib -- worker_execution execution_ remote_runtime runtime_wire machine_ server::execution worker acp_bridge",
       "paths": [
         "src/worker_execution",
+        "src/execution_relay.rs",
         "components/machine/src/execution_host",
         "components/wire/src/execution_protocol.rs",
         "components/wire/src/execution_environment.rs",
@@ -279,6 +280,7 @@
         "plugins/claude-code/runtime/managed.mjs",
         "plugins/claude-code/runtime/agent-calls.mjs",
         "src/worker_execution",
+        "src/execution_relay.rs",
         "components/machine/src/execution_host",
         "components/wire/src/execution_protocol.rs",
         "components/wire/src/execution_environment.rs",
@@ -466,6 +468,7 @@
       "entry": "tools/execution_worker_conformance.py",
       "paths": [
         "src/worker_execution",
+        "src/execution_relay.rs",
         "components/machine/src/execution_host",
         "components/wire/src/execution_protocol.rs",
         "components/wire/src/execution_environment.rs",
@@ -526,6 +529,7 @@
       "entry": "tools/execution_session_conformance.py",
       "paths": [
         "src/worker_execution",
+        "src/execution_relay.rs",
         "components/machine/src/execution_host",
         "components/wire/src/execution_protocol.rs",
         "components/wire/src/execution_environment.rs",

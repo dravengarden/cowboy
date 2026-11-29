@@ -12,9 +12,6 @@ pub struct PreparedNativeLogin {
     pub home: PathBuf,
     pub command: PathBuf,
     pub method: cowboy_provider_sdk::AuthMethod,
-    /// The generation digest whose runtime the account-sandbox daemon runs
-    /// this login or logout in; `None` for a local native process.
-    pub sandbox_generation: Option<String>,
     /// Closed runtime network policy (e.g., `ipv4_only_v1`) to enforce on
     /// local native login/logout commands.
     pub network: Option<cowboy_provider_sdk::RuntimeNetworkPolicy>,
@@ -260,29 +257,6 @@ impl MachinePluginStore {
         self.auth_provider_root(provider).join("native")
     }
 
-    /// Whether any native profile of this account and `provider` was
-    /// reserved for the account sandbox: durable evidence that the daemon
-    /// may hold the account. An unreadable profile counts as sandboxed.
-    pub(crate) fn has_sandboxed_native_profile(&self, provider: &str) -> Result<bool> {
-        validate_plugin_id(provider)?;
-        let generations = match fs::read_dir(self.native_profile_root(provider).join("generations"))
-        {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-            result => result?,
-        };
-        for entry in generations {
-            let name = entry?.file_name().to_string_lossy().into_owned();
-            let Ok(generation) = name.parse::<u64>() else {
-                continue;
-            };
-            match self.read_native_profile_for_cleanup(provider, generation) {
-                Ok((_, profile)) if !profile.account_sandbox => {}
-                _ => return Ok(true),
-            }
-        }
-        Ok(false)
-    }
-
     /// Reserve a fresh native home exactly once. An existing operation, even
     /// an incomplete one, never permits dispatching another login process.
     pub fn prepare_native_profile(
@@ -307,6 +281,10 @@ impl MachinePluginStore {
             package.manifest.version == spec.provider_version && digest == spec.generation_digest,
             "native login installation changed"
         );
+        if let Some(detail) = Self::account_sandbox_unavailable(&package) {
+            anyhow::bail!("{detail}");
+        }
+        self.ensure_account_not_fenced(provider)?;
         let auth = package
             .manifest
             .authentication
@@ -372,7 +350,7 @@ impl MachinePluginStore {
             login_succeeded: false,
             logout: None,
             process: Some(processes::Reservation::new()?),
-            account_sandbox: account_sandbox::sandboxed(&package),
+            account_sandbox: false,
         };
         atomic_write(
             &directory.join("profile.json"),
@@ -387,7 +365,6 @@ impl MachinePluginStore {
             home,
             command,
             method: auth.clone(),
-            sandbox_generation: profile.account_sandbox.then(|| profile.digest.clone()),
             network: package.manifest.runtime.network,
         })
     }
@@ -492,7 +469,9 @@ impl MachinePluginStore {
             4096,
         )?)?;
         ensure!(identity == bound, "native profile identity mismatch");
-        self.native_home_evidence(profile.account_sandbox, generation, &directory.join("home"))?;
+        let root = self.native_profile_root(provider);
+        let home = profile_home_path(&root, &directory, provider, profile.account_sandbox);
+        Self::native_home_evidence(profile.account_sandbox, &home)?;
         Ok(NativeProfileReceipt {
             account_id: profile.account,
             provider_id: profile.provider,
@@ -673,7 +652,7 @@ impl MachinePluginStore {
         if verify_sandbox_daemon || !profile.account_sandbox {
             let root = self.native_profile_root(provider);
             let home = profile_home_path(&root, &directory, provider, profile.account_sandbox);
-            self.native_home_evidence(profile.account_sandbox, generation, &home)?;
+            Self::native_home_evidence(profile.account_sandbox, &home)?;
         }
         Ok(NativeProfileCarryEvidence {
             contract: profile.contract,
@@ -774,7 +753,7 @@ impl MachinePluginStore {
             &package.manifest.id,
             profile.account_sandbox,
         );
-        self.native_home_evidence(profile.account_sandbox, generation, &home)?;
+        Self::native_home_evidence(profile.account_sandbox, &home)?;
         prepare_private_directory(&home)?;
         Ok(home)
     }
@@ -810,12 +789,13 @@ impl MachinePluginStore {
         }
     }
 
-    /// A local native home must exist; a sandboxed Provider's home lives in
-    /// the daemon, whose signed-in credential generation is the evidence.
-    fn native_home_evidence(&self, sandboxed: bool, generation: u64, home: &Path) -> Result<()> {
-        if sandboxed {
-            return self.account_sandbox_signed_in(generation);
-        }
+    /// A local native home must exist; unmigrated legacy sandbox profiles are
+    /// refused until migrated off `account_sandbox`.
+    fn native_home_evidence(sandboxed: bool, home: &Path) -> Result<()> {
+        ensure!(
+            !sandboxed,
+            "legacy account_sandbox profile must be migrated before use"
+        );
         ensure!(
             fs::symlink_metadata(home)?.is_dir(),
             "native profile home is missing or linked"
@@ -2219,5 +2199,353 @@ pub(in crate::machine_plugins) mod tests {
         .unwrap();
         scoped.revoke_native_profiles("antigravity").unwrap();
         assert!(!home.exists());
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn install_test_antigravity_generation(
+        store: &MachinePluginStore,
+        package: &ProviderPackage,
+        make_active: bool,
+    ) -> String {
+        let mut plugin_manifest: cowboy_plugin_sdk::PluginManifest =
+            serde_json::from_str(include_str!("../../../../plugins/antigravity/plugin.json"))
+                .unwrap();
+        plugin_manifest.version = package.manifest.version.clone();
+        let component_release = plugin_manifest.component_release.clone();
+        let plugin_pkg = cowboy_plugin_sdk::PluginPackage::new(
+            plugin_manifest,
+            component_release.clone(),
+            PluginPayload::AgentProvider(Box::new(package.clone())),
+        )
+        .unwrap();
+        let pkg_bytes = plugin_pkg.canonical_bytes().unwrap();
+        let publisher_dir = tempfile::tempdir().unwrap();
+        let publisher =
+            crate::machine_auth::MachineIdentity::load_or_create(publisher_dir.path()).unwrap();
+        let stub_bytes = b"#!/bin/sh\nexit 0\n";
+        let stub_digest = format!("sha256:{:x}", Sha256::digest(stub_bytes));
+        let mut release = cowboy_plugin_sdk::PluginRelease {
+            release_schema: plugin_pkg.minimum_release_schema(),
+            plugin_id: "antigravity".into(),
+            plugin_version: package.manifest.version.clone(),
+            plugin_kind: cowboy_plugin_sdk::PluginKind::AgentProvider,
+            package_digest: cowboy_plugin_sdk::PluginPackage::artifact_digest(&pkg_bytes),
+            artifact_digest: String::new(),
+            artifact_url: "https://example.invalid/antigravity.cowboy-plugin".into(),
+            publisher: package.manifest.publisher.clone(),
+            contract_fingerprint: plugin_pkg.contract_fingerprint.clone(),
+            component_release,
+            host_bundle_digest: None,
+            signature: String::new(),
+            supported_platforms: package
+                .manifest
+                .runtime
+                .platforms
+                .iter()
+                .map(|p| cowboy_provider_sdk::PlatformTarget {
+                    os: p.os.clone(),
+                    architecture: p.architecture.clone(),
+                })
+                .collect(),
+            runtime_artifacts: package
+                .manifest
+                .runtime
+                .platforms
+                .iter()
+                .map(|p| PluginRuntimeArtifacts {
+                    os: p.os.clone(),
+                    architecture: p.architecture.clone(),
+                    components: p
+                        .private_components
+                        .iter()
+                        .map(|c| cowboy_plugin_sdk::ReleasedPluginComponent {
+                            kind: match c.kind {
+                                cowboy_provider_sdk::PrivateComponentKind::ProviderCli => {
+                                    PluginComponentKind::AgentCli
+                                }
+                                cowboy_provider_sdk::PrivateComponentKind::ProviderAdapter => {
+                                    PluginComponentKind::AgentAdapter
+                                }
+                                cowboy_provider_sdk::PrivateComponentKind::ProviderGateway => {
+                                    PluginComponentKind::AgentGateway
+                                }
+                                cowboy_provider_sdk::PrivateComponentKind::AcpRuntime => {
+                                    PluginComponentKind::AcpRuntime
+                                }
+                            },
+                            slot: c.slot.clone(),
+                            dependency: c.dependency.clone(),
+                            version: package
+                                .manifest
+                                .runtime
+                                .dependencies
+                                .iter()
+                                .find(|d| d.id == c.dependency)
+                                .map_or_else(|| "1.0.0".into(), |d| d.version.clone()),
+                            command: c.command.clone(),
+                            artifact_url: format!("https://example.invalid/{}", c.command),
+                            artifact_digest: stub_digest.clone(),
+                            artifact_format: PluginArtifactFormat::Raw,
+                            entrypoint: None,
+                            probe: cowboy_plugin_sdk::PluginArtifactProbe {
+                                args: vec!["--version".to_owned()],
+                                timeout_ms: 1_000,
+                            },
+                        })
+                        .collect(),
+                })
+                .collect(),
+        };
+        release.artifact_digest = release.computed_artifact_digest().unwrap();
+        release.signature = publisher
+            .sign_namespaced(PLUGIN_RELEASE_SIGNATURE_NAMESPACE, &release.proof())
+            .unwrap();
+        let digest = release.artifact_digest.clone();
+        let gen_name = digest.trim_start_matches("sha256:").to_owned();
+        let plugin_root = store.plugin_root("antigravity");
+        let content = plugin_root
+            .join("generations")
+            .join(&gen_name)
+            .join("content");
+        let runtime_dir = content.join("runtime");
+        fs::create_dir_all(&runtime_dir).unwrap();
+        let platform = matching_payload(package, &store.platform, &store.architecture).unwrap();
+        let mut commands = serde_json::Map::new();
+        for comp in &platform.private_components {
+            let rel_bin = format!("runtime/{}-{}/bin", comp.kind.as_str(), comp.slot);
+            let bin = content.join(&rel_bin);
+            if let Some(parent) = bin.parent() {
+                fs::create_dir_all(parent).unwrap();
+            }
+            fs::write(&bin, stub_bytes).unwrap();
+            fs::set_permissions(&bin, fs::Permissions::from_mode(0o700)).unwrap();
+            commands.insert(
+                comp.command.clone(),
+                serde_json::json!({
+                    "executable": rel_bin,
+                    "artifact": rel_bin,
+                    "artifact_digest": stub_digest,
+                }),
+            );
+        }
+        fs::write(
+            runtime_dir.join("metadata.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema_version": 2,
+                "commands": commands,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            content.join("package.cowboy-provider"),
+            package.canonical_bytes().unwrap(),
+        )
+        .unwrap();
+        fs::write(content.join("package.cowboy-plugin"), &pkg_bytes).unwrap();
+        fs::write(
+            content.join("plugin-release.json"),
+            serde_json::to_vec(&release).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            content.join("publisher.pub"),
+            publisher.public_key().as_bytes(),
+        )
+        .unwrap();
+        if make_active {
+            let active = plugin_root.join("active");
+            let _ = fs::remove_file(&active);
+            symlink(Path::new("generations").join(&gen_name), &active).unwrap();
+        }
+        digest
+    }
+
+    #[test]
+    fn direct_antigravity_login_receipt_and_usage_validation_use_persistent_home() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = MachinePluginStore::new_for_account_fence_test(temp.path());
+        let account: crate::provider_account::ProviderAccountId =
+            uuid::Uuid::new_v4().to_string().try_into().unwrap();
+        let scoped = store.for_account(&account).unwrap();
+
+        let source: cowboy_provider_sdk::StandardProviderSource = serde_json::from_str(
+            include_str!("../../../../plugins/antigravity/provider.json"),
+        )
+        .unwrap();
+        let direct_pkg = cowboy_provider_sdk::build_package(source.compile().unwrap()).unwrap();
+        let digest = install_test_antigravity_generation(&store, &direct_pkg, true);
+
+        let spec = crate::provider_account::NativeLoginSpec {
+            generation: 1,
+            method: direct_pkg
+                .manifest
+                .authentication
+                .methods
+                .iter()
+                .find(|m| m.native_identity.is_some())
+                .unwrap()
+                .id
+                .clone(),
+            provider_version: direct_pkg.manifest.version.clone(),
+            generation_digest: digest.clone(),
+        };
+        let prepared = scoped
+            .prepare_native_profile("antigravity", "login-direct-1", &spec)
+            .unwrap();
+        assert_eq!(
+            prepared.home,
+            scoped.native_profile_root("antigravity").join("home")
+        );
+        // Generation-local home does NOT exist for direct Antigravity.
+        assert!(
+            !scoped
+                .native_profile_root("antigravity")
+                .join("generations/1/home")
+                .exists()
+        );
+        scoped
+            .record_native_login_tree_exit("antigravity", 1, "login-direct-1", true)
+            .unwrap();
+        // M12: complete_native_profile -> native_profile_receipt -> observe_native_profile -> validate_native_usage all succeed!
+        let receipt = scoped
+            .complete_native_profile("antigravity", 1, "login-direct-1")
+            .unwrap();
+        let recovered = scoped
+            .native_profile_receipt("antigravity", 1, "login-direct-1")
+            .unwrap();
+        assert_eq!(receipt, recovered);
+        assert_eq!(
+            store
+                .observe_native_profile(&account, "antigravity", 1, "login-direct-1")
+                .unwrap(),
+            receipt
+        );
+        store.validate_native_usage(&receipt).unwrap();
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn migrated_logout_refuses_retired_package_and_uses_compatible_active_direct_release() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = MachinePluginStore::new_for_account_fence_test(temp.path());
+        let account: crate::provider_account::ProviderAccountId =
+            uuid::Uuid::new_v4().to_string().try_into().unwrap();
+        let scoped = store.for_account(&account).unwrap();
+
+        let source: cowboy_provider_sdk::StandardProviderSource = serde_json::from_str(
+            include_str!("../../../../plugins/antigravity/provider.json"),
+        )
+        .unwrap();
+        let direct_pkg = cowboy_provider_sdk::build_package(source.compile().unwrap()).unwrap();
+        let mut retired_manifest = direct_pkg.manifest.clone();
+        retired_manifest.version = "0.2.43".into();
+        retired_manifest.runtime.isolation =
+            Some(cowboy_provider_sdk::RuntimeIsolationPolicy::AccountSandboxV1);
+        let retired_pkg = cowboy_provider_sdk::build_package(retired_manifest).unwrap();
+
+        // Install ONLY the retired sandboxed package as active first.
+        let retired_digest = install_test_antigravity_generation(&store, &retired_pkg, true);
+
+        // Seed a migrated profile (`account_sandbox: false`, still pointing to retired 0.2.43 digest).
+        let root = scoped.native_profile_root("antigravity");
+        let gen_dir = root.join("generations/1");
+        let persistent_home = root.join("home");
+        fs::create_dir_all(&gen_dir).unwrap();
+        fs::create_dir_all(&persistent_home).unwrap();
+        let identity = NativeIdentity {
+            authority: "antigravity".into(),
+            subject: account.as_str().to_owned(),
+            tenant: None,
+        };
+        fs::write(
+            root.join("identity.json"),
+            serde_json::to_vec(&identity).unwrap(),
+        )
+        .unwrap();
+        let profile = Profile {
+            schema: 1,
+            account: account.clone(),
+            provider: "antigravity".into(),
+            generation: 1,
+            request: "login-migrated-1".into(),
+            contract: retired_pkg
+                .manifest
+                .compatibility
+                .auth_contract_fingerprint
+                .clone(),
+            version: retired_pkg.manifest.version.clone(),
+            digest: retired_digest.clone(),
+            method: retired_pkg
+                .manifest
+                .authentication
+                .methods
+                .iter()
+                .find(|m| m.native_identity.is_some())
+                .unwrap()
+                .id
+                .clone(),
+            identity: Some(identity),
+            revoked: false,
+            leader_exited: true,
+            process_tree_exited: true,
+            login_succeeded: true,
+            logout: None,
+            process: None,
+            account_sandbox: false,
+        };
+        fs::write(
+            gen_dir.join("profile.json"),
+            serde_json::to_vec(&profile).unwrap(),
+        )
+        .unwrap();
+
+        // M14: Refuses executing retired sandboxed package directly as Machine user!
+        let err =
+            match scoped.prepare_native_logout("antigravity", 1, "login-migrated-1", "logout-1") {
+                Err(err) => err.to_string(),
+                Ok(_) => panic!("expected retired package logout refusal"),
+            };
+        assert!(err.contains("account_sandbox_v1"), "{err}");
+
+        // Activate incompatible direct package (different signed auth contract) -> still refused!
+        let mut incompatible_source: cowboy_provider_sdk::StandardProviderSource =
+            serde_json::from_str(include_str!(
+                "../../../../plugins/antigravity/provider.json"
+            ))
+            .unwrap();
+        for method in &mut incompatible_source.authentication.methods {
+            if let Some(cowboy_provider_sdk::NativeIdentityRecipe::OwnerDeclaredV1 { authority }) =
+                &mut method.native_identity
+            {
+                *authority = "other-authority".into();
+            }
+        }
+        let incompatible =
+            cowboy_provider_sdk::build_package(incompatible_source.compile().unwrap()).unwrap();
+        let _bad_digest = install_test_antigravity_generation(&store, &incompatible, true);
+        assert!(
+            scoped
+                .prepare_native_logout("antigravity", 1, "login-migrated-1", "logout-1")
+                .is_err()
+        );
+
+        // Activate compatible direct 0.2.44 package -> logout prepares using direct package!
+        let direct_digest = install_test_antigravity_generation(&store, &direct_pkg, true);
+        let LogoutPreparation::Execute(prepared) = scoped
+            .prepare_native_logout("antigravity", 1, "login-migrated-1", "logout-1")
+            .unwrap()
+        else {
+            panic!("expected direct logout execution");
+        };
+        assert_eq!(prepared.home, persistent_home);
+        assert!(
+            prepared
+                .command
+                .to_string_lossy()
+                .contains(direct_digest.trim_start_matches("sha256:")),
+            "logout must execute the active direct generation, got {}",
+            prepared.command.display()
+        );
     }
 }

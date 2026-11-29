@@ -79,6 +79,322 @@ impl Broker {
             > 0
     }
 
+    fn account_session_candidates(
+        &self,
+        provider_id: &str,
+        account_id: &crate::provider_account::ProviderAccountId,
+    ) -> (BTreeSet<String>, Vec<String>) {
+        let mut candidates = BTreeSet::new();
+        let mut errors = Vec::new();
+        {
+            let sessions = self.sessions.lock();
+            for (session_id, launch) in sessions.iter() {
+                if launch.provider == provider_id && launch.provider_account_id == *account_id {
+                    candidates.insert(session_id.clone());
+                }
+            }
+        }
+        {
+            let workers = self.workers.lock();
+            for (session_id, peer) in workers.iter() {
+                if peer.snapshot.launch.as_ref().is_some_and(|launch| {
+                    launch.provider == provider_id && launch.provider_account_id == *account_id
+                }) {
+                    candidates.insert(session_id.clone());
+                }
+            }
+        }
+        match self
+            .args
+            .provider_store
+            .account_worker_exits_scan(account_id, provider_id)
+        {
+            Ok(scan) => {
+                for exit in scan.exits {
+                    candidates.insert(exit.session);
+                }
+                errors.extend(scan.errors);
+            }
+            Err(error) => {
+                errors.push(format!("scanning worker exit receipts: {error:#}"));
+            }
+        }
+        (candidates, errors)
+    }
+
+    /// Stop only the incumbent worker for `session_id` under an account fence:
+    /// never queues `WorkerCommand::Stop` into `pending_commands` (so a later
+    /// `Admit` cannot flush a stale stop onto a replacement worker) and never
+    /// installs a session-cancellation marker in `cancelled_sessions`.
+    async fn stop_account_worker_incumbent(&self, session_id: &str) -> Result<()> {
+        if let Some(worker) = self.workers.lock().get(session_id) {
+            let _ = worker.tx.send(Frame::WorkerCommand {
+                session_id: session_id.to_owned(),
+                command: WorkerCommand::Stop {
+                    command_id: format!(
+                        "account-fence-stop-{session_id}-{}",
+                        uuid::Uuid::new_v4().simple()
+                    ),
+                },
+            });
+        }
+        if self.args.spawn_mode == SpawnMode::SystemdUser {
+            let unit = format!(
+                "{}.service",
+                worker_unit_name(&self.args.socket, session_id)
+            );
+            let stop_allowed =
+                systemd_exit::stop_allowed(&self.args.provider_store, session_id, &unit)
+                    .await
+                    .with_context(|| {
+                        format!("systemd stop identity unconfirmed for {session_id}")
+                    })?;
+            let stopped = if stop_allowed {
+                let mut command = Command::new("systemctl");
+                command.kill_on_drop(true);
+                command.args([
+                    "--user",
+                    "stop",
+                    &worker_unit_name(&self.args.socket, session_id),
+                ]);
+                matches!(
+                    tokio::time::timeout(Duration::from_secs(30), command.status()).await,
+                    Ok(Ok(status)) if status.success()
+                )
+            } else {
+                true
+            };
+            let confirmed =
+                systemd_exit::confirm_recycled(&self.args.provider_store, session_id, &unit).await;
+            if !stopped && let Err(error) = confirmed {
+                anyhow::bail!("worker systemd stop for {session_id} was not confirmed: {error}");
+            }
+        } else {
+            let workers = Arc::clone(&self.direct_worker_pids);
+            let pid = workers.lock().get(session_id).copied();
+            if let Some(pid) = pid
+                && !enforce_direct_worker_exit(
+                    workers,
+                    session_id.to_owned(),
+                    pid,
+                    DIRECT_WORKER_GRACEFUL_STOP_TIMEOUT,
+                    DIRECT_WORKER_TERM_TIMEOUT,
+                    DIRECT_WORKER_KILL_TIMEOUT,
+                )
+                .await
+            {
+                anyhow::bail!(
+                    "direct worker {session_id} (pid {pid}) remained owned after KILL timeout"
+                );
+            }
+        }
+        self.args
+            .provider_store
+            .terminate_account_worker_tree(session_id)
+            .await
+            .with_context(|| {
+                format!("durable worker containment stop unconfirmed for {session_id}")
+            })?;
+        anyhow::ensure!(
+            self.confirm_account_unit_gone(session_id).await,
+            "legacy account sandbox unit stop unconfirmed for {session_id}"
+        );
+        anyhow::ensure!(
+            !self.direct_worker_trees.lock().contains(session_id),
+            "direct worker subtree exit remains unconfirmed for {session_id}"
+        );
+        self.args
+            .provider_store
+            .reconcile_account_worker_boot(session_id)
+            .with_context(|| format!("worker boot evidence unconfirmed for {session_id}"))?;
+        if let Some(receipt) = self
+            .args
+            .provider_store
+            .account_worker_exit(session_id)
+            .with_context(|| format!("worker exit journal unconfirmed for {session_id}"))?
+        {
+            anyhow::ensure!(
+                receipt.tree_exited,
+                "worker exit journal for {session_id} remains unconfirmed"
+            );
+        }
+        self.workers.lock().remove(session_id);
+        // Retire any stale queued `WorkerCommand::Stop` so a future `Admit`
+        // cannot deliver a leftover stop to a fresh replacement worker.
+        if let Some(queue) = self.pending_commands.lock().get_mut(session_id) {
+            queue.retain(|cmd| !matches!(cmd, WorkerCommand::Stop { .. }));
+        }
+        Ok(())
+    }
+
+    /// Stop and confirm exit of every live or durably unconfirmed worker
+    /// session belonging to `(provider_id, account_id)` after the account's
+    /// durable fence is set. Attempts every candidate before reporting any
+    /// unconfirmed exits.
+    pub(super) async fn stop_account_sessions(
+        &self,
+        provider_id: &str,
+        account_id: &crate::provider_account::ProviderAccountId,
+    ) -> Result<Vec<String>> {
+        let (candidates, mut failures) = self.account_session_candidates(provider_id, account_id);
+        let mut stopped = Vec::new();
+        for session_id in candidates {
+            let gate = self.session_lifecycle_gate(&session_id);
+            let _guard = gate.lock().await;
+            let launch_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            let mut still_launching = false;
+            while self.launching.lock().contains(&session_id) {
+                if tokio::time::Instant::now() >= launch_deadline {
+                    still_launching = true;
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            if still_launching {
+                failures.push(format!(
+                    "account session {session_id} is still mid-launch; retry stop fence"
+                ));
+                continue;
+            }
+            let mut journal_error = false;
+            if let Err(error) = self
+                .args
+                .provider_store
+                .reconcile_account_worker_boot(&session_id)
+            {
+                failures.push(format!(
+                    "worker boot evidence unconfirmed for {session_id}: {error:#}"
+                ));
+                journal_error = true;
+            }
+            let durable_unconfirmed =
+                match self.args.provider_store.account_worker_exit(&session_id) {
+                    Ok(Some(receipt)) => !receipt.tree_exited,
+                    Ok(None) => false,
+                    Err(error) => {
+                        failures.push(format!(
+                            "worker exit journal unreadable for {session_id}: {error:#}"
+                        ));
+                        journal_error = true;
+                        false
+                    }
+                };
+            let has_local = self.workers.lock().contains_key(&session_id)
+                || self.direct_worker_pids.lock().contains_key(&session_id)
+                || self.direct_worker_trees.lock().contains(&session_id);
+            let has_unit = if self.args.spawn_mode == SpawnMode::SystemdUser {
+                let unit = format!(
+                    "{}.service",
+                    worker_unit_name(&self.args.socket, &session_id)
+                );
+                match systemd_exit::unit_inactive(&unit).await {
+                    Ok(inactive) => !inactive,
+                    Err(error) => {
+                        failures.push(format!(
+                            "checking worker unit state for {session_id}: {error:#}"
+                        ));
+                        journal_error = true;
+                        false
+                    }
+                }
+            } else {
+                false
+            };
+            // Always attempt to stop a verified live peer/PID/unit even when
+            // its durable receipt or boot journal is corrupt (R3-M4), while
+            // withholding confirmation via `failures`.
+            if !has_local && !has_unit && !durable_unconfirmed {
+                if !journal_error && !self.confirm_account_unit_gone(&session_id).await {
+                    failures.push(format!(
+                        "legacy account sandbox unit stop unconfirmed for {session_id}"
+                    ));
+                }
+                continue;
+            }
+            self.awaiting_reconnect.lock().remove(&session_id);
+            match self.stop_account_worker_incumbent(&session_id).await {
+                Ok(()) if !journal_error => stopped.push(session_id),
+                Ok(()) => {}
+                Err(error) => failures.push(format!("{session_id}: {error:#}")),
+            }
+        }
+        let store = Arc::clone(&self.args.provider_store);
+        let acct = account_id.clone();
+        match tokio::task::spawn_blocking(move || store.confirm_account_cga_units_gone(&acct)).await
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => failures.push(format!("legacy account units: {error:#}")),
+            Err(error) => failures.push(format!("legacy account unit check failed: {error}")),
+        }
+        anyhow::ensure!(
+            failures.is_empty(),
+            "account worker stop unconfirmed: {}",
+            failures.join("; ")
+        );
+        Ok(stopped)
+    }
+
+    /// Verify every worker belonging to `(provider_id, account_id)` is fully
+    /// quiescent (not launching, no connected peer/PID/active unit, durable
+    /// exit confirmed, and no legacy `cga-*` units). Used before home removal.
+    pub(super) async fn account_workers_quiesced(
+        &self,
+        provider_id: &str,
+        account_id: &crate::provider_account::ProviderAccountId,
+    ) -> Result<()> {
+        let (candidates, scan_errors) = self.account_session_candidates(provider_id, account_id);
+        anyhow::ensure!(
+            scan_errors.is_empty(),
+            "worker exit journal scan unconfirmed: {}",
+            scan_errors.join("; ")
+        );
+        for session_id in candidates {
+            let gate = self.session_lifecycle_gate(&session_id);
+            let _guard = gate.lock().await;
+            anyhow::ensure!(
+                !self.launching.lock().contains(&session_id),
+                "account session {session_id} is currently launching"
+            );
+            anyhow::ensure!(
+                !self.workers.lock().contains_key(&session_id)
+                    && !self.direct_worker_pids.lock().contains_key(&session_id)
+                    && !self.direct_worker_trees.lock().contains(&session_id),
+                "account session {session_id} still has a live worker"
+            );
+            if self.args.spawn_mode == SpawnMode::SystemdUser {
+                let unit = format!(
+                    "{}.service",
+                    worker_unit_name(&self.args.socket, &session_id)
+                );
+                anyhow::ensure!(
+                    systemd_exit::unit_inactive(&unit)
+                        .await
+                        .with_context(|| format!("checking worker unit state for {session_id}"))?,
+                    "account session {session_id} systemd worker unit is still active"
+                );
+            }
+            self.args
+                .provider_store
+                .reconcile_account_worker_boot(&session_id)?;
+            if let Some(receipt) = self.args.provider_store.account_worker_exit(&session_id)? {
+                anyhow::ensure!(
+                    receipt.tree_exited,
+                    "account session {session_id} worker exit is unconfirmed"
+                );
+            }
+            anyhow::ensure!(
+                self.confirm_account_unit_gone(&session_id).await,
+                "legacy account sandbox unit remains for {session_id}"
+            );
+        }
+        let store = Arc::clone(&self.args.provider_store);
+        let acct = account_id.clone();
+        tokio::task::spawn_blocking(move || store.confirm_account_cga_units_gone(&acct))
+            .await
+            .map_err(anyhow::Error::from)??;
+        Ok(())
+    }
+
     /// `true` when the daemon confirmed every account unit of the session
     /// gone (stopping any a lost worker left behind), or it has none.
     pub(super) async fn confirm_account_unit_gone(&self, session_id: &str) -> bool {
@@ -486,5 +802,403 @@ pub(super) fn sanitize_capability_event(
             obj.insert("nextCheckpoint".into(), serde_json::Value::Bool(false));
         }
         obj.insert("wrapUpSteering".into(), serde_json::Value::Bool(eff));
+    }
+}
+
+impl DurableStateView {
+    /// Stop and confirm exit of every live or unconfirmed worker session bound
+    /// to `(provider_id, account_id)`. Fails closed if the broker is not
+    /// attached or any matching worker cannot be confirmed stopped.
+    pub async fn stop_account_sessions(
+        &self,
+        provider_id: &str,
+        account_id: &crate::provider_account::ProviderAccountId,
+    ) -> Result<Vec<String>> {
+        let broker = self
+            .0
+            .lock()
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+            .context("machine broker is unavailable to stop account sessions")?;
+        broker.stop_account_sessions(provider_id, account_id).await
+    }
+
+    /// Verify every worker bound to `(provider_id, account_id)` has exited
+    /// before removing the account's home.
+    pub async fn account_workers_quiesced(
+        &self,
+        provider_id: &str,
+        account_id: &crate::provider_account::ProviderAccountId,
+    ) -> Result<()> {
+        let broker = self
+            .0
+            .lock()
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+            .context("machine broker is unavailable to verify account quiescence")?;
+        broker
+            .account_workers_quiesced(provider_id, account_id)
+            .await
+    }
+}
+
+#[cfg(test)]
+mod account_fence_tests {
+    use super::*;
+    use crate::machine_plugins::MachinePluginStore;
+
+    #[tokio::test]
+    async fn stop_account_sessions_stops_only_matching_account_workers() {
+        let view = DurableStateView::default();
+        let target_account: crate::provider_account::ProviderAccountId =
+            uuid::Uuid::new_v4().to_string().try_into().unwrap();
+        let other_account: crate::provider_account::ProviderAccountId =
+            uuid::Uuid::new_v4().to_string().try_into().unwrap();
+        // Fails closed before a broker attaches.
+        assert!(
+            view.stop_account_sessions("antigravity", &target_account)
+                .await
+                .is_err()
+        );
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = MachinePluginStore::new_for_account_fence_test(dir.path());
+        let broker = Arc::new(Broker::new(MachineBrokerArgs {
+            socket: dir.path().join("broker.sock"),
+            worker_command: PathBuf::from("false"),
+            desired_generation: String::new(),
+            spawn_mode: SpawnMode::Direct,
+            worker_environment: BTreeMap::new(),
+            provider_store: Arc::new(store),
+            worktree_root: dir.path().join("worktrees").into(),
+            worker_ready_timeout: Duration::from_secs(1),
+            call_context_root: None,
+            memory_relay: None,
+        }));
+        view.attach(&broker);
+
+        let mut target_cmd = Command::new("sleep");
+        target_cmd.arg("60").kill_on_drop(true).process_group(0);
+        let mut target_child = target_cmd.spawn().expect("spawn target sleep");
+        let mut other_cmd = Command::new("sleep");
+        other_cmd.arg("60").kill_on_drop(true).process_group(0);
+        let mut other_child = other_cmd.spawn().expect("spawn other sleep");
+        let target_pid = target_child.id().expect("target pid");
+        let other_pid = other_child.id().expect("other pid");
+        broker
+            .direct_worker_pids
+            .lock()
+            .insert("sess-target".into(), target_pid);
+        broker
+            .direct_worker_pids
+            .lock()
+            .insert("sess-other".into(), other_pid);
+
+        let make_launch =
+            |id: &str, account: &crate::provider_account::ProviderAccountId| -> StartSession {
+                serde_json::from_value(serde_json::json!({
+                    "session_id": id,
+                    "provider": "antigravity",
+                    "provider_account_id": account.as_str(),
+                    "provider_version": "0.2.44",
+                    "provider_generation_digest": "sha256:4e4bf3eb",
+                    "provider_auth_generation": 1,
+                    "cwd": "/tmp",
+                    "generation": "gen-1"
+                }))
+                .unwrap()
+            };
+        broker.sessions.lock().insert(
+            "sess-target".into(),
+            make_launch("sess-target", &target_account),
+        );
+        broker.sessions.lock().insert(
+            "sess-other".into(),
+            make_launch("sess-other", &other_account),
+        );
+
+        // Mirror spawn_worker's exit monitor: remove PID entry once the child is reaped.
+        let pids = Arc::clone(&broker.direct_worker_pids);
+        let reap = tokio::spawn(async move {
+            let status = target_child.wait().await;
+            pids.lock().remove("sess-target");
+            status
+        });
+        let stopped = view
+            .stop_account_sessions("antigravity", &target_account)
+            .await
+            .expect("stop target account sessions");
+        assert_eq!(stopped, vec!["sess-target".to_owned()]);
+        let _ = reap.await;
+        assert!(!broker.direct_worker_pids.lock().contains_key("sess-target"));
+        assert!(broker.direct_worker_pids.lock().contains_key("sess-other"));
+        assert!(other_child.try_wait().expect("other try_wait").is_none());
+        // M11: account fence stop never queues WorkerCommand::Stop into pending_commands
+        // and never installs a session cancellation marker.
+        assert!(
+            !broker
+                .pending_commands
+                .lock()
+                .get("sess-target")
+                .is_some_and(|q| q.iter().any(|c| matches!(c, WorkerCommand::Stop { .. })))
+        );
+        assert!(!broker.cancelled_sessions.lock().contains("sess-target"));
+        let _ = other_child.kill().await;
+    }
+
+    #[tokio::test]
+    async fn stop_account_sessions_discovers_durable_exits_attempts_all_and_never_cancels() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Arc::new(MachinePluginStore::new_for_account_fence_test(dir.path()));
+        let broker = Arc::new(Broker::new(MachineBrokerArgs {
+            socket: dir.path().join("broker.sock"),
+            worker_command: PathBuf::from("false"),
+            desired_generation: String::new(),
+            spawn_mode: SpawnMode::Direct,
+            worker_environment: BTreeMap::new(),
+            provider_store: Arc::clone(&store),
+            worktree_root: dir.path().join("worktrees").into(),
+            worker_ready_timeout: Duration::from_secs(1),
+            call_context_root: None,
+            memory_relay: None,
+        }));
+        let account: crate::provider_account::ProviderAccountId =
+            uuid::Uuid::new_v4().to_string().try_into().unwrap();
+        let make_launch = |id: &str| -> StartSession {
+            serde_json::from_value(serde_json::json!({
+                "session_id": id,
+                "provider": "antigravity",
+                "provider_account_id": account.as_str(),
+                "provider_version": "0.2.44",
+                "provider_generation_digest": "sha256:4e4bf3eb",
+                "provider_auth_generation": 1,
+                "cwd": "/tmp",
+                "generation": "gen-1"
+            }))
+            .unwrap()
+        };
+
+        // H2: Disconnected worker exists ONLY in durable WorkerExit journal (not in
+        // `broker.sessions` or `broker.workers`), with unconfirmed `!tree_exited`.
+        let orphan_launch = store
+            .begin_bound_account_worker(&make_launch("sess-orphan-a"))
+            .unwrap();
+        // Second live worker in broker maps must STILL be stopped even though sess-orphan-a fails!
+        let mut live_cmd = Command::new("sleep");
+        live_cmd.arg("60").kill_on_drop(true).process_group(0);
+        let mut live_child = live_cmd.spawn().expect("spawn live sleep");
+        let live_pid = live_child.id().expect("live pid");
+        broker
+            .direct_worker_pids
+            .lock()
+            .insert("sess-live-b".into(), live_pid);
+        broker
+            .sessions
+            .lock()
+            .insert("sess-live-b".into(), make_launch("sess-live-b"));
+        // Seed a stale queued Stop on sess-live-b to ensure M11 cleans it up after exit.
+        broker
+            .pending_commands
+            .lock()
+            .entry("sess-live-b".into())
+            .or_default()
+            .push_back(WorkerCommand::Stop {
+                command_id: "stale-stop".into(),
+            });
+        let pids = Arc::clone(&broker.direct_worker_pids);
+        let reap = tokio::spawn(async move {
+            let status = live_child.wait().await;
+            pids.lock().remove("sess-live-b");
+            status
+        });
+
+        // Stop fails because sess-orphan-a has `!tree_exited`, yet sess-live-b WAS stopped!
+        let err = broker
+            .stop_account_sessions("antigravity", &account)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("sess-orphan-a"), "{err}");
+        let _ = reap.await;
+        assert!(!broker.direct_worker_pids.lock().contains_key("sess-live-b"));
+        // M11: neither session was polluted into cancelled_sessions, and stale Stop was retired.
+        assert!(!broker.cancelled_sessions.lock().contains("sess-orphan-a"));
+        assert!(!broker.cancelled_sessions.lock().contains("sess-live-b"));
+        assert!(
+            broker
+                .pending_commands
+                .lock()
+                .get("sess-live-b")
+                .is_none_or(|q| q.is_empty())
+        );
+
+        // Once sess-orphan-a's durable exit is recorded, stop & quiescence succeed.
+        store
+            .record_account_worker_exit("sess-orphan-a", &account, orphan_launch)
+            .unwrap();
+        broker
+            .stop_account_sessions("antigravity", &account)
+            .await
+            .unwrap();
+        broker
+            .account_workers_quiesced("antigravity", &account)
+            .await
+            .unwrap();
+
+        // H3: Fencing the account rejects final worker launch admission under auth_candidates.
+        store
+            .account_sandbox_fence(&crate::provider_account::AccountFenceRequest {
+                operation_id: "op-fence-h3".into(),
+                provider_id: "antigravity".into(),
+                account_id: account.clone(),
+                action: crate::provider_account::AccountFenceAction::Stop,
+                revision: Some(1),
+            })
+            .unwrap();
+        let blocked = store
+            .begin_bound_account_worker(&make_launch("sess-after-fence"))
+            .unwrap_err()
+            .to_string();
+        assert!(blocked.contains("fenced"), "{blocked}");
+    }
+
+    #[tokio::test]
+    async fn partial_exit_file_is_ignored_and_corrupt_receipt_does_not_abort_live_stop() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Arc::new(MachinePluginStore::new_for_account_fence_test(dir.path()));
+        let broker = Arc::new(Broker::new(MachineBrokerArgs {
+            socket: dir.path().join("broker.sock"),
+            worker_command: PathBuf::from("false"),
+            desired_generation: String::new(),
+            spawn_mode: SpawnMode::Direct,
+            worker_environment: BTreeMap::new(),
+            provider_store: Arc::clone(&store),
+            worktree_root: dir.path().join("worktrees").into(),
+            worker_ready_timeout: Duration::from_secs(1),
+            call_context_root: None,
+            memory_relay: None,
+        }));
+        let account: crate::provider_account::ProviderAccountId =
+            uuid::Uuid::new_v4().to_string().try_into().unwrap();
+        let launch: StartSession = serde_json::from_value(serde_json::json!({
+            "session_id": "sess-live-r2h6",
+            "provider": "antigravity",
+            "provider_account_id": account.as_str(),
+            "provider_version": "0.2.44",
+            "provider_generation_digest": "sha256:4e4bf3eb",
+            "provider_auth_generation": 1,
+            "cwd": "/tmp",
+            "generation": "gen-1"
+        }))
+        .unwrap();
+
+        // Seed an interrupted atomic_write `.partial` temp file in session-account-worker-exits.
+        let exits_dir = dir
+            .path()
+            .join("provider-auth/session-account-worker-exits");
+        std::fs::create_dir_all(&exits_dir).unwrap();
+        std::fs::write(exits_dir.join(".deadbeef.12345.1.partial"), b"half-written").unwrap();
+        broker
+            .account_workers_quiesced("antigravity", &account)
+            .await
+            .unwrap();
+
+        // Seed a corrupt unrelated receipt AND a live worker for this account.
+        std::fs::write(exits_dir.join("corrupt-entry"), b"not-json").unwrap();
+        let mut live_cmd = Command::new("sleep");
+        live_cmd.arg("60").kill_on_drop(true).process_group(0);
+        let mut live_child = live_cmd.spawn().expect("spawn live sleep");
+        let live_pid = live_child.id().expect("live pid");
+        broker
+            .direct_worker_pids
+            .lock()
+            .insert("sess-live-r2h6".into(), live_pid);
+        broker
+            .sessions
+            .lock()
+            .insert("sess-live-r2h6".into(), launch);
+        let pids = Arc::clone(&broker.direct_worker_pids);
+        let reap = tokio::spawn(async move {
+            let status = live_child.wait().await;
+            pids.lock().remove("sess-live-r2h6");
+            status
+        });
+
+        // R2-H6: stop_account_sessions STILL terminates the live worker, then fails closed
+        // because of the corrupt receipt!
+        let err = broker
+            .stop_account_sessions("antigravity", &account)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("corrupt-entry"), "{err}");
+        let _ = reap.await;
+        assert!(
+            !broker
+                .direct_worker_pids
+                .lock()
+                .contains_key("sess-live-r2h6")
+        );
+        assert!(
+            broker
+                .account_workers_quiesced("antigravity", &account)
+                .await
+                .is_err()
+        );
+
+        // R3-M4: Even when a live worker's OWN durable exit receipt is corrupt,
+        // stop_account_sessions must STILL terminate that live worker before returning Err.
+        std::fs::remove_file(exits_dir.join("corrupt-entry")).unwrap();
+        let own_launch: StartSession = serde_json::from_value(serde_json::json!({
+            "session_id": "sess-own-corrupt",
+            "provider": "antigravity",
+            "provider_account_id": account.as_str(),
+            "provider_version": "0.2.44",
+            "provider_generation_digest": "sha256:4e4bf3eb",
+            "provider_auth_generation": 1,
+            "cwd": "/tmp",
+            "generation": "gen-1"
+        }))
+        .unwrap();
+        let _ = store.begin_bound_account_worker(&own_launch).unwrap();
+        let own_receipt = std::fs::read_dir(&exits_dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .find(|p| !p.file_name().unwrap().to_string_lossy().starts_with('.'))
+            .expect("own worker exit receipt");
+        std::fs::write(&own_receipt, b"corrupt-own-receipt").unwrap();
+
+        let mut own_cmd = Command::new("sleep");
+        own_cmd.arg("60").kill_on_drop(true).process_group(0);
+        let mut own_child = own_cmd.spawn().expect("spawn own-corrupt sleep");
+        let own_pid = own_child.id().expect("own pid");
+        broker
+            .direct_worker_pids
+            .lock()
+            .insert("sess-own-corrupt".into(), own_pid);
+        broker
+            .sessions
+            .lock()
+            .insert("sess-own-corrupt".into(), own_launch);
+        let pids2 = Arc::clone(&broker.direct_worker_pids);
+        let reap2 = tokio::spawn(async move {
+            let status = own_child.wait().await;
+            pids2.lock().remove("sess-own-corrupt");
+            status
+        });
+        assert!(
+            broker
+                .stop_account_sessions("antigravity", &account)
+                .await
+                .is_err()
+        );
+        let _ = reap2.await;
+        assert!(
+            !broker
+                .direct_worker_pids
+                .lock()
+                .contains_key("sess-own-corrupt")
+        );
     }
 }

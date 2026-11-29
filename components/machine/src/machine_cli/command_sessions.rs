@@ -21,6 +21,7 @@ pub(super) fn handle(
         code_adapter_socket,
         worktree_roots,
         workspaces,
+        login_sessions,
         durable_state,
         ..
     } = context;
@@ -138,12 +139,24 @@ pub(super) fn handle(
             query_worker_exit(protocol, &providers, &events, request_id, &worker);
         }
         MachineCommand::AccountSandboxFence { request_id, fence } => {
-            tokio::spawn(account_sandbox_fence(providers, events, request_id, fence));
+            spawn_fence(
+                providers,
+                durable_state,
+                login_sessions,
+                events,
+                request_id,
+                fence,
+            );
         }
         MachineCommand::AccountSandboxRemove { request_id, remove } => {
-            tokio::spawn(account_remove::remove(
-                providers, events, request_id, remove,
-            ));
+            account_remove::spawn(
+                providers,
+                durable_state,
+                login_sessions,
+                events,
+                request_id,
+                remove,
+            );
         }
         MachineCommand::AdapterRequest {
             request_id,
@@ -188,45 +201,20 @@ pub(super) fn handle(
             operation,
             payload,
         } => {
-            // Renewal has its own admission (`RenewPortableCredential`).
-            if operation == crate::machine_protocol::PluginHostOperation::RenewCredential {
-                let _ = events.send(MachineEvent::PluginHostResponse {
-                    request_id,
-                    accepted: false,
-                    started: false,
-                    payload: None,
-                    detail: Some("portable_renewal_unsupported".to_owned()),
-                });
-                return;
-            }
-            let invocation = execution.host(crate::machine_plugins::PluginHostRequest {
-                plugin_id,
-                plugin_version,
-                generation_digest,
-                auth_generation,
-                operation,
-                payload,
-            });
-            tokio::spawn(async move {
-                let result = providers.invoke_host(invocation).await;
-                let event = match result {
-                    Ok(payload) => MachineEvent::PluginHostResponse {
-                        request_id,
-                        accepted: true,
-                        started: true,
-                        payload: Some(payload),
-                        detail: None,
-                    },
-                    Err(failure) => MachineEvent::PluginHostResponse {
-                        request_id,
-                        accepted: false,
-                        started: failure.started,
-                        payload: None,
-                        detail: Some(format!("{:#}", failure.error)),
-                    },
-                };
-                let _ = events.send(event);
-            });
+            spawn_plugin_host(
+                providers,
+                events,
+                execution,
+                request_id,
+                crate::machine_plugins::PluginHostRequest {
+                    plugin_id,
+                    plugin_version,
+                    generation_digest,
+                    auth_generation,
+                    operation,
+                    payload,
+                },
+            );
         }
         MachineCommand::Reconcile {
             request_id,
@@ -268,26 +256,76 @@ async fn reconcile(
     }
 }
 
-/// Fence or admit one account in the account-sandbox daemon; only the
-/// daemon's confirmation is reported as an observation.
-async fn account_sandbox_fence(
+/// Persist a monotonic account fence serialized with `Admit` and `Remove`
+/// under the per-account fence gate. On `Stop`, cancel and confirm exit of
+/// active logins, usage collectors, orphaned native auth processes, and every
+/// worker session before reporting confirmation.
+fn spawn_fence(
     providers: Arc<MachinePluginStore>,
+    durable_state: crate::machine_broker::DurableStateView,
+    login_sessions: LoginSessions,
     events: tokio::sync::mpsc::UnboundedSender<MachineEvent>,
     request_id: String,
     fence: crate::provider_account::AccountFenceRequest,
 ) {
-    let result = tokio::task::spawn_blocking(move || providers.account_sandbox_fence(&fence))
-        .await
-        .map_err(anyhow::Error::from)
-        .and_then(std::convert::identity);
-    let (observation, detail) = match result {
-        Ok(observation) => (Some(observation), None),
-        Err(error) => (None, Some(format!("{error:#}"))),
-    };
-    let _ = events.send(MachineEvent::AccountSandboxFenceObserved {
-        request_id,
-        observation,
-        detail,
+    tokio::spawn(async move {
+        let stop_after_fence = matches!(
+            fence.action,
+            crate::provider_account::AccountFenceAction::Stop
+        );
+        let provider_id = fence.provider_id.clone();
+        let account_id = fence.account_id.clone();
+        // Hold the per-account fence gate across persistence, teardown, and
+        // confirmation so a newer `Admit` cannot interleave with an older `Stop`.
+        let _account_gate = providers.lock_account_fence_gate(&account_id).await;
+        let providers_for_write = Arc::clone(&providers);
+        let persisted =
+            tokio::task::spawn_blocking(move || providers_for_write.account_sandbox_fence(&fence))
+                .await
+                .map_err(anyhow::Error::from)
+                .and_then(std::convert::identity);
+        let result = match persisted {
+            Ok(mut observation) if stop_after_fence => {
+                let mut failures = Vec::new();
+                if let Err(error) =
+                    cancel_and_wait_account_logins(&login_sessions, &provider_id, &account_id).await
+                {
+                    failures.push(format!("native login stop: {error:#}"));
+                }
+                if let Err(error) = providers.cancel_and_drain_native_usage(&account_id).await {
+                    failures.push(format!("native usage stop: {error:#}"));
+                }
+                match durable_state
+                    .stop_account_sessions(&provider_id, &account_id)
+                    .await
+                {
+                    Ok(stopped) => observation.stopped = stopped,
+                    Err(error) => failures.push(format!("{error:#}")),
+                }
+                if let Err(error) = providers
+                    .for_account_readonly(&account_id)
+                    .recover_fenced_native_auth_processes(&provider_id)
+                    .await
+                {
+                    failures.push(format!("native auth recovery: {error:#}"));
+                }
+                if failures.is_empty() {
+                    Ok(observation)
+                } else {
+                    Err(anyhow::anyhow!("{}", failures.join("; ")))
+                }
+            }
+            other => other,
+        };
+        let (observation, detail) = match result {
+            Ok(observation) => (Some(observation), None),
+            Err(error) => (None, Some(format!("{error:#}"))),
+        };
+        let _ = events.send(MachineEvent::AccountSandboxFenceObserved {
+            request_id,
+            observation,
+            detail,
+        });
     });
 }
 
@@ -304,5 +342,46 @@ fn query_worker_exit(
     let _ = events.send(MachineEvent::WorkerExitObserved {
         request_id,
         observation,
+    });
+}
+
+fn spawn_plugin_host(
+    providers: Arc<MachinePluginStore>,
+    events: tokio::sync::mpsc::UnboundedSender<MachineEvent>,
+    execution: &PluginExecutionScope,
+    request_id: String,
+    request: crate::machine_plugins::PluginHostRequest,
+) {
+    // Renewal has its own admission (`RenewPortableCredential`).
+    if request.operation == crate::machine_protocol::PluginHostOperation::RenewCredential {
+        let _ = events.send(MachineEvent::PluginHostResponse {
+            request_id,
+            accepted: false,
+            started: false,
+            payload: None,
+            detail: Some("portable_renewal_unsupported".to_owned()),
+        });
+        return;
+    }
+    let invocation = execution.host(request);
+    tokio::spawn(async move {
+        let result = providers.invoke_host(invocation).await;
+        let event = match result {
+            Ok(payload) => MachineEvent::PluginHostResponse {
+                request_id,
+                accepted: true,
+                started: true,
+                payload: Some(payload),
+                detail: None,
+            },
+            Err(failure) => MachineEvent::PluginHostResponse {
+                request_id,
+                accepted: false,
+                started: failure.started,
+                payload: None,
+                detail: Some(format!("{:#}", failure.error)),
+            },
+        };
+        let _ = events.send(event);
     });
 }

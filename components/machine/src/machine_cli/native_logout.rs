@@ -2,11 +2,9 @@
 use super::*;
 use std::process::Stdio;
 
-/// Historical native command success, never whole-account revocation, and
-/// for an account-sandboxed Provider the daemon's token cleanup receipt.
+/// Historical native command success, never whole-account revocation.
 pub(super) struct Outcome {
     pub succeeded: Option<bool>,
-    pub sandbox: Option<crate::account_sandbox::LogoutCleanup>,
 }
 
 /// Run the logout and project its outcome for the Controller.
@@ -15,6 +13,12 @@ pub(super) async fn observe(
     logout: crate::provider_account::NativeLogoutRequest,
 ) -> Option<crate::provider_account::NativeLogoutObservation> {
     let _observation = store.native_observation_guard().await;
+    if crate::provider_account::named_only(&logout.provider_id) {
+        store
+            .reconcile_direct_usage_unit(&logout.account_id)
+            .await
+            .ok()?;
+    }
     let outcome = run(
         store,
         &logout.provider_id,
@@ -25,10 +29,8 @@ pub(super) async fn observe(
     .await
     .ok()?;
     let succeeded = outcome.succeeded;
-    let receipt = outcome.sandbox.as_ref();
-    let persistent_local = receipt.is_none()
-        && succeeded == Some(true)
-        && crate::provider_account::named_only(&logout.provider_id);
+    let persistent_local =
+        succeeded == Some(true) && crate::provider_account::named_only(&logout.provider_id);
     Some(crate::provider_account::NativeLogoutObservation {
         process_trees_exited: succeeded.is_some()
             && store
@@ -42,12 +44,8 @@ pub(super) async fn observe(
         request: logout,
         succeeded,
         profile_cleaned: succeeded == Some(true),
-        credential_cleared: receipt
-            .map(|receipt| receipt.credential_cleared)
-            .or(persistent_local.then_some(true)),
-        history_retained: receipt
-            .map(|receipt| receipt.history_retained)
-            .or(persistent_local.then_some(true)),
+        credential_cleared: persistent_local.then_some(true),
+        history_retained: persistent_local.then_some(true),
     })
 }
 
@@ -69,56 +67,18 @@ pub(super) async fn run(
         let crate::machine_plugins::LogoutPreparation::Observed(outcome) = prepared else {
             unreachable!()
         };
-        if let Some(digest) = providers
-            .native_logout_sandbox_digest(provider, generation)
-            .map_err(|_| "native logout reconciliation failed".to_owned())?
-        {
-            if outcome.is_none() {
-                // A sandboxed logout left pending by an outage or a lost
-                // reply: settle it against the daemon's record of this
-                // generation.
-                let logout = native_sandbox::reconcile_logout(
-                    providers,
-                    provider,
-                    &digest,
-                    (generation, operation),
-                    true,
-                )
-                .await?;
-                return finish_sandbox(providers, provider, (generation, login, operation), logout);
-            }
-            if outcome == Some(true) {
-                // A replay keeps the daemon's cleanup evidence: its token
-                // cleanup is idempotent per operation and answers again.
-                let receipt =
-                    native_sandbox::replay_cleanup(providers, generation, operation).await?;
-                cleanup(providers, provider, generation, login, operation)?;
-                return Ok(Outcome {
-                    succeeded: outcome,
-                    sandbox: receipt,
-                });
-            }
-        }
         if outcome == Some(true) {
             cleanup(providers, provider, generation, login, operation)?;
         }
-        return Ok(Outcome {
-            succeeded: outcome,
-            sandbox: None,
-        });
+        return Ok(Outcome { succeeded: outcome });
     };
-    if let Some(digest) = &prepared.sandbox_generation {
-        // The daemon owns the unit; its confirmed end is the tree evidence.
-        let logout =
-            native_sandbox::logout(providers, provider, digest, (generation, operation)).await?;
-        return finish_sandbox(providers, provider, (generation, login, operation), logout);
-    }
     let cowboy_provider_sdk::AuthExecutor::CommandV1 {
         arguments,
         environment,
         ..
     } = prepared.method.executor
     else {
+        let _ = providers.record_native_logout_unstarted(provider, generation, operation);
         return Err("native logout command required".into());
     };
     let (mut command, mut unit_guard) = network_policy::authentication_process_with_network(
@@ -134,17 +94,32 @@ pub(super) async fn run(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    let containment = login_process::Containment::prepare(&mut command)
-        .map_err(|_| "native logout containment unavailable".to_owned())?;
-    providers
-        .bind_native_logout_process(provider, generation, operation, containment.identity())
-        .map_err(|_| "native logout process ownership persistence failed".to_owned())?;
-    let child = command
-        .spawn()
-        .map_err(|_| "native logout spawn unconfirmed".to_owned())?;
+    if unit_guard.bind_cgroup(providers).await.is_err() {
+        unit_guard.disarm();
+        let _ = providers.record_native_logout_unstarted(provider, generation, operation);
+        return Err("native logout unit cgroup unavailable".to_owned());
+    }
+    let Ok(containment) = login_process::Containment::prepare(&mut command) else {
+        unit_guard.disarm();
+        let _ = providers.record_native_logout_unstarted(provider, generation, operation);
+        return Err("native logout containment unavailable".to_owned());
+    };
+    let child = providers
+        .bind_and_spawn_native_logout_process(
+            provider,
+            generation,
+            operation,
+            containment.identity(),
+            unit_guard.unit_binding(),
+            || command.spawn(),
+        )
+        .map_err(|_| {
+            unit_guard.disarm();
+            "native logout spawn unconfirmed".to_owned()
+        })?;
     let (_cancel_owner, mut cancel) = tokio::sync::watch::channel(false);
     let (_input_owner, mut input) = tokio::sync::mpsc::channel(1);
-    let status = login_process::run_contained(
+    let status = match login_process::run_contained(
         child,
         &mut cancel,
         &mut input,
@@ -153,8 +128,23 @@ pub(super) async fn run(
         containment,
     )
     .await
-    .map_err(|_| "native logout outcome unconfirmed".to_owned())?;
-    unit_guard.disarm();
+    {
+        Ok(status) => status,
+        Err(failure) => {
+            let unit_stopped = unit_guard.finish(providers, true).await.is_ok();
+            // Preserve confirmed tree + unit exit on timeout/cancel while
+            // keeping `succeeded = None` (R3-M2).
+            if !matches!(failure, login_process::Failure::Cleanup) && unit_stopped {
+                let _ = providers
+                    .record_native_logout_tree_exited_unknown(provider, generation, operation);
+            }
+            return Err("native logout outcome unconfirmed".to_owned());
+        }
+    };
+    unit_guard
+        .finish(providers, false)
+        .await
+        .map_err(|_| "native logout unit exit unconfirmed".to_owned())?;
     providers
         .record_native_logout_tree_exit(provider, generation, operation, status.success())
         .map_err(|_| "native logout outcome persistence failed".to_owned())?;
@@ -163,26 +153,6 @@ pub(super) async fn run(
     }
     Ok(Outcome {
         succeeded: Some(status.success()),
-        sandbox: None,
-    })
-}
-
-/// Persist a confirmed sandboxed logout outcome.
-fn finish_sandbox(
-    providers: &MachinePluginStore,
-    provider: &str,
-    (generation, login, operation): (u64, &str, &str),
-    logout: native_sandbox::Logout,
-) -> Result<Outcome, String> {
-    providers
-        .record_native_logout_tree_exit(provider, generation, operation, logout.succeeded)
-        .map_err(|_| "native logout outcome persistence failed".to_owned())?;
-    if logout.succeeded {
-        cleanup(providers, provider, generation, login, operation)?;
-    }
-    Ok(Outcome {
-        succeeded: Some(logout.succeeded),
-        sandbox: logout.receipt,
     })
 }
 

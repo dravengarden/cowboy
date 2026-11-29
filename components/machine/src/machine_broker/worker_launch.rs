@@ -207,17 +207,9 @@ impl Broker {
             if let Some(home) = &provider.home {
                 session_environment.push(("HOME", home.display().to_string()));
             }
-            if let Some(launch) = &provider.account_sandbox {
+            if session.execution_binding.is_some() && session.provider == "antigravity" {
                 session_environment.push((
-                    crate::account_sandbox::LAUNCH_ENV,
-                    serde_json::to_string(launch)?,
-                ));
-            }
-            if session.execution_binding.is_some()
-                && (provider.account_sandbox.is_some() || session.provider == "antigravity")
-            {
-                session_environment.push((
-                    crate::account_sandbox::EXECUTION_LEDGER_ENV,
+                    crate::execution_relay::EXECUTION_LEDGER_ENV,
                     self.execution_ledger(&session.session_id)?
                         .display()
                         .to_string(),
@@ -237,7 +229,7 @@ impl Broker {
             .call_context_root
             .as_deref()
             .context("a sandboxed execution binding needs the Machine state root")?;
-        let path = crate::account_sandbox::execution_ledger_file(root, session_id)
+        let path = crate::execution_relay::execution_ledger_file(root, session_id)
             .context("invalid session id for an execution ledger")?;
         let directory = path.parent().context("execution ledger has no directory")?;
         std::fs::DirBuilder::new()

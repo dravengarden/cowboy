@@ -23,8 +23,6 @@ pub struct ProviderLaunchContext {
     pub execution_jsonrpc: bool,
     pub mcp_bindings: bool,
     pub network: Option<cowboy_provider_sdk::RuntimeNetworkPolicy>,
-    /// The daemon launch of a Provider that runs only in the account sandbox.
-    pub account_sandbox: Option<crate::account_sandbox::Launch>,
     /// Managed profiles in this signed package that require the worker to bind
     /// `managed_session_id` in the sandbox execution descriptor.
     pub managed_continue_profiles: BTreeSet<cowboy_provider_sdk::ManagedRuntimeProfile>,
@@ -56,14 +54,13 @@ impl MachinePluginStore {
         auth_generation: Option<u64>,
         generation_digest: &str,
         admission: Option<&super::native_usage::HostAdmission>,
-    ) -> Result<(Option<crate::account_sandbox::Launch>, Option<PathBuf>)> {
-        if account_sandbox::sandboxed(package) {
-            let launch =
-                self.account_sandbox_launch(package, generation_digest, auth_generation)?;
-            return Ok((Some(launch), None));
+    ) -> Result<Option<PathBuf>> {
+        if let Some(detail) = Self::account_sandbox_unavailable(package) {
+            anyhow::bail!("{detail}");
         }
+        self.ensure_account_not_fenced(&package.manifest.id)?;
         if !package.manifest.authentication.required {
-            return Ok((None, None));
+            return Ok(None);
         }
         let generation = auth_generation.context("session has no Provider auth generation")?;
         let home = self.prepare_launch_auth_home_admitted(
@@ -73,7 +70,7 @@ impl MachinePluginStore {
             generation_digest,
             admission,
         )?;
-        Ok((None, Some(home)))
+        Ok(Some(home))
     }
 
     /// Directory of each projected credential file in the one runtime

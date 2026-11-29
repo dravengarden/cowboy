@@ -12,9 +12,8 @@ pub(super) async fn release_gate(
     session: &str,
     unit: &str,
     launch: uuid::Uuid,
-    input: &mut tokio::process::ChildStdin,
+    input: tokio::process::ChildStdin,
 ) -> Result<()> {
-    use tokio::io::AsyncWriteExt as _;
     tokio::time::timeout(Duration::from_secs(2), async {
         loop {
             if capture(store, session, unit).await.is_ok() {
@@ -25,21 +24,90 @@ pub(super) async fn release_gate(
     })
     .await
     .context("worker launch identity was not captured")?;
-    let receipt = store
+    store.release_systemd_launch_token(session, unit, launch, input)
+}
+
+/// Release the systemd launch gate (if `systemd_unit` is `Some`), wait for
+/// `child` to exit, and settle its exit proof (including refused launches).
+pub(super) async fn wait_with_launch_gate(
+    store: &MachinePluginStore,
+    session: &str,
+    systemd_unit: Option<&str>,
+    launch: Option<uuid::Uuid>,
+    child: &mut tokio::process::Child,
+) -> std::result::Result<std::process::ExitStatus, String> {
+    let gate_refused = match (systemd_unit, child.stdin.take()) {
+        (Some(unit), Some(input)) => release_gate(
+            store,
+            session,
+            unit,
+            launch.expect("named systemd launch"),
+            input,
+        )
+        .await
+        .map_err(|error| {
+            tracing::warn!(session, %error, "worker launch gate refused");
+        })
+        .is_err(),
+        _ => false,
+    };
+    let result = child.wait().await.map_err(|error| error.to_string());
+    if let Some(unit) = systemd_unit
+        && (result.is_ok() || gate_refused)
+        && let Err(error) = finish_launch(
+            store,
+            session,
+            unit,
+            launch.expect("named systemd launch"),
+            gate_refused,
+        )
+        .await
+    {
+        tracing::warn!(session, %error, "systemd worker tree exit unconfirmed");
+    }
+    result
+}
+
+/// Settle a systemd worker launch after `systemd-run` exits: confirms the
+/// bound unit normally, or for a refused gate whose unit was never captured,
+/// issues a bounded stop and verifies the unit is completely absent before
+/// recording `tree_exited = true` for `launch` (R2-M1).
+async fn finish_launch(
+    store: &MachinePluginStore,
+    session: &str,
+    unit: &str,
+    launch: uuid::Uuid,
+    gate_refused: bool,
+) -> Result<()> {
+    if !gate_refused {
+        return confirm(store, session).await;
+    }
+    store.reconcile_account_worker_boot(session)?;
+    let Some(receipt) = store.account_worker_exit(session)? else {
+        return Ok(());
+    };
+    if receipt.tree_exited || receipt.launch != launch {
+        return Ok(());
+    }
+    if receipt.systemd.is_some() {
+        return confirm(store, session).await;
+    }
+    let mut stop = Command::new("systemctl");
+    stop.kill_on_drop(true)
+        .args(["--user", "stop", unit])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let _ = tokio::time::timeout(Duration::from_secs(5), stop.status()).await;
+    collected(&show(unit).await?, unit)?;
+    let current = store
         .account_worker_exit(session)?
         .context("worker launch missing")?;
     ensure!(
-        receipt.launch == launch
-            && !receipt.tree_exited
-            && receipt
-                .systemd
-                .as_ref()
-                .is_some_and(|binding| binding.unit == unit)
-            && !store.account_session_stopped(session)?,
-        "worker launch is no longer admitted"
+        current.launch == launch && current.systemd.is_none(),
+        "worker launch changed during refused-launch settlement"
     );
-    input.write_all(format!("{launch}\n").as_bytes()).await?;
-    Ok(())
+    store.record_account_worker_exit(session, &current.account, launch)
 }
 
 fn fields(text: &str) -> Result<BTreeMap<&str, &str>> {
@@ -194,6 +262,46 @@ fn stopped(text: &str, expected: &SystemdWorker) -> Result<()> {
     Ok(())
 }
 
+/// Settle a launch journaled before a same-boot Machine restart when no
+/// systemd unit incarnation was ever captured AND the original launching
+/// Machine process has exited (so its launch gate stdin pipe closed before any
+/// token could be released, R3-M3).
+pub(super) async fn settle_unbound_exited_launcher(
+    store: &MachinePluginStore,
+    session: &str,
+    unit: &str,
+) -> Result<bool> {
+    let Some(receipt) = store.account_worker_exit(session)? else {
+        return Ok(false);
+    };
+    if receipt.tree_exited || receipt.systemd.is_some() {
+        return Ok(false);
+    }
+    let Some(launcher) = &receipt.launcher else {
+        return Ok(false);
+    };
+    if !launcher.exited()? {
+        return Ok(false);
+    }
+    let mut stop = Command::new("systemctl");
+    stop.kill_on_drop(true)
+        .args(["--user", "stop", unit])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let _ = tokio::time::timeout(Duration::from_secs(5), stop.status()).await;
+    collected(&show(unit).await?, unit)?;
+    let current = store
+        .account_worker_exit(session)?
+        .context("worker launch missing")?;
+    ensure!(
+        current.launch == receipt.launch && current.systemd.is_none(),
+        "worker launch changed during unbound-launcher settlement"
+    );
+    store.record_account_worker_exit(session, &current.account, current.launch)?;
+    Ok(true)
+}
+
 pub(super) async fn stop_allowed(
     store: &MachinePluginStore,
     session: &str,
@@ -206,8 +314,13 @@ pub(super) async fn stop_allowed(
     if receipt.tree_exited {
         return Ok(false);
     }
-    if receipt.systemd.is_none() {
-        capture(store, session, unit).await?;
+    if receipt.systemd.is_none()
+        && let Err(capture_err) = capture(store, session, unit).await
+    {
+        if settle_unbound_exited_launcher(store, session, unit).await? {
+            return Ok(false);
+        }
+        return Err(capture_err);
     }
     if confirm(store, session).await.is_ok() {
         return Ok(false);
@@ -261,7 +374,13 @@ pub(super) async fn confirm_recycled(
     unit: &str,
 ) -> Result<()> {
     store.reconcile_account_worker_boot(session)?;
-    if store.account_worker_exit(session)?.is_some() {
+    if let Some(receipt) = store.account_worker_exit(session)? {
+        if !receipt.tree_exited
+            && receipt.systemd.is_none()
+            && settle_unbound_exited_launcher(store, session, unit).await?
+        {
+            return Ok(());
+        }
         return confirm(store, session).await;
     }
     collected(&show(unit).await?, unit)?;
@@ -281,11 +400,36 @@ pub(super) async fn confirm_recycled(
 /// this rechecks the exact recorded incarnation and its empty cgroup, so a live
 /// or unobserved previous worker still refuses the launch (one owner).
 pub(super) async fn confirm_replaced(store: &MachinePluginStore, session: &str) -> Result<()> {
+    confirm_replaced_with_unit(store, session, None).await
+}
+
+pub(super) async fn confirm_replaced_unit(
+    store: &MachinePluginStore,
+    session: &str,
+    unit: &str,
+) -> Result<()> {
+    confirm_replaced_with_unit(store, session, Some(unit)).await
+}
+
+async fn confirm_replaced_with_unit(
+    store: &MachinePluginStore,
+    session: &str,
+    unit: Option<&str>,
+) -> Result<()> {
     const ATTEMPTS: u32 = 20;
     for attempt in 1..=ATTEMPTS {
         store.reconcile_account_worker_boot(session)?;
         match store.account_worker_exit(session)? {
-            Some(receipt) if !receipt.tree_exited => {}
+            Some(receipt) if !receipt.tree_exited => {
+                if receipt.systemd.is_none()
+                    && let Some(unit) = unit
+                    && settle_unbound_exited_launcher(store, session, unit)
+                        .await
+                        .unwrap_or(false)
+                {
+                    return Ok(());
+                }
+            }
             _ => return Ok(()),
         }
         match confirm(store, session).await {
@@ -367,10 +511,10 @@ mod tests {
             let (mut child, launch) =
                 super::super::account_worker::spawn(&mut command, &store, &session, &account)
                     .unwrap();
-            let mut input = child.stdin.take().unwrap();
+            let input = child.stdin.take().unwrap();
             assert!(!marker.exists());
             if admitted {
-                release_gate(&store, &session, &unit, launch.unwrap(), &mut input)
+                release_gate(&store, &session, &unit, launch.unwrap(), input)
                     .await
                     .unwrap();
                 assert!(
@@ -381,8 +525,9 @@ mod tests {
                         .systemd
                         .is_some()
                 );
+            } else {
+                drop(input);
             }
-            drop(input);
             let status = tokio::time::timeout(Duration::from_secs(5), child.wait())
                 .await
                 .unwrap()

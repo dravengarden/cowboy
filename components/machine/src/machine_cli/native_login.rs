@@ -12,7 +12,7 @@ pub(super) fn start(
 ) {
     let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
     let (input_tx, input_rx) = tokio::sync::mpsc::channel(1);
-    {
+    let done_guard = {
         let mut entries = sessions.lock();
         let std::collections::hash_map::Entry::Vacant(entry) = entries.entry(request.clone())
         else {
@@ -23,9 +23,17 @@ pub(super) fn start(
             });
             return;
         };
-        entry.insert(LoginSession::new(cancel_tx, input_tx));
-    }
+        let (session, done_guard) = LoginSession::for_account(
+            provider.clone(),
+            providers.account_id().clone(),
+            cancel_tx,
+            input_tx,
+        );
+        entry.insert(session);
+        done_guard
+    };
     tokio::spawn(async move {
+        let _done_guard = done_guard;
         let mut login = LoginIo {
             cancel: cancel_rx,
             input: input_rx,
@@ -49,6 +57,7 @@ pub(super) fn start(
     });
 }
 
+#[allow(clippy::too_many_lines)]
 async fn run(
     request: &str,
     provider: &str,
@@ -77,6 +86,7 @@ async fn run(
         ..
     } = prepared.method.executor
     else {
+        let _ = providers.record_native_login_unstarted(provider, spec.generation, request);
         return Err("native command login required".into());
     };
     let mut relay = ChallengeRelay {
@@ -89,69 +99,73 @@ async fn run(
         sent: false,
         expires_at_ms: unix_ms().saturating_add(login_process::TIMEOUT.as_millis() as i64),
     };
-    let status = if let Some(digest) = &prepared.sandbox_generation {
-        relay.starting();
-        native_sandbox::login(
-            providers,
-            provider,
-            digest,
-            (spec.generation, request),
-            login,
-            deadline,
-            |line| {
-                relay.line(&line);
-            },
-        )
-        .await?
-    } else {
-        apply_auth_preflight(&prepared.home, &preflight)
-            .map_err(|_| "native login preflight failed; profile remains reserved".to_owned())?;
-        for step in &preflight {
-            if let cowboy_provider_sdk::AuthPreflight::EnvFileKeyRequiredV1 { key, .. } = step
-                && let Ok(value) = std::env::var(key)
-            {
-                environment.entry(key.clone()).or_insert(value);
-            }
+    if apply_auth_preflight(&prepared.home, &preflight).is_err() {
+        let _ = providers.record_native_login_unstarted(provider, spec.generation, request);
+        return Err("native login preflight failed; profile remains reserved".to_owned());
+    }
+    for step in &preflight {
+        if let cowboy_provider_sdk::AuthPreflight::EnvFileKeyRequiredV1 { key, .. } = step
+            && let Ok(value) = std::env::var(key)
+        {
+            environment.entry(key.clone()).or_insert(value);
         }
-        let (mut process, mut unit_guard) = network_policy::authentication_process_with_network(
-            &prepared.command,
-            &arguments,
-            &environment,
-            &terminal,
-            &prepared.home,
-            prepared.network,
-        );
-        process
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .kill_on_drop(true);
-        let containment = login_process::Containment::prepare(&mut process).map_err(|_| {
-            "native login containment unavailable; profile remains reserved".to_owned()
-        })?;
-        providers
-            .bind_native_login_process(provider, spec.generation, request, containment.identity())
-            .map_err(|_| "native login process ownership persistence failed".to_owned())?;
-        let child = login.spawn(request, deadline, &mut process)?;
-        relay.starting();
-        let outcome = login_process::run_contained(
-            child,
-            &mut login.cancel,
-            &mut login.input,
-            deadline,
-            |line| relay.line(&line),
-            containment,
-        )
-        .await;
-        if outcome.is_ok() {
-            unit_guard.disarm();
-        }
-        outcome
+    }
+    let (mut process, mut unit_guard) = network_policy::authentication_process_with_network(
+        &prepared.command,
+        &arguments,
+        &environment,
+        &terminal,
+        &prepared.home,
+        prepared.network,
+    );
+    process
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    if unit_guard.bind_cgroup(providers).await.is_err() {
+        unit_guard.disarm();
+        let _ = providers.record_native_login_unstarted(provider, spec.generation, request);
+        return Err("native login unit cgroup unavailable; profile remains reserved".to_owned());
+    }
+    let Ok(containment) = login_process::Containment::prepare(&mut process) else {
+        unit_guard.disarm();
+        let _ = providers.record_native_login_unstarted(provider, spec.generation, request);
+        return Err("native login containment unavailable; profile remains reserved".to_owned());
     };
+    let child = spawn_bound_login(
+        login,
+        providers,
+        provider,
+        spec.generation,
+        request,
+        deadline,
+        containment.identity(),
+        &mut unit_guard,
+        &mut process,
+    )?;
+    relay.starting();
+    let status = login_process::run_contained(
+        child,
+        &mut login.cancel,
+        &mut login.input,
+        deadline,
+        |line| relay.line(&line),
+        containment,
+    )
+    .await;
     // run() returns Cleanup whenever the leader's wait is unconfirmed. All
     // other returned outcomes have reaped the leader, including cancellation.
-    // Persist before checking cancellation or emitting a transient event.
-    if !matches!(status, Err(login_process::Failure::Cleanup)) {
+    // Confirm the transient systemd unit exited BEFORE recording tree exit.
+    if matches!(status, Err(login_process::Failure::Cleanup)) {
+        let _ = unit_guard.finish(providers, true).await;
+    } else {
+        unit_guard
+            .finish(providers, status.is_err())
+            .await
+            .map_err(|_| {
+                "native login unit exit unconfirmed; reconciliation required".to_owned()
+            })?;
         providers
             .record_native_login_tree_exit(
                 provider,
@@ -182,6 +196,49 @@ async fn run(
     events
         .send(MachineEvent::NativeProfileCompleted { profile })
         .map_err(|_| "Controller disconnected; native completion retained locally".into())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_bound_login(
+    login: &LoginIo,
+    providers: &MachinePluginStore,
+    provider: &str,
+    generation: u64,
+    request: &str,
+    deadline: tokio::time::Instant,
+    identity: &crate::cgroup::ContainmentIdentity,
+    unit_guard: &mut network_policy::TransientUnitGuard,
+    process: &mut tokio::process::Command,
+) -> Result<tokio::process::Child, String> {
+    // Canonical lock order: `login_sessions` -> `auth_candidates`. Holding both
+    // across cancel/fence checks, reservation persistence, and synchronous spawn
+    // prevents a login from starting after cancellation or an account Stop fence.
+    let sessions = login.sessions.lock();
+    if !sessions.contains_key(request) {
+        drop(sessions);
+        unit_guard.disarm();
+        let _ = providers.record_native_login_unstarted(provider, generation, request);
+        return Err(login_process::Failure::Cancelled.detail().into());
+    }
+    if let Err(error) = login_process::check(&login.cancel, deadline) {
+        drop(sessions);
+        unit_guard.disarm();
+        let _ = providers.record_native_login_unstarted(provider, generation, request);
+        return Err(error.detail().to_owned());
+    }
+    providers
+        .bind_and_spawn_native_login_process(
+            provider,
+            generation,
+            request,
+            identity,
+            unit_guard.unit_binding(),
+            || process.spawn(),
+        )
+        .map_err(|_| {
+            unit_guard.disarm();
+            "native login process launch refused".to_owned()
+        })
 }
 
 /// Publishes the login challenge once its URL (and, for a device flow, its

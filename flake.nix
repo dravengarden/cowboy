@@ -270,8 +270,7 @@
           ./src/logs
           ./src/composition
           ./tests/fixtures/composition-v1.json
-          ./src/account_sandbox.rs
-          ./src/account_sandbox_tests.rs
+          ./src/execution_relay.rs
           ./src/claude_shell.rs
           ./src/cgroup.rs
           ./src/cgroup
@@ -411,8 +410,7 @@
         ./src/worker
         ./src/worker_execution.rs
         ./src/worker_execution
-        ./src/account_sandbox.rs
-        ./src/account_sandbox_tests.rs
+        ./src/execution_relay.rs
         ./src/worker_telemetry.rs
         ./src/bin/cowboy-acp-worker.rs
       ] ++ plugin-contract-files ++ [
@@ -893,9 +891,6 @@
       cowboy-browser-launcher-portable = import ./plugins/machine-browser/runtime/default.nix {
         inherit pkgs rustToolchain;
       };
-      cowboy-account-sandbox = import ./packaging/account-sandbox/default.nix {
-        inherit pkgs rustToolchain;
-      };
 
       release-revision = if self ? rev then self.rev else null;
       release-source = lane: bootstrap: {
@@ -1279,7 +1274,6 @@
         cowboy-zed-server = cowboy-zed-server;
         cowboy-mcp-relay-portable = cowboy-mcp-relay-portable;
         cowboy-browser-launcher-portable = cowboy-browser-launcher-portable;
-        cowboy-account-sandbox = cowboy-account-sandbox;
         cowboy-web = cowboy-web;
         # Optional local conformance tool, never part of a product runtime.
         cowboy-idb-test-browser = pkgs.firefox;

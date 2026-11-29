@@ -57,6 +57,11 @@ pub trait Env: Send + Sync + 'static {
     fn sessions(&self) -> Vec<SessionMeta>;
     fn worker(&self, session: &str) -> Option<crate::runtime_wire::WorkerSnapshot>;
     fn machine_connected(&self, machine: &str) -> bool;
+    /// Connection incarnation token for `machine` (`None` when offline), used
+    /// to replay confirmed active `Stop` fences once per Machine reconnect.
+    fn machine_connection_epoch(&self, machine: &str) -> Option<u64> {
+        self.machine_connected(machine).then_some(1)
+    }
     fn admitted(&self, account: &ProviderAccountId) -> bool;
     /// Every model value the Controller holds for a session: its durable
     /// selection and the agent's last advertised value.
@@ -84,6 +89,7 @@ pub trait Env: Send + Sync + 'static {
         &self,
         machine: String,
         recipient_fingerprint: String,
+        expected_conn_epoch: u64,
         request: crate::provider_account::NativeLogoutRequest,
     ) -> futures::future::BoxFuture<
         'static,
@@ -114,6 +120,14 @@ impl Env for AppEnv {
 
     fn machine_connected(&self, machine: &str) -> bool {
         self.0.machine_control.operation_connection(machine).is_ok()
+    }
+
+    fn machine_connection_epoch(&self, machine: &str) -> Option<u64> {
+        self.0
+            .machine_control
+            .operation_connection(machine)
+            .ok()
+            .map(|token| token.conn_epoch())
     }
 
     fn admitted(&self, account: &ProviderAccountId) -> bool {
@@ -178,6 +192,7 @@ impl Env for AppEnv {
         &self,
         machine: String,
         recipient_fingerprint: String,
+        expected_conn_epoch: u64,
         request: crate::provider_account::NativeLogoutRequest,
     ) -> futures::future::BoxFuture<
         'static,
@@ -196,6 +211,9 @@ impl Env for AppEnv {
                 .machine_control
                 .connection_protocol(&machine)
                 .ok_or_else(|| unsent("machine_offline"))?;
+            if connection.conn_epoch() != expected_conn_epoch {
+                return Err(unsent("machine_stop_not_confirmed_on_connection"));
+            }
             let key = store
                 .machine_encryption_public_key(&machine)
                 .await
@@ -229,6 +247,9 @@ pub struct Cache {
     fences: parking_lot::RwLock<Vec<Fence>>,
     /// Fence operations with a Machine command in flight.
     fencing: parking_lot::Mutex<HashSet<String>>,
+    /// Confirmed `Stop` fences already replayed on a Machine's current
+    /// connection epoch `(machine_id, conn_epoch, operation_id)`.
+    replayed_stop_fences: parking_lot::Mutex<HashSet<(String, u64, String)>>,
     /// Backend signals of each account observed but not yet committed: the
     /// account's dispatches and revivals wait for them (fail closed).
     pending_signals: parking_lot::Mutex<HashMap<String, usize>>,

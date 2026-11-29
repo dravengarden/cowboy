@@ -7,6 +7,38 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{fs, path::PathBuf};
 
+/// Result of scanning durable per-session worker exit journals for one account.
+#[derive(Debug, Default)]
+pub struct AccountWorkerExitScan {
+    pub exits: Vec<WorkerExit>,
+    pub errors: Vec<String>,
+}
+
+/// Recognize temporary files created by `atomic_write`: `.<name>.<pid>.<seq>.partial`.
+fn is_atomic_write_partial(name: &str) -> bool {
+    let Some(stem) = name
+        .strip_prefix('.')
+        .and_then(|s| s.strip_suffix(".partial"))
+    else {
+        return false;
+    };
+    let mut parts = stem.rsplitn(3, '.');
+    let Some(seq) = parts.next() else {
+        return false;
+    };
+    let Some(pid) = parts.next() else {
+        return false;
+    };
+    let Some(base) = parts.next() else {
+        return false;
+    };
+    !base.is_empty()
+        && !pid.is_empty()
+        && pid.bytes().all(|b| b.is_ascii_digit())
+        && !seq.is_empty()
+        && seq.bytes().all(|b| b.is_ascii_digit())
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkerExit {
@@ -27,6 +59,11 @@ pub struct WorkerExit {
     pub systemd: Option<SystemdWorker>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub containment: Option<crate::cgroup::ContainmentIdentity>,
+    /// Process identity of the broker that journaled this launch before
+    /// capturing a systemd unit binding, enabling same-boot restart settlement
+    /// when the pre-gate launcher exited before any gate token could open (R3-M3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launcher: Option<crate::cgroup::ProcessOwner>,
     /// No worker was ever journaled for this session on this Machine; the
     /// launch ID names this proof rather than a spawned process.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -356,6 +393,118 @@ impl MachinePluginStore {
         Ok(Some(receipt))
     }
 
+    /// Enumerate durable worker launch receipts matching `(account,
+    /// provider_id)` without aborting on an interrupted `.partial` temp file
+    /// or an unreadable receipt from another entry. Callers still fail closed
+    /// on non-empty `errors` AFTER sweeping every discovered candidate.
+    pub fn account_worker_exits_scan(
+        &self,
+        account: &ProviderAccountId,
+        provider_id: &str,
+    ) -> Result<AccountWorkerExitScan> {
+        let _guard = self.auth_candidates.lock();
+        self.account_worker_exits_scan_locked(account, provider_id)
+    }
+
+    pub(in crate::machine_plugins) fn account_worker_exits_scan_locked(
+        &self,
+        account: &ProviderAccountId,
+        provider_id: &str,
+    ) -> Result<AccountWorkerExitScan> {
+        ensure!(!account.is_default(), "named account required");
+        let root = self.worker_exit_root();
+        match fs::symlink_metadata(&root) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(AccountWorkerExitScan::default());
+            }
+            result => ensure!(result?.is_dir(), "invalid worker exit namespace"),
+        }
+        let mut scan = AccountWorkerExitScan::default();
+        for entry in fs::read_dir(&root)? {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    scan.errors
+                        .push(format!("reading worker exit entry: {error}"));
+                    continue;
+                }
+            };
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if is_atomic_write_partial(&name) {
+                continue;
+            }
+            let parse_one = || -> Result<Option<WorkerExit>> {
+                ensure!(
+                    fs::symlink_metadata(root.join(&name))?.is_file(),
+                    "invalid worker exit receipt {name}"
+                );
+                let receipt: WorkerExit =
+                    serde_json::from_slice(&native_identity::read_login_file(&root, &name, 4096)?)?;
+                ensure!(
+                    marker_name(&receipt.session) == name,
+                    "worker exit receipt name mismatch for {name}"
+                );
+                let validated = self
+                    .account_worker_exit(&receipt.session)?
+                    .ok_or_else(|| anyhow::anyhow!("worker exit receipt disappeared"))?;
+                Ok((validated.account == *account
+                    && validated
+                        .binding
+                        .as_ref()
+                        .is_none_or(|binding| binding.provider == provider_id))
+                .then_some(validated))
+            };
+            match parse_one() {
+                Ok(Some(validated)) => scan.exits.push(validated),
+                Ok(None) => {}
+                Err(error) => scan.errors.push(format!("{name}: {error:#}")),
+            }
+        }
+        Ok(scan)
+    }
+
+    /// Serialize systemd launch-gate token release with durable account fence
+    /// persistence under `auth_candidates`, rechecking session stop and
+    /// named-account fence immediately before writing the token synchronously.
+    pub fn release_systemd_launch_token(
+        &self,
+        session: &str,
+        unit: &str,
+        launch: uuid::Uuid,
+        input: tokio::process::ChildStdin,
+    ) -> Result<()> {
+        let _guard = self.auth_candidates.lock();
+        let receipt = self
+            .account_worker_exit(session)?
+            .ok_or_else(|| anyhow::anyhow!("worker launch missing"))?;
+        ensure!(
+            receipt.launch == launch
+                && !receipt.tree_exited
+                && receipt
+                    .systemd
+                    .as_ref()
+                    .is_some_and(|binding| binding.unit == unit)
+                && !self.account_session_stopped(session)?,
+            "worker launch is no longer admitted"
+        );
+        if let Some(binding) = &receipt.binding {
+            self.ensure_named_account_not_fenced(&receipt.account, &binding.provider)?;
+        }
+        let fd = input
+            .into_owned_fd()
+            .map_err(|error| anyhow::anyhow!("taking worker launch gate fd: {error}"))?;
+        let token = format!("{launch}\n");
+        let bytes = token.as_bytes();
+        let mut written = 0;
+        while written < bytes.len() {
+            let n = rustix::io::write(&fd, &bytes[written..])
+                .map_err(|error| anyhow::anyhow!("writing worker launch gate token: {error}"))?;
+            ensure!(n > 0, "worker launch gate closed before token delivery");
+            written += n;
+        }
+        Ok(())
+    }
+
     /// Durable binding comparison for restart/adoption. Missing old binding
     /// metadata is unknown and cannot authorize a named worker replacement.
     pub fn account_worker_binding_matches(
@@ -557,6 +706,9 @@ impl MachinePluginStore {
             !self.account_session_stopped(session)?,
             "account session is stopped"
         );
+        if let Some(binding) = &binding {
+            self.ensure_named_account_not_fenced(account, &binding.provider)?;
+        }
         if let Some(old) = self.account_worker_exit(session)? {
             ensure!(
                 old.account == *account && old.tree_exited,
@@ -597,6 +749,7 @@ impl MachinePluginStore {
             rebooted_into: None,
             systemd: None,
             containment,
+            launcher: crate::cgroup::ProcessOwner::current().ok(),
             unlaunched: false,
         })?;
         Ok(launch)
@@ -649,6 +802,7 @@ impl MachinePluginStore {
             rebooted_into: None,
             systemd: None,
             containment: None,
+            launcher: None,
             unlaunched: true,
         })
     }

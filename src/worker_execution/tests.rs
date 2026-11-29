@@ -525,43 +525,49 @@ async fn teardown_settles_every_turn_and_refuses_further_starts() {
     assert!(refused.get("error").is_some());
 }
 
-type UnixSocket = tokio_tungstenite::WebSocketStream<tokio::net::UnixStream>;
+type LoopbackSocket = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
 
-struct UnixFixture {
+struct LoopbackFixture {
     _root: tempfile::TempDir,
-    socket: PathBuf,
+    addr: String,
     descriptor: Value,
     _endpoint: Endpoint,
     target: Target,
 }
 
-impl UnixFixture {
-    fn new() -> Self {
-        Self::with(processes())
+impl LoopbackFixture {
+    async fn new() -> Self {
+        Self::with(processes()).await
     }
 
-    fn with(handler: Handler) -> Self {
+    async fn with(handler: Handler) -> Self {
         let target = Target::new(handler);
         let root = tempfile::tempdir().unwrap();
-        let (endpoint, bridge) =
-            Endpoint::start_unix(Arc::clone(&target.client), None, None).unwrap();
-        assert!(endpoint.descriptor().is_none());
-        let socket = root.path().join("exec.sock");
-        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-        bridge.listeners.send(OwnedFd::from(listener)).unwrap();
-        let descriptor = serde_json::from_slice(&bridge.descriptor).unwrap();
+        let endpoint =
+            Endpoint::start_with_options(Arc::clone(&target.client), root.path(), None, None)
+                .await
+                .unwrap();
+        let descriptor_path = endpoint.descriptor().expect("loopback descriptor");
+        let descriptor: Value =
+            serde_json::from_slice(&std::fs::read(descriptor_path).unwrap()).unwrap();
+        let addr = descriptor["endpoint"]
+            .as_str()
+            .unwrap()
+            .strip_prefix("ws://")
+            .unwrap()
+            .to_owned();
         Self {
             _root: root,
-            socket,
+            addr,
             descriptor,
             _endpoint: endpoint,
             target,
         }
     }
 
-    async fn connect(&self, token: &str) -> Result<UnixSocket> {
-        let stream = tokio::net::UnixStream::connect(&self.socket).await?;
-        let mut request = "ws://localhost/".into_client_request()?;
+    async fn connect(&self, token: &str) -> Result<LoopbackSocket> {
+        let stream = tokio::net::TcpStream::connect(&self.addr).await?;
+        let mut request = format!("ws://{}/", self.addr).into_client_request()?;
         request
             .headers_mut()
             .insert("authorization", format!("Bearer {token}").parse()?);
@@ -573,7 +579,7 @@ impl UnixFixture {
         Ok(socket)
     }
 
-    async fn initialized(&self) -> UnixSocket {
+    async fn initialized(&self) -> LoopbackSocket {
         let token = self.descriptor["bearer_token"].as_str().unwrap();
         let mut socket = self.connect(token).await.unwrap();
         socket
@@ -590,7 +596,7 @@ impl UnixFixture {
     }
 }
 
-async fn receive(socket: &mut UnixSocket) -> Value {
+async fn receive(socket: &mut LoopbackSocket) -> Value {
     let frame = tokio::time::timeout(Duration::from_secs(10), socket.next())
         .await
         .unwrap()
@@ -600,9 +606,14 @@ async fn receive(socket: &mut UnixSocket) -> Value {
 }
 
 #[tokio::test]
-async fn the_unix_descriptor_names_the_unit_socket() {
-    let fixture = UnixFixture::new();
-    assert_eq!(fixture.descriptor["endpoint"], "unix:/run/cowboy-exec.sock");
+async fn the_loopback_descriptor_names_the_endpoint() {
+    let fixture = LoopbackFixture::new().await;
+    assert!(
+        fixture.descriptor["endpoint"]
+            .as_str()
+            .unwrap()
+            .starts_with("ws://127.0.0.1:")
+    );
     assert_eq!(fixture.descriptor["schema"], 1);
     assert_eq!(
         fixture.descriptor["bearer_token"].as_str().unwrap().len(),
@@ -616,11 +627,20 @@ async fn the_unix_descriptor_names_the_unit_socket() {
 }
 
 #[tokio::test]
-async fn the_unix_descriptor_carries_managed_session_id_only_for_managed_bindings() {
+async fn the_loopback_descriptor_carries_managed_session_id_only_for_managed_bindings() {
+    let root = tempfile::tempdir().unwrap();
     let (notify, _rx) = mpsc::unbounded_channel();
-    let ordinary = Client::new("session".into(), "worker".into(), binding(), notify.clone());
-    let (_ep1, bridge1) = Endpoint::start_unix(ordinary, None, Some("native-ordinary")).unwrap();
-    let desc1: Value = serde_json::from_slice(&bridge1.descriptor).unwrap();
+    let ordinary = Client::new(
+        "session".into(),
+        "worker-1".into(),
+        binding(),
+        notify.clone(),
+    );
+    let ep1 = Endpoint::start_with_options(ordinary, root.path(), None, Some("native-ordinary"))
+        .await
+        .unwrap();
+    let desc1: Value =
+        serde_json::from_slice(&std::fs::read(ep1.descriptor().unwrap()).unwrap()).unwrap();
     assert!(desc1.get("managed_session_id").is_none());
     assert!(desc1.get("diagnostics").is_some());
 
@@ -629,21 +649,32 @@ async fn the_unix_descriptor_carries_managed_session_id_only_for_managed_binding
         parent_session_id: "parent-1".into(),
         profile: cowboy_provider_sdk::ManagedRuntimeProfile::ReadOnlyV1,
     });
-    let managed = Client::new("child".into(), "worker".into(), managed_binding, notify);
-    let (_ep2, bridge2) =
-        Endpoint::start_unix(Arc::clone(&managed), None, Some("native-managed")).unwrap();
-    let desc2: Value = serde_json::from_slice(&bridge2.descriptor).unwrap();
+    let managed = Client::new(
+        "child".into(),
+        "worker-2".into(),
+        managed_binding.clone(),
+        notify.clone(),
+    );
+    let ep2 = Endpoint::start_with_options(managed, root.path(), None, Some("native-managed"))
+        .await
+        .unwrap();
+    let desc2: Value =
+        serde_json::from_slice(&std::fs::read(ep2.descriptor().unwrap()).unwrap()).unwrap();
     assert_eq!(desc2["managed_session_id"], "native-managed");
     assert!(desc2.get("diagnostics").is_none());
 
-    let (_ep3, bridge3) = Endpoint::start_unix(managed, None, Some("   ")).unwrap();
-    let desc3: Value = serde_json::from_slice(&bridge3.descriptor).unwrap();
+    let managed2 = Client::new("child".into(), "worker-3".into(), managed_binding, notify);
+    let ep3 = Endpoint::start_with_options(managed2, root.path(), None, Some("   "))
+        .await
+        .unwrap();
+    let desc3: Value =
+        serde_json::from_slice(&std::fs::read(ep3.descriptor().unwrap()).unwrap()).unwrap();
     assert!(desc3.get("managed_session_id").is_none());
 }
 
 #[tokio::test]
 async fn the_unix_endpoint_authenticates_and_relays() {
-    let fixture = UnixFixture::new();
+    let fixture = LoopbackFixture::new().await;
     assert!(fixture.connect("wrong").await.is_err());
     let mut socket = fixture.initialized().await;
     socket
@@ -661,7 +692,7 @@ async fn the_unix_endpoint_authenticates_and_relays() {
 
 #[tokio::test]
 async fn the_unix_endpoint_admits_one_connection() {
-    let fixture = UnixFixture::new();
+    let fixture = LoopbackFixture::new().await;
     let token = fixture.descriptor["bearer_token"].as_str().unwrap();
     let _first = fixture.initialized().await;
     assert!(fixture.connect(token).await.is_err());
@@ -669,7 +700,7 @@ async fn the_unix_endpoint_admits_one_connection() {
 
 #[tokio::test]
 async fn the_unix_endpoint_bounds_frames() {
-    let fixture = UnixFixture::new();
+    let fixture = LoopbackFixture::new().await;
     let mut socket = fixture.initialized().await;
     let oversized = "x".repeat(wire::MAX_FRAME_BYTES + 1);
     let _ = socket.send(Message::Text(oversized.into())).await;
@@ -731,13 +762,14 @@ async fn the_readiness_probe_runs_only_while_the_worker_starts() {
 #[tokio::test]
 async fn a_closed_socket_neither_aborts_an_admitted_relay_nor_drops_its_outcome() {
     let inner = processes();
-    let fixture = UnixFixture::with(Arc::new(move |invocation| {
+    let fixture = LoopbackFixture::with(Arc::new(move |invocation| {
         if invocation.method == "fs/writeFile" {
             Reply::Hold
         } else {
             inner(invocation)
         }
-    }));
+    }))
+    .await;
     let ledger = ledger(&fixture.target.client, None);
     ledger.begin_turn("turn-1");
     let mut socket = fixture.initialized().await;
@@ -1166,7 +1198,7 @@ async fn a_relay_whose_socket_closed_counts_until_recorded_undelivered() {
 
 #[test]
 fn a_draining_unit_relays_only_cleanup() {
-    let quiet = Arc::new(crate::account_sandbox::RelayQuiet::default());
+    let quiet = Arc::new(crate::execution_relay::RelayQuiet::default());
     assert!(quiet.try_enter("fs/writeFile").is_some());
     assert_eq!(quiet.in_flight(), 0, "a dropped guard leaves no count");
     quiet.begin_drain();
@@ -1193,10 +1225,10 @@ fn a_draining_unit_relays_only_cleanup() {
 }
 
 fn recorded_quiet() -> (
-    Arc<crate::account_sandbox::RelayQuiet>,
+    Arc<crate::execution_relay::RelayQuiet>,
     Arc<Mutex<Vec<String>>>,
 ) {
-    let quiet = Arc::new(crate::account_sandbox::RelayQuiet::default());
+    let quiet = Arc::new(crate::execution_relay::RelayQuiet::default());
     let recorded = Arc::new(Mutex::new(Vec::<String>::new()));
     let sink = Arc::clone(&recorded);
     quiet.set_recorder(Box::new(move |effects| {
@@ -1274,7 +1306,7 @@ async fn a_drain_acknowledgement_is_answered_by_the_endpoint_and_never_forwarded
     target.client.relays.begin_drain();
     let reply = target
         .client
-        .relay(crate::account_sandbox::DRAINED.into(), json!({}))
+        .relay(crate::execution_relay::DRAINED.into(), json!({}))
         .await;
     assert!(reply.get("result").is_some());
     assert!(
@@ -2150,17 +2182,17 @@ fn classify_request_line_parses_uri_path_and_rejects_absolute_form_diagnostics()
 #[tokio::test]
 async fn malformed_http_version_cannot_occupy_mutation_reserve_slot() {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-    let fixture = UnixFixture::new();
-    let sock_path = &fixture.socket;
+    let fixture = LoopbackFixture::new().await;
+    let addr = &fixture.addr;
     // Occupy all 3 general pre-auth slots with silent stalled peers.
     let mut stalled = Vec::new();
     for _ in 0..3 {
-        stalled.push(tokio::net::UnixStream::connect(sock_path).await.unwrap());
+        stalled.push(tokio::net::TcpStream::connect(addr).await.unwrap());
     }
     tokio::time::sleep(Duration::from_millis(20)).await;
     // A 4th peer sending a malformed HTTP version must receive 400 and never
     // hold the 4th mutation-only pre-auth reserve slot (R5-M3).
-    let mut bad = tokio::net::UnixStream::connect(sock_path).await.unwrap();
+    let mut bad = tokio::net::TcpStream::connect(addr).await.unwrap();
     bad.write_all(b"GET / HTTP/1.foo\r\n").await.unwrap();
     let mut reply = vec![0_u8; 64];
     let n = tokio::time::timeout(Duration::from_secs(2), bad.read(&mut reply))
@@ -2184,13 +2216,14 @@ async fn malformed_http_version_cannot_occupy_mutation_reserve_slot() {
 #[tokio::test]
 async fn uncertain_effect_control_request_succeeds_under_16_slot_saturation() {
     let inner = processes();
-    let fixture = UnixFixture::with(Arc::new(move |invocation| {
+    let fixture = LoopbackFixture::with(Arc::new(move |invocation| {
         if invocation.method == "fs/getMetadata" {
             Reply::Hold
         } else {
             inner(invocation)
         }
-    }));
+    }))
+    .await;
     let ledger_dir = tempfile::tempdir().unwrap();
     let ledger_path = ledger_dir.path().join("ledger.json");
     let ledger = ledger(&fixture.target.client, Some(ledger_path.clone()));
@@ -2266,13 +2299,14 @@ async fn uncertain_effect_control_request_succeeds_under_16_slot_saturation() {
 #[tokio::test]
 async fn drain_acknowledgement_without_ledger_is_local_under_16_slot_saturation() {
     let inner = processes();
-    let fixture = UnixFixture::with(Arc::new(move |invocation| {
+    let fixture = LoopbackFixture::with(Arc::new(move |invocation| {
         if invocation.method == "fs/getMetadata" {
             Reply::Hold
         } else {
             inner(invocation)
         }
-    }));
+    }))
+    .await;
     // Deliberately attach NO ledger on this connection (R21-M1).
     let mut socket = fixture.initialized().await;
     for id in 1..=16 {
@@ -2762,7 +2796,7 @@ async fn r2_pending_ack_happy_path_timeout_closed_socket_high1_and_notsent() {
     let ack_reply = target
         .client
         .relay(
-            crate::account_sandbox::EXTENSION_CALL_ACK.into(),
+            crate::execution_relay::EXTENSION_CALL_ACK.into(),
             json!({"callId": call_id}),
         )
         .await;
@@ -2812,7 +2846,7 @@ async fn r2_pending_ack_happy_path_timeout_closed_socket_high1_and_notsent() {
     let late_ack = target
         .client
         .relay(
-            crate::account_sandbox::EXTENSION_CALL_ACK.into(),
+            crate::execution_relay::EXTENSION_CALL_ACK.into(),
             json!({"callId": err_call_id}),
         )
         .await;
@@ -2948,13 +2982,13 @@ async fn r2_pending_ack_happy_path_timeout_closed_socket_high1_and_notsent() {
         assert!(
             ids.try_admit(
                 &json!(format!("a{i}")),
-                crate::account_sandbox::EXTENSION_CALL_ACK
+                crate::execution_relay::EXTENSION_CALL_ACK
             )
             .unwrap()
         );
     }
     assert!(
-        !ids.try_admit(&json!("a8"), crate::account_sandbox::EXTENSION_CALL_ACK)
+        !ids.try_admit(&json!("a8"), crate::execution_relay::EXTENSION_CALL_ACK)
             .unwrap()
     );
 }

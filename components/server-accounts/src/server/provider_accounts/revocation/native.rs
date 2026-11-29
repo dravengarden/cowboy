@@ -128,6 +128,36 @@ async fn deliver(
     let (connection, _) = control
         .connection_protocol(&target.machine_id)
         .context("machine_offline")?;
+    // For named-only Providers (Antigravity), an unblocked account has no
+    // kill-switch Stop fence on the Machine yet. Establish an enrollment-bound
+    // local Stop fence (revision: None, preserving Controller disposition) on
+    // this exact connection before dispatching NativeLogout (R3-H2).
+    if crate::provider_account::named_only(&proposal.observation.request.provider_id) {
+        let key = store
+            .machine_encryption_public_key(&target.machine_id)
+            .await?
+            .context("machine_unavailable")?;
+        ensure!(
+            crate::admin::hex_sha256(key.as_bytes()) == proposal.recipient_fingerprint
+                && control.is_current(&connection),
+            "machine_enrollment_changed"
+        );
+        let fence_req = crate::provider_account::AccountFenceRequest {
+            operation_id: format!("revoke-fence:{operation}:{}", target.machine_id),
+            provider_id: proposal.observation.request.provider_id.clone(),
+            account_id: proposal.observation.request.account_id.clone(),
+            action: crate::provider_account::AccountFenceAction::Stop,
+            revision: None,
+        };
+        let fenced = control
+            .account_sandbox_fence_on(&connection, &target.machine_id, &fence_req)
+            .await
+            .map_err(anyhow::Error::msg)?;
+        ensure!(
+            fenced.fenced && control.is_current(&connection),
+            "revocation_fence_unconfirmed"
+        );
+    }
     let pending = store
         .with_native_logout_dispatch(owner, &target.operation_id, &proposal, || {
             control
