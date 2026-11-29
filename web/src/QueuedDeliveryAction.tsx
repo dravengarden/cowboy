@@ -45,16 +45,11 @@ export function QueuedDeliveryAction({
   const queuePaused = useStoreSelector(
     (snapshot) => snapshot.sessions.find((session) => session.id === sessionId)?.paused ?? false,
   );
-  const sessionProvider = useStoreSelector(
-    (snapshot) => snapshot.sessions.find((session) => session.id === sessionId)?.provider,
-  );
-  const disallowAntigravitySteer = sessionProvider === "antigravity";
   const queueSteerCapable = useStoreSelector(
-    (snapshot) => {
-      const session = snapshot.sessions.find((candidate) => candidate.id === sessionId);
-      return session?.provider !== "antigravity" && session?.supports_current_turn === true;
-    },
+    (snapshot) =>
+      snapshot.sessions.find((candidate) => candidate.id === sessionId)?.supports_current_turn === true,
   );
+  const disallowSteer = !queueSteerCapable;
   const queueWrapUpCapable = useStoreSelector(
     (snapshot) =>
       snapshot.sessions.find((candidate) => candidate.id === sessionId)?.wrap_up_steering === true,
@@ -132,7 +127,7 @@ export function QueuedDeliveryAction({
           wrapUpReady={queueConnected && status === "busy" && !queueSteerCapable && queueWrapUpCapable && !queuePaused && currentContextReady}
           contextReady={currentContextReady}
           ownerAuthored={ownerAuthored}
-          disallowSteer={disallowAntigravitySteer}
+          disallowSteer={disallowSteer}
           paused={queuePaused}
           queueCount={queuedAhead}
           queued

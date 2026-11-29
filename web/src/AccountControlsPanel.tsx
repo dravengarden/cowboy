@@ -1,7 +1,7 @@
 import { Alert, Button, FormControlLabel, Stack, Switch, Typography } from "@mui/material";
 import { useEffect, useRef, useState } from "react";
 import {
-  type AccountControl, accountPlanLabel, accountStateBadge, accountUsageSummary, type ControlAction, controlActions, controlReasonText, logoutStatus,
+  type AccountControl, accountPlanLabel, accountStateBadge, accountUsageSummary, type ControlAction, controlActions, controlReasonText, controlRequiresAdmission, logoutStatus,
   postAccountControl, sessionPlanKey, signInObservation,
 } from "./accountControls";
 import { ProviderAccountStatus } from "./ProviderAccountIdentity";
@@ -36,6 +36,7 @@ export function AccountControlsPanel({ control, observation, disabled, onChange 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [confirming, setConfirming] = useState<ControlAction>();
+  const requiresAdmission = controlRequiresAdmission(control);
   const badge = accountStateBadge(control, signInObservation(observation));
   const actions = controlActions(control);
   const pendingFences = control.fences.filter((fence) => fence.state !== "confirmed");
@@ -64,28 +65,29 @@ export function AccountControlsPanel({ control, observation, disabled, onChange 
   const off = disabled || busy;
   const confirm = confirming ? CONFIRM[confirming] : undefined;
   return <Stack spacing={0.75} data-account-controls={control.account_id} data-account-state={control.state}>
-    <ProviderAccountStatus label={badge.label} tone={badge.tone === "success" ? "success" : badge.tone === "default" ? "default" : "warning"}
-      {...(badge.detail ? { detail: badge.detail } : {})} />
+    {(requiresAdmission || control.state !== "ok") && <ProviderAccountStatus label={badge.label} tone={badge.tone === "success" ? "success" : badge.tone === "default" ? "default" : "warning"}
+      {...(badge.detail ? { detail: badge.detail } : {})} />}
     {plan && <Typography variant="caption" color="text.secondary" data-account-plan={control.plan?.id}
       title="Reported by the Provider during a session of this account">Plan · {plan}</Typography>}
-    <Typography variant="caption" color="text.secondary" data-account-usage>{accountUsageSummary(observation)}</Typography>
+    {requiresAdmission && <Typography variant="caption" color="text.secondary" data-account-usage>{accountUsageSummary(observation)}</Typography>}
     {pendingFences.length > 0 && <Typography variant="caption" color="warning.main">
       Stop pending on {pendingFences.map((fence) => fence.machine_id).join(", ")}
     </Typography>}
     {logout && <Typography variant="caption" color={control.logout?.state === "signed_out" ? "text.secondary" : "warning.main"} data-account-logout={control.logout?.state}>{logout}</Typography>}
-    <Typography variant="caption" color="text.secondary" data-account-notice>
+    {requiresAdmission && control.provider_id === "antigravity" && <Typography variant="caption" color="text.secondary" data-account-notice>
       Use of a personal Google account in Cowboy is not supported by Google.
-    </Typography>
-    <FormControlLabel sx={{ ml: 0 }} disabled={off}
+    </Typography>}
+    {requiresAdmission && <FormControlLabel sx={{ ml: 0 }} disabled={off}
       control={<Switch size="small" checked={control.admitted} onChange={(event) => void run(event.target.checked ? "admit" : "unadmit")} />}
-      label={<Typography variant="caption">{control.admitted ? "Admitted" : "Not admitted"}</Typography>} />
+      label={<Typography variant="caption">{control.admitted ? "Admitted" : "Not admitted"}</Typography>} />}
     <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap>
       {actions.clear && <Button size="small" disabled={off} onClick={() => void run("clear")}
         title={controlReasonText(control.reason)}>Clear state</Button>}
       {actions.block && <Button size="small" color="error" disabled={off} onClick={() => setConfirming("block")}>Block…</Button>}
       {actions.unblock && <Button size="small" disabled={off} onClick={() => void run("unblock")}>Unblock</Button>}
       {actions.logout && <Button size="small" disabled={off} onClick={() => setConfirming("logout")}>Sign out…</Button>}
-      {actions.stopUnits && <Button size="small" disabled={off} onClick={() => void run("stop_units")}>Stop units</Button>}
+      {actions.stopUnits && <Button size="small" disabled={off} onClick={() => void run("stop_units")}
+        title="Retry unconfirmed stop fences on lagging or reconnecting Machines">Stop units</Button>}
     </Stack>
     {actions.clear && controlReasonText(control.reason) && <Typography variant="caption" color="text.secondary">
       Reason · {controlReasonText(control.reason)}

@@ -27,6 +27,8 @@ export interface AccountControl {
   account_id: string;
   provider_id: string;
   admitted: boolean;
+  requires_admission?: boolean;
+  supports_logout?: boolean;
   state: AccountControlState | string;
   reason?: string | null;
   until_ms?: number | null;
@@ -51,6 +53,8 @@ const number = (value: unknown) => typeof value === "number" && Number.isFinite(
 
 function validControl(value: unknown): value is AccountControl {
   return record(value) && text(value.account_id) && text(value.provider_id) && typeof value.admitted === "boolean" &&
+    optional(value.requires_admission, (v) => typeof v === "boolean") &&
+    optional(value.supports_logout, (v) => typeof v === "boolean") &&
     text(value.state) && optional(value.reason, (reason) => typeof reason === "string") &&
     optional(value.until_ms, number) && number(value.revision) && typeof value.stop_confirmed === "boolean" &&
     Array.isArray(value.fences) && value.fences.every((fence) => record(fence) && text(fence.machine_id) && text(fence.action) && text(fence.state)) &&
@@ -218,6 +222,16 @@ export interface ControlActions {
   clear: boolean; block: boolean; unblock: boolean; logout: boolean; stopUnits: boolean;
 }
 
+/** Whether this controlled account requires Service admission (`admit`/`unadmit`). */
+export function controlRequiresAdmission(control: Pick<AccountControl, "requires_admission">): boolean {
+  return control.requires_admission ?? true;
+}
+
+/** Whether this controlled account supports history-preserving kill-switch logout. */
+export function controlSupportsLogout(control: Pick<AccountControl, "requires_admission" | "supports_logout">): boolean {
+  return control.supports_logout ?? controlRequiresAdmission(control);
+}
+
 /** Which owner actions the card offers now (the Controller rechecks each). */
 export function controlActions(control: AccountControl): ControlActions {
   const blocked = control.state === "blocked";
@@ -228,7 +242,7 @@ export function controlActions(control: AccountControl): ControlActions {
     clear: control.state !== "ok" && !blocked,
     block: !blocked,
     unblock: blocked,
-    logout: blocked && control.stop_confirmed && !loggedOutThisBlock,
+    logout: controlSupportsLogout(control) && blocked && control.stop_confirmed && !loggedOutThisBlock,
     stopUnits: control.fences.some((fence) => fence.state !== "confirmed"),
   };
 }
@@ -320,6 +334,9 @@ export function controlErrorText(code: string | undefined): string {
     case "permission_denied": return "Only the Service owner can change admission.";
     case "no_uncertain_effect": return "Nothing is waiting for acknowledgement.";
     case "uncertain_effect_changed": return "Another uncertain effect arrived. Review it before acknowledging.";
+    case "no_unconfirmed_fences": return "No unconfirmed stop fences to retry. Use Block to stop active units.";
+    case "action_unsupported": return "This control action is not supported for this provider.";
+    case "account_blocked": return "This account is blocked by its owner.";
     case "outcome_unknown": return "The outcome is not confirmed. Check the account before retrying.";
     default: return `Action refused (${code ?? "unavailable"}).`;
   }

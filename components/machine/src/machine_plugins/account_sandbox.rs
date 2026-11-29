@@ -505,13 +505,18 @@ impl MachinePluginStore {
         account_id: &ProviderAccountId,
         provider_id: &str,
     ) -> Result<()> {
-        if account_id.is_default() || !crate::provider_account::named_only(provider_id) {
+        if account_id.is_default()
+            || !crate::provider_account::supports_account_controls(provider_id)
+        {
             return Ok(());
         }
         validate_plugin_id(provider_id)?;
         let record = match self.read_account_control(account_id, provider_id)? {
             Some(record) => Some(record),
-            None => self.read_legacy_control(account_id)?,
+            None if crate::provider_account::named_only(provider_id) => {
+                self.read_legacy_control(account_id)?
+            }
+            None => None,
         };
         if let Some(record) = record {
             ensure!(
@@ -550,9 +555,10 @@ impl MachinePluginStore {
         );
         validate_plugin_id(&request.provider_id)?;
         ensure!(
-            crate::provider_account::named_only(&request.provider_id),
-            "only named-only Providers use account fences"
+            crate::provider_account::supports_account_controls(&request.provider_id),
+            "only account-controlled Providers use account fences"
         );
+        let has_legacy_sandbox = crate::provider_account::named_only(&request.provider_id);
         let _guard = self.auth_candidates.lock();
         let action_kind = FenceActionKind::from(request.action);
         let desired_fenced = matches!(request.action, AccountFenceAction::Stop);
@@ -563,7 +569,7 @@ impl MachinePluginStore {
             Some(mut record) => {
                 // If an earlier local Stop tightened while legacy metadata was
                 // unreadable, resolve legacy state before admitting (R2-H4/R3-H6).
-                if record.legacy_disposition_unresolved {
+                if has_legacy_sandbox && record.legacy_disposition_unresolved {
                     match self.read_legacy_control(&request.account_id) {
                         Ok(Some(legacy)) => {
                             merge_record_with_legacy(&mut record, legacy);
@@ -587,7 +593,7 @@ impl MachinePluginStore {
                 }
                 record
             }
-            None => match self.read_legacy_control(&request.account_id) {
+            None if has_legacy_sandbox => match self.read_legacy_control(&request.account_id) {
                 Ok(Some(legacy)) => legacy,
                 Ok(None) => AccountControlRecord {
                     schema: 1,
@@ -602,6 +608,10 @@ impl MachinePluginStore {
                     ..AccountControlRecord::default()
                 },
                 Err(error) => return Err(error),
+            },
+            None => AccountControlRecord {
+                schema: 1,
+                ..AccountControlRecord::default()
             },
         };
 

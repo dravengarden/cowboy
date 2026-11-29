@@ -920,7 +920,7 @@ upgrade link are not exposed. See the [design](antigravity-real-accounts-design.
 Owner actions use `control.apply` `accounts.control {account, body:{action,
 expected_revision?, confirm?}}` (`POST /api/provider-accounts/{id}/controls`):
 `block` (kill switch, `confirm: true`), `unblock` and `clear` (both need the
-control `expected_revision`), `stop_units` (retry unconfirmed fences),
+control `expected_revision`), `stop_units` (retry already-queued unconfirmed fences; returns `no_unconfirmed_fences` when none are pending — use `block` to stop active units),
 `logout` (`confirm: true`, only while blocked with a confirmed stop: the
 history-preserving native sign-out; one operation per block, pending while a
 Machine is offline, outcome in `logout.state` and its per-Machine `targets`), and

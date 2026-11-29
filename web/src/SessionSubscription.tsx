@@ -88,7 +88,11 @@ export function subscriptionChoices(data: Accounts | undefined, provider: string
     ...account,
     label: `${account.label}${data && !namedOnly && account.id === defaultId ? " · Default" : ""}`,
     reason: subscriptionUnavailableReason(data, provider, account.id) ??
-      (namedOnly ? pickerUnavailableReason(loadedAccountControl(data, account.id), loginReason(account.id), now) : loginReason(account.id)),
+      (namedOnly
+        ? pickerUnavailableReason(loadedAccountControl(data, account.id), loginReason(account.id), now)
+        : loadedAccountControl(data, account.id)?.state === "blocked"
+          ? pickerUnavailableReason(loadedAccountControl(data, account.id), loginReason(account.id), now)
+          : loginReason(account.id)),
   }));
 }
 
@@ -179,7 +183,9 @@ export function useSessionSubscription(active: boolean, provider: string, prefer
     chosen: Boolean(choice),
     allowed: (subscriptionAllowed(data, provider, value) && !(namedOnly
       ? pickerUnavailableReason(loadedAccountControl(data, value), loginReason(value))
-      : loginReason(value))) || (error && value === "default" && !noDefaultAccount(data, provider)),
+      : loadedAccountControl(data, value)?.state === "blocked"
+        ? pickerUnavailableReason(loadedAccountControl(data, value), loginReason(value))
+        : loginReason(value))) || (error && value === "default" && !noDefaultAccount(data, provider)),
     loginReason,
     quota,
     select: (id: string) => select({ provider, id }),

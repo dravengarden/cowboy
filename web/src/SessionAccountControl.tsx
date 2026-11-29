@@ -3,7 +3,7 @@ import WarningAmberRounded from "@mui/icons-material/WarningAmberRounded";
 import { useEffect, useState } from "react";
 import {
   type AcknowledgementTarget, acknowledgementTarget, acknowledgeUncertainEffect, type AccountControl, accountControl,
-  accountStateBadge, type ParkedReason, sessionParkedReason, signInObservation, type UncertainEffect, uncertainEffectGuidance,
+  accountStateBadge, controlRequiresAdmission, type ParkedReason, sessionParkedReason, signInObservation, type UncertainEffect, uncertainEffectGuidance,
 } from "./accountControls";
 import { glyphSize, desktopSize } from "./surface/desktopSize";
 import { mobileComposerPanelHeaderMinHeight } from "./mobileComposerPrimitives";
@@ -82,10 +82,12 @@ export function SessionAccountState({ session }: { session: SessionMeta }): Reac
   const { control, parked, refresh } = useSessionAccountControl(session);
   const { accounts } = useNativeAccountUsage();
   if (!control) return null;
+  const requiresAdmission = controlRequiresAdmission(control);
+  if (!requiresAdmission && control.state === "ok" && !parked) return null;
   const badge = accountStateBadge(control, signInObservation(accounts.find((item) => item.account_id === control.account_id)));
   return <Stack spacing={0.5} data-session-account-state={control.state}>
     <Typography variant="caption" color={badge.tone === "success" ? "success.main" : badge.tone === "default" ? "text.secondary" : "warning.main"}>
-      {badge.label}{badge.detail ? ` · ${badge.detail}` : ""}{control.admitted ? "" : " · Not admitted"}
+      {badge.label}{badge.detail ? ` · ${badge.detail}` : ""}{requiresAdmission && !control.admitted ? " · Not admitted" : ""}
     </Typography>
     {parked && <Typography variant="caption" color="warning.main" data-session-parked>{parked.text}</Typography>}
     {parked?.uncertain && <Box><UncertainEffectAcknowledge session={session.id} effect={parked.uncertain} onDone={() => void refresh()} /></Box>}

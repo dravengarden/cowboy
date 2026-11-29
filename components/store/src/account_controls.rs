@@ -154,6 +154,26 @@ impl AccountState {
             Self::NeedsAttention => "this Antigravity account needs the owner's attention",
         }
     }
+
+    /// Provider-aware explanation of a parked queue; preserves exact
+    /// Antigravity wording while giving neutral text for other account-controlled
+    /// Providers (such as named Claude Code accounts).
+    #[must_use]
+    pub fn describe_for(self, provider: &str) -> &'static str {
+        if provider == "antigravity" {
+            return self.describe();
+        }
+        match self {
+            Self::Ok => "ready",
+            Self::Blocked => "this account is blocked by its owner",
+            Self::NeedsAttention => "this account needs the owner's attention",
+            Self::Suspended => "this account is suspended",
+            Self::RateLimited => "this account is rate-limited",
+            Self::VerificationRequired => "this account requires verification",
+            Self::LocationUnsupported => "this account is unavailable from this Machine's location",
+            Self::UnknownRefusal => "this account's last refusal could not be classified",
+        }
+    }
 }
 
 /// One account's durable control record.
@@ -433,7 +453,7 @@ pub fn gate(input: &GateInput<'_>) -> Gate {
                     }
                 }
             }
-            state => return Gate::Park(state.describe().into()),
+            state => return Gate::Park(state.describe_for(&control.provider_id).into()),
         }
     }
     Gate::Proceed { clears_rate_limit }

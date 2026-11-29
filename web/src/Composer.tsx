@@ -1417,7 +1417,7 @@ export function ComposerWorkspace({
             currentTurnAvailable={currentTurnAvailable}
             wrapUpAvailable={wrapUpAvailable}
             contextReady={currentContextReady}
-            disallowSteer={provider === "antigravity"}
+            disallowSteer={!supportsCurrentTurn}
             queue={queue}
             drafts={draftList}
             nextAgentContext={nextAgentContext}
@@ -2354,6 +2354,7 @@ export function ComposerWorkspace({
         anchor={deliveryAnchor}
         busy={busy}
         steerReady={currentTurnAvailable} wrapUpReady={wrapUpAvailable} contextReady={currentContextReady}
+        disallowSteer={!supportsCurrentTurn}
         paused={paused}
         queueCount={queue.length}
         onClose={closeDeliveryPicker}

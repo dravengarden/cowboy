@@ -220,11 +220,12 @@ export function SubscriptionManagement({ renderAccounts }: { renderAccounts?: (c
   const named: SubscriptionCards["named"] = snapshot?.registry.accounts.filter((account) => !snapshot.revoked_accounts?.includes(account.id)).map((account) => {
     const entry = providers.find((entry) => entry.provider_id === account.provider_id);
     const control = accountControl(snapshot, account.id);
+    const namedOnly = snapshot.named_only_providers?.includes(account.provider_id) === true;
     const providerLabel = entry?.manifest.display.name ?? account.provider_id;
     return { id: account.id, provider: account.provider_id,
     content: <Paper key={`${owner}:${snapshot.dataset.dataset_id}:${account.id}`} variant="outlined" sx={providerAccountCardSx} data-subscription-account={account.id}>
       <Stack spacing={1}>
-        <ProviderAccountIdentity manifests={entry ? [entry.manifest] : []} title={control ? `${providerLabel} · ${account.label}` : account.label}
+        <ProviderAccountIdentity manifests={entry ? [entry.manifest] : []} title={namedOnly ? `${providerLabel} · ${account.label}` : account.label}
           summary={`${providerLabel}${snapshot.registry.defaults[account.provider_id] === account.id ? " · Default" : ""}${account.revoking ? " · Removal requested" : !account.enabled ? " · Disabled" : ""}`}
           actions={<Button size="small" aria-expanded={editing.includes(account.id)} onClick={() => setEditing((old) => old.includes(account.id) ? old.filter((id) => id !== account.id) : [...old, account.id])}>{editing.includes(account.id) ? "Done" : "Manage"}</Button>}>
           {owner && (snapshot.portable_providers?.includes(account.provider_id)
@@ -245,10 +246,10 @@ export function SubscriptionManagement({ renderAccounts }: { renderAccounts?: (c
           </Stack>
           <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap>
             <Button disabled={disabled || account.revoking} onClick={() => save({ type: "set_enabled", id: account.id, enabled: !account.enabled })}>{account.revoking ? "Revoked access" : account.enabled ? "Disable" : "Enable"}</Button>
-            {!control && snapshot.registry.defaults[account.provider_id] !== account.id &&
+            {!namedOnly && snapshot.registry.defaults[account.provider_id] !== account.id &&
               <Button disabled={disabled || !account.enabled || !providerSubscriptionEnabled(snapshot, account.provider_id)} onClick={() => save({ type: "set_default", provider_id: account.provider_id, id: account.id })}>Use by default</Button>}
             {/* Clears each default naming it (an adopted shared-scope account is the default of every member), so it can be disabled. */}
-            {!control && accountDefaults(snapshot, account).slice(0, 1).map((provider) =>
+            {!namedOnly && accountDefaults(snapshot, account).slice(0, 1).map((provider) =>
               <Button key={provider} disabled={disabled} onClick={() => save({ type: "set_default", provider_id: provider, id: "default" })}>
                 {provider === account.provider_id && accountDefaults(snapshot, account).length === 1 ? "Stop using by default" : `Stop using by default (${provider})`}
               </Button>)}

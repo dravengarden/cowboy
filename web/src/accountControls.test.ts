@@ -315,3 +315,40 @@ test("the account card summarises the collected quota or says why there is none"
   }));
   assertStringIncludes(markup, "Gemini Flash 100% left");
 });
+
+test("Phase 3B: named Claude account controls omit Antigravity notice, admission switch, and persistent-home logout", () => {
+  const claude = control({
+    provider_id: "claude-code",
+    admitted: true,
+    requires_admission: false,
+    supports_logout: false,
+    state: "ok",
+  });
+  assert(validAccountControls({ loaded: true, accounts: [claude] }));
+  assertEquals(controlActions(claude), { clear: false, block: true, unblock: false, logout: false, stopUnits: false });
+  const okMarkup = render(createElement(AccountControlsPanel, {
+    control: claude, observation: undefined, disabled: false, onChange: () => undefined,
+  }));
+  assertStringIncludes(okMarkup, "Block…");
+  assert(!okMarkup.includes("personal Google account"));
+  assert(!okMarkup.includes("Admitted"));
+  assert(!okMarkup.includes("Usage ·"));
+
+  const blockedClaude = control({
+    provider_id: "claude-code",
+    admitted: true,
+    requires_admission: false,
+    supports_logout: false,
+    state: "blocked",
+    stop_confirmed: true,
+    reason: "owner_block",
+  });
+  assertEquals(controlActions(blockedClaude), { clear: false, block: false, unblock: true, logout: false, stopUnits: false });
+  const blockedMarkup = render(createElement(AccountControlsPanel, {
+    control: blockedClaude, observation: undefined, disabled: false, onChange: () => undefined,
+  }));
+  assertStringIncludes(blockedMarkup, "Blocked");
+  assertStringIncludes(blockedMarkup, "Unblock");
+  assert(!blockedMarkup.includes("Sign out…"));
+  assert(!blockedMarkup.includes("personal Google account"));
+});

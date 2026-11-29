@@ -52,7 +52,7 @@ pub fn turn_end_listener(state: &Arc<AppState>) -> crate::remote_runtime::turn_e
             .hub
             .session_info(&end.session_id)
             .map(|info| info.meta)
-            .filter(governed)
+            .filter(|meta| crate::provider_account::named_only(&meta.provider))
         else {
             return;
         };

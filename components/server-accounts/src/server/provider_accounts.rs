@@ -110,17 +110,23 @@ pub async fn named_only_admitted(
     provider: &str,
     account: &crate::provider_account::ProviderAccountId,
 ) -> Result<(), &'static str> {
-    if !crate::provider_account::named_only(provider) {
+    if crate::provider_account::named_only(provider) {
+        if account.is_default() {
+            return Err("named_account_required");
+        }
+        if !controls::admitted(state, account) {
+            return Err("antigravity_account_not_admitted");
+        }
+        if controls::blocked(state, account).await? {
+            return Err("antigravity_account_blocked");
+        }
         return Ok(());
     }
-    if account.is_default() {
-        return Err("named_account_required");
-    }
-    if !controls::admitted(state, account) {
-        return Err("antigravity_account_not_admitted");
-    }
-    if controls::blocked(state, account).await? {
-        return Err("antigravity_account_blocked");
+    if !account.is_default()
+        && crate::provider_account::supports_account_controls(provider)
+        && controls::blocked(state, account).await?
+    {
+        return Err("account_blocked");
     }
     Ok(())
 }
@@ -194,6 +200,7 @@ pub async fn read_value(state: &Arc<AppState>, owner: &str) -> Result<Value, &'s
         // reason, the active turn, Machine fences, uncertain effects and the
         // kill switch's logout. Their Providers have no default account.
         "named_only_providers":crate::provider_account::NAMED_ONLY_PROVIDERS,
+        "account_control_providers":crate::provider_account::ACCOUNT_CONTROL_PROVIDERS,
         // The retired legacy default cards: these Providers have no Service
         // (`default`) account either (`docs/legacy-card-retirement.md`).
         "retired_default_providers":crate::store::provider_accounts::legacy_cards::retired_providers(),

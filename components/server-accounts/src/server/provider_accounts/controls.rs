@@ -310,6 +310,8 @@ pub async fn blocked(state: &AppState, account: &ProviderAccountId) -> Result<bo
 
 fn governed(meta: &SessionMeta) -> bool {
     crate::provider_account::named_only(&meta.provider)
+        || (!meta.provider_account_id.is_default()
+            && crate::provider_account::supports_account_controls(&meta.provider))
 }
 
 pub fn uncertain_key(session: &str) -> String {
@@ -477,8 +479,10 @@ impl Controls {
         }
         let control = self.cache.control(meta.provider_account_id.as_str());
         let group = self.quota_group(&meta.id);
+        let admitted = !crate::provider_account::requires_service_admission(&meta.provider)
+            || self.env.admitted(&meta.provider_account_id);
         policy::gate(&GateInput {
-            admitted: self.env.admitted(&meta.provider_account_id),
+            admitted,
             control: control.as_ref(),
             quota_group: group,
             now_ms: now_ms(),
@@ -528,11 +532,9 @@ impl Controls {
             return Err(wait(SIGNAL_PENDING));
         }
         let control = self.cache.control(meta.provider_account_id.as_str());
-        policy::revival_allowed(
-            self.env.admitted(&meta.provider_account_id),
-            control.as_ref(),
-            now_ms(),
-        )
+        let admitted = !crate::provider_account::requires_service_admission(&meta.provider)
+            || self.env.admitted(&meta.provider_account_id);
+        policy::revival_allowed(admitted, control.as_ref(), now_ms())
         .map_err(|reason| wait(&reason))
     }
 
@@ -686,21 +688,27 @@ impl Controls {
             })
     }
 
-    /// The account controls of the owner's named-only accounts, for the
-    /// provider-accounts read model.
+    /// The account controls of the owner's account-controlled named accounts,
+    /// for the provider-accounts read model.
     pub fn read_value(&self, accounts: &[(ProviderAccountId, String)]) -> Value {
         let sessions = self.env.sessions();
         let accounts = accounts
             .iter()
-            .filter(|(_, provider)| crate::provider_account::named_only(provider))
+            .filter(|(id, provider)| {
+                !id.is_default() && crate::provider_account::supports_account_controls(provider)
+            })
             .map(|(id, provider)| {
                 let account = id.as_str();
                 let control = self.cache.control(account);
+                let requires_admission =
+                    crate::provider_account::requires_service_admission(provider);
                 let uncertain: Vec<Value> = Vec::new();
                 json!({
                     "account_id": account,
                     "provider_id": provider,
-                    "admitted": self.env.admitted(id),
+                    "admitted": !requires_admission || self.env.admitted(id),
+                    "requires_admission": requires_admission,
+                    "supports_logout": requires_admission,
                     "state": control.as_ref().map_or("ok", |c| c.state.as_str()),
                     "reason": control.as_ref().map(|c| c.reason.clone()),
                     "until_ms": control.as_ref().and_then(|c| c.until_ms),

@@ -882,3 +882,67 @@ async fn confirmed_stop_fence_replays_once_per_machine_reconnect() {
     settle(&controls).await;
     assert_eq!(fake.fences.lock().len(), 2);
 }
+
+#[tokio::test]
+async fn phase3b_named_claude_account_supports_kill_switch_without_service_admission() {
+    let (fake, controls, _root) = fixture().await;
+    fake.connected.lock().insert("ovh".into());
+    let claude_account: ProviderAccountId = "33333333-3333-4333-8333-333333333333".parse().unwrap();
+    let mut claude_named = crate::store::fixtures::session("s-claude-named");
+    claude_named.provider = "claude-code".into();
+    claude_named.provider_account_id = claude_account.clone();
+    claude_named.machine_id = "ovh".into();
+    claude_named.owner_user_id = Some("owner".into());
+    let mut claude_default = crate::store::fixtures::session("s-claude-default");
+    claude_default.provider = "claude-code".into();
+    claude_default.machine_id = "ovh".into();
+    claude_default.owner_user_id = Some("owner".into());
+    fake.sessions.lock().insert("s-claude-named".into(), (claude_named.clone(), false));
+    fake.sessions.lock().insert("s-claude-default".into(), (claude_default.clone(), false));
+
+    // Named Claude appears in read_value with requires_admission=false, supports_logout=false, admitted=true
+    // even though it is NOT in accounts.antigravity_admitted.
+    controls.refresh().await.unwrap();
+    let read = controls.read_value(&[
+        (claude_account.clone(), "claude-code".into()),
+        (ProviderAccountId::default(), "claude-code".into()),
+    ]);
+    let accounts = read["accounts"].as_array().unwrap();
+    assert_eq!(accounts.len(), 1);
+    assert_eq!(accounts[0]["account_id"], claude_account.as_str());
+    assert_eq!(accounts[0]["admitted"], true);
+    assert_eq!(accounts[0]["requires_admission"], false);
+    assert_eq!(accounts[0]["supports_logout"], false);
+
+    // Unblocked named Claude and default Claude both pass dispatch & revival gates.
+    controls.before_dispatch("s-claude-named").await.unwrap();
+    controls.revival_gate(&claude_named).unwrap();
+    controls.before_dispatch("s-claude-default").await.unwrap();
+    controls.revival_gate(&claude_default).unwrap();
+
+    // Blocking the named Claude account parks its dispatch & revival with neutral copy and fences its Machine.
+    let current = initial(claude_account.as_str(), "owner", "claude-code");
+    controls
+        .enter(
+            &current,
+            AccountState::Blocked,
+            "owner_block",
+            None,
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+    let err = controls.before_dispatch("s-claude-named").await.unwrap_err();
+    assert!(
+        err.contains("this account is blocked by its owner") && !err.contains("Antigravity"),
+        "unexpected blocked wait: {err}"
+    );
+    assert!(controls.revival_gate(&claude_named).is_err());
+    // Default Claude session remains completely unaffected.
+    controls.before_dispatch("s-claude-default").await.unwrap();
+    controls.revival_gate(&claude_default).unwrap();
+
+    settle(&controls).await;
+    assert!(controls.stop_confirmed(claude_account.as_str()));
+}

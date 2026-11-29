@@ -75,8 +75,11 @@ pub async fn apply(
     let card = registry
         .accounts
         .iter()
-        .find(|card| card.id == id && crate::provider_account::named_only(&card.provider_id))
+        .find(|card| {
+            card.id == id && crate::provider_account::supports_account_controls(&card.provider_id)
+        })
         .ok_or("account_unavailable")?;
+    let requires_admission = crate::provider_account::requires_service_admission(&card.provider_id);
     controls.refresh().await.map_err(|_| "unavailable")?;
     let control = controls
         .cache
@@ -84,6 +87,9 @@ pub async fn apply(
         .unwrap_or_else(|| initial(account, user, &card.provider_id));
     match request.action {
         Action::Admit | Action::Unadmit => {
+            if !requires_admission {
+                return Err("action_unsupported");
+            }
             if !service_owner {
                 return Err("permission_denied");
             }
@@ -93,8 +99,24 @@ pub async fn apply(
             let _write = controls.cache.writes.lock().await;
             set_admitted(state, &id, request.action == Action::Admit).await?;
         }
-        Action::StopUnits => controls.run_fences(),
+        Action::StopUnits => {
+            // `stop_units` strictly retries already-queued unconfirmed Machine
+            // fences (e.g. after `block` or suspension); use `block` to stop
+            // running units on an active account.
+            let has_unconfirmed = controls
+                .cache
+                .account_fences(account)
+                .iter()
+                .any(|fence| fence.state != FenceState::Confirmed);
+            if !has_unconfirmed {
+                return Err("no_unconfirmed_fences");
+            }
+            controls.run_fences();
+        }
         Action::Logout => {
+            if !requires_admission {
+                return Err("action_unsupported");
+            }
             controls
                 .request_logout(&control, user, request.confirm)
                 .await?;

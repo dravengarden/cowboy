@@ -1131,3 +1131,50 @@ async fn release_systemd_launch_token_refuses_fenced_named_account() {
         .to_string();
     assert!(err.contains("fenced"), "{err}");
 }
+
+#[test]
+fn phase3b_named_claude_account_fences_enforce_stop_and_admit_without_legacy_sandbox() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = MachinePluginStore::new_for_account_fence_test(dir.path());
+    let account: ProviderAccountId = "22222222-2222-4222-8222-222222222222".parse().unwrap();
+    let scoped = store.for_account(&account).unwrap();
+
+    // Named Claude account starts unfenced and ignores legacy Antigravity metadata.
+    scoped.ensure_account_not_fenced("claude-code").unwrap();
+    let stop = store
+        .account_sandbox_fence(&AccountFenceRequest {
+            operation_id: "op-claude-stop-1".into(),
+            provider_id: "claude-code".into(),
+            account_id: account.clone(),
+            action: AccountFenceAction::Stop,
+            revision: Some(1),
+        })
+        .unwrap();
+    assert_eq!(stop.fence_epoch, Some(1));
+    assert!(scoped.ensure_account_not_fenced("claude-code").is_err());
+
+    let admit = store
+        .account_sandbox_fence(&AccountFenceRequest {
+            operation_id: "op-claude-admit-2".into(),
+            provider_id: "claude-code".into(),
+            account_id: account.clone(),
+            action: AccountFenceAction::Admit,
+            revision: Some(2),
+        })
+        .unwrap();
+    assert_eq!(admit.fence_epoch, Some(2));
+    scoped.ensure_account_not_fenced("claude-code").unwrap();
+
+    // Default account and non-account-controlled providers remain refused.
+    assert!(
+        store
+            .account_sandbox_fence(&AccountFenceRequest {
+                operation_id: "op-codex-stop".into(),
+                provider_id: "codex".into(),
+                account_id: account,
+                action: AccountFenceAction::Stop,
+                revision: Some(1),
+            })
+            .is_err()
+    );
+}

@@ -371,6 +371,27 @@ pub fn native_only(provider: &str) -> bool {
     NATIVE_ONLY_PROVIDERS.contains(&provider)
 }
 
+/// Providers whose named accounts support durable account controls
+/// (`accounts.control`: `block`, `unblock`, `clear`, `stop_units`, and
+/// per-account Machine fences). Decoupled from credential custody
+/// (`named_only` / `native_only`): `claude-code` keeps its default account
+/// and per-generation native home while opting named accounts into kill-switch
+/// and fence controls.
+pub const ACCOUNT_CONTROL_PROVIDERS: &[&str] = &["antigravity", "claude-code"];
+
+#[must_use]
+pub fn supports_account_controls(provider: &str) -> bool {
+    ACCOUNT_CONTROL_PROVIDERS.contains(&provider)
+}
+
+/// Whether a Provider requires explicit Service admission
+/// (`accounts.antigravity_admitted`) and supports `admit`/`unadmit` and
+/// history-preserving kill-switch `logout`.
+#[must_use]
+pub fn requires_service_admission(provider: &str) -> bool {
+    named_only(provider)
+}
+
 /// A named account of a native-only Provider never holds portable
 /// credentials. The default account retains its existing boundary, except for
 /// a named-only Provider, which never holds portable credentials at all.
@@ -522,6 +543,11 @@ mod tests {
                 .contains(&cowboy_provider_sdk::RuntimeCapability::ProviderNativeCustodyV1)
         );
         assert_eq!(NAMED_ONLY_PROVIDERS, ["antigravity"]);
+        assert!(supports_account_controls("antigravity"));
+        assert!(supports_account_controls("claude-code"));
+        assert!(!supports_account_controls("codex"));
+        assert!(requires_service_admission("antigravity"));
+        assert!(!requires_service_admission("claude-code"));
     }
 
     #[test]
