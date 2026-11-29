@@ -758,9 +758,13 @@ impl MachinePluginStore {
         Ok(home)
     }
 
-    /// Best-effort cleanup of one deleted Antigravity conversation's local
-    /// artifacts (`conversations/<uuid>.db*`, `brain/<uuid>`,
-    /// `annotations/<uuid>.pbtxt`) in this account's persistent `native/home`.
+    /// Best-effort cleanup of one Antigravity conversation's local artifacts
+    /// (`conversations/<uuid>.db*`, `brain/<uuid>`, `annotations/<uuid>.pbtxt`)
+    /// in this account's persistent `native/home`.
+    ///
+    /// Callers MUST only invoke this after confirming every live writer for
+    /// `native_session_id` has exited and the Controller has verified zero
+    /// remaining active, hibernated, or trashed session references.
     pub fn cleanup_antigravity_conversation(&self, native_session_id: &str) {
         if self.account_id.is_default() || uuid::Uuid::parse_str(native_session_id).is_err() {
             return;

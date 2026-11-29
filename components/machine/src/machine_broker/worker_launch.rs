@@ -356,30 +356,6 @@ pub(super) fn validate_launch_placement(
     Ok(())
 }
 
-/// Best-effort cleanup of a deleted Antigravity session's local conversation
-/// artifacts when no other live session on the same account references it.
-pub(super) fn cleanup_deleted_antigravity_session(broker: &Broker, deleted: &StartSession) {
-    if deleted.provider != "antigravity" || deleted.provider_account_id.is_default() {
-        return;
-    }
-    let Some(native_id) = deleted.agent_session_id.as_deref() else {
-        return;
-    };
-    let referenced_elsewhere = broker.sessions.lock().values().any(|other| {
-        other.provider == "antigravity"
-            && other.provider_account_id == deleted.provider_account_id
-            && other.agent_session_id.as_deref() == Some(native_id)
-    });
-    if !referenced_elsewhere
-        && let Ok(scoped) = broker
-            .args
-            .provider_store
-            .for_account(&deleted.provider_account_id)
-    {
-        scoped.cleanup_antigravity_conversation(native_id);
-    }
-}
-
 /// The `systemd-run` property enforcing a signed Provider network policy on
 /// the whole worker unit, including the native agent and its MCP children.
 pub(super) fn network_property(policy: cowboy_provider_sdk::RuntimeNetworkPolicy) -> &'static str {

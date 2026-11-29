@@ -4681,9 +4681,8 @@ async fn handle_core_command(broker: &Arc<Broker>, command: CoreCommand) {
                 broker.startup_failures.lock().remove(&session_id);
                 broker.unpin_fallback(&session_id);
             }
-            if let Some(session) = cleanup_session {
-                worker_launch::cleanup_deleted_antigravity_session(broker, &session);
-            }
+            // Preserve Antigravity shared-home conversation files until
+            // confirmed writer exit and Controller-authoritative refcount GC.
             if let Some(cwd) = cleanup_cwd {
                 match crate::session_workspace::capture_cleanup_workspace(
                     broker.args.worktree_root.for_session(&session_id),
@@ -10810,5 +10809,128 @@ mod tests {
 
         task.abort();
         let _ = tokio::fs::remove_file(socket).await;
+    }
+
+    #[tokio::test]
+    async fn delete_session_preserves_antigravity_conversation_artifacts_before_confirmed_exit() {
+        let root = tempfile::tempdir().unwrap();
+        let provider_store = Arc::new(
+            crate::machine_plugins::MachinePluginStore::new(
+                &root.path().join("providers"),
+                crate::machine_protocol::Platform::Linux,
+                "x86_64".to_owned(),
+            )
+            .unwrap(),
+        );
+        let account_id =
+            crate::provider_account::ProviderAccountId::try_from(uuid::Uuid::new_v4().to_string())
+                .unwrap();
+        let native_id = "11111111-2222-3333-4444-555555555555";
+        let scoped = provider_store.for_account(&account_id).unwrap();
+        let agy_root = scoped
+            .auth_watch_root()
+            .join("antigravity")
+            .join("native")
+            .join("home")
+            .join(".gemini")
+            .join("antigravity-cli");
+        let conv_dir = agy_root.join("conversations");
+        let ann_dir = agy_root.join("annotations");
+        let brain_dir = agy_root.join("brain").join(native_id);
+        std::fs::create_dir_all(&conv_dir).unwrap();
+        std::fs::create_dir_all(&ann_dir).unwrap();
+        std::fs::create_dir_all(&brain_dir).unwrap();
+        let db = conv_dir.join(format!("{native_id}.db"));
+        let wal = conv_dir.join(format!("{native_id}.db-wal"));
+        let shm = conv_dir.join(format!("{native_id}.db-shm"));
+        let ann = ann_dir.join(format!("{native_id}.pbtxt"));
+        let note = brain_dir.join("note.md");
+        for path in [&db, &wal, &shm, &ann, &note] {
+            std::fs::write(path, b"live-state").unwrap();
+        }
+
+        let broker = Arc::new(Broker::new(MachineBrokerArgs {
+            socket: PathBuf::from("/tmp/unused.sock"),
+            worker_command: PathBuf::from("/bin/false"),
+            desired_generation: String::new(),
+            spawn_mode: SpawnMode::Direct,
+            worker_environment: BTreeMap::new(),
+            provider_store,
+            worktree_root: root.path().join("worktrees").into(),
+            worker_ready_timeout: Duration::from_millis(10),
+            call_context_root: None,
+            memory_relay: None,
+        }));
+        let (controller_tx, _controller_rx) = mpsc::unbounded_channel();
+        broker.install_controller(controller_tx);
+        let (worker_tx, mut worker_rx) = mpsc::unbounded_channel();
+        broker
+            .register_worker(WorkerRegistration {
+                session_id: "sess-agy-1".to_owned(),
+                epoch: "epoch-1".to_owned(),
+                generation: "gen-1".to_owned(),
+                executable: Some("/bin/false".to_owned()),
+                fallback_for: None,
+                connection_id: 1,
+                tx: worker_tx,
+            })
+            .expect("register worker");
+        let launch = StartSession {
+            session_id: "sess-agy-1".to_owned(),
+            provider: "antigravity".to_owned(),
+            provider_version: String::new(),
+            provider_generation_digest: String::new(),
+            provider_account_id: account_id,
+            provider_auth_generation: None,
+            provider_behavior: None,
+            cwd: "/work".to_owned(),
+            agent_session_id: Some(native_id.to_owned()),
+            system: false,
+            context_window: None,
+            auto_compact_token_limit: None,
+            cache_protection: None,
+            generation: "gen-1".to_owned(),
+            fallback_for: None,
+            adopt_only: false,
+            execution_binding: None,
+            extensions: None,
+            mcp_plan: None,
+            native_fork: None,
+        };
+        broker
+            .sessions
+            .lock()
+            .insert("sess-agy-1".to_owned(), launch);
+
+        handle_core_command(
+            &broker,
+            CoreCommand::StopSession {
+                session_id: "sess-agy-1".into(),
+                command_id: "delete-1".into(),
+            },
+        )
+        .await;
+
+        let stop_frame = worker_rx.try_recv().expect("worker Stop routed");
+        assert!(matches!(
+            stop_frame,
+            Frame::WorkerCommand {
+                session_id,
+                command: WorkerCommand::Stop { command_id },
+            } if session_id == "sess-agy-1" && command_id == "delete-1"
+        ));
+        for path in [&db, &wal, &shm, &ann, &note] {
+            assert!(
+                path.exists(),
+                "Antigravity artifact {} must not be unlinked before confirmed writer exit and Controller refcount",
+                path.display()
+            );
+        }
+        // Confirm the fixture files live at the exact location the low-level
+        // helper targets so the assertion above is non-vacuous.
+        scoped.cleanup_antigravity_conversation(native_id);
+        for path in [&db, &wal, &shm, &ann, &note] {
+            assert!(!path.exists(), "helper targets {}", path.display());
+        }
     }
 }
