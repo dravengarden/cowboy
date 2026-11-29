@@ -49,6 +49,15 @@ export function messageBubbleLayoutSx(role: "user" | "assistant"): {
   };
 }
 
+/** Bottom fill color of a user bubble, used by CollapsibleUserBody's gradient
+ *  fade so dark-mode clamped prompts fade into the velvet surface cleanly. */
+export function userBubbleFadeColor(theme: Theme): string {
+  if (theme.palette.mode === "dark") {
+    return `color-mix(in srgb, ${theme.palette.background.default} 84%, ${theme.palette.primary.main})`;
+  }
+  return theme.palette.primary.main;
+}
+
 /** Tactile elevated glass-paper surfaces matching ToolCard, TaskRow, and
  *  ThoughtCard so the entire transcript reads as one cohesive material family. */
 export function messageBubbleSurfaceSx(
@@ -68,7 +77,7 @@ export function messageBubbleSurfaceSx(
       const canvas = theme.palette.background.default;
       const primary = theme.palette.primary.main;
       const top = `color-mix(in srgb, ${canvas} 78%, ${primary})`;
-      const bottom = `color-mix(in srgb, ${canvas} 84%, ${primary})`;
+      const bottom = userBubbleFadeColor(theme);
       return {
         border: "1px solid",
         borderColor: failed ? "error.main" : alpha(primary, 0.28),

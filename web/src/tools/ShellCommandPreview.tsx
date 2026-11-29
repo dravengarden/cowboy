@@ -57,7 +57,7 @@ function containerStyleFor(maxLines: number, fontSize?: string): CSSProperties {
 
 /** Split a path after `/` with `<wbr />` so long paths wrap at directory
  *  boundaries without injecting zero-width characters into textContent/copy. */
-function renderBreakablePath(text: string): React.ReactNode {
+export function renderBreakablePath(text: string): React.ReactNode {
   if (!text.includes("/")) return text;
   const parts = text.split(/(?<=\/)(?=[^/\s])/u);
   if (parts.length <= 1) return text;
