@@ -4416,7 +4416,10 @@ async fn handle_core_command(broker: &Arc<Broker>, command: CoreCommand) {
                                 && old.provider_auth_generation
                                     == session.provider_auth_generation))
                 });
-            if !valid || !compatible {
+            if broker.permanently_deleted(&session.session_id) {
+                let reason = "session was deleted; recovery was not admitted".into();
+                broker.command_rejected(&session.session_id, command_id, reason);
+            } else if !valid || !compatible {
                 broker.command_rejected(
                     &session.session_id,
                     command_id,

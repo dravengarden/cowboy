@@ -473,25 +473,29 @@ fn confirm_without_daemon(
 
 /// The units matching `pattern` that systemd has not settled: each must be
 /// `inactive` or `failed` with no queued job and no process left anywhere in
-/// its cgroup subtree. The listing is bracketed by the daemon's fence, its
-/// socket stopped and the same daemon invocation settled before and after,
-/// so no launcher can submit a unit the listing missed.
+/// its cgroup subtree. Each of two listings follows a daemon fence (its
+/// socket stopped and the daemon settled, the same invocation both times): a
+/// unit a restarted daemon submitted after the first listing and that still
+/// runs is in the second, and one submitted after the second postdates this
+/// proof, as it would postdate the daemon's own confirmation.
 fn systemd_live_units(pattern: &str) -> Result<Vec<String>> {
-    let Some(fence) = daemon_fence()? else {
-        return Ok(vec![DAEMON_UNIT.to_owned()]);
-    };
-    let listing = systemctl(
-        &["list-units", "--all", "--plain", "--full", "--no-legend"],
-        pattern,
-    )?;
     let mut live = Vec::new();
-    for unit in unit_names(&listing)? {
-        if !unit_settled(&show_unit(&unit)?, cgroup_populated)? {
-            live.push(unit);
+    let mut fenced = None;
+    for _ in 0..2 {
+        let fence = daemon_fence()?;
+        if fence.is_none() || fenced.is_some() && fenced != fence {
+            return Ok(vec![DAEMON_UNIT.to_owned()]);
         }
-    }
-    if daemon_fence()?.as_ref() != Some(&fence) {
-        live.push(DAEMON_UNIT.to_owned());
+        fenced = fence;
+        let listing = systemctl(
+            &["list-units", "--all", "--plain", "--full", "--no-legend"],
+            pattern,
+        )?;
+        for unit in unit_names(&listing)? {
+            if !unit_settled(&show_unit(&unit)?, cgroup_populated)? && !live.contains(&unit) {
+                live.push(unit);
+            }
+        }
     }
     Ok(live)
 }
