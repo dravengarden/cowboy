@@ -46392,7 +46392,7 @@
                 "version": "1.3.46"
               }
             ],
-            "source_digest": "sha256:689d8db49e97cb0d63e31aa3701c9e888aa148423824607dde4b6b62b2305278"
+            "source_digest": "sha256:a1776796fb75240eb6f0eef363f24b747a339eb1a6ce490475ae8ef60bb88c32"
           },
           "claude-code": {
             "component_release": "3.170.0",
