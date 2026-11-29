@@ -531,7 +531,7 @@ pub fn is_transient_store_error(error: &anyhow::Error) -> bool {
 /// `sqlx` errors (`RowNotFound`, decode/type errors, terminal constraint
 /// violations) return `false`; all other `sqlx` errors (including unclassified
 /// global DB faults such as `57P04`, `XX000`, `SQLITE_CORRUPT`, or trigger
-/// aborts) fail closed by retrying without ACKing runtime events.
+/// aborts) fail closed by retrying without acknowledging runtime events.
 #[must_use]
 pub fn is_retryable_native_store_error(error: &anyhow::Error) -> bool {
     if is_terminal_store_write_error(error) || is_foreign_key_violation_error(error) {
