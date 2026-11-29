@@ -82,6 +82,7 @@ const TABLES: &[&str] = &[
     "turn_cache_backfill_state",
     "transcript_anchors",
     "subagent_events",
+    "native_conversation_purges",
     "session_widgets",
     "session_widget_interactions",
     "notification_intents",

@@ -10928,7 +10928,7 @@ mod tests {
         }
         // Confirm the fixture files live at the exact location the low-level
         // helper targets so the assertion above is non-vacuous.
-        scoped.cleanup_antigravity_conversation(native_id);
+        scoped.purge_antigravity_conversation_confined(native_id).unwrap();
         for path in [&db, &wal, &shm, &ann, &note] {
             assert!(!path.exists(), "helper targets {}", path.display());
         }

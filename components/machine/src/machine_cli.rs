@@ -2558,6 +2558,7 @@ fn handle_machine_command(
         | MachineCommand::QueryWorkerExit { .. }
         | MachineCommand::AccountSandboxFence { .. }
         | MachineCommand::AccountSandboxRemove { .. }
+        | MachineCommand::PurgeNativeConversation { .. }
         | MachineCommand::AdapterRequest { .. }
         | MachineCommand::InvokePluginHost { .. }
         | MachineCommand::Reconcile { .. }) => {

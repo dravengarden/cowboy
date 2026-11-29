@@ -672,6 +672,10 @@ pub(in crate::store) async fn purge_deleted_sqlite(
     for session_id in &purging {
         crate::store::turn_cache_facts::project_missing_for_session_sqlite(&mut tx, session_id)
             .await?;
+        crate::store::native_conversation_purges::enqueue_for_deleted_session_sqlite(
+            &mut tx, session_id, now_ms,
+        )
+        .await?;
     }
 
     let purged_count = if purging.is_empty() {

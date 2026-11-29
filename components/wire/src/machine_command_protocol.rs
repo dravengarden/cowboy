@@ -18,6 +18,7 @@ impl MachineCommand {
             | Self::RenewPortableCredential { .. }
             | Self::AccountSandboxFence { .. }
             | Self::AccountSandboxRemove { .. }
+            | Self::PurgeNativeConversation { .. }
             | Self::BeginNativeLogin { .. }
             | Self::QueryNativeProfile { .. }
             | Self::NativeLogout { .. }
@@ -189,6 +190,7 @@ impl MachineCommand {
             Self::AccountSandboxFence { .. } | Self::AccountSandboxRemove { .. } => {
                 ACCOUNT_FENCE_PROTOCOL_VERSION
             }
+            Self::PurgeNativeConversation { .. } => NATIVE_CONVERSATION_PURGE_PROTOCOL_VERSION,
             // Native login lifecycle (the caller routes nothing else here).
             _ => PROVIDER_ACCOUNT_PROTOCOL_VERSION,
         }

@@ -5297,6 +5297,10 @@ impl SqliteStorage {
         let now = now_ms();
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         super::session_lineage::seal_lineage_on_delete_sqlite(&mut tx, session_id, now).await?;
+        super::native_conversation_purges::enqueue_for_deleted_session_sqlite(
+            &mut tx, session_id, now,
+        )
+        .await?;
         sqlx::query(
             "UPDATE sessions SET deleted_at_ms = ?2 WHERE id = ?1 AND deleted_at_ms IS NULL",
         )

@@ -67,6 +67,7 @@ pub use session_metadata::{
     is_terminal_store_write_error, is_transient_store_error,
 };
 pub mod session_widgets;
+pub mod native_conversation_purges;
 pub mod subagent_events;
 mod workspace_documents;
 pub use core_security::HandoffPoint;
@@ -6311,8 +6312,11 @@ impl PostgresStorage {
     /// # Errors
     /// If the UPDATE fails.
     pub async fn delete_session(&self, session_id: &str) -> Result<()> {
+        let now_ms = Utc::now().timestamp_millis();
         let mut tx = self.pool.begin().await?;
         session_lineage::seal_lineage_on_delete_pg(&mut tx, session_id).await?;
+        native_conversation_purges::enqueue_for_deleted_session_pg(&mut tx, session_id, now_ms)
+            .await?;
         sqlx::query("UPDATE sessions SET deleted_at = now() WHERE id = $1 AND deleted_at IS NULL")
             .bind(session_id)
             .execute(&mut *tx)

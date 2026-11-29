@@ -16,6 +16,7 @@ pub enum ReplyKind {
     WorkerExit,
     AccountFence,
     AccountRemove,
+    NativeConversationPurge,
     NativeProfile,
     Execution,
     Adapter,
@@ -44,6 +45,9 @@ pub enum Reply {
     AccountFence(Result<crate::provider_account::AccountFenceObservation, String>),
     /// The daemon's removal receipt, or the Machine's refusal detail.
     AccountRemove(Result<crate::provider_account::AccountRemoveObservation, String>),
+    NativeConversationPurge(
+        Result<crate::provider_account::NativeConversationPurgeObservation, String>,
+    ),
     NativeProfile(Option<Box<crate::provider_account::NativeProfileReceipt>>),
     Execution(Box<crate::machine_protocol::execution::Response>),
     InstallationTarget(Box<crate::machine_protocol::plugin_install::InstallTargetObservation>),
@@ -81,6 +85,7 @@ impl Reply {
             Self::WorkerExit(_) => ReplyKind::WorkerExit,
             Self::AccountFence(_) => ReplyKind::AccountFence,
             Self::AccountRemove(_) => ReplyKind::AccountRemove,
+            Self::NativeConversationPurge(_) => ReplyKind::NativeConversationPurge,
             Self::NativeBinding(_) => ReplyKind::NativeBinding,
             Self::Execution(_) => ReplyKind::Execution,
             Self::InstallationTarget(_) => ReplyKind::InstallationTarget,
@@ -130,6 +135,16 @@ impl Reply {
             } => (
                 request_id,
                 Self::AccountRemove(observation.ok_or_else(|| detail.unwrap_or_default())),
+            ),
+            MachineEvent::NativeConversationPurged {
+                request_id,
+                observation,
+                detail,
+            } => (
+                request_id,
+                Self::NativeConversationPurge(
+                    observation.ok_or_else(|| detail.unwrap_or_default()),
+                ),
             ),
             MachineEvent::LoginStopObserved {
                 request_id,

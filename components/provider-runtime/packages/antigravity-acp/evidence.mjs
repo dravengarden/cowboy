@@ -223,6 +223,21 @@ export function parseRecords(text, sessionId, nonce) {
   return records;
 }
 
+// Structured Google ErrorInfo.reason codes that explicitly signal account suspension.
+const SUSPENSION_REASONS = new Set([
+  "ACCOUNT_SUSPENDED",
+  "USER_SUSPENDED",
+  "TOS_VIOLATION",
+  "TERMS_OF_SERVICE_VIOLATION",
+  "ACCOUNT_DISABLED",
+]);
+// High-confidence ToS suspension phrases ONLY evaluated inside structured
+// `http_helpers.go` JSON `error.message` payloads on HTTP 403 / PERMISSION_DENIED
+// (see docs/requirements.md: "disabled in this account for violation of Terms of Service").
+// Never applied to model output, agent text, or freeform log lines.
+const SUSPENSION_MESSAGE =
+  /\b(?:disabled in this account for violation of terms of service|account has been suspended|suspended for (?:a )?violation of (?:our )?terms of service)\b/i;
+
 function structuredError(block) {
   try {
     const error = JSON.parse(block)?.error;
@@ -236,11 +251,13 @@ function structuredError(block) {
         reasons.push(detail.reason);
       }
     }
-    return {
-      status: typeof error?.status === "string" ? error.status : undefined,
-      code: Number.isInteger(error?.code) ? error.code : undefined,
-      reasons,
-    };
+    const status = typeof error?.status === "string" ? error.status : undefined;
+    const code = Number.isInteger(error?.code) ? error.code : undefined;
+    const suspendedMessage =
+      (code === 403 || status === "PERMISSION_DENIED") &&
+      typeof error?.message === "string" &&
+      SUSPENSION_MESSAGE.test(error.message);
+    return suspendedMessage ? { status, code, reasons, suspendedMessage: true } : { status, code, reasons };
   } catch {
     return { status: undefined, code: undefined, reasons: [] };
   }
@@ -250,7 +267,10 @@ function structuredError(block) {
  * The explicit Google refusal class a backend failure record proves, or `null`
  * when the failure is not a known account-level Google refusal.
  */
-export function refusalClass({ status, code, reasons = [] }) {
+export function refusalClass({ status, code, reasons = [], suspendedMessage = false }) {
+  if (suspendedMessage || reasons.some((reason) => SUSPENSION_REASONS.has(reason))) {
+    return "suspended";
+  }
   if (reasons.includes("VALIDATION_REQUIRED")) return "verification_required";
   if (reasons.includes("UNSUPPORTED_LOCATION")) return "location_unsupported";
   if (status === "RESOURCE_EXHAUSTED" || code === 429) return "rate_limited";
@@ -284,9 +304,13 @@ export function classify(records, { prior = [] } = {}) {
         (failure) =>
           failure.status === record.status &&
           failure.code === record.code &&
-          failure.reasons.length,
+          (failure.reasons.length || failure.suspendedMessage),
       );
-      const enriched = { ...record, reasons: source ? source.reasons : [] };
+      const enriched = {
+        ...record,
+        reasons: source ? source.reasons : [],
+        ...(source?.suspendedMessage ? { suspendedMessage: true } : {}),
+      };
       const klass = refusalClass(enriched);
       if (klass) {
         refusals.push(enriched);

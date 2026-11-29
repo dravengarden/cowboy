@@ -255,6 +255,7 @@ pub fn delete_now(state: &Arc<AppState>, session_id: &str) -> Result<(), String>
         state.supervisor.delete_session(session_id);
         state.hub.delete_session(session_id);
         managed_calls::parent_deleted(state, session_id);
+        super::native_conversation_gc::nudge();
         Ok(())
     }
 }

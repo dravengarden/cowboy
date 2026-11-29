@@ -431,6 +431,7 @@ async fn serve_axum(
             adopt_shared_provider_authentication(&adoption_state).await;
         }),
         tokio::spawn(session_trash::run_retention(Arc::clone(&state))),
+        tokio::spawn(native_conversation_gc::run(Arc::clone(&state))),
         tokio::spawn(provider_accounts::run_recovery(Arc::clone(&state.accounts))),
         tokio::spawn(run_usage_broadcast(Arc::clone(&state))),
         tokio::spawn(superagent::run(Arc::clone(&state))),

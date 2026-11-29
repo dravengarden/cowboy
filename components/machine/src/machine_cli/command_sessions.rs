@@ -3,6 +3,7 @@
 use super::*;
 
 mod account_remove;
+mod native_purge;
 
 pub(super) fn handle(
     command: MachineCommand,
@@ -157,6 +158,9 @@ pub(super) fn handle(
                 request_id,
                 remove,
             );
+        }
+        MachineCommand::PurgeNativeConversation { request_id, purge } => {
+            native_purge::spawn(providers, durable_state, events, request_id, purge);
         }
         MachineCommand::AdapterRequest {
             request_id,

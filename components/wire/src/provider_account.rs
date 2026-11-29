@@ -273,6 +273,41 @@ pub struct AccountRemoveObservation {
     pub user_removed: bool,
 }
 
+/// Controller-authoritative request to purge one native conversation's local
+/// artifacts (e.g. Antigravity SQLite DB/WAL/SHM, brain directory, annotations)
+/// after verifying zero remaining session/subagent/fork references.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativeConversationPurgeRequest {
+    pub operation_id: String,
+    pub provider_id: String,
+    pub account_id: ProviderAccountId,
+    pub source_session_id: String,
+    pub native_conversation_id: String,
+}
+
+/// Closed Machine outcome for [`NativeConversationPurgeRequest`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NativeConversationPurgeOutcome {
+    /// Confirmed absent on disk (removed or already missing).
+    Purged,
+    /// A live writer or unconfirmed worker exit still exists; retry later.
+    Busy,
+    /// Invalid scope/ID, unsupported provider, or path-safety violation.
+    Refused,
+}
+
+/// Typed Machine receipt answering [`NativeConversationPurgeRequest`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativeConversationPurgeObservation {
+    pub request: NativeConversationPurgeRequest,
+    pub outcome: NativeConversationPurgeOutcome,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
 /// Prepare one private directory without following a symlink for either the
 /// directory or its immediate parent. Call in parent-first order for a scope.
 /// Permissions are applied to the opened directory, never to a link target.

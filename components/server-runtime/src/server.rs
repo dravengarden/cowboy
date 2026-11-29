@@ -23,6 +23,7 @@ pub mod state;
 pub use state::AppState;
 pub mod memory_reclaim;
 pub mod memory_relay;
+pub mod native_conversation_gc;
 pub use cowboy_server_auth::server::secure_transport;
 pub mod send_delivery;
 pub mod session_configuration;
@@ -407,6 +408,16 @@ pub async fn run_purge_sweeper(store: Store) {
             Ok(0) => {}
             Ok(n) => tracing::info!(purged = n, "swept expired turn cache facts"),
             Err(e) => tracing::warn!(error = %e, "turn cache facts purge failed"),
+        }
+        match store
+            .prune_settled_native_conversation_purges(
+                crate::store::native_conversation_purges::SETTLED_RETENTION_DAYS,
+            )
+            .await
+        {
+            Ok(0) => {}
+            Ok(n) => tracing::info!(purged = n, "swept settled native conversation purge outbox"),
+            Err(e) => tracing::warn!(error = %e, "native conversation purge outbox prune failed"),
         }
     }
 }

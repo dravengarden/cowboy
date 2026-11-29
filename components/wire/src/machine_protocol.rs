@@ -43,7 +43,11 @@ pub const FORK_WORKSPACE_MODE_PROTOCOL_VERSION: u16 = 54;
 /// Runtime 10+ workers, require worker `Frame::CrashedDrainCompleted` plus
 /// sandbox unit confirmation, and emit broker-only `Frame::CrashedWorkerDrained`.
 pub const CRASHED_WORKER_DRAIN_PROTOCOL_VERSION: u16 = 55;
-pub const MACHINE_PROTOCOL_VERSION: u16 = 55;
+/// Machines speaking Machine 56+ accept Controller-authoritative
+/// `MachineCommand::PurgeNativeConversation` and perform confined,
+/// writer-quiesced removal of deleted native conversation artifacts.
+pub const NATIVE_CONVERSATION_PURGE_PROTOCOL_VERSION: u16 = 56;
+pub const MACHINE_PROTOCOL_VERSION: u16 = 56;
 pub use crate::wrap_up::WRAP_UP_STEERING_PROTOCOL_VERSION;
 /// The conservative reading of a `PluginHostResponse` that omits `started`.
 const fn started_unless_proven() -> bool {
@@ -917,6 +921,13 @@ pub enum MachineCommand {
         request_id: String,
         remove: crate::provider_account::AccountRemoveRequest,
     },
+    /// Purge one deleted session's native conversation artifacts after
+    /// confirming writer exit and holding the per-account start fence;
+    /// answered only by `NativeConversationPurged`.
+    PurgeNativeConversation {
+        request_id: String,
+        purge: crate::provider_account::NativeConversationPurgeRequest,
+    },
     PrepareNativeBinding {
         request_id: String,
         binding: Box<crate::provider_account::PreparedBinding>,
@@ -1350,6 +1361,13 @@ pub enum MachineEvent {
     AccountSandboxRemoveObserved {
         request_id: String,
         observation: Option<crate::provider_account::AccountRemoveObservation>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
+    /// Receipt for `MachineCommand::PurgeNativeConversation`.
+    NativeConversationPurged {
+        request_id: String,
+        observation: Option<crate::provider_account::NativeConversationPurgeObservation>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
     },
@@ -2050,4 +2068,36 @@ mod tests {
         assert_eq!(json[0]["id"]["slot"], "1.13.0");
         assert_eq!(json[1]["id"]["slot"], "1.14.0");
     }
+    #[test]
+    fn native_conversation_purge_command_and_event_gate_on_protocol_56() {
+        let purge = crate::provider_account::NativeConversationPurgeRequest {
+            operation_id: "native-purge-1".into(),
+            provider_id: "antigravity".into(),
+            account_id: uuid::Uuid::new_v4().to_string().try_into().unwrap(),
+            source_session_id: "sess-1".into(),
+            native_conversation_id: uuid::Uuid::new_v4().to_string(),
+        };
+        let command = MachineCommand::PurgeNativeConversation {
+            request_id: "req-purge-1".into(),
+            purge: purge.clone(),
+        };
+        assert_eq!(
+            command.minimum_protocol(),
+            NATIVE_CONVERSATION_PURGE_PROTOCOL_VERSION
+        );
+        const { assert!(NATIVE_CONVERSATION_PURGE_PROTOCOL_VERSION <= MACHINE_PROTOCOL_VERSION) };
+        let event = MachineEvent::NativeConversationPurged {
+            request_id: "req-purge-1".into(),
+            observation: Some(crate::provider_account::NativeConversationPurgeObservation {
+                request: purge,
+                outcome: crate::provider_account::NativeConversationPurgeOutcome::Purged,
+                detail: None,
+            }),
+            detail: None,
+        };
+        let decoded: MachineEvent =
+            serde_json::from_slice(&serde_json::to_vec(&event).unwrap()).unwrap();
+        assert_eq!(decoded, event);
+    }
+
 }

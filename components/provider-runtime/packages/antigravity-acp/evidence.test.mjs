@@ -204,3 +204,78 @@ test("parseStepTimings extracts content-free numeric step timings with or withou
   });
   assert.equal(parseStepTimings("", undefined, "missing"), undefined);
 });
+
+test("suspension classifier matches explicit ErrorInfo reasons and structured 403 ToS messages without false positives", () => {
+  assert.equal(
+    refusalClass({ status: "PERMISSION_DENIED", code: 403, reasons: ["ACCOUNT_SUSPENDED"] }),
+    "suspended",
+  );
+  assert.equal(
+    refusalClass({ status: "PERMISSION_DENIED", code: 403, reasons: ["TOS_VIOLATION"] }),
+    "suspended",
+  );
+  assert.equal(
+    refusalClass({ status: "PERMISSION_DENIED", code: 403, suspendedMessage: true }),
+    "suspended",
+  );
+
+  // Structured http_helpers.go 403 ToS suspension JSON block
+  const glog = "W1129 10:00:00.123456 9001 ";
+  const suspendedLog = [
+    `${glog}http_helpers.go:712] Failed to make code assist backend request (https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse): {`,
+    `  "error": {`,
+    `    "code": 403,`,
+    `    "message": "This service has been disabled in this account for violation of Terms of Service.",`,
+    `    "status": "PERMISSION_DENIED"`,
+    `  }`,
+    `}`,
+  ].join("\n");
+  const prior = parseRecords(suspendedLog);
+  assert.deepEqual(prior, [
+    {
+      kind: "request_failure",
+      status: "PERMISSION_DENIED",
+      code: 403,
+      reasons: [],
+      suspendedMessage: true,
+    },
+  ]);
+  const turn = parseRecords(
+    `${glog}errorreport.go:88] generating and executing: PERMISSION_DENIED (code 403)`,
+  );
+  const settled = classify(turn, { prior });
+  assert.equal(settled.class, "suspended");
+  // Content-free refusal output: no raw message text leaked into evidence.refusals.
+  assert.deepEqual(settled.refusals, [{ status: "PERMISSION_DENIED", code: 403, reasons: [] }]);
+
+  // Precedence: suspended outranks verification_required, location_unsupported, and rate_limited
+  const mixed = [
+    { kind: "request_failure", status: "RESOURCE_EXHAUSTED", code: 429, reasons: [] },
+    {
+      kind: "request_failure",
+      status: "PERMISSION_DENIED",
+      code: 403,
+      reasons: ["VALIDATION_REQUIRED"],
+    },
+    { kind: "request_failure", status: "PERMISSION_DENIED", code: 403, reasons: [], suspendedMessage: true },
+  ];
+  assert.equal(classify(mixed).class, "suspended");
+
+  // Negative cases: ordinary 403, non-403 mentioning ToS, or model/agent prose never classify suspended
+  const ordinary403 = [
+    `${glog}http_helpers.go:712] Failed to make code assist backend request (https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse): {`,
+    `  "error": { "code": 403, "message": "The caller does not have permission", "status": "PERMISSION_DENIED" }`,
+    `}`,
+  ].join("\n");
+  assert.equal(classify(parseRecords(ordinary403)).class, "ok");
+
+  const non403Tos = [
+    `${glog}http_helpers.go:712] Failed to make code assist backend request (https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse): {`,
+    `  "error": { "code": 400, "message": "disabled in this account for violation of Terms of Service", "status": "INVALID_ARGUMENT" }`,
+    `}`,
+  ].join("\n");
+  assert.equal(classify(parseRecords(non403Tos)).class, "ok");
+
+  const freeformProse = `${glog}server.go:200] agent text: disabled in this account for violation of Terms of Service`;
+  assert.equal(classify(parseRecords(freeformProse)).class, "ok");
+});
