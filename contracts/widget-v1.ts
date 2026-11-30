@@ -445,7 +445,9 @@ export type McpAppNode = NodeBase & {
  *  admitted clients. Only ever the widget's root. Written by the agent with
  *  `source`; stored by the Controller with `html` in its place (a write may
  *  repeat the current `html` and design stamp, never forge them). A send is
- *  identified as `html_app:<html.sha256>`. Older clients show `fallback`. */
+ *  identified as `html_app:<html.version>:<html.sha256>`, so restoring older
+ *  bytes as a new version still refuses a send composed on the old one.
+ *  Older clients show `fallback`. */
 export type HtmlAppNode = NodeBase & {
   type: "html_app";
   id: string;
@@ -492,6 +494,14 @@ export type HtmlVersionMeta = {
   bytes: number;
   created_at_ms: number;
   warnings?: { remote_refs: number };
+  /** The version's design stamp, when it had one. */
+  design?: {
+    provider: string;
+    pack: string;
+    version: string;
+    digest: string;
+    frame_css?: { sha256: string; bytes: number };
+  };
 };
 
 // Input. A tap resolves to an `Action`. The only path back to the agent is
@@ -807,25 +817,43 @@ export type ReadResult =
       };
       interactions?: { records: InteractionRecord[]; next: string | null };
       revisions?: { pinned: number[]; next: string | null };
-      /** `versions`: `pruned` when older versions were dropped. */
-      versions?: {
-        current: number | null;
-        versions: HtmlVersionMeta[];
-        next: number | null;
-        pruned: boolean;
-      };
-      /** `html`: a text window over a version's source. */
-      html?: {
-        version: number;
-        sha256: string;
-        text: string;
-        range: { offset: number; next: number | null; total: number };
-      };
     }
   | { status: "unknown_widget" }
   | { status: "cleared" }
   | { status: "unknown_revision" }
   | { status: "unknown_version" };
+
+/** `widgets.read` with `select: "versions"`, as the Controller replies: a
+ *  flat page of version metadata, newest first. `next` is the `before` of
+ *  the following page; `pruned` when older versions were dropped. Fixture:
+ *  `contracts/widget-html-read.fixture.json` (`versions`). */
+export type HtmlVersionsReadResult = {
+  widget_id: string;
+  handle: string;
+  /** The widget's current document revision. */
+  revision: number;
+  /** The current version number, `null` if the root is not `html_app`. */
+  current: number | null;
+  versions: HtmlVersionMeta[];
+  next: number | null;
+  pruned: boolean;
+};
+
+/** `widgets.read` with `select: "html"`, as the Controller replies: a
+ *  window of the version's source by Unicode scalars (`offset`, `chars` up
+ *  to 4,000), shrunk so the serialized reply fits the 16 KiB read budget;
+ *  `range.next` follows the scalars actually returned. Fixture:
+ *  `contracts/widget-html-read.fixture.json` (`html`). */
+export type HtmlSourceReadResult = {
+  widget_id: string;
+  handle: string;
+  version: number;
+  sha256: string;
+  /** Size of the whole source in bytes. */
+  bytes: number;
+  html: string;
+  range: { offset: number; next: number | null; total: number };
+};
 
 /** The person's use of an interactive node, as the agent and the Web see it.
  *  Everything the person saw and chose is recorded immutably with the

@@ -133,36 +133,33 @@ function listItems(value: unknown, path: string, depth: number): number {
 /** An agent-written app (docs/widget-apps.md §8): bounds only; `props`
  *  stays opaque and every image is a source the Controller verified. */
 function app(node: Record<string, unknown>, path: string, budget: Budget): void {
-    if (typeof node["id"] !== "string") fail(`${path}.id`, "required");
-    line(node["title"], `${path}.title`, WIDGET_LIMITS.titleChars);
-    text(node["fallback"], `${path}.fallback`, 2048);
+  if (typeof node["id"] !== "string") fail(`${path}.id`, "required");
+  line(node["title"], `${path}.title`, WIDGET_LIMITS.titleChars);
+  text(node["fallback"], `${path}.fallback`, 2048);
+  if (
+    typeof node["code"] !== "string" ||
+    JSON.stringify(node["code"]).length > WIDGET_LIMITS.appCodeBytes
+  ) {
+    fail(`${path}.code`, `expected TSX of at most ${WIDGET_LIMITS.appCodeBytes} bytes`);
+  }
+  if (node["props"] !== undefined) {
     if (
-      typeof node["code"] !== "string" ||
-      JSON.stringify(node["code"]).length > WIDGET_LIMITS.appCodeBytes
+      !isObject(node["props"]) ||
+      JSON.stringify(node["props"]).length > WIDGET_LIMITS.appPropsBytes
     ) {
-      fail(`${path}.code`, `expected TSX of at most ${WIDGET_LIMITS.appCodeBytes} bytes`);
+      fail(`${path}.props`, `expected an object of at most ${WIDGET_LIMITS.appPropsBytes} bytes`);
     }
-    if (node["props"] !== undefined) {
-      if (
-        !isObject(node["props"]) ||
-        JSON.stringify(node["props"]).length > WIDGET_LIMITS.appPropsBytes
-      ) {
-        fail(
-          `${path}.props`,
-          `expected an object of at most ${WIDGET_LIMITS.appPropsBytes} bytes`,
-        );
-      }
+  }
+  if (node["images"] !== undefined) {
+    if (!isObject(node["images"])) fail(`${path}.images`, "expected an object");
+    const entries = Object.entries(node["images"] as Record<string, unknown>);
+    if (entries.length > WIDGET_LIMITS.appImages) fail(`${path}.images`, "at most 8 images");
+    for (const [key, source] of entries) {
+      if (!/^[A-Za-z0-9_-]{1,64}$/.test(key)) fail(`${path}.images.${key}`, "expected an id");
+      if (!isObject(source)) fail(`${path}.images.${key}`, "expected an image source");
     }
-    if (node["images"] !== undefined) {
-      if (!isObject(node["images"])) fail(`${path}.images`, "expected an object");
-      const entries = Object.entries(node["images"] as Record<string, unknown>);
-      if (entries.length > WIDGET_LIMITS.appImages) fail(`${path}.images`, "at most 8 images");
-      for (const [key, source] of entries) {
-        if (!/^[A-Za-z0-9_-]{1,64}$/.test(key)) fail(`${path}.images.${key}`, "expected an id");
-        if (!isObject(source)) fail(`${path}.images.${key}`, "expected an image source");
-      }
-      budget.images += entries.length;
-    }
+    budget.images += entries.length;
+  }
 }
 
 // Written only by the Controller (docs/widget-apps-mcp.md §8); an inline
@@ -181,7 +178,10 @@ function mcpApp(node: Record<string, unknown>, path: string): void {
     typeof uri !== "string" ||
     uri.length > 256 ||
     !/^ui:\/\/[a-z0-9._-]+(\/[a-z0-9._-]+)*$/.test(uri) ||
-    uri.slice(5).split("/").some((segment) => segment === "." || segment === "..")
+    uri
+      .slice(5)
+      .split("/")
+      .some((segment) => segment === "." || segment === "..")
   ) {
     fail(`${path}.uri`, "expected a ui:// resource URI");
   }
@@ -204,6 +204,63 @@ function only(value: Record<string, unknown>, path: string, keys: readonly strin
 function counter(value: unknown, path: string, min: number): void {
   if (!Number.isInteger(value) || (value as number) < min || (value as number) > MAX_COUNTER)
     fail(path, `expected an integer ≥ ${min}`);
+}
+
+const ARTIFACT_URL = /^\/api\/artifacts\/[0-9a-fA-F]{64}\.(png|jpg|webp|gif|avif)$/;
+const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+const INLINE_IMAGE_BYTES = 8 * 1024;
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+
+/** An `ImageSource` as the Controller checks it (`image_source` in
+ *  `components/server-runtime/src/widgets/images.rs`), refused at the same
+ *  path: an artifact URL, an event image or a small inline PNG. The Web
+ *  cannot decode the PNG here; it checks its signature and header size. */
+function imageSource(value: unknown, path: string): void {
+  if (!isObject(value)) fail(path, "expected an object");
+  switch (value["kind"]) {
+    case "artifact":
+      if (typeof value["url"] !== "string" || !ARTIFACT_URL.test(value["url"]))
+        fail(`${path}.url`, "expected /api/artifacts/<sha256>.<png|jpg|webp|gif|avif>");
+      return;
+    case "event": {
+      const seq = value["seq"];
+      if (!Number.isSafeInteger(seq) || (seq as number) < 0)
+        fail(`${path}.seq`, "expected an integer ≥ 0");
+      const index = value["index"];
+      if (
+        index !== undefined &&
+        (!Number.isInteger(index) || (index as number) < 0 || (index as number) > 63)
+      )
+        fail(`${path}.index`, "expected an integer 0..63");
+      return;
+    }
+    case "data": {
+      if (value["mime"] !== "image/png")
+        fail(
+          `${path}.mime`,
+          "data images are image/png; publish larger or other images as artifacts",
+        );
+      const encoded = value["base64"];
+      if (typeof encoded !== "string" || !BASE64.test(encoded))
+        fail(`${path}.base64`, "expected base64 text");
+      if (encoded.length > Math.ceil(INLINE_IMAGE_BYTES / 3) * 4)
+        fail(`${path}.base64`, "larger than 8 KiB");
+      const bytes = Uint8Array.from(atob(encoded), (c) => c.charCodeAt(0));
+      if (
+        bytes.length < 24 ||
+        bytes.length > INLINE_IMAGE_BYTES ||
+        PNG_SIGNATURE.some((byte, i) => bytes[i] !== byte)
+      )
+        fail(`${path}.base64`, "not a valid PNG");
+      const view = new DataView(bytes.buffer);
+      const [width, height] = [view.getUint32(16), view.getUint32(20)];
+      if (width === 0 || height === 0 || width > 256 || height > 256)
+        fail(`${path}.base64`, "larger than 256 × 256");
+      return;
+    }
+    default:
+      fail(`${path}.kind`, "expected one of artifact, event, data");
+  }
 }
 
 function htmlSourcePath(path: unknown): boolean {
@@ -297,13 +354,15 @@ function htmlApp(node: Record<string, unknown>, path: string, budget: Budget): v
   }
   const poster = node["poster"];
   if (poster !== undefined) {
-    if (!isObject(poster)) fail(`${path}.poster`, "expected an image source");
+    if (!isObject(poster)) fail(`${path}.poster`, "expected an object");
     if ("kind" in poster) {
+      imageSource(poster, `${path}.poster`);
       budget.images += 1;
     } else {
       only(poster, `${path}.poster`, ["light", "dark"]);
       for (const scheme of ["light", "dark"]) {
-        if (!isObject(poster[scheme])) fail(`${path}.poster.${scheme}`, "expected an image source");
+        if (poster[scheme] === undefined) fail(`${path}.poster.${scheme}`, "required");
+        imageSource(poster[scheme], `${path}.poster.${scheme}`);
       }
       budget.images += 2;
     }

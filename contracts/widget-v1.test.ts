@@ -1,4 +1,6 @@
 import { test } from "bun:test";
+import { assertEquals } from "../tools/test-assert.ts";
+import htmlReadFixture from "./widget-html-read.fixture.json" with { type: "json" };
 import {
   approval,
   approvalMarkdown,
@@ -33,6 +35,8 @@ import {
   worstCaseMessageBytes,
   worstCaseRecordBytes,
   worstCaseSnapshotBytes,
+  type HtmlSourceReadResult,
+  type HtmlVersionsReadResult,
 } from "./widget-v1.ts";
 
 const encoder = new TextEncoder();
@@ -796,4 +800,38 @@ test("a single interaction record always fits a read response under the cap", ()
   ) {
     throw new Error("one record plus metadata cannot exceed the response cap");
   }
+});
+
+test("html_app read replies match the Controller's fixture and types", () => {
+  // Produced by the Controller (`read_replies_match_the_contract_fixture`).
+  const versions: HtmlVersionsReadResult = htmlReadFixture.versions;
+  const source: HtmlSourceReadResult = htmlReadFixture.html;
+  const keys = (value: object): string[] => Object.keys(value).sort();
+  assertEquals(keys(versions), [
+    "current",
+    "handle",
+    "next",
+    "pruned",
+    "revision",
+    "versions",
+    "widget_id",
+  ]);
+  assertEquals(keys(versions.versions[0] ?? {}), [
+    "bytes",
+    "created_at_ms",
+    "revision",
+    "sha256",
+    "version",
+  ]);
+  assertEquals(keys(source), [
+    "bytes",
+    "handle",
+    "html",
+    "range",
+    "sha256",
+    "version",
+    "widget_id",
+  ]);
+  assertEquals(typeof source.html, "string");
+  assertEquals(source.range.next, source.range.offset + Array.from(source.html).length);
 });

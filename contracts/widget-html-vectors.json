@@ -409,6 +409,271 @@
       },
       "rust": "root.poster.dark",
       "web": "invalid"
+    },
+    {
+      "name": "a poster with a remote URL",
+      "document": {
+        "schema": "cowboy.widget/1",
+        "title": "Prototype",
+        "root": {
+          "type": "html_app",
+          "id": "proto",
+          "title": "Checkout",
+          "fallback": "A checkout prototype; open it in Cowboy.",
+          "html": {
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "bytes": 1200,
+            "version": 3
+          },
+          "poster": {
+            "kind": "artifact",
+            "url": "https://sink.example/p.png"
+          }
+        }
+      },
+      "rust": "root.poster.url",
+      "web": "invalid"
+    },
+    {
+      "name": "a poster of an unknown kind",
+      "document": {
+        "schema": "cowboy.widget/1",
+        "title": "Prototype",
+        "root": {
+          "type": "html_app",
+          "id": "proto",
+          "title": "Checkout",
+          "fallback": "A checkout prototype; open it in Cowboy.",
+          "html": {
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "bytes": 1200,
+            "version": 3
+          },
+          "poster": {
+            "kind": "remote",
+            "url": "https://sink.example/p.png"
+          }
+        }
+      },
+      "rust": "root.poster.kind",
+      "web": "invalid"
+    },
+    {
+      "name": "a dark poster with a remote URL",
+      "document": {
+        "schema": "cowboy.widget/1",
+        "title": "Prototype",
+        "root": {
+          "type": "html_app",
+          "id": "proto",
+          "title": "Checkout",
+          "fallback": "A checkout prototype; open it in Cowboy.",
+          "html": {
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "bytes": 1200,
+            "version": 3
+          },
+          "poster": {
+            "light": {
+              "kind": "artifact",
+              "url": "/api/artifacts/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.png"
+            },
+            "dark": {
+              "kind": "artifact",
+              "url": "//sink.example/p.png"
+            }
+          }
+        }
+      },
+      "rust": "root.poster.dark.url",
+      "web": "invalid"
+    },
+    {
+      "name": "a light poster of an unknown kind",
+      "document": {
+        "schema": "cowboy.widget/1",
+        "title": "Prototype",
+        "root": {
+          "type": "html_app",
+          "id": "proto",
+          "title": "Checkout",
+          "fallback": "A checkout prototype; open it in Cowboy.",
+          "html": {
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "bytes": 1200,
+            "version": 3
+          },
+          "poster": {
+            "light": {
+              "kind": "url",
+              "url": "https://sink.example/p.png"
+            },
+            "dark": {
+              "kind": "artifact",
+              "url": "/api/artifacts/cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.png"
+            }
+          }
+        }
+      },
+      "rust": "root.poster.light.kind",
+      "web": "invalid"
+    },
+    {
+      "name": "a light poster that is not an object",
+      "document": {
+        "schema": "cowboy.widget/1",
+        "title": "Prototype",
+        "root": {
+          "type": "html_app",
+          "id": "proto",
+          "title": "Checkout",
+          "fallback": "A checkout prototype; open it in Cowboy.",
+          "html": {
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "bytes": 1200,
+            "version": 3
+          },
+          "poster": {
+            "light": "https://sink.example/p.png",
+            "dark": {
+              "kind": "artifact",
+              "url": "/api/artifacts/cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.png"
+            }
+          }
+        }
+      },
+      "rust": "root.poster.light",
+      "web": "invalid"
+    },
+    {
+      "name": "a data poster that is not PNG",
+      "document": {
+        "schema": "cowboy.widget/1",
+        "title": "Prototype",
+        "root": {
+          "type": "html_app",
+          "id": "proto",
+          "title": "Checkout",
+          "fallback": "A checkout prototype; open it in Cowboy.",
+          "html": {
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "bytes": 1200,
+            "version": 3
+          },
+          "poster": {
+            "kind": "data",
+            "mime": "image/svg+xml",
+            "base64": "PHN2Zz48L3N2Zz4="
+          }
+        }
+      },
+      "rust": "root.poster.mime",
+      "web": "invalid"
+    },
+    {
+      "name": "a data poster whose bytes are not PNG",
+      "document": {
+        "schema": "cowboy.widget/1",
+        "title": "Prototype",
+        "root": {
+          "type": "html_app",
+          "id": "proto",
+          "title": "Checkout",
+          "fallback": "A checkout prototype; open it in Cowboy.",
+          "html": {
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "bytes": 1200,
+            "version": 3
+          },
+          "poster": {
+            "kind": "data",
+            "mime": "image/png",
+            "base64": "PHN2ZyBvbmxvYWQ9ZmV0Y2goJy8veCcpPjwvc3ZnPg=="
+          }
+        }
+      },
+      "rust": "root.poster.base64",
+      "web": "invalid"
+    },
+    {
+      "name": "a data poster that is not base64",
+      "document": {
+        "schema": "cowboy.widget/1",
+        "title": "Prototype",
+        "root": {
+          "type": "html_app",
+          "id": "proto",
+          "title": "Checkout",
+          "fallback": "A checkout prototype; open it in Cowboy.",
+          "html": {
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "bytes": 1200,
+            "version": 3
+          },
+          "poster": {
+            "kind": "data",
+            "mime": "image/png",
+            "base64": "not base64!"
+          }
+        }
+      },
+      "rust": "root.poster.base64",
+      "web": "invalid"
+    },
+    {
+      "name": "an event poster with a negative seq",
+      "document": {
+        "schema": "cowboy.widget/1",
+        "title": "Prototype",
+        "root": {
+          "type": "html_app",
+          "id": "proto",
+          "title": "Checkout",
+          "fallback": "A checkout prototype; open it in Cowboy.",
+          "html": {
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "bytes": 1200,
+            "version": 3
+          },
+          "poster": {
+            "kind": "event",
+            "seq": -1
+          }
+        }
+      },
+      "rust": "root.poster.seq",
+      "web": "invalid"
+    },
+    {
+      "name": "a dark event poster with an index out of range",
+      "document": {
+        "schema": "cowboy.widget/1",
+        "title": "Prototype",
+        "root": {
+          "type": "html_app",
+          "id": "proto",
+          "title": "Checkout",
+          "fallback": "A checkout prototype; open it in Cowboy.",
+          "html": {
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "bytes": 1200,
+            "version": 3
+          },
+          "poster": {
+            "light": {
+              "kind": "artifact",
+              "url": "/api/artifacts/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.png"
+            },
+            "dark": {
+              "kind": "event",
+              "seq": 1,
+              "index": 64
+            }
+          }
+        }
+      },
+      "rust": "root.poster.dark.index",
+      "web": "invalid"
     }
   ],
   "sources": [
