@@ -80,7 +80,9 @@ struct Host {
     trees: Arc<Mutex<process_tree::Trees>>,
     /// Admitted stops by native request id: the trees they kill once the
     /// executor has answered them.
-    stop_kills: Mutex<std::collections::HashMap<u64, Vec<String>>>,
+    stop_kills: Mutex<std::collections::HashMap<u64, Vec<u64>>>,
+    /// Every tree was removed after the backend stopped: a shutdown closes.
+    trees_settled: std::sync::atomic::AtomicBool,
     /// This keeper's executable, which wrapped starts run first; none runs
     /// every start unwrapped.
     tree_helper: Option<PathBuf>,
@@ -233,7 +235,11 @@ impl Host {
                     Ok::<_, Refusal>(())
                 })
                 .await;
-                if matches!(finished, Ok(Ok(()))) {
+                if matches!(finished, Ok(Ok(())))
+                    && self
+                        .trees_settled
+                        .load(std::sync::atomic::Ordering::Acquire)
+                {
                     Ok(Response::Closed)
                 } else {
                     Err(Refusal::EnvironmentLost)
@@ -854,7 +860,15 @@ impl Host {
         if self.attended.lock().elapsed() < UNATTENDED_PROCESS_REAP || self.ledger.lock().lost {
             return 0;
         }
-        let processes = self.ledger.lock().take_processes();
+        // Snapshot under the ledger lock, which every start's tree is
+        // recorded under: only trees of starts admitted before this point.
+        let (processes, trees) = {
+            let mut ledger = self.ledger.lock();
+            (ledger.take_processes(), self.trees.lock().unkilled())
+        };
+        // No worker reads replies now, and event backpressure can hold them:
+        // kill the gone worker's trees here rather than on a reply.
+        self.kill_trees(trees);
         let mut reaped = 0;
         for process in processes {
             *sequence += 1;
@@ -863,10 +877,6 @@ impl Host {
                 method: "process/terminate".into(),
                 params: json!({"processId": process}),
             };
-            // No worker reads replies now, and event backpressure can hold
-            // them: kill the process's trees here rather than on the reply.
-            let trees = self.trees.lock().of(&process);
-            self.kill_trees(trees);
             if self.admit(&invocation, &invocation.params).is_ok() {
                 reaped += 1;
             }
@@ -1055,8 +1065,12 @@ fn handle_native_message(
             // The executor has handled this request; a stop's own group kill
             // ran first. Kill its trees before its reply is published.
             let kills = backend_host.stop_kills.lock().remove(&id);
-            if let Some(kills) = kills {
-                backend_host.kill_trees(kills);
+            if let Some(kills) = kills
+                && !backend_host.kill_trees(kills)
+                && message.pointer("/result/running") == Some(&Value::Bool(false))
+            {
+                // The tree outlives the stop: never confirm it ended.
+                message["result"]["running"] = Value::Bool(true);
             }
             let res = ledger.finish(id, message);
             if res.is_ok() {
@@ -1092,8 +1106,8 @@ fn handle_native_message(
         // A user MCP server is the keeper's own: whatever it started ends with
         // it before the Manager sees it gone. Only the tree of the start that
         // ended, never a replacement's.
-        let live = backend_host.trees.lock().live(&pid);
-        backend_host.kill_trees(live.into_iter().collect());
+        let ended = backend_host.trees.lock().ended(&pid);
+        backend_host.kill_trees(ended.into_iter().collect());
         backend_host.user_mcp.lock().on_process_ended(&pid);
     }
     if let Some(pid) = closed_process {
@@ -1294,6 +1308,7 @@ pub async fn run(args: Args) -> Result<()> {
             contract.managed.is_some(),
         ))),
         stop_kills: Mutex::new(std::collections::HashMap::new()),
+        trees_settled: std::sync::atomic::AtomicBool::new(false),
         tree_helper: std::env::current_exe().ok(),
     });
     let reaper_host = Arc::clone(&host);
@@ -1482,6 +1497,7 @@ mod tests {
             attended: Mutex::new(attended),
             trees: Arc::new(Mutex::new(process_tree::Trees::disabled())),
             stop_kills: Mutex::new(std::collections::HashMap::new()),
+            trees_settled: std::sync::atomic::AtomicBool::new(false),
             tree_helper: None,
         };
         (host, frames)
@@ -1710,6 +1726,7 @@ mod tests {
             attended: Mutex::new(std::time::Instant::now()),
             trees: Arc::new(Mutex::new(process_tree::Trees::disabled())),
             stop_kills: Mutex::new(std::collections::HashMap::new()),
+            trees_settled: std::sync::atomic::AtomicBool::new(false),
             tree_helper: None,
         };
         (host, frames)

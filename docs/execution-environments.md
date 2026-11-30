@@ -431,38 +431,41 @@ indefinitely. Descendants in their own process group or session escape the
 group kill as well. Every newly admitted native start, user MCP servers
 included, therefore runs in a cgroup of its own: under the ledger lock the
 keeper creates a child of its own cgroup, which it proved at startup it can
-create, kill and remove, and the executor starts
+create, freeze, kill and remove, and the executor starts
 `<keeper> __enter-cgroup <cgroup.procs> <arg0> <argv...>`, which joins that
 cgroup and execs the command with the same PID, process group, session,
 environment and exit status (a missing program still exits 127). A start whose
-explicit environment sets a dynamic-loader variable (`LD_*`) is not wrapped, so
-those settings apply only to the requested program. A newly admitted
-`process/terminate` captures, under the same lock, the trees of the starts
-admitted before it, so a later start of the same id is never part of an earlier
-stop. When the executor answers that stop (its own group kill has then run),
-the keeper writes `cgroup.kill` to those trees before publishing the reply; the
-kernel kills every member atomically, including forks in progress and detached
-(`setsid`) descendants, and a process cannot leave the tree by changing its
-group, session or environment. Each stopped tree is removed as soon as it
-empties, so a launch that had not joined yet finds it gone and exits 137
-without running. A user MCP server's own tree is killed when it exits, before
-the Manager learns of the exit; the unattended reaper kills a gone worker's
-trees directly, and the loss of the backend kills every tree. Trees hold no
-descriptor: each is reopened beneath the keeper's cgroup descriptor and checked
-by inode. A kill that cannot be written keeps its tree and is retried by the
-reaper, which also removes empty trees whose process closed, was stopped or was
-refused, nested empty cgroups first; a closed process's leftovers that no
-longer hold its output keep running in their tree until a stop. Read-only
-managed environments, keepers without such a cgroup scope, other platforms and
-more than 4096 tracked trees run starts unwrapped, as does a launch whose
-executor sandbox denies the cgroup write; their stop is the executor's own.
-Unlike a native local stop, a detached descendant of a stopped command ends
-too; a command whose result must outlive its stop belongs in its own unit (for
-example through `systemd-run`, which leaves the tree). Only keepers started by
-a release with this change wrap their starts: a live keeper retained across a
-Machine activation keeps its old stop, and processes started before cannot be
-found, so an affected binding needs execution recovery (or its leftover tree a
-manual stop).
+`env` or `envPolicy.set` sets a dynamic-loader variable (`LD_*`) is not
+wrapped, so those settings apply only to the requested program. A newly
+admitted `process/terminate` captures, under the same lock, the trees of the
+starts admitted before it, so a later start of the same id is never part of an
+earlier stop. When the executor answers that stop (its own group kill has then
+run), the keeper freezes those trees and writes `cgroup.kill` before
+publishing the reply: the kernel kills every member atomically, including forks
+in progress and detached (`setsid`) descendants, and a launch that joins later
+is frozen before it runs anything and killed again. If a kill cannot be
+written, a `running: false` reply is published as `running: true`, so the stop
+is never confirmed while its tree may live. A stopped tree is removed as soon
+as it empties; a launch arriving after that exits 137 without running. A user
+MCP server's tree is killed when it exits (or, for an exit before its start's
+reply, once the start is accepted), before the Manager learns of the exit. The
+unattended reaper kills a gone worker's trees directly, from a snapshot taken
+under the ledger lock, and the loss of the backend kills every tree; a
+shutdown reports `Closed` only once every tree is gone. A normal close kills
+nothing: what a command left that no longer holds its output keeps running in
+its tree, which is removed once empty, and the reaper removes nested empty
+cgroups first. Trees hold no descriptor: each is reopened beneath the keeper's
+cgroup descriptor and checked by inode. Read-only managed environments,
+keepers without such a cgroup scope, other platforms and more than 4096
+tracked trees run starts unwrapped, as does a launch whose executor sandbox
+denies the cgroup write; their stop is the executor's own. Unlike a native
+local stop, a detached descendant of a stopped command ends too; a command
+whose result must outlive its stop belongs in its own unit (for example through
+`systemd-run`, which leaves the tree). Only keepers started by a release with
+this change wrap their starts: a live keeper retained across a Machine
+activation keeps its old stop, and processes started before cannot be found,
+so an affected binding needs execution recovery (or its leftover tree a manual
+stop).
 
 Older keepers can already have discarded history. A `CursorExpired` response
 must clear the worker's saved cursor and close its local WebSocket with a
