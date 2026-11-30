@@ -335,7 +335,7 @@
     "web/src/store.ts::openBoundSocket": 239,
     "web/src/store.ts::rowCmid": 155,
     "web/src/subscriptionLoginController.ts::subscriptionLogin": 232,
-    "web/src/theme.ts::useThemeMode": 267,
+    "web/src/theme.ts::createCowboyTheme": 226,
     "web/src/tools/blocks.tsx::ShellCommandView": 229,
     "web/src/useProjectPlacement.ts::useProjectPlacement": 177,
     "web/src/useSortable.ts::useSortable": 471
