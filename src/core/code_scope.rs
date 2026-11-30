@@ -30,8 +30,41 @@ impl CodeReadScope {
     }
 }
 
+/// One admission of a Session's workspace: the lifetime every code
+/// observation is bound to, and the root directory object recorded when the
+/// workspace was admitted (docs/widget-html.md §12.2). Every point that
+/// admits a workspace (creation, restore at Controller start, a cwd
+/// retarget, a prepared or recovered execution binding, a new Machine
+/// lineage) creates a new one; nothing re-observes the root afterwards.
 #[derive(Clone, Debug, Default)]
-pub(super) struct CodeIncarnation(Arc<()>);
+pub(super) struct CodeIncarnation(Arc<Option<crate::code_review::WorktreeRootIdentity>>);
+
+impl CodeIncarnation {
+    /// Admit `meta`'s workspace: observe its root by the configured path,
+    /// without following a symlink, as the Controller would read it. Only a
+    /// root with a creation time is recorded: the Controller holds no handle,
+    /// so device and inode alone could name a recreated directory. The
+    /// observation is used only when the Controller reads the root itself
+    /// (a local or colocated Session).
+    pub(super) fn admit(meta: &super::SessionMeta) -> Self {
+        let cwd = meta.execution_binding.as_ref().map_or_else(
+            || Some(meta.cwd.clone()),
+            |binding| {
+                binding
+                    .for_runtime(&meta.machine_id, &meta.cwd)
+                    .ok()
+                    .map(|binding| binding.workspace.cwd)
+            },
+        );
+        Self(Arc::new(
+            cwd.filter(|cwd| std::path::Path::new(cwd).is_absolute())
+                .and_then(|cwd| {
+                    crate::code_review::WorktreeRootIdentity::observe(std::path::Path::new(&cwd))
+                })
+                .filter(|identity| identity.created.is_some()),
+        ))
+    }
+}
 
 impl PartialEq for CodeIncarnation {
     fn eq(&self, other: &Self) -> bool {
@@ -121,6 +154,13 @@ impl SessionCodeScope {
     pub fn owner_user_id(&self) -> Option<&str> {
         self.owner_user_id.as_deref()
     }
+
+    /// The root directory object recorded when this workspace was admitted,
+    /// for a read the Controller performs itself; `None` when it could not be
+    /// observed then (the read fails closed).
+    pub fn admitted_root(&self) -> Option<crate::code_review::WorktreeRootIdentity> {
+        *self.incarnation.0
+    }
 }
 
 impl Hub {
@@ -150,7 +190,7 @@ impl Hub {
         // A new lifetime as well, so a lineage that is ever reported again (a
         // restored older dataset, say) cannot revive an observation made under
         // it: equality of the value alone would.
-        session.code_incarnation = CodeIncarnation::default();
+        session.code_incarnation = CodeIncarnation::admit(&session.meta);
         true
     }
 

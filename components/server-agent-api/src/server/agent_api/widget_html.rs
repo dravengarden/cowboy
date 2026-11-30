@@ -62,9 +62,11 @@ async fn source_bytes(
         &meta.id,
     )
     .ok_or_else(|| refusal(at, "this session has no worktree to read"))?;
-    // A remote Machine observes the session root first; every page is then
-    // bound to that observation (and, for a local root, to the object the
-    // route recorded), so a root replaced after this point is never read.
+    // Every page is bound to the root object recorded when the session's
+    // workspace was admitted: by the Controller for a root it reads itself,
+    // by the Machine (when it prepared the workspace) for a remote one. The
+    // remote observation below only pins the object for this read; it never
+    // binds a new one, so a root replaced after admission is never read.
     if let CodeReadScope::Session(observed) = &mut scope {
         state
             .machine_control

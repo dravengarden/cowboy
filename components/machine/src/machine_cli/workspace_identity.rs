@@ -84,13 +84,19 @@ pub(super) type SharedRootIdentities = Arc<parking_lot::Mutex<RootIdentities>>;
 /// whether to retain the handle; both paths must observe through the handle so
 /// the description cannot belong to a different object than the one pinned.
 fn observe(path: &Path) -> Option<(std::fs::File, ObservedObject)> {
+    observe_with(path, 0)
+}
+
+/// [`observe`] with extra open flags: `O_NOFOLLOW` requires the configured
+/// path itself to be the directory, never a symlink to one.
+fn observe_with(path: &Path, flags: libc::c_int) -> Option<(std::fs::File, ObservedObject)> {
     use std::os::unix::fs::MetadataExt as _;
     use std::os::unix::fs::OpenOptionsExt as _;
     // A replaced cwd can be a FIFO. Reject non-directories in the kernel,
     // before opening can block a Machine runtime thread waiting for a writer.
     let handle = std::fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_DIRECTORY)
+        .custom_flags(libc::O_DIRECTORY | flags)
         .open(path)
         .ok()?;
     let metadata = handle.metadata().ok()?;
@@ -120,10 +126,19 @@ fn mint() -> anyhow::Result<String> {
 /// workspace identities or Session ownership grants. FIFO eviction ends an
 /// observation; re-admission always mints a new value. Retaining handles bounds
 /// both inode reuse and descriptor consumption during long-lived Machines.
+///
+/// Separately, `admitted` remembers the object each Session root held when its
+/// workspace was admitted: when this Machine prepared or recovered it
+/// ([`Self::admit`]), or, for a Session it never prepared, at its first
+/// observation. Re-observation never changes it (docs/widget-html.md §12.2):
+/// a worktree-only read is bound to the admitted object, so a root replaced
+/// afterwards, even before the read's own observation, is refused.
 #[derive(Debug, Default)]
 pub(super) struct SessionRootIdentities {
     roots: HashMap<PathBuf, TrackedRoot>,
     order: std::collections::VecDeque<PathBuf>,
+    admitted: HashMap<PathBuf, ObservedObject>,
+    admitted_order: std::collections::VecDeque<PathBuf>,
 }
 
 pub(super) type SharedSessionRootIdentities = Arc<parking_lot::Mutex<SessionRootIdentities>>;
@@ -143,6 +158,56 @@ impl SessionRootIdentities {
             })
         });
         self.order.retain(|path| self.roots.contains_key(path));
+    }
+
+    /// Record `object` as the root `path` was admitted with, replacing an
+    /// earlier admission only when `replace` (a new workspace admission).
+    fn record_admission(&mut self, path: &Path, object: &ObservedObject, replace: bool) {
+        if self.admitted.contains_key(path) {
+            if !replace {
+                return;
+            }
+        } else {
+            if self.admitted.len() >= MAX_TRACKED_ROOTS
+                && let Some(oldest) = self.admitted_order.pop_front()
+            {
+                self.admitted.remove(&oldest);
+            }
+            self.admitted_order.push_back(path.to_owned());
+        }
+        self.admitted.insert(path.to_owned(), object.clone());
+    }
+
+    /// Admit a Session's root as it is now, right after this Machine
+    /// prepared or recovered its workspace. The configured path itself must
+    /// be the directory: a symlinked root is not admitted.
+    pub(super) fn admit(&mut self, root: &str) -> anyhow::Result<()> {
+        let path = PathBuf::from(root);
+        anyhow::ensure!(
+            path.is_absolute() && root.len() <= 4096,
+            "invalid Session root"
+        );
+        let (_, object) = observe_with(&path, libc::O_NOFOLLOW)
+            .filter(|(_, object)| object.directory)
+            .context("Session root is unavailable")?;
+        self.record_admission(&path, &object, true);
+        Ok(())
+    }
+
+    /// The device and inode a worktree-only read of `root` must find: the
+    /// admitted object, only while the current observation `incarnation`
+    /// still pins that same object.
+    pub(super) fn admitted_object(&self, root: &str, incarnation: &str) -> Option<(u64, u64)> {
+        let path = Path::new(root);
+        let admitted = self.admitted.get(path)?;
+        self.roots
+            .get(path)
+            .filter(|tracked| {
+                tracked.incarnation == incarnation
+                    && tracked.object.directory
+                    && tracked.object == *admitted
+            })
+            .map(|tracked| (tracked.object.device, tracked.object.inode))
     }
 
     pub(super) fn observe(&mut self, root: &str) -> anyhow::Result<String> {
@@ -175,6 +240,12 @@ impl SessionRootIdentities {
             self.roots.remove(&oldest);
         }
         self.order.push_back(path.clone());
+        // A Session this Machine never prepared is admitted at its first
+        // observation; a later one never re-admits.
+        if observe_with(&path, libc::O_NOFOLLOW).is_some_and(|(_, unfollowed)| unfollowed == object)
+        {
+            self.record_admission(&path, &object, false);
+        }
         self.roots.insert(
             path,
             TrackedRoot {
@@ -204,16 +275,6 @@ impl SessionRootIdentities {
         self.roots.remove(&path);
         self.order.retain(|entry| entry != &path);
         false
-    }
-
-    /// Device and inode of the object a current observation pinned. The
-    /// retained handle keeps that inode from being reused while it lives, so
-    /// the pair names exactly the observed directory.
-    pub(super) fn object(&self, root: &str, incarnation: &str) -> Option<(u64, u64)> {
-        self.roots
-            .get(Path::new(root))
-            .filter(|tracked| tracked.incarnation == incarnation && tracked.object.directory)
-            .map(|tracked| (tracked.object.device, tracked.object.inode))
     }
 
     #[cfg(target_os = "linux")]

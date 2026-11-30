@@ -236,8 +236,12 @@ fn execute(request: CodeAdapterRequest, roots: &[PathBuf]) -> Result<CodeAdapter
         } => {
             let identity =
                 root_identity.context("worktree reads need the observed session root")?;
+            // Open the root by the path the session was admitted with, never
+            // its canonical form: a root replaced by a symlink is refused by
+            // the `O_NOFOLLOW` open instead of being followed to whatever it
+            // names, and the opened object must be the pinned one.
             CodeAdapterResponse::File(
-                provider
+                LocalCodeProvider::new(&request.root)
                     .worktree_file_page(&path, cursor.as_deref(), &identity)
                     .map_err(anyhow::Error::msg)?,
             )
@@ -350,6 +354,30 @@ mod tests {
         };
         assert_eq!(file.text, "fn hello() {}\n");
         assert!(worktree_file("alias.rs").is_err());
+        // The root is opened by the configured path, never canonicalized: a
+        // session root that is now a symlink to the very same object is
+        // refused rather than followed.
+        let linked_root = root.parent().unwrap().join(format!(
+            "{}-linked",
+            root.file_name().unwrap().to_string_lossy()
+        ));
+        let _ = std::fs::remove_file(&linked_root);
+        std::os::unix::fs::symlink(&root, &linked_root).unwrap();
+        assert!(
+            execute(
+                CodeAdapterRequest {
+                    root: linked_root.display().to_string(),
+                    operation: CodeOperation::WorktreeFile {
+                        path: "hello.rs".to_owned(),
+                        cursor: None,
+                        root_identity: observed,
+                    },
+                },
+                std::slice::from_ref(&root),
+            )
+            .is_err()
+        );
+        std::fs::remove_file(&linked_root).unwrap();
         let outside = execute(
             CodeAdapterRequest {
                 root: root.parent().unwrap().display().to_string(),

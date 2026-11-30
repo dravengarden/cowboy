@@ -20,7 +20,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Component, Path};
 
-use rustix::fd::{AsFd, OwnedFd};
+use rustix::fd::OwnedFd;
 use sha2::Digest as _;
 
 use super::{FILE_PAGE_BYTES, FileDocument, LocalCodeProvider, MAX_FILE_BYTES, safe_relative};
@@ -212,7 +212,7 @@ fn open_last(directory: &OwnedFd, name: &std::ffi::OsStr) -> std::io::Result<Fil
 /// file can be opened for I/O; the identity is compared again after the open.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn reopen_regular(handle: OwnedFd) -> std::io::Result<File> {
-    use rustix::fd::AsRawFd as _;
+    use rustix::fd::{AsFd as _, AsRawFd as _};
     use rustix::fs::Mode;
     let inspected = rustix::fs::fstat(&handle)?;
     if !is_regular(&inspected) {
@@ -231,13 +231,30 @@ fn reopen_regular(handle: OwnedFd) -> std::io::Result<File> {
     Ok(File::from(opened))
 }
 
-/// Elsewhere (macOS Machines): `fstatat(AT_SYMLINK_NOFOLLOW)` on the pinned
-/// parent, then `openat(O_NOFOLLOW)` and a comparison of device and inode.
-/// Residual: a name swapped for a device node between the two calls is
-/// opened (and then refused); `O_NONBLOCK | O_NOCTTY` keep that open from
-/// blocking or acquiring a terminal. Linux has no such window.
+/// Elsewhere (macOS Machines): [`open_last_by_stat`].
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 fn open_last(directory: &OwnedFd, name: &std::ffi::OsStr) -> std::io::Result<File> {
+    open_last_by_stat(directory, name)
+}
+
+/// The portable last step: `fstatat(AT_SYMLINK_NOFOLLOW)` on the pinned
+/// parent, then `openat(O_NOFOLLOW)` and a comparison of device and inode.
+/// Compiled (and tested) on every Unix, used where `O_PATH` is missing.
+///
+/// Residual: a name swapped for a device node between the two calls is
+/// opened (and then refused); `O_NONBLOCK | O_NOCTTY` keep that open from
+/// blocking or acquiring a terminal. Creating that device node needs
+/// privileges the agent does not have: `mknod` of a character or block
+/// device needs root, and a hard link cannot reach a node in devfs from the
+/// worktree's filesystem (links never cross filesystems), so an agent cannot
+/// place one in its worktree; FIFOs and sockets it can create are refused
+/// before any blocking open by the type check and opened non-blocking if
+/// swapped in. Linux has no such window.
+#[cfg_attr(
+    any(target_os = "linux", target_os = "android"),
+    allow(dead_code, reason = "exercised by tests; the macOS reader")
+)]
+fn open_last_by_stat(directory: &OwnedFd, name: &std::ffi::OsStr) -> std::io::Result<File> {
     use rustix::fs::{AtFlags, Mode};
     let inspected = rustix::fs::statat(directory, name, AtFlags::SYMLINK_NOFOLLOW)?;
     if !is_regular(&inspected) {
@@ -388,6 +405,42 @@ mod tests {
             open_beneath(root, &identity(root), Path::new(relative)),
             walked,
         ]
+    }
+
+    /// The macOS last step, compiled and run here too: a regular file opens;
+    /// a symlink, a directory and a FIFO are refused without blocking.
+    #[test]
+    fn the_portable_last_step_opens_only_regular_files() {
+        let (worktree, outside) = fixture();
+        let site = worktree.path().join("site");
+        symlink(outside.path().join("secret.html"), site.join("link.html")).unwrap();
+        std::fs::create_dir(site.join("dir.html")).unwrap();
+        rustix::fs::mkfifoat(
+            rustix::fs::CWD,
+            site.join("fifo.html"),
+            rustix::fs::Mode::RUSR,
+        )
+        .unwrap();
+        let parent = |root: &Path| {
+            rustix::fs::open(
+                root.join("site"),
+                rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::DIRECTORY,
+                rustix::fs::Mode::empty(),
+            )
+            .unwrap()
+        };
+        let mut text = String::new();
+        open_last_by_stat(&parent(worktree.path()), "proto.html".as_ref())
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
+        assert_eq!(text, "inside\n");
+        for name in ["link.html", "dir.html", "fifo.html", "absent.html"] {
+            assert!(
+                open_last_by_stat(&parent(worktree.path()), name.as_ref()).is_err(),
+                "{name}"
+            );
+        }
     }
 
     #[test]

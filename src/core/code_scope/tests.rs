@@ -221,3 +221,61 @@ fn a_changed_machine_lineage_retires_observations_but_repeats_do_not() {
     other.set_machine_lineage("session", Some("a".repeat(32).as_str()));
     assert!(!other.code_scope_is_current(&first));
 }
+
+/// The root directory object is recorded when the workspace is admitted and
+/// never re-observed: a root replaced afterwards, by a new directory or a
+/// symlink, is refused by the worktree-only reader even before any read
+/// observed it, and a symlinked root is never admitted (docs/widget-html.md
+/// §12.2).
+#[test]
+fn the_root_is_bound_when_the_workspace_is_admitted() {
+    let parent = tempfile::tempdir().unwrap();
+    let root = parent.path().join("worktree");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("page.html"), "<!doctype html>admitted").unwrap();
+    let cwd = root.display().to_string();
+    let hub = Hub::new();
+    hub.create_local_session(
+        "session".into(),
+        "codex".into(),
+        cwd.clone(),
+        "title".into(),
+        SessionOrigin::default(),
+        false,
+    );
+    let admitted = hub.session_code_scope("session").unwrap().admitted_root();
+    let Some(identity) = admitted else {
+        // A filesystem without creation times admits nothing: reads fail closed.
+        return;
+    };
+    let read = |identity: &crate::code_review::WorktreeRootIdentity| {
+        crate::code_review::LocalCodeProvider::new(&cwd).worktree_file_page(
+            "page.html",
+            None,
+            identity,
+        )
+    };
+    assert_eq!(read(&identity).unwrap().text, "<!doctype html>admitted");
+    // Replaced before any read: the admitted identity still refuses it, and
+    // resolving the scope again does not re-observe.
+    std::fs::rename(&root, parent.path().join("moved")).unwrap();
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("page.html"), "<!doctype html>replacement").unwrap();
+    let again = hub.session_code_scope("session").unwrap().admitted_root();
+    assert_eq!(again, Some(identity));
+    assert!(read(&identity).is_err());
+    // A symlink to the original object is refused too: the configured path
+    // is opened without following it.
+    std::fs::remove_dir_all(&root).unwrap();
+    std::os::unix::fs::symlink(parent.path().join("moved"), &root).unwrap();
+    assert!(read(&identity).is_err());
+    // Re-admission (a cwd retarget) observes again; a symlinked root is
+    // never admitted.
+    hub.update_session_cwd("session", parent.path().display().to_string())
+        .unwrap();
+    hub.update_session_cwd("session", cwd.clone()).unwrap();
+    assert_eq!(
+        hub.session_code_scope("session").unwrap().admitted_root(),
+        None
+    );
+}

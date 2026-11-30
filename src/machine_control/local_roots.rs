@@ -48,15 +48,6 @@ impl LocalRootIdentity {
         })
     }
 
-    /// The same object as a worktree-only reader binds it.
-    pub fn worktree_identity(self) -> crate::code_review::WorktreeRootIdentity {
-        crate::code_review::WorktreeRootIdentity {
-            device: self.device,
-            inode: self.inode,
-            created: Some(self.created),
-        }
-    }
-
     /// Re-observe the same path and require the same object. A path that has
     /// become unobservable is a change, never a pass.
     pub fn is_current(self, root: &str) -> bool {

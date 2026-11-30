@@ -68,13 +68,14 @@ pub(super) fn admit(
                 "operation cannot replace Session root"
             );
             operation.insert("root".into(), serde_json::Value::String(root.clone()));
-            // A worktree-only read is bound to the exact directory object this
-            // observation pinned: the Code adapter opens the root without
+            // A worktree-only read is bound to the directory object the
+            // Session's root was admitted with, which this observation must
+            // still pin: the Code adapter opens the configured root without
             // following a link and compares it before resolving any child.
             if operation.get("type").and_then(serde_json::Value::as_str) == Some("worktree_file") {
                 let (device, inode) = identities
-                    .object(&root, &incarnation)
-                    .context("Session root changed")?;
+                    .admitted_object(&root, &incarnation)
+                    .context("Session root changed since it was admitted")?;
                 operation.insert(
                     "root_identity".into(),
                     serde_json::json!({"device": device, "inode": inode}),
@@ -170,7 +171,7 @@ mod tests {
         .unwrap();
         assert!(other.get("root_identity").is_none());
         // A replaced root ends the observation before anything is read.
-        std::fs::remove_dir(&root).unwrap();
+        std::fs::rename(&root, parent.path().join("moved")).unwrap();
         std::fs::create_dir(&root).unwrap();
         assert!(
             read(
@@ -182,5 +183,54 @@ mod tests {
             )
             .is_err()
         );
+        // A fresh observation serves ordinary reads of the replacement, but
+        // never re-admits it: a worktree-only read stays bound to the object
+        // the root was admitted with.
+        let observe = || {
+            let Envelope::Reply(observed) = admit(
+                serde_json::json!({"action":"observe","root":root_text}),
+                &config,
+                &worktrees,
+            )
+            .unwrap() else {
+                panic!("observe replies")
+            };
+            observed["incarnation"].as_str().unwrap().to_owned()
+        };
+        let replaced = observe();
+        assert_ne!(replaced, incarnation);
+        let file = serde_json::json!({"type":"file","path":"a.html","cursor":null});
+        assert!(read(&config, &worktrees, &root_text, &replaced, file).is_ok());
+        let worktree_file =
+            serde_json::json!({"type":"worktree_file","path":"a.html","cursor":null});
+        assert!(
+            read(
+                &config,
+                &worktrees,
+                &root_text,
+                &replaced,
+                worktree_file.clone()
+            )
+            .is_err()
+        );
+        // Preparing the Session's workspace again admits what is there now.
+        config.session_identities.lock().admit(&root_text).unwrap();
+        let operation = read(
+            &config,
+            &worktrees,
+            &root_text,
+            &replaced,
+            worktree_file.clone(),
+        )
+        .unwrap();
+        let replacement = std::fs::metadata(&root).unwrap();
+        assert_eq!(
+            operation["root_identity"],
+            serde_json::json!({"device": replacement.dev(), "inode": replacement.ino()})
+        );
+        // A symlinked root is never admitted.
+        std::fs::remove_dir(&root).unwrap();
+        std::os::unix::fs::symlink(parent.path().join("moved"), &root).unwrap();
+        assert!(config.session_identities.lock().admit(&root_text).is_err());
     }
 }

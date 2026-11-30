@@ -2344,8 +2344,8 @@ impl Hub {
                         pending_actions: session_attention::PendingActions::restored(
                             &log, runtime, &mut meta,
                         ),
+                        code_incarnation: code_scope::CodeIncarnation::admit(&meta),
                         meta,
-                        code_incarnation: code_scope::CodeIncarnation::default(),
                         usage_evidence: None,
                         compaction_usage: context_rollover::CompactionUsage::Idle,
                         history_boundary,
@@ -3089,7 +3089,7 @@ impl Hub {
                 Session {
                     pending_actions: session_attention::PendingActions::default(),
                     meta: meta.clone(),
-                    code_incarnation: code_scope::CodeIncarnation::default(),
+                    code_incarnation: code_scope::CodeIncarnation::admit(&meta),
                     usage_evidence: None,
                     compaction_usage: context_rollover::CompactionUsage::Idle,
                     history_boundary: context_rollover::HistoryBoundary::Known(None),
@@ -3522,7 +3522,7 @@ impl Hub {
             let title = (session.meta.title == default_title)
                 .then(|| format!("{} · {cwd}", session.meta.provider));
             session.meta.cwd.clone_from(&cwd);
-            session.code_incarnation = code_scope::CodeIncarnation::default();
+            session.code_incarnation = code_scope::CodeIncarnation::admit(&session.meta);
             if let Some(title) = &title {
                 session.meta.title.clone_from(title);
             }
@@ -3575,7 +3575,7 @@ impl Hub {
             candidate.execution_binding = Some(prepared);
             candidate.require_runtime_launch()?;
             session.meta = candidate;
-            session.code_incarnation = code_scope::CodeIncarnation::default();
+            session.code_incarnation = code_scope::CodeIncarnation::admit(&session.meta);
         }
         self.broadcast_session(session_id);
         Ok(())
@@ -3611,7 +3611,7 @@ impl Hub {
                 return Err("invalid execution recovery transition".into());
             }
             session.meta.execution_binding = Some(next);
-            session.code_incarnation = code_scope::CodeIncarnation::default();
+            session.code_incarnation = code_scope::CodeIncarnation::admit(&session.meta);
         }
         self.broadcast_session(session_id);
         Ok(())

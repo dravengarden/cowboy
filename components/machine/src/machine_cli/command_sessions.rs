@@ -31,9 +31,19 @@ pub(super) fn handle(
             request_id,
             request,
         } => {
+            let session_identities = Arc::clone(&workspaces.session_identities);
             let workspaces = workspaces.snapshot().workspaces;
             tokio::spawn(async move {
                 let response = execution_manager.request(*request, &workspaces).await;
+                // The Session's workspace is admitted here, where this Machine
+                // prepared or recovered it: its root object is what a
+                // worktree-only read (HTML widget sources) is bound to.
+                if let crate::machine_protocol::execution::Response::Prepared { binding } =
+                    &response
+                    && let Err(error) = session_identities.lock().admit(&binding.workspace.cwd)
+                {
+                    tracing::warn!(%error, "Session root not admitted");
+                }
                 let _ = events.send(MachineEvent::ExecutionResponse {
                     request_id,
                     response: Box::new(response),

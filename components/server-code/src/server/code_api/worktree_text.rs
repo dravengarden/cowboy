@@ -110,12 +110,15 @@ where
 
 /// The whole text of `path` in the session's worktree, at most `max_bytes`.
 ///
-/// Every page is bound to the session root the read scope observed: a
-/// Controller-local read opens beneath the directory object the route
-/// recorded, and a remote read requires the Machine's session-root
-/// observation (`observe_session_read_root`), whose envelope the Machine binds
-/// to the object it pinned. A route with neither is refused, never read by
-/// path.
+/// Every page is bound to the session root admitted with the session's
+/// workspace (docs/widget-html.md §12.2): a Controller-local read opens the
+/// configured root without following a link and requires the directory
+/// object the Hub recorded at admission
+/// (`SessionCodeScope::admitted_root`); a remote read requires the Machine's
+/// session-root observation (`observe_session_read_root`), and the Machine
+/// inserts the object it admitted the root with, refusing when that
+/// observation pins anything else. A route with neither is refused, never
+/// read by path.
 pub async fn read_worktree_text(
     state: &AppState,
     scope: &CodeReadScope,
