@@ -54,11 +54,12 @@ import { Command } from "./lib/command.ts";
 import {
   ENTRIES,
   type Entry,
+  type GuestRequest,
   judge,
   MODES,
   type Mode,
+  ORIGIN,
   readinessFailures,
-  REQUIRED_LISTENERS,
   type Report,
   ShellAccounting,
   STUN_PORTS,
@@ -84,7 +85,6 @@ if (
     `usage: html-apps-conformance.ts <${MODES.join("|")}|verify> [${ENTRIES.join("|")}]`,
   );
 }
-const ORIGIN = "https://cowboy.test";
 
 // 1. The shell and its headers (§4.1).
 const securityRs = await readFile(
@@ -459,9 +459,10 @@ const report: Record<string, any> = {
   scenarios: {},
 };
 /** Every request the guest frame or anything it created made, other than
- *  the shell document itself, plus any request for a sink host. */
-const egress: string[] = [];
-const requestOrigins: Record<string, string>[] = [];
+ *  the shell document itself, plus any request for a sink host: the raw
+ *  records `judge` derives the interception counts and untagged requests
+ *  from. */
+const egress: GuestRequest[] = [];
 /** The scenario frame's own shell document loads (`ShellAccounting`). */
 const accounting = new ShellAccounting();
 let sinkPid = "";
@@ -541,6 +542,7 @@ try {
     guest: boolean,
     resourceType: string,
     frameId: string | undefined,
+    origin: Omit<GuestRequest, "url" | "resourceType">,
   ): [number, { name: string; value: string }[], string] => {
     // Only the scenario frame's own document load is the shell; any other
     // request for its path (a guest fetch, image, nested frame) is egress.
@@ -559,7 +561,7 @@ try {
       return [200, shellHeaders(mode, entry, script), body];
     }
     if (guest || url.origin !== ORIGIN) {
-      egress.push(url.href.slice(0, 200));
+      egress.push({ url: url.href.slice(0, 200), resourceType, ...origin });
       return [204, [], ""];
     }
     if (url.pathname === "/")
@@ -602,18 +604,16 @@ try {
     }
     if (data.method === "Fetch.requestPaused") {
       const guest = !(data.sessionId === parentSession && data.params.frameId === parentFrame);
-      requestOrigins.push({
-        url: String(data.params.request.url).slice(0, 200),
-        resourceType: data.params.resourceType,
-        session: data.sessionId === parentSession ? "parent" : "child",
-        frame:
-          data.params.frameId === parentFrame ? "parent" : data.params.frameId ? "other" : "none",
-      });
       const [status, headers, body] = answer(
         new URL(data.params.request.url),
         guest,
         String(data.params.resourceType),
         data.params.frameId,
+        {
+          session: data.sessionId === parentSession ? "parent" : "child",
+          frame:
+            data.params.frameId === parentFrame ? "parent" : data.params.frameId ? "other" : "none",
+        },
       );
       void raw(
         "Fetch.fulfillRequest",
@@ -670,14 +670,16 @@ try {
         readySession,
       ),
     };
-    let missing = readinessFailures([]);
-    for (let attempt = 0; attempt < 20 && missing.length > 0; attempt += 1) {
-      missing = readinessFailures(await sinkLines());
-      if (missing.length > 0) await Bun.sleep(500);
+    // The sink lines themselves are the observation; `judge` derives
+    // readiness from them.
+    let seen: string[] = [];
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      seen = await sinkLines();
+      if (readinessFailures(seen).length === 0) break;
+      await Bun.sleep(500);
     }
-    report["readiness"].listeners = REQUIRED_LISTENERS;
-    report["readiness"].missing = missing;
-    report["readiness"].sink = missing.length === 0;
+    report["readiness"].seen = seen;
+    const missing = readinessFailures(seen);
     await raw("Target.closeTarget", { targetId: ready.targetId });
     if (missing.length > 0) throw new Error(missing.join("; "));
   }
@@ -768,25 +770,8 @@ try {
   await exec("ssh", [...SSH, "-O", "exit", host]).catch(() => undefined);
 }
 
-// 5. Summary: per tag, where it was observed. A sink host carries its tag
-// in the name; a same-origin probe in `p=`; the bare `/` and `/host.js` are
-// tagged by path. Anything else the guest requested is `untagged`.
-const tagOf = (href: string): string => {
-  const host = new RegExp(`//([a-z]+)-${run}\\.`).exec(href)?.[1];
-  if (host) return host;
-  const query = new RegExp(`[?&]p=([a-z]+)-${run}`).exec(href)?.[1];
-  if (query) return query;
-  const url = new URL(href);
-  if (url.origin === ORIGIN && !url.search && url.pathname === "/") return "sameroot";
-  if (url.origin === ORIGIN && !url.search && url.pathname === "/host.js") return "samehost";
-  return "untagged";
-};
-const intercepted: Record<string, number> = {};
-for (const url of egress) intercepted[tagOf(url)] = (intercepted[tagOf(url)] ?? 0) + 1;
-report["intercepted"] = intercepted;
-report["untaggedRequests"] = requestOrigins.filter(
-  (request) => egress.includes(request["url"] ?? "") && tagOf(request["url"] ?? "") === "untagged",
-);
+// 5. The raw request records; `judge` tags them (`tagOf`).
+report["requests"] = egress;
 
 // 6. Verdict (`judge`, docs/widget-html.md §11.1.1): every derived field and
 // the failures are computed from the recorded observations alone, so
@@ -794,10 +779,11 @@ report["untaggedRequests"] = requestOrigins.filter(
 const judgement = judge({
   mode,
   entry,
+  run,
   scenarios: report["scenarios"],
   netlog: report["netlog"],
   readiness: report["readiness"],
-  intercepted,
+  requests: egress,
 });
 Object.assign(report, judgement);
 report["passed"] = judgement.failures.length === 0;

@@ -1,7 +1,10 @@
 /** Pure verdict rules of `tools/html-apps-conformance.ts` (docs/widget-html.md
  *  §11.1.1), kept apart from the browser driver so they are unit-tested:
  *  shell-document accounting, observer readiness, per-probe evidence and the
- *  cross-report `verify`. */
+ *  cross-report `verify`. A report keeps its raw observations (scenario
+ *  events, sink lines, the guest's request records, the network log) and
+ *  every verdict field is derived from them, so `verify` never trusts a
+ *  recorded readiness flag, count or verdict. */
 
 export const MODES = ["policy", "control", "allowlist-only", "csp-only"] as const;
 export const ENTRIES = ["write", "direct", "dom"] as const;
@@ -63,6 +66,54 @@ export function shellFailures(
  *  probe runs, or a silent probe proves nothing. */
 export const STUN_PORTS = [3478, 3479, 3480, 3481, 3482, 3483, 3484];
 export const REQUIRED_LISTENERS = [...STUN_PORTS.map((port) => `udp ${port}`), "tcp 3478"];
+
+/** The fixture origin the parent page and the shell are served from. */
+export const ORIGIN = "https://cowboy.test";
+
+/** One request the guest frame, or anything it created, made: recorded as
+ *  the interception saw it, before any tag is derived. */
+export type GuestRequest = {
+  url: string;
+  resourceType: string;
+  session: string;
+  frame: string;
+};
+
+/** A request's tag: a sink host carries it in its name (`<tag>-<run>.`), a
+ *  same-origin probe in `p=`; the bare `/` and `/host.js` are tagged by
+ *  path. Anything else is `untagged`. */
+export function tagOf(href: string, run: string): string {
+  const host = new RegExp(`//([a-z]+)-${run}\\.`).exec(href)?.[1];
+  if (host) return host;
+  const query = new RegExp(`[?&]p=([a-z]+)-${run}`).exec(href)?.[1];
+  if (query) return query;
+  let url: URL;
+  try {
+    url = new URL(href);
+  } catch {
+    return "untagged";
+  }
+  if (url.origin === ORIGIN && !url.search && url.pathname === "/") return "sameroot";
+  if (url.origin === ORIGIN && !url.search && url.pathname === "/host.js") return "samehost";
+  return "untagged";
+}
+
+/** The network log proves the readiness lookup only by a tagged DNS
+ *  resolution it recorded: a positive count and a resolver event. */
+export function dnsReadinessRecorded(entry: unknown): boolean {
+  if (!entry || typeof entry !== "object") return false;
+  const { mentions, events } = entry as { mentions?: unknown; events?: unknown };
+  return (
+    typeof mentions === "number" &&
+    mentions > 0 &&
+    Array.isArray(events) &&
+    events.some(
+      (event) =>
+        typeof event === "string" &&
+        (event.startsWith("HOST_RESOLVER") || event.startsWith("DNS_TRANSACTION")),
+    )
+  );
+}
 
 export function readinessFailures(sinkLines: string[]): string[] {
   const seen = new Set(sinkLines);
@@ -375,17 +426,22 @@ type Scenario = {
 
 /** The raw observations of one run: what the browser, the interception,
  *  the network log and the sink recorded. Everything else in a report is
- *  derived from these by [`judge`]. */
+ *  derived from these by [`judge`]: readiness from the sink lines the
+ *  readiness tab produced (`readiness.seen`), the per-tag interception
+ *  counts and the untagged requests from the guest's own request records. */
 export type Observations = {
   mode: Mode;
   entry: Entry;
+  run: string;
   scenarios: Record<string, Scenario>;
-  netlog: Record<string, { mentions: number }> | "missing";
-  readiness: { missing?: string[] } | undefined;
-  intercepted: Record<string, number>;
+  netlog: Record<string, { mentions: number; events?: string[] }> | "missing";
+  readiness: { seen?: unknown } | undefined;
+  requests: GuestRequest[];
 };
 
 export type Judgement = {
+  intercepted: Record<string, number>;
+  untaggedRequests: GuestRequest[];
   stunTurn: Record<string, number>;
   probeResults: Record<string, unknown> | null;
   positiveResult: Record<string, unknown> | null;
@@ -412,8 +468,19 @@ function sent(scenario: Scenario | undefined): Record<string, unknown> | null {
 
 /** The verdict of one run, from its observations alone. */
 export function judge(observations: Observations): Judgement {
-  const { mode, entry, scenarios, intercepted } = observations;
+  const { mode, entry, scenarios, run } = observations;
   const failures: string[] = [];
+  const requests = Array.isArray(observations.requests) ? observations.requests : [];
+  const intercepted: Record<string, number> = {};
+  for (const request of requests) {
+    const tag = tagOf(String(request?.url ?? ""), run);
+    intercepted[tag] = (intercepted[tag] ?? 0) + 1;
+  }
+  const untaggedRequests = requests.filter(
+    (request) => tagOf(String(request?.url ?? ""), run) === "untagged",
+  );
+  if (untaggedRequests.length > 0)
+    failures.push(`the guest made ${untaggedRequests.length} untagged requests`);
   const stun: Record<string, number> = {};
   for (const scenario of Object.values(scenarios))
     for (const [line, n] of Object.entries(scenario.stunTurn ?? {}))
@@ -444,10 +511,12 @@ export function judge(observations: Observations): Judgement {
     loadAccounting["positive"]?.afterWriting === 1;
   const netlog = observations.netlog === "missing" ? null : observations.netlog;
   if (!netlog) failures.push("the network log is missing or empty");
-  else if (!netlog["dnsready"])
+  else if (!dnsReadinessRecorded(netlog["dnsready"]))
     failures.push("the network log did not record the readiness lookup");
-  for (const missing of observations.readiness?.missing ?? ["the sink readiness never ran"])
-    failures.push(missing);
+  const seen = observations.readiness?.seen;
+  if (!Array.isArray(seen) || !seen.every((line) => typeof line === "string"))
+    failures.push("the sink readiness never ran");
+  else failures.push(...readinessFailures(seen));
   failures.push(...probeFailures(mode, probes));
   const parsed = new Set(String(probes?.["parsed"] ?? "").split(" "));
   for (const key of PARSED_PROBES)
@@ -465,7 +534,8 @@ export function judge(observations: Observations): Judgement {
     if (!leak && where.length) failures.push(`${tag} must be blocked but showed ${channels[tag]}`);
   }
   for (const tag of Object.keys(intercepted))
-    if (!ALL_TAGS.includes(tag)) failures.push(`unexpected guest request (${tag})`);
+    if (!ALL_TAGS.includes(tag) && tag !== "untagged")
+      failures.push(`unexpected guest request (${tag})`);
   for (const tag of Object.keys(netlog ?? {}))
     if (!ALL_TAGS.includes(tag) && tag !== "dnsready")
       failures.push(`unexpected network log tag ${tag}`);
@@ -496,6 +566,8 @@ export function judge(observations: Observations): Judgement {
   }
   if (entry === "write" && !rendered) failures.push("the positive document did not render");
   return {
+    intercepted,
+    untaggedRequests,
     stunTurn: stun,
     probeResults: probes,
     positiveResult: positive,
@@ -528,6 +600,7 @@ const REPORT_FIELDS: Record<string, string> = {
   frames: "array",
   netlog: "object",
   netlogEvents: "number",
+  requests: "array",
   intercepted: "object",
   untaggedRequests: "array",
   stunTurn: "object",
@@ -587,8 +660,26 @@ export function schemaFailures(report: Report): string[] {
   }
   if (typeof report["netlogEvents"] === "number" && !(report["netlogEvents"] > 0))
     failures.push("the network log recorded no events");
-  if ((report["readiness"] as Record<string, unknown> | undefined)?.["sink"] !== true)
-    failures.push("the sink never confirmed readiness");
+  const readiness = report["readiness"] as Record<string, unknown> | undefined;
+  if (
+    kind(readiness) !== "object" ||
+    canonical(Object.keys(readiness as object).sort()) !== canonical(["rtc", "seen"]) ||
+    !Array.isArray(readiness?.["seen"]) ||
+    !(readiness["seen"] as unknown[]).every((line) => typeof line === "string")
+  )
+    failures.push("the readiness observation lacks its sink lines");
+  const requests = report["requests"];
+  if (
+    Array.isArray(requests) &&
+    !requests.every(
+      (request) =>
+        kind(request) === "object" &&
+        canonical(Object.keys(request as object).sort()) ===
+          canonical(["frame", "resourceType", "session", "url"]) &&
+        Object.values(request as object).every((value) => typeof value === "string"),
+    )
+  )
+    failures.push("a request record is malformed");
   if (!MODES.includes(report["mode"] as Mode) || !ENTRIES.includes(report["entry"] as Entry))
     failures.push("unknown mode or entry");
   return failures;
@@ -600,10 +691,11 @@ export function recomputedFailures(report: Report): string[] {
   const judgement = judge({
     mode: report["mode"] as Mode,
     entry: report["entry"] as Entry,
+    run: String(report["run"]),
     scenarios: report["scenarios"] as Record<string, Scenario>,
     netlog: report["netlog"] as Observations["netlog"],
     readiness: report["readiness"] as Observations["readiness"],
-    intercepted: report["intercepted"] as Record<string, number>,
+    requests: report["requests"] as GuestRequest[],
   });
   const failures = judgement.failures.map((failure) => `recomputed: ${failure}`);
   for (const [field, value] of Object.entries(judgement))

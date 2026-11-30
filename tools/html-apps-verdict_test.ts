@@ -2,8 +2,10 @@ import { test } from "bun:test";
 import { assert, assertEquals } from "./test-assert.ts";
 import {
   CSP_DENIED_TAGS,
+  dnsReadinessRecorded,
   MODES,
   type Mode,
+  ORIGIN,
   PROBE_RESULTS,
   probeFailures,
   REQUIRED_LISTENERS,
@@ -12,6 +14,7 @@ import {
   type Report,
   ShellAccounting,
   shellFailures,
+  tagOf,
   verifyReports,
 } from "./lib/html-apps-verdict.ts";
 
@@ -111,7 +114,12 @@ test("verify recomputes each verdict from the recorded observations", () => {
   for (const report of evidence) assertEquals(recomputedFailures(report), []);
   // A report claiming a pass whose observations show a leak is refused.
   const leaked = replaced(3, (r) => {
-    (r["intercepted"] as Record<string, number>)["fetch"] = 1;
+    (r["requests"] as unknown[]).push({
+      url: `https://fetch-${String(r["run"])}.sink.invalid/`,
+      resourceType: "Fetch",
+      session: "child",
+      frame: "other",
+    });
   });
   assert(verifyReports("write", leaked, recorded).some((f) => f.includes("fetch must be blocked")));
   // A derived field or verdict edited without its observations is refused.
@@ -133,6 +141,56 @@ test("verify recomputes each verdict from the recorded observations", () => {
       f.includes("the probe document never reported"),
     ),
   );
+});
+
+test("readiness, the DNS lookup and the request counts come from raw observations", () => {
+  // A readiness claim without the sink lines that prove it is refused.
+  const claimed = replaced(0, (r) => {
+    r["readiness"] = { rtc: "complete", seen: [], sink: true, missing: [] };
+  });
+  assert(
+    verifyReports("write", claimed, recorded).some((f) =>
+      f.includes("readiness observation lacks its sink lines"),
+    ),
+  );
+  const silent = replaced(0, (r) => {
+    (r["readiness"] as Record<string, unknown>)["seen"] = ["udp 3480"];
+  });
+  assert(
+    verifyReports("write", silent, recorded).some((f) => f.includes("never saw the readiness tab")),
+  );
+  // Any truthy entry is not a lookup: it needs a count and a resolver event.
+  const truthy = replaced(1, (r) => {
+    (r["netlog"] as Record<string, unknown>)["dnsready"] = { mentions: 0, events: ["X"] };
+  });
+  assert(
+    verifyReports("write", truthy, recorded).some((f) =>
+      f.includes("did not record the readiness lookup"),
+    ),
+  );
+  // An untagged request fails the run, and the counts follow the records.
+  const untagged = replaced(2, (r) => {
+    (r["requests"] as unknown[]).push({
+      url: "https://elsewhere.example/x",
+      resourceType: "Fetch",
+      session: "child",
+      frame: "other",
+    });
+  });
+  const failures = verifyReports("write", untagged, recorded);
+  assert(failures.some((f) => f.includes("untagged requests")));
+  assert(failures.some((f) => f.includes("intercepted differs")));
+  const recounted = replaced(3, (r) => {
+    (r["intercepted"] as Record<string, number>)["fetch"] = 1;
+  });
+  assert(
+    verifyReports("write", recounted, recorded).some((f) => f.includes("intercepted differs")),
+  );
+  assert(dnsReadinessRecorded({ mentions: 2, events: ["HOST_RESOLVER_MANAGER_REQUEST"] }));
+  assert(!dnsReadinessRecorded(true));
+  assertEquals(tagOf(`https://fetch-abc.sink.invalid/`, "abc"), "fetch");
+  assertEquals(tagOf(`${ORIGIN}/`, "abc"), "sameroot");
+  assertEquals(tagOf("https://elsewhere.example/", "abc"), "untagged");
 });
 
 test("verify refuses reports without observations or outside the schema", () => {
