@@ -288,6 +288,13 @@ export function num(value: unknown): number | undefined {
     : undefined;
 }
 
+/** A reported reset instant in epoch seconds. Vendors send 0 (or omit it)
+ *  for a window that has not started, which is no reset, not 1970. */
+function resetEpoch(value: unknown): number | undefined {
+  const seconds = num(value);
+  return seconds !== undefined && seconds > 0 ? seconds : undefined;
+}
+
 export function windowLabel(minutes: number | undefined): string {
   if (minutes === undefined) return "Usage limit";
   if (minutes < 60) return `${String(minutes)}m`;
@@ -354,7 +361,7 @@ function parseCreditWindow(usage: ProviderUsage): UsageLimit[] | undefined {
     id: `${usage.provider}-included-credits`,
     label: periodWindowLabel(periodType, windowMinutes),
     remaining: Math.round(100 - Math.min(100, Math.max(0, percent))),
-    ...(Number.isFinite(reset) ? { resetsAt: reset / 1000 } : {}),
+    ...(reset > 0 ? { resetsAt: reset / 1000 } : {}),
     ...(windowMinutes === undefined ? {} : { windowMinutes }),
   }];
 }
@@ -373,9 +380,9 @@ function parseUtilization(usage: ProviderUsage): UsageLimit[] | undefined {
     id: usageLimitRowId(usage.provider, kind),
     label: presentation.label,
     remaining: Math.round(100 - Math.min(100, Math.max(0, utilization))),
-    ...(num(rateRoot.resetsAt) === undefined
+    ...(resetEpoch(rateRoot.resetsAt) === undefined
       ? {}
-      : { resetsAt: num(rateRoot.resetsAt) as number }),
+      : { resetsAt: resetEpoch(rateRoot.resetsAt) as number }),
     ...(presentation.windowMinutes === undefined
       ? {}
       : { windowMinutes: presentation.windowMinutes }),
@@ -406,9 +413,9 @@ function parseGenericBuckets(usage: ProviderUsage): UsageLimit[] {
           id: `${id}-${String(index)}`,
           label: `${prefix ? `${prefix} · ` : ""}${windowLabel(windowMinutes)}`,
           remaining: Math.round(100 - used),
-          ...(num(value.resetsAt) === undefined
+          ...(resetEpoch(value.resetsAt) === undefined
             ? {}
-            : { resetsAt: num(value.resetsAt) as number }),
+            : { resetsAt: resetEpoch(value.resetsAt) as number }),
           ...(windowMinutes === undefined ? {} : { windowMinutes }),
         }];
       });

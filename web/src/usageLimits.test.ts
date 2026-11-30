@@ -320,6 +320,24 @@ test("usage limits preserve provider buckets and sort by window", () => {
   );
 });
 
+test("an unstarted window's zero reset is reported as no reset", () => {
+  const limits = usageLimits({
+    provider: "antigravity",
+    status: "available",
+    source: "test",
+    observed_at_ms: 1,
+    rate_limits: {
+      rateLimitsByLimitId: {
+        claude: {
+          limitName: "Claude and GPT models",
+          primary: { usedPercent: 0, windowDurationMins: 300, resetsAt: 0 },
+        },
+      },
+    },
+  });
+  assertEquals(limits.map((limit) => limit.resetsAt), [undefined]);
+});
+
 test("Claude ACP rate-limit events become account limit rows", () => {
   assertEquals(
     usageLimits({

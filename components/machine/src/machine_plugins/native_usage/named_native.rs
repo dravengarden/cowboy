@@ -703,7 +703,8 @@ pub(super) fn rate_limits(quota: &Value) -> Value {
             if bucket["disabled"] == true {
                 continue;
             }
-            let reset_at = bucket["reset_at"].as_i64();
+            // An unstarted window reports 0: no reset rather than 1970.
+            let reset_at = bucket["reset_at"].as_i64().filter(|at| *at > 0);
             let window = bucket["window"].as_str().and_then(window_minutes);
             match rows.iter_mut().find(|row| {
                 (row.fraction - fraction).abs() < 1e-9
@@ -799,6 +800,7 @@ mod tests {
             ]},
             {"name": "Gemini Flash", "buckets": [
                 {"name": "Gemini 3 Flash", "remaining_fraction": 1.0},
+                {"name": "Gemini 3 Flash Unstarted", "remaining_fraction": 1.0, "reset_at": 0},
                 {"name": "Gemini 2.5 Flash Lite", "disabled": true, "remaining_fraction": 0.0},
                 {"name": "Unknown", "window": "5h"},
             ]},
