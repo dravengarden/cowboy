@@ -1,4 +1,4 @@
-//! Ends everything a stopped native process left running.
+//! Every native start runs in a cgroup of its own, so a stop ends its whole tree.
 //!
 //! The pinned executor stops a process by killing its process group, and only
 //! while it has not seen the process exit. Once the command's shell is gone,
@@ -9,42 +9,31 @@
 //! Descendants that start their own process group or session escape the
 //! executor's group kill as well.
 //!
-//! The keeper therefore marks every admitted start with an environment entry
-//! naming the keeper incarnation and that start's operation. A stop captures,
-//! in admission order, the marks of the starts admitted before it; once the
-//! executor has answered that stop the keeper kills every remaining process of
-//! its own cgroup subtree that still carries one of them, whoever its parent
-//! is now. A mark retires when the executor reports its process closed. Each candidate is pinned by a pidfd before its cgroup and
-//! environment are checked and is signalled through that pidfd, so a reused
-//! PID is never signalled. Without a verifiable cgroup v2 scope, or when this
-//! procfs does not show the keeper's own PID namespace, nothing is signalled
-//! and the executor's own stop is all there is (always, off Linux). A descendant that
-//! replaces its environment, or moves itself out of the keeper's cgroup, is
-//! not found.
+//! The keeper therefore creates a child cgroup of its own cgroup for each
+//! admitted start and has the executor launch the command through
+//! `<keeper> __enter-cgroup <cgroup.procs> <arg0> <argv...>`, which moves itself
+//! into that cgroup and execs the command (same PID, group, session,
+//! environment and exit status). A stop captures, in admission order, the
+//! trees of the starts admitted before it; once the executor has answered the
+//! stop, the keeper writes `cgroup.kill` to each, which the kernel applies
+//! atomically to every member, forks and detached descendants included.
+//! Emptied trees whose process closed, was stopped or never started are
+//! removed by the keeper's reaper. Without a delegated cgroup v2 scope, in a
+//! read-only managed environment, and off Linux, starts run unwrapped and a
+//! stop is the executor's own.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
-use parking_lot::Mutex;
 use serde_json::{Value, json};
-use tokio::sync::Semaphore;
 
-/// The environment entry each started process (and what it starts) inherits.
-pub(super) const MARKER_ENV: &str = "COWBOY_EXECUTION_PROCESS";
-
-/// The wall-clock budget of one sweep, enumeration included.
-pub(super) const SWEEP_BUDGET: Duration = Duration::from_secs(2);
-/// Process ids whose marks are retained; beyond it the oldest are forgotten.
-/// The executor bounds live processes far below this, and closed ones retire.
-const RETAINED_PROCESSES: usize = 16_384;
-/// Distinct marks waiting for a sweep; requests beyond it are dropped.
-const MAX_PENDING_SWEEPS: usize = 256;
-
-/// The mark of one admitted start of this keeper incarnation.
-pub(super) fn marker(incarnation: &str, start_operation: &str) -> String {
-    format!("{incarnation}:{start_operation}")
-}
+/// The hidden keeper subcommand a wrapped start runs first.
+pub const ENTER_CGROUP: &str = "__enter-cgroup";
+/// Tracked trees; beyond it new starts run unwrapped rather than evicting.
+const MAX_TREES: usize = 4096;
+#[cfg(target_os = "linux")]
+const TREE_PREFIX: &str = "exec-";
 
 /// The process id a native `process/start` or `process/terminate` names.
 pub(super) fn process_id(params: &Value) -> Option<&str> {
@@ -54,377 +43,446 @@ pub(super) fn process_id(params: &Value) -> Option<&str> {
         .filter(|id| !id.is_empty())
 }
 
-/// Native `process/start` params whose environment carries `marker`. Params
-/// the executor would refuse anyway are forwarded unchanged.
-pub(super) fn mark_start(params: &Value, marker: &str) -> Value {
+/// Native `process/start` params whose command first enters `procs`. Params
+/// without a string argv are forwarded unchanged (`None`).
+pub(super) fn wrap_start(params: &Value, helper: &Path, procs: &Path) -> Option<Value> {
+    let argv: Vec<&str> = params
+        .get("argv")?
+        .as_array()?
+        .iter()
+        .map(Value::as_str)
+        .collect::<Option<_>>()?;
+    let program = *argv.first()?;
+    let arg0 = match params.get("arg0") {
+        None | Some(Value::Null) => program,
+        Some(Value::String(arg0)) => arg0.as_str(),
+        Some(_) => return None,
+    };
+    let mut wrapped = vec![
+        helper.to_str()?.to_owned(),
+        ENTER_CGROUP.to_owned(),
+        procs.to_str()?.to_owned(),
+        arg0.to_owned(),
+    ];
+    wrapped.extend(argv.iter().map(|arg| (*arg).to_owned()));
     let mut params = params.clone();
-    if let Some(object) = params.as_object_mut() {
-        let env = object.entry("env").or_insert_with(|| json!({}));
-        if env.is_null() {
-            *env = json!({});
+    let object = params.as_object_mut()?;
+    object.insert("argv".into(), json!(wrapped));
+    object.insert("arg0".into(), Value::Null);
+    Some(params)
+}
+
+/// `__enter-cgroup <cgroup.procs> <arg0> <program> [args...]`: join the tree,
+/// then become the command. Joining is best effort: a command never fails
+/// because its tree is unavailable; its stop is then the executor's alone.
+/// Returns only when the command cannot be executed.
+#[cfg(unix)]
+pub fn enter_and_exec(args: &[std::ffi::OsString]) -> std::io::Error {
+    use std::os::unix::process::CommandExt as _;
+    let [procs, arg0, program, rest @ ..] = args else {
+        return std::io::Error::other("usage: __enter-cgroup <procs> <arg0> <program> [args...]");
+    };
+    #[cfg(target_os = "linux")]
+    let _ = linux::join(Path::new(procs));
+    #[cfg(not(target_os = "linux"))]
+    let _ = procs;
+    std::process::Command::new(program)
+        .arg0(arg0)
+        .args(rest)
+        .exec()
+}
+
+/// One start's tree: an opened child cgroup of the keeper's own cgroup.
+pub(super) struct Tree {
+    #[cfg(target_os = "linux")]
+    inner: linux::Group,
+}
+
+impl Tree {
+    pub(super) fn procs(&self) -> PathBuf {
+        #[cfg(target_os = "linux")]
+        {
+            self.inner.path.join("cgroup.procs")
         }
-        if let Some(env) = env.as_object_mut() {
-            env.insert(MARKER_ENV.to_owned(), Value::String(marker.to_owned()));
+        #[cfg(not(target_os = "linux"))]
+        {
+            PathBuf::new()
         }
     }
-    params
+
+    /// Kill every member at once; a missing or emptied tree is not an error.
+    pub(super) fn kill(&self) {
+        #[cfg(target_os = "linux")]
+        self.inner.kill();
+    }
+
+    /// Remove this tree if it is empty; true once it no longer exists.
+    fn remove(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.inner.remove()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            true
+        }
+    }
 }
 
-/// The marks of every admitted start of each native process id that the
-/// executor has not reported closed. Record and capture under the ledger
-/// lock, so a stop sees exactly the starts admitted before it.
-#[derive(Default)]
-pub(super) struct Marks {
-    by_process: HashMap<String, Vec<String>>,
-    order: VecDeque<String>,
+struct Entry {
+    operation: String,
+    tree: Arc<Tree>,
+    /// The executor accepted the start (`Some(true)`) or refused it.
+    started: Option<bool>,
+    /// Closed, stopped or refused: removable once empty.
+    retiring: bool,
 }
 
-impl Marks {
-    pub(super) fn record(&mut self, process_id: &str, marker: String) {
-        match self.by_process.get_mut(process_id) {
-            Some(marks) => marks.push(marker),
-            None => {
-                self.by_process.insert(process_id.to_owned(), vec![marker]);
-                self.order.push_back(process_id.to_owned());
+/// The trees of a keeper's admitted starts, by native process id, in
+/// admission order. Recorded and captured under the ledger lock.
+pub(super) struct Trees {
+    #[cfg(target_os = "linux")]
+    scope: Option<linux::Scope>,
+    by_process: HashMap<String, Vec<Entry>>,
+    /// Native start request id to its process id and operation.
+    starts: HashMap<u64, (String, String)>,
+    len: usize,
+}
+
+impl Trees {
+    /// Trees under this keeper's own delegated cgroup, if it has one.
+    pub(super) fn own() -> Self {
+        Self {
+            #[cfg(target_os = "linux")]
+            scope: linux::Scope::own(),
+            ..Self::disabled()
+        }
+    }
+
+    /// No trees: every start runs unwrapped.
+    pub(super) fn disabled() -> Self {
+        Self {
+            #[cfg(target_os = "linux")]
+            scope: None,
+            by_process: HashMap::new(),
+            starts: HashMap::new(),
+            len: 0,
+        }
+    }
+
+    /// A new, empty tree for a start about to be admitted; `None` runs the
+    /// start unwrapped.
+    pub(super) fn create(&self) -> Option<Arc<Tree>> {
+        if self.len >= MAX_TREES {
+            tracing::warn!(
+                event_name = "cowboy.execution.tree_capacity",
+                "too many tracked process trees; this start runs without one"
+            );
+            return None;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            match self.scope.as_ref()?.create() {
+                Ok(inner) => Some(Arc::new(Tree { inner })),
+                Err(error) => {
+                    tracing::warn!(
+                        event_name = "cowboy.execution.tree_unavailable",
+                        %error,
+                        "a start runs without a process tree"
+                    );
+                    None
+                }
             }
         }
-        while self.by_process.len() > RETAINED_PROCESSES {
-            let Some(oldest) = self.order.pop_front() else {
-                break;
-            };
-            self.by_process.remove(&oldest);
+        #[cfg(not(target_os = "linux"))]
+        {
+            None
         }
     }
 
-    pub(super) fn get(&self, process_id: &str) -> Vec<String> {
-        self.by_process.get(process_id).cloned().unwrap_or_default()
+    /// Record an admitted start (native request `id`) of `process`.
+    pub(super) fn admitted(&mut self, process: &str, operation: &str, id: u64, tree: Arc<Tree>) {
+        self.by_process
+            .entry(process.to_owned())
+            .or_default()
+            .push(Entry {
+                operation: operation.to_owned(),
+                tree,
+                started: None,
+                retiring: false,
+            });
+        self.starts
+            .insert(id, (process.to_owned(), operation.to_owned()));
+        self.len += 1;
     }
 
-    /// The executor reported `process_id` closed: nothing holds its output.
-    pub(super) fn retire(&mut self, process_id: &str) {
-        if self.by_process.remove(process_id).is_some() {
-            self.order.retain(|id| id != process_id);
-        }
+    /// The trees of every start of `process` admitted so far.
+    pub(super) fn of(&self, process: &str) -> Vec<Arc<Tree>> {
+        self.by_process
+            .get(process)
+            .map(|entries| {
+                entries
+                    .iter()
+                    .map(|entry| Arc::clone(&entry.tree))
+                    .collect()
+            })
+            .unwrap_or_default()
     }
-}
 
-/// Sweeps run one at a time on a blocking worker; requests for a mark already
-/// waiting coalesce, and the number of waiting marks is bounded.
-pub(super) struct Sweeper {
-    pending: Arc<Mutex<HashSet<String>>>,
-    worker: Arc<Semaphore>,
-}
-
-impl Default for Sweeper {
-    fn default() -> Self {
-        Self {
-            pending: Arc::new(Mutex::new(HashSet::new())),
-            worker: Arc::new(Semaphore::new(1)),
-        }
-    }
-}
-
-impl Sweeper {
-    /// Sweep each of `marks` (the trees of `process`). Outside a Tokio
-    /// runtime nothing is swept.
-    pub(super) fn enqueue(&self, process: &str, marks: Vec<String>) {
-        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+    /// The executor answered native request `id`: settle a start's outcome.
+    /// A refused start never ran; its tree is killed (an exec racing the
+    /// refusal) and retires.
+    pub(super) fn replied(&mut self, id: u64, succeeded: bool) {
+        let Some((process, operation)) = self.starts.remove(&id) else {
             return;
         };
-        for mark in marks {
-            {
-                let mut pending = self.pending.lock();
-                if pending.contains(&mark) {
-                    continue;
-                }
-                if pending.len() >= MAX_PENDING_SWEEPS {
-                    tracing::warn!(
-                        event_name = "cowboy.execution.tree_sweep_dropped",
-                        %process,
-                        "too many tree sweeps are waiting; this one is dropped"
-                    );
-                    continue;
-                }
-                pending.insert(mark.clone());
+        if let Some(entry) = self.by_process.get_mut(&process).and_then(|entries| {
+            entries
+                .iter_mut()
+                .find(|entry| entry.operation == operation)
+        }) {
+            entry.started = Some(succeeded);
+            if !succeeded {
+                entry.tree.kill();
+                entry.retiring = true;
             }
-            let pending = Arc::clone(&self.pending);
-            let worker = Arc::clone(&self.worker);
-            let process = process.to_owned();
-            runtime.spawn(async move {
-                let Ok(_permit) = worker.acquire_owned().await else {
-                    return;
-                };
-                // A request arriving while this sweep runs queues another.
-                pending.lock().remove(&mark);
-                let killed = tokio::task::spawn_blocking(move || sweep(&mark))
-                    .await
-                    .unwrap_or(0);
-                if killed > 0 {
-                    tracing::info!(
-                        event_name = "cowboy.execution.tree_ended",
-                        %process,
-                        killed,
-                        "killed processes a stopped native process left running"
-                    );
-                }
-            });
         }
+    }
+
+    /// The executor reported `process` closed. It holds at most one live
+    /// entry per id, so this is the accepted start not yet retiring. Members
+    /// it left that no longer hold its output keep running in the tree until
+    /// a stop kills it; only an empty tree is removed.
+    pub(super) fn closed(&mut self, process: &str) {
+        if let Some(entry) = self.by_process.get_mut(process).and_then(|entries| {
+            entries
+                .iter_mut()
+                .find(|entry| entry.started == Some(true) && !entry.retiring)
+        }) {
+            entry.retiring = true;
+        }
+    }
+
+    /// Kill `trees` (a stop's, captured at its admission) and retire them.
+    pub(super) fn stopped(&mut self, trees: &[Arc<Tree>]) {
+        for tree in trees {
+            tree.kill();
+        }
+        for entries in self.by_process.values_mut() {
+            for entry in entries.iter_mut() {
+                if trees.iter().any(|tree| Arc::ptr_eq(tree, &entry.tree)) {
+                    entry.retiring = true;
+                }
+            }
+        }
+    }
+
+    /// Remove retiring trees that are empty and no pending stop still holds.
+    /// Returns how many were removed.
+    pub(super) fn reap(&mut self) -> usize {
+        let mut removed = 0;
+        self.by_process.retain(|_, entries| {
+            entries.retain(|entry| {
+                let gone =
+                    entry.retiring && Arc::strong_count(&entry.tree) == 1 && entry.tree.remove();
+                removed += usize::from(gone);
+                !gone
+            });
+            !entries.is_empty()
+        });
+        self.len -= removed;
+        removed
     }
 
     #[cfg(test)]
-    pub(super) fn idle(&self) -> bool {
-        self.pending.lock().is_empty() && self.worker.available_permits() == 1
-    }
-}
-
-/// Kill what carries `marker` within the budget; 0 without a verified scope.
-fn sweep(marker: &str) -> usize {
-    #[cfg(target_os = "linux")]
-    {
-        linux::Scope::own().map_or(0, |scope| {
-            linux::kill_marked(&scope, marker, std::time::Instant::now() + SWEEP_BUDGET)
-        })
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = marker;
-        0
+    pub(super) fn len(&self) -> usize {
+        self.len
     }
 }
 
 #[cfg(target_os = "linux")]
-pub(super) mod linux {
+mod linux {
+    use std::fs::File;
+    use std::io::{Read as _, Write as _};
+    use std::os::unix::fs::MetadataExt as _;
     use std::path::{Path, PathBuf};
-    use std::time::{Duration, Instant};
 
-    use rustix::process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal};
+    use rustix::fs::{AtFlags, Mode, OFlags, fstatfs, mkdirat, open, openat, statat, unlinkat};
 
-    use super::MARKER_ENV;
+    use super::TREE_PREFIX;
 
-    /// A pass that finds nothing is repeated once, so a process that forked
-    /// while the pass ran is found by the next one.
-    const MAX_PASSES: usize = 10;
-    const PASS_INTERVAL: Duration = Duration::from_millis(20);
+    const DIRECTORY: OFlags = OFlags::RDONLY
+        .union(OFlags::DIRECTORY)
+        .union(OFlags::NOFOLLOW)
+        .union(OFlags::CLOEXEC);
 
-    /// The keeper's own cgroup v2 subtree: the only processes it may signal.
-    pub(in crate::execution_host) struct Scope {
-        relative: String,
-        root: PathBuf,
+    /// Join the cgroup whose `cgroup.procs` is `procs`.
+    pub(in crate::execution_host) fn join(procs: &Path) -> std::io::Result<()> {
+        let file: File = open(
+            procs,
+            OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?
+        .into();
+        (&file).write_all(b"0")
+    }
+
+    /// The keeper's own non-root cgroup v2 directory, opened.
+    pub(super) struct Scope {
+        path: PathBuf,
+        directory: File,
     }
 
     impl Scope {
-        /// `None` without a readable non-root cgroup v2 membership, or when
-        /// procfs belongs to another PID namespace than the keeper's.
-        pub(in crate::execution_host) fn own() -> Option<Self> {
-            let own_pid = std::process::id().to_string();
-            if std::fs::read_link("/proc/self").ok()?.as_os_str() != own_pid.as_str() {
-                return None;
-            }
+        pub(super) fn own() -> Option<Self> {
             let content = std::fs::read_to_string("/proc/self/cgroup").ok()?;
             let relative = content
                 .lines()
                 .find_map(|line| line.strip_prefix("0::"))?
-                .trim_end_matches('/')
-                .to_owned();
+                .trim_matches('/');
             if relative.is_empty() {
                 // The root cgroup is the whole host, never a keeper's scope.
                 return None;
             }
-            let root = Path::new("/sys/fs/cgroup").join(relative.trim_start_matches('/'));
-            root.join("cgroup.procs")
-                .is_file()
-                .then_some(Self { relative, root })
+            let path = Path::new("/sys/fs/cgroup").join(relative);
+            let directory: File = open(&path, DIRECTORY, Mode::empty()).ok()?.into();
+            (fstatfs(&directory).ok()?.f_type == libc::CGROUP2_SUPER_MAGIC)
+                .then_some(Self { path, directory })
         }
 
-        fn contains(&self, pid: i32) -> bool {
-            std::fs::read_to_string(format!("/proc/{pid}/cgroup")).is_ok_and(|content| {
-                content
-                    .lines()
-                    .filter_map(|line| line.strip_prefix("0::"))
-                    .any(|path| {
-                        path == self.relative
-                            || path
-                                .strip_prefix(self.relative.as_str())
-                                .is_some_and(|rest| rest.starts_with('/'))
-                    })
+        pub(super) fn create(&self) -> std::io::Result<Group> {
+            let name = format!("{TREE_PREFIX}{}", uuid::Uuid::new_v4());
+            mkdirat(&self.directory, name.as_str(), Mode::from_raw_mode(0o755))?;
+            let directory: File =
+                openat(&self.directory, name.as_str(), DIRECTORY, Mode::empty())?.into();
+            let inode = directory.metadata()?.ino();
+            Ok(Group {
+                path: self.path.join(&name),
+                parent: self.directory.try_clone()?,
+                name,
+                directory,
+                inode,
             })
         }
-
-        /// The subtree's pids, or `None` once `deadline` passed.
-        fn pids(&self, deadline: Instant) -> Option<Vec<i32>> {
-            let mut pids = Vec::new();
-            let mut dirs = vec![self.root.clone()];
-            while let Some(dir) = dirs.pop() {
-                if Instant::now() >= deadline {
-                    return None;
-                }
-                if let Ok(procs) = std::fs::read_to_string(dir.join("cgroup.procs")) {
-                    pids.extend(
-                        procs
-                            .lines()
-                            .filter_map(|line| line.trim().parse::<i32>().ok()),
-                    );
-                }
-                if let Ok(entries) = std::fs::read_dir(&dir) {
-                    for entry in entries.flatten() {
-                        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-                            dirs.push(entry.path());
-                        }
-                    }
-                }
-            }
-            Some(pids)
-        }
     }
 
-    /// SIGKILL every process of `scope` that carries `marker` until two
-    /// passes in a row find none, or `deadline` passes. Returns how many were
-    /// signalled; a sweep cut short logs that it is incomplete.
-    pub(in crate::execution_host) fn kill_marked(
-        scope: &Scope,
-        marker: &str,
-        deadline: Instant,
-    ) -> usize {
-        let entry = format!("{MARKER_ENV}={marker}");
-        let own = i32::try_from(std::process::id()).unwrap_or(-1);
-        let mut killed = 0;
-        let mut empty_passes = 0;
-        for pass in 0..MAX_PASSES {
-            if pass > 0 {
-                if Instant::now() + PASS_INTERVAL >= deadline {
-                    break;
-                }
-                std::thread::sleep(PASS_INTERVAL);
-            }
-            let Some(pids) = scope.pids(deadline) else {
-                break;
-            };
-            let mut found = 0;
-            for pid in pids {
-                if Instant::now() >= deadline {
-                    break;
-                }
-                if pid != own && kill_if_marked(scope, pid, entry.as_bytes()) {
-                    found += 1;
-                }
-            }
-            killed += found;
-            empty_passes = if found == 0 { empty_passes + 1 } else { 0 };
-            if empty_passes == 2 {
-                return killed;
+    /// One opened child cgroup. Kills go through the opened directory, so a
+    /// group later created at the same path never receives one.
+    pub(super) struct Group {
+        pub(super) path: PathBuf,
+        parent: File,
+        name: String,
+        directory: File,
+        inode: u64,
+    }
+
+    impl Group {
+        fn member(&self, name: &str, flags: OFlags) -> std::io::Result<File> {
+            Ok(openat(
+                &self.directory,
+                name,
+                flags | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::empty(),
+            )?
+            .into())
+        }
+
+        pub(super) fn kill(&self) {
+            if let Ok(mut file) = self.member("cgroup.kill", OFlags::WRONLY) {
+                let _ = file.write_all(b"1");
             }
         }
-        tracing::warn!(
-            event_name = "cowboy.execution.tree_sweep_incomplete",
-            killed,
-            "a tree sweep ended before two empty passes"
-        );
-        killed
-    }
 
-    /// Pin `pid` first: if it exits and its number is reused while it is
-    /// inspected, the signal reaches the exited task (and fails), not the new
-    /// one.
-    fn kill_if_marked(scope: &Scope, pid: i32, entry: &[u8]) -> bool {
-        let Some(target) = Pid::from_raw(pid) else {
-            return false;
-        };
-        let Ok(pidfd) = pidfd_open(target, PidfdFlags::empty()) else {
-            return false;
-        };
-        scope.contains(pid)
-            && carries(pid, entry)
-            && pidfd_send_signal(&pidfd, Signal::KILL).is_ok()
-    }
+        fn removed(&self) -> bool {
+            // The mandatory membership file vanishes with the removed group.
+            matches!(
+                self.member("cgroup.procs", OFlags::RDONLY),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound
+            )
+        }
 
-    /// Whether `pid`'s initial environment holds exactly `entry`.
-    fn carries(pid: i32, entry: &[u8]) -> bool {
-        std::fs::read(format!("/proc/{pid}/environ"))
-            .is_ok_and(|environ| environ.split(|byte| *byte == 0).any(|item| item == entry))
+        fn populated(&self) -> Option<bool> {
+            let mut events = String::new();
+            self.member("cgroup.events", OFlags::RDONLY)
+                .ok()?
+                .take(4096)
+                .read_to_string(&mut events)
+                .ok()?;
+            match events
+                .lines()
+                .find_map(|line| line.strip_prefix("populated "))
+            {
+                Some("0") => Some(false),
+                Some("1") => Some(true),
+                _ => None,
+            }
+        }
+
+        /// Remove the group if empty, never another group at its path.
+        pub(super) fn remove(&self) -> bool {
+            if self.removed() {
+                return true;
+            }
+            if self.populated() != Some(false) {
+                return false;
+            }
+            let same = statat(&self.parent, self.name.as_str(), AtFlags::SYMLINK_NOFOLLOW)
+                .is_ok_and(|stat| stat.st_ino == self.inode);
+            same && unlinkat(&self.parent, self.name.as_str(), AtFlags::REMOVEDIR).is_ok()
+                && self.removed()
+        }
     }
 
     #[cfg(test)]
-    pub(in crate::execution_host) mod fixture {
-        use std::os::fd::OwnedFd;
-        use std::time::Duration;
+    pub(in crate::execution_host) fn members(procs: &Path) -> Vec<u32> {
+        std::fs::read_to_string(procs)
+            .map(|content| {
+                content
+                    .lines()
+                    .filter_map(|line| line.trim().parse().ok())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+}
 
-        use rustix::process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal};
+#[cfg(all(test, target_os = "linux"))]
+pub(super) mod fixture {
+    use std::os::unix::process::CommandExt as _;
+    use std::path::Path;
+    use std::process::{Child, Command, Stdio};
+    use std::time::Duration;
 
-        /// A pinned process of a test, killed through its pidfd on drop.
-        pub(in crate::execution_host) struct Pinned {
-            pub(in crate::execution_host) pid: u32,
-            pidfd: OwnedFd,
+    pub(in crate::execution_host) use super::linux::members;
+
+    /// Run `script` the way a wrapped start does: join `procs` before exec.
+    pub(in crate::execution_host) fn run_in(procs: &Path, script: &str) -> Child {
+        let procs = procs.to_owned();
+        let mut command = Command::new("/bin/sh");
+        command
+            .arg("-c")
+            .arg(script)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        // SAFETY: open and write only, between fork and exec.
+        #[allow(unsafe_code)]
+        unsafe {
+            command.pre_exec(move || super::linux::join(&procs));
         }
+        command.spawn().unwrap()
+    }
 
-        impl Pinned {
-            pub(in crate::execution_host) fn new(pid: u32) -> Self {
-                let pidfd = pidfd_open(
-                    Pid::from_raw(i32::try_from(pid).unwrap()).unwrap(),
-                    PidfdFlags::empty(),
-                )
-                .unwrap();
-                Self { pid, pidfd }
+    /// Wait until `procs` lists no member, or the limit passes.
+    pub(in crate::execution_host) fn emptied_within(procs: &Path, limit: Duration) -> bool {
+        let start = std::time::Instant::now();
+        while start.elapsed() < limit {
+            if members(procs).is_empty() {
+                return true;
             }
-
-            pub(in crate::execution_host) fn alive(&self) -> bool {
-                std::fs::read_to_string(format!("/proc/{}/stat", self.pid))
-                    .ok()
-                    .and_then(|stat| {
-                        let state = stat
-                            .rsplit_once(')')?
-                            .1
-                            .split_whitespace()
-                            .next()?
-                            .to_owned();
-                        Some(state != "Z" && state != "X")
-                    })
-                    .unwrap_or(false)
-            }
-
-            pub(in crate::execution_host) fn ended_within(&self, limit: Duration) -> bool {
-                let start = std::time::Instant::now();
-                while start.elapsed() < limit {
-                    if !self.alive() {
-                        return true;
-                    }
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                false
-            }
+            std::thread::sleep(Duration::from_millis(10));
         }
-
-        impl Drop for Pinned {
-            fn drop(&mut self) {
-                let _ = pidfd_send_signal(&self.pidfd, Signal::KILL);
-            }
-        }
-
-        /// Run `script` (with `$0` naming a pid file) under `mark` and pin
-        /// the pid it writes: a descendant the exited shell left behind.
-        pub(in crate::execution_host) fn left_behind(mark: &str, script: &str) -> Pinned {
-            let pid_file = std::env::temp_dir().join(format!(
-                "cowboy-left-{}-{}",
-                std::process::id(),
-                mark.len() ^ script.len()
-            ));
-            let _ = std::fs::remove_file(&pid_file);
-            let status = std::process::Command::new("/bin/sh")
-                .arg("-c")
-                .arg(script)
-                .arg(&pid_file)
-                .env(super::MARKER_ENV, mark)
-                .stdout(std::process::Stdio::piped())
-                .status()
-                .unwrap();
-            assert!(status.success());
-            let pid = std::fs::read_to_string(&pid_file)
-                .unwrap()
-                .trim()
-                .parse()
-                .unwrap();
-            let _ = std::fs::remove_file(&pid_file);
-            Pinned::new(pid)
-        }
+        false
     }
 }
 
@@ -433,70 +491,97 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_start_carries_its_mark_and_keeps_its_environment() {
-        let marked = mark_start(
-            &json!({"processId": "p", "env": {"A": "1"}, "argv": ["true"]}),
-            "inc:op",
-        );
-        assert_eq!(marked["env"], json!({"A": "1", MARKER_ENV: "inc:op"}));
-        assert_eq!(marked["argv"], json!(["true"]));
+    fn a_wrapped_start_enters_its_tree_then_runs_the_same_command() {
+        let helper = Path::new("/keeper/cowboy-execution-host");
+        let procs = Path::new("/sys/fs/cgroup/k/exec-1/cgroup.procs");
+        let wrapped = wrap_start(
+            &json!({"processId": "p", "argv": ["bash", "-lc", "echo hi"], "arg0": null, "env": {"A": "1"}}),
+            helper,
+            procs,
+        )
+        .unwrap();
         assert_eq!(
-            mark_start(&json!({"processId": "p", "env": null}), "inc:op")["env"],
-            json!({MARKER_ENV: "inc:op"})
+            wrapped["argv"],
+            json!([
+                "/keeper/cowboy-execution-host",
+                ENTER_CGROUP,
+                "/sys/fs/cgroup/k/exec-1/cgroup.procs",
+                "bash",
+                "bash",
+                "-lc",
+                "echo hi"
+            ])
         );
-        assert_eq!(
-            mark_start(&json!({"processId": "p"}), "inc:op")["env"],
-            json!({MARKER_ENV: "inc:op"})
-        );
+        assert_eq!(wrapped["arg0"], Value::Null);
+        assert_eq!(wrapped["env"], json!({"A": "1"}));
+        let named = wrap_start(
+            &json!({"processId": "p", "argv": ["/bin/sh", "-c", "x"], "arg0": "-sh"}),
+            helper,
+            procs,
+        )
+        .unwrap();
+        assert_eq!(named["argv"][3], "-sh");
+        assert_eq!(named["argv"][4], "/bin/sh");
+        assert!(wrap_start(&json!({"processId": "p", "argv": []}), helper, procs).is_none());
+        assert!(wrap_start(&json!({"processId": "p", "argv": [1]}), helper, procs).is_none());
         assert_eq!(process_id(&json!({"processId": ""})), None);
     }
 
-    #[test]
-    fn marks_accumulate_per_process_and_retire_on_close() {
-        let mut marks = Marks::default();
-        marks.record("p", "inc:first".into());
-        marks.record("p", "inc:second".into());
-        assert_eq!(marks.get("p"), vec!["inc:first", "inc:second"]);
-        marks.retire("p");
-        assert!(marks.get("p").is_empty());
-        assert!(marks.order.is_empty());
-        for index in 0..=RETAINED_PROCESSES {
-            marks.record(&format!("q{index}"), format!("inc:q{index}"));
-        }
-        assert!(marks.get("q0").is_empty());
-        assert_eq!(marks.by_process.len(), RETAINED_PROCESSES);
-    }
-
     /// The incident shape: the started shell is gone, and what it left runs
-    /// in another session, reparented away from it.
+    /// in another session, reparented away from it. Only its own tree's kill
+    /// ends it, and the emptied tree is removed.
     #[cfg(target_os = "linux")]
     #[test]
-    fn orphaned_and_detached_descendants_are_killed_by_mark_only() {
-        use linux::fixture::left_behind;
-        let Some(scope) = linux::Scope::own() else {
-            eprintln!("no verified cgroup v2 scope; the sweep is disabled here");
+    fn a_tree_kill_ends_detached_descendants_and_spares_other_trees() {
+        use std::time::Duration;
+        let mut trees = Trees::own();
+        let (Some(left), Some(other)) = (trees.create(), trees.create()) else {
+            eprintln!("no delegated cgroup v2 scope; trees are disabled here");
             return;
         };
-        let mark = format!("test-{}:orphan", std::process::id());
-        let other = format!("test-{}:other", std::process::id());
-        let orphan = left_behind(&mark, "setsid sleep 300 </dev/null & echo $! > \"$0\"");
-        let unrelated = left_behind(&other, "sleep 300 </dev/null >/dev/null & echo $! > \"$0\"");
-        assert!(orphan.alive(), "the detached descendant outlives its shell");
-
-        let budget = || std::time::Instant::now() + SWEEP_BUDGET;
-        assert!(linux::kill_marked(&scope, &mark, budget()) >= 1);
+        let mut shell = fixture::run_in(&left.procs(), "setsid sleep 300 </dev/null & exit 0");
+        assert!(shell.wait().unwrap().success());
+        let mut unrelated = fixture::run_in(&other.procs(), "exec sleep 300");
         assert!(
-            orphan.ended_within(Duration::from_secs(2)),
-            "the marked orphan is killed"
+            !fixture::members(&left.procs()).is_empty(),
+            "the detached descendant outlives its shell inside the tree"
         );
-        assert!(
-            unrelated.alive(),
-            "a process with another mark is untouched"
-        );
+        trees.admitted("p", "start-p", 1, Arc::clone(&left));
+        trees.admitted("q", "start-q", 2, Arc::clone(&other));
+        trees.replied(1, true);
+        trees.replied(2, true);
+        let stop = trees.of("p");
+        trees.stopped(&stop);
+        drop(stop);
+        assert!(fixture::emptied_within(
+            &left.procs(),
+            Duration::from_secs(2)
+        ));
         assert_eq!(
-            linux::kill_marked(&scope, &mark, budget()),
-            0,
-            "nothing marked remains"
+            fixture::members(&other.procs()).len(),
+            1,
+            "another tree is untouched"
         );
+        drop(left);
+        let reap_one = |trees: &mut Trees| {
+            for _ in 0..200 {
+                if trees.reap() == 1 {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            false
+        };
+        assert!(reap_one(&mut trees), "the emptied, stopped tree is removed");
+        assert_eq!(trees.len(), 1);
+
+        // A closed process whose tree emptied is removed too.
+        other.kill();
+        let _ = unrelated.wait();
+        drop(other);
+        assert_eq!(trees.reap(), 0, "a live entry is never removed");
+        trees.closed("q");
+        assert!(reap_one(&mut trees));
+        assert_eq!(trees.len(), 0);
     }
 }

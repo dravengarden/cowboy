@@ -428,33 +428,33 @@ seen the process exit: once the started shell is gone, the stop answers
 the executor never reports the process closed, every turn's stop stays
 unconfirmed and parks the session with an uncertain effect, and the tree runs
 indefinitely. Descendants in their own process group or session escape the
-group kill as well. The keeper therefore adds
-`COWBOY_EXECUTION_PROCESS=<incarnation>:<start operation>` to every admitted
-native start, user MCP servers included. Under the ledger lock it records the
-mark of each admitted start per process id, and a newly admitted
-`process/terminate` captures the marks of the starts admitted before it, so a
-later start of the same id is never part of an earlier stop. When the executor
-answers that stop (its own group kill has then run), and whenever a user MCP
-server exits, the keeper sends `SIGKILL` to every process of its own cgroup v2
-subtree whose initial environment carries one of those marks, until two passes
-in a row find none, within a two-second budget that includes enumeration.
-Sweeps run one at a time on a blocking worker; requests for a mark already
-waiting coalesce and at most 256 marks wait. Each candidate is pinned by a
-pidfd before its cgroup and environment are checked and signalled through it,
-so a reused PID is never signalled. A mark retires when the executor reports
-its process closed. Without a verifiable non-root cgroup v2 scope, when procfs
-does not show the keeper's own PID namespace, and on every platform but Linux,
-nothing is swept. A descendant that replaces its environment, or moves itself
-out of the keeper's cgroup (for example through `systemd-run`), is not found,
-and a descendant forked and orphaned exactly between two passes can escape;
-only a per-start cgroup closes that. The user MCP Manager learns a server's
-exit before its sweep finishes, so it does not report a sweep that was dropped
-or cut short. Unlike a native local stop, a detached (`setsid`) descendant of
-a stopped command ends too; a command whose result must outlive its stop
-belongs in its own unit. Only keepers started by a release with this change
-mark their processes: a live keeper retained across a Machine activation keeps
-its old stop, and processes started before cannot be found, so an affected
-binding needs execution recovery (or its leftover tree a manual stop).
+group kill as well. Every admitted native start, user MCP servers included,
+therefore runs in a cgroup of its own: the keeper creates a child of its own
+(delegated) cgroup and the executor starts
+`<keeper> __enter-cgroup <cgroup.procs> <arg0> <argv...>`, which joins that
+cgroup and execs the command with the same PID, process group, session,
+environment and exit status (a missing program still exits 127). Joining is
+best effort: a command never fails because its tree is unavailable. Under the
+ledger lock, a newly admitted `process/terminate` captures the trees of the
+starts admitted before it, so a later start of the same id is never part of an
+earlier stop. When the executor answers that stop (its own group kill has then
+run), and whenever a user MCP server exits, the keeper writes `cgroup.kill` to
+those trees before publishing the reply; the kernel kills every member
+atomically, including forks in progress and detached (`setsid`) descendants,
+and a process cannot leave the tree by changing its group, session or
+environment. Kills go through each tree's opened directory, never a path. The
+keeper's reaper removes a tree once it is empty and its process closed, was
+stopped or was refused by the executor; a closed process's leftovers that no
+longer hold its output keep running in their tree until a stop. Read-only
+managed environments, a keeper without a writable non-root cgroup v2 scope,
+other platforms, and more than 4096 tracked trees run starts unwrapped, where a
+stop is the executor's own. Unlike a native local stop, a detached descendant
+of a stopped command ends too; a command whose result must outlive its stop
+belongs in its own unit (for example through `systemd-run`, which leaves the
+tree). Only keepers started by a release with this change wrap their starts: a
+live keeper retained across a Machine activation keeps its old stop, and
+processes started before cannot be found, so an affected binding needs
+execution recovery (or its leftover tree a manual stop).
 
 Older keepers can already have discarded history. A `CursorExpired` response
 must clear the worker's saved cursor and close its local WebSocket with a

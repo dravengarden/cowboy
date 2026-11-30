@@ -21,6 +21,21 @@ struct Args {
 }
 
 fn main() -> anyhow::Result<()> {
+    // A wrapped native start: join its process tree and become the command,
+    // before any argument parsing or runtime setup.
+    let raw: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    if raw
+        .get(1)
+        .is_some_and(|arg| arg == cowboy_machine::execution_host::process_tree::ENTER_CGROUP)
+    {
+        let error = cowboy_machine::execution_host::process_tree::enter_and_exec(&raw[2..]);
+        eprintln!("cowboy-execution-host: cannot run the command: {error}");
+        std::process::exit(if error.kind() == std::io::ErrorKind::NotFound {
+            127
+        } else {
+            126
+        });
+    }
     let mut args = Args::parse();
     // File utilities are short synchronous processes, not keeper daemons.
     // Avoid creating a Tokio worker thread for every host CPU on each Read.
