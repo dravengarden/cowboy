@@ -99,30 +99,44 @@ fn unstored(refusal: InstallRefusal) -> Value {
 #[derive(Clone, Copy)]
 pub(super) struct Charged(pub bool);
 
-fn pay(session_id: &str, charged: &mut Charged, document: &Value) -> Option<Value> {
+fn pay(
+    state: &AppState,
+    session_id: &str,
+    charged: &mut Charged,
+    document: &Value,
+) -> Option<Value> {
     if charged.0 || crate::widgets::html::html_source(document).is_none() {
         return None;
     }
+    let budget = super::widget_html::ByteBudget::of(&state.service_config);
     match super::widget_html::HTML_WRITES
         .lock()
-        .take(session_id, std::time::Instant::now())
+        .take(session_id, std::time::Instant::now(), budget)
     {
         Ok(()) => {
             charged.0 = true;
             None
         }
-        Err(wait) => Some(super::widget_html::rate_limited(wait)),
+        Err(wait) => Some(super::widget_html::rate_limited(wait, budget)),
     }
 }
 
-fn charge_bytes(session_id: &str, version: Option<&HtmlVersionWrite>) {
+fn charge_bytes(state: &AppState, session_id: &str, version: Option<&HtmlVersionWrite>) {
     if let Some(version) = version {
         super::widget_html::HTML_WRITES.lock().charge_bytes(
             session_id,
             usize::try_from(version.bytes).unwrap_or(usize::MAX),
             std::time::Instant::now(),
+            super::widget_html::ByteBudget::of(&state.service_config),
         );
     }
+}
+
+/// The live `widgets.html_free_space_floor`, read when a write installs.
+fn free_space_floor(state: &AppState) -> u64 {
+    state
+        .service_config
+        .get(&crate::config::schema::WIDGETS_HTML_FREE_SPACE_FLOOR)
 }
 
 fn cleared() -> Value {
@@ -157,7 +171,7 @@ async fn publish(
         return Ok(invalid(&error));
     }
     let mut charged = charged;
-    if let Some(refusal) = pay(&meta.id, &mut charged, &document) {
+    if let Some(refusal) = pay(state, &meta.id, &mut charged, &document) {
         return Ok(refusal);
     }
     let loaded = match super::widget_html::load(state, meta, &document).await? {
@@ -170,18 +184,19 @@ async fn publish(
         Ok(html) => html,
         Err(refusal) => return Ok(refusal),
     };
-    charge_bytes(&meta.id, html.as_ref());
+    charge_bytes(state, &meta.id, html.as_ref());
     if let Some(refusal) = super::widget_images::resolve(state, meta, &mut document).await? {
         return Ok(refusal);
     }
     if let Err(error) = widgets::validate(&document) {
         return Ok(invalid(&error));
     }
-    let _order = WIDGET_WRITES.lock().await;
+    let _order = WIDGET_WRITES.lock(&meta.id).await;
     // Everything a definite refusal depends on is checked before the source
     // is installed; whatever the transaction still refuses discards it.
     let result = super::widget_html::publish_installing(
         store,
+        free_space_floor(state),
         &meta.id,
         &widget_id,
         &document,
@@ -255,7 +270,7 @@ async fn preload(
     else {
         return Ok(Ok(None));
     };
-    if let Some(refusal) = pay(&meta.id, charged, &document) {
+    if let Some(refusal) = pay(state, &meta.id, charged, &document) {
         return Ok(Err(refusal));
     }
     Ok(
@@ -321,7 +336,7 @@ async fn update(
             Err(refusal) => return Ok(refusal),
         }
     };
-    let _order = WIDGET_WRITES.lock().await;
+    let _order = WIDGET_WRITES.lock(&meta.id).await;
     let current = store
         .session_widget(&meta.id, widget_id)
         .await
@@ -348,7 +363,7 @@ async fn update(
                 Ok(document) => document,
                 Err(refusal) => return Ok(refusal),
             };
-        if let Some(refusal) = pay(&meta.id, &mut charged, &document) {
+        if let Some(refusal) = pay(state, &meta.id, &mut charged, &document) {
             return Ok(refusal);
         }
         // The rare write whose source changed since it was read above is
@@ -391,12 +406,13 @@ async fn update(
     {
         return Ok(refusal);
     }
-    charge_bytes(&meta.id, html.as_ref());
+    charge_bytes(state, &meta.id, html.as_ref());
     // The store decides every refusal (live, open, expected revision, the
     // session's HTML bound) in its transaction before it installs a new
     // version's source, and reclaims the versions its retention dropped.
     let result = super::widget_html::update_installing(
         store,
+        free_space_floor(state),
         &meta.id,
         widget_id,
         expected,
@@ -488,12 +504,15 @@ pub(super) async fn execute(
         // is admitted and before any worktree read or artifact write. An
         // excess write is not admitted, so the same operation may retry.
         let charged = super::widget_html::may_carry_source(store, &meta.id, action, &args).await?;
+        let budget = super::widget_html::ByteBudget::of(&state.service_config);
         if charged
-            && let Err(wait) = super::widget_html::HTML_WRITES
-                .lock()
-                .take(&meta.id, std::time::Instant::now())
+            && let Err(wait) = super::widget_html::HTML_WRITES.lock().take(
+                &meta.id,
+                std::time::Instant::now(),
+                budget,
+            )
         {
-            return Ok(super::widget_html::rate_limited(wait));
+            return Ok(super::widget_html::rate_limited(wait, budget));
         }
         // The transcript generation this write is admitted under; a publish
         // committing after a later Clear is refused as `cleared`.

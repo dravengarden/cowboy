@@ -1014,10 +1014,12 @@ export type HtmlAppNode = NodeBase & {
   widget (the oldest beyond that is dropped and shown as "older versions
   pruned"), 64 MiB of HTML plus CSS per session, and the existing write rate of
   1 per second with a burst of 5 (widgets.md §10) plus a byte budget of 64 MiB
-  of new HTML per hour (burst 64 MiB), enforced per session for every write
-  that may carry a source (§10). An install also needs the artifact disk to
-  keep 1 GiB free after it. The validator reports exceeding any of them as
-  `invalid` or `refused`.
+  of new HTML per hour (burst 64 MiB; Service settings
+  `widgets.html_bytes_per_hour` and `widgets.html_bytes_burst`), enforced per
+  session for every write that may carry a source (§10). An install also
+  needs the artifact disk to keep 1 GiB free after it
+  (`widgets.html_free_space_floor`). The validator reports exceeding any of
+  them as `invalid` or `refused`.
 
 ### 9.3 Native surface bridge (`cowboyHtmlSurface`, `v: 1`)
 
@@ -1110,6 +1112,9 @@ started. Raw guest JSON never crosses this bridge.
   `source`) are limited per session to a burst of 5, refilled at one per
   second, and to 64 MiB of new HTML per hour (a 64 MiB burst), so sustained
   churn stays below about 1.6 GiB a day per session however it is spaced.
+  The byte rate and burst are the live Service settings
+  `widgets.html_bytes_per_hour` and `widgets.html_bytes_burst`
+  (docs/configuration.md); the refusal names the values in force.
   Admission is ordered per Controller: a replay is answered from its receipt
   first and is never charged, and only a write about to be admitted pays,
   so nothing is ever refunded. A write may carry a source when its
@@ -1538,21 +1543,24 @@ Step 2 shipped as designed, with these decisions and deviations:
   its digest. The objects of the versions a write's retention drop deletes
   (returned by the `DELETE … RETURNING`) and of the versions a Clear drops
   (captured before it) are removed as soon as that write or Clear commits,
-  when no row of any session names them any more. This runs under the
-  Controller's widget write order, which every install also holds from its
-  object to its commit, so no in-flight writer can have installed an object
-  whose row is not yet visible. Valid churn therefore holds at most the
+  when no row of any session names them any more. Objects are shared by
+  content across sessions while the widget write order is per session, so
+  installs and reclaims are ordered by the store's HTML object fence: every
+  install holds it shared from its object to its commit, and a reclaim holds
+  it exclusively, so no in-flight writer of any session can have installed
+  an object whose row is not yet visible. A write that fails definitively
+  removes the object it created the same way, so it never removes one
+  another session's row named meanwhile. Valid churn therefore holds at most the
   retained versions on disk, not a day of pruned ones. The collector still
   roots `.html` and frame `.css` objects through the rows and collects
   anything left unrooted (a failed reclaim, an unknown commit) after its
   usual 24 h grace.
 - **Disk.** Before an install the Controller reserves the object's bytes
   against the artifact filesystem: `statvfs` free space, less every install
-  in flight, must stay at or above 1 GiB (`ARTIFACT_FREE_FLOOR_BYTES`)
-  afterwards, or the write is refused as `storage_low` and nothing is
-  written. There is no Controller-side artifact watermark setting to reuse
-  (`disk.low_watermark` is a Device setting for Plugin retention), so the
-  floor is a constant until an owner decides to make it a Service setting.
+  in flight, must stay at or above the live Service setting
+  `widgets.html_free_space_floor` (default 1 GiB) afterwards, or the write is
+  refused as `storage_low` and nothing is written. `disk.low_watermark` is a
+  Device setting for Plugin retention and is not reused.
 - **Artifact durability.** Publishing an object and reusing one are
   serialized; both fsync the directory before they return, so a row never
   names an entry a crash could lose. A write that fails removes its staged
@@ -1588,10 +1596,12 @@ Step 2 shipped as designed, with these decisions and deviations:
   follows; the earlier order (generation row, then the session row through
   the widget insert's foreign key) deadlocked against Clear
   (`postgres_publish_and_clear_never_deadlock`).
-- **Clear and the transcript.** Clear holds the Controller's widget write
+- **Clear and the transcript.** Clear holds its session's widget write
   order from before its durable commit until the Hub has reset, and a
   widget write commits and enqueues its transcript notice under the same
-  order. A notice is therefore either queued before Clear's delete (and
+  order. The order is one FIFO lock per session (created on first use,
+  removed once nobody holds or awaits it), so a Clear waiting for its commit
+  never delays another session's widget writes. A notice is therefore either queued before Clear's delete (and
   goes with the old transcript) or pushed after the reset for a write that
   committed after Clear; no write can commit before Clear and push its
   notice into the new transcript. A retried app message or decision whose

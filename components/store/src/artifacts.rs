@@ -35,11 +35,6 @@ fn write_guard() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Free space the artifact filesystem keeps after an agent-written object is
-/// installed (docs/widget-html.md §12.2). An install that would cross it is
-/// refused rather than filling the disk the database and transcripts share.
-pub const ARTIFACT_FREE_FLOOR_BYTES: u64 = 1024 * 1024 * 1024;
-
 /// The artifact disk is below its free-space floor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StorageLow;
@@ -67,7 +62,6 @@ pub struct ArtifactStore {
     root: PathBuf,
     /// Bytes reserved by installs in flight, beyond what `statvfs` shows.
     reserved: std::sync::Arc<AtomicU64>,
-    free_floor: std::sync::Arc<AtomicU64>,
 }
 
 impl ArtifactStore {
@@ -83,17 +77,22 @@ impl ArtifactStore {
         Self {
             root,
             reserved: std::sync::Arc::default(),
-            free_floor: std::sync::Arc::new(AtomicU64::new(ARTIFACT_FREE_FLOOR_BYTES)),
         }
     }
 
     /// Reserve `bytes` for an install, or refuse when the artifact
-    /// filesystem would keep less than its free-space floor after it and
-    /// every install already in flight.
+    /// filesystem would keep less than `floor` free after it and every
+    /// install already in flight (docs/widget-html.md §12.2). The Controller
+    /// passes its live `widgets.html_free_space_floor`, so an install never
+    /// fills the disk the database and transcripts share.
     ///
     /// # Errors
     /// [`StorageLow`] when the space is not there or cannot be measured.
-    pub fn reserve_space(&self, bytes: u64) -> std::result::Result<SpaceReservation, StorageLow> {
+    pub fn reserve_space(
+        &self,
+        bytes: u64,
+        floor: u64,
+    ) -> std::result::Result<SpaceReservation, StorageLow> {
         let stat = rustix::fs::statvfs(&self.root).map_err(|_| StorageLow)?;
         let available = stat.f_bavail.saturating_mul(stat.f_frsize);
         let reserved = self.reserved.fetch_add(bytes, Ordering::Relaxed) + bytes;
@@ -101,16 +100,10 @@ impl ArtifactStore {
             reserved: std::sync::Arc::clone(&self.reserved),
             bytes,
         };
-        if available.saturating_sub(reserved) < self.free_floor.load(Ordering::Relaxed) {
+        if available.saturating_sub(reserved) < floor {
             return Err(StorageLow);
         }
         Ok(reservation)
-    }
-
-    /// Change the free-space floor (tests exercise both sides of it).
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn set_free_floor(&self, bytes: u64) {
-        self.free_floor.store(bytes, Ordering::Relaxed);
     }
 
     /// Replace embedded ACP image data with a stable HTTP reference. Live ACP
@@ -273,28 +266,10 @@ impl ArtifactStore {
         Ok(PrivateObject { sha256, created })
     }
 
-    /// Remove a private object this process just created for a write that
-    /// then failed definitively. The caller guarantees that no committed row
-    /// names it (it holds the writers' order and the write did not commit).
-    pub fn discard_private(&self, object: &PrivateObject, kind: PrivateKind) -> Result<()> {
-        if !object.created {
-            return Ok(());
-        }
-        let name = format!("{}.{}", object.sha256, kind.extension());
-        if !valid_private_artifact_name(&name) {
-            return Ok(());
-        }
-        let _guard = pin_guard();
-        match std::fs::remove_file(self.root.join(name)) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(error).context("discarding artifact"),
-        }
-    }
-
     /// Remove a private object that no version row names any more. The
-    /// caller has just established that (holding the writers' order, so no
-    /// write is between installing the object and committing its row).
+    /// caller has just established that (holding the HTML object fence
+    /// exclusively, so no write of any session is between installing the
+    /// object and committing its row).
     /// Returns whether a file was removed.
     pub fn reclaim_private(&self, sha256: &str, kind: PrivateKind) -> Result<bool> {
         let name = format!("{sha256}.{}", kind.extension());
@@ -764,23 +739,20 @@ mod tests {
             "storing the same bytes again reuses the object"
         );
         let sha = object.sha256.clone();
-        // Discarding the reuse keeps the object; discarding the creation
-        // removes it, and is idempotent.
+        // Reclaiming removes an object, and is idempotent.
         let other = store
             .put_private_pinned(b"<!doctype html>other", PrivateKind::Html)
             .unwrap();
-        let reuse = PrivateObject {
-            created: false,
-            ..other.clone()
-        };
-        store.discard_private(&reuse, PrivateKind::Html).unwrap();
         assert!(
             store
-                .private_path(&other.sha256, PrivateKind::Html)
-                .is_some()
+                .reclaim_private(&other.sha256, PrivateKind::Html)
+                .unwrap()
         );
-        store.discard_private(&other, PrivateKind::Html).unwrap();
-        store.discard_private(&other, PrivateKind::Html).unwrap();
+        assert!(
+            !store
+                .reclaim_private(&other.sha256, PrivateKind::Html)
+                .unwrap()
+        );
         assert!(
             store
                 .private_path(&other.sha256, PrivateKind::Html)
@@ -917,13 +889,11 @@ mod tests {
     fn installs_are_refused_below_the_free_space_floor() {
         let root = tempfile::tempdir().unwrap();
         let store = ArtifactStore::new(root.path().to_owned()).unwrap();
-        store.set_free_floor(0);
-        let held = store.reserve_space(1024).unwrap();
+        let held = store.reserve_space(1024, 0).unwrap();
         assert_eq!(store.reserved.load(Ordering::Relaxed), 1024);
         drop(held);
         assert_eq!(store.reserved.load(Ordering::Relaxed), 0);
-        store.set_free_floor(u64::MAX);
-        assert!(store.reserve_space(1).is_err());
+        assert!(store.reserve_space(1, u64::MAX).is_err());
         assert_eq!(
             store.reserved.load(Ordering::Relaxed),
             0,

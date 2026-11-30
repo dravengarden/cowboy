@@ -224,7 +224,7 @@ pub(in crate::server) async fn api_widget_interaction(
     let Some(store) = state.store.as_ref() else {
         return unavailable();
     };
-    let _order = super::widgets::WIDGET_WRITES.lock().await;
+    let _order = super::widgets::WIDGET_WRITES.lock(&session_id).await;
     let widget = match store.session_widget(&session_id, &widget_id).await {
         Ok(Some(widget)) => widget,
         Ok(None) => return refusal(StatusCode::NOT_FOUND, "unknown_widget", json!({})),

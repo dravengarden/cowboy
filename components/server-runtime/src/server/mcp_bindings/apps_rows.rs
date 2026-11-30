@@ -168,7 +168,9 @@ async fn publish(state: &Arc<AppState>, session: &str, document: Value) {
     };
     let widget_id = format!("mcp-{:016x}", rand::random::<u64>());
     let now = chrono::Utc::now().timestamp_millis();
-    let _order = super::super::agent_api_bridge::WIDGET_WRITES.lock().await;
+    let _order = super::super::agent_api_bridge::WIDGET_WRITES
+        .lock(session)
+        .await;
     match store
         .publish_session_widget(session, &widget_id, &document, now)
         .await

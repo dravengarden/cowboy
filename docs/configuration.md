@@ -190,6 +190,9 @@ ignored: it admits nothing. Remove it and list the admitted accounts instead.
 | Service | `notifications.delivery` | `true` | live |
 | Service | `sessions.reclaim_on_capacity` | `false` | live |
 | Service | `sessions.reclaim_min_idle` | `"1h"` | live |
+| Service | `widgets.html_free_space_floor` | `"1GiB"` | live |
+| Service | `widgets.html_bytes_per_hour` | `"64MiB"` | live |
+| Service | `widgets.html_bytes_burst` | `"64MiB"` | live |
 | Device | `capacity.max_sessions` | `8` | restart |
 | Device | `capacity.draining` | `false` | restart |
 | Device | `disk.low_watermark` | `"15GiB"` | live |
@@ -446,6 +449,27 @@ Disk growth from Plugin releases is retired automatically:
 
 The budget is the Device's; the decision is the Service's, because only the
 Service knows which generations sessions still pin.
+
+## Widget HTML budgets
+
+Agent-written `html_app` sources are stored by the Controller
+([`widget-html.md`](widget-html.md)), so their limits are Service settings,
+read at every write:
+
+- `widgets.html_free_space_floor` (64MiB to 1TiB): free space the
+  Controller's artifact disk must keep after an install, counting installs in
+  flight. A write that would cross it is refused as `storage_low` and writes
+  nothing.
+- `widgets.html_bytes_per_hour` and `widgets.html_bytes_burst` (1MiB to
+  64GiB each): each session's byte bucket for new HTML versions. A write that
+  may carry a source is admitted only while a whole source's worth (1MiB)
+  is in the bucket, so the burst is never below that; an excess write is
+  refused as `rate_limited` with the wait and the values in force. Lowering
+  the burst caps every bucket at the next write; raising it lets buckets
+  refill to the new size.
+
+The request rate (a burst of 5, then one per second) and the 64 MiB of
+retained versions per session stay fixed contract bounds.
 
 ## Remote file buffers
 

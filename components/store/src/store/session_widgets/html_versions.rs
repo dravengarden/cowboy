@@ -117,7 +117,22 @@ macro_rules! record_html_version {
 }
 pub(super) use record_html_version;
 
+/// Orders installing HTML objects against reclaiming them, across sessions.
+/// Objects are content-addressed, so two sessions' versions can name the
+/// same one, while the widget write order is per session. An install holds
+/// the fence shared from storing the object until its row committed (or the
+/// write failed); a reclaim holds it exclusively while it decides that no row
+/// names an object and unlinks it. So no reclaim ever runs between another
+/// session's install and the commit of the row that names it.
+static HTML_OBJECTS: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
+
 impl Store {
+    /// The shared side of the HTML object fence, held by a write from before
+    /// it installs a version's object until its transaction finished.
+    pub async fn html_install_fence(&self) -> tokio::sync::RwLockReadGuard<'static, ()> {
+        HTML_OBJECTS.read().await
+    }
+
     /// Versions of a widget, newest first, below `before` when given.
     pub async fn session_widget_html_versions(
         &self,
@@ -201,12 +216,16 @@ impl Store {
     /// session) names any more, instead of leaving it for the collector's
     /// grace period. Returns how many objects went.
     ///
-    /// The caller holds the Controller's widget write order: every install
-    /// happens under it, between the transaction's predicates and its
-    /// commit, so while the order is held no writer has an object installed
-    /// whose row is not yet visible. A failed lookup keeps the object for the
-    /// collector.
+    /// Runs under the exclusive HTML object fence: every install holds it
+    /// shared from storing its object until its transaction finished, so
+    /// while this runs no writer of any session has an object installed
+    /// whose row is not yet visible. The caller must not hold the fence. A
+    /// failed lookup keeps the object for the collector.
     pub async fn reclaim_html_objects(&self, candidates: &[String]) -> Result<u64> {
+        if candidates.is_empty() {
+            return Ok(0);
+        }
+        let _fence = HTML_OBJECTS.write().await;
         let sql = "SELECT COUNT(*) FROM session_widget_html_versions WHERE html_sha256 = $1";
         let mut removed = 0_u64;
         let mut seen = std::collections::HashSet::new();

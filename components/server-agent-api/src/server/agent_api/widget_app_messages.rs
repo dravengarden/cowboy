@@ -85,7 +85,7 @@ pub(in crate::server) async fn api_widget_app_message(
     if confirmed != digest(&request.text) {
         return refusal(StatusCode::CONFLICT, "changed", json!({}));
     }
-    let _order = super::widgets::WIDGET_WRITES.lock().await;
+    let _order = super::widgets::WIDGET_WRITES.lock(&session_id).await;
     let cmid = interactions::app_message_cmid(
         &session_id,
         &widget_id,

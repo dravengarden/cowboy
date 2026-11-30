@@ -152,3 +152,19 @@ schema = 1
 # Owner delivery.
 # boolean (true or false); applies live.
 # wrap_up_steering = true
+
+[widgets]
+# Free space the Controller's artifact disk keeps after storing agent-written
+# widget HTML. A write whose source would cross it is refused as `storage_low`
+# and writes nothing; the database and transcripts share that disk.
+# size string such as "1.5GiB", from 64MiB to 1TiB; applies live.
+# html_free_space_floor = "1GiB"
+# New widget HTML one session may store per hour: every recorded version
+# charges its size against a bucket refilled at this rate. A write over it is
+# refused as `rate_limited` with the wait until it would be admitted.
+# size string such as "1.5GiB", from 1MiB to 64GiB; applies live.
+# html_bytes_per_hour = "64MiB"
+# Capacity of one session's HTML byte bucket. A write is admitted only while
+# a whole source's worth (1MiB) is available, so it is at least that.
+# size string such as "1.5GiB", from 1MiB to 64GiB; applies live.
+# html_bytes_burst = "64MiB"

@@ -3,9 +3,10 @@
 //! worktree-only code-read path, or the inline text) and checks it in memory.
 //! Only after the write itself is validated (duplicate id, revision, stamps,
 //! the session's HTML bound and its transcript generation), and under the
-//! Controller's widget write order, is the source installed as a private
-//! `<sha256>.html` artifact; a write that then fails definitively discards
-//! the object it created. The node is rewritten to its stored form
+//! session's widget write order and the store's shared HTML object fence, is
+//! the source installed as a private `<sha256>.html` artifact; a write that
+//! then fails definitively discards the object it created unless a row of
+//! another session names it by then. The node is rewritten to its stored form
 //! `html: {sha256, bytes, version}`. A write whose source has the current
 //! version's digest keeps that version; any other source appends one. Cowboy
 //! alone writes `html` and a design stamp: a write may repeat the current ones
@@ -132,18 +133,20 @@ pub(super) async fn load(
 
 /// The installer a widget write hands its store transaction: called once
 /// every predicate the write depends on has passed, before commit. It
-/// reserves the object's bytes against the artifact disk's free-space floor
-/// and stores the source; `installed` records an object this write created,
-/// so a definite failure can discard it.
+/// reserves the object's bytes against the artifact disk's free-space
+/// `floor` (`widgets.html_free_space_floor`) and stores the source;
+/// `installed` records an object this write created, so a definite failure
+/// can discard it.
 fn installer<'a>(
     artifacts: &'a crate::artifacts::ArtifactStore,
+    floor: u64,
     session_id: &'a str,
     loaded: &'a Loaded,
     installed: &'a mut Option<PrivateObject>,
 ) -> impl FnMut() -> Result<(), InstallRefusal> + Send + 'a {
     move || {
         let _space = artifacts
-            .reserve_space(u64::try_from(loaded.bytes).unwrap_or(u64::MAX))
+            .reserve_space(u64::try_from(loaded.bytes).unwrap_or(u64::MAX), floor)
             .map_err(|_| InstallRefusal::StorageLow)?;
         let object = artifacts
             .put_private_pinned(&loaded.content, PrivateKind::Html)
@@ -161,23 +164,24 @@ fn installer<'a>(
     }
 }
 
-/// Remove the object a write installed when the write failed definitively.
-/// The caller still holds the widget write order, so no row names it.
-pub(super) fn discard(
+/// Remove the object a write created when the write failed definitively,
+/// unless a row names it by now: another session may have stored the same
+/// content and committed meanwhile. Called after the write released the
+/// install fence; the reclaim takes it exclusively.
+pub(super) async fn discard(
     store: &crate::store::Store,
     session_id: &str,
     object: Option<&PrivateObject>,
 ) {
-    if let Some(object) = object
-        && let Err(error) = store.artifacts().discard_private(object, PrivateKind::Html)
-    {
-        tracing::warn!(session = %session_id, %error, "discarding widget HTML failed");
+    if let Some(object) = object.filter(|object| object.created) {
+        reclaim(store, session_id, std::slice::from_ref(&object.sha256)).await;
     }
 }
 
 /// Reclaim the objects of versions a committed write (or a Clear) retired,
-/// at once, when no row names them any more. The caller holds the widget
-/// write order. A failure leaves them to the collector.
+/// at once, when no row names them any more. The caller holds its session's
+/// widget write order and not the install fence. A failure leaves them to
+/// the collector.
 pub(super) async fn reclaim(store: &crate::store::Store, session_id: &str, retired: &[String]) {
     if retired.is_empty() {
         return;
@@ -195,7 +199,7 @@ fn unknown(session_id: &str, error: impl std::fmt::Display) -> &'static str {
     "outcome_unknown"
 }
 
-/// Publish under the widget write order. The store decides every refusal
+/// Publish under the session's widget write order. The store decides every refusal
 /// (transcript generation, an existing or tombstoned id, the widget caps,
 /// the session's HTML bound) inside its transaction and only then installs
 /// the source, before commit; nothing is installed for a refused write.
@@ -205,6 +209,7 @@ fn unknown(session_id: &str, error: impl std::fmt::Display) -> &'static str {
 )]
 pub(super) async fn publish_installing(
     store: &crate::store::Store,
+    floor: u64,
     session_id: &str,
     widget_id: &str,
     document: &Value,
@@ -218,7 +223,8 @@ pub(super) async fn publish_installing(
     let mut installed = None;
     let result = match (html, loaded) {
         (Some(version), Some(loaded)) => {
-            let mut install = installer(&artifacts, session_id, loaded, &mut installed);
+            let _fence = store.html_install_fence().await;
+            let mut install = installer(&artifacts, floor, session_id, loaded, &mut installed);
             store
                 .publish_session_widget_installing(
                     session_id,
@@ -247,12 +253,12 @@ pub(super) async fn publish_installing(
     if matches!(outcome, PublishOutcome::Committed(_)) {
         reclaim(store, session_id, &retired).await;
     } else {
-        discard(store, session_id, installed.as_ref());
+        discard(store, session_id, installed.as_ref()).await;
     }
     Ok(outcome)
 }
 
-/// Update under the widget write order, like [`publish_installing`]: the
+/// Update under the session's widget write order, like [`publish_installing`]: the
 /// store checks the widget is live and open at the expected revision and the
 /// session's HTML bound before it installs a new version's source. The
 /// versions its retention bound dropped are reclaimed once committed.
@@ -262,6 +268,7 @@ pub(super) async fn publish_installing(
 )]
 pub(super) async fn update_installing(
     store: &crate::store::Store,
+    floor: u64,
     session_id: &str,
     widget_id: &str,
     expected: i64,
@@ -275,7 +282,8 @@ pub(super) async fn update_installing(
     let mut installed = None;
     let result = match (html, loaded) {
         (Some(version), Some(loaded)) => {
-            let mut install = installer(&artifacts, session_id, loaded, &mut installed);
+            let _fence = store.html_install_fence().await;
+            let mut install = installer(&artifacts, floor, session_id, loaded, &mut installed);
             store
                 .update_session_widget_installing(
                     session_id,
@@ -297,7 +305,7 @@ pub(super) async fn update_installing(
     if matches!(outcome, UpdateOutcome::Committed(_)) {
         reclaim(store, session_id, &retired).await;
     } else {
-        discard(store, session_id, installed.as_ref());
+        discard(store, session_id, installed.as_ref()).await;
     }
     Ok(outcome)
 }
@@ -305,9 +313,10 @@ pub(super) async fn update_installing(
 /// Per-session budgets for writes that carry an HTML source
 /// (docs/widget-html.md §10). Requests: a burst of `HTML_WRITE_BURST`,
 /// refilled at one per `HTML_WRITE_REFILL`. Bytes: every recorded version
-/// charges its size against a bucket of `HTML_BYTE_BURST` refilled at
-/// `HTML_BYTE_REFILL_PER_HOUR`, so a session's sustained source writes stay
-/// below about 1.6 GiB a day however it spaces them. A write is admitted only
+/// charges its size against a bucket of `widgets.html_bytes_burst` refilled
+/// at `widgets.html_bytes_per_hour` (Service configuration, live; [`ByteBudget`]),
+/// so with the defaults a session's sustained source writes stay below about
+/// 1.6 GiB a day however it spaces them. A write is admitted only
 /// while a request token and a whole source's worth of bytes
 /// (`HTML_SOURCE_BYTES`) are available; it pays its request token then and its
 /// actual bytes when it records a version, which may leave the byte bucket a
@@ -315,9 +324,35 @@ pub(super) async fn update_installing(
 /// anything is charged, so nothing is ever refunded.
 pub(super) const HTML_WRITE_BURST: f64 = 5.0;
 pub(super) const HTML_WRITE_REFILL: Duration = Duration::from_secs(1);
-pub(super) const HTML_BYTE_BURST: f64 = 64.0 * 1024.0 * 1024.0;
-pub(super) const HTML_BYTE_REFILL_PER_HOUR: f64 = 64.0 * 1024.0 * 1024.0;
 const HTML_WRITE_SESSIONS: usize = 4096;
+
+/// The byte bucket's capacity and refill rate, read from the Service
+/// configuration at every use so an edit applies to the next write.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct ByteBudget {
+    pub burst: f64,
+    pub per_hour: f64,
+}
+
+impl ByteBudget {
+    pub(super) fn of(config: &crate::config::Handle) -> Self {
+        Self::from_config(&config.current())
+    }
+
+    pub(super) fn from_config(config: &crate::config::Config) -> Self {
+        use crate::config::schema::{WIDGETS_HTML_BYTES_BURST, WIDGETS_HTML_BYTES_PER_HOUR};
+        #[expect(clippy::cast_precision_loss, reason = "bounded to 64 GiB")]
+        Self {
+            burst: config.get(&WIDGETS_HTML_BYTES_BURST) as f64,
+            per_hour: config.get(&WIDGETS_HTML_BYTES_PER_HOUR) as f64,
+        }
+    }
+
+    /// Time to refill `bytes`.
+    fn refill(self, bytes: f64) -> Duration {
+        Duration::from_secs_f64(bytes.max(0.0) / self.per_hour * 3600.0)
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Bucket {
@@ -332,11 +367,11 @@ pub(super) struct WriteRate {
 }
 
 impl WriteRate {
-    fn level(&self, session_id: &str, now: Instant) -> Bucket {
+    fn level(&self, session_id: &str, now: Instant, budget: ByteBudget) -> Bucket {
         self.buckets.get(session_id).map_or(
             Bucket {
                 writes: HTML_WRITE_BURST,
-                bytes: HTML_BYTE_BURST,
+                bytes: budget.burst,
                 at: now,
             },
             |bucket| {
@@ -344,22 +379,19 @@ impl WriteRate {
                 Bucket {
                     writes: (bucket.writes + elapsed / HTML_WRITE_REFILL.as_secs_f64())
                         .min(HTML_WRITE_BURST),
-                    bytes: (bucket.bytes + elapsed * HTML_BYTE_REFILL_PER_HOUR / 3600.0)
-                        .min(HTML_BYTE_BURST),
+                    bytes: (bucket.bytes + elapsed * budget.per_hour / 3600.0).min(budget.burst),
                     at: now,
                 }
             },
         )
     }
 
-    fn store(&mut self, session_id: &str, bucket: Bucket, now: Instant) {
+    fn store(&mut self, session_id: &str, bucket: Bucket, now: Instant, budget: ByteBudget) {
         if self.buckets.len() >= HTML_WRITE_SESSIONS && !self.buckets.contains_key(session_id) {
             // Forget sessions whose buckets have refilled; they lose nothing.
             let full = HTML_WRITE_REFILL
                 .mul_f64(HTML_WRITE_BURST)
-                .max(Duration::from_secs_f64(
-                    HTML_BYTE_BURST / HTML_BYTE_REFILL_PER_HOUR * 3600.0,
-                ));
+                .max(budget.refill(budget.burst));
             self.buckets
                 .retain(|_, bucket| now.saturating_duration_since(bucket.at) < full);
         }
@@ -368,26 +400,34 @@ impl WriteRate {
 
     /// Take a request token for a write that may carry a source, or report
     /// how long until both a token and a whole source's bytes are available.
-    pub(super) fn take(&mut self, session_id: &str, now: Instant) -> Result<(), Duration> {
-        let mut bucket = self.level(session_id, now);
+    pub(super) fn take(
+        &mut self,
+        session_id: &str,
+        now: Instant,
+        budget: ByteBudget,
+    ) -> Result<(), Duration> {
+        let mut bucket = self.level(session_id, now, budget);
         let needed_bytes = rules::HTML_SOURCE_BYTES as f64;
         if bucket.writes < 1.0 || bucket.bytes < needed_bytes {
             let writes = HTML_WRITE_REFILL.mul_f64((1.0 - bucket.writes).max(0.0));
-            let bytes = Duration::from_secs_f64(
-                ((needed_bytes - bucket.bytes).max(0.0)) / HTML_BYTE_REFILL_PER_HOUR * 3600.0,
-            );
-            return Err(writes.max(bytes));
+            return Err(writes.max(budget.refill(needed_bytes - bucket.bytes)));
         }
         bucket.writes -= 1.0;
-        self.store(session_id, bucket, now);
+        self.store(session_id, bucket, now, budget);
         Ok(())
     }
 
     /// Charge the bytes of a version a write records.
-    pub(super) fn charge_bytes(&mut self, session_id: &str, bytes: usize, now: Instant) {
-        let mut bucket = self.level(session_id, now);
+    pub(super) fn charge_bytes(
+        &mut self,
+        session_id: &str,
+        bytes: usize,
+        now: Instant,
+        budget: ByteBudget,
+    ) {
+        let mut bucket = self.level(session_id, now, budget);
         bucket.bytes -= bytes as f64;
-        self.store(session_id, bucket, now);
+        self.store(session_id, bucket, now, budget);
     }
 }
 
@@ -395,9 +435,18 @@ pub(super) static HTML_WRITES: std::sync::LazyLock<parking_lot::Mutex<WriteRate>
     std::sync::LazyLock::new(Default::default);
 
 /// The refusal for a write over its session's HTML budgets.
-pub(super) fn rate_limited(wait: Duration) -> Value {
+pub(super) fn rate_limited(wait: Duration, budget: ByteBudget) -> Value {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "configured byte counts are whole and bounded"
+    )]
+    let (per_hour, burst) = (
+        crate::config::format_bytes(budget.per_hour as u64),
+        crate::config::format_bytes(budget.burst as u64),
+    );
     json!({"schema":1,"state":"error","error":{"code":"rate_limited"},
-        "message":"at most 5 HTML widget writes in a burst, then one per second, and 64 MiB of new HTML per hour",
+        "message":format!("at most 5 HTML widget writes in a burst, then one per second, and {per_hour} of new HTML per hour (burst {burst})"),
         "retry_after_ms": u64::try_from(wait.as_millis()).unwrap_or(u64::MAX).max(1)})
 }
 
@@ -892,23 +941,94 @@ mod tests {
 
     #[test]
     fn html_writes_are_rate_limited_per_session() {
+        let budget = default_budget();
         let mut rate = WriteRate::default();
         let start = Instant::now();
         for _ in 0..5 {
-            rate.take("s1", start).unwrap();
+            rate.take("s1", start, budget).unwrap();
         }
-        let wait = rate.take("s1", start).unwrap_err();
+        let wait = rate.take("s1", start, budget).unwrap_err();
         assert!(wait > Duration::ZERO && wait <= HTML_WRITE_REFILL);
-        rate.take("s2", start).unwrap();
+        rate.take("s2", start, budget).unwrap();
         // One token per second refills.
-        rate.take("s1", start + HTML_WRITE_REFILL).unwrap();
-        assert!(rate.take("s1", start + HTML_WRITE_REFILL).is_err());
+        rate.take("s1", start + HTML_WRITE_REFILL, budget).unwrap();
+        assert!(rate.take("s1", start + HTML_WRITE_REFILL, budget).is_err());
         // The burst never exceeds five.
         let later = start + HTML_WRITE_REFILL * 60;
         for _ in 0..5 {
-            rate.take("s1", later).unwrap();
+            rate.take("s1", later, budget).unwrap();
         }
-        assert!(rate.take("s1", later).is_err());
+        assert!(rate.take("s1", later, budget).is_err());
+    }
+
+    fn default_budget() -> ByteBudget {
+        ByteBudget::from_config(&crate::config::Config::defaults(
+            crate::config::Scope::Service,
+        ))
+    }
+
+    /// The byte budget is Service configuration whose defaults are the
+    /// documented 64 MiB per hour with a 64 MiB burst; its smallest burst
+    /// still admits a whole source, and an edit applies to the next write.
+    #[test]
+    fn html_byte_budget_follows_the_service_configuration() {
+        let mib = 1024.0 * 1024.0;
+        assert_eq!(
+            default_budget(),
+            ByteBudget {
+                burst: 64.0 * mib,
+                per_hour: 64.0 * mib
+            }
+        );
+        let burst_min = crate::config::Scope::Service
+            .fields()
+            .iter()
+            .find(|field| field.key == "widgets.html_bytes_burst")
+            .map(|field| match field.kind {
+                crate::config::Kind::Bytes { min, .. } => min,
+                _ => panic!("widgets.html_bytes_burst is a byte setting"),
+            })
+            .unwrap();
+        assert!(burst_min >= rules::HTML_SOURCE_BYTES as u64);
+        let handle = crate::config::Handle::new(crate::config::Config::defaults(
+            crate::config::Scope::Service,
+        ));
+        let edited = crate::config::check_text(
+            crate::config::Scope::Service,
+            "schema = 1\n[widgets]\nhtml_bytes_per_hour = \"8MiB\"\nhtml_bytes_burst = \"2MiB\"\n",
+            None,
+        );
+        let (live, restart) = handle.reload(&edited).unwrap();
+        assert_eq!(live.len(), 2);
+        assert!(restart.is_empty());
+        let budget = ByteBudget::of(&handle);
+        assert_eq!(
+            budget,
+            ByteBudget {
+                burst: 2.0 * mib,
+                per_hour: 8.0 * mib
+            }
+        );
+        // A two-MiB burst admits two sources, then waits for one to refill.
+        let mut rate = WriteRate::default();
+        let start = Instant::now();
+        let source = rules::HTML_SOURCE_BYTES;
+        for at in [start, start + HTML_WRITE_REFILL] {
+            rate.take("s1", at, budget).unwrap();
+            rate.charge_bytes("s1", source, at, budget);
+        }
+        let wait = rate
+            .take("s1", start + HTML_WRITE_REFILL * 2, budget)
+            .unwrap_err();
+        assert!(wait > Duration::from_secs(400), "{wait:?}");
+        let message = rate_limited(wait, budget)["message"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(
+            message.contains("8MiB of new HTML per hour (burst 2MiB)"),
+            "{message}"
+        );
     }
 
     /// Recorded versions spend a byte budget: once a session has written
@@ -916,40 +1036,41 @@ mod tests {
     /// refilled, so sustained churn is bounded per hour, not only per second.
     #[test]
     fn html_bytes_are_budgeted_per_session() {
+        let budget = default_budget();
         let mut rate = WriteRate::default();
         let start = Instant::now();
         let source = rules::HTML_SOURCE_BYTES;
         let mut now = start;
         let mut written = 0_f64;
         // Writes spaced at the request rate exhaust the byte burst.
-        while rate.take("s1", now).is_ok() {
-            rate.charge_bytes("s1", source, now);
+        while rate.take("s1", now, budget).is_ok() {
+            rate.charge_bytes("s1", source, now, budget);
             written += source as f64;
             now += HTML_WRITE_REFILL;
-            assert!(written <= HTML_BYTE_BURST + 2.0 * source as f64);
+            assert!(written <= budget.burst + 2.0 * source as f64);
         }
-        let wait = rate.take("s1", now).unwrap_err();
+        let wait = rate.take("s1", now, budget).unwrap_err();
         assert!(wait > HTML_WRITE_REFILL, "{wait:?}");
         // A full source refills in about a minute, not a second.
-        let refill = Duration::from_secs_f64(source as f64 / HTML_BYTE_REFILL_PER_HOUR * 3600.0);
+        let refill = Duration::from_secs_f64(source as f64 / budget.per_hour * 3600.0);
         assert!(wait <= refill + HTML_WRITE_REFILL);
-        rate.take("s1", now + wait).unwrap();
+        rate.take("s1", now + wait, budget).unwrap();
         // Other sessions are unaffected.
-        rate.take("s2", now).unwrap();
+        rate.take("s2", now, budget).unwrap();
         // Over a day the session writes at most the burst plus the refill.
         let day = Duration::from_secs(24 * 3600);
         let mut total = written;
         let mut at = now + wait;
         while at < now + day {
-            match rate.take("s1", at) {
+            match rate.take("s1", at, budget) {
                 Ok(()) => {
-                    rate.charge_bytes("s1", source, at);
+                    rate.charge_bytes("s1", source, at, budget);
                     total += source as f64;
                 }
                 Err(wait) => at += wait,
             }
         }
-        assert!(total <= HTML_BYTE_BURST + 24.0 * HTML_BYTE_REFILL_PER_HOUR + 2.0 * source as f64);
+        assert!(total <= budget.burst + 24.0 * budget.per_hour + 2.0 * source as f64);
     }
 
     #[test]
@@ -1089,6 +1210,7 @@ mod tests {
                 let write = version(&loaded, 1, bytes);
                 publish_installing(
                     &store,
+                    0,
                     "s1",
                     id,
                     &document(&loaded, 1),
@@ -1143,6 +1265,7 @@ mod tests {
                 let write = version(&loaded, 2, 10);
                 update_installing(
                     &store,
+                    0,
                     "s1",
                     "a",
                     expected,
@@ -1239,10 +1362,10 @@ mod tests {
         };
         let document = json!({"schema":"cowboy.widget/1","title":"T","root":{"type":"html_app","id":"p",
             "title":"P","fallback":"f","html":{"sha256":loaded.sha256,"bytes":loaded.bytes,"version":1}}});
-        store.artifacts().set_free_floor(u64::MAX);
         assert_eq!(
             publish_installing(
                 &store,
+                u64::MAX,
                 "s1",
                 "a",
                 &document,
@@ -1262,10 +1385,10 @@ mod tests {
                 .private_path(&loaded.sha256, PrivateKind::Html)
                 .is_none()
         );
-        store.artifacts().set_free_floor(0);
         assert!(matches!(
             publish_installing(
                 &store,
+                0,
                 "s1",
                 "a",
                 &document,
@@ -1326,6 +1449,7 @@ mod tests {
         for (id, first) in [("a", &shared), ("b", &shared), ("c", &only)] {
             let PublishOutcome::Committed(_) = publish_installing(
                 &store,
+                0,
                 "s1",
                 id,
                 &document(first, 1),
@@ -1346,6 +1470,7 @@ mod tests {
                 let next = source(format!("{id}-{number}"));
                 let UpdateOutcome::Committed(_) = update_installing(
                     &store,
+                    0,
                     "s1",
                     id,
                     number - 1,
@@ -1371,6 +1496,85 @@ mod tests {
         assert_eq!(store.reclaim_html_objects(&retired).await.unwrap(), 101);
         assert!(!stored(&shared));
         assert!(!stored(last.as_ref().unwrap()));
+    }
+
+    /// Widget writes are ordered per session, but objects are shared by
+    /// content: a failed write's discard keeps an object another session's
+    /// row names, and a reclaim waits for every install in flight.
+    #[tokio::test]
+    async fn objects_are_ordered_across_sessions_by_the_install_fence() {
+        use crate::store::session_widgets::PublishOutcome;
+        use sha2::{Digest as _, Sha256};
+        let directory = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::connect("sqlite::memory:", directory.path().to_owned())
+            .await
+            .unwrap();
+        store.migrate().await.unwrap();
+        for id in ["s1", "s2"] {
+            store
+                .insert_session(&crate::store::fixtures::session(id))
+                .await
+                .unwrap();
+        }
+        let content = b"<!doctype html>shared".to_vec();
+        let shared = Loaded {
+            sha256: format!("{:x}", Sha256::digest(&content)),
+            bytes: content.len(),
+            content,
+            ..loaded('a')
+        };
+        let write = HtmlVersionWrite {
+            version: 1,
+            html_sha256: shared.sha256.clone(),
+            bytes: 10,
+            design: None,
+            warnings: None,
+        };
+        let document = json!({"schema":"cowboy.widget/1","title":"T","root":{"type":"html_app","id":"p",
+            "title":"P","fallback":"f","html":{"sha256":shared.sha256,"bytes":shared.bytes,"version":1}}});
+        let PublishOutcome::Committed(_) = publish_installing(
+            &store,
+            0,
+            "s2",
+            "a",
+            &document,
+            1,
+            Some(&write),
+            Some(&shared),
+            0,
+        )
+        .await
+        .unwrap() else {
+            panic!("not committed")
+        };
+        let stored = || {
+            store
+                .artifacts()
+                .private_path(&shared.sha256, PrivateKind::Html)
+                .is_some()
+        };
+        // Session s1 created the same object for a write that then failed.
+        let created = PrivateObject {
+            sha256: shared.sha256.clone(),
+            created: true,
+        };
+        discard(&store, "s1", Some(&created)).await;
+        assert!(stored(), "s2's row still names the object");
+        // While an install holds the fence, a reclaim of any session waits.
+        let candidates = vec![shared.sha256.clone()];
+        store.clear_events("s2", 0).await.unwrap();
+        let fence = store.html_install_fence().await;
+        let mut reclaiming = std::pin::pin!(store.reclaim_html_objects(&candidates));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), &mut reclaiming)
+                .await
+                .is_err(),
+            "a reclaim ran beside an install"
+        );
+        assert!(stored());
+        drop(fence);
+        assert_eq!(reclaiming.await.unwrap(), 1);
+        assert!(!stored());
     }
 
     /// A source-free patch that turns the root into an `html_app` keeping a

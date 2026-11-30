@@ -63,6 +63,12 @@ pub const SESSIONS_MEMORY_RECLAIM_MIN_IDLE: Key<Duration> =
 
 pub const MEMORY_HOME_MACHINES: Key<Vec<String>> = Key::new(Scope::Service, "memory.home_machines");
 
+pub const WIDGETS_HTML_FREE_SPACE_FLOOR: Key<u64> =
+    Key::new(Scope::Service, "widgets.html_free_space_floor");
+pub const WIDGETS_HTML_BYTES_PER_HOUR: Key<u64> =
+    Key::new(Scope::Service, "widgets.html_bytes_per_hour");
+pub const WIDGETS_HTML_BYTES_BURST: Key<u64> = Key::new(Scope::Service, "widgets.html_bytes_burst");
+
 pub static SERVICE_FIELDS: &[Field] = &[
     Field {
         key: "memory.home_machines",
@@ -298,6 +304,36 @@ pub static SERVICE_FIELDS: &[Field] = &[
         default: Value::Bool(true),
         reload: Reload::Live,
         doc: "Allow best-effort wrap-up steering hints for verified Antigravity sessions.\nDisabling stops new wrap-up hints live while preserving front-of-queue\nOwner delivery.",
+    },
+    Field {
+        key: "widgets.html_free_space_floor",
+        kind: Kind::Bytes {
+            min: 64 << 20,
+            max: 1 << 40,
+        },
+        default: Value::Bytes(1 << 30),
+        reload: Reload::Live,
+        doc: "Free space the Controller's artifact disk keeps after storing agent-written\nwidget HTML. A write whose source would cross it is refused as `storage_low`\nand writes nothing; the database and transcripts share that disk.",
+    },
+    Field {
+        key: "widgets.html_bytes_per_hour",
+        kind: Kind::Bytes {
+            min: 1 << 20,
+            max: 64 << 30,
+        },
+        default: Value::Bytes(64 << 20),
+        reload: Reload::Live,
+        doc: "New widget HTML one session may store per hour: every recorded version\ncharges its size against a bucket refilled at this rate. A write over it is\nrefused as `rate_limited` with the wait until it would be admitted.",
+    },
+    Field {
+        key: "widgets.html_bytes_burst",
+        kind: Kind::Bytes {
+            min: 1 << 20,
+            max: 64 << 30,
+        },
+        default: Value::Bytes(64 << 20),
+        reload: Reload::Live,
+        doc: "Capacity of one session's HTML byte bucket. A write is admitted only while\na whole source's worth (1MiB) is available, so it is at least that.",
     },
 ];
 
