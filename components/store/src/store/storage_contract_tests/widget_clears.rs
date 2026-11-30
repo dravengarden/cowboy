@@ -672,6 +672,67 @@ async fn postgres_the_controller_bound_holds_under_a_repeatable_read_default() {
         .unwrap();
 }
 
+/// A live widget's document is a collector root: an image (or HTML poster)
+/// named only by its widget row, its notice lost or pruned, survives the
+/// collector; one named only by a cleared widget is collected.
+async fn live_widget_documents_root_their_artifacts(store: &Store) {
+    let artifacts = store.artifacts();
+    let old = std::time::SystemTime::now() - std::time::Duration::from_hours(48);
+    let mut urls = Vec::new();
+    for (session_id, bytes) in [
+        ("widget-root-live", b"png-live"),
+        ("widget-root-gone", b"png-gone"),
+    ] {
+        store.insert_session(&session(session_id)).await.unwrap();
+        let url = artifacts.put_bytes(bytes, "image/png").unwrap();
+        let name = url.strip_prefix("/api/artifacts/").unwrap().to_owned();
+        std::fs::File::options()
+            .write(true)
+            .open(artifacts.path(&name).unwrap())
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        let document = json!({"schema":"cowboy.widget/1","title":"T","root":{"type":"html_app",
+            "id":"p","title":"P","fallback":"f","html":{"sha256":"a".repeat(64),"bytes":10,"version":1},
+            "poster":{"kind":"artifact","url":url}}});
+        assert!(matches!(
+            store
+                .publish_session_widget(
+                    &now(store, session_id).await,
+                    "w",
+                    &document,
+                    1,
+                    WriteExtras::default()
+                )
+                .await
+                .unwrap(),
+            PublishOutcome::Committed(_)
+        ));
+        urls.push(name);
+    }
+    store.clear_events("widget-root-gone", 0).await.unwrap();
+    store.purge_deleted(3).await.unwrap();
+    assert!(
+        artifacts.path(&urls[0]).is_some(),
+        "a live widget's poster was collected"
+    );
+    assert!(
+        artifacts.path(&urls[1]).is_none(),
+        "a cleared widget's poster was kept"
+    );
+}
+
+#[tokio::test]
+async fn sqlite_live_widget_documents_root_their_artifacts() {
+    live_widget_documents_root_their_artifacts(&test_support::sqlite().await.store).await;
+}
+
+#[tokio::test]
+#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
+async fn postgres_live_widget_documents_root_their_artifacts() {
+    live_widget_documents_root_their_artifacts(&test_support::postgres().await.store).await;
+}
+
 /// Clear deletes the session's staged HTML uploads with its transcript, and
 /// staged bytes count toward the Controller-wide bound.
 async fn clear_deletes_staged_uploads(store: &Store) {

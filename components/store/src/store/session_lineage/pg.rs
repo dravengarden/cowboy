@@ -814,7 +814,14 @@ async fn prune_pg_artifacts(storage: &PostgresStorage) -> Result<()> {
          UNION SELECT value #>> ARRAY[]::text[] AS reference \
          FROM managed_agent_calls \
          CROSS JOIN LATERAL jsonb_path_query(document::jsonb, 'lax $.result.artifacts[*].url') AS value \
-         WHERE jsonb_typeof(value) = 'string'",
+         WHERE jsonb_typeof(value) = 'string' \
+         UNION SELECT DISTINCT value #>> ARRAY[]::text[] AS reference \
+         FROM session_widgets \
+         CROSS JOIN LATERAL jsonb_path_query( \
+             document::jsonb, \
+             'strict $.** ? (@.type() == \"string\" && @ starts with \"/api/artifacts/\")'::jsonpath \
+         ) AS value \
+         WHERE session_widgets.cleared = FALSE",
     )
     .fetch(&storage.pool);
     while let Some(row) = rows

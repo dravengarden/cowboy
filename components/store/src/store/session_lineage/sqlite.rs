@@ -789,7 +789,13 @@ async fn prune_sqlite_artifacts(storage: &SqliteStorage) -> Result<()> {
          AND tree.type = 'text' AND tree.value LIKE '/api/artifacts/%' \
          UNION SELECT json_extract(image.value, '$.url') AS reference \
          FROM managed_agent_calls CROSS JOIN json_each(document, '$.result.artifacts') AS image \
-         WHERE json_type(image.value, '$.url') = 'text'",
+         WHERE json_type(image.value, '$.url') = 'text' \
+         UNION SELECT DISTINCT tree.value AS reference \
+         FROM session_widgets \
+         CROSS JOIN json_tree(session_widgets.document) AS tree \
+         WHERE session_widgets.cleared = FALSE \
+         AND instr(session_widgets.document, '/api/artifacts/') > 0 \
+         AND tree.type = 'text' AND tree.value LIKE '/api/artifacts/%'",
     )
     .fetch(&storage.pool);
     while let Some(row) = rows

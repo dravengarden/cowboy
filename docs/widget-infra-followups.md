@@ -38,18 +38,23 @@ a broken image once the collector removes an artifact only it names. Not
 an isolation or durability-of-HTML issue: HTML sources are rows, not
 artifacts.
 
-**Proposed fix.** Persist a notice outbox row (session, widget, revision,
-transcript generation) in the widget write's transaction; a dispatcher
-pushes unpublished rows under the session's widget write order (skipping
-rows of an older generation) and deletes them once their `AppendEvent` is
-acknowledged; startup replays the outbox. Make `session_widgets.document`
-(live, not cleared) a collector root in both backends' reference scans.
+**Fixed in this branch (fifth review, M4): images.** Live (not cleared)
+`session_widgets.document` rows are collector roots in both backends'
+reference scans (`session_lineage/{pg,sqlite}.rs` `prune_*_artifacts`), so
+an image or HTML poster named only by its widget survives; test
+`storage_contract_tests::widget_clears::{sqlite,postgres}_live_widget_documents_root_their_artifacts`.
 
-**Test idea.** Store contract on both backends: commit a widget whose image
-is referenced only by its document, run the collector with a zero grace
-period, assert the artifact survives. Server test: commit a write with the
-store writer's queue closed, restart the Hub over the same store, assert
-the notice is replayed exactly once and not into a transcript cleared since.
+**Still open: the notice.** Persist a notice outbox row (session, widget,
+revision, transcript generation) in the widget write's transaction; a
+dispatcher pushes unpublished rows under the session's widget write order
+(skipping rows of an older generation) and deletes them once their
+`AppendEvent` is acknowledged; startup replays the outbox. It needs a
+migration, a dispatcher and a replay path of its own, so it stays a separate
+change.
+
+**Test idea (notice).** Server test: commit a write with the store writer's
+queue closed, restart the Hub over the same store, assert the notice is
+replayed exactly once and not into a transcript cleared since.
 
 ## 2. Decision retirement after an update is not atomic with the update
 
