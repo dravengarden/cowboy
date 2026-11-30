@@ -438,10 +438,19 @@ messages are renamed `cowboy-html-ready` and `cowboy-html-port`, so a
      without the §4.1 headers, and it must leak. If Connection-Allowlist does
      not survive `document.open()` on an engine, that engine is not admitted
      and the fallback design is (a) of §4.1 plus `blob:` scripts, re-specified.
-   - The iframe element may fire a second `load` when `close()` completes.
-     The host accepts exactly one extra `load`, and only between the shell's
-     `{t:"writing"}` and `{t:"written"}` port messages. Any other `load`
-     removes the frame, as `domAppHost.ts:155-158` does.
+     The step 1 prototype (§11.1.1) showed both CSP and Connection-Allowlist
+     surviving `open()` on Chrome 158, with Connection-Allowlist alone
+     closing every channel; fallback (a) is not needed there.
+   - The iframe element fires exactly one more `load` for `close()`, once
+     the written document's subresources settle. On Chrome 158 it always
+     reached the parent **after** `{t:"written"}` (§11.1.1), so the host
+     accepts exactly one extra `load` after the shell's `{t:"writing"}` port
+     message, before or after `written`. Any further `load` removes the
+     frame, as `domAppHost.ts:155-158` does. Every navigation attempt the
+     policy blocks still fires a `load` (Chrome's error page), so the rule
+     catches it. A guest that navigates before the `close()` load uses up
+     the allowance with a blocked navigation and is left on an error page
+     without the shell; the missed heartbeat removes it.
 3. `window.cowboy` is the whole guest API. It is frozen and documented in
    `help("widgets")`:
    `cowboy.send(text)` (§9.2), `cowboy.hostContext` (§6), the
@@ -1120,8 +1129,8 @@ and the real `/html-shell.html` of a disposable Controller.
   authoritative DNS sink, self-navigation with data, and WebRTC from the top
   realm and from every nested document kind. `control` must leak on each
   channel and `policy` must show zero.
-- **Load accounting:** exactly one tolerated extra `load` between `writing`
-  and `written`. A `location.reload()` and a self-navigation from the
+- **Load accounting:** exactly one tolerated extra `load` after `writing`
+  (§5 step 2). A `location.reload()` and a self-navigation from the
   document remove it.
 - **Move:** a running frame moved row → panel → modal with `moveBefore`
   shows no `load`, no request and preserved DOM state. A move without
@@ -1132,6 +1141,81 @@ and the real `/html-shell.html` of a disposable Controller.
   `html_app:<hex>`.
 - **Isolation:** an out-of-process frame, and `no-isolation` must be
   detected.
+
+#### 11.1.1 Step 1 prototype evidence (2026-11-30)
+
+`tools/html-apps-conformance.ts`, the skeleton of this suite, on a dedicated
+headless Google Chrome 158.0.8127.89 on the Mac (macOS 26.6.2; own profile,
+DevTools port and network log, as phase B's suite). No Cowboy route is
+involved yet: the parent page, the shell and its headers are fixtures
+answered by DevTools interception on a fictitious origin, with the §4.1
+CSP, `Connection-Allowlist: ()`, the Permissions-Policy list read from
+`disabled_features()` and the other §4.1 headers. Each scenario is a fresh
+`sandbox="allow-scripts"` frame; the shell completes the MessagePort
+handshake, installs `window.cowboy` and enters the guest per §5 step 2.
+Egress is observed outside the page: interception of every URL (after CSP and
+Connection-Allowlist, before the network), the network log searched for each
+probe's tagged host with the event types of the same sources (DNS
+transactions, TCP and TLS connect jobs, URL requests), and STUN/TURN
+listeners on the Mac's loopback with one port per WebRTC probe. Header modes:
+`control` (no CSP, allowlist or Permissions-Policy), `csp-only`,
+`allowlist-only` and `policy` (§4.1). All runs passed their mode's verdict.
+
+| Channel, attempted **after `document.open()`** | `control` | `csp-only` | `allowlist-only` | `policy` |
+|---|---|---|---|---|
+| `fetch`, XHR, EventSource, `sendBeacon` (returns `true` either way) | intercepted | none | none | none |
+| WebSocket, WebTransport | DNS for both; TCP and a request for WebSocket | none | none | none |
+| Parser and script subresources: `img`, `script src`, stylesheet, `@import`, CSS `url()`, `@font-face`, `FontFace`, `audio`, `video poster`, SVG `image`, `innerHTML` image | intercepted (15 tags) | none | none | none |
+| `preload`, `modulepreload`, `prefetch`, `a ping` | intercepted | none | none | none |
+| `preconnect`, `dns-prefetch`, `<link rel=prerender>` | DNS queries, TCP and TLS connects | **same as control** | none | none |
+| WebRTC, ICE servers: STUN UDP and TURN TCP | 7 at the sink | **7** (`webrtc 'block'` not enforced) | 0 | 0 |
+| WebRTC, preset remote answer with a sink candidate | ~116 checks | **~116** | 0 | 0 |
+| Nested srcdoc document (`fetch` and STUN) | intercepted; 5 STUN | **5 STUN**, `fetch` blocked | none | none |
+| Nested blob and data documents (`fetch` and STUN) | intercepted; 5 STUN each | none (`frame-src`) | none | none |
+| Nested remote frame | intercepted; DNS, TCP | **DNS, TCP and TLS connect** despite the `frame-src` violation | none | none |
+| Worker, AudioWorklet and PaintWorklet module importing from the sink | intercepted | none | none | none |
+| Self-navigation, link click, meta refresh, each with data in the URL | DNS, TCP | **same as control** | none | none |
+| `location.reload()` | shell requested again | **shell requested again** | blocked | blocked |
+| Nested `about:blank` script access, `document.write` into a child, SharedWorker, `window.open`, top navigation, form submit, speculation rules | refused by the frame's sandbox attribute in every mode | | | |
+
+The written document's `securitypolicyviolation` events under `policy` and
+`csp-only` named `connect-src`, `default-src`, `font-src`, `frame-src`,
+`img-src`, `media-src`, `script-src-elem`, `style-src-elem` and
+`worker-src`, and `self.origin` stayed `"null"`: the reopened document keeps
+the response's CSP and sandbox flags. `allowlist-only` reported no CSP
+violations and still showed nothing on any channel, so Connection-Allowlist
+survives `open()` too and on its own closes every channel above. The same
+probes in the shell response itself (no `open()`) showed zero egress as well.
+
+Positive row under `policy`: `DOMContentLoaded` fired in the written
+document, a guest script's `document.write` output was present, the `data:`
+image rendered (4 px), the host `<style>` was the head's first element and
+its variable applied (computed body background `rgb(1, 2, 3)`),
+`window.cowboy` (defined on `window` before `open()`) and the shell's
+MessagePort survived, and two clicks through an inline `onclick=""` reached
+the parent as `cowboy.send` messages. Load accounting in every mode: one
+`load` for the shell, then exactly one after `writing`, always after
+`written`; each navigation scenario added one more (blocked navigations land
+on an error page), which removes the frame under §5.
+
+Fallback (a), measured with the same probes (hashed shell script, DOMParser,
+adopted nodes, scripts re-created as `blob:`): zero egress on every channel,
+but no guest `load` event, guest `document.write` ignored, inline handlers
+refused by the hashed policy (0 clicks) and `DOMContentLoaded` only
+synthesized. It is not needed on Chrome 158.
+
+**Decision:** the §5 `document.open()` entry with the §4.1 policy holds on
+Chrome 158. Keep it. Findings for the suite: Connection-Allowlist is the
+only control for WebRTC (CSP `webrtc 'block'` did nothing), connection
+hints, navigation and srcdoc realms, so `allowlist-only` must stay silent and
+`control`/`csp-only` must leak on those rows for a run to count. A frame
+navigation refused by `frame-src` still gets a DNS lookup and a connection
+when the allowlist is absent. The frame's own navigations bypass DevTools
+interception in this harness and are observed only in the network log, which
+is therefore required. Not yet shown: the real `/html-shell.html` route of a
+Controller, a public sink with authoritative DNS, `data:` fonts, `moveBefore`,
+the product rows, isolation and flood containment. These are step 3, and
+admission stays empty until then.
 
 ### 11.2 Static (`tools/html-static-conformance.ts`)
 
@@ -1210,7 +1294,8 @@ contain.
 
 Each step is shippable on its own and leaves the rest fail-closed.
 
-1. **Prototype gate (Mac Chrome, fixtures):** `/html-shell.html` policy,
+1. **Prototype gate (Mac Chrome, fixtures)** (done 2026-11-30, §11.1.1):
+   `/html-shell.html` policy,
    `document.open()` entry, the egress table after `open()` with an allowing
    control, and load accounting. Stop and re-plan (§5 step 2 fallback) if
    Connection-Allowlist does not survive `open()`.
@@ -1397,9 +1482,11 @@ overrides them:
    provisional until schemaVersion 1 is published. meta-ux-design 0.2
    (`design/index.yaml`, `dist/index.json`, `dist/prototypes/<slug>.html`,
    `ux-review/1`) is the version this design targets for now.
-2. **`document.open()` and Connection-Allowlist** on later Chrome majors. If
-   the draft changes how the policy container is handled, §5 needs fallback
-   (a).
+2. **`document.open()` and Connection-Allowlist** on later Chrome majors.
+   Chrome 158 keeps both on the reopened document (§11.1.1). If the draft
+   changes how the policy container is handled, §5 needs fallback (a). The
+   suite's `allowlist-only` mode is the regression check: it must stay
+   silent on every channel.
 3. **`'unsafe-eval'`.** Bundled micro-frameworks inlined into a prototype
    (petite-vue, Alpine) need it. It adds no egress path under §4.1, but it
    widens what a hostile page can do to the parent through the port only by
