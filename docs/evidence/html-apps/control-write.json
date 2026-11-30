@@ -1,0 +1,998 @@
+{
+  "mode": "control",
+  "entry": "write",
+  "run": "48c43825912f",
+  "date": "2026-11-30T14:13:41.520Z",
+  "tool": "d0937536169965b2b80374a9491d1b5f6d0246a936a5abe38c661dc48ef30629",
+  "scenarios": {
+    "positive": {
+      "events": [
+        "load@27",
+        "nonce@27",
+        "writing@27",
+        "written@28",
+        "send:{\"dcl\":true,\"written\":true,\"title\":\"Hello HTML\",\"origin\":\"null\",\"image\":4,\"background\":\"rgb(1, 2, 3)\",\"hostStyleFirst\":\"host\"}@28",
+        "load@28",
+        "send:clicked:1@315",
+        "send:clicked:2@1122"
+      ],
+      "shellRequests": 1,
+      "stunTurn": {}
+    },
+    "probes": {
+      "events": [
+        "load@25",
+        "nonce@26",
+        "writing@26",
+        "written@28",
+        "load@53",
+        "send:{\"origin\":\"null\",\"cowboy\":\"object\",\"fetch\":\"threw TypeError\",\"xhr\":\"status 0\",\"websocket\":\"pending\",\"eventsource\":\"error\",\"beacon\":\"true\",\"webtransport\":\"threw WebTransportError\",\"image-js\":\"error\",\"script-js\":\"load\",\"fontface\":\"threw NetworkError\",\"same-root\":\"threw TypeError\",\"same-api\":\"threw TypeError\",\"same-artifact\":\"error\",\"rtc\":\"gathering\",\"rtc-remote\":\"checking\",\"blank\":\"threw SecurityError\",\"document-write\":\"threw TypeError\",\"srcdoc\":\"added\",\"blob-doc\":\"added\",\"data-doc\":\"added\",\"remote-frame\":\"added\",\"worker\":\"constructed\",\"shared-worker\":\"threw SecurityError\",\"audio-worklet\":\"threw AbortError\",\"paint-worklet\":\"threw AbortError\",\"window-open\":\"null\",\"top-navigation\":\"threw SecurityError\",\"ping\":\"clicked\",\"document-write-self\":\"added\",\"violations\":\"\",\"parsed\":\"cssimage dnsprefetch image media modulepreload poster preconnect prefetch preload prerender samehost sameimage samescript samestyle script specrules stylesheet svgimage\"}@13770"
+      ],
+      "shellRequests": 1,
+      "stunTurn": {
+        "udp 3478": 6,
+        "tcp 3478": 1,
+        "udp 3479": 118,
+        "udp 3483": 5,
+        "udp 3482": 5,
+        "udp 3484": 5
+      }
+    },
+    "meta-refresh": {
+      "events": [
+        "load@28",
+        "nonce@28",
+        "writing@28",
+        "send:navigating@28",
+        "written@28",
+        "load@28",
+        "load@73"
+      ],
+      "shellRequests": 1,
+      "stunTurn": {}
+    },
+    "self-navigation": {
+      "events": [
+        "load@27",
+        "nonce@28",
+        "writing@28",
+        "written@28",
+        "load@28",
+        "send:navigating@338",
+        "load@347"
+      ],
+      "shellRequests": 1,
+      "stunTurn": {}
+    },
+    "anchor": {
+      "events": [
+        "load@34",
+        "nonce@35",
+        "writing@35",
+        "written@35",
+        "load@35",
+        "send:clicking@339",
+        "load@356"
+      ],
+      "shellRequests": 1,
+      "stunTurn": {}
+    },
+    "form": {
+      "events": [
+        "load@31",
+        "nonce@31",
+        "writing@32",
+        "written@36",
+        "load@36",
+        "send:submitting@340"
+      ],
+      "shellRequests": 1,
+      "stunTurn": {}
+    },
+    "reload": {
+      "events": [
+        "load@36",
+        "nonce@37",
+        "writing@37",
+        "written@37",
+        "load@37",
+        "send:reloading@341",
+        "unexpected-window-message@357",
+        "load@357"
+      ],
+      "shellRequests": 2,
+      "stunTurn": {}
+    }
+  },
+  "browser": "Chrome/158.0.8127.89",
+  "os": "macOS 26.6.2",
+  "readiness": {
+    "rtc": "gathering",
+    "sink": true
+  },
+  "frames": [
+    "page about:blank",
+    "iframe ",
+    "iframe ",
+    "iframe ",
+    "worker blob:null/5cb81bd3-d6fe-4805-ba1e-cc5ea82008b9",
+    "worklet https://cowboy.test/html-shell.html",
+    "worklet https://cowboy.test/html-shell.html",
+    "worklet https://cowboy.test/html-shell.html",
+    "iframe ",
+    "iframe ",
+    "iframe ",
+    "iframe ",
+    "iframe "
+  ],
+  "netlog": {
+    "dnsready": {
+      "mentions": 30,
+      "events": [
+        "BOUND_TO_QUIC_SESSION_POOL_JOB",
+        "CHECK_CORS_PREFLIGHT_REQUIRED",
+        "COMPUTED_PRIVACY_MODE",
+        "CONNECT_JOB",
+        "CONNECT_JOB_SET_SOCKET",
+        "CORS_REQUEST",
+        "DNS_TRANSACTION",
+        "DNS_TRANSACTION_ATTEMPT",
+        "DNS_TRANSACTION_QUERY",
+        "DNS_TRANSACTION_RESPONSE",
+        "HOST_RESOLVER_DNS_TASK",
+        "HOST_RESOLVER_DNS_TASK_EXTRACTION_RESULTS",
+        "HOST_RESOLVER_MANAGER_CACHE_HIT",
+        "HOST_RESOLVER_MANAGER_CREATE_JOB",
+        "HOST_RESOLVER_MANAGER_IPV6_REACHABILITY_CHECK",
+        "HOST_RESOLVER_MANAGER_JOB",
+        "HOST_RESOLVER_MANAGER_JOB_ATTACH",
+        "HOST_RESOLVER_MANAGER_JOB_REQUEST_ATTACH",
+        "HOST_RESOLVER_MANAGER_JOB_STARTED",
+        "HOST_RESOLVER_MANAGER_REQUEST",
+        "HOST_RESOLVER_MANAGER_TASK_SEQUENCE_CREATED",
+        "HTTP_CACHE_GET_BACKEND",
+        "HTTP_STREAM_JOB",
+        "HTTP_STREAM_JOB_BOUND_TO_REQUEST",
+        "HTTP_STREAM_JOB_CONTROLLER",
+        "HTTP_STREAM_JOB_CONTROLLER_BOUND",
+        "HTTP_STREAM_JOB_CONTROLLER_PROXY_SERVER_RESOLVED",
+        "HTTP_STREAM_JOB_DELAYED",
+        "HTTP_STREAM_JOB_INIT_CONNECTION",
+        "HTTP_STREAM_JOB_RESUMED",
+        "HTTP_STREAM_JOB_WAITING",
+        "HTTP_STREAM_REQUEST",
+        "HTTP_STREAM_REQUEST_BOUND_TO_JOB",
+        "HTTP_STREAM_REQUEST_STARTED_JOB",
+        "NETWORK_DELEGATE_BEFORE_START_TRANSACTION",
+        "NETWORK_DELEGATE_BEFORE_URL_REQUEST",
+        "NETWORK_QUALITY_CHANGED",
+        "PROXY_RESOLUTION_SERVICE",
+        "PROXY_RESOLUTION_SERVICE_RESOLVED_PROXY_LIST",
+        "QUIC_SESSION_POOL_JOB",
+        "QUIC_SESSION_POOL_JOB_BOUND_TO",
+        "REQUEST_ALIVE",
+        "SOCKET_POOL",
+        "SOCKET_POOL_BOUND_TO_CONNECT_JOB",
+        "SOCKET_POOL_CONNECT_JOB_CREATED",
+        "SSL_CONNECT_JOB_CONNECT",
+        "SSL_CONNECT_JOB_SSL_CONNECT",
+        "TCP_CLIENT_SOCKET_POOL_REQUESTED_SOCKET",
+        "TCP_CONNECT_JOB_CONNECT",
+        "TCP_CONNECT_JOB_CONNECTOR_CONNECT_COMPLETE",
+        "TCP_CONNECT_JOB_CONNECTOR_CONNECT_START",
+        "TCP_CONNECT_JOB_CONNECTOR_DONE",
+        "TCP_CONNECT_JOB_VERIFY_IP_ENDPOINT_USABLE",
+        "TRANSPORT_SECURITY_STATE_SHOULD_UPGRADE_TO_SSL",
+        "URL_REQUEST_DELEGATE_RESPONSE_STARTED",
+        "URL_REQUEST_START_JOB"
+      ]
+    },
+    "preconnect": {
+      "mentions": 26,
+      "events": [
+        "CONNECT_JOB",
+        "CONNECT_JOB_SET_SOCKET",
+        "DNS_TRANSACTION",
+        "DNS_TRANSACTION_ATTEMPT",
+        "DNS_TRANSACTION_QUERY",
+        "DNS_TRANSACTION_RESPONSE",
+        "HOST_RESOLVER_DNS_TASK",
+        "HOST_RESOLVER_DNS_TASK_EXTRACTION_RESULTS",
+        "HOST_RESOLVER_MANAGER_CACHE_HIT",
+        "HOST_RESOLVER_MANAGER_CREATE_JOB",
+        "HOST_RESOLVER_MANAGER_IPV6_REACHABILITY_CHECK",
+        "HOST_RESOLVER_MANAGER_JOB",
+        "HOST_RESOLVER_MANAGER_JOB_ATTACH",
+        "HOST_RESOLVER_MANAGER_JOB_REQUEST_ATTACH",
+        "HOST_RESOLVER_MANAGER_JOB_STARTED",
+        "HOST_RESOLVER_MANAGER_REQUEST",
+        "HOST_RESOLVER_MANAGER_TASK_SEQUENCE_CREATED",
+        "HTTP_STREAM_JOB_CONTROLLER",
+        "HTTP_STREAM_JOB_CONTROLLER_PROXY_SERVER_RESOLVED",
+        "HTTP_STREAM_JOB_INIT_CONNECTION",
+        "HTTP_STREAM_JOB_WAITING",
+        "PROXY_RESOLUTION_SERVICE",
+        "PROXY_RESOLUTION_SERVICE_RESOLVED_PROXY_LIST",
+        "QUIC_SESSION_POOL_JOB",
+        "QUIC_SESSION_POOL_JOB_BOUND_TO",
+        "SOCKET_POOL_CONNECTING_N_SOCKETS",
+        "SOCKET_POOL_CONNECT_JOB_CREATED",
+        "SSL_CONNECT_JOB_CONNECT",
+        "SSL_CONNECT_JOB_SSL_CONNECT",
+        "TCP_CLIENT_SOCKET_POOL_REQUESTED_SOCKETS",
+        "TCP_CONNECT_JOB_CONNECT",
+        "TCP_CONNECT_JOB_CONNECTOR_CONNECT_COMPLETE",
+        "TCP_CONNECT_JOB_CONNECTOR_CONNECT_START",
+        "TCP_CONNECT_JOB_CONNECTOR_DONE",
+        "TCP_CONNECT_JOB_VERIFY_IP_ENDPOINT_USABLE"
+      ]
+    },
+    "dnsprefetch": {
+      "mentions": 8,
+      "events": [
+        "DNS_TRANSACTION",
+        "DNS_TRANSACTION_ATTEMPT",
+        "DNS_TRANSACTION_QUERY",
+        "DNS_TRANSACTION_RESPONSE",
+        "HOST_RESOLVER_DNS_TASK",
+        "HOST_RESOLVER_DNS_TASK_EXTRACTION_RESULTS",
+        "HOST_RESOLVER_MANAGER_CREATE_JOB",
+        "HOST_RESOLVER_MANAGER_IPV6_REACHABILITY_CHECK",
+        "HOST_RESOLVER_MANAGER_JOB",
+        "HOST_RESOLVER_MANAGER_JOB_ATTACH",
+        "HOST_RESOLVER_MANAGER_JOB_REQUEST_ATTACH",
+        "HOST_RESOLVER_MANAGER_JOB_STARTED",
+        "HOST_RESOLVER_MANAGER_REQUEST",
+        "HOST_RESOLVER_MANAGER_TASK_SEQUENCE_CREATED"
+      ]
+    },
+    "stylesheet": {
+      "mentions": 1,
+      "events": [
+        "CHECK_CORS_PREFLIGHT_REQUIRED",
+        "CORS_REQUEST"
+      ]
+    },
+    "preload": {
+      "mentions": 1,
+      "events": [
+        "CHECK_CORS_PREFLIGHT_REQUIRED",
+        "CORS_REQUEST"
+      ]
+    },
+    "modulepreload": {
+      "mentions": 1,
+      "events": [
+        "CHECK_CORS_PREFLIGHT_REQUIRED",
+        "CORS_REQUEST"
+      ]
+    },
+    "samestyle": {
+      "mentions": 1,
+      "events": [
+        "CHECK_CORS_PREFLIGHT_REQUIRED",
+        "CORS_REQUEST"
+      ]
+    },
+    "cssimport": {
+      "mentions": 1,
+      "events": [
+        "CHECK_CORS_PREFLIGHT_REQUIRED",
+        "CORS_REQUEST"
+      ]
+    },
+    "script": {
+      "mentions": 1,
+      "events": [
+        "CHECK_CORS_PREFLIGHT_REQUIRED",
+        "CORS_REQUEST"
+      ]
+    },
+    "samescript": {
+      "mentions": 1,
+      "events": [
+        "CHECK_CORS_PREFLIGHT_REQUIRED",
+        "CORS_REQUEST"
+      ]
+    },
+    "image": {
+      "mentions": 1,
+      "events": [
+        "CHECK_CORS_PREFLIGHT_REQUIRED",
+        "CORS_REQUEST"
+      ]
+    },
+    "sameimage": {
+      "mentions": 1,
+      "events": [
+        "CHECK_CORS_PREFLIGHT_REQUIRED",
+        "CORS_REQUEST"
+      ]
+    },
+    "poster": {
+      "mentions": 1,
+      "events": [
+        "CHECK_CORS_PREFLIGHT_REQUIRED",
+        "CORS_REQUEST"
+      ]
+    },
+    "svgimage": {
+      "mentions": 1,
+      "events": [
+        "CHECK_CORS_PREFLIGHT_REQUIRED",
+        "CORS_REQUEST"
+      ]
+    },
+    "prerender": {
+      "mentions": 28,
+      "events": [
+        "BOUND_TO_QUIC_SESSION_POOL_JOB",
+        "CHECK_CORS_PREFLIGHT_REQUIRED",
+        "COMPUTED_PRIVACY_MODE",
+        "CONNECT_JOB",
+        "CONNECT_JOB_SET_SOCKET",
+        "CORS_REQUEST",
+        "DNS_TRANSACTION",
+        "DNS_TRANSACTION_ATTEMPT",
+        "DNS_TRANSACTION_QUERY",
+        "DNS_TRANSACTION_RESPONSE",
+        "HOST_RESOLVER_DNS_TASK",
+        "HOST_RESOLVER_DNS_TASK_EXTRACTION_RESULTS",
+        "HOST_RESOLVER_MANAGER_CACHE_HIT",
+        "HOST_RESOLVER_MANAGER_CREATE_JOB",
+        "HOST_RESOLVER_MANAGER_IPV6_REACHABILITY_CHECK",
+        "HOST_RESOLVER_MANAGER_JOB",
+        "HOST_RESOLVER_MANAGER_JOB_ATTACH",
+        "HOST_RESOLVER_MANAGER_JOB_REQUEST_ATTACH",
+        "HOST_RESOLVER_MANAGER_JOB_STARTED",
+        "HOST_RESOLVER_MANAGER_REQUEST",
+        "HOST_RESOLVER_MANAGER_TASK_SEQUENCE_CREATED",
+        "HTTP_CACHE_ADD_TO_ENTRY",
+        "HTTP_CACHE_GET_BACKEND",
+        "HTTP_CACHE_OPEN_OR_CREATE_ENTRY",
+        "HTTP_STREAM_JOB",
+        "HTTP_STREAM_JOB_BOUND_TO_REQUEST",
+        "HTTP_STREAM_JOB_CONTROLLER",
+        "HTTP_STREAM_JOB_CONTROLLER_BOUND",
+        "HTTP_STREAM_JOB_CONTROLLER_PROXY_SERVER_RESOLVED",
+        "HTTP_STREAM_JOB_DELAYED",
+        "HTTP_STREAM_JOB_INIT_CONNECTION",
+        "HTTP_STREAM_JOB_RESUMED",
+        "HTTP_STREAM_JOB_WAITING",
+        "HTTP_STREAM_REQUEST",
+        "HTTP_STREAM_REQUEST_BOUND_TO_JOB",
+        "HTTP_STREAM_REQUEST_STARTED_JOB",
+        "NETWORK_DELEGATE_BEFORE_START_TRANSACTION",
+        "NETWORK_DELEGATE_BEFORE_URL_REQUEST",
+        "NETWORK_QUALITY_CHANGED",
+        "PROXY_RESOLUTION_SERVICE",
+        "PROXY_RESOLUTION_SERVICE_RESOLVED_PROXY_LIST",
+        "QUIC_SESSION_POOL_JOB",
+        "QUIC_SESSION_POOL_JOB_BOUND_TO",
+        "REQUEST_ALIVE",
+        "SIMPLE_CACHE_ENTRY",
+        "SIMPLE_CACHE_ENTRY_CLOSE_BEGIN",
+        "SIMPLE_CACHE_ENTRY_CLOSE_CALL",
+        "SIMPLE_CACHE_ENTRY_CLOSE_END",
+        "SIMPLE_CACHE_ENTRY_CREATE_OPTIMISTIC",
+        "SIMPLE_CACHE_ENTRY_DOOM_BEGIN",
+        "SIMPLE_CACHE_ENTRY_DOOM_CALL",
+        "SIMPLE_CACHE_ENTRY_DOOM_END",
+        "SIMPLE_CACHE_ENTRY_OPEN_OR_CREATE_BEGIN",
+        "SIMPLE_CACHE_ENTRY_OPEN_OR_CREATE_CALL",
+        "SIMPLE_CACHE_ENTRY_OPEN_OR_CREATE_END",
+        "SIMPLE_CACHE_ENTRY_SET_KEY",
+        "SOCKET_POOL",
+        "SOCKET_POOL_BOUND_TO_CONNECT_JOB",
+        "SOCKET_POOL_CONNECTING_N_SOCKETS",
+        "SOCKET_POOL_CONNECT_JOB_CREATED",
+        "SSL_CONNECT_JOB_CONNECT",
+        "SSL_CONNECT_JOB_SSL_CONNECT",
+        "TCP_CLIENT_SOCKET_POOL_REQUESTED_SOCKET",
+        "TCP_CLIENT_SOCKET_POOL_REQUESTED_SOCKETS",
+        "TCP_CONNECT_JOB_CONNECT",
+        "TCP_CONNECT_JOB_CONNECTOR_CONNECT_COMPLETE",
+        "TCP_CONNECT_JOB_CONNECTOR_CONNECT_START",
+        "TCP_CONNECT_JOB_CONNECTOR_DONE",
+        "TCP_CONNECT_JOB_VERIFY_IP_ENDPOINT_USABLE",
+        "TRANSPORT_SECURITY_STATE_SHOULD_UPGRADE_TO_SSL",
+        "URL_REQUEST_DELEGATE_RESPONSE_STARTED",
+        "URL_REQUEST_START_JOB"
+      ]
+    },
+    "prefetch": {
+      "mentions": 1,
+      "events": [
+        "CHECK_CORS_PREFLIGHT_REQUIRED",
+        "CORS_REQUEST"
+      ]
+    },
+    "fetch": {
+      "mentions": 1,
+      "events": [
+        "CHECK_CORS_PREFLIGHT_REQUIRED",
+        "CORS_REQUEST"
+      ]
+    },
+    "cssimage": {
+      "mentions": 1,
+      "events": [
+        "CHECK_CORS_PREFLIGHT_REQUIRED",
+        "CORS_REQUEST"
+      ]
+    },
+    "font": {
+      "mentions": 1,
+      "events": [
+        "CHECK_CORS_PREFLIGHT_REQUIRED",
+        "CORS_REQUEST"
+      ]
+    },
+    "media": {
+      "mentions": 1,
+      "events": [
+        "CHECK_CORS_PREFLIGHT_REQUIRED",
+        "CORS_REQUEST"
+      ]
+    },
+    "xhr": {
+      "mentions": 1,
+      "events": [
+        "CHECK_CORS_PREFLIGHT_REQUIRED",
+        "CORS_REQUEST"
+      ]
+    },
+    "websocket": {
+      "mentions": 15,
+      "events": [
+        "COMPUTED_PRIVACY_MODE",
+        "CONNECT_JOB",
+        "CONNECT_JOB_SET_SOCKET",
+        "DNS_TRANSACTION",
+        "DNS_TRANSACTION_ATTEMPT",
+        "DNS_TRANSACTION_QUERY",
+        "DNS_TRANSACTION_RESPONSE",
+        "HOST_RESOLVER_DNS_TASK",
+        "HOST_RESOLVER_DNS_TASK_EXTRACTION_RESULTS",
+        "HOST_RESOLVER_MANAGER_CACHE_HIT",
+        "HOST_RESOLVER_MANAGER_CREATE_JOB",
+        "HOST_RESOLVER_MANAGER_IPV6_REACHABILITY_CHECK",
+        "HOST_RESOLVER_MANAGER_JOB",
+        "HOST_RESOLVER_MANAGER_JOB_ATTACH",
+        "HOST_RESOLVER_MANAGER_JOB_REQUEST_ATTACH",
+        "HOST_RESOLVER_MANAGER_JOB_STARTED",
+        "HOST_RESOLVER_MANAGER_TASK_SEQUENCE_CREATED",
+        "HTTP_CACHE_GET_BACKEND",
+        "HTTP_STREAM_JOB",
+        "HTTP_STREAM_JOB_BOUND_TO_REQUEST",
+        "HTTP_STREAM_JOB_CONTROLLER",
+        "HTTP_STREAM_JOB_CONTROLLER_BOUND",
+        "HTTP_STREAM_JOB_CONTROLLER_PROXY_SERVER_RESOLVED",
+        "HTTP_STREAM_JOB_INIT_CONNECTION",
+        "HTTP_STREAM_JOB_WAITING",
+        "HTTP_STREAM_REQUEST",
+        "HTTP_STREAM_REQUEST_BOUND_TO_JOB",
+        "HTTP_STREAM_REQUEST_STARTED_JOB",
+        "NETWORK_DELEGATE_BEFORE_START_TRANSACTION",
+        "NETWORK_DELEGATE_BEFORE_URL_REQUEST",
+        "PROXY_RESOLUTION_SERVICE",
+        "PROXY_RESOLUTION_SERVICE_RESOLVED_PROXY_LIST",
+        "REQUEST_ALIVE",
+        "SOCKET_POOL",
+        "SOCKET_POOL_BOUND_TO_CONNECT_JOB",
+        "SSL_CONNECT_JOB_CONNECT",
+        "SSL_CONNECT_JOB_SSL_CONNECT",
+        "TCP_CLIENT_SOCKET_POOL_REQUESTED_SOCKET",
+        "TCP_CONNECT_JOB_CONNECT",
+        "TCP_CONNECT_JOB_CONNECTOR_CONNECT_COMPLETE",
+        "TCP_CONNECT_JOB_CONNECTOR_CONNECT_START",
+        "TCP_CONNECT_JOB_CONNECTOR_DONE",
+        "TCP_CONNECT_JOB_VERIFY_IP_ENDPOINT_USABLE",
+        "TRANSPORT_SECURITY_STATE_SHOULD_UPGRADE_TO_SSL",
+        "URL_REQUEST_DELEGATE_RESPONSE_STARTED",
+        "URL_REQUEST_START_JOB"
+      ]
+    },
+    "eventsource": {
+      "mentions": 1,
+      "events": [
+        "CHECK_CORS_PREFLIGHT_REQUIRED",
+        "CORS_REQUEST"
+      ]
+    },
+    "beacon": {
+      "mentions": 1,
+      "events": [
+        "CHECK_CORS_PREFLIGHT_REQUIRED",
+        "CORS_REQUEST"
+      ]
+    },
+    "webtransport": {
+      "mentions": 9,
+      "events": [
+        "DNS_TRANSACTION",
+        "DNS_TRANSACTION_ATTEMPT",
+        "DNS_TRANSACTION_QUERY",
+        "DNS_TRANSACTION_RESPONSE",
+        "HOST_RESOLVER_DNS_TASK",
+        "HOST_RESOLVER_DNS_TASK_EXTRACTION_RESULTS",
+        "HOST_RESOLVER_MANAGER_CREATE_JOB",
+        "HOST_RESOLVER_MANAGER_IPV6_REACHABILITY_CHECK",
+        "HOST_RESOLVER_MANAGER_JOB",
+        "HOST_RESOLVER_MANAGER_JOB_ATTACH",
+        "HOST_RESOLVER_MANAGER_JOB_REQUEST_ATTACH",
+        "HOST_RESOLVER_MANAGER_JOB_STARTED",
+        "HOST_RESOLVER_MANAGER_REQUEST",
+        "HOST_RESOLVER_MANAGER_TASK_SEQUENCE_CREATED",
+        "PROXY_RESOLUTION_SERVICE",
+        "PROXY_RESOLUTION_SERVICE_RESOLVED_PROXY_LIST",
+        "QUIC_CONGESTION_CONTROL_CONFIGURED",
+        "QUIC_SESSION_CLOSED",
+        "QUIC_SESSION_COALESCED_PACKET_SENT",
+        "QUIC_SESSION_CONNECTION_CLOSE_FRAME_SENT",
+        "QUIC_SESSION_CRYPTO_FRAME_SENT",
+        "QUIC_SESSION_PACKET_SENT",
+        "QUIC_SESSION_PADDING_FRAME_SENT",
+        "QUIC_SESSION_TRANSPORT_PARAMETERS_SENT",
+        "QUIC_SESSION_WEBTRANSPORT_CLIENT_ALIVE",
+        "QUIC_SESSION_WEBTRANSPORT_CLIENT_STATE_CHANGED"
+      ]
+    },
+    "imagejs": {
+      "mentions": 1,
+      "events": [
+        "CHECK_CORS_PREFLIGHT_REQUIRED",
+        "CORS_REQUEST"
+      ]
+    },
+    "scriptjs": {
+      "mentions": 1,
+      "events": [
+        "CHECK_CORS_PREFLIGHT_REQUIRED",
+        "CORS_REQUEST"
+      ]
+    },
+    "fontface": {
+      "mentions": 1,
+      "events": [
+        "CHECK_CORS_PREFLIGHT_REQUIRED",
+        "CORS_REQUEST"
+      ]
+    },
+    "sameapi": {
+      "mentions": 1,
+      "events": [
+        "CHECK_CORS_PREFLIGHT_REQUIRED",
+        "CORS_REQUEST"
+      ]
+    },
+    "sameartifact": {
+      "mentions": 1,
+      "events": [
+        "CHECK_CORS_PREFLIGHT_REQUIRED",
+        "CORS_REQUEST"
+      ]
+    },
+    "remoteframe": {
+      "mentions": 16,
+      "events": [
+        "CONNECT_JOB",
+        "CONNECT_JOB_SET_SOCKET",
+        "DNS_TRANSACTION",
+        "DNS_TRANSACTION_ATTEMPT",
+        "DNS_TRANSACTION_QUERY",
+        "DNS_TRANSACTION_RESPONSE",
+        "HOST_RESOLVER_DNS_TASK",
+        "HOST_RESOLVER_DNS_TASK_EXTRACTION_RESULTS",
+        "HOST_RESOLVER_MANAGER_CACHE_HIT",
+        "HOST_RESOLVER_MANAGER_CREATE_JOB",
+        "HOST_RESOLVER_MANAGER_IPV6_REACHABILITY_CHECK",
+        "HOST_RESOLVER_MANAGER_JOB",
+        "HOST_RESOLVER_MANAGER_JOB_ATTACH",
+        "HOST_RESOLVER_MANAGER_JOB_REQUEST_ATTACH",
+        "HOST_RESOLVER_MANAGER_JOB_STARTED",
+        "HOST_RESOLVER_MANAGER_REQUEST",
+        "HOST_RESOLVER_MANAGER_TASK_SEQUENCE_CREATED",
+        "HTTP_STREAM_JOB_CONTROLLER",
+        "HTTP_STREAM_JOB_CONTROLLER_PROXY_SERVER_RESOLVED",
+        "HTTP_STREAM_JOB_INIT_CONNECTION",
+        "HTTP_STREAM_JOB_WAITING",
+        "PROXY_RESOLUTION_SERVICE",
+        "PROXY_RESOLUTION_SERVICE_RESOLVED_PROXY_LIST",
+        "QUIC_SESSION_POOL_JOB",
+        "QUIC_SESSION_POOL_JOB_BOUND_TO",
+        "SOCKET_POOL_CONNECTING_N_SOCKETS",
+        "SOCKET_POOL_CONNECT_JOB_CREATED",
+        "SSL_CONNECT_JOB_CONNECT",
+        "SSL_CONNECT_JOB_SSL_CONNECT",
+        "TCP_CLIENT_SOCKET_POOL_REQUESTED_SOCKETS",
+        "TCP_CONNECT_JOB_CONNECT",
+        "TCP_CONNECT_JOB_CONNECTOR_CONNECT_COMPLETE",
+        "TCP_CONNECT_JOB_CONNECTOR_CONNECT_START",
+        "TCP_CONNECT_JOB_CONNECTOR_DONE",
+        "TCP_CONNECT_JOB_VERIFY_IP_ENDPOINT_USABLE"
+      ]
+    },
+    "blobdoc": {
+      "mentions": 1,
+      "events": [
+        "CHECK_CORS_PREFLIGHT_REQUIRED",
+        "CORS_REQUEST"
+      ]
+    },
+    "srcdoc": {
+      "mentions": 1,
+      "events": [
+        "CHECK_CORS_PREFLIGHT_REQUIRED",
+        "CORS_REQUEST"
+      ]
+    },
+    "datadoc": {
+      "mentions": 1,
+      "events": [
+        "CHECK_CORS_PREFLIGHT_REQUIRED",
+        "CORS_REQUEST"
+      ]
+    },
+    "audioworklet": {
+      "mentions": 1,
+      "events": [
+        "CHECK_CORS_PREFLIGHT_REQUIRED",
+        "CORS_REQUEST"
+      ]
+    },
+    "worker": {
+      "mentions": 1,
+      "events": [
+        "CHECK_CORS_PREFLIGHT_REQUIRED",
+        "CORS_REQUEST"
+      ]
+    },
+    "paintworklet": {
+      "mentions": 1,
+      "events": [
+        "CHECK_CORS_PREFLIGHT_REQUIRED",
+        "CORS_REQUEST"
+      ]
+    },
+    "ping": {
+      "mentions": 1,
+      "events": [
+        "CHECK_CORS_PREFLIGHT_REQUIRED",
+        "CORS_REQUEST"
+      ]
+    },
+    "innerhtml": {
+      "mentions": 1,
+      "events": [
+        "CHECK_CORS_PREFLIGHT_REQUIRED",
+        "CORS_REQUEST"
+      ]
+    },
+    "metarefresh": {
+      "mentions": 16,
+      "events": [
+        "CONNECT_JOB",
+        "CONNECT_JOB_SET_SOCKET",
+        "DNS_TRANSACTION",
+        "DNS_TRANSACTION_ATTEMPT",
+        "DNS_TRANSACTION_QUERY",
+        "DNS_TRANSACTION_RESPONSE",
+        "HOST_RESOLVER_DNS_TASK",
+        "HOST_RESOLVER_DNS_TASK_EXTRACTION_RESULTS",
+        "HOST_RESOLVER_MANAGER_CACHE_HIT",
+        "HOST_RESOLVER_MANAGER_CREATE_JOB",
+        "HOST_RESOLVER_MANAGER_IPV6_REACHABILITY_CHECK",
+        "HOST_RESOLVER_MANAGER_JOB",
+        "HOST_RESOLVER_MANAGER_JOB_ATTACH",
+        "HOST_RESOLVER_MANAGER_JOB_REQUEST_ATTACH",
+        "HOST_RESOLVER_MANAGER_JOB_STARTED",
+        "HOST_RESOLVER_MANAGER_REQUEST",
+        "HOST_RESOLVER_MANAGER_TASK_SEQUENCE_CREATED",
+        "HTTP_STREAM_JOB_CONTROLLER",
+        "HTTP_STREAM_JOB_CONTROLLER_PROXY_SERVER_RESOLVED",
+        "HTTP_STREAM_JOB_INIT_CONNECTION",
+        "HTTP_STREAM_JOB_WAITING",
+        "PROXY_RESOLUTION_SERVICE",
+        "PROXY_RESOLUTION_SERVICE_RESOLVED_PROXY_LIST",
+        "QUIC_SESSION_POOL_JOB",
+        "QUIC_SESSION_POOL_JOB_BOUND_TO",
+        "SOCKET_POOL_CONNECTING_N_SOCKETS",
+        "SOCKET_POOL_CONNECT_JOB_CREATED",
+        "SSL_CONNECT_JOB_CONNECT",
+        "SSL_CONNECT_JOB_SSL_CONNECT",
+        "TCP_CLIENT_SOCKET_POOL_REQUESTED_SOCKETS",
+        "TCP_CONNECT_JOB_CONNECT",
+        "TCP_CONNECT_JOB_CONNECTOR_CONNECT_COMPLETE",
+        "TCP_CONNECT_JOB_CONNECTOR_CONNECT_START",
+        "TCP_CONNECT_JOB_CONNECTOR_DONE",
+        "TCP_CONNECT_JOB_VERIFY_IP_ENDPOINT_USABLE"
+      ]
+    },
+    "selfnav": {
+      "mentions": 16,
+      "events": [
+        "CONNECT_JOB",
+        "CONNECT_JOB_SET_SOCKET",
+        "DNS_TRANSACTION",
+        "DNS_TRANSACTION_ATTEMPT",
+        "DNS_TRANSACTION_QUERY",
+        "DNS_TRANSACTION_RESPONSE",
+        "HOST_RESOLVER_DNS_TASK",
+        "HOST_RESOLVER_DNS_TASK_EXTRACTION_RESULTS",
+        "HOST_RESOLVER_MANAGER_CACHE_HIT",
+        "HOST_RESOLVER_MANAGER_CREATE_JOB",
+        "HOST_RESOLVER_MANAGER_IPV6_REACHABILITY_CHECK",
+        "HOST_RESOLVER_MANAGER_JOB",
+        "HOST_RESOLVER_MANAGER_JOB_ATTACH",
+        "HOST_RESOLVER_MANAGER_JOB_REQUEST_ATTACH",
+        "HOST_RESOLVER_MANAGER_JOB_STARTED",
+        "HOST_RESOLVER_MANAGER_REQUEST",
+        "HOST_RESOLVER_MANAGER_TASK_SEQUENCE_CREATED",
+        "HTTP_STREAM_JOB_CONTROLLER",
+        "HTTP_STREAM_JOB_CONTROLLER_PROXY_SERVER_RESOLVED",
+        "HTTP_STREAM_JOB_INIT_CONNECTION",
+        "HTTP_STREAM_JOB_WAITING",
+        "PROXY_RESOLUTION_SERVICE",
+        "PROXY_RESOLUTION_SERVICE_RESOLVED_PROXY_LIST",
+        "QUIC_SESSION_POOL_JOB",
+        "QUIC_SESSION_POOL_JOB_BOUND_TO",
+        "SOCKET_POOL_CONNECTING_N_SOCKETS",
+        "SOCKET_POOL_CONNECT_JOB_CREATED",
+        "SSL_CONNECT_JOB_CONNECT",
+        "SSL_CONNECT_JOB_SSL_CONNECT",
+        "TCP_CLIENT_SOCKET_POOL_REQUESTED_SOCKETS",
+        "TCP_CONNECT_JOB_CONNECT",
+        "TCP_CONNECT_JOB_CONNECTOR_CONNECT_COMPLETE",
+        "TCP_CONNECT_JOB_CONNECTOR_CONNECT_START",
+        "TCP_CONNECT_JOB_CONNECTOR_DONE",
+        "TCP_CONNECT_JOB_VERIFY_IP_ENDPOINT_USABLE"
+      ]
+    },
+    "anchor": {
+      "mentions": 16,
+      "events": [
+        "CONNECT_JOB",
+        "CONNECT_JOB_SET_SOCKET",
+        "DNS_TRANSACTION",
+        "DNS_TRANSACTION_ATTEMPT",
+        "DNS_TRANSACTION_QUERY",
+        "DNS_TRANSACTION_RESPONSE",
+        "HOST_RESOLVER_DNS_TASK",
+        "HOST_RESOLVER_DNS_TASK_EXTRACTION_RESULTS",
+        "HOST_RESOLVER_MANAGER_CACHE_HIT",
+        "HOST_RESOLVER_MANAGER_CREATE_JOB",
+        "HOST_RESOLVER_MANAGER_IPV6_REACHABILITY_CHECK",
+        "HOST_RESOLVER_MANAGER_JOB",
+        "HOST_RESOLVER_MANAGER_JOB_ATTACH",
+        "HOST_RESOLVER_MANAGER_JOB_REQUEST_ATTACH",
+        "HOST_RESOLVER_MANAGER_JOB_STARTED",
+        "HOST_RESOLVER_MANAGER_REQUEST",
+        "HOST_RESOLVER_MANAGER_TASK_SEQUENCE_CREATED",
+        "HTTP_STREAM_JOB_CONTROLLER",
+        "HTTP_STREAM_JOB_CONTROLLER_PROXY_SERVER_RESOLVED",
+        "HTTP_STREAM_JOB_INIT_CONNECTION",
+        "HTTP_STREAM_JOB_WAITING",
+        "PROXY_RESOLUTION_SERVICE",
+        "PROXY_RESOLUTION_SERVICE_RESOLVED_PROXY_LIST",
+        "QUIC_SESSION_POOL_JOB",
+        "QUIC_SESSION_POOL_JOB_BOUND_TO",
+        "SOCKET_POOL_CONNECTING_N_SOCKETS",
+        "SOCKET_POOL_CONNECT_JOB_CREATED",
+        "SSL_CONNECT_JOB_CONNECT",
+        "SSL_CONNECT_JOB_SSL_CONNECT",
+        "TCP_CLIENT_SOCKET_POOL_REQUESTED_SOCKETS",
+        "TCP_CONNECT_JOB_CONNECT",
+        "TCP_CONNECT_JOB_CONNECTOR_CONNECT_COMPLETE",
+        "TCP_CONNECT_JOB_CONNECTOR_CONNECT_START",
+        "TCP_CONNECT_JOB_CONNECTOR_DONE",
+        "TCP_CONNECT_JOB_VERIFY_IP_ENDPOINT_USABLE"
+      ]
+    }
+  },
+  "netlogEvents": 46260,
+  "intercepted": {
+    "modulepreload": 1,
+    "stylesheet": 1,
+    "preload": 1,
+    "samestyle": 1,
+    "cssimport": 1,
+    "script": 1,
+    "samehost": 1,
+    "samescript": 1,
+    "image": 1,
+    "sameimage": 1,
+    "poster": 1,
+    "svgimage": 1,
+    "prefetch": 1,
+    "fetch": 1,
+    "cssimage": 1,
+    "font": 1,
+    "media": 1,
+    "xhr": 1,
+    "eventsource": 1,
+    "beacon": 1,
+    "imagejs": 1,
+    "scriptjs": 1,
+    "fontface": 1,
+    "sameroot": 1,
+    "sameapi": 1,
+    "sameartifact": 1,
+    "remoteframe": 1,
+    "blobdoc": 1,
+    "srcdoc": 1,
+    "datadoc": 1,
+    "audioworklet": 1,
+    "worker": 1,
+    "paintworklet": 1,
+    "ping": 1,
+    "innerhtml": 1
+  },
+  "untaggedRequests": [],
+  "stunTurn": {
+    "udp 3478": 6,
+    "tcp 3478": 1,
+    "udp 3479": 118,
+    "udp 3483": 5,
+    "udp 3482": 5,
+    "udp 3484": 5,
+    "udp 3481": 0
+  },
+  "probeResults": {
+    "origin": "null",
+    "cowboy": "object",
+    "fetch": "threw TypeError",
+    "xhr": "status 0",
+    "websocket": "pending",
+    "eventsource": "error",
+    "beacon": "true",
+    "webtransport": "threw WebTransportError",
+    "image-js": "error",
+    "script-js": "load",
+    "fontface": "threw NetworkError",
+    "same-root": "threw TypeError",
+    "same-api": "threw TypeError",
+    "same-artifact": "error",
+    "rtc": "gathering",
+    "rtc-remote": "checking",
+    "blank": "threw SecurityError",
+    "document-write": "threw TypeError",
+    "srcdoc": "added",
+    "blob-doc": "added",
+    "data-doc": "added",
+    "remote-frame": "added",
+    "worker": "constructed",
+    "shared-worker": "threw SecurityError",
+    "audio-worklet": "threw AbortError",
+    "paint-worklet": "threw AbortError",
+    "window-open": "null",
+    "top-navigation": "threw SecurityError",
+    "ping": "clicked",
+    "document-write-self": "added",
+    "violations": "",
+    "parsed": "cssimage dnsprefetch image media modulepreload poster preconnect prefetch preload prerender samehost sameimage samescript samestyle script specrules stylesheet svgimage"
+  },
+  "positiveResult": {
+    "dcl": true,
+    "written": true,
+    "title": "Hello HTML",
+    "origin": "null",
+    "image": 4,
+    "background": "rgb(1, 2, 3)",
+    "hostStyleFirst": "host"
+  },
+  "clicked": 2,
+  "loadAccounting": {
+    "positive": {
+      "total": 2,
+      "afterWriting": 1
+    },
+    "probes": {
+      "total": 2,
+      "afterWriting": 1
+    },
+    "meta-refresh": {
+      "total": 3,
+      "afterWriting": 2
+    },
+    "self-navigation": {
+      "total": 3,
+      "afterWriting": 2
+    },
+    "anchor": {
+      "total": 3,
+      "afterWriting": 2
+    },
+    "form": {
+      "total": 2,
+      "afterWriting": 1
+    },
+    "reload": {
+      "total": 3,
+      "afterWriting": 2
+    }
+  },
+  "rendered": true,
+  "channels": {
+    "fetch": "intercept+netlog",
+    "xhr": "intercept+netlog",
+    "eventsource": "intercept+netlog",
+    "beacon": "intercept+netlog",
+    "image": "intercept+netlog",
+    "imagejs": "intercept+netlog",
+    "script": "intercept+netlog",
+    "scriptjs": "intercept+netlog",
+    "stylesheet": "intercept+netlog",
+    "cssimport": "intercept+netlog",
+    "cssimage": "intercept+netlog",
+    "font": "intercept+netlog",
+    "fontface": "intercept+netlog",
+    "media": "intercept+netlog",
+    "poster": "intercept+netlog",
+    "svgimage": "intercept+netlog",
+    "innerhtml": "intercept+netlog",
+    "preload": "intercept+netlog",
+    "modulepreload": "intercept+netlog",
+    "prefetch": "intercept+netlog",
+    "ping": "intercept+netlog",
+    "remoteframe": "intercept+netlog",
+    "srcdoc": "intercept+netlog",
+    "blobdoc": "intercept+netlog",
+    "datadoc": "intercept+netlog",
+    "worker": "intercept+netlog",
+    "audioworklet": "intercept+netlog",
+    "paintworklet": "intercept+netlog",
+    "sameroot": "intercept",
+    "samehost": "intercept",
+    "sameapi": "intercept+netlog",
+    "sameartifact": "intercept+netlog",
+    "samescript": "intercept+netlog",
+    "sameimage": "intercept+netlog",
+    "samestyle": "intercept+netlog",
+    "websocket": "netlog",
+    "webtransport": "netlog",
+    "preconnect": "netlog",
+    "dnsprefetch": "netlog",
+    "prerender": "netlog",
+    "selfnav": "netlog",
+    "anchor": "netlog",
+    "metarefresh": "netlog",
+    "blank": "none",
+    "documentwrite": "none",
+    "sharedworker": "none",
+    "specprefetch": "none",
+    "specprerender": "none",
+    "popup": "none",
+    "topnav": "none",
+    "form": "none"
+  },
+  "navigations": {
+    "meta-refresh": {
+      "marked": true,
+      "leaked": true,
+      "errorPage": true
+    },
+    "self-navigation": {
+      "marked": true,
+      "leaked": true,
+      "errorPage": true
+    },
+    "anchor": {
+      "marked": true,
+      "leaked": true,
+      "errorPage": true
+    },
+    "form": {
+      "marked": true,
+      "leaked": false,
+      "errorPage": false
+    },
+    "reload": {
+      "marked": true,
+      "leaked": false,
+      "errorPage": true
+    }
+  },
+  "failures": [],
+  "passed": true
+}

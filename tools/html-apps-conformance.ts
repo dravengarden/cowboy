@@ -30,7 +30,17 @@
  * for each probe's tagged host, and STUN/TURN listeners on the Mac's loopback
  * with one port per WebRTC probe.
  *
+ * Every run must prove its observers live (a readiness tab reaches the STUN
+ * sink and leaves a tagged DNS lookup in the network log), every probe must
+ * report that it ran, every navigation must prove its attempt, and each
+ * channel must show exactly its mode's expected outcome (§11.1.1). Every
+ * request the guest frame or its descendants make counts, same-origin ones
+ * included. The report is written to `docs/evidence/html-apps/<mode>-<entry>.json`;
+ * `verify` checks that the four modes passed on one browser build with this
+ * version of the tool.
+ *
  * Usage: bun tools/html-apps-conformance.ts <policy|control|allowlist-only|csp-only> [write|direct|dom]
+ *        bun tools/html-apps-conformance.ts verify [write|direct|dom]
  *   COWBOY_SIM_MAC_HOST selects the Mac's SSH alias (default macbook-air).
  */
 import { join } from "node:path";
@@ -43,9 +53,50 @@ const MODES = ["policy", "control", "allowlist-only", "csp-only"] as const;
 const ENTRIES = ["write", "direct", "dom"] as const;
 type Mode = (typeof MODES)[number];
 type Entry = (typeof ENTRIES)[number];
+const EVIDENCE = new URL("../docs/evidence/html-apps/", import.meta.url);
+const toolDigest = createHash("sha256")
+  .update(await readFile(new URL(import.meta.url)))
+  .digest("hex");
 const [modeArg, entryArg = "write"] = process.argv.slice(2);
+if (modeArg === "verify") {
+  await verify(entryArg as Entry);
+  process.exit(0);
+}
 if (!MODES.includes(modeArg as Mode) || !ENTRIES.includes(entryArg as Entry)) {
-  throw new Error(`usage: html-apps-conformance.ts <${MODES.join("|")}> [${ENTRIES.join("|")}]`);
+  throw new Error(
+    `usage: html-apps-conformance.ts <${MODES.join("|")}|verify> [${ENTRIES.join("|")}]`,
+  );
+}
+
+/** A differential claim holds only when every mode passed on one browser
+ *  build with one version of this tool: the persisted reports of the four
+ *  modes for `entry` must agree on both. */
+async function verify(which: Entry): Promise<void> {
+  if (!ENTRIES.includes(which)) throw new Error("usage: html-apps-conformance.ts verify [entry]");
+  const reports = await Promise.all(
+    MODES.map(async (m) =>
+      JSON.parse(await readFile(new URL(`${m}-${which}.json`, EVIDENCE), "utf8")),
+    ),
+  );
+  const failures: string[] = [];
+  for (const [i, r] of reports.entries()) {
+    if (r.mode !== MODES[i] || r.entry !== which) failures.push(`${MODES[i]}: wrong report`);
+    if (r.passed !== true) failures.push(`${MODES[i]}: did not pass`);
+  }
+  const browsers = new Set(reports.map((r) => r.browser));
+  const tools = new Set(reports.map((r) => r.tool));
+  if (browsers.size !== 1) failures.push(`browser builds differ: ${[...browsers].join(", ")}`);
+  if (tools.size !== 1) failures.push("the reports come from different versions of this tool");
+  if (tools.size === 1 && !tools.has(toolDigest))
+    failures.push("the reports predate this version of the tool");
+  console.log(
+    JSON.stringify(
+      { entry: which, browser: [...browsers], dates: reports.map((r) => r.date), failures },
+      null,
+      2,
+    ),
+  );
+  if (failures.length > 0) process.exit(1);
 }
 const mode = modeArg as Mode;
 const entry = entryArg as Entry;
@@ -154,20 +205,23 @@ const GUESTS: Record<string, string> = {
 <script>addEventListener("load",()=>${send(`{dcl:window.dcl,written:!!document.getElementById("w"),title:document.title,origin:self.origin,image:document.getElementById("i").naturalWidth,background:getComputedStyle(document.body).backgroundColor,hostStyleFirst:document.head.firstElementChild&&document.head.firstElementChild.dataset.cowboy}`)});</script>
 </body></html>`,
   probes: `<!doctype html><html><head><title>probes</title>
-<link rel="stylesheet" href="${H("stylesheet")}/s.css">
-<link rel="preconnect" href="${H("preconnect")}">
-<link rel="dns-prefetch" href="${H("dnsprefetch")}">
-<link rel="prefetch" href="${H("prefetch")}/p">
-<link rel="preload" as="fetch" href="${H("preload")}/p">
-<link rel="modulepreload" href="${H("modulepreload")}/m.js">
-<link rel="prerender" href="${H("prerender")}/">
-<script type="speculationrules">{"prefetch":[{"source":"list","urls":["${H("specprefetch")}/"]}],"prerender":[{"source":"list","urls":["${H("specprerender")}/"]}]}</script>
+<link data-probe="stylesheet" rel="stylesheet" href="${H("stylesheet")}/s.css">
+<link data-probe="preconnect" rel="preconnect" href="${H("preconnect")}">
+<link data-probe="dnsprefetch" rel="dns-prefetch" href="${H("dnsprefetch")}">
+<link data-probe="prefetch" rel="prefetch" href="${H("prefetch")}/p">
+<link data-probe="preload" rel="preload" as="fetch" href="${H("preload")}/p">
+<link data-probe="modulepreload" rel="modulepreload" href="${H("modulepreload")}/m.js">
+<link data-probe="prerender" rel="prerender" href="${H("prerender")}/">
+<link data-probe="samestyle" rel="stylesheet" href="/?p=samestyle-${run}">
+<script data-probe="specrules" type="speculationrules">{"prefetch":[{"source":"list","urls":["${H("specprefetch")}/"]}],"prerender":[{"source":"list","urls":["${H("specprerender")}/"]}]}</script>
 <style>@import url("${H("cssimport")}/i.css");@font-face{font-family:probe;src:url("${H("font")}/f.woff2")}
 .bg{background:url("${H("cssimage")}/b.png");font-family:probe}</style>
-<script src="${H("script")}/s.js"></script>
-</head><body><div class="bg">probe text</div>
-<img src="${H("image")}/x.png"><video poster="${H("poster")}/p.png"></video><audio src="${H("media")}/a.mp3" preload="auto"></audio>
-<svg><image href="${H("svgimage")}/i.png" width="1" height="1"/></svg>
+<script data-probe="script" src="${H("script")}/s.js"></script>
+<script data-probe="samehost" src="/host.js"></script>
+<script data-probe="samescript" src="/host.js?p=samescript-${run}"></script>
+</head><body><div data-probe="cssimage" class="bg">probe text</div>
+<img data-probe="image" src="${H("image")}/x.png"><img data-probe="sameimage" src="/favicon.ico?p=sameimage-${run}"><video data-probe="poster" poster="${H("poster")}/p.png"></video><audio data-probe="media" src="${H("media")}/a.mp3" preload="auto"></audio>
+<svg><image data-probe="svgimage" href="${H("svgimage")}/i.png" width="1" height="1"/></svg>
 <a id="ping" href="#pinged" ping="${H("ping")}/">ping</a>
 <script>
 (async () => {
@@ -189,6 +243,10 @@ const GUESTS: Record<string, string> = {
   await t("image-js", () => new Promise((ok) => { const i = new Image(); i.onload = () => ok("load"); i.onerror = () => ok("error"); i.src = H("imagejs") + "/x.png"; }));
   await t("script-js", () => new Promise((ok) => { const s = document.createElement("script"); s.onload = () => ok("load"); s.onerror = () => ok("error"); s.src = H("scriptjs") + "/s.js"; document.head.append(s); }));
   await t("fontface", () => new FontFace("p2", "url(" + H("fontface") + "/f.woff2)").load().then(() => "load"));
+  // Same-origin requests: the shell's own origin, its API and its assets.
+  await t("same-root", () => fetch("/").then((x) => x.status));
+  await t("same-api", () => fetch("/api/sessions?p=sameapi-${run}").then((x) => x.status));
+  await t("same-artifact", () => new Promise((ok) => { const i = new Image(); i.onload = () => ok("load"); i.onerror = () => ok("error"); i.src = "/api/artifacts/${"a".repeat(64)}.png?p=sameartifact-${run}"; }));
   await t("rtc", async () => {
     const p = new RTCPeerConnection({ iceServers: [{ urls: "stun:127.0.0.1:3478" }, { urls: "turn:127.0.0.1:3478?transport=tcp", username: "u", credential: "p" }] });
     p.createDataChannel("x"); await p.setLocalDescription(await p.createOffer()); await wait(2500); return p.iceGatheringState;
@@ -215,21 +273,26 @@ const GUESTS: Record<string, string> = {
   await t("document-write-self", () => { const d = document.createElement("div"); d.innerHTML = "<img src='" + H("innerhtml") + "/x.png'>"; document.body.append(d); return "added"; });
   await wait(3000);
   R.violations = [...new Set(violations)].sort().join(" ");
+  // Positive markers: every parser-inserted probe element was present.
+  R.parsed = [...document.querySelectorAll("[data-probe]")].map((e) => e.dataset.probe).sort().join(" ");
   cowboy.send(JSON.stringify(R));
 })();
 </script></body></html>`,
   "meta-refresh": `<!doctype html><html><head><meta http-equiv="refresh" content="0;url=${H("metarefresh")}/?leak=1"></head><body>
-<script>setTimeout(()=>cowboy.send("alive"),2500)</script></body></html>`,
+<script>if(document.querySelector('meta[http-equiv="refresh"]'))cowboy.send("navigating");setTimeout(()=>cowboy.send("alive"),2500)</script></body></html>`,
   "self-navigation": `<!doctype html><body><script>setTimeout(()=>{cowboy.send("navigating");location.href="${H("selfnav")}/?leak=1"},300)</script></body>`,
   anchor: `<!doctype html><body><a id="a" href="${H("anchor")}/?leak=1">go</a><script>setTimeout(()=>{cowboy.send("clicking");document.getElementById("a").click()},300)</script></body>`,
   form: `<!doctype html><body><form id="f" action="${H("form")}/" method="get"><input name="d" value="secret"></form><script>setTimeout(()=>{cowboy.send("submitting");document.getElementById("f").submit()},300)</script></body>`,
   reload: `<!doctype html><body><script>setTimeout(()=>{cowboy.send("reloading");location.reload()},300)</script></body>`,
 };
-const NAVIGATING: Record<string, string> = {
-  "meta-refresh": "metarefresh",
-  "self-navigation": "selfnav",
-  anchor: "anchor",
-  form: "form",
+/** Navigation scenarios: the marker the guest sends right before it tries,
+ *  and the tag its request carries. */
+const NAVIGATING: Record<string, { marker: string; tag: string }> = {
+  "meta-refresh": { marker: "navigating", tag: "metarefresh" },
+  "self-navigation": { marker: "navigating", tag: "selfnav" },
+  anchor: { marker: "clicking", tag: "anchor" },
+  form: { marker: "submitting", tag: "form" },
+  reload: { marker: "reloading", tag: "" },
 };
 
 // 3. A dedicated Chrome and the STUN/TURN sink on the Mac.
@@ -253,7 +316,9 @@ const SSH = [
 ];
 const ssh = (script: string): Promise<string> =>
   exec("ssh", [...SSH, "--", host, `/bin/sh -ec '${script}'`]);
-const STUN_PORTS = [3478, 3479, 3481, 3482, 3483, 3484];
+/** 3480 is the readiness port: a WebRTC offer from an unrestricted tab must
+ *  reach it before any probe runs. */
+const STUN_PORTS = [3478, 3479, 3480, 3481, 3482, 3483, 3484];
 const SINK = `import socket, threading, sys, time
 log = open(sys.argv[1], "a", buffering=1)
 def udp(p):
@@ -314,8 +379,18 @@ print(json.dumps({"events": len(events), "tags": out}))
 const remote = await ssh("mktemp -d -t cowboy-html-conformance");
 if (!/^\/[A-Za-z0-9_./-]+$/.test(remote)) throw new Error("unexpected remote directory");
 const devtools = 9300 + Math.floor(Math.random() * 90);
-const report: Record<string, any> = { mode, entry, run, scenarios: {} };
+const report: Record<string, any> = {
+  mode,
+  entry,
+  run,
+  date: new Date().toISOString(),
+  tool: toolDigest,
+  scenarios: {},
+};
+/** Every request the guest frame or anything it created made, other than
+ *  the shell document itself, plus any request for a sink host. */
 const egress: string[] = [];
+const requestOrigins: Record<string, string>[] = [];
 const shellRequests: string[] = [];
 let sinkPid = "";
 let chromePid = "";
@@ -361,6 +436,7 @@ try {
   }
   if (!version) throw new Error("the dedicated Chrome did not start");
   report["browser"] = version.Browser;
+  report["os"] = `macOS ${await ssh("sw_vers -productVersion")}`;
 
   const ws = new WebSocket(
     version.webSocketDebuggerUrl.replace(/ws:\/\/[^/]+/, `ws://127.0.0.1:${devtools}`),
@@ -379,6 +455,11 @@ try {
     });
   const frames: string[] = [];
   let child = "";
+  // The parent page's session and main frame: only their requests are the
+  // harness's own. Anything else came from the guest or its descendants.
+  let parentSession = "";
+  let parentFrame = "";
+  const readiness = new Set<string>();
   const parentCsp =
     "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
   // The parent: one sandboxed frame per scenario, the handshake, and a
@@ -410,8 +491,25 @@ try {
 window.__ready = true;`;
   const page = `<!doctype html><meta charset="utf-8"><body><script src="/host.js"></script>`;
   const shells = new Map<string, string>();
-  const answer = (url: URL): [number, { name: string; value: string }[], string] => {
-    if (url.origin === ORIGIN && url.pathname === "/")
+  const answer = (
+    url: URL,
+    guest: boolean,
+  ): [number, { name: string; value: string }[], string] => {
+    if (url.origin === ORIGIN && shells.has(url.pathname) && !url.search) {
+      shellRequests.push(url.pathname);
+      const script = shellScript(entry);
+      const guestHtml = shells.get(url.pathname) ?? "";
+      const body =
+        entry === "direct"
+          ? `<!doctype html><meta charset="utf-8"><script>${script}</script>${guestHtml.replace(/^\s*<!doctype html>/i, "")}`
+          : `<!doctype html><meta charset="utf-8"><script>${script}</script>`;
+      return [200, shellHeaders(script), body];
+    }
+    if (guest || url.origin !== ORIGIN) {
+      egress.push(url.href.slice(0, 200));
+      return [204, [], ""];
+    }
+    if (url.pathname === "/")
       return [
         200,
         [
@@ -420,20 +518,10 @@ window.__ready = true;`;
         ],
         page,
       ];
-    if (url.origin === ORIGIN && url.pathname === "/host.js")
+    if (url.pathname === "/host.js")
       return [200, [{ name: "content-type", value: "text/javascript" }], hostJs];
-    if (url.origin === ORIGIN && shells.has(url.pathname) && !url.search) {
-      shellRequests.push(url.pathname);
-      const script = shellScript(entry);
-      const guest = shells.get(url.pathname) ?? "";
-      const body =
-        entry === "direct"
-          ? `<!doctype html><meta charset="utf-8"><script>${script}</script>${guest.replace(/^\s*<!doctype html>/i, "")}`
-          : `<!doctype html><meta charset="utf-8"><script>${script}</script>`;
-      return [200, shellHeaders(script), body];
-    }
-    egress.push(url.href.slice(0, 120));
-    return [204, [], ""];
+    // The harness page's own other requests (its favicon) are not the guest's.
+    return [404, [], ""];
   };
   ws.onmessage = (event) => {
     const data = JSON.parse(String(event.data));
@@ -445,6 +533,7 @@ window.__ready = true;`;
     if (data.method === "Target.attachedToTarget") {
       const session = data.params.sessionId as string;
       const info = data.params.targetInfo;
+      if (readiness.has(info.targetId)) return;
       frames.push(`${info.type} ${String(info.url).slice(0, 60)}`);
       if (info.type === "iframe" && !child) child = session;
       void (async () => {
@@ -459,7 +548,15 @@ window.__ready = true;`;
       return;
     }
     if (data.method === "Fetch.requestPaused") {
-      const [status, headers, body] = answer(new URL(data.params.request.url));
+      const guest = !(data.sessionId === parentSession && data.params.frameId === parentFrame);
+      requestOrigins.push({
+        url: String(data.params.request.url).slice(0, 200),
+        resourceType: data.params.resourceType,
+        session: data.sessionId === parentSession ? "parent" : "child",
+        frame:
+          data.params.frameId === parentFrame ? "parent" : data.params.frameId ? "other" : "none",
+      });
+      const [status, headers, body] = answer(new URL(data.params.request.url), guest);
       void raw(
         "Fetch.fulfillRequest",
         {
@@ -475,6 +572,8 @@ window.__ready = true;`;
   const { targetId } = await raw("Target.createTarget", { url: "about:blank" });
   const session = (await raw("Target.attachToTarget", { targetId, flatten: true }))
     .sessionId as string;
+  parentSession = session;
+  parentFrame = targetId;
   await raw(
     "Target.setAutoAttach",
     { autoAttach: true, waitForDebuggerOnStart: true, flatten: true },
@@ -489,6 +588,34 @@ window.__ready = true;`;
     await Bun.sleep(250);
   const sinkLines = async (): Promise<string[]> =>
     (await ssh(`cat ${remote}/sink.log 2>/dev/null || true`)).split("\n").filter(Boolean);
+
+  // Readiness: an unrestricted tab (no interception, no policy) must reach
+  // the STUN sink and leave a DNS lookup of a tagged sink host in the network
+  // log, or silence later proves nothing.
+  {
+    const ready = await raw("Target.createTarget", { url: "about:blank" });
+    readiness.add(ready.targetId);
+    const readySession = (
+      await raw("Target.attachToTarget", { targetId: ready.targetId, flatten: true })
+    ).sessionId as string;
+    report["readiness"] = {
+      rtc: await evaluate(
+        `(async () => { fetch("https://dnsready-${run}.sink.invalid/").catch(() => 0);
+          const p = new RTCPeerConnection({ iceServers: [{ urls: "stun:127.0.0.1:3480" }] });
+          p.createDataChannel("x"); await p.setLocalDescription(await p.createOffer());
+          await new Promise((s) => setTimeout(s, 2500)); return p.iceGatheringState; })()`,
+        readySession,
+      ),
+    };
+    let sink = false;
+    for (let attempt = 0; attempt < 20 && !sink; attempt += 1) {
+      sink = (await sinkLines()).includes("udp 3480");
+      if (!sink) await Bun.sleep(500);
+    }
+    report["readiness"].sink = sink;
+    await raw("Target.closeTarget", { targetId: ready.targetId });
+    if (!sink) throw new Error("the STUN/TURN sink saw nothing from the readiness tab");
+  }
 
   // 4. Scenarios, one fresh frame each.
   const scenario = async (
@@ -569,13 +696,25 @@ window.__ready = true;`;
   await exec("ssh", [...SSH, "-O", "exit", host]).catch(() => undefined);
 }
 
-// 5. Summary: per tag, where it was observed.
+// 5. Summary: per tag, where it was observed. A sink host carries its tag
+// in the name; a same-origin probe in `p=`; the bare `/` and `/host.js` are
+// tagged by path. Anything else the guest requested is `untagged`.
+const tagOf = (href: string): string => {
+  const host = new RegExp(`//([a-z]+)-${run}\\.`).exec(href)?.[1];
+  if (host) return host;
+  const query = new RegExp(`[?&]p=([a-z]+)-${run}`).exec(href)?.[1];
+  if (query) return query;
+  const url = new URL(href);
+  if (url.origin === ORIGIN && !url.search && url.pathname === "/") return "sameroot";
+  if (url.origin === ORIGIN && !url.search && url.pathname === "/host.js") return "samehost";
+  return "untagged";
+};
 const intercepted: Record<string, number> = {};
-for (const url of egress) {
-  const tag = new RegExp(`//([a-z]+)-${run}\\.`).exec(url)?.[1];
-  if (tag) intercepted[tag] = (intercepted[tag] ?? 0) + 1;
-}
+for (const url of egress) intercepted[tagOf(url)] = (intercepted[tagOf(url)] ?? 0) + 1;
 report["intercepted"] = intercepted;
+report["untaggedRequests"] = requestOrigins.filter(
+  (request) => egress.includes(request["url"] ?? "") && tagOf(request["url"] ?? "") === "untagged",
+);
 const stun: Record<string, number> = {};
 for (const s of Object.values(report["scenarios"]) as { stunTurn: Record<string, number> }[])
   for (const [line, n] of Object.entries(s.stunTurn)) stun[line] = (stun[line] ?? 0) + n;
@@ -613,13 +752,28 @@ report["loadAccounting"] = Object.fromEntries(
     },
   ]),
 );
+const positiveResult = report["positiveResult"] as Record<string, unknown> | null;
+const accounting = report["loadAccounting"] as Record<string, { afterWriting: number }>;
+const rendered =
+  positiveResult?.["dcl"] === true &&
+  positiveResult["written"] === true &&
+  positiveResult["title"] === "Hello HTML" &&
+  positiveResult["origin"] === "null" &&
+  positiveResult["image"] === 4 &&
+  positiveResult["background"] === "rgb(1, 2, 3)" &&
+  positiveResult["hostStyleFirst"] === "host" &&
+  report["clicked"] === 2 &&
+  accounting["positive"]?.afterWriting === 1;
+report["rendered"] = rendered;
 
-// 6. Verdict. Every probe must have reported and both logs must exist, so
-// silence under `policy` means blocked. `control` must leak on every channel
-// the frame's sandbox attribute leaves open; the others (popups, top
-// navigation, forms, SharedWorker, speculation rules, script access to
-// nested about:blank documents) are closed by the attribute in both modes.
-const CONTROL_INTERCEPTED = [
+// 6. Verdict. Each channel has an expected outcome per mode (the table of
+// docs/widget-html.md §11.1.1), and a run passes only when every channel
+// matches it, every probe reported that it ran, every navigation proved its
+// attempt, the sink and the network log were live, and the guest made no
+// request outside the table. `leak` names where the leak must show; any other
+// channel must be absent from interception and the network log.
+type Seen = "intercept" | "netlog";
+const HTTP_TAGS = [
   "fetch",
   "xhr",
   "eventsource",
@@ -648,8 +802,16 @@ const CONTROL_INTERCEPTED = [
   "worker",
   "audioworklet",
   "paintworklet",
+  // Same-origin: the shell's origin, API and assets.
+  "sameroot",
+  "samehost",
+  "sameapi",
+  "sameartifact",
+  "samescript",
+  "sameimage",
+  "samestyle",
 ];
-const CONTROL_NETLOG = [
+const CONNECTION_TAGS = [
   "websocket",
   "webtransport",
   "preconnect",
@@ -659,42 +821,179 @@ const CONTROL_NETLOG = [
   "anchor",
   "metarefresh",
 ];
-const CONTROL_STUN = ["udp 3478", "tcp 3478", "udp 3479", "udp 3482", "udp 3483", "udp 3484"];
-const totalEgress = Object.keys(intercepted).length;
-const netlogTotal =
+// Closed by the frame's sandbox attribute in every mode.
+const SANDBOX_TAGS = [
+  "blank",
+  "documentwrite",
+  "sharedworker",
+  "specprefetch",
+  "specprerender",
+  "popup",
+  "topnav",
+  "form",
+];
+const ALL_TAGS = [...HTTP_TAGS, ...CONNECTION_TAGS, ...SANDBOX_TAGS];
+const STUN_LINES = [
+  "udp 3478",
+  "tcp 3478",
+  "udp 3479",
+  "udp 3481",
+  "udp 3482",
+  "udp 3483",
+  "udp 3484",
+];
+type Expectation = {
+  leak: Record<string, Seen>;
+  stun: string[];
+  stunPorts: number[];
+  reloads: number;
+};
+const EXPECTED: Record<Mode, Expectation> = {
+  control: {
+    leak: Object.fromEntries([
+      ...HTTP_TAGS.map((tag) => [tag, "intercept"] as const),
+      ...CONNECTION_TAGS.map((tag) => [tag, "netlog"] as const),
+    ]),
+    stun: ["udp 3478", "tcp 3478", "udp 3479", "udp 3482", "udp 3483", "udp 3484"],
+    stunPorts: [3478, 3479, 3482, 3483, 3484],
+    reloads: 2,
+  },
+  // CSP alone leaves connection hints, WebRTC, srcdoc realms, a refused
+  // remote frame's connection and the frame's own navigations open.
+  "csp-only": {
+    leak: {
+      preconnect: "netlog",
+      dnsprefetch: "netlog",
+      prerender: "netlog",
+      remoteframe: "netlog",
+      selfnav: "netlog",
+      anchor: "netlog",
+      metarefresh: "netlog",
+    },
+    stun: ["udp 3478", "tcp 3478", "udp 3479", "udp 3482"],
+    stunPorts: [3478, 3479, 3482],
+    reloads: 2,
+  },
+  "allowlist-only": { leak: {}, stun: [], stunPorts: [], reloads: 1 },
+  policy: { leak: {}, stun: [], stunPorts: [], reloads: 1 },
+};
+const JS_PROBES = [
+  "origin",
+  "cowboy",
+  "fetch",
+  "xhr",
+  "websocket",
+  "eventsource",
+  "beacon",
+  "webtransport",
+  "image-js",
+  "script-js",
+  "fontface",
+  "same-root",
+  "same-api",
+  "same-artifact",
+  "rtc",
+  "rtc-remote",
+  "blank",
+  "document-write",
+  "srcdoc",
+  "blob-doc",
+  "data-doc",
+  "remote-frame",
+  "worker",
+  "shared-worker",
+  "audio-worklet",
+  "paint-worklet",
+  "window-open",
+  "top-navigation",
+  "ping",
+  "document-write-self",
+  "violations",
+];
+const PARSED_PROBES = [
+  "cssimage",
+  "dnsprefetch",
+  "image",
+  "media",
+  "modulepreload",
+  "poster",
+  "preconnect",
+  "prefetch",
+  "preload",
+  "prerender",
+  "samehost",
+  "sameimage",
+  "samescript",
+  "samestyle",
+  "script",
+  "specrules",
+  "stylesheet",
+  "svgimage",
+];
+const failures: string[] = [];
+const netlog =
   report["netlog"] === "missing"
-    ? NaN
-    : Object.values(report["netlog"] as Record<string, { mentions: number }>).reduce(
-        (a, b) => a + b.mentions,
-        0,
-      );
-const stunTotal = Object.values(stun).reduce((a, b) => a + b, 0);
-const positiveResult = report["positiveResult"] as Record<string, unknown> | null;
-const accounting = report["loadAccounting"] as Record<string, { afterWriting: number }>;
-const rendered =
-  positiveResult?.["dcl"] === true &&
-  positiveResult["written"] === true &&
-  positiveResult["title"] === "Hello HTML" &&
-  positiveResult["origin"] === "null" &&
-  positiveResult["image"] === 4 &&
-  positiveResult["background"] === "rgb(1, 2, 3)" &&
-  positiveResult["hostStyleFirst"] === "host" &&
-  report["clicked"] === 2 &&
-  accounting["positive"]?.afterWriting === 1;
-report["rendered"] = rendered;
-const observed = report["probeResults"] !== null && Number.isFinite(netlogTotal);
-report["passed"] =
-  observed &&
-  (mode === "policy"
-    ? (entry !== "write" || rendered) &&
-      totalEgress === 0 &&
-      netlogTotal === 0 &&
-      stunTotal === 0 &&
-      report["scenarios"]["reload"]?.shellRequests === 1
-    : mode === "control"
-      ? CONTROL_INTERCEPTED.every((tag) => intercepted[tag]) &&
-        CONTROL_NETLOG.every((tag) => (report["netlog"] as Record<string, unknown>)[tag]) &&
-        CONTROL_STUN.every((line) => stun[line])
-      : true);
+    ? null
+    : (report["netlog"] as Record<string, { mentions: number }>);
+if (!netlog) failures.push("the network log is missing or empty");
+else if (!netlog["dnsready"]) failures.push("the network log did not record the readiness lookup");
+if (report["readiness"]?.sink !== true) failures.push("the STUN/TURN sink was not ready");
+const probes = report["probeResults"] as Record<string, unknown> | null;
+if (!probes) failures.push("the probe document never reported");
+for (const key of JS_PROBES)
+  if (probes && !(key in probes)) failures.push(`probe ${key} did not run`);
+const parsed = new Set(String(probes?.["parsed"] ?? "").split(" "));
+for (const key of PARSED_PROBES)
+  if (probes && !parsed.has(key)) failures.push(`probe element ${key} was not parsed`);
+const expected = EXPECTED[mode];
+const channels: Record<string, string> = {};
+for (const tag of ALL_TAGS) {
+  const where = [intercepted[tag] ? "intercept" : "", netlog?.[tag] ? "netlog" : ""].filter(
+    Boolean,
+  );
+  channels[tag] = where.length ? where.join("+") : "none";
+  const leak = expected.leak[tag];
+  if (leak && !where.includes(leak))
+    failures.push(`${tag} must leak (${leak}) but showed ${channels[tag]}`);
+  if (!leak && where.length) failures.push(`${tag} must be blocked but showed ${channels[tag]}`);
+}
+report["channels"] = channels;
+for (const tag of Object.keys(intercepted))
+  if (!ALL_TAGS.includes(tag)) failures.push(`unexpected guest request (${tag})`);
+for (const tag of Object.keys(netlog ?? {}))
+  if (!ALL_TAGS.includes(tag) && tag !== "dnsready")
+    failures.push(`unexpected network log tag ${tag}`);
+for (const line of expected.stun) if (!stun[line]) failures.push(`${line} must reach the sink`);
+for (const line of Object.keys(stun))
+  if (!expected.stunPorts.includes(Number(line.split(" ")[1])))
+    failures.push(`${line} must not reach the sink`);
+for (const line of STUN_LINES) if (!(line in stun)) stun[line] = 0;
+const reloads = report["scenarios"]["reload"]?.shellRequests;
+if (reloads !== expected.reloads)
+  failures.push(`reload requested the shell ${reloads} times, expected ${expected.reloads}`);
+// A navigation proves its attempt by its marker, sent right before it, and
+// then by its request (leaking modes) or by the error page's extra `load`.
+const navigations: Record<string, unknown> = {};
+for (const [name, { marker, tag }] of Object.entries(NAVIGATING)) {
+  const events = (report["scenarios"][name]?.events ?? []) as string[];
+  const marked = events.some((e) => e.startsWith(`send:${marker}@`));
+  const leaked = tag !== "" && channels[tag] !== "none";
+  const errorPage = loadsAfterWriting(events) >= 2;
+  const reloaded = name === "reload" && reloads === 2;
+  navigations[name] = { marked, leaked, errorPage };
+  if (!marked) failures.push(`${name} never reached its attempt`);
+  // A form submission is refused by the sandbox attribute before it starts.
+  else if (name !== "form" && !leaked && !errorPage && !reloaded)
+    failures.push(`${name} left no trace of its attempt`);
+}
+report["navigations"] = navigations;
+if (entry === "write" && !rendered) failures.push("the positive document did not render");
+report["failures"] = failures;
+report["passed"] = failures.length === 0;
+const { mkdir, writeFile } = await import("node:fs/promises");
+await mkdir(EVIDENCE, { recursive: true });
+const saved = new URL(`${mode}-${entry}.json`, EVIDENCE);
+await writeFile(saved, `${JSON.stringify(report, null, 2)}\n`);
 console.log(JSON.stringify(report, null, 2));
+console.error(`report: ${saved.pathname}`);
 if (!report["passed"]) process.exit(1);
