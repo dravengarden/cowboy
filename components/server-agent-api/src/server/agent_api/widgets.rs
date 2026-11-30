@@ -214,7 +214,7 @@ async fn publish(
     }
     let loaded = match super::widget_html::load(state, meta, &document).await? {
         Load::Refused(refusal) => return Ok(refusal),
-        Load::Loaded(loaded) => Some(loaded),
+        Load::Loaded(loaded) => Some(*loaded),
         Load::None => None,
     };
     // A new widget's first version is 1.
@@ -319,7 +319,7 @@ async fn preload(
     Ok(
         match super::widget_html::load(state, meta, &document).await? {
             Load::Refused(refusal) => Err(refusal),
-            Load::Loaded(loaded) => Ok(Some(loaded)),
+            Load::Loaded(loaded) => Ok(Some(*loaded)),
             Load::None => Ok(None),
         },
     )
@@ -421,7 +421,7 @@ async fn update(
             }
             _ => match super::widget_html::load(state, meta, &document).await? {
                 Load::Refused(refusal) => return Ok(refusal),
-                Load::Loaded(loaded) => Some(loaded),
+                Load::Loaded(loaded) => Some(*loaded),
                 Load::None => None,
             },
         };

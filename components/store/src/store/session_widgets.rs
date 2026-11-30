@@ -409,8 +409,8 @@ impl Store {
 /// not (docs/widget-html.md §12.2).
 const BEGIN_WRITE_PG: &str = "SET TRANSACTION ISOLATION LEVEL READ COMMITTED";
 /// Reserves the SQLite writer before the first SELECT: upgrading a deferred
-/// read transaction fails at once with SQLITE_BUSY when another writer
-/// commits first, instead of honoring busy_timeout. It changes no rows.
+/// read transaction fails at once with `SQLITE_BUSY` when another writer
+/// commits first, instead of honoring `busy_timeout`. It changes no rows.
 const BEGIN_WRITE_SQLITE: &str = "UPDATE session_widgets SET revision = revision WHERE FALSE";
 
 /// Every widget write takes the session row first (in a mode that conflicts

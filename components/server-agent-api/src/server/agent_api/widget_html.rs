@@ -70,7 +70,7 @@ pub(super) fn workspace_changed() -> Value {
 pub(super) enum Load {
     /// The document carries no source.
     None,
-    Loaded(Loaded),
+    Loaded(Box<Loaded>),
     Refused(Value),
 }
 
@@ -153,14 +153,14 @@ pub(super) async fn load(
         Ok(check) => check,
         Err(message) => return Ok(Load::Refused(refusal(at, message))),
     };
-    Ok(Load::Loaded(Loaded {
+    Ok(Load::Loaded(Box::new(Loaded {
         source,
         sha256: format!("{:x}", Sha256::digest(&bytes)),
         bytes: bytes.len(),
         remote_refs: check.remote_refs,
         content: bytes,
         scope,
-    }))
+    })))
 }
 
 /// Per-session budgets for writes that carry an HTML source
