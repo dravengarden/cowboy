@@ -67,6 +67,13 @@ fn closed_requests_preserve_every_existing_wire_operation() {
             json!({ "type": "file", "path": "src/lib.rs", "cursor": "digest:12" }),
         ),
         (
+            CodeOperation::WorktreeFile {
+                path: "site/proto.html".into(),
+                cursor: Some("digest:12".into()),
+            },
+            json!({ "type": "worktree_file", "path": "site/proto.html", "cursor": "digest:12" }),
+        ),
+        (
             CodeOperation::FileRaw {
                 path: "image.png".into(),
             },

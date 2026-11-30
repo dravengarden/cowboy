@@ -61,6 +61,13 @@ pub enum CodeOperation {
     FileRaw {
         path: String,
     },
+    /// A page of a regular file inside the worktree itself: opened beneath a
+    /// pinned worktree descriptor, no symlinks, no aggregate projection.
+    /// Machines that predate it refuse.
+    WorktreeFile {
+        path: String,
+        cursor: Option<String>,
+    },
     /// Bounded content search; Machines that predate it refuse the request.
     ContentSearch {
         query: crate::code_review::content_search::ContentQuery,
@@ -218,6 +225,11 @@ fn execute(request: CodeAdapterRequest, roots: &[PathBuf]) -> Result<CodeAdapter
                 .file_page(&path, cursor.as_deref())
                 .map_err(anyhow::Error::msg)?,
         ),
+        CodeOperation::WorktreeFile { path, cursor } => CodeAdapterResponse::File(
+            provider
+                .worktree_file_page(&path, cursor.as_deref())
+                .map_err(anyhow::Error::msg)?,
+        ),
         CodeOperation::FileRaw { path } => {
             CodeAdapterResponse::FileRaw(provider.file_raw(&path).map_err(anyhow::Error::msg)?)
         }
@@ -300,6 +312,27 @@ mod tests {
         };
         assert_eq!(file.media_type, "image/png");
         assert_eq!(file.bytes[1], b'P');
+        // The worktree-only operation reads the same file but refuses a
+        // symlink to it, on the Machine side as well.
+        let _ = std::fs::remove_file(root.join("alias.rs"));
+        std::os::unix::fs::symlink(root.join("hello.rs"), root.join("alias.rs")).unwrap();
+        let worktree_file = |path: &str| {
+            execute(
+                CodeAdapterRequest {
+                    root: root.display().to_string(),
+                    operation: CodeOperation::WorktreeFile {
+                        path: path.to_owned(),
+                        cursor: None,
+                    },
+                },
+                std::slice::from_ref(&root),
+            )
+        };
+        let Ok(CodeAdapterResponse::File(file)) = worktree_file("hello.rs") else {
+            panic!("wrong response")
+        };
+        assert_eq!(file.text, "fn hello() {}\n");
+        assert!(worktree_file("alias.rs").is_err());
         let outside = execute(
             CodeAdapterRequest {
                 root: root.parent().unwrap().display().to_string(),

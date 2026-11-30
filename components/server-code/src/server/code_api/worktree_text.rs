@@ -1,6 +1,11 @@
-//! A whole, bounded worktree text file read through the same code-read path
-//! as `.cowboy/checks.json` (`declared` in `checks.rs`): the remote Machine's
-//! code adapter, else the local provider, paging by revision-bound cursors.
+//! A whole, bounded worktree text file read through the code-read path (the
+//! remote Machine's code adapter, else the local provider), paging by
+//! revision-bound cursors. It uses the worktree-only reader
+//! (`CodeOperation::WorktreeFile`, `LocalCodeProvider::worktree_file_page`):
+//! the file is opened beneath a pinned worktree descriptor, no symlink is
+//! followed, and an aggregate checkout's `projects/<name>/…` never resolves
+//! to a registered checkout outside the session worktree. A Machine whose
+//! adapter predates that operation refuses the read.
 //! Every page must belong to the revision of the first one and continue
 //! exactly where the previous page ended, so a file that changes while it is
 //! read is refused rather than stitched together from two versions. The
@@ -116,7 +121,7 @@ pub async fn read_worktree_text(
             let cwd = cwd.clone();
             let path = path.to_owned();
             async move {
-                let operation = CodeOperation::File {
+                let operation = CodeOperation::WorktreeFile {
                     path: path.clone(),
                     cursor: cursor.clone(),
                 };
@@ -124,10 +129,12 @@ pub async fn read_worktree_text(
                     Ok(Some(crate::code_adapter::CodeAdapterResponse::File(document))) => {
                         Ok(document)
                     }
-                    Ok(Some(_)) | Err(_) => Err("this Machine cannot read files".to_owned()),
+                    Ok(Some(_)) | Err(_) => {
+                        Err("this Machine cannot read worktree files for widgets".to_owned())
+                    }
                     Ok(None) => tokio::task::spawn_blocking(move || {
                         crate::code_review::LocalCodeProvider::new(cwd)
-                            .file_page(&path, cursor.as_deref())
+                            .worktree_file_page(&path, cursor.as_deref())
                     })
                     .await
                     .map_err(|_| "reading failed".to_owned())?,
@@ -249,7 +256,7 @@ mod tests {
             .unwrap()
             .block_on(read_paged(
                 |cursor| {
-                    let page = provider.file_page("proto.html", cursor.as_deref());
+                    let page = provider.worktree_file_page("proto.html", cursor.as_deref());
                     async move { page }
                 },
                 1024 * 1024,
@@ -261,7 +268,7 @@ mod tests {
             .unwrap()
             .block_on(read_paged(
                 |cursor| {
-                    let page = provider.file_page("../proto.html", cursor.as_deref());
+                    let page = provider.worktree_file_page("../proto.html", cursor.as_deref());
                     async move { page }
                 },
                 1024,
