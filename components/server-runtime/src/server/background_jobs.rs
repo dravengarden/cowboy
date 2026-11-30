@@ -2,6 +2,7 @@
 //! lifecycle incidents, component convergence and generation retention.
 
 mod clear_settlement;
+pub use clear_settlement::CLEAR_OUTCOME_UNKNOWN;
 mod dispatch;
 mod store_writer;
 
@@ -745,12 +746,22 @@ async fn clear_context(store: &Store, write: &StoreWrite) -> anyhow::Result<()> 
             calls_before_ms,
             fence,
             turn_lost,
+            cleared_worker,
             ..
         } => {
-            let fence = fence.as_ref().map(|(key, value)| (key.as_str(), value));
-            let turn_lost = turn_lost.as_ref().map(|(key, value)| (key.as_str(), value));
+            fn setting(
+                entry: &Option<(String, serde_json::Value)>,
+            ) -> Option<(&str, &serde_json::Value)> {
+                entry.as_ref().map(|(key, value)| (key.as_str(), value))
+            }
             store
-                .clear_conversation(session_id, *calls_before_ms, fence, turn_lost)
+                .clear_conversation(
+                    session_id,
+                    *calls_before_ms,
+                    setting(fence),
+                    setting(turn_lost),
+                    setting(cleared_worker),
+                )
                 .await
         }
         _ => anyhow::bail!("not a Clear store write"),

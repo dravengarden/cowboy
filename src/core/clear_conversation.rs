@@ -24,6 +24,22 @@ impl Hub {
         &self,
         session_id: &str,
     ) -> Result<Option<(StoreAckRx, ClearCommit)>, String> {
+        self.begin_clear_discarding(session_id, None)
+    }
+
+    /// [`Self::begin_clear_conversation`] that also records, in the same
+    /// transaction, that `discarded_worker` (the worker epoch this Clear
+    /// replaces) never acts for the session again ([`Self::cleared_workers`]),
+    /// so the fence survives a Controller restart before the worker is
+    /// replaced.
+    ///
+    /// # Errors
+    /// When the store queue refuses the write; nothing changed.
+    pub fn begin_clear_discarding(
+        &self,
+        session_id: &str,
+        discarded_worker: Option<&str>,
+    ) -> Result<Option<(StoreAckRx, ClearCommit)>, String> {
         let (native, turn_lost) = {
             let mut sessions = self.inner.sessions.lock();
             let session = sessions
@@ -52,6 +68,8 @@ impl Hub {
             return Ok(None);
         };
         let fence = self.fence_discarding(session_id, native);
+        let cleared_worker =
+            discarded_worker.map(|epoch| self.worker_fence_discarding(session_id, epoch));
         let (ack_id, rx) = self.inner.store_acks.allocate();
         let sent = tx.send(StoreWrite::ClearEvents {
             session_id: session_id.to_owned(),
@@ -59,13 +77,21 @@ impl Hub {
             fence: Some(fence.clone()),
             ack_id: Some(ack_id),
             turn_lost: turn_lost.clone(),
+            cleared_worker: cleared_worker.clone(),
         });
         if !sent {
             self.inner.store_acks.cancel(ack_id);
             self.end_clear_conversation(session_id);
             return Err("Clear was not saved: the durable store queue is unavailable".into());
         }
-        Ok(Some((rx, ClearCommit { fence, turn_lost })))
+        Ok(Some((
+            rx,
+            ClearCommit {
+                fence,
+                turn_lost,
+                cleared_worker,
+            },
+        )))
     }
 
     /// Apply a committed Clear (or a memory-only one) to the Hub: advance the
@@ -79,6 +105,13 @@ impl Hub {
             None => self.owner_turn_lost(session_id),
         };
         self.apply_owner_turn_lost(turn_lost);
+        // Committed with the transcript deletion: only memory changes here.
+        if let Some((key, workers)) = commit
+            .as_ref()
+            .and_then(|commit| commit.cleared_worker.clone())
+        {
+            self.with_settings_mut(|settings| Self::commit_setting_locked(settings, key, workers));
+        }
         let (fence_key, fence) = self.reset_context(session_id, commit.is_none());
         if let Some(commit) = commit
             && commit.fence != (fence_key.clone(), fence.clone())
@@ -154,6 +187,41 @@ pub struct ClearEpoch(u64);
 pub struct ClearCommit {
     fence: (String, serde_json::Value),
     turn_lost: super::owner_turn_loss::TurnLost,
+    cleared_worker: Option<(String, serde_json::Value)>,
+}
+
+/// Discarded worker epochs kept per session; an older one's worker is long
+/// replaced or gone.
+const MAX_CLEARED_WORKERS: usize = 8;
+
+fn cleared_worker_key(session_id: &str) -> String {
+    format!(
+        "{}{session_id}",
+        super::settings_keys::SESSION_CLEARED_WORKER_PREFIX
+    )
+}
+
+impl Hub {
+    /// The worker epochs committed Clears of this session discarded, as
+    /// persisted with them (so also after a Controller restart): the
+    /// managed-call gateway never issues or authorizes a grant for one.
+    #[must_use]
+    pub fn cleared_workers(&self, session_id: &str) -> Vec<String> {
+        self.setting(&cleared_worker_key(session_id))
+            .and_then(|value| serde_json::from_value(value).ok())
+            .unwrap_or_default()
+    }
+
+    /// The setting a Clear discarding `epoch` persists; changes nothing.
+    fn worker_fence_discarding(&self, session_id: &str, epoch: &str) -> (String, serde_json::Value) {
+        let mut workers = self.cleared_workers(session_id);
+        if !workers.iter().any(|known| known == epoch) {
+            workers.push(epoch.to_owned());
+            let excess = workers.len().saturating_sub(MAX_CLEARED_WORKERS);
+            workers.drain(..excess);
+        }
+        (cleared_worker_key(session_id), serde_json::json!(workers))
+    }
 }
 
 #[cfg(test)]

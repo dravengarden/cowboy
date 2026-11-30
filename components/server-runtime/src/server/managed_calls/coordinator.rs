@@ -229,6 +229,11 @@ fn reconcile(state: &Arc<AppState>) {
             continue;
         };
         if let Ok(authority) = runtime.managed_call_authority(&state.service_id, &meta) {
+            // A worker a user Clear discarded is never granted again, also
+            // after a Controller restart (its fence is persisted).
+            if !super::cleared_workers::admitted(state, &meta.id, &authority) {
+                continue;
+            }
             let epoch = state
                 .extensions
                 .launches

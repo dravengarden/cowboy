@@ -65,9 +65,9 @@ pub use session_lineage::{
     LineageHistoryOutcome, LineageHistoryPage, ReserveOutcome, TurnCompletion,
 };
 pub use session_metadata::{
-    NullableFieldUpdate, SessionInsertConflictError, SessionMetadataBatchEntry,
-    UnsupportedSettingKeyError, is_foreign_key_violation_error, is_retryable_native_store_error,
-    is_terminal_store_write_error, is_transient_store_error,
+    CommitUnconfirmed, NullableFieldUpdate, SessionInsertConflictError, SessionMetadataBatchEntry,
+    UnsupportedSettingKeyError, is_commit_unconfirmed, is_foreign_key_violation_error,
+    is_retryable_native_store_error, is_terminal_store_write_error, is_transient_store_error,
 };
 pub mod native_conversation_purges;
 pub mod session_widgets;
@@ -1340,6 +1340,20 @@ impl Store {
             StorageBackend::Postgres(storage) => Some(&storage.pool),
             StorageBackend::Sqlite(_) => None,
         }
+    }
+
+    /// Run one statement on either backend (tests that install triggers).
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn execute_for_test(&self, sql: &str) -> Result<()> {
+        match &self.backend {
+            StorageBackend::Postgres(storage) => {
+                sqlx::query(sql).execute(&storage.pool).await?;
+            }
+            StorageBackend::Sqlite(storage) => {
+                sqlx::query(sql).execute(&storage.pool).await?;
+            }
+        }
+        Ok(())
     }
 
     pub async fn create_machine_enrollment(

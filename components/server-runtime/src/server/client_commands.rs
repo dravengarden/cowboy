@@ -7,7 +7,7 @@ use std::ops::ControlFlow;
 mod clear;
 use clear::clear_conversation;
 #[cfg(test)]
-pub(in crate::server) use clear::clear_conversation_with;
+pub(in crate::server) use clear::{clear_conversation_with, clear_fenced};
 
 /// Refuse a command for a missing, foreign, view-only, trashed or
 /// context-pending session, reporting why. Returns whether it was refused.

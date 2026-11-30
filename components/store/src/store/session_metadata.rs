@@ -129,6 +129,25 @@ impl Store {
 /// registered setting key. Written with the native id's removal.
 pub type ClearFence<'a> = (&'a str, &'a serde_json::Value);
 
+/// Marks a store error COMMIT itself returned: the transaction may have
+/// committed (its reply was lost) or not. Every error before COMMIT is
+/// definite: the transaction rolled back.
+#[derive(Debug, Clone, Copy)]
+pub struct CommitUnconfirmed;
+
+impl std::fmt::Display for CommitUnconfirmed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the commit was sent but its outcome was not confirmed")
+    }
+}
+
+/// Whether `error` came from COMMIT ([`CommitUnconfirmed`]): only then may
+/// the failed write have committed.
+#[must_use]
+pub fn is_commit_unconfirmed(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<CommitUnconfirmed>().is_some()
+}
+
 fn checked_fence(fence: Option<ClearFence<'_>>) -> Result<Option<(&str, serde_json::Value)>> {
     fence
         .map(|(key, value)| {
@@ -158,12 +177,12 @@ impl Store {
         match &self.backend {
             StorageBackend::Postgres(backend) => {
                 backend
-                    .clear_conversation_inner(session_id, None, fence, None)
+                    .clear_conversation_inner(session_id, None, fence, &[])
                     .await
             }
             StorageBackend::Sqlite(backend) => {
                 backend
-                    .clear_conversation_inner(session_id, None, fence, None)
+                    .clear_conversation_inner(session_id, None, fence, &[])
                     .await
             }
         }
@@ -180,20 +199,26 @@ impl Store {
         calls_before_ms: i64,
         fence: Option<ClearFence<'_>>,
         turn_lost: Option<ClearFence<'_>>,
+        cleared_worker: Option<ClearFence<'_>>,
     ) -> Result<()> {
         let fence = checked_fence(fence)?;
         let fence = fence.as_ref().map(|(key, value)| (*key, value));
         let turn_lost = checked_fence(turn_lost)?;
-        let turn_lost = turn_lost.as_ref().map(|(key, value)| (*key, value));
+        let cleared_worker = checked_fence(cleared_worker)?;
+        let also: Vec<ClearFence<'_>> = turn_lost
+            .iter()
+            .chain(&cleared_worker)
+            .map(|(key, value)| (*key, value))
+            .collect();
         match &self.backend {
             StorageBackend::Postgres(backend) => {
                 backend
-                    .clear_conversation_inner(session_id, Some(calls_before_ms), fence, turn_lost)
+                    .clear_conversation_inner(session_id, Some(calls_before_ms), fence, &also)
                     .await
             }
             StorageBackend::Sqlite(backend) => {
                 backend
-                    .clear_conversation_inner(session_id, Some(calls_before_ms), fence, turn_lost)
+                    .clear_conversation_inner(session_id, Some(calls_before_ms), fence, &also)
                     .await
             }
         }
@@ -207,17 +232,19 @@ impl PostgresStorage {
         calls_before_ms: i64,
         fence: Option<ClearFence<'_>>,
     ) -> Result<()> {
-        self.clear_conversation_inner(session_id, Some(calls_before_ms), fence, None)
+        self.clear_conversation_inner(session_id, Some(calls_before_ms), fence, &[])
             .await
     }
 
     /// `transcript`: delete it, archiving Calls created before this time.
+    /// `also`: further settings written in the same transaction. An error
+    /// from COMMIT is marked [`CommitUnconfirmed`].
     async fn clear_conversation_inner(
         &self,
         session_id: &str,
         transcript: Option<i64>,
         fence: Option<ClearFence<'_>>,
-        turn_lost: Option<ClearFence<'_>>,
+        also: &[ClearFence<'_>],
     ) -> Result<()> {
         let now_ms = chrono::Utc::now().timestamp_millis();
         let mut tx = self.pool.begin().await?;
@@ -242,7 +269,7 @@ impl PostgresStorage {
             managed_calls::clear_calls_on_transcript_clear_pg(&mut tx, session_id, calls_before_ms)
                 .await?;
         }
-        for (key, value) in fence.into_iter().chain(turn_lost) {
+        for (key, value) in fence.into_iter().chain(also.iter().copied()) {
             sqlx::query(
                 "INSERT INTO settings(key, value, updated_at) VALUES ($1, $2, now()) \
                  ON CONFLICT (key) DO UPDATE SET value = $2, updated_at = now()",
@@ -262,7 +289,7 @@ impl PostgresStorage {
             .await
             .with_context(|| format!("UPDATE session agent_session_id {session_id}"))?;
         }
-        tx.commit().await?;
+        tx.commit().await.context(CommitUnconfirmed)?;
         Ok(())
     }
 

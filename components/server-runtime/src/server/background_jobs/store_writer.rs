@@ -828,7 +828,7 @@ impl PendingQueue {
         {
             tracing::warn!(
                 session = %sid,
-                "dropping write for session quarantined after InsertSession identity conflict"
+                "dropping write for a quarantined session (identity conflict or unknown Clear)"
             );
             fail_write_ack(&write, acks, QUARANTINED_WRITE_ERROR);
             return None;
@@ -1340,31 +1340,36 @@ async fn apply_clear_events(
         return false;
     }
     // Settled by the writer: a Clear that committed is reset here, before
-    // its acknowledgement and before any later write of the session.
+    // its acknowledgement and before any later write of the session; one
+    // whose outcome stays unknown quarantines only its session.
+    use super::clear_settlement::ClearOutcome;
     let attempt = async {
-        let committed = retry_store_write(store, write).await;
+        let attempt = super::clear_settlement::attempt_clear(store, write).await;
         #[cfg(test)]
-        if committed && super::clear_settlement::lose_reply(session_id) {
-            return false;
+        if attempt == super::clear_settlement::Attempt::Committed
+            && super::clear_settlement::lose_reply(session_id)
+        {
+            return super::clear_settlement::Attempt::Unconfirmed;
         }
-        committed
+        attempt
     };
-    let cleared = super::clear_settlement::commit_clear(store, session_id, attempt).await;
-    if cleared {
-        reducer.clear_session(session_id);
-        queue.clear_dropped_session(session_id);
-    }
+    let outcome = super::clear_settlement::commit_clear(store, session_id, attempt).await;
+    let reply = match outcome {
+        ClearOutcome::Committed => {
+            reducer.clear_session(session_id);
+            queue.clear_dropped_session(session_id);
+            Ok(true)
+        }
+        ClearOutcome::NotCommitted => Err("Clear was not saved".to_owned()),
+        ClearOutcome::Unknown => {
+            queue.quarantine_session(session_id, reducer, acks);
+            Err(super::clear_settlement::CLEAR_OUTCOME_UNKNOWN.to_owned())
+        }
+    };
     if let (Some(id), Some(acks)) = (ack_id, acks) {
-        acks.complete(
-            *id,
-            if cleared {
-                Ok(true)
-            } else {
-                Err("Clear was not saved".to_owned())
-            },
-        );
+        acks.complete(*id, reply);
     }
-    drain.all_ok && cleared
+    drain.all_ok && outcome == ClearOutcome::Committed
 }
 
 async fn apply_store_batch_with_acks(

@@ -148,7 +148,7 @@ async fn transitive_purge_archives_ancestors_without_pinning_auth_generation_and
     // Clearing C drops display references AND immediately GCs unreachable segments
     // even while B->A auth edge remains retained for Tools ancestry (H10).
     store
-        .clear_conversation("sess-c", 0, None, None)
+        .clear_conversation("sess-c", 0, None, None, None)
         .await
         .unwrap();
     let _ = store.purge_deleted(-1).await.unwrap();
@@ -205,7 +205,7 @@ async fn clearing_intermediate_branch_b_preserves_inherited_a_and_b_history_for_
 
     // Clear intermediate B: B detaches from A, B's prefix archives for C,
     // AND C retains its materialized hop to A!
-    store.clear_conversation("b", 0, None, None).await.unwrap();
+    store.clear_conversation("b", 0, None, None, None).await.unwrap();
 
     let b_display = store.child_display_lineage("b").await.unwrap();
     assert!(b_display.has_durable_edge);
@@ -218,7 +218,7 @@ async fn clearing_intermediate_branch_b_preserves_inherited_a_and_b_history_for_
     assert_eq!(c_display.hops[1].parent_session_id, "a");
 
     // Even if A is now cleared too, C's materialized hop to A gets archived!
-    store.clear_conversation("a", 0, None, None).await.unwrap();
+    store.clear_conversation("a", 0, None, None, None).await.unwrap();
     let c_after_a_clear = store.child_display_lineage("c").await.unwrap();
     assert_eq!(c_after_a_clear.hops.len(), 2);
     assert!(c_after_a_clear.hops[1].segment_id.is_some());
@@ -1025,7 +1025,7 @@ async fn clear_conversation_atomically_invalidates_un_edged_reserved_duplicate_r
 
     // Commit Clear SQL transaction WITHOUT ever appending a context_cleared event (simulating crash).
     store
-        .clear_conversation("src-clr", 2000, None, None)
+        .clear_conversation("src-clr", 2000, None, None, None)
         .await
         .unwrap();
 

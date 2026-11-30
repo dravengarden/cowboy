@@ -101,7 +101,7 @@ impl SqliteStorage {
         calls_before_ms: i64,
         fence: Option<crate::store::session_metadata::ClearFence<'_>>,
     ) -> Result<()> {
-        self.clear_conversation_inner(session_id, Some(calls_before_ms), fence, None)
+        self.clear_conversation_inner(session_id, Some(calls_before_ms), fence, &[])
             .await
     }
 
@@ -111,7 +111,7 @@ impl SqliteStorage {
         session_id: &str,
         transcript: Option<i64>,
         fence: Option<crate::store::session_metadata::ClearFence<'_>>,
-        turn_lost: Option<crate::store::session_metadata::ClearFence<'_>>,
+        also: &[crate::store::session_metadata::ClearFence<'_>],
     ) -> Result<()> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let now = now_ms();
@@ -152,7 +152,7 @@ impl SqliteStorage {
             .await
             .with_context(|| format!("UPDATE SQLite session agent_session_id {session_id}"))?;
         }
-        for (key, value) in fence.into_iter().chain(turn_lost) {
+        for (key, value) in fence.into_iter().chain(also.iter().copied()) {
             sqlx::query(
                 "INSERT INTO settings(key, value, updated_at_ms) VALUES (?1, ?2, ?3) \
                  ON CONFLICT (key) DO UPDATE SET value = excluded.value, \
@@ -165,7 +165,9 @@ impl SqliteStorage {
             .await
             .with_context(|| format!("UPSERT SQLite Hub setting {key}"))?;
         }
-        tx.commit().await?;
+        tx.commit()
+            .await
+            .context(crate::store::session_metadata::CommitUnconfirmed)?;
         Ok(())
     }
 }

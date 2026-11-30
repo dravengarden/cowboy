@@ -1,10 +1,18 @@
 //! Workers a user Clear discarded (docs/widget-html.md §12.2). Clear replaces
-//! its session's worker, but the replacement can be refused and leave the old
-//! worker running; its grant must still never act for the cleared transcript.
-//! So Clear fences the worker epoch it discards before it commits, and the
-//! gateway refuses every action whose live authority is that worker, whether
-//! or not a replacement ever starts. A Clear that does not commit lifts its
-//! fence again.
+//! its session's worker, but the replacement can be refused, or the
+//! Controller can stop before it, and leave the old worker running; its grant
+//! must still never act for the cleared transcript.
+//!
+//! So Clear fences the worker epoch it discards, under its session's widget
+//! write order, before it commits ([`ClearedWorkers::fence`]), and persists
+//! that epoch in the Clear's own transaction (the Hub's
+//! `session_cleared_worker:` setting, [`crate::core::Hub::cleared_workers`]).
+//! The gateway refuses every action, and reconciliation issues no grant,
+//! whose live authority is a fenced worker, whether or not a replacement
+//! ever starts and across Controller restarts. A Clear whose failure is
+//! definite lifts the fence it added, still under the same order, so two
+//! Clears of one session can never undo each other's fence; a Clear whose
+//! outcome is unknown keeps it.
 
 use std::collections::HashMap;
 
@@ -13,34 +21,48 @@ use parking_lot::Mutex;
 use super::super::AppState;
 use crate::managed_calls::authority::Authority;
 
+/// In-memory fences kept per session, newest last (the persisted list has
+/// the same bound).
+const MAX_FENCED: usize = 8;
+
 #[derive(Default)]
-pub struct ClearedWorkers(Mutex<HashMap<String, String>>);
+pub struct ClearedWorkers(Mutex<HashMap<String, Vec<String>>>);
 
 impl ClearedWorkers {
-    /// Whether `current`, the parent's live authority, may act: not the
-    /// worker its last Clear discarded.
-    pub fn admits(&self, parent: &str, current: &Authority) -> bool {
-        self.0
-            .lock()
-            .get(parent)
-            .is_none_or(|epoch| epoch != current.worker_epoch())
+    /// Whether worker `epoch` may act for `parent`: neither fenced here nor
+    /// in `persisted`, the epochs committed Clears recorded.
+    pub fn admits(&self, parent: &str, epoch: &str, persisted: &[String]) -> bool {
+        !persisted.iter().any(|fenced| fenced == epoch)
+            && self
+                .0
+                .lock()
+                .get(parent)
+                .is_none_or(|fenced| !fenced.iter().any(|fenced| fenced == epoch))
     }
 
-    /// Fence `discarded` for `parent`; the previous fence, to restore when
-    /// the Clear does not commit.
-    pub fn fence(&self, parent: &str, discarded: &Authority) -> Option<String> {
-        self.0
-            .lock()
-            .insert(parent.to_owned(), discarded.worker_epoch().to_owned())
-    }
-
-    /// Restore the fence a Clear that did not commit replaced.
-    pub fn restore(&self, parent: &str, previous: Option<String>) {
+    /// Fence `epoch` for `parent`. Returns whether this call added it: only
+    /// a fence a Clear added is lifted when that Clear definitely fails.
+    pub fn fence(&self, parent: &str, epoch: &str) -> bool {
         let mut fences = self.0.lock();
-        match previous {
-            Some(epoch) => fences.insert(parent.to_owned(), epoch),
-            None => fences.remove(parent),
-        };
+        let fenced = fences.entry(parent.to_owned()).or_default();
+        if fenced.iter().any(|known| known == epoch) {
+            return false;
+        }
+        fenced.push(epoch.to_owned());
+        let excess = fenced.len().saturating_sub(MAX_FENCED);
+        fenced.drain(..excess);
+        true
+    }
+
+    /// Lift the fence of `epoch` a Clear that definitely did not commit added.
+    pub fn lift(&self, parent: &str, epoch: &str) {
+        let mut fences = self.0.lock();
+        if let Some(fenced) = fences.get_mut(parent) {
+            fenced.retain(|known| known != epoch);
+            if fenced.is_empty() {
+                fences.remove(parent);
+            }
+        }
     }
 
     /// Forget a removed session.
@@ -49,35 +71,19 @@ impl ClearedWorkers {
     }
 }
 
-/// Whether `current`, `parent`'s live authority, may act ([`ClearedWorkers::admits`]).
+/// Whether `current`, `parent`'s live authority, may act or be granted
+/// ([`ClearedWorkers::admits`] with the persisted fence).
 pub(super) fn admitted(state: &AppState, parent: &str, current: &Authority) -> bool {
-    state.managed_calls.cleared_workers.admits(parent, current)
+    state.managed_calls.cleared_workers.admits(
+        parent,
+        current.worker_epoch(),
+        &state.hub.cleared_workers(parent),
+    )
 }
 
-/// Fence the worker a user Clear of `parent` is about to discard: no action
-/// of its grant is authorized again, even if replacing it fails. Returns the
-/// fence to restore when the Clear does not commit.
-pub fn fence_cleared_worker(state: &AppState, parent: &str) -> Option<ClearFence> {
-    let (_, discarded) = super::coordinator::current_authority(state, parent)?;
-    Some(ClearFence {
-        previous: state
-            .managed_calls
-            .cleared_workers
-            .fence(parent, &discarded),
-    })
-}
-
-/// A Clear's fence of the worker it discards ([`fence_cleared_worker`]).
-pub struct ClearFence {
-    previous: Option<String>,
-}
-
-impl ClearFence {
-    /// The Clear did not commit: the worker it would have discarded acts again.
-    pub fn lift(self, state: &AppState, parent: &str) {
-        state
-            .managed_calls
-            .cleared_workers
-            .restore(parent, self.previous);
-    }
+/// The worker epoch of `parent`'s live authority: the worker a user Clear
+/// of `parent` starting now discards.
+pub fn current_worker(state: &AppState, parent: &str) -> Option<String> {
+    let (_, authority) = super::coordinator::current_authority(state, parent)?;
+    Some(authority.worker_epoch().to_owned())
 }

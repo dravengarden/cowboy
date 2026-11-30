@@ -234,6 +234,7 @@ async fn store_writer_coalesces_metadata_and_preserves_clear_ordering() {
                 )),
                 ack_id: None,
                 turn_lost: None,
+                cleared_worker: None,
             },
         ],
     )
@@ -642,6 +643,7 @@ async fn store_writer_clear_aborts_behind_unrelated_failed_fifo_head() {
         calls_before_ms: i64::MAX,
         fence: None,
         turn_lost: None,
+        cleared_worker: None,
         ack_id: Some(clear_id),
     }));
     let clear_result = tokio::time::timeout(std::time::Duration::from_secs(5), clear_rx)
@@ -748,6 +750,7 @@ async fn store_writer_quarantines_conflicting_session_so_existing_row_is_never_m
         calls_before_ms: i64::MAX,
         fence: None,
         turn_lost: None,
+        cleared_worker: None,
         ack_id: Some(clear_id),
     }));
     assert!(tx.send(StoreWrite::InsertSession(Box::new(peer))));

@@ -1,5 +1,6 @@
 //! User Clear, ordered with widget writes (docs/widget-html.md §12.2).
 use super::*;
+use crate::server::managed_calls::ClearedWorkers;
 
 /// Commit a user Clear durably, then apply it to the Hub. Nothing changes when
 /// the store refuses or fails the combined write.
@@ -16,37 +17,81 @@ use super::*;
 /// writes. The HTML versions Clear drops are deleted, with their bytes, in
 /// its own transaction.
 pub(super) async fn clear_conversation(state: &AppState, session_id: &str) -> Result<(), String> {
-    // The worker this Clear discards never acts for the session again, even
-    // when its replacement is refused; a Clear that does not commit lifts it.
-    let fence = super::super::managed_calls::fence_cleared_worker(state, session_id);
-    let result = clear_conversation_with(&state.hub, session_id).await;
-    if result.is_err()
-        && let Some(fence) = fence
-    {
-        fence.lift(state, session_id);
-    }
-    result
+    let discarded = || crate::server::managed_calls::current_worker(state, session_id);
+    clear_fenced(
+        &state.hub,
+        session_id,
+        Some((&state.managed_calls.cleared_workers, &discarded)),
+    )
+    .await
 }
 
-/// The Hub side of a user Clear. The store writer settles the outcome of
-/// the durable write itself (`background_jobs::clear_settlement`): a Clear
-/// whose commit reply was lost is acknowledged as committed, with the
-/// writer's own state of the old transcript reset first, so a reported
-/// failure here is definite and leaves everything as it was.
+/// [`clear_conversation`] without a worker to fence (tests).
+#[cfg(test)]
 pub(in crate::server) async fn clear_conversation_with(
     hub: &crate::core::Hub,
     session_id: &str,
 ) -> Result<(), String> {
+    clear_fenced(hub, session_id, None).await
+}
+
+/// The Hub side of a user Clear, with the fence of the worker it discards.
+///
+/// Everything happens under the session's widget write order, so Clears of
+/// one session never overlap: the worker this Clear discards is fenced
+/// before the commit (it never acts for the session again, even when its
+/// replacement is refused) and persisted in the Clear's transaction (so the
+/// fence survives a Controller restart), and a Clear whose failure is
+/// definite lifts the fence it added before the next Clear can install one.
+/// The store writer settles the outcome of the durable write itself
+/// (`background_jobs::clear_settlement`): a failure before COMMIT is
+/// definite and leaves everything as it was; a commit whose outcome stays
+/// unknown is reported as such and keeps the fence.
+pub(in crate::server) async fn clear_fenced(
+    hub: &crate::core::Hub,
+    session_id: &str,
+    fence: Option<(&ClearedWorkers, &(dyn Fn() -> Option<String> + Sync))>,
+) -> Result<(), String> {
     let _order = crate::store::session_widgets::order::order_session_clear(session_id).await;
-    let commit = match hub.begin_clear_conversation(session_id)? {
+    let (workers, discarded) = match fence {
+        Some((workers, current)) => (Some(workers), current()),
+        None => (None, None),
+    };
+    let added = match (workers, &discarded) {
+        (Some(workers), Some(epoch)) => workers.fence(session_id, epoch),
+        _ => false,
+    };
+    let lift = || {
+        if let (true, Some(workers), Some(epoch)) = (added, workers, &discarded) {
+            workers.lift(session_id, epoch);
+        }
+    };
+    let begun = match hub.begin_clear_discarding(session_id, discarded.as_deref()) {
+        Ok(begun) => begun,
+        Err(error) => {
+            lift();
+            return Err(error);
+        }
+    };
+    let commit = match begun {
         None => None,
         Some((ack, commit)) => match ack.await {
             Ok(Ok(_)) => Some(commit),
             failed => {
                 hub.end_clear_conversation(session_id);
                 return Err(match failed {
-                    Ok(Err(error)) => format!("Clear was not saved: {error}"),
-                    _ => "Clear was not saved: the store writer stopped".to_owned(),
+                    // Possibly committed: the worker stays fenced.
+                    Ok(Err(error)) if error == crate::server::background_jobs::CLEAR_OUTCOME_UNKNOWN => {
+                        error
+                    }
+                    Ok(Err(error)) => {
+                        lift();
+                        format!("Clear was not saved: {error}")
+                    }
+                    _ => {
+                        lift();
+                        "Clear was not saved: the store writer stopped".to_owned()
+                    }
                 });
             }
         },

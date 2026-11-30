@@ -60,26 +60,31 @@ fn late_install_ack_requires_the_original_authority_epoch_and_connection() {
 
 /// A Clear fences the worker it discards for good, even when no
 /// replacement starts; another worker is admitted; a Clear that failed
-/// restores the fence it replaced.
+/// lifts only the fence it added; a fence persisted by a committed Clear
+/// holds without any in-memory fence (after a Controller restart).
 #[test]
-fn a_cleared_worker_never_acts_again_and_failed_clears_restore_the_fence() {
+fn a_cleared_worker_never_acts_again_and_failed_clears_lift_only_their_fence() {
     let fences = super::super::cleared_workers::ClearedWorkers::default();
     let (old, new) = (authority("worker-old"), authority("worker-new"));
-    assert!(fences.admits("parent", &old));
-    let previous = fences.fence("parent", &old);
-    assert_eq!(previous, None);
-    assert!(
-        !fences.admits("parent", &old),
-        "the discarded worker is fenced"
-    );
-    assert!(fences.admits("parent", &new));
-    assert!(fences.admits("other", &old));
-    // A later Clear that fails gives the earlier fence back.
-    let previous = fences.fence("parent", &new);
-    assert!(!fences.admits("parent", &new));
-    fences.restore("parent", previous);
-    assert!(!fences.admits("parent", &old));
-    assert!(fences.admits("parent", &new));
+    let admits = |authority: &Authority, persisted: &[String]| {
+        fences.admits("parent", authority.worker_epoch(), persisted)
+    };
+    assert!(admits(&old, &[]));
+    assert!(fences.fence("parent", old.worker_epoch()));
+    assert!(!admits(&old, &[]), "the discarded worker is fenced");
+    assert!(admits(&new, &[]));
+    assert!(fences.admits("other", old.worker_epoch(), &[]));
+    // A later Clear of the same worker adds nothing, so its failure lifts
+    // nothing.
+    assert!(!fences.fence("parent", old.worker_epoch()));
+    // A failed Clear of another worker lifts only its own fence.
+    assert!(fences.fence("parent", new.worker_epoch()));
+    fences.lift("parent", new.worker_epoch());
+    assert!(!admits(&old, &[]));
+    assert!(admits(&new, &[]));
     fences.forget("parent");
-    assert!(fences.admits("parent", &old));
+    assert!(admits(&old, &[]));
+    // After a restart only the persisted epochs remain, and they hold.
+    assert!(!admits(&old, &["worker-old".to_owned()]));
+    assert!(admits(&new, &["worker-old".to_owned()]));
 }

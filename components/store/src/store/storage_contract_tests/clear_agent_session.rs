@@ -61,10 +61,11 @@ async fn assert_clear_is_one_write(store: &Store) {
         crate::model::settings_keys::SESSION_CLEARED_NATIVE_PREFIX
     );
     let lost = format!("{}{id}", settings_keys::SESSION_OWNER_TURN_LOST_PREFIX);
+    let worker = format!("{}{id}", settings_keys::SESSION_CLEARED_WORKER_PREFIX);
     // A refused fence keeps the transcript and the native id.
     assert!(
         store
-            .clear_conversation(id, i64::MAX, Some(("unregistered", &json!([]))), None)
+            .clear_conversation(id, i64::MAX, Some(("unregistered", &json!([]))), None, None)
             .await
             .is_err()
     );
@@ -85,14 +86,17 @@ async fn assert_clear_is_one_write(store: &Store) {
             i64::MAX,
             Some((&key, &json!(["native-2"]))),
             Some((&lost, &json!(41))),
+            Some((&worker, &json!(["worker-old"]))),
         )
         .await
         .unwrap();
     assert_eq!(native(store.load_all().await.unwrap()), None);
-    // The lost owner turn is written by the same transaction.
+    // The lost owner turn and the discarded worker epoch are written by the
+    // same transaction.
     let settings = store.load_settings().await.unwrap();
     assert!(settings.contains(&(key, json!(["native-2"]))));
     assert!(settings.contains(&(lost, json!(41))));
+    assert!(settings.contains(&(worker, json!(["worker-old"]))));
 }
 
 #[tokio::test]

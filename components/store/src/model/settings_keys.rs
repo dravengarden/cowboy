@@ -65,6 +65,10 @@ pub const SESSION_FORK_PREFIX: &str = "session_fork:";
 /// Native session ids that Clear conversation discarded (a bounded array);
 /// runtime frames still reporting one are fenced. The session id follows.
 pub const SESSION_CLEARED_NATIVE_PREFIX: &str = "session_cleared_native:";
+/// Worker epochs a user Clear discarded (a bounded array), written in the
+/// Clear's transaction; the managed-call gateway never authorizes or issues
+/// a grant to one again, across Controller restarts. The session id follows.
+pub const SESSION_CLEARED_WORKER_PREFIX: &str = "session_cleared_worker:";
 /// The session whose agent spawned this one through the Agent API and had it
 /// filed beside it; the spawned id follows. Orders later spawns after it.
 pub const SESSION_SPAWNED_FROM_PREFIX: &str = "session_spawned_from:";
@@ -149,6 +153,7 @@ pub const SESSION_STATE_PREFIXES: &[&str] = &[
     SESSION_HANDOFF_RESUMED_PREFIX,
     SESSION_FORK_PREFIX,
     SESSION_CLEARED_NATIVE_PREFIX,
+    SESSION_CLEARED_WORKER_PREFIX,
     SESSION_SPAWNED_FROM_PREFIX,
     SESSION_CREATED_BY_PREFIX,
     SESSION_TURN_GRANTS_PREFIX,
@@ -186,6 +191,7 @@ pub fn is_persisted_setting_key(key: &str) -> bool {
             SESSION_HANDOFF_RESUMED_PREFIX,
             SESSION_FORK_PREFIX,
             SESSION_CLEARED_NATIVE_PREFIX,
+            SESSION_CLEARED_WORKER_PREFIX,
             SESSION_SPAWNED_FROM_PREFIX,
             SESSION_CREATED_BY_PREFIX,
             SESSION_TURN_GRANTS_PREFIX,
@@ -237,6 +243,7 @@ pub fn examples() -> Vec<String> {
         format!("{SESSION_HANDOFF_RESUMED_PREFIX}sess-1"),
         format!("{SESSION_FORK_PREFIX}sess-1"),
         format!("{SESSION_CLEARED_NATIVE_PREFIX}sess-1"),
+        format!("{SESSION_CLEARED_WORKER_PREFIX}sess-1"),
         format!("{SESSION_SPAWNED_FROM_PREFIX}sess-1"),
         format!("{SESSION_CREATED_BY_PREFIX}sess-1"),
         format!("{SESSION_TURN_GRANTS_PREFIX}sess-1"),

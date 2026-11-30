@@ -9,7 +9,7 @@ mod runner;
 mod selection;
 mod wait_observation;
 
-pub use cleared_workers::{ClearFence, fence_cleared_worker};
+pub use cleared_workers::{ClearedWorkers, current_worker};
 pub use coordinator::{
     Coordinator, authorize, code_changes, code_observation_head, creator_grants, delete_child,
     dispatch_calls, dispatch_calls_from, handle, image_capabilities, mcp_parent, mcp_ready,

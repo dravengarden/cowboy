@@ -1323,6 +1323,9 @@ pub enum StoreWrite {
         ack_id: Option<u64>,
         /// `session_owner_turn_lost:<id>`, written in the same transaction.
         turn_lost: Option<(String, serde_json::Value)>,
+        /// `session_cleared_worker:<id>`: the worker epochs a user Clear
+        /// discarded, written in the same transaction.
+        cleared_worker: Option<(String, serde_json::Value)>,
     },
     DeleteSession(String),
     FreezeLineagePrefix {
@@ -3701,6 +3704,7 @@ impl Hub {
                 fence: Some(self.cleared_fence(session_id)),
                 ack_id: None,
                 turn_lost,
+                cleared_worker: None,
             });
         }
     }

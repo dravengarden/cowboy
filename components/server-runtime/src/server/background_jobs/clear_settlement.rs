@@ -1,55 +1,112 @@
 //! A Clear's outcome, settled by the store writer itself (docs/widget-html.md
 //! §12.2). The writer is the only executor of Clear transactions and runs
 //! them one at a time, and each one advances its session's transcript
-//! generation in the same transaction. So the generation read before an
-//! attempt, compared with the generation once no transaction can still
-//! advance it, is this Clear's own receipt: a Clear the writer reported failed
-//! (its retries exhausted, a commit reply lost) that did commit is applied
-//! like one acknowledged at once, its reducer state reset before the
-//! acknowledgement and before any later write of the session runs. A Clear
-//! whose generation cannot be read first is not attempted.
+//! generation in the same transaction.
+//!
+//! A failure before COMMIT is definite: the transaction rolled back, so it
+//! is reported at once and nothing is settled. Only a COMMIT whose reply was
+//! lost ([`crate::store::CommitUnconfirmed`]) is settled, and it is not
+//! retried: the generation read before the attempt, compared with the
+//! generation once no transaction can still advance it, is this Clear's own
+//! receipt, so a Clear that did commit is applied like one acknowledged at
+//! once, its reducer state reset before the acknowledgement and before any
+//! later write of the session runs. When even that read keeps failing, the
+//! outcome stays unknown and is isolated to the session (the writer
+//! quarantines it and reports [`CLEAR_OUTCOME_UNKNOWN`]), so the shared
+//! writer never waits on one session for ever. A Clear whose generation
+//! cannot be read first is not attempted.
 
 use std::future::Future;
 use std::time::Duration;
 
 use crate::store::Store;
 
-/// The longest wait between attempts to learn an outcome.
-const SETTLE_RETRY_MAX: Duration = Duration::from_secs(5);
+/// The acknowledgement of a Clear whose commit may or may not have happened:
+/// the session is quarantined in the writer until the Controller restarts
+/// and reloads it from the database.
+pub const CLEAR_OUTCOME_UNKNOWN: &str = "Clear outcome unknown: the store did not confirm the commit; \
+     the session's writes are held until the Controller restarts";
+
+/// Reads of the generation before an unconfirmed commit is isolated
+/// (about 6 s of backoff).
+const SETTLE_ATTEMPTS: u32 = 6;
+
+/// How one attempt of the Clear's transaction ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Attempt {
+    Committed,
+    /// It failed before COMMIT (or was never attempted): nothing changed.
+    Definite,
+    /// COMMIT was sent and its reply lost.
+    Unconfirmed,
+}
+
+/// What the writer learned about a Clear.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ClearOutcome {
+    Committed,
+    NotCommitted,
+    Unknown,
+}
+
+/// Run the Clear `write` with its retries: a definite failure is retried,
+/// an unconfirmed commit is not (it may have committed).
+pub(super) async fn attempt_clear(store: &Store, write: &crate::core::StoreWrite) -> Attempt {
+    for attempt in 0..4 {
+        match super::apply_store_write(store, write).await {
+            Ok(()) => return Attempt::Committed,
+            Err(error) if crate::store::is_commit_unconfirmed(&error) => {
+                tracing::warn!(%error, "Clear commit unconfirmed; settling it");
+                return Attempt::Unconfirmed;
+            }
+            Err(error) if crate::store::is_terminal_store_write_error(&error) => {
+                tracing::error!(%error, "Clear refused by the store");
+                return Attempt::Definite;
+            }
+            Err(error) => tracing::warn!(%error, attempt, "Clear failed before its commit"),
+        }
+        tokio::time::sleep(Duration::from_millis(50 << attempt)).await;
+    }
+    Attempt::Definite
+}
 
 /// Run `attempt` (the Clear's transaction, with its retries) and settle its
-/// outcome: `true` when the Clear committed, whatever `attempt` reported.
+/// outcome.
 pub(super) async fn commit_clear(
     store: &Store,
     session_id: &str,
-    attempt: impl Future<Output = bool>,
-) -> bool {
+    attempt: impl Future<Output = Attempt>,
+) -> ClearOutcome {
     let before = match store.session_widget_generation(session_id).await {
         Ok(generation) => generation,
         Err(error) => {
             tracing::warn!(%error, session = %session_id, "Clear not attempted: generation unreadable");
-            return false;
+            return ClearOutcome::NotCommitted;
         }
     };
-    if attempt.await {
-        return true;
+    match attempt.await {
+        Attempt::Committed => return ClearOutcome::Committed,
+        Attempt::Definite => return ClearOutcome::NotCommitted,
+        Attempt::Unconfirmed => {}
     }
-    // A reported failure is not proof: PostgreSQL may have committed and
-    // the reply been lost. Wait until the store answers; nothing else of this
-    // writer runs meanwhile, so no later write of the session can land first.
+    // PostgreSQL may have committed and the reply been lost. Nothing else of
+    // this writer runs meanwhile, so no later write of the session can land
+    // first; the wait is bounded.
     let mut wait = Duration::from_millis(100);
-    loop {
+    for _ in 0..SETTLE_ATTEMPTS {
         match store.settled_widget_generation(session_id).await {
-            Ok(Some(generation)) => return generation > before,
-            // The session is gone: nothing of it remains to clear.
-            Ok(None) => return false,
+            Ok(Some(generation)) if generation > before => return ClearOutcome::Committed,
+            // Not advanced, or the session is gone: nothing was cleared.
+            Ok(_) => return ClearOutcome::NotCommitted,
             Err(error) => {
                 tracing::warn!(%error, session = %session_id, "Clear outcome unknown; retrying");
             }
         }
         tokio::time::sleep(wait).await;
-        wait = (wait * 2).min(SETTLE_RETRY_MAX);
+        wait *= 2;
     }
+    tracing::error!(session = %session_id, "Clear outcome unknown; isolating the session");
+    ClearOutcome::Unknown
 }
 
 /// Sessions whose next committed Clear reports failure, as if its commit
@@ -67,6 +124,7 @@ pub(super) fn lose_reply(session_id: &str) -> bool {
 mod tests {
     use super::*;
     use crate::core::{Envelope, Event, StoreWrite};
+    use crate::store::Store;
     use crate::persistence::EventReducer;
 
     async fn store(session: &str) -> (tempfile::TempDir, Store) {
@@ -94,21 +152,84 @@ mod tests {
         }
     }
 
-    /// The generation is this Clear's receipt: a Clear that committed is
-    /// settled as committed although its attempt reported failure; one that
-    /// did not commit, or whose session is gone, is not.
+    /// The generation is this Clear's receipt: a Clear whose commit was
+    /// unconfirmed is settled as committed when it did commit; one that did
+    /// not, or whose session is gone, is not.
     #[tokio::test]
     async fn a_lost_commit_reply_is_settled_from_the_generation() {
         let (_dir, store) = store("s").await;
         let committed = commit_clear(&store, "s", async {
             store.clear_events("s", 0).await.unwrap();
-            false
+            Attempt::Unconfirmed
         })
         .await;
-        assert!(committed);
-        assert!(!commit_clear(&store, "s", async { false }).await);
-        assert!(!commit_clear(&store, "missing", async { false }).await);
-        assert!(commit_clear(&store, "s", async { true }).await);
+        assert_eq!(committed, ClearOutcome::Committed);
+        assert_eq!(
+            commit_clear(&store, "s", async { Attempt::Unconfirmed }).await,
+            ClearOutcome::NotCommitted
+        );
+        assert_eq!(
+            commit_clear(&store, "missing", async { Attempt::Unconfirmed }).await,
+            ClearOutcome::NotCommitted
+        );
+        assert_eq!(
+            commit_clear(&store, "s", async { Attempt::Committed }).await,
+            ClearOutcome::Committed
+        );
+    }
+
+    /// Fails every write of the generation table, as a database that lets
+    /// the writer read the generation but not change it would.
+    async fn refuse_generation_writes(store: &Store) {
+        for event in ["INSERT", "UPDATE"] {
+            store
+                .execute_for_test(&format!(
+                    "CREATE TRIGGER refuse_clear_{event} BEFORE {event} ON session_widget_clears \
+                     BEGIN SELECT RAISE(ABORT, 'generation is read-only'); END"
+                ))
+                .await
+                .unwrap();
+        }
+    }
+
+    /// A Clear that fails before its COMMIT is reported failed at once and
+    /// never settled, even when the settlement's own read would fail too:
+    /// the writer moves on instead of retrying for ever.
+    #[tokio::test]
+    async fn a_definite_failure_is_returned_without_settlement() {
+        let (_dir, store) = store("s").await;
+        refuse_generation_writes(&store).await;
+        assert!(store.settled_widget_generation("s").await.is_err());
+        let write = StoreWrite::ClearEvents {
+            session_id: "s".to_owned(),
+            calls_before_ms: i64::MAX,
+            fence: None,
+            ack_id: None,
+            turn_lost: None,
+            cleared_worker: None,
+        };
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(10),
+            commit_clear(&store, "s", attempt_clear(&store, &write)),
+        )
+        .await
+        .expect("a definite failure never waits for settlement");
+        assert_eq!(outcome, ClearOutcome::NotCommitted);
+    }
+
+    /// An unconfirmed commit whose generation stays unreadable is reported
+    /// unknown after a bounded wait instead of blocking the writer.
+    #[tokio::test]
+    async fn an_unsettleable_commit_is_isolated_after_a_bounded_wait() {
+        let (_dir, store) = store("s").await;
+        refuse_generation_writes(&store).await;
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(30),
+            commit_clear(&store, "s", async { Attempt::Unconfirmed }),
+        )
+        .await
+        .expect("settlement is bounded");
+        assert_eq!(outcome, ClearOutcome::Unknown);
     }
 
     /// A Clear the writer reported failed although it committed resets the
@@ -130,6 +251,7 @@ mod tests {
                 fence: None,
                 ack_id: None,
                 turn_lost: None,
+                cleared_worker: None,
             }],
         )
         .await;
