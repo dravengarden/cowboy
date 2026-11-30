@@ -159,6 +159,15 @@ impl Trees {
         }
     }
 
+    /// A keeper's trees; a read-only managed environment runs unwrapped.
+    pub(super) fn for_keeper(read_only: bool) -> Self {
+        if read_only {
+            Self::disabled()
+        } else {
+            Self::own()
+        }
+    }
+
     /// No trees: every start runs unwrapped.
     pub(super) fn disabled() -> Self {
         Self {

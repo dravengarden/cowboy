@@ -882,6 +882,8 @@ impl Host {
     /// Terminate the native processes of a worker that is gone. Each request
     /// is an ordinary admitted operation, so its reply keeps the ledger whole.
     fn reap_unattended(&self, sequence: &mut u64) -> usize {
+        // Emptied trees go on every reaper tick, attended or not.
+        self.trees.lock().reap();
         if self.attended.lock().elapsed() < UNATTENDED_PROCESS_REAP || self.ledger.lock().lost {
             return 0;
         }
@@ -1316,11 +1318,7 @@ pub async fn run(args: Args) -> Result<()> {
         stopped: finished_rx,
         close: tokio::sync::Notify::new(),
         attended: Mutex::new(std::time::Instant::now()),
-        trees: Mutex::new(if contract.managed.is_some() {
-            process_tree::Trees::disabled()
-        } else {
-            process_tree::Trees::own()
-        }),
+        trees: Mutex::new(process_tree::Trees::for_keeper(contract.managed.is_some())),
         stop_kills: Mutex::new(std::collections::HashMap::new()),
         tree_helper: std::env::current_exe().ok(),
     });
@@ -1331,7 +1329,6 @@ pub async fn run(args: Args) -> Result<()> {
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             interval.tick().await;
-            reaper_host.trees.lock().reap();
             let reaped = reaper_host.reap_unattended(&mut sequence);
             if reaped > 0 {
                 tracing::info!(
