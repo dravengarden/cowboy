@@ -25,7 +25,7 @@ mod file_pages;
 #[cfg(any(test, feature = "full"))]
 use file_pages::file_page_text;
 use file_pages::file_revision;
-pub use file_pages::parse_file_cursor;
+pub use file_pages::{WorktreeRootIdentity, parse_file_cursor};
 pub(crate) mod git;
 pub mod structure;
 use git::{contains, git_fetch, git_output, git_path_is_tracked};
@@ -2270,14 +2270,15 @@ mod tests {
         );
         assert!(provider.file("projects/unregistered/secret").is_err());
         // The worktree-only reader (HTML widget sources) never projects.
+        let observed = super::WorktreeRootIdentity::observe(&linked).unwrap();
         assert!(
             provider
-                .worktree_file_page("projects/external/src/lib.rs", None)
+                .worktree_file_page("projects/external/src/lib.rs", None, &observed)
                 .is_err()
         );
         assert_eq!(
             provider
-                .worktree_file_page("projects/tracked/README.md", None)
+                .worktree_file_page("projects/tracked/README.md", None, &observed)
                 .unwrap()
                 .text,
             "tracked\n"

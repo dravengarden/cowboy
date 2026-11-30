@@ -55,24 +55,38 @@ async fn source_bytes(
         HtmlSource::Path(path) => path,
     };
     let at = "root.source.path";
-    let scope = session::resolve(
+    let mut scope = session::resolve(
         &state.hub,
         &state.machine_control,
         &state.service_id,
         &meta.id,
     )
     .ok_or_else(|| refusal(at, "this session has no worktree to read"))?;
+    // A remote Machine observes the session root first; every page is then
+    // bound to that observation (and, for a local root, to the object the
+    // route recorded), so a root replaced after this point is never read.
+    if let CodeReadScope::Session(observed) = &mut scope {
+        state
+            .machine_control
+            .observe_session_read_root(observed)
+            .await
+            .map_err(|_| refusal(at, "the session's worktree cannot be observed"))?;
+    }
     let CodeReadScope::Session(observed) = &scope else {
         return Err(refusal(at, "this session has no worktree to read"));
     };
-    let cwd = observed.session().cwd().to_owned();
-    let text = read_worktree_text(&state.code, &scope, cwd, path, rules::HTML_SOURCE_BYTES)
+    let text = read_worktree_text(&state.code, &scope, path, rules::HTML_SOURCE_BYTES)
         .await
         .map_err(|error| match error {
             super::super::WorktreeTextError::TooLarge => refusal(at, "larger than 1 MiB"),
             error => refusal(at, &error.to_string()),
         })?;
-    if !session::current(&state.hub, &state.machine_control, observed) {
+    if !session::current(&state.hub, &state.machine_control, observed)
+        || !state
+            .machine_control
+            .session_read_root_is_current(observed)
+            .await
+    {
         return Err(refusal(
             at,
             "the session's worktree changed while the file was read",

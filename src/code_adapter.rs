@@ -63,10 +63,14 @@ pub enum CodeOperation {
     },
     /// A page of a regular file inside the worktree itself: opened beneath a
     /// pinned worktree descriptor, no symlinks, no aggregate projection.
-    /// Machines that predate it refuse.
+    /// Machines that predate it refuse. `root_identity` is the session root
+    /// the Machine's own observation pinned; only the Machine inserts it
+    /// (`session_code`), and the adapter refuses the read without it.
     WorktreeFile {
         path: String,
         cursor: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        root_identity: Option<crate::code_review::WorktreeRootIdentity>,
     },
     /// Bounded content search; Machines that predate it refuse the request.
     ContentSearch {
@@ -225,11 +229,19 @@ fn execute(request: CodeAdapterRequest, roots: &[PathBuf]) -> Result<CodeAdapter
                 .file_page(&path, cursor.as_deref())
                 .map_err(anyhow::Error::msg)?,
         ),
-        CodeOperation::WorktreeFile { path, cursor } => CodeAdapterResponse::File(
-            provider
-                .worktree_file_page(&path, cursor.as_deref())
-                .map_err(anyhow::Error::msg)?,
-        ),
+        CodeOperation::WorktreeFile {
+            path,
+            cursor,
+            root_identity,
+        } => {
+            let identity =
+                root_identity.context("worktree reads need the observed session root")?;
+            CodeAdapterResponse::File(
+                provider
+                    .worktree_file_page(&path, cursor.as_deref(), &identity)
+                    .map_err(anyhow::Error::msg)?,
+            )
+        }
         CodeOperation::FileRaw { path } => {
             CodeAdapterResponse::FileRaw(provider.file_raw(&path).map_err(anyhow::Error::msg)?)
         }
@@ -316,18 +328,23 @@ mod tests {
         // symlink to it, on the Machine side as well.
         let _ = std::fs::remove_file(root.join("alias.rs"));
         std::os::unix::fs::symlink(root.join("hello.rs"), root.join("alias.rs")).unwrap();
-        let worktree_file = |path: &str| {
+        let observed = crate::code_review::WorktreeRootIdentity::observe(&root);
+        let worktree_file_as = |path: &str, root_identity| {
             execute(
                 CodeAdapterRequest {
                     root: root.display().to_string(),
                     operation: CodeOperation::WorktreeFile {
                         path: path.to_owned(),
                         cursor: None,
+                        root_identity,
                     },
                 },
                 std::slice::from_ref(&root),
             )
         };
+        let worktree_file = |path: &str| worktree_file_as(path, observed);
+        // Without the Machine's observed root the read is refused.
+        assert!(worktree_file_as("hello.rs", None).is_err());
         let Ok(CodeAdapterResponse::File(file)) = worktree_file("hello.rs") else {
             panic!("wrong response")
         };

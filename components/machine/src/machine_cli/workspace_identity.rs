@@ -206,6 +206,16 @@ impl SessionRootIdentities {
         false
     }
 
+    /// Device and inode of the object a current observation pinned. The
+    /// retained handle keeps that inode from being reused while it lives, so
+    /// the pair names exactly the observed directory.
+    pub(super) fn object(&self, root: &str, incarnation: &str) -> Option<(u64, u64)> {
+        self.roots
+            .get(Path::new(root))
+            .filter(|tracked| tracked.incarnation == incarnation && tracked.object.directory)
+            .map(|tracked| (tracked.object.device, tracked.object.inode))
+    }
+
     #[cfg(target_os = "linux")]
     pub(super) fn pin(&mut self, root: &str, incarnation: &str) -> anyhow::Result<SessionRootPin> {
         anyhow::ensure!(self.verify(root, incarnation), "Session root changed");

@@ -109,21 +109,43 @@ where
 }
 
 /// The whole text of `path` in the session's worktree, at most `max_bytes`.
+///
+/// Every page is bound to the session root the read scope observed: a
+/// Controller-local read opens beneath the directory object the route
+/// recorded, and a remote read requires the Machine's session-root
+/// observation (`observe_session_read_root`), whose envelope the Machine binds
+/// to the object it pinned. A route with neither is refused, never read by
+/// path.
 pub async fn read_worktree_text(
     state: &AppState,
     scope: &CodeReadScope,
-    cwd: String,
     path: &str,
     max_bytes: usize,
 ) -> Result<String, WorktreeTextError> {
+    let CodeReadScope::Session(session) = scope else {
+        return Err(WorktreeTextError::Unreadable(
+            "this session has no worktree to read".into(),
+        ));
+    };
+    let cwd = session.session().cwd().to_owned();
+    let local = session.local_root_identity();
+    let remote = session.has_remote_root_observation();
     read_paged(
         |cursor: Option<String>| {
             let cwd = cwd.clone();
             let path = path.to_owned();
             async move {
+                let colocated = state
+                    .machine_control
+                    .session_read_is_colocated(session)
+                    .map_err(|_| "the session's worktree changed".to_owned())?;
+                if !colocated && !remote {
+                    return Err("this Machine cannot read worktree files for widgets".to_owned());
+                }
                 let operation = CodeOperation::WorktreeFile {
                     path: path.clone(),
                     cursor: cursor.clone(),
+                    root_identity: None,
                 };
                 match remote_code_request(state, scope, operation).await {
                     Ok(Some(crate::code_adapter::CodeAdapterResponse::File(document))) => {
@@ -132,12 +154,19 @@ pub async fn read_worktree_text(
                     Ok(Some(_)) | Err(_) => {
                         Err("this Machine cannot read worktree files for widgets".to_owned())
                     }
-                    Ok(None) => tokio::task::spawn_blocking(move || {
-                        crate::code_review::LocalCodeProvider::new(cwd)
-                            .worktree_file_page(&path, cursor.as_deref())
-                    })
-                    .await
-                    .map_err(|_| "reading failed".to_owned())?,
+                    Ok(None) => {
+                        let root =
+                            local.ok_or_else(|| "the session's worktree changed".to_owned())?;
+                        tokio::task::spawn_blocking(move || {
+                            crate::code_review::LocalCodeProvider::new(cwd).worktree_file_page(
+                                &path,
+                                cursor.as_deref(),
+                                &root,
+                            )
+                        })
+                        .await
+                        .map_err(|_| "reading failed".to_owned())?
+                    }
                 }
             }
         },
@@ -251,12 +280,13 @@ mod tests {
         let provider = crate::code_review::LocalCodeProvider::new(
             directory.path().to_string_lossy().into_owned(),
         );
+        let root = crate::code_review::WorktreeRootIdentity::observe(directory.path()).unwrap();
         let text = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap()
             .block_on(read_paged(
                 |cursor| {
-                    let page = provider.worktree_file_page("proto.html", cursor.as_deref());
+                    let page = provider.worktree_file_page("proto.html", cursor.as_deref(), &root);
                     async move { page }
                 },
                 1024 * 1024,
@@ -268,7 +298,8 @@ mod tests {
             .unwrap()
             .block_on(read_paged(
                 |cursor| {
-                    let page = provider.worktree_file_page("../proto.html", cursor.as_deref());
+                    let page =
+                        provider.worktree_file_page("../proto.html", cursor.as_deref(), &root);
                     async move { page }
                 },
                 1024,

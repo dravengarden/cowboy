@@ -3,37 +3,90 @@
 //! `file_page` resolves a path the Code tree shows, which includes symlinks
 //! inside the worktree and an aggregate checkout's projected
 //! `projects/<name>/…` registered checkouts. `worktree_file_page` is the
-//! stricter reader for content Cowboy ingests (HTML widget sources,
-//! `.cowboy/checks.json`): it opens the file relative to a pinned directory
-//! descriptor of the worktree with kernel-enforced containment, refuses every
-//! symlink on the way, never projects, checks that the opened descriptor is a
-//! regular file and reads the page from that same descriptor. Replacing the
-//! file or a parent directory concurrently cannot redirect the read outside
-//! the worktree.
+//! stricter reader for content Cowboy ingests (HTML widget sources): it is
+//! bound to the exact directory object the session root observation saw
+//! ([`WorktreeRootIdentity`]), opening the root with `O_DIRECTORY |
+//! O_NOFOLLOW` and comparing its identity before resolving any child. It then
+//! opens the file relative to that descriptor with kernel-enforced
+//! containment, refuses every symlink on the way and never projects. The
+//! final component is inspected through a metadata-only handle first
+//! (`O_PATH` on Linux), so a device, FIFO or socket under the path is never
+//! opened for I/O; only a regular file is reopened for reading, and the page
+//! is read from that descriptor. Replacing the root, the file or a parent
+//! directory concurrently cannot redirect the read.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Component, Path};
 
+use rustix::fd::{AsFd, OwnedFd};
 use sha2::Digest as _;
 
 use super::{FILE_PAGE_BYTES, FileDocument, LocalCodeProvider, MAX_FILE_BYTES, safe_relative};
 
+/// The directory object a worktree-only read must start from: the session
+/// root as the party that reads it observed it. The Controller observes the
+/// roots it reads itself (device, inode and creation time, because it holds
+/// no handle and inodes are reused); a Machine pins the observed root with an
+/// open handle, so device and inode alone cannot be reused while its
+/// observation lives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct WorktreeRootIdentity {
+    pub device: u64,
+    pub inode: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created: Option<std::time::Duration>,
+}
+
+impl WorktreeRootIdentity {
+    /// Observe the directory at `root` without following a final symlink.
+    pub fn observe(root: &Path) -> Option<Self> {
+        let directory = open_root(root).ok()?;
+        let metadata = File::from(directory).metadata().ok()?;
+        Some(Self {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            created: created(&metadata),
+        })
+    }
+
+    fn matches(&self, metadata: &std::fs::Metadata) -> bool {
+        metadata.is_dir()
+            && metadata.dev() == self.device
+            && metadata.ino() == self.inode
+            && self
+                .created
+                .is_none_or(|expected| created(metadata) == Some(expected))
+    }
+}
+
+fn created(metadata: &std::fs::Metadata) -> Option<std::time::Duration> {
+    metadata
+        .created()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+}
+
 impl LocalCodeProvider {
     /// One page of a regular file inside the worktree itself, opened beneath
-    /// a pinned worktree descriptor without following any symlink and
+    /// the root directory object `root` without following any symlink and
     /// without the aggregate-checkout projection.
     pub fn worktree_file_page(
         &self,
         relative: &str,
         cursor: Option<&str>,
+        root: &WorktreeRootIdentity,
     ) -> Result<FileDocument, String> {
         let relative = safe_relative(relative)?;
-        let file = open_beneath(&self.root, &relative).map_err(open_error)?;
+        let file = open_beneath(&self.root, root, &relative).map_err(open_error)?;
         page_from_file(&relative, file, cursor)
     }
 }
+
+const ROOT_CHANGED: &str = "the session's worktree changed";
+const NOT_REGULAR: &str = "not a regular file";
 
 fn open_error(error: std::io::Error) -> String {
     match error.raw_os_error() {
@@ -42,51 +95,63 @@ fn open_error(error: std::io::Error) -> String {
             "the path leaves the worktree or passes through a link".to_owned()
         }
         _ if error.kind() == std::io::ErrorKind::InvalidInput => error.to_string(),
+        _ if matches!(error.to_string().as_str(), ROOT_CHANGED | NOT_REGULAR) => error.to_string(),
         _ => "file not readable".to_owned(),
     }
 }
 
-/// `O_NONBLOCK` keeps a FIFO planted under the path from blocking the open;
-/// the `fstat` below refuses it.
-fn file_flags() -> rustix::fs::OFlags {
-    use rustix::fs::OFlags;
-    OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NOCTTY | OFlags::NONBLOCK
+fn open_root(root: &Path) -> std::io::Result<OwnedFd> {
+    use rustix::fs::{Mode, OFlags};
+    Ok(rustix::fs::open(
+        root,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?)
 }
 
-/// Open `relative` (already `safe_relative`) beneath `root` and require a
-/// regular file. Linux uses `openat2` with `RESOLVE_BENEATH`,
+/// Open the root directory and require the observed object before any
+/// child is resolved.
+fn bound_root(root: &Path, identity: &WorktreeRootIdentity) -> std::io::Result<OwnedFd> {
+    let directory = File::from(open_root(root)?);
+    if !identity.matches(&directory.metadata()?) {
+        return Err(std::io::Error::other(ROOT_CHANGED));
+    }
+    Ok(directory.into())
+}
+
+/// Open `relative` (already `safe_relative`) beneath the bound root and
+/// require a regular file. Linux uses `openat2` with `RESOLVE_BENEATH`,
 /// `RESOLVE_NO_SYMLINKS` and `RESOLVE_NO_MAGICLINKS`; a kernel without it,
 /// and every other Unix, walks each component with `O_NOFOLLOW`.
-pub(super) fn open_beneath(root: &Path, relative: &Path) -> std::io::Result<File> {
-    use rustix::fs::{Mode, OFlags};
-    let directory = rustix::fs::open(
-        root,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-        Mode::empty(),
-    )?;
+pub(super) fn open_beneath(
+    root: &Path,
+    identity: &WorktreeRootIdentity,
+    relative: &Path,
+) -> std::io::Result<File> {
+    let directory = bound_root(root, identity)?;
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
-        use rustix::fs::ResolveFlags;
+        use rustix::fs::{Mode, OFlags, ResolveFlags};
         match rustix::fs::openat2(
             &directory,
             relative,
-            file_flags(),
+            OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
             Mode::empty(),
             ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS,
         ) {
-            Ok(fd) => return regular(File::from(fd)),
+            Ok(handle) => return reopen_regular(handle),
             Err(rustix::io::Errno::NOSYS) => {}
             Err(error) => return Err(error.into()),
         }
     }
-    regular(walk_beneath(directory, relative)?)
+    walk_beneath(directory, relative)
 }
 
 /// The portable walk: every intermediate component is opened with
 /// `O_DIRECTORY | O_NOFOLLOW` relative to the previous descriptor and the
-/// last with `O_NOFOLLOW`, so no component may be a symlink and nothing is
-/// resolved by name from the root again.
-pub(super) fn walk_beneath(root: rustix::fd::OwnedFd, relative: &Path) -> std::io::Result<File> {
+/// last is inspected without following it, so no component may be a symlink
+/// and nothing is resolved by name from the root again.
+pub(super) fn walk_beneath(root: OwnedFd, relative: &Path) -> std::io::Result<File> {
     use rustix::fs::{Mode, OFlags};
     let components = relative
         .components()
@@ -113,20 +178,77 @@ pub(super) fn walk_beneath(root: rustix::fd::OwnedFd, relative: &Path) -> std::i
             Mode::empty(),
         )?;
     }
-    Ok(File::from(rustix::fs::openat(
-        &directory,
-        *last,
-        file_flags(),
-        Mode::empty(),
-    )?))
+    open_last(&directory, last)
 }
 
-fn regular(file: File) -> std::io::Result<File> {
-    if file.metadata()?.file_type().is_file() {
-        Ok(file)
-    } else {
-        Err(std::io::Error::other("not a regular file"))
+fn read_flags() -> rustix::fs::OFlags {
+    use rustix::fs::OFlags;
+    OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NOCTTY | OFlags::NONBLOCK
+}
+
+fn is_regular(stat: &rustix::fs::Stat) -> bool {
+    rustix::fs::FileType::from_raw_mode(stat.st_mode) == rustix::fs::FileType::RegularFile
+}
+
+fn same_object(left: &rustix::fs::Stat, right: &rustix::fs::Stat) -> bool {
+    left.st_dev == right.st_dev && left.st_ino == right.st_ino
+}
+
+/// Linux: a metadata-only `O_PATH` handle of the last component.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn open_last(directory: &OwnedFd, name: &std::ffi::OsStr) -> std::io::Result<File> {
+    use rustix::fs::{Mode, OFlags};
+    reopen_regular(rustix::fs::openat(
+        directory,
+        name,
+        OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?)
+}
+
+/// Reopen the object an `O_PATH` handle names for reading, only once its
+/// `fstat` shows a regular file. An inode's type never changes and the
+/// `/proc/self/fd` link names that exact inode, so nothing but this regular
+/// file can be opened for I/O; the identity is compared again after the open.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn reopen_regular(handle: OwnedFd) -> std::io::Result<File> {
+    use rustix::fd::AsRawFd as _;
+    use rustix::fs::Mode;
+    let inspected = rustix::fs::fstat(&handle)?;
+    if !is_regular(&inspected) {
+        return Err(std::io::Error::other(NOT_REGULAR));
     }
+    let path = format!("/proc/self/fd/{}", handle.as_fd().as_raw_fd());
+    let opened = rustix::fs::open(
+        path.as_str(),
+        read_flags().difference(rustix::fs::OFlags::NOFOLLOW),
+        Mode::empty(),
+    )?;
+    let reopened = rustix::fs::fstat(&opened)?;
+    if !is_regular(&reopened) || !same_object(&inspected, &reopened) {
+        return Err(std::io::Error::other(NOT_REGULAR));
+    }
+    Ok(File::from(opened))
+}
+
+/// Elsewhere (macOS Machines): `fstatat(AT_SYMLINK_NOFOLLOW)` on the pinned
+/// parent, then `openat(O_NOFOLLOW)` and a comparison of device and inode.
+/// Residual: a name swapped for a device node between the two calls is
+/// opened (and then refused); `O_NONBLOCK | O_NOCTTY` keep that open from
+/// blocking or acquiring a terminal. Linux has no such window.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn open_last(directory: &OwnedFd, name: &std::ffi::OsStr) -> std::io::Result<File> {
+    use rustix::fs::{AtFlags, Mode};
+    let inspected = rustix::fs::statat(directory, name, AtFlags::SYMLINK_NOFOLLOW)?;
+    if !is_regular(&inspected) {
+        return Err(std::io::Error::other(NOT_REGULAR));
+    }
+    let opened = rustix::fs::openat(directory, name, read_flags(), Mode::empty())?;
+    let reopened = rustix::fs::fstat(&opened)?;
+    if !is_regular(&reopened) || !same_object(&inspected, &reopened) {
+        return Err(std::io::Error::other(NOT_REGULAR));
+    }
+    Ok(File::from(opened))
 }
 
 /// One revision-bound page read from an open file. The revision is taken
@@ -251,16 +373,21 @@ mod tests {
         (worktree, outside)
     }
 
+    fn identity(root: &Path) -> WorktreeRootIdentity {
+        WorktreeRootIdentity::observe(root).unwrap()
+    }
+
+    fn page(root: &Path, relative: &str, cursor: Option<&str>) -> Result<FileDocument, String> {
+        LocalCodeProvider::new(root).worktree_file_page(relative, cursor, &identity(root))
+    }
+
     fn open_both(root: &Path, relative: &str) -> [std::io::Result<File>; 2] {
-        let walked = rustix::fs::open(
-            root,
-            rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::DIRECTORY,
-            rustix::fs::Mode::empty(),
-        )
-        .map_err(std::io::Error::from)
-        .and_then(|fd| walk_beneath(fd, Path::new(relative)))
-        .and_then(regular);
-        [open_beneath(root, Path::new(relative)), walked]
+        let walked =
+            bound_root(root, &identity(root)).and_then(|fd| walk_beneath(fd, Path::new(relative)));
+        [
+            open_beneath(root, &identity(root), Path::new(relative)),
+            walked,
+        ]
     }
 
     #[test]
@@ -271,13 +398,12 @@ mod tests {
             opened.unwrap().read_to_string(&mut text).unwrap();
             assert_eq!(text, "inside\n");
         }
-        let provider = LocalCodeProvider::new(worktree.path());
-        let page = provider
-            .worktree_file_page("site/proto.html", None)
-            .unwrap();
-        assert_eq!(page.text, "inside\n");
-        assert!(provider.worktree_file_page("../x.html", None).is_err());
-        assert!(provider.worktree_file_page("/etc/passwd", None).is_err());
+        assert_eq!(
+            page(worktree.path(), "site/proto.html", None).unwrap().text,
+            "inside\n"
+        );
+        assert!(page(worktree.path(), "../x.html", None).is_err());
+        assert!(page(worktree.path(), "/etc/passwd", None).is_err());
     }
 
     #[test]
@@ -295,8 +421,7 @@ mod tests {
             for opened in open_both(worktree.path(), path) {
                 assert!(opened.is_err(), "{path} must be refused");
             }
-            let provider = LocalCodeProvider::new(worktree.path());
-            let refused = provider.worktree_file_page(path, None).unwrap_err();
+            let refused = page(worktree.path(), path, None).unwrap_err();
             assert!(!refused.contains("secret"), "{refused}");
         }
     }
@@ -321,6 +446,88 @@ mod tests {
         }
     }
 
+    /// A FIFO (standing in for any device, FIFO or socket) under the path is
+    /// inspected through a metadata-only handle and never opened for I/O:
+    /// inotify reports no open of it, while an ordinary read open does.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn special_files_are_never_opened_for_io() {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        let (worktree, _outside) = fixture();
+        let fifo = worktree.path().join("pipe.html");
+        rustix::fs::mknodat(
+            rustix::fs::CWD,
+            &fifo,
+            rustix::fs::FileType::Fifo,
+            rustix::fs::Mode::from_raw_mode(0o600),
+            0,
+        )
+        .unwrap();
+        use rustix::fs::inotify;
+        let inotify =
+            inotify::init(inotify::CreateFlags::NONBLOCK | inotify::CreateFlags::CLOEXEC).unwrap();
+        inotify::add_watch(&inotify, &fifo, inotify::WatchFlags::OPEN).unwrap();
+        let opens = || {
+            let mut buffer = [0_u8; 1024];
+            rustix::io::read(&inotify, &mut buffer).unwrap_or(0)
+        };
+        for opened in open_both(worktree.path(), "pipe.html") {
+            assert!(opened.is_err());
+        }
+        assert!(page(worktree.path(), "pipe.html", None).is_err());
+        assert_eq!(opens(), 0, "the FIFO was opened for I/O");
+        // The observer works: a read open of the FIFO is reported.
+        drop(
+            std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&fifo)
+                .unwrap(),
+        );
+        assert!(opens() > 0);
+    }
+
+    /// A root replaced after it was observed, even by a directory holding
+    /// the same relative path (another trusted checkout, say), is refused
+    /// before any child is resolved; so is a root that became a symlink.
+    #[test]
+    fn a_replaced_root_is_refused_before_any_child_is_resolved() {
+        let parent = tempfile::tempdir().unwrap();
+        let root = parent.path().join("worktree");
+        let other = parent.path().join("other-checkout");
+        for directory in [&root, &other] {
+            std::fs::create_dir_all(directory.join("site")).unwrap();
+            std::fs::write(directory.join("site/proto.html"), "x\n").unwrap();
+        }
+        let observed = identity(&root);
+        let provider = LocalCodeProvider::new(&root);
+        assert!(
+            provider
+                .worktree_file_page("site/proto.html", None, &observed)
+                .is_ok()
+        );
+        std::fs::rename(&root, parent.path().join("old")).unwrap();
+        symlink(&other, &root).unwrap();
+        let refused = provider
+            .worktree_file_page("site/proto.html", None, &observed)
+            .unwrap_err();
+        assert!(refused.contains("link"), "{refused}");
+        std::fs::remove_file(&root).unwrap();
+        std::fs::rename(&other, &root).unwrap();
+        assert_eq!(
+            provider
+                .worktree_file_page("site/proto.html", None, &observed)
+                .unwrap_err(),
+            ROOT_CHANGED
+        );
+        // The same object under its new name is still the observed root.
+        assert!(
+            LocalCodeProvider::new(parent.path().join("old"))
+                .worktree_file_page("site/proto.html", None, &observed)
+                .is_ok()
+        );
+    }
+
     /// A parent directory swapped for a symlink between two pages cannot
     /// redirect the second page outside the worktree.
     #[test]
@@ -330,17 +537,11 @@ mod tests {
         std::fs::write(worktree.path().join("site/proto.html"), &body).unwrap();
         std::fs::write(outside.path().join("proto.html"), &body).unwrap();
         let provider = LocalCodeProvider::new(worktree.path());
-        let first = provider
-            .worktree_file_page("site/proto.html", None)
-            .unwrap();
+        let first = page(worktree.path(), "site/proto.html", None).unwrap();
         let cursor = first.next_cursor.expect("a second page");
         std::fs::rename(worktree.path().join("site"), worktree.path().join("old")).unwrap();
         symlink(outside.path(), worktree.path().join("site")).unwrap();
-        assert!(
-            provider
-                .worktree_file_page("site/proto.html", Some(&cursor))
-                .is_err()
-        );
+        assert!(page(worktree.path(), "site/proto.html", Some(&cursor)).is_err());
         // The general reader resolves the swapped parent, then refuses it
         // only because the target is outside the worktree.
         assert!(

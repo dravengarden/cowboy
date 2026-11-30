@@ -70,8 +70,22 @@ fn closed_requests_preserve_every_existing_wire_operation() {
             CodeOperation::WorktreeFile {
                 path: "site/proto.html".into(),
                 cursor: Some("digest:12".into()),
+                root_identity: None,
             },
             json!({ "type": "worktree_file", "path": "site/proto.html", "cursor": "digest:12" }),
+        ),
+        (
+            CodeOperation::WorktreeFile {
+                path: "site/proto.html".into(),
+                cursor: None,
+                root_identity: Some(crate::code_review::WorktreeRootIdentity {
+                    device: 7,
+                    inode: 9,
+                    created: None,
+                }),
+            },
+            json!({ "type": "worktree_file", "path": "site/proto.html", "cursor": null,
+                "root_identity": { "device": 7, "inode": 9 } }),
         ),
         (
             CodeOperation::FileRaw {

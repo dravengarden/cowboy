@@ -68,6 +68,22 @@ impl SessionReadScope {
             .map_or(0, ConnectionToken::conn_epoch)
     }
 
+    /// The root directory object a Controller-local read must start from:
+    /// what this route observed behind its cwd. `None` for a remote route or
+    /// an unobservable root.
+    pub fn local_root_identity(&self) -> Option<crate::code_review::WorktreeRootIdentity> {
+        match self.local {
+            LocalRoot::Observed(identity) => Some(identity.worktree_identity()),
+            LocalRoot::Remote | LocalRoot::Unobservable => None,
+        }
+    }
+
+    /// Whether the owning Machine observed this route's root, so its reads
+    /// go through the Machine's session-root fence.
+    pub fn has_remote_root_observation(&self) -> bool {
+        self.remote_root.is_some()
+    }
+
     pub fn string_bytes(&self) -> usize {
         self.session.string_bytes()
             + self.remote_root.as_ref().map_or(0, String::len)
