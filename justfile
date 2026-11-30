@@ -214,7 +214,8 @@ workspace-extensions-browser-conformance BROWSER:
     unshare --user --map-current-user --keep-caps --net bash -euc 'ip link set lo up; exec bun tools/idb-browser-conformance.ts "$1" workspace-extensions' conformance "{{BROWSER}}"
 
 idb-conformance-check:
-    bun x --no-install biome format tools/idb-browser-conformance.ts tools/idb-browser-bundle.mjs tools/cdp-fixture.ts tools/cdp-browser-conformance.ts tools/cdp-keyboard-acceptance.ts tools/ios-simulator-conformance.ts tools/dom-apps-conformance.ts tools/html-apps-conformance.ts tools/mcp-apps-conformance.ts
+    bun x --no-install biome format tools/idb-browser-conformance.ts tools/idb-browser-bundle.mjs tools/cdp-fixture.ts tools/cdp-browser-conformance.ts tools/cdp-keyboard-acceptance.ts tools/ios-simulator-conformance.ts tools/dom-apps-conformance.ts tools/html-apps-conformance.ts tools/lib/html-apps-verdict.ts tools/html-apps-verdict_test.ts tools/mcp-apps-conformance.ts
+    bun test ./tools/html-apps-verdict_test.ts
     if [ "${COWBOY_CHECK_DEDUPE:-0}" != "1" ]; then bun run typecheck; fi
 
 # Retain an actual product-store bundle before and after a latency change.

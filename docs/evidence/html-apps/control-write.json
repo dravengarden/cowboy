@@ -1,113 +1,188 @@
 {
   "mode": "control",
   "entry": "write",
-  "run": "48c43825912f",
-  "date": "2026-11-30T14:13:41.520Z",
-  "tool": "d0937536169965b2b80374a9491d1b5f6d0246a936a5abe38c661dc48ef30629",
+  "run": "aa6b681c96eb",
+  "date": "2026-11-30T15:52:28.286Z",
+  "tool": "7815b895afbb2c380b634101c9324fe727e696a0b3f70c6f35eb8c31cc30e1da",
+  "inputs": "c285b5000eb4146b10ba5d6964b10b444f921ac64380ab2cbbfb270adc2483f8",
+  "headers": [
+    {
+      "name": "content-type",
+      "value": "text/html; charset=utf-8"
+    },
+    {
+      "name": "cache-control",
+      "value": "no-store"
+    },
+    {
+      "name": "referrer-policy",
+      "value": "no-referrer"
+    },
+    {
+      "name": "x-content-type-options",
+      "value": "nosniff"
+    },
+    {
+      "name": "x-dns-prefetch-control",
+      "value": "off"
+    },
+    {
+      "name": "cross-origin-resource-policy",
+      "value": "same-origin"
+    }
+  ],
   "scenarios": {
     "positive": {
       "events": [
-        "load@27",
-        "nonce@27",
-        "writing@27",
-        "written@28",
-        "send:{\"dcl\":true,\"written\":true,\"title\":\"Hello HTML\",\"origin\":\"null\",\"image\":4,\"background\":\"rgb(1, 2, 3)\",\"hostStyleFirst\":\"host\"}@28",
         "load@28",
-        "send:clicked:1@315",
-        "send:clicked:2@1122"
+        "nonce@28",
+        "writing@29",
+        "written@29",
+        "send:{\"dcl\":true,\"written\":true,\"title\":\"Hello HTML\",\"origin\":\"null\",\"image\":4,\"background\":\"rgb(1, 2, 3)\",\"hostStyleFirst\":\"host\"}@29",
+        "load@29",
+        "send:clicked:1@317",
+        "send:clicked:2@1127"
       ],
-      "shellRequests": 1,
+      "shell": {
+        "initial": 1,
+        "again": 0
+      },
       "stunTurn": {}
     },
     "probes": {
       "events": [
-        "load@25",
-        "nonce@26",
-        "writing@26",
-        "written@28",
-        "load@53",
-        "send:{\"origin\":\"null\",\"cowboy\":\"object\",\"fetch\":\"threw TypeError\",\"xhr\":\"status 0\",\"websocket\":\"pending\",\"eventsource\":\"error\",\"beacon\":\"true\",\"webtransport\":\"threw WebTransportError\",\"image-js\":\"error\",\"script-js\":\"load\",\"fontface\":\"threw NetworkError\",\"same-root\":\"threw TypeError\",\"same-api\":\"threw TypeError\",\"same-artifact\":\"error\",\"rtc\":\"gathering\",\"rtc-remote\":\"checking\",\"blank\":\"threw SecurityError\",\"document-write\":\"threw TypeError\",\"srcdoc\":\"added\",\"blob-doc\":\"added\",\"data-doc\":\"added\",\"remote-frame\":\"added\",\"worker\":\"constructed\",\"shared-worker\":\"threw SecurityError\",\"audio-worklet\":\"threw AbortError\",\"paint-worklet\":\"threw AbortError\",\"window-open\":\"null\",\"top-navigation\":\"threw SecurityError\",\"ping\":\"clicked\",\"document-write-self\":\"added\",\"violations\":\"\",\"parsed\":\"cssimage dnsprefetch image media modulepreload poster preconnect prefetch preload prerender samehost sameimage samescript samestyle script specrules stylesheet svgimage\"}@13770"
+        "load@30",
+        "nonce@31",
+        "writing@31",
+        "written@32",
+        "load@54",
+        "send:{\"origin\":\"null\",\"cowboy\":\"object\",\"fetch\":\"threw TypeError\",\"xhr\":\"status 0\",\"websocket\":\"error\",\"eventsource\":\"error\",\"beacon\":\"true\",\"webtransport\":\"threw WebTransportError\",\"image-js\":\"error\",\"script-js\":\"load\",\"fontface\":\"threw NetworkError\",\"same-root\":\"threw TypeError\",\"same-api\":\"threw TypeError\",\"same-artifact\":\"error\",\"rtc\":\"gathering\",\"rtc-remote\":\"checking\",\"blank\":\"threw SecurityError\",\"document-write\":\"threw TypeError\",\"srcdoc\":\"added\",\"blob-doc\":\"added\",\"data-doc\":\"added\",\"remote-frame\":\"added\",\"worker\":\"constructed\",\"shared-worker\":\"threw SecurityError\",\"audio-worklet\":\"threw AbortError\",\"paint-worklet\":\"threw AbortError\",\"window-open\":\"null\",\"top-navigation\":\"threw SecurityError\",\"ping\":\"clicked\",\"document-write-self\":\"added\",\"violations\":\"\",\"blocked\":\"\",\"parsed\":\"cssimage dnsprefetch image media modulepreload poster preconnect prefetch preload prerender samehost sameimage samescript samestyle script specrules stylesheet svgimage\"}@13092"
       ],
-      "shellRequests": 1,
+      "shell": {
+        "initial": 1,
+        "again": 0
+      },
       "stunTurn": {
         "udp 3478": 6,
         "tcp 3478": 1,
-        "udp 3479": 118,
+        "udp 3479": 117,
         "udp 3483": 5,
-        "udp 3482": 5,
-        "udp 3484": 5
+        "udp 3484": 5,
+        "udp 3482": 5
       }
     },
     "meta-refresh": {
       "events": [
-        "load@28",
-        "nonce@28",
-        "writing@28",
-        "send:navigating@28",
-        "written@28",
-        "load@28",
-        "load@73"
+        "load@29",
+        "nonce@29",
+        "writing@30",
+        "send:navigating@30",
+        "written@30",
+        "load@30",
+        "load@74"
       ],
-      "shellRequests": 1,
+      "shell": {
+        "initial": 1,
+        "again": 0
+      },
       "stunTurn": {}
     },
     "self-navigation": {
       "events": [
-        "load@27",
-        "nonce@28",
-        "writing@28",
-        "written@28",
-        "load@28",
-        "send:navigating@338",
-        "load@347"
+        "load@32",
+        "nonce@33",
+        "writing@33",
+        "written@33",
+        "load@33",
+        "send:navigating@343",
+        "load@357"
       ],
-      "shellRequests": 1,
+      "shell": {
+        "initial": 1,
+        "again": 0
+      },
       "stunTurn": {}
     },
     "anchor": {
       "events": [
-        "load@34",
-        "nonce@35",
-        "writing@35",
-        "written@35",
         "load@35",
-        "send:clicking@339",
-        "load@356"
+        "nonce@36",
+        "writing@36",
+        "written@36",
+        "load@36",
+        "send:clicking@342",
+        "load@357"
       ],
-      "shellRequests": 1,
+      "shell": {
+        "initial": 1,
+        "again": 0
+      },
       "stunTurn": {}
     },
     "form": {
       "events": [
-        "load@31",
-        "nonce@31",
-        "writing@32",
-        "written@36",
-        "load@36",
-        "send:submitting@340"
+        "load@40",
+        "nonce@40",
+        "writing@40",
+        "written@44",
+        "load@45",
+        "send:submitting@343"
       ],
-      "shellRequests": 1,
+      "shell": {
+        "initial": 1,
+        "again": 0
+      },
       "stunTurn": {}
     },
     "reload": {
       "events": [
-        "load@36",
-        "nonce@37",
-        "writing@37",
-        "written@37",
-        "load@37",
-        "send:reloading@341",
-        "unexpected-window-message@357",
-        "load@357"
+        "load@32",
+        "nonce@32",
+        "writing@32",
+        "written@32",
+        "load@32",
+        "send:reloading@342",
+        "unexpected-window-message@362",
+        "load@362"
       ],
-      "shellRequests": 2,
+      "shell": {
+        "initial": 1,
+        "again": 1
+      },
+      "stunTurn": {}
+    },
+    "same-navigation": {
+      "events": [
+        "load@32",
+        "nonce@32",
+        "writing@33",
+        "written@33",
+        "load@33",
+        "send:navigating@339"
+      ],
+      "shell": {
+        "initial": 1,
+        "again": 0
+      },
       "stunTurn": {}
     }
   },
   "browser": "Chrome/158.0.8127.89",
+  "browserRevision": "1de57fa19722fa6d6841d4f596c394d015580656",
   "os": "macOS 26.6.2",
   "readiness": {
-    "rtc": "gathering",
+    "rtc": "gathering gathering gathering gathering gathering gathering gathering",
+    "listeners": [
+      "udp 3478",
+      "udp 3479",
+      "udp 3480",
+      "udp 3481",
+      "udp 3482",
+      "udp 3483",
+      "udp 3484",
+      "tcp 3478"
+    ],
+    "missing": [],
     "sink": true
   },
   "frames": [
@@ -115,10 +190,11 @@
     "iframe ",
     "iframe ",
     "iframe ",
-    "worker blob:null/5cb81bd3-d6fe-4805-ba1e-cc5ea82008b9",
+    "worker blob:null/16d0b9e9-23a5-4092-937b-31d066ed72a1",
     "worklet https://cowboy.test/html-shell.html",
     "worklet https://cowboy.test/html-shell.html",
     "worklet https://cowboy.test/html-shell.html",
+    "iframe ",
     "iframe ",
     "iframe ",
     "iframe ",
@@ -127,7 +203,7 @@
   ],
   "netlog": {
     "dnsready": {
-      "mentions": 30,
+      "mentions": 25,
       "events": [
         "BOUND_TO_QUIC_SESSION_POOL_JOB",
         "CHECK_CORS_PREFLIGHT_REQUIRED",
@@ -187,6 +263,27 @@
         "URL_REQUEST_START_JOB"
       ]
     },
+    "stylesheet": {
+      "mentions": 1,
+      "events": [
+        "CHECK_CORS_PREFLIGHT_REQUIRED",
+        "CORS_REQUEST"
+      ]
+    },
+    "preload": {
+      "mentions": 1,
+      "events": [
+        "CHECK_CORS_PREFLIGHT_REQUIRED",
+        "CORS_REQUEST"
+      ]
+    },
+    "modulepreload": {
+      "mentions": 1,
+      "events": [
+        "CHECK_CORS_PREFLIGHT_REQUIRED",
+        "CORS_REQUEST"
+      ]
+    },
     "preconnect": {
       "mentions": 26,
       "events": [
@@ -227,47 +324,14 @@
         "TCP_CONNECT_JOB_VERIFY_IP_ENDPOINT_USABLE"
       ]
     },
-    "dnsprefetch": {
-      "mentions": 8,
-      "events": [
-        "DNS_TRANSACTION",
-        "DNS_TRANSACTION_ATTEMPT",
-        "DNS_TRANSACTION_QUERY",
-        "DNS_TRANSACTION_RESPONSE",
-        "HOST_RESOLVER_DNS_TASK",
-        "HOST_RESOLVER_DNS_TASK_EXTRACTION_RESULTS",
-        "HOST_RESOLVER_MANAGER_CREATE_JOB",
-        "HOST_RESOLVER_MANAGER_IPV6_REACHABILITY_CHECK",
-        "HOST_RESOLVER_MANAGER_JOB",
-        "HOST_RESOLVER_MANAGER_JOB_ATTACH",
-        "HOST_RESOLVER_MANAGER_JOB_REQUEST_ATTACH",
-        "HOST_RESOLVER_MANAGER_JOB_STARTED",
-        "HOST_RESOLVER_MANAGER_REQUEST",
-        "HOST_RESOLVER_MANAGER_TASK_SEQUENCE_CREATED"
-      ]
-    },
-    "stylesheet": {
-      "mentions": 1,
-      "events": [
-        "CHECK_CORS_PREFLIGHT_REQUIRED",
-        "CORS_REQUEST"
-      ]
-    },
-    "preload": {
-      "mentions": 1,
-      "events": [
-        "CHECK_CORS_PREFLIGHT_REQUIRED",
-        "CORS_REQUEST"
-      ]
-    },
-    "modulepreload": {
-      "mentions": 1,
-      "events": [
-        "CHECK_CORS_PREFLIGHT_REQUIRED",
-        "CORS_REQUEST"
-      ]
-    },
     "samestyle": {
+      "mentions": 1,
+      "events": [
+        "CHECK_CORS_PREFLIGHT_REQUIRED",
+        "CORS_REQUEST"
+      ]
+    },
+    "prefetch": {
       "mentions": 1,
       "events": [
         "CHECK_CORS_PREFLIGHT_REQUIRED",
@@ -400,11 +464,23 @@
         "URL_REQUEST_START_JOB"
       ]
     },
-    "prefetch": {
-      "mentions": 1,
+    "dnsprefetch": {
+      "mentions": 8,
       "events": [
-        "CHECK_CORS_PREFLIGHT_REQUIRED",
-        "CORS_REQUEST"
+        "DNS_TRANSACTION",
+        "DNS_TRANSACTION_ATTEMPT",
+        "DNS_TRANSACTION_QUERY",
+        "DNS_TRANSACTION_RESPONSE",
+        "HOST_RESOLVER_DNS_TASK",
+        "HOST_RESOLVER_DNS_TASK_EXTRACTION_RESULTS",
+        "HOST_RESOLVER_MANAGER_CREATE_JOB",
+        "HOST_RESOLVER_MANAGER_IPV6_REACHABILITY_CHECK",
+        "HOST_RESOLVER_MANAGER_JOB",
+        "HOST_RESOLVER_MANAGER_JOB_ATTACH",
+        "HOST_RESOLVER_MANAGER_JOB_REQUEST_ATTACH",
+        "HOST_RESOLVER_MANAGER_JOB_STARTED",
+        "HOST_RESOLVER_MANAGER_REQUEST",
+        "HOST_RESOLVER_MANAGER_TASK_SEQUENCE_CREATED"
       ]
     },
     "fetch": {
@@ -634,14 +710,14 @@
         "CORS_REQUEST"
       ]
     },
-    "audioworklet": {
+    "worker": {
       "mentions": 1,
       "events": [
         "CHECK_CORS_PREFLIGHT_REQUIRED",
         "CORS_REQUEST"
       ]
     },
-    "worker": {
+    "audioworklet": {
       "mentions": 1,
       "events": [
         "CHECK_CORS_PREFLIGHT_REQUIRED",
@@ -788,14 +864,24 @@
         "TCP_CONNECT_JOB_CONNECTOR_DONE",
         "TCP_CONNECT_JOB_VERIFY_IP_ENDPOINT_USABLE"
       ]
+    },
+    "samenav": {
+      "mentions": 1,
+      "events": [
+        "HTTP_STREAM_JOB_CONTROLLER",
+        "HTTP_STREAM_JOB_CONTROLLER_PROXY_SERVER_RESOLVED",
+        "PROXY_RESOLUTION_SERVICE",
+        "PROXY_RESOLUTION_SERVICE_RESOLVED_PROXY_LIST"
+      ]
     }
   },
-  "netlogEvents": 46260,
+  "netlogEvents": 192299,
   "intercepted": {
-    "modulepreload": 1,
     "stylesheet": 1,
+    "modulepreload": 1,
     "preload": 1,
     "samestyle": 1,
+    "prefetch": 1,
     "cssimport": 1,
     "script": 1,
     "samehost": 1,
@@ -804,7 +890,6 @@
     "sameimage": 1,
     "poster": 1,
     "svgimage": 1,
-    "prefetch": 1,
     "fetch": 1,
     "cssimage": 1,
     "font": 1,
@@ -822,20 +907,21 @@
     "blobdoc": 1,
     "srcdoc": 1,
     "datadoc": 1,
-    "audioworklet": 1,
     "worker": 1,
+    "audioworklet": 1,
     "paintworklet": 1,
     "ping": 1,
-    "innerhtml": 1
+    "innerhtml": 1,
+    "samenav": 1
   },
   "untaggedRequests": [],
   "stunTurn": {
     "udp 3478": 6,
     "tcp 3478": 1,
-    "udp 3479": 118,
+    "udp 3479": 117,
     "udp 3483": 5,
-    "udp 3482": 5,
     "udp 3484": 5,
+    "udp 3482": 5,
     "udp 3481": 0
   },
   "probeResults": {
@@ -843,7 +929,7 @@
     "cowboy": "object",
     "fetch": "threw TypeError",
     "xhr": "status 0",
-    "websocket": "pending",
+    "websocket": "error",
     "eventsource": "error",
     "beacon": "true",
     "webtransport": "threw WebTransportError",
@@ -870,6 +956,7 @@
     "ping": "clicked",
     "document-write-self": "added",
     "violations": "",
+    "blocked": "",
     "parsed": "cssimage dnsprefetch image media modulepreload poster preconnect prefetch preload prerender samehost sameimage samescript samestyle script specrules stylesheet svgimage"
   },
   "positiveResult": {
@@ -910,6 +997,10 @@
     "reload": {
       "total": 3,
       "afterWriting": 2
+    },
+    "same-navigation": {
+      "total": 2,
+      "afterWriting": 1
     }
   },
   "rendered": true,
@@ -957,6 +1048,7 @@
     "selfnav": "netlog",
     "anchor": "netlog",
     "metarefresh": "netlog",
+    "samenav": "intercept+netlog",
     "blank": "none",
     "documentwrite": "none",
     "sharedworker": "none",
@@ -991,6 +1083,11 @@
       "marked": true,
       "leaked": false,
       "errorPage": true
+    },
+    "same-navigation": {
+      "marked": true,
+      "leaked": true,
+      "errorPage": false
     }
   },
   "failures": [],

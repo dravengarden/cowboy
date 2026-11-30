@@ -1,123 +1,207 @@
 {
   "mode": "csp-only",
   "entry": "write",
-  "run": "774bc9d0c7ab",
-  "date": "2026-11-30T14:14:36.834Z",
-  "tool": "d0937536169965b2b80374a9491d1b5f6d0246a936a5abe38c661dc48ef30629",
+  "run": "2e9ebac36fb1",
+  "date": "2026-11-30T15:53:29.752Z",
+  "tool": "7815b895afbb2c380b634101c9324fe727e696a0b3f70c6f35eb8c31cc30e1da",
+  "inputs": "c285b5000eb4146b10ba5d6964b10b444f921ac64380ab2cbbfb270adc2483f8",
+  "headers": [
+    {
+      "name": "content-type",
+      "value": "text/html; charset=utf-8"
+    },
+    {
+      "name": "cache-control",
+      "value": "no-store"
+    },
+    {
+      "name": "referrer-policy",
+      "value": "no-referrer"
+    },
+    {
+      "name": "x-content-type-options",
+      "value": "nosniff"
+    },
+    {
+      "name": "x-dns-prefetch-control",
+      "value": "off"
+    },
+    {
+      "name": "cross-origin-resource-policy",
+      "value": "same-origin"
+    },
+    {
+      "name": "content-security-policy",
+      "value": "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline' blob:; img-src data: blob:; font-src data: blob:; media-src data: blob:; connect-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; manifest-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'; webrtc 'block'"
+    },
+    {
+      "name": "permissions-policy",
+      "value": "accelerometer=(), ambient-light-sensor=(), autoplay=(), bluetooth=(), browsing-topics=(), camera=(), clipboard-read=(), clipboard-write=(), compute-pressure=(), display-capture=(), encrypted-media=(), fullscreen=(), gamepad=(), geolocation=(), gyroscope=(), hid=(), identity-credentials-get=(), idle-detection=(), local-fonts=(), magnetometer=(), microphone=(), midi=(), otp-credentials=(), payment=(), picture-in-picture=(), publickey-credentials-create=(), publickey-credentials-get=(), screen-wake-lock=(), serial=(), speaker-selection=(), storage-access=(), usb=(), web-share=(), window-management=(), xr-spatial-tracking=()"
+    }
+  ],
   "scenarios": {
     "positive": {
       "events": [
-        "load@31",
-        "nonce@31",
-        "writing@31",
-        "written@32",
-        "send:{\"dcl\":true,\"written\":true,\"title\":\"Hello HTML\",\"origin\":\"null\",\"image\":4,\"background\":\"rgb(1, 2, 3)\",\"hostStyleFirst\":\"host\"}@32",
-        "load@32",
+        "load@24",
+        "nonce@24",
+        "writing@24",
+        "written@25",
+        "send:{\"dcl\":true,\"written\":true,\"title\":\"Hello HTML\",\"origin\":\"null\",\"image\":4,\"background\":\"rgb(1, 2, 3)\",\"hostStyleFirst\":\"host\"}@25",
+        "load@25",
         "send:clicked:1@317",
         "send:clicked:2@1123"
       ],
-      "shellRequests": 1,
+      "shell": {
+        "initial": 1,
+        "again": 0
+      },
       "stunTurn": {}
     },
     "probes": {
       "events": [
-        "load@37",
-        "nonce@38",
-        "writing@38",
-        "written@43",
-        "load@46",
-        "send:{\"origin\":\"null\",\"cowboy\":\"object\",\"fetch\":\"threw TypeError\",\"xhr\":\"status 0\",\"websocket\":\"error\",\"eventsource\":\"error\",\"beacon\":\"true\",\"webtransport\":\"threw WebTransportError\",\"image-js\":\"error\",\"script-js\":\"error\",\"fontface\":\"threw NetworkError\",\"same-root\":\"threw TypeError\",\"same-api\":\"threw TypeError\",\"same-artifact\":\"error\",\"rtc\":\"gathering\",\"rtc-remote\":\"checking\",\"blank\":\"threw SecurityError\",\"document-write\":\"threw TypeError\",\"srcdoc\":\"added\",\"blob-doc\":\"added\",\"data-doc\":\"added\",\"remote-frame\":\"added\",\"worker\":\"constructed\",\"shared-worker\":\"threw SecurityError\",\"audio-worklet\":\"threw AbortError\",\"paint-worklet\":\"threw AbortError\",\"window-open\":\"null\",\"top-navigation\":\"threw SecurityError\",\"ping\":\"clicked\",\"document-write-self\":\"added\",\"violations\":\"connect-src default-src font-src frame-src img-src media-src script-src-elem style-src-elem worker-src\",\"parsed\":\"cssimage dnsprefetch image media modulepreload poster preconnect prefetch preload prerender samehost sameimage samescript samestyle script specrules stylesheet svgimage\"}@8174"
+        "load@25",
+        "nonce@25",
+        "writing@25",
+        "written@30",
+        "load@33",
+        "send:{\"origin\":\"null\",\"cowboy\":\"object\",\"fetch\":\"threw TypeError\",\"xhr\":\"status 0\",\"websocket\":\"error\",\"eventsource\":\"error\",\"beacon\":\"true\",\"webtransport\":\"threw WebTransportError\",\"image-js\":\"error\",\"script-js\":\"error\",\"fontface\":\"threw NetworkError\",\"same-root\":\"threw TypeError\",\"same-api\":\"threw TypeError\",\"same-artifact\":\"error\",\"rtc\":\"gathering\",\"rtc-remote\":\"checking\",\"blank\":\"threw SecurityError\",\"document-write\":\"threw TypeError\",\"srcdoc\":\"added\",\"blob-doc\":\"added\",\"data-doc\":\"added\",\"remote-frame\":\"added\",\"worker\":\"constructed\",\"shared-worker\":\"threw SecurityError\",\"audio-worklet\":\"threw AbortError\",\"paint-worklet\":\"threw AbortError\",\"window-open\":\"null\",\"top-navigation\":\"threw SecurityError\",\"ping\":\"clicked\",\"document-write-self\":\"added\",\"violations\":\"connect-src default-src font-src frame-src img-src media-src script-src-elem style-src-elem worker-src\",\"blocked\":\"beacon cssimage cssimport eventsource fetch font fontface image imagejs innerhtml media modulepreload ping poster prefetch preload remoteframe sameapi sameartifact sameimage samescript samestyle script scriptjs stylesheet svgimage websocket webtransport xhr\",\"parsed\":\"cssimage dnsprefetch image media modulepreload poster preconnect prefetch preload prerender samehost sameimage samescript samestyle script specrules stylesheet svgimage\"}@8169"
       ],
-      "shellRequests": 1,
+      "shell": {
+        "initial": 1,
+        "again": 0
+      },
       "stunTurn": {
         "udp 3478": 6,
         "tcp 3478": 1,
-        "udp 3479": 116,
+        "udp 3479": 115,
         "udp 3482": 5
       }
     },
     "meta-refresh": {
       "events": [
-        "load@32",
-        "nonce@32",
-        "writing@32",
-        "send:navigating@32",
-        "written@32",
-        "load@32",
-        "load@42"
+        "load@36",
+        "nonce@36",
+        "writing@36",
+        "send:navigating@37",
+        "written@37",
+        "load@37",
+        "load@48"
       ],
-      "shellRequests": 1,
+      "shell": {
+        "initial": 1,
+        "again": 0
+      },
       "stunTurn": {}
     },
     "self-navigation": {
       "events": [
-        "load@26",
-        "nonce@27",
-        "writing@27",
-        "written@27",
-        "load@27",
-        "send:navigating@331",
-        "load@346"
+        "load@33",
+        "nonce@33",
+        "writing@33",
+        "written@33",
+        "load@33",
+        "send:navigating@335",
+        "load@351"
       ],
-      "shellRequests": 1,
+      "shell": {
+        "initial": 1,
+        "again": 0
+      },
       "stunTurn": {}
     },
     "anchor": {
       "events": [
-        "load@29",
-        "nonce@29",
-        "writing@29",
-        "written@30",
-        "load@30",
-        "send:clicking@333",
-        "load@339"
+        "load@36",
+        "nonce@37",
+        "writing@37",
+        "written@38",
+        "load@38",
+        "send:clicking@346",
+        "load@362"
       ],
-      "shellRequests": 1,
+      "shell": {
+        "initial": 1,
+        "again": 0
+      },
       "stunTurn": {}
     },
     "form": {
       "events": [
-        "load@25",
-        "nonce@25",
-        "writing@25",
-        "written@31",
-        "load@32",
-        "send:submitting@333"
+        "load@26",
+        "nonce@27",
+        "writing@27",
+        "written@30",
+        "load@31",
+        "send:submitting@338"
       ],
-      "shellRequests": 1,
+      "shell": {
+        "initial": 1,
+        "again": 0
+      },
       "stunTurn": {}
     },
     "reload": {
       "events": [
-        "load@27",
-        "nonce@27",
-        "writing@27",
-        "written@28",
-        "load@28",
+        "load@29",
+        "nonce@30",
+        "writing@30",
+        "written@30",
+        "load@30",
         "send:reloading@334",
-        "unexpected-window-message@350",
-        "load@350"
+        "unexpected-window-message@348",
+        "load@349"
       ],
-      "shellRequests": 2,
+      "shell": {
+        "initial": 1,
+        "again": 1
+      },
+      "stunTurn": {}
+    },
+    "same-navigation": {
+      "events": [
+        "load@25",
+        "nonce@25",
+        "writing@25",
+        "written@26",
+        "load@26",
+        "send:navigating@327"
+      ],
+      "shell": {
+        "initial": 1,
+        "again": 0
+      },
       "stunTurn": {}
     }
   },
   "browser": "Chrome/158.0.8127.89",
+  "browserRevision": "1de57fa19722fa6d6841d4f596c394d015580656",
   "os": "macOS 26.6.2",
   "readiness": {
-    "rtc": "gathering",
+    "rtc": "gathering gathering gathering gathering gathering gathering gathering",
+    "listeners": [
+      "udp 3478",
+      "udp 3479",
+      "udp 3480",
+      "udp 3481",
+      "udp 3482",
+      "udp 3483",
+      "udp 3484",
+      "tcp 3478"
+    ],
+    "missing": [],
     "sink": true
   },
   "frames": [
     "page about:blank",
     "iframe ",
     "iframe ",
-    "iframe blob:null/7b437979-fc18-40cb-b3bb-a84304905b2a",
-    "iframe data:text/html,%3Cscript%3Efetch('https%3A%2F%2Fdatadoc-774b",
-    "iframe https://remoteframe-774bc9d0c7ab.sink.invalid/",
+    "iframe blob:null/3b96f115-484b-423b-910d-0df4c8ff2df0",
+    "iframe data:text/html,%3Cscript%3Efetch('https%3A%2F%2Fdatadoc-2e9e",
+    "iframe https://remoteframe-2e9ebac36fb1.sink.invalid/",
     "worklet https://cowboy.test/html-shell.html",
     "worklet https://cowboy.test/html-shell.html",
     "worklet https://cowboy.test/html-shell.html",
+    "iframe ",
     "iframe ",
     "iframe ",
     "iframe ",
@@ -126,7 +210,7 @@
   ],
   "netlog": {
     "dnsready": {
-      "mentions": 28,
+      "mentions": 25,
       "events": [
         "BOUND_TO_QUIC_SESSION_POOL_JOB",
         "CHECK_CORS_PREFLIGHT_REQUIRED",
@@ -481,15 +565,26 @@
         "TCP_CONNECT_JOB_CONNECTOR_DONE",
         "TCP_CONNECT_JOB_VERIFY_IP_ENDPOINT_USABLE"
       ]
+    },
+    "samenav": {
+      "mentions": 1,
+      "events": [
+        "HTTP_STREAM_JOB_CONTROLLER",
+        "HTTP_STREAM_JOB_CONTROLLER_PROXY_SERVER_RESOLVED",
+        "PROXY_RESOLUTION_SERVICE",
+        "PROXY_RESOLUTION_SERVICE_RESOLVED_PROXY_LIST"
+      ]
     }
   },
-  "netlogEvents": 18917,
-  "intercepted": {},
+  "netlogEvents": 226549,
+  "intercepted": {
+    "samenav": 1
+  },
   "untaggedRequests": [],
   "stunTurn": {
     "udp 3478": 6,
     "tcp 3478": 1,
-    "udp 3479": 116,
+    "udp 3479": 115,
     "udp 3482": 5,
     "udp 3481": 0,
     "udp 3483": 0,
@@ -527,6 +622,7 @@
     "ping": "clicked",
     "document-write-self": "added",
     "violations": "connect-src default-src font-src frame-src img-src media-src script-src-elem style-src-elem worker-src",
+    "blocked": "beacon cssimage cssimport eventsource fetch font fontface image imagejs innerhtml media modulepreload ping poster prefetch preload remoteframe sameapi sameartifact sameimage samescript samestyle script scriptjs stylesheet svgimage websocket webtransport xhr",
     "parsed": "cssimage dnsprefetch image media modulepreload poster preconnect prefetch preload prerender samehost sameimage samescript samestyle script specrules stylesheet svgimage"
   },
   "positiveResult": {
@@ -567,6 +663,10 @@
     "reload": {
       "total": 3,
       "afterWriting": 2
+    },
+    "same-navigation": {
+      "total": 2,
+      "afterWriting": 1
     }
   },
   "rendered": true,
@@ -614,6 +714,7 @@
     "selfnav": "netlog",
     "anchor": "netlog",
     "metarefresh": "netlog",
+    "samenav": "intercept+netlog",
     "blank": "none",
     "documentwrite": "none",
     "sharedworker": "none",
@@ -648,6 +749,11 @@
       "marked": true,
       "leaked": false,
       "errorPage": true
+    },
+    "same-navigation": {
+      "marked": true,
+      "leaked": true,
+      "errorPage": false
     }
   },
   "failures": [],

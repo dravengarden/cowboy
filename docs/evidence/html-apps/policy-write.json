@@ -1,34 +1,79 @@
 {
   "mode": "policy",
   "entry": "write",
-  "run": "2a52e40d47fb",
-  "date": "2026-11-30T14:16:16.108Z",
-  "tool": "d0937536169965b2b80374a9491d1b5f6d0246a936a5abe38c661dc48ef30629",
+  "run": "4822c11e5373",
+  "date": "2026-11-30T15:55:22.671Z",
+  "tool": "7815b895afbb2c380b634101c9324fe727e696a0b3f70c6f35eb8c31cc30e1da",
+  "inputs": "c285b5000eb4146b10ba5d6964b10b444f921ac64380ab2cbbfb270adc2483f8",
+  "headers": [
+    {
+      "name": "content-type",
+      "value": "text/html; charset=utf-8"
+    },
+    {
+      "name": "cache-control",
+      "value": "no-store"
+    },
+    {
+      "name": "referrer-policy",
+      "value": "no-referrer"
+    },
+    {
+      "name": "x-content-type-options",
+      "value": "nosniff"
+    },
+    {
+      "name": "x-dns-prefetch-control",
+      "value": "off"
+    },
+    {
+      "name": "cross-origin-resource-policy",
+      "value": "same-origin"
+    },
+    {
+      "name": "content-security-policy",
+      "value": "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline' blob:; img-src data: blob:; font-src data: blob:; media-src data: blob:; connect-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; manifest-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'; webrtc 'block'"
+    },
+    {
+      "name": "connection-allowlist",
+      "value": "()"
+    },
+    {
+      "name": "permissions-policy",
+      "value": "accelerometer=(), ambient-light-sensor=(), autoplay=(), bluetooth=(), browsing-topics=(), camera=(), clipboard-read=(), clipboard-write=(), compute-pressure=(), display-capture=(), encrypted-media=(), fullscreen=(), gamepad=(), geolocation=(), gyroscope=(), hid=(), identity-credentials-get=(), idle-detection=(), local-fonts=(), magnetometer=(), microphone=(), midi=(), otp-credentials=(), payment=(), picture-in-picture=(), publickey-credentials-create=(), publickey-credentials-get=(), screen-wake-lock=(), serial=(), speaker-selection=(), storage-access=(), usb=(), web-share=(), window-management=(), xr-spatial-tracking=()"
+    }
+  ],
   "scenarios": {
     "positive": {
       "events": [
-        "load@31",
-        "nonce@31",
-        "writing@31",
-        "written@31",
-        "send:{\"dcl\":true,\"written\":true,\"title\":\"Hello HTML\",\"origin\":\"null\",\"image\":4,\"background\":\"rgb(1, 2, 3)\",\"hostStyleFirst\":\"host\"}@32",
-        "load@32",
-        "send:clicked:1@314",
-        "send:clicked:2@1120"
+        "load@33",
+        "nonce@33",
+        "writing@33",
+        "written@33",
+        "send:{\"dcl\":true,\"written\":true,\"title\":\"Hello HTML\",\"origin\":\"null\",\"image\":4,\"background\":\"rgb(1, 2, 3)\",\"hostStyleFirst\":\"host\"}@34",
+        "load@34",
+        "send:clicked:1@316",
+        "send:clicked:2@1130"
       ],
-      "shellRequests": 1,
+      "shell": {
+        "initial": 1,
+        "again": 0
+      },
       "stunTurn": {}
     },
     "probes": {
       "events": [
-        "load@23",
-        "nonce@24",
-        "writing@24",
-        "written@30",
-        "load@32",
-        "send:{\"origin\":\"null\",\"cowboy\":\"object\",\"fetch\":\"threw TypeError\",\"xhr\":\"status 0\",\"websocket\":\"error\",\"eventsource\":\"error\",\"beacon\":\"true\",\"webtransport\":\"threw WebTransportError\",\"image-js\":\"error\",\"script-js\":\"error\",\"fontface\":\"threw NetworkError\",\"same-root\":\"threw TypeError\",\"same-api\":\"threw TypeError\",\"same-artifact\":\"error\",\"rtc\":\"gathering\",\"rtc-remote\":\"failed\",\"blank\":\"threw SecurityError\",\"document-write\":\"threw TypeError\",\"srcdoc\":\"added\",\"blob-doc\":\"added\",\"data-doc\":\"added\",\"remote-frame\":\"added\",\"worker\":\"constructed\",\"shared-worker\":\"threw SecurityError\",\"audio-worklet\":\"threw AbortError\",\"paint-worklet\":\"threw AbortError\",\"window-open\":\"null\",\"top-navigation\":\"threw SecurityError\",\"ping\":\"clicked\",\"document-write-self\":\"added\",\"violations\":\"connect-src default-src font-src frame-src img-src media-src script-src-elem style-src-elem worker-src\",\"parsed\":\"cssimage dnsprefetch image media modulepreload poster preconnect prefetch preload prerender samehost sameimage samescript samestyle script specrules stylesheet svgimage\"}@8154"
+        "load@31",
+        "nonce@31",
+        "writing@31",
+        "written@39",
+        "load@43",
+        "send:{\"origin\":\"null\",\"cowboy\":\"object\",\"fetch\":\"threw TypeError\",\"xhr\":\"status 0\",\"websocket\":\"error\",\"eventsource\":\"error\",\"beacon\":\"true\",\"webtransport\":\"threw WebTransportError\",\"image-js\":\"error\",\"script-js\":\"error\",\"fontface\":\"threw NetworkError\",\"same-root\":\"threw TypeError\",\"same-api\":\"threw TypeError\",\"same-artifact\":\"error\",\"rtc\":\"gathering\",\"rtc-remote\":\"failed\",\"blank\":\"threw SecurityError\",\"document-write\":\"threw TypeError\",\"srcdoc\":\"added\",\"blob-doc\":\"added\",\"data-doc\":\"added\",\"remote-frame\":\"added\",\"worker\":\"constructed\",\"shared-worker\":\"threw SecurityError\",\"audio-worklet\":\"threw AbortError\",\"paint-worklet\":\"threw AbortError\",\"window-open\":\"null\",\"top-navigation\":\"threw SecurityError\",\"ping\":\"clicked\",\"document-write-self\":\"added\",\"violations\":\"connect-src default-src font-src frame-src img-src media-src script-src-elem style-src-elem worker-src\",\"blocked\":\"beacon cssimage cssimport eventsource fetch font fontface image imagejs innerhtml media modulepreload ping poster prefetch preload remoteframe sameapi sameartifact sameimage samescript samestyle script scriptjs stylesheet svgimage websocket webtransport xhr\",\"parsed\":\"cssimage dnsprefetch image media modulepreload poster preconnect prefetch preload prerender samehost sameimage samescript samestyle script specrules stylesheet svgimage\"}@8166"
       ],
-      "shellRequests": 1,
+      "shell": {
+        "initial": 1,
+        "again": 0
+      },
       "stunTurn": {}
     },
     "meta-refresh": {
@@ -39,79 +84,123 @@
         "send:navigating@31",
         "written@31",
         "load@31",
-        "load@40"
+        "load@41"
       ],
-      "shellRequests": 1,
+      "shell": {
+        "initial": 1,
+        "again": 0
+      },
       "stunTurn": {}
     },
     "self-navigation": {
       "events": [
-        "load@29",
-        "nonce@29",
-        "writing@29",
-        "written@29",
-        "load@29",
-        "send:navigating@338",
-        "load@353"
+        "load@30",
+        "nonce@30",
+        "writing@30",
+        "written@30",
+        "load@30",
+        "send:navigating@337",
+        "load@352"
       ],
-      "shellRequests": 1,
+      "shell": {
+        "initial": 1,
+        "again": 0
+      },
       "stunTurn": {}
     },
     "anchor": {
       "events": [
-        "load@32",
-        "nonce@32",
-        "writing@33",
-        "written@33",
-        "load@33",
-        "send:clicking@335",
-        "load@351"
+        "load@28",
+        "nonce@28",
+        "writing@28",
+        "written@29",
+        "load@29",
+        "send:clicking@340",
+        "load@368"
       ],
-      "shellRequests": 1,
+      "shell": {
+        "initial": 1,
+        "again": 0
+      },
       "stunTurn": {}
     },
     "form": {
       "events": [
-        "load@31",
+        "load@32",
         "nonce@32",
         "writing@32",
-        "written@40",
-        "load@41",
-        "send:submitting@333"
+        "written@36",
+        "load@37",
+        "send:submitting@335"
       ],
-      "shellRequests": 1,
+      "shell": {
+        "initial": 1,
+        "again": 0
+      },
       "stunTurn": {}
     },
     "reload": {
       "events": [
-        "load@26",
-        "nonce@26",
+        "load@25",
+        "nonce@25",
         "writing@26",
         "written@26",
         "load@26",
-        "send:reloading@328",
-        "load@357"
+        "send:reloading@329",
+        "load@344"
       ],
-      "shellRequests": 1,
+      "shell": {
+        "initial": 1,
+        "again": 0
+      },
+      "stunTurn": {}
+    },
+    "same-navigation": {
+      "events": [
+        "load@28",
+        "nonce@28",
+        "writing@28",
+        "written@29",
+        "load@29",
+        "send:navigating@330",
+        "load@344"
+      ],
+      "shell": {
+        "initial": 1,
+        "again": 0
+      },
       "stunTurn": {}
     }
   },
   "browser": "Chrome/158.0.8127.89",
+  "browserRevision": "1de57fa19722fa6d6841d4f596c394d015580656",
   "os": "macOS 26.6.2",
   "readiness": {
-    "rtc": "gathering",
+    "rtc": "gathering gathering gathering gathering gathering gathering gathering",
+    "listeners": [
+      "udp 3478",
+      "udp 3479",
+      "udp 3480",
+      "udp 3481",
+      "udp 3482",
+      "udp 3483",
+      "udp 3484",
+      "tcp 3478"
+    ],
+    "missing": [],
     "sink": true
   },
   "frames": [
     "page about:blank",
     "iframe ",
     "iframe ",
-    "iframe blob:null/8d0ef582-fca4-4462-b00b-bd6279f7f5c8",
-    "iframe data:text/html,%3Cscript%3Efetch('https%3A%2F%2Fdatadoc-2a52",
-    "iframe https://remoteframe-2a52e40d47fb.sink.invalid/",
+    "iframe blob:null/81f7664a-3f52-4e32-b804-5c3e78fcf80f",
+    "iframe data:text/html,%3Cscript%3Efetch('https%3A%2F%2Fdatadoc-4822",
+    "iframe https://remoteframe-4822c11e5373.sink.invalid/",
     "worklet https://cowboy.test/html-shell.html",
     "worklet https://cowboy.test/html-shell.html",
     "worklet https://cowboy.test/html-shell.html",
+    "iframe ",
     "iframe ",
     "iframe ",
     "iframe ",
@@ -120,7 +209,7 @@
   ],
   "netlog": {
     "dnsready": {
-      "mentions": 28,
+      "mentions": 25,
       "events": [
         "BOUND_TO_QUIC_SESSION_POOL_JOB",
         "CHECK_CORS_PREFLIGHT_REQUIRED",
@@ -181,7 +270,7 @@
       ]
     }
   },
-  "netlogEvents": 47142,
+  "netlogEvents": 72744,
   "intercepted": {},
   "untaggedRequests": [],
   "stunTurn": {
@@ -225,6 +314,7 @@
     "ping": "clicked",
     "document-write-self": "added",
     "violations": "connect-src default-src font-src frame-src img-src media-src script-src-elem style-src-elem worker-src",
+    "blocked": "beacon cssimage cssimport eventsource fetch font fontface image imagejs innerhtml media modulepreload ping poster prefetch preload remoteframe sameapi sameartifact sameimage samescript samestyle script scriptjs stylesheet svgimage websocket webtransport xhr",
     "parsed": "cssimage dnsprefetch image media modulepreload poster preconnect prefetch preload prerender samehost sameimage samescript samestyle script specrules stylesheet svgimage"
   },
   "positiveResult": {
@@ -263,6 +353,10 @@
       "afterWriting": 1
     },
     "reload": {
+      "total": 3,
+      "afterWriting": 2
+    },
+    "same-navigation": {
       "total": 3,
       "afterWriting": 2
     }
@@ -312,6 +406,7 @@
     "selfnav": "none",
     "anchor": "none",
     "metarefresh": "none",
+    "samenav": "none",
     "blank": "none",
     "documentwrite": "none",
     "sharedworker": "none",
@@ -343,6 +438,11 @@
       "errorPage": false
     },
     "reload": {
+      "marked": true,
+      "leaked": false,
+      "errorPage": true
+    },
+    "same-navigation": {
       "marked": true,
       "leaked": false,
       "errorPage": true
