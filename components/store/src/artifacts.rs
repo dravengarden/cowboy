@@ -187,6 +187,31 @@ impl ArtifactStore {
             sync_directory(&self.root)?;
             return Ok(false);
         }
+        let temp = self.stage(name, bytes)?;
+        let created = match std::fs::rename(&temp, &path) {
+            Ok(()) => true,
+            Err(error) if path.exists() => {
+                let _ = std::fs::remove_file(&temp);
+                tracing::debug!(%error, artifact = %name, "artifact won concurrent write");
+                false
+            }
+            Err(error) => {
+                let _ = std::fs::remove_file(&temp);
+                return Err(error).context("publishing artifact");
+            }
+        };
+        if let Err(error) = sync_directory(&self.root) {
+            if created {
+                let _ = std::fs::remove_file(&path);
+            }
+            return Err(error);
+        }
+        Ok(created)
+    }
+
+    /// Write `bytes` to a fresh staged file for `name` and fsync it; nothing
+    /// is published. A failure removes the staged file.
+    fn stage(&self, name: &str, bytes: &[u8]) -> Result<PathBuf> {
         let temp = self.root.join(format!(
             ".{name}.{}.{}.tmp",
             std::process::id(),
@@ -217,25 +242,7 @@ impl ArtifactStore {
             let _ = std::fs::remove_file(&temp);
             return Err(error);
         }
-        let created = match std::fs::rename(&temp, &path) {
-            Ok(()) => true,
-            Err(error) if path.exists() => {
-                let _ = std::fs::remove_file(&temp);
-                tracing::debug!(%error, artifact = %name, "artifact won concurrent write");
-                false
-            }
-            Err(error) => {
-                let _ = std::fs::remove_file(&temp);
-                return Err(error).context("publishing artifact");
-            }
-        };
-        if let Err(error) = sync_directory(&self.root) {
-            if created {
-                let _ = std::fs::remove_file(&path);
-            }
-            return Err(error);
-        }
-        Ok(created)
+        Ok(temp)
     }
 
     /// Keep an existing artifact for a reference about to be committed.
@@ -265,28 +272,72 @@ impl ArtifactStore {
     }
 
     /// Store every `(bytes, mime)` of a batch, pinned against collection,
-    /// or none: when one fails, the objects this call created are withdrawn
-    /// before the error returns. The batch holds [`WRITE_LOCK`] throughout,
-    /// so no other writer, pin or reuse can adopt an object it withdraws.
+    /// or none. Every new object is staged (written and fsynced under a
+    /// temporary name) before any is published, so a staging failure
+    /// publishes nothing. The staged objects are then renamed into place and
+    /// the directory synced once; when that fails, the objects this call
+    /// published are unlinked and the directory synced again. A rollback that
+    /// cannot be confirmed (an unlink or that sync fails, or the process
+    /// dies) can leave only objects nothing references, since the write that
+    /// would have named them did not commit: the collector's directory scan
+    /// is their durable cleanup, after its grace period, and no reuse or pin
+    /// can adopt one meanwhile without making it durable first. The batch
+    /// holds [`WRITE_LOCK`] throughout.
     pub fn put_pinned_batch(&self, batch: &[(Vec<u8>, String)]) -> Result<()> {
         let _pin = pin_guard();
         let _write = write_guard();
-        let mut created = Vec::new();
+        let mut staged: Vec<(PathBuf, PathBuf)> = Vec::new();
+        let mut existing = Vec::new();
+        let withdraw_staged = |staged: &[(PathBuf, PathBuf)]| {
+            for (temp, _) in staged {
+                let _ = std::fs::remove_file(temp);
+            }
+        };
         for (bytes, mime) in batch {
             let name = format!("{:x}.{}", Sha256::digest(bytes), extension_for_mime(mime));
-            match self.write_object_locked(&name, bytes) {
-                Ok(true) => created.push(name),
-                Ok(false) => {}
+            let path = self.root.join(&name);
+            if path.exists() {
+                existing.push(path);
+                continue;
+            }
+            if staged.iter().any(|(_, staged)| *staged == path) {
+                continue;
+            }
+            match self.stage(&name, bytes) {
+                Ok(temp) => staged.push((temp, path)),
                 Err(error) => {
-                    for name in &created {
-                        let _ = std::fs::remove_file(self.root.join(name));
-                    }
-                    if !created.is_empty() {
-                        let _ = sync_directory(&self.root);
-                    }
+                    withdraw_staged(&staged);
                     return Err(error);
                 }
             }
+        }
+        let mut published = Vec::new();
+        let result = (|| -> Result<()> {
+            for (temp, path) in &staged {
+                std::fs::rename(temp, path).context("publishing artifact")?;
+                published.push(path.clone());
+            }
+            for path in &existing {
+                refresh_age(path)?;
+            }
+            #[cfg(test)]
+            if FAIL_BATCH_PUBLISH.with(std::cell::Cell::get) {
+                anyhow::bail!("injected publish failure");
+            }
+            sync_directory(&self.root)
+        })();
+        if let Err(error) = result {
+            withdraw_staged(&staged);
+            let unlinked = published
+                .iter()
+                .all(|path| std::fs::remove_file(path).is_ok());
+            if !(unlinked && sync_directory(&self.root).is_ok()) {
+                tracing::warn!(
+                    objects = published.len(),
+                    "artifact batch rollback unconfirmed; the collector removes the unreferenced objects"
+                );
+            }
+            return Err(error);
         }
         Ok(())
     }
@@ -418,6 +469,11 @@ thread_local! {
     static FAIL_STAGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Fail staging after this many more objects staged on this thread.
     static FAIL_STAGE_AFTER: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+    /// Fail a batch after it renamed its objects into place.
+    static FAIL_BATCH_PUBLISH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Fail the fsync of this directory with this error kind.
+    static FAIL_SYNC_OF: std::cell::RefCell<Option<(PathBuf, std::io::ErrorKind)>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// Create `directory` and any missing ancestors, fsyncing each newly created
@@ -426,9 +482,11 @@ thread_local! {
 /// parent fsync fails, the directories this call created are removed again,
 /// so a retry creates and syncs them instead of finding an entry that never
 /// became durable. An existing directory may still be one an earlier init
-/// created whose process died before the fsync: its parent chain is synced
-/// again at every open (the immediate parent must succeed; the ancestors
-/// above it are best effort, they may not be readable).
+/// created (at any height) whose process died before the fsync, so every
+/// open syncs the whole ancestor chain and requires each sync to succeed up
+/// to a known durable boundary: the file system root, or the first ancestor
+/// this process may not open or sync (permission denied, a read-only or
+/// sync-less file system), which no Cowboy init can have created unsynced.
 fn create_durable_dir(directory: &std::path::Path) -> Result<()> {
     let mut missing = Vec::new();
     let mut cursor = Some(directory);
@@ -457,7 +515,7 @@ fn create_durable_dir(directory: &std::path::Path) -> Result<()> {
                 sync_directory(parent)?;
             }
         }
-        Ok(())
+        sync_ancestors(directory)
     })();
     if let Err(error) = made {
         for path in created.iter().rev() {
@@ -465,15 +523,34 @@ fn create_durable_dir(directory: &std::path::Path) -> Result<()> {
         }
         return Err(error);
     }
-    let mut ancestors =
-        std::iter::successors(nonempty_parent(directory), |path| nonempty_parent(path));
-    if let Some(parent) = ancestors.next() {
-        sync_directory(parent)?;
-    }
-    for ancestor in ancestors {
-        let _ = sync_directory(ancestor);
+    Ok(())
+}
+
+/// Sync every ancestor of `directory` up to the durable boundary
+/// ([`create_durable_dir`]); any other failure is an error.
+fn sync_ancestors(directory: &std::path::Path) -> Result<()> {
+    for ancestor in std::iter::successors(nonempty_parent(directory), |path| nonempty_parent(path))
+    {
+        match sync_directory_io(ancestor) {
+            Ok(()) => {}
+            Err(error) if beyond_durable_boundary(&error) => break,
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("syncing artifact directory {}", ancestor.display()));
+            }
+        }
     }
     Ok(())
+}
+
+/// A sync failure that marks a directory no Cowboy init created unsynced.
+fn beyond_durable_boundary(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::PermissionDenied
+            | std::io::ErrorKind::ReadOnlyFilesystem
+            | std::io::ErrorKind::InvalidInput
+    )
 }
 
 fn nonempty_parent(path: &std::path::Path) -> Option<&std::path::Path> {
@@ -483,13 +560,25 @@ fn nonempty_parent(path: &std::path::Path) -> Option<&std::path::Path> {
 
 /// Make a rename into `directory` durable.
 fn sync_directory(directory: &std::path::Path) -> Result<()> {
+    sync_directory_io(directory)
+        .with_context(|| format!("syncing artifact directory {}", directory.display()))
+}
+
+fn sync_directory_io(directory: &std::path::Path) -> std::io::Result<()> {
     #[cfg(test)]
     if FAIL_DIRECTORY_SYNC.with(std::cell::Cell::get) {
-        anyhow::bail!("injected directory fsync failure");
+        return Err(std::io::Error::other("injected directory fsync failure"));
     }
-    std::fs::File::open(directory)
-        .and_then(|directory| directory.sync_all())
-        .with_context(|| format!("syncing artifact directory {}", directory.display()))?;
+    #[cfg(test)]
+    if let Some(kind) = FAIL_SYNC_OF.with(|fail| {
+        fail.borrow()
+            .as_ref()
+            .filter(|(path, _)| path == directory)
+            .map(|(_, kind)| *kind)
+    }) {
+        return Err(kind.into());
+    }
+    std::fs::File::open(directory).and_then(|directory| directory.sync_all())?;
     #[cfg(test)]
     DIRECTORY_SYNCS.fetch_add(1, Ordering::Relaxed);
     Ok(())
@@ -780,6 +869,60 @@ mod tests {
         let mut all = vec![name(&existing), name(&first), name(&second)];
         all.sort();
         assert_eq!(entries(root.path()), all);
+    }
+
+    /// A batch whose directory sync fails after its objects were renamed
+    /// into place withdraws every object it published; an object that
+    /// existed before stays.
+    #[test]
+    fn a_batch_that_cannot_be_made_durable_withdraws_what_it_published() {
+        let root = tempfile::tempdir().unwrap();
+        let store = ArtifactStore::new(root.path().to_owned()).unwrap();
+        let name = |bytes: &[u8]| format!("{:x}.png", Sha256::digest(bytes));
+        let existing = b"png-kept".to_vec();
+        assert!(store.write_object(&name(&existing), &existing).unwrap());
+        let batch = vec![
+            (existing.clone(), "image/png".to_owned()),
+            (b"png-one".to_vec(), "image/png".to_owned()),
+            (b"png-two".to_vec(), "image/png".to_owned()),
+            (b"png-two".to_vec(), "image/png".to_owned()),
+        ];
+        FAIL_BATCH_PUBLISH.with(|fail| fail.set(true));
+        assert!(store.put_pinned_batch(&batch).is_err());
+        FAIL_BATCH_PUBLISH.with(|fail| fail.set(false));
+        assert_eq!(entries(root.path()), vec![name(&existing)]);
+        store.put_pinned_batch(&batch).unwrap();
+        assert_eq!(entries(root.path()).len(), 3);
+    }
+
+    /// An ancestor an earlier init created and never synced (its process
+    /// died) is synced again at every open, up to the durable boundary: a
+    /// failed sync of it fails the init, while an ancestor this process may
+    /// not sync (permission denied) is the boundary.
+    #[test]
+    fn init_requires_every_ancestor_sync_up_to_the_durable_boundary() {
+        let parent = tempfile::tempdir().unwrap();
+        let higher = parent.path().join("a");
+        std::fs::create_dir(&higher).unwrap();
+        let root = higher.join("b").join("artifacts");
+        let fail = |kind: Option<std::io::ErrorKind>| {
+            FAIL_SYNC_OF.with(|fail| {
+                *fail.borrow_mut() = kind.map(|kind| (parent.path().to_owned(), kind));
+            });
+        };
+        fail(Some(std::io::ErrorKind::Other));
+        assert!(ArtifactStore::new(root.clone()).is_err());
+        assert!(
+            !higher.join("b").exists(),
+            "the failed init left its directories"
+        );
+        fail(Some(std::io::ErrorKind::PermissionDenied));
+        ArtifactStore::new(root.clone()).unwrap();
+        // Reopening checks the chain again.
+        fail(Some(std::io::ErrorKind::Other));
+        assert!(ArtifactStore::new(root.clone()).is_err());
+        fail(None);
+        ArtifactStore::new(root).unwrap();
     }
 
     fn entries(root: &std::path::Path) -> Vec<String> {
