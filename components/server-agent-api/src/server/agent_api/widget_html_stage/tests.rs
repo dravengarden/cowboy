@@ -3,8 +3,8 @@ use super::*;
 use crate::store::session_widgets::html_stages::{
     HTML_STAGED_BYTES_PER_SESSION, HTML_STAGES_PER_SESSION, StagedClaim,
 };
-use crate::widgets::html::HTML_SOURCE_BYTES;
 use crate::store::session_widgets::{PublishOutcome, WriteExtras};
+use crate::widgets::html::HTML_SOURCE_BYTES;
 
 const GRANT: &str = "grant-1";
 
@@ -602,10 +602,7 @@ async fn a_committed_chunk_retry_is_never_charged() {
         ("ok", &json!(1000))
     );
     // A chunk that would add data is charged, and the bucket is empty.
-    assert_eq!(
-        code(&run.append(&staged, 1000, b"y").await),
-        "rate_limited"
-    );
+    assert_eq!(code(&run.append(&staged, 1000, b"y").await), "rate_limited");
 }
 
 /// Upload ids are random and never reused: a retried begin answers its
@@ -633,7 +630,10 @@ async fn upload_ids_are_never_reused_by_a_retried_begin() {
     );
     let second = run.begin("op-2").await;
     assert_ne!(second, first);
-    assert_eq!(code(&run.append(&second, 0, b"<!doctype html>").await), "ok");
+    assert_eq!(
+        code(&run.append(&second, 0, b"<!doctype html>").await),
+        "ok"
+    );
     // The first upload's delayed abort names only the first upload.
     let late = run.call(json!({"step":"abort","staged":first}), "a").await;
     assert_eq!(code(&late), "unknown_staged");
@@ -689,7 +689,10 @@ async fn expiry_refunds_each_session_its_bytes() {
             now: 1_000 + HTML_STAGE_TTL_MS,
             generation: 0,
         };
-        assert_eq!(code(&run.append(upload, 1000, b"y").await), "unknown_staged");
+        assert_eq!(
+            code(&run.append(upload, 1000, b"y").await),
+            "unknown_staged"
+        );
         // Refunded: a new upload takes the whole bucket again.
         let fresh = run.begin("op-after").await;
         assert_eq!(run.append(&fresh, 0, &chunk).await["state"], "ok");

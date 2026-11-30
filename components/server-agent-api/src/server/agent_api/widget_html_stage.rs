@@ -148,7 +148,6 @@ pub(super) async fn execute(
 }
 
 /// One step against `store` (separate from [`execute`] for tests).
-#[allow(clippy::too_many_lines)]
 async fn step(
     store: &crate::store::Store,
     owner: StageOwner<'_>,
@@ -161,142 +160,10 @@ async fn step(
     match args.get("step").and_then(Value::as_str) {
         Some("begin") => {
             only_keys(args, &["step"]).map_err(|_| "invalid_argument")?;
-            Ok(
-                match store
-                    .begin_html_stage(owner, operation, clock)
-                    .await
-                    .map_err(|_| "unavailable")?
-                {
-                    StageBegin::Begun {
-                        staged_id,
-                        expires_at_ms,
-                    } => with_limits(json!({"staged":staged_id,"bytes":0,"sealed":false,
-                        "expires_at_ms":expires_at_ms})),
-                    StageBegin::Existing {
-                        staged_id,
-                        bytes,
-                        sealed,
-                        expires_at_ms,
-                    } => with_limits(json!({"staged":staged_id,"bytes":bytes,"sealed":sealed,
-                        "expires_at_ms":expires_at_ms})),
-                    StageBegin::Gone { staged_id } => refused(
-                        "staged_gone",
-                        json!({"staged":staged_id,"message":"this operation's upload is gone (published, aborted, refused at seal, cleared or expired); begin again with a new operation"}),
-                    ),
-                    StageBegin::Limit => refused(
-                        "staging_limit",
-                        json!({"message":format!("at most 4 uploads staged per session; publish or abort one, or wait for it to expire ({} min)", HTML_STAGE_TTL_MS / 60_000)}),
-                    ),
-                    StageBegin::Cleared => cleared(),
-                },
-            )
+            begin(store, owner, operation, clock).await
         }
-        Some("append") => {
-            only_keys(args, &["step", "staged", "offset", "base64"])
-                .map_err(|_| "invalid_argument")?;
-            let staged = staged_arg(args)?;
-            let offset = i64_arg(args, "offset")?;
-            let chunk = args
-                .get("base64")
-                .and_then(Value::as_str)
-                .and_then(|text| {
-                    use base64::Engine as _;
-                    base64::engine::general_purpose::STANDARD.decode(text).ok()
-                })
-                .filter(|chunk| !chunk.is_empty() && chunk.len() <= HTML_STAGE_CHUNK_BYTES)
-                .ok_or("invalid_argument")?;
-            // Charged in the store, under the upload's lock, only when the
-            // chunk is stored: a retried chunk is answered before it.
-            let session = owner.session_id;
-            let charge = |length: i64| {
-                charge_stage(session, budget, usize::try_from(length).unwrap_or(usize::MAX))
-            };
-            let outcome = store
-                .append_html_stage(
-                    owner,
-                    staged,
-                    offset,
-                    &chunk,
-                    controller_bytes,
-                    clock,
-                    charge,
-                )
-                .await
-                // The chunk may have been stored: it stays charged.
-                .map_err(|_| "outcome_unknown")?;
-            Ok(match outcome {
-                StageAppend::Appended { bytes } | StageAppend::Repeated { bytes } => {
-                    ok(json!({"staged":staged,"bytes":bytes}))
-                }
-                StageAppend::Charge(refusal) => refusal,
-                StageAppend::Offset { bytes } => refused(
-                    "offset_mismatch",
-                    json!({"bytes":bytes,"message":"chunks are appended in order: send the chunk that starts at `bytes`"}),
-                ),
-                StageAppend::Sealed => refused(
-                    "sealed",
-                    json!({"message":"the upload is sealed; publish it or begin another"}),
-                ),
-                StageAppend::Limit(bound) => refused(
-                    "html_limit",
-                    json!({"message": match bound {
-                        StageBound::Upload => "an upload holds at most 4 MiB, one HTML source",
-                        StageBound::Chunks => "an upload holds at most 512 chunks; send chunks of at least 8 KiB",
-                        StageBound::Session => "a session stages at most 8 MiB at once; publish or abort an upload",
-                        StageBound::Controller => "the Controller holds as much widget HTML as widgets.html_bytes_total allows",
-                    }}),
-                ),
-                StageAppend::Unknown => unknown_staged(),
-                StageAppend::Cleared => cleared(),
-            })
-        }
-        Some("seal") => {
-            only_keys(args, &["step", "staged", "bytes", "sha256"])
-                .map_err(|_| "invalid_argument")?;
-            let staged = staged_arg(args)?;
-            let bytes = i64_arg(args, "bytes")?;
-            let sha256 = args
-                .get("sha256")
-                .and_then(Value::as_str)
-                .filter(|sha| {
-                    sha.len() == 64 && sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-                })
-                .ok_or("invalid_argument")?;
-            // Checked before the seal marker is set; bytes that are not a
-            // source are deleted in the same transaction.
-            let validate = |content: &[u8]| {
-                rules::check_document(content)
-                    .map(|_| ())
-                    .map_err(str::to_owned)
-            };
-            Ok(
-                match store
-                    .seal_html_stage(owner, staged, bytes, sha256, clock, validate)
-                    .await
-                    .map_err(|_| "unavailable")?
-                {
-                    StageSeal::Sealed { content } => {
-                        let remote_refs = rules::check_document(&content)
-                            .map_or(0, |check| check.remote_refs);
-                        ok(json!({"staged":staged,"sha256":sha256,"bytes":bytes,
-                            "remote_refs":remote_refs,
-                            "source":{"staged":staged,"sha256":sha256}}))
-                    }
-                    StageSeal::Invalid { message, bytes } => {
-                        // Never publishable: its bytes go back now.
-                        refund_stage(owner.session_id, budget, bytes);
-                        refused("invalid_html", json!({"message":message,"aborted":true}))
-                    }
-                    StageSeal::Mismatch { bytes, sealed } => refused(
-                        "staged_mismatch",
-                        json!({"bytes":bytes,"sealed":sealed,
-                            "message":"the upload does not hold exactly these bytes and sha256"}),
-                    ),
-                    StageSeal::Unknown => unknown_staged(),
-                    StageSeal::Cleared => cleared(),
-                },
-            )
-        }
+        Some("append") => append(store, owner, budget, args, controller_bytes, clock).await,
+        Some("seal") => seal(store, owner, budget, args, clock).await,
         Some("abort") => {
             only_keys(args, &["step", "staged"]).map_err(|_| "invalid_argument")?;
             let staged = staged_arg(args)?;
@@ -316,6 +183,169 @@ async fn step(
         }
         _ => Err("invalid_argument"),
     }
+}
+
+/// `{step:"begin"}`.
+async fn begin(
+    store: &crate::store::Store,
+    owner: StageOwner<'_>,
+    operation: &str,
+    clock: StageClock<'_>,
+) -> Result<Value, &'static str> {
+    Ok(
+        match store
+            .begin_html_stage(owner, operation, clock)
+            .await
+            .map_err(|_| "unavailable")?
+        {
+            StageBegin::Begun {
+                staged_id,
+                expires_at_ms,
+            } => with_limits(json!({"staged":staged_id,"bytes":0,"sealed":false,
+                "expires_at_ms":expires_at_ms})),
+            StageBegin::Existing {
+                staged_id,
+                bytes,
+                sealed,
+                expires_at_ms,
+            } => with_limits(json!({"staged":staged_id,"bytes":bytes,"sealed":sealed,
+                "expires_at_ms":expires_at_ms})),
+            StageBegin::Gone { staged_id } => refused(
+                "staged_gone",
+                json!({"staged":staged_id,"message":"this operation's upload is gone (published, aborted, refused at seal, cleared or expired); begin again with a new operation"}),
+            ),
+            StageBegin::Limit => refused(
+                "staging_limit",
+                json!({"message":format!("at most 4 uploads staged per session; publish or abort one, or wait for it to expire ({} min)", HTML_STAGE_TTL_MS / 60_000)}),
+            ),
+            StageBegin::Cleared => cleared(),
+        },
+    )
+}
+
+/// `{step:"append",staged,offset,base64}`.
+async fn append(
+    store: &crate::store::Store,
+    owner: StageOwner<'_>,
+    budget: &CurrentBudget,
+    args: &Value,
+    controller_bytes: i64,
+    clock: StageClock<'_>,
+) -> Result<Value, &'static str> {
+    only_keys(args, &["step", "staged", "offset", "base64"]).map_err(|_| "invalid_argument")?;
+    let staged = staged_arg(args)?;
+    let offset = i64_arg(args, "offset")?;
+    let chunk = args
+        .get("base64")
+        .and_then(Value::as_str)
+        .and_then(|text| {
+            use base64::Engine as _;
+            base64::engine::general_purpose::STANDARD.decode(text).ok()
+        })
+        .filter(|chunk| !chunk.is_empty() && chunk.len() <= HTML_STAGE_CHUNK_BYTES)
+        .ok_or("invalid_argument")?;
+    // Charged in the store, under the upload's lock, only when the chunk is
+    // stored: a retried chunk is answered before it.
+    let session = owner.session_id;
+    let charge = |length: i64| {
+        charge_stage(
+            session,
+            budget,
+            usize::try_from(length).unwrap_or(usize::MAX),
+        )
+    };
+    let outcome = store
+        .append_html_stage(
+            owner,
+            staged,
+            offset,
+            &chunk,
+            controller_bytes,
+            clock,
+            charge,
+        )
+        .await
+        // The chunk may have been stored: it stays charged.
+        .map_err(|_| "outcome_unknown")?;
+    Ok(match outcome {
+        StageAppend::Appended { bytes } | StageAppend::Repeated { bytes } => {
+            ok(json!({"staged":staged,"bytes":bytes}))
+        }
+        StageAppend::Charge(refusal) => refusal,
+        StageAppend::Offset { bytes } => refused(
+            "offset_mismatch",
+            json!({"bytes":bytes,"message":"chunks are appended in order: send the chunk that starts at `bytes`"}),
+        ),
+        StageAppend::Sealed => refused(
+            "sealed",
+            json!({"message":"the upload is sealed; publish it or begin another"}),
+        ),
+        StageAppend::Limit(bound) => refused(
+            "html_limit",
+            json!({"message": match bound {
+                StageBound::Upload => "an upload holds at most 4 MiB, one HTML source",
+                StageBound::Chunks => "an upload holds at most 512 chunks; send chunks of at least 8 KiB",
+                StageBound::Session => "a session stages at most 8 MiB at once; publish or abort an upload",
+                StageBound::Controller => "the Controller holds as much widget HTML as widgets.html_bytes_total allows",
+            }}),
+        ),
+        StageAppend::Unknown => unknown_staged(),
+        StageAppend::Cleared => cleared(),
+    })
+}
+
+/// `{step:"seal",staged,bytes,sha256}`.
+async fn seal(
+    store: &crate::store::Store,
+    owner: StageOwner<'_>,
+    budget: &CurrentBudget,
+    args: &Value,
+    clock: StageClock<'_>,
+) -> Result<Value, &'static str> {
+    only_keys(args, &["step", "staged", "bytes", "sha256"]).map_err(|_| "invalid_argument")?;
+    let staged = staged_arg(args)?;
+    let bytes = i64_arg(args, "bytes")?;
+    let sha256 = args
+        .get("sha256")
+        .and_then(Value::as_str)
+        .filter(|sha| {
+            sha.len() == 64 && sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        })
+        .ok_or("invalid_argument")?;
+    // Checked before the seal marker is set; bytes that are not a source are
+    // deleted in the same transaction.
+    let validate = |content: &[u8]| {
+        rules::check_document(content)
+            .map(|_| ())
+            .map_err(str::to_owned)
+    };
+    Ok(
+        match store
+            .seal_html_stage(owner, staged, bytes, sha256, clock, validate)
+            .await
+            .map_err(|_| "unavailable")?
+        {
+            StageSeal::Sealed { content } => {
+                let remote_refs =
+                    rules::check_document(&content).map_or(0, |check| check.remote_refs);
+                ok(json!({"staged":staged,"sha256":sha256,"bytes":bytes,
+                    "remote_refs":remote_refs,
+                    "source":{"staged":staged,"sha256":sha256}}))
+            }
+            StageSeal::Invalid { message, bytes } => {
+                // Never publishable: its bytes go back now.
+                refund_stage(owner.session_id, budget, bytes);
+                refused("invalid_html", json!({"message":message,"aborted":true}))
+            }
+            StageSeal::Mismatch { bytes, sealed } => refused(
+                "staged_mismatch",
+                json!({"bytes":bytes,"sealed":sealed,
+                    "message":"the upload does not hold exactly these bytes and sha256"}),
+            ),
+            StageSeal::Unknown => unknown_staged(),
+            StageSeal::Cleared => cleared(),
+        },
+    )
 }
 
 /// Delete the uploads expired at `now_ms` and give each session its bytes

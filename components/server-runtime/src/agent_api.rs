@@ -890,10 +890,17 @@ mod tests {
                 < 1500
         );
         assert!(SDK.len() < 14 * 1024, "read SDK: {} UTF-8 bytes", SDK.len());
-        assert!(serde_json::to_vec(&help("read", true).unwrap()).unwrap().len() < MAX_RESULT_BYTES);
+        assert!(
+            serde_json::to_vec(&help("read", true).unwrap())
+                .unwrap()
+                .len()
+                < MAX_RESULT_BYTES
+        );
         // Review discovery is the most frequent action help; account and
         // preference declarations are separate topics.
-        let actions = serde_json::to_vec(&help("actions", true).unwrap()).unwrap().len();
+        let actions = serde_json::to_vec(&help("actions", true).unwrap())
+            .unwrap()
+            .len();
         assert!(actions < 4096, "actions help: {actions} UTF-8 bytes");
     }
 
@@ -909,7 +916,11 @@ mod tests {
                 .to_owned()
         };
         let (on, off) = (types(true), types(false));
-        for offered in ["html_app", "widgets.html_stage", "cowboy widget html-upload"] {
+        for offered in [
+            "html_app",
+            "widgets.html_stage",
+            "cowboy widget html-upload",
+        ] {
             assert!(on.contains(offered), "{offered} missing while enabled");
             assert!(!off.contains(offered), "{offered} offered while disabled");
         }

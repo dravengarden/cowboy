@@ -81,7 +81,9 @@ pub(in crate::server) async fn clear_fenced(
                 hub.end_clear_conversation(session_id);
                 return Err(match failed {
                     // Possibly committed: the worker stays fenced.
-                    Ok(Err(error)) if error == crate::server::background_jobs::CLEAR_OUTCOME_UNKNOWN => {
+                    Ok(Err(error))
+                        if error == crate::server::background_jobs::CLEAR_OUTCOME_UNKNOWN =>
+                    {
                         error
                     }
                     Ok(Err(error)) => {

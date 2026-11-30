@@ -205,7 +205,10 @@ async fn clearing_intermediate_branch_b_preserves_inherited_a_and_b_history_for_
 
     // Clear intermediate B: B detaches from A, B's prefix archives for C,
     // AND C retains its materialized hop to A!
-    store.clear_conversation("b", 0, None, None, None).await.unwrap();
+    store
+        .clear_conversation("b", 0, None, None, None)
+        .await
+        .unwrap();
 
     let b_display = store.child_display_lineage("b").await.unwrap();
     assert!(b_display.has_durable_edge);
@@ -218,7 +221,10 @@ async fn clearing_intermediate_branch_b_preserves_inherited_a_and_b_history_for_
     assert_eq!(c_display.hops[1].parent_session_id, "a");
 
     // Even if A is now cleared too, C's materialized hop to A gets archived!
-    store.clear_conversation("a", 0, None, None, None).await.unwrap();
+    store
+        .clear_conversation("a", 0, None, None, None)
+        .await
+        .unwrap();
     let c_after_a_clear = store.child_display_lineage("c").await.unwrap();
     assert_eq!(c_after_a_clear.hops.len(), 2);
     assert!(c_after_a_clear.hops[1].segment_id.is_some());

@@ -208,7 +208,10 @@ async fn overlapping_clears_never_undo_each_others_worker_fence() {
     let (key, epochs) = cleared_worker.expect("the discarded worker is persisted with the Clear");
     assert_eq!(key, "session_cleared_worker:s");
     assert_eq!(epochs, serde_json::json!(["worker-1"]));
-    assert!(!workers.admits("s", "worker-1", &[]), "fenced before the commit");
+    assert!(
+        !workers.admits("s", "worker-1", &[]),
+        "fenced before the commit"
+    );
     // The second Clear waits for the session's order.
     let second = clear(Arc::clone(&workers));
     tokio::time::sleep(Duration::from_millis(50)).await;
@@ -222,7 +225,10 @@ async fn overlapping_clears_never_undo_each_others_worker_fence() {
     else {
         panic!("the second Clear's durable write")
     };
-    assert!(!workers.admits("s", "worker-1", &[]), "the second Clear's fence holds");
+    assert!(
+        !workers.admits("s", "worker-1", &[]),
+        "the second Clear's fence holds"
+    );
     hub.store_ack_sink().complete(second_ack, Ok(true));
     second.await.unwrap().unwrap();
     assert!(!workers.admits("s", "worker-1", &hub.cleared_workers("s")));

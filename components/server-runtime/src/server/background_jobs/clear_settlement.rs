@@ -124,8 +124,8 @@ pub(super) fn lose_reply(session_id: &str) -> bool {
 mod tests {
     use super::*;
     use crate::core::{Envelope, Event, StoreWrite};
-    use crate::store::Store;
     use crate::persistence::EventReducer;
+    use crate::store::Store;
 
     async fn store(session: &str) -> (tempfile::TempDir, Store) {
         let directory = tempfile::tempdir().unwrap();

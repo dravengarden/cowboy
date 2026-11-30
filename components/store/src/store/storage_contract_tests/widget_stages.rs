@@ -65,7 +65,15 @@ async fn clear_deletes_staged_uploads(store: &Store) {
     let base = store.total_html_bytes().await.unwrap();
     assert_eq!(
         store
-            .append_html_stage(owner(id, 0), &staged, 0, b"0123456789", i64::MAX, &|| 1, free)
+            .append_html_stage(
+                owner(id, 0),
+                &staged,
+                0,
+                b"0123456789",
+                i64::MAX,
+                &|| 1,
+                free
+            )
             .await
             .unwrap(),
         StageAppend::Appended { bytes: 10 }
@@ -182,7 +190,14 @@ async fn appends_insert_chunks_and_never_rewrite_the_upload(store: &Store) {
         StageAppend::Limit(StageBound::Chunks)
     );
     let sealed = store
-        .seal_html_stage(owner(id, 0), &staged, offset, &sha(&body), &|| 1, |_| Ok(()))
+        .seal_html_stage(
+            owner(id, 0),
+            &staged,
+            offset,
+            &sha(&body),
+            &|| 1,
+            |_| Ok(()),
+        )
         .await
         .unwrap();
     assert_eq!(sealed, StageSeal::Sealed { content: body });
@@ -241,7 +256,9 @@ async fn expiry_is_judged_at_the_locked_row(store: &Store) {
         .unwrap();
     assert!(matches!(
         store
-            .seal_html_stage(owner(id, 0), &staged, 26, &sha(body), &|| begun_at, |_| Ok(()))
+            .seal_html_stage(owner(id, 0), &staged, 26, &sha(body), &|| begun_at, |_| Ok(
+                ()
+            ))
             .await
             .unwrap(),
         StageSeal::Sealed { .. }
@@ -292,7 +309,15 @@ async fn expiry_returns_each_sessions_bytes(store: &Store) {
         for (operation, bytes) in [("one", 3_usize), ("two", 4)] {
             let staged = begun(store, owner(id, 0), operation, 1).await;
             store
-                .append_html_stage(owner(id, 0), &staged, 0, &vec![b'x'; bytes], i64::MAX, &|| 1, free)
+                .append_html_stage(
+                    owner(id, 0),
+                    &staged,
+                    0,
+                    &vec![b'x'; bytes],
+                    i64::MAX,
+                    &|| 1,
+                    free,
+                )
                 .await
                 .unwrap();
         }
@@ -305,12 +330,12 @@ async fn expiry_returns_each_sessions_bytes(store: &Store) {
          VALUES ('widget-stage-exp-b', 'stg-00000000000000000000000000000000', 0, 'x')",
     )
     .await;
-    let mut freed = store.expire_html_stages(1 + HTML_STAGE_TTL_MS).await.unwrap();
+    let mut freed = store
+        .expire_html_stages(1 + HTML_STAGE_TTL_MS)
+        .await
+        .unwrap();
     freed.sort();
-    assert_eq!(
-        freed,
-        vec![(ids[0].to_owned(), 7), (ids[1].to_owned(), 7)]
-    );
+    assert_eq!(freed, vec![(ids[0].to_owned(), 7), (ids[1].to_owned(), 7)]);
     let chunks = count(store, "SELECT COUNT(*) FROM session_widget_html_stage_chunks WHERE session_id LIKE 'widget-stage-exp-%'").await;
     assert_eq!(chunks, 0);
     let receipts = count(store, "SELECT COUNT(*) FROM session_widget_html_stage_begins WHERE session_id LIKE 'widget-stage-exp-%'").await;
@@ -332,16 +357,31 @@ async fn invalid_seals_delete_the_upload_in_their_transaction(store: &Store) {
     store.insert_session(&session(id)).await.unwrap();
     let staged = begun(store, owner(id, 0), "op", 1).await;
     store
-        .append_html_stage(owner(id, 0), &staged, 0, b"<p>no doctype</p>", i64::MAX, &|| 1, free)
+        .append_html_stage(
+            owner(id, 0),
+            &staged,
+            0,
+            b"<p>no doctype</p>",
+            i64::MAX,
+            &|| 1,
+            free,
+        )
         .await
         .unwrap();
     let mut seen = None;
     assert_eq!(
         store
-            .seal_html_stage(owner(id, 0), &staged, 17, &sha(b"<p>no doctype</p>"), &|| 1, |bytes| {
-                seen = Some(bytes.to_vec());
-                Err("the document must start with <!doctype html>".to_owned())
-            })
+            .seal_html_stage(
+                owner(id, 0),
+                &staged,
+                17,
+                &sha(b"<p>no doctype</p>"),
+                &|| 1,
+                |bytes| {
+                    seen = Some(bytes.to_vec());
+                    Err("the document must start with <!doctype html>".to_owned())
+                }
+            )
             .await
             .unwrap(),
         StageSeal::Invalid {
@@ -350,7 +390,10 @@ async fn invalid_seals_delete_the_upload_in_their_transaction(store: &Store) {
         }
     );
     assert_eq!(seen.as_deref(), Some(b"<p>no doctype</p>".as_slice()));
-    for table in ["session_widget_html_stages", "session_widget_html_stage_chunks"] {
+    for table in [
+        "session_widget_html_stages",
+        "session_widget_html_stage_chunks",
+    ] {
         let rows = count(
             store,
             &format!("SELECT COUNT(*) FROM {table} WHERE session_id = 'widget-stage-invalid'"),
@@ -381,7 +424,9 @@ async fn only_appends_that_add_data_are_charged(store: &Store) {
     assert_eq!(charged.load(std::sync::atomic::Ordering::SeqCst), 3);
     assert_eq!(
         store
-            .append_html_stage(owner(id, 0), &staged, 3, b"d", i64::MAX, &|| 1, |_| Err("empty"))
+            .append_html_stage(owner(id, 0), &staged, 3, b"d", i64::MAX, &|| 1, |_| Err(
+                "empty"
+            ))
             .await
             .unwrap(),
         StageAppend::Charge("empty")
@@ -458,7 +503,8 @@ async fn sqlite_invalid_seals_delete_the_upload_in_their_transaction() {
 #[tokio::test]
 #[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
 async fn postgres_invalid_seals_delete_the_upload_in_their_transaction() {
-    invalid_seals_delete_the_upload_in_their_transaction(&test_support::postgres().await.store).await;
+    invalid_seals_delete_the_upload_in_their_transaction(&test_support::postgres().await.store)
+        .await;
 }
 
 #[tokio::test]

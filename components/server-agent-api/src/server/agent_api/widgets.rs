@@ -83,8 +83,12 @@ fn html_limit(bound: HtmlBound) -> Value {
 /// The refusal of an `html_app` document while the Service setting
 /// `widgets.html_apps` is off (docs/widget-html.md §12.2).
 pub(super) fn html_apps_refusal(config: &crate::config::Handle, document: &Value) -> Option<Value> {
-    (widgets::html::html_root(document).is_some() && !widgets::html::enabled(config))
-        .then(|| outcome("html_apps_disabled", json!({"message":widgets::html::DISABLED})))
+    (widgets::html::html_root(document).is_some() && !widgets::html::enabled(config)).then(|| {
+        outcome(
+            "html_apps_disabled",
+            json!({"message":widgets::html::DISABLED}),
+        )
+    })
 }
 
 fn unstored() -> Value {
@@ -133,7 +137,8 @@ fn still_admitted(state: &AppState, meta: &SessionMeta, admitted: &Admitted) -> 
     (state.hub.clear_epoch(&meta.id) != Some(admitted.clear_epoch)).then(cleared)
 }
 
-/// Reserve now for a write that turns out, in order, to carry a source its
+/// Refuse an `html_app` document while `widgets.html_apps` is off, and
+/// reserve now for a write that turns out, in order, to carry a source its
 /// admission did not see; a refusal is its recorded result.
 fn reserve(
     state: &AppState,
@@ -141,6 +146,9 @@ fn reserve(
     admitted: &mut Admitted,
     document: &Value,
 ) -> Option<Value> {
+    if let Some(refusal) = html_apps_refusal(&state.service_config, document) {
+        return Some(refusal);
+    }
     if admitted.bytes.is_some() || crate::widgets::html::html_source(document).is_none() {
         return None;
     }
@@ -230,9 +238,6 @@ async fn publish(
     let mut document = args.get("document").cloned().unwrap_or(Value::Null);
     if let Err(error) = widgets::validate(&document) {
         return Ok(invalid(&error));
-    }
-    if let Some(refusal) = html_apps_refusal(&state.service_config, &document) {
-        return Ok(refusal);
     }
     if let Some(refusal) = reserve(state, meta, admitted, &document) {
         return Ok(refusal);
@@ -341,9 +346,6 @@ async fn preload(
     else {
         return Ok(Ok(None));
     };
-    if let Some(refusal) = html_apps_refusal(&state.service_config, &document) {
-        return Ok(Err(refusal));
-    }
     if let Some(refusal) = reserve(state, meta, admitted, &document) {
         return Ok(Err(refusal));
     }
@@ -439,9 +441,6 @@ async fn update(
                 Ok(document) => document,
                 Err(refusal) => return Ok(refusal),
             };
-        if let Some(refusal) = html_apps_refusal(&state.service_config, &document) {
-            return Ok(refusal);
-        }
         if let Some(refusal) = reserve(state, meta, admitted, &document) {
             return Ok(refusal);
         }

@@ -778,17 +778,33 @@ async fn a_widget_the_database_cannot_cast_never_stops_collection(store: &Store)
     let document = json!({"schema":"cowboy.widget/1","title":"T","root":{"type":"app","id":"a",
         "title":"A","fallback":"f","code":"export default () => null",
         "props":{"text":"before\u{0}after"},"images":{"i":{"kind":"artifact","url":names[0].0}}}});
-    assert!(serde_json::to_string(&document).unwrap().contains("\\u0000"));
+    assert!(
+        serde_json::to_string(&document)
+            .unwrap()
+            .contains("\\u0000")
+    );
     assert!(matches!(
         store
-            .publish_session_widget(&now(store, id).await, "w", &document, 1, WriteExtras::default())
+            .publish_session_widget(
+                &now(store, id).await,
+                "w",
+                &document,
+                1,
+                WriteExtras::default()
+            )
             .await
             .unwrap(),
         PublishOutcome::Committed(_)
     ));
     store.purge_deleted(3).await.unwrap();
-    assert!(artifacts.path(&names[0].1).is_some(), "the widget's image was collected");
-    assert!(artifacts.path(&names[1].1).is_none(), "the sweep stopped before pruning");
+    assert!(
+        artifacts.path(&names[0].1).is_some(),
+        "the widget's image was collected"
+    );
+    assert!(
+        artifacts.path(&names[1].1).is_none(),
+        "the sweep stopped before pruning"
+    );
 }
 
 #[tokio::test]
@@ -800,8 +816,6 @@ async fn sqlite_a_widget_the_database_cannot_cast_never_stops_collection() {
 #[tokio::test]
 #[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
 async fn postgres_a_widget_the_database_cannot_cast_never_stops_collection() {
-    a_widget_the_database_cannot_cast_never_stops_collection(
-        &test_support::postgres().await.store,
-    )
-    .await;
+    a_widget_the_database_cannot_cast_never_stops_collection(&test_support::postgres().await.store)
+        .await;
 }

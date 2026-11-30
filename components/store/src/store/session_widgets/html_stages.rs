@@ -105,12 +105,18 @@ pub enum StageBound {
 #[derive(Debug, PartialEq, Eq)]
 pub enum StageAppend<R> {
     /// Stored; the upload now holds `bytes`.
-    Appended { bytes: i64 },
+    Appended {
+        bytes: i64,
+    },
     /// The upload already holds exactly this chunk at this offset: a
     /// retried append, answered without storing or charging anything.
-    Repeated { bytes: i64 },
+    Repeated {
+        bytes: i64,
+    },
     /// The chunk does not start where the upload ends (`bytes`).
-    Offset { bytes: i64 },
+    Offset {
+        bytes: i64,
+    },
     /// The upload is sealed; nothing more is appended.
     Sealed,
     Limit(StageBound),
@@ -127,13 +133,21 @@ pub enum StageAppend<R> {
 #[derive(Debug, PartialEq, Eq)]
 pub enum StageSeal {
     /// Sealed (or already sealed with the same digest): the upload's bytes.
-    Sealed { content: Vec<u8> },
+    Sealed {
+        content: Vec<u8>,
+    },
     /// The upload holds `bytes` with another size or digest; still open
     /// unless `sealed`.
-    Mismatch { bytes: i64, sealed: bool },
+    Mismatch {
+        bytes: i64,
+        sealed: bool,
+    },
     /// The bytes are what the agent named but not a publishable source: the
     /// upload was deleted in the same transaction, freeing `bytes`.
-    Invalid { message: String, bytes: i64 },
+    Invalid {
+        message: String,
+        bytes: i64,
+    },
     Unknown,
     /// A Clear committed since the step was admitted.
     Cleared,
@@ -728,10 +742,7 @@ impl Store {
                     .fetch_all(&mut *tx)
                     .await?;
                 sqlx::query(ORPHANS).execute(&mut *tx).await?;
-                sqlx::query(RECEIPTS)
-                    .bind(now_ms)
-                    .execute(&mut *tx)
-                    .await?;
+                sqlx::query(RECEIPTS).bind(now_ms).execute(&mut *tx).await?;
                 tx.commit().await?;
                 rows
             }};

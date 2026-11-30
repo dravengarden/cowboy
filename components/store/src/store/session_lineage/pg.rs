@@ -832,9 +832,12 @@ async fn prune_pg_artifacts(storage: &PostgresStorage) -> Result<()> {
     // Live widget documents are TEXT that PostgreSQL's JSON types may refuse
     // (an escaped NUL in opaque app props is valid JSON): they are parsed
     // here, so no stored widget can fail the sweep.
-    crate::store::session_widgets::collect_live_widget_references_pg(&storage.pool, &mut referenced)
-        .await
-        .context("scan live widget artifact references")?;
+    crate::store::session_widgets::collect_live_widget_references_pg(
+        &storage.pool,
+        &mut referenced,
+    )
+    .await
+    .context("scan live widget artifact references")?;
     // Versions of cleared widgets (a predecessor's Clear leaves them) are
     // deleted with their bytes; HTML versions hold no artifacts.
     crate::store::session_widgets::clears::delete_cleared_versions_pg(&storage.pool)

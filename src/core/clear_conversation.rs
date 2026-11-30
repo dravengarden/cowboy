@@ -213,7 +213,11 @@ impl Hub {
     }
 
     /// The setting a Clear discarding `epoch` persists; changes nothing.
-    fn worker_fence_discarding(&self, session_id: &str, epoch: &str) -> (String, serde_json::Value) {
+    fn worker_fence_discarding(
+        &self,
+        session_id: &str,
+        epoch: &str,
+    ) -> (String, serde_json::Value) {
         let mut workers = self.cleared_workers(session_id);
         if !workers.iter().any(|known| known == epoch) {
             workers.push(epoch.to_owned());
