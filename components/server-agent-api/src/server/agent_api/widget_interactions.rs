@@ -304,7 +304,14 @@ async fn send(
             // duplicate it still holds.
             match store.prompt_echoed(session_id, &cmid).await {
                 Ok(true) => {}
-                Ok(false) => queue(),
+                Ok(false) => match store
+                    .widget_interaction_deliverable(session_id, &cmid)
+                    .await
+                {
+                    Ok(true) => queue(),
+                    Ok(false) => {}
+                    Err(_) => return unavailable(),
+                },
                 Err(_) => return unavailable(),
             }
             return sent();

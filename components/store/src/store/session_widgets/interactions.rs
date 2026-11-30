@@ -98,6 +98,35 @@ impl Store {
         row.map(interaction).transpose()
     }
 
+    /// Whether the person's prompt recorded under `cmid` may still be
+    /// queued: its record is not retired and its widget is not cleared. The
+    /// same predicate startup recovery applies; a retried send of a message
+    /// whose transcript was cleared answers from its record and queues
+    /// nothing.
+    pub async fn widget_interaction_deliverable(
+        &self,
+        session_id: &str,
+        cmid: &str,
+    ) -> Result<bool> {
+        let sql = "SELECT COUNT(*) FROM session_widget_interactions i \
+             JOIN session_widgets w ON w.session_id = i.session_id AND w.widget_id = i.widget_id \
+             WHERE i.session_id = $1 AND i.cmid = $2 AND i.retired = FALSE AND w.cleared = FALSE";
+        macro_rules! read {
+            ($db:expr) => {
+                sqlx::query_as::<_, (i64,)>(sql)
+                    .bind(session_id)
+                    .bind(cmid)
+                    .fetch_one(&$db.pool)
+                    .await?
+            };
+        }
+        let (rows,) = match &self.backend {
+            StorageBackend::Postgres(db) => read!(db),
+            StorageBackend::Sqlite(db) => read!(db),
+        };
+        Ok(rows > 0)
+    }
+
     /// Retire decisions an update made obsolete; they never settle again.
     pub async fn retire_widget_interactions(
         &self,

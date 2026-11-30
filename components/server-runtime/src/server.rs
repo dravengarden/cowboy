@@ -383,6 +383,9 @@ mod incident_classification_tests;
 #[cfg(test)]
 mod store_writer_tests;
 
+#[cfg(test)]
+mod clear_order_tests;
+
 /// Retention (days) for soft-deleted sessions before the sweeper hard-deletes
 /// them + their events.
 pub const PURGE_RETENTION_DAYS: i64 = 3;

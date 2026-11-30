@@ -36,6 +36,30 @@ fn valid_occurrence(occurrence: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
 }
 
+/// Queue a recorded message again only while no stored echo proves its
+/// delivery and its record is still deliverable. Runs under the widget write
+/// order, which Clear also holds from its durable commit to the Hub reset: a
+/// message whose widget a Clear tombstoned keeps its receipt and is never
+/// queued again, into the new transcript, once the Hub has forgotten its id.
+async fn requeue_recorded(
+    state: &AppState,
+    store: &crate::store::Store,
+    session_id: &str,
+    cmid: &str,
+    queue: impl FnOnce(),
+) -> Option<Response> {
+    let Ok(deliverable) = store.widget_interaction_deliverable(session_id, cmid).await else {
+        return Some(unavailable());
+    };
+    let Ok(echoed) = store.prompt_echoed(session_id, cmid).await else {
+        return Some(unavailable());
+    };
+    if !echoed && deliverable && admissible(state, session_id).is_ok() {
+        queue();
+    }
+    None
+}
+
 /// `POST /api/sessions/{id}/widgets/{widget_id}/apps/{node_id}/messages`.
 pub(in crate::server) async fn api_widget_app_message(
     State(state): State<Arc<AppState>>,
@@ -96,14 +120,9 @@ pub(in crate::server) async fn api_widget_app_message(
             return refusal(StatusCode::CONFLICT, "occurrence_reused", json!({}));
         }
         Ok(Some(_)) => {
-            match store.prompt_echoed(&session_id, &cmid).await {
-                Ok(true) => {}
-                Ok(false) => {
-                    if admissible(&state, &session_id).is_ok() {
-                        queue();
-                    }
-                }
-                Err(_) => return unavailable(),
+            if let Some(response) = requeue_recorded(&state, store, &session_id, &cmid, queue).await
+            {
+                return response;
             }
             return sent();
         }

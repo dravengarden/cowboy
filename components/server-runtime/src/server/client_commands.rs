@@ -4,6 +4,11 @@
 use super::*;
 use std::ops::ControlFlow;
 
+mod clear;
+use clear::clear_conversation;
+#[cfg(test)]
+pub(in crate::server) use clear::clear_conversation_with;
+
 /// Refuse a command for a missing, foreign, view-only, trashed or
 /// context-pending session, reporting why. Returns whether it was refused.
 pub fn refuse_command(
@@ -479,27 +484,6 @@ pub fn reset_session_command(
         });
         ControlFlow::Break(true)
     }
-}
-
-/// Commit a user Clear durably, then apply it to the Hub. Nothing changes when
-/// the store refuses or fails the combined write.
-async fn clear_conversation(state: &AppState, session_id: &str) -> Result<(), String> {
-    let commit = match state.hub.begin_clear_conversation(session_id)? {
-        None => None,
-        Some((ack, commit)) => match ack.await {
-            Ok(Ok(_)) => Some(commit),
-            failed => {
-                state.hub.end_clear_conversation(session_id);
-                return Err(match failed {
-                    Ok(Err(error)) => format!("Clear was not saved: {error}"),
-                    _ => "Clear was not saved: the store writer stopped".to_owned(),
-                });
-            }
-        },
-    };
-    crate::subagent_transcripts::fence(session_id);
-    state.hub.finish_clear_conversation(session_id, commit);
-    Ok(())
 }
 
 /// Open a session, reviving it unless its last turn was interrupted or it

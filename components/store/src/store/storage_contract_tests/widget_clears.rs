@@ -193,6 +193,80 @@ async fn postgres_versions_left_by_a_predecessor_clear_are_reconciled() {
         .await;
 }
 
+/// A recorded send whose widget a Clear tombstoned is no longer
+/// deliverable, so a retried send answers from its record and queues
+/// nothing into the new transcript.
+async fn recorded_sends_of_cleared_widgets_are_not_deliverable(store: &Store) {
+    use super::super::session_widgets::interactions::StoredInteraction;
+    let id = "widget-send-clear";
+    store.insert_session(&session(id)).await.unwrap();
+    let document = json!({"schema":"cowboy.widget/1","title":"T","root":{"type":"divider"}});
+    assert!(matches!(
+        store
+            .publish_session_widget(id, "w", &document, 1)
+            .await
+            .unwrap(),
+        PublishOutcome::Committed(_)
+    ));
+    let record = StoredInteraction {
+        cmid: "cmid-send-1".into(),
+        revision: 1,
+        node_id: "app".into(),
+        group_key: "app".into(),
+        signature: "sig".into(),
+        labels: Vec::new(),
+        message: "hello".into(),
+        created_at_ms: 2,
+    };
+    assert!(
+        store
+            .record_widget_interaction(id, "w", &record)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        store
+            .widget_interaction_deliverable(id, "cmid-send-1")
+            .await
+            .unwrap()
+    );
+    store.clear_events(id, 0).await.unwrap();
+    assert!(
+        store
+            .widget_interaction(id, "cmid-send-1")
+            .await
+            .unwrap()
+            .is_some(),
+        "the record survives to answer retries"
+    );
+    assert!(
+        !store
+            .widget_interaction_deliverable(id, "cmid-send-1")
+            .await
+            .unwrap()
+    );
+    assert!(
+        !store
+            .widget_interaction_deliverable(id, "unknown")
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn sqlite_recorded_sends_of_cleared_widgets_are_not_deliverable() {
+    recorded_sends_of_cleared_widgets_are_not_deliverable(&test_support::sqlite().await.store)
+        .await;
+}
+
+#[tokio::test]
+#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
+async fn postgres_recorded_sends_of_cleared_widgets_are_not_deliverable() {
+    recorded_sends_of_cleared_widgets_are_not_deliverable(&test_support::postgres().await.store)
+        .await;
+}
+
 /// Waits until `count` backends of this database wait on a lock.
 async fn lock_waiters(pool: &sqlx::PgPool, count: i64) {
     for _ in 0..500 {
