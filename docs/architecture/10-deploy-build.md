@@ -167,6 +167,14 @@ remains optional until that transaction has passed. Change the aggregate
 machine configuration only when the service contract, bootstrap recovery pin,
 or host integration itself changes.
 
+Rolling the Controller (or a Machine) back to an older binary also needs a
+configuration that binary accepts: the configuration framework refuses unknown
+keys, so a Service file setting a key a newer release added stops the
+predecessor at startup. Before activating a rollback target, run that
+target's own `bin/cowboy config check --scope service --file <the Service
+file>` and restore a predecessor-compatible file from `config/history/` if it
+fails ([configuration](../configuration.md#rolling-back-a-binary)).
+
 See [Zero-interruption rolling updates](12-rolling-updates.md) for ownership,
 drain, rollback, monitoring, and failure semantics.
 

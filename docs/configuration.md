@@ -68,6 +68,28 @@ candidate binary's `cowboy config check` against the configuration it will
 read, and replaces the old instance only when it passes. A new release must
 also accept the current file; a schema change ships an explicit migration.
 
+### Rolling back a binary
+
+Unknown keys are refused (`unknown-key`) by design, so a Service file that
+sets a key a release introduced is not accepted by the release before it:
+rolling the Controller back to a predecessor binary also requires a
+predecessor-compatible Service file. Validate against the exact binary you
+are rolling back to, since `cowboy config check` is part of every build:
+
+```bash
+<predecessor-release>/bin/cowboy config check --scope service \
+  --file /var/lib/cowboy/config/cowboy-service.toml
+```
+
+If it reports `unknown-key`, restore the file the predecessor ran with from
+`config/history/` (kept by `cowboy config apply`), or remove the new keys
+with `cowboy config apply --candidate` using the current binary, and check
+again with the predecessor before switching. Removing a key restores its
+default in the newer binary too, so this is safe to do first. The same holds
+for a Device file and the Machine binary. For example, the HTML widget
+settings (`widgets.html_bytes_per_hour`, `widgets.html_bytes_burst`,
+`widgets.html_bytes_total`) are unknown to Controllers before html_app step 2.
+
 Command-line flags and environment variables are wiring inputs. Where a legacy
 flag overlaps a setting during migration (for example `--max-sessions`), the
 explicit flag still wins and the setting's documentation says so.
