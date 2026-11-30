@@ -39,6 +39,37 @@ function crc32(bytes: Uint8Array): number {
 
 class Invalid extends Error {}
 
+type Table = { counts: number[]; symbols: number[] };
+
+/** A canonical table. A dynamic block's code lengths must form a complete
+ *  prefix code, as the Controller's decoder (fdeflate) requires: neither
+ *  oversubscribed nor incomplete, except that a distance code may be empty
+ *  or a single one-bit code. Without this check a malformed tree could
+ *  still decode the branches an image uses. */
+function table(lengths: number[], dynamic?: "code" | "distance"): Table {
+  const counts = new Array<number>(16).fill(0);
+  for (const len of lengths) counts[len] = (counts[len] as number) + 1;
+  counts[0] = 0;
+  if (dynamic) {
+    let max = 15;
+    while (max > 1 && counts[max] === 0) max--;
+    const tolerated =
+      dynamic === "distance" &&
+      (lengths.every((len) => len === 0) || (max === 1 && counts[1] === 1));
+    let used = 0;
+    for (let len = 1; len <= max; len++) used = used * 2 + (counts[len] as number);
+    if (!tolerated && used !== 2 ** max) throw new Invalid();
+  }
+  const offsets = [0, 0];
+  for (let len = 1; len < 15; len++)
+    offsets[len + 1] = (offsets[len] as number) + (counts[len] as number);
+  const symbols: number[] = [];
+  lengths.forEach((len, symbol) => {
+    if (len) symbols[(offsets[len] as number)++] = symbol;
+  });
+  return { counts, symbols };
+}
+
 /** A bounded RFC 1950/1951 inflater: refuses rather than grows past `limit`. */
 function inflate(data: Uint8Array, limit: number): Uint8Array {
   if (data.length < 2) throw new Invalid();
@@ -59,35 +90,6 @@ function inflate(data: Uint8Array, limit: number): Uint8Array {
     let value = 0;
     for (let i = 0; i < count; i++) value |= bit() << i;
     return value;
-  };
-  type Table = { counts: number[]; symbols: number[] };
-  /** A canonical table. A dynamic block's code lengths must form a complete
-   *  prefix code, as the Controller's decoder (fdeflate) requires: neither
-   *  oversubscribed nor incomplete, except that a distance code may be empty
-   *  or a single one-bit code. Without this check a malformed tree could
-   *  still decode the branches an image uses. */
-  const table = (lengths: number[], dynamic?: "code" | "distance"): Table => {
-    const counts = new Array<number>(16).fill(0);
-    for (const len of lengths) counts[len] = (counts[len] as number) + 1;
-    counts[0] = 0;
-    if (dynamic) {
-      let max = 15;
-      while (max > 1 && counts[max] === 0) max--;
-      const tolerated =
-        dynamic === "distance" &&
-        (lengths.every((len) => len === 0) || (max === 1 && counts[1] === 1));
-      let used = 0;
-      for (let len = 1; len <= max; len++) used = used * 2 + (counts[len] as number);
-      if (!tolerated && used !== 2 ** max) throw new Invalid();
-    }
-    const offsets = [0, 0];
-    for (let len = 1; len < 15; len++)
-      offsets[len + 1] = (offsets[len] as number) + (counts[len] as number);
-    const symbols: number[] = [];
-    lengths.forEach((len, symbol) => {
-      if (len) symbols[(offsets[len] as number)++] = symbol;
-    });
-    return { counts, symbols };
   };
   const decode = ({ counts, symbols }: Table): number => {
     let code = 0;
