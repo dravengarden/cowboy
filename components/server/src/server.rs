@@ -216,6 +216,17 @@ pub async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         Some(log_directory),
     );
     let telemetry_shutdown = observability.clone();
+    let ui_logs = match crate::ui_logs::UiLogWriter::start(
+        args.data_dir.join("ui-logs"),
+        crate::ui_logs::UiLogPolicy::default(),
+    ) {
+        Ok(writer) => writer,
+        Err(error) => {
+            tracing::warn!(%error, "UI diagnostic log store unavailable; continuing disabled");
+            crate::ui_logs::UiLogWriter::disabled()
+        }
+    };
+    let ui_logs_shutdown = ui_logs.clone();
 
     // Background dispatcher: the Hub owns each session's send-queue but can't
     // call the Supervisor (which holds the Hub) — that cycle is why the queue
@@ -282,6 +293,7 @@ pub async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         colocated_machines: args.colocated_machines.iter().cloned().collect(),
         zed_adapter_socket: args.zed_adapter_socket,
         observability,
+        ui_logs,
         web_push,
         product_auth_enabled: args.product_auth_enabled,
         product_authentication,
@@ -318,6 +330,7 @@ pub async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         purge_task,
         machine_presence_task,
         telemetry_shutdown,
+        ui_logs_shutdown,
         store_shutdown_tx,
         writer_task,
     }

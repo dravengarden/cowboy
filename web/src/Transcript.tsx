@@ -150,6 +150,7 @@ import {
 } from "./transcriptViewportStore";
 
 import { watchTranscriptScroll } from "./transcriptScrollWatch";
+import { trackAnchorRestore, transcriptScrollTracker, type TranscriptScrollContext, type TranscriptScrollTrigger, waitForScrollbackMount } from "./transcriptScrollTelemetry";
 
 import { isImeKeyEvent } from "./imeKey";
 import { ToolDetailsBrowser } from "./ToolDetailsBrowser";
@@ -180,36 +181,7 @@ const SCROLLBACK_FILL_MINIMUM_ROWS = 10;
 const SCROLLBACK_FILL_PAGE_LIMIT = 10;
 const SCROLLBACK_FILL_SETTLE_MS = 96;
 const SCROLLBACK_IDLE_BOUNDARY_HEIGHT = 132;
-const SCROLLBACK_MOUNT_WAIT_MS = 900;
-// Retained session projections can apply their saved scroll offset after the
-// first boundary measurement. Converge through the same bounded restoration
-// window instead of requiring a user scroll to produce another measurement.
 const VISIBLE_SCROLLBACK_SETTLE_FRAME_LIMIT = 120;
-
-async function waitForScrollbackMount(
-  el: HTMLElement,
-  previousRowCount: number,
-  previousContentHeight: number,
-  stillCurrent: () => boolean,
-): Promise<void> {
-  const deadline = performance.now() + SCROLLBACK_MOUNT_WAIT_MS;
-  while (stillCurrent() && performance.now() < deadline) {
-    await new Promise<void>((resolve) =>
-      requestAnimationFrame(() => resolve())
-    );
-    const bandHeight = el.querySelector<HTMLElement>(
-      "[data-transcript-scrollback-fill]",
-    )?.getBoundingClientRect().height ?? 0;
-    const rowCount = el.querySelectorAll<HTMLElement>("[data-key]").length;
-    const contentHeight = Math.max(0, el.scrollHeight - bandHeight);
-    if (
-      rowCount > previousRowCount || contentHeight > previousContentHeight + 1
-    ) {
-      return;
-    }
-    await new Promise<void>((resolve) => globalThis.setTimeout(resolve, 32));
-  }
-}
 
 // Soft opacity breathing — used both for the in-flight tool card and the
 // Claude "thinking" spark. CSS keyframes instead of a JS animation lib so it's
@@ -967,6 +939,7 @@ export function Transcript({
     // placeholder instead of making a late spinner flash above them.
     setScrollbackLoading(true);
     setScrollbackFillHeight(targetHeight);
+    transcriptScrollTracker(el).onScrollback(sessionIdRef.current, "start", { beforeSeq: pagingRef.current?.beforeSeq ?? null, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight, fromBottom: Math.abs(el.scrollTop) });
     void (async (): Promise<void> => {
       let mountedContent = false;
       try {
@@ -1008,6 +981,7 @@ export function Transcript({
               }, 700);
             } else if (currentPaging && !currentPaging.reachedStart) {
               setScrollbackFailed(true);
+              transcriptScrollTracker(el).onScrollback(sessionIdRef.current, "failed", { beforeSeq: currentPaging.beforeSeq, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight, fromBottom: Math.abs(el.scrollTop) });
             }
             break;
           }
@@ -1094,7 +1068,9 @@ export function Transcript({
             requestAnimationFrame(() =>
               requestAnimationFrame(() => {
                 if (scrollbackFillRunRef.current !== run || nativeScrollActiveRef.current || stick.current || !parentRef.current) return;
-                applyScrollbackReplacement(parentRef.current, freezeRef.current, scrollbackReplacementFromTop);
+                const sc = parentRef.current, top0 = sc.scrollTop;
+                applyScrollbackReplacement(sc, freezeRef.current, scrollbackReplacementFromTop);
+                trackAnchorRestore(sc, "scrollback_replace", freezeRef.current.key !== null, top0, { sessionId: sessionIdRef.current, mode: managesScrollHistoryRef.current ? "history" : "page", working: workingRef.current, windowLive: false, itemsCount: 0 });
               })
             );
           }
@@ -1698,15 +1674,17 @@ export function Transcript({
         Number.parseFloat(globalThis.getComputedStyle(el).lineHeight) || 24;
       return Math.max(40, lineHeight * 2);
     };
-    const detach = (): void => {
+    const tracker = transcriptScrollTracker(el);
+    const sCtx = (): TranscriptScrollContext => ({ sessionId: sessionIdRef.current, mode: managesScrollHistoryRef.current ? "history" : "page", working: workingRef.current, windowLive: false, itemsCount: 0 });
+    const sGeom = () => ({ scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight });
+    const detach = (trigger?: TranscriptScrollTrigger): void => {
       cancelHistoryRelease();
       if (stick.current) {
         stick.current = false;
-        // Reading back history → stop following; the composer toggle goes
-        // inactive. setSticky no-ops when already off, so this is cheap even
-        // though `wheel`/`scroll` fire often.
         setSticky(sessionIdRef.current, false);
         setFollowingLive(false);
+        const resolved = trigger ?? (touching ? "touch" : pointerScrolling ? "pointer_scrollbar" : "unknown");
+        tracker.onFollowChanged(false, resolved, sGeom(), sCtx());
       }
     };
 
@@ -1735,8 +1713,11 @@ export function Transcript({
         following: mode === "history" && stick.current,
       });
     };
-    const restoreAnchor = (): void =>
+    const restoreAnchor = (): void => {
+      const top0 = el.scrollTop, hadKey = freezeRef.current.key !== null;
       restoreFreezeAnchor(el, freezeRef.current);
+      trackAnchorRestore(el, "resize", hadKey, top0, sCtx());
+    };
     const resumePresentedTimeline = (): void => {
       renderPausedRef.current = false;
       startTransition(() => {
@@ -1744,13 +1725,14 @@ export function Transcript({
         setDrawerCatchupStep((step) => step + 1);
       });
     };
-    const markNativeScrollActive = (): void => {
+    const markNativeScrollActive = (trigger: TranscriptScrollTrigger = "unknown"): void => {
       viewportRestoreActiveRef.current = false;
       setMaskingViewportRestore(false);
       cancelHistoryRelease();
       markTranscriptScrollActivity();
       nativeScrollActiveRef.current = true;
       renderPausedRef.current = true;
+      tracker.onGestureActivity(trigger, sGeom(), stick.current, true, sCtx());
       // A pending corrective scroll event must never swallow the reader's next
       // real movement. From this point the native gesture is authoritative.
       freezeRef.current.self = false;
@@ -1776,32 +1758,28 @@ export function Transcript({
           return;
         }
         if (settleDecision === "follow") {
+          const was = stick.current;
           stick.current = true;
           setFollowingLive(true);
           setSticky(sessionIdRef.current, true);
           freezeRef.current.key = null;
-          el.scrollTo({
-            top: 0,
-            behavior:
-              globalThis.matchMedia("(prefers-reduced-motion: reduce)").matches
-                ? "auto"
-                : "smooth",
-          });
+          if (!was) tracker.onFollowChanged(true, "settle_magnetic", sGeom(), sCtx());
+          el.scrollTo({ top: 0, behavior: globalThis.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
           saveViewport();
           scheduleHistoryRelease();
           nativeScrollSettleTimer = globalThis.setTimeout(() => {
             nativeScrollActiveRef.current = false;
             resumePresentedTimeline();
+            tracker.onGestureSettled("follow", sGeom(), stick.current, false, sCtx());
             nativeScrollSettleTimer = undefined;
           }, 360);
           return;
         }
-        // Capture first, then hand ownership back to chunk/resize anchoring.
-        // The next stream update therefore preserves the exact settled view.
         if (!stick.current) captureAnchor();
         saveViewport();
         nativeScrollActiveRef.current = false;
         resumePresentedTimeline();
+        tracker.onGestureSettled("detached", sGeom(), stick.current, freezeRef.current.key !== null, sCtx());
         nativeScrollSettleTimer = undefined;
       }, 240);
     };
@@ -1817,7 +1795,7 @@ export function Transcript({
       // drain the transcript, but the next upward swipe should fetch the next
       // page without first forcing the reader away from the threshold.
       historyPrefetchArmedRef.current = true;
-      markNativeScrollActive();
+      markNativeScrollActive("touch");
       // Do not unfollow on finger-down. A Sessions/Review swipe starts as a
       // transcript touch; detach + setState here is a React render on the
       // same frames as the first peek translate. Unfollow when scroll
@@ -1838,12 +1816,7 @@ export function Transcript({
     };
     const onTouchEnd = (): void => {
       touching = false;
-      // Re-arm even when the gesture ended against an overscroll-contained
-      // boundary and therefore emitted no final scroll event. This is what
-      // turns an upward pull at latest into Follow/refresh after finger-up.
-      if (nativeScrollActiveRef.current && !directManipulationActive) {
-        markNativeScrollActive();
-      }
+      if (nativeScrollActiveRef.current && !directManipulationActive) markNativeScrollActive("touch");
     };
     const onDirectManipulationStart = (): void => {
       if (directManipulationActive) return;
@@ -1861,6 +1834,7 @@ export function Transcript({
       markTranscriptScrollActivity();
       nativeScrollActiveRef.current = true;
       renderPausedRef.current = true;
+      tracker.onGestureActivity("direct_manip", sGeom(), stick.current, true, sCtx());
       if (nativeScrollSettleTimer !== undefined) {
         globalThis.clearTimeout(nativeScrollSettleTimer);
         nativeScrollSettleTimer = undefined;
@@ -1870,10 +1844,12 @@ export function Transcript({
       if (!directManipulationActive) return;
       directManipulationActive = false;
       if (directManipulationShouldFollow) {
+        const was = stick.current;
         stick.current = true;
         setFollowingLive(true);
         setSticky(sessionIdRef.current, true);
         freezeRef.current.key = null;
+        if (!was) tracker.onFollowChanged(true, "direct_manip", sGeom(), sCtx());
         saveViewport();
         scheduleHistoryRelease();
       } else {
@@ -1882,6 +1858,7 @@ export function Transcript({
       }
       directManipulationShouldFollow = false;
       nativeScrollActiveRef.current = false;
+      tracker.onGestureSettled("direct_manip_end", sGeom(), stick.current, freezeRef.current.key !== null, sCtx());
       // Do not replace the entire accumulated timeline in one commit. Live text
       // chunks are coalesced into one growing envelope, so a single "latest"
       // flush can still require a large Markdown/DOM reconciliation. Advance the
@@ -1891,11 +1868,8 @@ export function Transcript({
     const onWheel = (event: WheelEvent): void => {
       // Always keep native scroll ownership armed: an outer-latched trackpad
       // gesture can pass over a nested scrollable block mid-inertia.
-      markNativeScrollActive();
-      if (
-        !canNestedElementScrollVertically(event.target, el, event.deltaY) &&
-        wheelLeavesLatest(event.deltaY, event.deltaX)
-      ) detach();
+      markNativeScrollActive("wheel");
+      if (!canNestedElementScrollVertically(event.target, el, event.deltaY) && wheelLeavesLatest(event.deltaY, event.deltaX)) detach("wheel");
     };
     const onPointerDown = (event: PointerEvent): void => {
       if (event.pointerType !== "mouse" || event.button !== 0) return;
@@ -1906,14 +1880,12 @@ export function Transcript({
       // the pointer signal until the global pointerup in case the drag leaves
       // the scroll container before release.
       pointerScrolling = true;
-      markNativeScrollActive();
+      markNativeScrollActive("pointer_scrollbar");
     };
     const onPointerEnd = (): void => {
       if (!pointerScrolling) return;
       pointerScrolling = false;
-      if (nativeScrollActiveRef.current && !directManipulationActive) {
-        markNativeScrollActive();
-      }
+      if (nativeScrollActiveRef.current && !directManipulationActive) markNativeScrollActive("pointer_scrollbar");
     };
     const onPointerMove = (event: PointerEvent): void => {
       if (pointerScrolling && event.buttons === 0) onPointerEnd();
@@ -1923,8 +1895,8 @@ export function Transcript({
       // Same boundary rule for keyboard repeat: ArrowDown/PageDown/End/Space
       // may continue firing after reaching the bottom and must not undo the
       // `scroll` handler's automatic re-enable.
-      if (keyMovesTranscriptViewport(event)) markNativeScrollActive();
-      if (keyLeavesLatest(event)) detach();
+      if (keyMovesTranscriptViewport(event)) markNativeScrollActive("keyboard");
+      if (keyLeavesLatest(event)) detach("keyboard");
     };
     const onNestedScroll = (event: Event): void => {
       // Wide code and tables are their own sideways scrollers, and `scroll`
@@ -1934,39 +1906,30 @@ export function Transcript({
       // Extend a reader gesture across a nested pan so rendering stays paused
       // until that glide ends as well. Only extend: a block that scrolls itself
       // (streamed output following its tail) must never pause the stream.
-      if (
-        event.target !== el && (touching || nativeScrollActiveRef.current)
-      ) markNativeScrollActive();
+      if (event.target !== el && (touching || nativeScrollActiveRef.current)) markNativeScrollActive("nested_scroll");
     };
     const onScroll = (): void => {
-      // Our own anchor-restoring scrollTop write re-enters here; swallow it so it
-      // neither re-captures (would chase its own correction) nor re-sticks.
+      const geom = sGeom();
       if (freezeRef.current.self) {
         freezeRef.current.self = false;
+        tracker.onScrollSample(geom, { following: stick.current, nativeScrollActive: nativeScrollActiveRef.current, viewportRestoreActive: viewportRestoreActiveRef.current, selfCorrection: true, hadReaderIntent: false }, sCtx());
         return;
       }
-      // Page/session mounting writes scrollTop while lazy rows and Markdown
-      // settle. Those synthetic scroll events are not reading intent and must
-      // not overwrite the saved viewport before restoration completes.
       if (viewportRestoreActiveRef.current) {
+        tracker.onScrollSample(geom, { following: stick.current, nativeScrollActive: nativeScrollActiveRef.current, viewportRestoreActive: true, selfCorrection: false, hadReaderIntent: false }, sCtx());
         reportScrollableRef.current();
         return;
       }
-      // A column-reverse browser adjusts scrollTop when streamed content grows
-      // below a detached Page viewport. That trusted scroll event is layout
-      // compensation, not reader motion; treating it as input pauses rendering
-      // for 240ms after every chunk and turns smooth output into visible bursts.
-      // Touch, wheel, keyboard, scrollbar, and drawer paths all arm ownership
-      // before their first scroll event, and the active flag carries inertia.
       const readerOwned = transcriptScrollHasReaderIntent({
         nativeScrollActive: nativeScrollActiveRef.current,
         touchActive: touching,
         pointerActive: pointerScrolling,
         directManipulationActive,
       });
-      if (readerOwned) markNativeScrollActive();
-      // column-reverse: the bottom is scrollTop 0 (abs handles the sign).
-      const fromBottom = Math.abs(el.scrollTop);
+      tracker.onScrollSample(geom, { following: stick.current, nativeScrollActive: nativeScrollActiveRef.current, viewportRestoreActive: false, selfCorrection: false, hadReaderIntent: readerOwned }, sCtx());
+      const trig: TranscriptScrollTrigger = touching ? "touch" : pointerScrolling ? "pointer_scrollbar" : "unknown";
+      if (readerOwned) markNativeScrollActive(trig);
+      const fromBottom = Math.abs(geom.scrollTop);
       if (readerOwned && fromBottom > 1 && stick.current) detach();
       if (!readerOwned) {
         if (!stick.current) captureAnchor();
@@ -2007,31 +1970,22 @@ export function Transcript({
       }
       reportScrollableRef.current();
     };
-    const scrollAway = (distance: number): void => {
-      markNativeScrollActive();
-      detach();
-      scrollColumnReverseAway(el, distance);
-    };
+    const scrollAway = (distance: number): void => { markNativeScrollActive("desktop_nav"); detach("desktop_nav"); scrollColumnReverseAway(el, distance); };
     const scrollTowardLatest = (distance: number): void => {
-      markNativeScrollActive();
-      if (
-        scrollColumnReverseTowardLatest(el, distance, freezeRef.current) &&
-        shouldFollowAtBottomEdge(managesScrollHistoryRef.current, workingRef.current)
-      ) {
-        stick.current = true;
-        setFollowingLive(true);
-        setSticky(sessionIdRef.current, true);
-        freezeRef.current.key = null;
+      markNativeScrollActive("desktop_nav");
+      if (scrollColumnReverseTowardLatest(el, distance, freezeRef.current) && shouldFollowAtBottomEdge(managesScrollHistoryRef.current, workingRef.current)) {
+        const was = stick.current;
+        stick.current = true; setFollowingLive(true); setSticky(sessionIdRef.current, true); freezeRef.current.key = null;
+        if (!was) tracker.onFollowChanged(true, "desktop_nav", sGeom(), sCtx());
         scheduleHistoryRelease();
       }
     };
     const followLatest = (): void => {
-      markNativeScrollActive();
-      stick.current = true;
-      setFollowingLive(true);
-      freezeRef.current.key = null;
-      scheduleHistoryRelease();
-      requestStickToBottom(sessionIdRef.current);
+      markNativeScrollActive("desktop_nav");
+      const was = stick.current;
+      stick.current = true; setFollowingLive(true); freezeRef.current.key = null;
+      if (!was) tracker.onFollowChanged(true, "desktop_nav", sGeom(), sCtx());
+      scheduleHistoryRelease(); requestStickToBottom(sessionIdRef.current);
     };
     const onExploreCurrentPageBottom = (rawEvent: Event): void => {
       const requestedSessionId = (
@@ -2041,13 +1995,10 @@ export function Transcript({
       if (workingRef.current) {
         // The newest page is actively streaming: preserve History View's
         // Following toggle semantics.
-        if (stick.current) detach();
-        else followLatest();
+        if (stick.current) detach("explore_page_bottom"); else followLatest();
         return;
       }
-      // A settled or older Explore page is a bounded reading surface. Move to
-      // the end of that page without enabling Following or changing pages.
-      markNativeScrollActive();
+      markNativeScrollActive("explore_page_bottom");
       freezeRef.current.key = null;
       el.scrollTo({ top: 0, behavior: "smooth" });
     };
@@ -2061,7 +2012,7 @@ export function Transcript({
       // the question root. Otherwise a live answer immediately pulls the
       // reader back to the newest token and the first follow-button tap merely
       // disables that stale intent.
-      detach();
+      detach("explore_page_start");
       freezeRef.current.key = null;
     };
     const onSaveViewport = (): void => {
@@ -2080,15 +2031,9 @@ export function Transcript({
       else if (action === "half-page-down") scrollTowardLatest(halfPage);
       else if (action === "page-up") scrollAway(page);
       else if (action === "page-down") scrollTowardLatest(page);
-      else if (action === "oldest") {
-        markNativeScrollActive();
-        detach();
-        el.scrollTo({ top: columnReverseAwayDirection(el) * el.scrollHeight, behavior: "auto" });
-      } else if (action === "latest") followLatest();
-      else if (action === "toggle-following") {
-        if (stick.current) detach();
-        else followLatest();
-      }
+      else if (action === "oldest") { markNativeScrollActive("desktop_nav"); detach("desktop_nav"); el.scrollTo({ top: columnReverseAwayDirection(el) * el.scrollHeight, behavior: "auto" }); }
+      else if (action === "latest") followLatest();
+      else if (action === "toggle-following") { if (stick.current) detach("desktop_nav"); else followLatest(); }
     };
     el.addEventListener("wheel", onWheel, { passive: true });
     el.addEventListener("pointerdown", onPointerDown, { passive: true });
@@ -2107,10 +2052,7 @@ export function Transcript({
     });
     globalThis.addEventListener("blur", onPointerEnd);
     const unsubscribeSticky = subscribeSticky(() => {
-      if (!getSticky(sessionIdRef.current) && stick.current) {
-        detach();
-        if (!nativeScrollActiveRef.current) captureAnchor();
-      }
+      if (!getSticky(sessionIdRef.current) && stick.current) { detach("sticky_store"); if (!nativeScrollActiveRef.current) captureAnchor(); }
     });
     el.addEventListener("cowboy:desktop-transcript-nav", onDesktopNavigation);
     globalThis.addEventListener(
@@ -2233,6 +2175,7 @@ export function Transcript({
       }
       cancelHistoryRelease();
       drawerCatchupActiveRef.current = false;
+      tracker.onGestureSettled("unmount", sGeom(), stick.current, false, sCtx());
       nativeScrollActiveRef.current = false;
       renderPausedRef.current = false;
       setRenderPausedForScroll(false);
@@ -2293,10 +2236,8 @@ export function Transcript({
       });
       return () => cancelAnimationFrame(frame);
     }
-    let raf = 0;
-    let tries = 0;
-    let stableFrames = 0;
-    let previousHeight = -1;
+    let raf = 0, tries = 0, stableFrames = 0, previousHeight = -1, anchorFound = false;
+    const restoreStartedAt = performance.now();
     const position = (): void => {
       if (!viewportRestoreActiveRef.current) return;
       const el = parentRef.current;
@@ -2307,6 +2248,7 @@ export function Transcript({
             `[${anchorAttr}="${CSS.escape(saved.anchorKey)}"]`,
           )
           : null;
+        if (anchorRow !== null) anchorFound = true;
         const expected = restoreOffset
           ? transcriptRestoreTargetOffset({
             savedOffset: saved.scrollOffset,
@@ -2344,10 +2286,8 @@ export function Transcript({
       if (shouldContinueTranscriptViewportRestore({ tries, stableFrames })) {
         raf = requestAnimationFrame(position);
       } else {
-        if (
-          mode === "history" &&
-          transcriptViewportRestoreTimedOut({ tries, stableFrames })
-        ) {
+        const timedOut = mode === "history" && transcriptViewportRestoreTimedOut({ tries, stableFrames });
+        if (timedOut) {
           // A stale/deep anchor must not expose an endless sequence of
           // intermediate pages after the bounded restore skeleton. Fall back
           // atomically to the live edge and retire this invalid local anchor.
@@ -2370,6 +2310,7 @@ export function Transcript({
             following: true,
           });
         }
+        if (el) transcriptScrollTracker(el).onViewportRestore(sessionId, { mode, savedFound: canRestore, savedFollowing: saved?.following ?? false, savedOffset: canRestore ? saved.scrollOffset : null, actualScrollTop: el.scrollTop, anchorFound, tries, timedOut, durationMs: performance.now() - restoreStartedAt });
         viewportRestoreActiveRef.current = false;
         setMaskingViewportRestore(false);
         requestVisibleScrollbackBoundaryRef.current();
@@ -2525,13 +2466,10 @@ export function Transcript({
       // Detached without a scroll gesture to capture one (e.g. the composer's
       // sticky toggle) → seed the anchor at the current view this first chunk.
       captureFreezeAnchor(el, freezeRef.current);
-    } else if (
-      shouldRestoreDetachedAnchor(
-        desktopNavigation,
-        nativeScrollActiveRef.current,
-      )
-    ) {
+    } else if (shouldRestoreDetachedAnchor(desktopNavigation, nativeScrollActiveRef.current)) {
+      const top0 = el.scrollTop, hadKey = freezeRef.current.key !== null;
       restoreFreezeAnchor(el, freezeRef.current);
+      trackAnchorRestore(el, "timeline_update", hadKey, top0, { sessionId: sessionIdRef.current, mode: managesScrollHistoryRef.current ? "history" : "page", working: workingRef.current, windowLive, itemsCount: items.length });
     }
     // Content grew/shrank → overflow may have flipped, and neither the RO (the
     // viewport didn't resize) nor `scroll` fires. Re-measure AFTER paint: the

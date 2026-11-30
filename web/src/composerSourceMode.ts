@@ -1,4 +1,5 @@
 import { persisted, useStore } from "@cowboy/state-store";
+import { reportRichTextSourceModeToggle } from "./composer/richtextTelemetry";
 
 // Obsidian's "Source mode" for the composer. The DOCUMENT never changes — it is
 // literal GFM either way — only whether mdlive renders it inline. In source mode
@@ -25,12 +26,15 @@ export function getComposerSourceMode(): boolean {
 }
 
 export function setComposerSourceMode(on: boolean): void {
+  const prev = sourceMode.get();
   sourceMode.set(on);
+  if (prev !== on) reportRichTextSourceModeToggle(on);
 }
 
 /** Flip the mode and return the new value (the toolbar/command/settings entry). */
 export function toggleComposerSourceMode(): boolean {
   const next = !sourceMode.get();
   sourceMode.set(next);
+  reportRichTextSourceModeToggle(next);
   return next;
 }

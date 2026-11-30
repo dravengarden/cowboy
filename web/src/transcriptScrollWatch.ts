@@ -1,4 +1,5 @@
 import { reportClientLog } from "./observability";
+import { recordUiAnomaly, sanitizeUiTraceId } from "./uiTelemetry";
 
 const MIN_SWIPE_PX = 48;
 const EDGE_PX = 2;
@@ -98,29 +99,38 @@ export function watchTranscriptScroll(
     lastReportAt = now;
     const style = getComputedStyle(scroller);
     const target = finished.target instanceof Element ? finished.target : null;
+    const details = {
+      session_id: sessionId,
+      delta_x: Math.round(deltaX),
+      delta_y: Math.round(deltaY),
+      scroll_top: Math.round(scrollTop),
+      scroll_height: scrollHeight,
+      client_height: clientHeight,
+      overflow_y: style.overflowY,
+      pointer_events: style.pointerEvents,
+      visibility: style.visibility,
+      touch_action: style.touchAction,
+      prevented: finished.prevented,
+      target_inside: target ? scroller.contains(target) : false,
+      hit_inside: hit ? scroller.contains(hit) : false,
+      hit_tag: hit?.tagName ?? "none",
+      drawer_open: document.querySelector("[data-mobile-drawer-open]") !== null,
+      drawer_moving: document.querySelector("[data-mobile-drawer-moving]") !== null,
+      product_moving: document.querySelector("[data-mobile-product-moving]") !== null,
+      render_paused: scroller.hasAttribute("data-render-paused"),
+    };
     reportClientLog(
       "warn",
       "transcript_scroll_stalled",
       "Transcript ignored a vertical swipe",
-      {
-        session_id: sessionId,
-        delta_y: Math.round(deltaY),
-        scroll_top: Math.round(scrollTop),
-        scroll_height: scrollHeight,
-        client_height: clientHeight,
-        overflow_y: style.overflowY,
-        pointer_events: style.pointerEvents,
-        visibility: style.visibility,
-        touch_action: style.touchAction,
-        prevented: finished.prevented,
-        target_inside: target ? scroller.contains(target) : false,
-        hit_inside: hit ? scroller.contains(hit) : false,
-        hit_tag: hit?.tagName ?? "none",
-        drawer_open: document.querySelector("[data-mobile-drawer-open]") !== null,
-        drawer_moving: document.querySelector("[data-mobile-drawer-moving]") !== null,
-        product_moving: document.querySelector("[data-mobile-product-moving]") !== null,
-        render_paused: scroller.hasAttribute("data-render-paused"),
-      },
+      details,
+    );
+    recordUiAnomaly(
+      "transcript",
+      "transcript.scroll.anomaly.stalled_swipe",
+      "Transcript ignored a vertical swipe",
+      details,
+      sanitizeUiTraceId("s", sessionId),
     );
   };
 

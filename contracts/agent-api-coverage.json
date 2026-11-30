@@ -80,6 +80,7 @@
     "api_session_prompt": "queue.submit",
     "api_session_reload": "sessions.reload",
     "api_session_reload_plan": "sessions.reload_plan",
+    "api_ui_logs": "exception:streams \u2014 browser UI diagnostic telemetry ingestion remains browser-owned and is queried on disk via Clio.",
     "api_usage": "usage.list",
     "api_usage_activity": "usage.activity",
     "api_usage_executor_update": "usage.executor_set",

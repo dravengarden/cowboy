@@ -193,6 +193,40 @@ pub async fn api_otlp(
     }
 }
 
+/// Best-effort ingestion for high-detail client UI diagnostics (Transcript
+/// scroll and RichText composer) stored in a dedicated Clio `LogFs` directory.
+/// Always responds `204 No Content` on accepted or backpressure-dropped batches
+/// so browsers never retry or contend with interactive traffic.
+pub async fn api_ui_logs(
+    State(state): State<Arc<AppState>>,
+    Extension(authenticated): Extension<AuthenticatedProductRequest>,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    if headers.contains_key(axum::http::header::CONTENT_ENCODING) {
+        return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
+    }
+    let content_type = headers
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .map(str::trim);
+    // Allow both `application/json` (fetch) and `text/plain` (`navigator.sendBeacon`).
+    if !matches!(content_type, Some("application/json" | "text/plain")) {
+        return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
+    }
+    let Ok(batch) = serde_json::from_slice::<crate::ui_logs::UiLogBatch>(&body) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    match state
+        .ui_logs
+        .submit(&authenticated.principal.user_id, batch)
+    {
+        Ok(_) => StatusCode::NO_CONTENT.into_response(),
+        Err(_) => StatusCode::BAD_REQUEST.into_response(),
+    }
+}
+
 /// Fan every usage change out to all clients. A short settle window folds the
 /// start and end of concurrent collections into fewer frames.
 pub async fn run_usage_broadcast(state: Arc<AppState>) {

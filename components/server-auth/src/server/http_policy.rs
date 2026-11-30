@@ -295,6 +295,7 @@ pub fn classify_route(method: &Method, path: &str) -> RouteAuth {
             | "/api/telemetry/v1/logs"
             | "/api/telemetry/v1/metrics"
             | "/api/telemetry/v1/traces"
+            | "/api/telemetry/ui-logs"
     ) {
         return RouteAuth::Product;
     }

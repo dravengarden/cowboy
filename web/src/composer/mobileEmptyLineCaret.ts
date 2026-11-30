@@ -19,6 +19,7 @@ import {
 } from "./inlineImageCaretPolicy";
 import { isImeProtectedInput } from "../imeKey";
 import { reportClientLog } from "../observability";
+import { reportRichTextCaretRepair } from "./richtextTelemetry";
 
 export const MOBILE_EMPTY_LINE_CARET_ANCHOR_CLASS =
   "cm-mobile-empty-line-caret-anchor";
@@ -206,6 +207,8 @@ function reportAnchorGeometry(view: EditorView, sequence: number): void {
     : undefined;
   const stateSelection = view.state.selection.main;
 
+  const stateLine = view.state.doc.lineAt(stateSelection.head).number;
+  const afterImage = selectionOnEmptyLineAfterImage(view.state);
   reportClientLog(
     "info",
     "mobile_caret_line_break_anchor",
@@ -215,9 +218,9 @@ function reportAnchorGeometry(view: EditorView, sequence: number): void {
       focus_owned: content.ownerDocument.activeElement === content,
       composing: view.composing,
       state_head: stateSelection.head,
-      state_line: view.state.doc.lineAt(stateSelection.head).number,
+      state_line: stateLine,
       document_lines: view.state.doc.lines,
-      after_image: selectionOnEmptyLineAfterImage(view.state),
+      after_image: afterImage,
       image_chain: selectionOnEmptyLineInImageChain(view.state),
       active_line_empty: activeLine?.textContent === "\u200b",
       anchor_dom_only: true,
@@ -229,6 +232,13 @@ function reportAnchorGeometry(view: EditorView, sequence: number): void {
       caret_height: rangeRect ? rounded(rangeRect.height) : -1,
     },
   );
+  reportRichTextCaretRepair({
+    trigger: "empty_line_anchor",
+    stateLine,
+    documentLines: view.state.doc.lines,
+    previousLineIsImage: afterImage,
+    repaired: true,
+  });
 }
 
 export const mobileEmptyLineCaretRepair = [

@@ -5,7 +5,7 @@
 //! the critical path; `cowboy-server-routes` compiles the remaining `AppState`
 //! routes once (`test = false`) in parallel with `cowboy-server-agent-api`.
 
-use cowboy::{machine_lanes as root_machine_lanes, otlp, plugin_process};
+use cowboy::{machine_lanes as root_machine_lanes, otlp, plugin_process, ui_logs};
 use cowboy_server_runtime::server::*;
 
 /// Health, metrics, telemetry, diagnostics, preferences and notification routes.
@@ -40,6 +40,10 @@ pub fn platform_routes(state: &AppState) -> Router<Arc<AppState>> {
         .route(
             "/api/telemetry/v1/{signal}",
             post(api_otlp).layer(DefaultBodyLimit::max(otlp::MAX_BYTES)),
+        )
+        .route(
+            "/api/telemetry/ui-logs",
+            post(api_ui_logs).layer(DefaultBodyLimit::max(ui_logs::MAX_BODY_BYTES)),
         )
         .route("/api/logs", get(api_diagnostic_logs))
         .route("/api/logs/{id}", get(api_diagnostic_log_detail))

@@ -16,6 +16,8 @@ import {
 } from "../ComposerEditor";
 import { ComposerTextarea } from "../ComposerTextarea";
 import { IME_COMPOSITION_END_HOLD_MS, imeOwnsEditable } from "../imeKey";
+import { setUiTelemetryBusy } from "../uiTelemetry";
+import { recordPlatformEditorSwap } from "./richtextTelemetry";
 import { useSurfaceProfile } from "../surface/SurfaceProfile";
 import {
   isDesktopVimRuntimeLoaded,
@@ -122,63 +124,19 @@ export const PlatformComposerEditor = forwardRef<
   // What the user has actually written, whichever child editor holds it. A
   // fresh CM6 lifetime must start from this, never from the mount-time seed.
   const latestTextRef = useRef(props.value);
-  // Native Pinyin candidate confirmation is still one composition. Swapping
-  // the textarea for CM6 (or back) in that window wipes marked text — the
-  // candidate tap looks like it did nothing and composition dies. iOS
-  // backspace also fires a false compositionend before leftover-latin
-  // compositionstart; remounting there parks the caret at `调|a`. Hold the
-  // committed host through that window; Obsidian never remounts mid-IME.
   const composingRef = useRef(false);
   const compositionEndedAtRef = useRef(0);
   const compositionEndHoldTimerRef = useRef(0);
-  // Desktop toolbars and the palette show plugin commands once an editor
-  // exists; touch loads plugins when the Editor extensions sheet opens.
-  useEffect(() => {
-    if (surface.kind === "desktop") loadEditorPlugins();
-  }, [surface.kind]);
-  useLayoutEffect(() => bindEditorExtensions(extensionHandle, {
-    kind: props.sessionId ? "session" : "document",
-    id: props.sessionId ?? documentId ?? editorId,
-    surface: surface.kind === "desktop" ? "desktop" : "touch",
-  }, () => !childEditorRef.current || imeOwnsEditable(composingRef.current, compositionEndedAtRef.current, Date.now())), [extensionHandle, documentId, editorId, props.sessionId, surface.kind]);
-
   const [, setImeHoldEpoch] = useState(0);
-  const nativeImeOwns = (): boolean =>
-    imeOwnsEditable(
-      composingRef.current,
-      compositionEndedAtRef.current,
-      Date.now(),
-    );
+  const nativeImeOwns = (): boolean => imeOwnsEditable(composingRef.current, compositionEndedAtRef.current, Date.now());
+  useEffect(() => { if (surface.kind === "desktop") loadEditorPlugins(); }, [surface.kind]);
+  useLayoutEffect(() => bindEditorExtensions(extensionHandle, { kind: props.sessionId ? "session" : "document", id: props.sessionId ?? documentId ?? editorId, surface: surface.kind === "desktop" ? "desktop" : "touch" }, () => !childEditorRef.current || nativeImeOwns()), [extensionHandle, documentId, editorId, props.sessionId, surface.kind]);
   useEffect(() => {
-    const start = (): void => {
-      composingRef.current = true;
-      compositionEndedAtRef.current = 0;
-      if (compositionEndHoldTimerRef.current !== 0) {
-        globalThis.clearTimeout(compositionEndHoldTimerRef.current);
-        compositionEndHoldTimerRef.current = 0;
-      }
-    };
-    const end = (): void => {
-      composingRef.current = false;
-      compositionEndedAtRef.current = Date.now();
-      if (compositionEndHoldTimerRef.current !== 0) {
-        globalThis.clearTimeout(compositionEndHoldTimerRef.current);
-      }
-      compositionEndHoldTimerRef.current = globalThis.setTimeout(() => {
-        compositionEndHoldTimerRef.current = 0;
-        compositionEndedAtRef.current = 0;
-        setImeHoldEpoch((epoch) => epoch + 1);
-      }, IME_COMPOSITION_END_HOLD_MS);
-    };
+    const start = (): void => { composingRef.current = true; setUiTelemetryBusy("ime", true); compositionEndedAtRef.current = 0; if (compositionEndHoldTimerRef.current !== 0) { globalThis.clearTimeout(compositionEndHoldTimerRef.current); compositionEndHoldTimerRef.current = 0; } };
+    const end = (): void => { composingRef.current = false; setUiTelemetryBusy("ime", false); compositionEndedAtRef.current = Date.now(); if (compositionEndHoldTimerRef.current !== 0) globalThis.clearTimeout(compositionEndHoldTimerRef.current); compositionEndHoldTimerRef.current = globalThis.setTimeout(() => { compositionEndHoldTimerRef.current = 0; compositionEndedAtRef.current = 0; setImeHoldEpoch((e) => e + 1); }, IME_COMPOSITION_END_HOLD_MS); };
     document.addEventListener("compositionstart", start, true);
     document.addEventListener("compositionend", end, true);
-    return (): void => {
-      document.removeEventListener("compositionstart", start, true);
-      document.removeEventListener("compositionend", end, true);
-      if (compositionEndHoldTimerRef.current !== 0) {
-        globalThis.clearTimeout(compositionEndHoldTimerRef.current);
-      }
-    };
+    return (): void => { document.removeEventListener("compositionstart", start, true); document.removeEventListener("compositionend", end, true); if (compositionEndHoldTimerRef.current !== 0) globalThis.clearTimeout(compositionEndHoldTimerRef.current); };
   }, []);
   const nativeTouch = holdTouchEditorKind(
     committedNativeTouchRef.current,
@@ -194,11 +152,7 @@ export const PlatformComposerEditor = forwardRef<
   const handleChange = useCallback((next: string): void => {
     const nextNative = holdTouchEditorKind(
       committedNativeTouchRef.current,
-      imeOwnsEditable(
-        composingRef.current,
-        compositionEndedAtRef.current,
-        Date.now(),
-      ),
+      nativeImeOwns(),
       shouldUseNativeTouchEditor(surfaceKindRef.current, next),
     );
     const demoting = !committedNativeTouchRef.current && nextNative;
@@ -275,9 +229,21 @@ export const PlatformComposerEditor = forwardRef<
     const promoted = previousNativeTouch && !nativeTouch;
     const demoted = !previousNativeTouch && nativeTouch;
     committedNativeTouchRef.current = nativeTouch;
+    if (promoted || demoted) {
+      recordPlatformEditorSwap({
+        id: props.sessionId ?? documentId ?? editorId,
+        surface: surfaceKindRef.current,
+        promoted,
+        text: latestTextRef.current,
+        imeHeld: composingRef.current || compositionEndedAtRef.current > 0,
+        hadFocus: promoted ? focusPromotedEditor : focusDemotedEditor,
+        hasFocusAfter: childEditorRef.current?.hasFocus() ?? false,
+        pastePromotion: promoted && pastePromotionPendingRef.current,
+        caretBefore: promoted ? promotionCaretRef.current : demotionSelectionRef.current?.head ?? null,
+        caretAfter: childEditorRef.current?.getSelection().head ?? null,
+      });
+    }
     if (promoted) {
-      // The child CM6 state has now committed with the supplied selection. Only
-      // now is it safe to release the one-shot paste/focus claim.
       promotionCaretRef.current = null;
       pastePromotionPendingRef.current = false;
     }

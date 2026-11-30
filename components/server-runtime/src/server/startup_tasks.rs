@@ -308,6 +308,7 @@ pub struct ControllerTasks {
     pub purge_task: Option<tokio::task::JoinHandle<()>>,
     pub machine_presence_task: Option<tokio::task::JoinHandle<()>>,
     pub telemetry_shutdown: Observability,
+    pub ui_logs_shutdown: crate::ui_logs::UiLogWriter,
     pub store_shutdown_tx: watch::Sender<bool>,
     pub writer_task: Option<tokio::task::JoinHandle<()>>,
 }
@@ -324,6 +325,7 @@ impl ControllerTasks {
             purge_task,
             machine_presence_task,
             telemetry_shutdown,
+            ui_logs_shutdown,
             store_shutdown_tx,
             writer_task,
         } = self;
@@ -355,6 +357,7 @@ impl ControllerTasks {
             task.abort();
         }
         telemetry_shutdown.drain().await;
+        ui_logs_shutdown.drain().await;
         let _ = store_shutdown_tx.send(true);
         if let Some(task) = writer_task {
             match tokio::time::timeout(std::time::Duration::from_secs(10), task).await {

@@ -69,17 +69,20 @@ import { inlineImagePasteInsertion } from "./inlineImageSelection";
 import { moveCaretOffImageLine } from "./composer/inlineImageCaretPolicy";
 import { mobileEmptyLineCaretRepair } from "./composer/mobileEmptyLineCaret";
 import { mobileLineBreakCaretTelemetry } from "./composer/mobileLineBreakCaretTelemetry";
-import { reportMobileNativePasteEvent } from "./composer/mobileNativePasteTelemetry";
 import { composerInputDebugExtension } from "./composer/composerInputDebug";
+import { handleComposerPasteEvent } from "./composer/composerPasteHandler";
+import { reportMobileNativePasteEvent } from "./composer/mobileNativePasteTelemetry";
+import { pastedTextBeatsFiles } from "./composer/clipboardPastePolicy";
 import {
-  markdownLinkForPastedUrl,
-  normalizeClipboardText,
-  pastedTextBeatsFiles,
-} from "./composer/clipboardPastePolicy";
-import { clipboardHtmlToMarkdown } from "./composer/htmlToMarkdown";
+  reportRichTextCommand,
+  reportRichTextPaste,
+  reportRichTextRemoteSync,
+  reportRichTextVimMode,
+  richtextTelemetryExtension,
+} from "./composer/richtextTelemetry";
+import { sanitizeUiTraceId } from "./uiTelemetry";
+import { normalizeClipboardText } from "./composer/clipboardPastePolicy";
 import { iosLineStartDashRepair } from "./composer/obsidianAutoPair";
-import { readWebClipboard } from "./composer/webClipboard";
-import { hasNativeClipboardBridge } from "./composer/clipboardPort";
 import { isAppleTouchDevice } from "./keyboardGeometry";
 import { withoutNativeComposition } from "./composer/nativeComposition";
 import {
@@ -464,7 +467,9 @@ export const ComposerEditor = forwardRef<
     const cm = view ? vimApiRef.current?.getCM(view) : null;
     if (!cm?.on) return undefined;
     const handler = (e: VimModeEvent): void => {
-      onVimModeRef.current?.(e.mode ?? "normal");
+      const mode = e.mode ?? "normal";
+      onVimModeRef.current?.(mode);
+      reportRichTextVimMode({ traceId: sanitizeUiTraceId("ed", sessionId), mode, subMode: e.subMode });
     };
     cm.on("vim-mode-change", handler);
     onVimModeRef.current?.(cm.state?.vim?.insertMode ? "insert" : "normal");
@@ -532,7 +537,16 @@ export const ComposerEditor = forwardRef<
     if (!view) return;
     // An explicit toolbar command commits live touch marked text first.
     afterTouchComposition(view, () => {
+      const len0 = view.state.doc.length, lines0 = view.state.doc.lines, head0 = view.state.selection.main.head;
       runMarkdownEdit(view, command, userEvent);
+      reportRichTextCommand({
+        traceId: sanitizeUiTraceId("ed", sessionId),
+        surface: touchInput ? "mobile" : "desktop",
+        command: userEvent ?? (command.name || "markdown_edit"),
+        docLenBefore: len0, docLenAfter: view.state.doc.length,
+        headBefore: head0, headAfter: view.state.selection.main.head,
+        linesBefore: lines0, linesAfter: view.state.doc.lines, composing: view.composing,
+      });
       view.focus();
     });
   };
@@ -547,17 +561,18 @@ export const ComposerEditor = forwardRef<
     getValue: (): string => cmRef.current?.view?.state.doc.toString() ?? "", isComposing: (): boolean => Boolean(cmRef.current?.view?.composing || cmRef.current?.view?.compositionStarted),
     applyRemoteText: (next: string): boolean => {
       const view = cmRef.current?.view;
-      if (!view || view.composing || view.compositionStarted) return false;
+      if (!view) return false;
+      const len0 = view.state.doc.length, head0 = view.state.selection.main.head;
+      const traceId = sanitizeUiTraceId("ed", sessionId);
+      const surface = touchInput ? "mobile" : "desktop";
+      if (view.composing || view.compositionStarted) {
+        reportRichTextRemoteSync({ traceId, surface, outcome: "deferred_ime", docLenBefore: len0, docLenAfter: len0, headBefore: head0, headAfter: head0 });
+        return false;
+      }
       const changes = textChanges(view.state.doc.toString(), next);
       if (changes.length) {
-        // CM6 maps the selection (and Vim marks) through these changes.
-        view.dispatch({
-          changes,
-          annotations: [
-            Transaction.addToHistory.of(false),
-            Transaction.remote.of(true),
-          ],
-        });
+        view.dispatch({ changes, annotations: [Transaction.addToHistory.of(false), Transaction.remote.of(true)] });
+        reportRichTextRemoteSync({ traceId, surface, outcome: "applied", docLenBefore: len0, docLenAfter: view.state.doc.length, headBefore: head0, headAfter: view.state.selection.main.head });
       }
       return true;
     },
@@ -634,13 +649,9 @@ export const ComposerEditor = forwardRef<
         const from = Math.min(clamp(selection.anchor), clamp(selection.head));
         const to = Math.max(clamp(selection.anchor), clamp(selection.head));
         const caret = from + insert.length;
-        view.dispatch({
-          changes: { from, to, insert },
-          selection: { anchor: caret },
-          scrollIntoView: true,
-          // Never join a paste with adjacent typing in one undo step.
-          userEvent: "input.paste",
-        });
+        const head0 = view.state.selection.main.head;
+        view.dispatch({ changes: { from, to, insert }, selection: { anchor: caret }, scrollIntoView: true, userEvent: "input.paste" });
+        reportRichTextPaste({ traceId: sanitizeUiTraceId("ed", sessionId), surface: touchInput ? "mobile" : "desktop", kind: deferred ? "native_deferred" : "text", insertedLen: insert.length, deferredByIme: deferred, headBefore: head0, headAfter: view.state.selection.main.head, docLenAfter: view.state.doc.length });
         view.focus();
       });
     },
@@ -836,75 +847,13 @@ export const ComposerEditor = forwardRef<
           globalThis.requestAnimationFrame(() => revealFocusedSelection(view));
           return false;
         },
-        // Obsidian's paste order: rich text (unless its HTML is only the copied
-        // picture) → a URL over a selection becomes a Markdown link → files →
-        // plain text.
         paste: (event, view): boolean => {
           const cb = event.clipboardData;
-          if (!cb) return false;
-          const text = cb.getData("text/plain") || cb.getData("text/uri-list");
-          const files = pastedTextBeatsFiles(cb) ? [] : clipboardFiles(cb);
-          const consumesFiles = files.length > 0 && !!onPasteFilesRef.current;
-          if (touchInput) {
-            reportMobileNativePasteEvent({
-              surface: "cm6",
-              clipboard: cb,
-              fileCount: files.length,
-              consumed: consumesFiles,
-            });
+          if (touchInput && cb) {
+            const files = pastedTextBeatsFiles(cb) ? [] : clipboardFiles(cb);
+            reportMobileNativePasteEvent({ surface: "cm6", clipboard: cb, fileCount: files.length, consumed: files.length > 0 && !!onPasteFilesRef.current });
           }
-          const main = view.state.selection.main;
-          const link = files.length === 0 && !view.composing
-            ? markdownLinkForPastedUrl(
-              view.state.sliceDoc(main.from, main.to),
-              text,
-            )
-            : null;
-          if (link !== null) {
-            event.preventDefault();
-            view.dispatch({
-              changes: { from: main.from, to: main.to, insert: link },
-              selection: { anchor: main.from + link.length },
-              scrollIntoView: true,
-              userEvent: "input.paste",
-            });
-            return true;
-          }
-          // Desktop only (Obsidian's "Auto convert HTML"): rich text pastes as
-          // Markdown. Mod+Shift+V delivers plain text, which skips this. Touch
-          // keeps its verified native paste path (PITFALLS.md "Paste").
-          const markdown = !touchInput && files.length === 0 && !view.composing
-            ? clipboardHtmlToMarkdown(cb.getData("text/html"))
-            : null;
-          if (markdown !== null) {
-            event.preventDefault();
-            view.dispatch({
-              changes: { from: main.from, to: main.to, insert: markdown },
-              selection: { anchor: main.from + markdown.length },
-              scrollIntoView: true,
-              userEvent: "input.paste",
-            });
-            return true;
-          }
-          if (consumesFiles) {
-            event.preventDefault();
-            onPasteFilesRef.current?.(files);
-            return true;
-          }
-          if (text !== "" || files.length > 0) return false;
-          // CM6's stock paste replaces the selection with the empty string
-          // when a payload carries nothing readable (an iOS keyboard-shelf
-          // photo often arrives as an empty DataTransfer). Keep the selection;
-          // a touch browser/PWA may still read an image from the same gesture,
-          // as the native textarea does. The native shell has its own bridge.
-          event.preventDefault();
-          const onPasteFiles = onPasteFilesRef.current;
-          if (touchInput && onPasteFiles && !hasNativeClipboardBridge()) {
-            void readWebClipboard().then((contents) => {
-              if (contents.files.length > 0) onPasteFiles(contents.files);
-            });
-          }
-          return true;
+          return handleComposerPasteEvent(event, view, { touchInput, sessionId, onPasteFiles: onPasteFilesRef.current });
         },
         // Desktop file drop takes the paste path at the drop point. CM6's
         // default would read every dropped file as text into the document.
@@ -954,6 +903,7 @@ export const ComposerEditor = forwardRef<
         ? [mobileEmptyLineCaretRepair, mobileLineBreakCaretTelemetry]
         : []),
       composerInputDebugExtension(touchInput ? "mobile" : "desktop"),
+      richtextTelemetryExtension(touchInput ? "mobile" : "desktop", sessionId, sourceMode),
       // CM6 defaults the editable to spellcheck/autocorrect/autocapitalize
       // off. Obsidian turns all three on, and the touch composer's native
       // textarea has them on by default, so promoting a message to CM6 used to

@@ -1376,6 +1376,7 @@ fn classify_route_table_matches_capability_matrix() {
         "/api/telemetry/v1/logs",
         "/api/telemetry/v1/metrics",
         "/api/telemetry/v1/traces",
+        "/api/telemetry/ui-logs",
     ] {
         assert_eq!(classify_route(&Method::POST, path), RouteAuth::Product);
     }

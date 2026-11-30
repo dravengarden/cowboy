@@ -3,6 +3,7 @@ import { newUuid } from "./uuid";
 import { cleanTelemetryAttributes, cleanTelemetryMessage, retryTelemetryStatus, TelemetryQueue } from "./telemetryQueue.ts";
 import { type ClientSpan, createClientOtel } from "./otel.ts";
 import { OtlpTransport } from "./otelTransport.ts";
+import { installUiTelemetry } from "./uiTelemetry.ts";
 
 type LogLevel = "debug" | "info" | "warn" | "error";
 type Scalar = string | number | boolean | null;
@@ -276,6 +277,7 @@ async function reportRuntimeIdentity(): Promise<void> {
 export function installObservability(): void {
   if (installed) return;
   installed = true;
+  installUiTelemetry();
   globalThis.addEventListener("cowboy:product-sign-out", () => {
     signedOut = true;
     void otel?.stop();
