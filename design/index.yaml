@@ -1,0 +1,10 @@
+$schema: https://github.com/dravengarden/meta-ux-design/schemas/v0/index.schema.json
+specVersion: "0.2"
+kind: index
+packs:
+  - id: cowboy.foundation
+    path: foundation
+    surfaces: [foundation]
+  - id: cowboy.app
+    path: app
+    surfaces: [workbench, transcript, composer, sessions, widgets]

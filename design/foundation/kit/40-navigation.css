@@ -1,0 +1,135 @@
+/* Segmented tabs, Desktop pane header (top bar) and the Mobile floating
+ * action island.
+ * Source: web/src/SegmentedTabs.tsx, web/src/desktop/DesktopConversationControls.tsx,
+ * web/src/desktop/DesktopPanel.tsx, components/app-shell/mobile-navigation.tsx,
+ * components/app-shell/nav-shell.tsx. */
+.cb-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.cb-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--cb-radius-sm);
+  background: transparent;
+  color: var(--cb-color-fg-muted);
+  font-family: var(--cb-font-sans);
+  font-size: var(--cb-k-control);
+  font-weight: 550;
+  letter-spacing: 0.01em;
+  line-height: 1.25;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.cb-tab[aria-selected="true"] {
+  background: color-mix(in srgb, var(--cb-color-accent) calc(var(--cb-component-mix-segmented) * 1%), transparent);
+  color: var(--cb-color-fg);
+  font-weight: var(--cb-font-weight-strong);
+}
+
+.cb-tab:focus-visible {
+  outline: 2px solid var(--cb-k-focus);
+  outline-offset: 1px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .cb-tab:not([aria-selected="true"]):hover {
+    background: var(--cb-color-hover);
+    color: var(--cb-color-fg);
+  }
+}
+
+/* Contained segmented group (History / Explore): action.selected fill. */
+.cb-tabs--contained {
+  padding: 2px;
+  border-radius: var(--cb-radius-md);
+  background: var(--cb-color-hover);
+}
+
+.cb-tabs--contained .cb-tab {
+  font-size: 0.72rem;
+  font-weight: var(--cb-font-weight-medium);
+}
+
+.cb-tabs--contained .cb-tab[aria-selected="true"] {
+  background: var(--cb-color-selected);
+  font-weight: var(--cb-font-weight-medium);
+}
+
+/* Touch segmented tabs: pill, 40px floor, 0.875rem. */
+.cb-touch .cb-tab,
+:root[data-ux-density="touch"] .cb-tab {
+  height: var(--cb-size-target-min);
+  padding: 0 10px;
+  border-radius: var(--cb-radius-full);
+  font-size: 0.875rem;
+}
+
+/* Desktop pane header / top bar: neutral, translucent-on-canvas, divider
+ * below. Accent never fills the bar (P-THEME-003). */
+.cb-topbar {
+  display: flex;
+  align-items: center;
+  gap: var(--cb-space-sm);
+  min-height: var(--cb-size-pane-header);
+  padding: 0 var(--cb-space-lg);
+  border-bottom: 1px solid var(--cb-color-divider);
+  background: var(--cb-component-chrome-header-bg);
+  color: var(--cb-color-fg);
+}
+
+.cb-topbar--tall {
+  min-height: 45px;
+  background: transparent;
+}
+
+.cb-topbar__title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--cb-font-size-title);
+  font-weight: var(--cb-font-weight-regular);
+}
+
+.cb-topbar__label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cb-topbar__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--cb-space-xs);
+  flex-shrink: 0;
+}
+
+/* Mobile floating island: 56px shell, 46px targets, theme material. */
+.cb-island {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: var(--cb-size-island);
+  padding: 5px;
+  border: 1px solid var(--cb-color-divider);
+  border-radius: var(--cb-radius-full);
+  background: color-mix(in srgb, var(--cb-color-surface) 92%, transparent);
+  box-shadow: var(--cb-shadow-card);
+}
+
+.cb-island .cb-icon-button {
+  width: var(--cb-size-target-island);
+  height: var(--cb-size-target-island);
+  color: var(--cb-color-fg);
+}

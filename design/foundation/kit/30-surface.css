@@ -1,0 +1,121 @@
+/* Paper cards and list rows.
+ * Source: MUI Paper/ListItemButton under theme.ts, web/src/messageBubble.ts
+ * (card material), web/src/desktop/DesktopEmbeddedControl.ts (inset radius,
+ * row focus), web/src/ReliableListItemButton.tsx. */
+.cb-card {
+  border-radius: var(--cb-radius-md);
+  background: var(--cb-color-surface);
+  color: var(--cb-color-fg);
+  box-shadow: var(--cb-shadow-card);
+}
+
+.cb-card--outlined {
+  border: 1px solid var(--cb-color-divider);
+  box-shadow: none;
+}
+
+.cb-card--flat {
+  box-shadow: none;
+}
+
+.cb-card__header {
+  display: flex;
+  align-items: center;
+  gap: var(--cb-space-sm);
+  padding: var(--cb-space-md) var(--cb-space-lg);
+}
+
+.cb-card__title {
+  margin: 0;
+  font-size: var(--cb-k-body);
+  font-weight: var(--cb-font-weight-semibold);
+}
+
+.cb-card__body {
+  padding: 0 var(--cb-space-lg) var(--cb-space-md);
+}
+
+/* A labelled group inside a Desktop modal or Settings page: faint raised
+ * fill so the section keeps an edge on dark paper. */
+.cb-group {
+  border: 1px solid var(--cb-color-divider);
+  border-radius: var(--cb-radius-md);
+  background: color-mix(in srgb, var(--cb-color-fg) 2.5%, transparent);
+}
+
+/* List: dense MUI ListItemButton rows. */
+.cb-list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: var(--cb-space-xs) 0;
+  list-style: none;
+}
+
+.cb-list-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--cb-space-md);
+  min-height: 36px;
+  padding: 4px var(--cb-space-lg);
+  border: 0;
+  background: transparent;
+  color: var(--cb-color-fg);
+  font-family: var(--cb-font-sans);
+  font-size: var(--cb-k-body-sm);
+  line-height: 1.43;
+  text-align: left;
+  cursor: pointer;
+  width: 100%;
+}
+
+.cb-list-row__text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cb-list-row__secondary {
+  display: block;
+  font-size: var(--cb-k-caption);
+  color: var(--cb-color-fg-muted);
+}
+
+.cb-list-row__trailing {
+  flex-shrink: 0;
+  color: var(--cb-color-fg-muted);
+  font-size: var(--cb-k-caption);
+}
+
+/* Selected is a tint plus stronger label, never dimmed (P-SELECT-001). */
+.cb-list-row[aria-selected="true"],
+.cb-list-row[aria-current="true"],
+.cb-list-row--selected {
+  background: color-mix(in srgb, var(--cb-color-accent) calc(var(--cb-component-mix-selected) * 1%), transparent);
+}
+
+.cb-list-row:focus-visible {
+  outline: none;
+  background: color-mix(in srgb, var(--cb-color-accent) 8%, transparent);
+  box-shadow: inset 0 0 0 1px var(--cb-k-focus);
+}
+
+.cb-list-row:disabled,
+.cb-list-row[aria-disabled="true"] {
+  color: var(--cb-color-fg-disabled);
+  cursor: default;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .cb-list-row:not([aria-selected="true"]):not(:disabled):hover {
+    background: var(--cb-color-hover);
+  }
+}
+
+.cb-touch .cb-list-row,
+:root[data-ux-density="touch"] .cb-list-row {
+  min-height: var(--cb-size-target);
+}

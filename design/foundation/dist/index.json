@@ -1,0 +1,3894 @@
+{
+  "$schema": "https://github.com/dravengarden/meta-ux-design/schemas/v0/dist-index.schema.json",
+  "specVersion": "0.2",
+  "rulesVersion": "0.2.0",
+  "generator": "ux-pack",
+  "digest": "sha256:b55f76a83f8a287d42f75d29db66547a95d800a5e61edd65421110069e04e994",
+  "pack": {
+    "id": "cowboy.foundation",
+    "version": "0.2.0",
+    "title": "Cowboy foundation",
+    "description": "Tokens and MUI-level primitives of the Cowboy web app (theme.ts, appearanceThemes.ts, components/app-shell), default appearance style.",
+    "prefix": "cb",
+    "principles": "columbus.ux@0.1.0",
+    "surfaces": [
+      "foundation"
+    ],
+    "owner": "draven",
+    "platforms": [
+      "desktop-web",
+      "mobile-web",
+      "native-ios"
+    ],
+    "frame": {
+      "css": [
+        "dist/tokens.css",
+        "dist/kit.css"
+      ]
+    },
+    "viewports": {
+      "desktop": {
+        "width": 1440,
+        "height": 900,
+        "label": "Desktop"
+      },
+      "mobile": {
+        "width": 390,
+        "height": 844,
+        "label": "iPhone 390",
+        "frame": "phone",
+        "safeArea": {
+          "top": 47,
+          "bottom": 34
+        },
+        "modifiers": {
+          "density": "touch"
+        }
+      }
+    }
+  },
+  "modes": [
+    "light",
+    "dark"
+  ],
+  "modifiers": [
+    {
+      "name": "density",
+      "default": "desktop",
+      "contexts": [
+        "desktop",
+        "touch"
+      ],
+      "attribute": "data-ux-density",
+      "media": {
+        "touch": "(pointer: coarse)"
+      }
+    }
+  ],
+  "files": {
+    "DESIGN.stitch.md": "sha256:b597b6b6f9dfff748829e2ebf2c362bae09f87683c971e6d0cdb44818847422d",
+    "kit.css": "sha256:4ca6d42f64c2f9bbe9dd4f5ae3694e7ac82c73519098b504e1df55cbd98920ee",
+    "reference.html": "sha256:ffa1366e3178f03ef80ddd8c782c2165186db31546f2b87a81055e41e2ad5180",
+    "tokens.css": "sha256:6fee84af65e12546cb6cf64565b51bbfea0a9619576cdeb1fb1980a2a7ce191e"
+  },
+  "tokens": [
+    {
+      "path": "component.chrome.header-bg",
+      "type": "color",
+      "cssVar": "--cb-component-chrome-header-bg",
+      "description": "Desktop pane headers and the sidebar head: black 2.4% light, 14% dark.",
+      "values": {
+        "dark": {
+          "value": "#00000024"
+        },
+        "light": {
+          "value": "#00000006"
+        }
+      }
+    },
+    {
+      "path": "component.chrome.tabstrip-bg",
+      "type": "color",
+      "cssVar": "--cb-component-chrome-tabstrip-bg",
+      "description": "Desktop tab strip: black 3% light, 24% dark.",
+      "values": {
+        "dark": {
+          "value": "#0000003d"
+        },
+        "light": {
+          "value": "#00000008"
+        }
+      }
+    },
+    {
+      "path": "component.message.user-bg",
+      "type": "color",
+      "cssVar": "--cb-component-message-user-bg",
+      "description": "User bubble fill (light: primary.main).",
+      "values": {
+        "dark": {
+          "value": "#2b2638",
+          "alias": "primitive.color.lilac.dark-velvet"
+        },
+        "light": {
+          "value": "#7c67a3",
+          "alias": "semantic.color.accent"
+        }
+      }
+    },
+    {
+      "path": "component.message.user-bg-top",
+      "type": "color",
+      "cssVar": "--cb-component-message-user-bg-top",
+      "description": "User bubble gradient start.",
+      "values": {
+        "dark": {
+          "value": "#352e45",
+          "alias": "primitive.color.lilac.dark-velvet-top"
+        },
+        "light": {
+          "value": "#7c67a3",
+          "alias": "semantic.color.accent"
+        }
+      }
+    },
+    {
+      "path": "component.message.user-border",
+      "type": "color",
+      "cssVar": "--cb-component-message-user-border",
+      "description": "User bubble border (dark mode only).",
+      "values": {
+        "dark": {
+          "value": "#b99af347"
+        },
+        "light": {
+          "value": "#7c67a3",
+          "alias": "primitive.color.lilac.light-main"
+        }
+      }
+    },
+    {
+      "path": "component.message.user-fg",
+      "type": "color",
+      "cssVar": "--cb-component-message-user-fg",
+      "description": "User bubble ink.",
+      "values": {
+        "dark": {
+          "value": "#f5f5f8",
+          "alias": "semantic.color.fg"
+        },
+        "light": {
+          "value": "#ffffff",
+          "alias": "semantic.color.on-accent"
+        }
+      }
+    },
+    {
+      "path": "component.mix.focus",
+      "type": "number",
+      "cssVar": "--cb-component-mix-focus",
+      "description": "Percent of primary in the opaque Desktop focus boundary (theme.ts desktopFocusBoundary: 38 light, 44 dark).",
+      "values": {
+        "dark": {
+          "value": "44"
+        },
+        "light": {
+          "value": "38"
+        }
+      }
+    },
+    {
+      "path": "component.mix.meta-chip",
+      "type": "number",
+      "cssVar": "--cb-component-mix-meta-chip",
+      "description": "Percent of text.secondary in session meta chips (14 light, 22 dark).",
+      "values": {
+        "dark": {
+          "value": "22"
+        },
+        "light": {
+          "value": "14"
+        }
+      }
+    },
+    {
+      "path": "component.mix.segmented",
+      "type": "number",
+      "cssVar": "--cb-component-mix-segmented",
+      "description": "Percent of primary in the selected Desktop segmented tab (0.11 light, 0.18 dark).",
+      "values": {
+        "dark": {
+          "value": "18"
+        },
+        "light": {
+          "value": "11"
+        }
+      }
+    },
+    {
+      "path": "component.mix.selected",
+      "type": "number",
+      "cssVar": "--cb-component-mix-selected",
+      "description": "Percent of primary in a selected session row (alpha 0.12).",
+      "values": {
+        "dark": {
+          "value": "12"
+        },
+        "light": {
+          "value": "12"
+        }
+      }
+    },
+    {
+      "path": "component.mix.tab-chip",
+      "type": "number",
+      "cssVar": "--cb-component-mix-tab-chip",
+      "description": "Percent of primary in the active Desktop tab chip (0 light: canvas chip with border; 16 dark).",
+      "values": {
+        "dark": {
+          "value": "16"
+        },
+        "light": {
+          "value": "0"
+        }
+      }
+    },
+    {
+      "path": "component.shadow.user",
+      "type": "shadow",
+      "cssVar": "--cb-component-shadow-user",
+      "description": "User bubble lift: alpha(primary, 0.20).",
+      "values": {
+        "dark": {
+          "value": "0px 2px 10px 0px #00000057"
+        },
+        "light": {
+          "value": "0px 2px 10px 0px #7c67a333"
+        }
+      }
+    },
+    {
+      "path": "component.tool.failed-bg",
+      "type": "color",
+      "cssVar": "--cb-component-tool-failed-bg",
+      "description": "Failed tool row: color-mix(paper 94.5%, error).",
+      "values": {
+        "dark": {
+          "value": "#372224"
+        },
+        "light": {
+          "value": "#fdf4f4"
+        }
+      }
+    },
+    {
+      "path": "component.tool.running-bg",
+      "type": "color",
+      "cssVar": "--cb-component-tool-running-bg",
+      "description": "Running tool row: color-mix(paper 88%, primary).",
+      "values": {
+        "dark": {
+          "value": "#332f3e"
+        },
+        "light": {
+          "value": "#efedf4"
+        }
+      }
+    },
+    {
+      "path": "primitive.color.black",
+      "type": "color",
+      "cssVar": "--cb-primitive-color-black",
+      "values": {
+        "dark": {
+          "value": "#000000"
+        },
+        "light": {
+          "value": "#000000"
+        }
+      }
+    },
+    {
+      "path": "primitive.color.black-a04",
+      "type": "color",
+      "cssVar": "--cb-primitive-color-black-a04",
+      "description": "action.hover (light).",
+      "values": {
+        "dark": {
+          "value": "#0000000a"
+        },
+        "light": {
+          "value": "#0000000a"
+        }
+      }
+    },
+    {
+      "path": "primitive.color.black-a08",
+      "type": "color",
+      "cssVar": "--cb-primitive-color-black-a08",
+      "description": "action.selected (light).",
+      "values": {
+        "dark": {
+          "value": "#00000014"
+        },
+        "light": {
+          "value": "#00000014"
+        }
+      }
+    },
+    {
+      "path": "primitive.color.black-a12",
+      "type": "color",
+      "cssVar": "--cb-primitive-color-black-a12",
+      "description": "divider, action.focus, action.disabledBackground (light).",
+      "values": {
+        "dark": {
+          "value": "#0000001f"
+        },
+        "light": {
+          "value": "#0000001f"
+        }
+      }
+    },
+    {
+      "path": "primitive.color.black-a22",
+      "type": "color",
+      "cssVar": "--cb-primitive-color-black-a22",
+      "description": "Desktop modal shadow (light).",
+      "values": {
+        "dark": {
+          "value": "#00000038"
+        },
+        "light": {
+          "value": "#00000038"
+        }
+      }
+    },
+    {
+      "path": "primitive.color.black-a26",
+      "type": "color",
+      "cssVar": "--cb-primitive-color-black-a26",
+      "description": "action.disabled (light).",
+      "values": {
+        "dark": {
+          "value": "#00000042"
+        },
+        "light": {
+          "value": "#00000042"
+        }
+      }
+    },
+    {
+      "path": "primitive.color.black-a28",
+      "type": "color",
+      "cssVar": "--cb-primitive-color-black-a28",
+      "description": "Tool row shadow (dark).",
+      "values": {
+        "dark": {
+          "value": "#00000047"
+        },
+        "light": {
+          "value": "#00000047"
+        }
+      }
+    },
+    {
+      "path": "primitive.color.black-a30",
+      "type": "color",
+      "cssVar": "--cb-primitive-color-black-a30",
+      "description": "Assistant bubble shadow (dark).",
+      "values": {
+        "dark": {
+          "value": "#0000004d"
+        },
+        "light": {
+          "value": "#0000004d"
+        }
+      }
+    },
+    {
+      "path": "primitive.color.black-a34",
+      "type": "color",
+      "cssVar": "--cb-primitive-color-black-a34",
+      "description": "Desktop modal scrim (light).",
+      "values": {
+        "dark": {
+          "value": "#00000057"
+        },
+        "light": {
+          "value": "#00000057"
+        }
+      }
+    },
+    {
+      "path": "primitive.color.black-a38",
+      "type": "color",
+      "cssVar": "--cb-primitive-color-black-a38",
+      "description": "text.disabled (light).",
+      "values": {
+        "dark": {
+          "value": "#00000061"
+        },
+        "light": {
+          "value": "#00000061"
+        }
+      }
+    },
+    {
+      "path": "primitive.color.black-a48",
+      "type": "color",
+      "cssVar": "--cb-primitive-color-black-a48",
+      "description": "Desktop modal shadow (dark).",
+      "values": {
+        "dark": {
+          "value": "#0000007a"
+        },
+        "light": {
+          "value": "#0000007a"
+        }
+      }
+    },
+    {
+      "path": "primitive.color.black-a54",
+      "type": "color",
+      "cssVar": "--cb-primitive-color-black-a54",
+      "description": "action.active, default icon color (light).",
+      "values": {
+        "dark": {
+          "value": "#0000008a"
+        },
+        "light": {
+          "value": "#0000008a"
+        }
+      }
+    },
+    {
+      "path": "primitive.color.black-a56",
+      "type": "color",
+      "cssVar": "--cb-primitive-color-black-a56",
+      "description": "Desktop modal scrim (dark).",
+      "values": {
+        "dark": {
+          "value": "#0000008f"
+        },
+        "light": {
+          "value": "#0000008f"
+        }
+      }
+    },
+    {
+      "path": "primitive.color.canvas-dark",
+      "type": "color",
+      "cssVar": "--cb-primitive-color-canvas-dark",
+      "description": "appearancePalette background.default (dark).",
+      "values": {
+        "dark": {
+          "value": "#101014"
+        },
+        "light": {
+          "value": "#101014"
+        }
+      }
+    },
+    {
+      "path": "primitive.color.canvas-light",
+      "type": "color",
+      "cssVar": "--cb-primitive-color-canvas-light",
+      "description": "appearancePalette background.default (light).",
+      "values": {
+        "dark": {
+          "value": "#f7fdff"
+        },
+        "light": {
+          "value": "#f7fdff"
+        }
+      }
+    },
+    {
+      "path": "primitive.color.green-400",
+      "type": "color",
+      "cssVar": "--cb-primitive-color-green-400",
+      "description": "MUI success.main (dark).",
+      "values": {
+        "dark": {
+          "value": "#66bb6a"
+        },
+        "light": {
+          "value": "#66bb6a"
+        }
+      }
+    },
+    {
+      "path": "primitive.color.green-800",
+      "type": "color",
+      "cssVar": "--cb-primitive-color-green-800",
+      "description": "MUI success.main (light).",
+      "values": {
+        "dark": {
+          "value": "#2e7d32"
+        },
+        "light": {
+          "value": "#2e7d32"
+        }
+      }
+    },
+    {
+      "path": "primitive.color.ink-dark",
+      "type": "color",
+      "cssVar": "--cb-primitive-color-ink-dark",
+      "description": "text.primary (dark).",
+      "values": {
+        "dark": {
+          "value": "#f5f5f8"
+        },
+        "light": {
+          "value": "#f5f5f8"
+        }
+      }
+    },
+    {
+      "path": "primitive.color.ink-light",
+      "type": "color",
+      "cssVar": "--cb-primitive-color-ink-light",
+      "description": "text.primary (light).",
+      "values": {
+        "dark": {
+          "value": "#202027"
+        },
+        "light": {
+          "value": "#202027"
+        }
+      }
+    },
+    {
+      "path": "primitive.color.ink-secondary-dark",
+      "type": "color",
+      "cssVar": "--cb-primitive-color-ink-secondary-dark",
+      "description": "text.secondary (dark).",
+      "values": {
+        "dark": {
+          "value": "#bdbdc9"
+        },
+        "light": {
+          "value": "#bdbdc9"
+        }
+      }
+    },
+    {
+      "path": "primitive.color.ink-secondary-light",
+      "type": "color",
+      "cssVar": "--cb-primitive-color-ink-secondary-light",
+      "description": "text.secondary (light).",
+      "values": {
+        "dark": {
+          "value": "#565660"
+        },
+        "light": {
+          "value": "#565660"
+        }
+      }
+    },
+    {
+      "path": "primitive.color.lightblue-400",
+      "type": "color",
+      "cssVar": "--cb-primitive-color-lightblue-400",
+      "description": "MUI info.main (dark).",
+      "values": {
+        "dark": {
+          "value": "#29b6f6"
+        },
+        "light": {
+          "value": "#29b6f6"
+        }
+      }
+    },
+    {
+      "path": "primitive.color.lightblue-700",
+      "type": "color",
+      "cssVar": "--cb-primitive-color-lightblue-700",
+      "description": "MUI info.main (light).",
+      "values": {
+        "dark": {
+          "value": "#0288d1"
+        },
+        "light": {
+          "value": "#0288d1"
+        }
+      }
+    },
+    {
+      "path": "primitive.color.lilac.dark-main",
+      "type": "color",
+      "cssVar": "--cb-primitive-color-lilac-dark-main",
+      "description": "primary.main (dark).",
+      "values": {
+        "dark": {
+          "value": "#b99af3"
+        },
+        "light": {
+          "value": "#b99af3"
+        }
+      }
+    },
+    {
+      "path": "primitive.color.lilac.dark-secondary",
+      "type": "color",
+      "cssVar": "--cb-primitive-color-lilac-dark-secondary",
+      "description": "secondary.main (dark).",
+      "values": {
+        "dark": {
+          "value": "#9776db"
+        },
+        "light": {
+          "value": "#9776db"
+        }
+      }
+    },
+    {
+      "path": "primitive.color.lilac.dark-soft",
+      "type": "color",
+      "cssVar": "--cb-primitive-color-lilac-dark-soft",
+      "description": "primary.light (dark).",
+      "values": {
+        "dark": {
+          "value": "#c4aaf5"
+        },
+        "light": {
+          "value": "#c4aaf5"
+        }
+      }
+    },
+    {
+      "path": "primitive.color.lilac.dark-strong",
+      "type": "color",
+      "cssVar": "--cb-primitive-color-lilac-dark-strong",
+      "description": "primary.dark (dark).",
+      "values": {
+        "dark": {
+          "value": "#9b81cc"
+        },
+        "light": {
+          "value": "#9b81cc"
+        }
+      }
+    },
+    {
+      "path": "primitive.color.lilac.dark-velvet",
+      "type": "color",
+      "cssVar": "--cb-primitive-color-lilac-dark-velvet",
+      "description": "Dark user bubble fill: color-mix(canvas 84%, primary) (messageBubble.ts userBubbleFadeColor).",
+      "values": {
+        "dark": {
+          "value": "#2b2638"
+        },
+        "light": {
+          "value": "#2b2638"
+        }
+      }
+    },
+    {
+      "path": "primitive.color.lilac.dark-velvet-top",
+      "type": "color",
+      "cssVar": "--cb-primitive-color-lilac-dark-velvet-top",
+      "description": "Dark user bubble gradient start: color-mix(canvas 78%, primary).",
+      "values": {
+        "dark": {
+          "value": "#352e45"
+        },
+        "light": {
+          "value": "#352e45"
+        }
+      }
+    },
+    {
+      "path": "primitive.color.lilac.light-main",
+      "type": "color",
+      "cssVar": "--cb-primitive-color-lilac-light-main",
+      "description": "primary.main (light): readable(#B99AF3) on the light canvas.",
+      "values": {
+        "dark": {
+          "value": "#7c67a3"
+        },
+        "light": {
+          "value": "#7c67a3"
+        }
+      }
+    },
+    {
+      "path": "primitive.color.lilac.light-secondary",
+      "type": "color",
+      "cssVar": "--cb-primitive-color-lilac-light-secondary",
+      "description": "secondary.main (light).",
+      "values": {
+        "dark": {
+          "value": "#7f63b8"
+        },
+        "light": {
+          "value": "#7f63b8"
+        }
+      }
+    },
+    {
+      "path": "primitive.color.lilac.light-soft",
+      "type": "color",
+      "cssVar": "--cb-primitive-color-lilac-light-soft",
+      "description": "primary.light (light).",
+      "values": {
+        "dark": {
+          "value": "#917fb2"
+        },
+        "light": {
+          "value": "#917fb2"
+        }
+      }
+    },
+    {
+      "path": "primitive.color.lilac.light-strong",
+      "type": "color",
+      "cssVar": "--cb-primitive-color-lilac-light-strong",
+      "description": "primary.dark (light).",
+      "values": {
+        "dark": {
+          "value": "#685789"
+        },
+        "light": {
+          "value": "#685789"
+        }
+      }
+    },
+    {
+      "path": "primitive.color.orange-400",
+      "type": "color",
+      "cssVar": "--cb-primitive-color-orange-400",
+      "description": "MUI warning.main (dark).",
+      "values": {
+        "dark": {
+          "value": "#ffa726"
+        },
+        "light": {
+          "value": "#ffa726"
+        }
+      }
+    },
+    {
+      "path": "primitive.color.orange-800",
+      "type": "color",
+      "cssVar": "--cb-primitive-color-orange-800",
+      "description": "MUI warning.main (light).",
+      "values": {
+        "dark": {
+          "value": "#ed6c02"
+        },
+        "light": {
+          "value": "#ed6c02"
+        }
+      }
+    },
+    {
+      "path": "primitive.color.paper-dark",
+      "type": "color",
+      "cssVar": "--cb-primitive-color-paper-dark",
+      "description": "appearancePalette background.paper (dark): mixColor(canvas, #ffffff, 0.055).",
+      "values": {
+        "dark": {
+          "value": "#1d1d21"
+        },
+        "light": {
+          "value": "#1d1d21"
+        }
+      }
+    },
+    {
+      "path": "primitive.color.paper-light",
+      "type": "color",
+      "cssVar": "--cb-primitive-color-paper-light",
+      "description": "appearancePalette background.paper (light).",
+      "values": {
+        "dark": {
+          "value": "#ffffff"
+        },
+        "light": {
+          "value": "#ffffff"
+        }
+      }
+    },
+    {
+      "path": "primitive.color.red-500",
+      "type": "color",
+      "cssVar": "--cb-primitive-color-red-500",
+      "description": "MUI error.main (dark).",
+      "values": {
+        "dark": {
+          "value": "#f44336"
+        },
+        "light": {
+          "value": "#f44336"
+        }
+      }
+    },
+    {
+      "path": "primitive.color.red-700",
+      "type": "color",
+      "cssVar": "--cb-primitive-color-red-700",
+      "description": "MUI error.main (light).",
+      "values": {
+        "dark": {
+          "value": "#d32f2f"
+        },
+        "light": {
+          "value": "#d32f2f"
+        }
+      }
+    },
+    {
+      "path": "primitive.color.slate-a03",
+      "type": "color",
+      "cssVar": "--cb-primitive-color-slate-a03",
+      "description": "Card shadow ink rgba(15, 23, 42, 0.032).",
+      "values": {
+        "dark": {
+          "value": "#0f172a08"
+        },
+        "light": {
+          "value": "#0f172a08"
+        }
+      }
+    },
+    {
+      "path": "primitive.color.slate-a04",
+      "type": "color",
+      "cssVar": "--cb-primitive-color-slate-a04",
+      "description": "Card shadow ink rgba(15, 23, 42, 0.04).",
+      "values": {
+        "dark": {
+          "value": "#0f172a0a"
+        },
+        "light": {
+          "value": "#0f172a0a"
+        }
+      }
+    },
+    {
+      "path": "primitive.color.slate-a045",
+      "type": "color",
+      "cssVar": "--cb-primitive-color-slate-a045",
+      "description": "Card shadow ink rgba(15, 23, 42, 0.045).",
+      "values": {
+        "dark": {
+          "value": "#0f172a0b"
+        },
+        "light": {
+          "value": "#0f172a0b"
+        }
+      }
+    },
+    {
+      "path": "primitive.color.slate-a06",
+      "type": "color",
+      "cssVar": "--cb-primitive-color-slate-a06",
+      "description": "Tab chip shadow rgba(15, 23, 42, 0.06).",
+      "values": {
+        "dark": {
+          "value": "#0f172a0f"
+        },
+        "light": {
+          "value": "#0f172a0f"
+        }
+      }
+    },
+    {
+      "path": "primitive.color.thought-blue",
+      "type": "color",
+      "cssVar": "--cb-primitive-color-thought-blue",
+      "description": "THOUGHT_BLUE in web/src/thoughtSurface.ts.",
+      "values": {
+        "dark": {
+          "value": "#3b82f6"
+        },
+        "light": {
+          "value": "#3b82f6"
+        }
+      }
+    },
+    {
+      "path": "primitive.color.thought-dark",
+      "type": "color",
+      "cssVar": "--cb-primitive-color-thought-dark",
+      "description": "Settled thought row: color-mix(paper 91%, thought-blue) (dark).",
+      "values": {
+        "dark": {
+          "value": "#202634"
+        },
+        "light": {
+          "value": "#202634"
+        }
+      }
+    },
+    {
+      "path": "primitive.color.thought-light",
+      "type": "color",
+      "cssVar": "--cb-primitive-color-thought-light",
+      "description": "Settled thought row: color-mix(paper 94.5%, thought-blue) (light).",
+      "values": {
+        "dark": {
+          "value": "#f4f8fe"
+        },
+        "light": {
+          "value": "#f4f8fe"
+        }
+      }
+    },
+    {
+      "path": "primitive.color.white",
+      "type": "color",
+      "cssVar": "--cb-primitive-color-white",
+      "values": {
+        "dark": {
+          "value": "#ffffff"
+        },
+        "light": {
+          "value": "#ffffff"
+        }
+      }
+    },
+    {
+      "path": "primitive.color.white-a08",
+      "type": "color",
+      "cssVar": "--cb-primitive-color-white-a08",
+      "description": "action.hover (dark).",
+      "values": {
+        "dark": {
+          "value": "#ffffff14"
+        },
+        "light": {
+          "value": "#ffffff14"
+        }
+      }
+    },
+    {
+      "path": "primitive.color.white-a12",
+      "type": "color",
+      "cssVar": "--cb-primitive-color-white-a12",
+      "description": "divider, action.focus (dark).",
+      "values": {
+        "dark": {
+          "value": "#ffffff1f"
+        },
+        "light": {
+          "value": "#ffffff1f"
+        }
+      }
+    },
+    {
+      "path": "primitive.color.white-a16",
+      "type": "color",
+      "cssVar": "--cb-primitive-color-white-a16",
+      "description": "action.selected (dark).",
+      "values": {
+        "dark": {
+          "value": "#ffffff29"
+        },
+        "light": {
+          "value": "#ffffff29"
+        }
+      }
+    },
+    {
+      "path": "primitive.color.white-a30",
+      "type": "color",
+      "cssVar": "--cb-primitive-color-white-a30",
+      "description": "action.disabled (dark).",
+      "values": {
+        "dark": {
+          "value": "#ffffff4d"
+        },
+        "light": {
+          "value": "#ffffff4d"
+        }
+      }
+    },
+    {
+      "path": "primitive.color.white-a50",
+      "type": "color",
+      "cssVar": "--cb-primitive-color-white-a50",
+      "description": "text.disabled (dark).",
+      "values": {
+        "dark": {
+          "value": "#ffffff80"
+        },
+        "light": {
+          "value": "#ffffff80"
+        }
+      }
+    },
+    {
+      "path": "primitive.font.mono",
+      "type": "fontFamily",
+      "cssVar": "--cb-primitive-font-mono",
+      "description": "Inline code, tool commands and keycaps.",
+      "values": {
+        "dark": {
+          "value": "ui-monospace, SFMono-Regular, Menlo, monospace"
+        },
+        "light": {
+          "value": "ui-monospace, SFMono-Regular, Menlo, monospace"
+        }
+      }
+    },
+    {
+      "path": "primitive.font.system",
+      "type": "fontFamily",
+      "cssVar": "--cb-primitive-font-system",
+      "description": "theme.ts typography.fontFamily; matches index.html splash and cmTheme.ts.",
+      "values": {
+        "dark": {
+          "value": "system-ui, -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, \"Noto Sans\", sans-serif"
+        },
+        "light": {
+          "value": "system-ui, -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, \"Noto Sans\", sans-serif"
+        }
+      }
+    },
+    {
+      "path": "primitive.size.1",
+      "type": "dimension",
+      "cssVar": "--cb-primitive-size-1",
+      "values": {
+        "dark": {
+          "value": "1px"
+        },
+        "light": {
+          "value": "1px"
+        }
+      }
+    },
+    {
+      "path": "primitive.size.10",
+      "type": "dimension",
+      "cssVar": "--cb-primitive-size-10",
+      "values": {
+        "dark": {
+          "value": "10px"
+        },
+        "light": {
+          "value": "10px"
+        }
+      }
+    },
+    {
+      "path": "primitive.size.12",
+      "type": "dimension",
+      "cssVar": "--cb-primitive-size-12",
+      "values": {
+        "dark": {
+          "value": "12px"
+        },
+        "light": {
+          "value": "12px"
+        }
+      }
+    },
+    {
+      "path": "primitive.size.16",
+      "type": "dimension",
+      "cssVar": "--cb-primitive-size-16",
+      "values": {
+        "dark": {
+          "value": "16px"
+        },
+        "light": {
+          "value": "16px"
+        }
+      }
+    },
+    {
+      "path": "primitive.size.18",
+      "type": "dimension",
+      "cssVar": "--cb-primitive-size-18",
+      "values": {
+        "dark": {
+          "value": "18px"
+        },
+        "light": {
+          "value": "18px"
+        }
+      }
+    },
+    {
+      "path": "primitive.size.2",
+      "type": "dimension",
+      "cssVar": "--cb-primitive-size-2",
+      "values": {
+        "dark": {
+          "value": "2px"
+        },
+        "light": {
+          "value": "2px"
+        }
+      }
+    },
+    {
+      "path": "primitive.size.20",
+      "type": "dimension",
+      "cssVar": "--cb-primitive-size-20",
+      "values": {
+        "dark": {
+          "value": "20px"
+        },
+        "light": {
+          "value": "20px"
+        }
+      }
+    },
+    {
+      "path": "primitive.size.24",
+      "type": "dimension",
+      "cssVar": "--cb-primitive-size-24",
+      "values": {
+        "dark": {
+          "value": "24px"
+        },
+        "light": {
+          "value": "24px"
+        }
+      }
+    },
+    {
+      "path": "primitive.size.28",
+      "type": "dimension",
+      "cssVar": "--cb-primitive-size-28",
+      "values": {
+        "dark": {
+          "value": "28px"
+        },
+        "light": {
+          "value": "28px"
+        }
+      }
+    },
+    {
+      "path": "primitive.size.32",
+      "type": "dimension",
+      "cssVar": "--cb-primitive-size-32",
+      "values": {
+        "dark": {
+          "value": "32px"
+        },
+        "light": {
+          "value": "32px"
+        }
+      }
+    },
+    {
+      "path": "primitive.size.36",
+      "type": "dimension",
+      "cssVar": "--cb-primitive-size-36",
+      "values": {
+        "dark": {
+          "value": "36px"
+        },
+        "light": {
+          "value": "36px"
+        }
+      }
+    },
+    {
+      "path": "primitive.size.38",
+      "type": "dimension",
+      "cssVar": "--cb-primitive-size-38",
+      "values": {
+        "dark": {
+          "value": "38px"
+        },
+        "light": {
+          "value": "38px"
+        }
+      }
+    },
+    {
+      "path": "primitive.size.4",
+      "type": "dimension",
+      "cssVar": "--cb-primitive-size-4",
+      "values": {
+        "dark": {
+          "value": "4px"
+        },
+        "light": {
+          "value": "4px"
+        }
+      }
+    },
+    {
+      "path": "primitive.size.40",
+      "type": "dimension",
+      "cssVar": "--cb-primitive-size-40",
+      "values": {
+        "dark": {
+          "value": "40px"
+        },
+        "light": {
+          "value": "40px"
+        }
+      }
+    },
+    {
+      "path": "primitive.size.44",
+      "type": "dimension",
+      "cssVar": "--cb-primitive-size-44",
+      "values": {
+        "dark": {
+          "value": "44px"
+        },
+        "light": {
+          "value": "44px"
+        }
+      }
+    },
+    {
+      "path": "primitive.size.46",
+      "type": "dimension",
+      "cssVar": "--cb-primitive-size-46",
+      "values": {
+        "dark": {
+          "value": "46px"
+        },
+        "light": {
+          "value": "46px"
+        }
+      }
+    },
+    {
+      "path": "primitive.size.5",
+      "type": "dimension",
+      "cssVar": "--cb-primitive-size-5",
+      "values": {
+        "dark": {
+          "value": "5px"
+        },
+        "light": {
+          "value": "5px"
+        }
+      }
+    },
+    {
+      "path": "primitive.size.56",
+      "type": "dimension",
+      "cssVar": "--cb-primitive-size-56",
+      "values": {
+        "dark": {
+          "value": "56px"
+        },
+        "light": {
+          "value": "56px"
+        }
+      }
+    },
+    {
+      "path": "primitive.size.6",
+      "type": "dimension",
+      "cssVar": "--cb-primitive-size-6",
+      "values": {
+        "dark": {
+          "value": "6px"
+        },
+        "light": {
+          "value": "6px"
+        }
+      }
+    },
+    {
+      "path": "primitive.size.7",
+      "type": "dimension",
+      "cssVar": "--cb-primitive-size-7",
+      "values": {
+        "dark": {
+          "value": "7px"
+        },
+        "light": {
+          "value": "7px"
+        }
+      }
+    },
+    {
+      "path": "primitive.size.8",
+      "type": "dimension",
+      "cssVar": "--cb-primitive-size-8",
+      "values": {
+        "dark": {
+          "value": "8px"
+        },
+        "light": {
+          "value": "8px"
+        }
+      }
+    },
+    {
+      "path": "primitive.size.999",
+      "type": "dimension",
+      "cssVar": "--cb-primitive-size-999",
+      "values": {
+        "dark": {
+          "value": "999px"
+        },
+        "light": {
+          "value": "999px"
+        }
+      }
+    },
+    {
+      "path": "semantic.color.accent",
+      "type": "color",
+      "cssVar": "--cb-color-accent",
+      "hostVar": "--ux-color-accent",
+      "description": "primary.main of the selected appearance style. Marks actions, links, selection and focus. Never fills chrome bars (P-THEME-003).",
+      "values": {
+        "dark": {
+          "value": "#b99af3",
+          "alias": "primitive.color.lilac.dark-main"
+        },
+        "light": {
+          "value": "#7c67a3",
+          "alias": "primitive.color.lilac.light-main"
+        }
+      }
+    },
+    {
+      "path": "semantic.color.accent-secondary",
+      "type": "color",
+      "cssVar": "--cb-color-accent-secondary",
+      "description": "secondary.main.",
+      "values": {
+        "dark": {
+          "value": "#9776db",
+          "alias": "primitive.color.lilac.dark-secondary"
+        },
+        "light": {
+          "value": "#7f63b8",
+          "alias": "primitive.color.lilac.light-secondary"
+        }
+      }
+    },
+    {
+      "path": "semantic.color.accent-soft",
+      "type": "color",
+      "cssVar": "--cb-color-accent-soft",
+      "description": "primary.light.",
+      "values": {
+        "dark": {
+          "value": "#c4aaf5",
+          "alias": "primitive.color.lilac.dark-soft"
+        },
+        "light": {
+          "value": "#917fb2",
+          "alias": "primitive.color.lilac.light-soft"
+        }
+      }
+    },
+    {
+      "path": "semantic.color.accent-strong",
+      "type": "color",
+      "cssVar": "--cb-color-accent-strong",
+      "description": "primary.dark: pressed and hover fill of contained buttons.",
+      "values": {
+        "dark": {
+          "value": "#9b81cc",
+          "alias": "primitive.color.lilac.dark-strong"
+        },
+        "light": {
+          "value": "#685789",
+          "alias": "primitive.color.lilac.light-strong"
+        }
+      }
+    },
+    {
+      "path": "semantic.color.bg",
+      "type": "color",
+      "cssVar": "--cb-color-bg",
+      "hostVar": "--color-background-primary",
+      "description": "Canvas: app background, sidebar, transcript column, navbar and the iOS status bar (theme-color).",
+      "values": {
+        "dark": {
+          "value": "#101014",
+          "alias": "primitive.color.canvas-dark"
+        },
+        "light": {
+          "value": "#f7fdff",
+          "alias": "primitive.color.canvas-light"
+        }
+      }
+    },
+    {
+      "path": "semantic.color.disabled",
+      "type": "color",
+      "cssVar": "--cb-color-disabled",
+      "description": "action.disabled: disabled control ink.",
+      "values": {
+        "dark": {
+          "value": "#ffffff4d",
+          "alias": "primitive.color.white-a30"
+        },
+        "light": {
+          "value": "#00000042",
+          "alias": "primitive.color.black-a26"
+        }
+      }
+    },
+    {
+      "path": "semantic.color.disabled-bg",
+      "type": "color",
+      "cssVar": "--cb-color-disabled-bg",
+      "description": "action.disabledBackground: disabled contained button.",
+      "values": {
+        "dark": {
+          "value": "#ffffff1f",
+          "alias": "primitive.color.white-a12"
+        },
+        "light": {
+          "value": "#0000001f",
+          "alias": "primitive.color.black-a12"
+        }
+      }
+    },
+    {
+      "path": "semantic.color.divider",
+      "type": "color",
+      "cssVar": "--cb-color-divider",
+      "hostVar": "--color-border-primary",
+      "description": "MUI divider: hairlines between panes, rows and the composer border.",
+      "values": {
+        "dark": {
+          "value": "#ffffff1f",
+          "alias": "primitive.color.white-a12"
+        },
+        "light": {
+          "value": "#0000001f",
+          "alias": "primitive.color.black-a12"
+        }
+      }
+    },
+    {
+      "path": "semantic.color.error",
+      "type": "color",
+      "cssVar": "--cb-color-error",
+      "hostVar": "--color-text-danger",
+      "description": "Something broke and needs the user (P-STATUS-001).",
+      "values": {
+        "dark": {
+          "value": "#f44336",
+          "alias": "primitive.color.red-500"
+        },
+        "light": {
+          "value": "#d32f2f",
+          "alias": "primitive.color.red-700"
+        }
+      }
+    },
+    {
+      "path": "semantic.color.fg",
+      "type": "color",
+      "cssVar": "--cb-color-fg",
+      "hostVar": "--color-text-primary",
+      "description": "Body text.",
+      "values": {
+        "dark": {
+          "value": "#f5f5f8",
+          "alias": "primitive.color.ink-dark"
+        },
+        "light": {
+          "value": "#202027",
+          "alias": "primitive.color.ink-light"
+        }
+      }
+    },
+    {
+      "path": "semantic.color.fg-disabled",
+      "type": "color",
+      "cssVar": "--cb-color-fg-disabled",
+      "hostVar": "--color-text-disabled",
+      "description": "text.disabled.",
+      "values": {
+        "dark": {
+          "value": "#ffffff80",
+          "alias": "primitive.color.white-a50"
+        },
+        "light": {
+          "value": "#00000061",
+          "alias": "primitive.color.black-a38"
+        }
+      }
+    },
+    {
+      "path": "semantic.color.fg-muted",
+      "type": "color",
+      "cssVar": "--cb-color-fg-muted",
+      "hostVar": "--color-text-secondary",
+      "description": "Secondary text, meta rows, inactive tabs.",
+      "values": {
+        "dark": {
+          "value": "#bdbdc9",
+          "alias": "primitive.color.ink-secondary-dark"
+        },
+        "light": {
+          "value": "#565660",
+          "alias": "primitive.color.ink-secondary-light"
+        }
+      }
+    },
+    {
+      "path": "semantic.color.fg-muted-on-surface",
+      "type": "color",
+      "cssVar": "--cb-color-fg-muted-on-surface",
+      "description": "Secondary text on paper.",
+      "values": {
+        "dark": {
+          "value": "#bdbdc9",
+          "alias": "semantic.color.fg-muted"
+        },
+        "light": {
+          "value": "#565660",
+          "alias": "semantic.color.fg-muted"
+        }
+      }
+    },
+    {
+      "path": "semantic.color.fg-on-surface",
+      "type": "color",
+      "cssVar": "--cb-color-fg-on-surface",
+      "description": "Body text on paper.",
+      "values": {
+        "dark": {
+          "value": "#f5f5f8",
+          "alias": "semantic.color.fg"
+        },
+        "light": {
+          "value": "#202027",
+          "alias": "semantic.color.fg"
+        }
+      }
+    },
+    {
+      "path": "semantic.color.focus",
+      "type": "color",
+      "cssVar": "--cb-color-focus",
+      "description": "action.focus.",
+      "values": {
+        "dark": {
+          "value": "#ffffff1f",
+          "alias": "primitive.color.white-a12"
+        },
+        "light": {
+          "value": "#0000001f",
+          "alias": "primitive.color.black-a12"
+        }
+      }
+    },
+    {
+      "path": "semantic.color.hover",
+      "type": "color",
+      "cssVar": "--cb-color-hover",
+      "description": "action.hover (fine pointers only).",
+      "values": {
+        "dark": {
+          "value": "#ffffff14",
+          "alias": "primitive.color.white-a08"
+        },
+        "light": {
+          "value": "#0000000a",
+          "alias": "primitive.color.black-a04"
+        }
+      }
+    },
+    {
+      "path": "semantic.color.icon",
+      "type": "color",
+      "cssVar": "--cb-color-icon",
+      "description": "action.active: default IconButton glyph color.",
+      "values": {
+        "dark": {
+          "value": "#ffffff",
+          "alias": "primitive.color.white"
+        },
+        "light": {
+          "value": "#0000008a",
+          "alias": "primitive.color.black-a54"
+        }
+      }
+    },
+    {
+      "path": "semantic.color.info",
+      "type": "color",
+      "cssVar": "--cb-color-info",
+      "hostVar": "--color-text-info",
+      "description": "Calm optional notice. 3.9:1 in light mode: icons and bold labels.",
+      "values": {
+        "dark": {
+          "value": "#29b6f6",
+          "alias": "primitive.color.lightblue-400"
+        },
+        "light": {
+          "value": "#0288d1",
+          "alias": "primitive.color.lightblue-700"
+        }
+      }
+    },
+    {
+      "path": "semantic.color.on-accent",
+      "type": "color",
+      "cssVar": "--cb-color-on-accent",
+      "hostVar": "--ux-color-on-accent",
+      "description": "primary.contrastText.",
+      "values": {
+        "dark": {
+          "value": "#101014",
+          "alias": "primitive.color.canvas-dark"
+        },
+        "light": {
+          "value": "#ffffff",
+          "alias": "primitive.color.white"
+        }
+      }
+    },
+    {
+      "path": "semantic.color.scrim",
+      "type": "color",
+      "cssVar": "--cb-color-scrim",
+      "description": "Desktop modal backdrop.",
+      "values": {
+        "dark": {
+          "value": "#0000008f",
+          "alias": "primitive.color.black-a56"
+        },
+        "light": {
+          "value": "#00000057",
+          "alias": "primitive.color.black-a34"
+        }
+      }
+    },
+    {
+      "path": "semantic.color.selected",
+      "type": "color",
+      "cssVar": "--cb-color-selected",
+      "description": "action.selected: segmented-tab and menu selection fill.",
+      "values": {
+        "dark": {
+          "value": "#ffffff29",
+          "alias": "primitive.color.white-a16"
+        },
+        "light": {
+          "value": "#00000014",
+          "alias": "primitive.color.black-a08"
+        }
+      }
+    },
+    {
+      "path": "semantic.color.success",
+      "type": "color",
+      "cssVar": "--cb-color-success",
+      "hostVar": "--color-text-success",
+      "description": "Healthy or confirmed.",
+      "values": {
+        "dark": {
+          "value": "#66bb6a",
+          "alias": "primitive.color.green-400"
+        },
+        "light": {
+          "value": "#2e7d32",
+          "alias": "primitive.color.green-800"
+        }
+      }
+    },
+    {
+      "path": "semantic.color.surface",
+      "type": "color",
+      "cssVar": "--cb-color-surface",
+      "hostVar": "--color-background-secondary",
+      "description": "Paper: cards, assistant messages, tool rows, composer pane, menus.",
+      "values": {
+        "dark": {
+          "value": "#1d1d21",
+          "alias": "primitive.color.paper-dark"
+        },
+        "light": {
+          "value": "#ffffff",
+          "alias": "primitive.color.paper-light"
+        }
+      }
+    },
+    {
+      "path": "semantic.color.thought",
+      "type": "color",
+      "cssVar": "--cb-color-thought",
+      "description": "Reasoning (thought) rows: icon and tint source.",
+      "values": {
+        "dark": {
+          "value": "#3b82f6",
+          "alias": "primitive.color.thought-blue"
+        },
+        "light": {
+          "value": "#3b82f6",
+          "alias": "primitive.color.thought-blue"
+        }
+      }
+    },
+    {
+      "path": "semantic.color.thought-surface",
+      "type": "color",
+      "cssVar": "--cb-color-thought-surface",
+      "description": "Settled thought row fill.",
+      "values": {
+        "dark": {
+          "value": "#202634",
+          "alias": "primitive.color.thought-dark"
+        },
+        "light": {
+          "value": "#f4f8fe",
+          "alias": "primitive.color.thought-light"
+        }
+      }
+    },
+    {
+      "path": "semantic.color.warning",
+      "type": "color",
+      "cssVar": "--cb-color-warning",
+      "hostVar": "--color-text-warning",
+      "description": "Caution before a risky action. MUI's light warning.main is 3.1:1 on the canvas: use it for icons and bold labels only, never body text.",
+      "values": {
+        "dark": {
+          "value": "#ffa726",
+          "alias": "primitive.color.orange-400"
+        },
+        "light": {
+          "value": "#ed6c02",
+          "alias": "primitive.color.orange-800"
+        }
+      }
+    },
+    {
+      "path": "semantic.font.line-height.body",
+      "type": "number",
+      "cssVar": "--cb-font-line-height-body",
+      "description": "MUI body1/body2.",
+      "values": {
+        "dark": {
+          "value": "1.5"
+        },
+        "light": {
+          "value": "1.5"
+        }
+      }
+    },
+    {
+      "path": "semantic.font.line-height.caption",
+      "type": "number",
+      "cssVar": "--cb-font-line-height-caption",
+      "description": "MUI caption.",
+      "values": {
+        "dark": {
+          "value": "1.66"
+        },
+        "light": {
+          "value": "1.66"
+        }
+      }
+    },
+    {
+      "path": "semantic.font.line-height.reading",
+      "type": "number",
+      "cssVar": "--cb-font-line-height-reading",
+      "description": "Transcript reading line height.",
+      "values": {
+        "dark": {
+          "value": "1.6"
+        },
+        "light": {
+          "value": "1.6"
+        }
+      }
+    },
+    {
+      "path": "semantic.font.mono",
+      "type": "fontFamily",
+      "cssVar": "--cb-font-mono",
+      "hostVar": "--font-mono",
+      "values": {
+        "dark": {
+          "value": "ui-monospace, SFMono-Regular, Menlo, monospace",
+          "alias": "primitive.font.mono"
+        },
+        "light": {
+          "value": "ui-monospace, SFMono-Regular, Menlo, monospace",
+          "alias": "primitive.font.mono"
+        }
+      }
+    },
+    {
+      "path": "semantic.font.sans",
+      "type": "fontFamily",
+      "cssVar": "--cb-font-sans",
+      "hostVar": "--font-sans",
+      "description": "The OS UI face. Cowboy ships no web font.",
+      "values": {
+        "dark": {
+          "value": "system-ui, -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, \"Noto Sans\", sans-serif",
+          "alias": "primitive.font.system"
+        },
+        "light": {
+          "value": "system-ui, -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, \"Noto Sans\", sans-serif",
+          "alias": "primitive.font.system"
+        }
+      }
+    },
+    {
+      "path": "semantic.font.size-touch.body",
+      "type": "dimension",
+      "cssVar": "--cb-font-size-touch-body",
+      "description": "body1 on touch.",
+      "values": {
+        "dark": {
+          "value": "18.286px"
+        },
+        "light": {
+          "value": "18.286px"
+        }
+      }
+    },
+    {
+      "path": "semantic.font.size-touch.body-sm",
+      "type": "dimension",
+      "cssVar": "--cb-font-size-touch-body-sm",
+      "description": "body2 on touch; minimum editable text size.",
+      "values": {
+        "dark": {
+          "value": "16px"
+        },
+        "light": {
+          "value": "16px"
+        }
+      }
+    },
+    {
+      "path": "semantic.font.size-touch.caption",
+      "type": "dimension",
+      "cssVar": "--cb-font-size-touch-caption",
+      "description": "caption on touch.",
+      "values": {
+        "dark": {
+          "value": "13.714px"
+        },
+        "light": {
+          "value": "13.714px"
+        }
+      }
+    },
+    {
+      "path": "semantic.font.size.body",
+      "type": "dimension",
+      "cssVar": "--cb-font-size-body",
+      "hostVar": "--font-text-md-size",
+      "description": "body1 (1rem x 13/14): transcript reading text, dialogs.",
+      "values": {
+        "dark": {
+          "value": "14.857px"
+        },
+        "light": {
+          "value": "14.857px"
+        }
+      },
+      "modifierValues": {
+        "density": {
+          "touch": {
+            "value": "18.286px",
+            "alias": "semantic.font.size-touch.body"
+          }
+        }
+      }
+    },
+    {
+      "path": "semantic.font.size.body-sm",
+      "type": "dimension",
+      "cssVar": "--cb-font-size-body-sm",
+      "hostVar": "--font-text-sm-size",
+      "description": "body2 / button label (0.875rem x 13/14): session titles, menus, controls.",
+      "values": {
+        "dark": {
+          "value": "13px"
+        },
+        "light": {
+          "value": "13px"
+        }
+      },
+      "modifierValues": {
+        "density": {
+          "touch": {
+            "value": "16px",
+            "alias": "semantic.font.size-touch.body-sm"
+          }
+        }
+      }
+    },
+    {
+      "path": "semantic.font.size.caption",
+      "type": "dimension",
+      "cssVar": "--cb-font-size-caption",
+      "hostVar": "--font-text-xs-size",
+      "description": "caption (0.75rem x 13/14): meta rows, background-task bar, lifecycle rows.",
+      "values": {
+        "dark": {
+          "value": "11.143px"
+        },
+        "light": {
+          "value": "11.143px"
+        }
+      },
+      "modifierValues": {
+        "density": {
+          "touch": {
+            "value": "13.714px",
+            "alias": "semantic.font.size-touch.caption"
+          }
+        }
+      }
+    },
+    {
+      "path": "semantic.font.size.control",
+      "type": "dimension",
+      "cssVar": "--cb-font-size-control",
+      "description": "Fixed 12px Desktop control labels: segmented tabs, composer toolbar, top-bar buttons.",
+      "values": {
+        "dark": {
+          "value": "12px"
+        },
+        "light": {
+          "value": "12px"
+        }
+      },
+      "modifierValues": {
+        "density": {
+          "touch": {
+            "value": "16px",
+            "alias": "semantic.font.size-touch.body-sm"
+          }
+        }
+      }
+    },
+    {
+      "path": "semantic.font.size.keycap",
+      "type": "dimension",
+      "cssVar": "--cb-font-size-keycap",
+      "description": "Leader keycap glyphs.",
+      "values": {
+        "dark": {
+          "value": "10px"
+        },
+        "light": {
+          "value": "10px"
+        }
+      }
+    },
+    {
+      "path": "semantic.font.size.label",
+      "type": "dimension",
+      "cssVar": "--cb-font-size-label",
+      "description": "Fixed 11px: uppercase section labels, meta chips, status line.",
+      "values": {
+        "dark": {
+          "value": "11px"
+        },
+        "light": {
+          "value": "11px"
+        }
+      }
+    },
+    {
+      "path": "semantic.font.size.title",
+      "type": "dimension",
+      "cssVar": "--cb-font-size-title",
+      "hostVar": "--font-heading-sm-size",
+      "description": "Desktop pane header session title (measured).",
+      "values": {
+        "dark": {
+          "value": "17px"
+        },
+        "light": {
+          "value": "17px"
+        }
+      }
+    },
+    {
+      "path": "semantic.font.weight.bold",
+      "type": "fontWeight",
+      "cssVar": "--cb-font-weight-bold",
+      "hostVar": "--font-weight-bold",
+      "description": "Section labels, selected segmented tab.",
+      "values": {
+        "dark": {
+          "value": "700"
+        },
+        "light": {
+          "value": "700"
+        }
+      }
+    },
+    {
+      "path": "semantic.font.weight.medium",
+      "type": "fontWeight",
+      "cssVar": "--cb-font-weight-medium",
+      "hostVar": "--font-weight-medium",
+      "description": "MUI button weight; secondary tabs.",
+      "values": {
+        "dark": {
+          "value": "500"
+        },
+        "light": {
+          "value": "500"
+        }
+      }
+    },
+    {
+      "path": "semantic.font.weight.regular",
+      "type": "fontWeight",
+      "cssVar": "--cb-font-weight-regular",
+      "hostVar": "--font-weight-normal",
+      "values": {
+        "dark": {
+          "value": "400"
+        },
+        "light": {
+          "value": "400"
+        }
+      }
+    },
+    {
+      "path": "semantic.font.weight.semibold",
+      "type": "fontWeight",
+      "cssVar": "--cb-font-weight-semibold",
+      "hostVar": "--font-weight-semibold",
+      "description": "Lifecycle titles, tab chip titles.",
+      "values": {
+        "dark": {
+          "value": "600"
+        },
+        "light": {
+          "value": "600"
+        }
+      }
+    },
+    {
+      "path": "semantic.font.weight.strong",
+      "type": "fontWeight",
+      "cssVar": "--cb-font-weight-strong",
+      "description": "Cowboy's control emphasis: selected tabs, status line, send button.",
+      "values": {
+        "dark": {
+          "value": "650"
+        },
+        "light": {
+          "value": "650"
+        }
+      }
+    },
+    {
+      "path": "semantic.motion.ease",
+      "type": "cubicBezier",
+      "cssVar": "--cb-motion-ease",
+      "description": "MUI easeInOut.",
+      "values": {
+        "dark": {
+          "value": "cubic-bezier(0.4, 0, 0.2, 1)"
+        },
+        "light": {
+          "value": "cubic-bezier(0.4, 0, 0.2, 1)"
+        }
+      }
+    },
+    {
+      "path": "semantic.motion.ease-out",
+      "type": "cubicBezier",
+      "cssVar": "--cb-motion-ease-out",
+      "description": "MUI easeOut.",
+      "values": {
+        "dark": {
+          "value": "cubic-bezier(0, 0, 0.2, 1)"
+        },
+        "light": {
+          "value": "cubic-bezier(0, 0, 0.2, 1)"
+        }
+      }
+    },
+    {
+      "path": "semantic.motion.enter",
+      "type": "duration",
+      "cssVar": "--cb-motion-enter",
+      "values": {
+        "dark": {
+          "value": "225ms"
+        },
+        "light": {
+          "value": "225ms"
+        }
+      }
+    },
+    {
+      "path": "semantic.motion.leave",
+      "type": "duration",
+      "cssVar": "--cb-motion-leave",
+      "values": {
+        "dark": {
+          "value": "195ms"
+        },
+        "light": {
+          "value": "195ms"
+        }
+      }
+    },
+    {
+      "path": "semantic.motion.shorter",
+      "type": "duration",
+      "cssVar": "--cb-motion-shorter",
+      "values": {
+        "dark": {
+          "value": "200ms"
+        },
+        "light": {
+          "value": "200ms"
+        }
+      }
+    },
+    {
+      "path": "semantic.motion.shortest",
+      "type": "duration",
+      "cssVar": "--cb-motion-shortest",
+      "values": {
+        "dark": {
+          "value": "150ms"
+        },
+        "light": {
+          "value": "150ms"
+        }
+      }
+    },
+    {
+      "path": "semantic.motion.standard",
+      "type": "duration",
+      "cssVar": "--cb-motion-standard",
+      "values": {
+        "dark": {
+          "value": "300ms"
+        },
+        "light": {
+          "value": "300ms"
+        }
+      }
+    },
+    {
+      "path": "semantic.motion.sweep",
+      "type": "duration",
+      "cssVar": "--cb-motion-sweep",
+      "description": "Running tool/thought sheen period.",
+      "values": {
+        "dark": {
+          "value": "2600ms"
+        },
+        "light": {
+          "value": "2600ms"
+        }
+      }
+    },
+    {
+      "path": "semantic.radius.bubble",
+      "type": "dimension",
+      "cssVar": "--cb-radius-bubble",
+      "hostVar": "--border-radius-xl",
+      "description": "MESSAGE_BUBBLE_RADIUS_PX.",
+      "values": {
+        "dark": {
+          "value": "18px",
+          "alias": "primitive.size.18"
+        },
+        "light": {
+          "value": "18px",
+          "alias": "primitive.size.18"
+        }
+      }
+    },
+    {
+      "path": "semantic.radius.bubble-tail",
+      "type": "dimension",
+      "cssVar": "--cb-radius-bubble-tail",
+      "description": "MESSAGE_BUBBLE_TAIL_RADIUS_PX: speaker-side bottom corner.",
+      "values": {
+        "dark": {
+          "value": "6px",
+          "alias": "primitive.size.6"
+        },
+        "light": {
+          "value": "6px",
+          "alias": "primitive.size.6"
+        }
+      }
+    },
+    {
+      "path": "semantic.radius.full",
+      "type": "dimension",
+      "cssVar": "--cb-radius-full",
+      "hostVar": "--border-radius-full",
+      "description": "Pills, status dots, islands.",
+      "values": {
+        "dark": {
+          "value": "999px",
+          "alias": "primitive.size.999"
+        },
+        "light": {
+          "value": "999px",
+          "alias": "primitive.size.999"
+        }
+      }
+    },
+    {
+      "path": "semantic.radius.lg",
+      "type": "dimension",
+      "cssVar": "--cb-radius-lg",
+      "hostVar": "--border-radius-lg",
+      "description": "Sheet top corners and Chip radius.",
+      "values": {
+        "dark": {
+          "value": "16px",
+          "alias": "primitive.size.16"
+        },
+        "light": {
+          "value": "16px",
+          "alias": "primitive.size.16"
+        }
+      }
+    },
+    {
+      "path": "semantic.radius.md",
+      "type": "dimension",
+      "cssVar": "--cb-radius-md",
+      "hostVar": "--border-radius-md",
+      "description": "theme shape.borderRadius and DESKTOP_SURFACE_RADIUS: buttons, fields, cards, Mobile tool rows, modals.",
+      "values": {
+        "dark": {
+          "value": "10px",
+          "alias": "primitive.size.10"
+        },
+        "light": {
+          "value": "10px",
+          "alias": "primitive.size.10"
+        }
+      }
+    },
+    {
+      "path": "semantic.radius.sm",
+      "type": "dimension",
+      "cssVar": "--cb-radius-sm",
+      "hostVar": "--border-radius-sm",
+      "description": "DESKTOP_INSET_RADIUS: segmented tabs, Desktop tool rows, inset controls.",
+      "values": {
+        "dark": {
+          "value": "6px",
+          "alias": "primitive.size.6"
+        },
+        "light": {
+          "value": "6px",
+          "alias": "primitive.size.6"
+        }
+      }
+    },
+    {
+      "path": "semantic.radius.xs",
+      "type": "dimension",
+      "cssVar": "--cb-radius-xs",
+      "description": "Inline code.",
+      "values": {
+        "dark": {
+          "value": "5px",
+          "alias": "primitive.size.5"
+        },
+        "light": {
+          "value": "5px",
+          "alias": "primitive.size.5"
+        }
+      }
+    },
+    {
+      "path": "semantic.shadow.card",
+      "type": "shadow",
+      "cssVar": "--cb-shadow-card",
+      "hostVar": "--shadow-sm",
+      "description": "Assistant message and cards (messageBubble.ts).",
+      "values": {
+        "dark": {
+          "value": "0px 2px 10px 0px #0000004d"
+        },
+        "light": {
+          "value": "0px 2px 10px 0px #0f172a0b, 0px 1px 2px 0px #0f172a0a"
+        }
+      }
+    },
+    {
+      "path": "semantic.shadow.chip",
+      "type": "shadow",
+      "cssVar": "--cb-shadow-chip",
+      "description": "Active Desktop tab chip.",
+      "values": {
+        "dark": {
+          "value": "0px 0px 0px 0px #00000047"
+        },
+        "light": {
+          "value": "0px 1px 2px 0px #0f172a0f"
+        }
+      }
+    },
+    {
+      "path": "semantic.shadow.overlay",
+      "type": "shadow",
+      "cssVar": "--cb-shadow-overlay",
+      "hostVar": "--shadow-lg",
+      "description": "Desktop modal (desktopModalPaperSx).",
+      "values": {
+        "dark": {
+          "value": "0px 28px 80px 0px #0000007a"
+        },
+        "light": {
+          "value": "0px 28px 80px 0px #00000038"
+        }
+      }
+    },
+    {
+      "path": "semantic.shadow.row",
+      "type": "shadow",
+      "cssVar": "--cb-shadow-row",
+      "hostVar": "--shadow-hairline",
+      "description": "Settled tool rows (toolBreath.ts).",
+      "values": {
+        "dark": {
+          "value": "0px 1px 3px 0px #00000047"
+        },
+        "light": {
+          "value": "0px 2px 7px 0px #0f172a08, 0px 1px 2px 0px #0f172a0b"
+        }
+      }
+    },
+    {
+      "path": "semantic.size.control",
+      "type": "dimension",
+      "cssVar": "--cb-size-control",
+      "description": "Desktop compact control height (composer toolbar, send).",
+      "values": {
+        "dark": {
+          "value": "32px",
+          "alias": "primitive.size.32"
+        },
+        "light": {
+          "value": "32px",
+          "alias": "primitive.size.32"
+        }
+      }
+    },
+    {
+      "path": "semantic.size.control-topbar",
+      "type": "dimension",
+      "cssVar": "--cb-size-control-topbar",
+      "description": "DESKTOP_TOPBAR_CONTROL_HEIGHT.",
+      "values": {
+        "dark": {
+          "value": "38px",
+          "alias": "primitive.size.38"
+        },
+        "light": {
+          "value": "38px",
+          "alias": "primitive.size.38"
+        }
+      }
+    },
+    {
+      "path": "semantic.size.icon",
+      "type": "dimension",
+      "cssVar": "--cb-size-icon",
+      "description": "IconButton glyph (1.5rem).",
+      "values": {
+        "dark": {
+          "value": "24px",
+          "alias": "primitive.size.24"
+        },
+        "light": {
+          "value": "24px",
+          "alias": "primitive.size.24"
+        }
+      }
+    },
+    {
+      "path": "semantic.size.icon-sm",
+      "type": "dimension",
+      "cssVar": "--cb-size-icon-sm",
+      "description": "Small glyph in buttons, permission and tool rows.",
+      "values": {
+        "dark": {
+          "value": "18px",
+          "alias": "primitive.size.18"
+        },
+        "light": {
+          "value": "18px",
+          "alias": "primitive.size.18"
+        }
+      }
+    },
+    {
+      "path": "semantic.size.icon-xs",
+      "type": "dimension",
+      "cssVar": "--cb-size-icon-xs",
+      "description": "Status glyphs and chevrons in dense rows.",
+      "values": {
+        "dark": {
+          "value": "16px",
+          "alias": "primitive.size.16"
+        },
+        "light": {
+          "value": "16px",
+          "alias": "primitive.size.16"
+        }
+      }
+    },
+    {
+      "path": "semantic.size.island",
+      "type": "dimension",
+      "cssVar": "--cb-size-island",
+      "description": "Floating island and Mobile navbar minimum height.",
+      "values": {
+        "dark": {
+          "value": "56px",
+          "alias": "primitive.size.56"
+        },
+        "light": {
+          "value": "56px",
+          "alias": "primitive.size.56"
+        }
+      }
+    },
+    {
+      "path": "semantic.size.pane-header",
+      "type": "dimension",
+      "cssVar": "--cb-size-pane-header",
+      "description": "Desktop pane header and tab strip height.",
+      "values": {
+        "dark": {
+          "value": "38px",
+          "alias": "primitive.size.38"
+        },
+        "light": {
+          "value": "38px",
+          "alias": "primitive.size.38"
+        }
+      }
+    },
+    {
+      "path": "semantic.size.row-dense",
+      "type": "dimension",
+      "cssVar": "--cb-size-row-dense",
+      "description": "Desktop background-task bar and dense rows.",
+      "values": {
+        "dark": {
+          "value": "28px",
+          "alias": "primitive.size.28"
+        },
+        "light": {
+          "value": "28px",
+          "alias": "primitive.size.28"
+        }
+      }
+    },
+    {
+      "path": "semantic.size.sidebar",
+      "type": "dimension",
+      "cssVar": "--cb-size-sidebar",
+      "description": "Desktop Sessions sidebar default width.",
+      "values": {
+        "dark": {
+          "value": "288px"
+        },
+        "light": {
+          "value": "288px"
+        }
+      }
+    },
+    {
+      "path": "semantic.size.target",
+      "type": "dimension",
+      "cssVar": "--cb-size-target",
+      "description": "IconButton box everywhere (theme.ts MuiIconButton; desktopSize(44)).",
+      "values": {
+        "dark": {
+          "value": "44px",
+          "alias": "primitive.size.44"
+        },
+        "light": {
+          "value": "44px",
+          "alias": "primitive.size.44"
+        }
+      }
+    },
+    {
+      "path": "semantic.size.target-island",
+      "type": "dimension",
+      "cssVar": "--cb-size-target-island",
+      "description": "Floating island action target (web/AGENTS.md).",
+      "values": {
+        "dark": {
+          "value": "46px",
+          "alias": "primitive.size.46"
+        },
+        "light": {
+          "value": "46px",
+          "alias": "primitive.size.46"
+        }
+      }
+    },
+    {
+      "path": "semantic.size.target-min",
+      "type": "dimension",
+      "cssVar": "--cb-size-target-min",
+      "description": "Coarse-pointer floor for small buttons and toggles (P-TOUCH-001).",
+      "values": {
+        "dark": {
+          "value": "40px",
+          "alias": "primitive.size.40"
+        },
+        "light": {
+          "value": "40px",
+          "alias": "primitive.size.40"
+        }
+      }
+    },
+    {
+      "path": "semantic.space.2xs",
+      "type": "dimension",
+      "cssVar": "--cb-space-2xs",
+      "values": {
+        "dark": {
+          "value": "2px",
+          "alias": "primitive.size.2"
+        },
+        "light": {
+          "value": "2px",
+          "alias": "primitive.size.2"
+        }
+      }
+    },
+    {
+      "path": "semantic.space.lg",
+      "type": "dimension",
+      "cssVar": "--cb-space-lg",
+      "values": {
+        "dark": {
+          "value": "16px",
+          "alias": "primitive.size.16"
+        },
+        "light": {
+          "value": "16px",
+          "alias": "primitive.size.16"
+        }
+      }
+    },
+    {
+      "path": "semantic.space.md",
+      "type": "dimension",
+      "cssVar": "--cb-space-md",
+      "values": {
+        "dark": {
+          "value": "12px",
+          "alias": "primitive.size.12"
+        },
+        "light": {
+          "value": "12px",
+          "alias": "primitive.size.12"
+        }
+      }
+    },
+    {
+      "path": "semantic.space.sm",
+      "type": "dimension",
+      "cssVar": "--cb-space-sm",
+      "values": {
+        "dark": {
+          "value": "8px",
+          "alias": "primitive.size.8"
+        },
+        "light": {
+          "value": "8px",
+          "alias": "primitive.size.8"
+        }
+      }
+    },
+    {
+      "path": "semantic.space.xl",
+      "type": "dimension",
+      "cssVar": "--cb-space-xl",
+      "values": {
+        "dark": {
+          "value": "24px",
+          "alias": "primitive.size.24"
+        },
+        "light": {
+          "value": "24px",
+          "alias": "primitive.size.24"
+        }
+      }
+    },
+    {
+      "path": "semantic.space.xs",
+      "type": "dimension",
+      "cssVar": "--cb-space-xs",
+      "values": {
+        "dark": {
+          "value": "4px",
+          "alias": "primitive.size.4"
+        },
+        "light": {
+          "value": "4px",
+          "alias": "primitive.size.4"
+        }
+      }
+    }
+  ],
+  "primitives": [
+    {
+      "id": "alert",
+      "file": "primitives/alert.md",
+      "frontMatter": {
+        "a11y": {
+          "keyboard": [],
+          "readingOrder": "Icon (decorative), title, body.",
+          "role": "status (alert for errors)"
+        },
+        "anatomy": [
+          {
+            "part": "icon"
+          },
+          {
+            "part": "title"
+          },
+          {
+            "part": "body"
+          }
+        ],
+        "id": "alert",
+        "implementation": [
+          "web/src/theme.ts",
+          "web/src/NoticeRow.tsx",
+          "web/src/TranscriptItems.tsx",
+          "components/app-shell/connection-banner.tsx"
+        ],
+        "platforms": [
+          "desktop-web",
+          "mobile-web",
+          "native-ios"
+        ],
+        "props": {
+          "severity": {
+            "default": "info",
+            "type": "enum",
+            "values": [
+              "info",
+              "success",
+              "warning",
+              "error"
+            ]
+          },
+          "variant": {
+            "default": "alert",
+            "type": "enum",
+            "values": [
+              "alert",
+              "line"
+            ]
+          }
+        },
+        "responsive": {
+          "desktop": "MUI standard Alert (tinted, 1.375rem icon) in sheets and settings; caption status lines in the transcript.",
+          "mobile": "Same; connection notices use the app-shell banner."
+        },
+        "review": "draft",
+        "since": "0.1.0",
+        "states": [
+          "default"
+        ],
+        "status": "stable",
+        "title": "Alert and status line",
+        "tokens": [
+          "{semantic.color.info}",
+          "{semantic.color.success}",
+          "{semantic.color.warning}",
+          "{semantic.color.error}"
+        ]
+      },
+      "snippet": "<div class=\"cb-root\" style=\"display: grid; gap: var(--cb-space-sm); padding: var(--cb-space-md); max-width: 520px\">\n  <div class=\"cb-alert\" role=\"status\"><span class=\"cb-icon cb-icon--info\" aria-hidden=\"true\"></span><div class=\"cb-alert__body\">This browser cannot create a Passkey.</div></div>\n  <div class=\"cb-alert cb-alert--error\" role=\"alert\"><span class=\"cb-icon cb-icon--error\" aria-hidden=\"true\"></span><div class=\"cb-alert__body\"><span class=\"cb-alert__title\">Send failed</span>The machine is offline. Your message is kept as a draft.</div></div>\n  <div class=\"cb-status-line\" role=\"status\"><span class=\"cb-icon cb-icon--info\" aria-hidden=\"true\"></span><div><span class=\"cb-status-line__title\">Context compacted</span><div>62k tokens summarized.</div></div></div>\n  <div class=\"cb-status-line cb-status-line--warning\" role=\"status\"><span class=\"cb-icon cb-icon--warning\" aria-hidden=\"true\"></span><span class=\"cb-status-line__title\">Permission requested · rm -rf target</span></div>\n</div>\n"
+    },
+    {
+      "id": "button",
+      "file": "primitives/button.md",
+      "frontMatter": {
+        "a11y": {
+          "keyboard": [
+            "Enter",
+            "Space"
+          ],
+          "readingOrder": "Leading icon (decorative), label, keycap (aria-hidden; the shortcut is announced by the command palette).",
+          "role": "button"
+        },
+        "anatomy": [
+          {
+            "part": "label"
+          },
+          {
+            "part": "icon",
+            "presentIn": [
+              "icon=leading",
+              "icon=trailing"
+            ]
+          },
+          {
+            "part": "keycap",
+            "presentIn": [
+              "desktop-web"
+            ]
+          }
+        ],
+        "id": "button",
+        "implementation": [
+          "web/src/theme.ts",
+          "web/src/desktop/DesktopTopBarControls.tsx",
+          "web/src/desktop/DesktopComposerToolbar.tsx",
+          "web/src/Sheet.tsx"
+        ],
+        "platforms": [
+          "desktop-web",
+          "mobile-web",
+          "native-ios"
+        ],
+        "props": {
+          "disabled": {
+            "default": false,
+            "type": "boolean"
+          },
+          "label": {
+            "type": "string"
+          },
+          "size": {
+            "default": "medium",
+            "type": "enum",
+            "values": [
+              "medium",
+              "small"
+            ]
+          },
+          "tone": {
+            "default": "accent",
+            "type": "enum",
+            "values": [
+              "accent",
+              "neutral",
+              "danger"
+            ]
+          },
+          "variant": {
+            "default": "text",
+            "type": "enum",
+            "values": [
+              "text",
+              "outlined",
+              "contained",
+              "toolbar",
+              "compact"
+            ]
+          }
+        },
+        "responsive": {
+          "desktop": "Dense. Top-bar controls are 38px outlined glass (toolbar); composer toolbar actions are 32px compact with a leader keycap; dialog actions are 36px text or contained.",
+          "mobile": "Labels use the touch scale (16px). Small buttons never drop below 40px on a coarse pointer; primary sheet actions are full width and 44px. Keycaps are hidden.",
+          "native-ios": "The same web build inside the Tauri WKWebView, so the mobile rules apply."
+        },
+        "review": "draft",
+        "since": "0.1.0",
+        "states": [
+          "default",
+          "hover",
+          "focus-visible",
+          "active",
+          "disabled"
+        ],
+        "status": "stable",
+        "title": "Button",
+        "tokens": [
+          "{semantic.color.accent}",
+          "{semantic.color.on-accent}",
+          "{semantic.color.accent-strong}",
+          "{semantic.radius.md}",
+          "{semantic.size.control}",
+          "{semantic.size.control-topbar}",
+          "{semantic.font.size.body-sm}",
+          "{semantic.font.size.control}"
+        ]
+      },
+      "snippet": "<div class=\"cb-root\" style=\"display: flex; flex-wrap: wrap; gap: var(--cb-space-sm); align-items: center; padding: var(--cb-space-md)\">\n  <button type=\"button\" class=\"cb-button cb-button--contained\">Send</button>\n  <button type=\"button\" class=\"cb-button\">Cancel</button>\n  <button type=\"button\" class=\"cb-button cb-button--outlined\">Choose folder</button>\n  <button type=\"button\" class=\"cb-button cb-button--toolbar\"><span class=\"cb-icon cb-icon--sm cb-icon--tune\" aria-hidden=\"true\"></span>Run configuration <span class=\"cb-keycap\" aria-hidden=\"true\">␣TR</span></button>\n  <button type=\"button\" class=\"cb-button cb-button--toolbar\"><span class=\"cb-icon cb-icon--sm cb-icon--refresh\" aria-hidden=\"true\"></span>Reload</button>\n  <button type=\"button\" class=\"cb-button cb-button--compact\">Files <span class=\"cb-keycap\" aria-hidden=\"true\">␣F</span></button>\n  <button type=\"button\" class=\"cb-button cb-button--compact cb-button--danger\">Stop</button>\n  <button type=\"button\" class=\"cb-button cb-button--contained\" disabled>Send</button>\n</div>\n"
+    },
+    {
+      "id": "card",
+      "file": "primitives/card.md",
+      "frontMatter": {
+        "a11y": {
+          "keyboard": [],
+          "readingOrder": "Header, then body.",
+          "role": "region (when titled) or none"
+        },
+        "anatomy": [
+          {
+            "part": "header"
+          },
+          {
+            "part": "body"
+          }
+        ],
+        "id": "card",
+        "implementation": [
+          "web/src/messageBubble.ts",
+          "web/src/desktop/DesktopEmbeddedControl.ts",
+          "web/src/InfoSheet.tsx"
+        ],
+        "platforms": [
+          "desktop-web",
+          "mobile-web",
+          "native-ios"
+        ],
+        "props": {
+          "variant": {
+            "default": "elevated",
+            "type": "enum",
+            "values": [
+              "elevated",
+              "outlined",
+              "flat",
+              "group"
+            ]
+          }
+        },
+        "responsive": {
+          "desktop": "Paper on the canvas with the soft card shadow; groups inside modals use the outlined `group` treatment.",
+          "mobile": "Same material; full-bleed lists inside sheets use list rows instead of nested cards."
+        },
+        "review": "draft",
+        "since": "0.1.0",
+        "states": [
+          "default"
+        ],
+        "status": "stable",
+        "title": "Card",
+        "tokens": [
+          "{semantic.color.surface}",
+          "{semantic.radius.md}",
+          "{semantic.shadow.card}",
+          "{semantic.color.divider}"
+        ]
+      },
+      "snippet": "<div class=\"cb-root\" style=\"display: grid; gap: var(--cb-space-lg); padding: var(--cb-space-lg)\">\n  <section class=\"cb-card\" aria-labelledby=\"card-a\">\n    <div class=\"cb-card__header\"><h3 class=\"cb-card__title\" id=\"card-a\">Context</h3><span class=\"cb-muted cb-caption\">62k of 200k</span></div>\n    <div class=\"cb-card__body cb-text-sm\">The session will compact automatically at 90%.</div>\n  </section>\n  <section class=\"cb-group\" aria-label=\"Appearance\">\n    <div class=\"cb-card__header\"><span class=\"cb-label\">Appearance</span></div>\n    <div class=\"cb-card__body cb-text-sm\">System, light or dark.</div>\n  </section>\n</div>\n"
+    },
+    {
+      "id": "chip",
+      "file": "primitives/chip.md",
+      "frontMatter": {
+        "a11y": {
+          "keyboard": [
+            "Enter"
+          ],
+          "readingOrder": "Icon (decorative), then label.",
+          "role": "none (text), or button when clickable"
+        },
+        "anatomy": [
+          {
+            "part": "label"
+          },
+          {
+            "part": "icon",
+            "presentIn": [
+              "icon=leading"
+            ]
+          }
+        ],
+        "id": "chip",
+        "implementation": [
+          "web/src/theme.ts",
+          "web/src/SessionList.tsx",
+          "web/src/StatusChip.tsx"
+        ],
+        "platforms": [
+          "desktop-web",
+          "mobile-web",
+          "native-ios"
+        ],
+        "props": {
+          "size": {
+            "default": "medium",
+            "type": "enum",
+            "values": [
+              "medium",
+              "small"
+            ]
+          },
+          "tone": {
+            "default": "neutral",
+            "type": "enum",
+            "values": [
+              "neutral",
+              "accent",
+              "success",
+              "warning",
+              "error"
+            ]
+          },
+          "variant": {
+            "default": "filled",
+            "type": "enum",
+            "values": [
+              "filled",
+              "outlined",
+              "meta"
+            ]
+          }
+        },
+        "responsive": {
+          "desktop": "Meta chips are 20px tall with 11px text; MUI chips 2rem (small 1.5rem).",
+          "mobile": "Same geometry; a clickable chip sits in a 40px row so its target meets P-TOUCH-001."
+        },
+        "review": "draft",
+        "since": "0.1.0",
+        "states": [
+          "default"
+        ],
+        "status": "stable",
+        "title": "Chip",
+        "tokens": [
+          "{semantic.radius.lg}",
+          "{semantic.color.fg-muted}",
+          "{component.mix.meta-chip}",
+          "{semantic.font.size.label}"
+        ]
+      },
+      "snippet": "<div class=\"cb-root\" style=\"display: flex; flex-wrap: wrap; gap: var(--cb-space-sm); align-items: center; padding: var(--cb-space-md)\">\n  <span class=\"cb-chip cb-chip--meta\">hawk</span>\n  <span class=\"cb-chip cb-chip--meta\">Service account</span>\n  <span class=\"cb-chip cb-chip--small cb-chip--outlined\">main</span>\n  <span class=\"cb-chip cb-chip--small cb-chip--accent\">Linked session</span>\n  <span class=\"cb-chip cb-chip--small cb-chip--success\"><span class=\"cb-icon cb-icon--check-circle\" aria-hidden=\"true\"></span>Passed</span>\n  <span class=\"cb-chip cb-chip--small cb-chip--warning\"><span class=\"cb-icon cb-icon--warning\" aria-hidden=\"true\"></span>Needs you</span>\n  <span class=\"cb-chip cb-chip--small cb-chip--error\"><span class=\"cb-icon cb-icon--error\" aria-hidden=\"true\"></span>Failed</span>\n</div>\n"
+    },
+    {
+      "id": "dialog",
+      "file": "primitives/dialog.md",
+      "frontMatter": {
+        "a11y": {
+          "keyboard": [
+            "Escape",
+            "Tab",
+            "Space"
+          ],
+          "readingOrder": "Title, description, body, actions; focus starts on the safe action.",
+          "role": "dialog (alertdialog for confirmations)"
+        },
+        "anatomy": [
+          {
+            "part": "header"
+          },
+          {
+            "part": "title"
+          },
+          {
+            "part": "close"
+          },
+          {
+            "part": "body"
+          },
+          {
+            "part": "actions"
+          },
+          {
+            "part": "grammar"
+          }
+        ],
+        "id": "dialog",
+        "implementation": [
+          "web/src/desktop/DesktopModal.tsx",
+          "web/src/desktop/DesktopEmbeddedControl.ts",
+          "web/src/Sheet.tsx"
+        ],
+        "platforms": [
+          "desktop-web"
+        ],
+        "props": {
+          "fill": {
+            "default": false,
+            "type": "boolean"
+          },
+          "width": {
+            "default": 560,
+            "type": "number"
+          }
+        },
+        "responsive": {
+          "desktop": "Centered frosted paper, radius 10, primary-tinted hairline, scrim 34% (56% dark), instant transition; footer shows the modal shortcut grammar. `cb-dialog--fill` takes the window minus 24px (DesktopModal fill, the immersive HTML stage).",
+          "mobile": "Never used on phones. Confirmations become the inset `sheet`; workbenches become cover detent sheets."
+        },
+        "review": "draft",
+        "since": "0.1.0",
+        "states": [
+          "open",
+          "closed"
+        ],
+        "status": "stable",
+        "title": "Desktop modal",
+        "tokens": [
+          "{semantic.radius.md}",
+          "{semantic.shadow.overlay}",
+          "{semantic.color.scrim}",
+          "{semantic.color.surface}"
+        ]
+      },
+      "snippet": "<div class=\"cb-root\" style=\"position: relative; height: 320px\">\n  <div class=\"cb-scrim\">\n    <div class=\"cb-dialog\" role=\"alertdialog\" aria-modal=\"true\" aria-labelledby=\"dlg-t\" style=\"width: 420px\">\n      <div class=\"cb-dialog__header\"><h2 class=\"cb-dialog__title\" id=\"dlg-t\">Clear conversation?</h2><button type=\"button\" class=\"cb-icon-button\" aria-label=\"Close Clear conversation\"><span class=\"cb-icon cb-icon--sm cb-icon--close\" aria-hidden=\"true\"></span></button></div>\n      <div class=\"cb-dialog__body\">The agent starts a new context. The transcript stays readable above the divider.</div>\n      <div class=\"cb-dialog__actions\"><button type=\"button\" class=\"cb-button cb-button--neutral\">Cancel</button><button type=\"button\" class=\"cb-button cb-button--contained\">Clear</button></div>\n      <div class=\"cb-dialog__grammar\"><span>Esc close</span><span>␣ leader</span><span>Tab next</span></div>\n    </div>\n  </div>\n</div>\n"
+    },
+    {
+      "id": "floating-island",
+      "file": "primitives/floating-island.md",
+      "frontMatter": {
+        "a11y": {
+          "keyboard": [
+            "Tab",
+            "Enter"
+          ],
+          "readingOrder": "Actions left to right (Back first, for left-handed reach).",
+          "role": "toolbar"
+        },
+        "anatomy": [
+          {
+            "part": "action"
+          }
+        ],
+        "id": "floating-island",
+        "implementation": [
+          "components/app-shell/bottom-sheet.tsx",
+          "components/app-shell/sheet-context-dock.tsx",
+          "web/src/MobileSettingsNavigation.tsx"
+        ],
+        "platforms": [
+          "mobile-web",
+          "native-ios"
+        ],
+        "props": {
+          "actions": {
+            "type": "slot"
+          }
+        },
+        "responsive": {
+          "desktop": "Not used; Desktop sheets are modals with visible header actions.",
+          "mobile": "56px pill floating above the bottom safe area with 46px targets and 1.5rem glyphs; Back and Close sit on the left, the section title centers across the footer."
+        },
+        "review": "draft",
+        "since": "0.1.0",
+        "states": [
+          "default",
+          "pressed"
+        ],
+        "status": "stable",
+        "title": "Floating action island",
+        "tokens": [
+          "{semantic.size.island}",
+          "{semantic.size.target-island}",
+          "{semantic.radius.full}",
+          "{semantic.shadow.card}"
+        ]
+      },
+      "snippet": "<div class=\"cb-root cb-touch\" style=\"display: flex; align-items: center; gap: var(--cb-space-md); padding: var(--cb-space-lg)\">\n  <div class=\"cb-island\" role=\"toolbar\" aria-label=\"Navigation\">\n    <button type=\"button\" class=\"cb-icon-button\" aria-label=\"Back\"><span class=\"cb-icon cb-icon--arrow-back\" aria-hidden=\"true\"></span></button>\n    <button type=\"button\" class=\"cb-icon-button\" aria-label=\"Close\"><span class=\"cb-icon cb-icon--close\" aria-hidden=\"true\"></span></button>\n  </div>\n  <span style=\"flex: 1; text-align: center; font-weight: var(--cb-font-weight-semibold)\">Appearance</span>\n</div>\n"
+    },
+    {
+      "id": "icon",
+      "file": "primitives/icon.md",
+      "frontMatter": {
+        "a11y": {
+          "keyboard": [],
+          "readingOrder": "Hidden from assistive technology; the owning control carries the name.",
+          "role": "img (decorative, aria-hidden)"
+        },
+        "id": "icon",
+        "implementation": [
+          "web/src/theme.ts",
+          "web/src/TranscriptItems.tsx"
+        ],
+        "platforms": [
+          "desktop-web",
+          "mobile-web",
+          "native-ios"
+        ],
+        "props": {
+          "name": {
+            "default": "menu",
+            "type": "enum",
+            "values": [
+              "menu",
+              "chevron-right",
+              "expand-more",
+              "check-circle",
+              "close",
+              "add",
+              "send",
+              "attach",
+              "code",
+              "terminal",
+              "lightbulb",
+              "tune",
+              "arrow-back",
+              "error",
+              "info",
+              "warning",
+              "stop",
+              "open-in-full",
+              "widgets",
+              "image",
+              "schedule",
+              "more",
+              "refresh",
+              "edit-note",
+              "arrow-downward",
+              "folder",
+              "play-arrow",
+              "chevron-left",
+              "content-copy",
+              "download",
+              "close-fullscreen",
+              "smartphone",
+              "tablet",
+              "desktop",
+              "fit-screen",
+              "light-mode",
+              "dark-mode",
+              "keyboard",
+              "link",
+              "history",
+              "lock",
+              "view-sidebar"
+            ]
+          },
+          "size": {
+            "default": "md",
+            "type": "enum",
+            "values": [
+              "md",
+              "sm",
+              "xs"
+            ]
+          }
+        },
+        "responsive": {
+          "desktop": "24px in icon buttons, 18px in buttons and status rows, 16px in dense rows.",
+          "mobile": "Same glyphs; sizes are rem-based so they follow the global font scale."
+        },
+        "review": "draft",
+        "since": "0.1.0",
+        "states": [
+          "default"
+        ],
+        "status": "stable",
+        "title": "Icon",
+        "tokens": [
+          "{semantic.size.icon}",
+          "{semantic.size.icon-sm}",
+          "{semantic.size.icon-xs}"
+        ]
+      },
+      "snippet": "<div class=\"cb-root\" style=\"display: flex; flex-wrap: wrap; gap: var(--cb-space-md); padding: var(--cb-space-md); color: var(--cb-color-fg-muted)\">\n  <span class=\"cb-icon cb-icon--menu\" aria-hidden=\"true\"></span>\n  <span class=\"cb-icon cb-icon--send\" aria-hidden=\"true\"></span>\n  <span class=\"cb-icon cb-icon--attach\" aria-hidden=\"true\"></span>\n  <span class=\"cb-icon cb-icon--terminal\" aria-hidden=\"true\"></span>\n  <span class=\"cb-icon cb-icon--code\" aria-hidden=\"true\"></span>\n  <span class=\"cb-icon cb-icon--lightbulb\" aria-hidden=\"true\"></span>\n  <span class=\"cb-icon cb-icon--check-circle\" aria-hidden=\"true\"></span>\n  <span class=\"cb-icon cb-icon--widgets\" aria-hidden=\"true\"></span>\n  <span class=\"cb-icon cb-icon--image\" aria-hidden=\"true\"></span>\n  <span class=\"cb-icon cb-icon--sm cb-icon--chevron-right\" aria-hidden=\"true\"></span>\n  <span class=\"cb-icon cb-icon--xs cb-icon--expand-more\" aria-hidden=\"true\"></span>\n</div>\n"
+    },
+    {
+      "id": "icon-button",
+      "file": "primitives/icon-button.md",
+      "frontMatter": {
+        "a11y": {
+          "keyboard": [
+            "Enter",
+            "Space"
+          ],
+          "readingOrder": "The aria-label is the only name; never title= on a button.",
+          "role": "button"
+        },
+        "anatomy": [
+          {
+            "part": "glyph"
+          }
+        ],
+        "id": "icon-button",
+        "implementation": [
+          "web/src/theme.ts",
+          "web/src/surface/desktopSize.ts"
+        ],
+        "platforms": [
+          "desktop-web",
+          "mobile-web",
+          "native-ios"
+        ],
+        "props": {
+          "label": {
+            "type": "string"
+          },
+          "pressed": {
+            "default": false,
+            "type": "boolean"
+          },
+          "tone": {
+            "default": "default",
+            "type": "enum",
+            "values": [
+              "default",
+              "muted",
+              "accent",
+              "danger"
+            ]
+          }
+        },
+        "responsive": {
+          "desktop": "44px box, 24px glyph, hover fill action.hover, tooltip with shortcut on hover.",
+          "mobile": "Same 44px box (P-TOUCH-001); no hover or focus latch after a tap, pressed shows action.selected. No tooltip."
+        },
+        "review": "draft",
+        "since": "0.1.0",
+        "states": [
+          "default",
+          "hover",
+          "focus-visible",
+          "active",
+          "pressed",
+          "disabled"
+        ],
+        "status": "stable",
+        "title": "Icon button",
+        "tokens": [
+          "{semantic.size.target}",
+          "{semantic.size.icon}",
+          "{semantic.color.icon}",
+          "{semantic.color.hover}",
+          "{semantic.color.selected}"
+        ]
+      },
+      "snippet": "<div class=\"cb-root\" style=\"display: flex; gap: var(--cb-space-xs); padding: var(--cb-space-md)\">\n  <button type=\"button\" class=\"cb-icon-button\" aria-label=\"Open sessions\"><span class=\"cb-icon cb-icon--menu\" aria-hidden=\"true\"></span></button>\n  <button type=\"button\" class=\"cb-icon-button cb-icon-button--muted\" aria-label=\"Attach image or file\"><span class=\"cb-icon cb-icon--attach\" aria-hidden=\"true\"></span></button>\n  <button type=\"button\" class=\"cb-icon-button\" aria-label=\"Auto-scroll\" aria-pressed=\"true\"><span class=\"cb-icon cb-icon--arrow-downward\" aria-hidden=\"true\"></span></button>\n  <button type=\"button\" class=\"cb-icon-button cb-icon-button--danger\" aria-label=\"Stop\"><span class=\"cb-icon cb-icon--stop\" aria-hidden=\"true\"></span></button>\n  <button type=\"button\" class=\"cb-icon-button\" aria-label=\"Send\" disabled><span class=\"cb-icon cb-icon--send\" aria-hidden=\"true\"></span></button>\n</div>\n"
+    },
+    {
+      "id": "keycap",
+      "file": "primitives/keycap.md",
+      "frontMatter": {
+        "a11y": {
+          "keyboard": [
+            "Space",
+            "Meta+K",
+            "Alt+K"
+          ],
+          "readingOrder": "Hidden; the command palette and which-key panel announce shortcuts.",
+          "role": "presentation (aria-hidden)"
+        },
+        "anatomy": [
+          {
+            "part": "glyphs"
+          }
+        ],
+        "id": "keycap",
+        "implementation": [
+          "web/src/desktop/commands/DesktopKeycap.tsx",
+          "web/src/Kbd.tsx",
+          "web/src/desktop/FOCUS.md"
+        ],
+        "platforms": [
+          "desktop-web"
+        ],
+        "props": {
+          "keys": {
+            "type": "string"
+          },
+          "live": {
+            "default": false,
+            "type": "boolean"
+          }
+        },
+        "responsive": {
+          "desktop": "18px mono keycap after the control label; lights up (live) while the leader is armed.",
+          "mobile": "Not rendered on touch."
+        },
+        "review": "draft",
+        "since": "0.1.0",
+        "states": [
+          "default",
+          "live"
+        ],
+        "status": "stable",
+        "title": "Leader keycap",
+        "tokens": [
+          "{semantic.font.mono}",
+          "{semantic.font.size.keycap}",
+          "{semantic.color.fg-disabled}",
+          "{semantic.color.accent}"
+        ]
+      },
+      "snippet": "<div class=\"cb-root\" style=\"display: flex; gap: var(--cb-space-md); align-items: center; padding: var(--cb-space-md)\">\n  <span class=\"cb-keycap\" aria-hidden=\"true\">␣SS</span>\n  <span class=\"cb-keycap\" aria-hidden=\"true\">␣F</span>\n  <span class=\"cb-keycap cb-keycap--live\" aria-hidden=\"true\">␣C</span>\n  <span class=\"cb-keycap\" aria-hidden=\"true\">Ctrl+↵</span>\n</div>\n"
+    },
+    {
+      "id": "list-row",
+      "file": "primitives/list-row.md",
+      "frontMatter": {
+        "a11y": {
+          "keyboard": [
+            "ArrowUp",
+            "ArrowDown",
+            "j",
+            "k",
+            "Enter"
+          ],
+          "readingOrder": "Leading icon, text, secondary text, trailing value.",
+          "role": "option or button"
+        },
+        "anatomy": [
+          {
+            "part": "leading"
+          },
+          {
+            "part": "text"
+          },
+          {
+            "part": "secondary"
+          },
+          {
+            "part": "trailing"
+          }
+        ],
+        "id": "list-row",
+        "implementation": [
+          "web/src/ReliableListItemButton.tsx",
+          "web/src/desktop/DesktopEmbeddedControl.ts",
+          "web/src/theme.ts"
+        ],
+        "platforms": [
+          "desktop-web",
+          "mobile-web",
+          "native-ios"
+        ],
+        "props": {
+          "disabled": {
+            "default": false,
+            "type": "boolean"
+          },
+          "selected": {
+            "default": false,
+            "type": "boolean"
+          }
+        },
+        "responsive": {
+          "desktop": "Dense 36px rows, hover fill, Vim j/k and focus-visible tint with a 1px boundary.",
+          "mobile": "44px rows, no hover; pressed feedback only."
+        },
+        "review": "draft",
+        "since": "0.1.0",
+        "states": [
+          "default",
+          "hover",
+          "focus-visible",
+          "selected",
+          "disabled"
+        ],
+        "status": "stable",
+        "title": "List row",
+        "tokens": [
+          "{semantic.color.hover}",
+          "{component.mix.selected}",
+          "{semantic.size.target}"
+        ]
+      },
+      "snippet": "<div class=\"cb-root cb-surface\" role=\"listbox\" aria-label=\"Model\" style=\"padding: var(--cb-space-xs) 0; max-width: 320px\">\n  <button type=\"button\" class=\"cb-list-row\" role=\"option\" aria-selected=\"true\"><span class=\"cb-icon cb-icon--sm cb-icon--check-circle\" aria-hidden=\"true\" style=\"color: var(--cb-color-accent)\"></span><span class=\"cb-list-row__text\">gpt-5.5-codex</span><span class=\"cb-list-row__trailing\">default</span></button>\n  <button type=\"button\" class=\"cb-list-row\" role=\"option\" aria-selected=\"false\"><span class=\"cb-icon cb-icon--sm\" aria-hidden=\"true\"></span><span class=\"cb-list-row__text\">claude-opus-5.5<span class=\"cb-list-row__secondary\">Anthropic</span></span></button>\n  <button type=\"button\" class=\"cb-list-row\" role=\"option\" aria-selected=\"false\" disabled><span class=\"cb-icon cb-icon--sm\" aria-hidden=\"true\"></span><span class=\"cb-list-row__text\">Not signed in</span></button>\n</div>\n"
+    },
+    {
+      "id": "menu",
+      "file": "primitives/menu.md",
+      "frontMatter": {
+        "a11y": {
+          "keyboard": [
+            "ArrowDown",
+            "ArrowUp",
+            "j",
+            "k",
+            "Enter",
+            "Escape"
+          ],
+          "readingOrder": "Section label, items in order; the checked item announces as checked.",
+          "role": "menu (items menuitem or menuitemradio)"
+        },
+        "anatomy": [
+          {
+            "part": "section"
+          },
+          {
+            "part": "item"
+          },
+          {
+            "part": "divider"
+          }
+        ],
+        "id": "menu",
+        "implementation": [
+          "web/src/theme.ts",
+          "docs/widget-html.md"
+        ],
+        "platforms": [
+          "desktop-web"
+        ],
+        "props": {
+          "placement": {
+            "default": "below-start",
+            "type": "enum",
+            "values": [
+              "below-start",
+              "below-end"
+            ]
+          }
+        },
+        "responsive": {
+          "desktop": "Popover below its trigger; paper with the overlay shadow, 30px rows, opens on click or its key and closes on Escape, a pick or an outside press.",
+          "mobile": "Not used; the same rows open in a detent `sheet` from the bottom."
+        },
+        "review": "draft",
+        "since": "0.1.0",
+        "states": [
+          "open",
+          "closed"
+        ],
+        "status": "experimental",
+        "title": "Menu",
+        "tokens": [
+          "{semantic.radius.md}",
+          "{semantic.shadow.overlay}",
+          "{semantic.color.surface}",
+          "{semantic.color.divider}"
+        ]
+      },
+      "snippet": "<div class=\"cb-root\" style=\"padding: var(--cb-space-md)\">\n  <div class=\"cb-menu\" role=\"menu\" aria-label=\"Versions\">\n    <div class=\"cb-menu__section cb-label\">Versions</div>\n    <button type=\"button\" class=\"cb-list-row\" role=\"menuitemradio\" aria-checked=\"true\" aria-selected=\"true\"><span class=\"cb-icon cb-icon--sm cb-icon--check-circle\" aria-hidden=\"true\"></span><span class=\"cb-list-row__text\">v3</span><span class=\"cb-list-row__trailing\">2m ago</span></button>\n    <button type=\"button\" class=\"cb-list-row\" role=\"menuitemradio\" aria-checked=\"false\"><span class=\"cb-icon cb-icon--sm cb-icon--history\" aria-hidden=\"true\"></span><span class=\"cb-list-row__text\">v2</span><span class=\"cb-list-row__trailing\">19m ago</span></button>\n    <hr class=\"cb-divider\">\n    <button type=\"button\" class=\"cb-list-row\" role=\"menuitem\"><span class=\"cb-icon cb-icon--sm cb-icon--code\" aria-hidden=\"true\"></span><span class=\"cb-list-row__text\">View source</span></button>\n  </div>\n</div>\n"
+    },
+    {
+      "id": "progress",
+      "file": "primitives/progress.md",
+      "frontMatter": {
+        "a11y": {
+          "keyboard": [],
+          "readingOrder": "Label states what is loading.",
+          "role": "progressbar (img with label for the spinner)"
+        },
+        "anatomy": [
+          {
+            "part": "indicator"
+          }
+        ],
+        "id": "progress",
+        "implementation": [
+          "web/src/loadingProgress.ts",
+          "web/src/BootSkeleton.tsx"
+        ],
+        "platforms": [
+          "desktop-web",
+          "mobile-web",
+          "native-ios"
+        ],
+        "props": {
+          "value": {
+            "type": "number"
+          },
+          "variant": {
+            "default": "spinner",
+            "type": "enum",
+            "values": [
+              "spinner",
+              "bar",
+              "skeleton"
+            ]
+          }
+        },
+        "responsive": {
+          "desktop": "16px spinners inline with titles; 4px bars for usage and uploads.",
+          "mobile": "Same; boot shows the cache-first skeleton, never a blocking spinner."
+        },
+        "review": "draft",
+        "since": "0.1.0",
+        "states": [
+          "indeterminate",
+          "determinate"
+        ],
+        "status": "stable",
+        "title": "Progress and loading",
+        "tokens": [
+          "{semantic.color.accent}",
+          "{semantic.motion.sweep}"
+        ]
+      },
+      "snippet": "<div class=\"cb-root\" style=\"display: grid; gap: var(--cb-space-md); padding: var(--cb-space-md); max-width: 320px\">\n  <span style=\"display: flex; gap: var(--cb-space-sm); align-items: center\"><span class=\"cb-spinner\" role=\"img\" aria-label=\"Loading\"></span><span class=\"cb-text-sm\">Preparing conversation</span></span>\n  <div class=\"cb-progress\" role=\"progressbar\" aria-valuenow=\"30\" aria-valuemin=\"0\" aria-valuemax=\"100\" aria-label=\"Context used\" style=\"--cb-k-value: 30%\"><div class=\"cb-progress__bar\"></div></div>\n  <div class=\"cb-skeleton\" style=\"height: 44px\" aria-hidden=\"true\"></div>\n</div>\n"
+    },
+    {
+      "id": "segmented-tabs",
+      "file": "primitives/segmented-tabs.md",
+      "frontMatter": {
+        "a11y": {
+          "keyboard": [
+            "ArrowLeft",
+            "ArrowRight",
+            "Enter"
+          ],
+          "readingOrder": "Tabs left to right; selection announced by aria-selected.",
+          "role": "tablist / tab"
+        },
+        "anatomy": [
+          {
+            "part": "tab"
+          },
+          {
+            "part": "keycap",
+            "presentIn": [
+              "desktop-web"
+            ]
+          }
+        ],
+        "id": "segmented-tabs",
+        "implementation": [
+          "web/src/SegmentedTabs.tsx",
+          "web/src/desktop/DesktopConversationControls.tsx"
+        ],
+        "platforms": [
+          "desktop-web",
+          "mobile-web",
+          "native-ios"
+        ],
+        "props": {
+          "variant": {
+            "default": "plain",
+            "type": "enum",
+            "values": [
+              "plain",
+              "contained"
+            ]
+          }
+        },
+        "responsive": {
+          "desktop": "24px tabs, radius 6, 12px labels; selected gets an 11% accent tint (18% dark) and weight 650. Contained groups (History / Explore) use action.selected.",
+          "mobile": "Pills with a 40px floor and 0.875rem labels (SegmentedTabs.tsx)."
+        },
+        "review": "draft",
+        "since": "0.1.0",
+        "states": [
+          "default",
+          "hover",
+          "focus-visible",
+          "selected"
+        ],
+        "status": "stable",
+        "title": "Segmented tabs",
+        "tokens": [
+          "{component.mix.segmented}",
+          "{semantic.radius.sm}",
+          "{semantic.font.size.control}",
+          "{semantic.color.selected}"
+        ]
+      },
+      "snippet": "<div class=\"cb-root\" style=\"display: flex; gap: var(--cb-space-lg); align-items: center; padding: var(--cb-space-md)\">\n  <div class=\"cb-tabs\" role=\"tablist\" aria-label=\"Pane\">\n    <button type=\"button\" class=\"cb-tab\" role=\"tab\" aria-selected=\"true\">Conversation <span class=\"cb-keycap\" aria-hidden=\"true\">␣C</span></button>\n    <button type=\"button\" class=\"cb-tab\" role=\"tab\" aria-selected=\"false\">Review <span class=\"cb-keycap\" aria-hidden=\"true\">␣V</span></button>\n  </div>\n  <div class=\"cb-tabs cb-tabs--contained\" role=\"tablist\" aria-label=\"Mode\">\n    <button type=\"button\" class=\"cb-tab\" role=\"tab\" aria-selected=\"true\">History</button>\n    <button type=\"button\" class=\"cb-tab\" role=\"tab\" aria-selected=\"false\">Explore</button>\n  </div>\n</div>\n"
+    },
+    {
+      "id": "sheet",
+      "file": "primitives/sheet.md",
+      "frontMatter": {
+        "a11y": {
+          "keyboard": [
+            "Escape"
+          ],
+          "readingOrder": "Title, body, actions.",
+          "role": "dialog"
+        },
+        "anatomy": [
+          {
+            "part": "grabber"
+          },
+          {
+            "part": "title"
+          },
+          {
+            "part": "body"
+          },
+          {
+            "part": "actions"
+          }
+        ],
+        "id": "sheet",
+        "implementation": [
+          "components/app-shell/detent-sheet.tsx",
+          "web/src/ObsidianSheet.tsx",
+          "web/src/Sheet.tsx"
+        ],
+        "platforms": [
+          "mobile-web",
+          "native-ios"
+        ],
+        "props": {
+          "variant": {
+            "default": "detent",
+            "type": "enum",
+            "values": [
+              "detent",
+              "inset"
+            ]
+          }
+        },
+        "responsive": {
+          "desktop": "Not used; see `dialog`.",
+          "mobile": "Detent sheet with 16px top corners and a 36x4 grabber, at most 92% of the viewport so the page stays visible (P-MOBILE-003). Confirmations use the inset Obsidian card with full-width 44px actions. Content that needs the whole screen is a pushed page (`mobile-page` in cowboy.app), not a sheet."
+        },
+        "review": "draft",
+        "since": "0.1.0",
+        "states": [
+          "open",
+          "dragging",
+          "closed"
+        ],
+        "status": "stable",
+        "title": "Sheet",
+        "tokens": [
+          "{semantic.radius.lg}",
+          "{semantic.color.surface}",
+          "{semantic.color.scrim}",
+          "{semantic.size.target}"
+        ]
+      },
+      "snippet": "<div class=\"cb-root cb-touch\" style=\"position: relative; height: 360px; overflow: hidden\">\n  <div class=\"cb-sheet-host\">\n    <div class=\"cb-sheet cb-sheet--inset\" role=\"dialog\" aria-modal=\"true\" aria-labelledby=\"sh-t\">\n      <span class=\"cb-sheet__grabber\" aria-hidden=\"true\"></span>\n      <h2 class=\"cb-sheet__title\" id=\"sh-t\">Stop the current turn?</h2>\n      <div class=\"cb-sheet__body cb-muted cb-text-sm\">The agent discards the work in progress.</div>\n      <div class=\"cb-sheet__actions\"><button type=\"button\" class=\"cb-button cb-button--contained cb-button--danger\">Stop</button><button type=\"button\" class=\"cb-button cb-button--neutral\">Keep running</button></div>\n    </div>\n  </div>\n</div>\n"
+    },
+    {
+      "id": "status-dot",
+      "file": "primitives/status-dot.md",
+      "frontMatter": {
+        "a11y": {
+          "keyboard": [],
+          "readingOrder": "Carries an aria-label with the state word, or sits next to visible state text.",
+          "role": "img"
+        },
+        "id": "status-dot",
+        "implementation": [
+          "web/src/SessionList.tsx",
+          "web/src/App.tsx"
+        ],
+        "platforms": [
+          "desktop-web",
+          "mobile-web",
+          "native-ios"
+        ],
+        "props": {
+          "size": {
+            "default": "md",
+            "type": "enum",
+            "values": [
+              "md",
+              "sm"
+            ]
+          },
+          "state": {
+            "default": "idle",
+            "type": "enum",
+            "values": [
+              "idle",
+              "running",
+              "busy",
+              "attention",
+              "failed"
+            ]
+          }
+        },
+        "responsive": {
+          "desktop": "8px dot leading session rows; busy sessions show a spinner instead.",
+          "mobile": "6px dot in the Mobile navbar session title."
+        },
+        "review": "draft",
+        "since": "0.1.0",
+        "states": [
+          "default"
+        ],
+        "status": "stable",
+        "title": "Status dot",
+        "tokens": [
+          "{semantic.color.success}",
+          "{semantic.color.accent}",
+          "{semantic.color.warning}",
+          "{semantic.color.error}",
+          "{semantic.color.fg-disabled}"
+        ]
+      },
+      "snippet": "<div class=\"cb-root\" style=\"display: flex; gap: var(--cb-space-md); align-items: center; padding: var(--cb-space-md)\">\n  <span class=\"cb-status-dot\" role=\"img\" aria-label=\"Exited\"></span>\n  <span class=\"cb-status-dot cb-status-dot--running\" role=\"img\" aria-label=\"Running\"></span>\n  <span class=\"cb-status-dot cb-status-dot--attention\" role=\"img\" aria-label=\"Needs you\"></span>\n  <span class=\"cb-status-dot cb-status-dot--failed\" role=\"img\" aria-label=\"Failed\"></span>\n  <span class=\"cb-spinner\" role=\"img\" aria-label=\"Busy\"></span>\n  <span class=\"cb-status-dot cb-status-dot--sm cb-status-dot--running\" role=\"img\" aria-label=\"Running\"></span>\n</div>\n"
+    },
+    {
+      "id": "text-field",
+      "file": "primitives/text-field.md",
+      "frontMatter": {
+        "a11y": {
+          "keyboard": [
+            "Tab",
+            "Escape"
+          ],
+          "readingOrder": "Label, input, hint or error.",
+          "role": "textbox"
+        },
+        "anatomy": [
+          {
+            "part": "label"
+          },
+          {
+            "part": "input"
+          },
+          {
+            "part": "hint"
+          }
+        ],
+        "id": "text-field",
+        "implementation": [
+          "web/src/theme.ts",
+          "web/src/desktop/FOCUS.md",
+          "web/src/sheetFocusReveal.ts"
+        ],
+        "platforms": [
+          "desktop-web",
+          "mobile-web",
+          "native-ios"
+        ],
+        "props": {
+          "disabled": {
+            "default": false,
+            "type": "boolean"
+          },
+          "invalid": {
+            "default": false,
+            "type": "boolean"
+          },
+          "label": {
+            "type": "string"
+          },
+          "placeholder": {
+            "type": "string"
+          }
+        },
+        "responsive": {
+          "desktop": "MUI outlined input, 40px, radius 10; Vim Insert/Normal ownership follows FOCUS.md.",
+          "mobile": "44px, 16px text minimum so iOS never zooms on focus; the sheet lifts above the keyboard."
+        },
+        "review": "draft",
+        "since": "0.1.0",
+        "states": [
+          "default",
+          "hover",
+          "focus",
+          "invalid",
+          "disabled"
+        ],
+        "status": "stable",
+        "title": "Text field",
+        "tokens": [
+          "{semantic.radius.md}",
+          "{semantic.color.accent}",
+          "{semantic.color.error}",
+          "{semantic.font.size-touch.body-sm}"
+        ]
+      },
+      "snippet": "<div class=\"cb-root\" style=\"display: grid; gap: var(--cb-space-lg); padding: var(--cb-space-md); max-width: 360px\">\n  <label class=\"cb-field\">\n    <span class=\"cb-field__label\">Session title</span>\n    <input class=\"cb-field__input\" value=\"Design pack for Cowboy\">\n  </label>\n  <label class=\"cb-field\">\n    <span class=\"cb-field__label\">Folder</span>\n    <input class=\"cb-field__input\" placeholder=\"/home/draven/columbus\" aria-invalid=\"true\">\n    <span class=\"cb-field__hint cb-field__hint--error\">Folder does not exist on hawk.</span>\n  </label>\n</div>\n"
+    },
+    {
+      "id": "tooltip",
+      "file": "primitives/tooltip.md",
+      "frontMatter": {
+        "a11y": {
+          "keyboard": [],
+          "readingOrder": "Supplementary; the control's aria-label already names it.",
+          "role": "tooltip"
+        },
+        "anatomy": [
+          {
+            "part": "label"
+          },
+          {
+            "part": "keycap"
+          }
+        ],
+        "id": "tooltip",
+        "implementation": [
+          "web/src/HintTooltip.tsx",
+          "web/src/tooltipPolicy.ts",
+          "web/src/theme.ts"
+        ],
+        "platforms": [
+          "desktop-web"
+        ],
+        "props": {
+          "label": {
+            "type": "string"
+          },
+          "shortcut": {
+            "type": "string"
+          }
+        },
+        "responsive": {
+          "desktop": "Hover on fine pointers only, label plus shortcut (HintTooltip).",
+          "mobile": "Never shown; focus and touch triggers are disabled globally (tooltipPolicy.ts). Every control keeps its aria-label."
+        },
+        "review": "draft",
+        "since": "0.1.0",
+        "states": [
+          "hidden",
+          "visible"
+        ],
+        "status": "stable",
+        "title": "Tooltip",
+        "tokens": [
+          "{semantic.color.fg}",
+          "{semantic.color.bg}"
+        ]
+      },
+      "snippet": "<div class=\"cb-root\" style=\"display: flex; flex-direction: column; align-items: flex-start; gap: var(--cb-space-xs); padding: var(--cb-space-md)\">\n  <span class=\"cb-tooltip\" role=\"tooltip\">Rename session <span class=\"cb-keycap\" aria-hidden=\"true\">␣R</span></span>\n  <button type=\"button\" class=\"cb-icon-button\" aria-label=\"Rename session\"><span class=\"cb-icon cb-icon--edit-note\" aria-hidden=\"true\"></span></button>\n</div>\n"
+    },
+    {
+      "id": "top-bar",
+      "file": "primitives/top-bar.md",
+      "frontMatter": {
+        "a11y": {
+          "keyboard": [
+            "Tab"
+          ],
+          "readingOrder": "Title, then actions left to right.",
+          "role": "toolbar"
+        },
+        "anatomy": [
+          {
+            "part": "title"
+          },
+          {
+            "part": "label"
+          },
+          {
+            "part": "actions"
+          }
+        ],
+        "id": "top-bar",
+        "implementation": [
+          "web/src/desktop/DesktopPanel.tsx",
+          "web/src/desktop/DesktopTopBarControls.tsx",
+          "web/src/desktop/DesktopEmbeddedControl.ts"
+        ],
+        "platforms": [
+          "desktop-web",
+          "mobile-web",
+          "native-ios"
+        ],
+        "props": {
+          "variant": {
+            "default": "pane",
+            "type": "enum",
+            "values": [
+              "pane",
+              "tall"
+            ]
+          }
+        },
+        "responsive": {
+          "desktop": "Pane headers are 38px with an uppercase 11px label (PROMPT, SESSIONS) or the session title (17px) and outlined toolbar buttons; neutral faint fill and a divider.",
+          "mobile": "There is no top title bar on Mobile; frequent controls live in the bottom navbar (`mobile-navbar` in cowboy.app). Pushed pages use a back island at the bottom."
+        },
+        "review": "draft",
+        "since": "0.1.0",
+        "states": [
+          "default"
+        ],
+        "status": "stable",
+        "title": "Top bar",
+        "tokens": [
+          "{semantic.size.pane-header}",
+          "{semantic.color.divider}",
+          "{semantic.font.size.title}",
+          "{semantic.font.size.label}"
+        ]
+      },
+      "snippet": "<div class=\"cb-root\" style=\"display: grid\">\n  <header class=\"cb-topbar\" role=\"toolbar\" aria-label=\"Prompt pane\">\n    <span class=\"cb-topbar__label\"><span class=\"cb-status-dot cb-status-dot--sm cb-status-dot--busy\" role=\"img\" aria-label=\"Busy\"></span><span class=\"cb-label\">Prompt</span></span>\n    <span style=\"flex: 1\"></span>\n    <span class=\"cb-keycap\" aria-hidden=\"true\">␣P</span>\n  </header>\n  <header class=\"cb-topbar cb-topbar--tall\" role=\"toolbar\" aria-label=\"Session\">\n    <span class=\"cb-spinner\" role=\"img\" aria-label=\"Busy\"></span>\n    <h2 class=\"cb-topbar__title\">Design pack for Cowboy</h2>\n    <div class=\"cb-topbar__actions\">\n      <button type=\"button\" class=\"cb-button cb-button--toolbar\"><span class=\"cb-icon cb-icon--sm cb-icon--tune\" aria-hidden=\"true\"></span>Run configuration</button>\n      <button type=\"button\" class=\"cb-button cb-button--toolbar\"><span class=\"cb-icon cb-icon--sm cb-icon--refresh\" aria-hidden=\"true\"></span>Reload</button>\n    </div>\n  </header>\n</div>\n"
+    }
+  ],
+  "patterns": [],
+  "prototypes": []
+}

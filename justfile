@@ -240,6 +240,31 @@ site-check:
     bun test ./site/build_test.ts
     just build-site
 
+# Lint the design packs (design/index.yaml) against the Columbus UX principles
+# and check that each committed dist/ matches a fresh build. Needs `ux-pack`
+# >= 0.2 (meta-ux-design) on PATH; it is not in the flake yet, so this recipe
+# is not part of `check`. ux-pack finds the principles through
+# UX_PRINCIPLES_PATH; when it is unset, this recipe sets it from
+# $COWBOY_UX_PRINCIPLES, then from the registered `ux-design` project of the
+# Columbus workspace ($LASSO_ROOT, else ~/columbus). Run
+# `ux-pack build design/<pack>` to refresh a dist and
+# `ux-pack preview design/app --serve` to review prototypes.
+design-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    command -v ux-pack >/dev/null || { echo "design-check: ux-pack is not on PATH (meta-ux-design; not yet in the flake)" >&2; exit 127; }
+    if [ -z "${UX_PRINCIPLES_PATH:-}" ]; then
+      principles="${COWBOY_UX_PRINCIPLES:-}"
+      if [ -z "$principles" ] && command -v harness-cli >/dev/null; then
+        principles="$(harness-cli --root "${LASSO_ROOT:-$HOME/columbus}" project path ux-design 2>/dev/null || true)"
+      fi
+      [ -n "$principles" ] || { echo "design-check: set UX_PRINCIPLES_PATH (or COWBOY_UX_PRINCIPLES) to the columbus.ux principles directory" >&2; exit 2; }
+      export UX_PRINCIPLES_PATH="$principles"
+    fi
+    ux-pack lint design
+    ux-pack build design/foundation --check
+    ux-pack build design/app --check
+
 # Rebuild the project-owned browser bridge around mvdan/sh's core parser.
 shellfmt-wasm:
     cd web/shellfmt-wasm && go test ./...

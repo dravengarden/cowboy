@@ -98,6 +98,9 @@ function osBaseFontSize(): number {
 }
 
 const OS_BASE_FONT_SIZE = osBaseFontSize();
+
+/** MUI `shape.borderRadius`; design/foundation mirrors it as `semantic.radius.md`. */
+export const THEME_SHAPE_RADIUS_PX = 10;
 syncCoarsePointerRootClass();
 
 export interface ThemeControls {
@@ -369,7 +372,7 @@ export function useThemeMode(): ThemeControls {
           // `action.selected` tint, which is enough.)
         },
         palette,
-        shape: { borderRadius: 10 },
+        shape: { borderRadius: THEME_SHAPE_RADIUS_PX },
       }),
     [dark, palette],
   );

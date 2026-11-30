@@ -1,0 +1,24 @@
+{
+  "version": "2025.10",
+  "sets": {
+    "base": { "sources": [{ "$ref": "base.tokens.json" }] }
+  },
+  "modifiers": {
+    "scheme": {
+      "default": "light",
+      "contexts": { "light": [], "dark": [{ "$ref": "modes/dark.tokens.json" }] }
+    },
+    "density": {
+      "default": "desktop",
+      "contexts": { "desktop": [], "touch": [{ "$ref": "modifiers/touch.tokens.json" }] },
+      "$extensions": {
+        "com.github.dravengarden.meta-ux-design": { "media": { "touch": "(pointer: coarse)" } }
+      }
+    }
+  },
+  "resolutionOrder": [
+    { "$ref": "#/sets/base" },
+    { "$ref": "#/modifiers/scheme" },
+    { "$ref": "#/modifiers/density" }
+  ]
+}

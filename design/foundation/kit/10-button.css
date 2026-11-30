@@ -1,0 +1,187 @@
+/* MUI Button and IconButton as Cowboy overrides them.
+ * Source: web/src/theme.ts (MuiButton, MuiIconButton, MuiButtonBase),
+ * web/src/desktop/DesktopTopBarControls.tsx (outlined top-bar controls),
+ * web/src/desktop/DesktopComposerToolbar.tsx (compact toolbar actions). */
+.cb-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--cb-space-sm);
+  min-width: 64px;
+  min-height: var(--cb-k-control-height);
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--cb-radius-md);
+  background: transparent;
+  color: var(--cb-color-accent);
+  font-family: var(--cb-font-sans);
+  font-size: var(--cb-k-body-sm);
+  font-weight: var(--cb-font-weight-medium);
+  line-height: 1.75;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--cb-motion-shorter) var(--cb-motion-ease),
+    color var(--cb-motion-shorter) var(--cb-motion-ease);
+}
+
+.cb-button .cb-icon {
+  font-size: 1.25rem;
+}
+
+.cb-button--outlined {
+  padding: 5px 15px;
+  border: 1px solid color-mix(in srgb, var(--cb-color-accent) 50%, transparent);
+}
+
+.cb-button--contained {
+  padding: 6px 16px;
+  background: var(--cb-color-accent);
+  color: var(--cb-color-on-accent);
+  box-shadow: 0 3px 1px -2px color-mix(in srgb, var(--cb-color-fg) 20%, transparent),
+    0 2px 2px 0 color-mix(in srgb, var(--cb-color-fg) 14%, transparent),
+    0 1px 5px 0 color-mix(in srgb, var(--cb-color-fg) 12%, transparent);
+}
+
+.cb-button--danger {
+  color: var(--cb-color-error);
+}
+
+.cb-button--danger.cb-button--contained {
+  background: var(--cb-color-error);
+  color: var(--cb-color-on-accent);
+}
+
+.cb-button--neutral {
+  color: var(--cb-color-fg);
+}
+
+/* Desktop top-bar control (Run configuration, Reload): neutral outlined
+ * glass, 38px, radius 10, label 12px. */
+.cb-button--toolbar {
+  min-width: 0;
+  min-height: var(--cb-size-control-topbar);
+  padding: 3px 9px;
+  border: 1px solid var(--cb-color-divider);
+  background: color-mix(in srgb, var(--cb-color-surface) 46%, transparent);
+  color: var(--cb-color-fg);
+  font-size: var(--cb-k-control);
+  font-weight: var(--cb-font-weight-strong);
+}
+
+/* Desktop composer toolbar action: label + keycap, no border, 32px. */
+.cb-button--compact {
+  min-width: 0;
+  min-height: var(--cb-k-control-height);
+  gap: var(--cb-space-xs);
+  padding: 2px 6px;
+  color: var(--cb-color-fg-muted);
+  font-size: var(--cb-k-control);
+}
+
+.cb-button--small {
+  padding: 4px 5px;
+  font-size: 0.8125rem;
+}
+
+.cb-button--small .cb-icon {
+  font-size: 1.125rem;
+}
+
+.cb-button:disabled,
+.cb-button[aria-disabled="true"] {
+  cursor: default;
+  color: var(--cb-color-disabled);
+  box-shadow: none;
+}
+
+.cb-button--contained:disabled,
+.cb-button--contained[aria-disabled="true"] {
+  background: var(--cb-color-disabled-bg);
+}
+
+.cb-button--outlined:disabled {
+  border-color: var(--cb-color-disabled-bg);
+}
+
+.cb-button:focus-visible,
+.cb-icon-button:focus-visible {
+  outline: 2px solid var(--cb-k-focus);
+  outline-offset: 1px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .cb-button:not(:disabled):hover {
+    background: color-mix(in srgb, var(--cb-color-accent) 4%, transparent);
+  }
+
+  .cb-button--neutral:not(:disabled):hover,
+  .cb-button--toolbar:not(:disabled):hover,
+  .cb-button--compact:not(:disabled):hover {
+    background: var(--cb-color-hover);
+  }
+
+  .cb-button--contained:not(:disabled):hover {
+    background: var(--cb-color-accent-strong);
+  }
+}
+
+.cb-button--contained:not(:disabled):active {
+  background: var(--cb-color-accent-strong);
+}
+
+/* IconButton: every box is the 44px session-list tap target; the glyph stays
+ * 1.5rem so it tracks the reading font. */
+.cb-icon-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: var(--cb-k-icon-button);
+  height: var(--cb-k-icon-button);
+  padding: 8px;
+  border: 0;
+  border-radius: var(--cb-radius-full);
+  background: transparent;
+  color: var(--cb-color-icon);
+  cursor: pointer;
+  transition: background-color var(--cb-motion-shortest) var(--cb-motion-ease);
+}
+
+.cb-icon-button .cb-icon {
+  font-size: var(--cb-size-icon);
+}
+
+.cb-icon-button--accent {
+  color: var(--cb-color-accent);
+}
+
+.cb-icon-button--danger {
+  color: var(--cb-color-error);
+}
+
+.cb-icon-button--muted {
+  color: var(--cb-color-fg-muted);
+}
+
+.cb-icon-button[aria-pressed="true"],
+.cb-icon-button[aria-selected="true"] {
+  color: var(--cb-color-accent);
+  background: color-mix(in srgb, var(--cb-color-accent) 8%, transparent);
+}
+
+.cb-icon-button:disabled {
+  color: var(--cb-color-disabled);
+  cursor: default;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .cb-icon-button:not(:disabled):hover {
+    background: var(--cb-color-hover);
+  }
+}
+
+/* Touch keeps no latched hover; pressed shows action.selected. */
+.cb-icon-button:not(:disabled):active {
+  background: var(--cb-color-selected);
+}

@@ -1,0 +1,118 @@
+/* Root typography, platform density, focus and text helpers.
+ * Source: web/src/theme.ts (typography, osBaseFontSize, MuiCssBaseline),
+ * web/src/surface/desktopSize.ts, web/index.html.
+ *
+ * Desktop sizes follow macOS (MUI fontSize 13). Touch density (the density
+ * token modifier: data-ux-density="touch" or a coarse pointer; or an explicit
+ * .cb-touch for Mobile frames viewed on a desktop browser) switches to the
+ * fontSize-16 scale, exactly like osBaseFontSize(). */
+.cb-root {
+  --cb-k-body: var(--cb-font-size-body);
+  --cb-k-body-sm: var(--cb-font-size-body-sm);
+  --cb-k-caption: var(--cb-font-size-caption);
+  --cb-k-control: var(--cb-font-size-control);
+  --cb-k-icon-button: var(--cb-size-target);
+  --cb-k-control-height: var(--cb-size-control);
+  --cb-k-focus: color-mix(in srgb, var(--cb-color-accent) calc(var(--cb-component-mix-focus) * 1%), var(--cb-color-bg));
+  /* Safe-area hooks: the kit reads insets through these. A review host that
+   * frames a page in a simulated device publishes the device's insets as
+   * --ux-safe-area-inset-* (meta-ux-design 0.2); in a real page they are
+   * the env() insets. A prototype may still override the hooks locally. */
+  --cb-k-safe-top: var(--ux-safe-area-inset-top, env(safe-area-inset-top, 0px));
+  --cb-k-safe-right: var(--ux-safe-area-inset-right, env(safe-area-inset-right, 0px));
+  --cb-k-safe-bottom: var(--ux-safe-area-inset-bottom, env(safe-area-inset-bottom, 0px));
+  --cb-k-safe-left: var(--ux-safe-area-inset-left, env(safe-area-inset-left, 0px));
+  font-family: var(--cb-font-sans);
+  font-size: var(--cb-k-body);
+  line-height: var(--cb-font-line-height-body);
+  color: var(--cb-color-fg);
+  background: var(--cb-color-bg);
+  -webkit-tap-highlight-color: transparent;
+  -webkit-font-smoothing: antialiased;
+}
+
+.cb-root *,
+.cb-root *::before,
+.cb-root *::after {
+  box-sizing: border-box;
+}
+
+/* Touch density. Under the density modifier (data-ux-density="touch", or a
+ * coarse pointer without the attribute; dist/kit.css carries the generated
+ * media fallback) the font-size tokens themselves switch to the touch scale;
+ * .cb-touch opts a subtree in, for example a Mobile frame on a desktop page. */
+.cb-root.cb-touch,
+.cb-touch .cb-root {
+  --cb-k-body: var(--cb-font-size-touch-body);
+  --cb-k-body-sm: var(--cb-font-size-touch-body-sm);
+  --cb-k-caption: var(--cb-font-size-touch-caption);
+  --cb-k-control: var(--cb-font-size-touch-body-sm);
+  --cb-k-control-height: var(--cb-size-target-min);
+}
+
+:root[data-ux-density="touch"] .cb-root {
+  --cb-k-control-height: var(--cb-size-target-min);
+}
+
+.cb-surface {
+  background: var(--cb-color-surface);
+  color: var(--cb-color-fg);
+}
+
+.cb-text-sm {
+  font-size: var(--cb-k-body-sm);
+}
+
+.cb-caption {
+  font-size: var(--cb-k-caption);
+  line-height: var(--cb-font-line-height-caption);
+}
+
+.cb-muted {
+  color: var(--cb-color-fg-muted);
+}
+
+.cb-mono {
+  font-family: var(--cb-font-mono);
+}
+
+/* Uppercase section label ("SESSIONS", "PROMPT"). */
+.cb-label {
+  font-size: var(--cb-font-size-label);
+  font-weight: var(--cb-font-weight-bold);
+  letter-spacing: 0.09em;
+  line-height: 1;
+  text-transform: uppercase;
+  color: var(--cb-color-fg-muted);
+}
+
+.cb-divider {
+  border: 0;
+  border-top: 1px solid var(--cb-color-divider);
+  margin: 0;
+}
+
+.cb-focusable:focus-visible {
+  outline: 2px solid var(--cb-k-focus);
+  outline-offset: 1px;
+}
+
+/* Inline code as the transcript Markdown renders it (MarkdownImpl.tsx). */
+.cb-code {
+  font-family: var(--cb-font-mono);
+  font-size: 0.85em;
+  padding: 0.06em 0.4em;
+  border-radius: var(--cb-radius-xs);
+  border: 1px solid color-mix(in srgb, var(--cb-color-accent) 14%, transparent);
+  background: color-mix(in srgb, var(--cb-color-accent) 7%, transparent);
+  color: color-mix(in srgb, var(--cb-color-fg) 88%, var(--cb-color-accent));
+}
+
+.cb-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

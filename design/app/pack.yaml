@@ -1,0 +1,20 @@
+$schema: https://github.com/dravengarden/meta-ux-design/schemas/v0/pack.schema.json
+specVersion: "0.2"
+kind: pack
+id: cowboy.app
+version: 0.2.0
+title: Cowboy workbench
+description: Cowboy's agent workbench patterns (transcript, composer, sessions, background tasks, Desktop panes, Mobile pages) built on cowboy.foundation.
+prefix: cb
+principles: columbus.ux@0.1.0
+extends: cowboy.foundation
+surfaces: [workbench, transcript, composer, sessions, widgets]
+owner: draven
+platforms: [desktop-web, mobile-web, native-ios]
+frame:
+  css: [dist/tokens.css, dist/kit.css]
+viewports:
+  desktop: { width: 1440, height: 900, label: Desktop }
+  mobile: { width: 390, height: 844, label: iPhone 390, frame: phone, safeArea: { top: 47, bottom: 34 }, modifiers: { density: touch } }
+check:
+  command: just design-check

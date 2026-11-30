@@ -303,6 +303,18 @@ Mobile keeps frequent controls in a bottom workbench and content above;
 Desktop keeps commands visible and keyboard reachable. Verify rendered task
 flows, not just static source or visual tidiness.
 
+Before UI work, read `design/index.yaml`, then the matching pack's
+`DESIGN.md` (`design/foundation` for tokens and MUI-level primitives,
+`design/app` for workbench patterns). Prototypes follow columbus.ux
+P-PROTO-001/002: a reviewed plan, then an interactive HTML prototype built
+only from the pack's `dist/` and primitive snippets; its review axes
+(viewport, theme, platform states, debug panels) go in `meta.yaml`, never as
+hand-built chrome, and it is reviewed with `ux-pack preview design/app
+--serve` (run it in the background). A UI change that
+alters a token, primitive or pattern updates the pack in the same change and
+runs `just design-check` (needs `ux-pack` on PATH; not yet in `check`); the
+web test `designPackTokens.test.ts` fails when `theme.ts` and the pack drift.
+
 Composer (mdlive / CM6), optimistic-send, transcript (column-reverse scroll),
 the Tauri native shell — see `web/AGENTS.md` and the
 `cowboy-*` memories.

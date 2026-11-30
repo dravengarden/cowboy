@@ -1,0 +1,240 @@
+{
+  "semantic": {
+    "color": {
+      "bg": {
+        "$value": "{primitive.color.canvas-dark}"
+      },
+      "surface": {
+        "$value": "{primitive.color.paper-dark}"
+      },
+      "fg": {
+        "$value": "{primitive.color.ink-dark}"
+      },
+      "fg-muted": {
+        "$value": "{primitive.color.ink-secondary-dark}"
+      },
+      "fg-disabled": {
+        "$value": "{primitive.color.white-a50}"
+      },
+      "icon": {
+        "$value": "{primitive.color.white}"
+      },
+      "divider": {
+        "$value": "{primitive.color.white-a12}"
+      },
+      "hover": {
+        "$value": "{primitive.color.white-a08}"
+      },
+      "selected": {
+        "$value": "{primitive.color.white-a16}"
+      },
+      "focus": {
+        "$value": "{primitive.color.white-a12}"
+      },
+      "disabled": {
+        "$value": "{primitive.color.white-a30}"
+      },
+      "disabled-bg": {
+        "$value": "{primitive.color.white-a12}"
+      },
+      "accent": {
+        "$value": "{primitive.color.lilac.dark-main}"
+      },
+      "accent-strong": {
+        "$value": "{primitive.color.lilac.dark-strong}"
+      },
+      "accent-soft": {
+        "$value": "{primitive.color.lilac.dark-soft}"
+      },
+      "accent-secondary": {
+        "$value": "{primitive.color.lilac.dark-secondary}"
+      },
+      "on-accent": {
+        "$value": "{primitive.color.canvas-dark}"
+      },
+      "error": {
+        "$value": "{primitive.color.red-500}"
+      },
+      "warning": {
+        "$value": "{primitive.color.orange-400}"
+      },
+      "success": {
+        "$value": "{primitive.color.green-400}"
+      },
+      "info": {
+        "$value": "{primitive.color.lightblue-400}"
+      },
+      "thought-surface": {
+        "$value": "{primitive.color.thought-dark}"
+      },
+      "scrim": {
+        "$value": "{primitive.color.black-a56}"
+      }
+    },
+    "shadow": {
+      "card": {
+        "$value": [
+          {
+            "color": "{primitive.color.black-a30}",
+            "offsetX": {
+              "value": 0,
+              "unit": "px"
+            },
+            "offsetY": {
+              "value": 2,
+              "unit": "px"
+            },
+            "blur": {
+              "value": 10,
+              "unit": "px"
+            },
+            "spread": {
+              "value": 0,
+              "unit": "px"
+            }
+          }
+        ]
+      },
+      "row": {
+        "$value": [
+          {
+            "color": "{primitive.color.black-a28}",
+            "offsetX": {
+              "value": 0,
+              "unit": "px"
+            },
+            "offsetY": {
+              "value": 1,
+              "unit": "px"
+            },
+            "blur": {
+              "value": 3,
+              "unit": "px"
+            },
+            "spread": {
+              "value": 0,
+              "unit": "px"
+            }
+          }
+        ]
+      },
+      "chip": {
+        "$value": [
+          {
+            "color": "{primitive.color.black-a28}",
+            "offsetX": {
+              "value": 0,
+              "unit": "px"
+            },
+            "offsetY": {
+              "value": 0,
+              "unit": "px"
+            },
+            "blur": {
+              "value": 0,
+              "unit": "px"
+            },
+            "spread": {
+              "value": 0,
+              "unit": "px"
+            }
+          }
+        ]
+      },
+      "overlay": {
+        "$value": [
+          {
+            "color": "{primitive.color.black-a48}",
+            "offsetX": {
+              "value": 0,
+              "unit": "px"
+            },
+            "offsetY": {
+              "value": 28,
+              "unit": "px"
+            },
+            "blur": {
+              "value": 80,
+              "unit": "px"
+            },
+            "spread": {
+              "value": 0,
+              "unit": "px"
+            }
+          }
+        ]
+      }
+    }
+  },
+  "component": {
+    "message": {
+      "user-bg": {
+        "$value": "{primitive.color.lilac.dark-velvet}"
+      },
+      "user-bg-top": {
+        "$value": "{primitive.color.lilac.dark-velvet-top}"
+      },
+      "user-fg": {
+        "$value": "{semantic.color.fg}"
+      },
+      "user-border": {
+        "$value": "#b99af347"
+      }
+    },
+    "tool": {
+      "running-bg": {
+        "$value": "#332f3e"
+      },
+      "failed-bg": {
+        "$value": "#372224"
+      }
+    },
+    "shadow": {
+      "user": {
+        "$value": [
+          {
+            "color": "#00000057",
+            "offsetX": {
+              "value": 0,
+              "unit": "px"
+            },
+            "offsetY": {
+              "value": 2,
+              "unit": "px"
+            },
+            "blur": {
+              "value": 10,
+              "unit": "px"
+            },
+            "spread": {
+              "value": 0,
+              "unit": "px"
+            }
+          }
+        ]
+      }
+    },
+    "chrome": {
+      "header-bg": {
+        "$value": "#00000024"
+      },
+      "tabstrip-bg": {
+        "$value": "#0000003d"
+      }
+    },
+    "mix": {
+      "focus": {
+        "$value": 44
+      },
+      "meta-chip": {
+        "$value": 22
+      },
+      "segmented": {
+        "$value": 18
+      },
+      "tab-chip": {
+        "$value": 16
+      }
+    }
+  }
+}

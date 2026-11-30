@@ -1,0 +1,1898 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>HTML widget: poster, stage, pushed page (prototype)</title>
+<link rel="stylesheet" href="../../dist/tokens.css">
+<link rel="stylesheet" href="../../dist/kit.css">
+<style>
+  /* Prototype layout. Every color and font comes from the pack; Cowboy chrome
+   * itself is kit classes only. Review chrome (viewport, platform and theme
+   * switches, device frame, highlight, protocol log) belongs to the review
+   * host: meta.yaml declares the axes and the host drives them over
+   * ux-review/1 (meta-ux-design spec/review.md). */
+  html, body { height: 100%; margin: 0; }
+  body { overflow: hidden; }
+  [hidden] { display: none !important; }
+
+  .hx-app { position: absolute; inset: 0; }
+  .hx-desktop { height: 100%; }
+  .hx-conv { position: relative; display: flex; flex: 1; min-height: 0; min-width: 0; }
+  .hx-conv > .cb-pane__scroll { flex: 1 1 auto; min-width: 320px; }
+  .hx-stage-slot { flex: 0 0 auto; min-width: 0; height: 100%; }
+  .hx-review { flex: 1; display: grid; place-items: center; padding: var(--cb-space-xl); color: var(--cb-color-fg-muted); }
+  .hx-dragging, .hx-dragging * { cursor: col-resize !important; user-select: none; }
+  .hx-dragging iframe { pointer-events: none; }
+  .hx-transcript { padding-bottom: var(--cb-space-xl); }
+  .cb-transcript__item:focus { outline: none; }
+  .cb-transcript__item:focus-visible { outline: 2px solid var(--cb-k-focus); outline-offset: 2px; border-radius: var(--cb-radius-md); }
+  .hx-menu-anchor { position: relative; display: inline-flex; }
+  .hx-menu-anchor > .cb-menu { position: absolute; top: calc(100% + 4px); left: 0; z-index: 20; }
+  .hx-menu-anchor--end > .cb-menu { left: auto; right: 0; }
+
+  /* Overlay layer for Desktop modals (scrim + dialog). */
+  .hx-layer { position: fixed; inset: 0; z-index: 40; }
+  .hx-layer .cb-dialog--fill .cb-stage { flex: 1; min-height: 0; height: auto; }
+  .hx-keys { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; align-items: center; }
+  .hx-keys .cb-label { grid-column: 1 / -1; padding-top: var(--cb-space-sm); }
+  .hx-keys__caps { display: inline-flex; gap: 3px; }
+  .hx-quote { padding: var(--cb-space-sm) var(--cb-space-md); display: grid; gap: var(--cb-space-xs); }
+  .hx-quote pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--cb-font-mono); font-size: 12px; line-height: 1.5; }
+  .hx-from { border-radius: var(--cb-radius-xs); background: color-mix(in srgb, var(--cb-color-info) 14%, transparent); }
+  .hx-source { position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column; }
+  .hx-source > .cb-source { flex: 1; min-height: 0; }
+  .hx-annotate { position: absolute; left: 50%; bottom: var(--cb-space-md); z-index: 3; width: min(460px, calc(100% - 24px)); transform: translateX(-50%); }
+  .hx-annotate .cb-card__body { display: grid; gap: var(--cb-space-sm); }
+  .hx-annotate textarea, .hx-note textarea { resize: vertical; min-height: 56px; }
+  .hx-row-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--cb-space-sm); }
+  .hx-row-actions .cb-keycap { margin-left: 2px; }
+
+  /* Mobile: the page is the phone screen. The review host draws the device
+   * frame and status bar and publishes the safe area as
+   * --ux-safe-area-inset-*, which the kit's safe-area hooks read. */
+  .hx-mobile, .hx-device { position: relative; width: 100%; height: 100%; }
+  .hx-screen { position: relative; width: 100%; height: 100%; overflow: hidden; isolation: isolate; }
+  .hx-screen .cb-sheet-host { z-index: 20; }
+  .hx-page-notice { padding: var(--cb-space-sm) var(--cb-space-sm) 0; }
+  .hx-page-notice .cb-alert { padding: 2px 12px; }
+  .hx-page-notice .cb-alert__body { display: grid; gap: 2px; padding: 6px 0; }
+  .hx-page-notice .cb-alert > .cb-icon { margin-top: 6px; font-size: var(--cb-size-icon-sm); }
+  .hx-pick-island { position: absolute; left: 50%; bottom: calc(var(--cb-k-safe-bottom) + 8px); z-index: 6; transform: translateX(-50%); padding-left: var(--cb-space-md); }
+  .hx-source-body { flex: 1; min-height: 0; overflow: auto; }
+  .hx-source-foot { position: absolute; left: 0; right: 0; bottom: 0; display: flex; justify-content: center; padding: var(--cb-space-sm) 0 max(var(--cb-k-safe-bottom), 12px); background: linear-gradient(transparent, var(--cb-color-bg) 45%); }
+  .hx-sheet-row { display: flex; align-items: center; gap: var(--cb-space-md); padding: var(--cb-space-xs) var(--cb-space-lg); min-height: var(--cb-size-target); }
+  .hx-sheet-row > .cb-label { flex: 1; }
+  .hx-note .cb-sheet__body { display: grid; gap: var(--cb-space-sm); }
+  .hx-sent { align-self: center; }
+
+</style>
+</head>
+<body class="cb-root">
+
+<!-- ============================ Simulated Cowboy ============================ -->
+<div class="hx-app" id="app">
+
+  <!-- ---------------- Desktop workbench ---------------- -->
+  <div class="hx-desktop" id="desktop">
+    <div class="cb-workbench">
+      <aside class="cb-sidebar" aria-label="Sessions">
+        <div class="cb-sidebar__head"><div class="cb-sidebar__row"><span class="cb-label">Sessions</span></div></div>
+        <div class="cb-sidebar__list" id="dSessions">
+          <button type="button" class="cb-session-row" data-session="a"><span class="cb-session-row__title-line"><span class="cb-session-row__mark"><span class="cb-status-dot cb-status-dot--running" role="img" aria-label="Running"></span></span><span class="cb-session-row__title">Usage strip polish</span></span><span class="cb-session-row__meta">cowboy <span class="cb-chip cb-chip--meta">ovh</span></span></button>
+          <button type="button" class="cb-session-row" data-session="b" aria-current="true" aria-selected="true"><span class="cb-session-row__title-line"><span class="cb-session-row__mark"><span class="cb-spinner" role="img" aria-label="Busy" id="dSessionSpin" hidden></span><span class="cb-status-dot" role="img" aria-label="Idle" id="dSessionIdle"></span></span><span class="cb-session-row__title">Task bar redesign</span></span><span class="cb-session-row__meta">cowboy <span class="cb-chip cb-chip--meta">hawk</span></span></button>
+          <button type="button" class="cb-session-row" data-session="c"><span class="cb-session-row__title-line"><span class="cb-session-row__mark"><span class="cb-status-dot cb-status-dot--attention" role="img" aria-label="Needs you"></span></span><span class="cb-session-row__title">Stormbird trial watchdog</span></span><span class="cb-session-row__meta">columbus <span class="cb-chip cb-chip--meta">hawk</span></span></button>
+        </div>
+      </aside>
+      <main class="cb-main">
+        <div class="cb-tab-strip" role="tablist" aria-label="Open sessions"><button type="button" class="cb-tab-chip" role="tab" aria-selected="true"><span class="cb-tab-chip__title">Task bar redesign</span></button></div>
+        <header class="cb-topbar cb-topbar--tall"><h1 class="cb-topbar__title">Task bar redesign</h1></header>
+        <div class="cb-panes" id="panes">
+          <section class="cb-pane cb-pane--paper" aria-label="Prompt" data-region="PROMPT">
+            <header class="cb-topbar"><span class="cb-label">Prompt</span></header>
+            <div class="cb-composer" style="flex: 1" id="dComposer">
+              <div class="cb-composer__editor" contenteditable="true" role="textbox" aria-label="Prompt" aria-multiline="true" data-placeholder="Message the agent…" id="dEditor"></div>
+              <div class="cb-composer__toolbar"><div class="cb-composer__row"><span class="cb-composer__context">Context 31%</span><span class="cb-composer__spacer"></span><button type="button" class="cb-composer__send" id="dSend" disabled>Send <span class="cb-keycap" aria-hidden="true">Ctrl+↵</span></button></div></div>
+            </div>
+          </section>
+          <section class="cb-pane" aria-label="Conversation">
+            <header class="cb-topbar"><div class="cb-tabs" role="tablist" aria-label="Work pane"><button type="button" class="cb-tab" role="tab" aria-selected="true" id="tabConv">Conversation</button><button type="button" class="cb-tab" role="tab" aria-selected="false" id="tabReview">Review</button></div></header>
+            <div class="hx-conv" id="conv">
+              <div class="cb-pane__scroll" id="dScroll" data-region="TRANSCRIPT"><div class="cb-transcript hx-transcript" id="dTranscript"></div></div>
+              <div class="hx-review" id="dReview" hidden><span>Review is not simulated here. While Review shows, the stage is hidden and its document stops.</span></div>
+              <div class="cb-splitter" id="splitter" role="separator" aria-orientation="vertical" aria-label="Resize HTML stage" tabindex="0" hidden data-ux-new="stage-splitter"></div>
+              <div class="hx-stage-slot" id="panelSlot" hidden></div>
+            </div>
+          </section>
+        </div>
+        <footer class="cb-statusbar" role="status" id="statusbar">
+          <span class="cb-statusbar__segment cb-statusbar__mode">NORMAL</span>
+          <span class="cb-statusbar__segment" id="sbRegion">TRANSCRIPT</span>
+          <span class="cb-statusbar__hint" id="sbHints" data-ux-new="stage-keys"></span>
+          <span class="cb-statusbar__fill"></span>
+          <span class="cb-statusbar__hint" id="sbMsg" aria-live="polite"></span>
+          <span class="cb-statusbar__segment cb-statusbar__live">● LIVE</span>
+        </footer>
+      </main>
+    </div>
+  </div>
+
+  <!-- ---------------- Mobile (iPhone frame) ---------------- -->
+  <div class="hx-mobile" id="mobile" hidden>
+    <div class="hx-device" id="device">
+      <div class="hx-screen cb-root cb-touch" id="screen">
+        <div class="cb-mobile" id="mAgent">
+          <div class="cb-mobile__content" id="mScroll"><div class="cb-transcript hx-transcript" id="mTranscript"></div></div>
+          <div class="cb-composer cb-composer--mobile">
+            <div class="cb-composer__card">
+              <div class="cb-composer__editor-row"><div class="cb-composer__editor" contenteditable="true" role="textbox" aria-label="Message the agent" data-placeholder="Message the agent…" style="flex: 1" id="mEditor"></div></div>
+              <div class="cb-composer__toolbar"><button type="button" class="cb-icon-button" aria-label="Context 31% used" id="mCtx"><span class="cb-context-ring">31</span></button><span class="cb-composer__spacer"></span><button type="button" class="cb-icon-button cb-icon-button--accent" aria-label="Send" id="mSend" disabled><span class="cb-icon cb-icon--send" aria-hidden="true"></span></button></div>
+            </div>
+          </div>
+          <nav class="cb-navbar" aria-label="Session"><button type="button" class="cb-icon-button" aria-label="Open sessions" id="mMenu"><span class="cb-icon cb-icon--menu" aria-hidden="true"></span></button><button type="button" class="cb-navbar__title" aria-label="Switch session" id="mTitle"><span class="cb-navbar__name"><span class="cb-spinner" aria-hidden="true" id="mSessionSpin" hidden></span>Task bar redesign</span></button></nav>
+        </div>
+
+        <!-- Pushed HTML widget page -->
+        <section class="cb-page cb-page--pushed" id="mPage" aria-label="HTML widget" aria-hidden="true" data-ux-new="mobile-html-page">
+          <header class="cb-page__bar" data-ux-new="page-bar">
+            <button type="button" class="cb-icon-button" aria-label="Back to Agent" id="mBack"><span class="cb-icon cb-icon--chevron-left" aria-hidden="true"></span></button>
+            <div class="cb-page__bar-title"><span class="cb-page__bar-name">Background task bar redesign</span><span class="cb-page__bar-sub" id="mSub"></span></div>
+            <button type="button" class="cb-icon-button" aria-label="More" aria-haspopup="dialog" id="mMore"><span class="cb-icon cb-icon--more" aria-hidden="true"></span></button>
+          </header>
+          <div class="hx-page-notice" id="mNotice" hidden data-ux-new="static-notice"></div>
+          <div class="cb-page__stage" id="mSlot">
+            <div class="cb-stage__loading" id="mLoading" hidden><span class="cb-spinner cb-spinner--lg" role="img" aria-label="Starting"></span></div>
+            <div class="cb-island hx-pick-island" id="mPick" hidden data-ux-new="annotate"><span class="cb-text-sm">Tap an element</span><button type="button" class="cb-button cb-button--neutral" id="mPickCancel">Cancel</button></div>
+          </div>
+          <div class="cb-followup cb-followup--collapsed" id="mFollow" data-ux-new="followup-bar"></div>
+        </section>
+
+        <!-- Pushed source page -->
+        <section class="cb-page cb-page--pushed" id="mSource" aria-label="Source" aria-hidden="true" data-ux-new="mobile-source-page">
+          <header class="cb-page__bar">
+            <button type="button" class="cb-icon-button" aria-label="Back to prototype" id="mSourceBack"><span class="cb-icon cb-icon--chevron-left" aria-hidden="true"></span></button>
+            <div class="cb-page__bar-title"><span class="cb-page__bar-name">Source</span><span class="cb-page__bar-sub" id="mSourceSub"></span></div>
+          </header>
+          <div class="hx-source-body"><pre class="cb-source" id="mSourceCode" style="padding-bottom: 120px"></pre></div>
+          <div class="hx-source-foot"><div class="cb-island" role="toolbar" aria-label="Source actions"><button type="button" class="cb-button cb-button--neutral" id="mCopy"><span class="cb-icon cb-icon--sm cb-icon--content-copy" aria-hidden="true"></span><span>Copy</span></button><button type="button" class="cb-button cb-button--neutral" id="mDownload"><span class="cb-icon cb-icon--sm cb-icon--download" aria-hidden="true"></span>Download</button></div></div>
+        </section>
+
+        <!-- iOS app: the native surface (CowboyHtmlSurfaceController). No top
+             bar; the document is full-bleed under the status bar and the
+             floating handle is the only Cowboy chrome. -->
+        <section class="cb-surface" id="mNative" aria-label="HTML widget, native view" aria-hidden="true" data-ux-new="native-surface">
+          <div class="cb-surface__frame" id="nSlot"></div>
+          <div class="cb-stage__loading" id="nLoading" hidden><span class="cb-spinner cb-spinner--lg" role="img" aria-label="Starting"></span></div>
+          <div class="cb-surface__state" id="nState" hidden data-ux-new="native-lifecycle"></div>
+          <div class="cb-surface__edge" id="nEdge" aria-hidden="true" data-ux-new="native-edge-close"></div>
+          <div class="cb-surface-handle" id="nHandle" data-ux-new="native-handle">
+            <button type="button" class="cb-surface-handle__orb" id="nOrb" aria-label="HTML widget controls" aria-haspopup="dialog"><span class="cb-icon cb-icon--widgets" aria-hidden="true"></span></button>
+          </div>
+          <div class="cb-surface__note" id="nNote" role="status" hidden></div>
+          <div class="cb-menu cb-surface-menu" role="menu" aria-label="HTML widget" id="nMenu" hidden data-ux-new="native-menu"></div>
+        </section>
+
+        <div class="cb-sheet-host" id="mSheetHost" hidden></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- The Desktop stage: one element, moved between the side panel and the
+     immersive modal. It owns the page's single live frame. -->
+<div id="stageHome" hidden>
+  <section class="cb-stage" id="stage" role="region" aria-label="HTML widget #w7" tabindex="-1" data-region="STAGE" data-desktop-keys="own" data-ux-new="html-stage">
+    <div class="cb-stage__toolbar" role="toolbar" aria-label="Stage">
+      <span class="cb-stage__title cb-stage__wide" id="stTitle">Background task bar redesign</span>
+      <span class="hx-menu-anchor" data-ux-new="version-switcher">
+        <button type="button" class="cb-button cb-button--neutral" id="stVer" aria-haspopup="menu" aria-expanded="false"><span id="stVerLabel">v3</span><span class="cb-icon cb-icon--xs cb-icon--expand-more" aria-hidden="true"></span><span class="cb-keycap" aria-hidden="true">[ ]</span></button>
+        <div class="cb-menu" role="menu" aria-label="Versions" id="stVerMenu" hidden></div>
+      </span>
+      <span class="cb-chip cb-chip--meta cb-stage__wide">cowboy.app 0.2.0</span>
+      <span class="cb-stage__spacer"></span>
+      <span class="cb-tabs" role="tablist" aria-label="Viewport" id="stPresets" data-ux-new="viewport-presets">
+        <button type="button" class="cb-tab" role="tab" data-preset="phone" aria-label="Phone 390"><span class="cb-icon cb-icon--smartphone" aria-hidden="true"></span><span class="cb-stage__wide">390</span><span class="cb-keycap" aria-hidden="true">1</span></button>
+        <button type="button" class="cb-tab" role="tab" data-preset="tablet" aria-label="Tablet 820"><span class="cb-icon cb-icon--tablet" aria-hidden="true"></span><span class="cb-stage__wide">820</span><span class="cb-keycap" aria-hidden="true">2</span></button>
+        <button type="button" class="cb-tab" role="tab" data-preset="desktop" aria-label="Desktop 1440"><span class="cb-icon cb-icon--desktop" aria-hidden="true"></span><span class="cb-stage__wide">1440</span><span class="cb-keycap" aria-hidden="true">3</span></button>
+        <button type="button" class="cb-tab" role="tab" data-preset="fit" aria-label="Fit"><span class="cb-icon cb-icon--fit-screen" aria-hidden="true"></span><span class="cb-stage__wide">Fit</span><span class="cb-keycap" aria-hidden="true">0</span></button>
+      </span>
+      <span class="cb-stage__scale" id="stScale" aria-label="Scale">100%</span>
+      <span class="cb-stage__sep"></span>
+      <button type="button" class="cb-icon-button" id="stTheme" aria-label="Frame theme" aria-pressed="false" data-ux-new="frame-theme"><span class="cb-icon cb-icon--dark-mode" aria-hidden="true" id="stThemeIcon"></span></button>
+      <button type="button" class="cb-icon-button" id="stReload" aria-label="Reload document" data-ux-new="stage-reload"><span class="cb-icon cb-icon--refresh" aria-hidden="true"></span></button>
+      <button type="button" class="cb-icon-button" id="stSourceBtn" aria-label="View source" aria-pressed="false" data-ux-new="source-view"><span class="cb-icon cb-icon--code" aria-hidden="true"></span></button>
+      <button type="button" class="cb-icon-button cb-stage__wide" id="stAnnotate" aria-label="Annotate (phase 2)" aria-pressed="false" data-ux-new="annotate"><span class="cb-icon cb-icon--edit-note" aria-hidden="true"></span></button>
+      <span class="hx-menu-anchor hx-menu-anchor--end" data-ux-new="stage-more-menu">
+        <button type="button" class="cb-icon-button" id="stMore" aria-label="More stage commands" aria-haspopup="menu" aria-expanded="false"><span class="cb-icon cb-icon--more" aria-hidden="true"></span></button>
+        <div class="cb-menu" role="menu" aria-label="Stage" id="stMoreMenu" hidden></div>
+      </span>
+      <span class="cb-stage__sep"></span>
+      <button type="button" class="cb-icon-button" id="stImmersive" aria-label="Immersive" data-ux-new="immersive-modal"><span class="cb-icon cb-icon--open-in-full" aria-hidden="true" id="stImmersiveIcon"></span></button>
+      <button type="button" class="cb-icon-button" id="stClose" aria-label="Close stage"><span class="cb-icon cb-icon--close" aria-hidden="true"></span></button>
+    </div>
+    <div class="cb-stage__notice" id="stNotice" hidden></div>
+    <div class="cb-stage__viewport" id="stViewport">
+      <div class="cb-stage__canvas" id="stCanvas"></div>
+      <div class="cb-stage__loading" id="stLoading" hidden><span class="cb-spinner cb-spinner--lg" role="img" aria-label="Starting"></span></div>
+      <div class="hx-source cb-surface" id="stSource" hidden>
+        <div class="cb-stage__toolbar" role="toolbar" aria-label="Source">
+          <span class="cb-stage__title" id="stSourceTitle">Source</span>
+          <span class="cb-stage__spacer"></span>
+          <span class="cb-caption cb-muted cb-stage__wide" id="stSourceNote">Download opens outside Cowboy's sandbox</span>
+          <button type="button" class="cb-button cb-button--neutral" id="stCopy"><span class="cb-icon cb-icon--sm cb-icon--content-copy" aria-hidden="true"></span><span>Copy</span><span class="cb-keycap" aria-hidden="true">y</span></button>
+          <button type="button" class="cb-button cb-button--neutral" id="stDownload"><span class="cb-icon cb-icon--sm cb-icon--download" aria-hidden="true"></span>.html</button>
+          <button type="button" class="cb-icon-button" id="stSourceClose" aria-label="Close source"><span class="cb-icon cb-icon--close" aria-hidden="true"></span></button>
+        </div>
+        <pre class="cb-source cb-focusable" id="stSourceCode" tabindex="0" aria-label="Source code"></pre>
+      </div>
+      <div class="cb-card hx-annotate" id="stAnno" hidden data-ux-new="annotate"></div>
+    </div>
+  </section>
+</div>
+
+<div class="hx-layer" id="layer" hidden></div>
+
+<script>
+'use strict';
+/* =====================================================================
+ * Guest documents: what the agent published (widgets.publish html_app).
+ * These are untrusted agent data under the host-variable contract of
+ * docs/widget-html.md section 6, not Cowboy chrome: they style themselves
+ * only with MCP Apps host variables plus their own fallbacks.
+ * ===================================================================== */
+const GUEST_CSS_BASE = `
+:root {
+  --bg: var(--color-background-primary, #f7fdff);
+  --paper: var(--color-background-secondary, #ffffff);
+  --tint: var(--color-background-tertiary, #0000000a);
+  --fg: var(--color-text-primary, #202027);
+  --muted: var(--color-text-secondary, #565660);
+  --line: var(--color-border-primary, #0000001f);
+  --accent: var(--color-ring-primary, #7c67a3);
+  --on-accent: var(--color-text-inverse, #ffffff);
+  --ok: var(--color-text-success, #2e7d32);
+  --bad: var(--color-text-danger, #d32f2f);
+  --warn: var(--color-text-warning, #ed6c02);
+  --r: var(--border-radius-md, 10px);
+  --sans: var(--font-sans, system-ui, sans-serif);
+  --mono: var(--font-mono, ui-monospace, monospace);
+}
+html { background: var(--bg); }
+body { margin: 0; padding: calc(14px + var(--cowboy-safe-area-top, 0px)) calc(14px + var(--cowboy-safe-area-right, 0px)) calc(14px + var(--cowboy-safe-area-bottom, 0px)) calc(14px + var(--cowboy-safe-area-left, 0px)); font: 14px/1.45 var(--sans); color: var(--fg); }
+*, *::before, *::after { box-sizing: border-box; }
+.wrap { max-width: 1080px; margin: 0 auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+header { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+h1 { margin: 0; font-size: 17px; font-weight: 600; }
+.host { margin-left: auto; font: 11px var(--mono); color: var(--muted); }
+.list { border: 1px solid var(--line); border-radius: var(--r); background: var(--paper); overflow: hidden; }
+.task { border-bottom: 1px solid var(--line); }
+.task:last-child { border-bottom: 0; }
+.row, summary { display: flex; align-items: center; gap: 10px; padding: 9px 12px; }
+summary { cursor: pointer; list-style: none; }
+summary::-webkit-details-marker { display: none; }
+.name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 12.5px var(--mono); }
+.meta { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.g { width: 16px; height: 16px; flex: none; display: grid; place-items: center; box-sizing: border-box; border-radius: 50%; font-size: 11px; font-weight: 700; line-height: 1; }
+[data-s=run] .g { border: 2px solid color-mix(in srgb, var(--accent) 25%, transparent); border-top-color: var(--accent); animation: spin 1s linear infinite; }
+[data-s=done] .g { color: var(--ok); font-size: 14px; }
+[data-s=done] .g::before { content: "\\2713"; }
+[data-s=bad] .g { background: var(--bad); color: var(--paper); }
+[data-s=bad] .g::before { content: "!"; }
+[data-s=need] .g { background: var(--warn); color: var(--paper); }
+[data-s=need] .g::before { content: "?"; }
+[data-s=stop] .g::before { content: ""; width: 8px; height: 8px; border-radius: 2px; background: var(--muted); }
+.log { margin: 0; padding: 0 12px 10px 38px; font: 11.5px/1.5 var(--mono); color: var(--muted); white-space: pre-wrap; }
+button.b { min-height: 30px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--line); background: transparent; color: var(--fg); font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; }
+button.b.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.note { margin: 0; padding: 8px 10px; border-radius: 8px; background: var(--tint); color: var(--muted); font-size: 12px; }
+@keyframes spin { to { transform: rotate(360deg); } }
+`;
+
+const GUEST_CSS_TABS = `
+input.f { position: absolute; opacity: 0; pointer-events: none; }
+.tabs { display: flex; gap: 2px; padding: 2px; margin-bottom: 8px; border-radius: var(--r); background: var(--tint); width: max-content; max-width: 100%; }
+.tabs label { padding: 3px 10px; border-radius: 7px; font-size: 12px; color: var(--muted); cursor: pointer; }
+#f-all:checked ~ .tabs [for=f-all], #f-run:checked ~ .tabs [for=f-run], #f-bad:checked ~ .tabs [for=f-bad], #f-done:checked ~ .tabs [for=f-done] { background: var(--paper); color: var(--fg); font-weight: 600; box-shadow: 0 0 0 1px var(--line); }
+#f-run:checked ~ .list .task:not([data-s=run]):not([data-s=need]) { display: none; }
+#f-bad:checked ~ .list .task:not([data-s=bad]) { display: none; }
+#f-done:checked ~ .list .task:not([data-s=done]):not([data-s=stop]) { display: none; }
+.task[open] summary { background: var(--tint); }
+`;
+
+const GUEST_CSS_V3 = `
+.bar { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 34px; padding: 0 10px; border: 1px solid var(--line); border-radius: var(--r); background: var(--paper); color: var(--fg); font: inherit; font-size: 12.5px; cursor: pointer; text-align: left; }
+.bar .parts { display: flex; gap: 8px; font-weight: 650; white-space: nowrap; }
+.n-run { color: var(--accent); } .n-bad { color: var(--bad); } .n-need { color: var(--warn); }
+.bar .lead { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.bar .chev { color: var(--muted); transition: transform .2s; }
+.collapsed .bar .chev { transform: rotate(-90deg); }
+.collapsed .main { display: none; }
+.main { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+@media (min-width: 720px) { .main { grid-template-columns: minmax(0, 1fr) 300px; align-items: start; } }
+.task.sel summary { box-shadow: inset 3px 0 0 var(--accent); background: color-mix(in srgb, var(--accent) 9%, transparent); }
+.detail { border: 1px solid var(--line); border-radius: var(--r); background: var(--paper); padding: 12px; display: grid; gap: 10px; align-content: start; }
+.detail h2 { margin: 0; font-size: 14px; font-weight: 600; }
+.kv { display: grid; grid-template-columns: 72px 1fr; gap: 4px 8px; margin: 0; font-size: 12px; }
+.kv dt { color: var(--muted); } .kv dd { margin: 0; font-family: var(--mono); overflow-wrap: anywhere; }
+.btns { display: flex; gap: 6px; flex-wrap: wrap; }
+.err { color: var(--bad); font-size: 12px; }
+`;
+
+const TASKS_V3 = [
+  ['t1', 'run', 'cargo test --workspace', '1m 12s', 'running 412 tests\\ntest store::artifacts::prune ... ok\\ntest server::widgets::publish ... ok'],
+  ['t2', 'need', 'review subagent: approve write', 'waiting', 'wants to write web/src/tasks/BackgroundTasksBar.tsx'],
+  ['t3', 'bad', 'upload preview', 'failed · 30s', 'error: upload timed out after 30s\\nexit status 1'],
+  ['t4', 'done', 'bun run typecheck', '18s', 'tsc --noEmit: 0 errors'],
+  ['t5', 'done', 'ux-pack lint design', '2s', '0 error(s), 0 warning(s)'],
+];
+
+function taskRows(withDetails, withHandlers) {
+  return TASKS_V3.map(([id, s, name, meta, log]) => {
+    if (!withDetails) return `<div class="row task" data-s="${s}"><span class="g"></span><span class="name">${name}</span><span class="meta">${s === 'run' ? 'running' : s === 'bad' ? 'failed' : s === 'need' ? 'needs you' : 'done'}</span></div>`;
+    const click = withHandlers ? ` onclick="pick('${id}')"` : '';
+    const retry = !withHandlers && s === 'bad' ? `\n<div class="log"><button class="b" onclick="retry('${id}')">Retry</button></div>` : '';
+    return `<details class="task" data-id="${id}" data-s="${s}"><summary${click}><span class="g"></span><span class="name">${name}</span><span class="meta">${meta}</span></summary><pre class="log">${log}</pre>${retry}</details>`;
+  }).join('\n');
+}
+
+const FILTER_TABS = `<input class="f" type="radio" name="f" id="f-all" checked><input class="f" type="radio" name="f" id="f-run"><input class="f" type="radio" name="f" id="f-bad"><input class="f" type="radio" name="f" id="f-done">
+<div class="tabs" role="tablist"><label for="f-all">All</label><label for="f-run">Active</label><label for="f-bad">Failed</label><label for="f-done">Done</label></div>`;
+
+const HOST_SCRIPT = `<script>
+function showHost() {
+  var el = document.getElementById('host'), c = window.cowboy && window.cowboy.hostContext;
+  if (!el) return;
+  el.textContent = c ? c.theme + ' · ' + c.displayMode + ' · ' + Math.round(c.containerDimensions.width) + 'px' : 'no host';
+}
+window.addEventListener('cowboy:host-context', showHost);
+document.addEventListener('DOMContentLoaded', showHost);
+<\/script>`;
+
+const GUEST_V1 = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Background task bar · v1</title>
+<style>${GUEST_CSS_BASE}</style>
+</head>
+<body>
+<div class="wrap">
+  <header><h1>Background tasks</h1><span class="host" id="host"></span></header>
+  <div class="list">
+${taskRows(false, false)}
+  </div>
+  <p class="note">v1: a flat list of the session's background tasks.</p>
+</div>
+${HOST_SCRIPT}
+</body>
+</html>
+`;
+
+const GUEST_V2 = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Background task bar · v2</title>
+<style>${GUEST_CSS_BASE}${GUEST_CSS_TABS}</style>
+</head>
+<body>
+<div class="wrap">
+  <header><h1>Background tasks</h1><span class="host" id="host"></span></header>
+  <section>
+${FILTER_TABS}
+    <div class="list">
+${taskRows(true, false)}
+    </div>
+  </section>
+  <noscript><p class="note">Static preview: buttons are inactive here; tabs and rows still open.</p></noscript>
+</div>
+<script>
+function retry(id) {
+  var el = document.querySelector('[data-id=' + id + ']');
+  el.dataset.s = 'run'; el.querySelector('.meta').textContent = 'retrying';
+  setTimeout(function () { el.dataset.s = 'done'; el.querySelector('.meta').textContent = '24s'; }, 2500);
+}
+<\/script>
+${HOST_SCRIPT}
+</body>
+</html>
+`;
+
+const GUEST_V3 = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Background task bar · v3</title>
+<style>${GUEST_CSS_BASE}${GUEST_CSS_TABS}${GUEST_CSS_V3}</style>
+</head>
+<body>
+<div class="wrap">
+  <header><h1>Background tasks</h1><span class="host" id="host"></span></header>
+  <button class="bar" id="bar" onclick="document.body.classList.toggle('collapsed')" aria-label="Background tasks">
+    <span class="parts" id="parts"><span class="n-run">1 running</span><span class="n-need">1 needs you</span><span class="n-bad">1 failed</span></span>
+    <span class="lead" id="lead">cargo test --workspace</span><span class="chev">&#9662;</span>
+  </button>
+  <div class="main">
+    <section>
+${FILTER_TABS}
+      <div class="list">
+${taskRows(true, true)}
+      </div>
+    </section>
+    <aside class="detail" id="detail">
+      <h2>upload preview</h2>
+      <dl class="kv"><dt>Status</dt><dd>failed after 30s</dd><dt>Command</dt><dd>cowboy artifacts upload --preview</dd></dl>
+      <span class="err">error: upload timed out after 30s</span>
+      <div class="btns"><button class="b primary" onclick="act('retry')">Retry</button><button class="b" onclick="act('ask')">Ask the agent</button></div>
+    </aside>
+  </div>
+  <noscript><p class="note">Static preview: buttons are inactive here; tabs and rows still open.</p></noscript>
+</div>
+<script>
+var T = {
+  t1: { name: 'cargo test --workspace', s: 'run', secs: 72, cmd: 'cargo test --workspace --locked' },
+  t2: { name: 'review subagent: approve write', s: 'need', secs: 0, cmd: 'write web/src/tasks/BackgroundTasksBar.tsx' },
+  t3: { name: 'upload preview', s: 'bad', secs: 30, cmd: 'cowboy artifacts upload --preview', err: 'upload timed out after 30s' },
+  t4: { name: 'bun run typecheck', s: 'done', secs: 18, cmd: 'bun run typecheck' },
+  t5: { name: 'ux-pack lint design', s: 'done', secs: 2, cmd: 'ux-pack lint design' }
+};
+var sel = 't3', shown = '';
+function fmt(s) { return s >= 60 ? Math.floor(s / 60) + 'm ' + (s % 60) + 's' : s + 's'; }
+function meta(t) { return t.s === 'run' ? fmt(t.secs) : t.s === 'need' ? 'waiting' : t.s === 'bad' ? 'failed · ' + fmt(t.secs) : t.s === 'stop' ? 'stopped' : fmt(t.secs); }
+function pick(id) { sel = id; render(); }
+function act(what) {
+  var t = T[sel];
+  if (what === 'retry' || what === 'approve') { t.s = 'run'; t.secs = 0; render(); setTimeout(function () { if (t.s === 'run') { t.s = 'done'; render(); } }, 3000); }
+  if (what === 'stop') { t.s = 'stop'; render(); }
+  if (what === 'ask' && window.cowboy) window.cowboy.send('Please look at the failed task "' + t.name + '" (' + (t.err || t.s) + ') and propose a fix.');
+}
+function render() {
+  var n = { run: 0, need: 0, bad: 0 };
+  Object.keys(T).forEach(function (id) {
+    var t = T[id], el = document.querySelector('[data-id=' + id + ']');
+    if (n[t.s] !== undefined) n[t.s]++;
+    el.dataset.s = t.s; el.classList.toggle('sel', id === sel);
+    el.querySelector('.meta').textContent = meta(t);
+  });
+  document.getElementById('parts').innerHTML = (n.run ? '<span class="n-run">' + n.run + ' running</span>' : '') + (n.need ? '<span class="n-need">' + n.need + ' needs you</span>' : '') + (n.bad ? '<span class="n-bad">' + n.bad + ' failed</span>' : '') || '<span>All done</span>';
+  var lead = Object.keys(T).filter(function (id) { return T[id].s === 'run'; })[0];
+  document.getElementById('lead').textContent = lead ? T[lead].name : 'No task running';
+  var t = T[sel], b = '';
+  if (t.s === 'bad') b = '<button class="b primary" onclick="act(\\'retry\\')">Retry</button><button class="b" onclick="act(\\'ask\\')">Ask the agent</button>';
+  if (t.s === 'run') b = '<button class="b" onclick="act(\\'stop\\')">Stop</button>';
+  if (t.s === 'need') b = '<button class="b primary" onclick="act(\\'approve\\')">Approve</button><button class="b" onclick="act(\\'stop\\')">Deny</button>';
+  var key = sel + ':' + t.s;
+  if (key !== shown) {
+    shown = key;
+    document.getElementById('detail').innerHTML = '<h2>' + t.name + '</h2><dl class="kv"><dt>Status</dt><dd id="dstatus"></dd><dt>Command</dt><dd>' + t.cmd + '</dd></dl>' + (t.s === 'bad' ? '<span class="err">error: ' + t.err + '</span>' : '') + (b ? '<div class="btns">' + b + '</div>' : '');
+  }
+  document.getElementById('dstatus').textContent = meta(t);
+}
+setInterval(function () { Object.keys(T).forEach(function (id) { if (T[id].s === 'run') T[id].secs++; }); render(); }, 1000);
+document.addEventListener('DOMContentLoaded', render);
+<\/script>
+${HOST_SCRIPT}
+</body>
+</html>
+`;
+
+const VERSIONS = [
+  { n: 1, html: GUEST_V1, time: '14:02', age: '38m ago' },
+  { n: 2, html: GUEST_V2, time: '14:21', age: '19m ago' },
+  { n: 3, html: GUEST_V3, time: '14:38', age: '2m ago' },
+];
+const PRESETS = { phone: { w: 390, label: 'Phone 390' }, tablet: { w: 820, label: 'Tablet 820' }, desktop: { w: 1440, label: 'Desktop 1440' }, fit: { w: 0, label: 'Fit' } };
+const PRESET_KEYS = { '1': 'phone', '2': 'tablet', '3': 'desktop', '0': 'fit' };
+const kb = (s) => (new Blob([s]).size / 1024).toFixed(1) + ' KB';
+
+/* =====================================================================
+ * The shell document (/html-shell.html in the design). It waits for the
+ * parent's MessagePort, then enters the agent's document with
+ * document.open()/write()/close() (section 5). Its port listener lives on
+ * the MessagePort, which survives document.open().
+ * ===================================================================== */
+const SHELL = `<!doctype html><html><head><meta charset="utf-8"></head><body><script>
+(function () {
+  'use strict';
+  var port = null, ctx = null, picking = false, hover = null;
+  var nonce = Math.random().toString(36).slice(2);
+  function hostCss(c) {
+    var v = (c && c.styles && c.styles.variables) || {}, s = ':root{color-scheme:' + (c.theme === 'dark' ? 'dark' : 'light') + ';';
+    for (var k in v) if (/^--[a-z0-9-]+$/.test(k) && String(v[k]).indexOf('url(') < 0) s += k + ':' + v[k] + ';';
+    s += '-webkit-text-size-adjust:100%;text-size-adjust:100%}';
+    if (c.displayMode === 'inline') s += 'html,body{overflow:hidden !important}';
+    return s;
+  }
+  var api = {
+    send: function (text) { if (port) port.postMessage({ t: 'send', text: String(text).slice(0, 2000) }); },
+    requestDisplayMode: function (mode) { if (port) port.postMessage({ t: 'display', mode: String(mode) }); }
+  };
+  Object.defineProperty(api, 'hostContext', { get: function () { return ctx; }, enumerable: true });
+  window.cowboy = Object.freeze(api);
+  function cssPath(el) {
+    var parts = [];
+    while (el && el.nodeType === 1 && el !== document.body && parts.length < 6) {
+      var p = el.tagName.toLowerCase();
+      if (el.id) { parts.unshift(p + '#' + el.id); break; }
+      if (el.classList.length) p += '.' + el.classList[0];
+      var sib = el.parentElement ? Array.prototype.filter.call(el.parentElement.children, function (x) { return x.tagName === el.tagName; }) : [];
+      if (sib.length > 1) p += ':nth-of-type(' + (sib.indexOf(el) + 1) + ')';
+      parts.unshift(p); el = el.parentElement;
+    }
+    return parts.join(' > ').slice(0, 512);
+  }
+  function setHover(el) { if (hover) hover.removeAttribute('data-cowboy-hover'); hover = el; if (el) el.setAttribute('data-cowboy-hover', ''); }
+  function pickStyle(on) {
+    var s = document.getElementById('cowboy-pick');
+    if (on && !s) { s = document.createElement('style'); s.id = 'cowboy-pick'; s.textContent = '[data-cowboy-hover]{outline:2px solid var(--color-ring-primary,#7c67a3)!important;outline-offset:1px;cursor:crosshair!important}*{cursor:crosshair!important}'; document.head.appendChild(s); }
+    if (!on && s) s.remove();
+  }
+  function afterWrite() {
+    document.addEventListener('keydown', function (e) {
+      if (e.key !== 'Escape') return;
+      if (picking) { picking = false; pickStyle(false); setHover(null); port.postMessage({ t: 'pick-cancel' }); e.preventDefault(); return; }
+      port.postMessage({ t: 'key', key: 'Escape' });
+    }, true);
+    document.addEventListener('pointerover', function (e) { if (picking) setHover(e.target); }, true);
+    document.addEventListener('click', function (e) {
+      if (!picking) return;
+      e.preventDefault(); e.stopPropagation();
+      var el = e.target, r = el.getBoundingClientRect();
+      picking = false; pickStyle(false); setHover(null);
+      port.postMessage({ t: 'picked', path: cssPath(el), text: (el.innerText || el.textContent || '').trim().replace(/\\s+/g, ' ').slice(0, 200), rect: { x: r.left, y: r.top, w: r.width, h: r.height } });
+    }, true);
+    var report = function () { port.postMessage({ t: 'height', h: Math.ceil(document.body ? document.body.scrollHeight : 0), w: window.innerWidth, sw: document.documentElement.scrollWidth }); };
+    if (window.ResizeObserver && document.body) new ResizeObserver(report).observe(document.body);
+    report();
+  }
+  function onPort(e) {
+    var m = e.data || {};
+    if (m.t === 'boot') {
+      ctx = m.context;
+      port.postMessage({ t: 'writing' });
+      var html = String(m.html).replace(/^\\uFEFF?\\s*<!doctype html>/i, '');
+      document.open();
+      document.write('<!doctype html><style data-cowboy="host">' + hostCss(ctx) + '<\\/style>' + html);
+      document.close();
+      afterWrite();
+      port.postMessage({ t: 'written' });
+    } else if (m.t === 'context') {
+      ctx = m.context;
+      var st = document.querySelector('style[data-cowboy="host"]');
+      if (st) st.textContent = hostCss(ctx);
+      window.dispatchEvent(new CustomEvent('cowboy:host-context', { detail: ctx }));
+    } else if (m.t === 'pick') {
+      picking = !!m.on; pickStyle(picking); if (!picking) setHover(null);
+    } else if (m.t === 'ping') {
+      port.postMessage({ t: 'pong' });
+    }
+  }
+  window.addEventListener('message', function (e) {
+    var d = e.data;
+    if (e.source !== parent || !d || d.t !== 'cowboy-html-port' || d.nonce !== nonce || !e.ports[0] || port) return;
+    port = e.ports[0]; port.onmessage = onPort; port.postMessage({ t: 'nonce', nonce: nonce });
+  });
+  parent.postMessage({ t: 'cowboy-html-ready', nonce: nonce }, '*');
+})();
+<\/script></body></html>`;
+
+/* =====================================================================
+ * Host state
+ * ===================================================================== */
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+const state = {
+  surface: 'desktop', platform: 'chrome', theme: 'light',
+  version: 3, preset: 'fit', frameTheme: null,
+  placement: 'none', origin: 'none',  // none | row | panel | immersive | page | surface
+  stageW: null, source: null, annotating: false, notes: [], picked: null,
+  convTab: 'conversation', followOpen: false,
+};
+const scripted = () => state.platform !== 'static';
+const frameTheme = () => state.frameTheme || state.theme;
+
+/* ---------- Host context (section 6) ---------- */
+function prim(name) { return getComputedStyle(document.documentElement).getPropertyValue('--cb-primitive-' + name).trim(); }
+function hostVars(theme, insets, width) {
+  const L = theme === 'light';
+  const tone = { info: prim(L ? 'color-lightblue-700' : 'color-lightblue-400'), danger: prim(L ? 'color-red-700' : 'color-red-500'), success: prim(L ? 'color-green-800' : 'color-green-400'), warning: prim(L ? 'color-orange-800' : 'color-orange-400') };
+  const v = {
+    '--color-background-primary': prim(L ? 'color-canvas-light' : 'color-canvas-dark'),
+    '--color-background-secondary': prim(L ? 'color-paper-light' : 'color-paper-dark'),
+    '--color-background-tertiary': prim(L ? 'color-black-a04' : 'color-white-a08'),
+    '--color-background-inverse': prim(L ? 'color-ink-light' : 'color-ink-dark'),
+    '--color-background-ghost': 'transparent',
+    '--color-text-primary': prim(L ? 'color-ink-light' : 'color-ink-dark'),
+    '--color-text-secondary': prim(L ? 'color-ink-secondary-light' : 'color-ink-secondary-dark'),
+    '--color-text-disabled': prim(L ? 'color-black-a38' : 'color-white-a50'),
+    '--color-text-inverse': prim(L ? 'color-white' : 'color-canvas-dark'),
+    '--color-border-primary': prim(L ? 'color-black-a12' : 'color-white-a12'),
+    '--color-ring-primary': prim(L ? 'color-lilac-light-main' : 'color-lilac-dark-main'),
+    '--font-sans': prim('font-system'), '--font-mono': prim('font-mono'),
+    '--border-radius-sm': '6px', '--border-radius-md': '10px', '--border-radius-lg': '14px',
+    '--ux-color-accent': prim(L ? 'color-lilac-light-main' : 'color-lilac-dark-main'),
+    '--ux-color-on-accent': prim(L ? 'color-white' : 'color-canvas-dark'),
+    '--cowboy-accent': prim(L ? 'color-lilac-light-main' : 'color-lilac-dark-main'),
+    '--cowboy-accent-contrast': prim(L ? 'color-white' : 'color-canvas-dark'),
+    '--cowboy-scheme': theme, '--cowboy-viewport-width': Math.round(width) + 'px',
+  };
+  for (const k of Object.keys(tone)) { v['--color-text-' + k] = tone[k]; v['--color-background-' + k] = tone[k] + '1f'; }
+  for (const side of ['top', 'right', 'bottom', 'left']) v['--cowboy-safe-area-' + side] = (insets[side] || 0) + 'px';
+  return v;
+}
+function frameInsets() {
+  // Section 6: everything covering the document's edges. On the native
+  // surface that is the device safe area (contentInsetAdjustmentBehavior
+  // .never); on the Safari/PWA page it is the home indicator plus the
+  // collapsed follow-up pill floating over the frame (default (e)).
+  if (state.placement === 'surface') return { top: SAFE.top, right: 0, bottom: SAFE.bottom, left: 0 };
+  if (state.placement === 'page' && !state.followOpen) { const f = $('#mFollow'); return { top: 0, right: 0, bottom: Math.max(SAFE.bottom, f ? f.offsetHeight : 0), left: 0 }; }
+  return { top: 0, right: 0, bottom: 0, left: 0 };
+}
+function context() {
+  const theme = frameTheme(), insets = frameInsets(), dims = F.dims || { width: 600, height: 400 };
+  const mobile = state.surface === 'mobile';
+  return {
+    theme, displayMode: state.placement === 'row' ? 'inline' : 'fullscreen',
+    availableDisplayModes: mobile ? ['fullscreen'] : ['inline', 'fullscreen'],
+    containerDimensions: dims, locale: 'en-US', timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    platform: mobile ? 'mobile' : 'desktop', deviceCapabilities: { touch: mobile, hover: !mobile },
+    safeAreaInsets: insets, styles: { variables: hostVars(theme, insets, dims.width) },
+    cowboy: { widget: 'w7', version: state.version, viewport: mobile ? 'fit' : state.preset, design: { pack: 'cowboy.app', version: '0.2.0' } },
+  };
+}
+
+/* ---------- Protocol log: the review host's "Protocol log" panel ---------- */
+const review = window.uxReview || null;  // inlined by ux-pack; absent when opened from the source tree
+const protocolLog = review ? review.panel('protocol-log') : null;
+const t0 = performance.now();
+function log(dir, text) {
+  if (protocolLog) protocolLog.log(((performance.now() - t0) / 1000).toFixed(1).padStart(6) + 's ' + dir + ' ' + text);
+}
+
+/* =====================================================================
+ * The single live frame (I6). It lives in exactly one slot.
+ * ===================================================================== */
+const F = { el: null, port: null, nonce: null, booted: false, hadFocus: false, slot: null, mode: null, dims: null, msgs: [], removed: null };
+
+function sanitize(html) {
+  // Stands in for the Controller's allow-list sanitizer (section 3.3).
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  let scripts = 0, handlers = 0;
+  doc.querySelectorAll('script').forEach((s) => { scripts++; s.remove(); });
+  doc.querySelectorAll('noscript').forEach((n) => n.replaceWith(...n.childNodes));
+  doc.querySelectorAll('*').forEach((el) => { for (const a of Array.from(el.attributes)) if (/^on/i.test(a.name)) { handlers++; el.removeAttribute(a.name); } });
+  return { doc, scripts, handlers };
+}
+function staticDoc() {
+  const { doc, scripts, handlers } = sanitize(VERSIONS[state.version - 1].html);
+  const st = doc.createElement('style');
+  st.setAttribute('data-cowboy', 'host');
+  const c = context();
+  st.textContent = ':root{color-scheme:' + c.theme + ';' + Object.entries(c.styles.variables).map(([k, v]) => k + ':' + v).join(';') + ';-webkit-text-size-adjust:100%;text-size-adjust:100%}';
+  doc.head.prepend(st);
+  return { html: '<!doctype html>\n' + doc.documentElement.outerHTML, scripts, handlers };
+}
+
+function startFrame(slot) {
+  stopFrame(true);
+  const f = document.createElement('iframe');
+  f.setAttribute('data-html-frame', '');
+  f.setAttribute('referrerpolicy', 'no-referrer');
+  f.setAttribute('allow', '');
+  f.title = 'HTML widget #w7 v' + state.version;
+  F.mode = scripted() ? 'scripted' : 'static';
+  F.booted = false; F.hadFocus = false; F.slot = slot; F.el = f;
+  if (F.mode === 'static') {
+    const s = staticDoc();
+    f.setAttribute('sandbox', '');
+    f.srcdoc = s.html;
+    F.removed = s;
+    f.addEventListener('load', () => { F.booted = true; setLoading(false); }, { once: true });
+    log('→', `static render v${state.version} in sandbox="" (${s.scripts} scripts, ${s.handlers} handlers removed)`);
+  } else {
+    f.setAttribute('sandbox', 'allow-scripts');
+    f.srcdoc = SHELL;
+    log('·', `frame created: sandbox="allow-scripts", shell document, slot=${state.placement}`);
+  }
+  slot.appendChild(f);
+  setLoading(true);
+  layoutFrame();
+}
+function stopFrame(quiet) {
+  if (F.el) { F.el.remove(); if (!quiet) log('·', 'frame removed'); }
+  if (F.port) F.port.close();
+  Object.assign(F, { el: null, port: null, nonce: null, booted: false, slot: null, mode: null });
+  setLoading(false);
+}
+function moveNode(parent, node) {
+  // Element.moveBefore() keeps an iframe's document (Chrome 133+).
+  if (parent.moveBefore && node.isConnected && parent.isConnected) {
+    try { parent.moveBefore(node, null); return true; } catch (e) { /* fall through */ }
+  }
+  parent.appendChild(node);
+  return false;
+}
+function placeFrame(slot) {
+  if (!F.el || F.mode !== (scripted() ? 'scripted' : 'static')) { startFrame(slot); return; }
+  if (F.slot === slot) { layoutFrame(); return; }
+  const kept = moveNode(slot, F.el);
+  F.slot = slot;
+  log('·', kept ? 'frame moved with moveBefore(): document kept' : 'frame re-parented: document restarts');
+  layoutFrame();
+}
+function restartFrame() { if (F.slot) { const slot = F.slot; startFrame(slot); } }
+
+window.addEventListener('message', (e) => {
+  if (!F.el || e.source !== F.el.contentWindow) return;
+  const d = e.data;
+  if (!d || d.t !== 'cowboy-html-ready' || typeof d.nonce !== 'string') return;
+  if (F.booted) {
+    log('←', 'ready again: the document restarted');
+    if (F.hadFocus) notice('discard');
+  }
+  if (F.port) F.port.close();
+  const ch = new MessageChannel();
+  F.port = ch.port1; F.nonce = d.nonce; F.booted = false;
+  F.port.onmessage = onPort;
+  F.el.contentWindow.postMessage({ t: 'cowboy-html-port', nonce: d.nonce }, '*', [ch.port2]);
+  log('←', 'cowboy-html-ready'); log('→', 'cowboy-html-port (MessagePort)');
+});
+function onPort(e) {
+  const now = performance.now();
+  F.msgs = F.msgs.filter((t) => now - t < 1000); F.msgs.push(now);
+  if (F.msgs.length > 30) { log('!', 'flood: more than 30 port messages per second, frame removed'); stopFrame(); renderRows(); return; }
+  const m = e.data;
+  if (!m || typeof m.t !== 'string') return;
+  switch (m.t) {
+    case 'nonce':
+      if (m.nonce !== F.nonce) { stopFrame(); return; }
+      log('←', 'nonce echo ok');
+      F.port.postMessage({ t: 'boot', html: VERSIONS[state.version - 1].html, styles: [], context: context() });
+      log('→', `boot v${state.version} (${kb(VERSIONS[state.version - 1].html)}, theme=${frameTheme()}, displayMode=${state.placement === 'row' ? 'inline' : 'fullscreen'})`);
+      break;
+    case 'writing': log('←', 'writing (document.open)'); break;
+    case 'written': F.booted = true; setLoading(false); log('←', 'written'); break;
+    case 'height': if (typeof m.h === 'number' && m.h >= 0 && m.h < 100000) { F.contentH = m.h; F.lastW = [m.w, m.sw]; if (state.placement === 'row') layoutInline(); } break;
+    case 'key': if (m.key === 'Escape') frameEscape(); break;
+    case 'send': if (typeof m.text === 'string' && m.text.length) { log('←', 'send (needs confirmation)'); confirmSend({ kind: 'app', text: m.text.slice(0, 2000) }); } break;
+    case 'picked': if (typeof m.path === 'string') onPicked({ path: m.path.slice(0, 512), text: String(m.text || '').slice(0, 200) }); break;
+    case 'pick-cancel': setAnnotating(false); break;
+    default: break;
+  }
+}
+function sendContext() {
+  if (!F.el) return;
+  if (F.mode === 'static') { restartFrame(); return; }
+  if (F.port && F.booted) { F.port.postMessage({ t: 'context', context: context() }); log('→', `host-context (theme=${frameTheme()}, ${Math.round(F.dims.width)}×${Math.round(F.dims.height)})`); }
+}
+let ctxTimer = 0;
+function sendContextSoon() { clearTimeout(ctxTimer); ctxTimer = setTimeout(sendContext, 120); }
+function setLoading(on) {
+  const slotIsPage = F.slot === $('#mSlot'), slotIsSurface = F.slot === $('#nSlot');
+  $('#stLoading').hidden = !(on && !slotIsPage && !slotIsSurface && state.placement !== 'row');
+  $('#mLoading').hidden = !(on && slotIsPage);
+  $('#nLoading').hidden = !(on && slotIsSurface);
+  const rowLoad = $$('.hx-row-loading'); rowLoad.forEach((el) => { el.hidden = !(on && state.placement === 'row'); });
+}
+window.addEventListener('blur', () => { setTimeout(() => { if (F.el && document.activeElement === F.el) { F.hadFocus = true; setRegion('FRAME'); } }, 0); });
+
+/* ---------- Frame geometry ---------- */
+function layoutFrame() {
+  if (!F.el) return;
+  if (state.placement === 'row') return layoutInline();
+  if (state.placement === 'page' || state.placement === 'surface') {
+    const r = state.placement === 'surface' ? $('#nSlot') : $('#mSlot');
+    F.el.style.width = '100%'; F.el.style.height = '100%';
+    F.dims = { width: r.clientWidth, height: r.clientHeight };
+    sendContextSoon();
+    return;
+  }
+  const vp = $('#stViewport'), cv = $('#stCanvas');
+  const W = vp.clientWidth, H = vp.clientHeight;
+  if (!W || !H) return;
+  const p = PRESETS[state.preset];
+  let s = 1, w = W, h = H, left = 0;
+  if (p.w) { w = p.w; s = Math.min(1, W / w); h = H / s; left = s < 1 ? 0 : Math.round((W - w) / 2); }
+  cv.style.width = w + 'px'; cv.style.height = h + 'px'; cv.style.left = left + 'px';
+  cv.style.transform = s < 1 ? `scale(${s})` : '';
+  cv.classList.toggle('cb-stage__canvas--fit', !p.w);
+  F.el.style.width = '100%'; F.el.style.height = '100%';
+  $('#stScale').textContent = Math.round(s * 100) + '%';
+  const nd = { width: w, height: Math.round(h) };
+  if (!F.dims || F.dims.width !== nd.width || F.dims.height !== nd.height) { F.dims = nd; sendContextSoon(); }
+}
+const INLINE_MIN = 160, INLINE_MAX = 420;
+function layoutInline() {
+  if (!F.el || state.placement !== 'row') return;
+  const box = F.el.parentElement; if (!box) return;
+  const h = Math.max(INLINE_MIN, Math.min(INLINE_MAX, F.contentH || INLINE_MIN));
+  F.el.style.width = '100%'; F.el.style.height = h + 'px';
+  const clamped = (F.contentH || 0) > INLINE_MAX;
+  box.classList.toggle('cb-widget__frame--clamped', clamped);
+  const ex = box.querySelector('.cb-widget__expand'); if (ex) ex.hidden = !clamped;
+  const nd = { width: box.clientWidth, height: h };
+  if (!F.dims || F.dims.width !== nd.width || F.dims.height !== nd.height) { F.dims = nd; sendContextSoon(); }
+}
+new ResizeObserver(() => layoutFrame()).observe($('#stViewport'));
+new ResizeObserver(() => layoutFrame()).observe($('#mSlot'));
+new ResizeObserver(() => { layoutFrame(); if (state.placement === 'surface') placeOrb(false); }).observe($('#nSlot'));
+
+/* =====================================================================
+ * Transcript (shared content, per-surface rendering)
+ * ===================================================================== */
+const ITEMS = [
+  { k: 'user', html: 'Prototype the background-task bar redesign against cowboy.app so I can review it on my phone too.' },
+  { k: 'thought', html: 'Reading design/app primitives task-bar and composer, then the BackgroundTasksBar states.' },
+  { k: 'tool', title: '<span class="cb-tool__bin">ux-pack</span> lint design', icon: 'terminal' },
+  { k: 'tool', title: '<span class="cb-tool__bin">cowboy</span> widgets.publish html_app #w7', icon: 'widgets' },
+  { k: 'assistant', html: '<p><strong>v3</strong> is up: the bar collapses to one line, rows filter by state, and a detail pane holds Retry and Ask.</p><p>Since v2: detail pane, live counts, approve flow.</p>' },
+  { k: 'widget' },
+];
+const extra = { desktop: [], mobile: [] };
+
+function itemHTML(it) {
+  if (it.k === 'user') return `<div class="cb-message cb-message--user">${it.html}</div>`;
+  if (it.k === 'assistant') return `<div class="cb-message cb-message--assistant">${it.html}</div>`;
+  if (it.k === 'thought') return `<div class="cb-thought">${it.spin ? '<span class="cb-spinner" role="img" aria-label="Thinking"></span>' : '<span class="cb-icon cb-icon--lightbulb" aria-hidden="true"></span>'}<span class="cb-thought__text">${it.html}</span></div>`;
+  if (it.k === 'tool') return `<div class="cb-tool"><button type="button" class="cb-tool__header" aria-expanded="false" data-tool><span class="cb-icon cb-tool__icon cb-icon--${it.icon}" aria-hidden="true"></span><span class="cb-tool__title">${it.title}</span><span class="cb-icon cb-tool__status cb-icon--check-circle" role="img" aria-label="Completed"></span><span class="cb-icon cb-tool__chevron cb-icon--chevron-right" aria-hidden="true"></span></button><div class="cb-tool__detail" hidden>exit 0 · 2.1s</div></div>`;
+  if (it.k === 'widget') return `<section class="cb-widget cb-widget--html" aria-labelledby="w7-title-SURF" data-ux-new="html-poster-row" data-widget-row></section>`;
+  return '';
+}
+function renderTranscript(surface) {
+  const host = surface === 'desktop' ? $('#dTranscript') : $('#mTranscript');
+  const all = ITEMS.concat(extra[surface]);
+  host.innerHTML = all.map((it) => `<div class="cb-transcript__item" tabindex="-1" data-item>${itemHTML(it).replace('SURF', surface)}</div>`).join('');
+  host.querySelectorAll('[data-tool]').forEach((b) => b.addEventListener('click', () => { const d = b.nextElementSibling; d.hidden = !d.hidden; b.setAttribute('aria-expanded', String(!d.hidden)); }));
+  renderRows();
+}
+
+let POSTER_URL = '';
+function posterURL() {
+  if (POSTER_URL) return POSTER_URL;
+  // Agent-supplied poster (taken by the agent's own headless browser, light mode).
+  const rows = [['#7c67a3', 'cargo test --workspace', '1m 12s', 1], ['#ed6c02', 'review subagent: approve write', 'waiting', 0], ['#d32f2f', 'upload preview', 'failed', 0], ['#2e7d32', 'bun run typecheck', '18s', 0], ['#2e7d32', 'ux-pack lint design', '2s', 0]];
+  let y = 128, rowsSvg = '';
+  for (const [c, n, m, ring] of rows) {
+    rowsSvg += `<circle cx="44" cy="${y}" r="7" fill="${ring ? 'none' : c}" stroke="${c}" stroke-width="2.5"/><text x="62" y="${y + 4}" font-family="monospace" font-size="12" fill="#202027">${n}</text><text x="370" y="${y + 4}" font-size="11" fill="#565660" text-anchor="end">${m}</text><line x1="24" x2="380" y1="${y + 18}" y2="${y + 18}" stroke="#0000001f"/>`;
+    y += 36;
+  }
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 400" font-family="system-ui,sans-serif"><rect width="640" height="400" fill="#f7fdff"/><text x="24" y="40" font-size="17" font-weight="600" fill="#202027">Background tasks</text><rect x="24" y="56" width="592" height="32" rx="9" fill="#fff" stroke="#0000001f"/><text x="36" y="76" font-size="12" font-weight="700" fill="#7c67a3">1 running</text><text x="104" y="76" font-size="12" font-weight="700" fill="#ed6c02">1 needs you</text><text x="186" y="76" font-size="12" font-weight="700" fill="#d32f2f">1 failed</text><rect x="24" y="104" width="356" height="184" rx="10" fill="#fff" stroke="#0000001f"/>${rowsSvg}<rect x="396" y="104" width="220" height="150" rx="10" fill="#fff" stroke="#0000001f"/><text x="410" y="130" font-size="13" font-weight="600" fill="#202027">upload preview</text><text x="410" y="152" font-size="11" fill="#565660">failed after 30s</text><text x="410" y="190" font-size="11" fill="#d32f2f">error: upload timed out</text><rect x="410" y="210" width="60" height="26" rx="7" fill="#7c67a3"/><text x="440" y="227" font-size="11" font-weight="600" fill="#fff" text-anchor="middle">Retry</text><rect x="478" y="210" width="96" height="26" rx="7" fill="none" stroke="#0000001f"/><text x="526" y="227" font-size="11" font-weight="600" fill="#202027" text-anchor="middle">Ask the agent</text></svg>`;
+  POSTER_URL = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+  return POSTER_URL;
+}
+
+function icon(name, size) { return `<span class="cb-icon ${size ? 'cb-icon--' + size + ' ' : ''}cb-icon--${name}" aria-hidden="true"></span>`; }
+function keycap(k) { return state.surface === 'desktop' ? `<span class="cb-keycap" aria-hidden="true">${k}</span>` : ''; }
+
+function renderRows() {
+  for (const row of $$('[data-widget-row]')) {
+    const surface = row.closest('#mobile') ? 'mobile' : 'desktop';
+    if (surface !== state.surface) { row.innerHTML = rowHTML(surface, true); continue; }
+    const frameHere = state.placement === 'row' && F.el && F.slot && row.contains(F.slot);
+    if (state.placement === 'row' && frameHere) { updateLiveRow(row); continue; }
+    const keepFrame = state.placement === 'row' && F.el ? F.el : null;
+    row.innerHTML = rowHTML(surface, false);
+    row.classList.toggle('cb-widget--live', state.placement === 'row');
+    if (state.placement === 'row') { const slot = row.querySelector('.cb-widget__frame'); if (keepFrame) placeFrame(slot); else startFrame(slot); }
+    wireRow(row, surface);
+  }
+}
+function rowHTML(surface, inactive) {
+  const v = VERSIONS[state.version - 1];
+  const touch = surface === 'mobile';
+  const heading = `<div class="cb-widget__header">${icon('widgets')}<div class="cb-widget__heading"><span class="cb-widget__title" id="w7-title-${surface}">Background task bar redesign</span><span class="cb-widget__summary">Interactive prototype · v3 · 2m ago</span></div><div class="cb-widget__meta"><span class="cb-chip cb-chip--meta">cowboy.app 0.2.0</span><span class="cb-widget__handle">#w7</span></div></div>`;
+  const facts = `<span class="cb-widget__facts">Phone 390 default · ${kb(VERSIONS[2].html)} · 3 versions</span>`;
+  // Default (c): one light poster from the agent, dimmed in dark mode.
+  const poster = `<div class="cb-widget__poster" role="img" aria-label="Poster: first screen of v3"><img alt="" data-poster ${state.theme === 'dark' ? 'style="filter: brightness(0.8)"' : ''}></div>`;
+  const p = state.placement, plat = inactive ? (surface === 'desktop' ? 'chrome' : 'ios') : state.platform;
+  let actions = '', status = '';
+  if (p === 'row') {
+    return `<div class="cb-widget__layout"><div class="cb-widget__side">${heading}</div></div>
+      <div class="cb-widget__frame" data-ux-new="inline-frame"><div class="cb-stage__loading hx-row-loading" hidden><span class="cb-spinner" role="img" aria-label="Starting"></span></div><button type="button" class="cb-button cb-button--toolbar cb-widget__expand" data-act="expand" hidden>${icon('open-in-full', 'sm')}Expand${keycap('↵')}</button></div>
+      <div class="hx-row-actions"><button type="button" class="cb-button cb-button--outlined" data-act="stop">${icon('stop', 'sm')}Stop${keycap('r')}</button><button type="button" class="cb-button cb-button--outlined" data-act="panel">${icon('view-sidebar', 'sm')}Fullscreen${keycap('↵')}</button><span class="cb-caption cb-muted">Live · v${state.version}</span></div>`;
+  }
+  if (p === 'panel' || p === 'immersive' || p === 'page' || p === 'surface') {
+    const where = p === 'panel' ? 'Showing in panel' : p === 'immersive' ? 'Showing full screen' : p === 'surface' ? 'Open in the native view' : 'Open';
+    status = `<div class="cb-status-line" data-ux-new="row-stage-state">${icon(p === 'panel' ? 'view-sidebar' : 'open-in-full')}<span><span class="cb-status-line__title">${where}</span> · v${state.version}</span></div>`;
+    actions = `<button type="button" class="cb-button cb-button--outlined" data-act="focus-stage">${icon('chevron-right', 'sm')}Show${keycap('↵')}</button><button type="button" class="cb-button cb-button--neutral" data-act="close">${icon('close', 'sm')}Close${keycap('Esc')}</button>`;
+  } else if (plat === 'static') {
+    actions = `<button type="button" class="cb-button cb-button--outlined" data-act="${touch ? 'page' : 'panel'}">${icon('open-in-full', 'sm')}Open${keycap('↵')}</button>`;
+    status = `<div class="cb-status-line" data-ux-new="row-static-info">${icon('info')}<span>Interactive version runs in the Cowboy app or in Chrome on a Mac. <button type="button" class="cb-button cb-button--small" data-act="copy-link">${icon('link', 'sm')}${touch ? 'Open on Desktop' : 'Copy link'}</button></span></div>`;
+  } else if (plat === 'ios') {
+    actions = `<button type="button" class="cb-button cb-button--outlined" data-act="page">${icon('open-in-full', 'sm')}Fullscreen</button>`;
+    status = `<div class="cb-status-line" data-ux-new="row-platform-note">${icon('lock')}<span>Opens in the native Lockdown view; no inline run</span></div>`;
+  } else {
+    actions = `<button type="button" class="cb-button cb-button--outlined" data-act="run">${icon('play-arrow', 'sm')}Run${keycap('r')}</button><button type="button" class="cb-button cb-button--outlined" data-act="panel">${icon('open-in-full', 'sm')}Fullscreen${keycap('↵')}</button><button type="button" class="cb-button cb-button--neutral" data-act="immersive">Immersive${keycap('f')}</button>`;
+  }
+  return `<div class="cb-widget__layout">${poster}<div class="cb-widget__side">${heading}${facts}<div class="cb-widget__actions">${actions}</div>${status}</div></div>`;
+}
+function wireRow(row, surface) {
+  const img = row.querySelector('img[data-poster]'); if (img) img.src = posterURL();
+  row.querySelectorAll('[data-act]').forEach((b) => b.addEventListener('click', () => rowAct(b.dataset.act, surface)));
+}
+function updateLiveRow(row) {
+  row.querySelectorAll('[data-act]').forEach((b) => { if (!b.dataset.wired) { b.dataset.wired = '1'; b.addEventListener('click', () => rowAct(b.dataset.act, 'desktop')); } });
+  layoutInline();
+}
+function rowAct(act, surface) {
+  if (act === 'run') runInline();
+  else if (act === 'stop') { closeAll(); }
+  else if (act === 'panel' || act === 'expand') openStage('panel');
+  else if (act === 'immersive') openStage('immersive');
+  else if (act === 'focus-stage') { if (surface === 'mobile') openPage(); else focusStage(); }
+  else if (act === 'close') closeAll();
+  else if (act === 'page') openPage();
+  else if (act === 'copy-link') copyLink(surface);
+}
+function copyLink(surface) {
+  const link = 'https://cowboy.local/s/task-bar-redesign/w/w7?v=' + state.version;
+  writeClipboard(link);
+  if (surface === 'desktop') flash('Link copied · #w7 marked waiting for review on Desktop');
+  else mToast('Link copied · waiting for review on Desktop');
+}
+function writeClipboard(text) { try { navigator.clipboard.writeText(text).catch(() => {}); } catch (e) { /* clipboard may be unavailable */ } }
+
+/* =====================================================================
+ * Desktop stage: placements, toolbar, keys
+ * ===================================================================== */
+const stage = $('#stage');
+function runInline() {
+  if (!scripted() || state.surface !== 'desktop') return;
+  closeStageChrome();
+  state.placement = 'row'; state.origin = 'row';
+  F.contentH = 0;
+  stopFrame(true);
+  renderRows();
+  setHints();
+  const row = $('#dTranscript [data-widget-row]');
+  if (row) { row.parentElement.focus({ preventScroll: true }); requestAnimationFrame(() => row.scrollIntoView({ block: 'start', behavior: 'smooth' })); }
+}
+function openStage(where) {
+  if (state.surface !== 'desktop') return openPage();
+  if (state.convTab !== 'conversation') setConvTab('conversation');
+  // Default (a): the Prompt column keeps its width; the panel takes space
+  // from the transcript only (min 320px), and below 680px of Conversation pane the
+  // stage opens immersive (the only placement that covers Prompt).
+  if (where === 'panel' && $('#conv').getBoundingClientRect().width < 680) where = 'immersive';
+  const from = state.placement;
+  if (from === 'none' || from === 'row') state.origin = from === 'row' ? 'row' : 'none';
+  else if (from !== where) state.origin = from;
+  state.placement = where;
+  if (where === 'panel') {
+    const slot = $('#panelSlot');
+    slot.hidden = false; $('#splitter').hidden = false;
+    moveNode(slot, stage);
+    closeLayer('immersive');
+    sizePanel();
+  } else {
+    const dlg = openLayer('immersive', `<div class="cb-scrim"><div class="cb-dialog cb-dialog--fill" role="dialog" aria-modal="true" aria-label="HTML widget, immersive" data-ux-new="immersive-modal" id="immersiveBox"></div></div>`);
+    moveNode($('#immersiveBox'), stage);
+    $('#panelSlot').hidden = true; $('#splitter').hidden = true; $('#panes').style.gridTemplateColumns = '';
+    dlg.querySelector('.cb-scrim').addEventListener('pointerdown', (e) => { if (e.target === e.currentTarget) leaveImmersive(); });
+  }
+  $('#stImmersiveIcon').className = 'cb-icon ' + (where === 'immersive' ? 'cb-icon--close-fullscreen' : 'cb-icon--open-in-full');
+  $('#stImmersive').setAttribute('aria-label', where === 'immersive' ? 'Back to side panel (f)' : 'Immersive (f)');
+  placeFrame($('#stCanvas'));
+  renderRows(); renderStage();
+  requestAnimationFrame(() => { layoutFrame(); focusStage(); });
+}
+function leaveImmersive() {
+  if (state.origin === 'panel' || state.origin === 'row' || state.origin === 'none') {
+    if (state.origin === 'panel') return openStage('panel');
+  }
+  closeAll();
+}
+function closeStageChrome() {
+  closeMenus(); setSource(null); setAnnotating(false); hideNotice();
+  closeLayer('immersive');
+  $('#stageHome').appendChild(stage);
+  $('#panelSlot').hidden = true; $('#splitter').hidden = true; $('#panes').style.gridTemplateColumns = '';
+}
+function closeAll() {
+  closeStageChrome();
+  stopFrame();
+  state.placement = 'none'; state.origin = 'none';
+  renderRows(); setHints();
+  const row = $('#dTranscript [data-widget-row]'); if (row && state.surface === 'desktop') row.parentElement.focus();
+}
+function focusStage() { stage.focus({ preventScroll: true }); setRegion('STAGE'); }
+function sizePanel() {
+  const conv = $('#conv').getBoundingClientRect().width;
+  const max = Math.max(360, conv - 320 - 1);
+  const w = Math.max(360, Math.min(max, state.stageW || Math.round(conv * 0.53)));
+  state.stageW = w;
+  $('#panelSlot').style.width = w + 'px';
+  const sp = $('#splitter');
+  sp.setAttribute('aria-valuemin', '360'); sp.setAttribute('aria-valuemax', String(Math.round(max))); sp.setAttribute('aria-valuenow', String(Math.round(w)));
+}
+window.addEventListener('resize', () => { if (state.placement === 'panel') sizePanel(); });
+
+/* Splitter: drag and arrow keys. */
+(function () {
+  const sp = $('#splitter');
+  sp.addEventListener('pointerdown', (e) => {
+    e.preventDefault(); sp.setPointerCapture(e.pointerId); sp.dataset.active = ''; document.body.classList.add('hx-dragging');
+    const right = $('#conv').getBoundingClientRect().right;
+    const move = (ev) => { state.stageW = right - ev.clientX; sizePanel(); };
+    const up = () => { sp.removeEventListener('pointermove', move); delete sp.dataset.active; document.body.classList.remove('hx-dragging'); flash(`Stage ${state.stageW}px`); };
+    sp.addEventListener('pointermove', move);
+    sp.addEventListener('pointerup', up, { once: true });
+    sp.addEventListener('pointercancel', up, { once: true });
+  });
+  sp.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowLeft' || e.key === 'h') { state.stageW += 24; sizePanel(); e.preventDefault(); e.stopPropagation(); }
+    if (e.key === 'ArrowRight' || e.key === 'l') { state.stageW -= 24; sizePanel(); e.preventDefault(); e.stopPropagation(); }
+  });
+})();
+
+function renderStage() {
+  $('#stVerLabel').textContent = 'v' + state.version;
+  $$('#stPresets .cb-tab').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.preset === state.preset)));
+  const ft = frameTheme();
+  $('#stThemeIcon').className = 'cb-icon ' + (ft === 'dark' ? 'cb-icon--dark-mode' : 'cb-icon--light-mode');
+  $('#stTheme').setAttribute('aria-pressed', String(!!state.frameTheme && state.frameTheme !== state.theme));
+  $('#stTheme').setAttribute('aria-label', `Frame theme: ${ft}${state.frameTheme && state.frameTheme !== state.theme ? ' (frame only)' : ''} (t)`);
+  const st = !scripted();
+  $('#stAnnotate').style.display = st ? 'none' : '';
+  $('#stScale').hidden = false;
+  if (st) notice('static'); else if ($('#stNotice').dataset.kind === 'static') hideNotice();
+}
+function setPreset(p) { state.preset = p; renderStage(); layoutFrame(); flash(PRESETS[p].label); }
+function setVersion(n) {
+  if (n < 1 || n > VERSIONS.length || n === state.version) return;
+  state.version = n; closeMenus();
+  log('·', `version switch → v${n}: the document restarts`);
+  if (state.source) setSource(state.source === 'diff' ? 'diff' : 'source');
+  if (F.el) restartFrame();
+  renderStage(); renderRows(); renderPageBar();
+  flash(`v${n} · ${VERSIONS[n - 1].time} · ${VERSIONS[n - 1].age}`);
+}
+function toggleFrameTheme() {
+  state.frameTheme = frameTheme() === 'dark' ? 'light' : 'dark';
+  if (state.frameTheme === state.theme) state.frameTheme = null;
+  applySurfaceTheme();
+  renderStage(); renderSheetIfOpen(); sendContext();
+  flash(`Frame theme ${frameTheme()}${state.frameTheme ? ' (frame only)' : ''}`);
+}
+function reloadDoc() { if (!F.el) return; log('·', 'reload: the document restarts'); restartFrame(); hideNotice(); if (!scripted()) notice('static'); flash('Reloaded'); }
+
+/* Notices under the toolbar (and on the Mobile page). */
+function notice(kind) {
+  const r = F.removed || sanitize(VERSIONS[state.version - 1].html);
+  let html = '';
+  if (kind === 'static') {
+    html = `<div class="cb-alert" role="status">${icon('info')}<div class="cb-alert__body"><span><span class="cb-alert__title" style="display: inline">Interactive version runs in the Cowboy app or desktop Chrome.</span> <span class="cb-muted">Simplified for this device: ${r.scripts} scripts and ${r.handlers} handlers removed.</span></span><button type="button" class="cb-button cb-button--small" data-notice-act="copy-link">${icon('link', 'sm')}Open on Desktop</button></div></div>`;
+  } else if (kind === 'discard') {
+    html = `<div class="cb-alert" role="status">${icon('info')}<div class="cb-alert__body"><span>The app's state was discarded when it moved.</span><button type="button" class="cb-button cb-button--small" data-notice-act="dismiss">Dismiss</button></div></div>`;
+  } else if (kind === 'pick') {
+    html = `<div class="cb-alert" role="status">${icon('edit-note')}<div class="cb-alert__body"><span>Click an element to annotate · <span class="cb-muted">Esc cancels</span></span><button type="button" class="cb-button cb-button--small" data-notice-act="cancel-pick">Cancel</button></div></div>`;
+  }
+  const mhtml = kind === 'static'
+    ? `<div class="cb-alert" role="status">${icon('info')}<div class="cb-alert__body"><span class="cb-alert__title">Interactive in the Cowboy app or desktop Chrome</span><button type="button" class="cb-button cb-button--small" data-notice-act="copy-link" style="justify-self: start; padding-left: 0">${icon('link', 'sm')}Open on Desktop</button></div></div>`
+    : html;
+  for (const el of [$('#stNotice'), $('#mNotice')]) {
+    el.innerHTML = el.id === 'mNotice' ? mhtml : html; el.hidden = !html; el.dataset.kind = kind;
+    el.setAttribute('data-ux-new', kind === 'static' ? 'static-notice' : kind === 'discard' ? 'discard-notice' : 'annotate');
+    el.querySelectorAll('[data-notice-act]').forEach((b) => b.addEventListener('click', () => {
+      const a = b.dataset.noticeAct;
+      if (a === 'copy-link') copyLink(state.surface);
+      if (a === 'dismiss') hideNotice();
+      if (a === 'cancel-pick') setAnnotating(false);
+    }));
+  }
+  requestAnimationFrame(layoutFrame);
+}
+function hideNotice() { for (const el of [$('#stNotice'), $('#mNotice')]) { el.hidden = true; el.innerHTML = ''; el.dataset.kind = ''; } requestAnimationFrame(layoutFrame); }
+
+/* Menus */
+function closeMenus() {
+  for (const [m, b] of [['#stVerMenu', '#stVer'], ['#stMoreMenu', '#stMore']]) { $(m).hidden = true; $(b).setAttribute('aria-expanded', 'false'); }
+}
+function openMenu(menuSel, btnSel, html, onPick) {
+  const m = $(menuSel), wasOpen = !m.hidden;
+  closeMenus(); if (wasOpen) return;
+  m.innerHTML = html; m.hidden = false; $(btnSel).setAttribute('aria-expanded', 'true');
+  m.querySelectorAll('[data-pick]').forEach((b) => b.addEventListener('click', () => { closeMenus(); onPick(b.dataset.pick); }));
+  const first = m.querySelector('[aria-checked="true"]') || m.querySelector('button'); if (first) first.focus();
+}
+$('#stVer').addEventListener('click', () => openMenu('#stVerMenu', '#stVer',
+  `<div class="cb-menu__section cb-label">Versions</div>` +
+  VERSIONS.slice().reverse().map((v) => `<button type="button" class="cb-list-row" role="menuitemradio" aria-checked="${v.n === state.version}" ${v.n === state.version ? 'aria-selected="true"' : ''} data-pick="v${v.n}">${icon(v.n === state.version ? 'check-circle' : 'history', 'sm')}<span class="cb-list-row__text">v${v.n} <span class="cb-muted">· ${v.time}</span></span><span class="cb-list-row__trailing">${v.age}</span></button>`).join('') +
+  `<hr class="cb-divider"><button type="button" class="cb-list-row" role="menuitem" data-pick="diff" ${state.version === 1 ? 'aria-disabled="true"' : ''}>${icon('code', 'sm')}<span class="cb-list-row__text">Compare v${Math.max(1, state.version - 1)} → v${state.version}</span></button>`,
+  (p) => { if (p === 'diff') { if (state.version > 1) setSource('diff'); } else setVersion(+p.slice(1)); }));
+$('#stMore').addEventListener('click', () => openMenu('#stMoreMenu', '#stMore',
+  `<button type="button" class="cb-list-row" role="menuitem" data-pick="copy">${icon('content-copy', 'sm')}<span class="cb-list-row__text">Copy source</span><span class="cb-list-row__trailing">${keycap('y')}</span></button>` +
+  `<button type="button" class="cb-list-row" role="menuitem" data-pick="download">${icon('download', 'sm')}<span class="cb-list-row__text">Download .html<span class="cb-list-row__secondary">Opens outside Cowboy's sandbox</span></span></button>` +
+  `<button type="button" class="cb-list-row" role="menuitem" data-pick="link">${icon('link', 'sm')}<span class="cb-list-row__text">Copy link</span></button>` +
+  (scripted() ? `<hr class="cb-divider"><button type="button" class="cb-list-row" role="menuitem" data-pick="annotate" data-ux-new="annotate">${icon('edit-note', 'sm')}<span class="cb-list-row__text">Annotate<span class="cb-list-row__secondary">Phase 2 · pick an element, add a note</span></span><span class="cb-list-row__trailing">${keycap('a')}</span></button>` : '') +
+  `<hr class="cb-divider"><button type="button" class="cb-list-row" role="menuitem" data-pick="keys">${icon('keyboard', 'sm')}<span class="cb-list-row__text">Keyboard shortcuts</span><span class="cb-list-row__trailing">${keycap('?')}</span></button>`,
+  (p) => { if (p === 'copy') copySource(); if (p === 'download') downloadSource(); if (p === 'link') copyLink('desktop'); if (p === 'keys') showKeys(); if (p === 'annotate') setAnnotating(true); }));
+document.addEventListener('pointerdown', (e) => { if (!e.target.closest('.hx-menu-anchor')) closeMenus(); });
+
+/* Source view and compare */
+function sourceLines(text) { return text.split('\n').map((l) => `<span class="cb-source__line">${esc(l) || ' '}</span>`).join(''); }
+function esc(s) { return s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
+function diffLines(a, b) {
+  const A = a.split('\n'), B = b.split('\n'), n = A.length, m = B.length;
+  const L = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) L[i][j] = A[i] === B[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+  const out = []; let i = 0, j = 0;
+  while (i < n && j < m) { if (A[i] === B[j]) { out.push([' ', A[i]]); i++; j++; } else if (L[i + 1][j] >= L[i][j + 1]) out.push(['-', A[i++]]); else out.push(['+', B[j++]]); }
+  while (i < n) out.push(['-', A[i++]]); while (j < m) out.push(['+', B[j++]]);
+  return out;
+}
+function diffHTML() {
+  const d = diffLines(VERSIONS[state.version - 2].html, VERSIONS[state.version - 1].html);
+  return d.map(([s, l]) => `<span class="cb-source__line${s === '+' ? ' cb-source__line--add' : s === '-' ? ' cb-source__line--del' : ''}">${s} ${esc(l)}</span>`).join('');
+}
+function setSource(mode) {
+  state.source = mode;
+  $('#stSource').hidden = !mode;
+  $('#stSourceBtn').setAttribute('aria-pressed', String(!!mode));
+  if (!mode) return;
+  const v = VERSIONS[state.version - 1];
+  if (mode === 'diff') {
+    const d = diffLines(VERSIONS[state.version - 2].html, v.html);
+    $('#stSourceTitle').textContent = `Compare v${state.version - 1} → v${state.version} · +${d.filter((x) => x[0] === '+').length} −${d.filter((x) => x[0] === '-').length}`;
+    $('#stSourceCode').innerHTML = diffHTML();
+  } else {
+    $('#stSourceTitle').textContent = `Source · v${state.version} · ${kb(v.html)}`;
+    $('#stSourceCode').innerHTML = sourceLines(v.html);
+  }
+  $('#stSourceCode').focus({ preventScroll: true });
+}
+function copySource() {
+  writeClipboard(VERSIONS[state.version - 1].html);
+  flash(`Copied source v${state.version}`);
+  for (const sel of ['#stCopy span:not(.cb-icon):not(.cb-keycap)', '#mCopy span:not(.cb-icon)']) { const el = $(sel); if (el) { el.textContent = 'Copied'; setTimeout(() => { el.textContent = 'Copy'; }, 1400); } }
+}
+function downloadSource() {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([VERSIONS[state.version - 1].html], { type: 'text/html' }));
+  a.download = `w7-background-task-bar-v${state.version}.html`;
+  document.body.appendChild(a); a.click(); a.remove();
+  flash('Downloaded .html (opens outside Cowboy\'s sandbox)');
+}
+
+/* Annotate (phase 2, section 12.1) */
+function setAnnotating(on) {
+  if (on && (!scripted() || !F.port || !F.booted)) return;
+  state.annotating = on;
+  $('#stAnnotate').setAttribute('aria-pressed', String(on));
+  if (F.port && F.booted) F.port.postMessage({ t: 'pick', on });
+  if (on) { log('→', 'pick'); if (state.surface === 'desktop') { notice('pick'); F.el.focus(); } else { $('#mPick').hidden = false; } }
+  else { if ($('#stNotice').dataset.kind === 'pick') { hideNotice(); if (!scripted()) notice('static'); } $('#mPick').hidden = true; }
+}
+function onPicked(p) {
+  log('←', `picked ${p.path}`);
+  state.picked = p; setAnnotating(false);
+  if (state.surface === 'desktop') renderAnnoCard(); else openNoteSheet();
+}
+function composeNotes() {
+  const vp = state.surface === 'mobile' ? 'Phone 390' : PRESETS[state.preset].label;
+  return state.notes.map((n) => ({ head: `HTML #w7 v${state.version} [${vp}] at `, path: n.path, text: n.text, note: n.note }));
+}
+function notesPreviewHTML(list) {
+  return list.map((n) => `<pre>${esc(n.head)}<span class="hx-from">${esc(n.path)}</span>: “<span class="hx-from">${esc(n.text)}</span>” — ${esc(n.note)}</pre>`).join('');
+}
+function renderAnnoCard() {
+  const c = $('#stAnno'), p = state.picked;
+  c.hidden = !p && !state.notes.length;
+  if (c.hidden) return;
+  c.innerHTML = `<div class="cb-card__header"><span class="cb-label" style="flex: 1">Annotate · phase 2</span>${state.notes.length ? `<span class="cb-chip cb-chip--meta">${state.notes.length} note${state.notes.length > 1 ? 's' : ''} ready</span>` : ''}<button type="button" class="cb-icon-button" aria-label="Discard notes" data-a="discard" style="width: 28px; height: 28px; padding: 4px">${icon('close', 'sm')}</button></div>
+  <div class="cb-card__body">${p ? `<div class="cb-group hx-quote"><span class="cb-label">From the page</span><pre class="hx-from">${esc(p.path)}</pre><span class="cb-text-sm">“${esc(p.text || '(no text)')}”</span></div>
+  <label class="cb-field"><span class="cb-field__label">Your note</span><textarea class="cb-field__input" id="annoNote" rows="2" placeholder="What should change here?"></textarea></label>` : ''}
+  <div class="hx-row-actions">${p ? `<button type="button" class="cb-button cb-button--neutral" data-a="more">Add and pick another</button>` : `<button type="button" class="cb-button cb-button--neutral" data-a="pick">Pick another element</button>`}<span class="cb-composer__spacer" style="flex: 1"></span><button type="button" class="cb-button cb-button--contained" data-a="send">Send to agent…</button></div></div>`;
+  c.querySelectorAll('[data-a]').forEach((b) => b.addEventListener('click', () => annoAct(b.dataset.a, $('#annoNote'))));
+  const ta = $('#annoNote'); if (ta) ta.focus();
+}
+function annoAct(a, ta) {
+  const p = state.picked;
+  if ((a === 'more' || a === 'send') && p) { state.notes.push({ ...p, note: (ta && ta.value.trim()) || '(no note)' }); state.picked = null; }
+  if (a === 'discard') { state.notes = []; state.picked = null; }
+  if (a === 'more' || a === 'pick') { renderAnnoCard(); setAnnotating(true); return; }
+  if (a === 'send' && state.notes.length) { confirmSend({ kind: 'notes', notes: composeNotes() }); }
+  renderAnnoCard();
+}
+
+/* Confirmed send (I2): guest cowboy.send() and annotation batches. */
+function confirmSend(req) {
+  const isApp = req.kind === 'app';
+  const ios = state.platform === 'ios';
+  if (ios && state.placement === 'surface' && isApp) return nativeConfirm(req.text);
+  const title = isApp ? 'Send what the app wrote?' : `Send ${req.notes.length} note${req.notes.length > 1 ? 's' : ''} to the agent?`;
+  const body = isApp
+    ? `<div class="cb-group hx-quote"><span class="cb-label">Written by the app</span><pre class="hx-from">${esc(req.text)}</pre></div><span class="cb-caption cb-muted">From HTML #w7 v${state.version}. Highlighted text came from the page.</span>`
+    : `<div class="cb-group hx-quote"><span class="cb-label">Your notes</span>${notesPreviewHTML(req.notes)}</div><span class="cb-caption cb-muted">Highlighted parts came from the page; the rest is yours.</span>`;
+  const onSend = () => {
+    const text = isApp ? req.text : req.notes.map((n) => `${n.head}${n.path}: “${n.text}” — ${n.note}`).join('\n');
+    log('·', 'send confirmed by the person');
+    if (!isApp) { state.notes = []; state.picked = null; renderAnnoCard(); }
+    postUser(text, isApp ? 'app' : 'notes');
+  };
+  if (state.surface === 'desktop') {
+    const lay = openLayer('confirm', `<div class="cb-scrim"><div class="cb-dialog" role="alertdialog" aria-modal="true" aria-labelledby="cfT" style="width: 520px" data-ux-new="send-confirm"><div class="cb-dialog__header"><h2 class="cb-dialog__title" id="cfT">${title}</h2></div><div class="cb-dialog__body" style="display: grid; gap: var(--cb-space-sm)">${body}</div><div class="cb-dialog__actions"><button type="button" class="cb-button cb-button--neutral" data-c="cancel">Cancel</button><button type="button" class="cb-button cb-button--contained" data-c="send">Send <span class="cb-keycap" aria-hidden="true">Ctrl+↵</span></button></div><div class="cb-dialog__grammar"><span>Esc cancel</span><span>Ctrl+↵ send</span><span>Tab next</span></div></div></div>`);
+    lay.querySelector('[data-c=cancel]').addEventListener('click', () => closeLayer('confirm'));
+    lay.querySelector('[data-c=send]').addEventListener('click', () => { closeLayer('confirm'); onSend(); });
+    lay.dataset.onSend = '1'; lay._send = () => { closeLayer('confirm'); onSend(); };
+    lay.querySelector('[data-c=cancel]').focus();
+  } else {
+    openSheet(`<div class="cb-sheet cb-sheet--inset" role="alertdialog" aria-modal="true" aria-labelledby="mcfT" data-ux-new="send-confirm"><div class="cb-sheet__grabber"></div><h2 class="cb-sheet__title" id="mcfT">${title}</h2><div class="cb-sheet__body" style="display: grid; gap: var(--cb-space-sm)">${body}</div><div class="cb-sheet__actions"><button type="button" class="cb-button cb-button--contained" data-c="send">Send</button><button type="button" class="cb-button cb-button--neutral" data-c="cancel">Cancel</button></div></div>`, (sh) => {
+      sh.querySelector('[data-c=cancel]').addEventListener('click', closeSheet);
+      sh.querySelector('[data-c=send]').addEventListener('click', () => { closeSheet(); onSend(); mToast('Sent to the agent'); });
+    });
+  }
+}
+
+/* Keys legend */
+function showKeys() {
+  const row = (caps, text) => `<span class="hx-keys__caps">${caps.map((c) => `<span class="cb-keycap">${c}</span>`).join('')}</span><span>${text}</span>`;
+  const lay = openLayer('keys', `<div class="cb-scrim"><div class="cb-dialog" role="dialog" aria-modal="true" aria-labelledby="kT" style="width: 520px" data-ux-new="stage-keys"><div class="cb-dialog__header"><h2 class="cb-dialog__title" id="kT">HTML stage keys</h2><button type="button" class="cb-icon-button" aria-label="Close keys" data-c="x">${icon('close', 'sm')}</button></div><div class="cb-dialog__body"><div class="hx-keys">
+    <span class="cb-label">Widget row (transcript)</span>
+    ${row(['j', 'k'], 'Move between transcript items')}${row(['↵', 'l'], 'Open the stage in the side panel')}${row(['f'], 'Open immersive')}${row(['r'], 'Run inline / stop')}
+    <span class="cb-label">Stage</span>
+    ${row(['[', ']'], 'Previous / next version')}${row(['1', '2', '3', '0'], 'Phone 390, Tablet 820, Desktop 1440, Fit')}${row(['t'], 'Frame theme (this frame only)')}${row(['r'], 'Reload the document')}${row(['s'], 'View source (Compare from the version menu)')}${row(['y'], 'Copy source')}${row(['a'], 'Annotate (phase 2)')}${row(['f'], 'Side panel ⇄ immersive')}${row(['i', '↵'], 'Focus the frame')}${row(['Esc'], 'Unwind: source, menu, immersive, close')}${row(['?'], 'This list')}
+    <span class="cb-label">Frame</span>
+    ${row(['Esc', 'Esc'], 'Leave the frame for the toolbar (best effort)')}
+  </div></div><div class="cb-dialog__grammar"><span>Esc close</span></div></div></div>`);
+  lay.querySelector('[data-c=x]').addEventListener('click', () => closeLayer('keys'));
+  lay.querySelector('[data-c=x]').focus();
+}
+
+/* Overlay layers (Desktop) */
+const layers = [];
+function openLayer(id, html) {
+  closeLayer(id);
+  const el = document.createElement('div');
+  el.className = 'hx-layer'; el.dataset.layer = id; el.innerHTML = html;
+  el._returnFocus = document.activeElement;
+  document.body.appendChild(el); layers.push(el);
+  if (id !== 'immersive') el.querySelector('.cb-scrim').addEventListener('pointerdown', (e) => { if (e.target === e.currentTarget) closeLayer(id); });
+  return el;
+}
+function closeLayer(id) {
+  const i = layers.findIndex((l) => l.dataset.layer === id); if (i < 0) return;
+  const [el] = layers.splice(i, 1);
+  if (id === 'immersive' && el.contains(stage)) moveNode($('#stageHome'), stage);
+  el.remove();
+  if (id !== 'immersive' && el._returnFocus && el._returnFocus.focus) el._returnFocus.focus({ preventScroll: true });
+}
+const topLayer = () => layers[layers.length - 1];
+
+/* Stage toolbar wiring */
+$$('#stPresets .cb-tab').forEach((b) => b.addEventListener('click', () => setPreset(b.dataset.preset)));
+$('#stTheme').addEventListener('click', toggleFrameTheme);
+$('#stReload').addEventListener('click', reloadDoc);
+$('#stSourceBtn').addEventListener('click', () => setSource(state.source ? null : 'source'));
+$('#stSourceClose').addEventListener('click', () => { setSource(null); focusStage(); });
+$('#stCopy').addEventListener('click', copySource);
+$('#stDownload').addEventListener('click', downloadSource);
+$('#stAnnotate').addEventListener('click', () => setAnnotating(!state.annotating));
+$('#stImmersive').addEventListener('click', () => (state.placement === 'immersive' ? leaveImmersive() : openStage('immersive')));
+$('#stClose').addEventListener('click', closeAll);
+stage.addEventListener('pointerdown', (e) => { if (!e.target.closest('button, textarea, input, pre')) setTimeout(focusStage, 0); });
+
+/* Statusbar */
+let flashTimer = 0;
+function flash(text) { const el = $('#sbMsg'); el.textContent = text; clearTimeout(flashTimer); flashTimer = setTimeout(() => { el.textContent = ''; }, 2400); }
+let region = 'TRANSCRIPT';
+function setRegion(r) { region = r; $('#sbRegion').textContent = r; setHints(); }
+function setHints() {
+  const k = (keys, label) => `${keys.map((x) => `<span class="cb-keycap cb-keycap--live">${x}</span>`).join('')}<span>${label}</span>`;
+  let h = '';
+  if (region === 'STAGE') h = [k(['[', ']'], 'version'), k(['1', '2', '3', '0'], 'viewport'), k(['t'], 'theme'), k(['r'], 'reload'), k(['s'], 'source'), scripted() ? k(['a'], 'annotate') : '', k(['f'], state.placement === 'immersive' ? 'panel' : 'immersive'), k(['i'], 'frame'), k(['Esc'], state.placement === 'immersive' ? 'back' : 'close'), k(['?'], 'keys')].join(' ');
+  else if (region === 'FRAME') h = `<span>Keys go to the page</span> ${k(['Esc', 'Esc'], 'toolbar')}`;
+  else if (region === 'PROMPT') h = [k(['Ctrl+↵'], 'send'), k(['Esc'], 'leave')].join(' ');
+  else h = [k(['j', 'k'], 'move'), k(['↵'], 'open'), k(['f'], 'immersive'), k(['r'], state.placement === 'row' ? 'stop' : 'run'), k(['?'], 'keys')].join(' ');
+  $('#sbHints').innerHTML = h;
+}
+document.addEventListener('focusin', (e) => {
+  const t = e.target;
+  if (state.surface !== 'desktop') return;
+  if (t === F.el) setRegion('FRAME');
+  else if (t.closest('#stage')) setRegion('STAGE');
+  else if (t.closest('[data-region="PROMPT"]')) setRegion('PROMPT');
+  else if (t.closest('#dScroll')) setRegion('TRANSCRIPT');
+});
+
+/* Desktop keyboard (FOCUS.md: the stage region owns its keys). */
+let lastEsc = 0;
+function frameEscape() {
+  const now = Date.now();
+  if (state.annotating) { setAnnotating(false); return; }
+  if (now - lastEsc < 400 && state.surface === 'desktop' && state.placement !== 'row') { F.el && F.el.blur(); $('#stVer').focus(); setRegion('STAGE'); flash('Left the frame'); }
+  lastEsc = now;
+}
+function stageKey(e) {
+  const k = e.key;
+  if (k === 'Escape') {
+    if (!$('#stVerMenu').hidden || !$('#stMoreMenu').hidden) { closeMenus(); focusStage(); }
+    else if (state.annotating) setAnnotating(false);
+    else if (state.picked || state.notes.length) { state.picked = null; state.notes = []; renderAnnoCard(); }
+    else if (state.source) { setSource(null); focusStage(); }
+    else if (state.placement === 'immersive') leaveImmersive();
+    else closeAll();
+    return true;
+  }
+  const menuOpen = !$('#stVerMenu').hidden || !$('#stMoreMenu').hidden;
+  if (menuOpen) {
+    const m = !$('#stVerMenu').hidden ? $('#stVerMenu') : $('#stMoreMenu');
+    const items = $$('button', m), i = items.indexOf(document.activeElement);
+    if (k === 'j' || k === 'ArrowDown') { items[Math.min(items.length - 1, i + 1)].focus(); return true; }
+    if (k === 'k' || k === 'ArrowUp') { items[Math.max(0, i - 1)].focus(); return true; }
+    return false;
+  }
+  if (k === '[') { setVersion(state.version - 1); return true; }
+  if (k === ']') { setVersion(state.version + 1); return true; }
+  if (PRESET_KEYS[k]) { setPreset(PRESET_KEYS[k]); return true; }
+  if (k === 't') { toggleFrameTheme(); return true; }
+  if (k === 'r') { reloadDoc(); return true; }
+  if (k === 's') { setSource(state.source ? null : 'source'); return true; }
+  if (k === 'y') { copySource(); return true; }
+  if (k === 'a') { if (scripted()) setAnnotating(!state.annotating); return true; }
+  if (k === 'f') { if (state.placement === 'immersive') leaveImmersive(); else openStage('immersive'); return true; }
+  if (k === '?') { showKeys(); return true; }
+  if ((k === 'i' || (k === 'Enter' && document.activeElement === stage)) && F.el) { F.el.focus(); F.hadFocus = true; setRegion('FRAME'); return true; }
+  return false;
+}
+function transcriptKey(e) {
+  const k = e.key, items = $$('#dTranscript [data-item]'), cur = document.activeElement.closest && document.activeElement.closest('[data-item]');
+  const i = items.indexOf(cur);
+  if (k === 'j' || k === 'k') { const n = k === 'j' ? Math.min(items.length - 1, i + 1) : Math.max(0, i < 0 ? items.length - 1 : i - 1); items[n].focus(); items[n].scrollIntoView({ block: 'nearest' }); return true; }
+  if (k === 'G') { items[items.length - 1].focus(); return true; }
+  if (k === '?') { showKeys(); return true; }
+  const onRow = cur && cur.querySelector('[data-widget-row]');
+  if (!onRow) return false;
+  if ((k === 'Enter' && document.activeElement === cur) || k === 'l') { if (state.placement === 'panel' || state.placement === 'immersive') focusStage(); else openStage(scripted() ? 'panel' : 'panel'); return true; }
+  if (k === 'f') { openStage('immersive'); return true; }
+  if (k === 'r') { if (state.placement === 'row') closeAll(); else if (scripted()) runInline(); return true; }
+  return false;
+}
+document.addEventListener('keydown', (e) => {
+  if (state.surface !== 'desktop') { if (e.key === 'Escape') mobileEscape(); return; }
+  const t = e.target;
+  const typing = t.closest && t.closest('[contenteditable="true"], input, textarea, select');
+  const lay = topLayer();
+  if (lay && lay.dataset.layer !== 'immersive') {
+    if (e.key === 'Escape') { closeLayer(lay.dataset.layer); e.preventDefault(); }
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && lay._send) { lay._send(); e.preventDefault(); }
+    return;
+  }
+  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && t.closest && t.closest('#dComposer')) { e.preventDefault(); sendDesktop(); return; }
+  if (typing) { if (e.key === 'Escape') { t.blur(); if (t.closest('#stage')) focusStage(); else { setRegion('TRANSCRIPT'); } e.preventDefault(); } return; }
+  if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+  const inStage = (state.placement === 'panel' || state.placement === 'immersive') && (stage.contains(t) || state.placement === 'immersive');
+  const handled = inStage ? stageKey(e) : transcriptKey(e);
+  if (handled) e.preventDefault();
+});
+
+/* Conversation | Review tab: hiding the stage stops its document (section 10). */
+function setConvTab(tab) {
+  state.convTab = tab;
+  $('#tabConv').setAttribute('aria-selected', String(tab === 'conversation'));
+  $('#tabReview').setAttribute('aria-selected', String(tab === 'review'));
+  $('#dScroll').hidden = tab !== 'conversation'; $('#dReview').hidden = tab === 'conversation';
+  if (tab === 'review' && state.placement !== 'none' && state.placement !== 'immersive') { log('·', 'out of view (Review shown): document stopped'); closeAll(); flash('Stage hidden: the document stopped'); }
+}
+$('#tabConv').addEventListener('click', () => setConvTab('conversation'));
+$('#tabReview').addEventListener('click', () => setConvTab('review'));
+$$('#dSessions .cb-session-row').forEach((b) => b.addEventListener('click', () => {
+  if (b.dataset.session !== 'b') flash('Prototype: only "Task bar redesign" is simulated');
+}));
+
+/* Composer (Desktop) */
+const dEditor = $('#dEditor');
+dEditor.addEventListener('input', () => { $('#dSend').disabled = !dEditor.textContent.trim(); });
+$('#dSend').addEventListener('click', sendDesktop);
+function sendDesktop() { const t = dEditor.textContent.trim(); if (!t) return; dEditor.textContent = ''; $('#dSend').disabled = true; postUser(t, 'prompt'); }
+function postUser(text, kind) {
+  const html = esc(text).replace(/\n/g, '<br>');
+  for (const s of ['desktop', 'mobile']) extra[s].push({ k: 'user', html }, { k: 'thought', html: 'Reading the feedback…', spin: true, tmp: true });
+  rerenderTranscripts(); setBusy(true);
+  setTimeout(() => {
+    for (const s of ['desktop', 'mobile']) { extra[s] = extra[s].filter((x) => !x.tmp); extra[s].push({ k: 'assistant', html: `<p>${kind === 'notes' ? 'Got the notes. I will fold them into v4 and re-publish #w7.' : kind === 'app' ? 'Looking at the failed upload now; the 30s timeout is too short for large previews.' : 'Noted. I will fold that into v4.'}</p>` }); }
+    rerenderTranscripts(); setBusy(false);
+  }, 1600);
+}
+function setBusy(on) { $('#dSessionSpin').hidden = !on; $('#dSessionIdle').hidden = on; $('#mSessionSpin').hidden = !on; }
+function rerenderTranscripts() {
+  // Re-render without disturbing a live inline frame: only append items.
+  for (const s of ['desktop', 'mobile']) {
+    const host = s === 'desktop' ? $('#dTranscript') : $('#mTranscript');
+    const nodes = $$(':scope > [data-item]', host).slice(ITEMS.length);
+    nodes.forEach((n) => n.remove());
+    host.insertAdjacentHTML('beforeend', extra[s].map((it) => `<div class="cb-transcript__item" tabindex="-1" data-item>${itemHTML(it)}</div>`).join(''));
+    const sc = s === 'desktop' ? $('#dScroll') : $('#mScroll'); sc.scrollTop = sc.scrollHeight;
+  }
+}
+
+/* =====================================================================
+ * Mobile: pushed page, history, edge swipe, sheets, follow-up
+ * ===================================================================== */
+let pageId = 0, sourceId = 0;
+function openPage() {
+  if (state.surface !== 'mobile') return;
+  if (state.platform === 'ios') return openSurface();
+  state.placement = 'page'; state.followOpen = false;
+  pageId = Date.now();
+  history.pushState({ cowboyHtml: { openId: pageId, sessionId: 'task-bar-redesign', widgetId: 'w7', version: state.version } }, '');
+  const pg = $('#mPage'); pg.setAttribute('aria-hidden', 'false');
+  renderPageBar(); renderFollow();
+  if (!scripted()) notice('static'); else hideNotice();
+  requestAnimationFrame(() => { pg.dataset.open = ''; });
+  placeFrame($('#mSlot'));
+  renderRows();
+}
+function closePage(fromPop) {
+  if (state.placement !== 'page') return;
+  if (!fromPop) { history.back(); return; }
+  if (!$('#mSource').hasAttribute('data-open')) { /* source already closed */ } else closeSource(true);
+  const pg = $('#mPage'); delete pg.dataset.open; pg.setAttribute('aria-hidden', 'true');
+  closeSheet(); setAnnotating(false); state.picked = null; state.notes = [];
+  state.placement = 'none';
+  setTimeout(() => { if (state.placement !== 'page') { stopFrame(); hideNotice(); } }, 320);
+  renderRows();
+}
+function openSource() {
+  closeSheet();
+  sourceId = Date.now();
+  history.pushState({ cowboyHtmlSource: { openId: sourceId, parent: pageId } }, '');
+  const v = VERSIONS[state.version - 1];
+  $('#mSourceSub').textContent = `v${state.version} · ${kb(v.html)}`;
+  $('#mSourceCode').innerHTML = sourceLines(v.html);
+  const pg = $('#mSource'); pg.setAttribute('aria-hidden', 'false');
+  pg.style.zIndex = state.placement === 'surface' ? '9' : '';
+  requestAnimationFrame(() => { pg.dataset.open = ''; });
+}
+function closeSource(fromPop) {
+  const pg = $('#mSource'); if (!pg.hasAttribute('data-open')) return;
+  if (!fromPop) { history.back(); return; }
+  delete pg.dataset.open; pg.setAttribute('aria-hidden', 'true');
+}
+window.addEventListener('popstate', (e) => {
+  const s = e.state || {};
+  if ($('#mSource').hasAttribute('data-open') && !(s.cowboyHtmlSource && s.cowboyHtmlSource.openId === sourceId)) closeSource(true);
+  if (state.placement === 'page' && !(s.cowboyHtml && s.cowboyHtml.openId === pageId) && !(s.cowboyHtmlSource && s.cowboyHtmlSource.parent === pageId)) closePage(true);
+  if (state.placement === 'surface' && !(s.cowboyHtml && s.cowboyHtml.openId === pageId) && !(s.cowboyHtmlSource && s.cowboyHtmlSource.parent === pageId)) closeSurface(true, 'web');
+});
+$('#mBack').addEventListener('click', () => closePage(false));
+$('#mSourceBack').addEventListener('click', () => closeSource(false));
+$('#mCopy').addEventListener('click', copySource);
+$('#mDownload').addEventListener('click', downloadSource);
+$('#mPickCancel').addEventListener('click', () => setAnnotating(false));
+
+function renderPageBar() {
+  // Safari/PWA only: the iOS app has no top bar (the native surface).
+  $('#mSub').innerHTML = `<span>v${state.version} · ${VERSIONS[state.version - 1].age}</span><span class="cb-chip cb-chip--meta">cowboy.app 0.2.0</span>`;
+}
+
+/* Sheets (Mobile overlays: never full screen) */
+let sheetOnClose = null;
+function openSheet(html, wire) {
+  const host = $('#mSheetHost');
+  host.innerHTML = html; host.hidden = false;
+  host.onpointerdown = (e) => { if (e.target === host) closeSheet(); };
+  wire(host.firstElementChild);
+}
+function closeSheet() { const host = $('#mSheetHost'); host.hidden = true; host.innerHTML = ''; if (sheetOnClose) { const f = sheetOnClose; sheetOnClose = null; f(); } }
+function renderSheetIfOpen() {
+  const host = $('#mSheetHost'); if (host.hidden) return;
+  if (host.dataset.kind === 'overflow') openOverflow();
+  if (host.dataset.kind === 'controls') openControls(host.querySelector('.cb-sheet--native').dataset.detent);
+}
+function mobileEscape() { if (!$('#nMenu').hidden) closeNativeMenu(); else if (!$('#mSheetHost').hidden) closeSheet(); else if ($('#mSource').hasAttribute('data-open')) closeSource(false); else if (state.placement === 'page') closePage(false); else if (state.placement === 'surface') closeSurface(false, 'person'); }
+
+function openOverflow() {
+  const st = !scripted();
+  const ft = frameTheme();
+  const row = (act, ic, text, sub, extraAttr) => `<button type="button" class="cb-list-row" data-m="${act}" ${extraAttr || ''}>${icon(ic, 'sm')}<span class="cb-list-row__text">${text}${sub ? `<span class="cb-list-row__secondary">${sub}</span>` : ''}</span></button>`;
+  openSheet(`<div class="cb-sheet" role="dialog" aria-modal="true" aria-labelledby="ovT" data-ux-new="page-overflow-sheet"><div class="cb-sheet__grabber"></div><h2 class="cb-sheet__title" id="ovT">Background task bar redesign <span class="cb-chip cb-chip--meta">cowboy.app 0.2.0</span></h2><div class="cb-sheet__body" style="padding: 0 0 4px">
+    <div class="hx-sheet-row"><span class="cb-label">Version</span><span class="cb-tabs" role="tablist" aria-label="Version">${VERSIONS.map((v) => `<button type="button" class="cb-tab" role="tab" aria-selected="${v.n === state.version}" data-m="v${v.n}">v${v.n}</button>`).join('')}</span></div>
+    <div class="hx-sheet-row"><span class="cb-label">Frame theme</span><span class="cb-tabs" role="tablist" aria-label="Frame theme"><button type="button" class="cb-tab" role="tab" aria-selected="${ft === 'light'}" data-m="light">${icon('light-mode', 'sm')}Light</button><button type="button" class="cb-tab" role="tab" aria-selected="${ft === 'dark'}" data-m="dark">${icon('dark-mode', 'sm')}Dark</button></span></div>
+    <hr class="cb-divider">
+    <div class="cb-list" role="list" style="padding: 0">
+      ${row('reload', 'refresh', 'Reload', st ? `Static render: ${(F.removed || {}).scripts || 0} scripts, ${(F.removed || {}).handlers || 0} handlers removed` : 'Restarts the document')}
+      ${row('source', 'code', 'View source', `v${state.version} · ${kb(VERSIONS[state.version - 1].html)}`)}
+      ${row('copy', 'content-copy', 'Copy source')}
+      ${row('desktop', 'desktop', 'Open on Desktop', 'Copies the link; listed for review on Desktop')}
+    </div></div></div>`, (sh) => {
+    sh.querySelectorAll('[data-m]').forEach((b) => b.addEventListener('click', () => {
+      const m = b.dataset.m;
+      if (b.getAttribute('aria-disabled') === 'true') return;
+      if (m[0] === 'v') { setVersion(+m.slice(1)); openOverflow(); return; }
+      if (m === 'light' || m === 'dark') { if (frameTheme() !== m) toggleFrameTheme(); openOverflow(); return; }
+      closeSheet();
+      if (m === 'reload') reloadDoc();
+      if (m === 'source') openSource();
+      if (m === 'copy') { copySource(); mToast('Copied source v' + state.version); }
+      if (m === 'annotate') setAnnotating(true);
+      if (m === 'desktop') copyLink('mobile');
+    }));
+  });
+  $('#mSheetHost').dataset.kind = 'overflow';
+}
+$('#mMore').addEventListener('click', openOverflow);
+
+function openNoteSheet() {
+  const p = state.picked;
+  openSheet(`<div class="cb-sheet hx-note" role="dialog" aria-modal="true" aria-labelledby="nT" data-ux-new="annotate"><div class="cb-sheet__grabber"></div><h2 class="cb-sheet__title" id="nT">Annotate · phase 2</h2><div class="cb-sheet__body">
+    <div class="cb-group hx-quote"><span class="cb-label">From the page</span><pre class="hx-from">${esc(p.path)}</pre><span class="cb-text-sm">“${esc(p.text || '(no text)')}”</span></div>
+    <label class="cb-field"><span class="cb-field__label">Your note${state.notes.length ? ` · ${state.notes.length} more ready` : ''}</span><textarea class="cb-field__input" id="mNote" rows="2" placeholder="What should change here?"></textarea></label>
+  </div><div class="cb-sheet__actions"><button type="button" class="cb-button cb-button--contained" data-n="send">Send to agent…</button><button type="button" class="cb-button cb-button--neutral" data-n="more">Add and pick another</button><button type="button" class="cb-button cb-button--neutral" data-n="cancel">Discard</button></div></div>`, (sh) => {
+    sh.querySelectorAll('[data-n]').forEach((b) => b.addEventListener('click', () => {
+      const n = b.dataset.n, note = ($('#mNote').value || '').trim() || '(no note)';
+      if (n === 'cancel') { state.picked = null; state.notes = []; closeSheet(); return; }
+      state.notes.push({ ...p, note }); state.picked = null;
+      if (n === 'more') { closeSheet(); setAnnotating(true); return; }
+      closeSheet(); confirmSend({ kind: 'notes', notes: composeNotes() });
+    }));
+  });
+  $('#mSheetHost').dataset.kind = 'note';
+}
+
+/* =====================================================================
+ * iOS app: the native surface (docs/widget-html.md sections 3.2, 8.4).
+ * Emulates CowboyHtmlSurfaceController: no top bar, a full-bleed document,
+ * the floating handle (pass-through, velocity-projected edge docking, idle
+ * shrink), the native controls sheet, the long-press menu, the left-edge
+ * close, the native send confirmation and the no-keep-alive lifecycle.
+ * ===================================================================== */
+/* Device safe area: the review host publishes it (--ux-safe-area-inset-*);
+ * on a real phone it is env(); the kit maps both onto --cb-k-safe-*. */
+function safeInset(side) { return parseFloat(getComputedStyle($('#screen')).getPropertyValue('--cb-k-safe-' + side)) || 0; }
+const SAFE = { get top() { return safeInset('top'); }, get bottom() { return safeInset('bottom'); } };
+const ORB = { d: 42, inset: 8, idleInset: 4, idleScale: 0.81 };
+const handle = Object.assign({ trailing: true, yf: 0.54 }, (() => { try { return JSON.parse(localStorage.getItem('hx-handle') || '{}'); } catch (e) { return {}; } })());
+let idleTimer = 0, noteTimer = 0;
+const sends = { at: [], pending: false };
+
+function openSurface() {
+  state.placement = 'surface'; state.followOpen = false;
+  pageId = Date.now(); sends.at = []; sends.pending = false;
+  history.pushState({ cowboyHtml: { openId: pageId, sessionId: 'task-bar-redesign', widgetId: 'w7', version: state.version } }, '');
+  const sv = $('#mNative'), sc = $('#screen');
+  // iOS 18+: zoom from the poster's sourceRect (sent in open{sourceRect}).
+  const poster = $('#mTranscript .cb-widget__poster');
+  if (poster) {
+    const k = sc.offsetWidth / sc.getBoundingClientRect().width || 1;
+    const r = poster.getBoundingClientRect(), b = sc.getBoundingClientRect();
+    sv.style.setProperty('--cb-k-surface-origin', `${Math.round((r.left + r.width / 2 - b.left) * k)}px ${Math.round((r.top + r.height / 2 - b.top) * k)}px`);
+  }
+  sv.setAttribute('aria-hidden', 'false'); $('#mAgent').inert = true;
+  $('#nState').hidden = true; closeNativeMenu();
+  applySurfaceTheme();
+  requestAnimationFrame(() => { sv.dataset.open = ''; });
+  placeFrame($('#nSlot'));
+  log('→', `open{v:1, openId, sha256, ${kb(VERSIONS[state.version - 1].html)}, sourceRect} over cowboyHtmlSurface`);
+  log('·', 'native: CowboyHtmlWebView, .nonPersistent(), Lockdown read back = on, rule list compiled, cowboy-html://doc/<openId>');
+  placeOrb(false); wakeOrb();
+  renderRows();
+}
+function closeSurface(fromPop, reason) {
+  if (state.placement !== 'surface') return;
+  if (!fromPop) { surfaceCloseReason = reason || 'person'; history.back(); return; }
+  if ($('#mSource').hasAttribute('data-open')) closeSource(true);
+  const sv = $('#mNative'); delete sv.dataset.open; sv.setAttribute('aria-hidden', 'true'); sv.style.transform = ''; $('#mAgent').inert = false;
+  closeSheet(); closeNativeMenu();
+  state.placement = 'none';
+  log('←', `closed{reason:"${surfaceCloseReason || reason || 'web'}"}`); surfaceCloseReason = '';
+  applySurfaceTheme();
+  setTimeout(() => { if (state.placement !== 'surface') stopFrame(); }, 320);
+  renderRows();
+}
+let surfaceCloseReason = '';
+function resetSurfaceChrome() {
+  const sv = $('#mNative'); delete sv.dataset.open; sv.setAttribute('aria-hidden', 'true'); sv.style.transform = ''; $('#mAgent').inert = false;
+  $('#nState').hidden = true; $('#nNote').hidden = true; closeNativeMenu();
+  clearTimeout(idleTimer);
+  document.documentElement.dataset.theme = state.theme;
+}
+/* Host-driven theme: overrideUserInterfaceStyle on the presented controller
+ * (status bar, handle, sheets) follows the frame theme, never the page. */
+function applySurfaceTheme() {
+  document.documentElement.dataset.theme = state.placement === 'surface' ? frameTheme() : state.theme;
+}
+
+/* ---------- Floating handle ---------- */
+function orbBounds() {
+  const sv = $('#mNative'), W = sv.clientWidth, H = sv.clientHeight;
+  const minY = Math.max(SAFE.top + 58, 82), maxY = Math.max(minY + 1, Math.min(H - SAFE.bottom - 76, H - 96));
+  return { W, H, minY, maxY };
+}
+function dockX(trailing, sleeping) {
+  const { W } = orbBounds();
+  const r = sleeping ? (ORB.d * ORB.idleScale) / 2 : ORB.d / 2, inset = sleeping ? ORB.idleInset : ORB.inset;
+  return trailing ? W - inset - r : inset + r;
+}
+function placeOrb(animated, sleeping) {
+  const orb = $('#nOrb'), { H, minY, maxY } = orbBounds();
+  if (!H) return;
+  const y = Math.min(Math.max(H * handle.yf, minY), maxY);
+  if (animated) { orb.dataset.settling = ''; setTimeout(() => delete orb.dataset.settling, 320); }
+  orb.style.left = dockX(handle.trailing, sleeping) + 'px'; orb.style.top = y + 'px';
+}
+function wakeOrb() {
+  const orb = $('#nOrb'); clearTimeout(idleTimer);
+  if (orb.hasAttribute('data-idle')) { delete orb.dataset.idle; placeOrb(true, false); }
+  idleTimer = setTimeout(() => { if (state.placement === 'surface' && $('#mSheetHost').hidden && $('#nMenu').hidden) { orb.dataset.idle = ''; placeOrb(true, true); } }, 1800);
+}
+(function () {
+  const orb = $('#nOrb');
+  let start = null, moved = false, longFired = false, pressTimer = 0, samples = [];
+  orb.addEventListener('pointerdown', (e) => {
+    e.preventDefault(); try { orb.setPointerCapture(e.pointerId); } catch (err) { /* synthetic */ }
+    const k = $('#mNative').offsetWidth / $('#mNative').getBoundingClientRect().width || 1;
+    start = { x: e.clientX, y: e.clientY, left: parseFloat(orb.style.left), top: parseFloat(orb.style.top), k, t: performance.now() };
+    moved = false; longFired = false; samples = [{ x: e.clientX, y: e.clientY, t: performance.now() }];
+    clearTimeout(idleTimer); delete orb.dataset.idle;
+    pressTimer = setTimeout(() => { if (!moved) { longFired = true; openNativeMenu(); } }, 500);
+  });
+  orb.addEventListener('pointermove', (e) => {
+    if (!start) return;
+    const dx = (e.clientX - start.x) * start.k, dy = (e.clientY - start.y) * start.k;
+    if (!moved && Math.hypot(dx, dy) < 6) return;
+    if (!moved) { moved = true; clearTimeout(pressTimer); orb.dataset.dragging = ''; closeNativeMenu(); }
+    const { W, minY, maxY } = orbBounds(), r = ORB.d / 2;
+    orb.style.left = Math.min(Math.max(start.left + dx, ORB.inset + r), W - ORB.inset - r) + 'px';
+    orb.style.top = Math.min(Math.max(start.top + dy, minY), maxY) + 'px';
+    samples.push({ x: e.clientX, y: e.clientY, t: performance.now() }); if (samples.length > 5) samples.shift();
+  });
+  const end = (e) => {
+    if (!start) return;
+    clearTimeout(pressTimer);
+    const s0 = start; start = null;
+    if (moved) {
+      delete orb.dataset.dragging;
+      // Velocity projection as in Cardea: x + vx * 0.16, y + vy * 0.07 (pt/s).
+      const a = samples[0], b = samples[samples.length - 1], dt = Math.max((b.t - a.t) / 1000, 0.016);
+      const vx = ((b.x - a.x) * s0.k) / dt, vy = ((b.y - a.y) * s0.k) / dt;
+      const { W, H, minY, maxY } = orbBounds();
+      const px = parseFloat(orb.style.left) + vx * 0.16, py = Math.min(Math.max(parseFloat(orb.style.top) + vy * 0.07, minY), maxY);
+      handle.trailing = px >= W / 2; handle.yf = py / H;
+      try { localStorage.setItem('hx-handle', JSON.stringify(handle)); } catch (err) { /* storage may be off */ }
+      placeOrb(true, false); wakeOrb();
+      log('·', `handle docked ${handle.trailing ? 'trailing' : 'leading'} at ${Math.round(handle.yf * 100)}%`);
+    } else if (!longFired && e.type === 'pointerup') {
+      openControls('medium');
+    } else wakeOrb();
+  };
+  orb.addEventListener('pointerup', end);
+  orb.addEventListener('pointercancel', end);
+  orb.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openControls('medium'); } if (e.key === 'ContextMenu') openNativeMenu(); });
+})();
+
+/* ---------- Long-press menu (UIMenu) ---------- */
+function openNativeMenu() {
+  const m = $('#nMenu'), orb = $('#nOrb'), ft = frameTheme();
+  const it = (act, ic, text, extra) => `<button type="button" class="cb-list-row" role="menuitem${extra ? 'radio' : ''}" ${extra || ''} data-n="${act}">${icon(ic, 'sm')}<span class="cb-list-row__text">${text}</span></button>`;
+  m.innerHTML = it('close', 'close', 'Close') + it('reload', 'refresh', 'Reload') + `<hr class="cb-divider"><div class="cb-menu__section cb-label">Theme</div>` +
+    it('light', ft === 'light' ? 'check-circle' : 'light-mode', 'Light', `aria-checked="${ft === 'light'}"`) + it('dark', ft === 'dark' ? 'check-circle' : 'dark-mode', 'Dark', `aria-checked="${ft === 'dark'}"`);
+  m.hidden = false;
+  const { W, H } = orbBounds(), x = parseFloat(orb.style.left), y = parseFloat(orb.style.top);
+  const mw = 220, mh = m.offsetHeight;
+  m.style.left = (handle.trailing ? Math.max(12, x - 28 - mw) : Math.min(W - mw - 12, x + 28)) + 'px';
+  m.style.top = Math.min(Math.max(SAFE.top + 8, y - mh / 2), H - SAFE.bottom - mh - 8) + 'px';
+  m.querySelectorAll('[data-n]').forEach((b) => b.addEventListener('click', () => {
+    const n = b.dataset.n; closeNativeMenu();
+    if (n === 'close') closeSurface(false, 'person');
+    if (n === 'reload') surfaceReload();
+    if (n === 'light' || n === 'dark') { if (frameTheme() !== n) toggleFrameTheme(); }
+  }));
+  m.querySelector('button').focus({ preventScroll: true });
+  log('·', 'long-press: UIMenu');
+}
+function closeNativeMenu() { const m = $('#nMenu'); if (!m.hidden) { m.hidden = true; m.innerHTML = ''; wakeOrb(); } }
+document.addEventListener('pointerdown', (e) => { if (!$('#nMenu').hidden && !e.target.closest('#nMenu') && !e.target.closest('#nOrb')) closeNativeMenu(); });
+
+/* ---------- Controls sheet (UISheetPresentationController, grabber) ---------- */
+function openControls(detent) {
+  const ft = frameTheme();
+  const row = (act, ic, text, sub) => `<button type="button" class="cb-list-row" data-c="${act}">${icon(ic, 'sm')}<span class="cb-list-row__text">${text}${sub ? `<span class="cb-list-row__secondary">${sub}</span>` : ''}</span></button>`;
+  openSheet(`<div class="cb-sheet cb-sheet--native" data-detent="${detent || 'medium'}" role="dialog" aria-modal="true" aria-labelledby="ncT" data-ux-new="native-controls-sheet"><button type="button" class="cb-sheet__grabber" aria-label="Resize controls" data-c="detent"></button>
+    <div class="cb-sheet__header"><h2 class="cb-sheet__title" id="ncT">Background task bar redesign</h2></div>
+    <div class="cb-sheet__subtitle"><span>v${state.version} · ${VERSIONS[state.version - 1].age}</span><span class="cb-chip cb-chip--meta">cowboy.app 0.2.0</span><span class="cb-chip cb-chip--meta" data-ux-new="lockdown-chip">${icon('lock', 'xs')}Lockdown</span></div>
+    <div class="cb-sheet__body">
+      <div class="hx-sheet-row" style="padding: 0"><span class="cb-label">Version</span><span class="cb-tabs" role="tablist" aria-label="Version">${VERSIONS.map((v) => `<button type="button" class="cb-tab" role="tab" aria-selected="${v.n === state.version}" data-c="v${v.n}">v${v.n}</button>`).join('')}</span></div>
+      <div class="hx-sheet-row" style="padding: 0"><span class="cb-label">Theme</span><span class="cb-tabs" role="tablist" aria-label="Frame theme"><button type="button" class="cb-tab" role="tab" aria-selected="${ft === 'light'}" data-c="light">${icon('light-mode', 'sm')}Light</button><button type="button" class="cb-tab" role="tab" aria-selected="${ft === 'dark'}" data-c="dark">${icon('dark-mode', 'sm')}Dark</button></span></div>
+      <div class="cb-group cb-list" role="list" style="padding: 0">
+        ${row('reload', 'refresh', 'Reload')}
+        ${row('source', 'code', 'View source', `v${state.version} · ${kb(VERSIONS[state.version - 1].html)}`)}
+        ${row('copy', 'content-copy', 'Copy source')}
+        ${row('desktop', 'desktop', 'Open on Desktop')}
+      </div>
+      <div class="cb-composer__card" data-ux-new="native-followup"><div class="cb-composer__editor-row"><div class="cb-composer__editor" contenteditable="true" role="textbox" aria-label="Follow up" data-placeholder="Ask about this prototype…" id="nFollowEd" style="flex: 1; padding: 10px 4px 10px 14px"></div><button type="button" class="cb-icon-button cb-icon-button--accent" aria-label="Send follow-up" id="nFollowSend" disabled>${icon('send')}</button></div></div>
+      <div class="cb-group cb-list" role="list" style="padding: 0">${row('close', 'close', 'Close')}</div>
+    </div></div>`, (sh) => {
+    sh.querySelectorAll('[data-c]').forEach((b) => b.addEventListener('click', () => {
+      const c = b.dataset.c;
+      if (c === 'detent') { sh.dataset.detent = sh.dataset.detent === 'large' ? 'medium' : 'large'; return; }
+      if (c[0] === 'v' && c !== 'v') { setVersion(+c.slice(1)); openControls(sh.dataset.detent); return; }
+      if (c === 'light' || c === 'dark') { if (frameTheme() !== c) toggleFrameTheme(); return; }
+      closeSheet();
+      if (c === 'reload') surfaceReload();
+      if (c === 'source') openSource();
+      if (c === 'copy') { copySource(); surfaceNote('Copied source v' + state.version); }
+      if (c === 'desktop') copyLink('mobile');
+      if (c === 'close') closeSurface(false, 'person');
+    }));
+    // Grabber drag: up for the large detent, down for medium, further down closes.
+    const g = sh.querySelector('.cb-sheet__grabber');
+    g.addEventListener('pointerdown', (e) => {
+      const y0 = e.clientY; try { g.setPointerCapture(e.pointerId); } catch (err) { /* synthetic */ }
+      const up = (ev) => { g.removeEventListener('pointerup', up); const dy = ev.clientY - y0; if (dy < -24) sh.dataset.detent = 'large'; else if (dy > 120 || (dy > 24 && sh.dataset.detent === 'medium')) closeSheet(); else if (dy > 24) sh.dataset.detent = 'medium'; };
+      g.addEventListener('pointerup', up);
+    });
+    const ed = sh.querySelector('#nFollowEd'), send = sh.querySelector('#nFollowSend');
+    ed.addEventListener('input', () => { send.disabled = !ed.textContent.trim(); });
+    send.addEventListener('click', () => {
+      const t = ed.textContent.trim(); if (!t) return;
+      closeSheet(); log('←', 'prompt{text} (the person\'s own follow-up)'); postUser(t, 'prompt'); surfaceNote('Sent · the agent is reading it');
+    });
+  });
+  $('#mSheetHost').dataset.kind = 'controls';
+  sheetOnClose = () => wakeOrb();
+  log('·', 'tap: controls sheet (medium detent, grabber)');
+}
+
+/* ---------- Guest send: native confirmation, rate-limited ---------- */
+function nativeConfirm(text) {
+  const now = Date.now();
+  sends.at = sends.at.filter((t) => now - t < 30000);
+  if (sends.pending || sends.at.length >= 3) { log('!', 'guest send dropped (one pending, at most 3 per 30 s)'); surfaceNote('The app tried to send again; dropped'); return; }
+  sends.pending = true; sends.at.push(now);
+  openSheet(`<div class="cb-sheet cb-sheet--inset cb-sheet--native" role="alertdialog" aria-modal="true" aria-labelledby="nsT" data-ux-new="send-confirm"><span class="cb-sheet__grabber" aria-hidden="true"></span><h2 class="cb-sheet__title" id="nsT">Send what the app wrote?</h2><div class="cb-sheet__body" style="gap: var(--cb-space-sm)">
+    <span class="cb-label">Written by the app</span><pre class="cb-sheet__quote">${esc(text)}</pre>
+    <span class="cb-caption cb-muted">From HTML #w7 v${state.version}. Only this text goes to the agent.</span></div>
+    <div class="cb-sheet__actions"><button type="button" class="cb-button cb-button--contained" data-c="send">Send</button><button type="button" class="cb-button cb-button--neutral" data-c="cancel">Cancel</button></div></div>`, (sh) => {
+    sh.querySelector('[data-c=cancel]').addEventListener('click', closeSheet);
+    sh.querySelector('[data-c=send]').addEventListener('click', () => { sheetOnClose = null; closeSheet(); sends.pending = false; log('←', 'send{text, confirmed:true}'); postUser(text, 'app'); surfaceNote('Sent to the agent'); wakeOrb(); });
+  });
+  $('#mSheetHost').dataset.kind = 'confirm';
+  sheetOnClose = () => { sends.pending = false; wakeOrb(); };
+}
+
+function surfaceNote(text) {
+  const n = $('#nNote'), orb = $('#nOrb'), { W } = orbBounds();
+  n.textContent = text; n.hidden = false;
+  const x = parseFloat(orb.style.left), y = parseFloat(orb.style.top);
+  n.style.top = (y - n.offsetHeight / 2) + 'px';
+  n.style.left = (handle.trailing ? Math.max(16, x - 30 - n.offsetWidth) : Math.min(W - n.offsetWidth - 16, x + 30)) + 'px';
+  clearTimeout(noteTimer); noteTimer = setTimeout(() => { n.hidden = true; }, text.startsWith('The app\'s state') ? 4000 : 2200);
+}
+
+/* ---------- Lifecycle: no keep-alive (section 10) ---------- */
+function surfaceReload() { $('#nState').hidden = true; if (F.slot === $('#nSlot')) restartFrame(); else placeFrame($('#nSlot')); log('·', 'reload: fresh CowboyHtmlWebView'); }
+function surfaceState(html) { const st = $('#nState'); st.innerHTML = html; st.hidden = !html; st.querySelectorAll('[data-s]').forEach((b) => b.addEventListener('click', () => { if (b.dataset.s === 'reload') surfaceReload(); })); }
+function simulateBackground() {
+  if (state.placement !== 'surface') { flash('Open the native view first'); return; }
+  closeSheet(); closeNativeMenu();
+  log('·', 'didEnterBackground: takeSnapshot, destroy web view and data store');
+  stopFrame(true);
+  surfaceState(`${icon('history')}<span class="cb-text-sm">Snapshot shown while Cowboy is in the background.<br><span class="cb-muted">The web view and its data store were destroyed.</span></span>`);
+  setTimeout(() => {
+    if (state.placement !== 'surface') return;
+    surfaceState(''); placeFrame($('#nSlot'));
+    log('·', 'didBecomeActive: fresh CowboyHtmlWebView, new openId generation');
+    surfaceNote('The app\'s state was reset');
+  }, 1400);
+}
+function simulateCrash() {
+  if (state.placement !== 'surface') { flash('Open the native view first'); return; }
+  closeSheet(); stopFrame(true);
+  log('!', 'webViewWebContentProcessDidTerminate: no auto reload'); log('←', 'stopped{reason:"crashed"}');
+  surfaceState(`${icon('error')}<span class="cb-alert__title">The page stopped</span><button type="button" class="cb-button cb-button--outlined" data-s="reload">${icon('refresh', 'sm')}Reload</button>`);
+}
+
+/* Left-edge close (UIScreenEdgePanGestureRecognizer); no pull-down dismiss. */
+(function () {
+  const zone = $('#nEdge'), sv = $('#mNative');
+  zone.addEventListener('pointerdown', (e) => {
+    e.preventDefault(); try { zone.setPointerCapture(e.pointerId); } catch (err) { /* synthetic */ }
+    const x0 = e.clientX, k = sv.offsetWidth / sv.getBoundingClientRect().width || 1; let dx = 0, t0 = performance.now();
+    sv.dataset.dragging = '';
+    const move = (ev) => { dx = Math.max(0, (ev.clientX - x0) * k); sv.style.transform = `translateX(${dx}px)`; };
+    const up = () => {
+      zone.removeEventListener('pointermove', move); delete sv.dataset.dragging;
+      const fling = dx / Math.max((performance.now() - t0) / 1000, 0.016) > 900 && dx > 40;
+      if (dx > sv.offsetWidth * 0.3 || fling) closeSurface(false, 'edge'); else sv.style.transform = '';
+    };
+    zone.addEventListener('pointermove', move);
+    zone.addEventListener('pointerup', up, { once: true });
+    zone.addEventListener('pointercancel', up, { once: true });
+  });
+})();
+
+/* Follow-up bar */
+function renderFollow() {
+  const el = $('#mFollow');
+  el.classList.toggle('cb-followup--collapsed', !state.followOpen);
+  if (!state.followOpen) {
+    el.innerHTML = `<span class="cb-chip cb-chip--success hx-sent" id="mToast" hidden></span><div class="cb-island"><button type="button" class="cb-button cb-button--neutral" id="mFollowOpen" style="min-height: var(--cb-size-target-island); padding: 0 14px">${icon('edit-note', 'sm')}Follow up</button></div>`;
+    $('#mFollowOpen').addEventListener('click', () => { state.followOpen = true; renderFollow(); $('#mFollowEd').focus(); });
+  } else {
+    el.innerHTML = `<div class="cb-composer__card"><div class="cb-composer__editor-row"><div class="cb-composer__editor" contenteditable="true" role="textbox" aria-label="Follow up" data-placeholder="Ask about this prototype…" id="mFollowEd" style="flex: 1; padding: 10px 4px 10px 14px"></div><button type="button" class="cb-icon-button" aria-label="Collapse follow up" id="mFollowClose">${icon('expand-more')}</button><button type="button" class="cb-icon-button cb-icon-button--accent" aria-label="Send" id="mFollowSend" disabled>${icon('send')}</button></div></div>`;
+    const ed = $('#mFollowEd');
+    ed.addEventListener('input', () => { $('#mFollowSend').disabled = !ed.textContent.trim(); });
+    $('#mFollowClose').addEventListener('click', () => { state.followOpen = false; renderFollow(); });
+    $('#mFollowSend').addEventListener('click', () => {
+      const t = ed.textContent.trim(); if (!t) return;
+      const btn = $('#mFollowSend'); btn.disabled = true; btn.innerHTML = '<span class="cb-spinner" role="img" aria-label="Sending"></span>';
+      setTimeout(() => { postUser(t, 'prompt'); state.followOpen = false; renderFollow(); mToast('Sent · the agent is reading it'); }, 600);
+    });
+  }
+  requestAnimationFrame(layoutFrame);
+  if (F.el && state.placement === 'page') sendContextSoon();
+}
+let toastTimer = 0;
+function mToast(text) {
+  if (state.placement === 'surface') { surfaceNote(text); return; }
+  const el = $('#mToast');
+  if (!el || state.placement !== 'page') { flash(text); return; }
+  el.textContent = text; el.hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => { el.hidden = true; }, 2200);
+}
+
+/* Mobile composer and navbar */
+const mEditor = $('#mEditor');
+mEditor.addEventListener('input', () => { $('#mSend').disabled = !mEditor.textContent.trim(); });
+$('#mSend').addEventListener('click', () => { const t = mEditor.textContent.trim(); if (!t) return; mEditor.textContent = ''; $('#mSend').disabled = true; postUser(t, 'prompt'); });
+function openSessions() {
+  openSheet(`<div class="cb-sheet" role="dialog" aria-modal="true" aria-labelledby="sT"><div class="cb-sheet__grabber"></div><h2 class="cb-sheet__title" id="sT">Sessions</h2><div class="cb-list" role="list" style="padding: 0 0 8px">
+    <button type="button" class="cb-session-row" data-s="close"><span class="cb-session-row__title-line"><span class="cb-session-row__mark"><span class="cb-status-dot cb-status-dot--running" role="img" aria-label="Running"></span></span><span class="cb-session-row__title">Usage strip polish</span></span></button>
+    <button type="button" class="cb-session-row" aria-selected="true" data-s="close"><span class="cb-session-row__title-line"><span class="cb-session-row__mark"><span class="cb-status-dot" role="img" aria-label="Idle"></span></span><span class="cb-session-row__title">Task bar redesign</span></span></button>
+    <button type="button" class="cb-session-row" data-s="close"><span class="cb-session-row__title-line"><span class="cb-session-row__mark"><span class="cb-status-dot cb-status-dot--attention" role="img" aria-label="Needs you"></span></span><span class="cb-session-row__title">Stormbird trial watchdog</span></span></button>
+  </div></div>`, (sh) => sh.querySelectorAll('[data-s]').forEach((b) => b.addEventListener('click', closeSheet)));
+  $('#mSheetHost').dataset.kind = 'sessions';
+}
+$('#mMenu').addEventListener('click', openSessions);
+$('#mTitle').addEventListener('click', openSessions);
+$('#mCtx').addEventListener('click', () => mToast('Context 31% used'));
+
+/* =====================================================================
+ * Review axes (meta.yaml): viewport -> surface, the platform state, theme,
+ * and the iOS lifecycle actions. A review host (ux-pack preview, Cowboy's
+ * HTML stage) drives them over ux-review/1; opened standalone, the review
+ * client starts from the URL fragment or the defaults; opened from the
+ * source tree (no client), the fallback below applies.
+ * ===================================================================== */
+function resetProduct() {
+  if (state.placement === 'page' || state.placement === 'surface') { const pg = $('#mPage'); delete pg.dataset.open; pg.setAttribute('aria-hidden', 'true'); const sp = $('#mSource'); delete sp.dataset.open; sp.style.zIndex = ''; if (history.state && (history.state.cowboyHtml || history.state.cowboyHtmlSource)) history.replaceState(null, ''); }
+  resetSurfaceChrome();
+  closeSheet(); closeStageChrome(); stopFrame();
+  for (const l of layers.slice()) closeLayer(l.dataset.layer);
+  state.placement = 'none'; state.origin = 'none'; state.notes = []; state.picked = null; state.followOpen = false;
+  $('#desktop').hidden = state.surface !== 'desktop';
+  $('#mobile').hidden = state.surface !== 'mobile';
+  renderTranscript('desktop'); renderTranscript('mobile'); renderStage(); setHints();
+  log('·', `review: ${state.surface}, ${state.platform}`);
+}
+let reviewBooted = false;
+function applyReview(s) {
+  const surface = s.viewport === 'mobile' ? 'mobile' : 'desktop';
+  const platform = (s.states && s.states.platform) || (surface === 'desktop' ? 'chrome' : 'ios');
+  const themeChanged = s.theme !== state.theme;
+  state.theme = s.theme;
+  if (!reviewBooted || surface !== state.surface || platform !== state.platform) {
+    state.surface = surface; state.platform = platform;
+    if (state.frameTheme === state.theme) state.frameTheme = null;
+    resetProduct(); applySurfaceTheme();
+  } else if (themeChanged) {
+    if (state.frameTheme === state.theme) state.frameTheme = null;
+    applySurfaceTheme(); renderRows();
+    renderStage(); if (F.el && !state.frameTheme) sendContext();
+  }
+  reviewBooted = true;
+}
+if (review) {
+  review.on('state', applyReview);
+  review.on('action', (id) => { if (id === 'background') simulateBackground(); else if (id === 'crash') simulateCrash(); });
+} else {
+  const mobile = window.innerWidth <= 560;
+  applyReview({ viewport: mobile ? 'mobile' : 'desktop', theme: matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light', states: { platform: mobile ? 'ios' : 'chrome' } });
+}
+</script>
+</body>
+</html>

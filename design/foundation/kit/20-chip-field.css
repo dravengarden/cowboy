@@ -1,0 +1,194 @@
+/* Chips, keycaps, status dots and text fields.
+ * Source: web/src/theme.ts (MuiChip), web/src/SessionList.tsx (meta chips:
+ * alpha(text.secondary, .14) light / .22 dark, 20px, radius 16),
+ * web/src/desktop/commands/DesktopKeycap.tsx, web/src/StatusChip.tsx. */
+.cb-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--cb-space-xs);
+  height: 2rem;
+  max-width: 100%;
+  padding: 0 12px;
+  border: 1px solid transparent;
+  border-radius: 1rem;
+  background: var(--cb-color-selected);
+  color: var(--cb-color-fg);
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.cb-chip .cb-icon {
+  font-size: 1.5rem;
+  margin-left: -4px;
+}
+
+.cb-chip--small {
+  height: 1.5rem;
+  padding: 0 8px;
+}
+
+.cb-chip--small .cb-icon {
+  font-size: 1.125rem;
+}
+
+.cb-chip--outlined {
+  border-color: var(--cb-color-divider);
+  background: transparent;
+}
+
+.cb-chip--accent {
+  background: color-mix(in srgb, var(--cb-color-accent) 12%, transparent);
+  color: var(--cb-color-accent);
+}
+
+.cb-chip--success {
+  background: color-mix(in srgb, var(--cb-color-success) 12%, transparent);
+  color: var(--cb-color-success);
+}
+
+.cb-chip--warning {
+  background: color-mix(in srgb, var(--cb-color-warning) 14%, transparent);
+  color: var(--cb-color-warning);
+}
+
+.cb-chip--error {
+  background: color-mix(in srgb, var(--cb-color-error) 12%, transparent);
+  color: var(--cb-color-error);
+}
+
+/* Session meta chip: 20px, 11px, muted tint. */
+.cb-chip--meta {
+  height: 20px;
+  padding: 0 8px;
+  border-radius: var(--cb-radius-lg);
+  background: color-mix(in srgb, var(--cb-color-fg-muted) calc(var(--cb-component-mix-meta-chip) * 1%), transparent);
+  color: var(--cb-color-fg-muted);
+  font-size: var(--cb-font-size-label);
+  line-height: 1.5;
+}
+
+/* Status dot: 6-8px; color is never the only signal, pair it with a label
+ * or an aria-label (P-STATUS-001). */
+.cb-status-dot {
+  display: inline-block;
+  flex-shrink: 0;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--cb-radius-full);
+  background: var(--cb-color-fg-disabled);
+}
+
+.cb-status-dot--sm {
+  width: 6px;
+  height: 6px;
+}
+
+.cb-status-dot--running {
+  background: var(--cb-color-success);
+}
+
+.cb-status-dot--busy {
+  background: var(--cb-color-accent);
+}
+
+.cb-status-dot--attention {
+  background: var(--cb-color-warning);
+}
+
+.cb-status-dot--failed {
+  background: var(--cb-color-error);
+}
+
+/* Leader keycap (␣X): Desktop only; hidden on touch. */
+.cb-keycap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 3px;
+  border: 1px solid color-mix(in srgb, var(--cb-color-fg) 52%, transparent);
+  border-radius: 6.4px;
+  background: color-mix(in srgb, var(--cb-color-surface) 24%, transparent);
+  color: var(--cb-color-fg-disabled);
+  font-family: var(--cb-font-mono);
+  font-size: var(--cb-font-size-keycap);
+  font-weight: 750;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.cb-keycap--live {
+  border-color: var(--cb-color-accent);
+  color: var(--cb-color-accent);
+}
+
+.cb-touch .cb-keycap,
+:root[data-ux-density="touch"] .cb-keycap {
+  display: none;
+}
+
+/* Text field: MUI OutlinedInput, radius 10, divider outline that turns
+ * primary on focus. Touch text is never below 16px. */
+.cb-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--cb-space-xs);
+  min-width: 0;
+}
+
+.cb-field__label {
+  font-size: var(--cb-k-caption);
+  font-weight: var(--cb-font-weight-medium);
+  color: var(--cb-color-fg-muted);
+}
+
+.cb-field__input {
+  width: 100%;
+  min-height: 40px;
+  padding: 8.5px 14px;
+  border: 1px solid color-mix(in srgb, var(--cb-color-fg) 23%, transparent);
+  border-radius: var(--cb-radius-md);
+  background: transparent;
+  color: var(--cb-color-fg);
+  font-family: var(--cb-font-sans);
+  font-size: var(--cb-k-body);
+  line-height: 1.4375;
+  outline: none;
+}
+
+.cb-field__input::placeholder {
+  color: var(--cb-color-fg-muted);
+  opacity: 0.6;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .cb-field__input:hover {
+    border-color: var(--cb-color-fg);
+  }
+}
+
+.cb-field__input:focus {
+  border-color: var(--cb-color-accent);
+  box-shadow: inset 0 0 0 1px var(--cb-color-accent);
+}
+
+.cb-field__input[aria-invalid="true"] {
+  border-color: var(--cb-color-error);
+}
+
+.cb-field__hint {
+  font-size: var(--cb-k-caption);
+  color: var(--cb-color-fg-muted);
+}
+
+.cb-field__hint--error {
+  color: var(--cb-color-error);
+}
+
+.cb-touch .cb-field__input,
+:root[data-ux-density="touch"] .cb-field__input {
+  min-height: var(--cb-size-target);
+  font-size: var(--cb-font-size-touch-body-sm);
+}

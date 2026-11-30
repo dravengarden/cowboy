@@ -1,0 +1,252 @@
+/* Composer: Desktop Prompt pane and Mobile bottom composer, inline image
+ * tokens, background-task bar.
+ * Source: web/src/desktop/DesktopComposer.tsx, web/src/desktop/DesktopComposerToolbar.tsx,
+ * web/src/mobile/MobileComposer.tsx, web/src/mobileComposerPrimitives.ts,
+ * web/src/ComposerEditor.tsx + web/src/mdlive (CodeMirror 6 live preview),
+ * web/src/inlineImages.ts (inlineImageTheme), web/src/BackgroundTasksBar.tsx. */
+.cb-composer {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--cb-color-surface);
+  color: var(--cb-color-fg);
+}
+
+/* The editor surface stands in for the CodeMirror content element. It is a
+ * contenteditable region in prototypes, never a <textarea> look-alike. */
+.cb-composer__editor {
+  flex: 1;
+  min-height: 0;
+  padding: 14px;
+  overflow: auto;
+  font-family: var(--cb-font-sans);
+  font-size: var(--cb-k-body);
+  line-height: var(--cb-font-line-height-reading);
+  outline: none;
+  caret-color: var(--cb-color-accent);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.cb-composer__editor:empty::before {
+  content: attr(data-placeholder);
+  color: var(--cb-color-fg-muted);
+  opacity: 0.75;
+}
+
+.cb-composer__editor strong {
+  font-weight: var(--cb-font-weight-bold);
+}
+
+.cb-composer__toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px 8px 6px;
+  border-top: 1px solid var(--cb-color-divider);
+}
+
+.cb-composer__row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.cb-composer__spacer {
+  flex: 1;
+}
+
+/* Send: the one committing action. Contained accent when ready,
+ * action.disabledBackground when empty. */
+.cb-composer__send {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: var(--cb-size-control);
+  padding: 4px 8px;
+  border: 0;
+  border-radius: var(--cb-radius-md);
+  background: var(--cb-color-accent);
+  color: var(--cb-color-on-accent);
+  font-family: var(--cb-font-sans);
+  font-size: 13px;
+  font-weight: var(--cb-font-weight-strong);
+  cursor: pointer;
+}
+
+.cb-composer__send .cb-keycap {
+  border-color: color-mix(in srgb, var(--cb-color-on-accent) 60%, transparent);
+  background: transparent;
+  color: var(--cb-color-on-accent);
+}
+
+.cb-composer__send:disabled {
+  background: var(--cb-color-disabled-bg);
+  color: var(--cb-color-disabled);
+  cursor: default;
+}
+
+.cb-composer__send:disabled .cb-keycap {
+  border-color: var(--cb-color-disabled);
+  color: var(--cb-color-disabled);
+}
+
+.cb-composer__context {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--cb-k-control);
+  color: var(--cb-color-fg-muted);
+}
+
+/* Context ring (Mobile toolbar): percent inside a success-colored arc. */
+.cb-context-ring {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 2.5px solid color-mix(in srgb, var(--cb-color-fg-muted) 30%, transparent);
+  border-right-color: var(--cb-color-success);
+  border-radius: var(--cb-radius-full);
+  font-size: 11px;
+  font-weight: var(--cb-font-weight-bold);
+  color: var(--cb-color-fg);
+}
+
+/* Mobile composer: an outlined card on the canvas at the bottom of the Agent
+ * page, editor above a row of 44px icon buttons. */
+.cb-composer--mobile {
+  padding: 4px 8px 6px;
+  background: transparent;
+}
+
+.cb-composer__card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: 1px solid var(--cb-color-divider);
+  border-radius: 7.5px;
+  background: var(--cb-color-bg);
+}
+
+.cb-composer--mobile .cb-composer__editor {
+  min-height: 48px;
+  max-height: 40vh;
+  padding: 8px 4px 0 14px;
+  font-size: var(--cb-font-size-touch-body);
+}
+
+.cb-composer__editor-row {
+  display: flex;
+  align-items: flex-start;
+}
+
+.cb-composer__expand {
+  width: var(--cb-size-target);
+  height: var(--cb-size-target);
+  padding: 5px;
+}
+
+.cb-composer__expand .cb-icon {
+  font-size: 1.29rem;
+  color: var(--cb-color-fg-muted);
+}
+
+.cb-composer--mobile .cb-composer__toolbar {
+  flex-direction: row;
+  padding: 0 4px 4px;
+  border-top: 0;
+}
+
+/* Inline image token as CodeMirror renders it (inlineImageTheme): a small
+ * tap-to-open thumbnail inside the text, never a full preview. */
+.cb-composer-image {
+  display: inline-block;
+  max-width: min(100%, 200px);
+  max-height: 80px;
+  margin: 4px 6px 4px 0;
+  border: 1px solid var(--cb-color-divider);
+  border-radius: 8px;
+  box-shadow: 0 1px 4px color-mix(in srgb, var(--cb-primitive-color-black) 12%, transparent);
+  vertical-align: bottom;
+  cursor: pointer;
+}
+
+.cb-composer-image--selected {
+  outline: 2.5px solid var(--cb-color-accent-soft);
+  outline-offset: -3px;
+}
+
+/* Background-task bar: one caption line in the composer stack. */
+.cb-task-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: var(--cb-size-row-dense);
+  padding: 0 8px;
+  border: 0;
+  border-bottom: 1px solid var(--cb-color-divider);
+  background: transparent;
+  color: var(--cb-color-fg);
+  font-family: var(--cb-font-sans);
+  font-size: var(--cb-k-caption);
+  line-height: var(--cb-font-line-height-caption);
+  text-align: left;
+  cursor: pointer;
+}
+
+.cb-task-bar__parts {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+  font-weight: var(--cb-font-weight-strong);
+  white-space: nowrap;
+}
+
+.cb-task-bar__part {
+  color: var(--cb-color-fg-muted);
+}
+
+.cb-task-bar__part--needs {
+  color: var(--cb-color-warning);
+}
+
+.cb-task-bar__part--failed {
+  color: var(--cb-color-error);
+}
+
+.cb-task-bar__lead {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--cb-color-fg-muted);
+}
+
+.cb-task-bar > .cb-icon {
+  font-size: 1.25rem;
+  color: var(--cb-color-fg-muted);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .cb-task-bar:hover {
+    background: var(--cb-color-hover);
+  }
+}
+
+.cb-task-bar:focus-visible {
+  outline: none;
+  background: var(--cb-color-hover);
+}
+
+.cb-touch .cb-task-bar,
+:root[data-ux-density="touch"] .cb-task-bar {
+  min-height: var(--cb-size-target);
+  padding: 0 12px;
+  border-bottom: 0;
+  border-radius: 8px;
+}
