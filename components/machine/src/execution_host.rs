@@ -839,6 +839,24 @@ impl Host {
         wrapped
     }
 
+    /// The backend is gone: no outcome can be observed any more, and the
+    /// keeper's ownership of every process it started ends.
+    fn lose_backend(&self) {
+        self.ledger.lock().lose();
+        self.user_mcp.lock().on_backend_lost();
+        self.trees.lock().kill_all();
+    }
+
+    /// Remove every retiring tree once empty, within the settle bound.
+    async fn settle_trees(&self) {
+        for _ in 0..TREE_SETTLE_ATTEMPTS {
+            if self.trees.lock().reap(None) == 0 {
+                return;
+            }
+            tokio::time::sleep(TREE_SETTLE_INTERVAL).await;
+        }
+    }
+
     /// Kill the named trees now and remove them as soon as they empty, so
     /// a launch that had not joined yet finds its tree gone.
     fn kill_trees(&self, names: Vec<String>) {
@@ -1436,10 +1454,7 @@ pub async fn run(args: Args) -> Result<()> {
                 },
             }
         }
-        backend_host.ledger.lock().lose();
-        backend_host.user_mcp.lock().on_backend_lost();
-        // Ownership of every started process ends with the backend.
-        backend_host.trees.lock().kill_all();
+        backend_host.lose_backend();
         // EOF gives the executor a chance to reap its owned process groups.
         // The Machine service additionally owns the complete cgroup.
         drop(native_writer);
@@ -1454,12 +1469,7 @@ pub async fn run(args: Args) -> Result<()> {
         let _ = reader.await;
         stderr_reader.abort();
         let _ = stderr_reader.await;
-        for _ in 0..TREE_SETTLE_ATTEMPTS {
-            if backend_host.trees.lock().reap(None) == 0 {
-                break;
-            }
-            tokio::time::sleep(TREE_SETTLE_INTERVAL).await;
-        }
+        backend_host.settle_trees().await;
         let _ = finished.send(true);
     });
     let connections = Arc::new(Semaphore::new(32));
