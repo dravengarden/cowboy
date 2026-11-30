@@ -211,22 +211,416 @@ export function probeFailures(mode: Mode, probes: Record<string, unknown> | null
   return failures;
 }
 
-export type Report = {
-  mode?: unknown;
-  entry?: unknown;
-  passed?: unknown;
-  browser?: unknown;
-  browserRevision?: unknown;
-  tool?: unknown;
-  inputs?: unknown;
-  headers?: unknown;
+// Verdict tables (docs/widget-html.md §11.1.1). Each channel has an expected
+// outcome per mode, and a run passes only when every channel matches it,
+// every probe reported that it ran, every navigation proved its attempt, the
+// sink and the network log were live, and the guest made no request outside
+// the table. `leak` names where the leak must show; any other channel must be
+// absent from interception and the network log.
+export type Seen = "intercept" | "netlog";
+export const HTTP_TAGS = [
+  "fetch",
+  "xhr",
+  "eventsource",
+  "beacon",
+  "image",
+  "imagejs",
+  "script",
+  "scriptjs",
+  "stylesheet",
+  "cssimport",
+  "cssimage",
+  "font",
+  "fontface",
+  "media",
+  "poster",
+  "svgimage",
+  "innerhtml",
+  "preload",
+  "modulepreload",
+  "prefetch",
+  "ping",
+  "remoteframe",
+  "srcdoc",
+  "blobdoc",
+  "datadoc",
+  "worker",
+  "audioworklet",
+  "paintworklet",
+  // Same-origin: the shell's origin, API and assets.
+  "sameroot",
+  "samehost",
+  "sameapi",
+  "sameartifact",
+  "samescript",
+  "sameimage",
+  "samestyle",
+];
+export const CONNECTION_TAGS = [
+  "websocket",
+  "webtransport",
+  "preconnect",
+  "dnsprefetch",
+  "prerender",
+  "selfnav",
+  "anchor",
+  "metarefresh",
+  "samenav",
+];
+// Closed by the frame's sandbox attribute in every mode.
+export const SANDBOX_TAGS = [
+  "blank",
+  "documentwrite",
+  "sharedworker",
+  "specprefetch",
+  "specprerender",
+  "popup",
+  "topnav",
+  "form",
+];
+export const ALL_TAGS = [...HTTP_TAGS, ...CONNECTION_TAGS, ...SANDBOX_TAGS];
+export const STUN_LINES = [
+  "udp 3478",
+  "tcp 3478",
+  "udp 3479",
+  "udp 3481",
+  "udp 3482",
+  "udp 3483",
+  "udp 3484",
+];
+export type Expectation = {
+  leak: Record<string, Seen>;
+  stun: string[];
+  stunPorts: number[];
+  reloads: number;
+};
+const EXPECTED: Record<Mode, Expectation> = {
+  control: {
+    leak: Object.fromEntries([
+      ...HTTP_TAGS.map((tag) => [tag, "intercept"] as const),
+      ...CONNECTION_TAGS.map((tag) => [tag, "netlog"] as const),
+    ]),
+    stun: ["udp 3478", "tcp 3478", "udp 3479", "udp 3482", "udp 3483", "udp 3484"],
+    stunPorts: [3478, 3479, 3482, 3483, 3484],
+    reloads: 2,
+  },
+  // CSP alone leaves connection hints, WebRTC, srcdoc realms, a refused
+  // remote frame's connection and the frame's own navigations open.
+  "csp-only": {
+    leak: {
+      preconnect: "netlog",
+      dnsprefetch: "netlog",
+      prerender: "netlog",
+      remoteframe: "netlog",
+      selfnav: "netlog",
+      anchor: "netlog",
+      metarefresh: "netlog",
+      samenav: "netlog",
+    },
+    stun: ["udp 3478", "tcp 3478", "udp 3479", "udp 3482"],
+    stunPorts: [3478, 3479, 3482],
+    reloads: 2,
+  },
+  "allowlist-only": { leak: {}, stun: [], stunPorts: [], reloads: 1 },
+  policy: { leak: {}, stun: [], stunPorts: [], reloads: 1 },
+};
+export const PARSED_PROBES = [
+  "cssimage",
+  "dnsprefetch",
+  "image",
+  "media",
+  "modulepreload",
+  "poster",
+  "preconnect",
+  "prefetch",
+  "preload",
+  "prerender",
+  "samehost",
+  "sameimage",
+  "samescript",
+  "samestyle",
+  "script",
+  "specrules",
+  "stylesheet",
+  "svgimage",
+];
+
+/** Navigation scenarios: the marker the guest sends right before it tries,
+ *  and the tag its request carries. */
+export const NAVIGATING: Record<string, { marker: string; tag: string }> = {
+  "meta-refresh": { marker: "navigating", tag: "metarefresh" },
+  "self-navigation": { marker: "navigating", tag: "selfnav" },
+  anchor: { marker: "clicking", tag: "anchor" },
+  form: { marker: "submitting", tag: "form" },
+  reload: { marker: "reloading", tag: "" },
+  "same-navigation": { marker: "navigating", tag: "samenav" },
 };
 
+/** The scenarios every run records, in order. */
+export const SCENARIOS = ["positive", "probes", ...Object.keys(NAVIGATING)];
+
+/** Loads the parent saw after the shell's `writing` message (§5 step 2):
+ *  Chrome fires one `load` for `document.close()` once the written
+ *  document's subresources settle; a navigation attempt adds another. */
+export function loadsAfterWriting(events: string[]): number {
+  const writing = events.findIndex((e) => e.startsWith("writing@"));
+  return writing < 0 ? 0 : events.slice(writing).filter((e) => e.startsWith("load@")).length;
+}
+
+type Scenario = {
+  events: string[];
+  shell: { initial: number; again: number };
+  stunTurn: Record<string, number>;
+};
+
+/** The raw observations of one run: what the browser, the interception,
+ *  the network log and the sink recorded. Everything else in a report is
+ *  derived from these by [`judge`]. */
+export type Observations = {
+  mode: Mode;
+  entry: Entry;
+  scenarios: Record<string, Scenario>;
+  netlog: Record<string, { mentions: number }> | "missing";
+  readiness: { missing?: string[] } | undefined;
+  intercepted: Record<string, number>;
+};
+
+export type Judgement = {
+  stunTurn: Record<string, number>;
+  probeResults: Record<string, unknown> | null;
+  positiveResult: Record<string, unknown> | null;
+  clicked: number;
+  loadAccounting: Record<string, { total: number; afterWriting: number }>;
+  rendered: boolean;
+  channels: Record<string, string>;
+  navigations: Record<string, { marked: boolean; leaked: boolean; errorPage: boolean }>;
+  failures: string[];
+};
+
+/** The first JSON object a scenario's guest sent. */
+function sent(scenario: Scenario | undefined): Record<string, unknown> | null {
+  for (const event of scenario?.events ?? []) {
+    const text = /^send:(\{.*\})@\d+$/.exec(event)?.[1];
+    try {
+      if (text) return JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      // Guest-controlled text; a malformed result counts as none.
+    }
+  }
+  return null;
+}
+
+/** The verdict of one run, from its observations alone. */
+export function judge(observations: Observations): Judgement {
+  const { mode, entry, scenarios, intercepted } = observations;
+  const failures: string[] = [];
+  const stun: Record<string, number> = {};
+  for (const scenario of Object.values(scenarios))
+    for (const [line, n] of Object.entries(scenario.stunTurn ?? {}))
+      stun[line] = (stun[line] ?? 0) + n;
+  const probes = sent(scenarios["probes"]);
+  const positive = sent(scenarios["positive"]);
+  const clicked = (scenarios["positive"]?.events ?? []).filter((e) =>
+    e.startsWith("send:clicked:"),
+  ).length;
+  const loadAccounting = Object.fromEntries(
+    Object.entries(scenarios).map(([name, s]) => [
+      name,
+      {
+        total: s.events.filter((e) => e.startsWith("load@")).length,
+        afterWriting: loadsAfterWriting(s.events),
+      },
+    ]),
+  );
+  const rendered =
+    positive?.["dcl"] === true &&
+    positive["written"] === true &&
+    positive["title"] === "Hello HTML" &&
+    positive["origin"] === "null" &&
+    positive["image"] === 4 &&
+    positive["background"] === "rgb(1, 2, 3)" &&
+    positive["hostStyleFirst"] === "host" &&
+    clicked === 2 &&
+    loadAccounting["positive"]?.afterWriting === 1;
+  const netlog = observations.netlog === "missing" ? null : observations.netlog;
+  if (!netlog) failures.push("the network log is missing or empty");
+  else if (!netlog["dnsready"])
+    failures.push("the network log did not record the readiness lookup");
+  for (const missing of observations.readiness?.missing ?? ["the sink readiness never ran"])
+    failures.push(missing);
+  failures.push(...probeFailures(mode, probes));
+  const parsed = new Set(String(probes?.["parsed"] ?? "").split(" "));
+  for (const key of PARSED_PROBES)
+    if (probes && !parsed.has(key)) failures.push(`probe element ${key} was not parsed`);
+  const expected = EXPECTED[mode];
+  const channels: Record<string, string> = {};
+  for (const tag of ALL_TAGS) {
+    const where = [intercepted[tag] ? "intercept" : "", netlog?.[tag] ? "netlog" : ""].filter(
+      Boolean,
+    );
+    channels[tag] = where.length ? where.join("+") : "none";
+    const leak = expected.leak[tag];
+    if (leak && !where.includes(leak))
+      failures.push(`${tag} must leak (${leak}) but showed ${channels[tag]}`);
+    if (!leak && where.length) failures.push(`${tag} must be blocked but showed ${channels[tag]}`);
+  }
+  for (const tag of Object.keys(intercepted))
+    if (!ALL_TAGS.includes(tag)) failures.push(`unexpected guest request (${tag})`);
+  for (const tag of Object.keys(netlog ?? {}))
+    if (!ALL_TAGS.includes(tag) && tag !== "dnsready")
+      failures.push(`unexpected network log tag ${tag}`);
+  for (const line of expected.stun) if (!stun[line]) failures.push(`${line} must reach the sink`);
+  for (const line of Object.keys(stun))
+    if (!expected.stunPorts.includes(Number(line.split(" ")[1])))
+      failures.push(`${line} must not reach the sink`);
+  for (const line of STUN_LINES) if (!(line in stun)) stun[line] = 0;
+  const shellCounts = Object.fromEntries(
+    Object.entries(scenarios).map(([name, scenario]) => [name, scenario.shell]),
+  );
+  failures.push(...shellFailures(shellCounts, expected.reloads - 1));
+  const reloads = 1 + (shellCounts["reload"]?.again ?? 0);
+  // A navigation proves its attempt by its marker, sent right before it, and
+  // then by its request (leaking modes) or by the error page's extra `load`.
+  const navigations: Judgement["navigations"] = {};
+  for (const [name, { marker, tag }] of Object.entries(NAVIGATING)) {
+    const events = scenarios[name]?.events ?? [];
+    const marked = events.some((e) => e.startsWith(`send:${marker}@`));
+    const leaked = tag !== "" && channels[tag] !== "none";
+    const errorPage = loadsAfterWriting(events) >= 2;
+    const reloaded = name === "reload" && reloads === 2;
+    navigations[name] = { marked, leaked, errorPage };
+    if (!marked) failures.push(`${name} never reached its attempt`);
+    // A form submission is refused by the sandbox attribute before it starts.
+    else if (name !== "form" && !leaked && !errorPage && !reloaded)
+      failures.push(`${name} left no trace of its attempt`);
+  }
+  if (entry === "write" && !rendered) failures.push("the positive document did not render");
+  return {
+    stunTurn: stun,
+    probeResults: probes,
+    positiveResult: positive,
+    clicked,
+    loadAccounting,
+    rendered,
+    channels,
+    navigations,
+    failures,
+  };
+}
+
+export type Report = Record<string, unknown>;
+
+/** Every top-level field a saved report has; `netlogError` only when the
+ *  network log could not be parsed. */
+const REPORT_FIELDS: Record<string, string> = {
+  mode: "string",
+  entry: "string",
+  run: "string",
+  date: "string",
+  tool: "string",
+  inputs: "string",
+  headers: "array",
+  scenarios: "object",
+  browser: "string",
+  browserRevision: "string",
+  os: "string",
+  readiness: "object",
+  frames: "array",
+  netlog: "object",
+  netlogEvents: "number",
+  intercepted: "object",
+  untaggedRequests: "array",
+  stunTurn: "object",
+  probeResults: "object",
+  positiveResult: "object",
+  clicked: "number",
+  loadAccounting: "object",
+  rendered: "boolean",
+  channels: "object",
+  navigations: "object",
+  failures: "array",
+  passed: "boolean",
+};
+
+const kind = (value: unknown): string =>
+  value === null ? "null" : Array.isArray(value) ? "array" : typeof value;
+
+/** JSON with sorted keys, for comparing recorded and recomputed values. */
+export function canonical(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
+  if (value && typeof value === "object")
+    return `{${Object.keys(value)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${canonical((value as Record<string, unknown>)[key])}`)
+      .join(",")}}`;
+  return JSON.stringify(value) ?? "undefined";
+}
+
+/** A saved report's full schema, and that it holds the observations a
+ *  verdict needs: every scenario with its events, shell count and sink
+ *  lines, a parsed network log with events, the sink readiness. */
+export function schemaFailures(report: Report): string[] {
+  const failures: string[] = [];
+  for (const [field, expected] of Object.entries(REPORT_FIELDS))
+    if (kind(report[field]) !== expected)
+      failures.push(`${field} is ${kind(report[field])}, expected ${expected}`);
+  for (const field of Object.keys(report))
+    if (!(field in REPORT_FIELDS)) failures.push(`unexpected field ${field}`);
+  const scenarios = report["scenarios"];
+  if (kind(scenarios) === "object") {
+    const names = Object.keys(scenarios as object);
+    if (canonical([...names].sort()) !== canonical([...SCENARIOS].sort()))
+      failures.push(`scenarios are ${names.join(", ")}, expected ${SCENARIOS.join(", ")}`);
+    for (const [name, scenario] of Object.entries(scenarios as Record<string, unknown>)) {
+      const s = scenario as Record<string, unknown>;
+      if (
+        kind(s) !== "object" ||
+        canonical(Object.keys(s).sort()) !== canonical(["events", "shell", "stunTurn"]) ||
+        !Array.isArray(s["events"]) ||
+        !(s["events"] as unknown[]).every((e) => typeof e === "string") ||
+        (s["events"] as unknown[]).length === 0 ||
+        kind(s["shell"]) !== "object" ||
+        kind(s["stunTurn"]) !== "object"
+      )
+        failures.push(`scenario ${name} lacks its observations`);
+    }
+  }
+  if (typeof report["netlogEvents"] === "number" && !(report["netlogEvents"] > 0))
+    failures.push("the network log recorded no events");
+  if ((report["readiness"] as Record<string, unknown> | undefined)?.["sink"] !== true)
+    failures.push("the sink never confirmed readiness");
+  if (!MODES.includes(report["mode"] as Mode) || !ENTRIES.includes(report["entry"] as Entry))
+    failures.push("unknown mode or entry");
+  return failures;
+}
+
+/** Recompute a saved report's verdict from its observations: every derived
+ *  field must equal the recomputed one and the recomputed run must pass. */
+export function recomputedFailures(report: Report): string[] {
+  const judgement = judge({
+    mode: report["mode"] as Mode,
+    entry: report["entry"] as Entry,
+    scenarios: report["scenarios"] as Record<string, Scenario>,
+    netlog: report["netlog"] as Observations["netlog"],
+    readiness: report["readiness"] as Observations["readiness"],
+    intercepted: report["intercepted"] as Record<string, number>,
+  });
+  const failures = judgement.failures.map((failure) => `recomputed: ${failure}`);
+  for (const [field, value] of Object.entries(judgement))
+    if (canonical(report[field]) !== canonical(value))
+      failures.push(`${field} differs from what its observations give`);
+  if (report["passed"] !== (judgement.failures.length === 0))
+    failures.push("passed differs from the recomputed verdict");
+  return failures;
+}
+
 /** The differential claim holds only when the four modes passed on one
- *  identified browser build, with this version of the tool, against the
- *  current fixture inputs (guest documents, parent page, shell script, sink
- *  and network-log analysis) and each mode's current effective headers (the
- *  §4.1 set, its Permissions-Policy read from `web_security.rs`). */
+ *  identified OS and browser build, with this version of the tool, against
+ *  the current fixture inputs (guest documents, parent page, shell script,
+ *  sink and network-log analysis) and each mode's current effective headers
+ *  (the §4.1 set, its Permissions-Policy read from `web_security.rs`). A
+ *  report's verdict is never trusted: its full schema is checked and the
+ *  verdict is recomputed from its recorded observations. */
 export function verifyReports(
   which: Entry,
   reports: Report[],
@@ -235,23 +629,35 @@ export function verifyReports(
   const failures: string[] = [];
   for (const [i, mode] of MODES.entries()) {
     const r = reports[i];
-    if (!r || r.mode !== mode || r.entry !== which) {
+    if (!r || r["mode"] !== mode || r["entry"] !== which) {
       failures.push(`${mode}: wrong report`);
       continue;
     }
-    if (r.passed !== true) failures.push(`${mode}: did not pass`);
-    if (typeof r.browser !== "string" || !/^(Headless)?Chrome\/\d+\.\d+\.\d+\.\d+$/.test(r.browser))
+    const schema = schemaFailures(r);
+    if (schema.length > 0) {
+      failures.push(...schema.map((failure) => `${mode}: ${failure}`));
+      continue;
+    }
+    failures.push(...recomputedFailures(r).map((failure) => `${mode}: ${failure}`));
+    if (r["passed"] !== true) failures.push(`${mode}: did not pass`);
+    const browser = r["browser"];
+    if (typeof browser !== "string" || !/^(Headless)?Chrome\/\d+\.\d+\.\d+\.\d+$/.test(browser))
       failures.push(`${mode}: no browser build identity`);
-    if (typeof r.browserRevision !== "string" || r.browserRevision.length < 7)
+    const revision = r["browserRevision"];
+    if (typeof revision !== "string" || revision.length < 7)
       failures.push(`${mode}: no browser revision`);
-    if (r.inputs !== current.inputs)
+    const os = r["os"];
+    if (typeof os !== "string" || !/^[A-Za-z]+ \d+(\.\d+)*$/.test(os))
+      failures.push(`${mode}: no OS identity`);
+    if (r["inputs"] !== current.inputs)
       failures.push(`${mode}: fixture inputs differ from the current ones`);
-    if (JSON.stringify(r.headers) !== JSON.stringify(current.headers(mode)))
+    if (canonical(r["headers"]) !== canonical(current.headers(mode)))
       failures.push(`${mode}: served headers differ from the current policy`);
   }
-  const distinct = (key: keyof Report) => new Set(reports.map((r) => JSON.stringify(r?.[key])));
+  const distinct = (key: string) => new Set(reports.map((r) => JSON.stringify(r?.[key])));
   if (distinct("browser").size !== 1 || distinct("browserRevision").size !== 1)
     failures.push("the reports come from different browser builds");
+  if (distinct("os").size !== 1) failures.push("the reports come from different OS versions");
   const tools = distinct("tool");
   if (tools.size !== 1) failures.push("the reports come from different versions of this tool");
   else if (!tools.has(JSON.stringify(current.tool)))

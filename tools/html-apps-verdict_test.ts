@@ -8,6 +8,7 @@ import {
   probeFailures,
   REQUIRED_LISTENERS,
   readinessFailures,
+  recomputedFailures,
   type Report,
   ShellAccounting,
   shellFailures,
@@ -81,34 +82,124 @@ test("probe results must be their channel's evidence", () => {
   );
 });
 
-test("verify binds reports to one identified build, this tool and the current inputs", () => {
-  const headers = (mode: Mode) => [{ name: "x-mode", value: mode }];
-  const current = { tool: "tool-digest", inputs: "inputs-digest", headers };
-  const report = (mode: Mode, overrides: Partial<Report> = {}): Report => ({
-    mode,
-    entry: "write",
-    passed: true,
-    browser: "HeadlessChrome/158.0.8127.89",
-    browserRevision: "0123456789abcdef",
-    tool: "tool-digest",
-    inputs: "inputs-digest",
-    headers: headers(mode),
-    ...overrides,
+// The committed Chrome evidence, each with its recorded observations.
+const evidence = await Promise.all(
+  MODES.map(
+    async (mode) =>
+      JSON.parse(
+        await Bun.file(
+          new URL(`../docs/evidence/html-apps/${mode}-write.json`, import.meta.url),
+        ).text(),
+      ) as Report,
+  ),
+);
+const recorded = {
+  tool: String(evidence[0]?.["tool"]),
+  inputs: String(evidence[0]?.["inputs"]),
+  headers: (mode: Mode) => evidence[MODES.indexOf(mode)]?.["headers"],
+};
+const copy = (report: Report): Report => structuredClone(report);
+const replaced = (index: number, edit: (report: Report) => void): Report[] =>
+  evidence.map((report, i) => {
+    const next = copy(report);
+    if (i === index) edit(next);
+    return next;
   });
-  const reports = MODES.map((mode) => report(mode));
-  assertEquals(verifyReports("write", reports, current), []);
-  const replaced = (index: number, overrides: Partial<Report>) =>
-    reports.map((r, i) => (i === index ? { ...r, ...overrides } : r));
-  assert(verifyReports("write", replaced(0, { browser: "" }), current).length > 0);
-  assert(verifyReports("write", replaced(1, { browserRevision: "" }), current).length > 0);
-  assert(verifyReports("write", replaced(2, { inputs: "other" }), current).length > 0);
-  assert(verifyReports("write", replaced(3, { headers: [] }), current).length > 0);
-  assert(verifyReports("write", replaced(0, { passed: false }), current).length > 0);
+
+test("verify recomputes each verdict from the recorded observations", () => {
+  assertEquals(verifyReports("write", evidence, recorded), []);
+  for (const report of evidence) assertEquals(recomputedFailures(report), []);
+  // A report claiming a pass whose observations show a leak is refused.
+  const leaked = replaced(3, (r) => {
+    (r["intercepted"] as Record<string, number>)["fetch"] = 1;
+  });
+  assert(verifyReports("write", leaked, recorded).some((f) => f.includes("fetch must be blocked")));
+  // A derived field or verdict edited without its observations is refused.
+  const edited = replaced(0, (r) => {
+    // MODES[0] is `policy`, where fetch is blocked.
+    (r["channels"] as Record<string, string>)["fetch"] = "intercept";
+  });
+  assert(verifyReports("write", edited, recorded).some((f) => f.includes("channels differs")));
+  const failed = replaced(1, (r) => {
+    r["failures"] = ["x"];
+  });
+  assert(verifyReports("write", failed, recorded).some((f) => f.includes("failures differs")));
+  const forged = replaced(2, (r) => {
+    const probes = (r["scenarios"] as Record<string, { events: string[] }>)["probes"];
+    if (probes) probes.events = probes.events.filter((e) => !e.startsWith("send:{"));
+  });
   assert(
-    verifyReports("write", replaced(1, { browserRevision: "fedcba9876543210" }), current).length >
-      0,
+    verifyReports("write", forged, recorded).some((f) =>
+      f.includes("the probe document never reported"),
+    ),
   );
-  assert(verifyReports("write", reports, { ...current, tool: "newer" }).length > 0);
-  assert(verifyReports("write", reports, { ...current, inputs: "edited" }).length === MODES.length);
-  assert(verifyReports("dom", reports, current).length > 0);
+});
+
+test("verify refuses reports without observations or outside the schema", () => {
+  const empty = replaced(0, (r) => {
+    r["scenarios"] = {};
+  });
+  assert(verifyReports("write", empty, recorded).some((f) => f.includes("scenarios are")));
+  const silent = replaced(1, (r) => {
+    (r["scenarios"] as Record<string, { events: string[] }>)["positive"]!.events = [];
+  });
+  assert(
+    verifyReports("write", silent, recorded).some((f) => f.includes("lacks its observations")),
+  );
+  const noLog = replaced(2, (r) => {
+    r["netlogEvents"] = 0;
+  });
+  assert(verifyReports("write", noLog, recorded).some((f) => f.includes("recorded no events")));
+  const extra = replaced(3, (r) => {
+    r["verdict"] = "pass";
+  });
+  assert(
+    verifyReports("write", extra, recorded).some((f) => f.includes("unexpected field verdict")),
+  );
+  const missing = replaced(0, (r) => {
+    delete r["readiness"];
+  });
+  assert(verifyReports("write", missing, recorded).some((f) => f.includes("readiness is")));
+  const verdictOnly = MODES.map((mode) => ({ mode, entry: "write", passed: true }) as Report);
+  assert(verifyReports("write", verdictOnly, recorded).length >= MODES.length);
+});
+
+test("verify binds reports to one OS and browser build, this tool and the current inputs", () => {
+  const otherOs = replaced(0, (r) => {
+    r["os"] = "macOS 26.7";
+  });
+  assert(
+    verifyReports("write", otherOs, recorded).includes(
+      "the reports come from different OS versions",
+    ),
+  );
+  const noOs = replaced(1, (r) => {
+    r["os"] = "";
+  });
+  assert(verifyReports("write", noOs, recorded).length > 0);
+  const otherBuild = replaced(2, (r) => {
+    r["browserRevision"] = "fedcba9876543210";
+  });
+  assert(
+    verifyReports("write", otherBuild, recorded).includes(
+      "the reports come from different browser builds",
+    ),
+  );
+  const noBuild = replaced(3, (r) => {
+    r["browser"] = "";
+  });
+  assert(verifyReports("write", noBuild, recorded).length > 0);
+  const otherInputs = replaced(0, (r) => {
+    r["inputs"] = "other";
+  });
+  assert(verifyReports("write", otherInputs, recorded).length > 0);
+  const otherHeaders = replaced(1, (r) => {
+    r["headers"] = [];
+  });
+  assert(verifyReports("write", otherHeaders, recorded).length > 0);
+  assert(verifyReports("write", evidence, { ...recorded, tool: "newer" }).length > 0);
+  assert(
+    verifyReports("write", evidence, { ...recorded, inputs: "edited" }).length === MODES.length,
+  );
+  assert(verifyReports("dom", evidence, recorded).length > 0);
 });

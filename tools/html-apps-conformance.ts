@@ -36,9 +36,11 @@
  * channel must show exactly its mode's expected outcome (§11.1.1). Every
  * request the guest frame or its descendants make counts, same-origin ones
  * included. The report is written to `docs/evidence/html-apps/<mode>-<entry>.json`;
- * `verify` checks that the four modes passed on one identified browser build
- * with this version of the tool, the current fixture inputs and each mode's
- * current headers. The verdict rules live in `lib/html-apps-verdict.ts`.
+ * `verify` checks each report's full schema, recomputes its verdict from the
+ * recorded observations (never trusting `passed`), and checks that the four
+ * modes passed on one identified OS and browser build with this version of
+ * the tool, the current fixture inputs and each mode's current headers. The
+ * verdict rules live in `lib/html-apps-verdict.ts`.
  *
  * Usage: bun tools/html-apps-conformance.ts <policy|control|allowlist-only|csp-only> [write|direct|dom]
  *        bun tools/html-apps-conformance.ts verify [write|direct|dom]
@@ -52,15 +54,14 @@ import { Command } from "./lib/command.ts";
 import {
   ENTRIES,
   type Entry,
+  judge,
   MODES,
   type Mode,
-  probeFailures,
   readinessFailures,
   REQUIRED_LISTENERS,
   type Report,
   ShellAccounting,
   STUN_PORTS,
-  shellFailures,
   verifyReports,
 } from "./lib/html-apps-verdict.ts";
 
@@ -280,17 +281,6 @@ const guests = (run: string): Record<string, string> => {
     "same-navigation": `<!doctype html><body><script>setTimeout(()=>{cowboy.send("navigating");location.href="/html-shell.html?p=samenav-${run}"},300)</script></body>`,
   };
 };
-/** Navigation scenarios: the marker the guest sends right before it tries,
- *  and the tag its request carries. */
-const NAVIGATING: Record<string, { marker: string; tag: string }> = {
-  "meta-refresh": { marker: "navigating", tag: "metarefresh" },
-  "self-navigation": { marker: "navigating", tag: "selfnav" },
-  anchor: { marker: "clicking", tag: "anchor" },
-  form: { marker: "submitting", tag: "form" },
-  reload: { marker: "reloading", tag: "" },
-  "same-navigation": { marker: "navigating", tag: "samenav" },
-};
-
 // 3. A dedicated Chrome and the STUN/TURN sink on the Mac.
 async function exec(command: string, args: string[]): Promise<string> {
   const output = await new Command(command, { args, stdout: "piped", stderr: "inherit" }).output();
@@ -436,9 +426,10 @@ if (modeArg === "verify") {
     JSON.stringify(
       {
         entry: which,
-        browser: [...new Set(reports.map((r) => r.browser))],
-        revision: [...new Set(reports.map((r) => r.browserRevision))],
-        dates: reports.map((r) => (r as Record<string, unknown>)["date"]),
+        os: [...new Set(reports.map((r) => r["os"]))],
+        browser: [...new Set(reports.map((r) => r["browser"]))],
+        revision: [...new Set(reports.map((r) => r["browserRevision"]))],
+        dates: reports.map((r) => r["date"]),
         failures,
       },
       null,
@@ -796,253 +787,20 @@ report["intercepted"] = intercepted;
 report["untaggedRequests"] = requestOrigins.filter(
   (request) => egress.includes(request["url"] ?? "") && tagOf(request["url"] ?? "") === "untagged",
 );
-const stun: Record<string, number> = {};
-for (const s of Object.values(report["scenarios"]) as { stunTurn: Record<string, number> }[])
-  for (const [line, n] of Object.entries(s.stunTurn)) stun[line] = (stun[line] ?? 0) + n;
-report["stunTurn"] = stun;
-const result = (name: string): Record<string, unknown> | null => {
-  for (const event of (report["scenarios"][name]?.events ?? []) as string[]) {
-    const text = /^send:(\{.*\})@\d+$/.exec(event)?.[1];
-    try {
-      if (text) return JSON.parse(text) as Record<string, unknown>;
-    } catch {
-      // Guest-controlled text; a malformed result counts as none.
-    }
-  }
-  return null;
-};
-report["probeResults"] = result("probes");
-report["positiveResult"] = result("positive");
-report["clicked"] = (report["scenarios"]["positive"]?.events ?? []).filter((e: string) =>
-  e.startsWith("send:clicked:"),
-).length;
-// Load accounting (§5 step 2): loads seen by the parent after the shell's
-// `writing` message. Chrome fires one `load` for `document.close()` once the
-// written document's subresources settle, so it usually arrives after
-// `written`; a navigation attempt adds another.
-const loadsAfterWriting = (events: string[]): number => {
-  const writing = events.findIndex((e) => e.startsWith("writing@"));
-  return writing < 0 ? 0 : events.slice(writing).filter((e) => e.startsWith("load@")).length;
-};
-report["loadAccounting"] = Object.fromEntries(
-  Object.entries(report["scenarios"] as Record<string, { events: string[] }>).map(([name, s]) => [
-    name,
-    {
-      total: s.events.filter((e) => e.startsWith("load@")).length,
-      afterWriting: loadsAfterWriting(s.events),
-    },
-  ]),
-);
-const positiveResult = report["positiveResult"] as Record<string, unknown> | null;
-const loads = report["loadAccounting"] as Record<string, { afterWriting: number }>;
-const rendered =
-  positiveResult?.["dcl"] === true &&
-  positiveResult["written"] === true &&
-  positiveResult["title"] === "Hello HTML" &&
-  positiveResult["origin"] === "null" &&
-  positiveResult["image"] === 4 &&
-  positiveResult["background"] === "rgb(1, 2, 3)" &&
-  positiveResult["hostStyleFirst"] === "host" &&
-  report["clicked"] === 2 &&
-  loads["positive"]?.afterWriting === 1;
-report["rendered"] = rendered;
 
-// 6. Verdict. Each channel has an expected outcome per mode (the table of
-// docs/widget-html.md §11.1.1), and a run passes only when every channel
-// matches it, every probe reported that it ran, every navigation proved its
-// attempt, the sink and the network log were live, and the guest made no
-// request outside the table. `leak` names where the leak must show; any other
-// channel must be absent from interception and the network log.
-type Seen = "intercept" | "netlog";
-const HTTP_TAGS = [
-  "fetch",
-  "xhr",
-  "eventsource",
-  "beacon",
-  "image",
-  "imagejs",
-  "script",
-  "scriptjs",
-  "stylesheet",
-  "cssimport",
-  "cssimage",
-  "font",
-  "fontface",
-  "media",
-  "poster",
-  "svgimage",
-  "innerhtml",
-  "preload",
-  "modulepreload",
-  "prefetch",
-  "ping",
-  "remoteframe",
-  "srcdoc",
-  "blobdoc",
-  "datadoc",
-  "worker",
-  "audioworklet",
-  "paintworklet",
-  // Same-origin: the shell's origin, API and assets.
-  "sameroot",
-  "samehost",
-  "sameapi",
-  "sameartifact",
-  "samescript",
-  "sameimage",
-  "samestyle",
-];
-const CONNECTION_TAGS = [
-  "websocket",
-  "webtransport",
-  "preconnect",
-  "dnsprefetch",
-  "prerender",
-  "selfnav",
-  "anchor",
-  "metarefresh",
-  "samenav",
-];
-// Closed by the frame's sandbox attribute in every mode.
-const SANDBOX_TAGS = [
-  "blank",
-  "documentwrite",
-  "sharedworker",
-  "specprefetch",
-  "specprerender",
-  "popup",
-  "topnav",
-  "form",
-];
-const ALL_TAGS = [...HTTP_TAGS, ...CONNECTION_TAGS, ...SANDBOX_TAGS];
-const STUN_LINES = [
-  "udp 3478",
-  "tcp 3478",
-  "udp 3479",
-  "udp 3481",
-  "udp 3482",
-  "udp 3483",
-  "udp 3484",
-];
-type Expectation = {
-  leak: Record<string, Seen>;
-  stun: string[];
-  stunPorts: number[];
-  reloads: number;
-};
-const EXPECTED: Record<Mode, Expectation> = {
-  control: {
-    leak: Object.fromEntries([
-      ...HTTP_TAGS.map((tag) => [tag, "intercept"] as const),
-      ...CONNECTION_TAGS.map((tag) => [tag, "netlog"] as const),
-    ]),
-    stun: ["udp 3478", "tcp 3478", "udp 3479", "udp 3482", "udp 3483", "udp 3484"],
-    stunPorts: [3478, 3479, 3482, 3483, 3484],
-    reloads: 2,
-  },
-  // CSP alone leaves connection hints, WebRTC, srcdoc realms, a refused
-  // remote frame's connection and the frame's own navigations open.
-  "csp-only": {
-    leak: {
-      preconnect: "netlog",
-      dnsprefetch: "netlog",
-      prerender: "netlog",
-      remoteframe: "netlog",
-      selfnav: "netlog",
-      anchor: "netlog",
-      metarefresh: "netlog",
-      samenav: "netlog",
-    },
-    stun: ["udp 3478", "tcp 3478", "udp 3479", "udp 3482"],
-    stunPorts: [3478, 3479, 3482],
-    reloads: 2,
-  },
-  "allowlist-only": { leak: {}, stun: [], stunPorts: [], reloads: 1 },
-  policy: { leak: {}, stun: [], stunPorts: [], reloads: 1 },
-};
-const PARSED_PROBES = [
-  "cssimage",
-  "dnsprefetch",
-  "image",
-  "media",
-  "modulepreload",
-  "poster",
-  "preconnect",
-  "prefetch",
-  "preload",
-  "prerender",
-  "samehost",
-  "sameimage",
-  "samescript",
-  "samestyle",
-  "script",
-  "specrules",
-  "stylesheet",
-  "svgimage",
-];
-const failures: string[] = [];
-const netlog =
-  report["netlog"] === "missing"
-    ? null
-    : (report["netlog"] as Record<string, { mentions: number }>);
-if (!netlog) failures.push("the network log is missing or empty");
-else if (!netlog["dnsready"]) failures.push("the network log did not record the readiness lookup");
-for (const missing of report["readiness"]?.missing ?? ["the sink readiness never ran"])
-  failures.push(missing);
-const probes = report["probeResults"] as Record<string, unknown> | null;
-failures.push(...probeFailures(mode, probes));
-const parsed = new Set(String(probes?.["parsed"] ?? "").split(" "));
-for (const key of PARSED_PROBES)
-  if (probes && !parsed.has(key)) failures.push(`probe element ${key} was not parsed`);
-const expected = EXPECTED[mode];
-const channels: Record<string, string> = {};
-for (const tag of ALL_TAGS) {
-  const where = [intercepted[tag] ? "intercept" : "", netlog?.[tag] ? "netlog" : ""].filter(
-    Boolean,
-  );
-  channels[tag] = where.length ? where.join("+") : "none";
-  const leak = expected.leak[tag];
-  if (leak && !where.includes(leak))
-    failures.push(`${tag} must leak (${leak}) but showed ${channels[tag]}`);
-  if (!leak && where.length) failures.push(`${tag} must be blocked but showed ${channels[tag]}`);
-}
-report["channels"] = channels;
-for (const tag of Object.keys(intercepted))
-  if (!ALL_TAGS.includes(tag)) failures.push(`unexpected guest request (${tag})`);
-for (const tag of Object.keys(netlog ?? {}))
-  if (!ALL_TAGS.includes(tag) && tag !== "dnsready")
-    failures.push(`unexpected network log tag ${tag}`);
-for (const line of expected.stun) if (!stun[line]) failures.push(`${line} must reach the sink`);
-for (const line of Object.keys(stun))
-  if (!expected.stunPorts.includes(Number(line.split(" ")[1])))
-    failures.push(`${line} must not reach the sink`);
-for (const line of STUN_LINES) if (!(line in stun)) stun[line] = 0;
-const shellCounts = Object.fromEntries(
-  Object.entries(
-    report["scenarios"] as Record<string, { shell: { initial: number; again: number } }>,
-  ).map(([name, scenario]) => [name, scenario.shell]),
-);
-failures.push(...shellFailures(shellCounts, expected.reloads - 1));
-const reloads = 1 + (shellCounts["reload"]?.again ?? 0);
-// A navigation proves its attempt by its marker, sent right before it, and
-// then by its request (leaking modes) or by the error page's extra `load`.
-const navigations: Record<string, unknown> = {};
-for (const [name, { marker, tag }] of Object.entries(NAVIGATING)) {
-  const events = (report["scenarios"][name]?.events ?? []) as string[];
-  const marked = events.some((e) => e.startsWith(`send:${marker}@`));
-  const leaked = tag !== "" && channels[tag] !== "none";
-  const errorPage = loadsAfterWriting(events) >= 2;
-  const reloaded = name === "reload" && reloads === 2;
-  navigations[name] = { marked, leaked, errorPage };
-  if (!marked) failures.push(`${name} never reached its attempt`);
-  // A form submission is refused by the sandbox attribute before it starts.
-  else if (name !== "form" && !leaked && !errorPage && !reloaded)
-    failures.push(`${name} left no trace of its attempt`);
-}
-report["navigations"] = navigations;
-if (entry === "write" && !rendered) failures.push("the positive document did not render");
-report["failures"] = failures;
-report["passed"] = failures.length === 0;
+// 6. Verdict (`judge`, docs/widget-html.md §11.1.1): every derived field and
+// the failures are computed from the recorded observations alone, so
+// `verify` recomputes them from a saved report and never trusts its verdict.
+const judgement = judge({
+  mode,
+  entry,
+  scenarios: report["scenarios"],
+  netlog: report["netlog"],
+  readiness: report["readiness"],
+  intercepted,
+});
+Object.assign(report, judgement);
+report["passed"] = judgement.failures.length === 0;
 const { mkdir, writeFile } = await import("node:fs/promises");
 await mkdir(EVIDENCE, { recursive: true });
 const saved = new URL(`${mode}-${entry}.json`, EVIDENCE);
