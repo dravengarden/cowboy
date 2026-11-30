@@ -25,8 +25,10 @@ fn pin_guard() -> std::sync::MutexGuard<'static, ()> {
 }
 
 /// Serializes publishing an object (create, rename, directory fsync, and the
-/// unlink when that fsync fails) with reusing one, so a writer that reuses an
-/// object can never see one another writer is about to withdraw.
+/// unlink when that fsync fails) with reusing, pinning or withdrawing one, so
+/// nothing can adopt an object another writer is about to withdraw: an
+/// object is visible to a pin or a reuse only once its installation is
+/// durable. Taken after [`PIN_LOCK`] when both are held.
 static WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn write_guard() -> std::sync::MutexGuard<'static, ()> {
@@ -168,8 +170,13 @@ impl ArtifactStore {
     /// and, when the directory fsync after the rename fails, the object it
     /// published, so a failed call leaves nothing a later reuse could adopt.
     fn write_object(&self, name: &str, bytes: &[u8]) -> Result<bool> {
-        let path = self.root.join(name);
         let _guard = write_guard();
+        self.write_object_locked(name, bytes)
+    }
+
+    /// [`Self::write_object`] for a caller holding [`WRITE_LOCK`].
+    fn write_object_locked(&self, name: &str, bytes: &[u8]) -> Result<bool> {
+        let path = self.root.join(name);
         if path.exists() {
             // Refresh the age of a content-addressed object when a new event
             // reuses it. The event row is committed after this method returns;
@@ -191,6 +198,17 @@ impl ArtifactStore {
             file.write_all(bytes).context("writing artifact")?;
             #[cfg(test)]
             if FAIL_STAGE.with(std::cell::Cell::get) {
+                anyhow::bail!("injected staging failure");
+            }
+            #[cfg(test)]
+            if FAIL_STAGE_AFTER.with(|left| match left.get() {
+                Some(0) => true,
+                Some(n) => {
+                    left.set(Some(n - 1));
+                    false
+                }
+                None => false,
+            }) {
                 anyhow::bail!("injected staging failure");
             }
             file.sync_all().context("syncing artifact")
@@ -221,16 +239,22 @@ impl ArtifactStore {
     }
 
     /// Keep an existing artifact for a reference about to be committed.
-    /// Returns false when no such artifact exists.
+    /// Returns false when no such artifact exists. The pin waits for any
+    /// installation in progress ([`WRITE_LOCK`]) and makes the object's
+    /// directory entry durable before it answers, so it never adopts an
+    /// object whose writer could still withdraw it, nor one a crashed
+    /// process renamed without an fsync.
     pub fn pin(&self, name: &str) -> Result<bool> {
         let Some(path) = self.path(name) else {
             return Ok(false);
         };
-        let _guard = pin_guard();
+        let _pin = pin_guard();
+        let _write = write_guard();
         if !path.is_file() {
             return Ok(false);
         }
         refresh_age(&path)?;
+        sync_directory(&self.root)?;
         Ok(true)
     }
 
@@ -238,6 +262,33 @@ impl ArtifactStore {
     pub fn put_pinned(&self, bytes: &[u8], mime: &str) -> Result<String> {
         let _guard = pin_guard();
         self.put_bytes(bytes, mime)
+    }
+
+    /// Store every `(bytes, mime)` of a batch, pinned against collection,
+    /// or none: when one fails, the objects this call created are withdrawn
+    /// before the error returns. The batch holds [`WRITE_LOCK`] throughout,
+    /// so no other writer, pin or reuse can adopt an object it withdraws.
+    pub fn put_pinned_batch(&self, batch: &[(Vec<u8>, String)]) -> Result<()> {
+        let _pin = pin_guard();
+        let _write = write_guard();
+        let mut created = Vec::new();
+        for (bytes, mime) in batch {
+            let name = format!("{:x}.{}", Sha256::digest(bytes), extension_for_mime(mime));
+            match self.write_object_locked(&name, bytes) {
+                Ok(true) => created.push(name),
+                Ok(false) => {}
+                Err(error) => {
+                    for name in &created {
+                        let _ = std::fs::remove_file(self.root.join(name));
+                    }
+                    if !created.is_empty() {
+                        let _ = sync_directory(&self.root);
+                    }
+                    return Err(error);
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn path(&self, name: &str) -> Option<PathBuf> {
@@ -365,11 +416,19 @@ static DIRECTORY_SYNCS: AtomicU64 = AtomicU64::new(0);
 thread_local! {
     static FAIL_DIRECTORY_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static FAIL_STAGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Fail staging after this many more objects staged on this thread.
+    static FAIL_STAGE_AFTER: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
 }
 
 /// Create `directory` and any missing ancestors, fsyncing each newly created
-/// directory's parent once, so the directory every object is renamed into
-/// cannot itself vanish in a crash after an object was made durable in it.
+/// directory's parent, so the directory every object is renamed into cannot
+/// itself vanish in a crash after an object was made durable in it. When a
+/// parent fsync fails, the directories this call created are removed again,
+/// so a retry creates and syncs them instead of finding an entry that never
+/// became durable. An existing directory may still be one an earlier init
+/// created whose process died before the fsync: its parent chain is synced
+/// again at every open (the immediate parent must succeed; the ancestors
+/// above it are best effort, they may not be readable).
 fn create_durable_dir(directory: &std::path::Path) -> Result<()> {
     let mut missing = Vec::new();
     let mut cursor = Some(directory);
@@ -380,24 +439,46 @@ fn create_durable_dir(directory: &std::path::Path) -> Result<()> {
         missing.push(path);
         cursor = path.parent();
     }
-    for path in missing.into_iter().rev() {
-        match std::fs::create_dir(path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && path.is_dir() => {
-                continue;
+    let mut created = Vec::new();
+    let made = (|| -> Result<()> {
+        for path in missing.into_iter().rev() {
+            match std::fs::create_dir(path) {
+                Ok(()) => created.push(path),
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::AlreadyExists && path.is_dir() =>
+                {
+                    continue;
+                }
+                Err(error) => {
+                    return Err(error).with_context(|| format!("creating {}", path.display()));
+                }
             }
-            Err(error) => {
-                return Err(error).with_context(|| format!("creating {}", path.display()));
+            if let Some(parent) = nonempty_parent(path) {
+                sync_directory(parent)?;
             }
         }
-        if let Some(parent) = path
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-        {
-            sync_directory(parent)?;
+        Ok(())
+    })();
+    if let Err(error) = made {
+        for path in created.iter().rev() {
+            let _ = std::fs::remove_dir(path);
         }
+        return Err(error);
+    }
+    let mut ancestors =
+        std::iter::successors(nonempty_parent(directory), |path| nonempty_parent(path));
+    if let Some(parent) = ancestors.next() {
+        sync_directory(parent)?;
+    }
+    for ancestor in ancestors {
+        let _ = sync_directory(ancestor);
     }
     Ok(())
+}
+
+fn nonempty_parent(path: &std::path::Path) -> Option<&std::path::Path> {
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
 }
 
 /// Make a rename into `directory` durable.
@@ -621,10 +702,84 @@ mod tests {
         ArtifactStore::new(root.clone()).unwrap();
         assert!(root.is_dir());
         assert!(DIRECTORY_SYNCS.load(Ordering::Relaxed) >= syncs + 3);
-        // Reopening an existing directory syncs nothing more.
+        // Reopening an existing directory syncs its entry again: it may be
+        // one an earlier init created and never made durable.
         let syncs = DIRECTORY_SYNCS.load(Ordering::Relaxed);
         ArtifactStore::new(root).unwrap();
-        assert_eq!(DIRECTORY_SYNCS.load(Ordering::Relaxed), syncs);
+        assert!(DIRECTORY_SYNCS.load(Ordering::Relaxed) > syncs);
+    }
+
+    /// A parent fsync that fails at init removes the directories that init
+    /// created, so the retry creates and syncs them rather than taking an
+    /// entry that never became durable for a durable one.
+    #[test]
+    fn a_failed_init_leaves_no_directory_a_retry_would_trust() {
+        let parent = tempfile::tempdir().unwrap();
+        let first = parent.path().join("a");
+        let root = first.join("b").join("artifacts");
+        FAIL_DIRECTORY_SYNC.with(|fail| fail.set(true));
+        assert!(ArtifactStore::new(root.clone()).is_err());
+        FAIL_DIRECTORY_SYNC.with(|fail| fail.set(false));
+        assert!(!first.exists(), "the failed init left {first:?}");
+        let syncs = DIRECTORY_SYNCS.load(Ordering::Relaxed);
+        ArtifactStore::new(root.clone()).unwrap();
+        assert!(root.is_dir());
+        assert!(DIRECTORY_SYNCS.load(Ordering::Relaxed) >= syncs + 3);
+    }
+
+    /// A pin waits for an installation in progress and makes the entry
+    /// durable before it answers: it never adopts an object whose writer
+    /// may still withdraw it, and fails when the entry cannot be synced.
+    #[test]
+    fn pins_wait_for_installations_and_require_durability() {
+        let root = tempfile::tempdir().unwrap();
+        let store = ArtifactStore::new(root.path().to_owned()).unwrap();
+        let bytes = b"png-pinned".as_slice();
+        let name = format!("{:x}.png", Sha256::digest(bytes));
+        assert!(store.write_object(&name, bytes).unwrap());
+        let installing = write_guard();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let pinning = std::thread::spawn({
+            let store = store.clone();
+            let name = name.clone();
+            move || tx.send(store.pin(&name).unwrap()).unwrap()
+        });
+        assert!(
+            rx.recv_timeout(Duration::from_millis(100)).is_err(),
+            "a pin went ahead of an installation in progress"
+        );
+        drop(installing);
+        assert!(rx.recv_timeout(Duration::from_secs(5)).unwrap());
+        pinning.join().unwrap();
+        FAIL_DIRECTORY_SYNC.with(|fail| fail.set(true));
+        assert!(store.pin(&name).is_err());
+        FAIL_DIRECTORY_SYNC.with(|fail| fail.set(false));
+    }
+
+    /// A batch installs all of its objects or none: when a later one fails,
+    /// the ones this batch created are withdrawn, while an object that
+    /// existed before stays.
+    #[test]
+    fn a_failed_batch_withdraws_what_it_created() {
+        let root = tempfile::tempdir().unwrap();
+        let store = ArtifactStore::new(root.path().to_owned()).unwrap();
+        let name = |bytes: &[u8]| format!("{:x}.png", Sha256::digest(bytes));
+        let existing = b"png-existing".to_vec();
+        assert!(store.write_object(&name(&existing), &existing).unwrap());
+        let (first, second) = (b"png-first".to_vec(), b"png-second".to_vec());
+        let batch = vec![
+            (existing.clone(), "image/png".to_owned()),
+            (first.clone(), "image/png".to_owned()),
+            (second.clone(), "image/png".to_owned()),
+        ];
+        FAIL_STAGE_AFTER.with(|fail| fail.set(Some(1)));
+        assert!(store.put_pinned_batch(&batch).is_err());
+        FAIL_STAGE_AFTER.with(|fail| fail.set(None));
+        assert_eq!(entries(root.path()), vec![name(&existing)]);
+        store.put_pinned_batch(&batch).unwrap();
+        let mut all = vec![name(&existing), name(&first), name(&second)];
+        all.sort();
+        assert_eq!(entries(root.path()), all);
     }
 
     fn entries(root: &std::path::Path) -> Vec<String> {
