@@ -510,15 +510,19 @@ pub(super) async fn read_versions(
                 .ok_or("invalid_argument: before is a version number")?,
         ),
     };
-    let versions = store
-        .session_widget_html_versions(
+    // The widget, the page and the oldest retained version come from one
+    // snapshot, so `current`, `versions` and `pruned` agree with each other.
+    let page = store
+        .session_widget_html_version_page(
             &meta.id,
             &widget.widget_id,
             before,
             i64::try_from(limit + 1).unwrap_or(i64::MAX),
         )
         .await
-        .map_err(|_| "unavailable")?;
+        .map_err(|_| "unavailable")?
+        .ok_or("unknown_widget")?;
+    let versions = &page.versions;
     let more = versions.len() > limit;
     let items: Vec<Value> = versions
         .iter()
@@ -541,17 +545,12 @@ pub(super) async fn read_versions(
         })
         .collect();
     let next = more.then(|| items.last().map(|item| item["version"].clone()));
-    let pruned = !versions.is_empty()
-        && store
-            .session_widget_html_version(&meta.id, &widget.widget_id, 1)
-            .await
-            .map_err(|_| "unavailable")?
-            .is_none();
+    let pruned = page.oldest.is_some_and(|oldest| oldest > 1);
     Ok(json!({
-        "widget_id": widget.widget_id,
-        "handle": widget.handle,
-        "revision": widget.revision,
-        "current": committed_html(&widget.document).map(|html| html["version"].clone()),
+        "widget_id": page.widget.widget_id,
+        "handle": page.widget.handle,
+        "revision": page.widget.revision,
+        "current": committed_html(&page.widget.document).map(|html| html["version"].clone()),
         "versions": items,
         "next": next.flatten(),
         "pruned": pruned,

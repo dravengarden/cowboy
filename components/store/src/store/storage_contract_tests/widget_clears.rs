@@ -509,3 +509,165 @@ async fn postgres_publish_and_clear_never_deadlock() {
     assert!(store.session_widget(id, "second").await.unwrap().is_none());
     assert_eq!(version_rows(store, id).await, 0);
 }
+
+/// Fails any insert of a version row for `session_id`, so a write that
+/// reaches the body insert errors instead of being refused by a bound.
+async fn refuse_version_inserts(store: &Store, session_id: &str) {
+    assert!(
+        session_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    );
+    match &store.backend {
+        StorageBackend::Postgres(db) => {
+            sqlx::query(
+                "CREATE OR REPLACE FUNCTION refuse_html_body() RETURNS trigger LANGUAGE plpgsql \
+                 AS $$ BEGIN RAISE EXCEPTION 'html body inserted'; END $$",
+            )
+            .execute(&db.pool)
+            .await
+            .unwrap();
+            sqlx::query(&format!(
+                "CREATE TRIGGER refuse_html_body BEFORE INSERT ON session_widget_html_versions \
+                 FOR EACH ROW WHEN (NEW.session_id = '{session_id}') EXECUTE FUNCTION refuse_html_body()"
+            ))
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        }
+        StorageBackend::Sqlite(db) => {
+            sqlx::query(&format!(
+                "CREATE TRIGGER refuse_html_body BEFORE INSERT ON session_widget_html_versions \
+                 WHEN NEW.session_id = '{session_id}' BEGIN SELECT RAISE(ABORT, 'html body inserted'); END"
+            ))
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        }
+    }
+}
+
+/// Both stored-bytes bounds are decided before a version's body is
+/// inserted: a refused publish or update never writes its bytes (no WAL,
+/// heap or TOAST tuple for a refusal), it is refused rather than failed.
+async fn refused_writes_never_insert_their_bytes(store: &Store) {
+    let id = "widget-no-body";
+    store.insert_session(&session(id)).await.unwrap();
+    let big = HTML_BYTES_PER_SESSION - 10;
+    assert!(matches!(
+        store
+            .publish_session_widget(
+                &now(store, id).await,
+                "a",
+                &html_document(1),
+                1,
+                html(&version(1, big))
+            )
+            .await
+            .unwrap(),
+        PublishOutcome::Committed(_)
+    ));
+    refuse_version_inserts(store, id).await;
+    assert_eq!(
+        store
+            .publish_session_widget(
+                &now(store, id).await,
+                "b",
+                &html_document(1),
+                2,
+                html(&version(1, 11))
+            )
+            .await
+            .unwrap(),
+        PublishOutcome::HtmlLimit(HtmlBound::Session)
+    );
+    assert_eq!(
+        store
+            .update_session_widget(
+                &now(store, id).await,
+                "a",
+                1,
+                WidgetWrite::Document(html_document(2)),
+                3,
+                html(&version(2, 11))
+            )
+            .await
+            .unwrap(),
+        UpdateOutcome::HtmlLimit(HtmlBound::Session)
+    );
+    let mut tight = version(2, 5);
+    tight.controller_bytes = store.total_html_bytes().await.unwrap();
+    assert_eq!(
+        store
+            .update_session_widget(
+                &now(store, id).await,
+                "a",
+                1,
+                WidgetWrite::Document(html_document(2)),
+                4,
+                html(&tight)
+            )
+            .await
+            .unwrap(),
+        UpdateOutcome::HtmlLimit(HtmlBound::Controller)
+    );
+    assert_eq!(version_rows(store, id).await, 1);
+    assert!(store.session_widget(id, "b").await.unwrap().is_none());
+    // Clear releases the session's bytes; its own deletes still run.
+    store.clear_events(id, 0).await.unwrap();
+    assert_eq!(version_rows(store, id).await, 0);
+}
+
+#[tokio::test]
+async fn sqlite_refused_writes_never_insert_their_bytes() {
+    refused_writes_never_insert_their_bytes(&test_support::sqlite().await.store).await;
+}
+
+#[tokio::test]
+#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
+async fn postgres_refused_writes_never_insert_their_bytes() {
+    refused_writes_never_insert_their_bytes(&test_support::postgres().await.store).await;
+}
+
+/// The Controller-wide bound holds when the database's default isolation is
+/// REPEATABLE READ: a widget write pins READ COMMITTED, so the sum it takes
+/// after the advisory lock sees every writer that committed before it.
+#[tokio::test]
+#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
+async fn postgres_the_controller_bound_holds_under_a_repeatable_read_default() {
+    let fixture = test_support::postgres().await;
+    let StorageBackend::Postgres(db) = &fixture.store.backend else {
+        panic!("postgres fixture")
+    };
+    let (database,): (String,) = sqlx::query_as("SELECT current_database()")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    let alter = |value: &str| {
+        format!(
+            "ALTER DATABASE \"{}\" SET default_transaction_isolation TO '{value}'",
+            database.replace('"', "\"\"")
+        )
+    };
+    sqlx::query(&alter("repeatable read"))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    // New connections take the database default.
+    let repeatable = test_support::postgres().await;
+    let StorageBackend::Postgres(rr) = &repeatable.store.backend else {
+        panic!("postgres fixture")
+    };
+    let (isolation,): (String,) = sqlx::query_as("SHOW transaction_isolation")
+        .fetch_one(&rr.pool)
+        .await
+        .unwrap();
+    assert_eq!(isolation, "repeatable read");
+    // Both writers take their first snapshot before either is granted the
+    // lock; only READ COMMITTED lets the second see the first's bytes.
+    the_controller_bound_is_checked_in_the_transaction(&repeatable.store).await;
+    sqlx::query(&alter("read committed"))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+}

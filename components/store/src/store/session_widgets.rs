@@ -80,9 +80,9 @@ pub enum UpdateOutcome {
     Unstored,
 }
 
-type Row = (String, String, i64, i64, bool, String, i64, i64);
+pub(super) type Row = (String, String, i64, i64, bool, String, i64, i64);
 
-fn widget(row: Row) -> Result<StoredWidget> {
+pub(super) fn widget(row: Row) -> Result<StoredWidget> {
     let (
         widget_id,
         handle,
@@ -105,7 +105,7 @@ fn widget(row: Row) -> Result<StoredWidget> {
     })
 }
 
-const COLUMNS: &str =
+pub(super) const COLUMNS: &str =
     "widget_id, handle, revision, state_version, closed, document, created_at_ms, updated_at_ms";
 
 /// Inside a widget write's transaction: take the session row and then its
@@ -214,14 +214,9 @@ impl Store {
         let select = format!(
             "SELECT {COLUMNS} FROM session_widgets WHERE session_id = $1 AND widget_id = $2"
         );
-        macro_rules! publish { ($db:expr, $lock:expr, $total:expr) => {{
+        macro_rules! publish { ($db:expr, $begin:expr, $lock:expr, $total:expr) => {{
             let mut tx = $db.pool.begin().await?;
-            // Reserve the writer before the first SELECT: upgrading a deferred
-            // SQLite read transaction fails at once with SQLITE_BUSY when
-            // another writer commits first, instead of honoring busy_timeout.
-            // This statement changes no rows.
-            sqlx::query("UPDATE session_widgets SET revision = revision WHERE FALSE")
-                .execute(&mut *tx).await?;
+            sqlx::query($begin).execute(&mut *tx).await?;
             if let Some(refused) = lock_admitted!(tx, $lock, session_id, admitted) {
                 tx.rollback().await?;
                 return refused.map(|()| PublishOutcome::Cleared);
@@ -264,10 +259,16 @@ impl Store {
         }}; }
         let handle = match &self.backend {
             StorageBackend::Postgres(db) => {
-                publish!(db, LOCK_SESSION_PG, html_versions::LOCK_HTML_TOTAL_PG)
+                publish!(
+                    db,
+                    BEGIN_WRITE_PG,
+                    LOCK_SESSION_PG,
+                    html_versions::LOCK_HTML_TOTAL_PG
+                )
             }
             StorageBackend::Sqlite(db) => publish!(
                 db,
+                BEGIN_WRITE_SQLITE,
                 LOCK_SESSION_SQLITE,
                 html_versions::LOCK_HTML_TOTAL_SQLITE
             ),
@@ -333,10 +334,9 @@ impl Store {
         let encoded = serde_json::to_string(&document)?;
         // A close never changes the document's source.
         let html = html.filter(|_| !closed);
-        macro_rules! update { ($db:expr, $lock:expr, $total:expr) => {{
+        macro_rules! update { ($db:expr, $begin:expr, $lock:expr, $total:expr) => {{
             let mut tx = $db.pool.begin().await?;
-            sqlx::query("UPDATE session_widgets SET revision = revision WHERE FALSE")
-                .execute(&mut *tx).await?;
+            sqlx::query($begin).execute(&mut *tx).await?;
             if let Some(refused) = lock_admitted!(tx, $lock, session_id, admitted) {
                 tx.rollback().await?;
                 return refused.map(|()| UpdateOutcome::Cleared);
@@ -368,10 +368,16 @@ impl Store {
         }}; }
         let affected = match &self.backend {
             StorageBackend::Postgres(db) => {
-                update!(db, LOCK_SESSION_PG, html_versions::LOCK_HTML_TOTAL_PG)
+                update!(
+                    db,
+                    BEGIN_WRITE_PG,
+                    LOCK_SESSION_PG,
+                    html_versions::LOCK_HTML_TOTAL_PG
+                )
             }
             StorageBackend::Sqlite(db) => update!(
                 db,
+                BEGIN_WRITE_SQLITE,
                 LOCK_SESSION_SQLITE,
                 html_versions::LOCK_HTML_TOTAL_SQLITE
             ),
@@ -394,6 +400,18 @@ impl Store {
         }))
     }
 }
+
+/// The first statement of a widget write that may record HTML. On
+/// PostgreSQL it pins READ COMMITTED whatever the role's or database's
+/// default isolation: the Controller-wide byte sum, taken after the advisory
+/// lock, must see every writer that committed before the lock was granted,
+/// which a REPEATABLE READ snapshot taken earlier in the transaction would
+/// not (docs/widget-html.md §12.2).
+const BEGIN_WRITE_PG: &str = "SET TRANSACTION ISOLATION LEVEL READ COMMITTED";
+/// Reserves the SQLite writer before the first SELECT: upgrading a deferred
+/// read transaction fails at once with SQLITE_BUSY when another writer
+/// commits first, instead of honoring busy_timeout. It changes no rows.
+const BEGIN_WRITE_SQLITE: &str = "UPDATE session_widgets SET revision = revision WHERE FALSE";
 
 /// Every widget write takes the session row first (in a mode that conflicts
 /// with Clear's `FOR UPDATE`), then the generation row, then widget rows:

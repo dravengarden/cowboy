@@ -111,11 +111,22 @@ pub(super) const LOCK_HTML_TOTAL_SQLITE: &str = "SELECT 1";
 
 pub(super) const TOTAL_HTML_BYTES: &str = "SELECT CAST(COALESCE(SUM(bytes + frame_css_bytes), 0) AS BIGINT) FROM session_widget_html_versions";
 
-/// Records `write` at `revision` inside the widget write's transaction,
-/// deletes the versions beyond the retention bound and reports the bound the
-/// write would exceed, if any (the caller rolls back). The Controller-wide
-/// sum is taken under `$total_lock`, after this write's row is in place, so
-/// two concurrent writers can never both pass on the same headroom.
+/// The bytes of a widget's versions the write at `version` prunes (the
+/// oldest beyond `HTML_VERSIONS_PER_WIDGET`).
+pub(super) const PRUNED_HTML_BYTES: &str = "SELECT CAST(COALESCE(SUM(bytes + frame_css_bytes), 0) AS BIGINT) \
+     FROM session_widget_html_versions WHERE session_id = $1 AND widget_id = $2 AND version <= $3";
+
+/// Records `write` at `revision` inside the widget write's transaction and
+/// deletes the versions beyond the retention bound, or reports the bound the
+/// write would exceed (the caller rolls back). Both bounds are decided
+/// before the body is inserted, from the prospective retained bytes (what is
+/// stored, less what this write prunes, plus its own bytes), so a refused
+/// write never writes its bytes: no WAL, heap or TOAST tuple is produced for
+/// it. The Controller-wide sum is taken under `$total_lock`, held to commit,
+/// so two concurrent writers can never both pass on the same headroom.
+/// Temporary database growth is therefore bounded by the byte budgets of the
+/// writes that pass (and the row caps: 50 versions per widget, pruned in the
+/// same transaction, and the session's widget caps).
 macro_rules! record_html_version {
     ($tx:expr, $session:expr, $widget:expr, $revision:expr, $write:expr, $now:expr, $total_lock:expr) => {{
         use $crate::store::session_widgets::html_versions::{
@@ -123,34 +134,16 @@ macro_rules! record_html_version {
         };
         let write: &HtmlVersionWrite = $write;
         let css_bytes = i64::try_from(write.frame_css.as_ref().map_or(0, Vec::len)).unwrap_or(i64::MAX);
-        sqlx::query(
-            "INSERT INTO session_widget_html_versions \
-             (session_id, widget_id, version, revision, html_sha256, bytes, frame_css_bytes, design_json, warnings_json, created_at_ms, html, frame_css) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+        let prune_through = write.version - HTML_VERSIONS_PER_WIDGET;
+        let (pruned,): (i64,) = sqlx::query_as(
+            $crate::store::session_widgets::html_versions::PRUNED_HTML_BYTES,
         )
         .bind($session)
         .bind($widget)
-        .bind(write.version)
-        .bind($revision)
-        .bind(&write.html_sha256)
-        .bind(i64::try_from(write.html.len()).unwrap_or(i64::MAX))
-        .bind(css_bytes)
-        .bind(encoded(write.design.as_ref())?)
-        .bind(encoded(write.warnings.as_ref())?)
-        .bind($now)
-        .bind(&write.html)
-        .bind(write.frame_css.as_deref())
-        .execute(&mut *$tx)
+        .bind(prune_through)
+        .fetch_one(&mut *$tx)
         .await?;
-        sqlx::query(
-            "DELETE FROM session_widget_html_versions \
-             WHERE session_id = $1 AND widget_id = $2 AND version <= $3",
-        )
-        .bind($session)
-        .bind($widget)
-        .bind(write.version - HTML_VERSIONS_PER_WIDGET)
-        .execute(&mut *$tx)
-        .await?;
+        let added = write.stored_bytes().saturating_sub(pruned);
         // Versions a predecessor's Clear left behind (cleared widgets) do
         // not count toward the session; reconciliation deletes them.
         let (session_bytes,): (i64,) = sqlx::query_as(
@@ -159,20 +152,127 @@ macro_rules! record_html_version {
         .bind($session)
         .fetch_one(&mut *$tx)
         .await?;
-        if session_bytes > HTML_BYTES_PER_SESSION {
+        let refused = if session_bytes.saturating_add(added) > HTML_BYTES_PER_SESSION {
             Some(HtmlBound::Session)
         } else {
             sqlx::query($total_lock).execute(&mut *$tx).await?;
             let (total,): (i64,) = sqlx::query_as($crate::store::session_widgets::html_versions::TOTAL_HTML_BYTES)
                 .fetch_one(&mut *$tx)
                 .await?;
-            (total > write.controller_bytes).then_some(HtmlBound::Controller)
+            (total.saturating_add(added) > write.controller_bytes).then_some(HtmlBound::Controller)
+        };
+        if refused.is_none() {
+            sqlx::query(
+                "DELETE FROM session_widget_html_versions \
+                 WHERE session_id = $1 AND widget_id = $2 AND version <= $3",
+            )
+            .bind($session)
+            .bind($widget)
+            .bind(prune_through)
+            .execute(&mut *$tx)
+            .await?;
+            sqlx::query(
+                "INSERT INTO session_widget_html_versions \
+                 (session_id, widget_id, version, revision, html_sha256, bytes, frame_css_bytes, design_json, warnings_json, created_at_ms, html, frame_css) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+            )
+            .bind($session)
+            .bind($widget)
+            .bind(write.version)
+            .bind($revision)
+            .bind(&write.html_sha256)
+            .bind(i64::try_from(write.html.len()).unwrap_or(i64::MAX))
+            .bind(css_bytes)
+            .bind(encoded(write.design.as_ref())?)
+            .bind(encoded(write.warnings.as_ref())?)
+            .bind($now)
+            .bind(&write.html)
+            .bind(write.frame_css.as_deref())
+            .execute(&mut *$tx)
+            .await?;
         }
+        refused
     }};
 }
 pub(super) use record_html_version;
 
+/// One page of a widget's versions read from a single snapshot together
+/// with the widget itself and its oldest retained version, so `current`,
+/// the page and `pruned` never mix states of different writes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HtmlVersionPage {
+    pub widget: super::StoredWidget,
+    pub versions: Vec<HtmlVersion>,
+    pub oldest: Option<i64>,
+}
+
 impl Store {
+    /// [`HtmlVersionPage`] of a live widget, or `None` when it is not live.
+    pub async fn session_widget_html_version_page(
+        &self,
+        session_id: &str,
+        widget_id: &str,
+        before: Option<i64>,
+        limit: i64,
+    ) -> Result<Option<HtmlVersionPage>> {
+        let widget_sql = format!(
+            "SELECT {} FROM session_widgets WHERE session_id = $1 AND widget_id = $2 AND cleared = FALSE",
+            super::COLUMNS
+        );
+        let page_sql = format!(
+            "SELECT {COLUMNS} FROM session_widget_html_versions \
+             WHERE session_id = $1 AND widget_id = $2 AND ($3 IS NULL OR version < $3) \
+             ORDER BY version DESC LIMIT $4"
+        );
+        let oldest_sql = "SELECT MIN(version) FROM session_widget_html_versions \
+                          WHERE session_id = $1 AND widget_id = $2";
+        macro_rules! read {
+            ($db:expr, $begin:expr) => {{
+                let mut tx = $db.pool.begin().await?;
+                if let Some(begin) = $begin {
+                    sqlx::query(begin).execute(&mut *tx).await?;
+                }
+                let row = sqlx::query_as::<_, super::Row>(&widget_sql)
+                    .bind(session_id)
+                    .bind(widget_id)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+                let Some(row) = row else {
+                    tx.rollback().await?;
+                    return Ok(None);
+                };
+                let rows = sqlx::query_as::<_, Row>(&page_sql)
+                    .bind(session_id)
+                    .bind(widget_id)
+                    .bind(before)
+                    .bind(limit)
+                    .fetch_all(&mut *tx)
+                    .await?;
+                let (oldest,): (Option<i64>,) = sqlx::query_as(oldest_sql)
+                    .bind(session_id)
+                    .bind(widget_id)
+                    .fetch_one(&mut *tx)
+                    .await?;
+                tx.commit().await?;
+                (row, rows, oldest)
+            }};
+        }
+        // A read-only REPEATABLE READ transaction on PostgreSQL; a SQLite
+        // read transaction keeps the snapshot of its first read.
+        let (row, rows, oldest) = match &self.backend {
+            StorageBackend::Postgres(db) => read!(
+                db,
+                Some("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            ),
+            StorageBackend::Sqlite(db) => read!(db, None::<&str>),
+        };
+        Ok(Some(HtmlVersionPage {
+            widget: super::widget(row)?,
+            versions: rows.into_iter().map(version).collect::<Result<_>>()?,
+            oldest,
+        }))
+    }
+
     /// Versions of a widget, newest first, below `before` when given.
     pub async fn session_widget_html_versions(
         &self,
@@ -505,6 +605,29 @@ mod tests {
         assert_eq!(page.len(), 50, "the oldest beyond 50 are pruned");
         assert_eq!((page[0].version, page[49].version), (55, 6));
         assert_eq!(page[0].revision, revision);
+        // The widget, a page and the oldest retained version, in one snapshot.
+        let snapshot = store
+            .session_widget_html_version_page("s1", "a", None, 3)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(snapshot.widget.revision, revision);
+        assert_eq!(
+            snapshot
+                .versions
+                .iter()
+                .map(|v| v.version)
+                .collect::<Vec<_>>(),
+            [55, 54, 53]
+        );
+        assert_eq!(snapshot.oldest, Some(6));
+        assert!(
+            store
+                .session_widget_html_version_page("s1", "absent", None, 3)
+                .await
+                .unwrap()
+                .is_none()
+        );
         let older = store
             .session_widget_html_versions("s1", "a", Some(7), 10)
             .await
