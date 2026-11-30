@@ -33,6 +33,8 @@ pub const ENTER_CGROUP: &str = "__enter-cgroup";
 pub const STOPPED_BEFORE_START: i32 = 137;
 /// Tracked trees; beyond it new starts run unwrapped rather than evicting.
 const MAX_TREES: usize = 4096;
+/// Argument bytes a wrapped start may carry.
+const MAX_WRAPPED_ARGV_BYTES: usize = 1 << 20;
 #[cfg(target_os = "linux")]
 const TREE_PREFIX: &str = "exec-";
 
@@ -63,6 +65,12 @@ pub(super) fn wrap_start(params: &Value, helper: &Path, procs: &Path) -> Option<
         .map(Value::as_str)
         .collect::<Option<_>>()?;
     let program = *argv.first()?;
+    // Wrapping adds the helper, the tree and a copy of argv[0]: keep the frame
+    // far below the native limit; an outsized start runs unwrapped.
+    if argv.iter().map(|arg| arg.len()).sum::<usize>() + 2 * program.len() > MAX_WRAPPED_ARGV_BYTES
+    {
+        return None;
+    }
     let arg0 = match params.get("arg0") {
         None | Some(Value::Null) => program,
         Some(Value::String(arg0)) => arg0.as_str(),
@@ -440,6 +448,20 @@ impl super::Host {
         );
     }
 
+    /// Whether every tree is gone since the backend stopped; a tree that took
+    /// longer than the settle bound is rechecked here, on a shutdown retry.
+    pub(super) fn trees_gone(&self) -> bool {
+        use std::sync::atomic::Ordering;
+        if self.trees_settled.load(Ordering::Acquire) {
+            return true;
+        }
+        let gone = self.trees.lock().reap(None) == 0;
+        if gone {
+            self.trees_settled.store(true, Ordering::Release);
+        }
+        gone
+    }
+
     /// Fence and kill `trees` now, then remove them as soon as they empty.
     /// False if a kill could not be written.
     pub(super) fn kill_trees(&self, trees: Vec<u64>) -> bool {
@@ -483,7 +505,7 @@ mod linux {
     /// Bound of the nested cgroups removed beneath one tree per pass; a
     /// deeper or wider subtree is removed over several passes.
     const NESTED_BUDGET: usize = 256;
-    const NESTED_DEPTH: u32 = 64;
+    const NESTED_DEPTH: u32 = 256;
 
     /// Join the cgroup whose `cgroup.procs` is `procs`.
     pub(in crate::execution_host) fn join(procs: &Path) -> std::io::Result<()> {
@@ -756,6 +778,11 @@ mod tests {
                 procs
             )
             .is_none()
+        );
+        let huge = "x".repeat(MAX_WRAPPED_ARGV_BYTES);
+        assert!(
+            wrap_start(&json!({"processId": "p", "argv": [huge]}), helper, procs).is_none(),
+            "an outsized start runs unwrapped"
         );
         assert_eq!(process_id(&json!({"processId": ""})), None);
     }

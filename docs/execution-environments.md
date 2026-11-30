@@ -467,6 +467,17 @@ activation keeps its old stop, and processes started before cannot be found,
 so an affected binding needs execution recovery (or its leftover tree a manual
 stop).
 
+Known limits of the per-start trees (tracked as the Columbus work item
+`cowboy-execution-tree-generations`): keeper events name a native process id,
+not a start generation, so a stopped start's late `process/closed` or
+`process/exited` can still be matched to a replacement start that reuses the
+same id (facade command ids are fresh UUIDs; reused ids are rare), and a
+caller can confirm a stop through a `closed` read or an unknown process id even
+when the tree kill could not be written. Starts whose arguments exceed 1 MiB
+run unwrapped, and nested cgroups deeper than 256 levels are not removed. The
+keeper unit is launched with `Delegate=yes`; the startup probe still decides
+whether trees are used.
+
 Older keepers can already have discarded history. A `CursorExpired` response
 must clear the worker's saved cursor and close its local WebSocket with a
 restart code. The next connection resumes the same native executor session

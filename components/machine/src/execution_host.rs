@@ -235,11 +235,7 @@ impl Host {
                     Ok::<_, Refusal>(())
                 })
                 .await;
-                if matches!(finished, Ok(Ok(())))
-                    && self
-                        .trees_settled
-                        .load(std::sync::atomic::Ordering::Acquire)
-                {
+                if matches!(finished, Ok(Ok(()))) && self.trees_gone() {
                     Ok(Response::Closed)
                 } else {
                     Err(Refusal::EnvironmentLost)

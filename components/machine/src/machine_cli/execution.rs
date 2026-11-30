@@ -1076,6 +1076,8 @@ impl Manager {
                 "--property=Restart=no",
                 "--property=KillMode=control-group",
                 "--property=TimeoutStopSec=15s",
+                // The keeper runs each native start in a child cgroup of its own.
+                "--property=Delegate=yes",
                 "--property=Slice=cowboy-agents.slice",
                 &format!(
                     "--unit=cowboy-execution-{}",
