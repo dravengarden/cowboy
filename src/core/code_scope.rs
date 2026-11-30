@@ -134,6 +134,23 @@ impl Hub {
         incarnation
     }
 
+    /// Tombstone a removed Session's admission record, like
+    /// [`Self::admit_code_root`] without a settings fanout.
+    pub(super) fn forget_code_root(&self, session_id: &str) {
+        let key = admission_key(session_id);
+        if self.setting(&key).is_none() {
+            return;
+        }
+        let value = serde_json::Value::Null;
+        self.inner
+            .settings
+            .lock()
+            .insert(key.clone(), value.clone());
+        if let Some(tx) = self.inner.store_tx.as_ref() {
+            let _ = tx.send(super::StoreWrite::PutSetting { key, value });
+        }
+    }
+
     /// The admission a restored Session had, from its persisted record.
     pub(super) fn restored_code_root(&self, meta: &super::SessionMeta) -> CodeIncarnation {
         CodeIncarnation::restored(meta, self.setting(&admission_key(&meta.id)))

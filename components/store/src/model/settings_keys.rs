@@ -113,6 +113,8 @@ pub const SESSION_PROVIDER_UPDATE_WHEN_IDLE_PREFIX: &str = "session_provider_upd
 /// The root directory object a session's workspace was admitted with
 /// (`{cwd, identity}`, docs/widget-html.md §12.2), so a Controller restart
 /// never re-admits whatever occupies the path; the session id follows.
+/// Internal to the Hub: written and tombstoned without a settings fanout
+/// (`Hub::admit_code_root`, `Hub::forget_code_root`).
 pub const SESSION_ROOT_ADMISSION_PREFIX: &str = "session_root_admission:";
 /// Product-neutral external Trigger run metadata; the session id follows.
 pub const SESSION_TRIGGER_PREFIX: &str = "session_trigger:";
@@ -164,7 +166,6 @@ pub const SESSION_STATE_PREFIXES: &[&str] = &[
     SESSION_TURN_BUDGET_PREFIX,
     SESSION_TRIGGER_PREFIX,
     SESSION_PENDING_UNDELIVERED_NOTICES_PREFIX,
-    SESSION_ROOT_ADMISSION_PREFIX,
 ];
 
 #[must_use]

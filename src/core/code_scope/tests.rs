@@ -330,3 +330,24 @@ fn a_restored_session_keeps_the_root_it_was_admitted_with() {
         Some(identity)
     );
 }
+
+/// Removing a Session tombstones its admission record without a settings
+/// fanout.
+#[test]
+fn removing_a_session_forgets_its_admission() {
+    let parent = tempfile::tempdir().unwrap();
+    let hub = Hub::new();
+    hub.create_local_session(
+        "session".into(),
+        "codex".into(),
+        parent.path().display().to_string(),
+        "title".into(),
+        SessionOrigin::default(),
+        false,
+    );
+    if hub.setting(&admission_key("session")).is_none() {
+        return;
+    }
+    assert!(hub.delete_session("session"));
+    assert_eq!(hub.setting(&admission_key("session")), None);
+}

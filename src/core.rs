@@ -3217,6 +3217,7 @@ impl Hub {
                     self.set_setting(key, serde_json::Value::Null);
                 }
             }
+            self.forget_code_root(session_id);
             self.broadcast_session_removed(session_id, owner_user_id);
             true
         } else {
