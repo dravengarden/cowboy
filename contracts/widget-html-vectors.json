@@ -621,6 +621,181 @@
       "web": "invalid"
     },
     {
+      "name": "a data poster that is a still PNG",
+      "document": {
+        "schema": "cowboy.widget/1",
+        "title": "Prototype",
+        "root": {
+          "type": "html_app",
+          "id": "proto",
+          "title": "Checkout",
+          "fallback": "A checkout prototype; open it in Cowboy.",
+          "html": {
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "bytes": 1200,
+            "version": 3
+          },
+          "poster": {
+            "kind": "data",
+            "mime": "image/png",
+            "base64": "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAAAAAA6mKC9AAAAt0lEQVR42mNgYOcTlVHWMrSwd/MNiU7KZGDmEpSQV9M1sXbyDAiPS81hYOMVkVbSNDC3c/UJjkrMyGfgFBCXU9UxtnL08A+LTckuYuARllLU0DezdfEOikxIzytl4BeTVdE2snRw9wuNSc4qrGAQklRQ1zO1cfYKjIhPyy2pZkCxs6C8jgHFzuKqRgYUO8tqWxhQ7KxsaGdAsbOmuYsBxc76tl4GFDubOicwoNjZ2jOZAcXOjv5pAAqdSwHP8FO7AAAAAElFTkSuQmCC"
+          }
+        }
+      },
+      "rust": "valid",
+      "web": "valid"
+    },
+    {
+      "name": "a data poster that is a truncated PNG (no IEND)",
+      "document": {
+        "schema": "cowboy.widget/1",
+        "title": "Prototype",
+        "root": {
+          "type": "html_app",
+          "id": "proto",
+          "title": "Checkout",
+          "fallback": "A checkout prototype; open it in Cowboy.",
+          "html": {
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "bytes": 1200,
+            "version": 3
+          },
+          "poster": {
+            "kind": "data",
+            "mime": "image/png",
+            "base64": "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAAAAAA6mKC9AAAAt0lEQVR42mNgYOcTlVHWMrSwd/MNiU7KZGDmEpSQV9M1sXbyDAiPS81hYOMVkVbSNDC3c/UJjkrMyGfgFBCXU9UxtnL08A+LTckuYuARllLU0DezdfEOikxIzytl4BeTVdE2snRw9wuNSc4qrGAQklRQ1zO1cfYKjIhPyy2pZkCxs6C8jgHFzuKqRgYUO8tqWxhQ7KxsaGdAsbOmuYsBxc76tl4GFDubOicwoNjZ2jOZAcXOjv5pAAqdSwHP8FO7"
+          }
+        }
+      },
+      "rust": "root.poster.base64",
+      "web": "invalid"
+    },
+    {
+      "name": "a data poster that is an animated PNG (acTL)",
+      "document": {
+        "schema": "cowboy.widget/1",
+        "title": "Prototype",
+        "root": {
+          "type": "html_app",
+          "id": "proto",
+          "title": "Checkout",
+          "fallback": "A checkout prototype; open it in Cowboy.",
+          "html": {
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "bytes": 1200,
+            "version": 3
+          },
+          "poster": {
+            "kind": "data",
+            "mime": "image/png",
+            "base64": "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAAAAAA6mKC9AAAACGFjVEwAAAABAAAAALQt6aAAAAC3SURBVHjaY2Bg5xOVUdYytLB38w2JTspkYOYSlJBX0zWxdvIMCI9LzWFg4xWRVtI0MLdz9QmOSszIZ+AUEJdT1TG2cvTwD4tNyS5i4BGWUtTQN7N18Q6KTEjPK2XgF5NV0TaydHD3C41JziqsYBCSVFDXM7Vx9gqMiE/LLalmQLGzoLyOAcXO4qpGBhQ7y2pbGFDsrGxoZ0Cxs6a5iwHFzvq2XgYUO5s6JzCg2NnaM5kBxc6O/mkACp1LAc/wU7sAAAAASUVORK5CYII="
+          }
+        }
+      },
+      "rust": "root.poster.base64",
+      "web": "invalid"
+    },
+    {
+      "name": "a data poster with a chunk whose CRC does not match",
+      "document": {
+        "schema": "cowboy.widget/1",
+        "title": "Prototype",
+        "root": {
+          "type": "html_app",
+          "id": "proto",
+          "title": "Checkout",
+          "fallback": "A checkout prototype; open it in Cowboy.",
+          "html": {
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "bytes": 1200,
+            "version": 3
+          },
+          "poster": {
+            "kind": "data",
+            "mime": "image/png",
+            "base64": "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAAAAAA6mKC9AAAAt0lEQVR42mNgn+cTlVHWMrSwd/MNiU7KZGDmEpSQV9M1sXbyDAiPS81hYOMVkVbSNDC3c/UJjkrMyGfgFBCXU9UxtnL08A+LTckuYuARllLU0DezdfEOikxIzytl4BeTVdE2snRw9wuNSc4qrGAQklRQ1zO1cfYKjIhPyy2pZkCxs6C8jgHFzuKqRgYUO8tqWxhQ7KxsaGdAsbOmuYsBxc76tl4GFDubOicwoNjZ2jOZAcXOjv5pAAqdSwHP8FO7AAAAAElFTkSuQmCC"
+          }
+        }
+      },
+      "rust": "root.poster.base64",
+      "web": "invalid"
+    },
+    {
+      "name": "a data poster whose scanlines are short",
+      "document": {
+        "schema": "cowboy.widget/1",
+        "title": "Prototype",
+        "root": {
+          "type": "html_app",
+          "id": "proto",
+          "title": "Checkout",
+          "fallback": "A checkout prototype; open it in Cowboy.",
+          "html": {
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "bytes": 1200,
+            "version": 3
+          },
+          "poster": {
+            "kind": "data",
+            "mime": "image/png",
+            "base64": "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAAAAAA6mKC9AAAADElEQVR4nGNgGBwAAACIAAFKRerLAAAAAElFTkSuQmCC"
+          }
+        }
+      },
+      "rust": "root.poster.base64",
+      "web": "invalid"
+    },
+    {
+      "name": "a data poster whose zlib checksum is wrong (neither decoder verifies it)",
+      "document": {
+        "schema": "cowboy.widget/1",
+        "title": "Prototype",
+        "root": {
+          "type": "html_app",
+          "id": "proto",
+          "title": "Checkout",
+          "fallback": "A checkout prototype; open it in Cowboy.",
+          "html": {
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "bytes": 1200,
+            "version": 3
+          },
+          "poster": {
+            "kind": "data",
+            "mime": "image/png",
+            "base64": "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAAAAAA6mKC9AAAADUlEQVR42mNgGAXIAAABEAD+Us/sOAAAAABJRU5ErkJggg=="
+          }
+        }
+      },
+      "rust": "valid",
+      "web": "valid"
+    },
+    {
+      "name": "a data poster with bytes after IEND (neither decoder reads them)",
+      "document": {
+        "schema": "cowboy.widget/1",
+        "title": "Prototype",
+        "root": {
+          "type": "html_app",
+          "id": "proto",
+          "title": "Checkout",
+          "fallback": "A checkout prototype; open it in Cowboy.",
+          "html": {
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "bytes": 1200,
+            "version": 3
+          },
+          "poster": {
+            "kind": "data",
+            "mime": "image/png",
+            "base64": "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAAAAAA6mKC9AAAAt0lEQVR42mNgYOcTlVHWMrSwd/MNiU7KZGDmEpSQV9M1sXbyDAiPS81hYOMVkVbSNDC3c/UJjkrMyGfgFBCXU9UxtnL08A+LTckuYuARllLU0DezdfEOikxIzytl4BeTVdE2snRw9wuNSc4qrGAQklRQ1zO1cfYKjIhPyy2pZkCxs6C8jgHFzuKqRgYUO8tqWxhQ7KxsaGdAsbOmuYsBxc76tl4GFDubOicwoNjZ2jOZAcXOjv5pAAqdSwHP8FO7AAAAAElFTkSuQmCCAAA="
+          }
+        }
+      },
+      "rust": "valid",
+      "web": "valid"
+    },
+    {
       "name": "an event poster with a negative seq",
       "document": {
         "schema": "cowboy.widget/1",

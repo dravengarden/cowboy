@@ -13,6 +13,7 @@ import {
   WIDGET_SCHEMA,
   type WidgetDocument,
 } from "../../../contracts/widget-v1.ts";
+import { stillPngError } from "./stillPng";
 
 export type UnsupportedNode = {
   type: "unsupported";
@@ -209,12 +210,11 @@ function counter(value: unknown, path: string, min: number): void {
 const ARTIFACT_URL = /^\/api\/artifacts\/[0-9a-fA-F]{64}\.(png|jpg|webp|gif|avif)$/;
 const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 const INLINE_IMAGE_BYTES = 8 * 1024;
-const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
 /** An `ImageSource` as the Controller checks it (`image_source` in
  *  `components/server-runtime/src/widgets/images.rs`), refused at the same
- *  path: an artifact URL, an event image or a small inline PNG. The Web
- *  cannot decode the PNG here; it checks its signature and header size. */
+ *  path: an artifact URL, an event image or a small inline PNG, decoded
+ *  completely by the same rule (`stillPng.ts`). */
 function imageSource(value: unknown, path: string): void {
   if (!isObject(value)) fail(path, "expected an object");
   switch (value["kind"]) {
@@ -246,16 +246,8 @@ function imageSource(value: unknown, path: string): void {
       if (encoded.length > Math.ceil(INLINE_IMAGE_BYTES / 3) * 4)
         fail(`${path}.base64`, "larger than 8 KiB");
       const bytes = Uint8Array.from(atob(encoded), (c) => c.charCodeAt(0));
-      if (
-        bytes.length < 24 ||
-        bytes.length > INLINE_IMAGE_BYTES ||
-        PNG_SIGNATURE.some((byte, i) => bytes[i] !== byte)
-      )
-        fail(`${path}.base64`, "not a valid PNG");
-      const view = new DataView(bytes.buffer);
-      const [width, height] = [view.getUint32(16), view.getUint32(20)];
-      if (width === 0 || height === 0 || width > 256 || height > 256)
-        fail(`${path}.base64`, "larger than 256 × 256");
+      const refused = stillPngError(bytes, INLINE_IMAGE_BYTES, 256);
+      if (refused !== null) fail(`${path}.base64`, refused);
       return;
     }
     default:
