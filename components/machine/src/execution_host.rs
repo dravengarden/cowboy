@@ -92,11 +92,6 @@ struct Host {
 /// Long enough to ride out Controller restarts and Machine maintenance.
 const UNATTENDED_PROCESS_REAP: Duration = Duration::from_secs(30 * 60);
 
-/// A stopped tree is removed as soon as it empties, within this bound; the
-/// reaper's tick retries what remains.
-const TREE_SETTLE_ATTEMPTS: usize = 40;
-const TREE_SETTLE_INTERVAL: Duration = Duration::from_millis(50);
-
 async fn read_json<R: tokio::io::AsyncBufRead + Unpin>(reader: &mut R) -> Result<Value> {
     read_json_bounded(reader, wire::MAX_FRAME_BYTES).await
 }
@@ -823,59 +818,6 @@ impl Host {
             }),
             _ => self.admit_native(invocation, native, |_| None),
         }
-    }
-
-    /// For newly admitted start `id`: its native params running in a new
-    /// tree of its own, or `None` to send them unchanged.
-    fn start_in_tree(&self, process: &str, id: u64, native: &Value) -> Option<Value> {
-        let helper = self.tree_helper.as_deref()?;
-        // Only params that will be wrapped get a tree.
-        process_tree::wrap_start(native, helper, Path::new(""))?;
-        let procs = self.trees.lock().admit_start(process, id)?;
-        let wrapped = process_tree::wrap_start(native, helper, &procs);
-        if wrapped.is_none() {
-            self.trees.lock().abandon(id);
-        }
-        wrapped
-    }
-
-    /// The backend is gone: no outcome can be observed any more, and the
-    /// keeper's ownership of every process it started ends.
-    fn lose_backend(&self) {
-        self.ledger.lock().lose();
-        self.user_mcp.lock().on_backend_lost();
-        self.trees.lock().kill_all();
-    }
-
-    /// Remove every retiring tree once empty, within the settle bound.
-    async fn settle_trees(&self) {
-        for _ in 0..TREE_SETTLE_ATTEMPTS {
-            if self.trees.lock().reap(None) == 0 {
-                return;
-            }
-            tokio::time::sleep(TREE_SETTLE_INTERVAL).await;
-        }
-    }
-
-    /// Kill the named trees now and remove them as soon as they empty, so
-    /// a launch that had not joined yet finds its tree gone.
-    fn kill_trees(&self, names: Vec<String>) {
-        if names.is_empty() {
-            return;
-        }
-        self.trees.lock().kill(&names);
-        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            return;
-        };
-        let trees = Arc::clone(&self.trees);
-        runtime.spawn(async move {
-            for _ in 0..TREE_SETTLE_ATTEMPTS {
-                if trees.lock().reap(Some(&names)) == 0 {
-                    return;
-                }
-                tokio::time::sleep(TREE_SETTLE_INTERVAL).await;
-            }
-        });
     }
 
     /// `admitted` runs under the ledger lock for a new admission, with its

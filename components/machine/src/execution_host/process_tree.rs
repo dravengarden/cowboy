@@ -23,6 +23,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde_json::{Value, json};
 
@@ -341,6 +342,66 @@ impl Trees {
     #[cfg(all(test, target_os = "linux"))]
     pub(super) fn len(&self) -> usize {
         self.entries.len()
+    }
+}
+
+/// A stopped tree is removed as soon as it empties, within this bound; the
+/// reaper's tick retries what remains.
+const TREE_SETTLE_ATTEMPTS: usize = 40;
+const TREE_SETTLE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
+
+impl super::Host {
+    /// For newly admitted start `id`: its native params running in a new
+    /// tree of its own, or `None` to send them unchanged.
+    pub(super) fn start_in_tree(&self, process: &str, id: u64, native: &Value) -> Option<Value> {
+        let helper = self.tree_helper.as_deref()?;
+        // Only params that will be wrapped get a tree.
+        wrap_start(native, helper, Path::new(""))?;
+        let procs = self.trees.lock().admit_start(process, id)?;
+        let wrapped = wrap_start(native, helper, &procs);
+        if wrapped.is_none() {
+            self.trees.lock().abandon(id);
+        }
+        wrapped
+    }
+
+    /// The backend is gone: no outcome can be observed any more, and the
+    /// keeper's ownership of every process it started ends.
+    pub(super) fn lose_backend(&self) {
+        self.ledger.lock().lose();
+        self.user_mcp.lock().on_backend_lost();
+        self.trees.lock().kill_all();
+    }
+
+    /// Remove every retiring tree once empty, within the settle bound.
+    pub(super) async fn settle_trees(&self) {
+        for _ in 0..TREE_SETTLE_ATTEMPTS {
+            if self.trees.lock().reap(None) == 0 {
+                return;
+            }
+            tokio::time::sleep(TREE_SETTLE_INTERVAL).await;
+        }
+    }
+
+    /// Kill the named trees now and remove them as soon as they empty, so
+    /// a launch that had not joined yet finds its tree gone.
+    pub(super) fn kill_trees(&self, names: Vec<String>) {
+        if names.is_empty() {
+            return;
+        }
+        self.trees.lock().kill(&names);
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let trees = Arc::clone(&self.trees);
+        runtime.spawn(async move {
+            for _ in 0..TREE_SETTLE_ATTEMPTS {
+                if trees.lock().reap(Some(&names)) == 0 {
+                    return;
+                }
+                tokio::time::sleep(TREE_SETTLE_INTERVAL).await;
+            }
+        });
     }
 }
 
