@@ -145,6 +145,48 @@ macro_rules! lock_admitted {
 }
 pub(in crate::store) use lock_admitted;
 
+/// Why a write's extras refused it inside its transaction.
+enum ExtrasRefusal {
+    StagedGone,
+    Html(HtmlBound),
+}
+
+impl From<ExtrasRefusal> for PublishOutcome {
+    fn from(refusal: ExtrasRefusal) -> Self {
+        match refusal {
+            ExtrasRefusal::StagedGone => Self::StagedGone,
+            ExtrasRefusal::Html(bound) => Self::HtmlLimit(bound),
+        }
+    }
+}
+
+impl From<ExtrasRefusal> for UpdateOutcome {
+    fn from(refusal: ExtrasRefusal) -> Self {
+        match refusal {
+            ExtrasRefusal::StagedGone => Self::StagedGone,
+            ExtrasRefusal::Html(bound) => Self::HtmlLimit(bound),
+        }
+    }
+}
+
+/// Inside a widget write's transaction, after its generation check: consume
+/// the staged upload it claims, then record its new version. The refusal
+/// when the upload is gone or a stored-bytes bound would be exceeded.
+macro_rules! write_extras {
+    ($tx:expr, $session:expr, $admitted:expr, $widget:expr, $revision:expr, $staged:expr, $html:expr, $now:expr, $total:expr) => {{
+        if let Some(claim) = $staged
+            && !consume_stage!($tx, $session, $admitted, claim, $now)
+        {
+            Some(ExtrasRefusal::StagedGone)
+        } else if let Some(version) = $html {
+            record_html_version!($tx, $session, $widget, $revision, version, $now, $total)
+                .map(ExtrasRefusal::Html)
+        } else {
+            None
+        }
+    }};
+}
+
 impl Store {
     /// A live (not cleared) widget of the session.
     pub async fn session_widget(
@@ -253,17 +295,9 @@ impl Store {
             )
             .bind(session_id).bind(widget_id).bind(&handle).bind(&encoded).bind(now_ms)
             .execute(&mut *tx).await?;
-            if let Some(claim) = staged
-                && !consume_stage!(tx, session_id, admitted, claim, now_ms)
-            {
+            if let Some(refused) = write_extras!(tx, session_id, admitted, widget_id, 1_i64, staged, html, now_ms, $total) {
                 tx.rollback().await?;
-                return Ok(PublishOutcome::StagedGone);
-            }
-            if let Some(version) = html
-                && let Some(bound) = record_html_version!(tx, session_id, widget_id, 1_i64, version, now_ms, $total)
-            {
-                tx.rollback().await?;
-                return Ok(PublishOutcome::HtmlLimit(bound));
+                return Ok(refused.into());
             }
             if let Some(install) = before_commit.as_mut()
                 && let Err(error) = install()
@@ -369,18 +403,10 @@ impl Store {
             .bind(session_id).bind(widget_id).bind(expected_revision)
             .execute(&mut *tx).await?.rows_affected();
             if affected == 1
-                && let Some(claim) = staged
-                && !consume_stage!(tx, session_id, admitted, claim, now_ms)
+                && let Some(refused) = write_extras!(tx, session_id, admitted, widget_id, revision, staged, html, now_ms, $total)
             {
                 tx.rollback().await?;
-                return Ok(UpdateOutcome::StagedGone);
-            }
-            if affected == 1
-                && let Some(version) = html
-                && let Some(bound) = record_html_version!(tx, session_id, widget_id, revision, version, now_ms, $total)
-            {
-                tx.rollback().await?;
-                return Ok(UpdateOutcome::HtmlLimit(bound));
+                return Ok(refused.into());
             }
             if affected == 1
                 && let Some(install) = before_commit.as_mut()
