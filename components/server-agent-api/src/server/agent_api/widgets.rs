@@ -172,10 +172,12 @@ fn controller_bytes(state: &AppState) -> i64 {
     .unwrap_or(i64::MAX)
 }
 
+/// Also the answer when a Clear began and then failed: the write was
+/// interrupted either way, so nothing claims the transcript is gone.
 fn cleared() -> Value {
     outcome(
         "cleared",
-        json!({"message":"the transcript was cleared after this write was admitted; publish again"}),
+        json!({"message":"a Clear of this transcript interrupted the write and nothing was written; read the current widgets before retrying"}),
     )
 }
 
