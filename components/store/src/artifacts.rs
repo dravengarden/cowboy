@@ -24,6 +24,38 @@ fn pin_guard() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// Serializes publishing an object (create, rename, directory fsync, and the
+/// unlink when that fsync fails) with reusing one, so a writer that reuses an
+/// object can never see one another writer is about to withdraw.
+static WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn write_guard() -> std::sync::MutexGuard<'static, ()> {
+    WRITE_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Free space the artifact filesystem keeps after an agent-written object is
+/// installed (docs/widget-html.md §12.2). An install that would cross it is
+/// refused rather than filling the disk the database and transcripts share.
+pub const ARTIFACT_FREE_FLOOR_BYTES: u64 = 1024 * 1024 * 1024;
+
+/// The artifact disk is below its free-space floor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StorageLow;
+
+/// Space reserved for one install until it is dropped.
+pub struct SpaceReservation {
+    reserved: std::sync::Arc<AtomicU64>,
+    bytes: u64,
+}
+
+impl Drop for SpaceReservation {
+    fn drop(&mut self) {
+        self.reserved.fetch_sub(self.bytes, Ordering::Relaxed);
+    }
+}
+
 // The worker-side half (prompt-echo image references) lives in `echo.rs`, the
 // only part of this module hashed into the worker generation.
 mod echo;
@@ -33,19 +65,52 @@ pub use echo::{ECHO_ARTIFACT_FIELD, large_image_digest, reference_echoed_image};
 #[derive(Clone)]
 pub struct ArtifactStore {
     root: PathBuf,
+    /// Bytes reserved by installs in flight, beyond what `statvfs` shows.
+    reserved: std::sync::Arc<AtomicU64>,
+    free_floor: std::sync::Arc<AtomicU64>,
 }
 
 impl ArtifactStore {
     pub fn new(root: PathBuf) -> Result<Self> {
         std::fs::create_dir_all(&root)
             .with_context(|| format!("creating artifact directory {}", root.display()))?;
-        Ok(Self { root })
+        Ok(Self::unopened(root))
     }
 
     /// A store over `root` that never creates it, for a read-only `Store`
     /// that only inspects rows and never writes an artifact.
     pub(crate) fn unopened(root: PathBuf) -> Self {
-        Self { root }
+        Self {
+            root,
+            reserved: std::sync::Arc::default(),
+            free_floor: std::sync::Arc::new(AtomicU64::new(ARTIFACT_FREE_FLOOR_BYTES)),
+        }
+    }
+
+    /// Reserve `bytes` for an install, or refuse when the artifact
+    /// filesystem would keep less than its free-space floor after it and
+    /// every install already in flight.
+    ///
+    /// # Errors
+    /// [`StorageLow`] when the space is not there or cannot be measured.
+    pub fn reserve_space(&self, bytes: u64) -> std::result::Result<SpaceReservation, StorageLow> {
+        let stat = rustix::fs::statvfs(&self.root).map_err(|_| StorageLow)?;
+        let available = stat.f_bavail.saturating_mul(stat.f_frsize);
+        let reserved = self.reserved.fetch_add(bytes, Ordering::Relaxed) + bytes;
+        let reservation = SpaceReservation {
+            reserved: std::sync::Arc::clone(&self.reserved),
+            bytes,
+        };
+        if available.saturating_sub(reserved) < self.free_floor.load(Ordering::Relaxed) {
+            return Err(StorageLow);
+        }
+        Ok(reservation)
+    }
+
+    /// Change the free-space floor (tests exercise both sides of it).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_free_floor(&self, bytes: u64) {
+        self.free_floor.store(bytes, Ordering::Relaxed);
     }
 
     /// Replace embedded ACP image data with a stable HTTP reference. Live ACP
@@ -138,17 +203,22 @@ impl ArtifactStore {
 
     /// Store content-addressed bytes under `name`, or refresh the age of the
     /// object already there. Returns whether this call created the object.
-    /// A new object's directory entry is made durable (the directory is
-    /// fsynced after the rename) before this returns, so a row committed
-    /// afterwards never names an object a crash could lose.
+    /// Either way the object's directory entry is durable (the directory is
+    /// fsynced) before this returns, so a row committed afterwards never names
+    /// an object a crash could lose. A failure removes what this call staged
+    /// and, when the directory fsync after the rename fails, the object it
+    /// published, so a failed call leaves nothing a later reuse could adopt.
     fn write_object(&self, name: &str, bytes: &[u8]) -> Result<bool> {
         let path = self.root.join(name);
+        let _guard = write_guard();
         if path.exists() {
             // Refresh the age of a content-addressed object when a new event
             // reuses it. The event row is committed after this method returns;
             // the GC grace period therefore also protects that in-flight
-            // reference from a concurrent sweep.
+            // reference from a concurrent sweep. The entry may be one a
+            // crashed process renamed but never made durable.
             refresh_age(&path)?;
+            sync_directory(&self.root)?;
             return Ok(false);
         }
         let temp = self.root.join(format!(
@@ -156,20 +226,38 @@ impl ArtifactStore {
             std::process::id(),
             ARTIFACT_TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
         ));
-        let mut file = std::fs::File::create(&temp)
-            .with_context(|| format!("creating artifact {}", temp.display()))?;
-        file.write_all(bytes).context("writing artifact")?;
-        file.sync_all().context("syncing artifact")?;
+        let staged = (|| -> Result<()> {
+            let mut file = std::fs::File::create_new(&temp)
+                .with_context(|| format!("creating artifact {}", temp.display()))?;
+            file.write_all(bytes).context("writing artifact")?;
+            #[cfg(test)]
+            if FAIL_STAGE.with(std::cell::Cell::get) {
+                anyhow::bail!("injected staging failure");
+            }
+            file.sync_all().context("syncing artifact")
+        })();
+        if let Err(error) = staged {
+            let _ = std::fs::remove_file(&temp);
+            return Err(error);
+        }
         let created = match std::fs::rename(&temp, &path) {
             Ok(()) => true,
             Err(error) if path.exists() => {
-                let _ = std::fs::remove_file(temp);
+                let _ = std::fs::remove_file(&temp);
                 tracing::debug!(%error, artifact = %name, "artifact won concurrent write");
                 false
             }
-            Err(error) => return Err(error).context("publishing artifact"),
+            Err(error) => {
+                let _ = std::fs::remove_file(&temp);
+                return Err(error).context("publishing artifact");
+            }
         };
-        sync_directory(&self.root)?;
+        if let Err(error) = sync_directory(&self.root) {
+            if created {
+                let _ = std::fs::remove_file(&path);
+            }
+            return Err(error);
+        }
         Ok(created)
     }
 
@@ -201,6 +289,24 @@ impl ArtifactStore {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(error) => Err(error).context("discarding artifact"),
+        }
+    }
+
+    /// Remove a private object that no version row names any more. The
+    /// caller has just established that (holding the writers' order, so no
+    /// write is between installing the object and committing its row).
+    /// Returns whether a file was removed.
+    pub fn reclaim_private(&self, sha256: &str, kind: PrivateKind) -> Result<bool> {
+        let name = format!("{sha256}.{}", kind.extension());
+        if !valid_private_artifact_name(&name) {
+            return Ok(false);
+        }
+        let _pin = pin_guard();
+        let _write = write_guard();
+        match std::fs::remove_file(self.root.join(name)) {
+            Ok(()) => Ok(true),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error).context("reclaiming artifact"),
         }
     }
 
@@ -253,6 +359,30 @@ impl ArtifactStore {
         {
             let entry = entry?;
             let name = entry.file_name().to_string_lossy().into_owned();
+            if staged_name(&name) {
+                // A write that failed or crashed between staging and rename.
+                // Nothing names a staged file; one older than the grace is
+                // no longer being written.
+                let stale = entry.metadata().is_ok_and(|metadata| {
+                    metadata.is_file()
+                        && now
+                            .duration_since(metadata.modified().unwrap_or(now))
+                            .unwrap_or_default()
+                            >= minimum_age
+                });
+                if stale {
+                    let _guard = write_guard();
+                    match std::fs::remove_file(entry.path()) {
+                        Ok(()) => removed = removed.saturating_add(1),
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(error) => {
+                            return Err(error)
+                                .with_context(|| format!("removing staged artifact {name}"));
+                        }
+                    }
+                }
+                continue;
+            }
             if !(valid_artifact_name(&name) || valid_private_artifact_name(&name))
                 || referenced.contains(&name)
             {
@@ -284,6 +414,25 @@ impl ArtifactStore {
         }
         Ok(removed)
     }
+}
+
+/// `.<artifact name>.<pid>.<sequence>.tmp`: a file `write_object` staged.
+fn staged_name(name: &str) -> bool {
+    let Some(inner) = name
+        .strip_prefix('.')
+        .and_then(|name| name.strip_suffix(".tmp"))
+    else {
+        return false;
+    };
+    let mut parts = inner.rsplitn(3, '.');
+    let (Some(sequence), Some(pid), Some(artifact)) = (parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    [sequence, pid]
+        .iter()
+        .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+        && (valid_artifact_name(artifact) || valid_private_artifact_name(artifact))
 }
 
 pub fn collect_references(value: &serde_json::Value, output: &mut HashSet<String>) {
@@ -320,8 +469,18 @@ pub struct PrivateObject {
 #[cfg(test)]
 static DIRECTORY_SYNCS: AtomicU64 = AtomicU64::new(0);
 
+#[cfg(test)]
+thread_local! {
+    static FAIL_DIRECTORY_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FAIL_STAGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Make a rename into `directory` durable.
 fn sync_directory(directory: &std::path::Path) -> Result<()> {
+    #[cfg(test)]
+    if FAIL_DIRECTORY_SYNC.with(std::cell::Cell::get) {
+        anyhow::bail!("injected directory fsync failure");
+    }
     std::fs::File::open(directory)
         .and_then(|directory| directory.sync_all())
         .with_context(|| format!("syncing artifact directory {}", directory.display()))?;
@@ -664,6 +823,112 @@ mod tests {
             "an unrooted version is collected"
         );
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    fn entries(root: &std::path::Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(root)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// A directory fsync that fails after the rename withdraws the object,
+    /// leaves no staged file, and a later reuse of an existing object is
+    /// refused unless its directory entry can be made durable.
+    #[test]
+    fn failed_writes_leave_nothing_behind_and_reuse_requires_durability() {
+        let root = tempfile::tempdir().unwrap();
+        let store = ArtifactStore::new(root.path().to_owned()).unwrap();
+        FAIL_DIRECTORY_SYNC.with(|fail| fail.set(true));
+        assert!(
+            store
+                .put_private_pinned(b"<!doctype html>a", PrivateKind::Html)
+                .is_err()
+        );
+        assert!(
+            entries(root.path()).is_empty(),
+            "{:?}",
+            entries(root.path())
+        );
+        FAIL_DIRECTORY_SYNC.with(|fail| fail.set(false));
+        let object = store
+            .put_private_pinned(b"<!doctype html>a", PrivateKind::Html)
+            .unwrap();
+        assert!(object.created);
+        // Reuse fsyncs the directory too, and fails when it cannot.
+        let syncs = DIRECTORY_SYNCS.load(Ordering::Relaxed);
+        assert!(
+            !store
+                .put_private_pinned(b"<!doctype html>a", PrivateKind::Html)
+                .unwrap()
+                .created
+        );
+        assert!(DIRECTORY_SYNCS.load(Ordering::Relaxed) > syncs);
+        FAIL_DIRECTORY_SYNC.with(|fail| fail.set(true));
+        assert!(
+            store
+                .put_private_pinned(b"<!doctype html>a", PrivateKind::Html)
+                .is_err()
+        );
+        FAIL_DIRECTORY_SYNC.with(|fail| fail.set(false));
+        // A failure before the rename removes the staged file.
+        FAIL_STAGE.with(|fail| fail.set(true));
+        assert!(
+            store
+                .put_private_pinned(b"<!doctype html>b", PrivateKind::Html)
+                .is_err()
+        );
+        FAIL_STAGE.with(|fail| fail.set(false));
+        assert_eq!(
+            entries(root.path()),
+            vec![format!("{}.html", object.sha256)]
+        );
+    }
+
+    #[test]
+    fn the_collector_reaps_stale_staged_files_only() {
+        let root = tempfile::tempdir().unwrap();
+        let store = ArtifactStore::new(root.path().to_owned()).unwrap();
+        let sha = "d".repeat(64);
+        let stale = format!(".{sha}.html.42.7.tmp");
+        let fresh = format!(".{sha}.png.42.8.tmp");
+        let foreign = ".something.else.tmp".to_owned();
+        for name in [&stale, &fresh, &foreign] {
+            std::fs::write(root.path().join(name), b"partial").unwrap();
+        }
+        std::fs::File::options()
+            .write(true)
+            .open(root.path().join(&stale))
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_hours(48))
+            .unwrap();
+        assert_eq!(
+            store
+                .prune_unreferenced(&HashSet::new(), Duration::from_hours(24))
+                .unwrap(),
+            1
+        );
+        assert_eq!(entries(root.path()), vec![fresh, foreign]);
+    }
+
+    #[test]
+    fn installs_are_refused_below_the_free_space_floor() {
+        let root = tempfile::tempdir().unwrap();
+        let store = ArtifactStore::new(root.path().to_owned()).unwrap();
+        store.set_free_floor(0);
+        let held = store.reserve_space(1024).unwrap();
+        assert_eq!(store.reserved.load(Ordering::Relaxed), 1024);
+        drop(held);
+        assert_eq!(store.reserved.load(Ordering::Relaxed), 0);
+        store.set_free_floor(u64::MAX);
+        assert!(store.reserve_space(1).is_err());
+        assert_eq!(
+            store.reserved.load(Ordering::Relaxed),
+            0,
+            "a refusal holds nothing"
+        );
     }
 
     #[test]
