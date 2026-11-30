@@ -1,6 +1,7 @@
 # HTML widgets: agent-written HTML, sandboxed, fullscreen on Desktop and Mobile
 
-Status: design, revision 2 (2026-11-30), not implemented. Revision 2
+Status: design, revision 2 (2026-11-30); step 2 of §12 (contract and
+Controller) is implemented, see §12.2 for what it decided. Revision 2
 encodes the owner's second round of decisions (§13.2): a native iOS surface,
 no keep-alive, a simple Safari/PWA path and the iOS swizzle exclusion. Owner direction
 2026-11-30: agent-written HTML may enter the transcript as a sandboxed tier.
@@ -1269,6 +1270,77 @@ In fullscreen the toolbar gains **Annotate**:
 Annotations are batched, so one send can carry several notes. They are
 stored in the widget's interaction records, which keeps them visible to
 `widgets.read`.
+
+### 12.2 Step 2 as implemented
+
+Step 2 shipped as designed, with these decisions and deviations:
+
+- **Validators.** `components/server-runtime/src/widgets/html.rs` and
+  `web/src/widgets/widgetDocument.ts` accept the write form (`source`), the
+  stored form (`html`) or both (a patched stored document that sets a new
+  `source`). `contracts/widget-html-vectors.json` holds both to the same
+  verdict and the same refused path, and holds the Controller's source rules
+  (doctype, UTF-8, NUL, size, remote references). Old clients keep parsing
+  `html_app` as unsupported and show `fallback`.
+- **Write rules.** Only Cowboy writes `html` and a design stamp. A publish
+  carries `source`; an update may repeat the current `html` and design stamp
+  unchanged (an agent replacing the document it read keeps its version), and
+  anything else is `invalid_widget` at `root.html` or `root.design`. A
+  `set` of `/root/source` (or `#<id>/source`) adds the member to an
+  `html_app` node, the only `set` that may create a path, so a patch can
+  publish a new version.
+- **`design`.** Until step 7 every `design: {pack}` is refused with "no
+  design provider is enabled for this session", per §7.3 (a requested
+  design never silently becomes unstyled).
+- **`source.path`.** `read_worktree_text`
+  (`components/server-code/src/server/code_api/worktree_text.rs`) uses the
+  `checks.json` path (remote code adapter, else `LocalCodeProvider::file_page`).
+  Pages end on a line boundary, so 1 MiB can take up to nine 256 KiB pages
+  rather than four; the bound is ten pages plus the 1 MiB size bound. Every
+  page must carry the first page's revision and continue at the previous
+  page's end, the total must equal the reported size, and a confirming
+  re-read of the first page must still report that revision. The session's
+  code observation is rechecked after the read. The read happens before the
+  Controller's widget write order is taken; an update whose source changed
+  in between is read again in order.
+- **Remote references** are counted by a heuristic scan of `src=`, `href=`,
+  `srcset=`, `poster=`, `action=`, `url(` and `@import` values that start
+  with `http:`, `https:` or `//`, until the step-4 tokenizer replaces it.
+  They only feed `warnings`.
+- **Storage.** Sources are `<sha256>.html` objects written by
+  `ArtifactStore::put_private_pinned`; `valid_artifact_name` still admits
+  images only, so `/api/artifacts/<sha256>.html` stays a 404. Migrations
+  `0100` (Postgres) and `0075` (SQLite) add `session_widget_html_versions`
+  (foreign key to `session_widgets`, cascade). A version row is written in
+  the widget write's transaction, at the revision it commits; the oldest
+  beyond 50 is deleted there; the write is refused as `html_limit` when the
+  session's version rows would sum to more than 64 MiB (each row counts its
+  bytes, also when two rows share an object). Clear deletes the rows. The
+  collector roots `.html` and frame `.css` objects through the rows and
+  collects unrooted ones after its usual 24 h grace.
+- **`widgets.read`.** Without `select` (or with `"document"`) the reply is
+  unchanged. `select: "versions"` pages newest first with `before` and
+  `limit` (default 20, at most 50) and reports `current`, `next` and
+  `pruned`. `select: "html"` windows a retained version's source (`version`
+  defaults to the current one) and verifies its digest; a missing version is
+  `unknown_version`.
+- **Write results** carry the stored `html` (version and warnings).
+- **Routes (§4.3).** Source and `frame.css` are served for a live widget's
+  retained version only, digest-verified, as `text/plain; charset=utf-8`
+  attachments with `UNTRUSTED_BYTES_CSP`, `nosniff`, `Cache-Control:
+  no-store`, `Referrer-Policy: no-referrer` and `Cross-Origin-Resource-Policy:
+  same-origin`. `frame.css` is a 404 until step 7 stamps designs. The diff
+  route validates both versions and answers `501 {"error":"diff_unavailable"}`
+  until step 5 chooses the engine.
+- **Web.** A published `html_app` with a stored version renders
+  `HtmlAppPosterView` (`web/src/widgets/html/HtmlAppPoster.tsx`): title,
+  `v<n>` and size, the pack badge, the agent poster for the current scheme
+  (a single poster dimmed in dark mode) or the viewport glyph, the fallback,
+  and a note that the interactive preview is not available yet. It has no
+  actions. An inline fence, a write form or a closed widget shows the
+  fallback. The accepted scene's `HtmlPoster` draft depends on the draft
+  `HtmlGuestFrame`, so it is not promoted here; step 3 promotes it with the
+  frame and the stage and switches the scene to it.
 
 ## 13. Owner decisions
 
