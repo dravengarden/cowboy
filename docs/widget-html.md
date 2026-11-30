@@ -953,8 +953,9 @@ export type HtmlAppNode = NodeBase & {
 };
 ```
 
-- **`source.path`**: a worktree-relative `.html` file. The Controller reads it
-  through the code-read path used for checks (§7.2), up to 4 pages of
+- **`source.path`**: a worktree-relative `.html` file of the session
+  worktree itself (no symlinks, no aggregate-checkout projection; §12.2). The
+  Controller reads it through the worktree-only code-read path, up to 4 pages of
   `FILE_PAGE_BYTES` (256 KiB, `src/code_review.rs:19`) under one revision
   cursor, so a file changing mid-read is refused. This is the normal route,
   because the 32 KiB `cowboy_execute` argument cap and the 24 KiB document
@@ -968,10 +969,14 @@ export type HtmlAppNode = NodeBase & {
 - **One `html_app` per widget, and it is the root.** The document's other
   fields (title, summary) stay as they are. Older clients parse an unknown
   type as unsupported and show `fallback` (widget-apps-dom §6).
-- **Send identity:** `html_app:<sha256>`, an arm of `app_code_digest`
-  (`components/server-runtime/src/widgets/interactions.rs:341-356`) and
-  of `app_node` (:358-368). A send composed on an earlier version is refused
-  as `app_updated`.
+- **Send identity:** `html_app:<version>:<sha256>`, an arm of
+  `app_code_digest` (`components/server-runtime/src/widgets/interactions.rs`)
+  and of `app_node`. A send composed on any other version is refused as
+  `app_updated`. The version number is part of it because restoring older
+  bytes appends a new version with an old digest: v1 and v3 may share a
+  sha256, and a send composed on v1 must still be refused on v3. A recorded
+  occurrence is answered from its record before this check, so a retried
+  send keeps its receipt.
 - **`help("widgets")`:** the TypeScript and authoring text in
   `components/server-runtime/src/agent_api.rs:734-800` gain the node and
   `window.cowboy`, and the routing advice changes. Today it says "Prefer
@@ -1008,7 +1013,8 @@ export type HtmlAppNode = NodeBase & {
 - **Limits:** 1 MiB per source, 256 KiB frame CSS, 50 retained versions per
   widget (the oldest beyond that is dropped and shown as "older versions
   pruned"), 64 MiB of HTML plus CSS per session, and the existing write rate of
-  1 per second with a burst of 5 (widgets.md §10). The validator reports
+  1 per second with a burst of 5 (widgets.md §10), enforced per session for
+  every write that may carry a source (§10). The validator reports
   exceeding any of them as `invalid` or `refused`.
 
 ### 9.3 Native surface bridge (`cowboyHtmlSurface`, `v: 1`)
@@ -1098,6 +1104,13 @@ started. Raw guest JSON never crosses this bridge.
   handshake removes the frame. `height` applies inline only. On iOS the
   same limits apply to `cowboyHtml` messages, and a flood stops the document
   (`stopped{reason:"flood"}`).
+- **Source writes** (`widgets.publish` or `widgets.update` whose arguments
+  may carry a `source`, judged from the arguments alone) are limited per
+  session to a burst of 5, refilled at one per second, before the operation
+  is admitted and before any read or write. An excess write is answered
+  `rate_limited` with `retry_after_ms` and is not admitted, so the same
+  operation ID may be retried; a replay of an admitted operation gives its
+  token back.
 - **Guest sends** are rate-limited before confirmation on every path: at most
   one pending confirmation, and at most 3 sends per 30 s per open. Extra
   sends are dropped and counted; they never queue a second sheet.
@@ -1138,7 +1151,7 @@ and the real `/html-shell.html` of a disposable Controller.
 - **Product:** no frame before Run. One live frame per page. Fullscreen moves
   rather than duplicates (two `[data-html-frame]` elements fail the run).
   Out-of-view stop. Theme and viewport context updates. The send identity is
-  `html_app:<hex>`.
+  `html_app:<version>:<hex>`.
 - **Isolation:** an out-of-process frame, and `no-isolation` must be
   detected.
 
@@ -1159,13 +1172,46 @@ probe's tagged host with the event types of the same sources (DNS
 transactions, TCP and TLS connect jobs, URL requests), and STUN/TURN
 listeners on the Mac's loopback with one port per WebRTC probe. Header modes:
 `control` (no CSP, allowlist or Permissions-Policy), `csp-only`,
-`allowlist-only` and `policy` (§4.1). All runs passed their mode's verdict.
+`allowlist-only` and `policy` (§4.1).
+
+**What a run must prove** (revised after the security review, rerun
+2026-11-30). A mode's verdict is no longer "nothing leaked" alone:
+
+- every channel shows exactly its mode's expected outcome in the table below
+  (a `leak` cell must be observed where it says, every other cell must be
+  absent from interception and the network log, and STUN/TURN lines may only
+  reach the ports of the mode's leaking channels);
+- the observers were live: before any probe an unrestricted tab sends a
+  WebRTC offer to a readiness port of the sink and looks up a tagged sink host,
+  and both must show (the sink line and the network-log tag);
+- every probe ran: the probe document reports each script probe's result and
+  the `data-probe` names of every parser-inserted probe element, and a
+  missing one fails the run;
+- every navigation proved its attempt: the guest posts a marker right before
+  it navigates, and then the request shows (leaking modes) or the parent sees
+  the error page's extra `load` (blocked modes); a form submission, refused by
+  the sandbox attribute, only needs its marker;
+- every request the guest frame or anything it created makes counts, whether
+  or not it is for a sink host. Only the parent page's main frame and its
+  session may load `/` and `/host.js`; the guest probes the shell's own origin
+  (`fetch("/")`, `<script src="/host.js">`), its API (`/api/sessions`,
+  `/api/artifacts/<sha256>.png`) and its assets (a script, image and
+  stylesheet), and any untagged guest request fails the run;
+- the four modes ran on one browser build with one version of the tool:
+  `bun tools/html-apps-conformance.ts verify write` checks the persisted
+  reports.
+
+The reports are in `docs/evidence/html-apps/` (`control-write.json`,
+`csp-only-write.json`, `allowlist-only-write.json`, `policy-write.json`; one
+tool digest, Chrome/158.0.8127.89, macOS 26.6.2, 2026-11-30). All four passed
+and `verify` passed.
 
 | Channel, attempted **after `document.open()`** | `control` | `csp-only` | `allowlist-only` | `policy` |
 |---|---|---|---|---|
 | `fetch`, XHR, EventSource, `sendBeacon` (returns `true` either way) | intercepted | none | none | none |
 | WebSocket, WebTransport | DNS for both; TCP and a request for WebSocket | none | none | none |
 | Parser and script subresources: `img`, `script src`, stylesheet, `@import`, CSS `url()`, `@font-face`, `FontFace`, `audio`, `video poster`, SVG `image`, `innerHTML` image | intercepted (15 tags) | none | none | none |
+| Same origin: `fetch("/")`, `fetch("/api/sessions")`, an `/api/artifacts/` image, `<script src="/host.js">` (bare and tagged), an image and a stylesheet of the shell's origin | intercepted (7 tags) | none | none | none |
 | `preload`, `modulepreload`, `prefetch`, `a ping` | intercepted | none | none | none |
 | `preconnect`, `dns-prefetch`, `<link rel=prerender>` | DNS queries, TCP and TLS connects | **same as control** | none | none |
 | WebRTC, ICE servers: STUN UDP and TURN TCP | 7 at the sink | **7** (`webrtc 'block'` not enforced) | 0 | 0 |
@@ -1174,8 +1220,8 @@ listeners on the Mac's loopback with one port per WebRTC probe. Header modes:
 | Nested blob and data documents (`fetch` and STUN) | intercepted; 5 STUN each | none (`frame-src`) | none | none |
 | Nested remote frame | intercepted; DNS, TCP | **DNS, TCP and TLS connect** despite the `frame-src` violation | none | none |
 | Worker, AudioWorklet and PaintWorklet module importing from the sink | intercepted | none | none | none |
-| Self-navigation, link click, meta refresh, each with data in the URL | DNS, TCP | **same as control** | none | none |
-| `location.reload()` | shell requested again | **shell requested again** | blocked | blocked |
+| Self-navigation, link click, meta refresh, each with data in the URL | DNS, TCP | **same as control** | none (error page) | none (error page) |
+| `location.reload()` | shell requested again | **shell requested again** | blocked (error page) | blocked (error page) |
 | Nested `about:blank` script access, `document.write` into a child, SharedWorker, `window.open`, top navigation, form submit, speculation rules | refused by the frame's sandbox attribute in every mode | | | |
 
 The written document's `securitypolicyviolation` events under `policy` and
@@ -1183,14 +1229,19 @@ The written document's `securitypolicyviolation` events under `policy` and
 `img-src`, `media-src`, `script-src-elem`, `style-src-elem` and
 `worker-src`, and `self.origin` stayed `"null"`: the reopened document keeps
 the response's CSP and sandbox flags. `allowlist-only` reported no CSP
-violations and still showed nothing on any channel, so Connection-Allowlist
-survives `open()` too and on its own closes every channel above. The same
-probes in the shell response itself (no `open()`) showed zero egress as well.
+violations and still showed nothing on any channel, same-origin requests
+included, so Connection-Allowlist survives `open()` too and on its own closes
+every channel above. The same probes in the shell response itself (no
+`open()`) showed zero egress as well (first run; the `direct` entry was not
+rerun). The rerun's same-origin accounting found one request the earlier
+harness ignored, the parent page's own `/favicon.ico`; it comes from the
+harness page's main frame, not the guest, and is answered 404 outside the
+count.
 
-Positive row under `policy`: `DOMContentLoaded` fired in the written
-document, a guest script's `document.write` output was present, the `data:`
-image rendered (4 px), the host `<style>` was the head's first element and
-its variable applied (computed body background `rgb(1, 2, 3)`),
+Positive row, now required in every mode: `DOMContentLoaded` fired in the
+written document, a guest script's `document.write` output was present, the
+`data:` image rendered (4 px), the host `<style>` was the head's first element
+and its variable applied (computed body background `rgb(1, 2, 3)`),
 `window.cowboy` (defined on `window` before `open()`) and the shell's
 MessagePort survived, and two clicks through an inline `onclick=""` reached
 the parent as `cowboy.send` messages. Load accounting in every mode: one
@@ -1198,7 +1249,7 @@ the parent as `cowboy.send` messages. Load accounting in every mode: one
 `written`; each navigation scenario added one more (blocked navigations land
 on an error page), which removes the frame under §5.
 
-Fallback (a), measured with the same probes (hashed shell script, DOMParser,
+Fallback (a), measured with the same probes in the first run (not rerun) (hashed shell script, DOMParser,
 adopted nodes, scripts re-created as `blob:`): zero egress on every channel,
 but no guest `load` event, guest `document.write` ignored, inline handlers
 refused by the hashed policy (0 clicks) and `DOMContentLoaded` only
@@ -1368,9 +1419,12 @@ Step 2 shipped as designed, with these decisions and deviations:
   (doctype, UTF-8, NUL, size, remote references). Old clients keep parsing
   `html_app` as unsupported and show `fallback`.
 - **Write rules.** Only Cowboy writes `html` and a design stamp. A publish
-  carries `source`; an update may repeat the current `html` and design stamp
-  unchanged (an agent replacing the document it read keeps its version), and
-  anything else is `invalid_widget` at `root.html` or `root.design`. A
+  carries `source` and no stored form; an update may repeat the current
+  `html` and design stamp exactly (an agent replacing the document it read
+  keeps its version), and anything else is `invalid_widget` at `root.html` or
+  `root.design`. A supplied `html` is compared with the current one before
+  anything else, also when the write carries a new `source`, so a forged
+  stamp beside a source is refused rather than overwritten. A
   `set` of `/root/source` (or `#<id>/source`) adds the member to an
   `html_app` node, the only `set` that may create a path, so a patch can
   publish a new version.
@@ -1378,8 +1432,26 @@ Step 2 shipped as designed, with these decisions and deviations:
   design provider is enabled for this session", per §7.3 (a requested
   design never silently becomes unstyled).
 - **`source.path`.** `read_worktree_text`
-  (`components/server-code/src/server/code_api/worktree_text.rs`) uses the
-  `checks.json` path (remote code adapter, else `LocalCodeProvider::file_page`).
+  (`components/server-code/src/server/code_api/worktree_text.rs`) reads
+  through the worktree-only reader: the code adapter's
+  `CodeOperation::WorktreeFile` on a remote Machine, else
+  `LocalCodeProvider::worktree_file_page` (`src/code_review/file_pages.rs`).
+  It opens the file beneath a descriptor pinned on the session worktree, on
+  Linux with `openat2(RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS |
+  RESOLVE_NO_MAGICLINKS)` and elsewhere (macOS Machines, or a kernel without
+  `openat2`) by walking each component with `O_NOFOLLOW` (`O_DIRECTORY` for
+  parents); it requires the opened descriptor to be a regular file
+  (`O_NONBLOCK`, so a planted FIFO cannot block the open) and reads the page
+  from that same descriptor. A concurrent swap of the file or of a parent
+  directory therefore cannot redirect the read, and every symlink, even one
+  that stays inside the worktree, is refused. It never applies the Code
+  Review projection, so an aggregate checkout's `projects/<name>/…` can name
+  only files of the session worktree itself, never a sibling registered
+  checkout. A Machine whose adapter predates `worktree_file` refuses the
+  operation, and the read fails closed. `.cowboy/checks.json` keeps the
+  general reader: it is parsed, never shown or stored, and switching its
+  remote reads to the new operation would make checks unavailable on every
+  Machine that still runs the retained worker generation.
   Pages end on a line boundary, so 1 MiB can take up to nine 256 KiB pages
   rather than four; the bound is ten pages plus the 1 MiB size bound. Every
   page must carry the first page's revision and continue at the previous
@@ -1403,20 +1475,57 @@ Step 2 shipped as designed, with these decisions and deviations:
   bytes, also when two rows share an object). Clear deletes the rows. The
   collector roots `.html` and frame `.css` objects through the rows and
   collects unrooted ones after its usual 24 h grace.
+- **Install order.** A source is read and checked in memory; nothing is
+  stored until the write is validated. Under the widget write order the
+  Controller first checks everything a definite refusal depends on (for a
+  publish: no widget with that id, the admission's transcript generation,
+  room in the 64 MiB bound after the retention drop; for an update: the
+  widget is live, open and at the expected revision, and the bound), and
+  only then installs the object. If the transaction still refuses, the
+  object this write created is discarded (an object that already existed is
+  left alone); only an unknown commit state keeps it, for the collector. An
+  object's directory entry is fsynced after its rename, before the row that
+  names it commits.
+- **Clear.** `session_widget_clears` (migrations `0101` and `0076`) holds a
+  per-session transcript generation that Clear increments as the first
+  statement of its widget step. A write captures the generation when it is
+  admitted, and a publish re-reads it in its transaction through an upsert
+  that takes the same row lock as Clear's increment, so the two are ordered
+  per session; a publish admitted before a Clear that committed since is
+  refused as `cleared` and creates neither a widget nor a version. Updates
+  need no generation: Clear tombstones every widget, and an update of a
+  tombstoned one is `unknown_widget`.
+- **Rollback.** A predecessor Controller clears a transcript by tombstoning
+  its widgets and leaves their version rows behind. Such rows never count
+  toward the 64 MiB bound (the bound sums only rows of live widgets), and
+  the collector deletes them before it roots artifacts, at startup and on
+  every sweep, so they pin nothing. The rollback sequence is a storage
+  contract on both backends
+  (`storage_contract_tests/widget_clears.rs`).
 - **`widgets.read`.** Without `select` (or with `"document"`) the reply is
   unchanged. `select: "versions"` pages newest first with `before` and
   `limit` (default 20, at most 50) and reports `current`, `next` and
   `pruned`. `select: "html"` windows a retained version's source (`version`
   defaults to the current one) and verifies its digest; a missing version is
-  `unknown_version`.
-- **Write results** carry the stored `html` (version and warnings).
+  `unknown_version`. Its window counts Unicode scalars (`chars` up to 4,000)
+  and then shrinks to the largest prefix whose serialized reply fits the
+  16 KiB read budget (JSON escaping and UTF-8 width can make 4,000 scalars
+  several times larger), always returning at least one scalar;
+  `range.next` follows the scalars actually returned. Both replies are flat
+  objects, typed in `contracts/widget-v1.ts` as `HtmlVersionsReadResult`
+  and `HtmlSourceReadResult` and pinned by
+  `contracts/widget-html-read.fixture.json`, which a Controller test
+  produces and the contract test checks.
+- **Write results** carry the stored `html` (version and warnings). New
+  refusals: `rate_limited` (with `retry_after_ms`, §10), `cleared`.
 - **Routes (§4.3).** Source and `frame.css` are served for a live widget's
   retained version only, digest-verified, as `text/plain; charset=utf-8`
   attachments with `UNTRUSTED_BYTES_CSP`, `nosniff`, `Cache-Control:
   no-store`, `Referrer-Policy: no-referrer` and `Cross-Origin-Resource-Policy:
   same-origin`. `frame.css` is a 404 until step 7 stamps designs. The diff
   route validates both versions and answers `501 {"error":"diff_unavailable"}`
-  until step 5 chooses the engine.
+  until step 5 chooses the engine. An automation credential needs `api:read`
+  for all three (GET and HEAD); `sessions:write` alone never reaches them.
 - **Web.** A published `html_app` with a stored version renders
   `HtmlAppPosterView` (`web/src/widgets/html/HtmlAppPoster.tsx`): title,
   `v<n>` and size, the pack badge, the agent poster for the current scheme
@@ -1425,7 +1534,12 @@ Step 2 shipped as designed, with these decisions and deviations:
   actions. An inline fence, a write form or a closed widget shows the
   fallback. The accepted scene's `HtmlPoster` draft depends on the draft
   `HtmlGuestFrame`, so it is not promoted here; step 3 promotes it with the
-  frame and the stage and switches the scene to it.
+  frame and the stage and switches the scene to it. The Web validator checks
+  both poster forms like the Controller's `image_source` (an
+  `/api/artifacts/<sha256>.<png|jpg|webp|gif|avif>` URL, an event image, or
+  an inline PNG checked by signature and header size), at the same paths;
+  the shared vectors hold remote, unknown-kind, non-PNG and out-of-range
+  posters.
 
 ## 13. Owner decisions
 
