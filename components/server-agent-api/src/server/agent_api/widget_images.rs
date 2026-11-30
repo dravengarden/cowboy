@@ -31,21 +31,53 @@ pub(super) struct ResolvedImage {
     bytes: Option<(Vec<u8>, String)>,
 }
 
+/// Decoded bytes the images one widget write prepares may hold together.
+/// A validated document holds at most 24 images, each up to the event image
+/// limit; this bounds what preparation keeps in memory before the write.
+pub(super) const PREPARED_IMAGE_BYTES: usize = 32 * 1024 * 1024;
+
 /// Images a widget write installs inside its transaction, once every
-/// predicate passed (`WriteExtras::before_commit`).
+/// predicate passed (`WriteExtras::before_commit`). Each distinct image is
+/// held once however often the document names it.
 pub(super) struct ImageInstalls {
     artifacts: cowboy::artifacts::ArtifactStore,
     pending: Vec<(Vec<u8>, String)>,
+    urls: std::collections::HashSet<String>,
+    bytes: usize,
 }
 
 impl ImageInstalls {
-    /// Store every prepared image, pinned against collection; the write
-    /// rolls back when one fails. Installing again is a no-op.
-    pub(super) fn install(&mut self) -> anyhow::Result<()> {
-        for (bytes, mime) in self.pending.drain(..) {
-            self.artifacts.put_pinned(&bytes, &mime)?;
+    fn new(artifacts: cowboy::artifacts::ArtifactStore) -> Self {
+        Self {
+            artifacts,
+            pending: Vec::new(),
+            urls: std::collections::HashSet::new(),
+            bytes: 0,
         }
-        Ok(())
+    }
+
+    /// Hold `bytes` for `url` unless already held; `false` when the batch
+    /// would exceed [`PREPARED_IMAGE_BYTES`].
+    fn hold(&mut self, url: &str, bytes: (Vec<u8>, String)) -> bool {
+        if self.urls.contains(url) {
+            return true;
+        }
+        let total = self.bytes.saturating_add(bytes.0.len());
+        if total > PREPARED_IMAGE_BYTES {
+            return false;
+        }
+        self.bytes = total;
+        self.urls.insert(url.to_owned());
+        self.pending.push(bytes);
+        true
+    }
+
+    /// Store every prepared image, pinned against collection, or none: a
+    /// failure withdraws what this install created and the write rolls
+    /// back. Installing again is a no-op.
+    pub(super) fn install(&mut self) -> anyhow::Result<()> {
+        let pending = std::mem::take(&mut self.pending);
+        self.artifacts.put_pinned_batch(&pending)
     }
 
     #[cfg(test)]
@@ -347,10 +379,7 @@ async fn resolve_sources(
     document: &mut Value,
 ) -> Result<Result<ImageInstalls, Value>, &'static str> {
     let store = durable.ok_or("unavailable")?.artifacts();
-    let mut installs = ImageInstalls {
-        artifacts: store.clone(),
-        pending: Vec::new(),
-    };
+    let mut installs = ImageInstalls::new(store.clone());
     let mut app_pixels = 0_u64;
     for rules::SourceAt {
         pointer,
@@ -412,11 +441,16 @@ async fn resolve_sources(
                 Err(message) => return Ok(Err(refusal(&path, message))),
             }
         }
+        if let Some(bytes) = image.bytes
+            && !installs.hold(&image.url, bytes)
+        {
+            return Ok(Err(refusal(
+                &path,
+                "the widget's images decode to more than 32 MiB together",
+            )));
+        }
         if let Some(slot) = document.pointer_mut(&pointer) {
             *slot = artifact;
-        }
-        if let Some(bytes) = image.bytes {
-            installs.pending.push(bytes);
         }
     }
     if app_pixels > rules::APP_PIXELS {
@@ -457,10 +491,11 @@ mod tests {
         assert_eq!(second.bytes.as_ref().unwrap().0, b"second");
         let second_path = root.join(second.url.trim_start_matches("/api/artifacts/"));
         assert!(!second_path.exists(), "nothing is stored before the write");
-        let mut installs = ImageInstalls {
-            artifacts: store.clone(),
-            pending: vec![second.bytes.clone().unwrap()],
-        };
+        let mut installs = ImageInstalls::new(store.clone());
+        assert!(installs.hold(&second.url, second.bytes.clone().unwrap()));
+        // The same image named twice is held once.
+        assert!(installs.hold(&second.url, second.bytes.clone().unwrap()));
+        assert_eq!(installs.pending(), 1);
         installs.install().unwrap();
         assert!(second_path.is_file());
         assert_eq!(installs.pending(), 0);
@@ -469,6 +504,23 @@ mod tests {
         std::fs::remove_file(root.join(stored.trim_start_matches("/api/artifacts/"))).unwrap();
         assert_eq!(url(0), None, "a vanished artifact");
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// What preparation holds is bounded across the whole write: distinct
+    /// images beyond the aggregate decoded-byte budget are refused before
+    /// anything is installed.
+    #[test]
+    fn prepared_images_share_one_byte_budget() {
+        let root = tempfile::tempdir().unwrap();
+        let store = cowboy::artifacts::ArtifactStore::new(root.path().to_owned()).unwrap();
+        let mut installs = ImageInstalls::new(store);
+        let image = |n: u8| (vec![n; 8 * 1024 * 1024], "image/png".to_owned());
+        for n in 0..4 {
+            assert!(installs.hold(&format!("u{n}"), image(n)));
+        }
+        assert!(!installs.hold("u4", image(4)));
+        assert!(installs.hold("u0", image(0)), "already held");
+        assert_eq!(installs.pending(), 4);
     }
 
     #[tokio::test]

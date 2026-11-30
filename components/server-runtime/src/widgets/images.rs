@@ -146,11 +146,18 @@ pub struct SourceAt {
     pub app: bool,
 }
 
-/// Every image source of a (validated) document, in document order.
+/// Every image source of a (validated) document, in document order. Only
+/// what the validator checks and the client renders is visited: the root
+/// node and the rendered child edges of each node (`super::node_edges`).
+/// Extra properties of a node, an app's `props` and anything beside the
+/// root are never followed, so an image the validator never counted (and
+/// the 24-image bound never covered) is never resolved or prepared.
 #[must_use]
 pub fn image_sources(document: &Value) -> Vec<SourceAt> {
     let mut out = Vec::new();
-    walk(document, "", "", &mut out);
+    if let Some(root) = document.get("root") {
+        walk(root, "/root", "root", &mut out);
+    }
     out
 }
 
@@ -163,109 +170,86 @@ fn join(path: &str, key: &str) -> String {
 }
 
 fn walk(value: &Value, pointer: &str, path: &str, out: &mut Vec<SourceAt>) {
-    match value {
-        Value::Object(map) => {
-            match map.get("type").and_then(Value::as_str) {
-                Some("image") => {
-                    if let Some(source) = map.get("src") {
+    let Some(map) = value.as_object() else {
+        return;
+    };
+    match map.get("type").and_then(Value::as_str) {
+        Some("image") => {
+            if let Some(source) = map.get("src") {
+                out.push(SourceAt {
+                    pointer: format!("{pointer}/src"),
+                    path: join(path, "src"),
+                    source: source.clone(),
+                    app: false,
+                });
+            }
+        }
+        Some("gallery") => {
+            for (index, image) in map
+                .get("images")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .enumerate()
+            {
+                if let Some(source) = image.get("src") {
+                    out.push(SourceAt {
+                        pointer: format!("{pointer}/images/{index}/src"),
+                        path: format!("{}[{index}].src", join(path, "images")),
+                        source: source.clone(),
+                        app: false,
+                    });
+                }
+            }
+        }
+        Some("html_app") => match map.get("poster") {
+            Some(source) if source.get("kind").is_some() => out.push(SourceAt {
+                pointer: format!("{pointer}/poster"),
+                path: join(path, "poster"),
+                source: source.clone(),
+                app: false,
+            }),
+            Some(Value::Object(schemes)) => {
+                for scheme in ["light", "dark"] {
+                    if let Some(source) = schemes.get(scheme) {
                         out.push(SourceAt {
-                            pointer: format!("{pointer}/src"),
-                            path: join(path, "src"),
+                            pointer: format!("{pointer}/poster/{scheme}"),
+                            path: format!("{}.{scheme}", join(path, "poster")),
                             source: source.clone(),
                             app: false,
                         });
                     }
                 }
-                Some("gallery") => {
-                    for (index, image) in map
-                        .get("images")
-                        .and_then(Value::as_array)
-                        .into_iter()
-                        .flatten()
-                        .enumerate()
-                    {
-                        if let Some(source) = image.get("src") {
-                            out.push(SourceAt {
-                                pointer: format!("{pointer}/images/{index}/src"),
-                                path: format!("{}[{index}].src", join(path, "images")),
-                                source: source.clone(),
-                                app: false,
-                            });
-                        }
-                    }
-                }
-                Some("html_app") => match map.get("poster") {
-                    Some(source) if source.get("kind").is_some() => out.push(SourceAt {
-                        pointer: format!("{pointer}/poster"),
-                        path: join(path, "poster"),
-                        source: source.clone(),
-                        app: false,
-                    }),
-                    Some(Value::Object(schemes)) => {
-                        for scheme in ["light", "dark"] {
-                            if let Some(source) = schemes.get(scheme) {
-                                out.push(SourceAt {
-                                    pointer: format!("{pointer}/poster/{scheme}"),
-                                    path: format!("{}.{scheme}", join(path, "poster")),
-                                    source: source.clone(),
-                                    app: false,
-                                });
-                            }
-                        }
-                    }
-                    _ => {}
-                },
-                Some("app" | "dom_app") => {
-                    for (key, source) in map
-                        .get("images")
-                        .and_then(Value::as_object)
-                        .into_iter()
-                        .flatten()
-                    {
-                        let escaped = key.replace('~', "~0").replace('/', "~1");
-                        out.push(SourceAt {
-                            pointer: format!("{pointer}/images/{escaped}"),
-                            path: format!("{}.{key}", join(path, "images")),
-                            source: source.clone(),
-                            app: true,
-                        });
-                    }
-                }
-                _ => {}
             }
-            // An app's `props` is opaque data, never widget nodes.
-            let app = matches!(
-                map.get("type").and_then(Value::as_str),
-                Some("app" | "dom_app")
-            );
-            for (key, child) in map {
-                if key != "src"
-                    && key != "images"
-                    && key != "poster"
-                    && !(app && key == "props")
-                    && (child.is_object() || child.is_array())
-                {
-                    let escaped = key.replace('~', "~0").replace('/', "~1");
-                    walk(
-                        child,
-                        &format!("{pointer}/{escaped}"),
-                        &join(path, key),
-                        out,
-                    );
-                }
-            }
-        }
-        Value::Array(items) => {
-            for (index, item) in items.iter().enumerate() {
-                walk(
-                    item,
-                    &format!("{pointer}/{index}"),
-                    &format!("{path}[{index}]"),
-                    out,
-                );
+            _ => {}
+        },
+        Some("app" | "dom_app") => {
+            for (key, source) in map
+                .get("images")
+                .and_then(Value::as_object)
+                .into_iter()
+                .flatten()
+            {
+                let escaped = key.replace('~', "~0").replace('/', "~1");
+                out.push(SourceAt {
+                    pointer: format!("{pointer}/images/{escaped}"),
+                    path: format!("{}.{key}", join(path, "images")),
+                    source: source.clone(),
+                    app: true,
+                });
             }
         }
         _ => {}
+    }
+    for (key, items) in super::node_edges(map) {
+        for (index, child) in items.iter().enumerate() {
+            walk(
+                child,
+                &format!("{pointer}/{key}/{index}"),
+                &format!("{}[{index}]", join(path, key)),
+                out,
+            );
+        }
     }
 }
 
@@ -346,6 +330,17 @@ mod tests {
             "props":{"type":"image","src":{"kind":"event","seq":7}}}});
         let sources = image_sources(&document);
         assert_eq!(sources.len(), 2, "props stay opaque");
+        // Only rendered edges are followed: an image node under a field the
+        // validator ignores (an app's `children`, an unknown key, anything
+        // beside the root) is never resolved.
+        let hidden = json!({"root":{"type":"stack","extra":{"type":"image","src":{"kind":"event","seq":1}},
+            "children":[{"type":"app","id":"a","children":[{"type":"image","src":{"kind":"event","seq":2}}]},
+                {"type":"card","actions":[],"children":[{"type":"image","src":{"kind":"event","seq":3}}],
+                 "items":[{"type":"image","src":{"kind":"event","seq":4}}]}]},
+            "sidecar":{"type":"image","src":{"kind":"event","seq":5}}});
+        let rendered = image_sources(&hidden);
+        assert_eq!(rendered.len(), 1, "{rendered:?}");
+        assert_eq!(rendered[0].pointer, "/root/children/1/children/0/src");
         assert!(sources.iter().all(|source| source.app));
         let escaped = sources
             .iter()
