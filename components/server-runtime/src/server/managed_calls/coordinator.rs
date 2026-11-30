@@ -439,6 +439,10 @@ pub async fn handle(
     if matches!(action, Action::AgentInvoke { .. }) && !grant.agent_actions {
         return error("unsupported_capability", "not_submitted");
     }
+    // Before the grant is checked: a widget write commits only while no
+    // user Clear began since (`Hub::clear_epoch`), and one that finished
+    // before this point replaced the worker the grant below must match.
+    let clear_epoch = state.hub.clear_epoch(&grant.parent_session_id);
     let (meta, ledger) = match authorize(state, connection, &grant) {
         Ok(authorized) => authorized,
         // Authorization precedes admission, so a refusal proves non-admission.
@@ -448,7 +452,16 @@ pub async fn handle(
         return super::super::mcp_bindings::relay::handle(state, connection, &grant, *request)
             .await;
     }
-    dispatch(state, connection, &meta, &ledger, &grant, action).await
+    dispatch(
+        state,
+        connection,
+        &meta,
+        &ledger,
+        &grant,
+        action,
+        clear_epoch,
+    )
+    .await
 }
 
 /// Act for an already authorized parent: Agent API actions, then calls.
@@ -459,6 +472,7 @@ async fn dispatch(
     ledger: &Ledger,
     grant: &Grant,
     action: Action,
+    clear_epoch: Option<crate::core::ClearEpoch>,
 ) -> Value {
     match action {
         Action::Mcp { .. } => error("invalid_contract", "not_submitted"),
@@ -477,6 +491,7 @@ async fn dispatch(
                     &action,
                     arguments,
                     operation.as_deref(),
+                    clear_epoch,
                 )
                 .await
         }

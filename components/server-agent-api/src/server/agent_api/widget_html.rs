@@ -25,14 +25,45 @@ fn refusal(path: &str, message: &str) -> Value {
 }
 
 /// A source the Controller read and checked, held in memory until the write
-/// it belongs to is admitted.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// it belongs to is admitted. A worktree file carries the session read scope
+/// it was read under: the write commits it only while that scope is still
+/// the session's current workspace ([`Loaded::still_current`]).
+#[derive(Debug, Clone)]
 pub(super) struct Loaded {
     pub source: HtmlSource,
     pub sha256: String,
     pub bytes: usize,
     pub remote_refs: u64,
     pub content: Vec<u8>,
+    pub scope: Option<crate::machine_control::SessionReadScope>,
+}
+
+impl Loaded {
+    /// Whether the workspace these bytes were read from is still the
+    /// session's: checked under the session's widget write order right
+    /// before the commit, so bytes read before a cwd retarget, a new
+    /// execution binding or a new Machine lineage are never published.
+    pub(super) fn still_current(&self, state: &AppState) -> bool {
+        self.still_current_in(&state.hub, &state.machine_control)
+    }
+
+    fn still_current_in(
+        &self,
+        hub: &crate::core::Hub,
+        control: &crate::machine_control::MachineControl,
+    ) -> bool {
+        self.scope
+            .as_ref()
+            .is_none_or(|scope| session::current(hub, control, scope))
+    }
+}
+
+/// The refusal of a source read from a workspace the session has left.
+pub(super) fn workspace_changed() -> Value {
+    refusal(
+        "root.source.path",
+        "the session's worktree changed while the file was read",
+    )
 }
 
 /// What loading a document's source gave.
@@ -49,9 +80,9 @@ async fn source_bytes(
     state: &AppState,
     meta: &SessionMeta,
     source: &HtmlSource,
-) -> Result<Vec<u8>, Value> {
+) -> Result<(Vec<u8>, Option<crate::machine_control::SessionReadScope>), Value> {
     let path = match source {
-        HtmlSource::Inline(html) => return Ok(html.as_bytes().to_vec()),
+        HtmlSource::Inline(html) => return Ok((html.as_bytes().to_vec(), None)),
         HtmlSource::Path(path) => path,
     };
     let at = "root.source.path";
@@ -83,18 +114,18 @@ async fn source_bytes(
             super::super::WorktreeTextError::TooLarge => refusal(at, "larger than 1 MiB"),
             error => refusal(at, &error.to_string()),
         })?;
+    // The Hub's scope is checked again after the Machine's reply: a
+    // retarget while it was awaited ends this read too.
     if !session::current(&state.hub, &state.machine_control, observed)
         || !state
             .machine_control
             .session_read_root_is_current(observed)
             .await
+        || !session::current(&state.hub, &state.machine_control, observed)
     {
-        return Err(refusal(
-            at,
-            "the session's worktree changed while the file was read",
-        ));
+        return Err(workspace_changed());
     }
-    Ok(text.into_bytes())
+    Ok((text.into_bytes(), Some(observed.clone())))
 }
 
 /// Read and check the source of an `html_app` root. Nothing is stored.
@@ -114,8 +145,8 @@ pub(super) async fn load(
         HtmlSource::Path(_) => "root.source.path",
         HtmlSource::Inline(_) => "root.source.html",
     };
-    let bytes = match source_bytes(state, meta, &source).await {
-        Ok(bytes) => bytes,
+    let (bytes, scope) = match source_bytes(state, meta, &source).await {
+        Ok(read) => read,
         Err(refused) => return Ok(Load::Refused(refused)),
     };
     let check = match rules::check_document(&bytes) {
@@ -128,6 +159,7 @@ pub(super) async fn load(
         bytes: bytes.len(),
         remote_refs: check.remote_refs,
         content: bytes,
+        scope,
     }))
 }
 
@@ -301,26 +333,26 @@ impl ByteReservation {
     pub(super) fn settle(mut self, bytes: usize) {
         self.settled = true;
         let unused = (rules::HTML_SOURCE_BYTES as f64) - bytes as f64;
-        HTML_WRITES
-            .lock()
-            .refund(&self.session_id, unused, Instant::now(), self.budget);
+        self.refund(unused);
     }
 
     /// The write's outcome is unknown: keep the whole reservation charged.
     pub(super) fn keep(mut self) {
         self.settled = true;
     }
+
+    fn refund(&self, bytes: f64) {
+        let budget = (self.budget)();
+        HTML_WRITES
+            .lock()
+            .refund(&self.session_id, bytes, Instant::now(), budget);
+    }
 }
 
 impl Drop for ByteReservation {
     fn drop(&mut self) {
         if !self.settled {
-            HTML_WRITES.lock().refund(
-                &self.session_id,
-                rules::HTML_SOURCE_BYTES as f64,
-                Instant::now(),
-                self.budget,
-            );
+            self.refund(rules::HTML_SOURCE_BYTES as f64);
         }
     }
 }
@@ -679,7 +711,38 @@ mod tests {
             bytes: 20,
             remote_refs: 0,
             content: Vec::new(),
+            scope: None,
         }
+    }
+
+    /// Bytes read from a worktree stay publishable only while the workspace
+    /// they were read from is the session's current one: a cwd retarget
+    /// after the read (even while the Machine's reply was awaited) ends it.
+    #[test]
+    fn loaded_sources_are_fenced_against_workspace_changes() {
+        let hub = crate::core::Hub::new();
+        let control = crate::machine_control::MachineControl::default();
+        hub.create_local_session(
+            "session".into(),
+            "codex".into(),
+            "/work/a".into(),
+            "title".into(),
+            crate::core::SessionOrigin::default(),
+            false,
+        );
+        let scope = control
+            .session_read_scope("service-test", hub.session_code_scope("session").unwrap())
+            .unwrap();
+        let read = Loaded {
+            scope: Some(scope),
+            ..loaded('a')
+        };
+        assert!(read.still_current_in(&hub, &control));
+        // Inline sources carry no workspace.
+        assert!(loaded('b').still_current_in(&hub, &control));
+        hub.update_session_cwd("session", "/work/b".into()).unwrap();
+        assert!(!read.still_current_in(&hub, &control));
+        assert!(loaded('b').still_current_in(&hub, &control));
     }
 
     fn write_form() -> Value {

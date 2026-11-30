@@ -36,6 +36,14 @@ impl Hub {
                 );
             }
             session.clear_pending = true;
+            // Under the sessions lock, with the latch: a widget write
+            // admitted before this point sees another epoch under its order.
+            *self
+                .inner
+                .clear_epochs
+                .lock()
+                .entry(session_id.to_owned())
+                .or_default() += 1;
             // Decided with the latch: owner prompts wait from here on.
             let turn_lost = Self::owner_turn_lost_of(session_id, session);
             (session.meta.agent_session_id.clone(), turn_lost)
@@ -100,6 +108,32 @@ impl Hub {
         self.try_drain(session_id);
     }
 
+    /// The user Clears begun for this session, or `None` while one is
+    /// pending (or the session is gone). A widget write captures it at the
+    /// gateway, before the worker grant is checked and before any wait, and
+    /// commits only while it is unchanged under its session's widget write
+    /// order (docs/widget-html.md §12.2): a Clear that began after the
+    /// capture refuses the write, and one that finished before it replaced
+    /// the worker whose grant the gateway then checked.
+    #[must_use]
+    pub fn clear_epoch(&self, session_id: &str) -> Option<ClearEpoch> {
+        let sessions = self.inner.sessions.lock();
+        if sessions
+            .get(session_id)
+            .is_none_or(|session| session.clear_pending)
+        {
+            return None;
+        }
+        Some(ClearEpoch(
+            self.inner
+                .clear_epochs
+                .lock()
+                .get(session_id)
+                .copied()
+                .unwrap_or_default(),
+        ))
+    }
+
     /// A user Clear is committing for this session.
     #[must_use]
     pub fn clear_pending(&self, session_id: &str) -> bool {
@@ -110,6 +144,11 @@ impl Hub {
             .is_some_and(|session| session.clear_pending)
     }
 }
+
+/// How many user Clears had begun for a session when a widget write was
+/// admitted at the gateway ([`Hub::clear_epoch`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClearEpoch(u64);
 
 /// The fence a durable Clear committed.
 pub struct ClearCommit {
@@ -164,6 +203,26 @@ mod tests {
         assert_eq!(info.meta.agent_session_id.as_deref(), Some("native-1"));
         assert!(hub.admit_runtime_epoch("s", "old", Some("native-1")));
         assert!(rx.try_recv().is_err(), "nothing else was written");
+    }
+
+    /// The gateway's capture: refused while a Clear is pending, and changed
+    /// by every Clear that began since, whether or not it committed.
+    #[tokio::test]
+    async fn every_begun_clear_changes_the_widget_write_epoch() {
+        let (hub, _rx) = hub_with_writes();
+        let before = hub.clear_epoch("s").unwrap();
+        assert_eq!(hub.clear_epoch("s"), Some(before));
+        let (ack, _commit) = hub.begin_clear_conversation("s").unwrap().unwrap();
+        assert_eq!(hub.clear_epoch("s"), None, "refused while Clear is pending");
+        hub.store_ack_sink().fail_all("disk full");
+        assert!(matches!(ack.await, Ok(Err(_))));
+        hub.end_clear_conversation("s");
+        let after = hub.clear_epoch("s").unwrap();
+        assert_ne!(
+            after, before,
+            "a failed Clear still ends earlier admissions"
+        );
+        assert_eq!(hub.clear_epoch("gone"), None);
     }
 
     #[tokio::test]

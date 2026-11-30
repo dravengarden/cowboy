@@ -96,12 +96,34 @@ fn committed(mut value: Value, document: &Value) -> Value {
     success(value)
 }
 
-/// What an admitted write holds until it commits: the transcript generation
-/// it was admitted under and, for a write that may carry a source, its byte
-/// reservation.
+/// What an admitted write holds until it commits: the user Clears begun
+/// when the gateway admitted it (before its worker grant was checked), the
+/// transcript generation it was admitted under and, for a write that may
+/// carry a source, its byte reservation.
 pub(super) struct Admitted {
+    pub clear_epoch: crate::core::ClearEpoch,
     pub generation: WidgetAdmission,
     pub bytes: Option<ByteReservation>,
+}
+
+/// Under the session's widget write order, right before the commit: the
+/// refusal when a user Clear began since the gateway admitted the write
+/// (whether or not it committed; its worker grant was checked against the
+/// worker before that Clear), or when the source was read from a workspace
+/// the session has since left. Clear begins under the same order, so none
+/// can begin between this check and the commit.
+fn still_admitted(
+    state: &AppState,
+    meta: &SessionMeta,
+    admitted: &Admitted,
+    loaded: Option<&super::widget_html::Loaded>,
+) -> Option<Value> {
+    if state.hub.clear_epoch(&meta.id) != Some(admitted.clear_epoch) {
+        return Some(cleared());
+    }
+    loaded
+        .is_some_and(|loaded| !loaded.still_current(state))
+        .then(super::widget_html::workspace_changed)
 }
 
 /// Reserve now for a write that turns out, in order, to carry a source its
@@ -215,6 +237,9 @@ async fn publish(
         };
     let mut install = || images.install();
     let write = store.order_widget_write(&admitted.generation).await;
+    if let Some(refusal) = still_admitted(state, meta, admitted, loaded.as_ref()) {
+        return Ok(refusal);
+    }
     let result = store
         .publish_session_widget(
             &write,
@@ -354,6 +379,9 @@ async fn update(
         }
     };
     let write = store.order_widget_write(&admitted.generation).await;
+    if let Some(refusal) = still_admitted(state, meta, admitted, None) {
+        return Ok(refusal);
+    }
     let current = store
         .session_widget(&meta.id, widget_id)
         .await
@@ -397,6 +425,11 @@ async fn update(
                 Load::None => None,
             },
         };
+        // Bytes read before the order (or just now) commit only while the
+        // workspace they were read from is still the session's.
+        if let Some(refusal) = still_admitted(state, meta, admitted, loaded.as_ref()) {
+            return Ok(refusal);
+        }
         let next = store
             .next_session_widget_html_version(&meta.id, widget_id)
             .await
@@ -505,6 +538,7 @@ pub(super) async fn execute(
     action: &str,
     args: Value,
     operation: &str,
+    clear_epoch: Option<crate::core::ClearEpoch>,
 ) -> Result<Value, &'static str> {
     let store = state.store.as_ref().ok_or("unavailable")?;
     let owner = meta.owner_user_id.clone().unwrap_or_default();
@@ -544,7 +578,24 @@ pub(super) async fn execute(
             .await
             .map_err(|_| "unavailable")?
         {
-            Admission::New => Admitted { generation, bytes },
+            // A write the gateway admitted while a Clear was pending is
+            // refused like one a Clear overtook, and recorded as such.
+            Admission::New => match clear_epoch {
+                Some(clear_epoch) => Admitted {
+                    clear_epoch,
+                    generation,
+                    bytes,
+                },
+                None => {
+                    drop(bytes);
+                    let result = cleared();
+                    store
+                        .finish_agent_operation(&owner, &meta.id, &key, &result)
+                        .await
+                        .map_err(|error| unknown(&meta.id, error))?;
+                    return Ok(result);
+                }
+            },
             // Another Controller admitted it meanwhile; its token stays spent
             // and the reserved bytes are released.
             existing => return replayed(existing),

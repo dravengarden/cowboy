@@ -77,7 +77,7 @@ mod lost_execution;
 mod owner_turn_loss;
 mod runtime_epoch_fence;
 mod session_broadcast;
-pub use clear_conversation::ClearCommit;
+pub use clear_conversation::{ClearCommit, ClearEpoch};
 pub use runtime_epoch_fence::RuntimeEpoch;
 mod runtime_reconciliation;
 mod session_trash;
@@ -1540,6 +1540,8 @@ struct HubInner {
     mcp_launch: Mutex<Option<std::sync::Arc<mcp_launch::Resolver>>>,
     sessions: Mutex<HashMap<String, Session>>,
     context_edits: Mutex<HashSet<String>>,
+    /// User Clears begun per session ([`Hub::clear_epoch`]).
+    clear_epochs: Mutex<HashMap<String, u64>>,
     auth_parents: Mutex<HashMap<String, AuthParentEntry>>,
     /// Internal auth/admin state restored from the durable settings table.
     settings: Mutex<HashMap<String, serde_json::Value>>,
@@ -1829,6 +1831,7 @@ impl Hub {
                 settings: Mutex::new(HashMap::new()),
                 rollover_policy_epoch: std::sync::atomic::AtomicU64::new(0),
                 context_edits: Mutex::new(HashSet::new()),
+                clear_epochs: Mutex::new(HashMap::new()),
                 auth_parents: Mutex::new(HashMap::new()),
                 product_permissions: Mutex::new(product_permissions::Observations::default()),
                 runtime_reconciliation: Mutex::new(HashSet::new()),
