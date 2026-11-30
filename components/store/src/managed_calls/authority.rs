@@ -74,6 +74,12 @@ impl Authority {
     pub fn accepts(&self, current: &Self) -> bool {
         self == current
     }
+
+    /// The worker this authority belongs to.
+    #[must_use]
+    pub fn worker_epoch(&self) -> &str {
+        &self.worker_epoch
+    }
 }
 
 #[cfg(test)]

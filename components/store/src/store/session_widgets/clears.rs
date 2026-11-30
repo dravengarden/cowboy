@@ -85,23 +85,27 @@ impl Store {
     /// still advance it is in flight: the read takes the generation row's
     /// lock (waiting for a Clear that holds it to commit or roll back), so
     /// its answer tells a Clear whose commit reply was lost from one that
-    /// never committed.
+    /// never committed. `None` when the session no longer exists.
     ///
     /// # Errors
     /// The generation cannot be read.
-    pub async fn settled_widget_generation(&self, session_id: &str) -> Result<i64> {
+    pub async fn settled_widget_generation(&self, session_id: &str) -> Result<Option<i64>> {
+        const LOCK_IF_PRESENT: &str = "INSERT INTO session_widget_clears (session_id, generation) \
+             SELECT $1, 0 WHERE EXISTS (SELECT 1 FROM sessions WHERE id = $1) \
+             ON CONFLICT (session_id) DO UPDATE SET generation = session_widget_clears.generation \
+             RETURNING generation";
         macro_rules! read {
             ($db:expr, $begin:expr) => {{
                 let mut tx = $db.pool.begin().await?;
                 if let Some(begin) = $begin {
                     sqlx::query(begin).execute(&mut *tx).await?;
                 }
-                let (generation,): (i64,) = sqlx::query_as(LOCK_GENERATION)
+                let generation: Option<(i64,)> = sqlx::query_as(LOCK_IF_PRESENT)
                     .bind(session_id)
-                    .fetch_one(&mut *tx)
+                    .fetch_optional(&mut *tx)
                     .await?;
                 tx.commit().await?;
-                generation
+                generation.map(|(generation,)| generation)
             }};
         }
         Ok(match &self.backend {

@@ -1339,7 +1339,17 @@ async fn apply_clear_events(
         }
         return false;
     }
-    let cleared = retry_store_write(store, write).await;
+    // Settled by the writer: a Clear that committed is reset here, before
+    // its acknowledgement and before any later write of the session.
+    let attempt = async {
+        let committed = retry_store_write(store, write).await;
+        #[cfg(test)]
+        if committed && super::clear_settlement::lose_reply(session_id) {
+            return false;
+        }
+        committed
+    };
+    let cleared = super::clear_settlement::commit_clear(store, session_id, attempt).await;
     if cleared {
         reducer.clear_session(session_id);
         queue.clear_dropped_session(session_id);

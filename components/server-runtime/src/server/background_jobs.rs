@@ -1,6 +1,7 @@
 //! Long-running Controller tasks: the store writer, prompt dispatcher,
 //! lifecycle incidents, component convergence and generation retention.
 
+mod clear_settlement;
 mod dispatch;
 mod store_writer;
 

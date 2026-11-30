@@ -1,6 +1,7 @@
 //! Product observations use the same parent visibility boundary as transcripts.
 
 mod approval;
+mod cleared_workers;
 mod coordinator;
 mod history;
 mod notice_delivery;
@@ -9,9 +10,9 @@ mod selection;
 mod wait_observation;
 
 pub use coordinator::{
-    Coordinator, authorize, code_changes, code_observation_head, creator_grants, delete_child,
-    dispatch_calls, dispatch_calls_from, handle, image_capabilities, mcp_parent, mcp_ready,
-    parent_deleted, touch_code_observation,
+    ClearFence, Coordinator, authorize, code_changes, code_observation_head, creator_grants,
+    delete_child, dispatch_calls, dispatch_calls_from, fence_cleared_worker, handle,
+    image_capabilities, mcp_parent, mcp_ready, parent_deleted, touch_code_observation,
 };
 pub use history::pin_bounds;
 pub use notice_delivery::{

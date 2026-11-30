@@ -16,80 +16,42 @@ use super::*;
 /// writes. The HTML versions Clear drops are deleted, with their bytes, in
 /// its own transaction.
 pub(super) async fn clear_conversation(state: &AppState, session_id: &str) -> Result<(), String> {
-    clear_conversation_with(&state.hub, state.store.as_ref(), session_id).await
+    // The worker this Clear discards never acts for the session again, even
+    // when its replacement is refused; a Clear that does not commit lifts it.
+    let fence = super::super::managed_calls::fence_cleared_worker(state, session_id);
+    let result = clear_conversation_with(&state.hub, session_id).await;
+    if result.is_err()
+        && let Some(fence) = fence
+    {
+        fence.lift(state, session_id);
+    }
+    result
 }
 
-/// How long a Clear whose commit reply was lost waits between attempts to
-/// learn its outcome, at most.
-const SETTLE_RETRY_MAX: std::time::Duration = std::time::Duration::from_secs(5);
-
+/// The Hub side of a user Clear. The store writer settles the outcome of
+/// the durable write itself (`background_jobs::clear_settlement`): a Clear
+/// whose commit reply was lost is acknowledged as committed, with the
+/// writer's own state of the old transcript reset first, so a reported
+/// failure here is definite and leaves everything as it was.
 pub(in crate::server) async fn clear_conversation_with(
     hub: &crate::core::Hub,
-    store: Option<&crate::store::Store>,
     session_id: &str,
 ) -> Result<(), String> {
     let _order = crate::store::session_widgets::order::order_session_clear(session_id).await;
-    // Clear advances the transcript generation in its own transaction, so
-    // the generation before it tells a failed Clear from one whose commit
-    // reply was lost.
-    let before = match store {
-        Some(store) => Some(
-            store
-                .session_widget_generation(session_id)
-                .await
-                .map_err(|error| format!("Clear was not saved: {error}"))?,
-        ),
-        None => None,
-    };
     let commit = match hub.begin_clear_conversation(session_id)? {
         None => None,
         Some((ack, commit)) => match ack.await {
             Ok(Ok(_)) => Some(commit),
             failed => {
-                // The writer's failure is not proof: PostgreSQL may have
-                // committed and the reply been lost. The session stays
-                // fenced (pending, under its order) until the store settles
-                // the outcome, and a committed Clear is applied.
-                if let (Some(store), Some(before)) = (store, before)
-                    && settle(hub, store, session_id, before).await
-                {
-                    Some(commit)
-                } else {
-                    hub.end_clear_conversation(session_id);
-                    return Err(match failed {
-                        Ok(Err(error)) => format!("Clear was not saved: {error}"),
-                        _ => "Clear was not saved: the store writer stopped".to_owned(),
-                    });
-                }
+                hub.end_clear_conversation(session_id);
+                return Err(match failed {
+                    Ok(Err(error)) => format!("Clear was not saved: {error}"),
+                    _ => "Clear was not saved: the store writer stopped".to_owned(),
+                });
             }
         },
     };
     crate::subagent_transcripts::fence(session_id);
     hub.finish_clear_conversation(session_id, commit);
     Ok(())
-}
-
-/// Whether a Clear whose write was reported failed committed after all:
-/// the generation advanced past `before`. Retries until the store answers
-/// (or the session is gone), holding the session's order and latch.
-async fn settle(
-    hub: &crate::core::Hub,
-    store: &crate::store::Store,
-    session_id: &str,
-    before: i64,
-) -> bool {
-    let mut wait = std::time::Duration::from_millis(100);
-    loop {
-        match store.settled_widget_generation(session_id).await {
-            Ok(generation) => return generation > before,
-            Err(error) => {
-                tracing::warn!(%error, session = %session_id, "Clear outcome unknown; retrying");
-            }
-        }
-        if hub.session_info(session_id).is_none() {
-            return false;
-        }
-        tokio::time::sleep(wait).await;
-        wait = (wait * 2).min(SETTLE_RETRY_MAX);
-    }
 }

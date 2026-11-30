@@ -83,6 +83,8 @@ pub struct Coordinator {
     pub runners: Mutex<HashSet<String>>,
     pub changed: tokio::sync::Notify,
     pub approvals: super::approval::Approvals,
+    /// Worker epochs user Clears discarded ([`super::cleared_workers`]).
+    pub cleared_workers: super::cleared_workers::ClearedWorkers,
     /// Serializes continuation admission against child retirement.
     pub child_lifecycle: tokio::sync::Mutex<()>,
     /// Children being retired: continuation is refused until they close.
@@ -393,6 +395,10 @@ pub fn authorize(
     let (meta, current) =
         current_authority(state, &grant.parent_session_id).ok_or("permission_denied")?;
     if !issued.0.accepts(&current)
+        || !state
+            .managed_calls
+            .cleared_workers
+            .admits(&grant.parent_session_id, &current)
         || (grant.mcp
             && state
                 .extensions
@@ -419,6 +425,34 @@ pub fn mcp_parent(state: &AppState, parent: &str) -> Option<(Grant, ConnectionTo
     authorize(state, &connection, &grant)
         .is_ok()
         .then_some((grant, connection))
+}
+
+/// Fence the worker a user Clear of `parent` is about to discard: no action
+/// of its grant is authorized again, even if replacing it fails. Returns the
+/// fence to restore when the Clear does not commit.
+pub fn fence_cleared_worker(state: &AppState, parent: &str) -> Option<ClearFence> {
+    let (_, discarded) = current_authority(state, parent)?;
+    Some(ClearFence {
+        previous: state
+            .managed_calls
+            .cleared_workers
+            .fence(parent, &discarded),
+    })
+}
+
+/// A Clear's fence of the worker it discards ([`fence_cleared_worker`]).
+pub struct ClearFence {
+    previous: Option<String>,
+}
+
+impl ClearFence {
+    /// The Clear did not commit: the worker it would have discarded acts again.
+    pub fn lift(self, state: &AppState, parent: &str) {
+        state
+            .managed_calls
+            .cleared_workers
+            .restore(parent, self.previous);
+    }
 }
 
 /// Report only a live grant acknowledged on its original execution connection.
@@ -1460,6 +1494,7 @@ async fn reap_expired_children(state: &Arc<AppState>) {
 /// After a parent is deleted its calls are cancelled by their runners; once
 /// they are terminal, its child conversations and snapshots are removed.
 pub fn parent_deleted(state: &Arc<AppState>, parent: &str) {
+    state.managed_calls.cleared_workers.forget(parent);
     let state = Arc::clone(state);
     let parent = parent.to_owned();
     tokio::spawn(async move {

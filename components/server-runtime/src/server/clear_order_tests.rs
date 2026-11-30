@@ -69,7 +69,7 @@ async fn widget_notices_never_straddle_a_clear() {
     let order = order_session_clear("s").await;
     let clear = tokio::spawn({
         let hub = hub.clone();
-        async move { super::client_commands::clear_conversation_with(&hub, None, "s").await }
+        async move { super::client_commands::clear_conversation_with(&hub, "s").await }
     });
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert!(rx.try_recv().is_err(), "Clear began under a widget write");
@@ -117,7 +117,7 @@ async fn a_clear_holds_only_its_own_sessions_widget_writes() {
     let (hub, mut rx) = hub_with(&["clear-a", "write-b"]);
     let clear = tokio::spawn({
         let hub = hub.clone();
-        async move { super::client_commands::clear_conversation_with(&hub, None, "clear-a").await }
+        async move { super::client_commands::clear_conversation_with(&hub, "clear-a").await }
     });
     let StoreWrite::ClearEvents {
         ack_id: Some(ack), ..
@@ -145,52 +145,30 @@ async fn a_clear_holds_only_its_own_sessions_widget_writes() {
     assert!(text.contains("\"b\""), "{text}");
 }
 
-/// A Clear whose durable write is reported failed although it committed
-/// (PostgreSQL applied it and the reply was lost) is applied to the Hub, not
-/// abandoned: the generation the store settles on proves the commit. One
-/// that really failed changes nothing.
+/// A Clear the store writer reports failed changes nothing: the writer
+/// settles a lost commit reply itself (`background_jobs::clear_settlement`),
+/// so its failure is definite.
 #[tokio::test]
-async fn a_clear_whose_commit_reply_was_lost_is_applied() {
-    let directory = tempfile::tempdir().unwrap();
-    let store = crate::store::Store::connect("sqlite::memory:", directory.path().to_owned())
-        .await
-        .unwrap();
-    store.migrate().await.unwrap();
-    store
-        .insert_session(&crate::store::fixtures::session("s"))
-        .await
-        .unwrap();
-    for committed in [true, false] {
-        let (hub, mut rx) = hub();
-        hub.push("s", notice("old"));
-        let clear = tokio::spawn({
-            let (hub, store) = (hub.clone(), store.clone());
-            async move { super::client_commands::clear_conversation_with(&hub, Some(&store), "s").await }
-        });
-        let StoreWrite::ClearEvents {
-            ack_id: Some(ack), ..
-        } = next_clear(&mut rx).await
-        else {
-            panic!("Clear's durable write")
-        };
-        if committed {
-            store.clear_events("s", 0).await.unwrap();
-        }
-        hub.store_ack_sink()
-            .complete(ack, Err("connection reset".into()));
-        let result = clear.await.unwrap();
-        let (events, _) = hub.log_window("s", None, None, 50, |_| true).unwrap();
-        let text =
-            serde_json::to_string(&events.iter().map(|e| &e.event).collect::<Vec<_>>()).unwrap();
-        if committed {
-            result.unwrap();
-            assert!(!text.contains("\"old\""), "{text}");
-        } else {
-            assert!(result.is_err());
-            assert!(text.contains("\"old\""), "{text}");
-        }
-        assert!(!hub.clear_pending("s") || committed);
-    }
+async fn a_clear_the_writer_reports_failed_changes_nothing() {
+    let (hub, mut rx) = hub();
+    hub.push("s", notice("old"));
+    let clear = tokio::spawn({
+        let hub = hub.clone();
+        async move { super::client_commands::clear_conversation_with(&hub, "s").await }
+    });
+    let StoreWrite::ClearEvents {
+        ack_id: Some(ack), ..
+    } = next_clear(&mut rx).await
+    else {
+        panic!("Clear's durable write")
+    };
+    hub.store_ack_sink()
+        .complete(ack, Err("Clear was not saved".into()));
+    assert!(clear.await.unwrap().is_err());
+    let (events, _) = hub.log_window("s", None, None, 50, |_| true).unwrap();
+    let text = serde_json::to_string(&events.iter().map(|e| &e.event).collect::<Vec<_>>()).unwrap();
+    assert!(text.contains("\"old\""), "{text}");
+    assert!(!hub.clear_pending("s"));
 }
 
 async fn next_clear(rx: &mut StoreReceiver) -> StoreWrite {
