@@ -721,6 +721,56 @@
       "web": "invalid"
     },
     {
+      "name": "a data poster whose IDAT deflate tree is oversubscribed (decodes the branches it uses)",
+      "document": {
+        "schema": "cowboy.widget/1",
+        "title": "Prototype",
+        "root": {
+          "type": "html_app",
+          "id": "proto",
+          "title": "Checkout",
+          "fallback": "A checkout prototype; open it in Cowboy.",
+          "html": {
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "bytes": 1200,
+            "version": 3
+          },
+          "poster": {
+            "kind": "data",
+            "mime": "image/png",
+            "base64": "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAAAAAA6mKC9AAAANUlEQVR4AQ3AAQkAAACAIP+vNgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACARAAAfcisyQAAAAASUVORK5CYII="
+          }
+        }
+      },
+      "rust": "root.poster.base64",
+      "web": "invalid"
+    },
+    {
+      "name": "a data poster whose IDAT deflate tree is incomplete",
+      "document": {
+        "schema": "cowboy.widget/1",
+        "title": "Prototype",
+        "root": {
+          "type": "html_app",
+          "id": "proto",
+          "title": "Checkout",
+          "fallback": "A checkout prototype; open it in Cowboy.",
+          "html": {
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "bytes": 1200,
+            "version": 3
+          },
+          "poster": {
+            "kind": "data",
+            "mime": "image/png",
+            "base64": "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAAAAAA6mKC9AAAAV0lEQVR4AQ3AAQkAAACAoP6vDgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAEQAAH3zl9WAAAAAElFTkSuQmCC"
+          }
+        }
+      },
+      "rust": "root.poster.base64",
+      "web": "invalid"
+    },
+    {
       "name": "a data poster whose scanlines are short",
       "document": {
         "schema": "cowboy.widget/1",

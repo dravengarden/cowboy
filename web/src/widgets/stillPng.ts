@@ -4,10 +4,11 @@
  *  the signature, every chunk's length and CRC, an `IHDR` first with a valid
  *  bit depth for its color type, no animation chunks, consecutive `IDAT`s,
  *  an `IEND`, and that the `IDAT` stream inflates (zlib header and every
- *  deflate block) to at least the image's filtered scanlines, each with a
- *  known filter type. Like the Controller's decoder it does not verify the
- *  zlib Adler-32 and does not read past `IEND`. Shared vectors:
- *  `contracts/widget-html-vectors.json`. */
+ *  deflate block, each dynamic Huffman code complete: neither
+ *  oversubscribed nor incomplete) to at least the image's filtered
+ *  scanlines, each with a known filter type. Like the Controller's decoder
+ *  it does not verify the zlib Adler-32 and does not read past `IEND`.
+ *  Shared vectors: `contracts/widget-html-vectors.json`. */
 
 const SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 const DEPTHS: Record<number, number[]> = {
@@ -60,10 +61,25 @@ function inflate(data: Uint8Array, limit: number): Uint8Array {
     return value;
   };
   type Table = { counts: number[]; symbols: number[] };
-  const table = (lengths: number[]): Table => {
+  /** A canonical table. A dynamic block's code lengths must form a complete
+   *  prefix code, as the Controller's decoder (fdeflate) requires: neither
+   *  oversubscribed nor incomplete, except that a distance code may be empty
+   *  or a single one-bit code. Without this check a malformed tree could
+   *  still decode the branches an image uses. */
+  const table = (lengths: number[], dynamic?: "code" | "distance"): Table => {
     const counts = new Array<number>(16).fill(0);
     for (const len of lengths) counts[len] = (counts[len] as number) + 1;
     counts[0] = 0;
+    if (dynamic) {
+      let max = 15;
+      while (max > 1 && counts[max] === 0) max--;
+      const tolerated =
+        dynamic === "distance" &&
+        (lengths.every((len) => len === 0) || (max === 1 && counts[1] === 1));
+      let used = 0;
+      for (let len = 1; len <= max; len++) used = used * 2 + (counts[len] as number);
+      if (!tolerated && used !== 2 ** max) throw new Invalid();
+    }
     const offsets = [0, 0];
     for (let len = 1; len < 15; len++)
       offsets[len + 1] = (offsets[len] as number) + (counts[len] as number);
@@ -142,7 +158,7 @@ function inflate(data: Uint8Array, limit: number): Uint8Array {
       const order = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
       const codeLengths = new Array<number>(19).fill(0);
       for (let i = 0; i < hclen; i++) codeLengths[order[i] as number] = bits(3);
-      const lengthCodes = table(codeLengths);
+      const lengthCodes = table(codeLengths, "code");
       const lengths: number[] = [];
       while (lengths.length < hlit + hdist) {
         const symbol = decode(lengthCodes);
@@ -155,8 +171,8 @@ function inflate(data: Uint8Array, limit: number): Uint8Array {
           lengths.push(...new Array<number>(symbol === 17 ? 3 + bits(3) : 11 + bits(7)).fill(0));
       }
       if (lengths.length !== hlit + hdist || !lengths[256]) throw new Invalid();
-      literals = table(lengths.slice(0, hlit));
-      distances = table(lengths.slice(hlit));
+      literals = table(lengths.slice(0, hlit), "code");
+      distances = table(lengths.slice(hlit), "distance");
     }
     for (;;) {
       const symbol = decode(literals);
