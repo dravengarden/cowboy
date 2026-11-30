@@ -280,6 +280,46 @@ impl MachinePluginStore {
         )
     }
 
+    fn check_native_purge_quiescence_locked(
+        &self,
+        purge: &crate::provider_account::NativeConversationPurgeRequest,
+        scoped: &Self,
+    ) -> Result<Option<String>> {
+        if let Some(receipt) = self.account_worker_exit(&purge.source_session_id)?
+            && !receipt.tree_exited
+        {
+            return Ok(Some(
+                "source session worker exit receipt is not confirmed exited".into(),
+            ));
+        }
+        let scan = self.account_worker_exits_scan_locked(&purge.account_id, &purge.provider_id)?;
+        if !scan.errors.is_empty() {
+            return Ok(Some(format!(
+                "account worker exit journals unreadable: {}",
+                scan.errors.join("; ")
+            )));
+        }
+        for exit in scan.exits {
+            if !exit.tree_exited {
+                return Ok(Some(format!(
+                    "account worker session {} exit is unconfirmed",
+                    exit.session
+                )));
+            }
+        }
+        if let Err(error) = scoped.ensure_native_auth_trees_exited_locked(&purge.provider_id) {
+            return Ok(Some(format!(
+                "native auth tree exit unconfirmed: {error:#}"
+            )));
+        }
+        if let Err(error) = self.ensure_direct_usage_unit_absent_locked(&purge.account_id) {
+            return Ok(Some(format!(
+                "direct native usage unit unconfirmed: {error:#}"
+            )));
+        }
+        Ok(None)
+    }
+
     /// Hold the `auth_candidates` launch serialization lock while verifying
     /// the caller holds the account purge guard and current monotonic attempt
     /// fence, reconciling any durable per-operation purge journal, scanning
@@ -315,7 +355,7 @@ impl MachinePluginStore {
         let already_started = prior_state == Some(NativePurgeOpState::Started);
         let defer_or_uncertain = |detail: String| -> Result<NativePurgeDispatchResult> {
             if already_started
-                || !self.is_current_native_purge_attempt(&purge.operation_id, purge.attempt)
+                || !self.can_publish_native_purge_busy(&purge.operation_id, purge.attempt)
             {
                 Ok(NativePurgeDispatchResult::Uncertain(format!(
                     "purge operation cannot safely release claim; {detail}"
@@ -330,34 +370,17 @@ impl MachinePluginStore {
                 ))
             }
         };
-        if let Some(receipt) = self.account_worker_exit(&purge.source_session_id)?
-            && !receipt.tree_exited
-        {
-            return defer_or_uncertain(
-                "source session worker exit receipt is not confirmed exited".into(),
-            );
-        }
-        let scan = self.account_worker_exits_scan_locked(&purge.account_id, &purge.provider_id)?;
-        if !scan.errors.is_empty() {
-            return defer_or_uncertain(format!(
-                "account worker exit journals unreadable: {}",
-                scan.errors.join("; ")
-            ));
-        }
-        for exit in scan.exits {
-            if !exit.tree_exited {
-                return defer_or_uncertain(format!(
-                    "account worker session {} exit is unconfirmed",
-                    exit.session
-                ));
-            }
-        }
         let scoped = self.for_account_readonly(&purge.account_id);
-        if let Err(error) = scoped.ensure_native_auth_trees_exited_locked(&purge.provider_id) {
-            return defer_or_uncertain(format!("native auth tree exit unconfirmed: {error:#}"));
+        if let Some(reason) = self.check_native_purge_quiescence_locked(purge, &scoped)? {
+            return defer_or_uncertain(reason);
         }
-        if let Err(error) = self.ensure_direct_usage_unit_absent_locked(&purge.account_id) {
-            return defer_or_uncertain(format!("direct native usage unit unconfirmed: {error:#}"));
+        if already_started
+            && !self.try_commit_native_purge_started(&purge.operation_id, purge.attempt)
+        {
+            return Ok(NativePurgeDispatchResult::Uncertain(format!(
+                "purge attempt {} superseded before recovering unlink",
+                purge.attempt
+            )));
         }
         let superseded = std::cell::Cell::new(false);
         let unlinked = match scoped.purge_antigravity_conversation_confined_with_hook(
@@ -366,9 +389,24 @@ impl MachinePluginStore {
             &|| {
                 if !self.is_current_native_purge_attempt(&purge.operation_id, purge.attempt) {
                     superseded.set(true);
-                    anyhow::bail!("purge attempt {} superseded before unlink", purge.attempt);
+                    anyhow::bail!(
+                        "purge attempt {} superseded before Started journal",
+                        purge.attempt
+                    );
                 }
-                write_purge_op_journal(&self.auth_base, purge, NativePurgeOpState::Started)
+                write_purge_op_journal(&self.auth_base, purge, NativePurgeOpState::Started)?;
+                // R4-F4: Atomically transition queued -> started after the
+                // Started journal is synced; if a newer attempt superseded us
+                // during journal I/O, abort before unlinking so the newer
+                // attempt recovers from Started cleanly.
+                if !self.try_commit_native_purge_started(&purge.operation_id, purge.attempt) {
+                    superseded.set(true);
+                    anyhow::bail!(
+                        "purge attempt {} superseded during Started journal sync",
+                        purge.attempt
+                    );
+                }
+                Ok(())
             },
         ) {
             Ok(unlinked) => unlinked,
@@ -1193,5 +1231,20 @@ mod tests {
             store.read_native_purge_op_state(&req2).unwrap(),
             Some(NativePurgeOpState::Completed)
         );
+
+        // R4-F4: Atomic queued->started transition rejects superseded attempt and
+        // forbids publishing Busy once superseded or started.
+        let op_atomic = "op-fenced-atomic-r4f4";
+        assert!(store.fence_native_purge_attempt(op_atomic, 1));
+        assert!(store.can_publish_native_purge_busy(op_atomic, 1));
+        assert!(store.fence_native_purge_attempt(op_atomic, 2));
+        assert!(!store.can_publish_native_purge_busy(op_atomic, 1));
+        assert!(!store.try_commit_native_purge_started(op_atomic, 1));
+        assert!(store.can_publish_native_purge_busy(op_atomic, 2));
+        assert!(store.try_commit_native_purge_started(op_atomic, 2));
+        assert!(!store.can_publish_native_purge_busy(op_atomic, 2));
+        // A later attempt 3 after Started still cannot publish Busy.
+        assert!(store.fence_native_purge_attempt(op_atomic, 3));
+        assert!(!store.can_publish_native_purge_busy(op_atomic, 3));
     }
 }

@@ -229,3 +229,150 @@ test("post-edit notes keep repository text inside the fixed presentation", async
   assert.equal(postEditValue({ exitCode: 1, stdout: "" }), null);
   assert.equal(postEditValue({ exitCode: 0, stdout: "not json" }), null);
 });
+
+test("R4-F10: context-mod drops post-edit diagnostic when turn or subagent write supersedes before session.append", async () => {
+  const { register } = await import("./context-mod.js");
+  const handlers = new Map();
+  const on = (name, a, b) => {
+    const fn = typeof a === "function" ? a : b;
+    const filter = typeof a === "function" ? null : a;
+    const list = handlers.get(name) ?? [];
+    list.push({ filter, fn });
+    handlers.set(name, list);
+    return { catch: () => {} };
+  };
+  register(on);
+
+  const appended = [];
+  const acks = [];
+  let postEditResolve;
+  let turnNonceValue = "nonce-1";
+  const fakeContext = {
+    schema: 1,
+    nonce: "0".repeat(32),
+    socketPath: "/tmp/cowboy-claude-mod-test/bridge.sock",
+    bridgeToken: "1".repeat(64),
+    diagnostics: true,
+    turnNonceFile: "/tmp/turn-nonce.json",
+    descriptions: { Edit: "edit" },
+    agents: {},
+    targetCwd: "/work/repo",
+    runtimeCwd: "/runtime/repo",
+    hooks: { commands: [], tool: {} },
+    targetHome: "/home/u",
+    environment: "",
+    git: null,
+    instructionFiles: [],
+    skills: {
+      prefix: "cowboy-target:",
+      entries: [],
+      marker: "",
+      omitted: [],
+      bundled: [],
+      unavailable: {},
+    },
+    mcp: { servers: [], omitted: [] },
+  };
+  const $ = {
+    env: { get: async () => "/tmp/ctx.json" },
+    fs: {
+      read: async (p) =>
+        p === "/tmp/ctx.json"
+          ? JSON.stringify(fakeContext)
+          : JSON.stringify({ supported: true, turnNonce: turnNonceValue }),
+    },
+    http: {
+      fetch: async (url, opts) => {
+        const parsed = new URL(url);
+        const body = JSON.parse(opts.body);
+        if (parsed.pathname === "/ready") {
+          return { ok: true, status: 200, text: JSON.stringify({ ready: true }) };
+        }
+        if (parsed.pathname === "/permission") {
+          return { ok: true, status: 200, text: JSON.stringify({ allow: true }) };
+        }
+        if (parsed.pathname === "/tool") {
+          return { ok: true, status: 200, text: JSON.stringify({ result: { ok: true } }) };
+        }
+        if (parsed.pathname === "/post-edit") {
+          return await new Promise((resolve) => {
+            postEditResolve = resolve;
+          });
+        }
+        if (parsed.pathname === "/post-edit-ack") {
+          acks.push(body);
+          return { ok: true, status: 200, text: JSON.stringify({ ok: true }) };
+        }
+        return { ok: true, status: 200, text: JSON.stringify({ ok: true }) };
+      },
+    },
+    tool: {
+      check: async () => ({ decision: "allow" }),
+    },
+    session: {
+      append: async (msg) => {
+        appended.push(msg);
+      },
+    },
+    turn: { abort: async () => {} },
+  };
+
+  await handlers.get("session.start")[0].fn($, {}, (e) => e);
+  const toolCall = handlers.get("tool.call")[0].fn;
+  const turnComplete = handlers.get("turn.complete")[0].fn;
+
+  // Case 1: Subagent writes same file while root /post-edit is in flight.
+  await toolCall(
+    $,
+    { tool: "Edit", tool_use_id: "root_edit_1", file_path: "/work/repo/src/a.rs" },
+    (e) => e,
+  );
+  while (!postEditResolve) await new Promise((r) => setImmediate(r));
+  await toolCall(
+    $,
+    {
+      tool: "Edit",
+      tool_use_id: "sub_edit_1",
+      agentId: "agent_sub",
+      file_path: "/work/repo/src/a.rs",
+    },
+    (e) => e,
+  );
+  postEditResolve({
+    ok: true,
+    status: 200,
+    text: JSON.stringify({
+      handled: true,
+      note: "stale diagnostic",
+      ackToken: "ack-sub",
+      turnNonce: "nonce-1",
+    }),
+  });
+  postEditResolve = null;
+  while (acks.length < 1) await new Promise((r) => setImmediate(r));
+  assert.equal(appended.length, 0, "R4-F10: subagent write must suppress stale root diagnostic");
+  assert.deepEqual(acks[0], { ackToken: "ack-sub", delivered: false });
+
+  // Case 2: Turn completes while root /post-edit is in flight.
+  await toolCall(
+    $,
+    { tool: "Edit", tool_use_id: "root_edit_2", file_path: "/work/repo/src/b.rs" },
+    (e) => e,
+  );
+  while (!postEditResolve) await new Promise((r) => setImmediate(r));
+  await turnComplete($, {}, (e) => e);
+  turnNonceValue = "nonce-2";
+  postEditResolve({
+    ok: true,
+    status: 200,
+    text: JSON.stringify({
+      handled: true,
+      note: "stale turn diagnostic",
+      ackToken: "ack-turn",
+      turnNonce: "nonce-1",
+    }),
+  });
+  while (acks.length < 2) await new Promise((r) => setImmediate(r));
+  assert.equal(appended.length, 0, "R4-F10: turn boundary must suppress stale diagnostic");
+  assert.deepEqual(acks[1], { ackToken: "ack-turn", delivered: false });
+});

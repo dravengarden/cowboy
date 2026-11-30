@@ -75,6 +75,10 @@ fn fail_write_ack(write: &StoreWrite, acks: Option<&crate::core::StoreAckSink>, 
 /// against interleaved events and non-metadata writes.
 struct PendingSessionMetadata {
     entries: BTreeMap<String, crate::store::SessionMetadataBatchEntry>,
+    /// R4-F6: Preceding coalesced `SetAgentSessionId` candidates in arrival
+    /// order so a purge-fenced later root ID falls back to the preceding
+    /// healthy update instead of erasing it.
+    agent_session_id_fallbacks: HashMap<String, Vec<Option<String>>>,
     entry_bytes: HashMap<String, usize>,
     bytes: usize,
 }
@@ -83,6 +87,7 @@ impl PendingSessionMetadata {
     fn new() -> Self {
         Self {
             entries: BTreeMap::new(),
+            agent_session_id_fallbacks: HashMap::new(),
             entry_bytes: HashMap::new(),
             bytes: 0,
         }
@@ -143,13 +148,24 @@ impl PendingSessionMetadata {
                     return;
                 }
                 self.account_session_bytes(&session_id, write_bytes);
-                self.entries
-                    .entry(session_id.clone())
-                    .or_insert_with(|| crate::store::SessionMetadataBatchEntry {
-                        session_id,
+                let entry = self.entries.entry(session_id.clone()).or_insert_with(|| {
+                    crate::store::SessionMetadataBatchEntry {
+                        session_id: session_id.clone(),
                         ..Default::default()
-                    })
-                    .agent_session_id = crate::store::NullableFieldUpdate::Set(agent_session_id);
+                    }
+                });
+                if let crate::store::NullableFieldUpdate::Set(prev) = &entry.agent_session_id
+                    && prev != &agent_session_id
+                {
+                    let history = self
+                        .agent_session_id_fallbacks
+                        .entry(session_id)
+                        .or_default();
+                    if history.last() != Some(prev) {
+                        history.push(prev.clone());
+                    }
+                }
+                entry.agent_session_id = crate::store::NullableFieldUpdate::Set(agent_session_id);
             }
             StoreWrite::UpdateConfigOptions {
                 session_id,
@@ -182,6 +198,7 @@ impl PendingSessionMetadata {
 
     fn remove_session(&mut self, session_id: &str) {
         self.entries.remove(session_id);
+        self.agent_session_id_fallbacks.remove(session_id);
         if let Some(removed) = self.entry_bytes.remove(session_id) {
             self.bytes = self.bytes.saturating_sub(removed);
         }
@@ -198,7 +215,10 @@ impl PendingSessionMetadata {
         let mut last_error = None;
         for attempt in 0..4 {
             match store.apply_session_metadata_batch(&entries).await {
-                Ok(()) => return BatchFlushOutcome::Committed,
+                Ok(()) => {
+                    self.agent_session_id_fallbacks.clear();
+                    return BatchFlushOutcome::Committed;
+                }
                 Err(error) => {
                     let terminal = crate::store::is_terminal_store_write_error(&error);
                     last_error = Some(error);
@@ -246,6 +266,7 @@ impl PendingSessionMetadata {
     fn restore_entry(
         &mut self,
         entry: crate::store::SessionMetadataBatchEntry,
+        fallbacks: Vec<Option<String>>,
         saved_entry_bytes: &HashMap<String, usize>,
     ) {
         let bytes = saved_entry_bytes
@@ -254,7 +275,52 @@ impl PendingSessionMetadata {
             .unwrap_or_default();
         self.bytes = self.bytes.saturating_add(bytes);
         self.entry_bytes.insert(entry.session_id.clone(), bytes);
+        if !fallbacks.is_empty() {
+            self.agent_session_id_fallbacks
+                .insert(entry.session_id.clone(), fallbacks);
+        }
         self.entries.insert(entry.session_id.clone(), entry);
+    }
+
+    async fn apply_entry_isolating_purge_conflicts(
+        store: &Store,
+        entry: &mut crate::store::SessionMetadataBatchEntry,
+        fallbacks: &mut Vec<Option<String>>,
+    ) -> (Result<(), anyhow::Error>, bool) {
+        let mut dropped_blocked_root = false;
+        loop {
+            match store
+                .apply_session_metadata_batch(std::slice::from_ref(entry))
+                .await
+            {
+                Ok(()) => return (Ok(()), dropped_blocked_root),
+                Err(error)
+                    if crate::store::native_conversation_purges::is_native_conversation_purge_conflict(&error)
+                        && !entry.agent_session_id.is_unchanged() =>
+                {
+                    dropped_blocked_root = true;
+                    if let Some(prev) = fallbacks.pop() {
+                        tracing::warn!(
+                            %error,
+                            session = %entry.session_id,
+                            "dropping blocked purging agent_session_id update; falling back to preceding coalesced candidate"
+                        );
+                        entry.agent_session_id = crate::store::NullableFieldUpdate::Set(prev);
+                    } else {
+                        tracing::warn!(
+                            %error,
+                            session = %entry.session_id,
+                            "dropping blocked purging agent_session_id update; preserving remaining metadata fields"
+                        );
+                        entry.agent_session_id = crate::store::NullableFieldUpdate::Unchanged;
+                        if entry.is_empty() {
+                            return (Ok(()), dropped_blocked_root);
+                        }
+                    }
+                }
+                Err(error) => return (Err(error), dropped_blocked_root),
+            }
+        }
     }
 
     async fn isolate_and_drop_poisoned_sessions(
@@ -263,6 +329,7 @@ impl PendingSessionMetadata {
     ) -> (bool, Vec<(String, u64)>) {
         let entries: Vec<crate::store::SessionMetadataBatchEntry> =
             std::mem::take(&mut self.entries).into_values().collect();
+        let mut saved_fallbacks = std::mem::take(&mut self.agent_session_id_fallbacks);
         let total = entries.len();
         let saved_entry_bytes = std::mem::take(&mut self.entry_bytes);
         self.bytes = 0;
@@ -271,64 +338,39 @@ impl PendingSessionMetadata {
         let mut poisoned = Vec::new();
         let mut dropped = Vec::new();
         for mut entry in entries {
-            match store
-                .apply_session_metadata_batch(std::slice::from_ref(&entry))
-                .await
-            {
+            let mut fallbacks = saved_fallbacks
+                .remove(&entry.session_id)
+                .unwrap_or_default();
+            let (result, dropped_blocked_root) =
+                Self::apply_entry_isolating_purge_conflicts(store, &mut entry, &mut fallbacks)
+                    .await;
+            if dropped_blocked_root {
+                dropped.push((entry.session_id.clone(), 0));
+            }
+            match result {
                 Ok(()) => committed += 1,
-                Err(error)
-                    if crate::store::native_conversation_purges::is_native_conversation_purge_conflict(&error)
-                        && !entry.agent_session_id.is_unchanged() =>
-                {
-                    tracing::warn!(
-                        %error,
-                        session = %entry.session_id,
-                        "dropping blocked purging agent_session_id update; preserving remaining metadata fields"
-                    );
-                    entry.agent_session_id = crate::store::NullableFieldUpdate::Unchanged;
-                    dropped.push((entry.session_id.clone(), 0));
-                    if entry.is_empty() {
-                        committed += 1;
-                    } else {
-                        match store
-                            .apply_session_metadata_batch(std::slice::from_ref(&entry))
-                            .await
-                        {
-                            Ok(()) => committed += 1,
-                            Err(err)
-                                if crate::store::is_terminal_store_write_error(&err)
-                                    || crate::store::is_foreign_key_violation_error(&err) =>
-                            {
-                                poisoned.push((entry, err));
-                            }
-                            Err(_) => {
-                                saw_retryable = true;
-                                self.restore_entry(entry, &saved_entry_bytes);
-                            }
-                        }
-                    }
-                }
                 Err(error)
                     if crate::store::is_terminal_store_write_error(&error)
                         || crate::store::is_foreign_key_violation_error(&error) =>
                 {
-                    poisoned.push((entry, error));
+                    poisoned.push((entry, fallbacks, error));
                 }
                 Err(_) => {
                     saw_retryable = true;
-                    self.restore_entry(entry, &saved_entry_bytes);
+                    self.restore_entry(entry, fallbacks, &saved_entry_bytes);
                 }
             }
         }
         if total > 1 && committed == 0 && saw_retryable {
             // Zero slices committed alongside a retryable/unclassified error:
-            // treat as a global DB fault and drop nothing.
-            for (entry, _) in poisoned {
-                self.restore_entry(entry, &saved_entry_bytes);
+            // keep non-committed poisoned slices for retry, while preserving
+            // any already-isolated blocked purge drops in `dropped`.
+            for (entry, fallbacks, _) in poisoned {
+                self.restore_entry(entry, fallbacks, &saved_entry_bytes);
             }
-            return (false, Vec::new());
+            return (false, dropped);
         }
-        for (entry, error) in poisoned {
+        for (entry, _fallbacks, error) in poisoned {
             tracing::error!(
                 %error,
                 session = %entry.session_id,
@@ -625,11 +667,13 @@ impl PendingEventBatch {
         }
         if total > 1 && committed == 0 && saw_retryable {
             // Zero slices committed alongside a retryable/unclassified error:
-            // treat as a global DB fault and drop nothing.
+            // retain non-isolated poisoned slices for retry, while preserving
+            // any already-removed purge-conflict event seqs in `dropped` so
+            // lineage prefix freeze never acknowledges an incomplete transcript.
             for (_, slice) in poisoned {
                 self.merge_slice(slice);
             }
-            return (false, Vec::new());
+            return (false, dropped);
         }
         for (sid, slice) in poisoned {
             let min_seq = slice.min_event_seq();

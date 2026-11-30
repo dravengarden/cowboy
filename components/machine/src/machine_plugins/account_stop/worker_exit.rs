@@ -514,6 +514,30 @@ impl MachinePluginStore {
         self.account_worker_binding_admits(launch, false)
     }
 
+    /// Verify that a durable confirmed-exit receipt proves a retained broker
+    /// launch declaration has no live writer (R4-F9): requires `tree_exited`,
+    /// matching account, and either explicit never-launched proof (`unlaunched`
+    /// with no binding) or a full recorded binding matching `launch` (or
+    /// explicitly carried via [`Self::account_release_carries`]).
+    pub fn account_worker_exit_matches_retained(
+        &self,
+        launch: &crate::runtime_wire::StartSession,
+        receipt: &WorkerExit,
+    ) -> Result<bool> {
+        if !receipt.tree_exited || receipt.account != launch.provider_account_id {
+            return Ok(false);
+        }
+        if receipt.unlaunched && receipt.binding.is_none() {
+            return Ok(true);
+        }
+        let Some(binding) = &receipt.binding else {
+            return Ok(false);
+        };
+        let declared = WorkerBinding::from_launch(launch)?;
+        Ok(*binding == declared
+            || self.account_release_carries(&receipt.account, binding, &declared))
+    }
+
     /// [`Self::account_worker_binding_matches`], also admitting a release the
     /// same login carries over to ([`Self::account_release_carries`]). The
     /// previous tree must have exited unless `replacing`: a reset confirms the
@@ -1113,5 +1137,86 @@ fn tree_observation_is_bound_to_the_current_stop_command() {
             .unwrap()
             .launch_id,
         launch
+    );
+}
+
+#[test]
+fn r4_f9_retained_declaration_exit_check_rejects_bindingless_and_unrelated_generations() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = MachinePluginStore::new(
+        temp.path(),
+        crate::machine_protocol::Platform::Linux,
+        "x86_64".into(),
+    )
+    .unwrap();
+    let account: ProviderAccountId = uuid::Uuid::new_v4().to_string().try_into().unwrap();
+    let launch: crate::runtime_wire::StartSession = serde_json::from_value(serde_json::json!({
+        "session_id": "sess-r4-f9",
+        "provider": "antigravity",
+        "provider_account_id": account.as_str(),
+        "provider_version": "0.2.52",
+        "provider_generation_digest": "sha256:newgen",
+        "provider_auth_generation": 3,
+        "cwd": "/fixture",
+        "generation": "worker"
+    }))
+    .unwrap();
+
+    // Binding-less non-unlaunched exited receipt MUST fail closed.
+    let legacy_id = store.begin_account_worker("sess-legacy", &account).unwrap();
+    store
+        .record_account_worker_exit("sess-legacy", &account, legacy_id)
+        .unwrap();
+    let legacy_receipt = store.account_worker_exit("sess-legacy").unwrap().unwrap();
+    assert!(
+        !store
+            .account_worker_exit_matches_retained(&launch, &legacy_receipt)
+            .unwrap()
+    );
+
+    // Exited receipt for a different Provider generation / auth generation MUST fail closed.
+    let mut prior_launch = launch.clone();
+    prior_launch.session_id = "sess-prior".into();
+    prior_launch.provider_version = "0.2.50".into();
+    prior_launch.provider_generation_digest = "sha256:oldgen".into();
+    prior_launch.provider_auth_generation = Some(2);
+    let prior_id = store.begin_bound_account_worker(&prior_launch).unwrap();
+    store
+        .record_account_worker_exit("sess-prior", &account, prior_id)
+        .unwrap();
+    let prior_receipt = store.account_worker_exit("sess-prior").unwrap().unwrap();
+    assert!(
+        !store
+            .account_worker_exit_matches_retained(&launch, &prior_receipt)
+            .unwrap()
+    );
+
+    // Exact matching exited receipt passes.
+    let exact_id = store.begin_bound_account_worker(&launch).unwrap();
+    store
+        .record_account_worker_exit(&launch.session_id, &account, exact_id)
+        .unwrap();
+    let exact_receipt = store
+        .account_worker_exit(&launch.session_id)
+        .unwrap()
+        .unwrap();
+    assert!(
+        store
+            .account_worker_exit_matches_retained(&launch, &exact_receipt)
+            .unwrap()
+    );
+
+    // Explicit never-launched receipt for the same account passes.
+    store
+        .fence_unlaunched_account_session("sess-unlaunched", &account)
+        .unwrap();
+    let unlaunched_receipt = store
+        .account_worker_exit("sess-unlaunched")
+        .unwrap()
+        .unwrap();
+    assert!(
+        store
+            .account_worker_exit_matches_retained(&launch, &unlaunched_receipt)
+            .unwrap()
     );
 }

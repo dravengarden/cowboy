@@ -159,7 +159,13 @@ pub enum NativeConversationReferenceState {
 pub enum NativeConversationPurgeClaim {
     /// Claimed in `state = 'purging'` (or lease extended for an interrupted
     /// `'purging'` claim that must reconcile with the Machine).
-    Claimed(NativeConversationPurgeRecord),
+    Claimed {
+        record: NativeConversationPurgeRecord,
+        /// Authoritative disposition from the locked claim transaction: `true`
+        /// when extending an already-`'purging'` claim, `false` when transitioning
+        /// freshly from `'pending'` or `'deferred'`.
+        recovered: bool,
+    },
     /// Reference check found an owner; entry moved to non-terminal `'deferred'`.
     Deferred {
         state: NativeConversationReferenceState,
@@ -559,10 +565,23 @@ impl Store {
         let cutoff = Utc::now()
             .timestamp_millis()
             .saturating_sub(retention_days.saturating_mul(86_400_000));
+        // R4-F5: Retain completed rows while `source_session_id` still exists
+        // in `sessions` or `session_native_conversations`, so a later hard
+        // delete cannot re-enqueue the same operation_id with attempts reset
+        // to zero below a still-running Machine's attempt fence.
         let rows = match &self.backend {
             StorageBackend::Postgres(pg) => sqlx::query(
-                "DELETE FROM native_conversation_purges \
-                 WHERE state = 'completed' AND updated_at_ms <= $1",
+                "DELETE FROM native_conversation_purges p \
+                 WHERE p.state = 'completed' AND p.updated_at_ms <= $1 \
+                   AND NOT EXISTS ( \
+                     SELECT 1 FROM session_native_conversations snc \
+                     WHERE snc.session_id = p.source_session_id \
+                       AND snc.native_conversation_id = p.native_conversation_id \
+                   ) \
+                   AND NOT EXISTS ( \
+                     SELECT 1 FROM sessions s \
+                     WHERE s.id = p.source_session_id \
+                   )",
             )
             .bind(cutoff)
             .execute(&pg.pool)
@@ -571,7 +590,16 @@ impl Store {
             .rows_affected(),
             StorageBackend::Sqlite(db) => sqlx::query(
                 "DELETE FROM native_conversation_purges \
-                 WHERE state = 'completed' AND updated_at_ms <= ?1",
+                 WHERE state = 'completed' AND updated_at_ms <= ?1 \
+                   AND NOT EXISTS ( \
+                     SELECT 1 FROM session_native_conversations snc \
+                     WHERE snc.session_id = native_conversation_purges.source_session_id \
+                       AND snc.native_conversation_id = native_conversation_purges.native_conversation_id \
+                   ) \
+                   AND NOT EXISTS ( \
+                     SELECT 1 FROM sessions s \
+                     WHERE s.id = native_conversation_purges.source_session_id \
+                   )",
             )
             .bind(cutoff)
             .execute(&db.pool)

@@ -80,12 +80,16 @@ impl MachinePluginStore {
         for candidate in [&controls_root, &dir] {
             crate::provider_account::prepare_private_directory(candidate)?;
         }
+        // R4-F8: Do NOT record `launcher.owner()` (the resident Machine daemon
+        // PID) as `launcher_owner`; `launcher_containment` proves launcher
+        // process-tree termination on the same boot without waiting for the
+        // daemon itself to exit.
         let record = DirectUsageUnitRecord {
             schema: 1,
             unit: unit.to_owned(),
             cgroup: cgroup.map(str::to_owned),
             boot: current_linux_boot_id(),
-            launcher_owner: launcher.map(|id| id.owner().clone()),
+            launcher_owner: None,
             launcher_containment: launcher.cloned(),
         };
         atomic_write(
@@ -128,8 +132,25 @@ impl MachinePluginStore {
     }
 
     /// Stop and verify exit of any durably recorded `cowboy-usage-*` unit for
-    /// `account_id`, clearing `usage-unit.json` only after confirmed exit.
+    /// `account_id`, acquiring the per-account observation lock first.
     pub async fn reconcile_direct_usage_unit(&self, account_id: &ProviderAccountId) -> Result<()> {
+        let obs = self
+            .native_observations
+            .account(account_id)
+            .lock_owned()
+            .await;
+        self.reconcile_direct_usage_unit_locked(account_id, &obs)
+            .await
+    }
+
+    /// Stop and verify exit of any durably recorded `cowboy-usage-*` unit for
+    /// `account_id` while the caller holds the per-account observation lock,
+    /// clearing `usage-unit.json` only after confirmed exit.
+    pub async fn reconcile_direct_usage_unit_locked(
+        &self,
+        account_id: &ProviderAccountId,
+        _observation: &tokio::sync::OwnedMutexGuard<()>,
+    ) -> Result<()> {
         let record = {
             let _guard = self.auth_candidates.lock();
             self.read_direct_usage_unit_locked(account_id)?
@@ -144,23 +165,28 @@ impl MachinePluginStore {
             }
             return Ok(());
         }
-        // Prove the `systemd-run` launcher has exited and its containment is
-        // terminated BEFORE confirming the transient unit (R3-H4), so a live
-        // launcher cannot submit the unit after recovery observes `not-found`.
-        if let Some(owner) = &record.launcher_owner {
-            if let Some(identity) = &record.launcher_containment {
+        // R4-F8: Under the per-account observation lock, terminate and verify
+        // removal of the launcher containment cgroup BEFORE checking the pinned
+        // systemd unit so a live `systemd-run` launcher cannot submit the unit
+        // after recovery observes `not-found` — without waiting for the
+        // resident Machine daemon itself to exit on the same boot. When a
+        // distinct launcher process owner is recorded (not the containment
+        // creator PID), require process-level exit proof as well.
+        if let Some(identity) = &record.launcher_containment {
+            identity.terminate().await?;
+            if let Some(owner) = &record.launcher_owner
+                && owner != identity.owner()
+            {
                 ensure!(
-                    identity.owner() == owner,
-                    "direct native usage launcher owner mismatch"
+                    owner.exited()?,
+                    "direct native usage launcher process is still active"
                 );
             }
+        } else if let Some(owner) = &record.launcher_owner {
             ensure!(
                 owner.exited()?,
                 "direct native usage launcher process is still active"
             );
-        }
-        if let Some(identity) = &record.launcher_containment {
-            identity.terminate().await?;
         }
         self.confirm_user_systemd_unit_exited(&record.unit, record.cgroup.as_deref(), true)
             .await?;
@@ -183,6 +209,7 @@ impl MachinePluginStore {
         args: &[String],
         home: &Path,
         network: Option<cowboy_provider_sdk::RuntimeNetworkPolicy>,
+        observation: &tokio::sync::OwnedMutexGuard<()>,
         lifecycle: &mut Option<super::LifecycleGuard>,
         release_lifecycle_on_spawn: bool,
         cancel_tx: Arc<tokio::sync::watch::Sender<u64>>,
@@ -193,6 +220,7 @@ impl MachinePluginStore {
             invocation,
             cmd,
             unit_guard,
+            observation,
             lifecycle,
             release_lifecycle_on_spawn,
             cancel_tx,
@@ -207,6 +235,7 @@ impl MachinePluginStore {
         invocation: &Invocation,
         mut cmd: tokio::process::Command,
         mut unit_guard: UsageUnitGuard,
+        observation: &tokio::sync::OwnedMutexGuard<()>,
         lifecycle: &mut Option<super::LifecycleGuard>,
         release_lifecycle_on_spawn: bool,
         cancel_tx: Arc<tokio::sync::watch::Sender<u64>>,
@@ -215,7 +244,7 @@ impl MachinePluginStore {
         let _cancel_tx = cancel_tx;
         let account_id = &invocation.profile.account_id;
         // Reconcile any previously unconfirmed transient usage unit first.
-        self.reconcile_direct_usage_unit(account_id)
+        self.reconcile_direct_usage_unit_locked(account_id, observation)
             .await
             .context("native_usage_busy")?;
         let remaining = invocation.remaining()?.min(Duration::from_secs(25));
@@ -921,6 +950,7 @@ mod tests {
                 &["--cowboy-usage".to_owned()],
                 &home,
                 None,
+                &obs,
                 &mut no_life,
                 false,
                 cancel_tx.clone(),
@@ -935,7 +965,7 @@ mod tests {
         );
 
         let collector = tokio::spawn(async move {
-            let _obs = obs;
+            let obs = obs;
             let mut cmd = tokio::process::Command::new(&script_bg);
             cmd.arg("--cowboy-usage").current_dir(&home_bg);
             let mut life = None;
@@ -944,6 +974,7 @@ mod tests {
                     &invocation,
                     cmd,
                     UsageUnitGuard::new(None),
+                    &obs,
                     &mut life,
                     false,
                     cancel_tx,

@@ -170,7 +170,10 @@ async fn h4_transactional_purging_claim_blocks_reference_writers_until_reconcile
         .claim_native_conversation_purge(&op_id, now, PURGE_CLAIM_LEASE_MS)
         .await
         .unwrap();
-    assert!(matches!(claim, NativeConversationPurgeClaim::Claimed(_)));
+    assert!(matches!(
+        claim,
+        NativeConversationPurgeClaim::Claimed { .. }
+    ));
 
     // Surviving session cannot acquire the claimed UUID via ANY reference writer!
     store
@@ -468,7 +471,10 @@ async fn h8_m17_m18_m19_legacy_events_staging_forks_context_renewal_and_rearm() 
         )
         .await
         .unwrap();
-    assert!(matches!(claim2, NativeConversationPurgeClaim::Claimed(_)));
+    assert!(matches!(
+        claim2,
+        NativeConversationPurgeClaim::Claimed { .. }
+    ));
 }
 
 #[tokio::test]
@@ -566,7 +572,7 @@ async fn sqlite_r2_nul_event_guard_numeric_sweep_fork_states_and_cross_scope_fen
             .claim_native_conversation_purge(&op_root, now, PURGE_CLAIM_LEASE_MS)
             .await
             .unwrap(),
-        NativeConversationPurgeClaim::Claimed(_)
+        NativeConversationPurgeClaim::Claimed { .. }
     ));
 
     // F10 + F4: Attempting to write a cowboy_subagent event whose sessionId has
@@ -758,6 +764,83 @@ async fn sqlite_r2_nul_event_guard_numeric_sweep_fork_states_and_cross_scope_fen
             .claim_native_conversation_purge(&op_fork, now3 + 1_000, PURGE_CLAIM_LEASE_MS)
             .await
             .unwrap(),
-        NativeConversationPurgeClaim::Claimed(_)
+        NativeConversationPurgeClaim::Claimed { .. }
     ));
+}
+
+#[tokio::test]
+async fn sqlite_r4_f5_prune_retains_completed_row_while_source_session_survives() {
+    let (_dir, store) = test_sqlite_store().await;
+    let account: ProviderAccountId = uuid::Uuid::new_v4().to_string().try_into().unwrap();
+    let old_root = uuid::Uuid::new_v4().to_string();
+    let new_root = uuid::Uuid::new_v4().to_string();
+    let sess = agy_session("sess-context-renew", &account);
+    store.insert_session(&sess).await.unwrap();
+    store
+        .update_agent_session_id(&sess.id, Some(&old_root))
+        .await
+        .unwrap();
+
+    // Context renewal switches root -> enqueues purge of old_root while session lives.
+    store
+        .update_agent_session_id(&sess.id, Some(&new_root))
+        .await
+        .unwrap();
+    let past = Utc::now().timestamp_millis() - 10 * 86_400_000;
+    let due = store
+        .list_due_native_conversation_purges(i64::MAX, 10)
+        .await
+        .unwrap();
+    assert_eq!(due.len(), 1);
+    let op_old = due[0].operation_id.clone();
+
+    let NativeConversationPurgeClaim::Claimed {
+        record: claimed,
+        recovered: false,
+    } = store
+        .claim_native_conversation_purge(
+            &op_old,
+            i64::MAX - PURGE_CLAIM_LEASE_MS - 10,
+            PURGE_CLAIM_LEASE_MS,
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("expected fresh claim");
+    };
+    assert_eq!(claimed.attempts, 1);
+    assert!(
+        store
+            .settle_native_conversation_purge(&op_old, claimed.attempts, "completed", None, past)
+            .await
+            .unwrap()
+    );
+
+    // Aging past retention while `sess-context-renew` still exists MUST NOT prune
+    // the completed row, so hard-deleting the session later cannot reset attempts=0.
+    let pruned_while_live = store
+        .prune_settled_native_conversation_purges(SETTLED_RETENTION_DAYS)
+        .await
+        .unwrap();
+    assert_eq!(
+        pruned_while_live, 0,
+        "R4-F5: completed purge for live session must not be pruned"
+    );
+
+    // Hard-deleting the session now enqueues new_root only; old_root stays completed.
+    store.delete_session(&sess.id).await.unwrap();
+    assert_eq!(store.purge_deleted(0).await.unwrap(), 1);
+    let due_after_delete = store
+        .list_due_native_conversation_purges(i64::MAX, 10)
+        .await
+        .unwrap();
+    assert_eq!(due_after_delete.len(), 1);
+    assert_eq!(due_after_delete[0].native_conversation_id, new_root);
+
+    // Once source session & session_native_conversations rows are gone, old_root prunes cleanly.
+    let pruned_after_delete = store
+        .prune_settled_native_conversation_purges(SETTLED_RETENTION_DAYS)
+        .await
+        .unwrap();
+    assert_eq!(pruned_after_delete, 1);
 }

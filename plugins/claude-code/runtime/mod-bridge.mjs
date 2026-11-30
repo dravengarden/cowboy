@@ -426,7 +426,13 @@ export async function startModBridge(
           }
         }
         pendingPostEditAcks.set(ackToken, { token, timer });
-        answer(200, { handled: true, note: formatted.note, ackToken });
+        answer(200, {
+          handled: true,
+          note: formatted.note,
+          ackToken,
+          turnNonce: origin.turnNonce,
+          writeRev: origin.rev,
+        });
         return;
       }
       if (request.url === "/resolve") {
@@ -454,6 +460,17 @@ export async function startModBridge(
         return;
       }
       if (["/agent", "/agent-complete", "/agent-resume"].includes(request.url)) {
+        if (
+          request.url === "/agent-complete" &&
+          call.isAborted === true &&
+          typeof call.agentId === "string"
+        ) {
+          for (const operation of admitted.values()) {
+            if (operation.owner === call.agentId && !operation.result) {
+              operation.cancelled = true;
+            }
+          }
+        }
         // Native agent lifecycle observations; the registry validates fields.
         const registered =
           request.url === "/agent"
@@ -599,7 +616,15 @@ export async function startModBridge(
           }
         } else if (!operation.result) {
           operation.cancelled = true;
-          tools.cancelCall(call.id).catch(() => {});
+          // R4-F11: Only call `tools.cancelCall` once dispatch into `tools` has
+          // started; cancelling a pending root nonce read or transcript copy
+          // through the bridge alone avoids leaking entries in `tools.calls`.
+          if (operation.dispatched) {
+            tools.cancelCall(call.id).catch(() => {});
+          } else if (operation.registeredInTools) {
+            tools.releasePendingCall?.(call.id);
+            operation.registeredInTools = false;
+          }
         } else {
           // Settled, but native abandoned it before delivery.
           tools.cancelDiscarded(call.id).catch(() => {});
@@ -629,7 +654,13 @@ export async function startModBridge(
           });
           return;
         }
-        const operation = { bytes: 0, owner: call.owner ?? null, cancelled: false };
+        const operation = {
+          bytes: 0,
+          owner: call.owner ?? null,
+          cancelled: false,
+          dispatched: false,
+          registeredInTools: false,
+        };
         outstanding++;
         admitted.set(call.id, operation);
         const owned = {
@@ -637,42 +668,65 @@ export async function startModBridge(
           ...(call.owner === undefined ? {} : { owner: call.owner }),
           ...(call.shell === undefined ? {} : { shell: call.shell }),
         };
-        // R3-F4: Owned (subagent) tool calls are ineligible for root post-edit
-        // diagnostics and MUST register their call owner synchronously before
-        // any async I/O so `/agent-stop` (`cancelOwner`) can never miss them.
-        // Root calls capture the active attempt nonce at admission (F15) and
-        // abort before starting if `/cancel` arrives during the nonce read.
+        // R3-F4 / R4-F3 / R4-F11: Register hook ownership synchronously before
+        // async transcript preparation, start owned tool calls synchronously,
+        // and track `operation.dispatched` so cancellations before dispatch
+        // never leak `tools.calls` entries or start cancelled hooks.
         let dispatchPromise;
         if (request.url === "/hook") {
+          if (typeof tools.beginPendingCall === "function") {
+            tools.beginPendingCall(call.id, call.owner);
+            operation.registeredInTools = true;
+          }
           dispatchPromise = Promise.resolve().then(() =>
             Promise.all([
               transcriptCopy(call.transcriptPath, transcriptRoot),
               transcriptCopy(call.agentTranscriptPath, transcriptRoot),
             ])
-              .then(([transcript, agentTranscript]) =>
-                tools.runHook({
-                  transcript: transcript && {
-                    bytes: transcript,
-                    key: transcriptKey(call.transcriptPath),
-                  },
-                  agentTranscript: agentTranscript && {
-                    bytes: agentTranscript,
-                    key: transcriptKey(call.agentTranscriptPath),
-                  },
-                  argv: call.argv,
-                  command: call.command,
-                  // The launcher's live mode, not one recorded at the last prompt.
-                  input: JSON.stringify({
-                    ...call.input,
-                    ...(permissions?.mode ? { permission_mode: permissions.mode } : {}),
+              .then(([transcript, agentTranscript]) => {
+                if (operation.cancelled || tools.isCallCancelled?.(call.id)) {
+                  if (operation.registeredInTools) {
+                    tools.releasePendingCall?.(call.id);
+                    operation.registeredInTools = false;
+                  }
+                  return {
+                    code: "call_cancelled",
+                    deny: "Hook call was cancelled before the target received it",
+                  };
+                }
+                operation.dispatched = true;
+                return Promise.resolve(
+                  tools.runHook({
+                    transcript: transcript && {
+                      bytes: transcript,
+                      key: transcriptKey(call.transcriptPath),
+                    },
+                    agentTranscript: agentTranscript && {
+                      bytes: agentTranscript,
+                      key: transcriptKey(call.agentTranscriptPath),
+                    },
+                    argv: call.argv,
+                    command: call.command,
+                    // The launcher's live mode, not one recorded at the last prompt.
+                    input: JSON.stringify({
+                      ...call.input,
+                      ...(permissions?.mode ? { permission_mode: permissions.mode } : {}),
+                    }),
+                    timeoutMs: call.timeout * 1000,
+                    call: owned,
                   }),
-                  timeoutMs: call.timeout * 1000,
-                  call: owned,
-                }),
-              )
-              .then((hook) => ({ hook })),
+                ).then((hook) => ({ hook }));
+              })
+              .catch((error) => {
+                if (!operation.dispatched && operation.registeredInTools) {
+                  tools.releasePendingCall?.(call.id);
+                  operation.registeredInTools = false;
+                }
+                throw error;
+              }),
           );
         } else if (call.owner !== undefined) {
+          operation.dispatched = true;
           try {
             dispatchPromise = Promise.resolve(tools.nativeCall(call.tool, call.input, owned));
           } catch (error) {
@@ -690,6 +744,7 @@ export async function startModBridge(
                 };
               }
               const turnState = normalizeTurnNonce(rawTurnState);
+              operation.dispatched = true;
               return tools.nativeCall(call.tool, call.input, {
                 ...owned,
                 ...(turnState.supported && turnState.turnNonce

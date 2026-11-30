@@ -1307,13 +1307,21 @@ export class WorkspaceTools {
     // Both files are removed on every exit path, including a cancelled or
     // failed start; the shell's own unlink is only the normal path.
     try {
+      // R4-F3: Register hook call ownership and verify live status before every
+      // target preparation step and before process submission so `/agent-stop`
+      // or `/cancel` can never allow a stopped agent's hook to mutate the target.
+      if (call?.id) this.callEntry(call.id, call.owner);
+      this.live(call);
       await this.privateDirectory(directory);
+      this.live(call);
       if (copy) {
         await this.hookTranscript(transcript, copy, call);
+        this.live(call);
         input = JSON.stringify({ ...JSON.parse(input), transcript_path: copy });
       }
       if (agentCopy) {
         await this.hookTranscript(agentTranscript, agentCopy, call);
+        this.live(call);
         input = JSON.stringify({
           ...JSON.parse(input),
           agent_transcript_path: agentCopy,
@@ -1321,10 +1329,14 @@ export class WorkspaceTools {
       }
       const bytes = Buffer.from(input);
       inline = bytes.length <= HOOK_INLINE_INPUT;
-      if (!inline) await this.hookInputFile(file, bytes, call);
+      if (!inline) {
+        await this.hookInputFile(file, bytes, call);
+        this.live(call);
+      }
       // Shell form runs through the shell; exec form runs its argv directly
       // (resolved on PATH), with the project placeholder as a plain string.
       const ownedHookFiles = [inline ? undefined : file, copy, agentCopy].filter(Boolean);
+      this.live(call);
       started = true;
       await this.startForeground(
         hookCommand(this.shell, {
@@ -4254,6 +4266,18 @@ Command is still running (ID: ${id}). Read ${TASK_OUTPUT_PREFIX}${id} for its fu
     }
     entry.owner ??= owner;
     return entry;
+  }
+
+  beginPendingCall(id, owner) {
+    if (id) this.callEntry(id, owner);
+  }
+
+  isCallCancelled(id) {
+    return Boolean(id && this.calls.get(id)?.cancelled);
+  }
+
+  releasePendingCall(id) {
+    if (id) this.calls.delete(id);
   }
 
   // Native Claude abandoned this call. Unlike an interrupt, this stops only

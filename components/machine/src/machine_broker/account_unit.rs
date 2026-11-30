@@ -430,6 +430,89 @@ impl Broker {
         Ok(())
     }
 
+    async fn native_conversation_candidate_quiesced(
+        &self,
+        sid: &str,
+        provider_id: &str,
+        account_id: &crate::provider_account::ProviderAccountId,
+        native_conversation_id: &str,
+    ) -> Result<bool> {
+        let gate = self.session_lifecycle_gate(sid);
+        let _guard = gate.lock().await;
+        let declaration_pins_target = |launch: &StartSession| {
+            launch.provider == provider_id
+                && &launch.provider_account_id == account_id
+                && (launch.agent_session_id.as_deref() == Some(native_conversation_id)
+                    || launch
+                        .native_fork
+                        .as_ref()
+                        .is_some_and(|fork| fork.agent_session_id == native_conversation_id))
+        };
+        let retained_launch = self
+            .sessions
+            .lock()
+            .get(sid)
+            .filter(|launch| {
+                launch.provider == provider_id && &launch.provider_account_id == account_id
+            })
+            .cloned();
+        if self.launching.lock().contains(sid)
+            || self.workers.lock().contains_key(sid)
+            || self.direct_worker_pids.lock().contains_key(sid)
+            || self.direct_worker_trees.lock().contains(sid)
+            || self.awaiting_reconnect.lock().contains(sid)
+            || retained_launch
+                .as_ref()
+                .is_some_and(declaration_pins_target)
+            || self
+                .sessions
+                .lock()
+                .get(sid)
+                .is_some_and(declaration_pins_target)
+        {
+            return Ok(false);
+        }
+        if self.args.spawn_mode == SpawnMode::SystemdUser {
+            let unit = format!("{}.service", worker_unit_name(&self.args.socket, sid));
+            if !systemd_exit::unit_inactive(&unit)
+                .await
+                .with_context(|| format!("checking worker unit state for {sid}"))?
+            {
+                return Ok(false);
+            }
+        }
+        self.args
+            .provider_store
+            .reconcile_account_worker_boot(sid)?;
+        match self.args.provider_store.account_worker_exit(sid)? {
+            Some(receipt) => {
+                if !receipt.tree_exited {
+                    return Ok(false);
+                }
+                if let Some(launch) = &retained_launch
+                    && !self
+                        .args
+                        .provider_store
+                        .account_worker_exit_matches_retained(launch, &receipt)
+                        .unwrap_or(false)
+                {
+                    return Ok(false);
+                }
+            }
+            None => {
+                if retained_launch.is_some() {
+                    return Ok(false);
+                }
+            }
+        }
+        if crate::provider_account::named_only(provider_id)
+            && !self.confirm_account_unit_gone(sid).await
+        {
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
     /// Verify that EVERY potentially relevant writer for `(provider_id, account_id)`
     /// — including `source_session_id`, live/launching/reconnecting broker
     /// sessions, and every durable `account_worker_exit` journal entry surviving
@@ -461,65 +544,14 @@ impl Broker {
                         .is_some_and(|fork| fork.agent_session_id == native_conversation_id))
         };
         for sid in &candidates {
-            let gate = self.session_lifecycle_gate(sid);
-            let _guard = gate.lock().await;
-            let retained_declaration = self.sessions.lock().get(sid).is_some_and(|launch| {
-                launch.provider == provider_id && &launch.provider_account_id == account_id
-            });
-            // Dormant launch declarations retained after an account stop do NOT
-            // block unrelated conversation GC once their matching worker exit is
-            // proved (and NativePurgeGuard excludes new launches during unlink).
-            // Any active launch, peer, PID/tree, reconnect, active unit,
-            // declaration referencing `native_conversation_id`, or retained
-            // declaration lacking a matching confirmed-exit receipt defers GC.
-            if self.launching.lock().contains(sid)
-                || self.workers.lock().contains_key(sid)
-                || self.direct_worker_pids.lock().contains_key(sid)
-                || self.direct_worker_trees.lock().contains(sid)
-                || self.awaiting_reconnect.lock().contains(sid)
-                || self
-                    .sessions
-                    .lock()
-                    .get(sid)
-                    .is_some_and(declaration_pins_target)
-            {
-                return Ok(false);
-            }
-            if self.args.spawn_mode == SpawnMode::SystemdUser {
-                let unit = format!("{}.service", worker_unit_name(&self.args.socket, sid));
-                if !systemd_exit::unit_inactive(&unit)
-                    .await
-                    .with_context(|| format!("checking worker unit state for {sid}"))?
-                {
-                    return Ok(false);
-                }
-            }
-            self.args
-                .provider_store
-                .reconcile_account_worker_boot(sid)?;
-            match self.args.provider_store.account_worker_exit(sid)? {
-                Some(receipt) => {
-                    if !receipt.tree_exited
-                        || (retained_declaration
-                            && (receipt.account != *account_id
-                                || receipt.binding.as_ref().is_some_and(|binding| {
-                                    binding.provider_generation().0 != provider_id
-                                })))
-                    {
-                        return Ok(false);
-                    }
-                }
-                None => {
-                    // R3-F10: Loss of the launch journal (or an unconfirmed
-                    // adoption declaration) must NEVER be treated as proof that
-                    // a retained broker declaration has no live writer.
-                    if retained_declaration {
-                        return Ok(false);
-                    }
-                }
-            }
-            if crate::provider_account::named_only(provider_id)
-                && !self.confirm_account_unit_gone(sid).await
+            if !self
+                .native_conversation_candidate_quiesced(
+                    sid,
+                    provider_id,
+                    account_id,
+                    native_conversation_id,
+                )
+                .await?
             {
                 return Ok(false);
             }
@@ -1639,19 +1671,13 @@ mod account_fence_tests {
 
         // Simulate an account stop that retained a dormant launch declaration
         // after confirming worker tree exit for an UNRELATED conversation.
-        let other_launch = store
-            .begin_account_worker("sess-dormant", &account)
-            .unwrap();
-        store
-            .record_account_worker_exit("sess-dormant", &account, other_launch)
-            .unwrap();
         let mut dormant = StartSession {
             session_id: "sess-dormant".to_owned(),
             provider: "antigravity".to_owned(),
-            provider_version: String::new(),
-            provider_generation_digest: String::new(),
+            provider_version: "0.2.52".to_owned(),
+            provider_generation_digest: "sha256:currentgen".to_owned(),
             provider_account_id: account.clone(),
-            provider_auth_generation: None,
+            provider_auth_generation: Some(2),
             provider_behavior: None,
             cwd: "/tmp".to_owned(),
             agent_session_id: Some(other_conv),
@@ -1659,7 +1685,7 @@ mod account_fence_tests {
             context_window: None,
             auto_compact_token_limit: None,
             cache_protection: None,
-            generation: String::new(),
+            generation: "worker".to_owned(),
             fallback_for: None,
             adopt_only: false,
             execution_binding: None,
@@ -1667,11 +1693,71 @@ mod account_fence_tests {
             mcp_plan: None,
             native_fork: None,
         };
+        // R4-F9: A binding-less non-unlaunched exit receipt must fail closed.
+        let mut legacy_decl = dormant.clone();
+        legacy_decl.session_id = "sess-dormant-legacy".to_owned();
+        broker
+            .sessions
+            .lock()
+            .insert("sess-dormant-legacy".to_owned(), legacy_decl);
+        let legacy_launch = store
+            .begin_account_worker("sess-dormant-legacy", &account)
+            .unwrap();
+        store
+            .record_account_worker_exit("sess-dormant-legacy", &account, legacy_launch)
+            .unwrap();
+        assert!(
+            !view
+                .native_conversation_writer_quiesced(
+                    "antigravity",
+                    &account,
+                    "sess-deleted",
+                    &target_conv
+                )
+                .await
+                .unwrap(),
+            "R4-F9: binding-less exit receipt must not satisfy retained declaration"
+        );
+        broker.sessions.lock().remove("sess-dormant-legacy");
+
+        // R4-F9: A receipt for an unrelated prior generation must also fail closed.
+        let mut prior_decl = dormant.clone();
+        prior_decl.session_id = "sess-dormant-prior".to_owned();
+        broker
+            .sessions
+            .lock()
+            .insert("sess-dormant-prior".to_owned(), prior_decl.clone());
+        let mut prior = prior_decl;
+        prior.provider_version = "0.2.50".to_owned();
+        prior.provider_generation_digest = "sha256:oldgen".to_owned();
+        prior.provider_auth_generation = Some(1);
+        let prior_launch = store.begin_bound_account_worker(&prior).unwrap();
+        store
+            .record_account_worker_exit("sess-dormant-prior", &account, prior_launch)
+            .unwrap();
+        assert!(
+            !view
+                .native_conversation_writer_quiesced(
+                    "antigravity",
+                    &account,
+                    "sess-deleted",
+                    &target_conv
+                )
+                .await
+                .unwrap(),
+            "R4-F9: exit receipt for an unrelated prior binding must fail closed"
+        );
+        broker.sessions.lock().remove("sess-dormant-prior");
+
+        // Exact matching bound exit receipt proves the retained declaration exited.
         broker
             .sessions
             .lock()
             .insert("sess-dormant".to_owned(), dormant.clone());
-
+        let other_launch = store.begin_bound_account_worker(&dormant).unwrap();
+        store
+            .record_account_worker_exit("sess-dormant", &account, other_launch)
+            .unwrap();
         assert!(
             view.native_conversation_writer_quiesced(
                 "antigravity",
@@ -1681,7 +1767,7 @@ mod account_fence_tests {
             )
             .await
             .unwrap(),
-            "dormant stopped declaration for an unrelated conversation must not indefinitely block GC"
+            "dormant stopped declaration for an unrelated conversation with matching bound exit receipt must not indefinitely block GC"
         );
 
         // R3-F10: A retained dormant declaration WITHOUT any durable worker-exit

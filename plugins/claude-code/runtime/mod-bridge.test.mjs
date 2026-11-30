@@ -594,3 +594,85 @@ test("R3-F11: /post-edit suppresses note when a superseding edit commits during 
     "R3-F11: note for superseded edit must be suppressed even when turnNonce is unchanged",
   );
 });
+
+test("R4-F3 + R4-F11: stopped agent cancels owned /hook before runHook and /cancel during root nonce read never leaks tools.calls", async (t) => {
+  const callsMap = new Map();
+  let runHookCalls = 0;
+  let cancelCallCalls = 0;
+  let releaseNonce;
+  const dir = await mkdtemp("/tmp/cowboy-hook-r4-");
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const transcriptPath = `${dir}/t.jsonl`;
+  await writeFile(transcriptPath, '{"ok":true}\n');
+
+  const tools = {
+    calls: callsMap,
+    beginPendingCall(id, owner) {
+      callsMap.set(id, { cancelled: false, owner, processes: new Set() });
+    },
+    isCallCancelled(id) {
+      return Boolean(callsMap.get(id)?.cancelled);
+    },
+    releasePendingCall(id) {
+      callsMap.delete(id);
+    },
+    async cancelOwner(agentId) {
+      for (const entry of callsMap.values()) {
+        if (entry.owner === agentId) entry.cancelled = true;
+      }
+      return [];
+    },
+    async cancelCall(id) {
+      cancelCallCalls += 1;
+      callsMap.set(id, { cancelled: true, processes: new Set() });
+      return [];
+    },
+    async cancelDiscarded() {
+      return [];
+    },
+    async runHook() {
+      runHookCalls += 1;
+      return { exitCode: 0, stdout: "", stderr: "" };
+    },
+    async nativeCall() {
+      throw new Error("should not be called");
+    },
+  };
+  const bridge = await startModBridge(tools, {
+    transcriptRoot: dir,
+    readTurnNonce: () => new Promise((resolve) => (releaseNonce = resolve)),
+  });
+  t.after(() => bridge.close());
+
+  // R4-F11: Cancel root tool call during readTurnNonce -> no tools.cancelCall leak!
+  const rootPending = post(bridge, "/tool", {
+    id: "root_nonce_cancel",
+    tool: "Bash",
+    input: { command: "echo hi" },
+  });
+  while (!releaseNonce) await new Promise((r) => setImmediate(r));
+  assert.equal((await post(bridge, "/cancel", { id: "root_nonce_cancel" })).status, 200);
+  assert.equal(cancelCallCalls, 0, "R4-F11: must not call tools.cancelCall before dispatch");
+  assert.equal(callsMap.size, 0, "R4-F11: must not leak entry in tools.calls");
+  releaseNonce({ supported: true, turnNonce: "nonce-1" });
+  const rootRes = await rootPending;
+  assert.equal(rootRes.body.code, "call_cancelled");
+  assert.equal(callsMap.size, 0);
+
+  // R4-F3: Stop agent while owned /hook is preparing transcripts -> runHook never starts!
+  const hookPending = post(bridge, "/hook", {
+    id: "owned_hook_stop",
+    owner: "agent_r4f3",
+    command: "echo mutate",
+    input: {},
+    timeout: 10,
+    transcriptPath,
+  });
+  // Wait until beginPendingCall registered hook ownership synchronously on /hook admission.
+  while (!callsMap.has("owned_hook_stop")) await new Promise((r) => setImmediate(r));
+  assert.equal((await post(bridge, "/agent-stop", { agentId: "agent_r4f3" })).status, 200);
+  const hookRes = await hookPending;
+  assert.equal(hookRes.body.code, "call_cancelled");
+  assert.equal(runHookCalls, 0, "R4-F3: cancelled owned hook must not call runHook");
+  assert.equal(callsMap.size, 0, "R4-F3: cancelled hook entry must be cleaned up");
+});

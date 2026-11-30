@@ -34,8 +34,14 @@ pub(super) type AccountFenceGates = std::sync::Arc<
 pub(super) type ActiveNativePurges =
     std::sync::Arc<parking_lot::Mutex<BTreeMap<ProviderAccountId, usize>>>;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct NativePurgeAttemptFence {
+    pub highest_attempt: u64,
+    pub started: bool,
+}
+
 pub(super) type NativePurgeFences =
-    std::sync::Arc<parking_lot::Mutex<std::collections::HashMap<String, u64>>>;
+    std::sync::Arc<parking_lot::Mutex<std::collections::HashMap<String, NativePurgeAttemptFence>>>;
 
 /// RAII guard marking a native conversation purge active for `account_id`.
 /// While held, worker admission, adoption, reconnect, launch reservation,
@@ -328,13 +334,11 @@ impl MachinePluginStore {
             return false;
         }
         let mut fences = self.native_purge_fences.lock();
-        if fences
-            .get(operation_id)
-            .is_some_and(|&current| current >= attempt)
-        {
+        let entry = fences.entry(operation_id.to_owned()).or_default();
+        if entry.highest_attempt >= attempt {
             return false;
         }
-        fences.insert(operation_id.to_owned(), attempt);
+        entry.highest_attempt = attempt;
         true
     }
 
@@ -347,7 +351,37 @@ impl MachinePluginStore {
         let fences = self.native_purge_fences.lock();
         fences
             .get(operation_id)
-            .is_none_or(|&current| current <= attempt)
+            .is_none_or(|fence| fence.highest_attempt <= attempt)
+    }
+
+    /// Returns `true` iff `attempt` is still current AND no attempt for
+    /// `operation_id` has transitioned into `Started` on this Machine, so
+    /// publishing `Busy` is safe.
+    pub fn can_publish_native_purge_busy(&self, operation_id: &str, attempt: u64) -> bool {
+        if attempt == 0 {
+            return false;
+        }
+        let fences = self.native_purge_fences.lock();
+        fences
+            .get(operation_id)
+            .is_none_or(|fence| !fence.started && fence.highest_attempt <= attempt)
+    }
+
+    /// Atomically transition `operation_id` from queued to started iff `attempt`
+    /// has not been superseded (R4-F4). Called immediately before unlinking
+    /// (after the `Started` journal is synced, or when recovering `Started`).
+    pub fn try_commit_native_purge_started(&self, operation_id: &str, attempt: u64) -> bool {
+        if attempt == 0 {
+            return false;
+        }
+        let mut fences = self.native_purge_fences.lock();
+        let entry = fences.entry(operation_id.to_owned()).or_default();
+        if entry.highest_attempt > attempt {
+            return false;
+        }
+        entry.highest_attempt = entry.highest_attempt.max(attempt);
+        entry.started = true;
+        true
     }
 
     /// Activate the per-account native purge guard under `auth_candidates` so

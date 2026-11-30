@@ -12,10 +12,10 @@ pub(super) async fn observe(
     store: &MachinePluginStore,
     logout: crate::provider_account::NativeLogoutRequest,
 ) -> Option<crate::provider_account::NativeLogoutObservation> {
-    let _observation = store.native_observation_guard().await;
+    let observation = store.native_observation_guard().await;
     if crate::provider_account::named_only(&logout.provider_id) {
         store
-            .reconcile_direct_usage_unit(&logout.account_id)
+            .reconcile_direct_usage_unit_locked(&logout.account_id, &observation)
             .await
             .ok()?;
     }

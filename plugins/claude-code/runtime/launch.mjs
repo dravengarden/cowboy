@@ -1494,6 +1494,7 @@ async function native(args) {
     });
     context.socketPath = modBridge.socketPath;
     context.diagnostics = Boolean(diagnostics);
+    context.turnNonceFile = turnNonceFile ?? null;
     context.bridgeToken = modBridge.token;
     context.descriptions = DESCRIPTIONS;
     context.agents = tools.agentLocators();

@@ -1054,7 +1054,7 @@ async fn durable_direct_usage_unit_blocks_drain_and_removal_until_confirmed_exit
     assert!(store.cancel_and_drain_native_usage(&account).await.is_err());
     assert!(dir.join("usage-unit.json").exists());
 
-    // Once launcher has exited and unit + bound cgroup are empty, drain clears
+    // Once distinct launcher has exited and unit + bound cgroup are empty, drain clears
     // `usage-unit.json` and removal succeeds.
     let mut dead_owner = live_owner;
     dead_owner.start = dead_owner.start.wrapping_add(1);
@@ -1073,6 +1073,48 @@ async fn durable_direct_usage_unit_blocks_drain_and_removal_until_confirmed_exit
     assert!(!dir.join("usage-unit.json").exists());
     let removed = store.account_sandbox_remove(&req).unwrap();
     assert!(removed.home_removed && removed.user_removed);
+}
+
+#[tokio::test]
+async fn same_boot_direct_usage_unit_recovers_while_daemon_alive_when_containment_exited() {
+    use std::os::unix::fs::MetadataExt as _;
+    let Ok(root_stat) = std::fs::metadata("/sys/fs/cgroup") else {
+        return;
+    };
+    let root = tempfile::tempdir().unwrap();
+    let (store, _, _, _) = clean_store(root.path());
+    let account: ProviderAccountId = uuid::Uuid::new_v4().to_string().try_into().unwrap();
+    let unit = "cowboy-usage-r4f8deadbeef.service";
+    let dir = store.account_control_dir(&account);
+    fs::create_dir_all(&dir).unwrap();
+    let live_daemon = crate::cgroup::ProcessOwner::current().unwrap();
+    let containment = crate::cgroup::ContainmentIdentity {
+        owner: live_daemon.clone(),
+        directory: std::path::PathBuf::from(format!(
+            "/sys/fs/cgroup/agent-contained-{}",
+            uuid::Uuid::new_v4()
+        )),
+        device: root_stat.dev(),
+        inode: 999_999,
+        root_inode: Some(root_stat.ino()),
+    };
+    fs::write(
+        dir.join("usage-unit.json"),
+        serde_json::json!({
+            "schema": 1,
+            "unit": unit,
+            "cgroup": format!("/user.slice/user-1000.slice/user@1000.service/app.slice/{unit}"),
+            "launcher_owner": live_daemon,
+            "launcher_containment": containment,
+        })
+        .to_string(),
+    )
+    .unwrap();
+    store.cancel_and_drain_native_usage(&account).await.unwrap();
+    assert!(
+        !dir.join("usage-unit.json").exists(),
+        "R4-F8: same-boot recovery must clear usage-unit.json once containment is gone"
+    );
 }
 
 #[tokio::test]

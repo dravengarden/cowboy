@@ -95,8 +95,8 @@ async fn process_record(
     record: &NativeConversationPurgeRecord,
 ) {
     let now = chrono::Utc::now().timestamp_millis();
-    let recovering_claim = record.state == "purging";
-    if !recovering_claim && hub_has_live_reference(&state.hub, record) {
+    let pre_claim_recovering = record.state == "purging";
+    if !pre_claim_recovering && hub_has_live_reference(&state.hub, record) {
         let _ = store
             .defer_native_conversation_purge(
                 &record.operation_id,
@@ -108,11 +108,14 @@ async fn process_record(
         return;
     }
 
-    let claimed = match store
+    // R4-F1: Use the authoritative `recovered` disposition returned from inside
+    // the locked claim transaction — NEVER the stale pre-claim due-list read —
+    // for every post-claim release decision.
+    let (claimed, recovering_claim) = match store
         .claim_native_conversation_purge(&record.operation_id, now, PURGE_CLAIM_LEASE_MS)
         .await
     {
-        Ok(NativeConversationPurgeClaim::Claimed(claimed)) => claimed,
+        Ok(NativeConversationPurgeClaim::Claimed { record, recovered }) => (record, recovered),
         Ok(
             NativeConversationPurgeClaim::Deferred { .. }
             | NativeConversationPurgeClaim::AlreadyClaimedOrSettled,
@@ -124,7 +127,7 @@ async fn process_record(
                 "failed claiming native conversation purge"
             );
             let next = now.saturating_add(backoff_ms(record.attempts));
-            if recovering_claim {
+            if pre_claim_recovering {
                 let _ = store
                     .keep_purge_claim_with_backoff(
                         &record.operation_id,
@@ -370,7 +373,11 @@ mod tests {
             .claim_native_conversation_purge(&op_id, now, PURGE_CLAIM_LEASE_MS)
             .await
             .unwrap();
-        let NativeConversationPurgeClaim::Claimed(claimed) = claim else {
+        let NativeConversationPurgeClaim::Claimed {
+            record: claimed,
+            recovered: false,
+        } = claim
+        else {
             panic!("expected Claimed");
         };
 
@@ -394,7 +401,10 @@ mod tests {
         assert_eq!(row[0].state, "pending");
 
         // Re-claim (attempt 2): post-dispatch Uncertain keeps claim fenced in 'purging'.
-        let NativeConversationPurgeClaim::Claimed(claimed2) = store
+        let NativeConversationPurgeClaim::Claimed {
+            record: claimed2,
+            recovered: false,
+        } = store
             .claim_native_conversation_purge(
                 &op_id,
                 i64::MAX - PURGE_CLAIM_LEASE_MS - 10,
@@ -522,7 +532,11 @@ mod tests {
             )
             .await
             .unwrap();
-        let NativeConversationPurgeClaim::Claimed(claimed3) = claim3 else {
+        let NativeConversationPurgeClaim::Claimed {
+            record: claimed3,
+            recovered: false,
+        } = claim3
+        else {
             panic!("expected Claimed");
         };
         assert_eq!(claimed3.attempts, 3);
@@ -552,5 +566,91 @@ mod tests {
             .unwrap();
         assert!(due_after.is_empty());
         meta.id.clear();
+    }
+
+    #[tokio::test]
+    async fn stale_sweeper_claim_recovery_never_releases_fence_as_fresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("store.sqlite");
+        let store = Store::connect(
+            &format!("sqlite://{}?mode=rwc", db.display()),
+            dir.path().join("artifacts"),
+        )
+        .await
+        .unwrap();
+        store.migrate().await.unwrap();
+        let now = chrono::Utc::now().timestamp_millis() + 1_000;
+        let acct = uuid::Uuid::new_v4().to_string();
+        let conv = uuid::Uuid::new_v4().to_string();
+        let mut meta = super::store_writer_tests::test_session_meta("sess-r4-f1");
+        meta.provider = "antigravity".into();
+        meta.provider_account_id = acct.clone().try_into().unwrap();
+        meta.status = crate::core::Status::Exited;
+        store.insert_session(&meta).await.unwrap();
+        store
+            .update_agent_session_id(&meta.id, Some(&conv))
+            .await
+            .unwrap();
+        store.delete_session(&meta.id).await.unwrap();
+        assert_eq!(store.purge_deleted(0).await.unwrap(), 1);
+
+        let due = store
+            .list_due_native_conversation_purges(i64::MAX, 10)
+            .await
+            .unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].state, "pending");
+        let op_id = due[0].operation_id.clone();
+
+        // Sweeper B claims freshly (attempt 1 -> state='purging', recovered=false).
+        let claim_b = store
+            .claim_native_conversation_purge(&op_id, now, PURGE_CLAIM_LEASE_MS)
+            .await
+            .unwrap();
+        assert!(matches!(
+            claim_b,
+            NativeConversationPurgeClaim::Claimed {
+                record: ref r,
+                recovered: false,
+            } if r.attempts == 1
+        ));
+
+        // Sweeper A (holding stale due[0] with state='pending') claims after lease
+        // expiry: the locked claim transaction MUST report recovered=true (attempt 2),
+        // so NotDispatched keeps the claim fenced in 'purging' instead of releasing.
+        let claim_a = store
+            .claim_native_conversation_purge(
+                &op_id,
+                now + PURGE_CLAIM_LEASE_MS + 1,
+                PURGE_CLAIM_LEASE_MS,
+            )
+            .await
+            .unwrap();
+        let NativeConversationPurgeClaim::Claimed {
+            record: claimed_a,
+            recovered: true,
+        } = claim_a
+        else {
+            panic!("R4-F1: expected authoritative recovered=true from locked claim transaction");
+        };
+        assert_eq!(claimed_a.attempts, 2);
+        apply_purge_result(
+            &store,
+            &claimed_a,
+            true,
+            Err(NativePurgeRpcError::NotDispatched(
+                "protocol 55 machine".into(),
+            )),
+            now + PURGE_CLAIM_LEASE_MS + 1,
+        )
+        .await;
+        let still_fenced = store
+            .list_due_native_conversation_purges(i64::MAX, 10)
+            .await
+            .unwrap();
+        assert_eq!(
+            still_fenced[0].state, "purging",
+            "R4-F1: recovered claim must stay fenced in purging on NotDispatched"
+        );
     }
 }

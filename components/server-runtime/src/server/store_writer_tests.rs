@@ -1157,7 +1157,7 @@ async fn native_conversation_purge_conflict_isolates_conflicting_session_without
         .unwrap();
     assert!(matches!(
         claim,
-        crate::store::native_conversation_purges::NativeConversationPurgeClaim::Claimed(_)
+        crate::store::native_conversation_purges::NativeConversationPurgeClaim::Claimed { .. }
     ));
 
     store
@@ -1303,4 +1303,88 @@ async fn native_conversation_purge_conflict_isolates_conflicting_session_without
         cache.totals.total_turns, 1,
         "R3-F2: TurnEnd projection (turn_cache_facts) for healthy seq 3 must persist"
     );
+}
+
+#[tokio::test]
+async fn r4_f6_blocked_root_id_falls_back_to_preceding_healthy_root_update() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("store.sqlite");
+    let store = Store::connect(
+        &format!("sqlite://{}?mode=rwc", db.display()),
+        dir.path().join("artifacts"),
+    )
+    .await
+    .unwrap();
+    store.migrate().await.unwrap();
+    let acct = uuid::Uuid::new_v4().to_string();
+    let purging_uuid = uuid::Uuid::new_v4().to_string();
+    let healthy_uuid = uuid::Uuid::new_v4().to_string();
+
+    let make_ag = |id: &str| {
+        let mut meta = test_session_meta(id);
+        meta.provider = "antigravity".to_owned();
+        meta.provider_account_id = acct.clone().try_into().unwrap();
+        meta
+    };
+
+    store
+        .insert_session(&make_ag("sess-deleted-r4f6"))
+        .await
+        .unwrap();
+    store
+        .update_agent_session_id("sess-deleted-r4f6", Some(&purging_uuid))
+        .await
+        .unwrap();
+    store.delete_session("sess-deleted-r4f6").await.unwrap();
+    assert_eq!(store.purge_deleted(0).await.unwrap(), 1);
+    let due = store
+        .list_due_native_conversation_purges(i64::MAX, 10)
+        .await
+        .unwrap();
+    assert!(matches!(
+        store
+            .claim_native_conversation_purge(
+                &due[0].operation_id,
+                chrono::Utc::now().timestamp_millis() + 1_000,
+                crate::store::native_conversation_purges::PURGE_CLAIM_LEASE_MS,
+            )
+            .await
+            .unwrap(),
+        crate::store::native_conversation_purges::NativeConversationPurgeClaim::Claimed { .. }
+    ));
+
+    store
+        .insert_session(&make_ag("sess-root-fallback"))
+        .await
+        .unwrap();
+
+    // Two adjacent coalesced SetAgentSessionId writes: healthy first, blocked second.
+    let mut reducer = EventReducer::default();
+    let writes = vec![
+        StoreWrite::SetAgentSessionId {
+            session_id: "sess-root-fallback".into(),
+            agent_session_id: Some(healthy_uuid.clone()),
+        },
+        StoreWrite::SetAgentSessionId {
+            session_id: "sess-root-fallback".into(),
+            agent_session_id: Some(purging_uuid.clone()),
+        },
+        StoreWrite::UpdateStatus {
+            session_id: "sess-root-fallback".into(),
+            status: Status::Busy,
+        },
+    ];
+    let _ = apply_store_batch(&store, &mut reducer, writes).await;
+
+    let loaded = store.load_all().await.unwrap();
+    let row = loaded
+        .iter()
+        .find(|r| r.meta.id == "sess-root-fallback")
+        .expect("session present");
+    assert_eq!(
+        row.meta.agent_session_id.as_deref(),
+        Some(healthy_uuid.as_str()),
+        "R4-F6: preceding healthy root update must survive when a later coalesced root ID is purge-fenced"
+    );
+    assert_eq!(row.meta.status, Status::Busy);
 }

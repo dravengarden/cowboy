@@ -1484,7 +1484,40 @@ const EDIT_TOOLS = { Edit: "file_path", Write: "file_path", NotebookEdit: "noteb
 const POST_EDIT_PATHS = 5;
 // `changed` asks for files a shell command changed, from the target's
 // file watcher; it coalesces while an observation runs.
-const postEdit = { pending: new Map(), running: false, edits: 0, changed: false };
+const postEdit = {
+  pending: new Map(),
+  pathWriteEpoch: new Map(),
+  turnEpoch: 0,
+  running: false,
+  edits: 0,
+  changed: false,
+};
+
+function notePostEditTurnBoundary() {
+  postEdit.turnEpoch += 1;
+}
+
+function notePathWrite(path) {
+  if (typeof path !== "string" || !path) return 0;
+  const next = (postEdit.pathWriteEpoch.get(path) ?? 0) + 1;
+  postEdit.pathWriteEpoch.delete(path);
+  if (postEdit.pathWriteEpoch.size >= 256) {
+    postEdit.pathWriteEpoch.delete(postEdit.pathWriteEpoch.keys().next().value);
+  }
+  postEdit.pathWriteEpoch.set(path, next);
+  return next;
+}
+
+async function turnNonceStillMatches($, expectedNonce) {
+  if (typeof expectedNonce !== "string" || !expectedNonce) return true;
+  if (typeof context?.turnNonceFile !== "string" || !context.turnNonceFile) return true;
+  try {
+    const parsed = JSON.parse(await $.fs.read(context.turnNonceFile));
+    return parsed?.turnNonce === expectedNonce;
+  } catch {
+    return false;
+  }
+}
 
 // The worktree-relative file an edit names, if inside the target workspace.
 export function editedPath(tool, input, paths) {
@@ -1534,28 +1567,40 @@ function scheduleShellChanges($) {
   if (!postEdit.running) runPostEdit($).catch(() => {});
 }
 
-function schedulePostEdit($, path, callId = null) {
+function schedulePostEdit($, path, callId = null, pathEpoch = null) {
   if (postEdit.pending.size >= 64 && !postEdit.pending.has(path)) return;
   postEdit.pending.set(path, {
     seq: ++postEdit.edits,
     callId: typeof callId === "string" && callId ? callId : null,
+    turnEpoch: postEdit.turnEpoch,
+    pathEpoch: pathEpoch ?? postEdit.pathWriteEpoch.get(path) ?? 0,
   });
   if (!postEdit.running) runPostEdit($).catch(() => {});
+}
+
+function isPostEditEntryCurrent(path, entry) {
+  return (
+    !postEdit.pending.has(path) &&
+    postEdit.turnEpoch === entry.turnEpoch &&
+    (postEdit.pathWriteEpoch.get(path) ?? 0) === entry.pathEpoch
+  );
 }
 
 async function runPostEdit($) {
   postEdit.running = true;
   try {
     while (postEdit.pending.size || postEdit.changed) {
+      const batchTurnEpoch = postEdit.turnEpoch;
       const batch = [...postEdit.pending].slice(0, POST_EDIT_PATHS);
       for (const [path] of batch) postEdit.pending.delete(path);
       // Explicit edits first; the watcher's report follows on its own.
       const changed = !batch.length;
       if (changed) postEdit.changed = false;
-      let fallbackPaths = batch.map(([path]) => path);
+      let fallbackEntries = batch;
       if (!changed && context?.diagnostics === true) {
-        fallbackPaths = [];
+        fallbackEntries = [];
         for (const [path, entry] of batch) {
+          if (!isPostEditEntryCurrent(path, entry)) continue;
           const payload = entry?.callId ? { path, callId: entry.callId } : { path };
           const response = await bridgePost($, "/post-edit", payload).catch(() => ({ ok: false }));
           let parsed;
@@ -1569,14 +1614,13 @@ async function runPostEdit($) {
           if (parsed?.handled === true) {
             const ackToken = typeof parsed.ackToken === "string" ? parsed.ackToken : null;
             if (typeof parsed.note === "string" && parsed.note.length > 0) {
-              if (postEdit.pending.has(path)) {
-                if (ackToken) {
-                  await bridgePost($, "/post-edit-ack", { ackToken, delivered: false }).catch(
-                    () => {},
-                  );
-                }
-              } else {
-                let appended = false;
+              // R4-F10: Re-verify turn nonce file first, then check local turn
+              // and root+subagent write epochs synchronously on the same tick
+              // as `session.append` so a superseding turn or subagent write can
+              // never receive a stale diagnostic note.
+              const nonceOk = await turnNonceStillMatches($, parsed.turnNonce);
+              let appended = false;
+              if (nonceOk && isPostEditEntryCurrent(path, entry)) {
                 try {
                   await $.session.append({
                     message: { type: "user", content: [{ type: "text", text: parsed.note }] },
@@ -1585,19 +1629,20 @@ async function runPostEdit($) {
                 } catch {
                   appended = false;
                 }
-                if (ackToken) {
-                  await bridgePost($, "/post-edit-ack", { ackToken, delivered: appended }).catch(
-                    () => {},
-                  );
-                }
+              }
+              if (ackToken) {
+                await bridgePost($, "/post-edit-ack", { ackToken, delivered: appended }).catch(
+                  () => {},
+                );
               }
             }
           } else {
-            fallbackPaths.push(path);
+            fallbackEntries.push([path, entry]);
           }
         }
-        if (!fallbackPaths.length) continue;
+        if (!fallbackEntries.length) continue;
       }
+      const fallbackPaths = fallbackEntries.map(([path]) => path);
       const input = {
         jsonrpc: "2.0",
         id: 1,
@@ -1618,14 +1663,24 @@ async function runPostEdit($) {
         undefined,
         { abandoned: () => false, abandon() {}, hooks: [] },
       );
-      // A file edited again meanwhile gets its own, later observation.
+      // A file edited again meanwhile (by root or subagent) or a turn change
+      // supersedes this fallback observation.
       const value = postEditValue(run);
+      const entryByPath = new Map(fallbackEntries);
+      if (postEdit.turnEpoch !== batchTurnEpoch) {
+        continue;
+      }
       if (value && Array.isArray(value.files)) {
-        value.files = value.files.filter((file) => !postEdit.pending.has(file?.path));
+        value.files = value.files.filter((file) => {
+          const entry = entryByPath.get(file?.path);
+          return entry
+            ? isPostEditEntryCurrent(file.path, entry)
+            : !postEdit.pending.has(file?.path);
+        });
         value.deliver = value.deliver === true && value.files.some((file) => file.diagnostics);
       }
       const note = postEditNote(value);
-      if (note) {
+      if (note && postEdit.turnEpoch === batchTurnEpoch) {
         await $.session.append({
           message: { type: "user", content: [{ type: "text", text: note }] },
         });
@@ -1769,6 +1824,10 @@ export function register(on) {
       const permitted = await permit($, event, pre.input ?? requested, run, pre);
       if (permitted.deny) return permitted;
       const input = permitted.input;
+      if (event.agentId !== undefined) {
+        const subEdited = editedPath(event.tool, input, context);
+        if (subEdited) notePathWrite(subEdited);
+      }
       let path = "/tool";
       let body = {
         id: event.tool_use_id,
@@ -1835,9 +1894,11 @@ export function register(on) {
                 : []),
             ...post.context,
           ];
-          const edited = event.agentId === undefined && editedPath(event.tool, input, context);
-          if (edited) schedulePostEdit($, edited, event.tool_use_id);
-          else if (
+          const anyEdited = editedPath(event.tool, input, context);
+          const writeEpoch = anyEdited ? notePathWrite(anyEdited) : 0;
+          if (event.agentId === undefined && anyEdited) {
+            schedulePostEdit($, anyEdited, event.tool_use_id, writeEpoch);
+          } else if (
             event.agentId === undefined &&
             event.tool === "Bash" &&
             !input?.run_in_background
@@ -1903,6 +1964,7 @@ export function register(on) {
   // Native completion notifications enter as prompts. Projecting before the
   // append keeps the runtime locator out of history, resume and compaction.
   on("session.append", { door: "prompt" }, async ($, event, next) => {
+    notePostEditTurnBoundary();
     const unconfirmed = await stopAtDeadline($, event);
     return next(unconfirmedStop(targetTaskNotification(event, agentOutputs), unconfirmed));
   });
@@ -1927,13 +1989,17 @@ export function register(on) {
     return next(event);
   });
   on("classic.UserPromptSubmit", (_$, event, next) => {
+    notePostEditTurnBoundary();
     recordHookBase(event);
     return next(event);
   });
   // Native reports the turn's effort only in tool-context hook input, first
   // after a tool batch; Bash and tool hooks carry it from then on.
   on("classic.PostToolBatch", recordEffort);
-  on("classic.Stop", recordEffort);
+  on("classic.Stop", (_$, event, next) => {
+    notePostEditTurnBoundary();
+    return recordEffort(_$, event, next);
+  });
   // A subagent's tool hooks name its type, as natively.
   on("classic.SubagentStart", (_$, event, next) => {
     if (
@@ -1945,6 +2011,9 @@ export function register(on) {
     return next(event);
   });
   on("turn.complete", async ($, event, next) => {
+    if (event.agentId === undefined) {
+      notePostEditTurnBoundary();
+    }
     if (event.agentId !== undefined && agentOutputs.has(event.agentId)) {
       if (event.isAborted === true) stoppedAgents.add(event.agentId);
       try {
@@ -1999,6 +2068,11 @@ export function register(on) {
           ["user", "project", "local"].includes(file.kind) &&
           typeof file.content === "string" &&
           (file.parent === undefined || typeof file.parent === "string"),
+      ) ||
+      !(
+        loaded.turnNonceFile === undefined ||
+        loaded.turnNonceFile === null ||
+        (typeof loaded.turnNonceFile === "string" && loaded.turnNonceFile.startsWith("/"))
       ) ||
       !validSkills(loaded.skills) ||
       !validMcp(loaded.mcp)

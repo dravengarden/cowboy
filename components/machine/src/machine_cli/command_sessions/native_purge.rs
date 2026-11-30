@@ -143,9 +143,11 @@ async fn execute(
     }
     let already_started = prior_state == Some(NativePurgeOpState::Started);
     let defer_or_uncertain = |detail: String| {
-        if already_started {
+        if already_started
+            || !providers.can_publish_native_purge_busy(&purge.operation_id, purge.attempt)
+        {
             NativePurgeDispatchResult::Uncertain(format!(
-                "purge operation already started unlinking; {detail}"
+                "purge operation cannot safely release claim; {detail}"
             ))
         } else {
             busy(detail)

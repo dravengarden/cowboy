@@ -347,7 +347,10 @@ pub(super) async fn claim_pg(
         record.attempts = next_attempt;
         record.next_attempt_at_ms = lease_until;
         record.updated_at_ms = now_ms;
-        return Ok(NativeConversationPurgeClaim::Claimed(record));
+        return Ok(NativeConversationPurgeClaim::Claimed {
+            record,
+            recovered: true,
+        });
     }
 
     let other_purging: bool = sqlx::query_scalar(
@@ -417,7 +420,10 @@ pub(super) async fn claim_pg(
     record.attempts = next_attempt;
     record.next_attempt_at_ms = lease_until;
     record.updated_at_ms = now_ms;
-    Ok(NativeConversationPurgeClaim::Claimed(record))
+    Ok(NativeConversationPurgeClaim::Claimed {
+        record,
+        recovered: false,
+    })
 }
 
 #[allow(clippy::too_many_lines)]
@@ -468,7 +474,10 @@ pub(super) async fn claim_sqlite(
         record.attempts = next_attempt;
         record.next_attempt_at_ms = lease_until;
         record.updated_at_ms = now_ms;
-        return Ok(NativeConversationPurgeClaim::Claimed(record));
+        return Ok(NativeConversationPurgeClaim::Claimed {
+            record,
+            recovered: true,
+        });
     }
 
     let other_purging: i64 = sqlx::query_scalar(
@@ -538,7 +547,10 @@ pub(super) async fn claim_sqlite(
     record.attempts = next_attempt;
     record.next_attempt_at_ms = lease_until;
     record.updated_at_ms = now_ms;
-    Ok(NativeConversationPurgeClaim::Claimed(record))
+    Ok(NativeConversationPurgeClaim::Claimed {
+        record,
+        recovered: false,
+    })
 }
 
 pub(super) async fn settle_completed(

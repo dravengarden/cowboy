@@ -331,6 +331,7 @@ impl MachinePluginStore {
                 home,
                 network,
             } => {
+                let obs_ref = observation.as_ref().context("native_usage_busy")?;
                 let usage = self
                     .collect_named_native_usage(
                         &invocation,
@@ -338,6 +339,7 @@ impl MachinePluginStore {
                         &args,
                         &home,
                         network,
+                        obs_ref,
                         &mut lifecycle,
                         installation_revision.is_some(),
                         cancel_tx,
@@ -664,13 +666,14 @@ impl MachinePluginStore {
         account_id: &ProviderAccountId,
     ) -> Result<()> {
         self.native_observations.trigger_cancel(account_id);
-        let _guard = tokio::time::timeout(
+        let guard = tokio::time::timeout(
             Duration::from_secs(15),
             self.native_observations.account(account_id).lock_owned(),
         )
         .await
         .context("native usage collector for account did not exit")?;
-        self.reconcile_direct_usage_unit(account_id).await?;
+        self.reconcile_direct_usage_unit_locked(account_id, &guard)
+            .await?;
         Ok(())
     }
 
