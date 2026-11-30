@@ -941,7 +941,7 @@ export type HtmlAppNode = NodeBase & {
   id: string;
   title: string;
   fallback: string;                       // required, ≤ fallbackChars
-  source?: { path: string } | { html: string };   // write form only
+  source?: { html: string } | { staged: string; sha256: string };   // write form only
   html?: { sha256: string; bytes: number; version: number;   // stored form only
            warnings?: { remote_refs: number } };
   design?: { pack: string }               // write form
@@ -953,14 +953,15 @@ export type HtmlAppNode = NodeBase & {
 };
 ```
 
-- **`source.path`**: a worktree-relative `.html` file of the session
-  worktree itself (no symlinks, no aggregate-checkout projection; §12.2). The
-  Controller reads it through the worktree-only code-read path, up to 4 pages of
-  `FILE_PAGE_BYTES` (256 KiB, `src/code_review.rs:19`) under one revision
-  cursor, so a file changing mid-read is refused. This is the normal route,
-  because the 32 KiB `cowboy_execute` argument cap and the 24 KiB document
-  (`contracts/widget-v1.ts:20-29`) cannot carry a real prototype.
-  `source.html` is for documents up to `appCodeBytes` (14 KiB).
+- **`source.staged`**: an upload the agent made itself through its own
+  session's gateway (`widgets.html_stage`, §9.2), named by its id and the
+  sha256 it was sealed with, up to 1 MiB. This is the normal route, because
+  the 32 KiB `cowboy_execute` argument cap and the 24 KiB document
+  (`contracts/widget-v1.ts:20-29`) cannot carry a real prototype; in a shell,
+  `cowboy widget html-upload <file>` reads the file with the agent's own
+  permissions and streams it, so no model tokens carry the bytes.
+  `source.html` is for documents up to `appCodeBytes` (14 KiB). The
+  Controller never reads a file for a source (§12.3).
 - **Validation:** valid UTF-8 without NUL, at most 1 MiB, a leading
   `<!doctype html>` (after an optional BOM, whitespace and comments), and
   nothing else. The Controller never parses or runs it on the scripted path.
@@ -986,10 +987,39 @@ export type HtmlAppNode = NodeBase & {
 
 ### 9.2 Publish, update, versions
 
+- `widgets.html_stage` uploads a source (`components/server-agent-api/src/
+  server/agent_api/widget_html_stage.rs`), one idempotent step per
+  `cowboy_execute`: `{step:"begin"}` returns `{staged, bytes, sealed,
+  expires_at_ms, chunk_bytes}` (the id is derived from the session and the
+  operation, so a retried begin answers the same upload);
+  `{step:"append", staged, offset, base64}` appends a chunk of at most
+  128 KiB at exactly the upload's end (a retried chunk that is the upload's
+  tail is answered without being stored again; any other offset is
+  `offset_mismatch` with the upload's `bytes`); `{step:"seal", staged,
+  bytes, sha256}` requires exactly that size and digest, checks the bytes as
+  an HTML source and returns `{staged, sha256, bytes, remote_refs, source}`;
+  `{step:"abort", staged}` deletes it. The gateway bounds an action's
+  arguments at 32 KiB, so `cowboy widget html-upload` (`components/store/
+  src/managed_calls/html_upload.rs`, authenticated like `cowboy call` by the
+  session's `COWBOY_CALL_CONTEXT` gateway context) sends 22 KiB chunks and
+  resends a step whose reply was lost. Uploads are rows of
+  `session_widget_html_stages` (migrations `0102` and `0077`) bound to the
+  session, the worker grant that began them and the transcript generation
+  they began under: another worker's grant can neither append, seal nor
+  publish one, Clear deletes them in its own transaction, and they expire 15
+  minutes after `begin` (swept whenever the session stages again, and by the
+  collector). A session stages at most 4 uploads and 2 MiB at once; staged
+  bytes count toward `widgets.html_bytes_total` and are charged to the
+  session's HTML byte budget as chunks are appended, refunded when a chunk is
+  refused, an upload is aborted, refused at seal or expires (§10).
 - `widgets.publish {widget_id?, document}` with an `html_app` root. The
   Controller resolves `source` and `design`, rewrites the node to its stored
   form and commits it together with the version row that holds the HTML (and
-  frame CSS) bytes, in one transaction (§12.2).
+  frame CSS) bytes, in one transaction (§12.2). A `source.staged` is
+  consumed in that transaction: it becomes at most one version, and a write
+  whose upload is gone (expired, aborted, already published, cleared, or
+  another worker's) is refused at `root.source.staged` without writing
+  anything.
 - `widgets.update` with `replace`, or with a patch whose ops touch
   `/root/source`, re-resolves and **appends a version** when the sha256
   changes. An update that leaves the source unchanged (title, poster, viewport)
@@ -1106,29 +1136,32 @@ started. Raw guest JSON never crosses this bridge.
   (`stopped{reason:"flood"}`).
 - **Source writes** (`widgets.publish` or `widgets.update` that may carry a
   `source`) are limited per session to a burst of 5, refilled at one per
-  second, and to 64 MiB of new HTML per hour (a 64 MiB burst), so sustained
+  second, and new HTML to 64 MiB per hour (a 64 MiB burst), so sustained
   churn stays below about 1.6 GiB a day per session however it is spaced.
   The byte rate and burst are the live Service settings
   `widgets.html_bytes_per_hour` and `widgets.html_bytes_burst`
-  (docs/configuration.md); the refusal names the values in force. The byte
-  budget is a reservation: admission, ordered per Controller, takes a request
-  token and reserves a whole source's worth of bytes (1 MiB) together, so
+  (docs/configuration.md); the refusal names the values in force. Bytes are
+  charged where they enter the database. A staged upload's chunks are
+  charged as they are appended (no request token), and refunded when a
+  chunk is refused, the upload is aborted, refused at seal or expires. An
+  inline source is a reservation: admission, ordered per Controller, takes a
+  request token and reserves an inline source's bound (14 KiB) together, so
   concurrent writes never pass on the same bytes; a write that is not
   admitted is answered `rate_limited` with `retry_after_ms` and the same
-  operation ID may be retried. Refill and clamping always use the budget in
-  force when they happen; a reservation only says how many bytes go back,
-  so a write in flight when the operator lowers the rate is settled at the
-  lowered rate. A committed write settles its reservation to
-  the bytes it stored (none when it kept its version), any definite refusal
-  (`exists`, `revision_conflict`, `cleared`, `html_limit`, `invalid_widget`,
-  …) releases all of it, and an unknown outcome keeps it. The request token
+  operation ID may be retried. Every bucket change reads the budget in force
+  and the clock under the limiter's lock, so a write in flight when the
+  operator lowers the rate is settled at the lowered rate. A committed write
+  settles its reservation to the inline bytes it stored (none when it kept
+  its version or its source was staged), any definite refusal (`exists`,
+  `revision_conflict`, `cleared`, `html_limit`, `invalid_widget`, …)
+  releases all of it, and an unknown outcome keeps it. The request token
   stays spent. A replay is answered from its receipt first and takes
   nothing. A write may carry a source when its arguments mention one or when
   the document it would write has one (a patch is applied to the current
   document first, so a source-free patch that turns a node into an
   `html_app` keeping a `source` member counts); a write that, in order,
-  turns out to carry a source it reserved nothing for reserves then, before
-  reading it, and a refusal is its recorded result.
+  turns out to carry a source it reserved nothing for reserves then, and a
+  refusal is its recorded result.
 - **Guest sends** are rate-limited before confirmation on every path: at most
   one pending confirmation, and at most 3 sends per 30 s per open. Extra
   sends are dropped and counted; they never queue a second sheet.
@@ -1412,7 +1445,7 @@ Each step is shippable on its own and leaves the rest fail-closed.
    control, and load accounting. Stop and re-plan (§5 step 2 fallback) if
    Connection-Allowlist does not survive `open()`.
 2. **Contract and Controller:** the `html_app` node in both validators and the
-   fixture vectors, `source.path` resolution through the code-read path,
+   fixture vectors, agent-staged uploads (`widgets.html_stage`),
    artifacts and the versions table, `widgets.read` `versions`/`html`, the
    send identity, the §4.3 routes, and `help("widgets")`. The Web shows the
    poster and fallback only.
@@ -1492,95 +1525,23 @@ Step 2 shipped as designed, with these decisions and deviations:
 - **`design`.** Until step 7 every `design: {pack}` is refused with "no
   design provider is enabled for this session", per §7.3 (a requested
   design never silently becomes unstyled).
-- **`source.path`.** `read_worktree_text`
-  (`components/server-code/src/server/code_api/worktree_text.rs`) reads
-  through the worktree-only reader: the code adapter's
-  `CodeOperation::WorktreeFile` on a remote Machine, else
-  `LocalCodeProvider::worktree_file_page` (`src/code_review/file_pages.rs`).
-  Every page is bound to the directory object the session root was
-  **admitted** with, never to an observation made for the read. The Hub
-  records it when it admits the session's workspace (creation, restore at
-  Controller start, a cwd retarget, a prepared or recovered execution
-  binding, a new Machine lineage: every point that starts a new code
-  incarnation, `CodeIncarnation::admit` in `src/core/code_scope.rs`):
-  device, inode and creation time of the configured cwd opened with
-  `O_DIRECTORY | O_NOFOLLOW`, never canonicalized; a root without a creation
-  time, or a symlinked one, is not admitted and its reads fail closed. A
-  Controller-local read uses that identity
-  (`SessionReadScope::local_root_identity`). The Hub persists it with the
-  session (the `session_root_admission:` setting), so a Controller restart
-  restores the admitted object instead of observing whatever occupies the
-  path then (a session without a record reads nothing until an authorized
-  workspace change admits it), and a Machine lineage reported again after a
-  restart starts a new lifetime with the same object. A Machine admits a
-  session's root only where it prepared that session's workspace (an
-  execution `Prepared` reply to a prepare or recovery, or the `workspace`
-  adapter), per session and workspace generation
-  (`SessionRootIdentities::admit_prepared`): the execution binding id, or the
-  worktree the adapter created. Replaying the same preparation keeps the
-  record, another session sharing the path never rebinds it, and observation
-  never admits. The record (device, inode and creation time, which is
-  required) is persisted atomically in the Machine's state directory
-  (`session-root-admissions.json`, at most 4,096 sessions; an evicted or
-  missing record fails closed), so a Machine restart or the eviction of its
-  observations never re-admits a root. A remote read still goes through the
-  Machine's session-root observation (`observe_session_read_root` before the
-  read, `session_read_root_is_current` after it; a Machine without it
-  refuses); the `worktree_file` operation names its session, which the
-  Machine consumes, and the Machine inserts that session's *admitted*
-  object (`admitted_object`) and refuses when the current observation pins
-  anything else. The Controller cannot supply it, and the Code adapter
-  refuses a `worktree_file` read without it; the adapter answers it before
-  it builds a code provider, so nothing (no Git discovery) runs on the root
-  before the bound open. Every reader opens the configured root
-  path itself (the Code adapter no longer canonicalizes it first) with
-  `O_DIRECTORY | O_NOFOLLOW` and requires the admitted object before it
-  resolves any child, so a root replaced after admission, by a symlink or a
-  rename of another trusted checkout, is refused even when the replacement
-  was in place before the read began. The file is then opened beneath the
-  root descriptor, on Linux with `openat2(RESOLVE_BENEATH |
-  RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS)` and elsewhere (macOS
-  Machines, or a kernel without `openat2`) by walking each component with
-  `O_NOFOLLOW` (`O_DIRECTORY` for parents). The last component is inspected
-  before it is opened for I/O, so a device, FIFO or socket is never opened:
-  on Linux through an `O_PATH` handle, `fstat`, then a reopen of that exact
-  inode through `/proc/self/fd` only when it is a regular file (an inode's
-  type never changes; the reopened object is compared again); on macOS by
-  `fstatat(AT_SYMLINK_NOFOLLOW)` on the pinned parent, then `openat`
-  (`O_NOFOLLOW | O_NONBLOCK | O_NOCTTY`) and a device and inode comparison
-  (`open_last_by_stat`, compiled and tested on Linux too). The accepted
-  macOS residual: a name swapped for a device node between those two calls
-  is opened, non-blocking and without a controlling terminal, and then
-  refused. Creating that node needs privileges the agent does not have:
-  `mknod` of a character or block device requires root, and a hard link
-  cannot bring a `/dev` node into the worktree (links never cross
-  filesystems, and devfs is its own); the FIFOs and sockets an agent can
-  create are refused by the type check, or opened non-blocking if swapped
-  in. Residual of the admission: a workspace prepared before admission
-  records existed is admitted at its next preparation, not before. The page
-  is read from that descriptor. A concurrent swap of the
-  root, the file or a parent directory therefore cannot redirect the read,
-  and every symlink, even one that stays inside the worktree, is refused. It never applies the Code
-  Review projection, so an aggregate checkout's `projects/<name>/…` can name
-  only files of the session worktree itself, never a sibling registered
-  checkout. A Machine whose adapter predates `worktree_file` refuses the
-  operation, and the read fails closed. `.cowboy/checks.json` keeps the
-  general reader: it is parsed, never shown or stored, and switching its
-  remote reads to the new operation would make checks unavailable on every
-  Machine that still runs the retained worker generation.
-  Pages end on a line boundary, so 1 MiB can take up to nine 256 KiB pages
-  rather than four; the bound is ten pages plus the 1 MiB size bound. Every
-  page must carry the first page's revision and continue at the previous
-  page's end, the total must equal the reported size, and a confirming
-  re-read of the first page must still report that revision. The session's
-  code observation is rechecked after the read, and the Hub's scope again
-  after the Machine's reply. The read happens before the Controller's widget
-  write order is taken; an update whose source changed in between is read
-  again in order. The loaded bytes carry the read scope they were read
-  under, and the write commits them only while it is still the session's
-  current scope, checked under the write order (also for the preloaded
-  update path), so bytes read before a cwd retarget, a new execution
-  binding or a new Machine lineage are never published.
+- **Sources are bytes the agent sends.** A source is inline (`source.html`,
+  14 KiB) or an upload the agent staged itself (`source.staged`, §9.2); the
+  Controller never reads a worktree file for it. The first design had the
+  Controller read `source.path` from the session worktree, and because the
+  Controller and the Machine read with more privilege than the agent, that
+  read had to be confined to exactly the directory object the session was
+  admitted with: a pinned descriptor and `openat2` beneath it, a persisted
+  root admission per session on the Controller and per workspace
+  preparation on the Machine, a wire field naming the session, and fences
+  against workspace retargets between the read and the commit. Five review
+  rounds kept finding holes in that machinery (recovery and replayed
+  preparations re-admitting a replaced root, a retarget overtaking the
+  commit, mixed rollouts serving a weaker read), so it was removed as a
+  class (§12.3): a staged upload is bytes the agent's own process read with
+  the agent's own permissions, so there is nothing left to confine. The
+  Code wire, the Machine and the code-review reader are as on `main`;
+  `.cowboy/checks.json` keeps its reader unchanged.
 - **Remote references** are counted by a heuristic scan of `src=`, `href=`,
   `srcset=`, `poster=`, `action=`, `url(` and `@import` values that start
   with `http:`, `https:` or `//`, until the step-4 tokenizer replaces it.
@@ -1665,12 +1626,21 @@ Step 2 shipped as designed, with these decisions and deviations:
   `widget_prompt_deliverable` confirms, under the order, that no Clear
   happened since the retry was admitted and the record belongs to the
   current generation. A Clear waiting for its commit never delays another
-  session's widget writes. A Clear the store writer reports failed is not
-  taken as proof: PostgreSQL may have committed it and lost the reply. The
-  handler keeps the session fenced (pending, under its write order) and
-  reads the transcript generation under its row lock until the store
-  answers; a generation past the one read before the Clear means it
-  committed, and it is applied to the Hub.
+  session's widget writes. A Clear whose commit reply was lost is
+  settled by the store writer itself (`background_jobs/clear_settlement.rs`):
+  the writer is the only executor of Clear transactions and runs them one at
+  a time, each advancing the session's transcript generation, so the
+  generation read before the attempt, compared with the generation read
+  under its row lock once nothing can still advance it, is that Clear's own
+  receipt. A Clear that committed is acknowledged as committed with the
+  writer's reducer state of the old transcript reset first, before the
+  acknowledgement and before any later write of the session runs, so an
+  update of a call that survived the Clear never lands at a sequence the
+  Clear deleted; the handler's failure is then definite. Clear also fences
+  the worker it discards (`managed_calls/cleared_workers.rs`) before it
+  commits: the gateway refuses every action whose live authority is that
+  worker's epoch, also when replacing the worker fails, and a Clear that does
+  not commit lifts the fence. Clear deletes the session's staged uploads.
 - **Rollback.** A predecessor Controller clears a transcript by tombstoning
   its widgets and leaves their version rows behind (and records
   interactions without a generation, which fall back to their widget's
@@ -1690,17 +1660,27 @@ Step 2 shipped as designed, with these decisions and deviations:
   failure rolls the write back (`unavailable`, nothing written), and when
   the commit itself fails afterwards the installed objects are unreferenced
   and the collector removes them after its grace period. A write's images
-  are installed as one batch under the artifact write lock, all or none: a
-  failed object withdraws the ones the batch created. Discovery follows only
+  are installed as one batch under the artifact write lock, all or none:
+  every new object is staged and fsynced before any is renamed into place,
+  so a staging failure publishes nothing; a failed directory sync after the
+  renames unlinks what the batch published, and a rollback that cannot be
+  confirmed leaves only objects nothing references, which the collector's
+  directory scan removes after its grace period. Live (not cleared) widget
+  documents are collector roots on both backends, so an image or poster
+  whose only reference is its widget row (its notice lost or pruned) is
+  kept. Discovery follows only
   the root and the rendered child edges the validator checks (never an
   app's `props` or an unvalidated field), holds each distinct image once and
   refuses beyond 32 MiB of prepared bytes. A pin of an existing artifact
   waits for any installation in progress and makes its directory entry
   durable first, so it never adopts an object a failing writer withdraws.
   The artifact directory and each ancestor it creates are fsynced when the
-  store opens (a failed parent fsync removes what that init created, and
-  every open syncs the root's parent chain again); a new object's rename is
-  still made durable before its row commits.
+  store opens (a failed parent fsync removes what that init created), and
+  every open syncs the whole ancestor chain again and requires each sync to
+  succeed up to a known durable boundary: the file system root, or the first
+  ancestor the process may not open or sync (permission denied, a read-only
+  or sync-less file system), which no Cowboy init created; a new object's
+  rename is still made durable before its row commits.
 - **`widgets.read`.** Without `select` (or with `"document"`) the reply is
   unchanged. `select: "versions"` pages newest first with `before` and
   `limit` (default 20, at most 50) and reports `current`, `next` and
@@ -1721,8 +1701,13 @@ Step 2 shipped as designed, with these decisions and deviations:
   `contracts/widget-html-read.fixture.json`, which a Controller test
   produces and the contract test checks.
 - **Write results** carry the stored `html` (version and warnings). New
-  refusals: `rate_limited` (with `retry_after_ms`, §10), `cleared`, and
-  `html_limit` for either stored-bytes bound (its message names which).
+  refusals: `rate_limited` (with `retry_after_ms`, §10), `cleared` (a Clear
+  interrupted the write, whether or not that Clear then committed; read the
+  current widgets before retrying), `html_limit` for either stored-bytes
+  bound (its message names which), and `invalid_widget` at
+  `root.source.staged` for an upload that is gone. Staging steps refuse with
+  `offset_mismatch`, `sealed`, `staged_mismatch`, `invalid_html`,
+  `staging_limit`, `html_limit` and `unknown_staged`.
 - **Routes (§4.3).** Source and `frame.css` are served for a live widget's
   retained version only, digest-verified, as `text/plain; charset=utf-8`
   attachments with `UNTRUSTED_BYTES_CSP`, `nosniff`, `Cache-Control:
@@ -1757,8 +1742,7 @@ Step 2 shipped as designed, with these decisions and deviations:
   validators agree on each.
 - **Generic follow-ups.** Review findings that exist on `main` in the generic
   widget, transcript and artifact machinery, independent of `html_app` (a
-  durable notice outbox and widget documents as collector roots; atomic
-  decision retirement), are recorded with their evidence, proposed fix and
+  durable notice outbox; atomic decision retirement), are recorded with their evidence, proposed fix and
   test in [widget-infra-followups.md](widget-infra-followups.md).
 
 ### 12.3 Redesign after review
@@ -1782,7 +1766,8 @@ replaced them rather than patch them again (2026-11-30):
   settled to the committed size and released on definite refusals.
 - **The session root is bound at admission** (Hub workspace admission on
   the Controller, workspace preparation on the Machine), never re-observed
-  per read, and opened by its configured path without following links.
+  per read, and opened by its configured path without following links
+  (removed after the fifth review, below).
 - **Images are installed in the commit window** after every predicate
   passed, the artifact directory is made durable at store init, and the
   conformance `verify` recomputes verdicts from observations.
@@ -1797,6 +1782,26 @@ generation; images install as one batch; and the conformance verdict derives
 readiness and request counts from raw observations. Two findings in the
 generic machinery are recorded in
 [widget-infra-followups.md](widget-infra-followups.md).
+
+The fifth review still found holes in the worktree-root admission (keeper
+recovery and replayed preparations re-admitting a replaced root, a workspace
+retarget overtaking the commit, and no wire negotiation for per-session
+admission in mixed rollouts). The owner removed the whole class instead of
+patching it (2026-11-30): bounding Controller reads to the session root was
+only needed because the Controller and the Machine read with more privilege
+than the agent, so the agent now uploads the bytes itself (`source.staged`,
+§9.2) and `source.path`, the worktree-only reader, the persisted root
+admissions on both sides, the `worktree_file` Code operation and the
+scope fences are gone. The same review's other findings were fixed: the
+store writer settles a Clear whose commit reply was lost and resets its
+reducer before acknowledging; Clear fences the worker epoch it discards
+against every managed-call action; live widget documents are collector
+roots; artifact init requires every ancestor sync up to a known durable
+boundary and image batches stage everything before publishing; the byte
+limiter reads its budget under its lock; and the conformance verdict tags
+requests from the parsed URL only. §7.2's design-pack reader, when step 7
+builds it, must follow the same rule: bytes come from the agent or the pack
+Plugin, not from a privileged Controller read of the worktree.
 
 ## 13. Owner decisions
 
