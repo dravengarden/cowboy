@@ -77,10 +77,10 @@ struct Host {
     /// Each admitted start's own cgroup (see `process_tree`). Recorded and
     /// captured under the ledger lock, so a stop holds exactly the trees of
     /// the starts admitted before it.
-    trees: Mutex<process_tree::Trees>,
+    trees: Arc<Mutex<process_tree::Trees>>,
     /// Admitted stops by native request id: the trees they kill once the
     /// executor has answered them.
-    stop_kills: Mutex<std::collections::HashMap<u64, Vec<Arc<process_tree::Tree>>>>,
+    stop_kills: Mutex<std::collections::HashMap<u64, Vec<String>>>,
     /// This keeper's executable, which wrapped starts run first; none runs
     /// every start unwrapped.
     tree_helper: Option<PathBuf>,
@@ -91,6 +91,11 @@ struct Host {
 /// worker unit takes its children with it; reap them here the same way.
 /// Long enough to ride out Controller restarts and Machine maintenance.
 const UNATTENDED_PROCESS_REAP: Duration = Duration::from_secs(30 * 60);
+
+/// A stopped tree is removed as soon as it empties, within this bound; the
+/// reaper's tick retries what remains.
+const TREE_SETTLE_ATTEMPTS: usize = 40;
+const TREE_SETTLE_INTERVAL: Duration = Duration::from_millis(50);
 
 async fn read_json<R: tokio::io::AsyncBufRead + Unpin>(reader: &mut R) -> Result<Value> {
     read_json_bounded(reader, wire::MAX_FRAME_BYTES).await
@@ -607,20 +612,14 @@ impl Host {
                 "user MCP server capacity reached",
             )));
         }
-        let (native_params, tree) = self.with_tree(native_params);
         let permit = self.writer.try_reserve().map_err(|_| Refusal::Capacity)?;
         let admission = ledger.admit(clean_invocation)?;
         let receiver = match admission {
             Admission::Existing(receiver) => receiver,
             Admission::New { id, receiver } => {
-                if let Some(tree) = tree {
-                    self.trees.lock().admitted(
-                        &process_id,
-                        &clean_invocation.operation_id,
-                        id,
-                        tree,
-                    );
-                }
+                let native_params = self
+                    .start_in_tree(&process_id, id, &native_params)
+                    .unwrap_or(native_params);
                 um.register_pending(process_id, name, id);
                 permit.send(json!({
                     "id": id,
@@ -808,59 +807,66 @@ impl Host {
         exited
     }
 
-    /// Admit one native invocation: a start carries its process mark, and an
-    /// admitted stop also ends what the process left running.
+    /// Admit one native invocation: a new start runs in a tree of its own,
+    /// and an admitted stop also kills the trees of the starts before it.
     fn admit(&self, invocation: &wire::Invocation, native: &Value) -> Result<Admission, Refusal> {
         match (invocation.method.as_str(), process_tree::process_id(native)) {
-            ("process/start", Some(process)) => {
-                let (native, tree) = self.with_tree(native.clone());
-                let mut kept = tree.clone();
-                let result = self.admit_native(invocation, &native, |id| {
-                    if let Some(tree) = kept.take() {
-                        self.trees
-                            .lock()
-                            .admitted(process, &invocation.operation_id, id, tree);
-                    }
-                });
-                if let Some(tree) = kept {
-                    // Not newly admitted: the frame was never sent.
-                    tree.kill();
-                }
-                drop(tree);
-                result
-            }
+            ("process/start", Some(process)) => self.admit_native(invocation, native, |id| {
+                self.start_in_tree(process, id, native)
+            }),
             ("process/terminate", Some(process)) => self.admit_native(invocation, native, |id| {
                 let trees = self.trees.lock().of(process);
                 if !trees.is_empty() {
                     self.stop_kills.lock().insert(id, trees);
                 }
+                None
             }),
-            _ => self.admit_native(invocation, native, |_| {}),
+            _ => self.admit_native(invocation, native, |_| None),
         }
     }
 
-    /// Native start params running in a new tree of their own, or unchanged
-    /// when no tree is available.
-    fn with_tree(&self, native: Value) -> (Value, Option<Arc<process_tree::Tree>>) {
-        let Some(helper) = &self.tree_helper else {
-            return (native, None);
-        };
-        let Some(tree) = self.trees.lock().create() else {
-            return (native, None);
-        };
-        match process_tree::wrap_start(&native, helper, &tree.procs()) {
-            Some(wrapped) => (wrapped, Some(tree)),
-            None => (native, None),
+    /// For newly admitted start `id`: its native params running in a new
+    /// tree of its own, or `None` to send them unchanged.
+    fn start_in_tree(&self, process: &str, id: u64, native: &Value) -> Option<Value> {
+        let helper = self.tree_helper.as_deref()?;
+        // Only params that will be wrapped get a tree.
+        process_tree::wrap_start(native, helper, Path::new(""))?;
+        let procs = self.trees.lock().admit_start(process, id)?;
+        let wrapped = process_tree::wrap_start(native, helper, &procs);
+        if wrapped.is_none() {
+            self.trees.lock().abandon(id);
         }
+        wrapped
+    }
+
+    /// Kill the named trees now and remove them as soon as they empty, so
+    /// a launch that had not joined yet finds its tree gone.
+    fn kill_trees(&self, names: Vec<String>) {
+        if names.is_empty() {
+            return;
+        }
+        self.trees.lock().kill(&names);
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let trees = Arc::clone(&self.trees);
+        runtime.spawn(async move {
+            for _ in 0..TREE_SETTLE_ATTEMPTS {
+                if trees.lock().reap(Some(&names)) == 0 {
+                    return;
+                }
+                tokio::time::sleep(TREE_SETTLE_INTERVAL).await;
+            }
+        });
     }
 
     /// `admitted` runs under the ledger lock for a new admission, with its
-    /// native request id, before the frame is sent.
+    /// native request id, before the frame is sent; it may replace the params.
     fn admit_native(
         &self,
         invocation: &wire::Invocation,
         native: &Value,
-        admitted: impl FnOnce(u64),
+        admitted: impl FnOnce(u64) -> Option<Value>,
     ) -> Result<Admission, Refusal> {
         let mut ledger = self.ledger.lock();
         if ledger.observe(&invocation.operation_id).is_some() || ledger.lost {
@@ -869,7 +875,8 @@ impl Host {
         let permit = self.writer.try_reserve().map_err(|_| Refusal::Capacity)?;
         let result = ledger.admit(invocation);
         if let Ok(Admission::New { id, .. }) = &result {
-            admitted(*id);
+            let replaced = admitted(*id);
+            let native = replaced.as_ref().unwrap_or(native);
             // The ledger retains the admitted params; only the native frame
             // carries context.
             let params =
@@ -883,7 +890,7 @@ impl Host {
     /// is an ordinary admitted operation, so its reply keeps the ledger whole.
     fn reap_unattended(&self, sequence: &mut u64) -> usize {
         // Emptied trees go on every reaper tick, attended or not.
-        self.trees.lock().reap();
+        self.trees.lock().reap(None);
         if self.attended.lock().elapsed() < UNATTENDED_PROCESS_REAP || self.ledger.lock().lost {
             return 0;
         }
@@ -896,6 +903,10 @@ impl Host {
                 method: "process/terminate".into(),
                 params: json!({"processId": process}),
             };
+            // No worker reads replies now, and event backpressure can hold
+            // them: kill the process's trees here rather than on the reply.
+            let trees = self.trees.lock().of(&process);
+            self.kill_trees(trees);
             if self.admit(&invocation, &invocation.params).is_ok() {
                 reaped += 1;
             }
@@ -1085,7 +1096,7 @@ fn handle_native_message(
             // ran first. Kill its trees before its reply is published.
             let kills = backend_host.stop_kills.lock().remove(&id);
             if let Some(kills) = kills {
-                backend_host.trees.lock().stopped(&kills);
+                backend_host.kill_trees(kills);
             }
             let res = ledger.finish(id, message);
             if res.is_ok() {
@@ -1118,11 +1129,12 @@ fn handle_native_message(
         backend_host.trees.lock().replied(id, succeeded);
     }
     if let Some(pid) = ended_process {
-        backend_host.user_mcp.lock().on_process_ended(&pid);
         // A user MCP server is the keeper's own: whatever it started ends with
-        // it, so no descendant outlives a server the Manager sees as gone.
-        let trees = backend_host.trees.lock().of(&pid);
-        backend_host.trees.lock().stopped(&trees);
+        // it before the Manager sees it gone. Only the tree of the start that
+        // ended, never a replacement's.
+        let live = backend_host.trees.lock().live(&pid);
+        backend_host.kill_trees(live.into_iter().collect());
+        backend_host.user_mcp.lock().on_process_ended(&pid);
     }
     if let Some(pid) = closed_process {
         backend_host.trees.lock().closed(&pid);
@@ -1318,7 +1330,9 @@ pub async fn run(args: Args) -> Result<()> {
         stopped: finished_rx,
         close: tokio::sync::Notify::new(),
         attended: Mutex::new(std::time::Instant::now()),
-        trees: Mutex::new(process_tree::Trees::for_keeper(contract.managed.is_some())),
+        trees: Arc::new(Mutex::new(process_tree::Trees::for_keeper(
+            contract.managed.is_some(),
+        ))),
         stop_kills: Mutex::new(std::collections::HashMap::new()),
         tree_helper: std::env::current_exe().ok(),
     });
@@ -1424,6 +1438,8 @@ pub async fn run(args: Args) -> Result<()> {
         }
         backend_host.ledger.lock().lose();
         backend_host.user_mcp.lock().on_backend_lost();
+        // Ownership of every started process ends with the backend.
+        backend_host.trees.lock().kill_all();
         // EOF gives the executor a chance to reap its owned process groups.
         // The Machine service additionally owns the complete cgroup.
         drop(native_writer);
@@ -1438,6 +1454,12 @@ pub async fn run(args: Args) -> Result<()> {
         let _ = reader.await;
         stderr_reader.abort();
         let _ = stderr_reader.await;
+        for _ in 0..TREE_SETTLE_ATTEMPTS {
+            if backend_host.trees.lock().reap(None) == 0 {
+                break;
+            }
+            tokio::time::sleep(TREE_SETTLE_INTERVAL).await;
+        }
         let _ = finished.send(true);
     });
     let connections = Arc::new(Semaphore::new(32));
@@ -1506,7 +1528,7 @@ mod tests {
             stopped: watch::channel(false).1,
             close: tokio::sync::Notify::new(),
             attended: Mutex::new(attended),
-            trees: Mutex::new(process_tree::Trees::disabled()),
+            trees: Arc::new(Mutex::new(process_tree::Trees::disabled())),
             stop_kills: Mutex::new(std::collections::HashMap::new()),
             tree_helper: None,
         };
@@ -1582,7 +1604,7 @@ mod tests {
     fn an_answered_stop_kills_the_tree_its_shell_left() {
         use process_tree::fixture::{emptied_within, members, run_in};
         let (mut host, mut frames) = host(std::time::Instant::now());
-        host.trees = Mutex::new(process_tree::Trees::own());
+        host.trees = Arc::new(Mutex::new(process_tree::Trees::own()));
         host.tree_helper = Some(PathBuf::from("/keeper/cowboy-execution-host"));
         let procs_of = |frame: &Value| -> Option<PathBuf> {
             (frame["params"]["argv"][1] == process_tree::ENTER_CGROUP)
@@ -1651,16 +1673,15 @@ mod tests {
             1,
             "the later start's tree is untouched"
         );
-        let mut removed = 0;
+        let tree = left.parent().unwrap().to_owned();
         for _ in 0..200 {
-            removed += host.trees.lock().reap();
-            if removed == 1 {
+            host.trees.lock().reap(None);
+            if !tree.exists() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert_eq!(removed, 1, "the stopped, emptied tree is removed");
-        assert!(!left.exists());
+        assert!(!tree.exists(), "the stopped, emptied tree is removed");
 
         // End the replacement through its own stop.
         let stop_later = wire::Invocation {
@@ -1679,7 +1700,7 @@ mod tests {
         let _ = replacement.wait();
         assert!(emptied_within(&later, Duration::from_secs(2)));
         for _ in 0..200 {
-            if host.trees.lock().reap() == 1 {
+            if host.trees.lock().reap(None) == 0 {
                 break;
             }
             std::thread::sleep(Duration::from_millis(10));
@@ -1735,7 +1756,7 @@ mod tests {
             stopped: watch::channel(false).1,
             close: tokio::sync::Notify::new(),
             attended: Mutex::new(std::time::Instant::now()),
-            trees: Mutex::new(process_tree::Trees::disabled()),
+            trees: Arc::new(Mutex::new(process_tree::Trees::disabled())),
             stop_kills: Mutex::new(std::collections::HashMap::new()),
             tree_helper: None,
         };

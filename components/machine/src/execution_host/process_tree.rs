@@ -9,27 +9,27 @@
 //! Descendants that start their own process group or session escape the
 //! executor's group kill as well.
 //!
-//! The keeper therefore creates a child cgroup of its own cgroup for each
-//! admitted start and has the executor launch the command through
-//! `<keeper> __enter-cgroup <cgroup.procs> <arg0> <argv...>`, which moves itself
-//! into that cgroup and execs the command (same PID, group, session,
+//! The keeper therefore creates a child cgroup of its own (verified delegated)
+//! cgroup for each newly admitted start and has the executor launch the
+//! command through `<keeper> __enter-cgroup <cgroup.procs> <arg0> <argv...>`,
+//! which joins that cgroup and execs the command (same PID, group, session,
 //! environment and exit status). A stop captures, in admission order, the
 //! trees of the starts admitted before it; once the executor has answered the
 //! stop, the keeper writes `cgroup.kill` to each, which the kernel applies
-//! atomically to every member, forks and detached descendants included.
-//! Emptied trees whose process closed, was stopped or never started are
-//! removed by the keeper's reaper. Without a delegated cgroup v2 scope, in a
-//! read-only managed environment, and off Linux, starts run unwrapped and a
-//! stop is the executor's own.
+//! atomically to every member, forks and detached descendants included, and
+//! then removes each emptied tree. A launch that had not joined yet finds its
+//! tree gone and does not run. Trees hold no descriptor of their own: each is
+//! reopened beneath the keeper's one scope descriptor and checked by inode.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use serde_json::{Value, json};
 
 /// The hidden keeper subcommand a wrapped start runs first.
 pub const ENTER_CGROUP: &str = "__enter-cgroup";
+/// What a wrapped launch exits with when its tree was stopped before it ran.
+pub const STOPPED_BEFORE_START: i32 = 137;
 /// Tracked trees; beyond it new starts run unwrapped rather than evicting.
 const MAX_TREES: usize = 4096;
 #[cfg(target_os = "linux")]
@@ -43,9 +43,17 @@ pub(super) fn process_id(params: &Value) -> Option<&str> {
         .filter(|id| !id.is_empty())
 }
 
-/// Native `process/start` params whose command first enters `procs`. Params
-/// without a string argv are forwarded unchanged (`None`).
+/// Native `process/start` params whose command first enters `procs`, or
+/// `None` for params that are not wrapped: a non-string argv, or an explicit
+/// dynamic-loader setting that must apply only to the requested program.
 pub(super) fn wrap_start(params: &Value, helper: &Path, procs: &Path) -> Option<Value> {
+    if params
+        .get("env")
+        .and_then(Value::as_object)
+        .is_some_and(|env| env.keys().any(|name| name.starts_with("LD_")))
+    {
+        return None;
+    }
     let argv: Vec<&str> = params
         .get("argv")?
         .as_array()?
@@ -73,92 +81,65 @@ pub(super) fn wrap_start(params: &Value, helper: &Path, procs: &Path) -> Option<
 }
 
 /// `__enter-cgroup <cgroup.procs> <arg0> <program> [args...]`: join the tree,
-/// then become the command. Joining is best effort: a command never fails
-/// because its tree is unavailable; its stop is then the executor's alone.
-/// Returns only when the command cannot be executed.
+/// then become the command. A tree that no longer exists was stopped before
+/// the launch joined it: the command does not run. Any other failure to join
+/// (an executor sandbox without cgroupfs access) runs it unwrapped; its stop
+/// is then the executor's alone. Returns only when the command does not run.
 #[cfg(unix)]
-pub fn enter_and_exec(args: &[std::ffi::OsString]) -> std::io::Error {
+pub fn enter_and_exec(args: &[std::ffi::OsString]) -> (i32, std::io::Error) {
     use std::os::unix::process::CommandExt as _;
     let [procs, arg0, program, rest @ ..] = args else {
-        return std::io::Error::other("usage: __enter-cgroup <procs> <arg0> <program> [args...]");
+        return (
+            126,
+            std::io::Error::other("usage: __enter-cgroup <procs> <arg0> <program> [args...]"),
+        );
     };
     #[cfg(target_os = "linux")]
-    let _ = linux::join(Path::new(procs));
+    if let Err(error) = linux::join(Path::new(procs))
+        && error.kind() == std::io::ErrorKind::NotFound
+    {
+        return (STOPPED_BEFORE_START, error);
+    }
     #[cfg(not(target_os = "linux"))]
     let _ = procs;
-    std::process::Command::new(program)
+    let error = std::process::Command::new(program)
         .arg0(arg0)
         .args(rest)
-        .exec()
-}
-
-/// One start's tree: an opened child cgroup of the keeper's own cgroup.
-pub(super) struct Tree {
-    #[cfg(target_os = "linux")]
-    inner: linux::Group,
-}
-
-impl Tree {
-    pub(super) fn procs(&self) -> PathBuf {
-        #[cfg(target_os = "linux")]
-        {
-            self.inner.path.join("cgroup.procs")
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            PathBuf::new()
-        }
-    }
-
-    /// Kill every member at once; a missing or emptied tree is not an error.
-    pub(super) fn kill(&self) {
-        #[cfg(target_os = "linux")]
-        self.inner.kill();
-    }
-
-    /// Remove this tree if it is empty; true once it no longer exists.
-    fn remove(&self) -> bool {
-        #[cfg(target_os = "linux")]
-        {
-            self.inner.remove()
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            true
-        }
-    }
+        .exec();
+    let code = if error.kind() == std::io::ErrorKind::NotFound {
+        127
+    } else {
+        126
+    };
+    (code, error)
 }
 
 struct Entry {
-    operation: String,
-    tree: Arc<Tree>,
+    name: String,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    inode: u64,
+    process: String,
     /// The executor accepted the start (`Some(true)`) or refused it.
     started: Option<bool>,
-    /// Closed, stopped or refused: removable once empty.
+    /// `process/closed` arrived before the start's reply.
+    closed_early: bool,
+    /// Closed, stopped, refused or abandoned: removable once empty.
     retiring: bool,
+    /// The last kill could not be written; the reaper retries it.
+    kill_failed: bool,
 }
 
-/// The trees of a keeper's admitted starts, by native process id, in
-/// admission order. Recorded and captured under the ledger lock.
+/// The trees of a keeper's admitted starts, in admission order. Recorded and
+/// captured under the ledger lock.
 pub(super) struct Trees {
     #[cfg(target_os = "linux")]
     scope: Option<linux::Scope>,
-    by_process: HashMap<String, Vec<Entry>>,
-    /// Native start request id to its process id and operation.
-    starts: HashMap<u64, (String, String)>,
-    len: usize,
+    entries: Vec<Entry>,
+    /// Native start request id to its tree.
+    starts: HashMap<u64, String>,
 }
 
 impl Trees {
-    /// Trees under this keeper's own delegated cgroup, if it has one.
-    pub(super) fn own() -> Self {
-        Self {
-            #[cfg(target_os = "linux")]
-            scope: linux::Scope::own(),
-            ..Self::disabled()
-        }
-    }
-
     /// A keeper's trees; a read-only managed environment runs unwrapped.
     pub(super) fn for_keeper(read_only: bool) -> Self {
         if read_only {
@@ -168,21 +149,30 @@ impl Trees {
         }
     }
 
+    /// Trees under this keeper's own cgroup, once it proved it can create,
+    /// kill and remove one there.
+    pub(super) fn own() -> Self {
+        Self {
+            #[cfg(target_os = "linux")]
+            scope: linux::Scope::own(),
+            ..Self::disabled()
+        }
+    }
+
     /// No trees: every start runs unwrapped.
     pub(super) fn disabled() -> Self {
         Self {
             #[cfg(target_os = "linux")]
             scope: None,
-            by_process: HashMap::new(),
+            entries: Vec::new(),
             starts: HashMap::new(),
-            len: 0,
         }
     }
 
-    /// A new, empty tree for a start about to be admitted; `None` runs the
-    /// start unwrapped.
-    pub(super) fn create(&self) -> Option<Arc<Tree>> {
-        if self.len >= MAX_TREES {
+    /// Create the tree of newly admitted start `id` of `process`, returning
+    /// its `cgroup.procs`; `None` runs the start unwrapped.
+    pub(super) fn admit_start(&mut self, process: &str, id: u64) -> Option<PathBuf> {
+        if self.entries.len() >= MAX_TREES {
             tracing::warn!(
                 event_name = "cowboy.execution.tree_capacity",
                 "too many tracked process trees; this start runs without one"
@@ -191,8 +181,22 @@ impl Trees {
         }
         #[cfg(target_os = "linux")]
         {
-            match self.scope.as_ref()?.create() {
-                Ok(inner) => Some(Arc::new(Tree { inner })),
+            let scope = self.scope.as_ref()?;
+            match scope.create() {
+                Ok((name, inode)) => {
+                    let procs = scope.path.join(&name).join("cgroup.procs");
+                    self.starts.insert(id, name.clone());
+                    self.entries.push(Entry {
+                        name,
+                        inode,
+                        process: process.to_owned(),
+                        started: None,
+                        closed_early: false,
+                        retiring: false,
+                        kill_failed: false,
+                    });
+                    Some(procs)
+                }
                 Err(error) => {
                     tracing::warn!(
                         event_name = "cowboy.execution.tree_unavailable",
@@ -205,107 +209,138 @@ impl Trees {
         }
         #[cfg(not(target_os = "linux"))]
         {
+            let _ = (process, id);
             None
         }
     }
 
-    /// Record an admitted start (native request `id`) of `process`.
-    pub(super) fn admitted(&mut self, process: &str, operation: &str, id: u64, tree: Arc<Tree>) {
-        self.by_process
-            .entry(process.to_owned())
-            .or_default()
-            .push(Entry {
-                operation: operation.to_owned(),
-                tree,
-                started: None,
-                retiring: false,
-            });
-        self.starts
-            .insert(id, (process.to_owned(), operation.to_owned()));
-        self.len += 1;
+    /// Forget the tree of start `id` whose frame was never sent.
+    pub(super) fn abandon(&mut self, id: u64) {
+        if let Some(name) = self.starts.remove(&id) {
+            self.kill(&[name]);
+        }
     }
 
     /// The trees of every start of `process` admitted so far.
-    pub(super) fn of(&self, process: &str) -> Vec<Arc<Tree>> {
-        self.by_process
-            .get(process)
-            .map(|entries| {
-                entries
-                    .iter()
-                    .map(|entry| Arc::clone(&entry.tree))
-                    .collect()
+    pub(super) fn of(&self, process: &str) -> Vec<String> {
+        self.entries
+            .iter()
+            .filter(|entry| entry.process == process)
+            .map(|entry| entry.name.clone())
+            .collect()
+    }
+
+    /// The tree of `process`'s accepted start that has not ended yet.
+    pub(super) fn live(&self, process: &str) -> Option<String> {
+        self.entries
+            .iter()
+            .find(|entry| {
+                entry.process == process && entry.started == Some(true) && !entry.retiring
             })
-            .unwrap_or_default()
+            .map(|entry| entry.name.clone())
     }
 
     /// The executor answered native request `id`: settle a start's outcome.
-    /// A refused start never ran; its tree is killed (an exec racing the
+    /// A refused start never ran: its tree is killed (a launch racing the
     /// refusal) and retires.
     pub(super) fn replied(&mut self, id: u64, succeeded: bool) {
-        let Some((process, operation)) = self.starts.remove(&id) else {
+        let Some(name) = self.starts.remove(&id) else {
             return;
         };
-        if let Some(entry) = self.by_process.get_mut(&process).and_then(|entries| {
-            entries
-                .iter_mut()
-                .find(|entry| entry.operation == operation)
-        }) {
-            entry.started = Some(succeeded);
-            if !succeeded {
-                entry.tree.kill();
-                entry.retiring = true;
-            }
+        let Some(index) = self.entries.iter().position(|entry| entry.name == name) else {
+            return;
+        };
+        self.entries[index].started = Some(succeeded);
+        if !succeeded {
+            self.kill(&[name]);
+        } else if self.entries[index].closed_early {
+            self.entries[index].retiring = true;
         }
     }
 
     /// The executor reported `process` closed. It holds at most one live
-    /// entry per id, so this is the accepted start not yet retiring. Members
-    /// it left that no longer hold its output keep running in the tree until
-    /// a stop kills it; only an empty tree is removed.
+    /// entry per id: the accepted start not yet retiring, or else the start
+    /// still awaiting its reply. Members that no longer hold the output keep
+    /// running in the tree until a stop; only an empty tree is removed.
     pub(super) fn closed(&mut self, process: &str) {
-        if let Some(entry) = self.by_process.get_mut(process).and_then(|entries| {
-            entries
-                .iter_mut()
-                .find(|entry| entry.started == Some(true) && !entry.retiring)
+        if let Some(entry) = self.entries.iter_mut().find(|entry| {
+            entry.process == process && entry.started == Some(true) && !entry.retiring
         }) {
             entry.retiring = true;
+        } else if let Some(entry) = self.entries.iter_mut().find(|entry| {
+            entry.process == process && entry.started.is_none() && !entry.closed_early
+        }) {
+            entry.closed_early = true;
         }
     }
 
-    /// Kill `trees` (a stop's, captured at its admission) and retire them.
-    pub(super) fn stopped(&mut self, trees: &[Arc<Tree>]) {
-        for tree in trees {
-            tree.kill();
-        }
-        for entries in self.by_process.values_mut() {
-            for entry in entries.iter_mut() {
-                if trees.iter().any(|tree| Arc::ptr_eq(tree, &entry.tree)) {
-                    entry.retiring = true;
-                }
+    /// Kill the named trees and retire them; false if any kill could not be
+    /// written (the reaper retries it).
+    pub(super) fn kill(&mut self, names: &[String]) -> bool {
+        let mut all = true;
+        for entry in &mut self.entries {
+            if !names.contains(&entry.name) {
+                continue;
             }
+            entry.retiring = true;
+            #[cfg(target_os = "linux")]
+            if let Some(scope) = &self.scope {
+                entry.kill_failed = !scope.kill(&entry.name, entry.inode);
+            }
+            all &= !entry.kill_failed;
         }
+        if !all {
+            tracing::warn!(
+                event_name = "cowboy.execution.tree_kill_failed",
+                "a process tree could not be killed; retrying"
+            );
+        }
+        all
     }
 
-    /// Remove retiring trees that are empty and no pending stop still holds.
-    /// Returns how many were removed.
-    pub(super) fn reap(&mut self) -> usize {
-        let mut removed = 0;
-        self.by_process.retain(|_, entries| {
-            entries.retain(|entry| {
-                let gone =
-                    entry.retiring && Arc::strong_count(&entry.tree) == 1 && entry.tree.remove();
-                removed += usize::from(gone);
-                !gone
+    /// Kill every tree: the keeper's ownership of its processes ends.
+    pub(super) fn kill_all(&mut self) {
+        let names: Vec<String> = self
+            .entries
+            .iter()
+            .map(|entry| entry.name.clone())
+            .collect();
+        self.kill(&names);
+    }
+
+    /// Retry failed kills, kill again what joined late, and remove retiring
+    /// trees that are empty, only `names` when given. Returns how many
+    /// retiring trees among those considered remain.
+    pub(super) fn reap(&mut self, names: Option<&[String]>) -> usize {
+        #[cfg(target_os = "linux")]
+        let scope = self.scope.as_ref();
+        let mut remaining = 0;
+        self.entries.retain_mut(|entry| {
+            if !entry.retiring || names.is_some_and(|names| !names.contains(&entry.name)) {
+                return true;
+            }
+            #[cfg(target_os = "linux")]
+            let gone = scope.is_none_or(|scope| {
+                entry.kill_failed = !scope.kill(&entry.name, entry.inode);
+                scope.remove(&entry.name, entry.inode)
             });
-            !entries.is_empty()
+            #[cfg(not(target_os = "linux"))]
+            let gone = true;
+            remaining += usize::from(!gone);
+            !gone
         });
-        self.len -= removed;
-        removed
+        let live: std::collections::HashSet<&str> = self
+            .entries
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect();
+        self.starts.retain(|_, name| live.contains(name.as_str()));
+        remaining
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(super) fn len(&self) -> usize {
-        self.len
+        self.entries.len()
     }
 }
 
@@ -313,10 +348,12 @@ impl Trees {
 mod linux {
     use std::fs::File;
     use std::io::{Read as _, Write as _};
-    use std::os::unix::fs::MetadataExt as _;
     use std::path::{Path, PathBuf};
 
-    use rustix::fs::{AtFlags, Mode, OFlags, fstatfs, mkdirat, open, openat, statat, unlinkat};
+    use rustix::fs::{
+        AtFlags, Dir, FileType, Mode, OFlags, ResolveFlags, fstat, fstatfs, mkdirat, open, openat,
+        openat2, unlinkat,
+    };
 
     use super::TREE_PREFIX;
 
@@ -324,6 +361,8 @@ mod linux {
         .union(OFlags::DIRECTORY)
         .union(OFlags::NOFOLLOW)
         .union(OFlags::CLOEXEC);
+    /// Bound of the nested cgroups removed beneath one tree.
+    const NESTED_BUDGET: usize = 256;
 
     /// Join the cgroup whose `cgroup.procs` is `procs`.
     pub(in crate::execution_host) fn join(procs: &Path) -> std::io::Result<()> {
@@ -336,9 +375,10 @@ mod linux {
         (&file).write_all(b"0")
     }
 
-    /// The keeper's own non-root cgroup v2 directory, opened.
+    /// The keeper's own non-root cgroup v2 directory: one descriptor for
+    /// every tree beneath it.
     pub(super) struct Scope {
-        path: PathBuf,
+        pub(super) path: PathBuf,
         directory: File,
     }
 
@@ -355,91 +395,135 @@ mod linux {
             }
             let path = Path::new("/sys/fs/cgroup").join(relative);
             let directory: File = open(&path, DIRECTORY, Mode::empty()).ok()?.into();
-            (fstatfs(&directory).ok()?.f_type == libc::CGROUP2_SUPER_MAGIC)
-                .then_some(Self { path, directory })
+            if fstatfs(&directory).ok()?.f_type != libc::CGROUP2_SUPER_MAGIC {
+                return None;
+            }
+            let scope = Self { path, directory };
+            // Delegation is proven, not assumed: create, kill and remove.
+            let (name, inode) = scope.create().ok()?;
+            let usable = scope.kill(&name, inode);
+            (scope.remove(&name, inode) && usable).then_some(scope)
         }
 
-        pub(super) fn create(&self) -> std::io::Result<Group> {
+        pub(super) fn create(&self) -> std::io::Result<(String, u64)> {
             let name = format!("{TREE_PREFIX}{}", uuid::Uuid::new_v4());
             mkdirat(&self.directory, name.as_str(), Mode::from_raw_mode(0o755))?;
-            let directory: File =
-                openat(&self.directory, name.as_str(), DIRECTORY, Mode::empty())?.into();
-            let inode = directory.metadata()?.ino();
-            Ok(Group {
-                path: self.path.join(&name),
-                parent: self.directory.try_clone()?,
-                name,
-                directory,
-                inode,
-            })
+            match self.open(&name, None) {
+                Ok(directory) => Ok((name, fstat(&directory)?.st_ino)),
+                Err(error) => {
+                    let _ = unlinkat(&self.directory, name.as_str(), AtFlags::REMOVEDIR);
+                    Err(error)
+                }
+            }
         }
-    }
 
-    /// One opened child cgroup. Kills go through the opened directory, so a
-    /// group later created at the same path never receives one.
-    pub(super) struct Group {
-        pub(super) path: PathBuf,
-        parent: File,
-        name: String,
-        directory: File,
-        inode: u64,
-    }
-
-    impl Group {
-        fn member(&self, name: &str, flags: OFlags) -> std::io::Result<File> {
-            Ok(openat(
+        /// The tree directory `name`, only if it is still the one created.
+        fn open(&self, name: &str, inode: Option<u64>) -> std::io::Result<File> {
+            let directory: File = openat2(
                 &self.directory,
                 name,
-                flags | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                DIRECTORY,
                 Mode::empty(),
+                ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_XDEV,
             )?
-            .into())
-        }
-
-        pub(super) fn kill(&self) {
-            if let Ok(mut file) = self.member("cgroup.kill", OFlags::WRONLY) {
-                let _ = file.write_all(b"1");
-            }
-        }
-
-        fn removed(&self) -> bool {
-            // The mandatory membership file vanishes with the removed group.
-            matches!(
-                self.member("cgroup.procs", OFlags::RDONLY),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound
-            )
-        }
-
-        fn populated(&self) -> Option<bool> {
-            let mut events = String::new();
-            self.member("cgroup.events", OFlags::RDONLY)
-                .ok()?
-                .take(4096)
-                .read_to_string(&mut events)
-                .ok()?;
-            match events
-                .lines()
-                .find_map(|line| line.strip_prefix("populated "))
+            .into();
+            if inode
+                .is_some_and(|inode| fstat(&directory).map(|stat| stat.st_ino).ok() != Some(inode))
             {
-                Some("0") => Some(false),
-                Some("1") => Some(true),
-                _ => None,
+                return Err(std::io::Error::other("process tree replaced"));
             }
+            Ok(directory)
         }
 
-        /// Remove the group if empty, never another group at its path.
-        pub(super) fn remove(&self) -> bool {
-            if self.removed() {
-                return true;
-            }
-            if self.populated() != Some(false) {
+        /// Kill every member of tree `name`; true when written or the tree
+        /// no longer exists.
+        pub(super) fn kill(&self, name: &str, inode: u64) -> bool {
+            let directory = match self.open(name, Some(inode)) {
+                Ok(directory) => directory,
+                Err(error) => return error.kind() == std::io::ErrorKind::NotFound,
+            };
+            member(&directory, "cgroup.kill", OFlags::WRONLY)
+                .and_then(|mut file| file.write_all(b"1"))
+                .is_ok()
+        }
+
+        /// Remove tree `name` once empty, nested empty cgroups first; true
+        /// once it no longer exists.
+        pub(super) fn remove(&self, name: &str, inode: u64) -> bool {
+            let directory = match self.open(name, Some(inode)) {
+                Ok(directory) => directory,
+                Err(error) => return error.kind() == std::io::ErrorKind::NotFound,
+            };
+            if populated(&directory) != Some(false) {
                 return false;
             }
-            let same = statat(&self.parent, self.name.as_str(), AtFlags::SYMLINK_NOFOLLOW)
-                .is_ok_and(|stat| stat.st_ino == self.inode);
-            same && unlinkat(&self.parent, self.name.as_str(), AtFlags::REMOVEDIR).is_ok()
-                && self.removed()
+            let mut budget = NESTED_BUDGET;
+            remove_children(&directory, 0, &mut budget)
+                && unlinkat(&self.directory, name, AtFlags::REMOVEDIR).is_ok()
         }
+    }
+
+    fn member(directory: &File, name: &str, flags: OFlags) -> std::io::Result<File> {
+        Ok(openat(
+            directory,
+            name,
+            flags | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?
+        .into())
+    }
+
+    fn populated(directory: &File) -> Option<bool> {
+        let mut events = String::new();
+        member(directory, "cgroup.events", OFlags::RDONLY)
+            .ok()?
+            .take(4096)
+            .read_to_string(&mut events)
+            .ok()?;
+        match events
+            .lines()
+            .find_map(|line| line.strip_prefix("populated "))
+        {
+            Some("0") => Some(false),
+            Some("1") => Some(true),
+            _ => None,
+        }
+    }
+
+    /// Remove the (empty) cgroups beneath `directory`, deepest first.
+    fn remove_children(directory: &File, depth: u32, budget: &mut usize) -> bool {
+        if depth > 16 {
+            return false;
+        }
+        let Ok(entries) = Dir::read_from(directory) else {
+            return false;
+        };
+        for entry in entries {
+            let Ok(entry) = entry else {
+                return false;
+            };
+            let name = entry.file_name();
+            if name.to_bytes() == b"."
+                || name.to_bytes() == b".."
+                || entry.file_type() != FileType::Directory
+            {
+                continue;
+            }
+            if *budget == 0 {
+                return false;
+            }
+            *budget -= 1;
+            let Ok(child) = openat(directory, name, DIRECTORY, Mode::empty()) else {
+                return false;
+            };
+            let child: File = child.into();
+            if !remove_children(&child, depth + 1, budget)
+                || unlinkat(directory, name, AtFlags::REMOVEDIR).is_err()
+            {
+                return false;
+            }
+        }
+        true
     }
 
     #[cfg(test)]
@@ -533,64 +617,81 @@ mod tests {
         assert_eq!(named["argv"][4], "/bin/sh");
         assert!(wrap_start(&json!({"processId": "p", "argv": []}), helper, procs).is_none());
         assert!(wrap_start(&json!({"processId": "p", "argv": [1]}), helper, procs).is_none());
+        assert!(
+            wrap_start(
+                &json!({"processId": "p", "argv": ["x"], "env": {"LD_LIBRARY_PATH": "/l"}}),
+                helper,
+                procs
+            )
+            .is_none(),
+            "loader settings apply only to the requested program"
+        );
         assert_eq!(process_id(&json!({"processId": ""})), None);
     }
 
     /// The incident shape: the started shell is gone, and what it left runs
     /// in another session, reparented away from it. Only its own tree's kill
-    /// ends it, and the emptied tree is removed.
+    /// ends it; the emptied tree is removed and a late launch cannot join.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_tree_kill_ends_detached_descendants_and_spares_other_trees() {
         use std::time::Duration;
         let mut trees = Trees::own();
-        let (Some(left), Some(other)) = (trees.create(), trees.create()) else {
+        let (Some(left), Some(other)) = (trees.admit_start("p", 1), trees.admit_start("q", 2))
+        else {
             eprintln!("no delegated cgroup v2 scope; trees are disabled here");
             return;
         };
-        let mut shell = fixture::run_in(&left.procs(), "setsid sleep 300 </dev/null & exit 0");
-        assert!(shell.wait().unwrap().success());
-        let mut unrelated = fixture::run_in(&other.procs(), "exec sleep 300");
-        assert!(
-            !fixture::members(&left.procs()).is_empty(),
-            "the detached descendant outlives its shell inside the tree"
-        );
-        trees.admitted("p", "start-p", 1, Arc::clone(&left));
-        trees.admitted("q", "start-q", 2, Arc::clone(&other));
         trees.replied(1, true);
         trees.replied(2, true);
+        let mut shell = fixture::run_in(&left, "setsid sleep 300 </dev/null & exit 0");
+        assert!(shell.wait().unwrap().success());
+        let mut unrelated = fixture::run_in(&other, "exec sleep 300");
+        assert!(
+            !fixture::members(&left).is_empty(),
+            "the detached descendant outlives its shell inside the tree"
+        );
         let stop = trees.of("p");
-        trees.stopped(&stop);
-        drop(stop);
-        assert!(fixture::emptied_within(
-            &left.procs(),
-            Duration::from_secs(2)
-        ));
+        assert!(trees.kill(&stop));
+        assert!(fixture::emptied_within(&left, Duration::from_secs(2)));
         assert_eq!(
-            fixture::members(&other.procs()).len(),
+            fixture::members(&other).len(),
             1,
             "another tree is untouched"
         );
-        drop(left);
-        let reap_one = |trees: &mut Trees| {
+        let settle = |trees: &mut Trees, names: Option<&[String]>| {
             for _ in 0..200 {
-                if trees.reap() == 1 {
+                if trees.reap(names) == 0 {
                     return true;
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
             false
         };
-        assert!(reap_one(&mut trees), "the emptied, stopped tree is removed");
+        assert!(
+            settle(&mut trees, Some(&stop)),
+            "the stopped tree is removed"
+        );
         assert_eq!(trees.len(), 1);
+        assert_eq!(
+            linux::join(&left).unwrap_err().kind(),
+            std::io::ErrorKind::NotFound,
+            "a launch that had not joined finds its stopped tree gone"
+        );
 
-        // A closed process whose tree emptied is removed too.
-        other.kill();
+        // A close before the start's reply retires it once accepted.
+        let late = trees.admit_start("r", 3).unwrap();
+        trees.closed("r");
+        trees.replied(3, true);
+        assert!(trees.live("r").is_none());
+        let of_r = trees.of("r");
+        assert!(settle(&mut trees, Some(&of_r)));
+        assert!(!late.exists());
+
+        // Ownership ending kills what remains.
+        trees.kill_all();
         let _ = unrelated.wait();
-        drop(other);
-        assert_eq!(trees.reap(), 0, "a live entry is never removed");
-        trees.closed("q");
-        assert!(reap_one(&mut trees));
+        assert!(settle(&mut trees, None));
         assert_eq!(trees.len(), 0);
     }
 }

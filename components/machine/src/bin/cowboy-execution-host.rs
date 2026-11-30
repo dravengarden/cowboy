@@ -28,13 +28,13 @@ fn main() -> anyhow::Result<()> {
         .get(1)
         .is_some_and(|arg| arg == cowboy_machine::execution_host::process_tree::ENTER_CGROUP)
     {
-        let error = cowboy_machine::execution_host::process_tree::enter_and_exec(&raw[2..]);
-        eprintln!("cowboy-execution-host: cannot run the command: {error}");
-        std::process::exit(if error.kind() == std::io::ErrorKind::NotFound {
-            127
+        let (code, error) = cowboy_machine::execution_host::process_tree::enter_and_exec(&raw[2..]);
+        if code == cowboy_machine::execution_host::process_tree::STOPPED_BEFORE_START {
+            eprintln!("cowboy-execution-host: the command was stopped before it started");
         } else {
-            126
-        });
+            eprintln!("cowboy-execution-host: cannot run the command: {error}");
+        }
+        std::process::exit(code);
     }
     let mut args = Args::parse();
     // File utilities are short synchronous processes, not keeper daemons.
