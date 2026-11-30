@@ -84,19 +84,13 @@ pub(super) type SharedRootIdentities = Arc<parking_lot::Mutex<RootIdentities>>;
 /// whether to retain the handle; both paths must observe through the handle so
 /// the description cannot belong to a different object than the one pinned.
 fn observe(path: &Path) -> Option<(std::fs::File, ObservedObject)> {
-    observe_with(path, 0)
-}
-
-/// [`observe`] with extra open flags: `O_NOFOLLOW` requires the configured
-/// path itself to be the directory, never a symlink to one.
-fn observe_with(path: &Path, flags: libc::c_int) -> Option<(std::fs::File, ObservedObject)> {
     use std::os::unix::fs::MetadataExt as _;
     use std::os::unix::fs::OpenOptionsExt as _;
     // A replaced cwd can be a FIFO. Reject non-directories in the kernel,
     // before opening can block a Machine runtime thread waiting for a writer.
     let handle = std::fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_DIRECTORY | flags)
+        .custom_flags(libc::O_DIRECTORY)
         .open(path)
         .ok()?;
     let metadata = handle.metadata().ok()?;
@@ -126,141 +120,10 @@ fn mint() -> anyhow::Result<String> {
 /// workspace identities or Session ownership grants. FIFO eviction ends an
 /// observation; re-admission always mints a new value. Retaining handles bounds
 /// both inode reuse and descriptor consumption during long-lived Machines.
-///
-/// Separately, `admissions` remembers, per Session, the object its root held
-/// when this Machine prepared that Session's workspace ([`Self::admit_prepared`])
-/// (docs/widget-html.md §12.2). Observation never admits, and a durable record
-/// (the Machine state directory) survives a Machine restart, so a
-/// worktree-only read is bound to the object the preparation saw: a root
-/// replaced afterwards, before or after a restart, is refused.
 #[derive(Debug, Default)]
 pub(super) struct SessionRootIdentities {
     roots: HashMap<PathBuf, TrackedRoot>,
     order: std::collections::VecDeque<PathBuf>,
-    admissions: RootAdmissions,
-}
-
-/// Sessions whose admitted roots one Machine retains. A Session beyond it
-/// loses its record (its worktree-only reads fail closed) until a new
-/// preparation admits it again; nothing re-admits on observation.
-const MAX_ADMISSIONS: usize = 4096;
-
-/// What a preparation that admits a Session's root is: an execution
-/// binding (its id names the workspace generation, so replaying the same
-/// preparation keeps the record) or the workspace adapter (which reports
-/// whether it created the worktree).
-#[derive(Debug, Clone)]
-pub(super) enum Preparation {
-    Binding(String),
-    Workspace { created: bool },
-}
-
-/// The object a Session's root held when its workspace was prepared.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Admission {
-    session_id: String,
-    root: PathBuf,
-    generation: String,
-    device: u64,
-    inode: u64,
-    /// Required: the record outlives any handle, so device and inode alone
-    /// could name a directory recreated on a reused inode.
-    created: std::time::Duration,
-}
-
-#[derive(serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct AdmissionFile {
-    schema: u16,
-    /// Oldest first.
-    admissions: Vec<Admission>,
-}
-
-/// Durable per-Session admissions, persisted atomically on every change.
-#[derive(Debug, Default)]
-struct RootAdmissions {
-    file: Option<PathBuf>,
-    sessions: HashMap<String, Admission>,
-    order: std::collections::VecDeque<String>,
-}
-
-impl RootAdmissions {
-    fn load(file: PathBuf) -> anyhow::Result<Self> {
-        let mut loaded = Self {
-            file: Some(file.clone()),
-            ..Self::default()
-        };
-        let bytes = match std::fs::read(&file) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(loaded),
-            Err(error) => return Err(error).context("reading Session root admissions"),
-        };
-        let parsed: AdmissionFile =
-            serde_json::from_slice(&bytes).context("decoding Session root admissions")?;
-        anyhow::ensure!(parsed.schema == 1, "unknown Session root admission schema");
-        for admission in parsed.admissions {
-            loaded.order.retain(|id| id != &admission.session_id);
-            loaded.order.push_back(admission.session_id.clone());
-            loaded
-                .sessions
-                .insert(admission.session_id.clone(), admission);
-        }
-        Ok(loaded)
-    }
-
-    fn persist(&self) -> anyhow::Result<()> {
-        let Some(file) = &self.file else {
-            return Ok(());
-        };
-        let contents = AdmissionFile {
-            schema: 1,
-            admissions: self
-                .order
-                .iter()
-                .filter_map(|id| self.sessions.get(id).cloned())
-                .collect(),
-        };
-        let bytes = serde_json::to_vec(&contents)?;
-        let directory = file.parent().context("admission file has no directory")?;
-        let temp = file.with_extension("json.tmp");
-        {
-            use std::io::Write as _;
-            let mut staged = std::fs::File::create(&temp).context("staging admissions")?;
-            staged.write_all(&bytes)?;
-            staged.sync_all()?;
-        }
-        std::fs::rename(&temp, file).context("publishing admissions")?;
-        std::fs::File::open(directory)?.sync_all()?;
-        Ok(())
-    }
-
-    /// Insert or replace `admission` and persist it; on a persistence
-    /// failure the record is dropped (reads fail closed) and the error
-    /// returned.
-    fn put(&mut self, admission: Admission) -> anyhow::Result<()> {
-        let id = admission.session_id.clone();
-        self.order.retain(|entry| entry != &id);
-        while self.order.len() >= MAX_ADMISSIONS {
-            if let Some(oldest) = self.order.pop_front() {
-                self.sessions.remove(&oldest);
-            }
-        }
-        self.order.push_back(id.clone());
-        self.sessions.insert(id.clone(), admission);
-        if let Err(error) = self.persist() {
-            self.forget(&id);
-            return Err(error);
-        }
-        Ok(())
-    }
-
-    fn forget(&mut self, session_id: &str) {
-        if self.sessions.remove(session_id).is_some() {
-            self.order.retain(|entry| entry != session_id);
-            let _ = self.persist();
-        }
-    }
 }
 
 pub(super) type SharedSessionRootIdentities = Arc<parking_lot::Mutex<SessionRootIdentities>>;
@@ -280,107 +143,6 @@ impl SessionRootIdentities {
             })
         });
         self.order.retain(|path| self.roots.contains_key(path));
-    }
-
-    /// Load the durable admissions kept in `file` (the Machine state
-    /// directory). An unreadable record starts empty, so a Machine always
-    /// starts: every worktree-only read then fails closed until its Session
-    /// is prepared again.
-    pub(super) fn load_admissions(&mut self, file: PathBuf) {
-        self.admissions = RootAdmissions::load(file.clone()).unwrap_or_else(|error| {
-            tracing::warn!(%error, "Session root admissions unreadable; starting without them");
-            RootAdmissions {
-                file: Some(file),
-                ..RootAdmissions::default()
-            }
-        });
-    }
-
-    /// Admit `session_id`'s root right after this Machine prepared its
-    /// workspace, binding the directory object to the Session and the
-    /// workspace generation. Replaying the same preparation (the same
-    /// execution binding, or the workspace adapter reusing the worktree it
-    /// created) keeps the recorded object; only a new generation or another
-    /// root replaces it, and another Session sharing the path never does. The
-    /// configured path itself must be the directory (never a symlink) and
-    /// must record its creation time.
-    pub(super) fn admit_prepared(
-        &mut self,
-        session_id: &str,
-        root: &str,
-        preparation: Preparation,
-    ) -> anyhow::Result<()> {
-        let path = PathBuf::from(root);
-        anyhow::ensure!(
-            path.is_absolute() && root.len() <= 4096 && !session_id.is_empty(),
-            "invalid Session root"
-        );
-        let existing = self
-            .admissions
-            .sessions
-            .get(session_id)
-            .filter(|admission| admission.root == path);
-        let generation = match (&preparation, existing) {
-            (Preparation::Binding(id), Some(admission))
-                if admission.generation == format!("binding:{id}") =>
-            {
-                return Ok(());
-            }
-            (Preparation::Workspace { created: false }, Some(_)) => return Ok(()),
-            (Preparation::Binding(id), _) => format!("binding:{id}"),
-            (Preparation::Workspace { .. }, _) => format!("workspace:{}", mint()?),
-        };
-        let observed = observe_with(&path, libc::O_NOFOLLOW)
-            .filter(|(_, object)| object.directory)
-            .and_then(|(_, object)| {
-                let created = object.created?.duration_since(std::time::UNIX_EPOCH).ok()?;
-                Some((object, created))
-            });
-        let Some((object, created)) = observed else {
-            // A new generation that cannot be admitted ends the old record.
-            self.admissions.forget(session_id);
-            anyhow::bail!("Session root is unavailable or records no creation time");
-        };
-        self.admissions.put(Admission {
-            session_id: session_id.to_owned(),
-            root: path,
-            generation,
-            device: object.device,
-            inode: object.inode,
-            created,
-        })
-    }
-
-    /// The device, inode and creation time a worktree-only read of `root`
-    /// for `session_id` must find: the object the Session's root was
-    /// admitted with, only while the current observation `incarnation` still
-    /// pins that same object.
-    pub(super) fn admitted_object(
-        &self,
-        session_id: &str,
-        root: &str,
-        incarnation: &str,
-    ) -> Option<(u64, u64, std::time::Duration)> {
-        let path = Path::new(root);
-        let admitted = self
-            .admissions
-            .sessions
-            .get(session_id)
-            .filter(|admission| admission.root == path)?;
-        self.roots
-            .get(path)
-            .filter(|tracked| {
-                tracked.incarnation == incarnation
-                    && tracked.object.directory
-                    && tracked.object.device == admitted.device
-                    && tracked.object.inode == admitted.inode
-                    && tracked
-                        .object
-                        .created
-                        .and_then(|created| created.duration_since(std::time::UNIX_EPOCH).ok())
-                        == Some(admitted.created)
-            })
-            .map(|_| (admitted.device, admitted.inode, admitted.created))
     }
 
     pub(super) fn observe(&mut self, root: &str) -> anyhow::Result<String> {
@@ -697,78 +459,6 @@ mod tests {
                 .observe(parent.path().join("absent").to_str().unwrap())
                 .is_err()
         );
-    }
-
-    /// Admissions are bound to the Session and its workspace generation,
-    /// made only by a preparation, never by an observation, and survive a
-    /// Machine restart and the eviction of observations: a root replaced
-    /// afterwards is refused until an authorized preparation admits again.
-    #[test]
-    fn session_roots_are_admitted_only_by_preparation_and_survive_restarts() {
-        let parent = tempfile::tempdir().unwrap();
-        let state = parent.path().join("state");
-        std::fs::create_dir(&state).unwrap();
-        let file = state.join("session-root-admissions.json");
-        let path = parent.path().join("worktree");
-        std::fs::create_dir(&path).unwrap();
-        let root = path.to_str().unwrap();
-        let fresh = || {
-            let mut identities = SessionRootIdentities::default();
-            identities.load_admissions(file.clone());
-            identities
-        };
-        let mut identities = fresh();
-        // Observation alone admits nothing.
-        let first = identities.observe(root).unwrap();
-        assert_eq!(identities.admitted_object("a", root, &first), None);
-        let binding = |id: &str| Preparation::Binding(id.to_owned());
-        if identities.admit_prepared("a", root, binding("b1")).is_err() {
-            // A filesystem without creation times admits nothing.
-            return;
-        }
-        let admitted = identities.admitted_object("a", root, &first).unwrap();
-        // Another Session sharing the path has no admission of its own, and
-        // its preparation never rebinds this Session's.
-        assert_eq!(identities.admitted_object("b", root, &first), None);
-        // The root is replaced; observations are evicted; the Machine
-        // restarts. Nothing re-admits the replacement.
-        std::fs::rename(&path, parent.path().join("moved")).unwrap();
-        std::fs::create_dir(&path).unwrap();
-        for index in 0..=MAX_TRACKED_ROOTS {
-            let other = parent.path().join(format!("o{index}"));
-            std::fs::create_dir(&other).unwrap();
-            identities.observe(other.to_str().unwrap()).unwrap();
-        }
-        let mut restarted = fresh();
-        let replaced = restarted.observe(root).unwrap();
-        assert_eq!(restarted.admitted_object("a", root, &replaced), None);
-        // Replaying the same preparation keeps the recorded object, so the
-        // replacement is still refused; another Session's preparation of
-        // the same path binds only that Session.
-        restarted.admit_prepared("a", root, binding("b1")).unwrap();
-        assert_eq!(restarted.admitted_object("a", root, &replaced), None);
-        restarted.admit_prepared("b", root, binding("b9")).unwrap();
-        assert!(restarted.admitted_object("b", root, &replaced).is_some());
-        assert_eq!(restarted.admitted_object("a", root, &replaced), None);
-        // The workspace adapter reusing the worktree it created keeps the
-        // record; a new generation (a new binding) admits what is there.
-        restarted
-            .admit_prepared("a", root, Preparation::Workspace { created: false })
-            .unwrap();
-        assert_eq!(restarted.admitted_object("a", root, &replaced), None);
-        restarted.admit_prepared("a", root, binding("b2")).unwrap();
-        let now = restarted.admitted_object("a", root, &replaced).unwrap();
-        assert_ne!((now.0, now.1), (admitted.0, admitted.1));
-        assert_eq!(
-            fresh().admissions.sessions["a"].generation,
-            "binding:b2",
-            "persisted"
-        );
-        // A symlinked root is never admitted, and ends the old record.
-        std::fs::remove_dir(&path).unwrap();
-        std::os::unix::fs::symlink(parent.path().join("moved"), &path).unwrap();
-        assert!(restarted.admit_prepared("a", root, binding("b3")).is_err());
-        assert!(!fresh().admissions.sessions.contains_key("a"));
     }
 
     #[test]

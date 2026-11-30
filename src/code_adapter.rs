@@ -61,21 +61,6 @@ pub enum CodeOperation {
     FileRaw {
         path: String,
     },
-    /// A page of a regular file inside the worktree itself: opened beneath a
-    /// pinned worktree descriptor, no symlinks, no aggregate projection.
-    /// Machines that predate it refuse. `session_id` names the Session
-    /// whose admitted root the read is bound to; the Machine consumes it
-    /// (`session_code`) and inserts `root_identity`, the object that
-    /// Session's root was admitted with and the Machine's own observation
-    /// still pins. The adapter refuses the read without it.
-    WorktreeFile {
-        path: String,
-        cursor: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        session_id: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        root_identity: Option<crate::code_review::WorktreeRootIdentity>,
-    },
     /// Bounded content search; Machines that predate it refuse the request.
     ContentSearch {
         query: crate::code_review::content_search::ContentQuery,
@@ -180,31 +165,6 @@ fn execute(request: CodeAdapterRequest, roots: &[PathBuf]) -> Result<CodeAdapter
     {
         bail!("workspace is outside the trusted Machine roots");
     }
-    // A worktree-only read runs nothing on the root (no provider, so no Git
-    // discovery of an aggregate checkout) before the reader opens it bound
-    // to the admitted directory object.
-    if let CodeOperation::WorktreeFile {
-        path,
-        cursor,
-        root_identity,
-        ..
-    } = request.operation
-    {
-        let identity = root_identity.context("worktree reads need the observed session root")?;
-        // Open the root by the path the session was admitted with, never
-        // its canonical form: a root replaced by a symlink is refused by the
-        // `O_NOFOLLOW` open instead of being followed to whatever it names,
-        // and the opened object must be the pinned one.
-        return Ok(CodeAdapterResponse::File(
-            LocalCodeProvider::worktree_file_page(
-                Path::new(&request.root),
-                &path,
-                cursor.as_deref(),
-                &identity,
-            )
-            .map_err(anyhow::Error::msg)?,
-        ));
-    }
     let provider = LocalCodeProvider::new(&root);
     Ok(match request.operation {
         CodeOperation::Manifest => {
@@ -258,7 +218,6 @@ fn execute(request: CodeAdapterRequest, roots: &[PathBuf]) -> Result<CodeAdapter
                 .file_page(&path, cursor.as_deref())
                 .map_err(anyhow::Error::msg)?,
         ),
-        CodeOperation::WorktreeFile { .. } => bail!("worktree reads never use the provider"),
         CodeOperation::FileRaw { path } => {
             CodeAdapterResponse::FileRaw(provider.file_raw(&path).map_err(anyhow::Error::msg)?)
         }
@@ -341,64 +300,6 @@ mod tests {
         };
         assert_eq!(file.media_type, "image/png");
         assert_eq!(file.bytes[1], b'P');
-        // The worktree-only operation reads the same file but refuses a
-        // symlink to it, on the Machine side as well.
-        let _ = std::fs::remove_file(root.join("alias.rs"));
-        std::os::unix::fs::symlink(root.join("hello.rs"), root.join("alias.rs")).unwrap();
-        let observed = crate::code_review::WorktreeRootIdentity::observe(&root);
-        let worktree_file_as = |path: &str, root_identity| {
-            execute(
-                CodeAdapterRequest {
-                    root: root.display().to_string(),
-                    operation: CodeOperation::WorktreeFile {
-                        path: path.to_owned(),
-                        cursor: None,
-                        session_id: None,
-                        root_identity,
-                    },
-                },
-                std::slice::from_ref(&root),
-            )
-        };
-        let worktree_file = |path: &str| worktree_file_as(path, observed);
-        // Without the Machine's observed root the read is refused.
-        assert!(worktree_file_as("hello.rs", None).is_err());
-        // Nothing runs on the root before the bound open: no Git discovery.
-        let discoveries =
-            || crate::code_review::AGGREGATE_DISCOVERIES.load(std::sync::atomic::Ordering::Relaxed);
-        let before = discoveries();
-        assert!(worktree_file("hello.rs").is_ok());
-        assert_eq!(discoveries(), before, "a worktree-only read ran Git");
-        let Ok(CodeAdapterResponse::File(file)) = worktree_file("hello.rs") else {
-            panic!("wrong response")
-        };
-        assert_eq!(file.text, "fn hello() {}\n");
-        assert!(worktree_file("alias.rs").is_err());
-        // The root is opened by the configured path, never canonicalized: a
-        // session root that is now a symlink to the very same object is
-        // refused rather than followed.
-        let linked_root = root.parent().unwrap().join(format!(
-            "{}-linked",
-            root.file_name().unwrap().to_string_lossy()
-        ));
-        let _ = std::fs::remove_file(&linked_root);
-        std::os::unix::fs::symlink(&root, &linked_root).unwrap();
-        assert!(
-            execute(
-                CodeAdapterRequest {
-                    root: linked_root.display().to_string(),
-                    operation: CodeOperation::WorktreeFile {
-                        path: "hello.rs".to_owned(),
-                        cursor: None,
-                        session_id: None,
-                        root_identity: observed,
-                    },
-                },
-                std::slice::from_ref(&root),
-            )
-            .is_err()
-        );
-        std::fs::remove_file(&linked_root).unwrap();
         let outside = execute(
             CodeAdapterRequest {
                 root: root.parent().unwrap().display().to_string(),

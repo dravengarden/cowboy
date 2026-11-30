@@ -189,20 +189,12 @@ impl WorkspaceConfig {
             revision: None,
             workspaces: vec![],
         });
-        // Session root admissions live beside the managed projects file in
-        // the Machine state directory, so they survive a restart.
-        let session_identities = workspace_identity::SharedSessionRootIdentities::default();
-        if let Some(state_dir) = managed_path.as_deref().and_then(Path::parent) {
-            session_identities
-                .lock()
-                .load_admissions(state_dir.join("session-root-admissions.json"));
-        }
         let config = Self {
             path,
             managed_path,
             fallback,
             identities: workspace_identity::SharedRootIdentities::default(),
-            session_identities,
+            session_identities: workspace_identity::SharedSessionRootIdentities::default(),
             updates,
             #[cfg(target_os = "linux")]
             observers: observation::Registry::default(),
@@ -2845,21 +2837,8 @@ async fn run_adapter_request(
                         .join(base),
                 );
             }
-            let session_id = request.session_id.clone();
-            let prepared = crate::session_workspace::prepare(request, &root).await?;
-            // The Session's root is admitted where this Machine prepared it,
-            // bound to the Session; reusing the worktree it created keeps the
-            // recorded object (docs/widget-html.md §12.2).
-            if let Err(error) = session_identities.lock().admit_prepared(
-                &session_id,
-                &prepared.path,
-                workspace_identity::Preparation::Workspace {
-                    created: prepared.created,
-                },
-            ) {
-                tracing::warn!(%error, "Session root not admitted");
-            }
-            return serde_json::to_value(prepared).context("encoding prepared workspace");
+            return serde_json::to_value(crate::session_workspace::prepare(request, &root).await?)
+                .context("encoding prepared workspace");
         }
         validate_adapter_workspace(&payload, &workspaces, &worktree_roots)?;
         if adapter == "workspace-extension" {

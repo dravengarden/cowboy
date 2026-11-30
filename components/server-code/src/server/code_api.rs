@@ -10,10 +10,8 @@ pub use checks::{
     runs as check_runs, start as start_check,
 };
 mod structure;
-mod worktree_text;
 pub use search::{ContentSearchParams, content_search, routes as search_routes};
 pub use structure::{outline as structure_outline, workspace_symbols};
-pub use worktree_text::{WorktreeTextError, read_worktree_text};
 
 /// Return one filesystem directory page for the mobile review tree.
 ///

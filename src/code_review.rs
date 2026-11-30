@@ -5,7 +5,8 @@
 //! version-pinned Zed adapter without changing the browser contract.
 
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -21,11 +22,6 @@ const LOCAL_PROVIDER_REVISION: &[u8] = b"local-v2-project-projection";
 
 pub mod checks;
 pub mod content_search;
-mod file_pages;
-#[cfg(any(test, feature = "full"))]
-use file_pages::file_page_text;
-use file_pages::file_revision;
-pub use file_pages::{WorktreeRootIdentity, parse_file_cursor};
 pub(crate) mod git;
 pub mod structure;
 use git::{contains, git_fetch, git_output, git_path_is_tracked};
@@ -1245,8 +1241,49 @@ impl CodeProvider for LocalCodeProvider {
     fn file_page(&self, relative: &str, cursor: Option<&str>) -> Result<FileDocument, String> {
         let relative = safe_relative(relative)?;
         let canonical_file = self.resolved_file(&relative)?;
-        let file = File::open(&canonical_file).map_err(|error| error.to_string())?;
-        file_pages::page_from_file(&relative, file, cursor)
+        let mut file = File::open(&canonical_file).map_err(|error| error.to_string())?;
+        let size = file.metadata().map_err(|error| error.to_string())?.len();
+        let metadata = file.metadata().map_err(|error| error.to_string())?;
+        let revision = file_revision(&relative, &metadata);
+        let offset = match cursor {
+            Some(cursor) => {
+                let (cursor_revision, offset) = parse_file_cursor(cursor)?;
+                if cursor_revision != revision {
+                    return Err("file snapshot changed".to_owned());
+                }
+                offset
+            }
+            None => 0,
+        };
+        let available = size.min(MAX_FILE_BYTES as u64) as usize;
+        if offset >= available && !(offset == 0 && available == 0) {
+            return Err("invalid file cursor".to_owned());
+        }
+        file.seek(SeekFrom::Start(offset as u64))
+            .map_err(|error| error.to_string())?;
+        let read_limit = available.saturating_sub(offset).min(FILE_PAGE_BYTES + 4);
+        let mut bytes = Vec::with_capacity(read_limit);
+        file.take(read_limit as u64)
+            .read_to_end(&mut bytes)
+            .map_err(|error| error.to_string())?;
+        let (text, unread_valid_text) =
+            file_page_text(&bytes, offset as u64 + (bytes.len() as u64) < size)?;
+        let has_next = offset + bytes.len() < available || unread_valid_text;
+        if text.is_empty() && has_next {
+            return Err("file snapshot changed".to_owned());
+        }
+        let next_offset = offset + text.len();
+        let next_cursor = has_next.then(|| format!("{revision}:{next_offset}"));
+        let limited = size > MAX_FILE_BYTES as u64;
+        Ok(FileDocument {
+            path: relative.to_string_lossy().replace('\\', "/"),
+            revision,
+            text,
+            size,
+            truncated: next_cursor.is_some() || limited,
+            next_cursor,
+            limited,
+        })
     }
 }
 
@@ -1272,6 +1309,23 @@ impl LocalCodeProvider {
             size,
         })
     }
+}
+
+fn file_revision(relative: &Path, metadata: &std::fs::Metadata) -> String {
+    let mut digest = sha2::Sha256::new();
+    digest.update(relative.to_string_lossy().as_bytes());
+    for value in [
+        metadata.dev(),
+        metadata.ino(),
+        metadata.size(),
+        metadata.mtime() as u64,
+        metadata.mtime_nsec() as u64,
+        metadata.ctime() as u64,
+        metadata.ctime_nsec() as u64,
+    ] {
+        digest.update(value.to_le_bytes());
+    }
+    format!("{:x}", digest.finalize())
 }
 
 #[cfg(feature = "full")]
@@ -1313,6 +1367,45 @@ pub fn cached_file_page(
         next_cursor: has_next.then(|| format!("{revision}:{next_offset}")),
         limited,
     })
+}
+
+/// Return one complete UTF-8 page and whether this read contains more valid text.
+/// A partial code point is allowed only at a read/view boundary, never actual EOF.
+fn file_page_text(bytes: &[u8], more_in_file: bool) -> Result<(String, bool), String> {
+    if bytes.contains(&0) {
+        return Err("binary file".to_owned());
+    }
+    let valid = match std::str::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(error) if error.error_len().is_none() && more_in_file => {
+            std::str::from_utf8(&bytes[..error.valid_up_to()])
+                .expect("UTF-8 decoder identified a valid prefix")
+        }
+        Err(_) => return Err("file is not UTF-8".to_owned()),
+    };
+    let mut end = valid.len().min(FILE_PAGE_BYTES);
+    while !valid.is_char_boundary(end) {
+        end -= 1;
+    }
+    if (end < valid.len() || more_in_file)
+        && let Some(newline) = valid[..end].rfind('\n')
+    {
+        end = newline + 1;
+    }
+    Ok((valid[..end].to_owned(), end < valid.len()))
+}
+
+pub fn parse_file_cursor(cursor: &str) -> Result<(&str, usize), String> {
+    let (revision, offset) = cursor
+        .rsplit_once(':')
+        .ok_or_else(|| "invalid file cursor".to_owned())?;
+    if revision.len() != 64 || !revision.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("invalid file cursor".to_owned());
+    }
+    let offset = offset
+        .parse::<usize>()
+        .map_err(|_| "invalid file cursor".to_owned())?;
+    Ok((revision, offset))
 }
 
 fn utf8_field(field: Option<&[u8]>, name: &str) -> Result<String, String> {
@@ -1395,15 +1488,7 @@ fn safe_relative(relative: &str) -> Result<PathBuf, String> {
     Ok(path.to_path_buf())
 }
 
-/// Aggregate-checkout discoveries (Git runs on a root), for tests that
-/// prove a reader never starts one.
-#[cfg(test)]
-pub(crate) static AGGREGATE_DISCOVERIES: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
-
 fn aggregate_checkout_root(root: &Path) -> Option<PathBuf> {
-    #[cfg(test)]
-    AGGREGATE_DISCOVERIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let common_dir = git_output(
         root,
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
@@ -2277,28 +2362,6 @@ mod tests {
             "pub fn projected() {}\n"
         );
         assert!(provider.file("projects/unregistered/secret").is_err());
-        // The worktree-only reader (HTML widget sources) never projects.
-        let observed = super::WorktreeRootIdentity::observe(&linked).unwrap();
-        assert!(
-            LocalCodeProvider::worktree_file_page(
-                &linked,
-                "projects/external/src/lib.rs",
-                None,
-                &observed
-            )
-            .is_err()
-        );
-        assert_eq!(
-            LocalCodeProvider::worktree_file_page(
-                &linked,
-                "projects/tracked/README.md",
-                None,
-                &observed
-            )
-            .unwrap()
-            .text,
-            "tracked\n"
-        );
         let (worktree, inner) = provider
             .language_buffer_key("projects/external/src/lib.rs")
             .expect("projected files should lease against the registered checkout");

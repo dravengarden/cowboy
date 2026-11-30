@@ -68,26 +68,6 @@ impl SessionReadScope {
             .map_or(0, ConnectionToken::conn_epoch)
     }
 
-    /// The root directory object a Controller-local worktree-only read must
-    /// start from: the one recorded when the session's workspace was
-    /// admitted ([`crate::core::SessionCodeScope::admitted_root`]), never
-    /// this route's own observation, so a root replaced after admission is
-    /// refused even when the replacement was in place before this read
-    /// began. `None` for a remote route or a root not observable at
-    /// admission.
-    pub fn local_root_identity(&self) -> Option<crate::code_review::WorktreeRootIdentity> {
-        match self.local {
-            LocalRoot::Remote => None,
-            LocalRoot::Observed(_) | LocalRoot::Unobservable => self.session.admitted_root(),
-        }
-    }
-
-    /// Whether the owning Machine observed this route's root, so its reads
-    /// go through the Machine's session-root fence.
-    pub fn has_remote_root_observation(&self) -> bool {
-        self.remote_root.is_some()
-    }
-
     pub fn string_bytes(&self) -> usize {
         self.session.string_bytes()
             + self.remote_root.as_ref().map_or(0, String::len)

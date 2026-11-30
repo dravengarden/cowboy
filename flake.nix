@@ -344,7 +344,6 @@
           ./src/code_review/content_search.rs
           ./src/code_review/structure.rs
           ./src/code_review/git_parse.rs
-          ./src/code_review/file_pages.rs
           ./src/files.rs
           ./src/workspace_roots.rs
           ./src/bin/cowboy-code-adapter.rs
