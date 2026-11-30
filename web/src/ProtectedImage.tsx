@@ -1,7 +1,7 @@
 import { Box } from "@mui/material";
 import { forwardRef, useEffect, useImperativeHandle, useRef, type ImgHTMLAttributes } from "react";
 import { openExternalUrl, safeAuthenticationUrl } from "./openExternal";
-import { isProtectedImageSource, remoteImageHost, setProtectedImageSource } from "./protectedImage";
+import { isProtectedImageSource, remoteImageHost, setProtectedImageSource } from "./imageSources";
 
 /** The document CSP refuses remote images, so this names the host a click would
  * contact and opens the image outside the app. */

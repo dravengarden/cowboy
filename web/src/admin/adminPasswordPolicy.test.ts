@@ -4,7 +4,7 @@ import {
   adminPasswordAcceptable,
   assessAdminPassword,
   looksLikePasswordManagerSecret,
-} from "./passwordStrength.ts";
+} from "./adminPasswordPolicy.ts";
 
 test("123123 is immediately too weak", () => {
   const assessed = assessAdminPassword("123123", "draven");

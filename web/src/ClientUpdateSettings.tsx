@@ -1,6 +1,6 @@
 import { MenuItem, Stack, TextField, Typography } from "@mui/material";
 import { useEffect, useState } from "react";
-import { setClientUpdateDelay, setClientUpdateMode, useClientUpdateSettings } from "./clientUpdateSettings";
+import { setClientUpdateDelay, setClientUpdateMode, useClientUpdateSettings } from "./clientUpdatePreferences";
 
 export function ClientUpdateSettings() {
   const settings = useClientUpdateSettings();

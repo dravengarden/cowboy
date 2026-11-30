@@ -4,7 +4,7 @@ import {
   assessAdminPassword,
   type AdminPasswordAssessment,
   type AdminPasswordLevel,
-} from "./passwordStrength.ts";
+} from "./adminPasswordPolicy.ts";
 
 const LEVEL_COLOR: Record<AdminPasswordLevel, "inherit" | "error" | "success"> = {
   empty: "inherit",

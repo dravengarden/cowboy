@@ -5,7 +5,7 @@ import {
   isProtectedImageSource,
   remoteImageHost,
   setProtectedImageSource,
-} from "./protectedImage.ts";
+} from "./imageSources.ts";
 
 const previousLocation = globalThis.location;
 beforeAll(() => {

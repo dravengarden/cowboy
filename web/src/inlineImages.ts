@@ -29,7 +29,7 @@ import {
 } from "./inlineImageSourceReveal";
 import { type Attachment, isLoadablePreviewUrl } from "./attachments";
 import { openLightbox } from "./ResourceLightbox";
-import { setProtectedImageSource } from "./protectedImage";
+import { setProtectedImageSource } from "./imageSources";
 import {
   imageDeletionRange,
   inlineImagePasteInsertion,

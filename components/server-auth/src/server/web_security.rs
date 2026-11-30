@@ -13,7 +13,7 @@ pub const UNTRUSTED_BYTES_CSP: &str = "default-src 'none'; sandbox";
 /// - `'wasm-unsafe-eval'`: the lazy shell formatter and syntax grammars.
 /// - `style-src 'unsafe-inline'`: Emotion, CodeMirror and Mermaid inject styles.
 /// - `img-src` has no remote source: untrusted content chooses image URLs, and
-///   loading one is a zero-click exfiltration channel (`protectedImage.ts`).
+///   loading one is a zero-click exfiltration channel (`imageSources.ts`).
 /// - `wss://`: older WebKit does not let `'self'` cover the socket.
 /// - `ipc:`: the Tauri IPC transport on the native shells.
 pub fn app_document_csp(html: &[u8], host: Option<&str>) -> String {

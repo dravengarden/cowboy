@@ -39,7 +39,7 @@ import {
     type SettingsProductFocus,
 } from "./appSettings";
 
-import { useClientUpdateSettings } from "./clientUpdateSettings";
+import { useClientUpdateSettings } from "./clientUpdatePreferences";
 
 import { claimKeyboard } from "./keyboardClaim";
 

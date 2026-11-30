@@ -11,7 +11,7 @@ import {
 } from "@cowboy/app-shell";
 import { confirmationHaptic } from "../haptic";
 import { canApplyUpdateNow } from "../store";
-import { useClientUpdateSettings } from "../clientUpdateSettings";
+import { useClientUpdateSettings } from "../clientUpdatePreferences";
 import { markUpdateSwapping } from "../updateAttempt";
 import {
   fetchReadyCowboyVersion,

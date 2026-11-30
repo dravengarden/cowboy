@@ -5,7 +5,7 @@ import {
   type ImageDisplayUrl,
   isProtectedImageSource,
   remoteImageHost,
-} from "./protectedImage";
+} from "./imageSources";
 import { SurfaceContext } from "./surface/SurfaceProfile";
 
 const EMPTY = "data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=";

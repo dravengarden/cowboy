@@ -623,7 +623,7 @@ The Web draws a `data` image in an `<img>` box of at most 128 px and never
 draws one the Controller did not verify; SVG is deferred until a bounded
 policy exists. The Web CSP is `img-src 'self' data: blob:` and treats an
 agent-chosen remote address as a zero-click exfiltration channel
-(`protectedImage.ts`), so a remote image is not a widget feature; it is a
+(`imageSources.ts`), so a remote image is not a widget feature; it is a
 `link`.
 
 ## 6. Transport
