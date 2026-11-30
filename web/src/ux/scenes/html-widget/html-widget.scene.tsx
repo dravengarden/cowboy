@@ -1,5 +1,3 @@
-// First: in-memory storage for sandboxed review frames (see the module).
-import "../../mocks/storage";
 import type { Scene, SceneContext, SceneMeta } from "@ux-pack/scene-kit";
 import { Alert, Box, Stack } from "@mui/material";
 import WidgetsOutlined from "@mui/icons-material/WidgetsOutlined";
@@ -44,12 +42,6 @@ const meta = {
     (Story, { review }) => {
       const services = useMemo(() => fakeServices({ now: NOW }), []);
       const mobile = review.viewport === "mobile";
-      // Markdown renders through a lazy chunk; mark the scene ready once it
-      // has replaced its source fallback (ready: "manual").
-      useEffect(() => {
-        const t = setTimeout(() => window.uxScene?.ready(), 800);
-        return () => clearTimeout(t);
-      }, []);
       return (
         <CowboyThemeProvider
           mode={review.theme === "dark" ? "dark" : "light"}
@@ -71,7 +63,6 @@ const meta = {
         "Review agent-published HTML prototypes from the transcript: an inline poster, a keyboard-first Desktop stage, the iOS native surface and the static Safari/PWA page, with one live frame at a time.",
       status: "exploring",
       plan: "docs/widget-html.md",
-      ready: "manual",
       pack: "cowboy.app@0.3.0",
       new: [
         "HtmlPoster",
@@ -82,6 +73,9 @@ const meta = {
         "StageSplit",
       ],
       decisions: ["0001", "0002", "0003", "0004", "0005"],
+      // The transcript shows no math and no fenced code: drop the KaTeX and
+      // Prism grammars (with KaTeX's fonts) from the build.
+      stubModules: ["katex", "refractor"],
       viewports: ["desktop", "mobile"],
       themes: ["light", "dark"],
       states: {
