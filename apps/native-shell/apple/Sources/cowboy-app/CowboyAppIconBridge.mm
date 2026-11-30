@@ -3,6 +3,12 @@
 #import <WebKit/WebKit.h>
 #import <objc/runtime.h>
 
+#import "CowboyHtmlSurface.h"
+
+#if !COWBOY_HTML_SURFACE_EXCLUSION
+#error "the app icon bridge must exclude HTML surface web views"
+#endif
+
 static NSString *const CowboyDefaultIcon = @"curlseal-026";
 
 static BOOL cowboyIconTrustedMessage(WKScriptMessage *message) {
@@ -90,6 +96,10 @@ __attribute__((constructor)) static void cowboyInstallAppIconBridge(void) {
         IMP predecessor = method_getImplementation(method);
         CowboyAppIconHandler *handler = [[CowboyAppIconHandler alloc] init];
         IMP replacement = imp_implementationWithBlock(^WKWebView *(id receiver, CGRect frame, WKWebViewConfiguration *configuration) {
+            // Agent HTML gets neither the icon handler nor __cowboyNativeApp.
+            if (CowboyIsHtmlSurfaceWebView(receiver)) {
+                return ((WKWebView *(*)(id, SEL, CGRect, WKWebViewConfiguration *))predecessor)(receiver, @selector(initWithFrame:configuration:), frame, configuration);
+            }
             @try {
                 WKUserContentController *controller = configuration.userContentController;
                 [controller addScriptMessageHandlerWithReply:handler contentWorld:WKContentWorld.pageWorld name:@"cowboyAppIcon"];

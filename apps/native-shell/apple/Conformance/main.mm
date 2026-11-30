@@ -1,6 +1,27 @@
 #import <UIKit/UIKit.h>
 #import <WebKit/WebKit.h>
 
+#import "CowboyHtmlSurface.h"
+
+// Every name the shell's WKWebView init swizzles register on the main view. An
+// HTML surface view (docs/widget-html.md §3.2.1) must hold none of them.
+static NSString *const CowboyShellHandlerNames =
+    @"['cowboyHaptic','cowboyClipboard','cowboyAuthenticationBrowser',"
+    @"'cowboyAppIcon','cowboyPasskey','cowboyPasskeyBrowser']";
+
+// Reports which shell handlers and document-start globals reached a document.
+static NSString *cowboyBridgeInventoryScript(void) {
+    return [NSString stringWithFormat:
+        @"JSON.stringify((()=>{const h=window.webkit&&window.webkit.messageHandlers;"
+         @"const handlers=%@.filter(n=>h&&h[n]!==undefined);"
+         @"const globals=['__cowboyNativeShell','__cowboyAppsSandbox','__cowboyNativeApp',"
+         @"'__cowboyAppIcon','__COWBOY_NATIVE_PLUGIN_HOST','__cowboyHaptic','__cowboyReadClipboard',"
+         @"'__cowboyOpenAuthenticationBrowser','__cowboyAuthenticationBrowserBridgeVersion',"
+         @"'__cowboyNativePasskey','__cowboyOpenPasskeyBrowser'].filter(n=>n in window);"
+         @"return {own:!!(h&&h.cowboyHtml),handlers,globals}})())",
+        CowboyShellHandlerNames];
+}
+
 // Exercise the production bridge in a real WKWebView. This app has no network
 // inputs, credentials, relying-party allowlist, or Associated Domains entitlement.
 @interface CowboyPluginConformance : UIResponder
@@ -13,6 +34,9 @@
 @property(nonatomic, strong) NSDictionary *rootChecks;
 @property(nonatomic, strong) NSMutableArray<NSString *> *ipcFrames;
 @property(nonatomic, strong) NSMutableArray<NSString *> *probeFrames;
+@property(nonatomic, strong) WKWebView *htmlWebView;
+@property(nonatomic, strong) NSDictionary *htmlChecks;
+@property(nonatomic, strong) NSArray<NSString *> *htmlTests;
 @end
 
 @implementation CowboyPluginConformance
@@ -54,10 +78,106 @@
 }
 
 - (void)webView:(WKWebView *)webView didFinishNavigation:(__unused WKNavigation *)navigation {
+    if (webView == self.htmlWebView) {
+        [self probeHtmlSurface];
+        return;
+    }
+    if (self.htmlWebView != nil) return;
+    // Create the HTML surface view after the main one, as the shell will, and
+    // run every main-view check below only once it exists: the root pin and the
+    // keyboard avoider then prove that gCowboyWebView still names the main view.
+    WKWebViewConfiguration *configuration = [[WKWebViewConfiguration alloc] init];
+    [configuration.userContentController addScriptMessageHandler:self name:@"cowboyHtml"];
+    self.htmlWebView = [[CowboyHtmlWebView alloc] initWithFrame:CGRectMake(0, 0, 200, 200)
+                                                  configuration:configuration];
+    self.htmlWebView.navigationDelegate = self;
+    // Behind the full-screen main view: attached to the window, never on top.
+    [webView.superview insertSubview:self.htmlWebView atIndex:0];
+    [self.htmlWebView loadHTMLString:@"<!doctype html><title>Cowboy HTML Surface Probe</title><body style='height:2000px'>"
+                             baseURL:[NSURL URLWithString:@"https://cowboy-conformance.invalid/"]];
+}
+
+- (NSDictionary *)inventoryFrom:(id)result {
+    NSData *data = [result isKindOfClass:NSString.class]
+        ? [(NSString *)result dataUsingEncoding:NSUTF8StringEncoding] : nil;
+    id inventory = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    return [inventory isKindOfClass:NSDictionary.class] ? inventory : @{};
+}
+
+- (BOOL)inventoryIsIsolated:(NSDictionary *)inventory {
+    return [inventory[@"own"] boolValue] && [inventory[@"handlers"] isEqual:@[]] &&
+        [inventory[@"globals"] isEqual:@[]];
+}
+
+// The HTML surface view must hold only its own handler, before and after the
+// foreground repair, and lifecycle events must keep reaching the main view.
+- (void)probeHtmlSurface {
+    WKWebView *html = self.htmlWebView;
+    NSUInteger htmlScripts = html.configuration.userContentController.userScripts.count;
+    [html evaluateJavaScript:cowboyBridgeInventoryScript()
+           completionHandler:^(id before, __unused NSError *beforeError) {
+        // The shell pins only the main document's root offset. The probe
+        // document is taller than its view, so an unpinned root keeps 100.
+        UIScrollView *htmlRoot = html.scrollView;
+        CGPoint htmlRest = htmlRoot.contentOffset;
+        htmlRoot.contentOffset = CGPointMake(htmlRest.x, 100);
+        BOOL htmlRootFree = htmlRoot.contentOffset.y == 100;
+        htmlRoot.contentOffset = htmlRest;
+        [self.webView evaluateJavaScript:
+                @"window.__cowboyResumes=0;"
+                 @"addEventListener('cowboy:native-resume',()=>window.__cowboyResumes++);0"
+                       completionHandler:^(__unused id armed, __unused NSError *armError) {
+            [NSNotificationCenter.defaultCenter
+                postNotificationName:UIApplicationDidBecomeActiveNotification
+                              object:UIApplication.sharedApplication];
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 800 * NSEC_PER_MSEC),
+                           dispatch_get_main_queue(), ^{
+                [html evaluateJavaScript:cowboyBridgeInventoryScript()
+                       completionHandler:^(id after, __unused NSError *afterError) {
+                    [self.webView evaluateJavaScript:@"window.__cowboyResumes"
+                                   completionHandler:^(id resumes, __unused NSError *resumeError) {
+                        [self finishHtmlProbeBefore:[self inventoryFrom:before]
+                                              after:[self inventoryFrom:after]
+                                            scripts:htmlScripts
+                                           rootFree:htmlRootFree
+                                            resumes:resumes];
+                    }];
+                }];
+            });
+        }];
+    }];
+}
+
+- (void)finishHtmlProbeBefore:(NSDictionary *)before
+                        after:(NSDictionary *)after
+                      scripts:(NSUInteger)scripts
+                     rootFree:(BOOL)rootFree
+                      resumes:(id)resumes {
+    BOOL isolated = [self inventoryIsIsolated:before] && scripts == 0;
+    BOOL repaired = [self inventoryIsIsolated:after] &&
+        self.htmlWebView.configuration.userContentController.userScripts.count == 0;
+    BOOL resumed = [resumes isKindOfClass:NSNumber.class] && [resumes integerValue] >= 1;
+    NSMutableArray<NSString *> *tests = [NSMutableArray array];
+    if (isolated) [tests addObject:@"HTML surface view receives no shell handler or script"];
+    if (rootFree) [tests addObject:@"HTML surface root is not pinned as the main document"];
+    if (repaired && resumed) {
+        [tests addObject:@"foreground repair and resume events stay on the main view"];
+    }
+    self.htmlTests = tests;
+    self.htmlChecks = @{
+        @"class": NSStringFromClass(self.htmlWebView.class),
+        @"marker": @(CowboyIsHtmlSurfaceWebView(self.htmlWebView)),
+        @"main_marker": @(CowboyIsHtmlSurfaceWebView(self.webView)),
+        @"before": before, @"after": after, @"user_scripts": @(scripts),
+        @"root_free": @(rootFree), @"main_resumes": resumes ?: [NSNull null],
+        @"ok": @(isolated && rootFree && repaired && resumed &&
+                 CowboyIsHtmlSurfaceWebView(self.htmlWebView) &&
+                 !CowboyIsHtmlSurfaceWebView(self.webView))
+    };
     // Let the keyboard layout guide and initial safe-area adjustment settle
     // before measuring the scroll view's normalized resting position.
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 600 * NSEC_PER_MSEC),
-                   dispatch_get_main_queue(), ^{ [self verifyWebView:webView]; });
+                   dispatch_get_main_queue(), ^{ [self verifyWebView:self.webView]; });
 }
 
 - (void)verifyWebView:(WKWebView *)webView {
@@ -82,6 +202,8 @@
          @"try{const host=window.__COWBOY_NATIVE_PLUGIN_HOST;"
          @"check('versioned immutable native ABI',host?.version==='1.0.0'&&Object.isFrozen(host));"
          @"check('native root rejects focus reveal while child scrollers retain offsets',window.__nativeRootScrollChecks===true);"
+         @"check('main view keeps every native bridge after an HTML surface view exists',"
+         @"['cowboyHaptic','cowboyClipboard','cowboyAuthenticationBrowser','cowboyAppIcon','cowboyPasskey','cowboyPasskeyBrowser'].every(n=>window.webkit.messageHandlers[n]!==undefined));"
          @"check('native tweaks coexist with Passkey swizzle',window.__cowboyNativeShell===true&&typeof window.__cowboySelectionHaptic==='function'&&window.__cowboyAuthenticationBrowserBridgeVersion===2);"
          @"let clipboardDenied=false;try{await window.__cowboyReadClipboard()}catch{clipboardDenied=true}"
          @"check('foreign origin cannot read clipboard',clipboardDenied);"
@@ -192,6 +314,13 @@
     BOOL gated = [self.ipcFrames isEqualToArray:@[ @"main" ]];
     report[@"native_ipc_frames"] = self.ipcFrames;
     report[@"native_probe_frames"] = self.probeFrames;
+    report[@"native_html_surface"] = self.htmlChecks ?: @{};
+    if ([self.htmlChecks[@"ok"] boolValue]) {
+        report[@"tests"] = [report[@"tests"] arrayByAddingObjectsFromArray:self.htmlTests];
+    } else if ([report[@"ok"] boolValue]) {
+        report[@"ok"] = @NO;
+        report[@"error"] = @"an HTML surface view received a shell bridge or the main view lost one";
+    }
     if (reached && gated) {
         report[@"tests"] = [report[@"tests"] arrayByAddingObject:
             @"Wry ipc handler hears only the main frame"];

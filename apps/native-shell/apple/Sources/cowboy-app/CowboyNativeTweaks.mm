@@ -16,7 +16,12 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <WebKit/WebKit.h>
 
+#include "CowboyHtmlSurface.h"
 #include "CowboyKeyboardGeometry.h"
+
+#if !COWBOY_HTML_SURFACE_EXCLUSION
+#error "the native tweaks must exclude HTML surface web views"
+#endif
 
 // Script handlers survive navigation. Treat a subframe or a foreign document
 // as untrusted even if it directly calls a message handler without our shim.
@@ -457,8 +462,23 @@ static void cowboyLoadProviderImages(
 
 // The shell's main WKWebView, captured at creation (below) for the keyboard
 // avoider and Provider authentication presenter. Weak: both just no-op if it is
-// gone.
+// gone. Read and written only through the two functions below, so an HTML
+// surface view (CowboyHtmlSurface.h) can never become the main view and no
+// consumer can address one; tools/check-native-shell.ts enforces this.
 static __weak WKWebView *gCowboyWebView = nil;
+
+static WKWebView *cowboyMainWebView(void) {
+    WKWebView *current = gCowboyWebView;
+    return CowboyIsHtmlSurfaceWebView(current) ? nil : current;
+}
+
+static void cowboySetMainWebView(WKWebView *webView) {
+    if (CowboyIsHtmlSurfaceWebView(webView)) {
+        NSCAssert(NO, @"an HTML surface web view cannot become the main web view");
+        return;
+    }
+    gCowboyWebView = webView;
+}
 
 // The document is a locked application canvas. Only its nested WebKit child
 // scrollers may reveal a caret. UIKit can otherwise move this root by an entire
@@ -466,7 +486,7 @@ static __weak WKWebView *gCowboyWebView = nil;
 // Clamp at the native setter, before a shifted frame reaches the compositor;
 // a JavaScript scroll handler runs after the unwanted offset is already applied.
 static CGPoint cowboyDocumentContentOffset(UIScrollView *view, CGPoint offset) {
-    if (view != gCowboyWebView.scrollView || fabs(view.zoomScale - 1) > 0.001) {
+    if (view != cowboyMainWebView().scrollView || fabs(view.zoomScale - 1) > 0.001) {
         return offset;
     }
     UIEdgeInsets inset = view.adjustedContentInset;
@@ -520,7 +540,7 @@ static void cowboyInstallKeyboardLayoutGuide(void);
 // Wry 0.55.1 writes scrollView.bounces after init returns, so apply this on
 // the next main-queue turn and again on foreground in case WebKit resets it.
 static void cowboyConfigureDocumentScrollView(WKWebView *webView) {
-    if (webView == nil) return;
+    if (webView == nil || CowboyIsHtmlSurfaceWebView(webView)) return;
     UIScrollView *scrollView = webView.scrollView;
     cowboyPinDocumentContentOffset(scrollView);
     scrollView.delaysContentTouches = NO;
@@ -531,7 +551,7 @@ static void cowboyConfigureDocumentScrollView(WKWebView *webView) {
 }
 
 static void cowboyScheduleDocumentScrollView(WKWebView *webView) {
-    if (webView == nil) return;
+    if (webView == nil || CowboyIsHtmlSurfaceWebView(webView)) return;
     cowboyConfigureDocumentScrollView(webView);
     dispatch_async(dispatch_get_main_queue(), ^{
         cowboyConfigureDocumentScrollView(webView);
@@ -578,7 +598,7 @@ static void cowboyPresentAuthenticationBrowser(NSURL *url);
 static void cowboyDispatchAuthenticationBrowserEvent(NSString *eventName) {
     if (eventName.length == 0) return;
     dispatch_async(dispatch_get_main_queue(), ^{
-        WKWebView *webView = gCowboyWebView;
+        WKWebView *webView = cowboyMainWebView();
         if (webView == nil) return;
         NSString *script = [NSString stringWithFormat:
             @"window.dispatchEvent(new Event('%@'));", eventName];
@@ -661,7 +681,7 @@ static void cowboyAuthenticationBrowserDidDismiss(SFSafariViewController *browse
 @end
 
 static UIViewController *cowboyTopViewController(void) {
-    UIWindow *window = gCowboyWebView.window;
+    UIWindow *window = cowboyMainWebView().window;
     UIViewController *controller = window.rootViewController;
     while (controller != nil) {
         UIViewController *next = controller.presentedViewController;
@@ -876,7 +896,7 @@ static NSString *cowboyAuthenticationBrowserScript(void) {
 // both sides whenever UIKit brings Cowboy to the foreground: the handler on the
 // current content controller and the callable functions in the current page.
 static void cowboyRepairAuthenticationBrowserBridge(WKWebView *webView) {
-    if (webView == nil) return;
+    if (webView == nil || CowboyIsHtmlSurfaceWebView(webView)) return;
     dispatch_async(dispatch_get_main_queue(), ^{
         @try {
             WKUserContentController *ucc = webView.configuration.userContentController;
@@ -943,6 +963,12 @@ __attribute__((constructor)) static void cowboyInstallHapticBridge(void) {
         IMP original = method_getImplementation(m);
         IMP replacement = imp_implementationWithBlock(
             ^WKWebView *(id _self, CGRect frame, WKWebViewConfiguration *config) {
+                // Agent HTML (CowboyHtmlSurface.h) gets no handler, no script,
+                // no scroll/keyboard wiring and no claim on the main web view.
+                if (CowboyIsHtmlSurfaceWebView(_self)) {
+                    return ((WKWebView * (*)(id, SEL, CGRect, WKWebViewConfiguration *)) original)(
+                        _self, sel, frame, config);
+                }
                 @try {
                     WKUserContentController *ucc = config.userContentController;
                     if (ucc == nil) {
@@ -1035,8 +1061,9 @@ __attribute__((constructor)) static void cowboyInstallHapticBridge(void) {
                     ((WKWebView * (*)(id, SEL, CGRect, WKWebViewConfiguration *)) original)(
                         _self, sel, frame, config);
                 // Capture the shell's web view for the keyboard avoider below. The
-                // thin shell creates one main web view; the latest assignment wins.
-                gCowboyWebView = cowboyWv;
+                // thin shell creates one main web view; the latest non-HTML view
+                // wins, and an HTML surface view returned above never gets here.
+                cowboySetMainWebView(cowboyWv);
                 cowboyScheduleDocumentScrollView(cowboyWv);
                 // Wry attaches the view after its initializer returns. Bind the
                 // keyboard only once that parent exists; frame notifications
@@ -1102,7 +1129,7 @@ __attribute__((constructor)) static void cowboyInstallHapticBridge(void) {
 
 - (void)onDidBecomeActive:(NSNotification *)note {
     (void)note;
-    WKWebView *wv = gCowboyWebView;
+    WKWebView *wv = cowboyMainWebView();
     if (wv == nil) return;
     cowboyRepairAuthenticationBrowserBridge(wv);
     cowboyConfigureDocumentScrollView(wv);
@@ -1113,7 +1140,7 @@ __attribute__((constructor)) static void cowboyInstallHapticBridge(void) {
 
 - (void)onPasteboardChanged:(NSNotification *)note {
     (void)note;
-    WKWebView *wv = gCowboyWebView;
+    WKWebView *wv = cowboyMainWebView();
     if (wv == nil) return;
     [wv evaluateJavaScript:
             @"window.dispatchEvent(new Event('cowboy:clipboard-change'))"
@@ -1206,7 +1233,7 @@ __attribute__((constructor)) static void cowboyInstallLifecycleBridge(void) {
 // with predicted notification frames or a finite settling timer.
 - (BOOL)installLayoutGuideAvoidance {
     if (@available(iOS 17.0, *)) {
-        WKWebView *wv = gCowboyWebView;
+        WKWebView *wv = cowboyMainWebView();
         UIView *parent = wv.superview;
         if (wv == nil || parent == nil || wv.window == nil) return NO;
         if (_layoutGuideWebView == wv && _layoutGuideParent == parent) return YES;
@@ -1240,7 +1267,7 @@ __attribute__((constructor)) static void cowboyInstallLifecycleBridge(void) {
 // only the height changes. The parent's bounds are the stable full extent (the
 // keyboard never resizes the parent), so this is idempotent + safe to re-apply.
 - (void)applyOverlap:(CGFloat)overlap userInfo:(NSDictionary *)info {
-    WKWebView *wv = gCowboyWebView;
+    WKWebView *wv = cowboyMainWebView();
     UIView *parent = wv.superview;
     if (wv == nil || parent == nil || wv.window == nil) return;
     CGRect full = parent.bounds;
@@ -1275,7 +1302,7 @@ __attribute__((constructor)) static void cowboyInstallLifecycleBridge(void) {
 // 3rd-party keyboard's first-open over-shrink — its end-frame is only trustworthy
 // once the keyboard is actually shown).
 - (void)applyFromNote:(NSNotification *)note {
-    WKWebView *wv = gCowboyWebView;
+    WKWebView *wv = cowboyMainWebView();
     UIView *parent = wv.superview;
     if (wv == nil || parent == nil || wv.window == nil) return;
     CGRect kbScreen = [note.userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue];
@@ -1325,7 +1352,7 @@ __attribute__((constructor)) static void cowboyInstallLifecycleBridge(void) {
 - (void)applySettledLayoutGuide:(NSUInteger)generation {
     if (generation != _settleGeneration || !_keyboardVisible) return;
     if ([self installLayoutGuideAvoidance]) return;
-    WKWebView *wv = gCowboyWebView;
+    WKWebView *wv = cowboyMainWebView();
     UIView *parent = wv.superview;
     if (wv == nil || parent == nil || wv.window == nil) return;
     if (@available(iOS 15.0, *)) {
@@ -1391,7 +1418,7 @@ __attribute__((constructor)) static void cowboyInstallLifecycleBridge(void) {
     if (orientation == _lastDeviceOrientation) return;
     _lastDeviceOrientation = orientation;
     ++_settleGeneration;
-    WKWebView *wv = gCowboyWebView;
+    WKWebView *wv = cowboyMainWebView();
     UIView *parent = wv.superview;
     if (wv == nil || parent == nil || wv.window == nil) return;
     // Drop geometry owned by the previous orientation immediately. UIKit will

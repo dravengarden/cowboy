@@ -199,10 +199,131 @@ for (const [name, path, before, after, message] of [
     "https://*/*",
     "IPC must stay scoped",
   ],
+  [
+    "an app icon swizzle that decorates HTML surface views",
+    "apple/Sources/cowboy-app/CowboyAppIconBridge.mm",
+    "if (CowboyIsHtmlSurfaceWebView(receiver)) {",
+    "if (NO) {",
+    "must first return its predecessor untouched for an HTML surface view",
+  ],
+  [
+    "a Passkey swizzle that tests the configuration instead of the receiver",
+    "apple/Sources/cowboy-app/CowboyPasskeyBridge.mm",
+    "if (CowboyIsHtmlSurfaceWebView(receiver)) {",
+    "if (CowboyIsHtmlSurfaceWebView(configuration)) {",
+    "must first return its predecessor untouched for an HTML surface view",
+  ],
+  [
+    "a native tweaks swizzle guard that skips the predecessor",
+    "apple/Sources/cowboy-app/CowboyNativeTweaks.mm",
+    "                if (CowboyIsHtmlSurfaceWebView(_self)) {\n                    return ((WKWebView * (*)(id, SEL, CGRect, WKWebViewConfiguration *)) original)(\n                        _self, sel, frame, config);",
+    "                if (CowboyIsHtmlSurfaceWebView(_self)) {\n                    return nil;",
+    "must first return its predecessor untouched for an HTML surface view",
+  ],
+  [
+    "an unguarded main web view assignment",
+    "apple/Sources/cowboy-app/CowboyNativeTweaks.mm",
+    "cowboySetMainWebView(cowboyWv);",
+    "gCowboyWebView = cowboyWv;",
+    "gCowboyWebView may be used only through",
+  ],
+  [
+    "a direct main web view read",
+    "apple/Sources/cowboy-app/CowboyNativeTweaks.mm",
+    "UIWindow *window = cowboyMainWebView().window;",
+    "UIWindow *window = gCowboyWebView.window;",
+    "gCowboyWebView may be used only through",
+  ],
+  [
+    "a main web view setter that accepts HTML surface views",
+    "apple/Sources/cowboy-app/CowboyNativeTweaks.mm",
+    "    if (CowboyIsHtmlSurfaceWebView(webView)) {\n        NSCAssert",
+    "    if (NO) {\n        NSCAssert",
+    "gCowboyWebView needs a guarded accessor and a guarded setter",
+  ],
+  [
+    "a foreground repair that reaches HTML surface views",
+    "apple/Sources/cowboy-app/CowboyNativeTweaks.mm",
+    "static void cowboyRepairAuthenticationBrowserBridge(WKWebView *webView) {\n    if (webView == nil || CowboyIsHtmlSurfaceWebView(webView)) return;",
+    "static void cowboyRepairAuthenticationBrowserBridge(WKWebView *webView) {\n    if (webView == nil) return;",
+    "cowboyRepairAuthenticationBrowserBridge must return early",
+  ],
+  [
+    "an HTML surface capability without the surface",
+    "apple/Sources/cowboy-app/CowboyAppIconBridge.mm",
+    '@"build":info[@"CFBundleVersion"] ?: @""',
+    '@"build":info[@"CFBundleVersion"] ?: @"", @"htmlSurface":@1',
+    "htmlSurface capability must not be advertised",
+  ],
+  [
+    "a build without the HTML surface exclusion",
+    "apple/Sources/cowboy-app/CowboyHtmlSurface.h",
+    "#define COWBOY_HTML_SURFACE_EXCLUSION 1",
+    "#define COWBOY_HTML_SURFACE_EXCLUSION 0",
+    "HTML surface header must define the class marker",
+  ],
+  [
+    "a conformance fixture without an HTML surface view",
+    "apple/Conformance/main.mm",
+    "[[CowboyHtmlWebView alloc] initWithFrame:",
+    "[[WKWebView alloc] initWithFrame:",
+    "native conformance must exercise a real CowboyHtmlWebView",
+  ],
 ]) {
   test("rejects " + name, () =>
     fixture(async (base) => {
       await change(base, path, before, after);
+      await rejects(() => verifyNativeShell(base), message);
+    }),
+  );
+}
+for (const [name, source, message] of [
+  [
+    "an unguarded WKWebView init swizzle in a new bridge",
+    [
+      '#import "CowboyHtmlSurface.h"',
+      "#if !COWBOY_HTML_SURFACE_EXCLUSION",
+      "#error excluded",
+      "#endif",
+      "static void install(void) {",
+      "  Method method = class_getInstanceMethod(WKWebView.class, @selector(initWithFrame:configuration:));",
+      "  IMP predecessor = method_getImplementation(method);",
+      "  method_setImplementation(method, imp_implementationWithBlock(^WKWebView *(id receiver, CGRect frame, WKWebViewConfiguration *configuration) {",
+      '    [configuration.userContentController addScriptMessageHandler:nil name:@"leak"];',
+      "    return ((WKWebView *(*)(id, SEL, CGRect, WKWebViewConfiguration *))predecessor)(receiver, @selector(initWithFrame:configuration:), frame, configuration);",
+      "  }));",
+      "}",
+    ].join("\n"),
+    "must first return its predecessor untouched for an HTML surface view",
+  ],
+  [
+    "a WKWebView init swizzle that exchanges implementations",
+    "static void install(void) {\n  method_exchangeImplementations(class_getInstanceMethod(WKWebView.class, @selector(initWithFrame:configuration:)), other);\n}",
+    "must chain a captured IMP",
+  ],
+  [
+    "a WKWebView init swizzle shaped to escape the guard check",
+    [
+      "static void install(void) {",
+      "  Method method = class_getInstanceMethod(WKWebView.class, @selector(initWithFrame:configuration:));",
+      "  IMP predecessor = method_getImplementation(method);",
+      "  method_setImplementation(method, imp_implementationWithBlock(^(WKWebView *receiver, CGRect frame, WKWebViewConfiguration *configuration) {",
+      "    return ((WKWebView *(*)(id, SEL, CGRect, WKWebViewConfiguration *))predecessor)(receiver, @selector(initWithFrame:configuration:), frame, configuration);",
+      "  }));",
+      "}",
+    ].join("\n"),
+    "unrecognized WKWebView init swizzle",
+  ],
+  [
+    "a Swift swizzle",
+    "func install() { method_setImplementation(method, replacement) }",
+    "Swift sources must not swizzle",
+  ],
+]) {
+  test("rejects " + name, () =>
+    fixture(async (base) => {
+      const file = name === "a Swift swizzle" ? "CowboyLateBridge.swift" : "CowboyLateBridge.mm";
+      await writeFile(resolve(base, "apps/native-shell/apple/Sources/cowboy-app", file), source);
       await rejects(() => verifyNativeShell(base), message);
     }),
   );

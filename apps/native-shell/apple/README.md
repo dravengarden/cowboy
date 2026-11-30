@@ -68,11 +68,14 @@ restricted entitlement, so the two configurations must remain separate.
 
 From a clean committed Cowboy worktree on an arm64 Mac with Xcode, run
 `just native-plugin-conformance`. This owns a fresh temporary iOS Simulator and
-compiles both production bridges into a minimal UIKit/WKWebView test app. Sixteen
-checks cover the actual versioned ABI, immutable capability inventory,
-unknown/malformed requests, unentitled Passkey rejection, foreign browser URL
-rejection, idempotent browser close, native-tweak coexistence and foreign-origin
-clipboard rejection. Root-scroll checks wait for the animated setter to settle,
+compiles both production bridges into a minimal UIKit/WKWebView test app.
+Twenty-two checks cover the actual versioned ABI, immutable capability
+inventory, unknown/malformed requests, unentitled Passkey rejection, foreign
+browser URL rejection, idempotent browser close, native-tweak coexistence and
+foreign-origin clipboard rejection. A `CowboyHtmlWebView` created after the main
+view must hold only its own handler and no shell script, before and after a
+foreground repair, while the main view keeps every bridge, its root pin and the
+resume event (`docs/widget-html.md` §3.2.1). Root-scroll checks wait for the animated setter to settle,
 then initiate DOM focus from native code to open the system keyboard over a
 locked page and sample native root offsets
 as well as JavaScript frames; child scrolling and the logical text selection
