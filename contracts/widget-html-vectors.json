@@ -796,6 +796,106 @@
       "web": "valid"
     },
     {
+      "name": "a data poster with canonical base64 padding",
+      "document": {
+        "schema": "cowboy.widget/1",
+        "title": "Prototype",
+        "root": {
+          "type": "html_app",
+          "id": "proto",
+          "title": "Checkout",
+          "fallback": "A checkout prototype; open it in Cowboy.",
+          "html": {
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "bytes": 1200,
+            "version": 3
+          },
+          "poster": {
+            "kind": "data",
+            "mime": "image/png",
+            "base64": "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAAAAAA6mKC9AAAAt0lEQVR42mNgYOcTlVHWMrSwd/MNiU7KZGDmEpSQV9M1sXbyDAiPS81hYOMVkVbSNDC3c/UJjkrMyGfgFBCXU9UxtnL08A+LTckuYuARllLU0DezdfEOikxIzytl4BeTVdE2snRw9wuNSc4qrGAQklRQ1zO1cfYKjIhPyy2pZkCxs6C8jgHFzuKqRgYUO8tqWxhQ7KxsaGdAsbOmuYsBxc76tl4GFDubOicwoNjZ2jOZAcXOjv5pAAqdSwHP8FO7AAAAAElFTkSuQmCCAA=="
+          }
+        }
+      },
+      "rust": "valid",
+      "web": "valid"
+    },
+    {
+      "name": "a data poster whose base64 padding bits are not zero (atob would accept it)",
+      "document": {
+        "schema": "cowboy.widget/1",
+        "title": "Prototype",
+        "root": {
+          "type": "html_app",
+          "id": "proto",
+          "title": "Checkout",
+          "fallback": "A checkout prototype; open it in Cowboy.",
+          "html": {
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "bytes": 1200,
+            "version": 3
+          },
+          "poster": {
+            "kind": "data",
+            "mime": "image/png",
+            "base64": "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAAAAAA6mKC9AAAAt0lEQVR42mNgYOcTlVHWMrSwd/MNiU7KZGDmEpSQV9M1sXbyDAiPS81hYOMVkVbSNDC3c/UJjkrMyGfgFBCXU9UxtnL08A+LTckuYuARllLU0DezdfEOikxIzytl4BeTVdE2snRw9wuNSc4qrGAQklRQ1zO1cfYKjIhPyy2pZkCxs6C8jgHFzuKqRgYUO8tqWxhQ7KxsaGdAsbOmuYsBxc76tl4GFDubOicwoNjZ2jOZAcXOjv5pAAqdSwHP8FO7AAAAAElFTkSuQmCCAB=="
+          }
+        }
+      },
+      "rust": "root.poster.base64",
+      "web": "invalid"
+    },
+    {
+      "name": "a data poster without its base64 padding",
+      "document": {
+        "schema": "cowboy.widget/1",
+        "title": "Prototype",
+        "root": {
+          "type": "html_app",
+          "id": "proto",
+          "title": "Checkout",
+          "fallback": "A checkout prototype; open it in Cowboy.",
+          "html": {
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "bytes": 1200,
+            "version": 3
+          },
+          "poster": {
+            "kind": "data",
+            "mime": "image/png",
+            "base64": "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAAAAAA6mKC9AAAAt0lEQVR42mNgYOcTlVHWMrSwd/MNiU7KZGDmEpSQV9M1sXbyDAiPS81hYOMVkVbSNDC3c/UJjkrMyGfgFBCXU9UxtnL08A+LTckuYuARllLU0DezdfEOikxIzytl4BeTVdE2snRw9wuNSc4qrGAQklRQ1zO1cfYKjIhPyy2pZkCxs6C8jgHFzuKqRgYUO8tqWxhQ7KxsaGdAsbOmuYsBxc76tl4GFDubOicwoNjZ2jOZAcXOjv5pAAqdSwHP8FO7AAAAAElFTkSuQmCCAA"
+          }
+        }
+      },
+      "rust": "root.poster.base64",
+      "web": "invalid"
+    },
+    {
+      "name": "a data poster with whitespace in its base64",
+      "document": {
+        "schema": "cowboy.widget/1",
+        "title": "Prototype",
+        "root": {
+          "type": "html_app",
+          "id": "proto",
+          "title": "Checkout",
+          "fallback": "A checkout prototype; open it in Cowboy.",
+          "html": {
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "bytes": 1200,
+            "version": 3
+          },
+          "poster": {
+            "kind": "data",
+            "mime": "image/png",
+            "base64": "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAAAAAA6mKC9AAAAt0lEQVR42mNgYOcTlVHWMrSwd/MN\niU7KZGDmEpSQV9M1sXbyDAiPS81hYOMVkVbSNDC3c/UJjkrMyGfgFBCXU9UxtnL08A+LTckuYuARllLU0DezdfEOikxIzytl4BeTVdE2snRw9wuNSc4qrGAQklRQ1zO1cfYKjIhPyy2pZkCxs6C8jgHFzuKqRgYUO8tqWxhQ7KxsaGdAsbOmuYsBxc76tl4GFDubOicwoNjZ2jOZAcXOjv5pAAqdSwHP8FO7AAAAAElFTkSuQmCCAA=="
+          }
+        }
+      },
+      "rust": "root.poster.base64",
+      "web": "invalid"
+    },
+    {
       "name": "an event poster with a negative seq",
       "document": {
         "schema": "cowboy.widget/1",

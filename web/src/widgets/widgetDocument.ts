@@ -208,7 +208,12 @@ function counter(value: unknown, path: string, min: number): void {
 }
 
 const ARTIFACT_URL = /^\/api\/artifacts\/[0-9a-fA-F]{64}\.(png|jpg|webp|gif|avif)$/;
-const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+/** Canonical padded Base64, as the Controller's decoder (Rust `base64`
+ *  STANDARD) requires: padding present, no whitespace, and the unused bits of
+ *  the last character before `=` zero. `atob` alone accepts non-zero padding
+ *  bits, so the last group is spelled out. */
+const BASE64 =
+  /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/][AQgw]==|[A-Za-z0-9+/]{2}[AEIMQUYcgkosw048]=)?$/;
 const INLINE_IMAGE_BYTES = 8 * 1024;
 
 /** An `ImageSource` as the Controller checks it (`image_source` in
