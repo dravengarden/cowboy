@@ -38,7 +38,10 @@ export const TOOL_SPINNER_MOBILE_SX = {
 
 /** Unified trailing status icon slot for collapsed tool cards.
  *  Keeps constant circular outline geometry across pending -> in_progress ->
- *  completed/failed/interrupted so text never shifts or reflows on change. */
+ *  completed/failed/interrupted so text never shifts or reflows on change.
+ *  Both `in_progress` and `pending` render the active loading ring because
+ *  providers such as Claude Code execute tools directly from `pending` without
+ *  emitting an intermediate `in_progress` update. */
 export function ToolStatusSlot({
   status,
   desktop,
@@ -46,16 +49,17 @@ export function ToolStatusSlot({
   status: string;
   desktop: boolean;
 }): React.JSX.Element {
+  const running = status === "in_progress" || status === "pending";
   const failed = status === "failed";
   const interrupted = status === "interrupted" || status === "cancelled";
   return (
     <Box component="span" data-tool-status-slot sx={TOOL_STATUS_SLOT_SX}>
-      {status === "in_progress" ? (
+      {running ? (
         <CircularProgress
           size="0.92em"
           color="primary"
           aria-hidden
-          data-tool-status-glyph="in_progress"
+          data-tool-status-glyph={status === "pending" ? "pending" : "in_progress"}
           sx={desktop ? undefined : TOOL_SPINNER_MOBILE_SX}
         />
       ) : failed ? (
@@ -83,7 +87,7 @@ export function ToolStatusSlot({
         <Box
           component="span"
           aria-hidden
-          data-tool-status-glyph="pending"
+          data-tool-status-glyph="unknown"
           sx={TOOL_PENDING_DOT_SX}
         />
       )}

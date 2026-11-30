@@ -1,8 +1,12 @@
 import { readFile } from "node:fs/promises";
 import { test } from "bun:test";
-import { createTheme } from "@mui/material/styles";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { createTheme, ThemeProvider } from "@mui/material/styles";
 import { assert, assertEquals } from "../../tools/test-assert.ts";
 import { toolBreathSx, toolCardIconColor, toolCardStatusSx } from "./toolBreath.ts";
+import { ToolStatusSlot } from "./ToolStatusSlot.tsx";
+import { ToolStatusChip } from "./tools/ToolStatusChip.tsx";
 
 const source = await readFile(new URL("./toolBreath.ts", import.meta.url), "utf8");
 const items = await readFile(new URL("./TranscriptItems.tsx", import.meta.url), "utf8");
@@ -37,11 +41,13 @@ test("only a running card animates, completed cards stay neutral, and statuses s
 
     const doing = toolCardStatusSx("in_progress", theme);
     const pending = toolCardStatusSx("pending", theme);
+    const unknown = toolCardStatusSx("queued", theme);
     const done = toolCardStatusSx("completed", theme);
     const failed = toolCardStatusSx("failed", theme);
     const interrupted = toolCardStatusSx("interrupted", theme);
 
     assert("&::after" in doing);
+    assert("&::after" in pending);
     const doingAfter = doing["&::after"] as Record<string, unknown>;
     assertEquals(doingAfter["inset"], 0);
     // Single smooth linear sweep without competing breath or loop-boundary clip.
@@ -53,10 +59,15 @@ test("only a running card animates, completed cards stay neutral, and statuses s
     const stopPcts = [...String(doingAfter["backgroundImage"]).matchAll(/(\d+(?:\.\d+)?)%/g)].map((m) => Number(m[1]));
     const windowPct = 100 / (sizePct / 100);
     assert(stopPcts.length >= 2 && stopPcts[0]! > windowPct && stopPcts.at(-1)! < 100 - windowPct);
-    assertEquals("&::after" in pending, false);
+    // Pending shares the active running surface and sheen with in_progress so
+    // providers that execute directly from `pending` (such as Claude Code) show
+    // identical loading treatment with zero visual jump on pending -> in_progress.
+    assertEquals(pending["bgcolor"], doing["bgcolor"]);
+    assertEquals(pending["boxShadow"], doing["boxShadow"]);
+    assertEquals("&::after" in unknown, false);
     assertEquals("&::after" in done, false);
 
-    for (const style of [doing, pending, done, failed, interrupted]) {
+    for (const style of [doing, pending, unknown, done, failed, interrupted]) {
       assertEquals(String(style["boxShadow"]).includes("3px 0"), false);
       assertEquals(String(style["boxShadow"]).includes("0 0 0 1px"), false);
       assert(String(style["transition"]).includes("background-color"));
@@ -71,13 +82,38 @@ test("only a running card animates, completed cards stay neutral, and statuses s
     assert(interrupted["bgcolor"] !== failed["bgcolor"]);
     assert(doing["boxShadow"] !== done["boxShadow"]);
 
-    // Leading tool-kind icons stay in the theme primary accent across active,
-    // completed, failed, and interrupted states so the left spine stays
+    // Leading tool-kind icons stay in the theme primary accent across pending,
+    // active, completed, failed, and interrupted states so the left spine stays
     // consistent while card tint and trailing status slot carry state.
     assertEquals(toolCardIconColor("completed", theme), theme.palette.primary.main);
     assertEquals(toolCardIconColor("in_progress", theme), theme.palette.primary.main);
+    assertEquals(toolCardIconColor("pending", theme), theme.palette.primary.main);
     assertEquals(toolCardIconColor("failed", theme), theme.palette.primary.main);
     assertEquals(toolCardIconColor("interrupted", theme), theme.palette.primary.main);
-    assert(toolCardIconColor("completed", theme) !== toolCardIconColor("pending", theme));
   }
+});
+
+test("ToolStatusSlot and ToolStatusChip render a loading spinner for both in_progress and pending tools", () => {
+  const theme = createTheme({ palette: { mode: "light" } });
+  const renderSlot = (status: string, desktop: boolean) =>
+    renderToStaticMarkup(
+      createElement(ThemeProvider, { theme }, createElement(ToolStatusSlot, { status, desktop })),
+    );
+  for (const desktop of [true, false]) {
+    const pendingHtml = renderSlot("pending", desktop);
+    const doingHtml = renderSlot("in_progress", desktop);
+    const doneHtml = renderSlot("completed", desktop);
+    assert(pendingHtml.includes('data-tool-status-glyph="pending"'));
+    assert(pendingHtml.includes("MuiCircularProgress-svg"));
+    assert(doingHtml.includes('data-tool-status-glyph="in_progress"'));
+    assert(doingHtml.includes("MuiCircularProgress-svg"));
+    assert(doneHtml.includes('data-tool-status-glyph="completed"'));
+    assertEquals(doneHtml.includes("MuiCircularProgress-svg"), false);
+  }
+  const pendingChip = renderToStaticMarkup(
+    createElement(ThemeProvider, { theme }, createElement(ToolStatusChip, { status: "pending" })),
+  );
+  assert(pendingChip.includes("Pending"));
+  assert(pendingChip.includes("MuiCircularProgress-svg"));
+  assert(items.includes("sx={running ? TOOL_CHEVRON_ACTIVE_SX : TOOL_CHEVRON_SX}"));
 });

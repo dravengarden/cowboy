@@ -618,3 +618,58 @@ test("Provider activity keeps motion provider-authored and geometry renderer-own
   assertEquals(grok.activity.label.value.value, "Working…");
   assertEquals(grok.host.transcript.thought.active_label, "Working…");
 });
+
+test("contained ThoughtCards pair signal marks with cerulean lightbulb glyphs for timeline/workcell", async () => {
+  assertEquals(
+    transcriptPresentationSource.includes(
+      'contained && (presentation.variant === "timeline" || presentation.variant === "workcell")',
+    ),
+    true,
+  );
+  assertEquals(
+    transcriptPresentationSource.includes("TipsAndUpdatesOutlined"),
+    true,
+  );
+  assertEquals(
+    transcriptPresentationSource.includes('data-thought-bulb-glyph={current ? "active" : "settled"}'),
+    true,
+  );
+  assertEquals(
+    transcriptPresentationSource.includes('data-thought-provider-mark="true"'),
+    true,
+  );
+  assertEquals(
+    transcriptPresentationSource.includes(
+      "const accent = readableProviderMarkColor(visual.primary, theme);",
+    ),
+    true,
+  );
+  assertEquals(
+    surfaceSource.includes(
+      "...(isMonochromeVectorAsset(asset) ? { sx: { color: primary } } : {})",
+    ),
+    true,
+  );
+  for (
+    const id of [
+      "antigravity",
+      "claude-code",
+      "codex",
+      "deepseek-harness",
+      "claude-deepseek",
+      "codex-deepseek",
+      "grok",
+    ]
+  ) {
+    const raw = await readFile(
+      new URL(`../../plugins/${id}/provider.json`, import.meta.url),
+      "utf8",
+    );
+    const parsed = JSON.parse(raw) as {
+      display: { accent: string; mark_path?: string; mark_view_box?: string };
+    };
+    assertEquals(typeof parsed.display.accent, "string");
+    assertEquals(Boolean(parsed.display.mark_path), true);
+    assertEquals(Boolean(parsed.display.mark_view_box), true);
+  }
+});
