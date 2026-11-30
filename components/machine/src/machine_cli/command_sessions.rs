@@ -5,6 +5,47 @@ use super::*;
 mod account_remove;
 mod native_purge;
 
+/// Run one execution request off the read loop and report its response.
+/// The Session's workspace is admitted where this Machine prepared or
+/// recovered it, bound to the Session and its binding: its root object is
+/// what a worktree-only read (HTML widget sources) is bound to. Replaying
+/// the same preparation keeps the recorded object.
+fn spawn_execution(
+    execution_manager: &Arc<execution::Manager>,
+    workspaces: &Arc<WorkspaceConfig>,
+    events: &tokio::sync::mpsc::UnboundedSender<MachineEvent>,
+    request_id: String,
+    request: Box<crate::machine_protocol::execution::Request>,
+) {
+    use crate::machine_protocol::execution::{Action, Response};
+    let session_identities = Arc::clone(&workspaces.session_identities);
+    let workspaces = workspaces.snapshot().workspaces;
+    let (execution_manager, events) = (Arc::clone(execution_manager), events.clone());
+    let prepared_session = match &request.action {
+        Action::Prepare { session_id, .. } | Action::Recover { session_id, .. } => {
+            Some(session_id.clone())
+        }
+        _ => None,
+    };
+    tokio::spawn(async move {
+        let response = execution_manager.request(*request, &workspaces).await;
+        if let Response::Prepared { binding } = &response
+            && let Some(session_id) = &prepared_session
+            && let Err(error) = session_identities.lock().admit_prepared(
+                session_id,
+                &binding.workspace.cwd,
+                workspace_identity::Preparation::Binding(binding.id.clone()),
+            )
+        {
+            tracing::warn!(%error, "Session root not admitted");
+        }
+        let _ = events.send(MachineEvent::ExecutionResponse {
+            request_id,
+            response: Box::new(response),
+        });
+    });
+}
+
 pub(super) fn handle(
     command: MachineCommand,
     context: MachineCommandContext,
@@ -30,26 +71,13 @@ pub(super) fn handle(
         MachineCommand::Execution {
             request_id,
             request,
-        } => {
-            let session_identities = Arc::clone(&workspaces.session_identities);
-            let workspaces = workspaces.snapshot().workspaces;
-            tokio::spawn(async move {
-                let response = execution_manager.request(*request, &workspaces).await;
-                // The Session's workspace is admitted here, where this Machine
-                // prepared or recovered it: its root object is what a
-                // worktree-only read (HTML widget sources) is bound to.
-                if let crate::machine_protocol::execution::Response::Prepared { binding } =
-                    &response
-                    && let Err(error) = session_identities.lock().admit(&binding.workspace.cwd)
-                {
-                    tracing::warn!(%error, "Session root not admitted");
-                }
-                let _ = events.send(MachineEvent::ExecutionResponse {
-                    request_id,
-                    response: Box::new(response),
-                });
-            });
-        }
+        } => spawn_execution(
+            &execution_manager,
+            &workspaces,
+            &events,
+            request_id,
+            request,
+        ),
         MachineCommand::CodeBufferNavigation {
             request_id,
             request,

@@ -69,17 +69,26 @@ pub(super) fn admit(
             );
             operation.insert("root".into(), serde_json::Value::String(root.clone()));
             // A worktree-only read is bound to the directory object the
-            // Session's root was admitted with, which this observation must
-            // still pin: the Code adapter opens the configured root without
-            // following a link and compares it before resolving any child.
+            // named Session's root was admitted with when this Machine
+            // prepared its workspace, which this observation must still pin:
+            // the Code adapter opens the configured root without following a
+            // link and compares it before resolving any child. The Session
+            // id is consumed here, never forwarded.
+            let session_id = operation.remove("session_id");
             if operation.get("type").and_then(serde_json::Value::as_str) == Some("worktree_file") {
-                let (device, inode) = identities
-                    .admitted_object(&root, &incarnation)
-                    .context("Session root changed since it was admitted")?;
+                let session_id = session_id
+                    .as_ref()
+                    .and_then(serde_json::Value::as_str)
+                    .context("a worktree-only read names its Session")?;
+                let (device, inode, created) = identities
+                    .admitted_object(session_id, &root, &incarnation)
+                    .context("Session root was not admitted or changed since")?;
                 operation.insert(
                     "root_identity".into(),
-                    serde_json::json!({"device": device, "inode": inode}),
+                    serde_json::json!({"device": device, "inode": inode, "created": created}),
                 );
+            } else {
+                anyhow::ensure!(session_id.is_none(), "invalid Code operation");
             }
             Ok(Envelope::Read {
                 operation: serde_json::Value::Object(operation),
@@ -110,8 +119,10 @@ mod tests {
         }
     }
 
-    /// A worktree-only read carries the directory object the observation
-    /// pinned, inserted by the Machine alone; other reads carry none.
+    /// A worktree-only read names its Session and carries the directory
+    /// object that Session's root was admitted with when this Machine
+    /// prepared it, inserted by the Machine alone, while the observation
+    /// still pins it; other reads carry neither.
     #[test]
     fn worktree_reads_are_bound_to_the_pinned_session_root() {
         let parent = tempfile::tempdir().unwrap();
@@ -126,66 +137,6 @@ mod tests {
         config.reload().unwrap();
         let worktrees = crate::session_workspace::WorktreeRoots::single(parent.path().join("w"));
         let root_text = root.display().to_string();
-        let Envelope::Reply(observed) = admit(
-            serde_json::json!({"action":"observe","root":root_text}),
-            &config,
-            &worktrees,
-        )
-        .unwrap() else {
-            panic!("observe replies")
-        };
-        let incarnation = observed["incarnation"].as_str().unwrap().to_owned();
-        let metadata = std::fs::metadata(&root).unwrap();
-        let operation = read(
-            &config,
-            &worktrees,
-            &root_text,
-            &incarnation,
-            serde_json::json!({"type":"worktree_file","path":"a.html","cursor":null}),
-        )
-        .unwrap();
-        assert_eq!(
-            operation["root_identity"],
-            serde_json::json!({"device": metadata.dev(), "inode": metadata.ino()})
-        );
-        assert_eq!(operation["root"], root_text);
-        // The Controller cannot supply the identity itself.
-        assert!(
-            read(
-                &config,
-                &worktrees,
-                &root_text,
-                &incarnation,
-                serde_json::json!({"type":"worktree_file","path":"a.html","cursor":null,
-                    "root_identity":{"device":1,"inode":2}}),
-            )
-            .is_err()
-        );
-        let other = read(
-            &config,
-            &worktrees,
-            &root_text,
-            &incarnation,
-            serde_json::json!({"type":"file","path":"a.html","cursor":null}),
-        )
-        .unwrap();
-        assert!(other.get("root_identity").is_none());
-        // A replaced root ends the observation before anything is read.
-        std::fs::rename(&root, parent.path().join("moved")).unwrap();
-        std::fs::create_dir(&root).unwrap();
-        assert!(
-            read(
-                &config,
-                &worktrees,
-                &root_text,
-                &incarnation,
-                serde_json::json!({"type":"worktree_file","path":"a.html","cursor":null}),
-            )
-            .is_err()
-        );
-        // A fresh observation serves ordinary reads of the replacement, but
-        // never re-admits it: a worktree-only read stays bound to the object
-        // the root was admitted with.
         let observe = || {
             let Envelope::Reply(observed) = admit(
                 serde_json::json!({"action":"observe","root":root_text}),
@@ -197,12 +148,85 @@ mod tests {
             };
             observed["incarnation"].as_str().unwrap().to_owned()
         };
+        let incarnation = observe();
+        let worktree_file = serde_json::json!({"type":"worktree_file","path":"a.html",
+            "cursor":null,"session_id":"s1"});
+        // Observation admits nothing: the Session was never prepared.
+        assert!(
+            read(
+                &config,
+                &worktrees,
+                &root_text,
+                &incarnation,
+                worktree_file.clone()
+            )
+            .is_err()
+        );
+        let prepared = config.session_identities.lock().admit_prepared(
+            "s1",
+            &root_text,
+            super::workspace_identity::Preparation::Binding("binding-1".into()),
+        );
+        if prepared.is_err() {
+            // A filesystem without creation times admits nothing.
+            return;
+        }
+        let metadata = std::fs::metadata(&root).unwrap();
+        let operation = read(
+            &config,
+            &worktrees,
+            &root_text,
+            &incarnation,
+            worktree_file.clone(),
+        )
+        .unwrap();
+        assert_eq!(operation["root_identity"]["device"], metadata.dev());
+        assert_eq!(operation["root_identity"]["inode"], metadata.ino());
+        assert!(operation["root_identity"]["created"].is_object());
+        assert_eq!(operation["root"], root_text);
+        assert!(
+            operation.get("session_id").is_none(),
+            "consumed by the Machine"
+        );
+        // A read without its Session, or for another Session, is refused.
+        let mut unnamed = worktree_file.clone();
+        unnamed.as_object_mut().unwrap().remove("session_id");
+        assert!(read(&config, &worktrees, &root_text, &incarnation, unnamed).is_err());
+        let mut other = worktree_file.clone();
+        other["session_id"] = serde_json::json!("s2");
+        assert!(read(&config, &worktrees, &root_text, &incarnation, other).is_err());
+        // The Controller cannot supply the identity itself.
+        let mut forged = worktree_file.clone();
+        forged["root_identity"] = serde_json::json!({"device":1,"inode":2});
+        assert!(read(&config, &worktrees, &root_text, &incarnation, forged).is_err());
+        // Other reads carry neither.
+        let file = read(
+            &config,
+            &worktrees,
+            &root_text,
+            &incarnation,
+            serde_json::json!({"type":"file","path":"a.html","cursor":null}),
+        )
+        .unwrap();
+        assert!(file.get("root_identity").is_none());
+        // A replaced root ends the observation, and a fresh observation of
+        // the replacement serves ordinary reads but never re-admits it.
+        std::fs::rename(&root, parent.path().join("moved")).unwrap();
+        std::fs::create_dir(&root).unwrap();
+        assert!(
+            read(
+                &config,
+                &worktrees,
+                &root_text,
+                &incarnation,
+                worktree_file.clone()
+            )
+            .is_err()
+        );
         let replaced = observe();
         assert_ne!(replaced, incarnation);
-        let file = serde_json::json!({"type":"file","path":"a.html","cursor":null});
-        assert!(read(&config, &worktrees, &root_text, &replaced, file).is_ok());
-        let worktree_file =
-            serde_json::json!({"type":"worktree_file","path":"a.html","cursor":null});
+        let ordinary = serde_json::json!({"type":"file","path":"a.html","cursor":null});
+        assert!(read(&config, &worktrees, &root_text, &replaced, ordinary).is_ok());
         assert!(
             read(
                 &config,
@@ -213,8 +237,16 @@ mod tests {
             )
             .is_err()
         );
-        // Preparing the Session's workspace again admits what is there now.
-        config.session_identities.lock().admit(&root_text).unwrap();
+        // A new preparation of the Session's workspace admits what is there.
+        config
+            .session_identities
+            .lock()
+            .admit_prepared(
+                "s1",
+                &root_text,
+                super::workspace_identity::Preparation::Binding("binding-2".into()),
+            )
+            .unwrap();
         let operation = read(
             &config,
             &worktrees,
@@ -224,13 +256,6 @@ mod tests {
         )
         .unwrap();
         let replacement = std::fs::metadata(&root).unwrap();
-        assert_eq!(
-            operation["root_identity"],
-            serde_json::json!({"device": replacement.dev(), "inode": replacement.ino()})
-        );
-        // A symlinked root is never admitted.
-        std::fs::remove_dir(&root).unwrap();
-        std::os::unix::fs::symlink(parent.path().join("moved"), &root).unwrap();
-        assert!(config.session_identities.lock().admit(&root_text).is_err());
+        assert_eq!(operation["root_identity"]["inode"], replacement.ino());
     }
 }

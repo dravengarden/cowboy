@@ -63,12 +63,16 @@ pub enum CodeOperation {
     },
     /// A page of a regular file inside the worktree itself: opened beneath a
     /// pinned worktree descriptor, no symlinks, no aggregate projection.
-    /// Machines that predate it refuse. `root_identity` is the session root
-    /// the Machine's own observation pinned; only the Machine inserts it
-    /// (`session_code`), and the adapter refuses the read without it.
+    /// Machines that predate it refuse. `session_id` names the Session
+    /// whose admitted root the read is bound to; the Machine consumes it
+    /// (`session_code`) and inserts `root_identity`, the object that
+    /// Session's root was admitted with and the Machine's own observation
+    /// still pins. The adapter refuses the read without it.
     WorktreeFile {
         path: String,
         cursor: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         root_identity: Option<crate::code_review::WorktreeRootIdentity>,
     },
@@ -349,6 +353,7 @@ mod tests {
                     operation: CodeOperation::WorktreeFile {
                         path: path.to_owned(),
                         cursor: None,
+                        session_id: None,
                         root_identity,
                     },
                 },
@@ -385,6 +390,7 @@ mod tests {
                     operation: CodeOperation::WorktreeFile {
                         path: "hello.rs".to_owned(),
                         cursor: None,
+                        session_id: None,
                         root_identity: observed,
                     },
                 },

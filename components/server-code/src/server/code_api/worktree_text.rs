@@ -131,12 +131,14 @@ pub async fn read_worktree_text(
         ));
     };
     let cwd = session.session().cwd().to_owned();
+    let session_id = session.session().session_id().to_owned();
     let local = session.local_root_identity();
     let remote = session.has_remote_root_observation();
     read_paged(
         |cursor: Option<String>| {
             let cwd = cwd.clone();
             let path = path.to_owned();
+            let session_id = session_id.clone();
             async move {
                 let colocated = state
                     .machine_control
@@ -145,9 +147,12 @@ pub async fn read_worktree_text(
                 if !colocated && !remote {
                     return Err("this Machine cannot read worktree files for widgets".to_owned());
                 }
+                // The Machine binds the read to the object this Session's
+                // root was admitted with when it prepared the workspace.
                 let operation = CodeOperation::WorktreeFile {
                     path: path.clone(),
                     cursor: cursor.clone(),
+                    session_id: Some(session_id.clone()),
                     root_identity: None,
                 };
                 match remote_code_request(state, scope, operation).await {

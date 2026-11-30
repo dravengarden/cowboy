@@ -32,12 +32,37 @@ impl CodeReadScope {
 
 /// One admission of a Session's workspace: the lifetime every code
 /// observation is bound to, and the root directory object recorded when the
-/// workspace was admitted (docs/widget-html.md §12.2). Every point that
-/// admits a workspace (creation, restore at Controller start, a cwd
-/// retarget, a prepared or recovered execution binding, a new Machine
-/// lineage) creates a new one; nothing re-observes the root afterwards.
+/// workspace was admitted (docs/widget-html.md §12.2). Only an authorized
+/// workspace change observes the root: creation, a cwd retarget, a prepared
+/// or recovered execution binding. The admitted object is persisted with
+/// the Session (a Hub setting), so a Controller restart restores it rather
+/// than observing whatever occupies the path then, and a new Machine lineage
+/// starts a new lifetime with the same admitted object.
 #[derive(Clone, Debug, Default)]
 pub(super) struct CodeIncarnation(Arc<Option<crate::code_review::WorktreeRootIdentity>>);
+
+/// The persisted admission of a Session's root (`session_root_admission:`).
+#[derive(serde::Serialize, serde::Deserialize)]
+struct AdmissionRecord {
+    cwd: String,
+    identity: crate::code_review::WorktreeRootIdentity,
+}
+
+/// The root a Controller-local read of `meta` opens.
+fn admitted_cwd(meta: &super::SessionMeta) -> Option<String> {
+    meta.execution_binding
+        .as_ref()
+        .map_or_else(
+            || Some(meta.cwd.clone()),
+            |binding| {
+                binding
+                    .for_runtime(&meta.machine_id, &meta.cwd)
+                    .ok()
+                    .map(|binding| binding.workspace.cwd)
+            },
+        )
+        .filter(|cwd| std::path::Path::new(cwd).is_absolute())
+}
 
 impl CodeIncarnation {
     /// Admit `meta`'s workspace: observe its root by the configured path,
@@ -46,23 +71,72 @@ impl CodeIncarnation {
     /// so device and inode alone could name a recreated directory. The
     /// observation is used only when the Controller reads the root itself
     /// (a local or colocated Session).
-    pub(super) fn admit(meta: &super::SessionMeta) -> Self {
-        let cwd = meta.execution_binding.as_ref().map_or_else(
-            || Some(meta.cwd.clone()),
-            |binding| {
-                binding
-                    .for_runtime(&meta.machine_id, &meta.cwd)
-                    .ok()
-                    .map(|binding| binding.workspace.cwd)
-            },
-        );
+    fn admit(meta: &super::SessionMeta) -> Self {
         Self(Arc::new(
-            cwd.filter(|cwd| std::path::Path::new(cwd).is_absolute())
+            admitted_cwd(meta)
                 .and_then(|cwd| {
                     crate::code_review::WorktreeRootIdentity::observe(std::path::Path::new(&cwd))
                 })
                 .filter(|identity| identity.created.is_some()),
         ))
+    }
+
+    /// A restored Session's admission: the persisted object, only while it
+    /// was admitted for the root `meta` names now. A Session without one
+    /// (admitted before records existed, or never admissible) reads nothing
+    /// until an authorized workspace change admits it.
+    fn restored(meta: &super::SessionMeta, stored: Option<serde_json::Value>) -> Self {
+        let cwd = admitted_cwd(meta);
+        Self(Arc::new(
+            stored
+                .and_then(|value| serde_json::from_value::<AdmissionRecord>(value).ok())
+                .filter(|record| Some(&record.cwd) == cwd.as_ref())
+                .map(|record| record.identity),
+        ))
+    }
+
+    /// A new lifetime keeping the admitted object.
+    fn renewed(&self) -> Self {
+        Self(Arc::new(*self.0))
+    }
+
+    fn record(&self, meta: &super::SessionMeta) -> serde_json::Value {
+        match (*self.0, admitted_cwd(meta)) {
+            (Some(identity), Some(cwd)) => {
+                serde_json::to_value(AdmissionRecord { cwd, identity }).unwrap_or_default()
+            }
+            _ => serde_json::Value::Null,
+        }
+    }
+}
+
+fn admission_key(session_id: &str) -> String {
+    format!(
+        "{}{session_id}",
+        super::settings_keys::SESSION_ROOT_ADMISSION_PREFIX
+    )
+}
+
+impl Hub {
+    /// Admit `meta`'s workspace now (an authorized workspace change) and
+    /// persist the admitted object with the Session. Safe under the
+    /// sessions lock: it takes only the settings lock and queues the write.
+    pub(super) fn admit_code_root(&self, meta: &super::SessionMeta) -> CodeIncarnation {
+        let incarnation = CodeIncarnation::admit(meta);
+        let (key, value) = (admission_key(&meta.id), incarnation.record(meta));
+        self.inner
+            .settings
+            .lock()
+            .insert(key.clone(), value.clone());
+        if let Some(tx) = self.inner.store_tx.as_ref() {
+            let _ = tx.send(super::StoreWrite::PutSetting { key, value });
+        }
+        incarnation
+    }
+
+    /// The admission a restored Session had, from its persisted record.
+    pub(super) fn restored_code_root(&self, meta: &super::SessionMeta) -> CodeIncarnation {
+        CodeIncarnation::restored(meta, self.setting(&admission_key(&meta.id)))
     }
 }
 
@@ -189,8 +263,10 @@ impl Hub {
         session.machine_lineage = lineage.map(str::to_owned);
         // A new lifetime as well, so a lineage that is ever reported again (a
         // restored older dataset, say) cannot revive an observation made under
-        // it: equality of the value alone would.
-        session.code_incarnation = CodeIncarnation::admit(&session.meta);
+        // it: equality of the value alone would. The admitted root object is
+        // kept: a Controller learns every lineage again after it restarts,
+        // which must not re-admit whatever occupies the path then.
+        session.code_incarnation = session.code_incarnation.renewed();
         true
     }
 

@@ -280,3 +280,53 @@ fn the_root_is_bound_when_the_workspace_is_admitted() {
         None
     );
 }
+
+/// The admitted object is persisted with the Session: a restarted
+/// Controller restores it instead of observing whatever occupies the path
+/// then, a new Machine lineage keeps it, and a Session without a record (or
+/// with one for another root) reads nothing (docs/widget-html.md §12.2).
+#[test]
+fn a_restored_session_keeps_the_root_it_was_admitted_with() {
+    let parent = tempfile::tempdir().unwrap();
+    let root = parent.path().join("worktree");
+    std::fs::create_dir(&root).unwrap();
+    let cwd = root.display().to_string();
+    let hub = Hub::new();
+    hub.create_local_session(
+        "session".into(),
+        "codex".into(),
+        cwd.clone(),
+        "title".into(),
+        SessionOrigin::default(),
+        false,
+    );
+    let Some(identity) = hub.session_code_scope("session").unwrap().admitted_root() else {
+        // A filesystem without creation times admits nothing.
+        return;
+    };
+    let stored = hub.setting(&admission_key("session"));
+    assert!(stored.is_some(), "the admission is persisted");
+    // The root is replaced while the Controller is down.
+    std::fs::rename(&root, parent.path().join("moved")).unwrap();
+    std::fs::create_dir(&root).unwrap();
+    let meta = hub.session_info("session").unwrap().meta;
+    assert_eq!(
+        *CodeIncarnation::restored(&meta, stored.clone()).0,
+        Some(identity)
+    );
+    assert_eq!(*hub.restored_code_root(&meta).0, Some(identity));
+    // No record, or one for another root, admits nothing.
+    assert_eq!(*CodeIncarnation::restored(&meta, None).0, None);
+    let mut elsewhere = meta.clone();
+    elsewhere.cwd = parent.path().display().to_string();
+    assert_eq!(*CodeIncarnation::restored(&elsewhere, stored).0, None);
+    // A lineage learned again after a restart starts a new lifetime but
+    // keeps the admitted object.
+    let scope = hub.session_code_scope("session").unwrap();
+    assert!(hub.set_machine_lineage("session", Some("lineage")));
+    assert!(!hub.code_scope_is_current(&scope));
+    assert_eq!(
+        hub.session_code_scope("session").unwrap().admitted_root(),
+        Some(identity)
+    );
+}
