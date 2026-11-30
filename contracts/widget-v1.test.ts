@@ -35,8 +35,10 @@ import {
   worstCaseMessageBytes,
   worstCaseRecordBytes,
   worstCaseSnapshotBytes,
+  type HtmlReadError,
   type HtmlSourceReadResult,
   type HtmlVersionsReadResult,
+  type ReadReply,
 } from "./widget-v1.ts";
 
 const encoder = new TextEncoder();
@@ -803,10 +805,21 @@ test("a single interaction record always fits a read response under the cap", ()
 });
 
 test("html_app read replies match the Controller's fixture and types", () => {
-  // Produced by the Controller (`read_replies_match_the_contract_fixture`).
-  const versions: HtmlVersionsReadResult = htmlReadFixture.versions;
-  const source: HtmlSourceReadResult = htmlReadFixture.html;
   const keys = (value: object): string[] => Object.keys(value).sort();
+  // Produced by the Controller (`read_replies_match_the_contract_fixture`).
+  const versions: ReadReply<"versions"> = htmlReadFixture.versions;
+  const source: ReadReply<"html"> = htmlReadFixture.html;
+  const typed: [HtmlVersionsReadResult, HtmlSourceReadResult] = [versions, source];
+  assertEquals(typed.length, 2);
+  // Refusals are call errors, not replies.
+  const errorCodes: HtmlReadError["code"][] = ["unknown_version", "not_html"];
+  for (const code of errorCodes) {
+    const error = (htmlReadFixture.errors as Record<string, HtmlReadError>)[code];
+    if (!error) throw new Error(`fixture lacks the ${code} error`);
+    assertEquals(keys(error), ["code", "message"]);
+    assertEquals(error.code, code);
+    assertEquals(error.message, `widgets.read: ${code}`);
+  }
   assertEquals(keys(versions), [
     "current",
     "handle",

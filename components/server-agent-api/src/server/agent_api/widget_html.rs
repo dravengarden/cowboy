@@ -1009,15 +1009,36 @@ mod tests {
         let source = read_html(&store, &meta, &widget, &json!({"offset":0,"chars":20}))
             .await
             .unwrap();
+        // Refusals reach the agent as the gateway's call error.
+        let refused = |args: Value| {
+            let store = &store;
+            let meta = &meta;
+            let widget = &widget;
+            async move {
+                let error = read_html(store, meta, widget, &args).await.unwrap_err();
+                super::super::call_error("widgets.read", &args.to_string(), error)
+            }
+        };
+        let unknown_version = refused(json!({"version": 99})).await;
+        let mut divider = widget.clone();
+        divider.document =
+            json!({"schema":"cowboy.widget/1","title":"T","root":{"type":"divider"}});
+        let error = read_html(&store, &meta, &divider, &json!({}))
+            .await
+            .unwrap_err();
+        let not_html = super::super::call_error("widgets.read", "{}", error);
+        let errors = json!({"not_html": not_html, "unknown_version": unknown_version});
         let fixture: Value = serde_json::from_str(include_str!(
             "../../../../../contracts/widget-html-read.fixture.json"
         ))
         .unwrap();
+        let produced = json!({"versions": versions, "html": source, "errors": errors});
         assert_eq!(
-            json!({"$comment": fixture["$comment"], "versions": versions, "html": source}),
+            json!({"$comment": fixture["$comment"], "versions": versions, "html": source,
+                "errors": errors}),
             fixture,
             "{}",
-            serde_json::to_string_pretty(&json!({"versions": versions, "html": source})).unwrap()
+            serde_json::to_string_pretty(&produced).unwrap()
         );
     }
 

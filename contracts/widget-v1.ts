@@ -820,8 +820,33 @@ export type ReadResult =
     }
   | { status: "unknown_widget" }
   | { status: "cleared" }
-  | { status: "unknown_revision" }
-  | { status: "unknown_version" };
+  | { status: "unknown_revision" };
+
+/** The reply of `widgets.read` for each `select`: the `html_app` reads
+ *  reply flat objects, not the `ReadResult` envelope. */
+export type ReadResultBySelection = {
+  meta: ReadResult;
+  document: ReadResult;
+  interactions: ReadResult;
+  revisions: ReadResult;
+  versions: HtmlVersionsReadResult;
+  html: HtmlSourceReadResult;
+};
+export type ReadReply<S extends ReadSelection> = ReadResultBySelection[S];
+
+/** A refused `select: "versions"` or `select: "html"` read is not a reply
+ *  but the call error the gateway raises (`cowboy_read` throws it with
+ *  `.code`): `unknown_widget`, `unknown_version` (a version that was never
+ *  published or was pruned), `not_html` (no current `html_app` version),
+ *  `invalid_argument` or `unavailable`. Fixture:
+ *  `contracts/widget-html-read.fixture.json` (`errors`). */
+export type HtmlReadErrorCode =
+  | "unknown_widget"
+  | "unknown_version"
+  | "not_html"
+  | "invalid_argument"
+  | "unavailable";
+export type HtmlReadError = { code: HtmlReadErrorCode; message: string };
 
 /** `widgets.read` with `select: "versions"`, as the Controller replies: a
  *  flat page of version metadata, newest first. `next` is the `before` of
