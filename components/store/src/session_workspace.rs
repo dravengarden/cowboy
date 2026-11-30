@@ -1602,22 +1602,25 @@ where
     Ok(String::from_utf8(output.stdout)?.trim().to_owned())
 }
 
-/// Delays before retrying a remote Git operation that failed in transport.
-const GIT_REMOTE_RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(5)];
+/// Retry delays: a throttled shared egress IP can stay refused for tens of
+/// seconds; the budget keeps `ls-remote` + `fetch` in the preparation wait.
+const GIT_REMOTE_RETRY_SECS: [u64; 4] = [2, 5, 10, 20];
+const GIT_REMOTE_RETRY_BUDGET: Duration = Duration::from_secs(60);
 
 /// A remote operation (`ls-remote`, idempotent `fetch`) retried across a brief
 /// network or SSH interruption, so one dropped connection does not crash a new
 /// session. Repository or permission failures are returned at once.
 async fn git_remote_output<const N: usize>(repository: &Path, args: [&str; N]) -> Result<String> {
-    let mut delays = GIT_REMOTE_RETRY_DELAYS.iter();
+    let started = tokio::time::Instant::now();
+    let mut delays = GIT_REMOTE_RETRY_SECS.map(Duration::from_secs).into_iter();
     loop {
         match git_output(repository, args).await {
             Ok(output) => return Ok(output),
             Err(error) => {
-                let Some(delay) = delays
-                    .next()
-                    .filter(|_| is_transient_git_transport_failure(&format!("{error:#}")))
-                else {
+                let Some(delay) = delays.next().filter(|delay| {
+                    started.elapsed() + *delay <= GIT_REMOTE_RETRY_BUDGET
+                        && is_transient_git_transport_failure(&format!("{error:#}"))
+                }) else {
                     return Err(error);
                 };
                 tracing::warn!(
@@ -1627,7 +1630,7 @@ async fn git_remote_output<const N: usize>(repository: &Path, args: [&str; N]) -
                     error = %format!("{error:#}"),
                     "remote Git operation failed in transport; retrying"
                 );
-                tokio::time::sleep(*delay).await;
+                tokio::time::sleep(delay).await;
             }
         }
     }
@@ -1696,6 +1699,14 @@ mod tests {
                 "{permanent}"
             );
         }
+    }
+
+    #[test]
+    fn remote_retries_fit_the_preparation_deadline() {
+        let backoff = Duration::from_secs(GIT_REMOTE_RETRY_SECS.iter().sum());
+        assert!(backoff <= GIT_REMOTE_RETRY_BUDGET);
+        // Both remote steps leave room in the Controller's 360 s wait.
+        assert!(2 * (GIT_REMOTE_RETRY_BUDGET + GIT_TIMEOUT) <= Duration::from_secs(240));
     }
 
     struct TestDir(PathBuf);
