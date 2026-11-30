@@ -16,7 +16,7 @@
 
   # Machine host fixes retain the separately accepted detached-worker bundle.
   # Advance this exact source only with worker/adapter maintenance acceptance.
-  inputs.cowboy-workers.url = "git+ssh://git@github.com/dravengarden/cowboy.git?rev=e5bf27804cf31816ca9c362b89202fccb991ee39";
+  inputs.cowboy-workers.url = "git+ssh://git@github.com/dravengarden/cowboy.git?rev=92d3bf7fd6ab9991ef4205aaa2afbcd877eed114";
 
   outputs = { self, nixpkgs, rust-overlay, crane, cowboy-workers }:
     let
