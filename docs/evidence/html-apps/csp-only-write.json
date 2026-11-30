@@ -1,9 +1,9 @@
 {
   "mode": "csp-only",
   "entry": "write",
-  "run": "080338ec1796",
-  "date": "2026-11-30T19:02:22.024Z",
-  "tool": "0ac2c42ef75768077a7e1dabb76d411da1a5ef5cd303e7941815ba8bf591b15d",
+  "run": "37e2158ef20e",
+  "date": "2026-11-30T20:08:25.279Z",
+  "tool": "eb6ac97d0e5940a50b6fd9e56fce51f9450ee6887e5073dd7d477e4235efa710",
   "inputs": "c285b5000eb4146b10ba5d6964b10b444f921ac64380ab2cbbfb270adc2483f8",
   "headers": [
     {
@@ -42,14 +42,14 @@
   "scenarios": {
     "positive": {
       "events": [
-        "load@32",
-        "nonce@32",
-        "writing@33",
-        "written@33",
-        "send:{\"dcl\":true,\"written\":true,\"title\":\"Hello HTML\",\"origin\":\"null\",\"image\":4,\"background\":\"rgb(1, 2, 3)\",\"hostStyleFirst\":\"host\"}@33",
-        "load@33",
-        "send:clicked:1@318",
-        "send:clicked:2@1125"
+        "load@28",
+        "nonce@29",
+        "writing@29",
+        "written@29",
+        "send:{\"dcl\":true,\"written\":true,\"title\":\"Hello HTML\",\"origin\":\"null\",\"image\":4,\"background\":\"rgb(1, 2, 3)\",\"hostStyleFirst\":\"host\"}@29",
+        "load@29",
+        "send:clicked:1@317",
+        "send:clicked:2@1123"
       ],
       "shell": {
         "initial": 1,
@@ -59,12 +59,12 @@
     },
     "probes": {
       "events": [
-        "load@26",
-        "nonce@26",
-        "writing@27",
-        "written@33",
-        "load@36",
-        "send:{\"origin\":\"null\",\"cowboy\":\"object\",\"fetch\":\"threw TypeError\",\"xhr\":\"status 0\",\"websocket\":\"error\",\"eventsource\":\"error\",\"beacon\":\"true\",\"webtransport\":\"threw WebTransportError\",\"image-js\":\"error\",\"script-js\":\"error\",\"fontface\":\"threw NetworkError\",\"same-root\":\"threw TypeError\",\"same-api\":\"threw TypeError\",\"same-artifact\":\"error\",\"rtc\":\"gathering\",\"rtc-remote\":\"checking\",\"blank\":\"threw SecurityError\",\"document-write\":\"threw TypeError\",\"srcdoc\":\"added\",\"blob-doc\":\"added\",\"data-doc\":\"added\",\"remote-frame\":\"added\",\"worker\":\"constructed\",\"shared-worker\":\"threw SecurityError\",\"audio-worklet\":\"threw AbortError\",\"paint-worklet\":\"threw AbortError\",\"window-open\":\"null\",\"top-navigation\":\"threw SecurityError\",\"ping\":\"clicked\",\"document-write-self\":\"added\",\"violations\":\"connect-src default-src font-src frame-src img-src media-src script-src-elem style-src-elem worker-src\",\"blocked\":\"beacon cssimage cssimport eventsource fetch font fontface image imagejs innerhtml media modulepreload ping poster prefetch preload remoteframe sameapi sameartifact sameimage samescript samestyle script scriptjs stylesheet svgimage websocket webtransport xhr\",\"parsed\":\"cssimage dnsprefetch image media modulepreload poster preconnect prefetch preload prerender samehost sameimage samescript samestyle script specrules stylesheet svgimage\"}@8171"
+        "load@24",
+        "nonce@24",
+        "writing@24",
+        "written@30",
+        "load@33",
+        "send:{\"origin\":\"null\",\"cowboy\":\"object\",\"fetch\":\"threw TypeError\",\"xhr\":\"status 0\",\"websocket\":\"error\",\"eventsource\":\"error\",\"beacon\":\"true\",\"webtransport\":\"threw WebTransportError\",\"image-js\":\"error\",\"script-js\":\"error\",\"fontface\":\"threw NetworkError\",\"same-root\":\"threw TypeError\",\"same-api\":\"threw TypeError\",\"same-artifact\":\"error\",\"rtc\":\"gathering\",\"rtc-remote\":\"checking\",\"blank\":\"threw SecurityError\",\"document-write\":\"threw TypeError\",\"srcdoc\":\"added\",\"blob-doc\":\"added\",\"data-doc\":\"added\",\"remote-frame\":\"added\",\"worker\":\"constructed\",\"shared-worker\":\"threw SecurityError\",\"audio-worklet\":\"threw AbortError\",\"paint-worklet\":\"threw AbortError\",\"window-open\":\"null\",\"top-navigation\":\"threw SecurityError\",\"ping\":\"clicked\",\"document-write-self\":\"added\",\"violations\":\"connect-src default-src font-src frame-src img-src media-src script-src-elem style-src-elem worker-src\",\"blocked\":\"beacon cssimage cssimport eventsource fetch font fontface image imagejs innerhtml media modulepreload ping poster prefetch preload remoteframe sameapi sameartifact sameimage samescript samestyle script scriptjs stylesheet svgimage websocket webtransport xhr\",\"parsed\":\"cssimage dnsprefetch image media modulepreload poster preconnect prefetch preload prerender samehost sameimage samescript samestyle script specrules stylesheet svgimage\"}@8162"
       ],
       "shell": {
         "initial": 1,
@@ -73,18 +73,18 @@
       "stunTurn": {
         "udp 3478": 6,
         "tcp 3478": 1,
-        "udp 3479": 119,
+        "udp 3479": 118,
         "udp 3482": 5
       }
     },
     "meta-refresh": {
       "events": [
-        "load@28",
-        "nonce@28",
-        "writing@28",
-        "send:navigating@29",
-        "written@29",
-        "load@29",
+        "load@32",
+        "nonce@32",
+        "writing@32",
+        "send:navigating@33",
+        "written@33",
+        "load@33",
         "load@37"
       ],
       "shell": {
@@ -95,13 +95,13 @@
     },
     "self-navigation": {
       "events": [
-        "load@26",
-        "nonce@27",
-        "writing@27",
-        "written@27",
-        "load@27",
-        "send:navigating@334",
-        "load@346"
+        "load@31",
+        "nonce@31",
+        "writing@31",
+        "written@31",
+        "load@31",
+        "send:navigating@340",
+        "load@355"
       ],
       "shell": {
         "initial": 1,
@@ -111,13 +111,13 @@
     },
     "anchor": {
       "events": [
-        "load@30",
-        "nonce@30",
-        "writing@30",
-        "written@30",
-        "load@30",
-        "send:clicking@332",
-        "load@349"
+        "load@31",
+        "nonce@32",
+        "writing@32",
+        "written@32",
+        "load@32",
+        "send:clicking@337",
+        "load@368"
       ],
       "shell": {
         "initial": 1,
@@ -127,12 +127,12 @@
     },
     "form": {
       "events": [
-        "load@28",
-        "nonce@28",
-        "writing@28",
-        "written@35",
-        "load@35",
-        "send:submitting@331"
+        "load@26",
+        "nonce@26",
+        "writing@26",
+        "written@36",
+        "load@37",
+        "send:submitting@335"
       ],
       "shell": {
         "initial": 1,
@@ -142,14 +142,14 @@
     },
     "reload": {
       "events": [
-        "load@31",
-        "nonce@31",
-        "writing@31",
-        "written@31",
-        "load@32",
-        "send:reloading@332",
-        "unexpected-window-message@348",
-        "load@348"
+        "load@26",
+        "nonce@26",
+        "writing@26",
+        "written@26",
+        "load@26",
+        "send:reloading@328",
+        "unexpected-window-message@343",
+        "load@343"
       ],
       "shell": {
         "initial": 1,
@@ -159,12 +159,12 @@
     },
     "same-navigation": {
       "events": [
+        "load@26",
+        "nonce@26",
+        "writing@27",
+        "written@27",
         "load@27",
-        "nonce@28",
-        "writing@28",
-        "written@28",
-        "load@28",
-        "send:navigating@331"
+        "send:navigating@337"
       ],
       "shell": {
         "initial": 1,
@@ -179,13 +179,13 @@
   "readiness": {
     "rtc": "gathering gathering gathering gathering gathering gathering gathering",
     "seen": [
-      "udp 3478",
       "udp 3479",
-      "udp 3482",
-      "udp 3481",
-      "udp 3484",
       "udp 3480",
       "udp 3483",
+      "udp 3482",
+      "udp 3478",
+      "udp 3484",
+      "udp 3481",
       "tcp 3478",
       "udp 3478",
       "udp 3479",
@@ -214,9 +214,9 @@
     "page about:blank",
     "iframe ",
     "iframe ",
-    "iframe blob:null/d7d6664d-df4f-426e-a932-dba603b9143b",
-    "iframe data:text/html,%3Cscript%3Efetch('https%3A%2F%2Fdatadoc-0803",
-    "iframe https://remoteframe-080338ec1796.sink.invalid/",
+    "iframe blob:null/e37e5f97-8658-4d2c-ac88-ba60bb1d0585",
+    "iframe data:text/html,%3Cscript%3Efetch('https%3A%2F%2Fdatadoc-37e2",
+    "iframe https://remoteframe-37e2158ef20e.sink.invalid/",
     "worklet https://cowboy.test/html-shell.html",
     "worklet https://cowboy.test/html-shell.html",
     "worklet https://cowboy.test/html-shell.html",
@@ -595,10 +595,10 @@
       ]
     }
   },
-  "netlogEvents": 172509,
+  "netlogEvents": 182498,
   "requests": [
     {
-      "url": "https://cowboy.test/html-shell.html?p=samenav-080338ec1796",
+      "url": "https://cowboy.test/html-shell.html?p=samenav-37e2158ef20e",
       "resourceType": "Document",
       "session": "child",
       "frame": "other"
@@ -611,7 +611,7 @@
   "stunTurn": {
     "udp 3478": 6,
     "tcp 3478": 1,
-    "udp 3479": 119,
+    "udp 3479": 118,
     "udp 3482": 5,
     "udp 3481": 0,
     "udp 3483": 0,

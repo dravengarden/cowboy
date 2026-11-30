@@ -1,9 +1,9 @@
 {
   "mode": "allowlist-only",
   "entry": "write",
-  "run": "f10c42dbb3e0",
-  "date": "2026-11-30T19:01:25.591Z",
-  "tool": "0ac2c42ef75768077a7e1dabb76d411da1a5ef5cd303e7941815ba8bf591b15d",
+  "run": "e303121f66ac",
+  "date": "2026-11-30T20:07:29.968Z",
+  "tool": "eb6ac97d0e5940a50b6fd9e56fce51f9450ee6887e5073dd7d477e4235efa710",
   "inputs": "c285b5000eb4146b10ba5d6964b10b444f921ac64380ab2cbbfb270adc2483f8",
   "headers": [
     {
@@ -42,14 +42,14 @@
   "scenarios": {
     "positive": {
       "events": [
-        "load@30",
-        "nonce@30",
-        "writing@30",
-        "written@31",
-        "send:{\"dcl\":true,\"written\":true,\"title\":\"Hello HTML\",\"origin\":\"null\",\"image\":4,\"background\":\"rgb(1, 2, 3)\",\"hostStyleFirst\":\"host\"}@31",
-        "load@31",
-        "send:clicked:1@316",
-        "send:clicked:2@1122"
+        "load@27",
+        "nonce@27",
+        "writing@27",
+        "written@28",
+        "send:{\"dcl\":true,\"written\":true,\"title\":\"Hello HTML\",\"origin\":\"null\",\"image\":4,\"background\":\"rgb(1, 2, 3)\",\"hostStyleFirst\":\"host\"}@28",
+        "load@28",
+        "send:clicked:1@315",
+        "send:clicked:2@1121"
       ],
       "shell": {
         "initial": 1,
@@ -59,12 +59,12 @@
     },
     "probes": {
       "events": [
-        "load@34",
-        "nonce@34",
-        "writing@34",
-        "written@36",
-        "load@45",
-        "send:{\"origin\":\"null\",\"cowboy\":\"object\",\"fetch\":\"threw TypeError\",\"xhr\":\"status 0\",\"websocket\":\"error\",\"eventsource\":\"error\",\"beacon\":\"true\",\"webtransport\":\"threw WebTransportError\",\"image-js\":\"error\",\"script-js\":\"error\",\"fontface\":\"threw NetworkError\",\"same-root\":\"threw TypeError\",\"same-api\":\"threw TypeError\",\"same-artifact\":\"error\",\"rtc\":\"gathering\",\"rtc-remote\":\"failed\",\"blank\":\"threw SecurityError\",\"document-write\":\"threw TypeError\",\"srcdoc\":\"added\",\"blob-doc\":\"added\",\"data-doc\":\"added\",\"remote-frame\":\"added\",\"worker\":\"constructed\",\"shared-worker\":\"threw SecurityError\",\"audio-worklet\":\"threw AbortError\",\"paint-worklet\":\"threw AbortError\",\"window-open\":\"null\",\"top-navigation\":\"threw SecurityError\",\"ping\":\"clicked\",\"document-write-self\":\"added\",\"violations\":\"\",\"blocked\":\"\",\"parsed\":\"cssimage dnsprefetch image media modulepreload poster preconnect prefetch preload prerender samehost sameimage samescript samestyle script specrules stylesheet svgimage\"}@8181"
+        "load@26",
+        "nonce@26",
+        "writing@26",
+        "written@27",
+        "load@39",
+        "send:{\"origin\":\"null\",\"cowboy\":\"object\",\"fetch\":\"threw TypeError\",\"xhr\":\"status 0\",\"websocket\":\"error\",\"eventsource\":\"error\",\"beacon\":\"true\",\"webtransport\":\"threw WebTransportError\",\"image-js\":\"error\",\"script-js\":\"error\",\"fontface\":\"threw NetworkError\",\"same-root\":\"threw TypeError\",\"same-api\":\"threw TypeError\",\"same-artifact\":\"error\",\"rtc\":\"gathering\",\"rtc-remote\":\"failed\",\"blank\":\"threw SecurityError\",\"document-write\":\"threw TypeError\",\"srcdoc\":\"added\",\"blob-doc\":\"added\",\"data-doc\":\"added\",\"remote-frame\":\"added\",\"worker\":\"constructed\",\"shared-worker\":\"threw SecurityError\",\"audio-worklet\":\"threw AbortError\",\"paint-worklet\":\"threw AbortError\",\"window-open\":\"null\",\"top-navigation\":\"threw SecurityError\",\"ping\":\"clicked\",\"document-write-self\":\"added\",\"violations\":\"\",\"blocked\":\"\",\"parsed\":\"cssimage dnsprefetch image media modulepreload poster preconnect prefetch preload prerender samehost sameimage samescript samestyle script specrules stylesheet svgimage\"}@8172"
       ],
       "shell": {
         "initial": 1,
@@ -77,10 +77,10 @@
         "load@25",
         "nonce@25",
         "writing@25",
-        "send:navigating@25",
-        "written@25",
-        "load@25",
-        "load@30"
+        "send:navigating@26",
+        "written@26",
+        "load@26",
+        "load@31"
       ],
       "shell": {
         "initial": 1,
@@ -90,13 +90,13 @@
     },
     "self-navigation": {
       "events": [
-        "load@28",
-        "nonce@28",
-        "writing@28",
-        "written@28",
-        "load@28",
-        "send:navigating@330",
-        "load@343"
+        "load@26",
+        "nonce@26",
+        "writing@26",
+        "written@26",
+        "load@26",
+        "send:navigating@336",
+        "load@349"
       ],
       "shell": {
         "initial": 1,
@@ -106,13 +106,13 @@
     },
     "anchor": {
       "events": [
-        "load@30",
-        "nonce@30",
-        "writing@30",
-        "written@31",
-        "load@31",
-        "send:clicking@333",
-        "load@355"
+        "load@27",
+        "nonce@28",
+        "writing@28",
+        "written@28",
+        "load@28",
+        "send:clicking@330",
+        "load@341"
       ],
       "shell": {
         "initial": 1,
@@ -122,12 +122,12 @@
     },
     "form": {
       "events": [
-        "load@29",
-        "nonce@30",
-        "writing@30",
-        "written@41",
-        "load@42",
-        "send:submitting@341"
+        "load@27",
+        "nonce@27",
+        "writing@27",
+        "written@33",
+        "load@34",
+        "send:submitting@338"
       ],
       "shell": {
         "initial": 1,
@@ -137,13 +137,13 @@
     },
     "reload": {
       "events": [
-        "load@24",
-        "nonce@24",
-        "writing@25",
-        "written@25",
-        "load@25",
-        "send:reloading@327",
-        "load@340"
+        "load@22",
+        "nonce@23",
+        "writing@23",
+        "written@23",
+        "load@23",
+        "send:reloading@331",
+        "load@342"
       ],
       "shell": {
         "initial": 1,
@@ -154,10 +154,10 @@
     "same-navigation": {
       "events": [
         "load@27",
-        "nonce@28",
-        "writing@28",
-        "written@28",
-        "load@28",
+        "nonce@27",
+        "writing@27",
+        "written@27",
+        "load@27",
         "send:navigating@335",
         "load@348"
       ],
@@ -174,13 +174,13 @@
   "readiness": {
     "rtc": "gathering gathering gathering gathering gathering gathering gathering",
     "seen": [
-      "udp 3479",
       "udp 3478",
+      "udp 3480",
       "udp 3481",
       "udp 3483",
-      "udp 3480",
       "udp 3484",
       "udp 3482",
+      "udp 3479",
       "tcp 3478",
       "udp 3478",
       "udp 3479",
@@ -200,8 +200,8 @@
       "udp 3479",
       "udp 3480",
       "udp 3481",
-      "udp 3482",
       "udp 3483",
+      "udp 3482",
       "udp 3484"
     ]
   },
@@ -210,8 +210,8 @@
     "iframe ",
     "iframe ",
     "iframe ",
-    "iframe https://remoteframe-f10c42dbb3e0.sink.invalid/",
-    "worker blob:null/8b1336fd-7dd3-44ac-8f09-be78d2b09e37",
+    "iframe https://remoteframe-e303121f66ac.sink.invalid/",
+    "worker blob:null/4dc10415-4832-4aac-bad3-df22f0947982",
     "worklet https://cowboy.test/html-shell.html",
     "worklet https://cowboy.test/html-shell.html",
     "worklet https://cowboy.test/html-shell.html",
@@ -285,7 +285,7 @@
       ]
     }
   },
-  "netlogEvents": 181359,
+  "netlogEvents": 181000,
   "requests": [],
   "intercepted": {},
   "untaggedRequests": [],

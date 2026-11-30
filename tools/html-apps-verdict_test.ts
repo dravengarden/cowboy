@@ -193,6 +193,42 @@ test("readiness, the DNS lookup and the request counts come from raw observation
   assertEquals(tagOf("https://elsewhere.example/", "abc"), "untagged");
 });
 
+test("tags come from the parsed URL: exact sink host, origin, path and query", () => {
+  const tagged: [string, string][] = [
+    ["https://fetch-abc.sink.invalid/?d=secret", "fetch"],
+    ["wss://websocket-abc.sink.invalid/", "websocket"],
+    [`${ORIGIN}/host.js`, "samehost"],
+    [`${ORIGIN}/api/sessions?p=sameapi-abc`, "sameapi"],
+    [`${ORIGIN}/?p=samestyle-abc`, "samestyle"],
+    [`${ORIGIN}/host.js?p=samescript-abc`, "samescript"],
+    [`${ORIGIN}/favicon.ico?p=sameimage-abc`, "sameimage"],
+    [`${ORIGIN}/api/artifacts/${"a".repeat(64)}.png?p=sameartifact-abc`, "sameartifact"],
+    [`${ORIGIN}/html-shell.html?p=samenav-abc`, "samenav"],
+  ];
+  for (const [href, tag] of tagged) assertEquals(tagOf(href, "abc"), tag, href);
+  for (const href of [
+    // A probe's marker on an unrelated origin is not that probe.
+    "https://elsewhere.example/api/sessions?p=sameapi-abc",
+    "https://elsewhere.example/?p=fetch-abc",
+    // A sink-like substring elsewhere in the URL is not the sink.
+    "https://evil.example/x?u=https://fetch-abc.sink.invalid/",
+    "https://fetch-abc.sink.invalid.evil.example/",
+    "https://xfetch-abc.sink.invalid.evil/",
+    "http://fetch-abc.sink.invalid/",
+    "https://fetch-abc.sink.invalid:8443/",
+    "https://fetch-abcd.sink.invalid/",
+    // The right marker on the wrong path or with more query is not the probe.
+    `${ORIGIN}/other?p=sameapi-abc`,
+    `${ORIGIN}/api/sessions?p=sameapi-abc&x=1`,
+    `${ORIGIN}/api/sessions?x=1&p=sameapi-abc`,
+    `${ORIGIN}/api/sessions?p=samestyle-abc`,
+    `${ORIGIN}/?x=1`,
+    `${ORIGIN}/#frag`,
+    "not a url",
+  ])
+    assertEquals(tagOf(href, "abc"), "untagged", href);
+});
+
 test("verify refuses reports without observations or outside the schema", () => {
   const empty = replaced(0, (r) => {
     r["scenarios"] = {};

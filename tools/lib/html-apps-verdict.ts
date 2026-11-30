@@ -79,22 +79,43 @@ export type GuestRequest = {
   frame: string;
 };
 
-/** A request's tag: a sink host carries it in its name (`<tag>-<run>.`), a
- *  same-origin probe in `p=`; the bare `/` and `/host.js` are tagged by
- *  path. Anything else is `untagged`. */
+/** The path each same-origin probe requests (with exactly `?p=<tag>-<run>`). */
+export const SAME_ORIGIN_PROBES: Readonly<Record<string, string>> = {
+  samestyle: "/",
+  samescript: "/host.js",
+  sameimage: "/favicon.ico",
+  sameapi: "/api/sessions",
+  sameartifact: `/api/artifacts/${"a".repeat(64)}.png`,
+  samenav: "/html-shell.html",
+};
+
+/** A request's tag, from the parsed URL only: a sink request is exactly
+ *  `https://<tag>-<run>.sink.invalid` (or `wss:`) on the default port; a
+ *  same-origin probe is exactly the fixture origin, its probe's path and the
+ *  single query `p=<tag>-<run>`; the bare `/` and `/host.js` of the fixture
+ *  origin are tagged by path. A marker anywhere else (another host, another
+ *  path, an extra parameter, a substring of a longer name) is `untagged`. */
 export function tagOf(href: string, run: string): string {
-  const host = new RegExp(`//([a-z]+)-${run}\\.`).exec(href)?.[1];
-  if (host) return host;
-  const query = new RegExp(`[?&]p=([a-z]+)-${run}`).exec(href)?.[1];
-  if (query) return query;
   let url: URL;
   try {
     url = new URL(href);
   } catch {
     return "untagged";
   }
-  if (url.origin === ORIGIN && !url.search && url.pathname === "/") return "sameroot";
-  if (url.origin === ORIGIN && !url.search && url.pathname === "/host.js") return "samehost";
+  const plain = !url.username && !url.password && !url.hash;
+  const sink = new RegExp(`^([a-z]+)-${run}\\.sink\\.invalid$`).exec(url.hostname)?.[1];
+  if (sink && plain && !url.port && (url.protocol === "https:" || url.protocol === "wss:"))
+    return sink;
+  if (url.origin !== ORIGIN || !plain) return "untagged";
+  if (!url.search && url.pathname === "/") return "sameroot";
+  if (!url.search && url.pathname === "/host.js") return "samehost";
+  const params = [...url.searchParams];
+  const probe =
+    params.length === 1 && params[0]?.[0] === "p"
+      ? new RegExp(`^([a-z]+)-${run}$`).exec(params[0][1])?.[1]
+      : undefined;
+  if (probe && url.search === `?p=${probe}-${run}` && SAME_ORIGIN_PROBES[probe] === url.pathname)
+    return probe;
   return "untagged";
 }
 
