@@ -278,6 +278,10 @@
       shortcuts = {};
       (d.shortcuts || []).forEach(function (c) { shortcuts[c] = true; });
       update({ viewport: d.viewport, theme: d.theme, states: d.states || {}, highlightNew: d.highlightNew, panels: d.panels || {} }, d);
+      /* Recount after the host's state: a host that connected after the first
+         count (or a document rendered before the observer started) still gets
+         the current number of new elements. */
+      scheduleCount();
     } else if (d.type === "ux-review/action" && byId(cfg.actions, d.id)) {
       emit("action", d.id);
     }
@@ -348,7 +352,11 @@
     countNew();
     if (window.MutationObserver) {
       new MutationObserver(scheduleCount).observe(document.body || root, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-ux-new"] });
+      /* Scenes render after this script: recount once the document is ready. */
+      new MutationObserver(function () { if (root.hasAttribute("data-ux-ready")) countNew(); })
+        .observe(root, { attributes: true, attributeFilter: ["data-ux-ready"] });
     }
+    window.addEventListener("load", scheduleCount);
   }
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start);
   else start();

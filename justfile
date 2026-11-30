@@ -258,7 +258,7 @@ design-check:
     ux_pack="${UX_PACK:-$(command -v ux-pack || true)}"
     ux_scene="${UX_SCENE:-$(command -v ux-scene || true)}"
     if [ -z "$ux_pack" ]; then
-      echo "design-check: skipped: ux-pack not found (set UX_PACK or put ux-pack >= 0.3 on PATH; see AGENTS.md \"Design packs\")" >&2
+      echo "design-check: skipped: ux-pack not found (set UX_PACK or put ux-pack >= 0.3.1 on PATH; see AGENTS.md \"Design packs\")" >&2
       exit 0
     fi
     if [ -z "${UX_PRINCIPLES_PATH:-}" ]; then
@@ -277,9 +277,10 @@ design-check:
       exit 0
     fi
     cd web
-    "$ux_scene" manifest --check --pack ../design/app
-    "$ux_scene" check --pack ../design/app
-    "$ux_scene" diff --pack ../design/app
+    "$ux_scene" types --out src/ux --check
+    "$ux_scene" manifest --check
+    "$ux_scene" check
+    "$ux_scene" diff
 
 # Rebuild the project-owned browser bridge around mvdan/sh's core parser.
 shellfmt-wasm:

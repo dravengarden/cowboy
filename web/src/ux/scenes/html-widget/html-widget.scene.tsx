@@ -82,14 +82,6 @@ const meta = {
         "StageSplit",
       ],
       decisions: ["0001", "0002", "0003", "0004", "0005"],
-      aliases: {
-        "./src/store.ts": "src/ux/mocks/store.ts",
-        "./src/ProtectedImage.tsx": "src/ux/mocks/protectedImage.tsx",
-        "./src/protectedImage.ts": "src/ux/mocks/protectedImage.tsx",
-        "virtual:cowboy-app-runtime": "src/ux/mocks/viteVirtual.ts",
-        "virtual:cowboy-dom-runtime": "src/ux/mocks/viteVirtual.ts",
-        "@jitl/quickjs-wasmfile-release-sync/wasm?url": "src/ux/mocks/viteVirtual.ts",
-      },
       viewports: ["desktop", "mobile"],
       themes: ["light", "dark"],
       states: {

@@ -1,9 +1,9 @@
 {
   "$schema": "https://github.com/dravengarden/ux-pack/schemas/v0/dist-index.schema.json",
   "specVersion": "0.3",
-  "rulesVersion": "0.3.0",
+  "rulesVersion": "0.3.1",
   "generator": "ux-pack",
-  "digest": "sha256:fa00091e69e93d87df792c6667925d6648a9e1ac002cbd33c9cd0308661846bb",
+  "digest": "sha256:4d9ebe3e17cea3a4ae2a6c536e87e1256837b3d5a7a11ce3740aa6fed2998573",
   "pack": {
     "id": "cowboy.app",
     "version": "0.3.0",
@@ -70,13 +70,28 @@
       "mocks": "src/ux/mocks",
       "baselines": "src/ux/baselines",
       "viewHooks": [
-        "useContext",
         "useTheme",
         "useMediaQuery",
         "useReliableTouchTap",
         "useConfirmSheetSurface",
         "useConfirmEnter"
+      ],
+      "viewContexts": [
+        "SurfaceContext"
+      ],
+      "aliases": {
+        "./src/store.ts": "src/ux/mocks/store.ts",
+        "@jitl/quickjs-wasmfile-release-sync/wasm?url": "src/ux/mocks/viteVirtual.ts",
+        "virtual:cowboy-app-runtime": "src/ux/mocks/viteVirtual.ts",
+        "virtual:cowboy-dom-runtime": "src/ux/mocks/viteVirtual.ts"
+      },
+      "stubModules": [
+        "mermaid"
       ]
+    },
+    "kit": {
+      "deprecated": true,
+      "reason": "Scenes of the real web components (web/src/ux) replace the kit; it remains only for the html-widget HTML prototype until that scene is accepted."
     },
     "decisions": "decisions"
   },
@@ -101,7 +116,7 @@
   "files": {
     "DESIGN.stitch.md": "sha256:b6d2bc4e0eea63fcee15901e1eef6bab0d495279ea2741533629c11c0a906ac8",
     "kit.css": "sha256:5ef953eaf073a457b92d539197d975200ba65b2517a22c20a84ffd87321207e7",
-    "prototypes/html-widget.html": "sha256:425d0c55e4bdf0c631ccccd7fabcf9b5b373c62301382c8200728cb6d9571d47",
+    "prototypes/html-widget.html": "sha256:f7ca4f7c3236fc5e889aa4212f95ba91bbdbe281441c4f7b00d1398726206aaa",
     "reference.html": "sha256:df04e1e9d6d1c7ee274c90491b774561a5272d82ee88c54eb08f9dbc53561a2d",
     "tokens.css": "sha256:58c85fa4255224c658b45f838939bf31087e9561b3f49f6200c8d38e995e7db6"
   },

@@ -323,19 +323,19 @@ never imports `web/src/ux` (the structure ratchet skips it).
 ux-pack is an external, opt-in tool, deliberately not a flake input: a
 private `git+ssh` input would be locked and fetched for every consumer of the
 flake (release outputs, `checks`, CI, Mac and OVH builds), and its
-Chromium-based closure is large. Build it from a ux-pack checkout
-(`nix build <ux-pack>#full -o /tmp/ux-pack-full`) and point `UX_PACK` and
-`UX_SCENE` at `/tmp/ux-pack-full/bin/{ux-pack,ux-scene}` (or put them on
-PATH). `just design-check` runs pack lint, `build --check`, `ux-scene
-manifest --check`, `ux-scene check` and `ux-scene diff`, and skips with a
-message when the tools are absent; it is not part of `check`. ux-scene
-commands run from `web/` with `--pack ../design/app` (the multi-pack
-`design/index.yaml` is not discovered). Built scene HTML is an artifact: put
-review builds in the untracked `.ux-preview/`, never commit them. ux-pack
-0.3.0's ux-scene runs on Bun 1.3.13, whose bundler leaves
-`import_createTheme` undefined in MUI; until ux-pack ships a newer Bun, run
-`ux-scene build`/`shot` through a copy of its wrapper that execs the dev
-shell's `bun` (`nix develop -c <wrapper> build …`). A UI change that alters a
+Chromium-based closure is large. Build ux-pack >= 0.3.1 from a ux-pack
+checkout (`nix build <ux-pack>#full -o /tmp/ux-pack-full`) and point `UX_PACK`
+and `UX_SCENE` at `/tmp/ux-pack-full/bin/{ux-pack,ux-scene}` (or put them on
+PATH). `just design-check` runs pack lint, `build --check`, `ux-scene types
+--check`, `ux-scene manifest --check`, `ux-scene check` and `ux-scene diff`,
+and skips with a message when the tools are absent; it is not part of
+`check`. ux-scene commands run from `web/` and find `design/app` through
+`design/index.yaml`. Scenes type-check against the generated
+`web/src/ux/ux-scene.d.ts` (regenerate with `ux-scene types --out src/ux`
+after upgrading ux-pack); build-time aliases and module stubs shared by every
+scene live in `design/app/pack.yaml` `components`, and a scene stubs only
+modules it does not show. Built scene HTML is an artifact: put review builds
+in the untracked `.ux-preview/`, never commit them. A UI change that alters a
 token, primitive or pattern updates the pack in the same change; the web test
 `designPackTokens.test.ts` fails when `theme.ts` and the pack drift.
 
