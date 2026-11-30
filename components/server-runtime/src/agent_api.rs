@@ -807,8 +807,10 @@ type Node = {id?:Id;fallback?:string} & (
 // sandboxed frame, the others show the poster and fallback.
 // source.path is a worktree .html file ≤1 MiB (source.html ≤14 KiB inline); it must start with <!doctype html>.
 // Publishing or setting /root/source again appends a version when the bytes change (50 kept); the result's
-// html.warnings.remote_refs counts remote references to inline. Guest API: window.cowboy.send(text) (the person
-// confirms), .hostContext + "cowboy:host-context" event (theme, safe area, MCP Apps style variables),
+// html.warnings.remote_refs counts remote references to inline. Writes carrying a source: burst 5, then 1/s per
+// session (`rate_limited` with retry_after_ms); a publish that races a Clear is `cleared`. Guest API:
+// window.cowboy.send(text) (the person confirms; bound to the version it was composed on as
+// html_app:<version>:<sha256>, so a send from an older version, even one with the same bytes, is refused), .hostContext + "cowboy:host-context" event (theme, safe area, MCP Apps style variables),
 // .requestDisplayMode("inline"|"fullscreen"). Use html_app for prototypes and reviewable pages, `app` for small
 // interactive widgets in the transcript.
 "##;

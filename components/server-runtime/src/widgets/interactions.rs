@@ -337,7 +337,10 @@ pub fn app_message(
 /// carries `dom_app:<hex>`, a format no plain digest can equal, so the same
 /// code changing kind refuses as `app_updated`. (Hashing a prefixed text would
 /// not separate them: any text can be an `app`'s code.) An `html_app` carries
-/// `html_app:<sha256>` of its stored version.
+/// `html_app:<version>:<sha256>` of its stored version: the monotonic version
+/// number as well as the digest, because restoring older bytes makes a new
+/// version with an old digest, and a send composed on the old version must
+/// still refuse.
 #[must_use]
 pub fn app_code_digest(app: &Map<String, Value>) -> String {
     if app.get("type").and_then(Value::as_str) == Some("mcp_app") {
@@ -349,15 +352,19 @@ pub fn app_code_digest(app: &Map<String, Value>) -> String {
         return format!("mcp_app:{view}");
     }
     if app.get("type").and_then(Value::as_str) == Some("html_app") {
-        // A document is identified by the digest of the version's bytes
-        // (docs/widget-html.md §9.1): a send composed on an earlier version
-        // refuses as `app_updated`.
-        let html = app
-            .get("html")
+        // A document is identified by its version and the digest of that
+        // version's bytes (docs/widget-html.md §9.1): a send composed on any
+        // other version refuses as `app_updated`, even one with equal bytes.
+        let html = app.get("html");
+        let version = html
+            .and_then(|html| html.get("version"))
+            .and_then(Value::as_i64)
+            .unwrap_or_default();
+        let sha256 = html
             .and_then(|html| html.get("sha256"))
             .and_then(Value::as_str)
             .unwrap_or_default();
-        return format!("html_app:{html}");
+        return format!("html_app:{version}:{sha256}");
     }
     let code = app.get("code").and_then(Value::as_str).unwrap_or_default();
     let digest = format!("{:x}", Sha256::digest(code.as_bytes()));
@@ -498,12 +505,37 @@ mod tests {
     #[test]
     fn html_app_messages_are_bound_to_the_stored_version() {
         let v1 = "a".repeat(64);
-        let doc = |sha: &str| {
+        let versioned = |sha: &str, version: i64| {
             json!({"title":"T","root":{"type":"html_app","id":"proto","title":"P","fallback":"f",
-                "html":{"sha256":sha,"bytes":10,"version":1}}})
+                "html":{"sha256":sha,"bytes":10,"version":version}}})
         };
-        let identity = format!("html_app:{v1}");
+        let doc = |sha: &str| versioned(sha, 1);
+        let identity = format!("html_app:1:{v1}");
         assert!(app_message(&doc(&v1), "proto", &identity, "hi").is_ok());
+        // Restoring v1's bytes as v3 gives a new identity: a send composed
+        // on v1 refuses although the digests are equal.
+        assert_eq!(
+            app_message(&versioned(&v1, 3), "proto", &identity, "hi")
+                .unwrap_err()
+                .code,
+            "app_updated"
+        );
+        assert!(
+            app_message(
+                &versioned(&v1, 3),
+                "proto",
+                &format!("html_app:3:{v1}"),
+                "hi"
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            app_message(&doc(&v1), "proto", &format!("html_app:{v1}"), "hi")
+                .unwrap_err()
+                .code,
+            "app_updated",
+            "the digest alone no longer names a version"
+        );
         assert_eq!(
             app_message(&doc(&"b".repeat(64)), "proto", &identity, "hi")
                 .unwrap_err()
