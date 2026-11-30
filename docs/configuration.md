@@ -87,8 +87,9 @@ with `cowboy config apply --candidate` using the current binary, and check
 again with the predecessor before switching. Removing a key restores its
 default in the newer binary too, so this is safe to do first. The same holds
 for a Device file and the Machine binary. For example, the HTML widget
-settings (`widgets.html_bytes_per_hour`, `widgets.html_bytes_burst`,
-`widgets.html_bytes_total`) are unknown to Controllers before html_app step 2.
+settings (`widgets.html_apps`, `widgets.html_bytes_per_hour`,
+`widgets.html_bytes_burst`, `widgets.html_bytes_total`) are unknown to
+Controllers before html_app step 2.
 
 Command-line flags and environment variables are wiring inputs. Where a legacy
 flag overlaps a setting during migration (for example `--max-sessions`), the
@@ -212,6 +213,7 @@ ignored: it admits nothing. Remove it and list the admitted accounts instead.
 | Service | `notifications.delivery` | `true` | live |
 | Service | `sessions.reclaim_on_capacity` | `false` | live |
 | Service | `sessions.reclaim_min_idle` | `"1h"` | live |
+| Service | `widgets.html_apps` | `false` | live |
 | Service | `widgets.html_bytes_total` | `"4GiB"` | live |
 | Service | `widgets.html_bytes_per_hour` | `"64MiB"` | live |
 | Service | `widgets.html_bytes_burst` | `"64MiB"` | live |
@@ -472,13 +474,29 @@ Disk growth from Plugin releases is retired automatically:
 The budget is the Device's; the decision is the Service's, because only the
 Service knows which generations sessions still pin.
 
-## Widget HTML budgets
+## Widget HTML
 
 Agent-written `html_app` sources are stored by the Controller
-([`widget-html.md`](widget-html.md)), so their limits are Service settings,
-read at every write:
+([`widget-html.md`](widget-html.md)), so whether they are accepted and
+their limits are Service settings, read at every use:
 
-- `widgets.html_bytes_total` (64MiB to 1TiB, default 4GiB): HTML and frame
+- `widgets.html_apps` (boolean, default `false`, live): whether this
+  Controller accepts HTML widgets at all. HTML apps ship dark: while it is
+  `false`, `widgets.publish` and `widgets.update` refuse any document whose
+  root is an `html_app` (`html_apps_disabled`, "HTML apps are disabled on
+  this Controller"), every `widgets.html_stage` step is refused (so
+  `cowboy widget html-upload` prints that refusal), `widgets.html_stage`
+  and the `html_app` declarations are absent from the action index and
+  `help("widgets")` (Cowboy MCP's `cowboy_read({help})` included; the help
+  revision differs with the setting), and the HTML source, frame CSS and
+  diff routes answer 404. An `html_app` widget already stored keeps
+  rendering its poster and fallback. Staged-upload expiry and artifact
+  collection run whatever it says. Turning it on applies to the next
+  request; turning it off refuses new HTML at once and hides stored
+  sources, without deleting anything. A full-feature review is required
+  before it defaults to `true` or is enabled in production
+  ([`widget-infra-followups.md`](widget-infra-followups.md)).
+- `widgets.html_bytes_total` (256MiB to 1TiB, default 4GiB): HTML and frame
   CSS the Controller stores in its database across every session, staged
   uploads included. The write's own transaction sums every stored version
   and staged upload before inserting its bytes (on PostgreSQL under a
@@ -487,18 +505,21 @@ read at every write:
   `html_limit` and writes nothing. Lowering it refuses new versions until
   Clear or the 50-version retention frees enough; nothing already stored is
   deleted.
-- `widgets.html_bytes_per_hour` and `widgets.html_bytes_burst` (1MiB to
-  64GiB each): each session's byte bucket for new HTML. Staged upload chunks
-  are charged as they are appended (and refunded when a chunk is refused or
-  the upload is aborted or expires); a write carrying an inline source
-  reserves its 14 KiB bound with its request token. The burst is never below
-  a whole source (1MiB); an excess chunk or write is refused as
+- `widgets.html_bytes_per_hour` and `widgets.html_bytes_burst` (4MiB to
+  64GiB each): each session's byte bucket for new HTML. A staged upload
+  chunk is charged when it is stored (a retried chunk is not charged again)
+  and refunded when its upload is aborted, refused at seal or expires; a
+  write carrying an inline source reserves its 14 KiB bound with its
+  request token. The burst is never below a whole source (4MiB); an excess
+  chunk or write is refused as
   `rate_limited` with the wait and the values in force. Lowering
   the burst caps every bucket at the next write; raising it lets buckets
   refill to the new size.
 
-The request rate (a burst of 5, then one per second) and the 64 MiB of
-retained versions per session stay fixed contract bounds.
+The request rate (a burst of 5, then one per second), the 4 MiB source,
+the staging bounds (4 uploads, 8 MiB and 512 chunks per upload at once per
+session) and the 256 MiB of retained versions per session stay fixed
+contract bounds.
 
 ## Remote file buffers
 

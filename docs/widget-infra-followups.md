@@ -1,7 +1,7 @@
 # Widget infrastructure follow-ups
 
-Findings of the fourth review of HTML widgets step 2 (docs/widget-html.md
-§12.2) that are not specific to `html_app`: they exist on `main`
+Sections 1 and 2: findings of the fourth review of HTML widgets step 2
+(docs/widget-html.md §12.2) that are not specific to `html_app`: they exist on `main`
 (b947550970) in the generic widget, transcript and artifact machinery,
 independent of the HTML redesign, and are left for their own change. Each
 entry gives the evidence on `main`, the impact, a proposed fix and a test.
@@ -84,6 +84,72 @@ check; `refresh` then only reports the decided state.
 document without `a` with the retirement in the same call while a trigger
 fails the retirement statement; assert the update is rolled back too. Then
 update successfully, restore `a`, and assert no decision settles it.
+
+## 3. Before `widgets.html_apps` is turned on
+
+`html_app` ships dark: the Service setting `widgets.html_apps` defaults to
+`false` (docs/configuration.md "Widget HTML", docs/widget-html.md §12.2).
+The sixth review round (call-56b0b995d04c3ba90cf39b05) ended the review
+loop of step 2; its findings are fixed on the branch. **A full-feature
+review of html_app (staging, versions, Clear ordering and fences, the
+reads, the Web poster and the conformance gate) is required before the
+setting defaults to `true` or is enabled on any production Controller.**
+The items below were consciously left for that review or later.
+
+### 3.1 A Clear of unknown outcome holds its session until a restart
+
+**Evidence.** `components/server-runtime/src/server/background_jobs/clear_settlement.rs`
+`commit_clear` returns `ClearOutcome::Unknown` when an unconfirmed COMMIT
+cannot be settled within its bounded reads; `store_writer.rs`
+`apply_clear_events` then quarantines that session (`PendingQueue::quarantine_session`)
+and acknowledges `CLEAR_OUTCOME_UNKNOWN`.
+
+**Impact.** Only after the database lost a COMMIT reply and then refused
+the session's generation read for about 6 s: that session's later writes
+are refused until the Controller restarts and reloads it from the database.
+Other sessions and the writer are unaffected (the finding R6-M4 this
+replaces blocked the whole writer).
+
+**Proposed fix.** A per-session settlement task that keeps reading the
+generation with backoff and, once it learns the outcome, lifts the
+quarantine (resetting the reducer if the Clear committed) through a writer
+message.
+
+**Test idea.** Store writer test with a hook that loses the reply and
+fails the settlement read N times, then succeeds: the session's writes
+resume after the settlement, and the reducer is reset exactly when the
+Clear committed.
+
+### 3.2 The Controller cannot see a session's pinned CLI
+
+**Evidence.** `help("widgets")` (`components/server-runtime/src/agent_api.rs`
+`HTML_APP_UPLOAD`) tells the agent that an execution environment keeps the
+CLI it was pinned with and to send the `widgets.html_stage` steps itself
+when `cowboy widget html-upload` is unknown. Nothing in the grant or the
+execution environment names the pinned CLI's version or commands.
+
+**Impact.** An agent in an older environment may try the CLI first and
+fall back after an "unrecognized subcommand"; with no shell it sends the
+steps itself (its tokens carry the bytes, 22 KiB per call).
+
+**Proposed fix.** Advertise the CLI's commands in the execution
+environment's capabilities (or the call gateway context) and let help
+choose the text per session.
+
+**Test idea.** Help for a session whose environment lacks `widget
+html-upload` names only the staged steps; one that has it names the CLI.
+
+### 3.3 Route-level test of the flag
+
+**Evidence.** The §4.3 routes return 404 while the flag is off
+(`components/server-agent-api/src/server/agent_api/widget_html_http.rs`
+`retained`, which reads `widgets::html::enabled`). Unit tests cover the
+setting, the write refusal, the staging refusal and help for both states;
+no test drives the HTTP routes, which need a full `AppState`.
+
+**Proposed fix / test idea.** An Axum-level test with a Controller test
+harness: publish with the flag on, read the source (200), turn the flag off
+live, read again (404), turn it on (200).
 
 ## Pre-existing, fixed in this branch
 

@@ -399,7 +399,9 @@ Permissions-Policy: <all disabled>   Cache-Control: private, no-store   nosniff
 
 Sources and frame CSS live in their version rows (§12.2), never in the
 artifact store, so `/api/artifacts/` can never serve them; these routes read
-the row of a live widget's retained version.
+the row of a live widget's retained version. While the Service setting
+`widgets.html_apps` is off (the default, §12.2) all three answer 404: a
+stored widget shows only its poster and fallback.
 
 ## 5. Boot protocol (scripted)
 
@@ -409,7 +411,7 @@ messages are renamed `cowboy-html-ready` and `cowboy-html-port`, so a
 `dom_app` shell can never pair with an HTML host. After the nonce echo:
 
 1. The parent sends `{t:"boot", html, styles:[hostCss, frameCss?], context}`.
-   `html` is the version's source (≤ 1 MiB), fetched from §4.3 and checked
+   `html` is the version's source (≤ 4 MiB), fetched from §4.3 and checked
    against the node's `sha256` before sending. `styles` are CSS texts (§6, §7).
    `context` is the host context (§6).
 2. **Entry by `document.open()`/`write()`/`close()`**, not DOM construction.
@@ -955,14 +957,14 @@ export type HtmlAppNode = NodeBase & {
 
 - **`source.staged`**: an upload the agent made itself through its own
   session's gateway (`widgets.html_stage`, §9.2), named by its id and the
-  sha256 it was sealed with, up to 1 MiB. This is the normal route, because
+  sha256 it was sealed with, up to 4 MiB. This is the normal route, because
   the 32 KiB `cowboy_execute` argument cap and the 24 KiB document
   (`contracts/widget-v1.ts:20-29`) cannot carry a real prototype; in a shell,
   `cowboy widget html-upload <file>` reads the file with the agent's own
   permissions and streams it, so no model tokens carry the bytes.
   `source.html` is for documents up to `appCodeBytes` (14 KiB). The
   Controller never reads a file for a source (§12.3).
-- **Validation:** valid UTF-8 without NUL, at most 1 MiB, a leading
+- **Validation:** valid UTF-8 without NUL, at most 4 MiB, a leading
   `<!doctype html>` (after an optional BOM, whitespace and comments), and
   nothing else. The Controller never parses or runs it on the scripted path.
   Remote references are counted for `warnings`, using a tokenizer shared with
@@ -990,28 +992,53 @@ export type HtmlAppNode = NodeBase & {
 - `widgets.html_stage` uploads a source (`components/server-agent-api/src/
   server/agent_api/widget_html_stage.rs`), one idempotent step per
   `cowboy_execute`: `{step:"begin"}` returns `{staged, bytes, sealed,
-  expires_at_ms, chunk_bytes}` (the id is derived from the session and the
-  operation, so a retried begin answers the same upload);
-  `{step:"append", staged, offset, base64}` appends a chunk of at most
-  128 KiB at exactly the upload's end (a retried chunk that is the upload's
-  tail is answered without being stored again; any other offset is
-  `offset_mismatch` with the upload's `bytes`); `{step:"seal", staged,
-  bytes, sha256}` requires exactly that size and digest, checks the bytes as
-  an HTML source and returns `{staged, sha256, bytes, remote_refs, source}`;
-  `{step:"abort", staged}` deletes it. The gateway bounds an action's
-  arguments at 32 KiB, so `cowboy widget html-upload` (`components/store/
-  src/managed_calls/html_upload.rs`, authenticated like `cowboy call` by the
-  session's `COWBOY_CALL_CONTEXT` gateway context) sends 22 KiB chunks and
-  resends a step whose reply was lost. Uploads are rows of
-  `session_widget_html_stages` (migrations `0102` and `0077`) bound to the
-  session, the worker grant that began them and the transcript generation
-  they began under: another worker's grant can neither append, seal nor
-  publish one, Clear deletes them in its own transaction, and they expire 15
-  minutes after `begin` (swept whenever the session stages again, and by the
-  collector). A session stages at most 4 uploads and 2 MiB at once; staged
-  bytes count toward `widgets.html_bytes_total` and are charged to the
-  session's HTML byte budget as chunks are appended, refunded when a chunk is
-  refused, an upload is aborted, refused at seal or expires (§10).
+  expires_at_ms, chunk_bytes, max_bytes, max_chunks}`. The id is random and
+  never reused; a begin receipt (`session_widget_html_stage_begins`) keeps
+  the id each operation was issued for as long as the upload lives, so a
+  retried begin answers that upload, or `staged_gone` once it is gone
+  (published, aborted, refused at seal, cleared or expired), and never
+  begins a second one, and a delayed abort can only name the upload it was
+  sent for. `{step:"append", staged, offset, base64}` appends a chunk of at
+  most 128 KiB at exactly the upload's end, as a row of its own
+  (`session_widget_html_stage_chunks`, keyed by upload and offset; migrations
+  `0103` and `0078`): an append never reads or rewrites what the upload
+  already holds, and an upload holds at most 512 chunks (a 4 MiB source in
+  8 KiB chunks). A chunk the upload already holds at that offset (a retried
+  append) is answered from the stored chunk, neither stored nor charged
+  again; any other offset is `offset_mismatch` with the upload's `bytes`.
+  `{step:"seal", staged, bytes, sha256}` requires exactly that size and
+  digest, assembles the chunks in offset order and checks them as an HTML
+  source before it sets the seal marker; bytes that are not a source are
+  deleted in the seal's own transaction (`invalid_html`, `aborted: true`).
+  It returns `{staged, sha256, bytes, remote_refs, source}`.
+  `{step:"abort", staged}` deletes the upload. The gateway bounds an
+  action's arguments at 32 KiB, so `cowboy widget html-upload`
+  (`components/store/src/managed_calls/html_upload.rs`, authenticated like
+  `cowboy call` by the session's `COWBOY_CALL_CONTEXT` gateway context)
+  sends 22 KiB chunks (187 for a 4 MiB source) and resends a step whose
+  reply was lost. An execution environment created before a Controller
+  upgrade keeps the CLI it was pinned with; where `cowboy widget
+  html-upload` is unknown, the agent sends these steps itself (`help`
+  says so). Uploads are rows of `session_widget_html_stages` (migrations
+  `0102` and `0077`; its `content` column stays empty from `0103` on) bound
+  to the session, the worker grant that began them and the transcript
+  generation they began under. Every step is admitted like a widget write:
+  it captures the generation before any wait, checks under the session's
+  widget write order that no Clear began since the gateway captured the
+  Clear epoch, and runs its transaction under the admitted generation, so
+  a step admitted before a Clear is refused as `cleared` and stages
+  nothing. Another worker's grant can neither append, seal nor publish an
+  upload, and Clear deletes uploads and chunks in its own transaction. An
+  upload expires 15 minutes after `begin`, judged with the clock read once
+  its rows are locked (and, for a publish, at the consuming delete); one
+  expiry job (`run_html_stage_expiry`, every minute, independent of
+  artifact collection and of `widgets.html_apps`) deletes expired uploads,
+  their chunks, chunks left without an upload and expired receipts in one
+  transaction and refunds each session the bytes they held. A session
+  stages at most 4 uploads and 8 MiB at once; staged bytes count toward
+  `widgets.html_bytes_total` and are charged to the session's HTML byte
+  budget when a chunk is stored (§10). While `widgets.html_apps` is off,
+  every step is refused as `html_apps_disabled`.
 - `widgets.publish {widget_id?, document}` with an `html_app` root. The
   Controller resolves `source` and `design`, rewrites the node to its stored
   form and commits it together with the version row that holds the HTML (and
@@ -1036,9 +1063,9 @@ export type HtmlAppNode = NodeBase & {
   `select: "html"` (a text window over a version's source, `version?`,
   `offset`, `chars`, within the 16 KiB read budget), so the agent can re-read
   exactly what the person reviewed.
-- **Limits:** 1 MiB per source, 256 KiB frame CSS, 50 retained versions per
+- **Limits:** 4 MiB per source, 256 KiB frame CSS, 50 retained versions per
   widget (the oldest beyond that is dropped and shown as "older versions
-  pruned"), 64 MiB of HTML plus CSS per session, and the existing write rate of
+  pruned"), 256 MiB of HTML plus CSS per session, and the existing write rate of
   1 per second with a burst of 5 (widgets.md §10) plus a byte budget of 64 MiB
   of new HTML per hour (burst 64 MiB; Service settings
   `widgets.html_bytes_per_hour` and `widgets.html_bytes_burst`), enforced per
@@ -1072,7 +1099,7 @@ domain the main view loaded).
 type SurfaceOpen = {
   t: "open"; v: 1; openId: string;          // UUID minted by the Web per open
   session: string; widget: string; version: number;
-  sha256: string; html: string;             // source; native re-verifies sha256, rejects > 1 MiB
+  sha256: string; html: string;             // source; native re-verifies sha256, rejects > 4 MiB
   styles: string[];                         // [hostCss, frameCss?], validated as in §6
   context: HtmlHostContext;                 // §6; native overwrites safeAreaInsets
   title: string; badge?: string;            // "<pack> <version>"
@@ -1141,9 +1168,12 @@ started. Raw guest JSON never crosses this bridge.
   The byte rate and burst are the live Service settings
   `widgets.html_bytes_per_hour` and `widgets.html_bytes_burst`
   (docs/configuration.md); the refusal names the values in force. Bytes are
-  charged where they enter the database. A staged upload's chunks are
-  charged as they are appended (no request token), and refunded when a
-  chunk is refused, the upload is aborted, refused at seal or expires. An
+  charged where they enter the database. A staged chunk is charged (no
+  request token) only when it is stored: the charge runs under the upload's
+  lock after every other check, so a retried chunk, answered from the
+  stored one, and a refused chunk take nothing. An upload's bytes are
+  refunded when it is aborted, refused at seal or expires (the expiry job
+  refunds each session). An
   inline source is a reservation: admission, ordered per Controller, takes a
   request token and reserves an inline source's bound (14 KiB) together, so
   concurrent writes never pass on the same bytes; a write that is not
@@ -1505,6 +1535,25 @@ stored in the widget's interaction records, which keeps them visible to
 
 Step 2 shipped as designed, with these decisions and deviations:
 
+- **Feature flag: HTML apps ship dark.** The Service setting
+  `widgets.html_apps` (boolean, default `false`, applied live;
+  docs/configuration.md "Widget HTML") decides whether this Controller
+  accepts HTML widgets. While it is off: `widgets.publish` and
+  `widgets.update` refuse a document whose root is an `html_app` as
+  `html_apps_disabled` ("HTML apps are disabled on this Controller (Service
+  setting widgets.html_apps)"); every `widgets.html_stage` step is refused
+  the same way and `cowboy widget html-upload` prints that refusal;
+  `widgets.html_stage` is not in `help("index")`'s actions, the `html_app`
+  node, its reads, the upload text and its rules are not in
+  `help("widgets")` (Cowboy MCP's help is the same function), and the
+  discovery revision differs with the setting; the §4.3 routes answer 404.
+  An `html_app` already stored keeps rendering its poster and fallback.
+  Staged-upload expiry and artifact collection keep running. Tests cover
+  both states (`agent_api::tests::html_apps_are_offered_only_while_enabled`,
+  `widget_html_stage::tests::staging_is_refused_while_html_apps_are_disabled`,
+  `html_app_writes_are_refused_while_disabled`). A full-feature review is
+  required before the setting defaults to `true` or is turned on in
+  production ([widget-infra-followups.md](widget-infra-followups.md)).
 - **Validators.** `components/server-runtime/src/widgets/html.rs` and
   `web/src/widgets/widgetDocument.ts` accept the write form (`source`), the
   stored form (`html`) or both (a patched stored document that sets a new
@@ -1554,7 +1603,7 @@ Step 2 shipped as designed, with these decisions and deviations:
   store. A version row is written in the widget write's transaction, at the
   revision it commits; the oldest beyond 50 is deleted there; the write is
   refused as `html_limit` when the session's live versions would sum to more
-  than 64 MiB, or every stored version of the Controller to more than
+  than 256 MiB, or every stored version of the Controller to more than
   `widgets.html_bytes_total` (default 4 GiB). Both bounds are decided
   before the body is inserted, from the prospective retained bytes (what is
   stored, less what the write prunes, plus its own), so a refused write
@@ -1577,7 +1626,7 @@ Step 2 shipped as designed, with these decisions and deviations:
   compressed) and autovacuum makes the space of deleted rows reusable; the
   files shrink only after `VACUUM FULL`. SQLite keeps a deleted row's pages
   on its freelist for reuse, and the sweeper's bounded incremental reclaim
-  returns them over time, as for purged sessions. A 1 MiB source is far
+  returns them over time, as for purged sessions. A 4 MiB source is far
   below SQLite's 1 GB `SQLITE_MAX_LENGTH` and is stored in overflow pages;
   the byte columns come last in the row, so the bounds' sums and the version
   list never read them. `cowboy store-copy` moves `bytea` through hex into a
@@ -1639,12 +1688,25 @@ Step 2 shipped as designed, with these decisions and deviations:
   Clear deleted; the handler's failure is then definite. Clear also fences
   the worker it discards (`managed_calls/cleared_workers.rs`) before it
   commits: the gateway refuses every action whose live authority is that
-  worker's epoch, also when replacing the worker fails, and a Clear that does
-  not commit lifts the fence. Clear deletes the session's staged uploads.
+  worker's epoch, also when replacing the worker fails. The fence is
+  installed, settled and lifted under the session's widget write order (so
+  two Clears of one session never overlap and a failed one lifts only the
+  fence it added), and the discarded epoch is written in the Clear's own
+  transaction as the `session_cleared_worker:<id>` setting
+  (`Hub::cleared_workers`), so after a Controller restart that worker is
+  neither authorized nor granted again. Only a COMMIT whose reply was lost
+  is settled (the Clear transaction marks its COMMIT error
+  `CommitUnconfirmed`); a failure before COMMIT is definite and returned at
+  once, lifting the fence. Settlement waits a bounded time; when the
+  outcome stays unknown, the writer quarantines that session only (its
+  later writes are refused until the Controller restarts and reloads it)
+  and acknowledges `CLEAR_OUTCOME_UNKNOWN`, keeping the fence, so the
+  shared writer never spins on one session. Clear deletes the session's
+  staged uploads and their chunks.
 - **Rollback.** A predecessor Controller clears a transcript by tombstoning
   its widgets and leaves their version rows behind (and records
   interactions without a generation, which fall back to their widget's
-  tombstone). Such rows never count toward the session's 64 MiB bound (it
+  tombstone). Such rows never count toward the session's 256 MiB bound (it
   sums only rows of live widgets); they count toward the Controller-wide
   bound until the collector deletes them, at startup and on every sweep, in
   one statement. The rollback sequence is a storage contract on both
@@ -1665,10 +1727,16 @@ Step 2 shipped as designed, with these decisions and deviations:
   so a staging failure publishes nothing; a failed directory sync after the
   renames unlinks what the batch published, and a rollback that cannot be
   confirmed leaves only objects nothing references, which the collector's
-  directory scan removes after its grace period. Live (not cleared) widget
-  documents are collector roots on both backends, so an image or poster
-  whose only reference is its widget row (its notice lost or pruned) is
-  kept. Discovery follows only
+  directory scan removes after its grace period. The rollback attempts
+  every unlink, then syncs the directory whatever they did, and reports
+  what it could not confirm; a write without new images installs nothing
+  and touches neither the artifact locks nor the file system. Live (not
+  cleared) widget documents are collector roots on both backends, so an
+  image or poster whose only reference is its widget row (its notice lost
+  or pruned) is kept; they are read as text and parsed in Rust, never cast
+  to a database JSON type, so a document PostgreSQL's JSONB would refuse
+  (an escaped NUL in opaque app props is valid JSON) can never stop the
+  sweep. Discovery follows only
   the root and the rendered child edges the validator checks (never an
   app's `props` or an unvalidated field), holds each distinct image once and
   refuses beyond 32 MiB of prepared bytes. A pin of an existing artifact
@@ -1676,11 +1744,11 @@ Step 2 shipped as designed, with these decisions and deviations:
   durable first, so it never adopts an object a failing writer withdraws.
   The artifact directory and each ancestor it creates are fsynced when the
   store opens (a failed parent fsync removes what that init created), and
-  every open syncs the whole ancestor chain again and requires each sync to
-  succeed up to a known durable boundary: the file system root, or the first
-  ancestor the process may not open or sync (permission denied, a read-only
-  or sync-less file system), which no Cowboy init created; a new object's
-  rename is still made durable before its row commits.
+  every open syncs the whole ancestor chain again through a verified
+  boundary, the root of the directory's own file system (found by its
+  device), and fails when any of those syncs fails, permission denied
+  included; a new object's rename is still made durable before its row
+  commits.
 - **`widgets.read`.** Without `select` (or with `"document"`) the reply is
   unchanged. `select: "versions"` pages newest first with `before` and
   `limit` (default 20, at most 50) and reports `current`, `next` and
@@ -1705,14 +1773,18 @@ Step 2 shipped as designed, with these decisions and deviations:
   interrupted the write, whether or not that Clear then committed; read the
   current widgets before retrying), `html_limit` for either stored-bytes
   bound (its message names which), and `invalid_widget` at
-  `root.source.staged` for an upload that is gone. Staging steps refuse with
+  `root.source.staged` for an upload that is gone, and
+  `html_apps_disabled` while the flag is off. Staging steps refuse with
   `offset_mismatch`, `sealed`, `staged_mismatch`, `invalid_html`,
-  `staging_limit`, `html_limit` and `unknown_staged`.
+  `staging_limit`, `html_limit` (one source, 512 chunks, the session's
+  8 MiB or the Controller's total), `unknown_staged`, `staged_gone` (a
+  retried begin whose upload is gone), `cleared` and `html_apps_disabled`.
 - **Routes (§4.3).** Source and `frame.css` are served for a live widget's
   retained version only, digest-verified, as `text/plain; charset=utf-8`
   attachments with `UNTRUSTED_BYTES_CSP`, `nosniff`, `Cache-Control:
   no-store`, `Referrer-Policy: no-referrer` and `Cross-Origin-Resource-Policy:
-  same-origin`. `frame.css` is a 404 until step 7 stamps designs. The diff
+  same-origin`. All three answer 404 while `widgets.html_apps` is off.
+  `frame.css` is a 404 until step 7 stamps designs. The diff
   route validates both versions and answers `501 {"error":"diff_unavailable"}`
   until step 5 chooses the engine. An automation credential needs `api:read`
   for all three (GET and HEAD); `sessions:write` alone never reaches them.
@@ -1877,7 +1949,7 @@ overrides them:
 6. **The macOS native shell.** `isLockdownModeEnabled` exists on macOS 13+
    (and `securityRestrictionMode` on 26.4+), so the iOS surface design could
    later serve the Tauri macOS shell.
-7. **Retention.** 50 versions and 64 MiB per session are guesses. Measure
+7. **Retention.** 50 versions and 256 MiB per session are guesses. Measure
    them after step 5.
 8. **A dedicated "design tab" (future work).** A place in the iOS app for
    longer review sessions could justify keeping one document alive across
