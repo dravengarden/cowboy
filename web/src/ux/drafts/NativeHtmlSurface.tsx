@@ -167,7 +167,7 @@ export function NativeHtmlSurface({
             disableElevation
             startIcon={<RefreshRounded />}
             onClick={onReload}
-            sx={{ minHeight: 44 }}
+            sx={{ minHeight: 44, textTransform: "none" }}
           >
             Reload
           </Button>
@@ -462,7 +462,7 @@ export function NativeHtmlSurface({
                   <ArrowUpwardRounded />
                 </IconButton>
               </Paper>
-              <Button color="error" onClick={onClose} sx={{ minHeight: 44 }}>
+              <Button color="error" onClick={onClose} sx={{ minHeight: 44, textTransform: "none" }}>
                 Close
               </Button>
             </Box>

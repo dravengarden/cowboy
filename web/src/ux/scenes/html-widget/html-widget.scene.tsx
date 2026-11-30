@@ -1,3 +1,5 @@
+// First: in-memory storage for sandboxed review frames (see the module).
+import "../../mocks/storage";
 import type { Scene, SceneContext, SceneMeta } from "@ux-pack/scene-kit";
 import { Alert, Box, Stack } from "@mui/material";
 import WidgetsOutlined from "@mui/icons-material/WidgetsOutlined";

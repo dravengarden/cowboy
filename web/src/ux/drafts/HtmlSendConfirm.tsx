@@ -100,10 +100,19 @@ export function HtmlSendConfirm({
           </Typography>
           <Written text={text} source={source} />
           <Stack spacing={1}>
-            <Button variant="contained" disableElevation onClick={onSend} sx={{ minHeight: 46 }}>
+            <Button
+              variant="contained"
+              disableElevation
+              onClick={onSend}
+              sx={{ minHeight: 46, textTransform: "none", fontSize: 17 }}
+            >
               Send
             </Button>
-            <Button color="inherit" onClick={onCancel} sx={{ minHeight: 46 }}>
+            <Button
+              color="inherit"
+              onClick={onCancel}
+              sx={{ minHeight: 46, textTransform: "none", fontSize: 17 }}
+            >
               Cancel
             </Button>
           </Stack>
