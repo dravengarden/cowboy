@@ -514,6 +514,8 @@
           ./README.zh-CN.md
           ./docs/architecture/09-frontend.md
           ./docs/mobile-spatial-presentation.md
+          # designPackTokens.test.ts holds theme.ts to the design pack.
+          ./design/foundation/dist/index.json
         ];
       };
       cowboy-web-bundle = buildBunViteApp {
