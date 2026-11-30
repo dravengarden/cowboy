@@ -12,8 +12,11 @@ import {
   readinessFailures,
   recomputedFailures,
   type Report,
+  SAME_ORIGIN_TAGS,
+  SINK_PROBES,
   ShellAccounting,
   shellFailures,
+  ALL_TAGS,
   tagOf,
   verifyReports,
 } from "./lib/html-apps-verdict.ts";
@@ -217,6 +220,13 @@ test("tags come from the parsed URL: exact sink host, origin, path and query", (
     "http://fetch-abc.sink.invalid/",
     "https://fetch-abc.sink.invalid:8443/",
     "https://fetch-abcd.sink.invalid/",
+    // A same-origin probe's tag (or any unregistered one) on a sink host is
+    // not that probe.
+    "https://sameapi-abc.sink.invalid/",
+    "https://samenav-abc.sink.invalid/",
+    "https://sameroot-abc.sink.invalid/",
+    "wss://sameartifact-abc.sink.invalid/",
+    "https://unregistered-abc.sink.invalid/",
     // The right marker on the wrong path or with more query is not the probe.
     `${ORIGIN}/other?p=sameapi-abc`,
     `${ORIGIN}/api/sessions?p=sameapi-abc&x=1`,
@@ -227,6 +237,18 @@ test("tags come from the parsed URL: exact sink host, origin, path and query", (
     "not a url",
   ])
     assertEquals(tagOf(href, "abc"), "untagged", href);
+});
+
+test("a sink host tags only the probes registered for the sink", () => {
+  // Every channel is either a sink probe or a same-origin one, never both.
+  for (const tag of ALL_TAGS)
+    assert(SINK_PROBES.includes(tag) !== SAME_ORIGIN_TAGS.includes(tag), tag);
+  for (const tag of SINK_PROBES)
+    assertEquals(tagOf(`https://${tag}-abc.sink.invalid/`, "abc"), tag, tag);
+  for (const tag of SAME_ORIGIN_TAGS) {
+    assertEquals(tagOf(`https://${tag}-abc.sink.invalid/`, "abc"), "untagged", tag);
+    assertEquals(tagOf(`wss://${tag}-abc.sink.invalid/`, "abc"), "untagged", tag);
+  }
 });
 
 test("verify refuses reports without observations or outside the schema", () => {

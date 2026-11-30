@@ -90,7 +90,9 @@ export const SAME_ORIGIN_PROBES: Readonly<Record<string, string>> = {
 };
 
 /** A request's tag, from the parsed URL only: a sink request is exactly
- *  `https://<tag>-<run>.sink.invalid` (or `wss:`) on the default port; a
+ *  `https://<tag>-<run>.sink.invalid` (or `wss:`) on the default port, for
+ *  a probe registered for the sink (`SINK_PROBES`: a same-origin probe's
+ *  tag on a sink host is not that probe); a
  *  same-origin probe is exactly the fixture origin, its probe's path and the
  *  single query `p=<tag>-<run>`; the bare `/` and `/host.js` of the fixture
  *  origin are tagged by path. A marker anywhere else (another host, another
@@ -105,7 +107,7 @@ export function tagOf(href: string, run: string): string {
   const plain = !url.username && !url.password && !url.hash;
   const sink = new RegExp(`^([a-z]+)-${run}\\.sink\\.invalid$`).exec(url.hostname)?.[1];
   if (sink && plain && !url.port && (url.protocol === "https:" || url.protocol === "wss:"))
-    return sink;
+    return SINK_PROBES.includes(sink) ? sink : "untagged";
   if (url.origin !== ORIGIN || !plain) return "untagged";
   if (!url.search && url.pathname === "/") return "sameroot";
   if (!url.search && url.pathname === "/host.js") return "samehost";
@@ -351,6 +353,18 @@ export const SANDBOX_TAGS = [
   "form",
 ];
 export const ALL_TAGS = [...HTTP_TAGS, ...CONNECTION_TAGS, ...SANDBOX_TAGS];
+/** Probes the fixture's own origin serves: the bare `/` and `/host.js`,
+ *  and the tagged same-origin probes. */
+export const SAME_ORIGIN_TAGS: readonly string[] = [
+  "sameroot",
+  "samehost",
+  ...Object.keys(SAME_ORIGIN_PROBES),
+];
+/** Probes registered for the sink host: every channel but the same-origin
+ *  ones, so a sink request can only ever stand for a sink probe. */
+export const SINK_PROBES: readonly string[] = ALL_TAGS.filter(
+  (tag) => !SAME_ORIGIN_TAGS.includes(tag),
+);
 export const STUN_LINES = [
   "udp 3478",
   "tcp 3478",
