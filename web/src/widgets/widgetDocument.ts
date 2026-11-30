@@ -56,6 +56,7 @@ const KNOWN = new Set([
   "app",
   "dom_app",
   "mcp_app",
+  "html_app",
 ]);
 const TONES = new Set(["neutral", "info", "success", "warning", "error", "running"]);
 const STEP_STATES = new Set(["pending", "active", "done", "failed", "skipped"]);
@@ -192,6 +193,129 @@ function mcpApp(node: Record<string, unknown>, path: string): void {
   if (node["result"] !== null) text(node["result"], `${path}.result`, 12 * 1024);
 }
 
+const HEX64 = /^[0-9a-f]{64}$/;
+const MAX_COUNTER = 2 ** 31 - 1;
+
+function only(value: Record<string, unknown>, path: string, keys: readonly string[]): void {
+  const extra = Object.keys(value).find((key) => !keys.includes(key));
+  if (extra !== undefined) fail(`${path}.${extra}`, "unknown field");
+}
+
+function counter(value: unknown, path: string, min: number): void {
+  if (!Number.isInteger(value) || (value as number) < min || (value as number) > MAX_COUNTER)
+    fail(path, `expected an integer ≥ ${min}`);
+}
+
+function htmlSourcePath(path: unknown): boolean {
+  return (
+    typeof path === "string" &&
+    path.length > 0 &&
+    chars(path) <= 1024 &&
+    path.endsWith(".html") &&
+    !path.startsWith("/") &&
+    !path.includes("\\") &&
+    !/\p{Cc}/u.test(path) &&
+    path.split("/").every((segment) => segment !== "" && segment !== "." && segment !== "..")
+  );
+}
+
+/** Agent-written HTML (docs/widget-html.md §9.1), mirroring the Controller:
+ *  only the root, `source` (write form) and/or `html` (stored form). */
+function htmlApp(node: Record<string, unknown>, path: string, budget: Budget): void {
+  if (path !== "root") fail(path, "an html_app is the widget's root");
+  if (typeof node["id"] !== "string") fail(`${path}.id`, "required");
+  line(node["title"], `${path}.title`, WIDGET_LIMITS.titleChars);
+  text(node["fallback"], `${path}.fallback`, WIDGET_LIMITS.fallbackChars);
+  const source = node["source"];
+  const html = node["html"];
+  if (source === undefined && html === undefined) fail(`${path}.source`, "required");
+  if (source !== undefined) {
+    if (!isObject(source)) fail(`${path}.source`, "expected an object");
+    only(source, `${path}.source`, ["path", "html"]);
+    const hasPath = "path" in source;
+    const hasHtml = "html" in source;
+    if (hasPath === hasHtml) fail(`${path}.source`, "expected exactly one of path, html");
+    if (hasPath && !htmlSourcePath(source["path"]))
+      fail(`${path}.source.path`, "expected a worktree-relative .html path");
+    if (
+      hasHtml &&
+      (typeof source["html"] !== "string" ||
+        new TextEncoder().encode(JSON.stringify(source["html"])).length >
+          WIDGET_LIMITS.appCodeBytes)
+    )
+      fail(`${path}.source.html`, "expected HTML of at most 14 KiB");
+  }
+  if (html !== undefined) {
+    const at = `${path}.html`;
+    if (!isObject(html)) fail(at, "expected an object");
+    only(html, at, ["sha256", "bytes", "version", "warnings"]);
+    if (typeof html["sha256"] !== "string" || !HEX64.test(html["sha256"]))
+      fail(`${at}.sha256`, "expected a digest");
+    const bytes = html["bytes"];
+    if (
+      !Number.isInteger(bytes) ||
+      (bytes as number) < 1 ||
+      (bytes as number) > WIDGET_LIMITS.htmlSourceBytes
+    )
+      fail(`${at}.bytes`, "expected 1 to 1 MiB");
+    counter(html["version"], `${at}.version`, 1);
+    if (html["warnings"] !== undefined) {
+      const warnings = html["warnings"];
+      if (!isObject(warnings)) fail(`${at}.warnings`, "expected an object");
+      only(warnings, `${at}.warnings`, ["remote_refs"]);
+      counter(warnings["remote_refs"], `${at}.warnings.remote_refs`, 0);
+    }
+  }
+  const design = node["design"];
+  if (design !== undefined) {
+    const at = `${path}.design`;
+    if (!isObject(design)) fail(at, "expected an object");
+    if (!("provider" in design)) {
+      only(design, at, ["pack"]);
+    } else {
+      only(design, at, ["provider", "pack", "version", "digest", "frame_css"]);
+      line(design["provider"], `${at}.provider`, 160);
+      line(design["version"], `${at}.version`, 64);
+      if (typeof design["digest"] !== "string" || !/^sha256:[0-9a-f]{64}$/.test(design["digest"]))
+        fail(`${at}.digest`, "expected sha256:<hex>");
+      const css = design["frame_css"];
+      if (css !== undefined) {
+        if (!isObject(css)) fail(`${at}.frame_css`, "expected an object");
+        only(css, `${at}.frame_css`, ["sha256", "bytes"]);
+        if (typeof css["sha256"] !== "string" || !HEX64.test(css["sha256"]))
+          fail(`${at}.frame_css.sha256`, "expected a digest");
+        if (
+          !Number.isInteger(css["bytes"]) ||
+          (css["bytes"] as number) < 0 ||
+          (css["bytes"] as number) > WIDGET_LIMITS.htmlFrameCssBytes
+        )
+          fail(`${at}.frame_css.bytes`, "expected at most 256 KiB");
+      }
+    }
+    if (typeof design["pack"] !== "string" || !WIDGET_ID_PATTERN.test(design["pack"]))
+      fail(`${at}.pack`, "expected an id");
+  }
+  const poster = node["poster"];
+  if (poster !== undefined) {
+    if (!isObject(poster)) fail(`${path}.poster`, "expected an image source");
+    if ("kind" in poster) {
+      budget.images += 1;
+    } else {
+      only(poster, `${path}.poster`, ["light", "dark"]);
+      for (const scheme of ["light", "dark"]) {
+        if (!isObject(poster[scheme])) fail(`${path}.poster.${scheme}`, "expected an image source");
+      }
+      budget.images += 2;
+    }
+  }
+  const viewport = node["viewport"];
+  if (viewport !== undefined && (typeof viewport !== "string" || !WIDGET_ID_PATTERN.test(viewport)))
+    fail(`${path}.viewport`, "expected a preset id");
+  const height = node["height"];
+  if (height !== undefined && !["xs", "sm", "md", "lg"].includes(height as string))
+    fail(`${path}.height`, "expected xs, sm, md or lg");
+}
+
 function leaf(node: Record<string, unknown>, type: string, path: string, budget: Budget): void {
   switch (type) {
     case "divider":
@@ -283,6 +407,9 @@ function leaf(node: Record<string, unknown>, type: string, path: string, budget:
       return;
     case "mcp_app":
       mcpApp(node, path);
+      return;
+    case "html_app":
+      htmlApp(node, path, budget);
       return;
     case "button":
       if (typeof node["id"] !== "string") fail(`${path}.id`, "required");

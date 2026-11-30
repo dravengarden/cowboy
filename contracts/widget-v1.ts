@@ -129,6 +129,15 @@ export const WIDGET_LIMITS = {
   lookupBytes: 256 * 1024,
   /** Bootstrap entries per page. */
   bootstrapEntries: 500,
+  /** An `html_app` source (docs/widget-html.md §9.1); an inline
+   *  `source.html` is bounded by `appCodeBytes` serialized. */
+  htmlSourceBytes: 1024 * 1024,
+  /** Captured design-pack frame CSS of one version (§7.2). */
+  htmlFrameCssBytes: 256 * 1024,
+  /** Versions one `html_app` widget retains; the oldest beyond are pruned. */
+  htmlVersions: 50,
+  /** Stored HTML and frame CSS of one session's versions. */
+  htmlSessionBytes: 64 * 1024 * 1024,
 } as const;
 
 /** Ids name nodes, groups, option values, agent-chosen widget ids and
@@ -247,7 +256,8 @@ export type Node =
   | InputNode
   | AppNode
   | DomAppNode
-  | McpAppNode;
+  | McpAppNode
+  | HtmlAppNode;
 
 // Layout. A container adapts to the width it is actually given (a phone, a
 // split Desktop pane, an inspector), never to a surface name; documents
@@ -428,6 +438,60 @@ export type McpAppNode = NodeBase & {
   epoch: string;
   input: string;
   result: string | null;
+};
+
+/** Agent-written HTML (docs/widget-html.md §9.1): one self-contained
+ *  document shown as a poster and opened in an opaque sandboxed frame on
+ *  admitted clients. Only ever the widget's root. Written by the agent with
+ *  `source`; stored by the Controller with `html` in its place (a write may
+ *  repeat the current `html` and design stamp, never forge them). A send is
+ *  identified as `html_app:<html.sha256>`. Older clients show `fallback`. */
+export type HtmlAppNode = NodeBase & {
+  type: "html_app";
+  id: string;
+  title: string;
+  /** Required, ≤ `fallbackChars`. */
+  fallback: string;
+  /** Write form only: a worktree-relative `.html` file read through the
+   *  session's code-read path (≤ `htmlSourceBytes`), or the document inline
+   *  (≤ `appCodeBytes` serialized). Valid UTF-8 without NUL that starts with
+   *  `<!doctype html>` after an optional BOM, whitespace and comments. */
+  source?: { path: string } | { html: string };
+  /** Stored form only. `warnings.remote_refs` counts remote references,
+   *  which never load in the frame. */
+  html?: {
+    sha256: string;
+    bytes: number;
+    version: number;
+    warnings?: { remote_refs: number };
+  };
+  design?:
+    | { pack: string }
+    | {
+        provider: string;
+        pack: string;
+        version: string;
+        /** `sha256:<hex>`. */
+        digest: string;
+        frame_css?: { sha256: string; bytes: number };
+      };
+  /** One poster for both schemes (dimmed in dark mode) or one per scheme. */
+  poster?: ImageSource | { light: ImageSource; dark: ImageSource };
+  /** Default viewport preset id. */
+  viewport?: string;
+  /** Inline run height. */
+  height?: Size;
+};
+
+/** One retained `html_app` version (`widgets.read` `select: "versions"`). */
+export type HtmlVersionMeta = {
+  version: number;
+  /** The widget revision that published it. */
+  revision: number;
+  sha256: string;
+  bytes: number;
+  created_at_ms: number;
+  warnings?: { remote_refs: number };
 };
 
 // Input. A tap resolves to an `Action`. The only path back to the agent is
@@ -708,12 +772,22 @@ export type ListPacking = "packed";
  *  pages are bound to `document.sha256`, so interaction settlement or later
  *  revisions never interrupt it. Interaction records are paged by cursor
  *  with at least one record per page. */
-export type ReadSelection = "meta" | "document" | "interactions" | "revisions";
+export type ReadSelection =
+  | "meta"
+  | "document"
+  | "interactions"
+  | "revisions"
+  | "versions"
+  | "html";
 export type ReadArguments = {
   session_id?: string;
   widget_id: string;
   select: ReadSelection;
   revision?: number;
+  /** `html`: a retained `html_app` version (default: the current one). */
+  version?: number;
+  /** `versions`: the page below this version number, newest first. */
+  before?: number;
   offset?: number;
   chars?: number;
   after?: string;
@@ -733,10 +807,25 @@ export type ReadResult =
       };
       interactions?: { records: InteractionRecord[]; next: string | null };
       revisions?: { pinned: number[]; next: string | null };
+      /** `versions`: `pruned` when older versions were dropped. */
+      versions?: {
+        current: number | null;
+        versions: HtmlVersionMeta[];
+        next: number | null;
+        pruned: boolean;
+      };
+      /** `html`: a text window over a version's source. */
+      html?: {
+        version: number;
+        sha256: string;
+        text: string;
+        range: { offset: number; next: number | null; total: number };
+      };
     }
   | { status: "unknown_widget" }
   | { status: "cleared" }
-  | { status: "unknown_revision" };
+  | { status: "unknown_revision" }
+  | { status: "unknown_version" };
 
 /** The person's use of an interactive node, as the agent and the Web see it.
  *  Everything the person saw and chose is recorded immutably with the
