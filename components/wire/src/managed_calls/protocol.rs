@@ -69,6 +69,13 @@ impl std::fmt::Debug for Action {
     }
 }
 
+/// Admission margin the Machine host grants beyond an action's own wait.
+pub const HOST_REPLY_MARGIN_MS: u64 = 10_000;
+/// The gateway outlasts the host so the host's answer always arrives first.
+pub const GATEWAY_REPLY_MARGIN_MS: u64 = HOST_REPLY_MARGIN_MS + 2_000;
+/// Gateway clients outlast the gateway so they read its answer, not a timeout.
+pub const CLIENT_REPLY_MARGIN_MS: u64 = GATEWAY_REPLY_MARGIN_MS + 3_000;
+
 impl Action {
     pub fn validate(&self) -> Result<(), InputError> {
         match self {
@@ -169,6 +176,24 @@ impl Action {
                 Ok(())
             }
         }
+    }
+
+    /// Reply budget of the Machine host's uplink round trip (Controller admission
+    /// included). The local gateway and its CLI clients wait strictly longer, so
+    /// an admitted effect is never reported as `outcome_unknown` by an outer
+    /// layer that gave up while the inner layer was still waiting.
+    pub fn host_reply_budget_ms(&self) -> u64 {
+        self.wait_ms() + HOST_REPLY_MARGIN_MS
+    }
+
+    /// Reply budget of the local gateway socket; exceeds the host budget.
+    pub fn gateway_reply_budget_ms(&self) -> u64 {
+        self.wait_ms() + GATEWAY_REPLY_MARGIN_MS
+    }
+
+    /// Reply budget of a local client of the gateway; exceeds the gateway budget.
+    pub fn client_reply_budget_ms(&self) -> u64 {
+        self.wait_ms() + CLIENT_REPLY_MARGIN_MS
     }
 
     pub fn wait_ms(&self) -> u64 {
@@ -380,6 +405,27 @@ pub fn valid_capability(value: &str) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn reply_budgets_nest_host_inside_gateway_inside_client() {
+        // An admitted effect such as `review.start` waits 0 ms itself, yet its
+        // Controller admission can take seconds. Each outer layer must outlast
+        // the inner one, otherwise it reports `outcome_unknown` for a call the
+        // Controller already admitted.
+        let review: Action = serde_json::from_value(json!({
+            "kind":"agent_invoke","action":"review.start",
+            "arguments":{"design":true},"operation":"op-1"
+        }))
+        .unwrap();
+        let wait: Action =
+            serde_json::from_value(json!({"kind":"wait","call_id":"call-1","timeout_ms":60000}))
+                .unwrap();
+        for action in [review, wait] {
+            assert!(action.host_reply_budget_ms() >= action.wait_ms() + 10_000);
+            assert!(action.gateway_reply_budget_ms() > action.host_reply_budget_ms());
+            assert!(action.client_reply_budget_ms() > action.gateway_reply_budget_ms());
+        }
+    }
 
     #[test]
     fn raw_gateway_clients_cannot_bypass_cli_limits_or_inject_identity() {
