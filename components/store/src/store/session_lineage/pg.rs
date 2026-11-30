@@ -814,14 +814,7 @@ async fn prune_pg_artifacts(storage: &PostgresStorage) -> Result<()> {
          UNION SELECT value #>> ARRAY[]::text[] AS reference \
          FROM managed_agent_calls \
          CROSS JOIN LATERAL jsonb_path_query(document::jsonb, 'lax $.result.artifacts[*].url') AS value \
-         WHERE jsonb_typeof(value) = 'string' \
-         UNION SELECT DISTINCT value #>> ARRAY[]::text[] AS reference \
-         FROM session_widgets \
-         CROSS JOIN LATERAL jsonb_path_query( \
-             document::jsonb, \
-             'strict $.** ? (@.type() == \"string\" && @ starts with \"/api/artifacts/\")'::jsonpath \
-         ) AS value \
-         WHERE session_widgets.cleared = FALSE",
+         WHERE jsonb_typeof(value) = 'string'",
     )
     .fetch(&storage.pool);
     while let Some(row) = rows
@@ -836,16 +829,17 @@ async fn prune_pg_artifacts(storage: &PostgresStorage) -> Result<()> {
         );
     }
     drop(rows);
+    // Live widget documents are TEXT that PostgreSQL's JSON types may refuse
+    // (an escaped NUL in opaque app props is valid JSON): they are parsed
+    // here, so no stored widget can fail the sweep.
+    crate::store::session_widgets::collect_live_widget_references_pg(&storage.pool, &mut referenced)
+        .await
+        .context("scan live widget artifact references")?;
     // Versions of cleared widgets (a predecessor's Clear leaves them) are
     // deleted with their bytes; HTML versions hold no artifacts.
     crate::store::session_widgets::clears::delete_cleared_versions_pg(&storage.pool)
         .await
         .context("drop HTML versions of cleared widgets")?;
-    sqlx::query(crate::store::session_widgets::html_stages::EXPIRED)
-        .bind(chrono::Utc::now().timestamp_millis())
-        .execute(&storage.pool)
-        .await
-        .context("drop expired staged widget HTML")?;
     let artifacts_removed = storage
         .artifacts
         .prune_unreferenced(&referenced, Duration::from_hours(24))

@@ -288,7 +288,7 @@
       "web": "invalid"
     },
     {
-      "name": "more than 1 MiB",
+      "name": "more than 4 MiB",
       "document": {
         "schema": "cowboy.widget/1",
         "title": "Prototype",
@@ -299,7 +299,7 @@
           "fallback": "A checkout prototype; open it in Cowboy.",
           "html": {
             "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "bytes": 1048577,
+            "bytes": 4194305,
             "version": 1
           }
         }

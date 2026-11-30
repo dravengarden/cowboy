@@ -453,6 +453,9 @@ async fn serve_axum(
             &state.accounts,
         ))),
         tokio::spawn(session_context::rollover::observe(Arc::clone(&state))),
+        // Staged widget HTML expires on its own short cadence, refunded per
+        // session, independent of artifact collection and `widgets.html_apps`.
+        tokio::spawn(agent_api::run_html_stage_expiry(Arc::clone(&state))),
     ];
     let code_buffers = Arc::clone(&state.code_buffers);
     let result = axum::serve(

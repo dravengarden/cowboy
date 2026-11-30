@@ -30,10 +30,10 @@ fn advertised_actions_follow_the_authorized_grant_for_remote_sessions() {
     }))
     .unwrap();
     // An old execution Machine cannot gain writes through a newer runtime.
-    assert_eq!(status_view(&info, true, &grant)["actions"], false);
+    assert_eq!(status_view(&info, true, &grant, false)["actions"], false);
     // A new execution Machine can expose writes even with an older runtime.
     grant.agent_actions = true;
-    let status = status_view(&info, false, &grant);
+    let status = status_view(&info, false, &grant, false);
     assert_eq!(status["actions"], true);
     assert_eq!(status["calls"]["enabled"], false);
     assert_eq!(status["session"]["id"], "parent");
@@ -418,7 +418,7 @@ impl Host for FakeHost {
             }
             "api.help" => {
                 only_keys(&args, &["topic"])?;
-                crate::agent_api::help(arg_str(&args, "topic")?).ok_or("invalid_help".into())
+                crate::agent_api::help(arg_str(&args, "topic")?, true).ok_or("invalid_help".into())
             }
             "documents.read" => Ok(json!({"body": "x".repeat(MAX_REPLY_BYTES)})),
             "accounts.transition_status" => {

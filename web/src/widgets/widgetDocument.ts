@@ -306,7 +306,7 @@ function htmlApp(node: Record<string, unknown>, path: string, budget: Budget): v
       (bytes as number) < 1 ||
       (bytes as number) > WIDGET_LIMITS.htmlSourceBytes
     )
-      fail(`${at}.bytes`, "expected 1 to 1 MiB");
+      fail(`${at}.bytes`, "expected 1 to 4 MiB");
     counter(html["version"], `${at}.version`, 1);
     if (html["warnings"] !== undefined) {
       const warnings = html["warnings"];

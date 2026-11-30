@@ -85,10 +85,11 @@ pub(super) async fn load(
             let owner = StageOwner {
                 session_id: &meta.id,
                 grant_id: scope.grant_id,
+                generation: scope.generation,
             };
             let now = chrono::Utc::now().timestamp_millis();
             let Some(bytes) = store
-                .sealed_html_stage(owner, staged, sha256, scope.generation, now)
+                .sealed_html_stage(owner, staged, sha256, now)
                 .await
                 .map_err(|_| "unavailable")?
             else {
@@ -311,7 +312,7 @@ pub(super) fn charge_stage(
 /// Return staged `bytes` (an expired, aborted or refused upload or chunk).
 pub(super) fn refund_stage(session_id: &str, budget: &CurrentBudget, bytes: i64) {
     if bytes > 0 {
-        #[expect(clippy::cast_precision_loss, reason = "bounded to 1 MiB per upload")]
+        #[expect(clippy::cast_precision_loss, reason = "bounded to 4 MiB per upload")]
         let bytes = bytes as f64;
         with_limiter(budget, |rate, now, budget| {
             rate.refund(session_id, bytes, now, budget);
@@ -951,7 +952,7 @@ mod tests {
         ));
         let edited = crate::config::check_text(
             crate::config::Scope::Service,
-            "schema = 1\n[widgets]\nhtml_bytes_per_hour = \"8MiB\"\nhtml_bytes_burst = \"2MiB\"\n",
+            "schema = 1\n[widgets]\nhtml_bytes_per_hour = \"32MiB\"\nhtml_bytes_burst = \"8MiB\"\n",
             None,
         );
         let (live, restart) = handle.reload(&edited).unwrap();
@@ -961,11 +962,11 @@ mod tests {
         assert_eq!(
             budget,
             ByteBudget {
-                burst: 2.0 * mib,
-                per_hour: 8.0 * mib
+                burst: 8.0 * mib,
+                per_hour: 32.0 * mib
             }
         );
-        // A two-MiB burst admits two sources, then waits for one to refill.
+        // An eight-MiB burst admits two sources, then waits for one to refill.
         let source = rules::HTML_SOURCE_BYTES;
         let mut rate = WriteRate::default();
         let start = Instant::now();
@@ -981,7 +982,7 @@ mod tests {
             .unwrap()
             .to_owned();
         assert!(
-            message.contains("8MiB of new HTML per hour (burst 2MiB)"),
+            message.contains("32MiB of new HTML per hour (burst 8MiB)"),
             "{message}"
         );
     }
@@ -1005,7 +1006,7 @@ mod tests {
         }
         let wait = rate.reserve("s1", now, budget, source).unwrap_err();
         assert!(wait > HTML_WRITE_REFILL, "{wait:?}");
-        // A full source refills in about a minute, not a second.
+        // A full source refills in minutes, not a second.
         let refill = Duration::from_secs_f64(source as f64 / budget.per_hour * 3600.0);
         assert!(wait <= refill + HTML_WRITE_REFILL);
         rate.reserve("s1", now + wait, budget, source).unwrap();
@@ -1127,7 +1128,7 @@ mod tests {
         assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 6);
     }
 
-    /// Staged chunks charge bytes only (no request token), so a 1 MiB
+    /// Staged chunks charge bytes only (no request token), so a 4 MiB
     /// upload in many chunks is limited by the byte bucket alone.
     #[test]
     fn staged_chunks_charge_bytes_without_request_tokens() {

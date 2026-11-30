@@ -44,12 +44,18 @@ fn version_number(text: &str) -> Option<i64> {
         .filter(|version| *version > 0)
 }
 
+/// A live widget's retained version, or `None` (answered 404). While the
+/// Service setting `widgets.html_apps` is off no version is served: the
+/// person sees a stored widget's poster and fallback only.
 async fn retained(
     state: &AppState,
     session_id: &str,
     widget_id: &str,
     version: &str,
 ) -> Option<i64> {
+    if !crate::widgets::html::enabled(&state.service_config) {
+        return None;
+    }
     let store = state.store.as_ref()?;
     let version = version_number(version)?;
     // A cleared widget is gone, whatever rows a race left behind.

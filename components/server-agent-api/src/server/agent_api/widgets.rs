@@ -74,10 +74,17 @@ fn html_limit(bound: HtmlBound) -> Value {
     outcome(
         "html_limit",
         json!({"message": match bound {
-            HtmlBound::Session => "a session holds at most 64 MiB of HTML widget versions; Clear releases them",
+            HtmlBound::Session => "a session holds at most 256 MiB of HTML widget versions; Clear releases them",
             HtmlBound::Controller => "the Controller holds as much widget HTML as widgets.html_bytes_total allows; Clear or older versions must release some",
         }}),
     )
+}
+
+/// The refusal of an `html_app` document while the Service setting
+/// `widgets.html_apps` is off (docs/widget-html.md §12.2).
+pub(super) fn html_apps_refusal(config: &crate::config::Handle, document: &Value) -> Option<Value> {
+    (widgets::html::html_root(document).is_some() && !widgets::html::enabled(config))
+        .then(|| outcome("html_apps_disabled", json!({"message":widgets::html::DISABLED})))
 }
 
 fn unstored() -> Value {
@@ -224,6 +231,9 @@ async fn publish(
     if let Err(error) = widgets::validate(&document) {
         return Ok(invalid(&error));
     }
+    if let Some(refusal) = html_apps_refusal(&state.service_config, &document) {
+        return Ok(refusal);
+    }
     if let Some(refusal) = reserve(state, meta, admitted, &document) {
         return Ok(refusal);
     }
@@ -331,6 +341,9 @@ async fn preload(
     else {
         return Ok(Ok(None));
     };
+    if let Some(refusal) = html_apps_refusal(&state.service_config, &document) {
+        return Ok(Err(refusal));
+    }
     if let Some(refusal) = reserve(state, meta, admitted, &document) {
         return Ok(Err(refusal));
     }
@@ -426,6 +439,9 @@ async fn update(
                 Ok(document) => document,
                 Err(refusal) => return Ok(refusal),
             };
+        if let Some(refusal) = html_apps_refusal(&state.service_config, &document) {
+            return Ok(refusal);
+        }
         if let Some(refusal) = reserve(state, meta, admitted, &document) {
             return Ok(refusal);
         }

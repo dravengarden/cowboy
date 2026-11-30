@@ -13,8 +13,9 @@ use serde_json::Value;
 
 /// Versions one widget retains; publishing another drops the oldest.
 pub const HTML_VERSIONS_PER_WIDGET: i64 = 50;
-/// Stored HTML and frame CSS bytes of one session's live versions.
-pub const HTML_BYTES_PER_SESSION: i64 = 64 * 1024 * 1024;
+/// Stored HTML and frame CSS bytes of one session's live versions: 64
+/// whole sources (`HTML_STAGE_BYTES`).
+pub const HTML_BYTES_PER_SESSION: i64 = 256 * 1024 * 1024;
 
 /// Which stored-bytes bound a write would exceed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -650,7 +651,6 @@ mod tests {
     #[tokio::test]
     async fn the_session_byte_bound_refuses_and_rolls_back() {
         let (_directory, store) = store().await;
-        let big = HTML_BYTES_PER_SESSION / 2;
         assert!(matches!(
             store
                 .publish_session_widget(
@@ -658,7 +658,7 @@ mod tests {
                     "a",
                     &document(1),
                     10,
-                    html(&write(1, big))
+                    html(&write(1, 10))
                 )
                 .await
                 .unwrap(),
@@ -671,12 +671,21 @@ mod tests {
                     "b",
                     &document(1),
                     11,
-                    html(&write(1, big))
+                    html(&write(1, 10))
                 )
                 .await
                 .unwrap(),
             PublishOutcome::Committed(_)
         ));
+        // The bound counts the recorded sizes: two versions recorded at half
+        // of it each fill it without allocating hundreds of MiB here.
+        store
+            .execute_for_test(&format!(
+                "UPDATE session_widget_html_versions SET bytes = {} WHERE session_id = 's1'",
+                HTML_BYTES_PER_SESSION / 2
+            ))
+            .await
+            .unwrap();
         assert_eq!(
             store
                 .publish_session_widget(

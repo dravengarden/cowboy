@@ -3,6 +3,7 @@ use super::*;
 use crate::store::session_widgets::html_stages::{
     HTML_STAGED_BYTES_PER_SESSION, HTML_STAGES_PER_SESSION, StagedClaim,
 };
+use crate::widgets::html::HTML_SOURCE_BYTES;
 use crate::store::session_widgets::{PublishOutcome, WriteExtras};
 
 const GRANT: &str = "grant-1";
@@ -34,9 +35,14 @@ fn roomy() -> CurrentBudget {
 }
 
 fn owner<'a>(session: &'a str, grant: &'a str) -> StageOwner<'a> {
+    owner_at(session, grant, 0)
+}
+
+fn owner_at<'a>(session: &'a str, grant: &'a str, generation: i64) -> StageOwner<'a> {
     StageOwner {
         session_id: session,
         grant_id: grant,
+        generation,
     }
 }
 
@@ -56,18 +62,20 @@ struct Run<'a> {
     grant: &'a str,
     budget: CurrentBudget,
     now: i64,
+    generation: i64,
 }
 
 impl Run<'_> {
     async fn call(&self, args: Value, operation: &str) -> Value {
+        let now = self.now;
         step(
             self.store,
-            owner(self.session, self.grant),
+            owner_at(self.session, self.grant, self.generation),
             &self.budget,
             &args,
             operation,
             i64::MAX,
-            self.now,
+            &move || now,
         )
         .await
         .unwrap()
@@ -112,6 +120,7 @@ async fn chunks_are_appended_in_order_and_retries_are_idempotent() {
         grant: GRANT,
         budget: roomy(),
         now: 1_000,
+        generation: 0,
     };
     let staged = run.begin("op-1").await;
     assert!(rules::valid_staged_id(&staged));
@@ -146,7 +155,7 @@ async fn chunks_are_appended_in_order_and_retries_are_idempotent() {
             &json!({"step":"append","staged":staged_large,"offset":0,"base64":b64(&large)}),
             "a",
             i64::MAX,
-            1_000,
+            &|| 1_000,
         )
         .await
         .is_err()
@@ -165,6 +174,7 @@ async fn seals_require_the_exact_bytes_and_digest() {
         grant: GRANT,
         budget: roomy(),
         now: 1_000,
+        generation: 0,
     };
     let staged = run.begin("op").await;
     let body = b"<!doctype html><p>x</p>";
@@ -213,6 +223,7 @@ async fn staged_bytes_are_charged_and_refunded_on_expiry_abort_and_refusal() {
         grant: GRANT,
         budget: std::sync::Arc::clone(&tight),
         now: 1_000,
+        generation: 0,
     };
     let staged = run.begin("op").await;
     assert_eq!(run.append(&staged, 0, &chunk).await["value"]["bytes"], 1000);
@@ -224,17 +235,13 @@ async fn staged_bytes_are_charged_and_refunded_on_expiry_abort_and_refusal() {
         now: 1_000 + HTML_STAGE_TTL_MS,
         ..run
     };
-    let expired = store
-        .expire_session_html_stages(session, later.now)
-        .await
-        .unwrap();
-    assert_eq!(expired, 1000);
-    refund_stage(session, &tight, expired);
+    // The expiry job deletes it and gives its bytes back.
+    expire(&store, &tight, later.now).await;
     assert_eq!(
         code(&later.append(&staged, 1000, &chunk).await),
         "unknown_staged"
     );
-    // That refusal gave its chunk back too: a new upload can take 1000.
+    // That refusal took nothing: a new upload can take 1000.
     let again = later.begin("op-2").await;
     assert_eq!(
         later.append(&again, 0, &chunk).await["value"]["bytes"],
@@ -252,7 +259,7 @@ async fn staged_bytes_are_charged_and_refunded_on_expiry_abort_and_refusal() {
     );
 }
 
-/// A session stages at most four uploads and 2 MiB at once, and one upload
+/// A session stages at most four uploads and 8 MiB at once, and one upload
 /// holds at most one source.
 #[tokio::test]
 async fn staging_is_bounded_per_session() {
@@ -263,6 +270,7 @@ async fn staging_is_bounded_per_session() {
         grant: GRANT,
         budget: roomy(),
         now: 1_000,
+        generation: 0,
     };
     let mut uploads = Vec::new();
     for index in 0..HTML_STAGES_PER_SESSION {
@@ -287,12 +295,13 @@ async fn staging_is_bounded_per_session() {
         .append(&uploads[0], per_upload * HTML_STAGE_CHUNK_BYTES, b"x")
         .await;
     assert_eq!(code(&over), "html_limit");
-    assert!(over["message"].as_str().unwrap().contains("1 MiB"));
+    assert!(over["message"].as_str().unwrap().contains("4 MiB"));
     // …and the session two at once.
     assert_eq!(HTML_STAGED_BYTES_PER_SESSION, 2 * HTML_STAGE_BYTES);
+    assert_eq!(HTML_STAGE_BYTES, i64::try_from(HTML_SOURCE_BYTES).unwrap());
     let session_bound = run.append(&uploads[2], 0, b"x").await;
     assert_eq!(code(&session_bound), "html_limit");
-    assert!(session_bound["message"].as_str().unwrap().contains("2 MiB"));
+    assert!(session_bound["message"].as_str().unwrap().contains("8 MiB"));
     // Aborting one makes room again.
     run.call(json!({"step":"abort","staged":uploads[1]}), "a")
         .await;
@@ -315,6 +324,7 @@ async fn uploads_are_bound_to_their_grant_and_cleared_with_the_transcript() {
         grant: GRANT,
         budget: roomy(),
         now: 1_000,
+        generation: 0,
     };
     let other = Run {
         grant: "grant-2",
@@ -330,52 +340,47 @@ async fn uploads_are_bound_to_their_grant_and_cleared_with_the_transcript() {
     run.append(&staged, 0, body).await;
     assert_eq!(code(&other.seal(&staged, body).await), "unknown_staged");
     assert_eq!(run.seal(&staged, body).await["state"], "ok");
-    let generation = store.session_widget_generation(session).await.unwrap();
     assert!(
         store
-            .sealed_html_stage(
-                owner(session, "grant-2"),
-                &staged,
-                &sha(body),
-                generation,
-                1_000
-            )
+            .sealed_html_stage(owner(session, "grant-2"), &staged, &sha(body), 1_000)
             .await
             .unwrap()
             .is_none()
     );
     assert!(
         store
-            .sealed_html_stage(
-                owner(session, GRANT),
-                &staged,
-                &sha(body),
-                generation,
-                1_000
-            )
+            .sealed_html_stage(owner(session, GRANT), &staged, &sha(body), 1_000)
             .await
             .unwrap()
             .is_some()
     );
-    // Clear deletes the session's uploads.
+    // Clear deletes the session's uploads; a step admitted before it is
+    // refused as cleared.
     store.clear_events(session, 0).await.unwrap();
-    assert_eq!(code(&run.seal(&staged, body).await), "unknown_staged");
+    assert_eq!(code(&run.seal(&staged, body).await), "cleared");
+    let after = Run {
+        generation: 1,
+        budget: roomy(),
+        ..run
+    };
+    assert_eq!(code(&after.seal(&staged, body).await), "unknown_staged");
     assert!(
         store
-            .sealed_html_stage(
-                owner(session, GRANT),
-                &staged,
-                &sha(body),
-                generation + 1,
-                1_000
-            )
+            .sealed_html_stage(owner_at(session, GRANT, 1), &staged, &sha(body), 1_000)
             .await
             .unwrap()
             .is_none()
     );
-    // The same operation begins a fresh upload in the new transcript.
-    assert_eq!(run.begin("op").await, staged);
-    assert_eq!(code(&run.append(&staged, 0, body).await), "ok");
+    // The operation's receipt outlives its upload: retrying it answers that
+    // the upload is gone instead of beginning another; a new operation
+    // begins a fresh upload with a fresh id.
+    assert_eq!(
+        code(&after.call(json!({"step":"begin"}), "op").await),
+        "staged_gone"
+    );
+    let fresh = after.begin("op-new").await;
+    assert_ne!(fresh, staged);
+    assert_eq!(code(&after.append(&fresh, 0, body).await), "ok");
 }
 
 /// A publish consumes its sealed upload in the widget write's transaction:
@@ -391,6 +396,7 @@ async fn a_publish_consumes_its_upload_exactly_once() {
         grant: GRANT,
         budget: roomy(),
         now: chrono::Utc::now().timestamp_millis(),
+        generation: 0,
     };
     let body = b"<!doctype html><p>published</p>";
     let staged = run.begin("op").await;
@@ -479,7 +485,7 @@ async fn the_cli_upload_round_trips_through_the_controller_steps() {
                 &arguments,
                 operation.as_deref().unwrap(),
                 i64::MAX,
-                chrono::Utc::now().timestamp_millis(),
+                &wall_clock_ms,
             )
             .await
             .unwrap();
@@ -503,14 +509,12 @@ async fn the_cli_upload_round_trips_through_the_controller_steps() {
         grant_id: GRANT.to_owned(),
         sha256: source["sha256"].as_str().unwrap().to_owned(),
     };
-    let generation = store.session_widget_generation(session).await.unwrap();
     assert_eq!(
         store
             .sealed_html_stage(
                 owner(session, GRANT),
                 &claim.staged_id,
                 &claim.sha256,
-                generation,
                 chrono::Utc::now().timestamp_millis(),
             )
             .await
@@ -538,4 +542,173 @@ async fn the_cli_upload_round_trips_through_the_controller_steps() {
 
 fn action_fits(arguments: &Value) -> bool {
     serde_json::to_vec(arguments).unwrap().len() <= crate::agent_api::MAX_SOURCE_BYTES
+}
+
+/// A Service configuration with `widgets.html_apps` set to `enabled`.
+fn config(enabled: bool) -> crate::config::Handle {
+    let handle = crate::config::Handle::new(crate::config::Config::defaults(
+        crate::config::Scope::Service,
+    ));
+    let report = crate::config::check_text(
+        crate::config::Scope::Service,
+        &format!("schema = 1\n[widgets]\nhtml_apps = {enabled}\n"),
+        None,
+    );
+    assert!(report.is_valid(), "{}", report.render_text());
+    handle.reload(&report).unwrap();
+    handle
+}
+
+/// `widgets.html_apps` is off by default and refuses every staging step
+/// while off; turning it on admits them, live.
+#[test]
+fn staging_is_refused_while_html_apps_are_disabled() {
+    let defaults = crate::config::Handle::new(crate::config::Config::defaults(
+        crate::config::Scope::Service,
+    ));
+    assert!(!rules::enabled(&defaults));
+    let refusal = refused_while_disabled(&defaults).expect("refused by default");
+    assert_eq!(code(&refusal), "html_apps_disabled");
+    assert!(
+        refusal["message"]
+            .as_str()
+            .unwrap()
+            .contains("HTML apps are disabled on this Controller")
+    );
+    assert_eq!(refused_while_disabled(&config(false)), Some(refusal));
+    assert_eq!(refused_while_disabled(&config(true)), None);
+}
+
+/// A retried chunk whose first reply was lost is answered from the stored
+/// chunk before anything is charged: it succeeds even when the original
+/// append spent the whole byte budget.
+#[tokio::test]
+async fn a_committed_chunk_retry_is_never_charged() {
+    let (_dir, store) = store(&["stage-replay"]).await;
+    let run = Run {
+        store: &store,
+        session: "stage-replay",
+        grant: GRANT,
+        budget: budget(1000.0),
+        now: 1_000,
+        generation: 0,
+    };
+    let staged = run.begin("op").await;
+    let chunk = vec![b'x'; 1000];
+    assert_eq!(run.append(&staged, 0, &chunk).await["value"]["bytes"], 1000);
+    let retried = run.append(&staged, 0, &chunk).await;
+    assert_eq!(
+        (code(&retried), &retried["value"]["bytes"]),
+        ("ok", &json!(1000))
+    );
+    // A chunk that would add data is charged, and the bucket is empty.
+    assert_eq!(
+        code(&run.append(&staged, 1000, b"y").await),
+        "rate_limited"
+    );
+}
+
+/// Upload ids are random and never reused: a retried begin answers its
+/// own upload, or that it is gone, and never begins a second one, so a
+/// delayed abort of the first can never delete a later upload.
+#[tokio::test]
+async fn upload_ids_are_never_reused_by_a_retried_begin() {
+    let (_dir, store) = store(&["stage-ids"]).await;
+    let run = Run {
+        store: &store,
+        session: "stage-ids",
+        grant: GRANT,
+        budget: roomy(),
+        now: 1_000,
+        generation: 0,
+    };
+    let first = run.begin("op-1").await;
+    assert_eq!(run.begin("op-1").await, first, "a retry answers its upload");
+    let aborted = run.call(json!({"step":"abort","staged":first}), "a").await;
+    assert_eq!(aborted["value"]["status"], "aborted");
+    let retried = run.call(json!({"step":"begin"}), "op-1").await;
+    assert_eq!(
+        (code(&retried), retried["staged"].as_str()),
+        ("staged_gone", Some(first.as_str()))
+    );
+    let second = run.begin("op-2").await;
+    assert_ne!(second, first);
+    assert_eq!(code(&run.append(&second, 0, b"<!doctype html>").await), "ok");
+    // The first upload's delayed abort names only the first upload.
+    let late = run.call(json!({"step":"abort","staged":first}), "a").await;
+    assert_eq!(code(&late), "unknown_staged");
+    assert_eq!(
+        run.append(&second, 15, b"x").await["value"]["bytes"],
+        16,
+        "the later upload survived"
+    );
+}
+
+/// The one expiry path deletes every expired upload and refunds each
+/// session the bytes its uploads held; a live upload is untouched.
+#[tokio::test]
+async fn expiry_refunds_each_session_its_bytes() {
+    let (_dir, store) = store(&["stage-exp-a", "stage-exp-b"]).await;
+    let tight = budget(1000.0);
+    let chunk = vec![b'x'; 1000];
+    let mut staged = Vec::new();
+    for session in ["stage-exp-a", "stage-exp-b"] {
+        let run = Run {
+            store: &store,
+            session,
+            grant: GRANT,
+            budget: std::sync::Arc::clone(&tight),
+            now: 1_000,
+            generation: 0,
+        };
+        let upload = run.begin("op").await;
+        assert_eq!(run.append(&upload, 0, &chunk).await["state"], "ok");
+        assert_eq!(code(&run.append(&upload, 1000, b"y").await), "rate_limited");
+        staged.push(upload);
+    }
+    // Before the TTL nothing goes.
+    expire(&store, &tight, 1_000 + HTML_STAGE_TTL_MS - 1).await;
+    for session in ["stage-exp-a", "stage-exp-b"] {
+        let run = Run {
+            store: &store,
+            session,
+            grant: GRANT,
+            budget: std::sync::Arc::clone(&tight),
+            now: 1_000,
+            generation: 0,
+        };
+        assert_eq!(code(&run.call(json!({"step":"begin"}), "op").await), "ok");
+    }
+    expire(&store, &tight, 1_000 + HTML_STAGE_TTL_MS).await;
+    for (session, upload) in ["stage-exp-a", "stage-exp-b"].into_iter().zip(&staged) {
+        let run = Run {
+            store: &store,
+            session,
+            grant: GRANT,
+            budget: std::sync::Arc::clone(&tight),
+            now: 1_000 + HTML_STAGE_TTL_MS,
+            generation: 0,
+        };
+        assert_eq!(code(&run.append(upload, 1000, b"y").await), "unknown_staged");
+        // Refunded: a new upload takes the whole bucket again.
+        let fresh = run.begin("op-after").await;
+        assert_eq!(run.append(&fresh, 0, &chunk).await["state"], "ok");
+    }
+}
+
+/// While `widgets.html_apps` is off an `html_app` document is refused on
+/// publish and update with a clear message; any other widget is not, and
+/// turning the setting on admits it.
+#[test]
+fn html_app_writes_are_refused_while_disabled() {
+    use super::super::widgets::html_apps_refusal;
+    let html = json!({"schema":"cowboy.widget/1","title":"T","root":{"type":"html_app","id":"p",
+        "title":"P","fallback":"f","source":{"html":"<!doctype html><p>x</p>"}}});
+    let text = json!({"schema":"cowboy.widget/1","title":"T","root":{"type":"text","text":"t"}});
+    let refusal = html_apps_refusal(&config(false), &html).expect("refused while disabled");
+    assert_eq!(code(&refusal), "html_apps_disabled");
+    assert_eq!(refusal["message"], rules::DISABLED);
+    assert!(rules::DISABLED.starts_with("HTML apps are disabled on this Controller"));
+    assert_eq!(html_apps_refusal(&config(false), &text), None);
+    assert_eq!(html_apps_refusal(&config(true), &html), None);
 }

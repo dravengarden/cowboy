@@ -131,13 +131,13 @@ export const WIDGET_LIMITS = {
   bootstrapEntries: 500,
   /** An `html_app` source (docs/widget-html.md §9.1); an inline
    *  `source.html` is bounded by `appCodeBytes` serialized. */
-  htmlSourceBytes: 1024 * 1024,
+  htmlSourceBytes: 4 * 1024 * 1024,
   /** Captured design-pack frame CSS of one version (§7.2). */
   htmlFrameCssBytes: 256 * 1024,
   /** Versions one `html_app` widget retains; the oldest beyond are pruned. */
   htmlVersions: 50,
   /** Stored HTML and frame CSS of one session's versions. */
-  htmlSessionBytes: 64 * 1024 * 1024,
+  htmlSessionBytes: 256 * 1024 * 1024,
 } as const;
 
 /** Ids name nodes, groups, option values, agent-chosen widget ids and

@@ -789,13 +789,7 @@ async fn prune_sqlite_artifacts(storage: &SqliteStorage) -> Result<()> {
          AND tree.type = 'text' AND tree.value LIKE '/api/artifacts/%' \
          UNION SELECT json_extract(image.value, '$.url') AS reference \
          FROM managed_agent_calls CROSS JOIN json_each(document, '$.result.artifacts') AS image \
-         WHERE json_type(image.value, '$.url') = 'text' \
-         UNION SELECT DISTINCT tree.value AS reference \
-         FROM session_widgets \
-         CROSS JOIN json_tree(session_widgets.document) AS tree \
-         WHERE session_widgets.cleared = FALSE \
-         AND instr(session_widgets.document, '/api/artifacts/') > 0 \
-         AND tree.type = 'text' AND tree.value LIKE '/api/artifacts/%'",
+         WHERE json_type(image.value, '$.url') = 'text'",
     )
     .fetch(&storage.pool);
     while let Some(row) = rows
@@ -810,16 +804,19 @@ async fn prune_sqlite_artifacts(storage: &SqliteStorage) -> Result<()> {
         );
     }
     drop(rows);
+    // Live widget documents are parsed here, like on PostgreSQL, so no
+    // stored widget can fail the sweep.
+    crate::store::session_widgets::collect_live_widget_references_sqlite(
+        &storage.pool,
+        &mut referenced,
+    )
+    .await
+    .context("scan live widget artifact references")?;
     // Versions of cleared widgets (a predecessor's Clear leaves them) are
     // deleted with their bytes; HTML versions hold no artifacts.
     crate::store::session_widgets::clears::delete_cleared_versions_sqlite(&storage.pool)
         .await
         .context("drop HTML versions of cleared widgets")?;
-    sqlx::query(crate::store::session_widgets::html_stages::EXPIRED)
-        .bind(chrono::Utc::now().timestamp_millis())
-        .execute(&storage.pool)
-        .await
-        .context("drop expired staged widget HTML")?;
     let artifacts_removed = storage
         .artifacts
         .prune_unreferenced(&referenced, Duration::from_hours(24))

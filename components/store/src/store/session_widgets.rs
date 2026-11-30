@@ -175,7 +175,7 @@ impl From<ExtrasRefusal> for UpdateOutcome {
 macro_rules! write_extras {
     ($tx:expr, $session:expr, $admitted:expr, $widget:expr, $revision:expr, $staged:expr, $html:expr, $now:expr, $total:expr) => {{
         if let Some(claim) = $staged
-            && !consume_stage!($tx, $session, $admitted, claim, $now)
+            && !consume_stage!($tx, $session, $admitted, claim)
         {
             Some(ExtrasRefusal::StagedGone)
         } else if let Some(version) = $html {
@@ -513,6 +513,11 @@ pub(super) async fn clear_transcript_projections_pg(
         .execute(&mut **tx)
         .await
         .with_context(|| format!("drop widget HTML versions for {session_id}"))?;
+    sqlx::query(html_stages::CLEAR_CHUNKS)
+        .bind(session_id)
+        .execute(&mut **tx)
+        .await
+        .with_context(|| format!("drop staged widget HTML chunks for {session_id}"))?;
     sqlx::query(html_stages::CLEAR)
         .bind(session_id)
         .execute(&mut **tx)
@@ -555,12 +560,70 @@ pub(super) async fn clear_transcript_projections_sqlite(
         .execute(&mut **tx)
         .await
         .with_context(|| format!("drop SQLite widget HTML versions for {session_id}"))?;
+    sqlx::query(html_stages::CLEAR_CHUNKS)
+        .bind(session_id)
+        .execute(&mut **tx)
+        .await
+        .with_context(|| format!("drop SQLite staged widget HTML chunks for {session_id}"))?;
     sqlx::query(html_stages::CLEAR)
         .bind(session_id)
         .execute(&mut **tx)
         .await
         .with_context(|| format!("drop SQLite staged widget HTML for {session_id}"))?;
     Ok(())
+}
+
+/// The artifact references of live (not cleared) widget documents, parsed
+/// in Rust for the collector (docs/widget-html.md §12.2). Documents are
+/// TEXT; a database JSON cast would refuse valid JSON such as an escaped NUL
+/// in opaque app props and fail every sweep. A row that does not parse (none
+/// should: every write is validated) is scanned as text, so it still roots
+/// what it names.
+macro_rules! collect_live_widget_references {
+    ($pool:expr, $referenced:expr) => {{
+        use futures::TryStreamExt as _;
+        let mut rows = sqlx::query_as::<_, (String,)>(
+            "SELECT document FROM session_widgets WHERE cleared = FALSE",
+        )
+        .fetch($pool);
+        while let Some((document,)) = rows.try_next().await? {
+            collect_document_references(&document, $referenced);
+        }
+        Ok(())
+    }};
+}
+
+fn collect_document_references(document: &str, referenced: &mut std::collections::HashSet<String>) {
+    if let Ok(value) = serde_json::from_str::<Value>(document) {
+        crate::artifacts::collect_references(&value, referenced);
+        return;
+    }
+    const PREFIX: &str = "/api/artifacts/";
+    let mut rest = document;
+    while let Some(at) = rest.find(PREFIX) {
+        let tail = &rest[at..];
+        let end = tail[PREFIX.len()..]
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '.'))
+            .map_or(tail.len(), |end| end + PREFIX.len());
+        crate::artifacts::collect_references(&Value::String(tail[..end].to_owned()), referenced);
+        rest = &tail[PREFIX.len()..];
+    }
+}
+
+/// [`collect_live_widget_references!`] on PostgreSQL.
+pub(in crate::store) async fn collect_live_widget_references_pg(
+    pool: &sqlx::PgPool,
+    referenced: &mut std::collections::HashSet<String>,
+) -> Result<()> {
+    collect_live_widget_references!(pool, referenced)
+}
+
+/// [`collect_live_widget_references!`] on SQLite.
+pub(in crate::store) async fn collect_live_widget_references_sqlite(
+    pool: &sqlx::SqlitePool,
+    referenced: &mut std::collections::HashSet<String>,
+) -> Result<()> {
+    collect_live_widget_references!(pool, referenced)
 }
 
 #[cfg(test)]

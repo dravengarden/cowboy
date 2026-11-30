@@ -15,11 +15,12 @@ use super::cli::{exchange, wiring};
 use super::protocol::Action;
 
 /// Largest document one upload holds (one HTML source).
-pub const UPLOAD_BYTES: usize = 1024 * 1024;
+pub const UPLOAD_BYTES: usize = 4 * 1024 * 1024;
 /// Bytes one append carries. An Agent API action's arguments are bounded at
 /// 32 KiB serialized by the gateway (`agent_api::MAX_SOURCE_BYTES`), so a
 /// chunk is sized to fit in Base64 with its envelope; the Controller accepts
-/// chunks up to 128 KiB.
+/// chunks up to 128 KiB and at most 512 per upload (a whole 4 MiB source in
+/// 22 KiB chunks is 187).
 pub const CHUNK_BYTES: usize = 22 * 1024;
 /// Attempts per step whose reply was lost or deferred.
 const ATTEMPTS: usize = 8;
@@ -32,7 +33,7 @@ pub struct WidgetArgs {
 
 #[derive(Subcommand)]
 enum WidgetCommand {
-    /// Upload an HTML file (≤ 1 MiB) for an `html_app` widget from inside a
+    /// Upload an HTML file (≤ 4 MiB) for an `html_app` widget from inside a
     /// Cowboy session. Prints one JSON line with `staged`, `sha256`, `bytes`
     /// and `source`; publish `source` (`{staged, sha256}`) with
     /// `widgets.publish` or `widgets.update` within 15 minutes.
@@ -81,7 +82,7 @@ fn read_bounded(file: &std::path::Path) -> anyhow::Result<Vec<u8>> {
         .read_to_end(&mut bytes)?;
     anyhow::ensure!(
         !bytes.is_empty() && bytes.len() <= UPLOAD_BYTES,
-        "{}: an HTML widget source holds 1 byte to 1 MiB",
+        "{}: an HTML widget source holds 1 byte to 4 MiB",
         file.display()
     );
     Ok(bytes)
@@ -150,6 +151,14 @@ where
         );
     }
     let begun = send(&mut exchange, &json!({"step":"begin"}), operation).await?;
+    if code(&begun) == Some("html_apps_disabled") {
+        anyhow::bail!(
+            "{}",
+            begun["message"]
+                .as_str()
+                .unwrap_or("HTML apps are disabled on this Controller")
+        );
+    }
     let staged = begun["value"]["staged"]
         .as_str()
         .ok_or_else(|| anyhow::anyhow!("upload refused: {begun}"))?

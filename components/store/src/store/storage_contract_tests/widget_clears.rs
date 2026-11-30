@@ -233,7 +233,6 @@ async fn postgres_the_controller_bound_is_checked_in_the_transaction() {
 async fn versions_left_by_a_predecessor_clear_are_reconciled(store: &Store) {
     let id = "widget-rollback";
     store.insert_session(&session(id)).await.unwrap();
-    let half = HTML_BYTES_PER_SESSION / 2 + 1;
     assert!(matches!(
         store
             .publish_session_widget(
@@ -241,13 +240,26 @@ async fn versions_left_by_a_predecessor_clear_are_reconciled(store: &Store) {
                 "a",
                 &html_document(1),
                 10,
-                html(&version(1, half))
+                html(&version(1, 10))
             )
             .await
             .unwrap(),
         PublishOutcome::Committed(_)
     ));
-    assert_eq!(store.session_html_bytes(id).await.unwrap(), half);
+    // Recorded at the whole bound: if it were still charged, no other
+    // version would fit.
+    execute(
+        store,
+        &format!(
+            "UPDATE session_widget_html_versions SET bytes = {HTML_BYTES_PER_SESSION} WHERE session_id = $1"
+        ),
+        id,
+    )
+    .await;
+    assert_eq!(
+        store.session_html_bytes(id).await.unwrap(),
+        HTML_BYTES_PER_SESSION
+    );
     // The predecessor's Clear (migrations 0078/0052 era): tombstone only.
     execute(
         store,
@@ -265,7 +277,7 @@ async fn versions_left_by_a_predecessor_clear_are_reconciled(store: &Store) {
                 "b",
                 &html_document(1),
                 11,
-                html(&version(2, half))
+                html(&version(2, 10))
             )
             .await
             .unwrap(),
@@ -553,7 +565,6 @@ async fn refuse_version_inserts(store: &Store, session_id: &str) {
 async fn refused_writes_never_insert_their_bytes(store: &Store) {
     let id = "widget-no-body";
     store.insert_session(&session(id)).await.unwrap();
-    let big = HTML_BYTES_PER_SESSION - 10;
     assert!(matches!(
         store
             .publish_session_widget(
@@ -561,12 +572,23 @@ async fn refused_writes_never_insert_their_bytes(store: &Store) {
                 "a",
                 &html_document(1),
                 1,
-                html(&version(1, big))
+                html(&version(1, 10))
             )
             .await
             .unwrap(),
         PublishOutcome::Committed(_)
     ));
+    // The bound counts recorded sizes: record this version at 10 bytes short
+    // of it rather than allocating and storing hundreds of MiB.
+    execute(
+        store,
+        &format!(
+            "UPDATE session_widget_html_versions SET bytes = {} WHERE session_id = $1",
+            HTML_BYTES_PER_SESSION - 10
+        ),
+        id,
+    )
+    .await;
     refuse_version_inserts(store, id).await;
     assert_eq!(
         store
@@ -733,57 +755,53 @@ async fn postgres_live_widget_documents_root_their_artifacts() {
     live_widget_documents_root_their_artifacts(&test_support::postgres().await.store).await;
 }
 
-/// Clear deletes the session's staged HTML uploads with its transcript, and
-/// staged bytes count toward the Controller-wide bound.
-async fn clear_deletes_staged_uploads(store: &Store) {
-    use super::super::session_widgets::html_stages::{
-        StageAppend, StageBegin, StageBound, StageOwner,
-    };
-    let id = "widget-clear-stages";
+/// A live widget whose document PostgreSQL's JSON types would refuse (an
+/// escaped NUL in opaque app props is valid JSON) never stops the
+/// collector: documents are parsed in Rust, so the sweep completes and
+/// still roots the artifacts the widget names.
+async fn a_widget_the_database_cannot_cast_never_stops_collection(store: &Store) {
+    let artifacts = store.artifacts();
+    let id = "widget-root-nul";
     store.insert_session(&session(id)).await.unwrap();
-    let owner = StageOwner {
-        session_id: id,
-        grant_id: "grant",
-    };
-    let staged = format!("stg-{}", "1".repeat(32));
+    let mut names = Vec::new();
+    for bytes in [b"png-nul-kept".as_slice(), b"png-nul-loose".as_slice()] {
+        let url = artifacts.put_bytes(bytes, "image/png").unwrap();
+        let name = url.strip_prefix("/api/artifacts/").unwrap().to_owned();
+        std::fs::File::options()
+            .write(true)
+            .open(artifacts.path(&name).unwrap())
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_hours(48))
+            .unwrap();
+        names.push((url, name));
+    }
+    let document = json!({"schema":"cowboy.widget/1","title":"T","root":{"type":"app","id":"a",
+        "title":"A","fallback":"f","code":"export default () => null",
+        "props":{"text":"before\u{0}after"},"images":{"i":{"kind":"artifact","url":names[0].0}}}});
+    assert!(serde_json::to_string(&document).unwrap().contains("\\u0000"));
     assert!(matches!(
-        store.begin_html_stage(owner, &staged, 1).await.unwrap(),
-        StageBegin::Begun { .. }
+        store
+            .publish_session_widget(&now(store, id).await, "w", &document, 1, WriteExtras::default())
+            .await
+            .unwrap(),
+        PublishOutcome::Committed(_)
     ));
-    let base = store.total_html_bytes().await.unwrap();
-    assert_eq!(
-        store
-            .append_html_stage(owner, &staged, 0, b"0123456789", i64::MAX, 1)
-            .await
-            .unwrap(),
-        StageAppend::Appended { bytes: 10 }
-    );
-    assert_eq!(store.total_html_bytes().await.unwrap(), base + 10);
-    assert_eq!(
-        store
-            .append_html_stage(owner, &staged, 10, b"x", base + 10, 1)
-            .await
-            .unwrap(),
-        StageAppend::Limit(StageBound::Controller)
-    );
-    store.clear_events(id, 0).await.unwrap();
-    assert_eq!(store.total_html_bytes().await.unwrap(), base);
-    assert_eq!(
-        store
-            .append_html_stage(owner, &staged, 10, b"x", i64::MAX, 1)
-            .await
-            .unwrap(),
-        StageAppend::Unknown
-    );
+    store.purge_deleted(3).await.unwrap();
+    assert!(artifacts.path(&names[0].1).is_some(), "the widget's image was collected");
+    assert!(artifacts.path(&names[1].1).is_none(), "the sweep stopped before pruning");
 }
 
 #[tokio::test]
-async fn sqlite_clear_deletes_staged_uploads() {
-    clear_deletes_staged_uploads(&test_support::sqlite().await.store).await;
+async fn sqlite_a_widget_the_database_cannot_cast_never_stops_collection() {
+    a_widget_the_database_cannot_cast_never_stops_collection(&test_support::sqlite().await.store)
+        .await;
 }
 
 #[tokio::test]
 #[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_clear_deletes_staged_uploads() {
-    clear_deletes_staged_uploads(&test_support::postgres().await.store).await;
+async fn postgres_a_widget_the_database_cannot_cast_never_stops_collection() {
+    a_widget_the_database_cannot_cast_never_stops_collection(
+        &test_support::postgres().await.store,
+    )
+    .await;
 }

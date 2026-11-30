@@ -13,18 +13,30 @@
 use super::{Budget, Checked, FALLBACK_CHARS, Invalid, TITLE_CHARS, hex64, line, object, one_of};
 use serde_json::{Map, Value};
 
-/// Largest source document (docs/widget-html.md §9.1, §9.2).
-pub const HTML_SOURCE_BYTES: usize = 1024 * 1024;
+/// Largest source document (docs/widget-html.md §9.1, §9.2). Real
+/// single-file prototypes run to about 1.8 MB; a source holds twice that.
+pub const HTML_SOURCE_BYTES: usize = 4 * 1024 * 1024;
 /// Largest inline `source.html`, measured as serialized JSON like app code.
 pub const HTML_INLINE_BYTES: usize = super::APP_CODE_BYTES;
 /// Largest captured frame CSS of a version (§7.2).
 pub const HTML_FRAME_CSS_BYTES: usize = 256 * 1024;
 /// Versions one widget retains; older ones are pruned (§9.2).
 pub const HTML_VERSIONS: i64 = 50;
-/// Stored HTML plus frame CSS of one session (§9.2).
-pub const HTML_SESSION_BYTES: i64 = 64 * 1024 * 1024;
+/// Stored HTML plus frame CSS of one session (§9.2): 64 whole sources.
+pub const HTML_SESSION_BYTES: i64 = 256 * 1024 * 1024;
 /// Largest counter a stored version or count may hold (`maxCounter`).
 const MAX_COUNTER: u64 = (1 << 31) - 1;
+
+/// The refusal message while the Service setting `widgets.html_apps` is off.
+pub const DISABLED: &str =
+    "HTML apps are disabled on this Controller (Service setting widgets.html_apps)";
+
+/// Whether this Controller accepts `html_app` widgets and staged HTML
+/// uploads: the Service setting `widgets.html_apps`, read at every use.
+#[must_use]
+pub fn enabled(config: &crate::config::Handle) -> bool {
+    config.get(&crate::config::schema::WIDGETS_HTML_APPS)
+}
 
 /// The node's write-form source.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,7 +121,7 @@ fn stored(value: &Value, path: &str) -> Checked {
     }
     match map.get("bytes").and_then(Value::as_u64) {
         Some(bytes) if (1..=HTML_SOURCE_BYTES as u64).contains(&bytes) => {}
-        _ => return Err(Invalid::at(&format!("{path}.bytes"), "expected 1 to 1 MiB")),
+        _ => return Err(Invalid::at(&format!("{path}.bytes"), "expected 1 to 4 MiB")),
     }
     counter(map.get("version"), &format!("{path}.version"), 1)?;
     if let Some(warnings) = map.get("warnings") {
@@ -352,7 +364,7 @@ pub fn remote_references(text: &str) -> u64 {
     count
 }
 
-/// The publish rules of a source document (§9.1): at most 1 MiB of UTF-8
+/// The publish rules of a source document (§9.1): at most 4 MiB of UTF-8
 /// without NUL that starts with `<!doctype html>` after an optional byte
 /// order mark, whitespace and comments.
 ///
@@ -363,7 +375,7 @@ pub fn check_document(bytes: &[u8]) -> Result<HtmlCheck, &'static str> {
         return Err("the document is empty");
     }
     if bytes.len() > HTML_SOURCE_BYTES {
-        return Err("larger than 1 MiB");
+        return Err("larger than 4 MiB");
     }
     let text = std::str::from_utf8(bytes).map_err(|_| "the document is not UTF-8")?;
     if text.contains('\0') {
@@ -523,7 +535,7 @@ mod tests {
         assert!(check_document(&[0xff, 0xfe]).is_err());
         assert!(check_document(b"").is_err());
         let large = format!("<!doctype html>{}", "x".repeat(HTML_SOURCE_BYTES));
-        assert_eq!(check_document(large.as_bytes()), Err("larger than 1 MiB"));
+        assert_eq!(check_document(large.as_bytes()), Err("larger than 4 MiB"));
         assert_eq!(
             remote_references(
                 "<img src=\"https://x/a.png\"><a href='//cdn/x'>x</a><style>a{background:url( http://y)}</style>\

@@ -63,6 +63,7 @@ pub const SESSIONS_MEMORY_RECLAIM_MIN_IDLE: Key<Duration> =
 
 pub const MEMORY_HOME_MACHINES: Key<Vec<String>> = Key::new(Scope::Service, "memory.home_machines");
 
+pub const WIDGETS_HTML_APPS: Key<bool> = Key::new(Scope::Service, "widgets.html_apps");
 pub const WIDGETS_HTML_BYTES_TOTAL: Key<u64> = Key::new(Scope::Service, "widgets.html_bytes_total");
 pub const WIDGETS_HTML_BYTES_PER_HOUR: Key<u64> =
     Key::new(Scope::Service, "widgets.html_bytes_per_hour");
@@ -305,9 +306,16 @@ pub static SERVICE_FIELDS: &[Field] = &[
         doc: "Allow best-effort wrap-up steering hints for verified Antigravity sessions.\nDisabling stops new wrap-up hints live while preserving front-of-queue\nOwner delivery.",
     },
     Field {
+        key: "widgets.html_apps",
+        kind: Kind::Bool,
+        default: Value::Bool(false),
+        reload: Reload::Live,
+        doc: "Accept agent-written HTML widgets (`html_app`). While false, publishing or\nupdating an `html_app` is refused, `widgets.html_stage` is neither offered\nnor accepted and the HTML source routes answer 404; stored widgets keep\nshowing their poster and fallback, and expiry and collection keep running.",
+    },
+    Field {
         key: "widgets.html_bytes_total",
         kind: Kind::Bytes {
-            min: 64 << 20,
+            min: 256 << 20,
             max: 1 << 40,
         },
         default: Value::Bytes(4 << 30),
@@ -317,7 +325,7 @@ pub static SERVICE_FIELDS: &[Field] = &[
     Field {
         key: "widgets.html_bytes_per_hour",
         kind: Kind::Bytes {
-            min: 1 << 20,
+            min: 4 << 20,
             max: 64 << 30,
         },
         default: Value::Bytes(64 << 20),
@@ -327,12 +335,12 @@ pub static SERVICE_FIELDS: &[Field] = &[
     Field {
         key: "widgets.html_bytes_burst",
         kind: Kind::Bytes {
-            min: 1 << 20,
+            min: 4 << 20,
             max: 64 << 30,
         },
         default: Value::Bytes(64 << 20),
         reload: Reload::Live,
-        doc: "Capacity of one session's HTML byte bucket. It is at least a whole source\n(1MiB), so one upload of the largest source always fits.",
+        doc: "Capacity of one session's HTML byte bucket. It is at least a whole source\n(4MiB), so one upload of the largest source always fits.",
     },
 ];
 

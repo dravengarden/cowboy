@@ -31,6 +31,10 @@ const PUBLISHED_POSTGRES_MIGRATIONS: &[(&str, &str)] = &[
         "d9adfeecbb89427d583d82776490f142b14a4906f5e3d44d6961b6b88eb5b0b6",
     ),
     (
+        "0103_session_widget_html_stage_chunks.sql",
+        "ead793b97e4b61363277bb2ae17c667b6a3a64afa72c43339109746c1f2a31bf",
+    ),
+    (
         "0085_provider_account_controls.sql",
         "58e089b713ba517ecf6f0bc8e6548b82f1f2c581cdfb8fd870205c74f1358566",
     ),
@@ -307,6 +311,10 @@ const PUBLISHED_SQLITE_MIGRATIONS: &[(&str, &str)] = &[
     (
         "0077_session_widget_html_stages.sql",
         "cbdc1e577a513cb94f1c6fe2374f4276ad2dbae991f662c6a316b79cadbeedd3",
+    ),
+    (
+        "0078_session_widget_html_stage_chunks.sql",
+        "133408810211c59c6f25bedd9cdda2b09ea81a7ed16b71decb83f782a67591a6",
     ),
     (
         "0059_provider_account_controls.sql",
