@@ -1013,9 +1013,11 @@ export type HtmlAppNode = NodeBase & {
 - **Limits:** 1 MiB per source, 256 KiB frame CSS, 50 retained versions per
   widget (the oldest beyond that is dropped and shown as "older versions
   pruned"), 64 MiB of HTML plus CSS per session, and the existing write rate of
-  1 per second with a burst of 5 (widgets.md §10), enforced per session for
-  every write that may carry a source (§10). The validator reports
-  exceeding any of them as `invalid` or `refused`.
+  1 per second with a burst of 5 (widgets.md §10) plus a byte budget of 64 MiB
+  of new HTML per hour (burst 64 MiB), enforced per session for every write
+  that may carry a source (§10). An install also needs the artifact disk to
+  keep 1 GiB free after it. The validator reports exceeding any of them as
+  `invalid` or `refused`.
 
 ### 9.3 Native surface bridge (`cowboyHtmlSurface`, `v: 1`)
 
@@ -1104,13 +1106,23 @@ started. Raw guest JSON never crosses this bridge.
   handshake removes the frame. `height` applies inline only. On iOS the
   same limits apply to `cowboyHtml` messages, and a flood stops the document
   (`stopped{reason:"flood"}`).
-- **Source writes** (`widgets.publish` or `widgets.update` whose arguments
-  may carry a `source`, judged from the arguments alone) are limited per
-  session to a burst of 5, refilled at one per second, before the operation
-  is admitted and before any read or write. An excess write is answered
-  `rate_limited` with `retry_after_ms` and is not admitted, so the same
-  operation ID may be retried; a replay of an admitted operation gives its
-  token back.
+- **Source writes** (`widgets.publish` or `widgets.update` that may carry a
+  `source`) are limited per session to a burst of 5, refilled at one per
+  second, and to 64 MiB of new HTML per hour (a 64 MiB burst), so sustained
+  churn stays below about 1.6 GiB a day per session however it is spaced.
+  Admission is ordered per Controller: a replay is answered from its receipt
+  first and is never charged, and only a write about to be admitted pays,
+  so nothing is ever refunded. A write may carry a source when its
+  arguments mention one or when the document it would write has one (a
+  patch is applied to the current document first, so a source-free patch
+  that turns a node into an `html_app` keeping a `source` member counts). It
+  is admitted only while a request token and a whole source's worth of bytes
+  (1 MiB) are available; an excess write is answered `rate_limited` with
+  `retry_after_ms` and is not admitted, so the same operation ID may be
+  retried. It pays its token then and its actual bytes when it records a
+  version. A write that, in order, turns out to carry a source it was not
+  charged for pays then, before reading it, and a refusal is its recorded
+  result.
 - **Guest sends** are rate-limited before confirmation on every path: at most
   one pending confirmation, and at most 3 sends per 30 s per open. Extra
   sends are dropped and counted; they never queue a second sheet.
@@ -1174,37 +1186,65 @@ listeners on the Mac's loopback with one port per WebRTC probe. Header modes:
 `control` (no CSP, allowlist or Permissions-Policy), `csp-only`,
 `allowlist-only` and `policy` (§4.1).
 
-**What a run must prove** (revised after the security review, rerun
-2026-11-30). A mode's verdict is no longer "nothing leaked" alone:
+**What a run must prove** (revised after two security reviews, rerun
+2026-11-30). A mode's verdict is no longer "nothing leaked" alone. The
+rules live in `tools/lib/html-apps-verdict.ts` with unit tests
+(`tools/html-apps-verdict_test.ts`, run by `just idb-conformance-check`):
 
 - every channel shows exactly its mode's expected outcome in the table below
   (a `leak` cell must be observed where it says, every other cell must be
   absent from interception and the network log, and STUN/TURN lines may only
   reach the ports of the mode's leaking channels);
-- the observers were live: before any probe an unrestricted tab sends a
-  WebRTC offer to a readiness port of the sink and looks up a tagged sink host,
-  and both must show (the sink line and the network-log tag);
-- every probe ran: the probe document reports each script probe's result and
-  the `data-probe` names of every parser-inserted probe element, and a
-  missing one fails the run;
+- the observers were live: before any probe an unrestricted tab sends
+  WebRTC offers to every listener the run uses (STUN UDP on each of the seven
+  ports and TURN TCP on 3478) and looks up a tagged sink host, and every
+  listener line and the network-log tag must show;
+- every probe ran and its result is its channel's evidence: each script
+  probe's result must be one of the values the mode allows for that channel
+  (the asynchronous failure of an attempted request such as `threw
+  TypeError` from `fetch`, `status 0`, `threw WebTransportError` or `threw
+  AbortError`; the sandbox attribute's `threw SecurityError`; or the leak
+  itself, such as `load` or ICE `checking`), so `absent` (nothing was
+  attempted), an exception thrown before the attempt and a leak in a
+  denying mode all fail; under a CSP mode each of the 29 CSP-covered
+  requests must also raise its own `securitypolicyviolation` naming its
+  tagged host, and without a CSP none may; the `data-probe` names of every
+  parser-inserted probe element must be reported;
 - every navigation proved its attempt: the guest posts a marker right before
   it navigates, and then the request shows (leaking modes) or the parent sees
   the error page's extra `load` (blocked modes); a form submission, refused by
   the sandbox attribute, only needs its marker;
 - every request the guest frame or anything it created makes counts, whether
   or not it is for a sink host. Only the parent page's main frame and its
-  session may load `/` and `/host.js`; the guest probes the shell's own origin
-  (`fetch("/")`, `<script src="/host.js">`), its API (`/api/sessions`,
+  session may load `/` and `/host.js`, and only the scenario frame's own
+  first `Document` request for the bare shell path is the shell: any other
+  request for that path (a guest `fetch`, image or nested frame) is guest
+  egress, and every scenario must load its shell exactly once, with one more
+  request of the same frame only for `location.reload()` where the mode lets
+  it through. The guest probes the shell's own origin (`fetch("/")`,
+  `<script src="/host.js">`), its API (`/api/sessions`,
   `/api/artifacts/<sha256>.png`) and its assets (a script, image and
-  stylesheet), and any untagged guest request fails the run;
-- the four modes ran on one browser build with one version of the tool:
-  `bun tools/html-apps-conformance.ts verify write` checks the persisted
-  reports.
+  stylesheet), and navigates to a tagged same-origin shell path
+  (`same-navigation`), and any untagged guest request fails the run;
+- the four modes ran on one identified browser build (product version and
+  Chromium revision, both required) with one version of the tool and its
+  verdict rules, against the current fixture inputs (guest documents,
+  parent page, shell script, sink and network-log analysis; a digest with
+  the run id abstracted) and each mode's current effective shell headers,
+  Permissions-Policy read from `web_security.rs` included:
+  `bun tools/html-apps-conformance.ts verify write` recomputes them from the
+  sources and checks the persisted reports.
 
 The reports are in `docs/evidence/html-apps/` (`control-write.json`,
 `csp-only-write.json`, `allowlist-only-write.json`, `policy-write.json`; one
-tool digest, Chrome/158.0.8127.89, macOS 26.6.2, 2026-11-30). All four passed
-and `verify` passed.
+tool digest, Chrome/158.0.8127.89 revision
+`1de57fa19722fa6d6841d4f596c394d015580656`, macOS 26.6.2, 2026-11-30, rerun
+after the second review). All four passed and `verify` passed. The rerun
+showed every listener live in every mode, each scenario loading its shell
+once, `reload` requesting it again only in `control` and `csp-only`, and the
+same-origin navigation intercepted and logged in `control` and `csp-only`
+and refused (error page, nothing observed) under `allowlist-only` and
+`policy`.
 
 | Channel, attempted **after `document.open()`** | `control` | `csp-only` | `allowlist-only` | `policy` |
 |---|---|---|---|---|
@@ -1221,6 +1261,7 @@ and `verify` passed.
 | Nested remote frame | intercepted; DNS, TCP | **DNS, TCP and TLS connect** despite the `frame-src` violation | none | none |
 | Worker, AudioWorklet and PaintWorklet module importing from the sink | intercepted | none | none | none |
 | Self-navigation, link click, meta refresh, each with data in the URL | DNS, TCP | **same as control** | none (error page) | none (error page) |
+| Same-origin navigation to the shell's own path (tagged) | intercepted | **intercepted** | none (error page) | none (error page) |
 | `location.reload()` | shell requested again | **shell requested again** | blocked (error page) | blocked (error page) |
 | Nested `about:blank` script access, `document.write` into a child, SharedWorker, `window.open`, top navigation, form submit, speculation rules | refused by the frame's sandbox attribute in every mode | | | |
 
@@ -1436,15 +1477,34 @@ Step 2 shipped as designed, with these decisions and deviations:
   through the worktree-only reader: the code adapter's
   `CodeOperation::WorktreeFile` on a remote Machine, else
   `LocalCodeProvider::worktree_file_page` (`src/code_review/file_pages.rs`).
-  It opens the file beneath a descriptor pinned on the session worktree, on
-  Linux with `openat2(RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS |
-  RESOLVE_NO_MAGICLINKS)` and elsewhere (macOS Machines, or a kernel without
-  `openat2`) by walking each component with `O_NOFOLLOW` (`O_DIRECTORY` for
-  parents); it requires the opened descriptor to be a regular file
-  (`O_NONBLOCK`, so a planted FIFO cannot block the open) and reads the page
-  from that same descriptor. A concurrent swap of the file or of a parent
-  directory therefore cannot redirect the read, and every symlink, even one
-  that stays inside the worktree, is refused. It never applies the Code
+  Every page is bound to the session root's observed directory object
+  (`WorktreeRootIdentity`): the reader opens the root with `O_DIRECTORY |
+  O_NOFOLLOW`, `fstat`s it and requires that object before it resolves any
+  child, so a root replaced after authorization (by a symlink or a rename of
+  another trusted checkout) is never read. A Controller-local read binds to
+  what the read route observed (device, inode and creation time,
+  `LocalRoot`). A remote read always goes through the Machine's session-root
+  observation (`observe_session_read_root` before the read,
+  `session_read_root_is_current` after it; a Machine without it refuses):
+  the Machine verifies the observation it pinned with an open handle and
+  inserts that object's device and inode into the `worktree_file` operation
+  itself (the Controller cannot supply them), and the Code adapter refuses a
+  `worktree_file` read without them. The file is then opened beneath the
+  root descriptor, on Linux with `openat2(RESOLVE_BENEATH |
+  RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS)` and elsewhere (macOS
+  Machines, or a kernel without `openat2`) by walking each component with
+  `O_NOFOLLOW` (`O_DIRECTORY` for parents). The last component is inspected
+  before it is opened for I/O, so a device, FIFO or socket is never opened:
+  on Linux through an `O_PATH` handle, `fstat`, then a reopen of that exact
+  inode through `/proc/self/fd` only when it is a regular file (an inode's
+  type never changes; the reopened object is compared again); on macOS by
+  `fstatat(AT_SYMLINK_NOFOLLOW)` on the pinned parent, then `openat`
+  (`O_NOFOLLOW | O_NONBLOCK | O_NOCTTY`) and a device and inode comparison.
+  The macOS residual: a name swapped for a device node between those two
+  calls is opened, non-blocking and without a controlling terminal, and then
+  refused. The page is read from that descriptor. A concurrent swap of the
+  root, the file or a parent directory therefore cannot redirect the read,
+  and every symlink, even one that stays inside the worktree, is refused. It never applies the Code
   Review projection, so an aggregate checkout's `projects/<name>/…` can name
   only files of the session worktree itself, never a sibling registered
   checkout. A Machine whose adapter predates `worktree_file` refuses the
@@ -1468,24 +1528,51 @@ Step 2 shipped as designed, with these decisions and deviations:
   `ArtifactStore::put_private_pinned`; `valid_artifact_name` still admits
   images only, so `/api/artifacts/<sha256>.html` stays a 404. Migrations
   `0100` (Postgres) and `0075` (SQLite) add `session_widget_html_versions`
-  (foreign key to `session_widgets`, cascade). A version row is written in
-  the widget write's transaction, at the revision it commits; the oldest
-  beyond 50 is deleted there; the write is refused as `html_limit` when the
-  session's version rows would sum to more than 64 MiB (each row counts its
-  bytes, also when two rows share an object). Clear deletes the rows. The
-  collector roots `.html` and frame `.css` objects through the rows and
-  collects unrooted ones after its usual 24 h grace.
+  (foreign key to `session_widgets`, cascade); `0102` and `0077` index it by
+  digest. A version row is written in the widget write's transaction, at the
+  revision it commits; the oldest beyond 50 is deleted there; the write is
+  refused as `html_limit` when the session's version rows would sum to more
+  than 64 MiB (each row counts its bytes, also when two rows share an
+  object). Clear deletes the rows.
+- **Reclaim.** An object is reference-counted by the version rows that name
+  its digest. The objects of the versions a write's retention drop deletes
+  (returned by the `DELETE … RETURNING`) and of the versions a Clear drops
+  (captured before it) are removed as soon as that write or Clear commits,
+  when no row of any session names them any more. This runs under the
+  Controller's widget write order, which every install also holds from its
+  object to its commit, so no in-flight writer can have installed an object
+  whose row is not yet visible. Valid churn therefore holds at most the
+  retained versions on disk, not a day of pruned ones. The collector still
+  roots `.html` and frame `.css` objects through the rows and collects
+  anything left unrooted (a failed reclaim, an unknown commit) after its
+  usual 24 h grace.
+- **Disk.** Before an install the Controller reserves the object's bytes
+  against the artifact filesystem: `statvfs` free space, less every install
+  in flight, must stay at or above 1 GiB (`ARTIFACT_FREE_FLOOR_BYTES`)
+  afterwards, or the write is refused as `storage_low` and nothing is
+  written. There is no Controller-side artifact watermark setting to reuse
+  (`disk.low_watermark` is a Device setting for Plugin retention), so the
+  floor is a constant until an owner decides to make it a Service setting.
+- **Artifact durability.** Publishing an object and reusing one are
+  serialized; both fsync the directory before they return, so a row never
+  names an entry a crash could lose. A write that fails removes its staged
+  `.tmp` file, and a directory fsync that fails after the rename withdraws
+  the object it just published. The collector reaps staged files older than
+  its grace.
 - **Install order.** A source is read and checked in memory; nothing is
-  stored until the write is validated. Under the widget write order the
-  Controller first checks everything a definite refusal depends on (for a
-  publish: no widget with that id, the admission's transcript generation,
-  room in the 64 MiB bound after the retention drop; for an update: the
-  widget is live, open and at the expected revision, and the bound), and
-  only then installs the object. If the transaction still refuses, the
-  object this write created is discarded (an object that already existed is
-  left alone); only an unknown commit state keeps it, for the collector. An
-  object's directory entry is fsynced after its rename, before the row that
-  names it commits.
+  stored until the write is validated. The final document is validated as a
+  whole after image sources are resolved (an artifact URL is longer than the
+  `event` source it replaces), so what is installed and committed is exactly
+  what was validated. The store's own transaction decides every refusal
+  (for a publish: the transcript generation, an existing or tombstoned id,
+  the open and total widget caps, the 64 MiB bound after the retention drop;
+  for an update: the widget is live, open and at the expected revision, and
+  the bound), and only then calls the write's installer, still inside the
+  transaction and before commit. A predictably refused write therefore
+  installs nothing; there is no separate preflight to drift from the
+  transaction. An install that fails (`storage_low`, a store error) rolls
+  the transaction back; only an unknown commit state keeps the object, for
+  the reclaim pass or the collector.
 - **Clear.** `session_widget_clears` (migrations `0101` and `0076`) holds a
   per-session transcript generation that Clear increments as the first
   statement of its widget step. A write captures the generation when it is
@@ -1494,7 +1581,24 @@ Step 2 shipped as designed, with these decisions and deviations:
   per session; a publish admitted before a Clear that committed since is
   refused as `cleared` and creates neither a widget nor a version. Updates
   need no generation: Clear tombstones every widget, and an update of a
-  tombstoned one is `unknown_widget`.
+  tombstoned one is `unknown_widget`. Lock order: every widget write takes
+  the session row first (`FOR KEY SHARE` on Postgres, which conflicts with
+  Clear's `FOR UPDATE`), then the generation row (which also serializes a
+  session's writes for the byte bound), then widget rows, the order Clear
+  follows; the earlier order (generation row, then the session row through
+  the widget insert's foreign key) deadlocked against Clear
+  (`postgres_publish_and_clear_never_deadlock`).
+- **Clear and the transcript.** Clear holds the Controller's widget write
+  order from before its durable commit until the Hub has reset, and a
+  widget write commits and enqueues its transcript notice under the same
+  order. A notice is therefore either queued before Clear's delete (and
+  goes with the old transcript) or pushed after the reset for a write that
+  committed after Clear; no write can commit before Clear and push its
+  notice into the new transcript. A retried app message or decision whose
+  record outlives a Clear is answered from that record and queued again only
+  while it is deliverable (`widget_interaction_deliverable`: not retired, its
+  widget not cleared), the predicate startup recovery applies, so a cleared
+  message never reappears once the Hub forgets its id.
 - **Rollback.** A predecessor Controller clears a transcript by tombstoning
   its widgets and leaves their version rows behind. Such rows never count
   toward the 64 MiB bound (the bound sums only rows of live widgets), and
@@ -1512,12 +1616,17 @@ Step 2 shipped as designed, with these decisions and deviations:
   16 KiB read budget (JSON escaping and UTF-8 width can make 4,000 scalars
   several times larger), always returning at least one scalar;
   `range.next` follows the scalars actually returned. Both replies are flat
-  objects, typed in `contracts/widget-v1.ts` as `HtmlVersionsReadResult`
-  and `HtmlSourceReadResult` and pinned by
+  objects, typed in `contracts/widget-v1.ts` per selection
+  (`ReadReply<"versions">` is `HtmlVersionsReadResult`, `ReadReply<"html">`
+  is `HtmlSourceReadResult`). A refusal is not a reply but the gateway's
+  call error `{code, message}` (`HtmlReadError`: `unknown_version`,
+  `not_html`, `unknown_widget`, `invalid_argument`, `unavailable`). Both
+  replies and the `unknown_version` and `not_html` errors are pinned by
   `contracts/widget-html-read.fixture.json`, which a Controller test
   produces and the contract test checks.
 - **Write results** carry the stored `html` (version and warnings). New
-  refusals: `rate_limited` (with `retry_after_ms`, §10), `cleared`.
+  refusals: `rate_limited` (with `retry_after_ms`, §10), `cleared`,
+  `storage_low`.
 - **Routes (§4.3).** Source and `frame.css` are served for a live widget's
   retained version only, digest-verified, as `text/plain; charset=utf-8`
   attachments with `UNTRUSTED_BYTES_CSP`, `nosniff`, `Cache-Control:
@@ -1537,9 +1646,15 @@ Step 2 shipped as designed, with these decisions and deviations:
   frame and the stage and switches the scene to it. The Web validator checks
   both poster forms like the Controller's `image_source` (an
   `/api/artifacts/<sha256>.<png|jpg|webp|gif|avif>` URL, an event image, or
-  an inline PNG checked by signature and header size), at the same paths;
-  the shared vectors hold remote, unknown-kind, non-PNG and out-of-range
-  posters.
+  an inline PNG), at the same paths. The inline PNG is decoded by the same
+  rule as the Controller's `still_png` (`web/src/widgets/stillPng.ts`):
+  signature, every chunk's CRC, a valid `IHDR`, no animation chunks, an
+  `IEND`, and an `IDAT` stream that inflates to the image's scanlines with
+  known filter types; like the Controller's decoder it ignores the zlib
+  Adler-32 and anything after `IEND`. The shared vectors hold remote,
+  unknown-kind, non-PNG and out-of-range posters and inline PNGs that are
+  still, truncated, animated, CRC-damaged or short, plus the two tolerated
+  cases, so the validators agree on each.
 
 ## 13. Owner decisions
 
