@@ -240,19 +240,27 @@ site-check:
     bun test ./site/build_test.ts
     just build-site
 
-# Lint the design packs (design/index.yaml) against the Columbus UX principles
-# and check that each committed dist/ matches a fresh build. Needs `ux-pack`
-# >= 0.2 (meta-ux-design) on PATH; it is not in the flake yet, so this recipe
-# is not part of `check`. ux-pack finds the principles through
-# UX_PRINCIPLES_PATH; when it is unset, this recipe sets it from
+# Check the design packs (design/index.yaml) and the scenes of the real web
+# components (web/src/ux). ux-pack >= 0.3 is an external, opt-in tool: it is
+# not a flake input and this recipe is not part of `check`, so release
+# outputs, `checks`, CI and other machines never fetch it. The recipe uses
+# $UX_PACK and $UX_SCENE, else `ux-pack` and `ux-scene` on PATH, and skips
+# (exit 0, with a message) what is missing. ux-pack finds the principles
+# through UX_PRINCIPLES_PATH; when it is unset, this recipe sets it from
 # $COWBOY_UX_PRINCIPLES, then from the registered `ux-design` project of the
-# Columbus workspace ($LASSO_ROOT, else ~/columbus). Run
-# `ux-pack build design/<pack>` to refresh a dist and
-# `ux-pack preview design/app --serve` to review prototypes.
+# Columbus workspace ($LASSO_ROOT, else ~/columbus). Steps: pack lint, dist
+# `build --check`, component manifest `--check`, `ux-scene check` (scene
+# metadata, layering, imports, types, JSX, colors, token drift) and the
+# screenshot baselines (`ux-scene diff`). See AGENTS.md "Design packs".
 design-check:
     #!/usr/bin/env bash
     set -euo pipefail
-    command -v ux-pack >/dev/null || { echo "design-check: ux-pack is not on PATH (meta-ux-design; not yet in the flake)" >&2; exit 127; }
+    ux_pack="${UX_PACK:-$(command -v ux-pack || true)}"
+    ux_scene="${UX_SCENE:-$(command -v ux-scene || true)}"
+    if [ -z "$ux_pack" ]; then
+      echo "design-check: skipped: ux-pack not found (set UX_PACK or put ux-pack >= 0.3 on PATH; see AGENTS.md \"Design packs\")" >&2
+      exit 0
+    fi
     if [ -z "${UX_PRINCIPLES_PATH:-}" ]; then
       principles="${COWBOY_UX_PRINCIPLES:-}"
       if [ -z "$principles" ] && command -v harness-cli >/dev/null; then
@@ -261,9 +269,17 @@ design-check:
       [ -n "$principles" ] || { echo "design-check: set UX_PRINCIPLES_PATH (or COWBOY_UX_PRINCIPLES) to the columbus.ux principles directory" >&2; exit 2; }
       export UX_PRINCIPLES_PATH="$principles"
     fi
-    ux-pack lint design
-    ux-pack build design/foundation --check
-    ux-pack build design/app --check
+    "$ux_pack" lint design
+    "$ux_pack" build design/foundation --check
+    "$ux_pack" build design/app --check
+    if [ -z "$ux_scene" ]; then
+      echo "design-check: scene checks skipped: ux-scene not found (set UX_SCENE or put ux-scene on PATH)" >&2
+      exit 0
+    fi
+    cd web
+    "$ux_scene" manifest --check --pack ../design/app
+    "$ux_scene" check --pack ../design/app
+    "$ux_scene" diff --pack ../design/app
 
 # Rebuild the project-owned browser bridge around mvdan/sh's core parser.
 shellfmt-wasm:

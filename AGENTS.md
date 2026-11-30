@@ -303,17 +303,41 @@ Mobile keeps frequent controls in a bottom workbench and content above;
 Desktop keeps commands visible and keyboard reachable. Verify rendered task
 flows, not just static source or visual tidiness.
 
-Before UI work, read `design/index.yaml`, then the matching pack's
+**Design packs.** Before UI work, read `design/index.yaml`, then the matching pack's
 `DESIGN.md` (`design/foundation` for tokens and MUI-level primitives,
-`design/app` for workbench patterns). Prototypes follow columbus.ux
-P-PROTO-001/002: a reviewed plan, then an interactive HTML prototype built
-only from the pack's `dist/` and primitive snippets; its review axes
-(viewport, theme, platform states, debug panels) go in `meta.yaml`, never as
-hand-built chrome, and it is reviewed with `ux-pack preview design/app
---serve` (run it in the background). A UI change that
-alters a token, primitive or pattern updates the pack in the same change and
-runs `just design-check` (needs `ux-pack` on PATH; not yet in `check`); the
-web test `designPackTokens.test.ts` fails when `theme.ts` and the pack drift.
+`design/app` for workbench patterns), `design/app/components/llms.txt` (the
+real components scenes may use) and `design/app/decisions/` (accepted and
+rejected directions). The packs follow ux-pack 0.3: prototypes are **scenes**
+of the real web components in `web/src/ux/scenes`, importing only from
+`cowboy-web/components` and `cowboy-web/services`, with typed fixtures
+(`web/src/ux/fixtures`), fakes and build-time aliases (`web/src/ux/mocks`) and
+new UI in `web/src/ux/drafts` marked `data-ux-new` (decision 0007). Never add
+a look-alike kit or hand-built review chrome; the CSS kit, primitive HTML
+snippets and the html-widget HTML prototype are deprecated and stay only until
+its scene is accepted. A component a scene needs is first split into a View
+(props only, `@ux-role` JSDoc) and a container reading `useServices()`
+(`design/app/audits/0001-html-widget.md`); export it from
+`web/src/components/index.ts` and regenerate the manifest. Production code
+never imports `web/src/ux` (the structure ratchet skips it).
+
+ux-pack is an external, opt-in tool, deliberately not a flake input: a
+private `git+ssh` input would be locked and fetched for every consumer of the
+flake (release outputs, `checks`, CI, Mac and OVH builds), and its
+Chromium-based closure is large. Build it from a ux-pack checkout
+(`nix build <ux-pack>#full -o /tmp/ux-pack-full`) and point `UX_PACK` and
+`UX_SCENE` at `/tmp/ux-pack-full/bin/{ux-pack,ux-scene}` (or put them on
+PATH). `just design-check` runs pack lint, `build --check`, `ux-scene
+manifest --check`, `ux-scene check` and `ux-scene diff`, and skips with a
+message when the tools are absent; it is not part of `check`. ux-scene
+commands run from `web/` with `--pack ../design/app` (the multi-pack
+`design/index.yaml` is not discovered). Built scene HTML is an artifact: put
+review builds in the untracked `.ux-preview/`, never commit them. ux-pack
+0.3.0's ux-scene runs on Bun 1.3.13, whose bundler leaves
+`import_createTheme` undefined in MUI; until ux-pack ships a newer Bun, run
+`ux-scene build`/`shot` through a copy of its wrapper that execs the dev
+shell's `bun` (`nix develop -c <wrapper> build …`). A UI change that alters a
+token, primitive or pattern updates the pack in the same change; the web test
+`designPackTokens.test.ts` fails when `theme.ts` and the pack drift.
 
 Composer (mdlive / CM6), optimistic-send, transcript (column-reverse scroll),
 the Tauri native shell — see `web/AGENTS.md` and the
