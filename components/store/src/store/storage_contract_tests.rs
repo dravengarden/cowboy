@@ -6,6 +6,7 @@ mod clear_agent_session;
 mod prompt_dispatches;
 mod rollover_observation;
 mod test_support;
+mod widget_clears;
 
 pub(super) use super::fixtures::session;
 
@@ -210,7 +211,8 @@ async fn sqlite_purge_prunes_only_unreferenced_aged_artifacts() {
     let html = store
         .artifacts()
         .put_private_pinned(b"<!doctype html>", crate::artifacts::PrivateKind::Html)
-        .unwrap();
+        .unwrap()
+        .sha256;
     let rooted_html = artifacts.join(format!("{html}.html"));
     let orphan_html = artifacts.join(format!("{}.html", "d".repeat(64)));
     std::fs::write(&orphan_html, b"<!doctype html>orphan").unwrap();

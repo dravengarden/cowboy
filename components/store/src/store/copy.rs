@@ -87,6 +87,7 @@ const TABLES: &[&str] = &[
     "session_widgets",
     "session_widget_interactions",
     "session_widget_html_versions",
+    "session_widget_clears",
     "notification_intents",
     "notification_deliveries",
     "web_push_subscriptions",

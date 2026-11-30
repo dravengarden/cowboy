@@ -100,8 +100,10 @@ macro_rules! record_html_version {
         .bind(write.version - HTML_VERSIONS_PER_WIDGET)
         .execute(&mut *$tx)
         .await?;
+        // Versions a predecessor's Clear left behind (cleared widgets) do
+        // not count; the collector deletes them.
         let (bytes,): (i64,) = sqlx::query_as(
-            "SELECT CAST(COALESCE(SUM(bytes), 0) AS BIGINT) FROM session_widget_html_versions WHERE session_id = $1",
+            $crate::store::session_widgets::clears::LIVE_HTML_BYTES,
         )
         .bind($session)
         .fetch_one(&mut *$tx)

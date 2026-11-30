@@ -1,0 +1,33 @@
+{
+  "$comment": "widgets.read replies for select versions and html (docs/widget-html.md \u00a712.2), produced by the Controller in components/server-agent-api/src/server/agent_api/widget_html.rs (read_replies_match_the_contract_fixture) and typed by HtmlVersionsReadResult and HtmlSourceReadResult in contracts/widget-v1.ts.",
+  "versions": {
+    "widget_id": "proto",
+    "handle": "w1",
+    "revision": 1,
+    "current": 1,
+    "versions": [
+      {
+        "version": 1,
+        "revision": 1,
+        "sha256": "0f0f5ba5329c823c6f8062dd02a918df0d901b593eb27eef629bff3d9fb3ebde",
+        "bytes": 29,
+        "created_at_ms": 1000
+      }
+    ],
+    "next": null,
+    "pruned": false
+  },
+  "html": {
+    "widget_id": "proto",
+    "handle": "w1",
+    "version": 1,
+    "sha256": "0f0f5ba5329c823c6f8062dd02a918df0d901b593eb27eef629bff3d9fb3ebde",
+    "bytes": 29,
+    "html": "<!doctype html>\n<p>H",
+    "range": {
+      "offset": 0,
+      "next": 20,
+      "total": 29
+    }
+  }
+}

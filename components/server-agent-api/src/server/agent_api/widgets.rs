@@ -77,12 +77,20 @@ fn committed(mut value: Value, document: &Value) -> Value {
     success(value)
 }
 
+fn cleared() -> Value {
+    outcome(
+        "cleared",
+        json!({"message":"the transcript was cleared after this write was admitted; publish again"}),
+    )
+}
+
 async fn publish(
     state: &Arc<AppState>,
     meta: &SessionMeta,
     args: &Value,
     operation: &str,
     now: i64,
+    generation: i64,
 ) -> Result<Value, &'static str> {
     let store = state.store.as_ref().ok_or("unavailable")?;
     only_keys(args, &["widget_id", "document"]).map_err(|_| "invalid_argument")?;
@@ -117,11 +125,20 @@ async fn publish(
         return Ok(invalid(&error));
     }
     let _order = WIDGET_WRITES.lock().await;
-    match store
-        .publish_session_widget_with_html(&meta.id, &widget_id, &document, now, html.as_ref())
-        .await
-        .map_err(|error| unknown(&meta.id, error))?
-    {
+    // Everything a definite refusal depends on is checked before the source
+    // is installed; whatever the transaction still refuses discards it.
+    let result = super::widget_html::publish_installing(
+        store,
+        &meta.id,
+        &widget_id,
+        &document,
+        now,
+        html.as_ref(),
+        loaded.as_ref(),
+        generation,
+    )
+    .await?;
+    match result {
         PublishOutcome::Committed(widget) => {
             push(state, &meta.id, &widget, operation, Map::new());
             Ok(committed(
@@ -138,6 +155,7 @@ async fn publish(
             json!({"message":"at most 200 open and 500 total widgets per session"}),
         )),
         PublishOutcome::HtmlLimit => Ok(html_limit()),
+        PublishOutcome::Cleared => Ok(cleared()),
     }
 }
 
@@ -213,6 +231,7 @@ async fn update(
         .await
         .map_err(|_| "unavailable")?;
     let mut html = None;
+    let mut loaded = None;
     let mut write = if closing {
         let summary = match change.get("summary") {
             None => None,
@@ -244,7 +263,7 @@ async fn update(
             };
         // The rare write whose source changed since it was read above is
         // read again, in order.
-        let loaded = match preloaded {
+        loaded = match preloaded {
             Some(loaded)
                 if crate::widgets::html::html_source(&document).as_ref()
                     == Some(&loaded.source) =>
@@ -280,11 +299,21 @@ async fn update(
     {
         return Ok(refusal);
     }
-    match store
-        .update_session_widget_with_html(&meta.id, widget_id, expected, write, now, html.as_ref())
-        .await
-        .map_err(|error| unknown(&meta.id, error))?
-    {
+    // A new version is installed only once the write would commit: the
+    // widget is live and open at the expected revision and the session stays
+    // within its HTML bound. A transaction that still refuses discards it.
+    let result = super::widget_html::update_installing(
+        store,
+        &meta.id,
+        widget_id,
+        (expected, current.as_ref()),
+        write,
+        now,
+        html.as_ref(),
+        loaded.as_ref(),
+    )
+    .await?;
+    match result {
         UpdateOutcome::Committed(widget) => {
             let decided = super::widget_interactions::refresh(store, &meta.id, &widget).await;
             push(state, &meta.id, &widget, operation, decided);
@@ -309,10 +338,11 @@ async fn effect(
     action: &str,
     args: &Value,
     operation: &str,
+    generation: i64,
 ) -> Result<Value, &'static str> {
     let now = chrono::Utc::now().timestamp_millis();
     match action {
-        "widgets.publish" => publish(state, meta, args, operation, now).await,
+        "widgets.publish" => publish(state, meta, args, operation, now, generation).await,
         "widgets.update" => update(state, meta, args, operation, now).await,
         _ => Err("unknown_operation"),
     }
@@ -328,25 +358,59 @@ pub(super) async fn execute(
     operation: &str,
 ) -> Result<Value, &'static str> {
     let store = state.store.as_ref().ok_or("unavailable")?;
+    // Fresh writes that may carry an HTML source are rate-limited before any
+    // I/O; a replay gives its token back below.
+    let limited = super::widget_html::carries_html_source(&args);
+    if limited
+        && let Err(wait) = super::widget_html::HTML_WRITES
+            .lock()
+            .take(&meta.id, std::time::Instant::now())
+    {
+        return Ok(outcome(
+            "rate_limited",
+            json!({"message":"at most 5 HTML widget writes in a burst, then one per second",
+                "retry_after_ms": u64::try_from(wait.as_millis()).unwrap_or(u64::MAX).max(1)}),
+        ));
+    }
+    let refund = || {
+        if limited {
+            super::widget_html::HTML_WRITES
+                .lock()
+                .refund(&meta.id, std::time::Instant::now());
+        }
+    };
     let owner = meta.owner_user_id.clone().unwrap_or_default();
     let key = operation_key(operation);
     let hash = crate::managed_calls::canonical_digest(&json!({"action":action,"arguments":args}));
+    // The transcript generation this write is admitted under; a publish
+    // committing after a later Clear is refused as `cleared`.
+    let generation = store
+        .session_widget_generation(&meta.id)
+        .await
+        .map_err(|_| "unavailable")?;
     match store
         .admit_agent_operation(&owner, &meta.id, &key, &hash)
         .await
         .map_err(|_| "unavailable")?
     {
-        Admission::Existing(Some(result)) => return Ok(result),
+        Admission::Existing(Some(result)) => {
+            refund();
+            return Ok(result);
+        }
         Admission::Existing(None) => {
+            refund();
             return Ok(outcome(
                 "outcome_unknown",
                 json!({"message":"read the widget to learn whether this write applied"}),
             ));
         }
-        Admission::Conflict => return Err("operation_conflict"),
+        Admission::Conflict => {
+            refund();
+            return Err("operation_conflict");
+        }
         Admission::New => {}
     }
-    let result = effect(state, meta, action, &args, operation).await?;
+    let result = effect(state, meta, action, &args, operation, generation).await?;
     store
         .finish_agent_operation(&owner, &meta.id, &key, &result)
         .await

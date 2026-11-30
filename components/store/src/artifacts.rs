@@ -137,8 +137,11 @@ impl ArtifactStore {
     }
 
     /// Store content-addressed bytes under `name`, or refresh the age of the
-    /// object already there.
-    fn write_object(&self, name: &str, bytes: &[u8]) -> Result<()> {
+    /// object already there. Returns whether this call created the object.
+    /// A new object's directory entry is made durable (the directory is
+    /// fsynced after the rename) before this returns, so a row committed
+    /// afterwards never names an object a crash could lose.
+    fn write_object(&self, name: &str, bytes: &[u8]) -> Result<bool> {
         let path = self.root.join(name);
         if path.exists() {
             // Refresh the age of a content-addressed object when a new event
@@ -146,38 +149,59 @@ impl ArtifactStore {
             // the GC grace period therefore also protects that in-flight
             // reference from a concurrent sweep.
             refresh_age(&path)?;
-        } else {
-            let temp = self.root.join(format!(
-                ".{name}.{}.{}.tmp",
-                std::process::id(),
-                ARTIFACT_TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-            ));
-            let mut file = std::fs::File::create(&temp)
-                .with_context(|| format!("creating artifact {}", temp.display()))?;
-            file.write_all(bytes).context("writing artifact")?;
-            file.sync_all().context("syncing artifact")?;
-            match std::fs::rename(&temp, &path) {
-                Ok(()) => {}
-                Err(error) if path.exists() => {
-                    let _ = std::fs::remove_file(temp);
-                    tracing::debug!(%error, artifact = %name, "artifact won concurrent write");
-                }
-                Err(error) => return Err(error).context("publishing artifact"),
-            }
+            return Ok(false);
         }
-        Ok(())
+        let temp = self.root.join(format!(
+            ".{name}.{}.{}.tmp",
+            std::process::id(),
+            ARTIFACT_TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        let mut file = std::fs::File::create(&temp)
+            .with_context(|| format!("creating artifact {}", temp.display()))?;
+        file.write_all(bytes).context("writing artifact")?;
+        file.sync_all().context("syncing artifact")?;
+        let created = match std::fs::rename(&temp, &path) {
+            Ok(()) => true,
+            Err(error) if path.exists() => {
+                let _ = std::fs::remove_file(temp);
+                tracing::debug!(%error, artifact = %name, "artifact won concurrent write");
+                false
+            }
+            Err(error) => return Err(error).context("publishing artifact"),
+        };
+        sync_directory(&self.root)?;
+        Ok(created)
     }
 
     /// Store agent-written HTML or CSS (docs/widget-html.md §4.3, §9.2) as
     /// `<sha256>.<html|css>`, ordered against collection like
     /// [`Self::put_pinned`]. These names share the content-addressed store
     /// but never its public route: [`Self::path`] and `/api/artifacts/`
-    /// admit image names only. Returns the SHA-256 of `bytes`.
-    pub fn put_private_pinned(&self, bytes: &[u8], kind: PrivateKind) -> Result<String> {
-        let hash = format!("{:x}", Sha256::digest(bytes));
+    /// admit image names only.
+    pub fn put_private_pinned(&self, bytes: &[u8], kind: PrivateKind) -> Result<PrivateObject> {
+        let sha256 = format!("{:x}", Sha256::digest(bytes));
         let _guard = pin_guard();
-        self.write_object(&format!("{hash}.{}", kind.extension()), bytes)?;
-        Ok(hash)
+        let created = self.write_object(&format!("{sha256}.{}", kind.extension()), bytes)?;
+        Ok(PrivateObject { sha256, created })
+    }
+
+    /// Remove a private object this process just created for a write that
+    /// then failed definitively. The caller guarantees that no committed row
+    /// names it (it holds the writers' order and the write did not commit).
+    pub fn discard_private(&self, object: &PrivateObject, kind: PrivateKind) -> Result<()> {
+        if !object.created {
+            return Ok(());
+        }
+        let name = format!("{}.{}", object.sha256, kind.extension());
+        if !valid_private_artifact_name(&name) {
+            return Ok(());
+        }
+        let _guard = pin_guard();
+        match std::fs::remove_file(self.root.join(name)) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error).context("discarding artifact"),
+        }
     }
 
     /// The file of a private object by its digest, when it exists.
@@ -283,6 +307,27 @@ pub fn collect_references(value: &serde_json::Value, output: &mut HashSet<String
         }
         _ => {}
     }
+}
+
+/// A private object as stored: its digest and whether the store call that
+/// returned it created the file (so a failed write may discard it).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrivateObject {
+    pub sha256: String,
+    pub created: bool,
+}
+
+#[cfg(test)]
+static DIRECTORY_SYNCS: AtomicU64 = AtomicU64::new(0);
+
+/// Make a rename into `directory` durable.
+fn sync_directory(directory: &std::path::Path) -> Result<()> {
+    std::fs::File::open(directory)
+        .and_then(|directory| directory.sync_all())
+        .with_context(|| format!("syncing artifact directory {}", directory.display()))?;
+    #[cfg(test)]
+    DIRECTORY_SYNCS.fetch_add(1, Ordering::Relaxed);
+    Ok(())
 }
 
 /// Agent-written documents kept out of the public artifact route.
@@ -545,7 +590,43 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let store = ArtifactStore::new(root.clone()).unwrap();
         let html = b"<!doctype html><script>alert(1)</script>";
-        let sha = store.put_private_pinned(html, PrivateKind::Html).unwrap();
+        let syncs = DIRECTORY_SYNCS.load(Ordering::Relaxed);
+        let object = store.put_private_pinned(html, PrivateKind::Html).unwrap();
+        assert!(object.created);
+        assert!(
+            DIRECTORY_SYNCS.load(Ordering::Relaxed) > syncs,
+            "a new object's directory entry is fsynced before the row commits"
+        );
+        assert!(
+            !store
+                .put_private_pinned(html, PrivateKind::Html)
+                .unwrap()
+                .created,
+            "storing the same bytes again reuses the object"
+        );
+        let sha = object.sha256.clone();
+        // Discarding the reuse keeps the object; discarding the creation
+        // removes it, and is idempotent.
+        let other = store
+            .put_private_pinned(b"<!doctype html>other", PrivateKind::Html)
+            .unwrap();
+        let reuse = PrivateObject {
+            created: false,
+            ..other.clone()
+        };
+        store.discard_private(&reuse, PrivateKind::Html).unwrap();
+        assert!(
+            store
+                .private_path(&other.sha256, PrivateKind::Html)
+                .is_some()
+        );
+        store.discard_private(&other, PrivateKind::Html).unwrap();
+        store.discard_private(&other, PrivateKind::Html).unwrap();
+        assert!(
+            store
+                .private_path(&other.sha256, PrivateKind::Html)
+                .is_none()
+        );
         assert_eq!(sha, format!("{:x}", Sha256::digest(html)));
         let name = format!("{sha}.html");
         assert!(root.join(&name).is_file());

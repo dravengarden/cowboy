@@ -804,7 +804,12 @@ async fn prune_sqlite_artifacts(storage: &SqliteStorage) -> Result<()> {
         );
     }
     drop(rows);
-    // HTML widget versions root their private source and frame CSS objects.
+    // Versions of cleared widgets (a predecessor's Clear leaves them) root
+    // nothing: delete them first. HTML widget versions root their private
+    // source and frame CSS objects.
+    crate::store::session_widgets::clears::delete_cleared_versions_sqlite(&storage.pool)
+        .await
+        .context("drop HTML versions of cleared widgets")?;
     let mut versions = sqlx::query_as::<_, (String, Option<String>)>(
         "SELECT html_sha256, design_json FROM session_widget_html_versions",
     )

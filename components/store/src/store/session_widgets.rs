@@ -3,6 +3,7 @@
 //! stores, compares revisions and tombstones.
 use super::{StorageBackend, Store};
 
+pub mod clears;
 pub mod html_versions;
 pub mod interactions;
 use anyhow::Result;
@@ -33,6 +34,8 @@ pub enum PublishOutcome {
     Limit,
     /// The session would hold more HTML than `HTML_BYTES_PER_SESSION`.
     HtmlLimit,
+    /// The transcript was cleared after the write was admitted.
+    Cleared,
 }
 
 /// What an update changes; validation happened before.
@@ -158,6 +161,22 @@ impl Store {
         now_ms: i64,
         html: Option<&HtmlVersionWrite>,
     ) -> Result<PublishOutcome> {
+        self.publish_session_widget_admitted(session_id, widget_id, document, now_ms, html, None)
+            .await
+    }
+
+    /// [`Self::publish_session_widget_with_html`] for a write admitted at
+    /// transcript generation `admitted` (see `clears`): refused as
+    /// [`PublishOutcome::Cleared`] when a Clear committed since.
+    pub async fn publish_session_widget_admitted(
+        &self,
+        session_id: &str,
+        widget_id: &str,
+        document: &Value,
+        now_ms: i64,
+        html: Option<&HtmlVersionWrite>,
+        admitted: Option<i64>,
+    ) -> Result<PublishOutcome> {
         let encoded = serde_json::to_string(document)?;
         let select = format!(
             "SELECT {COLUMNS} FROM session_widgets WHERE session_id = $1 AND widget_id = $2"
@@ -170,6 +189,15 @@ impl Store {
             // This statement changes no rows.
             sqlx::query("UPDATE session_widgets SET revision = revision WHERE FALSE")
                 .execute(&mut *tx).await?;
+            if let Some(admitted) = admitted {
+                // Ordered against Clear by the generation row's lock.
+                let (generation,): (i64,) = sqlx::query_as(clears::LOCK_GENERATION)
+                    .bind(session_id).fetch_one(&mut *tx).await?;
+                if generation != admitted {
+                    tx.rollback().await?;
+                    return Ok(PublishOutcome::Cleared);
+                }
+            }
             if let Some(row) = sqlx::query_as::<_, Row>(&select).bind(session_id).bind(widget_id).fetch_optional(&mut *tx).await? {
                 tx.rollback().await?;
                 return Ok(PublishOutcome::Exists(widget(row)?));
@@ -312,6 +340,13 @@ pub(super) async fn clear_transcript_projections_pg(
     session_id: &str,
 ) -> Result<()> {
     use anyhow::Context as _;
+    // First, so a publish holding the generation row commits before the
+    // tombstone below reads the widgets.
+    sqlx::query(clears::BUMP_GENERATION)
+        .bind(session_id)
+        .execute(&mut **tx)
+        .await
+        .with_context(|| format!("advance widget generation for {session_id}"))?;
     sqlx::query("DELETE FROM transcript_anchors WHERE session_id = $1")
         .bind(session_id)
         .execute(&mut **tx)
@@ -344,6 +379,11 @@ pub(super) async fn clear_transcript_projections_sqlite(
     session_id: &str,
 ) -> Result<()> {
     use anyhow::Context as _;
+    sqlx::query(clears::BUMP_GENERATION)
+        .bind(session_id)
+        .execute(&mut **tx)
+        .await
+        .with_context(|| format!("advance SQLite widget generation for {session_id}"))?;
     sqlx::query("DELETE FROM transcript_anchors WHERE session_id = ?1")
         .bind(session_id)
         .execute(&mut **tx)

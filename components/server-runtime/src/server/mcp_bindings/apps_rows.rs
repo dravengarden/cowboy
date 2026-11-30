@@ -182,7 +182,12 @@ async fn publish(state: &Arc<AppState>, session: &str, document: Value) {
                 Map::new(),
             );
         }
-        Ok(PublishOutcome::Exists(_) | PublishOutcome::Limit | PublishOutcome::HtmlLimit) => {}
+        Ok(
+            PublishOutcome::Exists(_)
+            | PublishOutcome::Limit
+            | PublishOutcome::HtmlLimit
+            | PublishOutcome::Cleared,
+        ) => {}
         Err(error) => tracing::warn!(%session, %error, "mcp_app row not published"),
     }
 }
