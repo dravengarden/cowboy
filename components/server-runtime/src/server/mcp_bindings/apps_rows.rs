@@ -202,7 +202,8 @@ async fn publish(
             PublishOutcome::Exists(_)
             | PublishOutcome::Limit
             | PublishOutcome::HtmlLimit(_)
-            | PublishOutcome::Unstored,
+            | PublishOutcome::Unstored
+            | PublishOutcome::StagedGone,
         ) => {}
         Err(error) => tracing::warn!(%session, %error, "mcp_app row not published"),
     }

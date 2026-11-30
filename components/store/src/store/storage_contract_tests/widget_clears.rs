@@ -29,7 +29,7 @@ fn version(number: i64, bytes: i64) -> HtmlVersionWrite {
 fn html(version: &HtmlVersionWrite) -> WriteExtras<'_> {
     WriteExtras {
         html: Some(version),
-        before_commit: None,
+        ..Default::default()
     }
 }
 
@@ -670,4 +670,59 @@ async fn postgres_the_controller_bound_holds_under_a_repeatable_read_default() {
         .execute(&db.pool)
         .await
         .unwrap();
+}
+
+/// Clear deletes the session's staged HTML uploads with its transcript, and
+/// staged bytes count toward the Controller-wide bound.
+async fn clear_deletes_staged_uploads(store: &Store) {
+    use super::super::session_widgets::html_stages::{
+        StageAppend, StageBegin, StageBound, StageOwner,
+    };
+    let id = "widget-clear-stages";
+    store.insert_session(&session(id)).await.unwrap();
+    let owner = StageOwner {
+        session_id: id,
+        grant_id: "grant",
+    };
+    let staged = format!("stg-{}", "1".repeat(32));
+    assert!(matches!(
+        store.begin_html_stage(owner, &staged, 1).await.unwrap(),
+        StageBegin::Begun { .. }
+    ));
+    let base = store.total_html_bytes().await.unwrap();
+    assert_eq!(
+        store
+            .append_html_stage(owner, &staged, 0, b"0123456789", i64::MAX, 1)
+            .await
+            .unwrap(),
+        StageAppend::Appended { bytes: 10 }
+    );
+    assert_eq!(store.total_html_bytes().await.unwrap(), base + 10);
+    assert_eq!(
+        store
+            .append_html_stage(owner, &staged, 10, b"x", base + 10, 1)
+            .await
+            .unwrap(),
+        StageAppend::Limit(StageBound::Controller)
+    );
+    store.clear_events(id, 0).await.unwrap();
+    assert_eq!(store.total_html_bytes().await.unwrap(), base);
+    assert_eq!(
+        store
+            .append_html_stage(owner, &staged, 10, b"x", i64::MAX, 1)
+            .await
+            .unwrap(),
+        StageAppend::Unknown
+    );
+}
+
+#[tokio::test]
+async fn sqlite_clear_deletes_staged_uploads() {
+    clear_deletes_staged_uploads(&test_support::sqlite().await.store).await;
+}
+
+#[tokio::test]
+#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
+async fn postgres_clear_deletes_staged_uploads() {
+    clear_deletes_staged_uploads(&test_support::postgres().await.store).await;
 }

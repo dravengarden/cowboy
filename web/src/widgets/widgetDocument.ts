@@ -260,18 +260,8 @@ function imageSource(value: unknown, path: string): void {
   }
 }
 
-function htmlSourcePath(path: unknown): boolean {
-  return (
-    typeof path === "string" &&
-    path.length > 0 &&
-    chars(path) <= 1024 &&
-    path.endsWith(".html") &&
-    !path.startsWith("/") &&
-    !path.includes("\\") &&
-    !/\p{Cc}/u.test(path) &&
-    path.split("/").every((segment) => segment !== "" && segment !== "." && segment !== "..")
-  );
-}
+/** A staged upload id as `widgets.html_stage` issues it. */
+const STAGED_ID = /^stg-[0-9a-f]{32}$/;
 
 /** Agent-written HTML (docs/widget-html.md §9.1), mirroring the Controller:
  *  only the root, `source` (write form) and/or `html` (stored form). */
@@ -285,12 +275,17 @@ function htmlApp(node: Record<string, unknown>, path: string, budget: Budget): v
   if (source === undefined && html === undefined) fail(`${path}.source`, "required");
   if (source !== undefined) {
     if (!isObject(source)) fail(`${path}.source`, "expected an object");
-    only(source, `${path}.source`, ["path", "html"]);
-    const hasPath = "path" in source;
+    only(source, `${path}.source`, ["html", "staged", "sha256"]);
+    const hasStaged = "staged" in source;
     const hasHtml = "html" in source;
-    if (hasPath === hasHtml) fail(`${path}.source`, "expected exactly one of path, html");
-    if (hasPath && !htmlSourcePath(source["path"]))
-      fail(`${path}.source.path`, "expected a worktree-relative .html path");
+    if (hasStaged === hasHtml || (hasHtml && "sha256" in source))
+      fail(`${path}.source`, "expected exactly one of html, staged");
+    if (hasStaged) {
+      if (typeof source["staged"] !== "string" || !STAGED_ID.test(source["staged"]))
+        fail(`${path}.source.staged`, "expected a staged upload id");
+      if (typeof source["sha256"] !== "string" || !HEX64.test(source["sha256"]))
+        fail(`${path}.source.sha256`, "expected the sealed upload's sha256");
+    }
     if (
       hasHtml &&
       (typeof source["html"] !== "string" ||

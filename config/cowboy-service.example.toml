@@ -155,16 +155,18 @@ schema = 1
 
 [widgets]
 # Agent-written widget HTML (and frame CSS) the Controller stores in its
-# database across every session. A write that would exceed it is refused as
-# `html_limit` and writes nothing; Clear and the 50-version retention free it.
+# database across every session, staged uploads included. A write that would
+# exceed it is refused as `html_limit` and writes nothing; Clear and the
+# 50-version retention free it.
 # size string such as "1.5GiB", from 64MiB to 1TiB; applies live.
 # html_bytes_total = "4GiB"
-# New widget HTML one session may store per hour: every recorded version
-# charges its size against a bucket refilled at this rate. A write over it is
-# refused as `rate_limited` with the wait until it would be admitted.
+# New widget HTML one session may store per hour: staged upload chunks and
+# inline sources charge their size against a bucket refilled at this rate. A
+# write over it is refused as `rate_limited` with the wait until it would be
+# admitted.
 # size string such as "1.5GiB", from 1MiB to 64GiB; applies live.
 # html_bytes_per_hour = "64MiB"
-# Capacity of one session's HTML byte bucket. A write is admitted only while
-# a whole source's worth (1MiB) is available, so it is at least that.
+# Capacity of one session's HTML byte bucket. It is at least a whole source
+# (1MiB), so one upload of the largest source always fits.
 # size string such as "1.5GiB", from 1MiB to 64GiB; applies live.
 # html_bytes_burst = "64MiB"

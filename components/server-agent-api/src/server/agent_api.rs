@@ -47,6 +47,7 @@ mod usage_reads;
 mod widget_app_messages;
 mod widget_html;
 mod widget_html_http;
+mod widget_html_stage;
 mod widget_images;
 mod widget_interactions;
 mod widgets;

@@ -109,7 +109,11 @@ pub(super) const LOCK_HTML_TOTAL_PG: &str =
     "SELECT pg_advisory_xact_lock(hashtext('cowboy-widget-html-bytes-v1'))";
 pub(super) const LOCK_HTML_TOTAL_SQLITE: &str = "SELECT 1";
 
-pub(super) const TOTAL_HTML_BYTES: &str = "SELECT CAST(COALESCE(SUM(bytes + frame_css_bytes), 0) AS BIGINT) FROM session_widget_html_versions";
+/// What the Controller-wide bound counts: every version's bytes and every
+/// staged upload's (`html_stages`).
+pub(super) const TOTAL_HTML_BYTES: &str = "SELECT CAST(\
+     (SELECT COALESCE(SUM(bytes + frame_css_bytes), 0) FROM session_widget_html_versions) + \
+     (SELECT COALESCE(SUM(bytes), 0) FROM session_widget_html_stages) AS BIGINT)";
 
 /// The bytes of a widget's versions the write at `version` prunes (the
 /// oldest beyond `HTML_VERSIONS_PER_WIDGET`).
@@ -381,8 +385,8 @@ impl Store {
             .transpose()
     }
 
-    /// Every stored version's bytes across the Controller, as the
-    /// Controller-wide bound counts them.
+    /// Every stored version's and staged upload's bytes across the
+    /// Controller, as the Controller-wide bound counts them.
     pub async fn total_html_bytes(&self) -> Result<i64> {
         macro_rules! read {
             ($db:expr) => {
@@ -445,7 +449,7 @@ mod tests {
     fn html(version: &HtmlVersionWrite) -> WriteExtras<'_> {
         WriteExtras {
             html: Some(version),
-            before_commit: None,
+            ..Default::default()
         }
     }
 

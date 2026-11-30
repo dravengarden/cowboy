@@ -505,9 +505,9 @@ pub(in crate::server) async fn invoke(
     action: &str,
     args: Value,
     operation: Option<&str>,
-    clear_epoch: Option<crate::core::ClearEpoch>,
+    invocation: super::super::agent_api_bridge::Invocation,
 ) -> Value {
-    match execute(state, meta, ledger, action, args, operation, clear_epoch).await {
+    match execute(state, meta, ledger, action, args, operation, &invocation).await {
         Ok(value) => value,
         Err(code) => error(code),
     }
@@ -677,7 +677,7 @@ async fn execute(
     action: &str,
     args: Value,
     operation: Option<&str>,
-    clear_epoch: Option<crate::core::ClearEpoch>,
+    invocation: &super::super::agent_api_bridge::Invocation,
 ) -> Result<Value, &'static str> {
     read_parent(&state.hub, state.store.as_ref(), meta)
         .await
@@ -872,7 +872,10 @@ async fn execute(
             ))
         }
         "widgets.publish" | "widgets.update" => {
-            super::widgets::execute(state, meta, action, args, operation, clear_epoch).await
+            super::widgets::execute(state, meta, action, args, operation, invocation).await
+        }
+        "widgets.html_stage" => {
+            super::widget_html_stage::execute(state, meta, args, operation, invocation).await
         }
         "documents.mutate" => {
             let input = document_input(args)?;

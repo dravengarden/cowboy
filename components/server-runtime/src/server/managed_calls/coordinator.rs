@@ -491,7 +491,10 @@ async fn dispatch(
                     &action,
                     arguments,
                     operation.as_deref(),
-                    clear_epoch,
+                    super::super::agent_api_bridge::Invocation {
+                        clear_epoch,
+                        grant_id: grant.grant_id.clone(),
+                    },
                 )
                 .await
         }

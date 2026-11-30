@@ -47,7 +47,7 @@
       "web": "valid"
     },
     {
-      "name": "write form with a worktree path",
+      "name": "write form with a staged upload",
       "document": {
         "schema": "cowboy.widget/1",
         "title": "Prototype",
@@ -57,7 +57,8 @@
           "title": "Checkout",
           "fallback": "A checkout prototype; open it in Cowboy.",
           "source": {
-            "path": "prototypes/checkout.html"
+            "staged": "stg-0123456789abcdef0123456789abcdef",
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
           }
         }
       },
@@ -98,7 +99,8 @@
             "version": 3
           },
           "source": {
-            "path": "prototypes/checkout-v2.html"
+            "staged": "stg-0123456789abcdef0123456789abcdef",
+            "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
           }
         }
       },
@@ -306,7 +308,7 @@
       "web": "invalid"
     },
     {
-      "name": "a path leaving the worktree",
+      "name": "a worktree path (the removed form)",
       "document": {
         "schema": "cowboy.widget/1",
         "title": "Prototype",
@@ -316,7 +318,7 @@
           "title": "Checkout",
           "fallback": "A checkout prototype; open it in Cowboy.",
           "source": {
-            "path": "../secrets.html"
+            "path": "prototypes/checkout.html"
           }
         }
       },
@@ -324,7 +326,7 @@
       "web": "invalid"
     },
     {
-      "name": "a path that is not .html",
+      "name": "a staged id that is not one",
       "document": {
         "schema": "cowboy.widget/1",
         "title": "Prototype",
@@ -334,15 +336,16 @@
           "title": "Checkout",
           "fallback": "A checkout prototype; open it in Cowboy.",
           "source": {
-            "path": "notes.md"
+            "staged": "prototypes/checkout.html",
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
           }
         }
       },
-      "rust": "root.source.path",
+      "rust": "root.source.staged",
       "web": "invalid"
     },
     {
-      "name": "both path and html",
+      "name": "a staged upload without its digest",
       "document": {
         "schema": "cowboy.widget/1",
         "title": "Prototype",
@@ -352,7 +355,26 @@
           "title": "Checkout",
           "fallback": "A checkout prototype; open it in Cowboy.",
           "source": {
-            "path": "a.html",
+            "staged": "stg-0123456789abcdef0123456789abcdef"
+          }
+        }
+      },
+      "rust": "root.source.sha256",
+      "web": "invalid"
+    },
+    {
+      "name": "both staged and html",
+      "document": {
+        "schema": "cowboy.widget/1",
+        "title": "Prototype",
+        "root": {
+          "type": "html_app",
+          "id": "proto",
+          "title": "Checkout",
+          "fallback": "A checkout prototype; open it in Cowboy.",
+          "source": {
+            "staged": "stg-0123456789abcdef0123456789abcdef",
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             "html": "<!doctype html>"
           }
         }

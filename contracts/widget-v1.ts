@@ -454,11 +454,12 @@ export type HtmlAppNode = NodeBase & {
   title: string;
   /** Required, ≤ `fallbackChars`. */
   fallback: string;
-  /** Write form only: a worktree-relative `.html` file read through the
-   *  session's code-read path (≤ `htmlSourceBytes`), or the document inline
-   *  (≤ `appCodeBytes` serialized). Valid UTF-8 without NUL that starts with
+  /** Write form only: the document inline (≤ `appCodeBytes` serialized),
+   *  or an upload the agent staged itself with `widgets.html_stage` (`cowboy
+   *  widget html-upload`), named by its id and sealed digest
+   *  (≤ `htmlSourceBytes`). Valid UTF-8 without NUL that starts with
    *  `<!doctype html>` after an optional BOM, whitespace and comments. */
-  source?: { path: string } | { html: string };
+  source?: { html: string } | { staged: string; sha256: string };
   /** Stored form only. `warnings.remote_refs` counts remote references,
    *  which never load in the frame. */
   html?: {

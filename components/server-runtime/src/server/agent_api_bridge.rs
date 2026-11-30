@@ -24,11 +24,20 @@ pub struct AgentApiProgram {
     pub timeout_ms: u64,
 }
 
+/// What the gateway knew about an Agent API action before it ran.
+#[derive(Clone, Debug)]
+pub struct Invocation {
+    /// The parent's [`crate::core::Hub::clear_epoch`], captured at the
+    /// gateway before its grant was checked.
+    pub clear_epoch: Option<crate::core::ClearEpoch>,
+    /// The worker grant the action arrived under: staged HTML uploads are
+    /// bound to it (docs/widget-html.md §9.2).
+    pub grant_id: String,
+}
+
 pub trait AgentApiBridge: Send + Sync {
     fn status(&self, state: &Arc<AppState>, meta: &SessionMeta, grant: &Grant) -> Value;
 
-    /// `clear_epoch` is the parent's [`crate::core::Hub::clear_epoch`]
-    /// captured at the gateway before its grant was checked.
     #[allow(clippy::too_many_arguments)]
     fn invoke<'a>(
         &'a self,
@@ -38,7 +47,7 @@ pub trait AgentApiBridge: Send + Sync {
         action: &'a str,
         arguments: Value,
         operation: Option<&'a str>,
-        clear_epoch: Option<crate::core::ClearEpoch>,
+        invocation: Invocation,
     ) -> Pin<Box<dyn Future<Output = Value> + Send + 'a>>;
 
     fn read<'a>(

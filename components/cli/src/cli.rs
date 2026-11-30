@@ -45,6 +45,10 @@ pub enum Command {
     /// Observe and control parent-scoped managed agent calls.
     #[cfg(unix)]
     Call(crate::managed_calls::cli::CallArgs),
+    /// Hand this session's widgets bytes it reads itself, e.g.
+    /// `cowboy widget html-upload page.html` for an `html_app` source.
+    #[cfg(unix)]
+    Widget(crate::managed_calls::html_upload::WidgetArgs),
     /// Serve this session's Cowboy tools to its agent as a stdio MCP server.
     /// Outside a Cowboy session it advertises no tools.
     #[cfg(unix)]
@@ -289,6 +293,8 @@ impl Cli {
             Command::Review(args) => crate::managed_calls::cli::review(args).await,
             #[cfg(unix)]
             Command::Call(args) => crate::managed_calls::cli::call(args).await,
+            #[cfg(unix)]
+            Command::Widget(args) => crate::managed_calls::html_upload::run(args).await,
             #[cfg(unix)]
             Command::Mcp(args) => crate::agent_mcp::serve(args).await,
             Command::Config(args) => args.run(),

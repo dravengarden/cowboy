@@ -1,22 +1,24 @@
 //! `html_app` on the widget write path (docs/widget-html.md §9.2, §12.2). The
-//! agent writes `source`; the Controller reads it (a worktree file through the
-//! worktree-only code-read path, or the inline text) and checks it in memory.
-//! The node is rewritten to its stored form `html: {sha256, bytes, version}`
-//! and the bytes go into the version's own database row, in the widget
-//! write's transaction, which decides every refusal first (the transcript
-//! generation, duplicate id, revision, the session's and the Controller's
-//! stored-bytes bounds). Nothing is shared across sessions or widgets and
-//! nothing touches the filesystem, so there is nothing to install, reclaim or
-//! make durable beside the row. A write whose source has the current
-//! version's digest keeps that version; any other source appends one. Cowboy
-//! alone writes `html` and a design stamp: a write may repeat the current
-//! ones (an agent replacing the document it read) but never forge them.
+//! agent writes `source`: the document inline, or an upload it staged
+//! itself through its own session's gateway (`widgets.html_stage`,
+//! [`super::widget_html_stage`]). The Controller never reads a file for it,
+//! so it can never see more than the agent chose to send. The source is
+//! checked in memory and the node rewritten to its stored form
+//! `html: {sha256, bytes, version}`; the bytes go into the version's own
+//! database row, in the widget write's transaction, which decides every
+//! refusal first (the transcript generation, duplicate id, revision, the
+//! staged upload still being there, the session's and the Controller's
+//! stored-bytes bounds) and consumes the staged upload. Nothing is shared
+//! across sessions or widgets and nothing touches the filesystem. A write
+//! whose source has the current version's digest keeps that version; any
+//! other source appends one. Cowboy alone writes `html` and a design stamp: a
+//! write may repeat the current ones (an agent replacing the document it
+//! read) but never forge them.
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use super::super::code_reads::session;
-use super::super::{CodeReadScope, read_worktree_text};
 use super::*;
+use crate::store::session_widgets::html_stages::{StageOwner, StagedClaim};
 use crate::store::session_widgets::html_versions::HtmlVersionWrite;
 use crate::widgets::html::{self as rules, HtmlSource};
 
@@ -24,10 +26,9 @@ fn refusal(path: &str, message: &str) -> Value {
     json!({"schema":1,"state":"error","error":{"code":"invalid_widget","path":path,"message":message}})
 }
 
-/// A source the Controller read and checked, held in memory until the write
-/// it belongs to is admitted. A worktree file carries the session read scope
-/// it was read under: the write commits it only while that scope is still
-/// the session's current workspace ([`Loaded::still_current`]).
+/// A source the Controller checked, held in memory until the write it
+/// belongs to commits. A staged source carries its claim: the write's
+/// transaction consumes that upload, or refuses when it is gone.
 #[derive(Debug, Clone)]
 pub(super) struct Loaded {
     pub source: HtmlSource,
@@ -35,35 +36,15 @@ pub(super) struct Loaded {
     pub bytes: usize,
     pub remote_refs: u64,
     pub content: Vec<u8>,
-    pub scope: Option<crate::machine_control::SessionReadScope>,
+    pub claim: Option<StagedClaim>,
 }
 
-impl Loaded {
-    /// Whether the workspace these bytes were read from is still the
-    /// session's: checked under the session's widget write order right
-    /// before the commit, so bytes read before a cwd retarget, a new
-    /// execution binding or a new Machine lineage are never published.
-    pub(super) fn still_current(&self, state: &AppState) -> bool {
-        self.still_current_in(&state.hub, &state.machine_control)
-    }
-
-    fn still_current_in(
-        &self,
-        hub: &crate::core::Hub,
-        control: &crate::machine_control::MachineControl,
-    ) -> bool {
-        self.scope
-            .as_ref()
-            .is_none_or(|scope| session::current(hub, control, scope))
-    }
-}
-
-/// The refusal of a source read from a workspace the session has left.
-pub(super) fn workspace_changed() -> Value {
-    refusal(
-        "root.source.path",
-        "the session's worktree changed while the file was read",
-    )
+/// Whose staged uploads a write may use: its session's, begun under the
+/// worker grant the write arrived with, in the transcript generation it was
+/// admitted under.
+pub(super) struct StageScope<'a> {
+    pub grant_id: &'a str,
+    pub generation: i64,
 }
 
 /// What loading a document's source gave.
@@ -74,112 +55,94 @@ pub(super) enum Load {
     Refused(Value),
 }
 
-/// The bytes of `source`: the inline text, or the whole worktree file read
-/// through the session's own code-read scope.
-async fn source_bytes(
-    state: &AppState,
-    meta: &SessionMeta,
-    source: &HtmlSource,
-) -> Result<(Vec<u8>, Option<crate::machine_control::SessionReadScope>), Value> {
-    let path = match source {
-        HtmlSource::Inline(html) => return Ok((html.as_bytes().to_vec(), None)),
-        HtmlSource::Path(path) => path,
-    };
-    let at = "root.source.path";
-    let mut scope = session::resolve(
-        &state.hub,
-        &state.machine_control,
-        &state.service_id,
-        &meta.id,
+/// The refusal of a staged source that is not (or no longer) there.
+pub(super) fn staged_gone() -> Value {
+    refusal(
+        "root.source.staged",
+        "no sealed upload with this id and sha256 for this worker: it expired (15 min), was published, \
+         aborted or cleared, or a new worker began since; upload it again",
     )
-    .ok_or_else(|| refusal(at, "this session has no worktree to read"))?;
-    // Every page is bound to the root object recorded when the session's
-    // workspace was admitted: by the Controller for a root it reads itself,
-    // by the Machine (when it prepared the workspace) for a remote one. The
-    // remote observation below only pins the object for this read; it never
-    // binds a new one, so a root replaced after admission is never read.
-    if let CodeReadScope::Session(observed) = &mut scope {
-        state
-            .machine_control
-            .observe_session_read_root(observed)
-            .await
-            .map_err(|_| refusal(at, "the session's worktree cannot be observed"))?;
-    }
-    let CodeReadScope::Session(observed) = &scope else {
-        return Err(refusal(at, "this session has no worktree to read"));
-    };
-    let text = read_worktree_text(&state.code, &scope, path, rules::HTML_SOURCE_BYTES)
-        .await
-        .map_err(|error| match error {
-            super::super::WorktreeTextError::TooLarge => refusal(at, "larger than 1 MiB"),
-            error => refusal(at, &error.to_string()),
-        })?;
-    // The Hub's scope is checked again after the Machine's reply: a
-    // retarget while it was awaited ends this read too.
-    if !session::current(&state.hub, &state.machine_control, observed)
-        || !state
-            .machine_control
-            .session_read_root_is_current(observed)
-            .await
-        || !session::current(&state.hub, &state.machine_control, observed)
-    {
-        return Err(workspace_changed());
-    }
-    Ok((text.into_bytes(), Some(observed.clone())))
 }
 
-/// Read and check the source of an `html_app` root. Nothing is stored.
+/// Check the source of an `html_app` root. Nothing is stored.
 ///
 /// # Errors
-/// `unavailable` when the session cannot be read.
+/// `unavailable` when a staged upload cannot be read.
 pub(super) async fn load(
     state: &AppState,
     meta: &SessionMeta,
     document: &Value,
+    scope: &StageScope<'_>,
 ) -> Result<Load, &'static str> {
     use sha2::{Digest as _, Sha256};
     let Some(source) = rules::html_source(document) else {
         return Ok(Load::None);
     };
-    let at = match source {
-        HtmlSource::Path(_) => "root.source.path",
-        HtmlSource::Inline(_) => "root.source.html",
-    };
-    let (bytes, scope) = match source_bytes(state, meta, &source).await {
-        Ok(read) => read,
-        Err(refused) => return Ok(Load::Refused(refused)),
+    let (at, bytes, claim) = match &source {
+        HtmlSource::Inline(html) => ("root.source.html", html.as_bytes().to_vec(), None),
+        HtmlSource::Staged { staged, sha256 } => {
+            let store = state.store.as_ref().ok_or("unavailable")?;
+            let owner = StageOwner {
+                session_id: &meta.id,
+                grant_id: scope.grant_id,
+            };
+            let now = chrono::Utc::now().timestamp_millis();
+            let Some(bytes) = store
+                .sealed_html_stage(owner, staged, sha256, scope.generation, now)
+                .await
+                .map_err(|_| "unavailable")?
+            else {
+                return Ok(Load::Refused(staged_gone()));
+            };
+            let claim = StagedClaim {
+                staged_id: staged.clone(),
+                grant_id: scope.grant_id.to_owned(),
+                sha256: sha256.clone(),
+            };
+            ("root.source.staged", bytes, Some(claim))
+        }
     };
     let check = match rules::check_document(&bytes) {
         Ok(check) => check,
         Err(message) => return Ok(Load::Refused(refusal(at, message))),
     };
+    let sha256 = format!("{:x}", Sha256::digest(&bytes));
+    if claim.as_ref().is_some_and(|claim| claim.sha256 != sha256) {
+        // Sealed under its digest; a row that no longer matches is not it.
+        return Ok(Load::Refused(staged_gone()));
+    }
     Ok(Load::Loaded(Box::new(Loaded {
         source,
-        sha256: format!("{:x}", Sha256::digest(&bytes)),
+        sha256,
         bytes: bytes.len(),
         remote_refs: check.remote_refs,
         content: bytes,
-        scope,
+        claim,
     })))
 }
 
-/// Per-session budgets for writes that carry an HTML source
-/// (docs/widget-html.md §10). Requests: a burst of `HTML_WRITE_BURST`,
-/// refilled at one per `HTML_WRITE_REFILL`. Bytes: a bucket of
-/// `widgets.html_bytes_burst` refilled at `widgets.html_bytes_per_hour`
-/// (Service configuration, live; [`ByteBudget`]), so with the defaults a
-/// session's sustained source writes stay below about 1.6 GiB a day however
-/// it spaces them. Bytes are a reservation: a write is admitted only while a
-/// request token and a whole source's worth of bytes (`HTML_SOURCE_BYTES`)
-/// are available, and admission takes both at once ([`ByteReservation`]), so
-/// concurrent writes can never pass on the same bytes. The write then settles
-/// the reservation to the bytes it committed, releases all of it on any
-/// definite refusal (duplicate, stale revision, `cleared`, a bound, invalid),
-/// and keeps it when its outcome is unknown. A request token is spent once
-/// admitted. A replay is answered from its receipt before anything is taken.
+/// Per-session budgets for HTML (docs/widget-html.md §10). Requests: a
+/// burst of `HTML_WRITE_BURST` writes that may carry a source, refilled at
+/// one per `HTML_WRITE_REFILL`. Bytes: a bucket of `widgets.html_bytes_burst`
+/// refilled at `widgets.html_bytes_per_hour` (Service configuration, live;
+/// [`ByteBudget`]), so with the defaults a session's sustained new HTML stays
+/// below about 1.6 GiB a day however it spaces it. Bytes are charged where
+/// they enter the database: a staged upload's chunks when they are appended
+/// ([`charge_stage`]; refunded when the upload expires, is aborted or a chunk
+/// is refused), an inline source as a reservation of its bound
+/// (`HTML_INLINE_BYTES`) taken with the request token at admission
+/// ([`ByteReservation`]), so concurrent writes can never pass on the same
+/// bytes. A write settles its reservation to the inline bytes it committed,
+/// releases all of it on any definite refusal and keeps it when its outcome
+/// is unknown. A replay is answered from its receipt before anything is
+/// taken. Every bucket change reads the budget and the clock under the
+/// limiter's lock, so each one uses the budget in force at its own
+/// serialization point.
 pub(super) const HTML_WRITE_BURST: f64 = 5.0;
 pub(super) const HTML_WRITE_REFILL: Duration = Duration::from_secs(1);
 const HTML_WRITE_SESSIONS: usize = 4096;
+/// What admission reserves for a write's inline source.
+const INLINE_RESERVATION: usize = rules::HTML_INLINE_BYTES;
 
 /// The byte bucket's capacity and refill rate, read from the Service
 /// configuration at every use so an edit applies to the next write.
@@ -254,16 +217,17 @@ impl WriteRate {
     }
 
     /// Admit a write that may carry a source: take a request token and
-    /// reserve a whole source's bytes together, or report how long until
-    /// both are available.
+    /// reserve `bytes` together, or report how long until both are
+    /// available.
     pub(super) fn reserve(
         &mut self,
         session_id: &str,
         now: Instant,
         budget: ByteBudget,
+        bytes: usize,
     ) -> Result<(), Duration> {
         let mut bucket = self.level(session_id, now, budget);
-        let needed_bytes = rules::HTML_SOURCE_BYTES as f64;
+        let needed_bytes = bytes as f64;
         if bucket.writes < 1.0 || bucket.bytes < needed_bytes {
             let writes = HTML_WRITE_REFILL.mul_f64((1.0 - bucket.writes).max(0.0));
             return Err(writes.max(budget.refill(needed_bytes - bucket.bytes)));
@@ -274,7 +238,26 @@ impl WriteRate {
         Ok(())
     }
 
-    /// Return `bytes` of a reservation to the session's bucket.
+    /// Charge `bytes` (a staged chunk) without a request token, or report
+    /// how long until they are available.
+    pub(super) fn charge(
+        &mut self,
+        session_id: &str,
+        now: Instant,
+        budget: ByteBudget,
+        bytes: usize,
+    ) -> Result<(), Duration> {
+        let mut bucket = self.level(session_id, now, budget);
+        let needed_bytes = bytes as f64;
+        if bucket.bytes < needed_bytes {
+            return Err(budget.refill(needed_bytes - bucket.bytes));
+        }
+        bucket.bytes -= needed_bytes;
+        self.store(session_id, bucket, now, budget);
+        Ok(())
+    }
+
+    /// Return `bytes` to the session's bucket.
     pub(super) fn refund(
         &mut self,
         session_id: &str,
@@ -291,8 +274,9 @@ impl WriteRate {
 pub(super) static HTML_WRITES: std::sync::LazyLock<parking_lot::Mutex<WriteRate>> =
     std::sync::LazyLock::new(Default::default);
 
-/// The byte budget in force now: read again at every use, so a settlement
-/// never refills against a rate the operator has since changed.
+/// The byte budget in force now: read again at every use, under the
+/// limiter's lock, so a bucket change never uses a rate the operator has
+/// since changed.
 pub(super) type CurrentBudget = std::sync::Arc<dyn Fn() -> ByteBudget + Send + Sync>;
 
 /// The live budget of the Service configuration `config`.
@@ -301,11 +285,45 @@ pub(super) fn current_budget(config: &crate::config::Handle) -> CurrentBudget {
     std::sync::Arc::new(move || ByteBudget::of(&config))
 }
 
-/// A whole source's bytes reserved by an admitted write. Settle it to the
-/// bytes the write committed, keep it when the outcome is unknown; dropping
-/// it unsettled (any definite refusal) releases all of it. The reservation
-/// only says how many bytes go back: refill and clamping always use the
-/// budget in force when they happen.
+/// Apply `change` to the limiter with the budget and the clock read under
+/// its lock.
+fn with_limiter<T>(
+    budget: &CurrentBudget,
+    change: impl FnOnce(&mut WriteRate, Instant, ByteBudget) -> T,
+) -> T {
+    let mut rate = HTML_WRITES.lock();
+    let (now, budget) = (Instant::now(), budget());
+    change(&mut rate, now, budget)
+}
+
+/// Charge a staged chunk of `bytes` to `session_id`, or the refusal.
+pub(super) fn charge_stage(
+    session_id: &str,
+    budget: &CurrentBudget,
+    bytes: usize,
+) -> Result<(), Value> {
+    with_limiter(budget, |rate, now, budget| {
+        rate.charge(session_id, now, budget, bytes)
+            .map_err(|wait| rate_limited(wait, budget))
+    })
+}
+
+/// Return staged `bytes` (an expired, aborted or refused upload or chunk).
+pub(super) fn refund_stage(session_id: &str, budget: &CurrentBudget, bytes: i64) {
+    if bytes > 0 {
+        #[expect(clippy::cast_precision_loss, reason = "bounded to 1 MiB per upload")]
+        let bytes = bytes as f64;
+        with_limiter(budget, |rate, now, budget| {
+            rate.refund(session_id, bytes, now, budget);
+        });
+    }
+}
+
+/// An inline source's bound reserved by an admitted write. Settle it to the
+/// inline bytes the write committed, keep it when the outcome is unknown;
+/// dropping it unsettled (any definite refusal) releases all of it. The
+/// reservation only says how many bytes go back: refill and clamping always
+/// use the budget in force when they happen.
 #[must_use]
 pub(super) struct ByteReservation {
     session_id: String,
@@ -316,11 +334,10 @@ pub(super) struct ByteReservation {
 impl ByteReservation {
     /// Reserve for `session_id`, or the refusal with its wait.
     pub(super) fn take(session_id: &str, budget: CurrentBudget) -> Result<Self, Value> {
-        let now = budget();
-        HTML_WRITES
-            .lock()
-            .reserve(session_id, Instant::now(), now)
-            .map_err(|wait| rate_limited(wait, now))?;
+        with_limiter(&budget, |rate, now, current| {
+            rate.reserve(session_id, now, current, INLINE_RESERVATION)
+                .map_err(|wait| rate_limited(wait, current))
+        })?;
         Ok(Self {
             session_id: session_id.to_owned(),
             budget,
@@ -328,12 +345,12 @@ impl ByteReservation {
         })
     }
 
-    /// The write committed `bytes` of new HTML (0 when it kept a version):
+    /// The write committed `bytes` of new inline HTML (0 when it kept a
+    /// version or its source was staged, already charged chunk by chunk):
     /// keep that much charged and return the rest.
     pub(super) fn settle(mut self, bytes: usize) {
         self.settled = true;
-        let unused = (rules::HTML_SOURCE_BYTES as f64) - bytes as f64;
-        self.refund(unused);
+        self.refund(INLINE_RESERVATION.saturating_sub(bytes) as f64);
     }
 
     /// The write's outcome is unknown: keep the whole reservation charged.
@@ -342,17 +359,16 @@ impl ByteReservation {
     }
 
     fn refund(&self, bytes: f64) {
-        let budget = (self.budget)();
-        HTML_WRITES
-            .lock()
-            .refund(&self.session_id, bytes, Instant::now(), budget);
+        with_limiter(&self.budget, |rate, now, budget| {
+            rate.refund(&self.session_id, bytes, now, budget);
+        });
     }
 }
 
 impl Drop for ByteReservation {
     fn drop(&mut self) {
         if !self.settled {
-            self.refund(rules::HTML_SOURCE_BYTES as f64);
+            self.refund(INLINE_RESERVATION as f64);
         }
     }
 }
@@ -706,48 +722,18 @@ mod tests {
 
     fn loaded(sha: char) -> Loaded {
         Loaded {
-            source: HtmlSource::Path("p.html".into()),
+            source: HtmlSource::Inline("<!doctype html>".into()),
             sha256: sha.to_string().repeat(64),
             bytes: 20,
             remote_refs: 0,
             content: Vec::new(),
-            scope: None,
+            claim: None,
         }
-    }
-
-    /// Bytes read from a worktree stay publishable only while the workspace
-    /// they were read from is the session's current one: a cwd retarget
-    /// after the read (even while the Machine's reply was awaited) ends it.
-    #[test]
-    fn loaded_sources_are_fenced_against_workspace_changes() {
-        let hub = crate::core::Hub::new();
-        let control = crate::machine_control::MachineControl::default();
-        hub.create_local_session(
-            "session".into(),
-            "codex".into(),
-            "/work/a".into(),
-            "title".into(),
-            crate::core::SessionOrigin::default(),
-            false,
-        );
-        let scope = control
-            .session_read_scope("service-test", hub.session_code_scope("session").unwrap())
-            .unwrap();
-        let read = Loaded {
-            scope: Some(scope),
-            ..loaded('a')
-        };
-        assert!(read.still_current_in(&hub, &control));
-        // Inline sources carry no workspace.
-        assert!(loaded('b').still_current_in(&hub, &control));
-        hub.update_session_cwd("session", "/work/b".into()).unwrap();
-        assert!(!read.still_current_in(&hub, &control));
-        assert!(loaded('b').still_current_in(&hub, &control));
     }
 
     fn write_form() -> Value {
         json!({"schema":"cowboy.widget/1","title":"T","root":{"type":"html_app","id":"p",
-            "title":"P","fallback":"f","source":{"path":"p.html"}}})
+            "title":"P","fallback":"f","source":{"html":"<!doctype html>"}}})
     }
 
     #[test]
@@ -903,24 +889,32 @@ mod tests {
         let mut rate = WriteRate::default();
         let start = Instant::now();
         for _ in 0..5 {
-            rate.reserve("s1", start, budget).unwrap();
+            rate.reserve("s1", start, budget, INLINE_RESERVATION)
+                .unwrap();
         }
-        let wait = rate.reserve("s1", start, budget).unwrap_err();
+        let wait = rate
+            .reserve("s1", start, budget, INLINE_RESERVATION)
+            .unwrap_err();
         assert!(wait > Duration::ZERO && wait <= HTML_WRITE_REFILL);
-        rate.reserve("s2", start, budget).unwrap();
+        rate.reserve("s2", start, budget, INLINE_RESERVATION)
+            .unwrap();
         // One token per second refills.
-        rate.reserve("s1", start + HTML_WRITE_REFILL, budget)
+        rate.reserve("s1", start + HTML_WRITE_REFILL, budget, INLINE_RESERVATION)
             .unwrap();
         assert!(
-            rate.reserve("s1", start + HTML_WRITE_REFILL, budget)
+            rate.reserve("s1", start + HTML_WRITE_REFILL, budget, INLINE_RESERVATION)
                 .is_err()
         );
         // The burst never exceeds five.
         let later = start + HTML_WRITE_REFILL * 60;
         for _ in 0..5 {
-            rate.reserve("s1", later, budget).unwrap();
+            rate.reserve("s1", later, budget, INLINE_RESERVATION)
+                .unwrap();
         }
-        assert!(rate.reserve("s1", later, budget).is_err());
+        assert!(
+            rate.reserve("s1", later, budget, INLINE_RESERVATION)
+                .is_err()
+        );
     }
 
     fn default_budget() -> ByteBudget {
@@ -972,13 +966,14 @@ mod tests {
             }
         );
         // A two-MiB burst admits two sources, then waits for one to refill.
+        let source = rules::HTML_SOURCE_BYTES;
         let mut rate = WriteRate::default();
         let start = Instant::now();
         for at in [start, start + HTML_WRITE_REFILL] {
-            rate.reserve("s1", at, budget).unwrap();
+            rate.reserve("s1", at, budget, source).unwrap();
         }
         let wait = rate
-            .reserve("s1", start + HTML_WRITE_REFILL * 2, budget)
+            .reserve("s1", start + HTML_WRITE_REFILL * 2, budget, source)
             .unwrap_err();
         assert!(wait > Duration::from_secs(400), "{wait:?}");
         let message = rate_limited(wait, budget)["message"]
@@ -1003,25 +998,25 @@ mod tests {
         let mut now = start;
         let mut written = 0_f64;
         // Writes spaced at the request rate exhaust the byte burst.
-        while rate.reserve("s1", now, budget).is_ok() {
+        while rate.reserve("s1", now, budget, source).is_ok() {
             written += source as f64;
             now += HTML_WRITE_REFILL;
             assert!(written <= budget.burst + 2.0 * source as f64);
         }
-        let wait = rate.reserve("s1", now, budget).unwrap_err();
+        let wait = rate.reserve("s1", now, budget, source).unwrap_err();
         assert!(wait > HTML_WRITE_REFILL, "{wait:?}");
         // A full source refills in about a minute, not a second.
         let refill = Duration::from_secs_f64(source as f64 / budget.per_hour * 3600.0);
         assert!(wait <= refill + HTML_WRITE_REFILL);
-        rate.reserve("s1", now + wait, budget).unwrap();
+        rate.reserve("s1", now + wait, budget, source).unwrap();
         // Other sessions are unaffected.
-        rate.reserve("s2", now, budget).unwrap();
+        rate.reserve("s2", now, budget, source).unwrap();
         // Over a day the session writes at most the burst plus the refill.
         let day = Duration::from_secs(24 * 3600);
         let mut total = written;
         let mut at = now + wait;
         while at < now + day {
-            match rate.reserve("s1", at, budget) {
+            match rate.reserve("s1", at, budget, source) {
                 Ok(()) => {
                     total += source as f64;
                 }
@@ -1031,16 +1026,16 @@ mod tests {
         assert!(total <= budget.burst + 24.0 * budget.per_hour + 2.0 * source as f64);
     }
 
-    /// Admission reserves a whole source's bytes at once, so concurrent
+    /// Admission reserves an inline source's bound at once, so concurrent
     /// writes can never pass on the same bytes; a definite refusal releases
     /// its reservation, a commit settles it to what it stored and an
     /// unknown outcome keeps it.
     #[test]
     fn byte_reservations_never_over_admit_and_refusals_release_them() {
-        let source = rules::HTML_SOURCE_BYTES as f64;
+        let inline = INLINE_RESERVATION as f64;
         // No measurable refill during the test.
         let budget = ByteBudget {
-            burst: 2.0 * source,
+            burst: 2.0 * inline,
             per_hour: 1.0,
         };
         let session = "reservation-session";
@@ -1055,15 +1050,15 @@ mod tests {
         let third = take().unwrap();
         // A commit of 100 bytes keeps only those charged.
         second.settle(100);
-        assert!(take().is_err(), "a whole source is not back yet");
+        assert!(take().is_err(), "a whole reservation is not back yet");
         // An unknown outcome keeps the whole reservation charged.
         third.keep();
         assert!(take().is_err());
         HTML_WRITES
             .lock()
-            .refund(session, 2.0 * source, Instant::now(), budget);
+            .refund(session, 2.0 * inline, Instant::now(), budget);
         let fourth = take().unwrap();
-        fourth.settle(rules::HTML_SOURCE_BYTES);
+        fourth.settle(INLINE_RESERVATION);
     }
 
     /// A reservation taken under one byte rate and settled after the
@@ -1071,14 +1066,14 @@ mod tests {
     /// credits the time the write was in flight at the superseded rate.
     #[test]
     fn settlements_refill_at_the_budget_in_force() {
-        let source = rules::HTML_SOURCE_BYTES as f64;
+        let inline = INLINE_RESERVATION as f64;
         let fast = ByteBudget {
-            burst: 2.0 * source,
-            // A whole source refills in about a millisecond.
-            per_hour: source * 3_600_000.0,
+            burst: 2.0 * inline,
+            // A whole reservation refills in about a millisecond.
+            per_hour: inline * 3_600_000.0,
         };
         let slow = ByteBudget {
-            burst: 2.0 * source,
+            burst: 2.0 * inline,
             per_hour: 1.0,
         };
         let live = std::sync::Arc::new(parking_lot::Mutex::new(fast));
@@ -1090,9 +1085,9 @@ mod tests {
         let pending = ByteReservation::take(session, std::sync::Arc::clone(&current)).unwrap();
         *live.lock() = slow;
         std::thread::sleep(Duration::from_millis(20));
-        // The write stored a whole source: nothing goes back, and the 20 ms
-        // in flight refill at the lowered rate, not the old one.
-        pending.settle(rules::HTML_SOURCE_BYTES);
+        // The write stored its whole reservation: nothing goes back, and the
+        // 20 ms in flight refill at the lowered rate, not the old one.
+        pending.settle(INLINE_RESERVATION);
         let next = ByteReservation::take(session, std::sync::Arc::clone(&current)).unwrap();
         assert_eq!(
             ByteReservation::take(session, std::sync::Arc::clone(&current))
@@ -1103,6 +1098,55 @@ mod tests {
         next.keep();
     }
 
+    /// Every bucket change reads the live budget (and the clock) while it
+    /// holds the limiter's lock: a reload that lands while an operation
+    /// waits for the lock is the budget that operation uses.
+    #[test]
+    fn the_budget_is_read_under_the_limiter_lock() {
+        let reads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let current: CurrentBudget = {
+            let reads = std::sync::Arc::clone(&reads);
+            std::sync::Arc::new(move || {
+                assert!(
+                    HTML_WRITES.is_locked(),
+                    "budget read outside the limiter lock"
+                );
+                reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                ByteBudget {
+                    burst: 1024.0 * 1024.0,
+                    per_hour: 1.0,
+                }
+            })
+        };
+        let session = "locked-budget-session";
+        let reservation = ByteReservation::take(session, std::sync::Arc::clone(&current)).unwrap();
+        reservation.settle(10);
+        charge_stage(session, &current, 100).unwrap();
+        refund_stage(session, &current, 100);
+        drop(ByteReservation::take(session, std::sync::Arc::clone(&current)).unwrap());
+        assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 6);
+    }
+
+    /// Staged chunks charge bytes only (no request token), so a 1 MiB
+    /// upload in many chunks is limited by the byte bucket alone.
+    #[test]
+    fn staged_chunks_charge_bytes_without_request_tokens() {
+        let budget = default_budget();
+        let mut rate = WriteRate::default();
+        let start = Instant::now();
+        for _ in 0..64 {
+            rate.charge("s1", start, budget, 16 * 1024).unwrap();
+        }
+        rate.reserve("s1", start, budget, INLINE_RESERVATION)
+            .unwrap();
+        let tight = ByteBudget {
+            burst: 1024.0,
+            per_hour: 3600.0,
+        };
+        let wait = rate.charge("s2", start, tight, 2048).unwrap_err();
+        assert_eq!(wait, Duration::from_secs(1024));
+    }
+
     #[test]
     fn writes_that_may_carry_a_source_are_recognized_without_io() {
         assert!(carries_html_source(&json!({"document": write_form()})));
@@ -1110,7 +1154,7 @@ mod tests {
             &json!({"change":{"type":"replace","document": write_form()}})
         ));
         assert!(carries_html_source(
-            &json!({"change":{"type":"patch","ops":[{"op":"set","path":"/root/source","value":{"path":"p.html"}}]}})
+            &json!({"change":{"type":"patch","ops":[{"op":"set","path":"/root/source","value":{"staged":"stg-0","sha256":"a"}}]}})
         ));
         assert!(carries_html_source(
             &json!({"change":{"type":"patch","ops":[{"op":"set","path":"/root","value":{"type":"html_app","source":{"html":"x"}}}]}})
@@ -1156,7 +1200,7 @@ mod tests {
                         1_000,
                         crate::store::session_widgets::WriteExtras {
                             html: Some(&version),
-                            before_commit: None,
+                            ..Default::default()
                         },
                     )
                     .await

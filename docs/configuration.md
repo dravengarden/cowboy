@@ -479,18 +479,21 @@ Agent-written `html_app` sources are stored by the Controller
 read at every write:
 
 - `widgets.html_bytes_total` (64MiB to 1TiB, default 4GiB): HTML and frame
-  CSS the Controller stores in its database across every session. The write's
-  own transaction sums every stored version after inserting its row (on
-  PostgreSQL under a transaction-scoped advisory lock, so two writers never
-  pass on the same headroom); a write that would exceed it is refused as
+  CSS the Controller stores in its database across every session, staged
+  uploads included. The write's own transaction sums every stored version
+  and staged upload before inserting its bytes (on PostgreSQL under a
+  transaction-scoped advisory lock, so two writers never pass on the same
+  headroom); a write that would exceed it is refused as
   `html_limit` and writes nothing. Lowering it refuses new versions until
   Clear or the 50-version retention frees enough; nothing already stored is
   deleted.
 - `widgets.html_bytes_per_hour` and `widgets.html_bytes_burst` (1MiB to
-  64GiB each): each session's byte bucket for new HTML versions. A write that
-  may carry a source is admitted only while a whole source's worth (1MiB)
-  is in the bucket, so the burst is never below that; an excess write is
-  refused as `rate_limited` with the wait and the values in force. Lowering
+  64GiB each): each session's byte bucket for new HTML. Staged upload chunks
+  are charged as they are appended (and refunded when a chunk is refused or
+  the upload is aborted or expires); a write carrying an inline source
+  reserves its 14 KiB bound with its request token. The burst is never below
+  a whole source (1MiB); an excess chunk or write is refused as
+  `rate_limited` with the wait and the values in force. Lowering
   the burst caps every bucket at the next write; raising it lets buckets
   refill to the new size.
 

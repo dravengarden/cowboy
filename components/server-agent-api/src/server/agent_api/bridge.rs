@@ -17,16 +17,10 @@ impl super::super::agent_api_bridge::AgentApiBridge for Bridge {
         action: &'a str,
         arguments: Value,
         operation: Option<&'a str>,
-        clear_epoch: Option<crate::core::ClearEpoch>,
+        invocation: super::super::agent_api_bridge::Invocation,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Value> + Send + 'a>> {
         Box::pin(invoke(
-            state,
-            meta,
-            ledger,
-            action,
-            arguments,
-            operation,
-            clear_epoch,
+            state, meta, ledger, action, arguments, operation, invocation,
         ))
     }
 

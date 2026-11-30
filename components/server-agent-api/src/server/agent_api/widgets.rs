@@ -8,7 +8,7 @@
 //! store's generation-checked write API under its session's widget write
 //! order, pushing its notice before releasing that order (docs/widget-html.md
 //! §12.2).
-use super::widget_html::{ByteReservation, Load};
+use super::widget_html::{ByteReservation, Load, StageScope};
 use super::widget_images::ImageInstalls;
 use super::*;
 use crate::store::agent_api_operations::Admission;
@@ -98,32 +98,32 @@ fn committed(mut value: Value, document: &Value) -> Value {
 
 /// What an admitted write holds until it commits: the user Clears begun
 /// when the gateway admitted it (before its worker grant was checked), the
+/// worker grant it arrived under (whose staged uploads it may publish), the
 /// transcript generation it was admitted under and, for a write that may
 /// carry a source, its byte reservation.
 pub(super) struct Admitted {
     pub clear_epoch: crate::core::ClearEpoch,
+    pub grant_id: String,
     pub generation: WidgetAdmission,
     pub bytes: Option<ByteReservation>,
+}
+
+impl Admitted {
+    fn stage_scope(&self) -> StageScope<'_> {
+        StageScope {
+            grant_id: &self.grant_id,
+            generation: self.generation.generation(),
+        }
+    }
 }
 
 /// Under the session's widget write order, right before the commit: the
 /// refusal when a user Clear began since the gateway admitted the write
 /// (whether or not it committed; its worker grant was checked against the
-/// worker before that Clear), or when the source was read from a workspace
-/// the session has since left. Clear begins under the same order, so none
+/// worker before that Clear). Clear begins under the same order, so none
 /// can begin between this check and the commit.
-fn still_admitted(
-    state: &AppState,
-    meta: &SessionMeta,
-    admitted: &Admitted,
-    loaded: Option<&super::widget_html::Loaded>,
-) -> Option<Value> {
-    if state.hub.clear_epoch(&meta.id) != Some(admitted.clear_epoch) {
-        return Some(cleared());
-    }
-    loaded
-        .is_some_and(|loaded| !loaded.still_current(state))
-        .then(super::widget_html::workspace_changed)
+fn still_admitted(state: &AppState, meta: &SessionMeta, admitted: &Admitted) -> Option<Value> {
+    (state.hub.clear_epoch(&meta.id) != Some(admitted.clear_epoch)).then(cleared)
 }
 
 /// Reserve now for a write that turns out, in order, to carry a source its
@@ -147,10 +147,16 @@ fn reserve(
     }
 }
 
-/// Settle the reservation to the committed version's bytes.
-fn settle(admitted: &mut Admitted, version: Option<&HtmlVersionWrite>) {
+/// Settle the reservation to the committed version's inline bytes: a
+/// staged source was charged chunk by chunk when it was uploaded.
+fn settle(
+    admitted: &mut Admitted,
+    version: Option<&HtmlVersionWrite>,
+    loaded: Option<&super::widget_html::Loaded>,
+) {
     if let Some(reservation) = admitted.bytes.take() {
-        reservation.settle(version.map_or(0, |version| {
+        let staged = loaded.is_some_and(|loaded| loaded.claim.is_some());
+        reservation.settle(version.filter(|_| !staged).map_or(0, |version| {
             usize::try_from(version.stored_bytes()).unwrap_or(usize::MAX)
         }));
     }
@@ -173,14 +179,21 @@ fn cleared() -> Value {
     )
 }
 
-/// The store extras of a write: its new version, and its images, installed
-/// inside the transaction once every predicate passed.
+fn staged_gone() -> Value {
+    super::widget_html::staged_gone()
+}
+
+/// The store extras of a write: its new version, the staged upload it
+/// consumes, and its images, installed inside the transaction once every
+/// predicate passed.
 fn extras<'a>(
     html: Option<&'a HtmlVersionWrite>,
+    loaded: Option<&'a super::widget_html::Loaded>,
     install: &'a mut (dyn FnMut() -> anyhow::Result<()> + Send),
 ) -> WriteExtras<'a> {
     WriteExtras {
         html,
+        staged: loaded.and_then(|loaded| loaded.claim.as_ref()),
         before_commit: Some(install),
     }
 }
@@ -212,11 +225,12 @@ async fn publish(
     if let Some(refusal) = reserve(state, meta, admitted, &document) {
         return Ok(refusal);
     }
-    let loaded = match super::widget_html::load(state, meta, &document).await? {
-        Load::Refused(refusal) => return Ok(refusal),
-        Load::Loaded(loaded) => Some(*loaded),
-        Load::None => None,
-    };
+    let loaded =
+        match super::widget_html::load(state, meta, &document, &admitted.stage_scope()).await? {
+            Load::Refused(refusal) => return Ok(refusal),
+            Load::Loaded(loaded) => Some(*loaded),
+            Load::None => None,
+        };
     // A new widget's first version is 1.
     let html = match super::widget_html::stamp(
         &mut document,
@@ -237,7 +251,7 @@ async fn publish(
         };
     let mut install = || images.install();
     let write = store.order_widget_write(&admitted.generation).await;
-    if let Some(refusal) = still_admitted(state, meta, admitted, loaded.as_ref()) {
+    if let Some(refusal) = still_admitted(state, meta, admitted) {
         return Ok(refusal);
     }
     let result = store
@@ -246,13 +260,13 @@ async fn publish(
             &widget_id,
             &document,
             now,
-            extras(html.as_ref(), &mut install),
+            extras(html.as_ref(), loaded.as_ref(), &mut install),
         )
         .await
         .map_err(|error| unknown(&meta.id, error))?;
     Ok(match result {
         PublishOutcome::Committed(widget) => {
-            settle(admitted, html.as_ref());
+            settle(admitted, html.as_ref(), loaded.as_ref());
             push(state, &write, &widget, operation, Map::new());
             committed(
                 json!({"status":"committed","widget_id":widget.widget_id,"handle":widget.handle,
@@ -268,6 +282,7 @@ async fn publish(
         PublishOutcome::HtmlLimit(bound) => html_limit(bound),
         PublishOutcome::Cleared => cleared(),
         PublishOutcome::Unstored => unstored(),
+        PublishOutcome::StagedGone => staged_gone(),
     })
 }
 
@@ -294,9 +309,10 @@ fn changed_document(current: Option<&Value>, change: &Map<String, Value>) -> Res
     }
 }
 
-/// Read an HTML source before taking the write order: a worktree read may
-/// take a while and must not hold every widget write of the Controller. A
-/// change that does not apply is answered again, in order, by the caller.
+/// Load an HTML source before taking the write order: a staged upload is
+/// read from the store and checked, which must not hold the session's
+/// other widget writes. A change that does not apply is answered again, in
+/// order, by the caller.
 async fn preload(
     state: &Arc<AppState>,
     meta: &SessionMeta,
@@ -317,7 +333,7 @@ async fn preload(
         return Ok(Err(refusal));
     }
     Ok(
-        match super::widget_html::load(state, meta, &document).await? {
+        match super::widget_html::load(state, meta, &document, &admitted.stage_scope()).await? {
             Load::Refused(refusal) => Err(refusal),
             Load::Loaded(loaded) => Ok(Some(*loaded)),
             Load::None => Ok(None),
@@ -379,7 +395,7 @@ async fn update(
         }
     };
     let write = store.order_widget_write(&admitted.generation).await;
-    if let Some(refusal) = still_admitted(state, meta, admitted, None) {
+    if let Some(refusal) = still_admitted(state, meta, admitted) {
         return Ok(refusal);
     }
     let current = store
@@ -387,6 +403,7 @@ async fn update(
         .await
         .map_err(|_| "unavailable")?;
     let mut html = None;
+    let mut loaded = None;
     let mut change_write = if closing {
         match close_write(change, current.as_ref())? {
             Ok(change_write) => change_write,
@@ -410,26 +427,23 @@ async fn update(
         if let Some(refusal) = reserve(state, meta, admitted, &document) {
             return Ok(refusal);
         }
-        // The rare write whose source changed since it was read above is
-        // read again, in order.
-        let loaded = match preloaded {
+        // The rare write whose source changed since it was loaded above is
+        // loaded again, in order.
+        loaded = match preloaded {
             Some(loaded)
                 if crate::widgets::html::html_source(&document).as_ref()
                     == Some(&loaded.source) =>
             {
                 Some(loaded)
             }
-            _ => match super::widget_html::load(state, meta, &document).await? {
+            _ => match super::widget_html::load(state, meta, &document, &admitted.stage_scope())
+                .await?
+            {
                 Load::Refused(refusal) => return Ok(refusal),
                 Load::Loaded(loaded) => Some(*loaded),
                 Load::None => None,
             },
         };
-        // Bytes read before the order (or just now) commit only while the
-        // workspace they were read from is still the session's.
-        if let Some(refusal) = still_admitted(state, meta, admitted, loaded.as_ref()) {
-            return Ok(refusal);
-        }
         let next = store
             .next_session_widget_html_version(&meta.id, widget_id)
             .await
@@ -470,13 +484,13 @@ async fn update(
             expected,
             change_write,
             now,
-            extras(html.as_ref(), &mut install),
+            extras(html.as_ref(), loaded.as_ref(), &mut install),
         )
         .await
         .map_err(|error| unknown(&meta.id, error))?;
     Ok(match result {
         UpdateOutcome::Committed(widget) => {
-            settle(admitted, html.as_ref());
+            settle(admitted, html.as_ref(), loaded.as_ref());
             let decided = super::widget_interactions::refresh(store, &write, &widget).await;
             push(state, &write, &widget, operation, decided);
             committed(
@@ -493,6 +507,7 @@ async fn update(
         UpdateOutcome::HtmlLimit(bound) => html_limit(bound),
         UpdateOutcome::Cleared => cleared(),
         UpdateOutcome::Unstored => unstored(),
+        UpdateOutcome::StagedGone => staged_gone(),
     })
 }
 
@@ -538,7 +553,7 @@ pub(super) async fn execute(
     action: &str,
     args: Value,
     operation: &str,
-    clear_epoch: Option<crate::core::ClearEpoch>,
+    invocation: &super::super::agent_api_bridge::Invocation,
 ) -> Result<Value, &'static str> {
     let store = state.store.as_ref().ok_or("unavailable")?;
     let owner = meta.owner_user_id.clone().unwrap_or_default();
@@ -555,9 +570,8 @@ pub(super) async fn execute(
             return replayed(existing);
         }
         // A fresh write that may carry an HTML source reserves a request
-        // token and a whole source's bytes before it is admitted and before
-        // any worktree read. An excess write is not admitted, so the same
-        // operation may retry.
+        // token and an inline source's bytes before it is admitted. An
+        // excess write is not admitted, so the same operation may retry.
         let bytes = if super::widget_html::may_carry_source(store, &meta.id, action, &args).await? {
             let budget = super::widget_html::current_budget(&state.service_config);
             match ByteReservation::take(&meta.id, budget) {
@@ -580,9 +594,10 @@ pub(super) async fn execute(
         {
             // A write the gateway admitted while a Clear was pending is
             // refused like one a Clear overtook, and recorded as such.
-            Admission::New => match clear_epoch {
+            Admission::New => match invocation.clear_epoch {
                 Some(clear_epoch) => Admitted {
                     clear_epoch,
+                    grant_id: invocation.grant_id.clone(),
                     generation,
                     bytes,
                 },

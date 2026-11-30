@@ -106,6 +106,7 @@ pub const INVOKE_OPERATIONS: &[&str] = &[
     "documents.mutate",
     "widgets.publish",
     "widgets.update",
+    "widgets.html_stage",
     "preferences.update",
     "superagent.follow_up",
     "superagent.propose",
@@ -784,8 +785,10 @@ type Node = {id?:Id;fallback?:string} & (
   | {type:"app";id:Id;title:string;fallback:string;code:string /* TSX ≤14 KiB */;props?:object /* ≤6 KiB */;
       images?:{[key:Id]:Img} /* ≤8 still PNGs, each ≤1 MiB and ≤2048², ≤16 Mpx together */}
   | {type:"dom_app";id:Id;title:string;fallback:string;code:string;props?:object;images?:{[key:Id]:Img}}
-  | {type:"html_app";id:Id;title:string;fallback:string;source:{path:string}|{html:string};poster?:Img|{light:Img;dark:Img};
-      viewport?:Id;height?:"xs"|"sm"|"md"|"lg"} /* only as the root; stored as html:{sha256,bytes,version,warnings?} */);
+  | {type:"html_app";id:Id;title:string;fallback:string;source:{html:string /* ≤14 KiB */}|{staged:string;sha256:string};
+      poster?:Img|{light:Img;dark:Img};viewport?:Id;height?:"xs"|"sm"|"md"|"lg"} /* only as the root; stored as html:{sha256,bytes,version,warnings?} */);
+// Larger HTML (≤1 MiB): in your shell `cowboy widget html-upload <file>` uploads the bytes itself (no tokens) and
+// prints {staged,sha256,bytes,source}; publish source:{staged,sha256} within 15 min, once. Cowboy never reads files.
 // Bounds: 24 KiB, 400 nodes, depth 12, table 200x12, 2000 cells/document; percent cells are 0..1, bytes integers,
 // duration seconds. Labels are one printable line; unknown node types are refused.
 // Layout: inline rows fold past presentation.height (xs 160 / sm 240 / md 400 / lg 600 px); keep choices/buttons
@@ -805,7 +808,9 @@ type Node = {id?:Id;fallback?:string} & (
 // html_app: one self-contained HTML file (inline CSS/JS, data: images and fonts; no network, no remote assets, no
 // storage that survives a reload) shown as a poster card; admitted clients open it full screen in an opaque
 // sandboxed frame, the others show the poster and fallback.
-// source.path is a worktree .html file ≤1 MiB (source.html ≤14 KiB inline); it must start with <!doctype html>.
+// source.html ≤14 KiB inline, or an upload (above) ≤1 MiB; it must start with <!doctype html>. Upload steps, if no
+// shell: widgets.html_stage {step:"begin"} -> {staged}; {step:"append",staged,offset,base64} in order (≤22 KiB a call);
+// {step:"seal",staged,bytes,sha256}; {step:"abort",staged}. Uploads: 4 and 2 MiB per session, bound to this worker.
 // Publishing or setting /root/source again appends a version when the bytes change (50 kept); the result's
 // html.warnings.remote_refs counts remote references to inline. Writes carrying a source: burst 5, then 1/s per
 // session (`rate_limited` with retry_after_ms); a publish that races a Clear is `cleared`. Guest API:

@@ -4,10 +4,12 @@
 //! leading doctype and the encoding, and counts remote references so the
 //! agent learns to inline them.
 //!
-//! A node has two forms. The agent writes `source` (`{path}` or `{html}`);
-//! the Controller resolves it and stores `html` (`{sha256, bytes, version}`)
-//! in its place. Validation accepts both, so a patch of a stored document
-//! validates; the write path decides which form a caller may send.
+//! A node has two forms. The agent writes `source`: the document inline
+//! (`{html}`) or an upload it staged itself (`{staged, sha256}`, §9.2); the
+//! Controller never reads a file for it. The Controller resolves the source
+//! and stores `html` (`{sha256, bytes, version}`) in its place. Validation
+//! accepts both forms, so a patch of a stored document validates; the write
+//! path decides which form a caller may send.
 use super::{Budget, Checked, FALLBACK_CHARS, Invalid, TITLE_CHARS, hex64, line, object, one_of};
 use serde_json::{Map, Value};
 
@@ -21,18 +23,17 @@ pub const HTML_FRAME_CSS_BYTES: usize = 256 * 1024;
 pub const HTML_VERSIONS: i64 = 50;
 /// Stored HTML plus frame CSS of one session (§9.2).
 pub const HTML_SESSION_BYTES: i64 = 64 * 1024 * 1024;
-/// Largest `source.path`.
-const PATH_CHARS: usize = 1024;
 /// Largest counter a stored version or count may hold (`maxCounter`).
 const MAX_COUNTER: u64 = (1 << 31) - 1;
 
 /// The node's write-form source.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HtmlSource {
-    /// A worktree-relative `.html` file of the session.
-    Path(String),
     /// The document itself, at most `HTML_INLINE_BYTES` serialized.
     Inline(String),
+    /// A sealed upload of this session (`widgets.html_stage`), named by its
+    /// id and the digest the agent sealed it with.
+    Staged { staged: String, sha256: String },
 }
 
 fn only(map: &Map<String, Value>, path: &str, allowed: &[&str]) -> Checked {
@@ -49,41 +50,51 @@ fn counter(value: Option<&Value>, path: &str, min: u64) -> Checked {
     }
 }
 
-/// A worktree-relative path: no root, no `..`, no backslash or control
-/// characters, ending in `.html`. The code-read path re-checks it against the
-/// worktree, symlinks included.
+/// A staged upload id as `widgets.html_stage` issues it: `stg-` and 32
+/// lowercase hex digits.
 #[must_use]
-pub fn valid_source_path(path: &str) -> bool {
-    !path.is_empty()
-        && path.chars().count() <= PATH_CHARS
-        && path.ends_with(".html")
-        && !path.starts_with('/')
-        && !path.contains('\\')
-        && !path.chars().any(char::is_control)
-        && path
-            .split('/')
-            .all(|segment| !segment.is_empty() && segment != "." && segment != "..")
+pub fn valid_staged_id(id: &str) -> bool {
+    id.len() == 36
+        && id.starts_with("stg-")
+        && id[4..]
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn source(value: &Value, path: &str) -> Checked {
     let map = object(value, path)?;
-    only(map, path, &["path", "html"])?;
-    match (map.get("path"), map.get("html")) {
-        (Some(Value::String(file)), None) if valid_source_path(file) => Ok(()),
-        (Some(_), None) => Err(Invalid::at(
-            &format!("{path}.path"),
-            "expected a worktree-relative .html path",
+    only(map, path, &["html", "staged", "sha256"])?;
+    match (map.get("html"), map.get("staged")) {
+        (Some(html @ Value::String(_)), None) if map.get("sha256").is_none() => {
+            if serde_json::to_string(html).map_or(usize::MAX, |s| s.len()) <= HTML_INLINE_BYTES {
+                Ok(())
+            } else {
+                Err(Invalid::at(
+                    &format!("{path}.html"),
+                    "expected HTML of at most 14 KiB (serialized); upload larger documents with `cowboy widget html-upload` and send source.staged",
+                ))
+            }
+        }
+        (Some(_), None) if map.get("sha256").is_none() => Err(Invalid::at(
+            &format!("{path}.html"),
+            "expected HTML of at most 14 KiB (serialized)",
         )),
-        (None, Some(html @ Value::String(_)))
-            if serde_json::to_string(html).map_or(usize::MAX, |s| s.len()) <= HTML_INLINE_BYTES =>
-        {
+        (None, Some(staged)) => {
+            if !staged.as_str().is_some_and(valid_staged_id) {
+                return Err(Invalid::at(
+                    &format!("{path}.staged"),
+                    "expected a staged upload id (stg-…)",
+                ));
+            }
+            if !hex64(map.get("sha256")) {
+                return Err(Invalid::at(
+                    &format!("{path}.sha256"),
+                    "expected the sealed upload's sha256",
+                ));
+            }
             Ok(())
         }
-        (None, Some(_)) => Err(Invalid::at(
-            &format!("{path}.html"),
-            "expected HTML of at most 14 KiB (serialized); larger documents use source.path",
-        )),
-        _ => Err(Invalid::at(path, "expected exactly one of path, html")),
+        _ => Err(Invalid::at(path, "expected exactly one of html, staged")),
     }
 }
 
@@ -262,8 +273,14 @@ pub fn html_root(document: &Value) -> Option<&Map<String, Value>> {
 #[must_use]
 pub fn html_source(document: &Value) -> Option<HtmlSource> {
     let source = html_root(document)?.get("source")?;
-    if let Some(path) = source.get("path").and_then(Value::as_str) {
-        return Some(HtmlSource::Path(path.to_owned()));
+    if let (Some(staged), Some(sha256)) = (
+        source.get("staged").and_then(Value::as_str),
+        source.get("sha256").and_then(Value::as_str),
+    ) {
+        return Some(HtmlSource::Staged {
+            staged: staged.to_owned(),
+            sha256: sha256.to_owned(),
+        });
     }
     source
         .get("html")
@@ -366,6 +383,8 @@ mod tests {
     use crate::widgets::{apply_patch, validate};
     use serde_json::json;
 
+    const STAGED: &str = "stg-0123456789abcdef0123456789abcdef";
+
     fn stored_doc() -> Value {
         json!({"schema":"cowboy.widget/1","title":"Prototype","root":{
             "type":"html_app","id":"proto","title":"Checkout","fallback":"A checkout prototype",
@@ -408,7 +427,7 @@ mod tests {
         assert_eq!(validate(&nested).unwrap_err().path, "root.children[0]");
         validate(&stored_doc()).unwrap();
         let mut both = stored_doc();
-        both["root"]["source"] = json!({"path":"proto/index.html"});
+        both["root"]["source"] = json!({"staged":STAGED,"sha256":"a".repeat(64)});
         validate(&both).unwrap();
         let mut neither = stored_doc();
         neither["root"].as_object_mut().unwrap().remove("html");
@@ -418,22 +437,26 @@ mod tests {
     #[test]
     fn sources_and_stored_forms_are_bounded() {
         let mut doc = stored_doc();
-        for bad in [
-            "/etc/passwd.html",
-            "../up.html",
-            "a/./b.html",
-            "proto/index.htm",
-            "a\\b.html",
-            "a//b.html",
-        ] {
-            doc["root"]["source"] = json!({ "path": bad });
+        // Worktree paths are gone: the agent uploads the bytes itself.
+        doc["root"]["source"] = json!({ "path": "proto/index.html" });
+        assert_eq!(validate(&doc).unwrap_err().path, "root.source.path");
+        for bad in ["stg-1", "STG-0123456789abcdef0123456789abcdef", "../x.html"] {
+            doc["root"]["source"] = json!({ "staged": bad, "sha256": "a".repeat(64) });
             assert_eq!(
                 validate(&doc).unwrap_err().path,
-                "root.source.path",
+                "root.source.staged",
                 "{bad}"
             );
         }
-        doc["root"]["source"] = json!({"path":"a.html","html":"x"});
+        doc["root"]["source"] = json!({ "staged": STAGED });
+        assert_eq!(validate(&doc).unwrap_err().path, "root.source.sha256");
+        doc["root"]["source"] = json!({ "staged": STAGED, "sha256": "A".repeat(64) });
+        assert_eq!(validate(&doc).unwrap_err().path, "root.source.sha256");
+        doc["root"]["source"] = json!({ "staged": STAGED, "sha256": "a".repeat(64) });
+        validate(&doc).unwrap();
+        doc["root"]["source"] = json!({"staged":STAGED,"sha256":"a".repeat(64),"html":"x"});
+        assert_eq!(validate(&doc).unwrap_err().path, "root.source");
+        doc["root"]["source"] = json!({"html":"x","sha256":"a".repeat(64)});
         assert_eq!(validate(&doc).unwrap_err().path, "root.source");
         doc["root"]["source"] = json!({"html":"x".repeat(15 * 1024)});
         assert_eq!(validate(&doc).unwrap_err().path, "root.source.html");
@@ -477,12 +500,15 @@ mod tests {
     fn a_patch_keeps_the_stored_form_and_may_add_a_source() {
         let patched = apply_patch(
             &stored_doc(),
-            &[json!({"op":"set","path":"/root/source","value":{"path":"proto/v2.html"}})],
+            &[json!({"op":"set","path":"/root/source","value":{"staged":STAGED,"sha256":"b".repeat(64)}})],
         )
         .unwrap();
         assert_eq!(
             html_source(&patched),
-            Some(HtmlSource::Path("proto/v2.html".into()))
+            Some(HtmlSource::Staged {
+                staged: STAGED.into(),
+                sha256: "b".repeat(64)
+            })
         );
         assert!(html_root(&patched).unwrap().contains_key("html"));
     }

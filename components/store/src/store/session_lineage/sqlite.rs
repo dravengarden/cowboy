@@ -809,6 +809,11 @@ async fn prune_sqlite_artifacts(storage: &SqliteStorage) -> Result<()> {
     crate::store::session_widgets::clears::delete_cleared_versions_sqlite(&storage.pool)
         .await
         .context("drop HTML versions of cleared widgets")?;
+    sqlx::query(crate::store::session_widgets::html_stages::EXPIRED)
+        .bind(chrono::Utc::now().timestamp_millis())
+        .execute(&storage.pool)
+        .await
+        .context("drop expired staged widget HTML")?;
     let artifacts_removed = storage
         .artifacts
         .prune_unreferenced(&referenced, Duration::from_hours(24))

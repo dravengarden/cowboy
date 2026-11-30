@@ -56,7 +56,11 @@ test("an unpublished html_app shows only its fallback", () => {
   assert(html.includes("A three-step checkout prototype."));
   const written = {
     ...stored,
-    root: { ...stored.root, html: undefined, source: { path: "proto/checkout.html" } },
+    root: {
+      ...stored.root,
+      html: undefined,
+      source: { staged: `stg-${"0".repeat(32)}`, sha256: "a".repeat(64) },
+    },
   };
   assert(render(written, true).includes("data-widget-app-fallback"), "a write form never posters");
 });

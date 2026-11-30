@@ -4,10 +4,12 @@
 use super::{StorageBackend, Store};
 
 pub mod clears;
+pub mod html_stages;
 pub mod html_versions;
 pub mod interactions;
 pub mod order;
 use anyhow::Result;
+use html_stages::{StagedClaim, consume_stage};
 use html_versions::{HtmlBound, HtmlVersionWrite, record_html_version};
 use order::OrderedWidgetWrite;
 use serde_json::Value;
@@ -41,6 +43,9 @@ pub enum PublishOutcome {
     /// An artifact the document references could not be stored; nothing
     /// was committed.
     Unstored,
+    /// The staged upload the write claimed is gone (expired, aborted,
+    /// consumed, cleared, or another worker's); nothing was committed.
+    StagedGone,
 }
 
 /// What a widget write stores besides its document.
@@ -48,6 +53,9 @@ pub enum PublishOutcome {
 pub struct WriteExtras<'a> {
     /// A new `html_app` version, written in the same transaction.
     pub html: Option<&'a HtmlVersionWrite>,
+    /// The staged upload the write's source came from, consumed in the same
+    /// transaction (whether or not it adds a version).
+    pub staged: Option<&'a StagedClaim>,
     /// Runs once, inside the transaction, after every predicate the write
     /// depends on passed and before commit: installs the artifacts (images)
     /// the document references, so a refused write installs nothing. An
@@ -78,6 +86,9 @@ pub enum UpdateOutcome {
     /// An artifact the document references could not be stored; nothing
     /// was committed.
     Unstored,
+    /// The staged upload the write claimed is gone (expired, aborted,
+    /// consumed, cleared, or another worker's); nothing was committed.
+    StagedGone,
 }
 
 pub(super) type Row = (String, String, i64, i64, bool, String, i64, i64);
@@ -206,6 +217,7 @@ impl Store {
     ) -> Result<PublishOutcome> {
         let WriteExtras {
             html,
+            staged,
             mut before_commit,
         } = extras;
         let session_id = write.session_id();
@@ -241,6 +253,12 @@ impl Store {
             )
             .bind(session_id).bind(widget_id).bind(&handle).bind(&encoded).bind(now_ms)
             .execute(&mut *tx).await?;
+            if let Some(claim) = staged
+                && !consume_stage!(tx, session_id, admitted, claim, now_ms)
+            {
+                tx.rollback().await?;
+                return Ok(PublishOutcome::StagedGone);
+            }
             if let Some(version) = html
                 && let Some(bound) = record_html_version!(tx, session_id, widget_id, 1_i64, version, now_ms, $total)
             {
@@ -301,6 +319,7 @@ impl Store {
     ) -> Result<UpdateOutcome> {
         let WriteExtras {
             html,
+            staged,
             mut before_commit,
         } = extras;
         let session_id = write.session_id();
@@ -334,6 +353,7 @@ impl Store {
         let encoded = serde_json::to_string(&document)?;
         // A close never changes the document's source.
         let html = html.filter(|_| !closed);
+        let staged = staged.filter(|_| !closed);
         macro_rules! update { ($db:expr, $begin:expr, $lock:expr, $total:expr) => {{
             let mut tx = $db.pool.begin().await?;
             sqlx::query($begin).execute(&mut *tx).await?;
@@ -348,6 +368,13 @@ impl Store {
             .bind(&encoded).bind(revision).bind(closed).bind(now_ms)
             .bind(session_id).bind(widget_id).bind(expected_revision)
             .execute(&mut *tx).await?.rows_affected();
+            if affected == 1
+                && let Some(claim) = staged
+                && !consume_stage!(tx, session_id, admitted, claim, now_ms)
+            {
+                tx.rollback().await?;
+                return Ok(UpdateOutcome::StagedGone);
+            }
             if affected == 1
                 && let Some(version) = html
                 && let Some(bound) = record_html_version!(tx, session_id, widget_id, revision, version, now_ms, $total)
@@ -416,10 +443,10 @@ const BEGIN_WRITE_SQLITE: &str = "UPDATE session_widgets SET revision = revision
 /// Every widget write takes the session row first (in a mode that conflicts
 /// with Clear's `FOR UPDATE`), then the generation row, then widget rows:
 /// the order Clear follows, so the two never wait on each other in a cycle.
-const LOCK_SESSION_PG: &str = "SELECT 1 FROM sessions WHERE id = $1 FOR KEY SHARE";
+pub(super) const LOCK_SESSION_PG: &str = "SELECT 1 FROM sessions WHERE id = $1 FOR KEY SHARE";
 /// SQLite has one writer, reserved by the first statement; this only checks
 /// that the session exists.
-const LOCK_SESSION_SQLITE: &str = "SELECT 1 FROM sessions WHERE id = $1";
+pub(super) const LOCK_SESSION_SQLITE: &str = "SELECT 1 FROM sessions WHERE id = $1";
 
 /// Clearing a transcript drops its anchors (leaving the backfill sentinel) and
 /// tombstones its widgets, which are never published or updated again
@@ -460,6 +487,11 @@ pub(super) async fn clear_transcript_projections_pg(
         .execute(&mut **tx)
         .await
         .with_context(|| format!("drop widget HTML versions for {session_id}"))?;
+    sqlx::query(html_stages::CLEAR)
+        .bind(session_id)
+        .execute(&mut **tx)
+        .await
+        .with_context(|| format!("drop staged widget HTML for {session_id}"))?;
     Ok(())
 }
 
@@ -497,6 +529,11 @@ pub(super) async fn clear_transcript_projections_sqlite(
         .execute(&mut **tx)
         .await
         .with_context(|| format!("drop SQLite widget HTML versions for {session_id}"))?;
+    sqlx::query(html_stages::CLEAR)
+        .bind(session_id)
+        .execute(&mut **tx)
+        .await
+        .with_context(|| format!("drop SQLite staged widget HTML for {session_id}"))?;
     Ok(())
 }
 

@@ -312,7 +312,7 @@ pub static SERVICE_FIELDS: &[Field] = &[
         },
         default: Value::Bytes(4 << 30),
         reload: Reload::Live,
-        doc: "Agent-written widget HTML (and frame CSS) the Controller stores in its\ndatabase across every session. A write that would exceed it is refused as\n`html_limit` and writes nothing; Clear and the 50-version retention free it.",
+        doc: "Agent-written widget HTML (and frame CSS) the Controller stores in its\ndatabase across every session, staged uploads included. A write that would\nexceed it is refused as `html_limit` and writes nothing; Clear and the\n50-version retention free it.",
     },
     Field {
         key: "widgets.html_bytes_per_hour",
@@ -322,7 +322,7 @@ pub static SERVICE_FIELDS: &[Field] = &[
         },
         default: Value::Bytes(64 << 20),
         reload: Reload::Live,
-        doc: "New widget HTML one session may store per hour: every recorded version\ncharges its size against a bucket refilled at this rate. A write over it is\nrefused as `rate_limited` with the wait until it would be admitted.",
+        doc: "New widget HTML one session may store per hour: staged upload chunks and\ninline sources charge their size against a bucket refilled at this rate. A\nwrite over it is refused as `rate_limited` with the wait until it would be\nadmitted.",
     },
     Field {
         key: "widgets.html_bytes_burst",
@@ -332,7 +332,7 @@ pub static SERVICE_FIELDS: &[Field] = &[
         },
         default: Value::Bytes(64 << 20),
         reload: Reload::Live,
-        doc: "Capacity of one session's HTML byte bucket. A write is admitted only while\na whole source's worth (1MiB) is available, so it is at least that.",
+        doc: "Capacity of one session's HTML byte bucket. It is at least a whole source\n(1MiB), so one upload of the largest source always fits.",
     },
 ];
 
