@@ -101,7 +101,9 @@
         "import": "cowboy-web/components",
         "entrypoint": "src/components/index.ts",
         "inheritedFrom": [],
-        "scenes": []
+        "scenes": [
+          "widgets-html-widget"
+        ]
       }
     }
   }

@@ -5,7 +5,18 @@
       "name": "WidgetCard",
       "path": "src/widgets/WidgetView.tsx",
       "import": "import { WidgetCard } from \"cowboy-web/components\";",
-      "stories": {}
+      "stories": {
+        "widgets-html-widget--default": {
+          "id": "widgets-html-widget--default",
+          "name": "Default",
+          "snippet": "<WidgetCard />",
+          "x-ux": {
+            "file": "src/ux/scenes/html-widget/html-widget.scene.tsx",
+            "export": "Default",
+            "status": "exploring"
+          }
+        }
+      }
     }
   }
 }

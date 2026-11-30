@@ -45,7 +45,9 @@
         "import": "cowboy-web/services",
         "entrypoint": "src/services/index.ts",
         "inheritedFrom": [],
-        "scenes": []
+        "scenes": [
+          "widgets-html-widget"
+        ]
       }
     }
   }

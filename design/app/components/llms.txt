@@ -59,6 +59,8 @@ and let the content lay out its own scrolling regions.
 - `title: string`
 - `width?: number = 920`
 
+Stories: widgets-html-widget--default
+
 ### MessageBubble (view, stable)
 
 A user or assistant message in the transcript (chat card, Markdown body).
@@ -80,6 +82,8 @@ Props:
 - `role: "assistant" | "user"`
 - `streaming?: boolean` — When true, append a blinking caret after the last text chunk to signal
 the model is still producing.
+
+Stories: widgets-html-widget--default
 
 ### Sheet (view, stable)
 
@@ -124,6 +128,8 @@ Props:
 - `onOpen: (key: string) => void`
 - `selected: boolean`
 
+Stories: widgets-html-widget--default
+
 ### WidgetCard (view, stable)
 
 One widget row's card: header (title, summary, handle, age, Open) and the
@@ -150,6 +156,8 @@ Props:
 - `title: string` — The widget's title, the row's Desktop conversation toggle.
 - `updatedAtMs?: number | undefined` — When the published widget last changed.
 
+Stories: widgets-html-widget--default
+
 ### CowboyThemeProvider (provider, stable)
 
 The real Cowboy MUI theme for one fixed appearance, with the product's
@@ -168,6 +176,8 @@ Props:
 - `children: ReactNode`
 - `mode: "light" | "dark"` — The resolved appearance; no system follow and no persistence.
 
+Stories: widgets-html-widget--default
+
 ### ServicesProvider (provider, experimental)
 
 Injects the services containers read with `useServices()`.
@@ -183,6 +193,8 @@ Props:
 - `children: ReactNode`
 - `services: Services`
 
+Stories: widgets-html-widget--default
+
 ### SurfaceScope (provider, stable)
 
 Provides a fixed surface profile instead of measuring the device.
@@ -197,3 +209,5 @@ product root keeps SurfaceProvider.
 Props:
 - `children: React.ReactNode`
 - `profile: SurfaceProfile`
+
+Stories: widgets-html-widget--default

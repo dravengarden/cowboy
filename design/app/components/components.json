@@ -43,7 +43,9 @@
         "import": "cowboy-web/components",
         "entrypoint": "src/components/index.ts",
         "inheritedFrom": [],
-        "scenes": []
+        "scenes": [
+          "widgets-html-widget"
+        ]
       }
     },
     "desktop-modal": {
@@ -63,7 +65,9 @@
         "import": "cowboy-web/components",
         "entrypoint": "src/components/index.ts",
         "inheritedFrom": [],
-        "scenes": []
+        "scenes": [
+          "widgets-html-widget"
+        ]
       }
     },
     "message-bubble": {
@@ -83,7 +87,9 @@
         "import": "cowboy-web/components",
         "entrypoint": "src/components/index.ts",
         "inheritedFrom": [],
-        "scenes": []
+        "scenes": [
+          "widgets-html-widget"
+        ]
       }
     },
     "sheet": {
@@ -125,7 +131,9 @@
         "import": "cowboy-web/components",
         "entrypoint": "src/components/index.ts",
         "inheritedFrom": [],
-        "scenes": []
+        "scenes": [
+          "widgets-html-widget"
+        ]
       }
     },
     "widget-card": {
@@ -145,7 +153,9 @@
         "import": "cowboy-web/components",
         "entrypoint": "src/components/index.ts",
         "inheritedFrom": [],
-        "scenes": []
+        "scenes": [
+          "widgets-html-widget"
+        ]
       }
     },
     "services-provider": {
@@ -165,7 +175,9 @@
         "import": "cowboy-web/services",
         "entrypoint": "src/services/index.ts",
         "inheritedFrom": [],
-        "scenes": []
+        "scenes": [
+          "widgets-html-widget"
+        ]
       }
     },
     "surface-scope": {
@@ -185,7 +197,9 @@
         "import": "cowboy-web/services",
         "entrypoint": "src/services/index.ts",
         "inheritedFrom": [],
-        "scenes": []
+        "scenes": [
+          "widgets-html-widget"
+        ]
       }
     }
   }
