@@ -430,22 +430,31 @@ unconfirmed and parks the session with an uncertain effect, and the tree runs
 indefinitely. Descendants in their own process group or session escape the
 group kill as well. The keeper therefore adds
 `COWBOY_EXECUTION_PROCESS=<incarnation>:<start operation>` to every admitted
-native start, user MCP servers included, and remembers the latest mark of each
-process id. Once the executor has answered a newly admitted
-`process/terminate`, and whenever a user MCP server exits, the keeper sends
-`SIGKILL` to every process of its own cgroup v2 subtree whose initial
-environment carries that mark, repeating until a pass finds none, one sweep at
-a time on a blocking worker within a two-second budget. Each candidate is
-pinned by a pidfd before its cgroup and environment are checked and signalled
-through it, so a reused PID is never signalled. Without a verifiable cgroup v2
-scope nothing is swept. A descendant that replaces its environment, or moves
-itself out of the keeper's cgroup (for example through `systemd-run`), is not
-found. Unlike a native local stop, a detached (`setsid`) descendant of a
-stopped command ends too; a command whose result must outlive its stop belongs
-in its own unit. Only keepers started by a release with this change mark their
-processes: a live keeper retained across a Machine activation keeps its old
-stop, and processes started before cannot be found, so an affected binding
-needs execution recovery (or its leftover tree a manual stop).
+native start, user MCP servers included. Under the ledger lock it records the
+mark of each admitted start per process id, and a newly admitted
+`process/terminate` captures the marks of the starts admitted before it, so a
+later start of the same id is never part of an earlier stop. When the executor
+answers that stop (its own group kill has then run), and whenever a user MCP
+server exits, the keeper sends `SIGKILL` to every process of its own cgroup v2
+subtree whose initial environment carries one of those marks, until two passes
+in a row find none, within a two-second budget that includes enumeration.
+Sweeps run one at a time on a blocking worker; requests for a mark already
+waiting coalesce and at most 256 marks wait. Each candidate is pinned by a
+pidfd before its cgroup and environment are checked and signalled through it,
+so a reused PID is never signalled. A mark retires when the executor reports
+its process closed. Without a verifiable non-root cgroup v2 scope, when procfs
+does not show the keeper's own PID namespace, and on every platform but Linux,
+nothing is swept. A descendant that replaces its environment, or moves itself
+out of the keeper's cgroup (for example through `systemd-run`), is not found,
+and a descendant forked and orphaned exactly between two passes can escape;
+only a per-start cgroup closes that. The user MCP Manager learns a server's
+exit before its sweep finishes, so it does not report a sweep that was dropped
+or cut short. Unlike a native local stop, a detached (`setsid`) descendant of
+a stopped command ends too; a command whose result must outlive its stop
+belongs in its own unit. Only keepers started by a release with this change
+mark their processes: a live keeper retained across a Machine activation keeps
+its old stop, and processes started before cannot be found, so an affected
+binding needs execution recovery (or its leftover tree a manual stop).
 
 Older keepers can already have discarded history. A `CursorExpired` response
 must clear the worker's saved cursor and close its local WebSocket with a
