@@ -259,23 +259,36 @@ impl WriteRate {
 pub(super) static HTML_WRITES: std::sync::LazyLock<parking_lot::Mutex<WriteRate>> =
     std::sync::LazyLock::new(Default::default);
 
+/// The byte budget in force now: read again at every use, so a settlement
+/// never refills against a rate the operator has since changed.
+pub(super) type CurrentBudget = std::sync::Arc<dyn Fn() -> ByteBudget + Send + Sync>;
+
+/// The live budget of the Service configuration `config`.
+pub(super) fn current_budget(config: &crate::config::Handle) -> CurrentBudget {
+    let config = config.clone();
+    std::sync::Arc::new(move || ByteBudget::of(&config))
+}
+
 /// A whole source's bytes reserved by an admitted write. Settle it to the
 /// bytes the write committed, keep it when the outcome is unknown; dropping
-/// it unsettled (any definite refusal) releases all of it.
+/// it unsettled (any definite refusal) releases all of it. The reservation
+/// only says how many bytes go back: refill and clamping always use the
+/// budget in force when they happen.
 #[must_use]
 pub(super) struct ByteReservation {
     session_id: String,
-    budget: ByteBudget,
+    budget: CurrentBudget,
     settled: bool,
 }
 
 impl ByteReservation {
     /// Reserve for `session_id`, or the refusal with its wait.
-    pub(super) fn take(session_id: &str, budget: ByteBudget) -> Result<Self, Value> {
+    pub(super) fn take(session_id: &str, budget: CurrentBudget) -> Result<Self, Value> {
+        let now = budget();
         HTML_WRITES
             .lock()
-            .reserve(session_id, Instant::now(), budget)
-            .map_err(|wait| rate_limited(wait, budget))?;
+            .reserve(session_id, Instant::now(), now)
+            .map_err(|wait| rate_limited(wait, now))?;
         Ok(Self {
             session_id: session_id.to_owned(),
             budget,
@@ -968,7 +981,7 @@ mod tests {
             per_hour: 1.0,
         };
         let session = "reservation-session";
-        let take = || ByteReservation::take(session, budget);
+        let take = || ByteReservation::take(session, std::sync::Arc::new(move || budget));
         let first = take().unwrap();
         let second = take().unwrap();
         // Two writes in flight hold the whole burst: a third is refused
@@ -988,6 +1001,43 @@ mod tests {
             .refund(session, 2.0 * source, Instant::now(), budget);
         let fourth = take().unwrap();
         fourth.settle(rules::HTML_SOURCE_BYTES);
+    }
+
+    /// A reservation taken under one byte rate and settled after the
+    /// operator lowered it refills at the lowered rate: settlement never
+    /// credits the time the write was in flight at the superseded rate.
+    #[test]
+    fn settlements_refill_at_the_budget_in_force() {
+        let source = rules::HTML_SOURCE_BYTES as f64;
+        let fast = ByteBudget {
+            burst: 2.0 * source,
+            // A whole source refills in about a millisecond.
+            per_hour: source * 3_600_000.0,
+        };
+        let slow = ByteBudget {
+            burst: 2.0 * source,
+            per_hour: 1.0,
+        };
+        let live = std::sync::Arc::new(parking_lot::Mutex::new(fast));
+        let current: CurrentBudget = {
+            let live = std::sync::Arc::clone(&live);
+            std::sync::Arc::new(move || *live.lock())
+        };
+        let session = "superseded-rate-session";
+        let pending = ByteReservation::take(session, std::sync::Arc::clone(&current)).unwrap();
+        *live.lock() = slow;
+        std::thread::sleep(Duration::from_millis(20));
+        // The write stored a whole source: nothing goes back, and the 20 ms
+        // in flight refill at the lowered rate, not the old one.
+        pending.settle(rules::HTML_SOURCE_BYTES);
+        let next = ByteReservation::take(session, std::sync::Arc::clone(&current)).unwrap();
+        assert_eq!(
+            ByteReservation::take(session, std::sync::Arc::clone(&current))
+                .err()
+                .unwrap()["error"]["code"],
+            "rate_limited"
+        );
+        next.keep();
     }
 
     #[test]

@@ -115,7 +115,7 @@ fn reserve(
     if admitted.bytes.is_some() || crate::widgets::html::html_source(document).is_none() {
         return None;
     }
-    let budget = super::widget_html::ByteBudget::of(&state.service_config);
+    let budget = super::widget_html::current_budget(&state.service_config);
     match ByteReservation::take(&meta.id, budget) {
         Ok(reservation) => {
             admitted.bytes = Some(reservation);
@@ -525,7 +525,7 @@ pub(super) async fn execute(
         // any worktree read. An excess write is not admitted, so the same
         // operation may retry.
         let bytes = if super::widget_html::may_carry_source(store, &meta.id, action, &args).await? {
-            let budget = super::widget_html::ByteBudget::of(&state.service_config);
+            let budget = super::widget_html::current_budget(&state.service_config);
             match ByteReservation::take(&meta.id, budget) {
                 Ok(reservation) => Some(reservation),
                 Err(refusal) => return Ok(refusal),
