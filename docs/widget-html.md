@@ -1115,7 +1115,10 @@ started. Raw guest JSON never crosses this bridge.
   token and reserves a whole source's worth of bytes (1 MiB) together, so
   concurrent writes never pass on the same bytes; a write that is not
   admitted is answered `rate_limited` with `retry_after_ms` and the same
-  operation ID may be retried. A committed write settles its reservation to
+  operation ID may be retried. Refill and clamping always use the budget in
+  force when they happen; a reservation only says how many bytes go back,
+  so a write in flight when the operator lowers the rate is settled at the
+  lowered rate. A committed write settles its reservation to
   the bytes it stored (none when it kept its version), any definite refusal
   (`exists`, `revision_conflict`, `cleared`, `html_limit`, `invalid_widget`,
   …) releases all of it, and an unknown outcome keeps it. The request token
@@ -1239,17 +1242,24 @@ rules live in `tools/lib/html-apps-verdict.ts` with unit tests
   sources and checks the persisted reports;
 - a persisted report's verdict is never trusted: `verify` checks its full
   schema (every field, no unknown one, every scenario with its events, a
-  parsed network log with events, the sink's readiness), recomputes every
-  derived field and the failures from the recorded observations with the
-  same `judge` the run uses, and requires them to equal what the report
-  says and to be empty.
+  parsed network log with events, the sink lines the readiness tab produced,
+  every guest request record), recomputes every derived field and the
+  failures from the recorded observations with the same `judge` the run
+  uses, and requires them to equal what the report says and to be empty.
+  Readiness is derived from the recorded sink lines (`readiness.seen`), never
+  from a flag; the readiness lookup counts only as a `dnsready` network-log
+  entry with a positive count and a resolver event; the per-tag
+  interception counts and the untagged requests are derived from the
+  guest's raw request records (`requests`), and any untagged one fails the
+  run.
 
 The reports are in `docs/evidence/html-apps/` (`control-write.json`,
 `csp-only-write.json`, `allowlist-only-write.json`, `policy-write.json`; one
 tool digest, Chrome/158.0.8127.89 revision
 `1de57fa19722fa6d6841d4f596c394d015580656`, macOS 26.6.2, 2026-11-30, rerun
-after the third review with the recomputing `verify`). All four passed and
-`verify` passed. The rerun
+after the fourth review with readiness, the readiness lookup and the request
+counts derived from the recorded sink lines, network log and request
+records). All four passed, with no untagged request, and `verify` passed. The rerun
 showed every listener live in every mode, each scenario loading its shell
 once, `reload` requesting it again only in `control` and `csp-only`, and the
 same-origin navigation intercepted and logged in `control` and `csp-only`
@@ -1497,18 +1507,32 @@ Step 2 shipped as designed, with these decisions and deviations:
   `O_DIRECTORY | O_NOFOLLOW`, never canonicalized; a root without a creation
   time, or a symlinked one, is not admitted and its reads fail closed. A
   Controller-local read uses that identity
-  (`SessionReadScope::local_root_identity`). A Machine admits a session's
-  root when it prepares or recovers the session's workspace (an execution
-  `Prepared` reply), or, for a session it never prepared, at its first
-  observation, and later observations never re-admit
-  (`SessionRootIdentities::admit`, `admitted_object`): a remote read still
-  goes through the Machine's session-root observation
-  (`observe_session_read_root` before the read, `session_read_root_is_current`
-  after it; a Machine without it refuses), but the Machine inserts the
-  *admitted* object's device and inode into the `worktree_file` operation
-  and refuses when the current observation pins anything else. The
-  Controller cannot supply them, and the Code adapter refuses a
-  `worktree_file` read without them. Every reader opens the configured root
+  (`SessionReadScope::local_root_identity`). The Hub persists it with the
+  session (the `session_root_admission:` setting), so a Controller restart
+  restores the admitted object instead of observing whatever occupies the
+  path then (a session without a record reads nothing until an authorized
+  workspace change admits it), and a Machine lineage reported again after a
+  restart starts a new lifetime with the same object. A Machine admits a
+  session's root only where it prepared that session's workspace (an
+  execution `Prepared` reply to a prepare or recovery, or the `workspace`
+  adapter), per session and workspace generation
+  (`SessionRootIdentities::admit_prepared`): the execution binding id, or the
+  worktree the adapter created. Replaying the same preparation keeps the
+  record, another session sharing the path never rebinds it, and observation
+  never admits. The record (device, inode and creation time, which is
+  required) is persisted atomically in the Machine's state directory
+  (`session-root-admissions.json`, at most 4,096 sessions; an evicted or
+  missing record fails closed), so a Machine restart or the eviction of its
+  observations never re-admits a root. A remote read still goes through the
+  Machine's session-root observation (`observe_session_read_root` before the
+  read, `session_read_root_is_current` after it; a Machine without it
+  refuses); the `worktree_file` operation names its session, which the
+  Machine consumes, and the Machine inserts that session's *admitted*
+  object (`admitted_object`) and refuses when the current observation pins
+  anything else. The Controller cannot supply it, and the Code adapter
+  refuses a `worktree_file` read without it; the adapter answers it before
+  it builds a code provider, so nothing (no Git discovery) runs on the root
+  before the bound open. Every reader opens the configured root
   path itself (the Code adapter no longer canonicalizes it first) with
   `O_DIRECTORY | O_NOFOLLOW` and requires the admitted object before it
   resolves any child, so a root replaced after admission, by a symlink or a
@@ -1532,10 +1556,9 @@ Step 2 shipped as designed, with these decisions and deviations:
   cannot bring a `/dev` node into the worktree (links never cross
   filesystems, and devfs is its own); the FIFOs and sockets an agent can
   create are refused by the type check, or opened non-blocking if swapped
-  in. Residuals of the admission: a Controller restart re-admits what is at
-  the path then (the Controller holds no handle across restarts), and a
-  Machine re-admits a root after it restarts or after 256 newer roots
-  evicted its record. The page is read from that descriptor. A concurrent swap of the
+  in. Residual of the admission: a workspace prepared before admission
+  records existed is admitted at its next preparation, not before. The page
+  is read from that descriptor. A concurrent swap of the
   root, the file or a parent directory therefore cannot redirect the read,
   and every symlink, even one that stays inside the worktree, is refused. It never applies the Code
   Review projection, so an aggregate checkout's `projects/<name>/…` can name
@@ -1550,9 +1573,14 @@ Step 2 shipped as designed, with these decisions and deviations:
   page must carry the first page's revision and continue at the previous
   page's end, the total must equal the reported size, and a confirming
   re-read of the first page must still report that revision. The session's
-  code observation is rechecked after the read. The read happens before the
-  Controller's widget write order is taken; an update whose source changed
-  in between is read again in order.
+  code observation is rechecked after the read, and the Hub's scope again
+  after the Machine's reply. The read happens before the Controller's widget
+  write order is taken; an update whose source changed in between is read
+  again in order. The loaded bytes carry the read scope they were read
+  under, and the write commits them only while it is still the session's
+  current scope, checked under the write order (also for the preloaded
+  update path), so bytes read before a cwd retarget, a new execution
+  binding or a new Machine lineage are never published.
 - **Remote references** are counted by a heuristic scan of `src=`, `href=`,
   `srcset=`, `poster=`, `action=`, `url(` and `@import` values that start
   with `http:`, `https:` or `//`, until the step-4 tokenizer replaces it.
@@ -1566,10 +1594,18 @@ Step 2 shipped as designed, with these decisions and deviations:
   revision it commits; the oldest beyond 50 is deleted there; the write is
   refused as `html_limit` when the session's live versions would sum to more
   than 64 MiB, or every stored version of the Controller to more than
-  `widgets.html_bytes_total` (default 4 GiB). The Controller-wide sum is
-  taken after the write's own row is in place, under a transaction-scoped
-  advisory lock on PostgreSQL (SQLite has one writer), so two writers of
-  different sessions never pass on the same headroom. Clear deletes the
+  `widgets.html_bytes_total` (default 4 GiB). Both bounds are decided
+  before the body is inserted, from the prospective retained bytes (what is
+  stored, less what the write prunes, plus its own), so a refused write
+  never writes its bytes: no WAL, heap or TOAST tuple is produced for it,
+  and temporary database growth is bounded by the byte budgets of writes
+  that pass and the row caps (50 versions per widget, pruned in the same
+  transaction, and the session's widget caps). The Controller-wide sum is
+  taken under a transaction-scoped advisory lock on PostgreSQL (SQLite has
+  one writer), in a transaction that pins READ COMMITTED whatever the
+  database's default isolation, so it sees every writer that committed
+  before the lock was granted and two writers of different sessions never
+  pass on the same headroom. Clear deletes the
   session's rows in its own transaction. Deleting a row is the whole
   reclaim: there is no install, reference count, reclaim pass, install
   fence, directory fsync or free-space floor for HTML, and a lost COMMIT
@@ -1600,7 +1636,15 @@ Step 2 shipped as designed, with these decisions and deviations:
   first statement of its widget step), then widget rows, the order Clear
   follows (`postgres_publish_and_clear_never_deadlock`), and compares the
   generation with the admitted one: a write admitted before a Clear that
-  committed since is `cleared` and writes nothing. That covers publish,
+  committed since is `cleared` and writes nothing. An agent write is also
+  fenced by the Hub's Clear epoch (`Hub::clear_epoch`, advanced as every
+  user Clear begins): the gateway captures it before it checks the worker
+  grant and before any wait, and the write commits only while it is
+  unchanged under the session's write order (Clear begins under the same
+  order). A Clear that began since refuses the write as `cleared`, whether or
+  not it committed, and one that finished before the capture replaced the
+  worker whose grant the gateway then checked; a write admitted while a Clear
+  is pending is refused too. That covers publish,
   update and patch from `widgets.*`, the MCP Apps rows (their generation is
   captured before the relay forwards the agent's `tools/call`, so a Clear
   while the call runs refuses the row), decisions and app messages from the
@@ -1621,7 +1665,12 @@ Step 2 shipped as designed, with these decisions and deviations:
   `widget_prompt_deliverable` confirms, under the order, that no Clear
   happened since the retry was admitted and the record belongs to the
   current generation. A Clear waiting for its commit never delays another
-  session's widget writes.
+  session's widget writes. A Clear the store writer reports failed is not
+  taken as proof: PostgreSQL may have committed it and lost the reply. The
+  handler keeps the session fenced (pending, under its write order) and
+  reads the transcript generation under its row lock until the store
+  answers; a generation past the one read before the Clear means it
+  committed, and it is applied to the Hub.
 - **Rollback.** A predecessor Controller clears a transcript by tombstoning
   its widgets and leaves their version rows behind (and records
   interactions without a generation, which fall back to their widget's
@@ -1640,13 +1689,22 @@ Step 2 shipped as designed, with these decisions and deviations:
   predicate passed, so a refused widget writes no artifact; an install
   failure rolls the write back (`unavailable`, nothing written), and when
   the commit itself fails afterwards the installed objects are unreferenced
-  and the collector removes them after its grace period. The artifact
-  directory and each ancestor it creates are fsynced once when the store
-  opens; a new object's rename is still made durable before its row commits.
+  and the collector removes them after its grace period. A write's images
+  are installed as one batch under the artifact write lock, all or none: a
+  failed object withdraws the ones the batch created. Discovery follows only
+  the root and the rendered child edges the validator checks (never an
+  app's `props` or an unvalidated field), holds each distinct image once and
+  refuses beyond 32 MiB of prepared bytes. A pin of an existing artifact
+  waits for any installation in progress and makes its directory entry
+  durable first, so it never adopts an object a failing writer withdraws.
+  The artifact directory and each ancestor it creates are fsynced when the
+  store opens (a failed parent fsync removes what that init created, and
+  every open syncs the root's parent chain again); a new object's rename is
+  still made durable before its row commits.
 - **`widgets.read`.** Without `select` (or with `"document"`) the reply is
   unchanged. `select: "versions"` pages newest first with `before` and
   `limit` (default 20, at most 50) and reports `current`, `next` and
-  `pruned`. `select: "html"` windows a retained version's source (`version`
+  `pruned`, all read from one snapshot of the widget and its versions. `select: "html"` windows a retained version's source (`version`
   defaults to the current one) and verifies its digest; a missing version is
   `unknown_version`. Its window counts Unicode scalars (`chars` up to 4,000)
   and then shrinks to the largest prefix whose serialized reply fits the
@@ -1690,11 +1748,18 @@ Step 2 shipped as designed, with these decisions and deviations:
   rule as the Controller's `still_png` (`web/src/widgets/stillPng.ts`):
   signature, every chunk's CRC, a valid `IHDR`, no animation chunks, an
   `IEND`, and an `IDAT` stream that inflates to the image's scanlines with
-  known filter types; like the Controller's decoder it ignores the zlib
+  known filter types, every dynamic Huffman code complete (neither
+  oversubscribed nor incomplete, fdeflate's rule); like the Controller's decoder it ignores the zlib
   Adler-32 and anything after `IEND`. The shared vectors hold remote,
   unknown-kind, non-PNG and out-of-range posters and inline PNGs that are
-  still, truncated, animated, CRC-damaged or short, plus the two tolerated
-  cases, so the validators agree on each.
+  still, truncated, animated, CRC-damaged or short or whose deflate tree is
+  oversubscribed or incomplete, plus the two tolerated cases, so the
+  validators agree on each.
+- **Generic follow-ups.** Review findings that exist on `main` in the generic
+  widget, transcript and artifact machinery, independent of `html_app` (a
+  durable notice outbox and widget documents as collector roots; atomic
+  decision retirement), are recorded with their evidence, proposed fix and
+  test in [widget-infra-followups.md](widget-infra-followups.md).
 
 ### 12.3 Redesign after review
 
@@ -1721,6 +1786,17 @@ replaced them rather than patch them again (2026-11-30):
 - **Images are installed in the commit window** after every predicate
   passed, the artifact directory is made durable at store init, and the
   conformance `verify` recomputes verdicts from observations.
+
+The fourth review (18 findings) refined these mechanisms rather than
+replacing them: the root admission is persisted per session and workspace
+generation on both sides and made only by a preparation; the stored-bytes
+bounds are decided before a body is written; agent writes are fenced by a
+Clear epoch captured at the gateway and source bytes by the read scope they
+were read under; a Clear with a lost commit reply is settled from its
+generation; images install as one batch; and the conformance verdict derives
+readiness and request counts from raw observations. Two findings in the
+generic machinery are recorded in
+[widget-infra-followups.md](widget-infra-followups.md).
 
 ## 13. Owner decisions
 

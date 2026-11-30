@@ -1,0 +1,98 @@
+# Widget infrastructure follow-ups
+
+Findings of the fourth review of HTML widgets step 2 (docs/widget-html.md
+§12.2) that are not specific to `html_app`: they exist on `main`
+(b947550970) in the generic widget, transcript and artifact machinery,
+independent of the HTML redesign, and are left for their own change. Each
+entry gives the evidence on `main`, the impact, a proposed fix and a test.
+Line numbers are `main`'s.
+
+## 1. A committed widget can lose its transcript notice and its images
+
+**Finding (review M4).** A widget write commits its row, then pushes its
+transcript notice as a separate, best-effort event; the artifact collector
+roots only event payloads, so an image named only by a live widget can be
+collected.
+
+**Evidence on `main`.**
+
+- `components/server-agent-api/src/server/agent_api/widgets.rs:89-96`
+  (publish) and `:204-211` (update): `publish_session_widget` /
+  `update_session_widget` commit, then `push(...)` runs after the commit.
+- `components/server-runtime/src/server/agent_api_bridge.rs:60-89`:
+  `push_widget` builds the notice and calls `state.hub.push`, which queues an
+  `AppendEvent` on the store writer. A crash between the commit and that
+  write, or a refused enqueue (full persistence queue), loses the notice;
+  nothing replays it.
+- `components/store/src/store/session_lineage/pg.rs:800-833` and
+  `components/store/src/store/session_lineage/sqlite.rs:780-808`: the
+  collector's roots are `/api/artifacts/` strings in `events`,
+  `archived_lineage_events` and managed-call results. `session_widgets.document`
+  is not scanned, so an `image`/`gallery`/app image or a poster whose only
+  reference is the live widget document (its notice lost, or the event that
+  carried it pruned) is deleted after the 24-hour grace period.
+
+**Impact.** The operation's receipt says committed while the transcript
+never shows the widget (until the next write to it); the widget can render
+a broken image once the collector removes an artifact only it names. Not
+an isolation or durability-of-HTML issue: HTML sources are rows, not
+artifacts.
+
+**Proposed fix.** Persist a notice outbox row (session, widget, revision,
+transcript generation) in the widget write's transaction; a dispatcher
+pushes unpublished rows under the session's widget write order (skipping
+rows of an older generation) and deletes them once their `AppendEvent` is
+acknowledged; startup replays the outbox. Make `session_widgets.document`
+(live, not cleared) a collector root in both backends' reference scans.
+
+**Test idea.** Store contract on both backends: commit a widget whose image
+is referenced only by its document, run the collector with a zero grace
+period, assert the artifact survives. Server test: commit a write with the
+store writer's queue closed, restart the Hub over the same store, assert
+the notice is replayed exactly once and not into a transcript cleared since.
+
+## 2. Decision retirement after an update is not atomic with the update
+
+**Finding (review M9).** An update commits the new document before
+obsolete decisions are retired in a separate write.
+
+**Evidence on `main`.**
+
+- `components/server-agent-api/src/server/agent_api/widgets.rs:204-211`:
+  `update_session_widget` commits, then `widget_interactions::refresh` runs.
+- `components/server-agent-api/src/server/agent_api/widget_interactions.rs:95-119`:
+  `refresh` reads the active records, computes the obsolete ones and calls
+  `retire_widget_interactions` in its own transaction; an error is only
+  logged (`widget decisions not retired`).
+
+**Impact.** A crash or store error between the two leaves a decision
+active for an input the new revision removed. If a later revision restores
+that input, the stale decision settles it again and the person cannot make
+a fresh choice. No data loss or isolation impact.
+
+**Proposed fix.** Compute the retirement set from the document being
+written and retire it inside `update_session_widget`'s transaction (an
+extra in `WriteExtras`, like the HTML version), under the same generation
+check; `refresh` then only reports the decided state.
+
+**Test idea.** Store test: record a decision on input `a`, update to a
+document without `a` with the retirement in the same call while a trigger
+fails the retirement statement; assert the update is rolled back too. Then
+update successfully, restore `a`, and assert no decision settles it.
+
+## Pre-existing, fixed in this branch
+
+Two other findings also predate the redesign but were small and safe enough
+to fix here (docs/widget-html.md §12.2):
+
+- **Ambiguous Clear commit (review H4).** On `main`,
+  `components/server-runtime/src/server/client_commands.rs:486-503` treated a
+  Clear the store writer reported failed as not saved and resumed the old
+  transcript, although PostgreSQL may have committed it. The branch settles
+  the outcome from the transcript generation Clear advances
+  (`client_commands/clear.rs`).
+- **Image discovery beyond rendered edges (review M7, discovery part).** On
+  `main`, `components/server-runtime/src/widgets/images.rs:165-248` walked
+  every object field. Discovery now follows only the edges the validator
+  checks; the in-memory budget and deduplication are specific to the
+  branch's prepared images.
