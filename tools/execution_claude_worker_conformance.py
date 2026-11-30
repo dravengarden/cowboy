@@ -518,7 +518,7 @@ CONTEXT_FILES = {
     ".claude/rules/always.md": "TARGET_RULE_ALWAYS\n",
     ".claude/rules/scoped.md": "---\npaths:\n  - \"ctx-sub/**\"\n---\nTARGET_RULE_SCOPED\n",
     "ctx-sub/CLAUDE.md": "TARGET_NESTED_CLAUDE_MD\n",
-    "ctx-sub/AGENTS.md": "TARGET_NESTED_AGENTS_MUST_NOT_REACH_MODEL\n",
+    "ctx-sub/AGENTS.md": "TARGET_NESTED_AGENTS_MD\n",
     "ctx-sub/file.txt": "nested file\n",
 }
 
@@ -541,13 +541,14 @@ def context_phases(args, api, client, checks):
         f"Contents of {target}/CLAUDE.md (project instructions, checked into the codebase):\n\nTARGET_CLAUDE_GUIDANCE_MUST_REACH_MODEL",
         f"Contents of {target}/docs/imported.md (project instructions, checked into the codebase):\n\nTARGET_IMPORTED_BY_AT",
         f"Contents of {target}/.claude/CLAUDE.md (project instructions, checked into the codebase):\n\nTARGET_DOT_CLAUDE_MD",
+        f"Contents of {target}/AGENTS.md (project instructions, checked into the codebase):\n\nTARGET_GUIDANCE_MUST_REACH_MODEL",
         f"Contents of {target}/.claude/rules/always.md (project instructions, checked into the codebase):\n\nTARGET_RULE_ALWAYS",
         f"Contents of {target}/CLAUDE.local.md (user's private project instructions, not checked in):\n\nTARGET_CLAUDE_LOCAL_MD",
     ]
     positions = [text.find(item) for item in expected]
     require("Codebase and user instructions are shown below." in text and all(position >= 0 for position in positions)
             and positions == sorted(positions) and "TARGET_RULE_SCOPED" not in text and
-            "TARGET_GUIDANCE_MUST_REACH_MODEL" not in text and "TARGET_NESTED" not in text,
+            "TARGET_NESTED" not in text,
             "target instructions differ from native's: " + text[:4000])
     checks.append("target_instruction_files_render_as_native")
     require(f"# Environment\nYou have been invoked in the following environment: \n - Primary working directory: {target}\n"
@@ -590,8 +591,9 @@ def context_phases(args, api, client, checks):
                     messages[issued[block["tool_use_id"]]] = json.dumps(message, ensure_ascii=False)
     print("nested context diagnostic:", messages.get(0, "")[:1500])
     require(f"<system-reminder>\\nContents of {target}/ctx-sub/CLAUDE.md:\\n\\nTARGET_NESTED_CLAUDE_MD" in messages.get(0, "") and
+            f"Contents of {target}/ctx-sub/AGENTS.md:\\n\\nTARGET_NESTED_AGENTS_MD" in messages.get(0, "") and
             f"Contents of {target}/.claude/rules/scoped.md:\\n\\nTARGET_RULE_SCOPED" in messages.get(0, "") and
-            "TARGET_NESTED_AGENTS" not in messages.get(0, "") and "TARGET_NESTED_CLAUDE_MD" not in messages.get(1, ""),
+            "TARGET_NESTED_CLAUDE_MD" not in messages.get(1, "") and "TARGET_NESTED_AGENTS_MD" not in messages.get(1, ""),
             "nested instructions differ from native's: " + messages.get(0, "")[:2000])
     checks.append("read_attaches_nested_instructions_once_as_native")
 
@@ -1623,9 +1625,9 @@ def main():
                     "RUNTIME_GUIDANCE_MUST_NOT_REACH_MODEL" not in encoded, "runtime context reached model")
             if "TARGET_CLAUDE_GUIDANCE_MUST_REACH_MODEL" not in encoded:
                 print("target guidance diagnostic:", index, json.dumps({"system": request.get("system"), "tools": sorted(names), "messages": request.get("messages", [])[:1]})[:3500])
-            # Native Claude Code does not read AGENTS.md; CLAUDE.md is the guidance.
+            # Cowboy Claude Code loads both CLAUDE.md and AGENTS.md (Phase 2A, canonical-deduped).
             require(str(args.target) in encoded and "TARGET_CLAUDE_GUIDANCE_MUST_REACH_MODEL" in encoded and
-                    "TARGET_GUIDANCE_MUST_REACH_MODEL" not in encoded, "target guidance missing or AGENTS.md read")
+                    "TARGET_GUIDANCE_MUST_REACH_MODEL" in encoded, "target guidance (CLAUDE.md / AGENTS.md) missing")
         require(not fixture.calls, "test client unexpectedly supplied target tools")
         require(api.failure is None, api.failure or "scripted API failed")
     client = None
