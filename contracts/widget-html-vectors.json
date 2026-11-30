@@ -1,0 +1,451 @@
+{
+  "$comment": "html_app vectors (docs/widget-html.md \u00a79.1) shared by the Controller validator (components/server-runtime/src/widgets/html.rs) and the Web validator (web/src/widgets/widgetDocument.ts). `rust` is valid or the refused path; `web` is valid or invalid. `remote_refs` null means the source is refused.",
+  "documents": [
+    {
+      "name": "stored form",
+      "document": {
+        "schema": "cowboy.widget/1",
+        "title": "Prototype",
+        "root": {
+          "type": "html_app",
+          "id": "proto",
+          "title": "Checkout",
+          "fallback": "A checkout prototype; open it in Cowboy.",
+          "html": {
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "bytes": 1200,
+            "version": 3
+          },
+          "viewport": "phone",
+          "height": "md"
+        }
+      },
+      "rust": "valid",
+      "web": "valid"
+    },
+    {
+      "name": "stored form with warnings",
+      "document": {
+        "schema": "cowboy.widget/1",
+        "title": "Prototype",
+        "root": {
+          "type": "html_app",
+          "id": "proto",
+          "title": "Checkout",
+          "fallback": "A checkout prototype; open it in Cowboy.",
+          "html": {
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "bytes": 1,
+            "version": 1,
+            "warnings": {
+              "remote_refs": 2
+            }
+          }
+        }
+      },
+      "rust": "valid",
+      "web": "valid"
+    },
+    {
+      "name": "write form with a worktree path",
+      "document": {
+        "schema": "cowboy.widget/1",
+        "title": "Prototype",
+        "root": {
+          "type": "html_app",
+          "id": "proto",
+          "title": "Checkout",
+          "fallback": "A checkout prototype; open it in Cowboy.",
+          "source": {
+            "path": "prototypes/checkout.html"
+          }
+        }
+      },
+      "rust": "valid",
+      "web": "valid"
+    },
+    {
+      "name": "write form with inline html",
+      "document": {
+        "schema": "cowboy.widget/1",
+        "title": "Prototype",
+        "root": {
+          "type": "html_app",
+          "id": "proto",
+          "title": "Checkout",
+          "fallback": "A checkout prototype; open it in Cowboy.",
+          "source": {
+            "html": "<!doctype html><p>Hello</p>"
+          }
+        }
+      },
+      "rust": "valid",
+      "web": "valid"
+    },
+    {
+      "name": "a patched stored form carrying a new source",
+      "document": {
+        "schema": "cowboy.widget/1",
+        "title": "Prototype",
+        "root": {
+          "type": "html_app",
+          "id": "proto",
+          "title": "Checkout",
+          "fallback": "A checkout prototype; open it in Cowboy.",
+          "html": {
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "bytes": 1200,
+            "version": 3
+          },
+          "source": {
+            "path": "prototypes/checkout-v2.html"
+          }
+        }
+      },
+      "rust": "valid",
+      "web": "valid"
+    },
+    {
+      "name": "light and dark posters",
+      "document": {
+        "schema": "cowboy.widget/1",
+        "title": "Prototype",
+        "root": {
+          "type": "html_app",
+          "id": "proto",
+          "title": "Checkout",
+          "fallback": "A checkout prototype; open it in Cowboy.",
+          "html": {
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "bytes": 1200,
+            "version": 3
+          },
+          "poster": {
+            "light": {
+              "kind": "artifact",
+              "url": "/api/artifacts/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.png"
+            },
+            "dark": {
+              "kind": "artifact",
+              "url": "/api/artifacts/cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.png"
+            }
+          }
+        }
+      },
+      "rust": "valid",
+      "web": "valid"
+    },
+    {
+      "name": "a stamped design",
+      "document": {
+        "schema": "cowboy.widget/1",
+        "title": "Prototype",
+        "root": {
+          "type": "html_app",
+          "id": "proto",
+          "title": "Checkout",
+          "fallback": "A checkout prototype; open it in Cowboy.",
+          "html": {
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "bytes": 1200,
+            "version": 3
+          },
+          "design": {
+            "provider": "meta-ux-design@1.0.0",
+            "pack": "cowboy-app",
+            "version": "0.3.2",
+            "digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "frame_css": {
+              "sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+              "bytes": 4096
+            }
+          }
+        }
+      },
+      "rust": "valid",
+      "web": "valid"
+    },
+    {
+      "name": "an html_app below the root",
+      "document": {
+        "schema": "cowboy.widget/1",
+        "title": "Prototype",
+        "root": {
+          "type": "stack",
+          "children": [
+            {
+              "type": "html_app",
+              "id": "proto",
+              "title": "Checkout",
+              "fallback": "A checkout prototype; open it in Cowboy.",
+              "html": {
+                "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "bytes": 1200,
+                "version": 3
+              }
+            }
+          ]
+        }
+      },
+      "rust": "root.children[0]",
+      "web": "invalid"
+    },
+    {
+      "name": "no fallback",
+      "document": {
+        "schema": "cowboy.widget/1",
+        "title": "Prototype",
+        "root": {
+          "type": "html_app",
+          "id": "proto",
+          "title": "Checkout",
+          "html": {
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "bytes": 1200,
+            "version": 3
+          }
+        }
+      },
+      "rust": "root.fallback",
+      "web": "invalid"
+    },
+    {
+      "name": "neither source nor html",
+      "document": {
+        "schema": "cowboy.widget/1",
+        "title": "Prototype",
+        "root": {
+          "type": "html_app",
+          "id": "proto",
+          "title": "Checkout",
+          "fallback": "A checkout prototype; open it in Cowboy."
+        }
+      },
+      "rust": "root.source",
+      "web": "invalid"
+    },
+    {
+      "name": "a malformed digest",
+      "document": {
+        "schema": "cowboy.widget/1",
+        "title": "Prototype",
+        "root": {
+          "type": "html_app",
+          "id": "proto",
+          "title": "Checkout",
+          "fallback": "A checkout prototype; open it in Cowboy.",
+          "html": {
+            "sha256": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "bytes": 1,
+            "version": 1
+          }
+        }
+      },
+      "rust": "root.html.sha256",
+      "web": "invalid"
+    },
+    {
+      "name": "an unknown stored field",
+      "document": {
+        "schema": "cowboy.widget/1",
+        "title": "Prototype",
+        "root": {
+          "type": "html_app",
+          "id": "proto",
+          "title": "Checkout",
+          "fallback": "A checkout prototype; open it in Cowboy.",
+          "html": {
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "bytes": 1,
+            "version": 1,
+            "url": "/x"
+          }
+        }
+      },
+      "rust": "root.html.url",
+      "web": "invalid"
+    },
+    {
+      "name": "version zero",
+      "document": {
+        "schema": "cowboy.widget/1",
+        "title": "Prototype",
+        "root": {
+          "type": "html_app",
+          "id": "proto",
+          "title": "Checkout",
+          "fallback": "A checkout prototype; open it in Cowboy.",
+          "html": {
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "bytes": 1,
+            "version": 0
+          }
+        }
+      },
+      "rust": "root.html.version",
+      "web": "invalid"
+    },
+    {
+      "name": "more than 1 MiB",
+      "document": {
+        "schema": "cowboy.widget/1",
+        "title": "Prototype",
+        "root": {
+          "type": "html_app",
+          "id": "proto",
+          "title": "Checkout",
+          "fallback": "A checkout prototype; open it in Cowboy.",
+          "html": {
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "bytes": 1048577,
+            "version": 1
+          }
+        }
+      },
+      "rust": "root.html.bytes",
+      "web": "invalid"
+    },
+    {
+      "name": "a path leaving the worktree",
+      "document": {
+        "schema": "cowboy.widget/1",
+        "title": "Prototype",
+        "root": {
+          "type": "html_app",
+          "id": "proto",
+          "title": "Checkout",
+          "fallback": "A checkout prototype; open it in Cowboy.",
+          "source": {
+            "path": "../secrets.html"
+          }
+        }
+      },
+      "rust": "root.source.path",
+      "web": "invalid"
+    },
+    {
+      "name": "a path that is not .html",
+      "document": {
+        "schema": "cowboy.widget/1",
+        "title": "Prototype",
+        "root": {
+          "type": "html_app",
+          "id": "proto",
+          "title": "Checkout",
+          "fallback": "A checkout prototype; open it in Cowboy.",
+          "source": {
+            "path": "notes.md"
+          }
+        }
+      },
+      "rust": "root.source.path",
+      "web": "invalid"
+    },
+    {
+      "name": "both path and html",
+      "document": {
+        "schema": "cowboy.widget/1",
+        "title": "Prototype",
+        "root": {
+          "type": "html_app",
+          "id": "proto",
+          "title": "Checkout",
+          "fallback": "A checkout prototype; open it in Cowboy.",
+          "source": {
+            "path": "a.html",
+            "html": "<!doctype html>"
+          }
+        }
+      },
+      "rust": "root.source",
+      "web": "invalid"
+    },
+    {
+      "name": "a design with a remote field",
+      "document": {
+        "schema": "cowboy.widget/1",
+        "title": "Prototype",
+        "root": {
+          "type": "html_app",
+          "id": "proto",
+          "title": "Checkout",
+          "fallback": "A checkout prototype; open it in Cowboy.",
+          "html": {
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "bytes": 1200,
+            "version": 3
+          },
+          "design": {
+            "pack": "cowboy-app",
+            "url": "https://example.com/pack"
+          }
+        }
+      },
+      "rust": "root.design.url",
+      "web": "invalid"
+    },
+    {
+      "name": "a poster with one scheme",
+      "document": {
+        "schema": "cowboy.widget/1",
+        "title": "Prototype",
+        "root": {
+          "type": "html_app",
+          "id": "proto",
+          "title": "Checkout",
+          "fallback": "A checkout prototype; open it in Cowboy.",
+          "html": {
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "bytes": 1200,
+            "version": 3
+          },
+          "poster": {
+            "light": {
+              "kind": "event",
+              "seq": 3
+            }
+          }
+        }
+      },
+      "rust": "root.poster.dark",
+      "web": "invalid"
+    }
+  ],
+  "sources": [
+    {
+      "name": "a minimal document",
+      "html": "<!doctype html><title>x</title>",
+      "remote_refs": 0
+    },
+    {
+      "name": "a BOM, whitespace and comments before the doctype",
+      "html": "\ufeff \n<!-- generated by a tool -->\n<!DOCTYPE HTML >\n<p>x</p>",
+      "remote_refs": 0
+    },
+    {
+      "name": "remote references are counted",
+      "html": "<!doctype html><img src=\"https://example.com/a.png\"><link href='//cdn.example/x.css'><style>b{background:url(http://e/x)}</style><img src=\"data:image/png;base64,AA\"><a href=\"#top\">top</a>",
+      "remote_refs": 3
+    },
+    {
+      "name": "no doctype",
+      "html": "<html><body>x</body></html>",
+      "remote_refs": null
+    },
+    {
+      "name": "a doctype after content",
+      "html": "<p>x</p><!doctype html>",
+      "remote_refs": null
+    },
+    {
+      "name": "an unterminated leading comment",
+      "html": "<!-- <!doctype html>",
+      "remote_refs": null
+    },
+    {
+      "name": "a NUL character",
+      "html": "<!doctype html>\u0000",
+      "remote_refs": null
+    }
+  ]
+}

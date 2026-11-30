@@ -5,6 +5,7 @@
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
 
+pub mod html;
 mod images;
 pub mod interactions;
 use images::image_source;
@@ -37,7 +38,7 @@ const CARD_ACTIONS: usize = 6;
 const GALLERY: usize = 24;
 /// Images one app may draw, each a key of its node's `images`.
 const APP_IMAGES: usize = 8;
-const APP_CODE_BYTES: usize = 14 * 1024;
+pub const APP_CODE_BYTES: usize = 14 * 1024;
 const APP_PROPS_BYTES: usize = 6 * 1024;
 pub const PATCH_OPS: usize = 64;
 const DESCRIPTION_CHARS: usize = 2048;
@@ -504,6 +505,7 @@ fn leaf(node: &Map<String, Value>, kind: &str, path: &str, budget: &mut Budget) 
     match kind {
         "divider" => Ok(()),
         "app" | "dom_app" => app(node, path, budget),
+        "html_app" => html::html_app(node, path, budget),
         "mcp_app" if budget.cowboy => mcp_app(node, path, budget),
         "mcp_app" => Err(Invalid::at(path, "mcp_app rows are written only by Cowboy")),
         "text" => {
@@ -838,7 +840,15 @@ pub fn apply_patch(document: &Value, ops: &[Value]) -> Result<Value, Invalid> {
                     .get("value")
                     .cloned()
                     .ok_or_else(|| Invalid::at(&format!("{at}.value"), "required"))?;
-                *next.pointer_mut(&pointer).ok_or_else(missing)? = value;
+                if let Some(slot) = next.pointer_mut(&pointer) {
+                    *slot = value;
+                } else {
+                    // A stored `html_app` has no `source`; setting one is how
+                    // a patch publishes a new version (docs/widget-html.md §9.2).
+                    html::source_slot(&mut next, &pointer)
+                        .ok_or_else(missing)?
+                        .insert("source".to_owned(), value);
+                }
             }
             Some("append") => {
                 let value = map

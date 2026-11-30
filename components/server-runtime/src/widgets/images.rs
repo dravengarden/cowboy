@@ -194,6 +194,27 @@ fn walk(value: &Value, pointer: &str, path: &str, out: &mut Vec<SourceAt>) {
                         }
                     }
                 }
+                Some("html_app") => match map.get("poster") {
+                    Some(source) if source.get("kind").is_some() => out.push(SourceAt {
+                        pointer: format!("{pointer}/poster"),
+                        path: join(path, "poster"),
+                        source: source.clone(),
+                        app: false,
+                    }),
+                    Some(Value::Object(schemes)) => {
+                        for scheme in ["light", "dark"] {
+                            if let Some(source) = schemes.get(scheme) {
+                                out.push(SourceAt {
+                                    pointer: format!("{pointer}/poster/{scheme}"),
+                                    path: format!("{}.{scheme}", join(path, "poster")),
+                                    source: source.clone(),
+                                    app: false,
+                                });
+                            }
+                        }
+                    }
+                    _ => {}
+                },
                 Some("app" | "dom_app") => {
                     for (key, source) in map
                         .get("images")
@@ -220,6 +241,7 @@ fn walk(value: &Value, pointer: &str, path: &str, out: &mut Vec<SourceAt>) {
             for (key, child) in map {
                 if key != "src"
                     && key != "images"
+                    && key != "poster"
                     && !(app && key == "props")
                     && (child.is_object() || child.is_array())
                 {
