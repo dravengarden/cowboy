@@ -284,6 +284,11 @@ impl ArtifactStore {
     /// can adopt one meanwhile without making it durable first. The batch
     /// holds [`WRITE_LOCK`] throughout.
     pub fn put_pinned_batch(&self, batch: &[(Vec<u8>, String)]) -> Result<()> {
+        // A write without new images never takes the artifact locks or
+        // touches the file system.
+        if batch.is_empty() {
+            return Ok(());
+        }
         let _pin = pin_guard();
         let _write = write_guard();
         let mut staged: Vec<(PathBuf, PathBuf)> = Vec::new();
@@ -328,14 +333,24 @@ impl ArtifactStore {
         })();
         if let Err(error) = result {
             withdraw_staged(&staged);
-            let unlinked = published
+            // Every unlink is attempted, then the directory is synced
+            // whatever they did; what could not be confirmed is reported.
+            let lingering = published
                 .iter()
-                .all(|path| std::fs::remove_file(path).is_ok());
-            if !(unlinked && sync_directory(&self.root).is_ok()) {
+                .filter(|path| unlink_published(path).is_err())
+                .count();
+            let synced = sync_directory(&self.root).is_ok();
+            if lingering > 0 || !synced {
                 tracing::warn!(
                     objects = published.len(),
+                    lingering,
+                    synced,
                     "artifact batch rollback unconfirmed; the collector removes the unreferenced objects"
                 );
+                return Err(error.context(format!(
+                    "artifact batch rollback unconfirmed ({lingering} of {} objects not unlinked, directory synced: {synced})",
+                    published.len()
+                )));
             }
             return Err(error);
         }
@@ -474,6 +489,18 @@ thread_local! {
     /// Fail the fsync of this directory with this error kind.
     static FAIL_SYNC_OF: std::cell::RefCell<Option<(PathBuf, std::io::ErrorKind)>> =
         const { std::cell::RefCell::new(None) };
+    /// Fail a batch rollback's unlink of this object.
+    static FAIL_UNLINK_OF: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Unlink an object a failed batch published.
+fn unlink_published(path: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(test)]
+    if FAIL_UNLINK_OF.with(|fail| fail.borrow().as_deref() == Some(path)) {
+        return Err(std::io::Error::other("injected unlink failure"));
+    }
+    std::fs::remove_file(path)
 }
 
 /// Create `directory` and any missing ancestors, fsyncing each newly created
@@ -483,10 +510,11 @@ thread_local! {
 /// so a retry creates and syncs them instead of finding an entry that never
 /// became durable. An existing directory may still be one an earlier init
 /// created (at any height) whose process died before the fsync, so every
-/// open syncs the whole ancestor chain and requires each sync to succeed up
-/// to a known durable boundary: the file system root, or the first ancestor
-/// this process may not open or sync (permission denied, a read-only or
-/// sync-less file system), which no Cowboy init can have created unsynced.
+/// open syncs the whole ancestor chain through a verified durable boundary,
+/// the root of the directory's own file system (its mount point, whose
+/// entry lives on another file system and exists before any init), and
+/// requires every one of those syncs to succeed: an ancestor that cannot be
+/// opened or synced fails the init rather than being taken for a boundary.
 fn create_durable_dir(directory: &std::path::Path) -> Result<()> {
     let mut missing = Vec::new();
     let mut cursor = Some(directory);
@@ -526,31 +554,37 @@ fn create_durable_dir(directory: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
-/// Sync every ancestor of `directory` up to the durable boundary
-/// ([`create_durable_dir`]); any other failure is an error.
+/// Sync every ancestor of `directory` on its file system, through that
+/// file system's root ([`create_durable_dir`]); any failure is an error.
 fn sync_ancestors(directory: &std::path::Path) -> Result<()> {
-    for ancestor in std::iter::successors(nonempty_parent(directory), |path| nonempty_parent(path))
+    let directory = std::fs::canonicalize(directory)
+        .with_context(|| format!("resolving artifact directory {}", directory.display()))?;
+    let device = file_system_of(&directory)?;
+    for ancestor in std::iter::successors(nonempty_parent(&directory), |path| nonempty_parent(path))
     {
-        match sync_directory_io(ancestor) {
-            Ok(()) => {}
-            Err(error) if beyond_durable_boundary(&error) => break,
-            Err(error) => {
-                return Err(error)
-                    .with_context(|| format!("syncing artifact directory {}", ancestor.display()));
-            }
+        // Past the file system's root: its entry is not this file system's.
+        if file_system_of(ancestor)? != device {
+            break;
         }
+        sync_directory(ancestor)?;
     }
     Ok(())
 }
 
-/// A sync failure that marks a directory no Cowboy init created unsynced.
-fn beyond_durable_boundary(error: &std::io::Error) -> bool {
-    matches!(
-        error.kind(),
-        std::io::ErrorKind::PermissionDenied
-            | std::io::ErrorKind::ReadOnlyFilesystem
-            | std::io::ErrorKind::InvalidInput
-    )
+/// The file system `path` lives on.
+fn file_system_of(path: &std::path::Path) -> Result<u64> {
+    let metadata = std::fs::metadata(path)
+        .with_context(|| format!("reading artifact directory ancestor {}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        Ok(metadata.dev())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = metadata;
+        Ok(0)
+    }
 }
 
 fn nonempty_parent(path: &std::path::Path) -> Option<&std::path::Path> {
@@ -896,33 +930,96 @@ mod tests {
     }
 
     /// An ancestor an earlier init created and never synced (its process
-    /// died) is synced again at every open, up to the durable boundary: a
-    /// failed sync of it fails the init, while an ancestor this process may
-    /// not sync (permission denied) is the boundary.
+    /// died) is synced again at every open, through the root of its file
+    /// system: a failed sync of any of them fails the init, whatever the
+    /// error, permission denied included (an unreadable ancestor is no proof
+    /// of a durable entry).
     #[test]
-    fn init_requires_every_ancestor_sync_up_to_the_durable_boundary() {
+    fn init_requires_every_ancestor_sync_through_the_file_system_root() {
         let parent = tempfile::tempdir().unwrap();
         let higher = parent.path().join("a");
         std::fs::create_dir(&higher).unwrap();
         let root = higher.join("b").join("artifacts");
+        let canonical = std::fs::canonicalize(parent.path()).unwrap();
         let fail = |kind: Option<std::io::ErrorKind>| {
             FAIL_SYNC_OF.with(|fail| {
-                *fail.borrow_mut() = kind.map(|kind| (parent.path().to_owned(), kind));
+                *fail.borrow_mut() = kind.map(|kind| (canonical.clone(), kind));
             });
         };
-        fail(Some(std::io::ErrorKind::Other));
-        assert!(ArtifactStore::new(root.clone()).is_err());
-        assert!(
-            !higher.join("b").exists(),
-            "the failed init left its directories"
-        );
-        fail(Some(std::io::ErrorKind::PermissionDenied));
+        for kind in [
+            std::io::ErrorKind::Other,
+            std::io::ErrorKind::PermissionDenied,
+            std::io::ErrorKind::ReadOnlyFilesystem,
+        ] {
+            fail(Some(kind));
+            assert!(ArtifactStore::new(root.clone()).is_err(), "{kind:?}");
+            assert!(
+                !higher.join("b").exists(),
+                "the failed init left its directories"
+            );
+        }
+        fail(None);
         ArtifactStore::new(root.clone()).unwrap();
         // Reopening checks the chain again.
-        fail(Some(std::io::ErrorKind::Other));
+        fail(Some(std::io::ErrorKind::PermissionDenied));
         assert!(ArtifactStore::new(root.clone()).is_err());
         fail(None);
+        let syncs = DIRECTORY_SYNCS.load(Ordering::Relaxed);
         ArtifactStore::new(root).unwrap();
+        assert!(
+            DIRECTORY_SYNCS.load(Ordering::Relaxed) >= syncs + 3,
+            "every ancestor up to the file system root is synced"
+        );
+    }
+
+    /// A write without new images never takes the artifact locks or
+    /// touches the file system.
+    #[test]
+    fn an_empty_batch_touches_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let store = ArtifactStore::new(root.path().to_owned()).unwrap();
+        // Any file system access would fail: the directory is gone and every
+        // directory sync is refused.
+        std::fs::remove_dir_all(root.path()).unwrap();
+        FAIL_DIRECTORY_SYNC.with(|fail| fail.set(true));
+        let syncs = DIRECTORY_SYNCS.load(Ordering::Relaxed);
+        let result = store.put_pinned_batch(&[]);
+        FAIL_DIRECTORY_SYNC.with(|fail| fail.set(false));
+        result.unwrap();
+        assert_eq!(DIRECTORY_SYNCS.load(Ordering::Relaxed), syncs);
+    }
+
+    /// A rollback attempts every unlink and the directory sync even when an
+    /// unlink fails, and reports what it could not confirm.
+    #[test]
+    fn a_rollback_attempts_every_unlink_and_reports_what_lingers() {
+        let root = tempfile::tempdir().unwrap();
+        let store = ArtifactStore::new(root.path().to_owned()).unwrap();
+        let name = |bytes: &[u8]| format!("{:x}.png", Sha256::digest(bytes));
+        let (first, second) = (b"png-linger".to_vec(), b"png-gone".to_vec());
+        let batch = vec![
+            (first.clone(), "image/png".to_owned()),
+            (second.clone(), "image/png".to_owned()),
+        ];
+        FAIL_UNLINK_OF.with(|fail| *fail.borrow_mut() = Some(root.path().join(name(&first))));
+        FAIL_BATCH_PUBLISH.with(|fail| fail.set(true));
+        let syncs = DIRECTORY_SYNCS.load(Ordering::Relaxed);
+        let error = store.put_pinned_batch(&batch).unwrap_err();
+        FAIL_BATCH_PUBLISH.with(|fail| fail.set(false));
+        FAIL_UNLINK_OF.with(|fail| *fail.borrow_mut() = None);
+        assert!(
+            format!("{error:#}").contains("rollback unconfirmed (1 of 2 objects not unlinked"),
+            "{error:#}"
+        );
+        assert_eq!(
+            entries(root.path()),
+            vec![name(&first)],
+            "the unlink after the failed one still ran"
+        );
+        assert!(
+            DIRECTORY_SYNCS.load(Ordering::Relaxed) > syncs,
+            "the rollback synced the directory"
+        );
     }
 
     fn entries(root: &std::path::Path) -> Vec<String> {
