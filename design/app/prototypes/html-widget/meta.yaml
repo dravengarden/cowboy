@@ -1,6 +1,6 @@
 title: HTML widget - poster, Desktop stage, iOS native surface, Safari/PWA pushed page
 status: exploring
-pack: cowboy.app@0.2.0
+pack: cowboy.app@0.3.0
 uses:
   - desktop-workbench
   - mobile-agent-page

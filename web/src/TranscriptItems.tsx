@@ -621,6 +621,12 @@ export function OptimisticUserBubble({
   );
 }
 
+/**
+ * A user or assistant message in the transcript (chat card, Markdown body).
+ * @ux-role view
+ * @ux-usage Transcript turns; pass content chunks, never pre-rendered markup.
+ * @ux-status stable
+ */
 export function MessageBubble({
   role,
   chunks,
@@ -743,6 +749,11 @@ export const LIFECYCLE_ROW_SX = {
 // 1.5em equals the 1.5 line height, so the glyph spans the first line exactly.
 export const LIFECYCLE_ICON_SX = { fontSize: "1.5em", flexShrink: 0 } as const;
 
+/**
+ * A tool call row: icon, title or shell command, status and a detail toggle.
+ * @ux-role view
+ * @ux-usage Transcript tool calls; onOpen opens the tool details.
+ */
 export function ToolCard({
   item,
   desktop,

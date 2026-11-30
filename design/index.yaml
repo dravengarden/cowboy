@@ -1,5 +1,5 @@
-$schema: https://github.com/dravengarden/meta-ux-design/schemas/v0/index.schema.json
-specVersion: "0.2"
+$schema: https://github.com/dravengarden/ux-pack/schemas/v0/index.schema.json
+specVersion: "0.3"
 kind: index
 packs:
   - id: cowboy.foundation

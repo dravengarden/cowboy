@@ -1,0 +1,11 @@
+{
+  "components": {
+    "widget-card": {
+      "id": "widget-card",
+      "name": "WidgetCard",
+      "path": "src/widgets/WidgetView.tsx",
+      "import": "import { WidgetCard } from \"cowboy-web/components\";",
+      "stories": {}
+    }
+  }
+}

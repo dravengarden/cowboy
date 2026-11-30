@@ -1,0 +1,65 @@
+{
+  "components": {
+    "tool-card": {
+      "id": "tool-card",
+      "name": "ToolCard",
+      "path": "src/TranscriptItems.tsx",
+      "description": "A tool call row: icon, title or shell command, status and a detail toggle.",
+      "summary": null,
+      "jsDocTags": {
+        "ux-role": [
+          "view"
+        ],
+        "ux-usage": [
+          "Transcript tool calls; onOpen opens the tool details."
+        ]
+      },
+      "reactComponentMeta": {
+        "displayName": "ToolCard",
+        "props": {
+          "desktop": {
+            "name": "desktop",
+            "description": "",
+            "required": true,
+            "type": {
+              "name": "boolean"
+            }
+          },
+          "item": {
+            "name": "item",
+            "description": "",
+            "required": true,
+            "type": {
+              "name": "Extract<RenderItem, { kind: \"tool\" }>"
+            }
+          },
+          "onOpen": {
+            "name": "onOpen",
+            "description": "",
+            "required": true,
+            "type": {
+              "name": "(key: string) => void"
+            }
+          },
+          "selected": {
+            "name": "selected",
+            "description": "",
+            "required": true,
+            "type": {
+              "name": "boolean"
+            }
+          }
+        }
+      },
+      "x-ux": {
+        "role": "view",
+        "usage": "Transcript tool calls; onOpen opens the tool details.",
+        "status": null,
+        "import": "cowboy-web/components",
+        "entrypoint": "src/components/index.ts",
+        "inheritedFrom": [],
+        "scenes": []
+      }
+    }
+  }
+}

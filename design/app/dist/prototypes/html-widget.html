@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <script data-ux-review="client">
-/* ux-review client (protocol ux-review/1) from meta-ux-design. Inlined by
+/* ux-review client (protocol ux-review/1) from ux-pack. Inlined by
  * ux-pack into prototypes at preview and publish time; never copy it by hand.
  * See spec/review.md. */
 (function (cfg, initial) {
@@ -207,9 +207,72 @@
   }
   function scheduleCount() { if (!newTimer) newTimer = setTimeout(countNew, 200); }
 
+  /* Element picking for review annotations (ux-review/pick -> ux-review/picked). */
+  var picking = false, pickHover = null;
+  var PICK_CSS = "[data-ux-pick-hover]{outline:2px solid #ff9f0a !important;outline-offset:-2px !important;cursor:crosshair !important}";
+  function cssEscape(v) { return window.CSS && CSS.escape ? CSS.escape(v) : String(v).replace(/[^a-zA-Z0-9_-]/g, "\\$&"); }
+  function selectorOf(el) {
+    var parts = [];
+    for (var n = el; n && n.nodeType === 1 && n !== document.documentElement; n = n.parentElement) {
+      if (n.id) { parts.unshift("#" + cssEscape(n.id)); break; }
+      var attr = n.hasAttribute("data-ux-new") ? "data-ux-new" : n.hasAttribute("data-testid") ? "data-testid" : "";
+      if (attr && n.getAttribute(attr)) { parts.unshift("[" + attr + "=\"" + n.getAttribute(attr) + "\"]"); break; }
+      var tag = n.tagName.toLowerCase(), i = 1;
+      for (var s = n.previousElementSibling; s; s = s.previousElementSibling) if (s.tagName === n.tagName) i++;
+      parts.unshift(tag + ":nth-of-type(" + i + ")");
+      if (tag === "body") break;
+    }
+    return parts.join(" > ");
+  }
+  function setHover(el) {
+    if (pickHover) pickHover.removeAttribute("data-ux-pick-hover");
+    pickHover = el;
+    if (el) el.setAttribute("data-ux-pick-hover", "");
+  }
+  function setPicking(on) {
+    picking = !!on;
+    if (picking && !document.getElementById("ux-review-pick")) {
+      var st = document.createElement("style");
+      st.id = "ux-review-pick";
+      st.textContent = PICK_CSS;
+      (document.head || root).appendChild(st);
+    }
+    if (!picking) setHover(null);
+    setAttr("data-ux-picking", picking);
+  }
+  function pickTarget(e) {
+    var t = e.target;
+    return t && t.nodeType === 1 && t !== root && t !== document.body ? t : null;
+  }
+  document.addEventListener("mouseover", function (e) { if (picking) setHover(pickTarget(e)); }, true);
+  ["pointerdown", "mousedown", "mouseup", "touchstart"].forEach(function (type) {
+    document.addEventListener(type, function (e) { if (picking) { e.preventDefault(); e.stopPropagation(); } }, { capture: true, passive: false });
+  });
+  document.addEventListener("click", function (e) {
+    if (!picking) return;
+    e.preventDefault();
+    e.stopPropagation();
+    var el = pickTarget(e);
+    if (!el) return;
+    var r = el.getBoundingClientRect();
+    var newEl = el.closest ? el.closest("[data-ux-new]") : null;
+    var text = (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim().slice(0, 120);
+    setPicking(false);
+    post({ type: "ux-review/picked", selector: selectorOf(el), tag: el.tagName.toLowerCase(), text: text,
+      newName: newEl ? newEl.getAttribute("data-ux-new") || "" : "",
+      rect: { x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) } });
+  }, true);
+  window.addEventListener("keydown", function (e) {
+    if (picking && e.key === "Escape") { e.preventDefault(); setPicking(false); post({ type: "ux-review/picked", cancelled: true }); }
+  }, true);
+
   window.addEventListener("message", function (e) {
     var d = e.data;
     if (!parentWin || e.source !== parentWin || !d || d.protocol !== PROTOCOL) return;
+    if (d.type === "ux-review/pick") {
+      setPicking(d.on);
+      return;
+    }
     if (d.type === "ux-review/state") {
       framed = true;
       shortcuts = {};
@@ -289,13 +352,13 @@
   }
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start);
   else start();
-})({"protocol":"ux-review/1","pack":"cowboy.app@0.2.0","prototype":"html-widget","viewports":[{"id":"desktop","label":"Desktop","width":1440,"height":900,"frame":"desktop","safeArea":null,"modifiers":{}},{"id":"mobile","label":"iPhone 390","width":390,"height":844,"frame":"phone","safeArea":{"top":47,"bottom":34},"modifiers":{"density":"touch"}}],"themes":["light","dark"],"states":[{"id":"platform","label":"Platform","default":"chrome","options":[{"id":"chrome","label":"Chrome · scripted","viewports":["desktop"]},{"id":"ios","label":"iOS app · Lockdown","viewports":["mobile"]},{"id":"static","label":"Safari/PWA · static","viewports":[]}]}],"actions":[{"id":"background","label":"Background → return","when":{"platform":["ios"]}},{"id":"crash","label":"Crash WebContent","when":{"platform":["ios"]}}],"panels":[{"id":"protocol-log","label":"Protocol log","kind":"log"}],"modifiers":[{"name":"density","default":"desktop","attribute":"data-ux-density"}]}, /*ux-review:initial*/null);
+})({"protocol":"ux-review/1","pack":"cowboy.app@0.3.0","prototype":"html-widget","viewports":[{"id":"desktop","label":"Desktop","width":1440,"height":900,"frame":"desktop","safeArea":null,"modifiers":{}},{"id":"mobile","label":"iPhone 390","width":390,"height":844,"frame":"phone","safeArea":{"top":47,"bottom":34},"modifiers":{"density":"touch"}}],"themes":["light","dark"],"states":[{"id":"platform","label":"Platform","default":"chrome","options":[{"id":"chrome","label":"Chrome · scripted","viewports":["desktop"]},{"id":"ios","label":"iOS app · Lockdown","viewports":["mobile"]},{"id":"static","label":"Safari/PWA · static","viewports":[]}]}],"actions":[{"id":"background","label":"Background → return","when":{"platform":["ios"]}},{"id":"crash","label":"Crash WebContent","when":{"platform":["ios"]}}],"panels":[{"id":"protocol-log","label":"Protocol log","kind":"log"}],"modifiers":[{"name":"density","default":"desktop","attribute":"data-ux-density"}]}, /*ux-review:initial*/null);
 </script>
 
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>HTML widget: poster, stage, pushed page (prototype)</title>
 <style data-ux-inline="dist/tokens.css">
-/* Generated by ux-pack from cowboy.app@0.2.0. Do not edit; edit tokens/ and run `ux-pack build`. */
+/* Generated by ux-pack from cowboy.app@0.3.0. Do not edit; edit tokens/ and run `ux-pack build`. */
 :root {
   color-scheme: light;
   --cb-component-chrome-header-bg: #00000006;
@@ -580,7 +643,7 @@
 }
 </style>
 <style data-ux-inline="dist/kit.css">
-/* Generated by ux-pack from cowboy.app@0.2.0. Do not edit; edit kit/*.css and run `ux-pack build`. */
+/* Generated by ux-pack from cowboy.app@0.3.0. Do not edit; edit kit/*.css and run `ux-pack build`. */
 
 /* cowboy.foundation:kit/00-base.css */
 /* Root typography, platform density, focus and text helpers.

@@ -128,6 +128,14 @@ function DesktopTitledSheet({
 // the translucent surface is the house look). Drop-in for the shared BottomSheet.
 // Compact phone/tablet sheets (no `cover`) use a flush bottom-docked
 // action card instead of the tall DetentSheet + floating footer pad.
+/**
+ * Cowboy's sheet: a compact bottom card or cover sheet on touch surfaces and a
+ * centered dialog on Desktop.
+ * @ux-role view
+ * @ux-usage Pickers, menus and readers on phones; confirmations use
+ * ConfirmSheet, and a screen-filling task is a pushed page, not a cover sheet.
+ * @ux-status stable
+ */
 export function Sheet(
   props: Omit<BottomSheetProps, "frosted"> & {
     desktopMaxWidth?: number | undefined;
@@ -273,6 +281,13 @@ export interface ConfirmSheetAction {
   readonly confirmProps?: Record<`data-${string}`, string>;
 }
 
+/**
+ * A confirmation: the inset Obsidian-style card on touch, a centered dialog on
+ * Desktop, with Cancel (Esc) and a Mod+Enter primary action.
+ * @ux-role view
+ * @ux-usage Every confirm (send, discard, delete, stop); never a raw Dialog.
+ * @ux-status stable
+ */
 export function ConfirmSheet({
   open,
   onClose,

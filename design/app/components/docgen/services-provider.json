@@ -1,0 +1,52 @@
+{
+  "components": {
+    "services-provider": {
+      "id": "services-provider",
+      "name": "ServicesProvider",
+      "path": "src/services/context.tsx",
+      "description": "Injects the services containers read with `useServices()`.",
+      "summary": null,
+      "jsDocTags": {
+        "ux-role": [
+          "provider"
+        ],
+        "ux-usage": [
+          "Scenes and tests wrap containers in it with fakes from\nsrc/ux/mocks; production relies on the default services."
+        ],
+        "ux-status": [
+          "experimental"
+        ]
+      },
+      "reactComponentMeta": {
+        "displayName": "ServicesProvider",
+        "props": {
+          "children": {
+            "name": "children",
+            "description": "",
+            "required": true,
+            "type": {
+              "name": "ReactNode"
+            }
+          },
+          "services": {
+            "name": "services",
+            "description": "",
+            "required": true,
+            "type": {
+              "name": "Services"
+            }
+          }
+        }
+      },
+      "x-ux": {
+        "role": "provider",
+        "usage": "Scenes and tests wrap containers in it with fakes from\nsrc/ux/mocks; production relies on the default services.",
+        "status": "experimental",
+        "import": "cowboy-web/services",
+        "entrypoint": "src/services/index.ts",
+        "inheritedFrom": [],
+        "scenes": []
+      }
+    }
+  }
+}

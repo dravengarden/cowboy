@@ -1,0 +1,52 @@
+{
+  "components": {
+    "surface-scope": {
+      "id": "surface-scope",
+      "name": "SurfaceScope",
+      "path": "src/surface/SurfaceProfile.tsx",
+      "description": "Provides a fixed surface profile instead of measuring the device.",
+      "summary": null,
+      "jsDocTags": {
+        "ux-role": [
+          "provider"
+        ],
+        "ux-usage": [
+          "Scenes and tests pin Desktop or phone behaviour with it; the\nproduct root keeps SurfaceProvider."
+        ],
+        "ux-status": [
+          "stable"
+        ]
+      },
+      "reactComponentMeta": {
+        "displayName": "SurfaceScope",
+        "props": {
+          "children": {
+            "name": "children",
+            "description": "",
+            "required": true,
+            "type": {
+              "name": "React.ReactNode"
+            }
+          },
+          "profile": {
+            "name": "profile",
+            "description": "",
+            "required": true,
+            "type": {
+              "name": "SurfaceProfile"
+            }
+          }
+        }
+      },
+      "x-ux": {
+        "role": "provider",
+        "usage": "Scenes and tests pin Desktop or phone behaviour with it; the\nproduct root keeps SurfaceProvider.",
+        "status": "stable",
+        "import": "cowboy-web/services",
+        "entrypoint": "src/services/index.ts",
+        "inheritedFrom": [],
+        "scenes": []
+      }
+    }
+  }
+}

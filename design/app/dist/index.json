@@ -1,12 +1,12 @@
 {
-  "$schema": "https://github.com/dravengarden/meta-ux-design/schemas/v0/dist-index.schema.json",
-  "specVersion": "0.2",
-  "rulesVersion": "0.2.0",
+  "$schema": "https://github.com/dravengarden/ux-pack/schemas/v0/dist-index.schema.json",
+  "specVersion": "0.3",
+  "rulesVersion": "0.3.0",
   "generator": "ux-pack",
-  "digest": "sha256:cfd771ba0b63fa40d0fbcf2722016b4c6f77d4f1fb441aee4669f69c45a5356a",
+  "digest": "sha256:fa00091e69e93d87df792c6667925d6648a9e1ac002cbd33c9cd0308661846bb",
   "pack": {
     "id": "cowboy.app",
-    "version": "0.2.0",
+    "version": "0.3.0",
     "title": "Cowboy workbench",
     "description": "Cowboy's agent workbench patterns (transcript, composer, sessions, background tasks, Desktop panes, Mobile pages) built on cowboy.foundation.",
     "prefix": "cb",
@@ -50,7 +50,35 @@
           "density": "touch"
         }
       }
-    }
+    },
+    "components": {
+      "package": "../../web",
+      "tsconfig": "tsconfig.json",
+      "entrypoints": [
+        {
+          "import": "cowboy-web/components",
+          "path": "src/components/index.ts"
+        },
+        {
+          "import": "cowboy-web/services",
+          "path": "src/services/index.ts"
+        }
+      ],
+      "scenes": "src/ux/scenes",
+      "drafts": "src/ux/drafts",
+      "fixtures": "src/ux/fixtures",
+      "mocks": "src/ux/mocks",
+      "baselines": "src/ux/baselines",
+      "viewHooks": [
+        "useContext",
+        "useTheme",
+        "useMediaQuery",
+        "useReliableTouchTap",
+        "useConfirmSheetSurface",
+        "useConfirmEnter"
+      ]
+    },
+    "decisions": "decisions"
   },
   "modes": [
     "light",
@@ -71,11 +99,11 @@
     }
   ],
   "files": {
-    "DESIGN.stitch.md": "sha256:c52314599442a1073034db65a81fdf4a9e69906d06e8bbba69be3a560c14c75a",
-    "kit.css": "sha256:f2711353978375f672e9c7f636d1f9fb7a86b76ae3f1e79b28835ae296a80301",
-    "prototypes/html-widget.html": "sha256:d14db9e6181c5cc2323da50399608959dae2f4fde993cbdd73e3d79ca0a7cf4e",
-    "reference.html": "sha256:f45bce4fc4d4bad10d91e9c0f38b0be3f44a305856e57e774aeeb3bc0a4ef10e",
-    "tokens.css": "sha256:f344e9753573e5e996eaa256b4564100228d6d3828b180e5c04adad5958ba7e2"
+    "DESIGN.stitch.md": "sha256:b6d2bc4e0eea63fcee15901e1eef6bab0d495279ea2741533629c11c0a906ac8",
+    "kit.css": "sha256:5ef953eaf073a457b92d539197d975200ba65b2517a22c20a84ffd87321207e7",
+    "prototypes/html-widget.html": "sha256:425d0c55e4bdf0c631ccccd7fabcf9b5b373c62301382c8200728cb6d9571d47",
+    "reference.html": "sha256:df04e1e9d6d1c7ee274c90491b774561a5272d82ee88c54eb08f9dbc53561a2d",
+    "tokens.css": "sha256:58c85fa4255224c658b45f838939bf31087e9561b3f49f6200c8d38e995e7db6"
   },
   "tokens": [
     {
@@ -5254,7 +5282,7 @@
           "[data-ux-new=lockdown-chip] iOS app: 'Lockdown' badge in the controls sheet",
           "[data-ux-new=native-lifecycle] iOS app: no keep-alive (background snapshot, re-boot with 'state was reset'), crashed state with Reload"
         ],
-        "pack": "cowboy.app@0.2.0",
+        "pack": "cowboy.app@0.3.0",
         "panels": {
           "protocol-log": {
             "label": "Protocol log"
@@ -5330,6 +5358,91 @@
           "mobile"
         ]
       }
+    }
+  ],
+  "decisions": [
+    {
+      "id": "0001",
+      "title": "The iOS app shows HTML widgets on a native surface with a floating handle",
+      "status": "accepted",
+      "file": "decisions/0001-ios-native-html-surface.md",
+      "scope": [
+        "html_app",
+        "native-ios",
+        "NativeHtmlSurface",
+        "widgets-html-widget"
+      ]
+    },
+    {
+      "id": "0002",
+      "title": "Safari and the PWA open the static render on a pushed page",
+      "status": "accepted",
+      "file": "decisions/0002-pwa-static-pushed-page.md",
+      "scope": [
+        "html_app",
+        "mobile-web",
+        "MobileHtmlPage",
+        "widgets-html-widget"
+      ]
+    },
+    {
+      "id": "0003",
+      "title": "Hidden or backgrounded HTML documents are not kept alive",
+      "status": "accepted",
+      "file": "decisions/0003-no-keep-alive.md",
+      "scope": [
+        "html_app",
+        "NativeHtmlSurface",
+        "HtmlStage",
+        "widgets-html-widget"
+      ]
+    },
+    {
+      "id": "0004",
+      "title": "Cowboy implements its own floating handle and shares no code with Cardea",
+      "status": "accepted",
+      "file": "decisions/0004-cowboy-owned-handle.md",
+      "scope": [
+        "CowboyHtmlHandleView",
+        "NativeHtmlSurface",
+        "native-ios"
+      ]
+    },
+    {
+      "id": "0005",
+      "title": "The Desktop stage is a side panel with minimum widths and an immersive fallback",
+      "status": "accepted",
+      "file": "decisions/0005-desktop-side-panel.md",
+      "scope": [
+        "HtmlStage",
+        "StageSplit",
+        "DesktopModal",
+        "desktop-web",
+        "widgets-html-widget"
+      ]
+    },
+    {
+      "id": "0006",
+      "title": "Review chrome belongs to ux-pack review hosts, not to prototypes",
+      "status": "accepted",
+      "file": "decisions/0006-review-chrome-in-ux-pack.md",
+      "scope": [
+        "design/app/prototypes",
+        "src/ux/scenes",
+        "ux-review/1"
+      ]
+    },
+    {
+      "id": "0007",
+      "title": "Prototypes are scenes of the real web components",
+      "status": "accepted",
+      "file": "decisions/0007-prototypes-on-real-components.md",
+      "scope": [
+        "design/app/kit",
+        "design/foundation/kit",
+        "src/ux/scenes",
+        "src/ux/drafts"
+      ]
     }
   ]
 }

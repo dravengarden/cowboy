@@ -1,0 +1,110 @@
+{
+  "components": {
+    "sheet": {
+      "id": "sheet",
+      "name": "Sheet",
+      "path": "src/Sheet.tsx",
+      "description": "Cowboy's sheet: a compact bottom card or cover sheet on touch surfaces and a\ncentered dialog on Desktop.",
+      "summary": null,
+      "jsDocTags": {
+        "ux-role": [
+          "view"
+        ],
+        "ux-usage": [
+          "Pickers, menus and readers on phones; confirmations use\nConfirmSheet, and a screen-filling task is a pushed page, not a cover sheet."
+        ],
+        "ux-status": [
+          "stable"
+        ]
+      },
+      "reactComponentMeta": {
+        "displayName": "Sheet",
+        "props": {
+          "children": {
+            "name": "children",
+            "description": "Body content (scrolls when it overflows the sheet).",
+            "required": true,
+            "type": {
+              "name": "ReactNode"
+            }
+          },
+          "desktopDialogWidth": {
+            "name": "desktopDialogWidth",
+            "description": "Desktop: cap width for titled centered dialogs (default 444, wide 560/720).",
+            "required": false,
+            "type": {
+              "name": "number | undefined"
+            }
+          },
+          "desktopFill": {
+            "name": "desktopFill",
+            "description": "Desktop: claim the whole viewport less a 16px margin, the Tool\ninspector's geometry, instead of sizing to the content.",
+            "required": false,
+            "type": {
+              "name": "boolean"
+            }
+          },
+          "desktopFullScreen": {
+            "name": "desktopFullScreen",
+            "description": "Desktop: claim the entire viewport edge to edge (a workbench's own\nfull-screen mode).",
+            "required": false,
+            "type": {
+              "name": "boolean"
+            }
+          },
+          "desktopMaxWidth": {
+            "name": "desktopMaxWidth",
+            "description": "",
+            "required": false,
+            "type": {
+              "name": "number | undefined"
+            }
+          },
+          "desktopPaperRef": {
+            "name": "desktopPaperRef",
+            "description": "Optional ref to the Desktop Dialog paper (for topmost-modal guards).",
+            "required": false,
+            "type": {
+              "name": "Ref<HTMLDivElement> | undefined"
+            }
+          },
+          "detent": {
+            "name": "detent",
+            "description": "Keep DetentSheet mounted even while cover is false (peek <-> cover).",
+            "required": false,
+            "type": {
+              "name": "boolean"
+            }
+          },
+          "portal": {
+            "name": "portal",
+            "description": "",
+            "required": false,
+            "type": {
+              "name": "boolean"
+            }
+          },
+          "title": {
+            "name": "title",
+            "description": "Heading shown at the top of the sheet/dialog.",
+            "required": false,
+            "type": {
+              "name": "ReactNode"
+            }
+          }
+        }
+      },
+      "x-ux": {
+        "role": "view",
+        "usage": "Pickers, menus and readers on phones; confirmations use\nConfirmSheet, and a screen-filling task is a pushed page, not a cover sheet.",
+        "status": "stable",
+        "import": "cowboy-web/components",
+        "entrypoint": "src/components/index.ts",
+        "inheritedFrom": [
+          "BottomSheetProps"
+        ],
+        "scenes": []
+      }
+    }
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "components": {
+    "services-provider": {
+      "id": "services-provider",
+      "name": "ServicesProvider",
+      "path": "src/services/context.tsx",
+      "import": "import { ServicesProvider } from \"cowboy-web/services\";",
+      "stories": {}
+    }
+  }
+}

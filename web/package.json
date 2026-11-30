@@ -2,6 +2,10 @@
   "name": "cowboy-web",
   "private": true,
   "type": "module",
+  "exports": {
+    "./components": "./src/components/index.ts",
+    "./services": "./src/services/index.ts"
+  },
   "packageManager": "bun@1.4.3",
   "scripts": {
     "dev": "vite",

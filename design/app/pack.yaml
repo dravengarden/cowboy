@@ -1,8 +1,8 @@
-$schema: https://github.com/dravengarden/meta-ux-design/schemas/v0/pack.schema.json
-specVersion: "0.2"
+$schema: https://github.com/dravengarden/ux-pack/schemas/v0/pack.schema.json
+specVersion: "0.3"
 kind: pack
 id: cowboy.app
-version: 0.2.0
+version: 0.3.0
 title: Cowboy workbench
 description: Cowboy's agent workbench patterns (transcript, composer, sessions, background tasks, Desktop panes, Mobile pages) built on cowboy.foundation.
 prefix: cb
@@ -18,3 +18,19 @@ viewports:
   mobile: { width: 390, height: 844, label: iPhone 390, frame: phone, safeArea: { top: 47, bottom: 34 }, modifiers: { density: touch } }
 check:
   command: just design-check
+# Since 0.3 prototypes are scenes of the real web components (web/src/ux).
+# The CSS kit and the primitives' HTML snippets are deprecated: they remain
+# only for the html-widget HTML prototype until its scene is accepted.
+components:
+  package: ../../web
+  tsconfig: tsconfig.json
+  entrypoints:
+    - { import: "cowboy-web/components", path: src/components/index.ts }
+    - { import: "cowboy-web/services", path: src/services/index.ts }
+  scenes: src/ux/scenes
+  drafts: src/ux/drafts
+  fixtures: src/ux/fixtures
+  mocks: src/ux/mocks
+  baselines: src/ux/baselines
+  viewHooks: [useContext, useTheme, useMediaQuery, useReliableTouchTap, useConfirmSheetSurface, useConfirmEnter]
+decisions: decisions

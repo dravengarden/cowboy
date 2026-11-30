@@ -1,12 +1,12 @@
 {
-  "$schema": "https://github.com/dravengarden/meta-ux-design/schemas/v0/dist-index.schema.json",
-  "specVersion": "0.2",
-  "rulesVersion": "0.2.0",
+  "$schema": "https://github.com/dravengarden/ux-pack/schemas/v0/dist-index.schema.json",
+  "specVersion": "0.3",
+  "rulesVersion": "0.3.0",
   "generator": "ux-pack",
-  "digest": "sha256:b55f76a83f8a287d42f75d29db66547a95d800a5e61edd65421110069e04e994",
+  "digest": "sha256:8e8250866fb247a66a40a9d3d1761beed2e45a5bdd5a0eccc9b5d7dcbd6ffd3f",
   "pack": {
     "id": "cowboy.foundation",
-    "version": "0.2.0",
+    "version": "0.3.0",
     "title": "Cowboy foundation",
     "description": "Tokens and MUI-level primitives of the Cowboy web app (theme.ts, appearanceThemes.ts, components/app-shell), default appearance style.",
     "prefix": "cb",
@@ -66,10 +66,10 @@
     }
   ],
   "files": {
-    "DESIGN.stitch.md": "sha256:b597b6b6f9dfff748829e2ebf2c362bae09f87683c971e6d0cdb44818847422d",
-    "kit.css": "sha256:4ca6d42f64c2f9bbe9dd4f5ae3694e7ac82c73519098b504e1df55cbd98920ee",
-    "reference.html": "sha256:ffa1366e3178f03ef80ddd8c782c2165186db31546f2b87a81055e41e2ad5180",
-    "tokens.css": "sha256:6fee84af65e12546cb6cf64565b51bbfea0a9619576cdeb1fb1980a2a7ce191e"
+    "DESIGN.stitch.md": "sha256:eecac553244e526f3d4920f5310355a8ec7e627e3bc877c5b02aa7b8aa3fd90c",
+    "kit.css": "sha256:6a2a65ddaaa1d51c720358d1620d37d55b16502773846b059809543350b1ffe7",
+    "reference.html": "sha256:eaa97dfcab33d46ed6ce6d0149a1f54d5182dc02e1a673563d2233e2ff9ac008",
+    "tokens.css": "sha256:7218274e10bfdeec3dca267ba5b59d0a2e510ab7736b75f85a5d4303e1069ae8"
   },
   "tokens": [
     {

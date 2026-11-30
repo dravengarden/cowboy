@@ -1,0 +1,199 @@
+# Cowboy workbench components
+
+> Real React components of cowboy-web for prototyping with scenes (pack cowboy.app@0.3.0).
+> Import only from the entrypoints below, use only the props listed, and put new UI in drafts.
+
+## Entrypoints
+
+- `cowboy-web/components` (src/components/index.ts)
+- `cowboy-web/services` (src/services/index.ts)
+
+## Components
+
+### ConfirmSheet (view, stable)
+
+A confirmation: the inset Obsidian-style card on touch, a centered dialog on
+Desktop, with Cancel (Esc) and a Mod+Enter primary action.
+
+```ts
+import { ConfirmSheet } from "cowboy-web/components";
+```
+
+Usage: Every confirm (send, discard, delete, stop); never a raw Dialog.
+
+Props:
+- `actions?: ReactNode`
+- `children: ReactNode`
+- `confirm?: ConfirmSheetAction | undefined` — Explicit opt-in primary action (mutually exclusive with `actions`):
+renders Cancel (Esc) + Confirm (Mod+Enter) and binds stack-aware
+`useConfirmEnter` from one source of truth.
+- `onClose: () => void`
+- `open: boolean`
+- `portal?: boolean = true` — Folder sheets already live in the keyboard-resized App host.
+- `title?: ReactNode`
+- `wide?: boolean = false`
+
+### DesktopModal (view, stable)
+
+Cowboy's Desktop dialog: title row, close, body and the modal key grammar.
+`fill` makes it a workbench that takes the viewport less a margin.
+
+```ts
+import { DesktopModal } from "cowboy-web/components";
+```
+
+Usage: Desktop dialogs and immersive workbenches; phones use ConfirmSheet
+or a pushed page instead.
+
+Props:
+- `children: ReactNode`
+- `description?: string`
+- `fill?: boolean = false` — A workbench rather than a form: take the whole viewport less a margin
+and let the content lay out its own scrolling regions.
+- `footer?: ReactNode`
+- `icon?: ReactNode`
+- `onClose: () => void`
+- `onShortcutKeyDown?: KeyboardEventHandler<HTMLDivElement>`
+- `open: boolean`
+- `shortcutGroups?: readonly DesktopShortcutGroup[]`
+- `title: string`
+- `width?: number = 920`
+
+### MessageBubble (view, stable)
+
+A user or assistant message in the transcript (chat card, Markdown body).
+
+```ts
+import { MessageBubble } from "cowboy-web/components";
+```
+
+Usage: Transcript turns; pass content chunks, never pre-rendered markup.
+
+Props:
+- `chunks: ContentChunk[]`
+- `cmid?: string | undefined`
+- `desktop: boolean`
+- `origin?: PromptOrigin | undefined`
+- `provider: string`
+- `providerDigest?: string | undefined`
+- `providerVersion?: string | undefined`
+- `role: "assistant" | "user"`
+- `streaming?: boolean` — When true, append a blinking caret after the last text chunk to signal
+the model is still producing.
+
+### Sheet (view, stable)
+
+Cowboy's sheet: a compact bottom card or cover sheet on touch surfaces and a
+centered dialog on Desktop.
+
+```ts
+import { Sheet } from "cowboy-web/components";
+```
+
+Usage: Pickers, menus and readers on phones; confirmations use
+ConfirmSheet, and a screen-filling task is a pushed page, not a cover sheet.
+
+Props:
+- `children: ReactNode` — Body content (scrolls when it overflows the sheet).
+- `desktopDialogWidth?: number | undefined` — Desktop: cap width for titled centered dialogs (default 444, wide 560/720).
+- `desktopFill?: boolean` — Desktop: claim the whole viewport less a 16px margin, the Tool
+inspector's geometry, instead of sizing to the content.
+- `desktopFullScreen?: boolean` — Desktop: claim the entire viewport edge to edge (a workbench's own
+full-screen mode).
+- `desktopMaxWidth?: number | undefined`
+- `desktopPaperRef?: Ref<HTMLDivElement> | undefined` — Optional ref to the Desktop Dialog paper (for topmost-modal guards).
+- `detent?: boolean` — Keep DetentSheet mounted even while cover is false (peek <-> cover).
+- `portal?: boolean`
+- `title?: ReactNode` — Heading shown at the top of the sheet/dialog.
+
+Also accepts the attributes of BottomSheetProps (not listed).
+
+### ToolCard (view)
+
+A tool call row: icon, title or shell command, status and a detail toggle.
+
+```ts
+import { ToolCard } from "cowboy-web/components";
+```
+
+Usage: Transcript tool calls; onOpen opens the tool details.
+
+Props:
+- `desktop: boolean`
+- `item: Extract<RenderItem, { kind: "tool" }>`
+- `onOpen: (key: string) => void`
+- `selected: boolean`
+
+### WidgetCard (view, stable)
+
+One widget row's card: header (title, summary, handle, age, Open) and the
+body within its inline fold (docs/widgets.md §7.1).
+
+```ts
+import { WidgetCard } from "cowboy-web/components";
+```
+
+Usage: The chrome of every widget row in the transcript; give new widget
+bodies (for example an HTML poster) as children instead of a new card.
+
+Props:
+- `children: ReactNode` — The widget body.
+- `closed?: boolean | undefined`
+- `desktop: boolean` — Desktop surface: the title becomes the row's keyboard toggle.
+- `foldHeight: number | null` — Inline fold height in px; `null` shows the body unfolded.
+- `handle?: string | undefined` — Public handle of a published widget, shown as `#<handle>`.
+- `now: number` — The current time for the relative age (an injected clock).
+- `onOpen: () => void`
+- `open: boolean` — The inspector is open (the toggle's `aria-expanded`).
+- `overlay?: ReactNode` — Rendered after the body inside the card (the inspector).
+- `summary?: string | undefined`
+- `title: string` — The widget's title, the row's Desktop conversation toggle.
+- `updatedAtMs?: number | undefined` — When the published widget last changed.
+
+### CowboyThemeProvider (provider, stable)
+
+The real Cowboy MUI theme for one fixed appearance, with the product's
+`CssBaseline`.
+
+```ts
+import { CowboyThemeProvider } from "cowboy-web/components";
+```
+
+Usage: Wrap scenes and fixtures in it with the review theme; the product
+root keeps useThemeMode.
+
+Props:
+- `appearance?: string | undefined` — Appearance style (app icon id); defaults to the product default.
+- `baseFontSize?: number | undefined` — Root font size in px; defaults to the OS UI size the product uses.
+- `children: ReactNode`
+- `mode: "light" | "dark"` — The resolved appearance; no system follow and no persistence.
+
+### ServicesProvider (provider, experimental)
+
+Injects the services containers read with `useServices()`.
+
+```ts
+import { ServicesProvider } from "cowboy-web/services";
+```
+
+Usage: Scenes and tests wrap containers in it with fakes from
+src/ux/mocks; production relies on the default services.
+
+Props:
+- `children: ReactNode`
+- `services: Services`
+
+### SurfaceScope (provider, stable)
+
+Provides a fixed surface profile instead of measuring the device.
+
+```ts
+import { SurfaceScope } from "cowboy-web/services";
+```
+
+Usage: Scenes and tests pin Desktop or phone behaviour with it; the
+product root keeps SurfaceProvider.
+
+Props:
+- `children: React.ReactNode`
+- `profile: SurfaceProfile`

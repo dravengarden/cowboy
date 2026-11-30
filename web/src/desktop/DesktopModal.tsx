@@ -203,6 +203,14 @@ export const InstantModalTransition = forwardRef<
   });
 });
 
+/**
+ * Cowboy's Desktop dialog: title row, close, body and the modal key grammar.
+ * `fill` makes it a workbench that takes the viewport less a margin.
+ * @ux-role view
+ * @ux-usage Desktop dialogs and immersive workbenches; phones use ConfirmSheet
+ * or a pushed page instead.
+ * @ux-status stable
+ */
 export function DesktopModal({
   open,
   onClose,

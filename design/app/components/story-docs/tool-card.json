@@ -1,0 +1,11 @@
+{
+  "components": {
+    "tool-card": {
+      "id": "tool-card",
+      "name": "ToolCard",
+      "path": "src/TranscriptItems.tsx",
+      "import": "import { ToolCard } from \"cowboy-web/components\";",
+      "stories": {}
+    }
+  }
+}

@@ -1,0 +1,192 @@
+{
+  "v": 1,
+  "meta": {
+    "docgen": "react-component-meta",
+    "generator": "@ux-pack/scene-kit",
+    "pack": "cowboy.app@0.3.0"
+  },
+  "components": {
+    "confirm-sheet": {
+      "id": "confirm-sheet",
+      "name": "ConfirmSheet",
+      "description": "A confirmation: the inset Obsidian-style card on touch, a centered dialog on\nDesktop, with Cancel (Esc) and a Mod+Enter primary action.",
+      "docgen": {
+        "$ref": "docgen/confirm-sheet.json#/components/confirm-sheet"
+      },
+      "stories": {
+        "$ref": "story-docs/confirm-sheet.json#/components/confirm-sheet"
+      },
+      "x-ux": {
+        "role": "view",
+        "usage": "Every confirm (send, discard, delete, stop); never a raw Dialog.",
+        "status": "stable",
+        "import": "cowboy-web/components",
+        "entrypoint": "src/components/index.ts",
+        "inheritedFrom": [],
+        "scenes": []
+      }
+    },
+    "cowboy-theme-provider": {
+      "id": "cowboy-theme-provider",
+      "name": "CowboyThemeProvider",
+      "description": "The real Cowboy MUI theme for one fixed appearance, with the product's\n`CssBaseline`.",
+      "docgen": {
+        "$ref": "docgen/cowboy-theme-provider.json#/components/cowboy-theme-provider"
+      },
+      "stories": {
+        "$ref": "story-docs/cowboy-theme-provider.json#/components/cowboy-theme-provider"
+      },
+      "x-ux": {
+        "role": "provider",
+        "usage": "Wrap scenes and fixtures in it with the review theme; the product\nroot keeps useThemeMode.",
+        "status": "stable",
+        "import": "cowboy-web/components",
+        "entrypoint": "src/components/index.ts",
+        "inheritedFrom": [],
+        "scenes": []
+      }
+    },
+    "desktop-modal": {
+      "id": "desktop-modal",
+      "name": "DesktopModal",
+      "description": "Cowboy's Desktop dialog: title row, close, body and the modal key grammar.\n`fill` makes it a workbench that takes the viewport less a margin.",
+      "docgen": {
+        "$ref": "docgen/desktop-modal.json#/components/desktop-modal"
+      },
+      "stories": {
+        "$ref": "story-docs/desktop-modal.json#/components/desktop-modal"
+      },
+      "x-ux": {
+        "role": "view",
+        "usage": "Desktop dialogs and immersive workbenches; phones use ConfirmSheet\nor a pushed page instead.",
+        "status": "stable",
+        "import": "cowboy-web/components",
+        "entrypoint": "src/components/index.ts",
+        "inheritedFrom": [],
+        "scenes": []
+      }
+    },
+    "message-bubble": {
+      "id": "message-bubble",
+      "name": "MessageBubble",
+      "description": "A user or assistant message in the transcript (chat card, Markdown body).",
+      "docgen": {
+        "$ref": "docgen/message-bubble.json#/components/message-bubble"
+      },
+      "stories": {
+        "$ref": "story-docs/message-bubble.json#/components/message-bubble"
+      },
+      "x-ux": {
+        "role": "view",
+        "usage": "Transcript turns; pass content chunks, never pre-rendered markup.",
+        "status": "stable",
+        "import": "cowboy-web/components",
+        "entrypoint": "src/components/index.ts",
+        "inheritedFrom": [],
+        "scenes": []
+      }
+    },
+    "sheet": {
+      "id": "sheet",
+      "name": "Sheet",
+      "description": "Cowboy's sheet: a compact bottom card or cover sheet on touch surfaces and a\ncentered dialog on Desktop.",
+      "docgen": {
+        "$ref": "docgen/sheet.json#/components/sheet"
+      },
+      "stories": {
+        "$ref": "story-docs/sheet.json#/components/sheet"
+      },
+      "x-ux": {
+        "role": "view",
+        "usage": "Pickers, menus and readers on phones; confirmations use\nConfirmSheet, and a screen-filling task is a pushed page, not a cover sheet.",
+        "status": "stable",
+        "import": "cowboy-web/components",
+        "entrypoint": "src/components/index.ts",
+        "inheritedFrom": [
+          "BottomSheetProps"
+        ],
+        "scenes": []
+      }
+    },
+    "tool-card": {
+      "id": "tool-card",
+      "name": "ToolCard",
+      "description": "A tool call row: icon, title or shell command, status and a detail toggle.",
+      "docgen": {
+        "$ref": "docgen/tool-card.json#/components/tool-card"
+      },
+      "stories": {
+        "$ref": "story-docs/tool-card.json#/components/tool-card"
+      },
+      "x-ux": {
+        "role": "view",
+        "usage": "Transcript tool calls; onOpen opens the tool details.",
+        "status": null,
+        "import": "cowboy-web/components",
+        "entrypoint": "src/components/index.ts",
+        "inheritedFrom": [],
+        "scenes": []
+      }
+    },
+    "widget-card": {
+      "id": "widget-card",
+      "name": "WidgetCard",
+      "description": "One widget row's card: header (title, summary, handle, age, Open) and the\nbody within its inline fold (docs/widgets.md §7.1).",
+      "docgen": {
+        "$ref": "docgen/widget-card.json#/components/widget-card"
+      },
+      "stories": {
+        "$ref": "story-docs/widget-card.json#/components/widget-card"
+      },
+      "x-ux": {
+        "role": "view",
+        "usage": "The chrome of every widget row in the transcript; give new widget\nbodies (for example an HTML poster) as children instead of a new card.",
+        "status": "stable",
+        "import": "cowboy-web/components",
+        "entrypoint": "src/components/index.ts",
+        "inheritedFrom": [],
+        "scenes": []
+      }
+    },
+    "services-provider": {
+      "id": "services-provider",
+      "name": "ServicesProvider",
+      "description": "Injects the services containers read with `useServices()`.",
+      "docgen": {
+        "$ref": "docgen/services-provider.json#/components/services-provider"
+      },
+      "stories": {
+        "$ref": "story-docs/services-provider.json#/components/services-provider"
+      },
+      "x-ux": {
+        "role": "provider",
+        "usage": "Scenes and tests wrap containers in it with fakes from\nsrc/ux/mocks; production relies on the default services.",
+        "status": "experimental",
+        "import": "cowboy-web/services",
+        "entrypoint": "src/services/index.ts",
+        "inheritedFrom": [],
+        "scenes": []
+      }
+    },
+    "surface-scope": {
+      "id": "surface-scope",
+      "name": "SurfaceScope",
+      "description": "Provides a fixed surface profile instead of measuring the device.",
+      "docgen": {
+        "$ref": "docgen/surface-scope.json#/components/surface-scope"
+      },
+      "stories": {
+        "$ref": "story-docs/surface-scope.json#/components/surface-scope"
+      },
+      "x-ux": {
+        "role": "provider",
+        "usage": "Scenes and tests pin Desktop or phone behaviour with it; the\nproduct root keeps SurfaceProvider.",
+        "status": "stable",
+        "import": "cowboy-web/services",
+        "entrypoint": "src/services/index.ts",
+        "inheritedFrom": [],
+        "scenes": []
+      }
+    }
+  }
+}
