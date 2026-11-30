@@ -33,7 +33,7 @@ import { fakeServices } from "../../mocks/services";
  * The HTML widget (docs/widget-html.md §8) on real transcript rows: the
  * poster inside the real WidgetCard, the Desktop stage beside the transcript
  * or in the real DesktopModal, the Safari/PWA pushed page and the iOS native
- * surface. Ported from the HTML prototype design/app/prototypes/html-widget.
+ * surface.
  */
 const meta = {
   title: "Widgets/HTML widget",
@@ -61,7 +61,7 @@ const meta = {
       title: "HTML widget",
       intent:
         "Review agent-published HTML prototypes from the transcript: an inline poster, a keyboard-first Desktop stage, the iOS native surface and the static Safari/PWA page, with one live frame at a time.",
-      status: "exploring",
+      status: "accepted",
       plan: "docs/widget-html.md",
       pack: "cowboy.app@0.3.0",
       new: [
@@ -76,6 +76,16 @@ const meta = {
       // The transcript shows no math and no fenced code: drop the KaTeX and
       // Prism grammars (with KaTeX's fonts) from the build.
       stubModules: ["katex", "refractor"],
+      // Screenshots freeze Date and the scene clock at the fixtures' NOW.
+      clock: "2026-11-30T14:40:00Z",
+      // The running task's elapsed time ticks inside the scripted guest.
+      mask: ["iframe >>> [data-s=run] .meta"],
+      // Every poster row, the Desktop placements and both phone pages.
+      baselines: [
+        "view=row",
+        "viewport=desktop theme=light platform=chrome view=inline,open,immersive",
+        "viewport=mobile theme=light platform=ios,static view=open",
+      ],
       viewports: ["desktop", "mobile"],
       themes: ["light", "dark"],
       states: {

@@ -280,7 +280,7 @@ design-check:
     "$ux_scene" types --out src/ux --check
     "$ux_scene" manifest --check
     "$ux_scene" check
-    "$ux_scene" diff
+    "$ux_scene" diff --strict
 
 # Rebuild the project-owned browser bridge around mvdan/sh's core parser.
 shellfmt-wasm:

@@ -22,8 +22,12 @@ components from `cowboy-web/components` and services from
 `cowboy-web/services`, use the real theme (`CowboyThemeProvider`), and put
 new UI in `web/src/ux/drafts` marked `data-ux-new`. Components a scene needs
 are split into Views first (`design/app/audits/0001-html-widget.md`). The CSS
-kit and the primitives' HTML snippets are deprecated and kept only until the
-html-widget scene is accepted.
+kit and the primitives' HTML snippets are deprecated.
+
+2026-11-30: the owner accepted the html-widget scene (`widgets-html-widget`,
+revision 3) with committed visual baselines, and the HTML prototype
+`design/app/prototypes/html-widget` was removed. The kit now remains only for
+the primitives' and patterns' HTML snippets, until a later kit retirement.
 
 ## Rejected options
 

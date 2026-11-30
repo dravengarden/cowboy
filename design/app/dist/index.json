@@ -3,7 +3,7 @@
   "specVersion": "0.3",
   "rulesVersion": "0.3.2",
   "generator": "ux-pack",
-  "digest": "sha256:89e12cb784d019d35aaca927e6a9136b861fec44420d6e704c568a2d6ea753bb",
+  "digest": "sha256:df7a4704ebb5831e49463ae206ec59775f0c58206a73c4a256c2a75a761d4a6b",
   "pack": {
     "id": "cowboy.app",
     "version": "0.3.0",
@@ -87,11 +87,12 @@
       },
       "stubModules": [
         "mermaid"
-      ]
+      ],
+      "requireBaselines": true
     },
     "kit": {
       "deprecated": true,
-      "reason": "Scenes of the real web components (web/src/ux) replace the kit; it remains only for the html-widget HTML prototype until that scene is accepted."
+      "reason": "Scenes of the real web components (web/src/ux) replace the kit; only the primitives' and patterns' HTML snippets still use it, until the kit is retired."
     },
     "decisions": "decisions"
   },
@@ -116,7 +117,6 @@
   "files": {
     "DESIGN.stitch.md": "sha256:b6d2bc4e0eea63fcee15901e1eef6bab0d495279ea2741533629c11c0a906ac8",
     "kit.css": "sha256:5ef953eaf073a457b92d539197d975200ba65b2517a22c20a84ffd87321207e7",
-    "prototypes/html-widget.html": "sha256:f7ca4f7c3236fc5e889aa4212f95ba91bbdbe281441c4f7b00d1398726206aaa",
     "reference.html": "sha256:df04e1e9d6d1c7ee274c90491b774561a5272d82ee88c54eb08f9dbc53561a2d",
     "tokens.css": "sha256:58c85fa4255224c658b45f838939bf31087e9561b3f49f6200c8d38e995e7db6"
   },
@@ -5238,143 +5238,7 @@
       "snippet": "<div class=\"cb-root cb-transcript\" style=\"max-width: 700px\">\n  <div class=\"cb-transcript__item\"><div class=\"cb-message cb-message--user\">Next: step 1, keep the diff small.</div></div>\n  <div class=\"cb-transcript__item\"><div class=\"cb-thought\"><span class=\"cb-icon cb-icon--lightbulb\" aria-hidden=\"true\"></span><span class=\"cb-thought__text\">Reading the theme and app-shell components first.</span></div></div>\n  <div class=\"cb-transcript__item\"><div class=\"cb-tool\"><button type=\"button\" class=\"cb-tool__header\" aria-label=\"rg -n createTheme web/src · Completed\"><span class=\"cb-icon cb-tool__icon cb-icon--terminal\" aria-hidden=\"true\"></span><span class=\"cb-tool__title\"><span class=\"cb-tool__bin\">rg</span> -n createTheme web/src</span><span class=\"cb-icon cb-tool__status cb-icon--check-circle\" aria-hidden=\"true\"></span><span class=\"cb-icon cb-tool__chevron cb-icon--chevron-right\" aria-hidden=\"true\"></span></button></div></div>\n  <div class=\"cb-transcript__item\"><div class=\"cb-tool\"><button type=\"button\" class=\"cb-tool__header\" aria-label=\"Editing files · Completed\"><span class=\"cb-icon cb-tool__icon cb-icon--code\" aria-hidden=\"true\"></span><span class=\"cb-tool__title\">Editing files</span><span class=\"cb-icon cb-tool__status cb-icon--check-circle\" aria-hidden=\"true\"></span><span class=\"cb-icon cb-tool__chevron cb-icon--chevron-right\" aria-hidden=\"true\"></span></button></div></div>\n  <div class=\"cb-transcript__item\"><div class=\"cb-message cb-message--assistant\"><h2>Result 1</h2><p>The pack now mirrors <strong>theme.ts</strong>. Run <code class=\"cb-code\">just design-check</code> before committing.</p><ul><li>tokens follow the default style</li><li>kit classes cite their sources</li></ul></div></div>\n  <div class=\"cb-transcript__item\"><div class=\"cb-status-line\" role=\"status\"><span class=\"cb-icon cb-icon--info\" aria-hidden=\"true\"></span><span><span class=\"cb-status-line__title\">Context compacted</span> · 62k tokens summarized</span></div></div>\n</div>\n"
     }
   ],
-  "prototypes": [
-    {
-      "slug": "html-widget",
-      "file": "prototypes/html-widget/index.html",
-      "dist": "dist/prototypes/html-widget.html",
-      "meta": {
-        "actions": {
-          "background": {
-            "label": "Background → return",
-            "when": {
-              "platform": [
-                "ios"
-              ]
-            }
-          },
-          "crash": {
-            "label": "Crash WebContent",
-            "when": {
-              "platform": [
-                "ios"
-              ]
-            }
-          }
-        },
-        "created": "2026-11-30",
-        "new": [
-          "[data-ux-new=html-poster-row] html_app widget row: 16:10 agent poster beside title, v<n>, pack badge, size and version facts, Run / Fullscreen / Immersive",
-          "[data-ux-new=inline-frame] live inline frame in the row: clamped height (160-420px), no inner scroll, fade plus Expand when clamped, Stop",
-          "[data-ux-new=row-stage-state] row status while the single live frame is elsewhere: Showing in panel / full screen, Show, Close",
-          "[data-ux-new=row-static-info] static clients: Open plus 'Interactive version runs in the Cowboy app or in Chrome on a Mac' with Copy link / Open on Desktop",
-          "[data-ux-new=row-platform-note] iOS app row: no inline Run, Fullscreen opens the native Lockdown view (the poster stays inline)",
-          "[data-ux-new=html-stage] Desktop stage region (side panel inside the Conversation pane, Prompt column keeps its width) owning its keys",
-          "[data-ux-new=stage-splitter] transcript | stage splitter (drag, arrow keys; min 320 / 360px; under 680px of pane Fullscreen opens immersive)",
-          "[data-ux-new=version-switcher] v<n> menu with time and age per version and Compare v(n-1) -> v<n>",
-          "[data-ux-new=viewport-presets] Phone 390 / Tablet 820 / Desktop 1440 / Fit segmented presets with scale percentage",
-          "[data-ux-new=frame-theme] frame-only light/dark toggle that re-sends host context",
-          "[data-ux-new=stage-reload] Reload (restarts the document)",
-          "[data-ux-new=source-view] in-stage source view and line compare, Copy (y) and Download .html",
-          "[data-ux-new=stage-more-menu] overflow: copy source, download, copy link, annotate, keyboard shortcuts",
-          "[data-ux-new=immersive-modal] immersive placement in the fill modal (f toggles, Esc returns)",
-          "[data-ux-new=stage-keys] stage key hints in the status line and the keys legend dialog",
-          "[data-ux-new=static-notice] info alert for the no-script static render with removed-script counts and Open on Desktop",
-          "[data-ux-new=discard-notice] 'The app's state was discarded' notice after a restarting move",
-          "[data-ux-new=send-confirm] confirmation of a guest cowboy.send() or annotation batch, guest-supplied text highlighted; on iOS a native inset sheet 'Written by the app', rate-limited (one pending, 3 per 30 s)",
-          "[data-ux-new=annotate] phase 2: pick an element in the frame, write a note, batch, send with confirmation (Desktop card, Mobile sheet)",
-          "[data-ux-new=mobile-html-page] Safari/PWA pushed page for the static render (slide-in, history entry; back button and browser back close it)",
-          "[data-ux-new=page-bar] Safari/PWA pushed-page top bar: back chevron, title, v<n>, pack badge, overflow",
-          "[data-ux-new=page-overflow-sheet] Safari/PWA overflow sheet: versions, frame theme, reload, source, copy, Open on Desktop",
-          "[data-ux-new=followup-bar] Safari/PWA collapsible follow-up bar (pill / single-line composer); its height counts into safeAreaInsets.bottom",
-          "[data-ux-new=mobile-source-page] pushed source page with Copy / Download island (also above the native surface)",
-          "[data-ux-new=native-surface] iOS app: full-bleed native surface, no top bar, status bar visible, zoom from the poster",
-          "[data-ux-new=native-handle] iOS app: floating handle (pass-through, drag with velocity-projected edge docking, 1.8 s idle shrink)",
-          "[data-ux-new=native-controls-sheet] iOS app: tap → native sheet with grabber (medium/large): title, v<n>, pack and Lockdown badges, versions, theme, reload, source, copy, Open on Desktop, follow-up input, Close",
-          "[data-ux-new=native-menu] iOS app: long-press → compact menu (Close, Reload, Theme)",
-          "[data-ux-new=native-edge-close] iOS app: left-edge pan closes the surface (no pull-down dismiss)",
-          "[data-ux-new=native-followup] iOS app: follow-up field inside the controls sheet (the person's own prompt)",
-          "[data-ux-new=lockdown-chip] iOS app: 'Lockdown' badge in the controls sheet",
-          "[data-ux-new=native-lifecycle] iOS app: no keep-alive (background snapshot, re-boot with 'state was reset'), crashed state with Reload"
-        ],
-        "pack": "cowboy.app@0.3.0",
-        "panels": {
-          "protocol-log": {
-            "label": "Protocol log"
-          }
-        },
-        "plan": "Problem: agents can publish interactive HTML prototypes (docs/widget-html.md)\nbut Cowboy has no surface to review them. The owner needs a poster in the\ntranscript, a keyboard-first Desktop stage and a touch-first Mobile page with\nidentical capabilities, honest per-platform behavior (scripted Chrome, iOS\nLockdown view, static Safari/PWA) and the single-live-frame rule (I6).\n\nExists today: widget notice rows (NoticeRow, WidgetView), the dom_app frame\nhost (sandbox=\"allow-scripts\", MessagePort handshake, claimFullApp), the\nwidget inspector (Desktop panel, Mobile cover sheet), DesktopModal fill,\npane splitters, the Review page's 52px top bar, the tasks reader history.\nPartial: widget-row html poster form (pack only, experimental); inspector\nmounts its own frame instead of moving one; Mobile uses a full-height sheet\n(banned by P-MOBILE-003). Missing: html_app node, /html-shell.html entry by\ndocument.open(), host-context theming, HtmlStage with slots, viewport\npresets and scaling, versions/compare/source, static sanitized render,\nMobilePushedPage with top bar and follow-up bar, iOS native surface,\nannotations (phase 2).\n\nBuilt from: desktop-workbench and mobile-agent-page frames, transcript rows\n(message, thought-row, tool-row, widget-row), composer, segmented-tabs,\nmenu, dialog, sheet, alert, list-row, floating-island, keycap/status-bar.\nNew pack elements added for this prototype: html-stage, page-bar and\nfollowup-bar primitives (cowboy.app), menu primitive and dialog--fill\n(cowboy.foundation), 16 MUI glyphs, safe-area hooks, widget-row html\nlayout, and the html-surface primitive (native surface, floating handle,\nnative sheet, compact menu) for the iOS app.\n\nRevision 2 (owner decisions 2026-11-30, docs/widget-html.md section 13.2):\nthe iOS app state is the native surface (no top bar, floating handle,\nnative controls sheet, long-press menu, left-edge close, native send\nconfirmation, no keep-alive); Safari/PWA stays a simple pushed page with\na top bar and the static render; Desktop applies default (a). The guest document runs in a real sandbox=\"allow-scripts\" srcdoc\nframe that receives boot and host-context over a MessagePort, as specified.\n",
-        "states": {
-          "platform": {
-            "default": "chrome",
-            "label": "Platform",
-            "options": [
-              {
-                "id": "chrome",
-                "label": "Chrome · scripted",
-                "viewports": [
-                  "desktop"
-                ]
-              },
-              {
-                "id": "ios",
-                "label": "iOS app · Lockdown",
-                "viewports": [
-                  "mobile"
-                ]
-              },
-              {
-                "id": "static",
-                "label": "Safari/PWA · static"
-              }
-            ]
-          }
-        },
-        "status": "exploring",
-        "title": "HTML widget - poster, Desktop stage, iOS native surface, Safari/PWA pushed page",
-        "uses": [
-          "desktop-workbench",
-          "mobile-agent-page",
-          "mobile-page",
-          "transcript",
-          "message",
-          "thought-row",
-          "tool-row",
-          "widget-row",
-          "html-stage",
-          "html-surface",
-          "page-bar",
-          "followup-bar",
-          "composer",
-          "session-row",
-          "tab-strip",
-          "status-bar",
-          "mobile-navbar",
-          "top-bar",
-          "segmented-tabs",
-          "button",
-          "icon-button",
-          "icon",
-          "chip",
-          "keycap",
-          "status-dot",
-          "text-field",
-          "card",
-          "list-row",
-          "floating-island",
-          "dialog",
-          "menu",
-          "sheet",
-          "alert",
-          "progress"
-        ],
-        "viewports": [
-          "desktop",
-          "mobile"
-        ]
-      }
-    }
-  ],
+  "prototypes": [],
   "decisions": [
     {
       "id": "0001",

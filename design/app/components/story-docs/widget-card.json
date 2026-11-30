@@ -13,7 +13,7 @@
           "x-ux": {
             "file": "src/ux/scenes/html-widget/html-widget.scene.tsx",
             "export": "Default",
-            "status": "exploring"
+            "status": "accepted"
           }
         }
       }

@@ -1,5 +1,5 @@
 // The agent's published HTML prototype (three versions) from the original
-// html-widget HTML prototype (design/app/prototypes/html-widget). Guest
+// html-widget HTML prototype (removed once this scene was accepted). Guest
 // documents are untrusted agent data: their colors are data, not Cowboy styling.
 import type { HtmlApp, HtmlAppVersion } from "../drafts/htmlWidgetModel";
 

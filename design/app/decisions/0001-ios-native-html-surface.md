@@ -14,7 +14,8 @@ Agents publish interactive HTML prototypes (`html_app`,
 `docs/widget-html.md`). On iOS the main Web view cannot run an untrusted
 document with scripts safely, and a screen-filling Web sheet is banned on
 Mobile (P-MOBILE-003). The owner reviewed the html-widget prototype
-(`design/app/prototypes/html-widget`, revision 2) and decided the second
+(the former `design/app/prototypes/html-widget`, revision 2, since
+replaced by scene `widgets-html-widget`) and decided the second
 round of `docs/widget-html.md` §13.2 item 1.
 
 ## Decision

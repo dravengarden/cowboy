@@ -37,7 +37,8 @@ components:
     "virtual:cowboy-dom-runtime": src/ux/mocks/viteVirtual.ts
     "@jitl/quickjs-wasmfile-release-sync/wasm?url": src/ux/mocks/viteVirtual.ts
   stubModules: [mermaid]
+  requireBaselines: true
 decisions: decisions
 kit:
   deprecated: true
-  reason: Scenes of the real web components (web/src/ux) replace the kit; it remains only for the html-widget HTML prototype until that scene is accepted.
+  reason: Scenes of the real web components (web/src/ux) replace the kit; only the primitives' and patterns' HTML snippets still use it, until the kit is retired.
