@@ -190,7 +190,7 @@ ignored: it admits nothing. Remove it and list the admitted accounts instead.
 | Service | `notifications.delivery` | `true` | live |
 | Service | `sessions.reclaim_on_capacity` | `false` | live |
 | Service | `sessions.reclaim_min_idle` | `"1h"` | live |
-| Service | `widgets.html_free_space_floor` | `"1GiB"` | live |
+| Service | `widgets.html_bytes_total` | `"4GiB"` | live |
 | Service | `widgets.html_bytes_per_hour` | `"64MiB"` | live |
 | Service | `widgets.html_bytes_burst` | `"64MiB"` | live |
 | Device | `capacity.max_sessions` | `8` | restart |
@@ -456,10 +456,14 @@ Agent-written `html_app` sources are stored by the Controller
 ([`widget-html.md`](widget-html.md)), so their limits are Service settings,
 read at every write:
 
-- `widgets.html_free_space_floor` (64MiB to 1TiB): free space the
-  Controller's artifact disk must keep after an install, counting installs in
-  flight. A write that would cross it is refused as `storage_low` and writes
-  nothing.
+- `widgets.html_bytes_total` (64MiB to 1TiB, default 4GiB): HTML and frame
+  CSS the Controller stores in its database across every session. The write's
+  own transaction sums every stored version after inserting its row (on
+  PostgreSQL under a transaction-scoped advisory lock, so two writers never
+  pass on the same headroom); a write that would exceed it is refused as
+  `html_limit` and writes nothing. Lowering it refuses new versions until
+  Clear or the 50-version retention frees enough; nothing already stored is
+  deleted.
 - `widgets.html_bytes_per_hour` and `widgets.html_bytes_burst` (1MiB to
   64GiB each): each session's byte bucket for new HTML versions. A write that
   may carry a source is admitted only while a whole source's worth (1MiB)

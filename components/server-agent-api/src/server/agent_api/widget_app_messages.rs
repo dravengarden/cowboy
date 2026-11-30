@@ -8,6 +8,7 @@
 use super::widget_interactions::{admissible, digest, refusal, require_person_caller, unavailable};
 use super::*;
 use crate::store::session_widgets::interactions::StoredInteraction;
+use crate::store::session_widgets::order::OrderedWidgetWrite;
 use crate::widgets::interactions;
 use axum::Json;
 use axum::extract::{Extension, Path, State};
@@ -37,18 +38,20 @@ fn valid_occurrence(occurrence: &str) -> bool {
 }
 
 /// Queue a recorded message again only while no stored echo proves its
-/// delivery and its record is still deliverable. Runs under the widget write
-/// order, which Clear also holds from its durable commit to the Hub reset: a
-/// message whose widget a Clear tombstoned keeps its receipt and is never
-/// queued again, into the new transcript, once the Hub has forgotten its id.
+/// delivery and the store confirms, against the generation this retry was
+/// admitted under, that the record belongs to the current transcript. Runs
+/// under the widget write order, which Clear also holds from its durable
+/// commit to the Hub reset: a message recorded before a Clear keeps its
+/// receipt and is never queued again into the new transcript.
 async fn requeue_recorded(
     state: &AppState,
     store: &crate::store::Store,
-    session_id: &str,
+    write: &OrderedWidgetWrite,
     cmid: &str,
     queue: impl FnOnce(),
 ) -> Option<Response> {
-    let Ok(deliverable) = store.widget_interaction_deliverable(session_id, cmid).await else {
+    let session_id = write.session_id();
+    let Ok(deliverable) = store.widget_prompt_deliverable(write, cmid).await else {
         return Some(unavailable());
     };
     let Ok(echoed) = store.prompt_echoed(session_id, cmid).await else {
@@ -85,7 +88,12 @@ pub(in crate::server) async fn api_widget_app_message(
     if confirmed != digest(&request.text) {
         return refusal(StatusCode::CONFLICT, "changed", json!({}));
     }
-    let _order = super::widgets::WIDGET_WRITES.lock(&session_id).await;
+    // Admitted now: a Clear after this point refuses the record and every
+    // queueing of it.
+    let Ok(admission) = store.admit_widget_write(&session_id).await else {
+        return unavailable();
+    };
+    let write = store.order_widget_write(&admission).await;
     let cmid = interactions::app_message_cmid(
         &session_id,
         &widget_id,
@@ -120,8 +128,7 @@ pub(in crate::server) async fn api_widget_app_message(
             return refusal(StatusCode::CONFLICT, "occurrence_reused", json!({}));
         }
         Ok(Some(_)) => {
-            if let Some(response) = requeue_recorded(&state, store, &session_id, &cmid, queue).await
-            {
+            if let Some(response) = requeue_recorded(&state, store, &write, &cmid, queue).await {
                 return response;
             }
             return sent();
@@ -187,7 +194,7 @@ pub(in crate::server) async fn api_widget_app_message(
         created_at_ms: chrono::Utc::now().timestamp_millis(),
     };
     let updated = match store
-        .record_widget_interaction(&session_id, &widget_id, &record)
+        .record_widget_interaction(&write, &widget_id, &record)
         .await
     {
         Ok(Some(updated)) => updated,
@@ -199,6 +206,6 @@ pub(in crate::server) async fn api_widget_app_message(
     };
     queue();
     let decided = super::widget_interactions::decided(store, &session_id, &updated).await;
-    super::widgets::push(&state, &session_id, &updated, "app_message", decided);
+    super::widgets::push(&state, &write, &updated, "app_message", decided);
     sent()
 }

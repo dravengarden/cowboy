@@ -829,23 +829,11 @@ async fn prune_pg_artifacts(storage: &PostgresStorage) -> Result<()> {
         );
     }
     drop(rows);
-    // Versions of cleared widgets (a predecessor's Clear leaves them) root
-    // nothing: delete them first. HTML widget versions root their private
-    // source and frame CSS objects.
+    // Versions of cleared widgets (a predecessor's Clear leaves them) are
+    // deleted with their bytes; HTML versions hold no artifacts.
     crate::store::session_widgets::clears::delete_cleared_versions_pg(&storage.pool)
         .await
         .context("drop HTML versions of cleared widgets")?;
-    let mut versions = sqlx::query_as::<_, (String, Option<String>)>(
-        "SELECT html_sha256, design_json FROM session_widget_html_versions",
-    )
-    .fetch(&storage.pool);
-    while let Some((sha256, design)) = versions
-        .try_next()
-        .await
-        .context("scan retained PostgreSQL widget HTML versions")?
-    {
-        crate::artifacts::html_version_references(&sha256, design.as_deref(), &mut referenced);
-    }
     let artifacts_removed = storage
         .artifacts
         .prune_unreferenced(&referenced, Duration::from_hours(24))

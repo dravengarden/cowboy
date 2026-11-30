@@ -4,7 +4,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
 
@@ -14,6 +14,7 @@ use crate::machine_control::ConnectionToken;
 use crate::managed_calls::protocol::Grant;
 use crate::managed_calls::service::Ledger;
 use crate::store::session_widgets::StoredWidget;
+use crate::store::session_widgets::order::OrderedWidgetWrite;
 use crate::widgets;
 
 pub struct AgentApiProgram {
@@ -52,92 +53,16 @@ pub trait AgentApiBridge: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
 }
 
-/// Orders each widget's store write before its transcript push, so a later
-/// snapshot can never be fanned out before an earlier one, and orders a
-/// session's Clear with its widget writes (docs/widget-html.md §12.2). The
-/// order is per session: a Clear awaiting its durable commit holds only its
-/// own session's writers. Writers of different sessions share no transcript;
-/// the content-addressed HTML objects they may share are ordered by the
-/// store's HTML object fence instead.
-pub static WIDGET_WRITES: LazyLock<WidgetWriteOrder> = LazyLock::new(WidgetWriteOrder::default);
-
-type OrderLocks = std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>;
-
-/// One FIFO lock per session, created on first use and removed once no task
-/// holds or awaits it, so the map stays as small as the sessions writing now.
-#[derive(Default)]
-pub struct WidgetWriteOrder {
-    locks: Arc<parking_lot::Mutex<OrderLocks>>,
-}
-
-/// A session's widget write order, held until dropped.
-pub struct WidgetWriteGuard {
-    // Declared first: the lock is released before the claim is dropped.
-    _guard: tokio::sync::OwnedMutexGuard<()>,
-    _claim: Claim,
-}
-
-/// A task's interest in a session's lock, from before it waits until after
-/// it released it, also when the wait is cancelled. The last claim removes
-/// the entry.
-struct Claim {
-    locks: Arc<parking_lot::Mutex<OrderLocks>>,
-    session_id: String,
-    lock: Option<Arc<tokio::sync::Mutex<()>>>,
-}
-
-impl Drop for Claim {
-    fn drop(&mut self) {
-        let mut locks = self.locks.lock();
-        drop(self.lock.take());
-        // Claims are only made and dropped under the map lock, and a claim
-        // releases its guard before it is dropped: only the map's own
-        // reference left means nobody holds or awaits this lock.
-        if locks
-            .get(&self.session_id)
-            .is_some_and(|lock| Arc::strong_count(lock) == 1)
-        {
-            locks.remove(&self.session_id);
-        }
-    }
-}
-
-impl WidgetWriteOrder {
-    /// Wait for `session_id`'s widget write order, behind every earlier
-    /// waiter of that session only.
-    pub async fn lock(&self, session_id: &str) -> WidgetWriteGuard {
-        let claim = {
-            let mut locks = self.locks.lock();
-            if !locks.contains_key(session_id) {
-                // Every holder and waiter keeps a reference, so an entry the
-                // map alone references is free; a cancelled wait can leave
-                // one behind its claim.
-                locks.retain(|_, lock| Arc::strong_count(lock) > 1);
-            }
-            let lock = Arc::clone(locks.entry(session_id.to_owned()).or_default());
-            Claim {
-                locks: Arc::clone(&self.locks),
-                session_id: session_id.to_owned(),
-                lock: Some(lock),
-            }
-        };
-        let lock = Arc::clone(claim.lock.as_ref().expect("a live claim holds its lock"));
-        WidgetWriteGuard {
-            _guard: lock.lock_owned().await,
-            _claim: claim,
-        }
-    }
-
-    /// Sessions whose order is held or awaited now.
-    #[must_use]
-    pub fn active_sessions(&self) -> usize {
-        self.locks.lock().len()
-    }
-}
-
+/// Push a committed widget's transcript notice. Only a write that holds its
+/// session's widget write order and committed under its admitted transcript
+/// generation can call this (`OrderedWidgetWrite` is the only way to write a
+/// widget, and Clear holds the same order from its commit until the Hub has
+/// reset), so a notice is never pushed into a transcript cleared after the
+/// write was admitted, and a later snapshot is never fanned out before an
+/// earlier one.
 pub fn push_widget(
     state: &AppState,
-    session_id: &str,
+    write: &OrderedWidgetWrite,
     widget: &StoredWidget,
     operation: &str,
     decided: Map<String, Value>,
@@ -164,7 +89,7 @@ pub fn push_widget(
             "document": widget.document,
         }},
     });
-    state.hub.push(session_id, Event::Update { update });
+    state.hub.push(write.session_id(), Event::Update { update });
 }
 
 pub async fn active_preference_owner(

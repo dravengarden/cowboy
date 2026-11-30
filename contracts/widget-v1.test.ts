@@ -812,13 +812,23 @@ test("html_app read replies match the Controller's fixture and types", () => {
   const typed: [HtmlVersionsReadResult, HtmlSourceReadResult] = [versions, source];
   assertEquals(typed.length, 2);
   // Refusals are call errors, not replies.
-  const errorCodes: HtmlReadError["code"][] = ["unknown_version", "not_html"];
+  const errorCodes: HtmlReadError["code"][] = [
+    "unknown_version",
+    "not_html",
+    "text_window_required",
+  ];
+  assertEquals(keys(htmlReadFixture.errors), [...errorCodes].sort());
   for (const code of errorCodes) {
     const error = (htmlReadFixture.errors as Record<string, HtmlReadError>)[code];
     if (!error) throw new Error(`fixture lacks the ${code} error`);
     assertEquals(keys(error), ["code", "message"]);
     assertEquals(error.code, code);
-    assertEquals(error.message, `widgets.read: ${code}`);
+    // The window refusal also tells the agent how to ask for a window.
+    if (code === "text_window_required") {
+      assertEquals(error.message.startsWith(`widgets.read: ${code}; pass {chars:`), true);
+    } else {
+      assertEquals(error.message, `widgets.read: ${code}`);
+    }
   }
   assertEquals(keys(versions), [
     "current",

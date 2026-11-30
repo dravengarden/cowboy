@@ -61,7 +61,7 @@ fn every_typed_key_matches_a_declared_field_of_its_kind() {
     assert_key(&schema::SESSIONS_RECLAIM_ON_CAPACITY);
     assert_key(&schema::SESSIONS_RECLAIM_MIN_IDLE);
     assert_key(&schema::ACCOUNT_MACHINE_BROWSER);
-    assert_key(&schema::WIDGETS_HTML_FREE_SPACE_FLOOR);
+    assert_key(&schema::WIDGETS_HTML_BYTES_TOTAL);
     assert_key(&schema::WIDGETS_HTML_BYTES_PER_HOUR);
     assert_key(&schema::WIDGETS_HTML_BYTES_BURST);
     assert_key(&schema::DEVICE_MAX_SESSIONS);

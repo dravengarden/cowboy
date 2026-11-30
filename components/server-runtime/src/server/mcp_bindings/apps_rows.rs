@@ -10,15 +10,20 @@ use sha2::{Digest as _, Sha256};
 
 use super::super::AppState;
 use super::apps::current_grant;
-use crate::store::session_widgets::PublishOutcome;
+use crate::store::session_widgets::order::WidgetAdmission;
+use crate::store::session_widgets::{PublishOutcome, WriteExtras};
 use crate::widgets::{self, MCP_APP_INPUT_BYTES, MCP_APP_RESULT_BYTES};
 
 const FALLBACK_CHARS: usize = 2000;
 
 /// Called after the relay delivered `response` to the agent; publishing is
-/// detached so it never delays the agent's call.
+/// detached so it never delays the agent's call. `admission` is the
+/// transcript generation captured before the call ran: a Clear that commits
+/// meanwhile refuses the row instead of publishing a pre-Clear result into
+/// the new transcript.
 pub fn after_agent_call(
     state: &Arc<AppState>,
+    admission: WidgetAdmission,
     session: &str,
     binding: &str,
     message: &Value,
@@ -49,7 +54,7 @@ pub fn after_agent_call(
     };
     let state = Arc::clone(state);
     let session = session.to_owned();
-    tokio::spawn(async move { publish(&state, &session, row).await });
+    tokio::spawn(async move { publish(&state, &admission, &session, row).await });
 }
 
 /// The row's document, if `tool` has a signed view this session grants.
@@ -158,7 +163,12 @@ fn document(
     unreachable!()
 }
 
-async fn publish(state: &Arc<AppState>, session: &str, document: Value) {
+async fn publish(
+    state: &Arc<AppState>,
+    admission: &WidgetAdmission,
+    session: &str,
+    document: Value,
+) {
     if let Err(error) = widgets::validate_cowboy(&document) {
         tracing::warn!(%session, path = %error.path, message = %error.message, "mcp_app row refused");
         return;
@@ -168,28 +178,31 @@ async fn publish(state: &Arc<AppState>, session: &str, document: Value) {
     };
     let widget_id = format!("mcp-{:016x}", rand::random::<u64>());
     let now = chrono::Utc::now().timestamp_millis();
-    let _order = super::super::agent_api_bridge::WIDGET_WRITES
-        .lock(session)
-        .await;
+    if admission.session_id() != session {
+        return;
+    }
+    let write = store.order_widget_write(admission).await;
     match store
-        .publish_session_widget(session, &widget_id, &document, now)
+        .publish_session_widget(&write, &widget_id, &document, now, WriteExtras::default())
         .await
     {
         Ok(PublishOutcome::Committed(widget)) => {
             super::super::agent_api_bridge::push_widget(
                 state,
-                session,
+                &write,
                 &widget,
                 "mcp_app",
                 Map::new(),
             );
         }
+        Ok(PublishOutcome::Cleared) => {
+            tracing::info!(%session, "mcp_app row dropped: the transcript was cleared during the call");
+        }
         Ok(
             PublishOutcome::Exists(_)
             | PublishOutcome::Limit
-            | PublishOutcome::HtmlLimit
-            | PublishOutcome::Cleared
-            | PublishOutcome::Unstored(_),
+            | PublishOutcome::HtmlLimit(_)
+            | PublishOutcome::Unstored,
         ) => {}
         Err(error) => tracing::warn!(%session, %error, "mcp_app row not published"),
     }

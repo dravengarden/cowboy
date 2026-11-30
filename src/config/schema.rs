@@ -63,8 +63,7 @@ pub const SESSIONS_MEMORY_RECLAIM_MIN_IDLE: Key<Duration> =
 
 pub const MEMORY_HOME_MACHINES: Key<Vec<String>> = Key::new(Scope::Service, "memory.home_machines");
 
-pub const WIDGETS_HTML_FREE_SPACE_FLOOR: Key<u64> =
-    Key::new(Scope::Service, "widgets.html_free_space_floor");
+pub const WIDGETS_HTML_BYTES_TOTAL: Key<u64> = Key::new(Scope::Service, "widgets.html_bytes_total");
 pub const WIDGETS_HTML_BYTES_PER_HOUR: Key<u64> =
     Key::new(Scope::Service, "widgets.html_bytes_per_hour");
 pub const WIDGETS_HTML_BYTES_BURST: Key<u64> = Key::new(Scope::Service, "widgets.html_bytes_burst");
@@ -306,14 +305,14 @@ pub static SERVICE_FIELDS: &[Field] = &[
         doc: "Allow best-effort wrap-up steering hints for verified Antigravity sessions.\nDisabling stops new wrap-up hints live while preserving front-of-queue\nOwner delivery.",
     },
     Field {
-        key: "widgets.html_free_space_floor",
+        key: "widgets.html_bytes_total",
         kind: Kind::Bytes {
             min: 64 << 20,
             max: 1 << 40,
         },
-        default: Value::Bytes(1 << 30),
+        default: Value::Bytes(4 << 30),
         reload: Reload::Live,
-        doc: "Free space the Controller's artifact disk keeps after storing agent-written\nwidget HTML. A write whose source would cross it is refused as `storage_low`\nand writes nothing; the database and transcripts share that disk.",
+        doc: "Agent-written widget HTML (and frame CSS) the Controller stores in its\ndatabase across every session. A write that would exceed it is refused as\n`html_limit` and writes nothing; Clear and the 50-version retention free it.",
     },
     Field {
         key: "widgets.html_bytes_per_hour",

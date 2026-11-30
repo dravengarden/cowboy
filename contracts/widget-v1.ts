@@ -838,12 +838,15 @@ export type ReadReply<S extends ReadSelection> = ReadResultBySelection[S];
  *  but the call error the gateway raises (`cowboy_read` throws it with
  *  `.code`): `unknown_widget`, `unknown_version` (a version that was never
  *  published or was pruned), `not_html` (no current `html_app` version),
- *  `invalid_argument` or `unavailable`. Fixture:
+ *  `text_window_required` (`select: "html"` without `offset` or `chars` on
+ *  a source longer than the default 1,000-scalar window; its message names
+ *  the window arguments), `invalid_argument` or `unavailable`. Fixture:
  *  `contracts/widget-html-read.fixture.json` (`errors`). */
 export type HtmlReadErrorCode =
   | "unknown_widget"
   | "unknown_version"
   | "not_html"
+  | "text_window_required"
   | "invalid_argument"
   | "unavailable";
 export type HtmlReadError = { code: HtmlReadErrorCode; message: string };

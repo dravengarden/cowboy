@@ -98,24 +98,31 @@ impl Store {
         row.map(interaction).transpose()
     }
 
-    /// Whether the person's prompt recorded under `cmid` may still be
-    /// queued: its record is not retired and its widget is not cleared. The
-    /// same predicate startup recovery applies; a retried send of a message
-    /// whose transcript was cleared answers from its record and queues
-    /// nothing.
-    pub async fn widget_interaction_deliverable(
+    /// Whether the person's prompt recorded under `cmid` may be queued now,
+    /// by a write ordered under `write`: no Clear committed since `write`
+    /// was admitted, the record was made in the current transcript
+    /// generation (a record from before this column existed, or written by
+    /// a predecessor, falls back to its widget's tombstone), it is not
+    /// retired and its widget is not cleared. Startup recovery and every
+    /// retried send ask this, under the session's widget write order, right
+    /// before they queue; Clear holds that order from its commit until the
+    /// Hub has reset, so a cleared prompt is never queued again.
+    pub async fn widget_prompt_deliverable(
         &self,
-        session_id: &str,
+        write: &super::order::OrderedWidgetWrite,
         cmid: &str,
     ) -> Result<bool> {
         let sql = "SELECT COUNT(*) FROM session_widget_interactions i \
              JOIN session_widgets w ON w.session_id = i.session_id AND w.widget_id = i.widget_id \
-             WHERE i.session_id = $1 AND i.cmid = $2 AND i.retired = FALSE AND w.cleared = FALSE";
+             WHERE i.session_id = $1 AND i.cmid = $2 AND i.retired = FALSE AND w.cleared = FALSE \
+             AND COALESCE((SELECT c.generation FROM session_widget_clears c WHERE c.session_id = $1), 0) = $3 \
+             AND (i.generation IS NULL OR i.generation = $3)";
         macro_rules! read {
             ($db:expr) => {
                 sqlx::query_as::<_, (i64,)>(sql)
-                    .bind(session_id)
+                    .bind(write.session_id())
                     .bind(cmid)
+                    .bind(write.generation())
                     .fetch_one(&$db.pool)
                     .await?
             };
@@ -128,12 +135,14 @@ impl Store {
     }
 
     /// Retire decisions an update made obsolete; they never settle again.
+    /// Runs under the update's order.
     pub async fn retire_widget_interactions(
         &self,
-        session_id: &str,
+        write: &super::order::OrderedWidgetWrite,
         widget_id: &str,
         cmids: &[String],
     ) -> Result<()> {
+        let session_id = write.session_id();
         for cmid in cmids {
             let sql = "UPDATE session_widget_interactions SET retired = TRUE \
                        WHERE session_id = $1 AND widget_id = $2 AND cmid = $3";
@@ -181,15 +190,17 @@ impl Store {
     }
 
     /// Active decisions since `since_ms` on live widgets whose prompt has no
-    /// stored echo: `(session_id, cmid, message)`, oldest first.
+    /// stored echo, oldest first: each with the admission it was recorded
+    /// under (its transcript generation), so recovery queues it only through
+    /// [`Self::widget_prompt_deliverable`] under the session's order.
     pub async fn undelivered_widget_decisions(
         &self,
         since_ms: i64,
-    ) -> Result<Vec<(String, String, String)>> {
-        let select = "SELECT i.session_id, i.cmid, i.message FROM session_widget_interactions i \
+    ) -> Result<Vec<(super::order::WidgetAdmission, String, String)>> {
+        let select = "SELECT i.session_id, i.cmid, i.message, i.generation FROM session_widget_interactions i \
              JOIN session_widgets w ON w.session_id = i.session_id AND w.widget_id = i.widget_id \
              WHERE i.retired = FALSE AND w.cleared = FALSE AND i.created_at_ms >= $1 ";
-        Ok(match &self.backend {
+        let rows: Vec<(String, String, String, Option<i64>)> = match &self.backend {
             StorageBackend::Postgres(db) => sqlx::query_as(&format!(
                 "{select} AND NOT EXISTS (SELECT 1 FROM events e WHERE e.session_id = i.session_id \
                  AND e.payload->>'cmid' = i.cmid) ORDER BY i.created_at_ms"
@@ -205,24 +216,52 @@ impl Store {
             .bind(since_ms)
             .fetch_all(&db.pool)
             .await?,
-        })
+        };
+        let mut pending = Vec::with_capacity(rows.len());
+        for (session_id, cmid, message, generation) in rows {
+            // A record without a generation predates it: it was admitted in
+            // the generation current now unless a Clear tombstoned its widget,
+            // which the query already excludes.
+            let generation = match generation {
+                Some(generation) => generation,
+                None => self.session_widget_generation(&session_id).await?,
+            };
+            pending.push((
+                super::order::WidgetAdmission::recorded(session_id, generation),
+                cmid,
+                message,
+            ));
+        }
+        Ok(pending)
     }
 
-    /// Record a decision once per `cmid` and advance the widget's state
-    /// version so every client redraws the input as decided. Returns the
-    /// widget after the change, or `None` when the record already existed or
-    /// the widget is gone.
+    /// Record a decision once per `cmid`, under the transcript generation
+    /// `write` was admitted in, and advance the widget's state version so
+    /// every client redraws the input as decided. Returns the widget after
+    /// the change, or `None` when the record already existed, the widget is
+    /// gone, or a Clear committed since the write was admitted.
     pub async fn record_widget_interaction(
         &self,
-        session_id: &str,
+        write: &super::order::OrderedWidgetWrite,
         widget_id: &str,
         record: &StoredInteraction,
     ) -> Result<Option<StoredWidget>> {
+        let session_id = write.session_id();
+        let admitted = write.generation();
         let labels = serde_json::to_string(&record.labels)?;
         macro_rules! record {
-            ($db:expr) => {{
+            ($db:expr, $lock:expr) => {{
                 let mut tx = $db.pool.begin().await?;
                 // Reserve the writer first (SQLite deferred-upgrade rule).
+                sqlx::query("UPDATE session_widgets SET revision = revision WHERE FALSE")
+                    .execute(&mut *tx)
+                    .await?;
+                if let Some(refused) =
+                    super::lock_admitted!(tx, $lock, session_id, admitted)
+                {
+                    tx.rollback().await?;
+                    return refused.map(|()| None);
+                }
                 let bumped = sqlx::query(
                     "UPDATE session_widgets SET state_version = state_version + 1, updated_at_ms = $3 \
                      WHERE session_id = $1 AND widget_id = $2 AND cleared = FALSE",
@@ -239,8 +278,8 @@ impl Store {
                 }
                 let inserted = sqlx::query(
                     "INSERT INTO session_widget_interactions \
-                     (session_id, widget_id, cmid, revision, node_id, group_key, signature, labels, message, created_at_ms) \
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT DO NOTHING",
+                     (session_id, widget_id, cmid, revision, node_id, group_key, signature, labels, message, created_at_ms, generation) \
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) ON CONFLICT DO NOTHING",
                 )
                 .bind(session_id)
                 .bind(widget_id)
@@ -252,6 +291,7 @@ impl Store {
                 .bind(&labels)
                 .bind(&record.message)
                 .bind(record.created_at_ms)
+                .bind(admitted)
                 .execute(&mut *tx)
                 .await?
                 .rows_affected();
@@ -263,8 +303,8 @@ impl Store {
             }};
         }
         match &self.backend {
-            StorageBackend::Postgres(db) => record!(db),
-            StorageBackend::Sqlite(db) => record!(db),
+            StorageBackend::Postgres(db) => record!(db, super::LOCK_SESSION_PG),
+            StorageBackend::Sqlite(db) => record!(db, super::LOCK_SESSION_SQLITE),
         }
         self.session_widget(session_id, widget_id).await
     }
@@ -272,6 +312,7 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
+    use super::super::WriteExtras;
     use super::*;
     use serde_json::json;
 
@@ -288,7 +329,13 @@ mod tests {
             .unwrap();
         let document = json!({"schema":"cowboy.widget/1","title":"t","root":{"type":"divider"}});
         store
-            .publish_session_widget("s1", "w", &document, 1)
+            .publish_session_widget(
+                &store.widget_write_now("s1").await.unwrap(),
+                "w",
+                &document,
+                1,
+                WriteExtras::default(),
+            )
             .await
             .unwrap();
         let record = StoredInteraction {
@@ -302,14 +349,18 @@ mod tests {
             created_at_ms: 5,
         };
         let widget = store
-            .record_widget_interaction("s1", "w", &record)
+            .record_widget_interaction(&store.widget_write_now("s1").await.unwrap(), "w", &record)
             .await
             .unwrap()
             .unwrap();
         assert_eq!(widget.state_version, 2);
         assert!(
             store
-                .record_widget_interaction("s1", "w", &record)
+                .record_widget_interaction(
+                    &store.widget_write_now("s1").await.unwrap(),
+                    "w",
+                    &record
+                )
                 .await
                 .unwrap()
                 .is_none(),
@@ -325,7 +376,7 @@ mod tests {
         assert!(
             store
                 .record_widget_interaction(
-                    "s1",
+                    &store.widget_write_now("s1").await.unwrap(),
                     "missing",
                     &StoredInteraction {
                         cmid: "widget-other".into(),

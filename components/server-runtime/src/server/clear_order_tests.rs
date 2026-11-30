@@ -4,9 +4,14 @@
 //! commit until the Hub has reset. A notice therefore lands either before the
 //! Clear's delete (and goes with the old transcript) or after the reset. The
 //! order is per session: a Clear awaiting its commit holds no other session.
+//! A widget writer's `OrderedWidgetWrite` holds the same lock Clear's
+//! `order_session_clear` takes; these tests stand in for a writer with the
+//! latter, which needs no store.
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+
+use crate::store::session_widgets::order::order_session_clear;
 
 use crate::core::{
     Event, Hub, PersistenceHealth, SessionOrigin, StoreReceiver, StoreSink, StoreWrite,
@@ -61,10 +66,10 @@ async fn widget_notices_never_straddle_a_clear() {
     let (hub, mut rx) = hub();
     // A widget write holds the order while it commits and pushes: Clear
     // waits, so the notice is queued before Clear's delete.
-    let order = super::agent_api_bridge::WIDGET_WRITES.lock("s").await;
+    let order = order_session_clear("s").await;
     let clear = tokio::spawn({
         let hub = hub.clone();
-        async move { super::client_commands::clear_conversation_with(&hub, None, "s").await }
+        async move { super::client_commands::clear_conversation_with(&hub, "s").await }
     });
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert!(rx.try_recv().is_err(), "Clear began under a widget write");
@@ -83,7 +88,7 @@ async fn widget_notices_never_straddle_a_clear() {
         let hub = hub.clone();
         let pushed = Arc::clone(&pushed);
         async move {
-            let _order = super::agent_api_bridge::WIDGET_WRITES.lock("s").await;
+            let _order = order_session_clear("s").await;
             hub.push("s", notice("after"));
             pushed.store(true, Ordering::SeqCst);
         }
@@ -112,7 +117,7 @@ async fn a_clear_holds_only_its_own_sessions_widget_writes() {
     let (hub, mut rx) = hub_with(&["clear-a", "write-b"]);
     let clear = tokio::spawn({
         let hub = hub.clone();
-        async move { super::client_commands::clear_conversation_with(&hub, None, "clear-a").await }
+        async move { super::client_commands::clear_conversation_with(&hub, "clear-a").await }
     });
     let StoreWrite::ClearEvents {
         ack_id: Some(ack), ..
@@ -121,22 +126,16 @@ async fn a_clear_holds_only_its_own_sessions_widget_writes() {
         panic!("Clear's durable write")
     };
     // Clear is now awaiting its ack under session A's order.
-    let other = tokio::time::timeout(
-        Duration::from_secs(5),
-        super::agent_api_bridge::WIDGET_WRITES.lock("write-b"),
-    )
-    .await
-    .expect("a widget write in another session is not held by the Clear");
+    let other = tokio::time::timeout(Duration::from_secs(5), order_session_clear("write-b"))
+        .await
+        .expect("a widget write in another session is not held by the Clear");
     hub.push("write-b", notice("b"));
     drop(other);
     assert!(matches!(next(&mut rx).await, StoreWrite::AppendEvent(_)));
     assert!(
-        tokio::time::timeout(
-            Duration::from_millis(50),
-            super::agent_api_bridge::WIDGET_WRITES.lock("clear-a"),
-        )
-        .await
-        .is_err(),
+        tokio::time::timeout(Duration::from_millis(50), order_session_clear("clear-a"),)
+            .await
+            .is_err(),
         "the cleared session's widget writes wait for the reset"
     );
     hub.store_ack_sink().complete(ack, Ok(true));
@@ -144,41 +143,4 @@ async fn a_clear_holds_only_its_own_sessions_widget_writes() {
     let (events, _) = hub.log_window("write-b", None, None, 50, |_| true).unwrap();
     let text = serde_json::to_string(&events.iter().map(|e| &e.event).collect::<Vec<_>>()).unwrap();
     assert!(text.contains("\"b\""), "{text}");
-}
-
-/// Each session's order is created on first use and forgotten once nothing
-/// holds or awaits it, also after a cancelled wait; waiters of one session
-/// are served in arrival order.
-#[tokio::test]
-async fn widget_write_orders_are_per_session_and_forgotten_when_idle() {
-    let order = super::agent_api_bridge::WidgetWriteOrder::default();
-    let a = order.lock("a").await;
-    let b = order.lock("b").await;
-    assert_eq!(order.active_sessions(), 2);
-    // A cancelled wait leaves nothing behind.
-    assert!(
-        tokio::time::timeout(Duration::from_millis(20), order.lock("a"))
-            .await
-            .is_err()
-    );
-    drop(b);
-    assert_eq!(order.active_sessions(), 1);
-    let served = Arc::new(parking_lot::Mutex::new(Vec::new()));
-    let order = Arc::new(order);
-    let mut waiters = Vec::new();
-    for n in 0..3 {
-        let (order, served) = (Arc::clone(&order), Arc::clone(&served));
-        waiters.push(tokio::spawn(async move {
-            let _held = order.lock("a").await;
-            served.lock().push(n);
-        }));
-        // Each waiter queues before the next one starts.
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    drop(a);
-    for waiter in waiters {
-        waiter.await.unwrap();
-    }
-    assert_eq!(*served.lock(), vec![0, 1, 2]);
-    assert_eq!(order.active_sessions(), 0);
 }

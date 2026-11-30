@@ -163,6 +163,10 @@ fn postgres_projection(destination: &str, source: &BTreeMap<String, PgColumn>) -
         format!(
             "CASE WHEN {quoted_source} IS NULL THEN NULL ELSE round(extract(epoch FROM {quoted_source}) * 1000)::bigint END"
         )
+    } else if column.data_type == "bytea" {
+        // Bytes travel as hex inside the JSON transport row; the SQLite
+        // insert decodes them back into a BLOB (`sqlite_insert_sql`).
+        format!("encode({quoted_source}, 'hex')")
     } else if matches!(column.data_type.as_str(), "json" | "jsonb") {
         // Encode the JSON document as text inside the transport row. Otherwise
         // row_to_json + json_extract collapses JSON null into SQL NULL, which
@@ -194,7 +198,7 @@ fn ensure_column_contract(
     Ok(())
 }
 
-fn sqlite_insert_sql(table: &str, columns: &[String]) -> Result<String> {
+fn sqlite_insert_sql(table: &str, columns: &[String], blobs: &BTreeSet<&str>) -> Result<String> {
     let table = quote_identifier(table)?;
     let quoted = columns
         .iter()
@@ -202,12 +206,50 @@ fn sqlite_insert_sql(table: &str, columns: &[String]) -> Result<String> {
         .collect::<Result<Vec<_>>>()?;
     let extracted = columns
         .iter()
-        .map(|column| format!("json_extract(?1, '$.\"{column}\"')"))
+        .map(|column| {
+            let value = format!("json_extract(?1, '$.\"{column}\"')");
+            if blobs.contains(column.as_str()) {
+                format!("unhex({value})")
+            } else {
+                value
+            }
+        })
         .collect::<Vec<_>>();
     Ok(format!(
         "INSERT INTO {table} ({}) SELECT {}",
         quoted.join(", "),
         extracted.join(", ")
+    ))
+}
+
+/// The PostgreSQL row select and SQLite insert copying `table`: `bytea`
+/// columns travel as hex and are decoded into BLOBs.
+fn copy_statements(
+    table: &str,
+    source_columns: &BTreeMap<String, PgColumn>,
+    destination_columns: &[String],
+) -> Result<(String, String)> {
+    let projections = destination_columns
+        .iter()
+        .map(|column| postgres_projection(column, source_columns))
+        .collect::<Result<Vec<_>>>()?;
+    let select_sql = format!(
+        "SELECT row_to_json(projected)::text FROM (SELECT {} FROM {}) AS projected",
+        projections.join(", "),
+        quote_identifier(table)?
+    );
+    let blobs = destination_columns
+        .iter()
+        .filter(|column| {
+            source_column_name(column, source_columns)
+                .and_then(|name| source_columns.get(name))
+                .is_some_and(|source| source.data_type == "bytea")
+        })
+        .map(String::as_str)
+        .collect::<BTreeSet<_>>();
+    Ok((
+        select_sql,
+        sqlite_insert_sql(table, destination_columns, &blobs)?,
     ))
 }
 
@@ -375,16 +417,8 @@ pub async fn postgres_to_sqlite(
             let source_columns = postgres_columns(&mut source_transaction, table).await?;
             let destination_columns = sqlite_columns(&mut destination_transaction, table).await?;
             ensure_column_contract(table, &source_columns, &destination_columns)?;
-            let projections = destination_columns
-                .iter()
-                .map(|column| postgres_projection(column, &source_columns))
-                .collect::<Result<Vec<_>>>()?;
-            let select_sql = format!(
-                "SELECT row_to_json(projected)::text FROM (SELECT {} FROM {}) AS projected",
-                projections.join(", "),
-                quote_identifier(table)?
-            );
-            let insert_sql = sqlite_insert_sql(table, &destination_columns)?;
+            let (select_sql, insert_sql) =
+                copy_statements(table, &source_columns, &destination_columns)?;
             let mut rows = sqlx::query_scalar::<_, String>(&select_sql)
                 .fetch(&mut *source_transaction);
             let mut count = 0_u64;
@@ -543,7 +577,7 @@ mod tests {
             "SELECT row_to_json(projected)::text FROM (SELECT {projections} FROM sample) AS projected"
         )).fetch_all(&mut source).await.unwrap();
         for row in rows {
-            sqlx::query(&sqlite_insert_sql("sample", &columns).unwrap())
+            sqlx::query(&sqlite_insert_sql("sample", &columns, &BTreeSet::new()).unwrap())
                 .bind(row)
                 .execute(&mut destination)
                 .await
@@ -629,7 +663,7 @@ mod tests {
             "payload".to_owned(),
             "optional".to_owned(),
         ];
-        sqlx::query(&sqlite_insert_sql("sample", &columns).unwrap())
+        sqlx::query(&sqlite_insert_sql("sample", &columns, &BTreeSet::new()).unwrap())
             .bind(r#"{"id":7,"enabled":true,"payload":{"answer":42},"optional":null}"#)
             .execute(&mut connection)
             .await
@@ -642,5 +676,40 @@ mod tests {
         assert_eq!(row.get::<i64, _>("enabled"), 1);
         assert_eq!(row.get::<String, _>("payload"), r#"{"answer":42}"#);
         assert_eq!(row.get::<Option<String>, _>("optional"), None);
+    }
+
+    /// PostgreSQL `bytea` (HTML widget sources) travels as hex and lands as
+    /// the same SQLite BLOB, NULL included.
+    #[tokio::test]
+    async fn sqlite_blob_columns_decode_hex_transport() {
+        let mut connection = SqliteConnection::connect("sqlite::memory:").await.unwrap();
+        sqlx::query("CREATE TABLE sample (id INTEGER, html BLOB NOT NULL, frame_css BLOB)")
+            .execute(&mut connection)
+            .await
+            .unwrap();
+        let columns = vec!["id".to_owned(), "html".to_owned(), "frame_css".to_owned()];
+        let source = BTreeMap::from([(
+            "html".to_owned(),
+            PgColumn {
+                name: "html".to_owned(),
+                data_type: "bytea".to_owned(),
+            },
+        )]);
+        assert_eq!(
+            postgres_projection("html", &source).unwrap(),
+            "encode(\"html\", 'hex') AS \"html\""
+        );
+        let blobs = BTreeSet::from(["html", "frame_css"]);
+        sqlx::query(&sqlite_insert_sql("sample", &columns, &blobs).unwrap())
+            .bind(r#"{"id":1,"html":"3c2100ff","frame_css":null}"#)
+            .execute(&mut connection)
+            .await
+            .unwrap();
+        let row = sqlx::query("SELECT html, frame_css FROM sample")
+            .fetch_one(&mut connection)
+            .await
+            .unwrap();
+        assert_eq!(row.get::<Vec<u8>, _>("html"), vec![0x3c, 0x21, 0x00, 0xff]);
+        assert_eq!(row.get::<Option<Vec<u8>>, _>("frame_css"), None);
     }
 }

@@ -209,6 +209,16 @@ async fn handle_inner(
                 Ok(receiver) => receiver,
                 Err(code) => return failure(code),
             };
+            // A signed view's transcript row publishes only into the
+            // transcript this call was made in: capture the generation before
+            // the call runs, so a Clear while it runs refuses the row.
+            let widget_admission = match (&state.store, message["method"].as_str()) {
+                (Some(store), Some("tools/call")) => {
+                    let parent = session.admission.lock().names().0.to_owned();
+                    store.admit_widget_write(&parent).await.ok()
+                }
+                _ => None,
+            };
             let response = tokio::select! {
                 biased;
                 _ = cancelled.changed() => return failure("mcp_authority_ended"),
@@ -227,7 +237,16 @@ async fn handle_inner(
                         let (parent, binding) = admission.names();
                         (parent.to_owned(), binding.to_owned())
                     };
-                    super::apps_rows::after_agent_call(state, &parent, &binding, message, &value);
+                    if let Some(widget_admission) = widget_admission {
+                        super::apps_rows::after_agent_call(
+                            state,
+                            widget_admission,
+                            &parent,
+                            &binding,
+                            message,
+                            &value,
+                        );
+                    }
                     value
                 }
                 _ => {

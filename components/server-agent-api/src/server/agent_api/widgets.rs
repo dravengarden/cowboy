@@ -2,16 +2,22 @@
 //! Controller validates and stores the document, then projects it into the
 //! parent transcript as one anchored notice row that later writes replace in
 //! place. Interactions are not admitted yet; inputs render inert.
-use super::widget_html::Load;
+//!
+//! Every write is admitted once (a replay answers from its receipt), captures
+//! the transcript generation it is admitted under, and commits through the
+//! store's generation-checked write API under its session's widget write
+//! order, pushing its notice before releasing that order (docs/widget-html.md
+//! §12.2).
+use super::widget_html::{ByteReservation, Load};
+use super::widget_images::ImageInstalls;
 use super::*;
 use crate::store::agent_api_operations::Admission;
-use crate::store::session_widgets::html_versions::HtmlVersionWrite;
+use crate::store::session_widgets::html_versions::{HtmlBound, HtmlVersionWrite};
+use crate::store::session_widgets::order::WidgetAdmission;
 use crate::store::session_widgets::{
-    InstallRefusal, PublishOutcome, StoredWidget, UpdateOutcome, WidgetWrite,
+    PublishOutcome, StoredWidget, UpdateOutcome, WidgetWrite, WriteExtras,
 };
 use crate::widgets;
-
-pub(in crate::server) use super::super::agent_api_bridge::WIDGET_WRITES;
 
 /// A write whose commit state is unknown: log the cause, report it opaquely.
 fn unknown(session: &str, error: impl std::fmt::Display) -> &'static str {
@@ -64,10 +70,20 @@ fn generated_id(operation: &str) -> String {
     )
 }
 
-fn html_limit() -> Value {
+fn html_limit(bound: HtmlBound) -> Value {
     outcome(
         "html_limit",
-        json!({"message":"a session holds at most 64 MiB of HTML widget versions; Clear releases them"}),
+        json!({"message": match bound {
+            HtmlBound::Session => "a session holds at most 64 MiB of HTML widget versions; Clear releases them",
+            HtmlBound::Controller => "the Controller holds as much widget HTML as widgets.html_bytes_total allows; Clear or older versions must release some",
+        }}),
+    )
+}
+
+fn unstored() -> Value {
+    outcome(
+        "unavailable",
+        json!({"message":"an image the widget references could not be stored; nothing was written"}),
     )
 }
 
@@ -80,63 +96,52 @@ fn committed(mut value: Value, document: &Value) -> Value {
     success(value)
 }
 
-fn unstored(refusal: InstallRefusal) -> Value {
-    match refusal {
-        InstallRefusal::StorageLow => outcome(
-            "storage_low",
-            json!({"message":"the Controller's disk is too full to store HTML; nothing was written"}),
-        ),
-        InstallRefusal::Failed => outcome(
-            "unavailable",
-            json!({"message":"the HTML could not be stored; nothing was written"}),
-        ),
-    }
+/// What an admitted write holds until it commits: the transcript generation
+/// it was admitted under and, for a write that may carry a source, its byte
+/// reservation.
+pub(super) struct Admitted {
+    pub generation: WidgetAdmission,
+    pub bytes: Option<ByteReservation>,
 }
 
-/// Whether this write paid for a source before it was admitted. A write that
-/// loads a source it was not charged for pays now, in order, and a refusal
-/// is its recorded result.
-#[derive(Clone, Copy)]
-pub(super) struct Charged(pub bool);
-
-fn pay(
+/// Reserve now for a write that turns out, in order, to carry a source its
+/// admission did not see; a refusal is its recorded result.
+fn reserve(
     state: &AppState,
-    session_id: &str,
-    charged: &mut Charged,
+    meta: &SessionMeta,
+    admitted: &mut Admitted,
     document: &Value,
 ) -> Option<Value> {
-    if charged.0 || crate::widgets::html::html_source(document).is_none() {
+    if admitted.bytes.is_some() || crate::widgets::html::html_source(document).is_none() {
         return None;
     }
     let budget = super::widget_html::ByteBudget::of(&state.service_config);
-    match super::widget_html::HTML_WRITES
-        .lock()
-        .take(session_id, std::time::Instant::now(), budget)
-    {
-        Ok(()) => {
-            charged.0 = true;
+    match ByteReservation::take(&meta.id, budget) {
+        Ok(reservation) => {
+            admitted.bytes = Some(reservation);
             None
         }
-        Err(wait) => Some(super::widget_html::rate_limited(wait, budget)),
+        Err(refusal) => Some(refusal),
     }
 }
 
-fn charge_bytes(state: &AppState, session_id: &str, version: Option<&HtmlVersionWrite>) {
-    if let Some(version) = version {
-        super::widget_html::HTML_WRITES.lock().charge_bytes(
-            session_id,
-            usize::try_from(version.bytes).unwrap_or(usize::MAX),
-            std::time::Instant::now(),
-            super::widget_html::ByteBudget::of(&state.service_config),
-        );
+/// Settle the reservation to the committed version's bytes.
+fn settle(admitted: &mut Admitted, version: Option<&HtmlVersionWrite>) {
+    if let Some(reservation) = admitted.bytes.take() {
+        reservation.settle(version.map_or(0, |version| {
+            usize::try_from(version.stored_bytes()).unwrap_or(usize::MAX)
+        }));
     }
 }
 
-/// The live `widgets.html_free_space_floor`, read when a write installs.
-fn free_space_floor(state: &AppState) -> u64 {
-    state
-        .service_config
-        .get(&crate::config::schema::WIDGETS_HTML_FREE_SPACE_FLOOR)
+/// The live `widgets.html_bytes_total`.
+fn controller_bytes(state: &AppState) -> i64 {
+    i64::try_from(
+        state
+            .service_config
+            .get(&crate::config::schema::WIDGETS_HTML_BYTES_TOTAL),
+    )
+    .unwrap_or(i64::MAX)
 }
 
 fn cleared() -> Value {
@@ -146,13 +151,25 @@ fn cleared() -> Value {
     )
 }
 
+/// The store extras of a write: its new version, and its images, installed
+/// inside the transaction once every predicate passed.
+fn extras<'a>(
+    html: Option<&'a HtmlVersionWrite>,
+    install: &'a mut (dyn FnMut() -> anyhow::Result<()> + Send),
+) -> WriteExtras<'a> {
+    WriteExtras {
+        html,
+        before_commit: Some(install),
+    }
+}
+
 async fn publish(
     state: &Arc<AppState>,
     meta: &SessionMeta,
     args: &Value,
     operation: &str,
     now: i64,
-    (generation, charged): (i64, Charged),
+    admitted: &mut Admitted,
 ) -> Result<Value, &'static str> {
     let store = state.store.as_ref().ok_or("unavailable")?;
     only_keys(args, &["widget_id", "document"]).map_err(|_| "invalid_argument")?;
@@ -170,8 +187,7 @@ async fn publish(
     if let Err(error) = widgets::validate(&document) {
         return Ok(invalid(&error));
     }
-    let mut charged = charged;
-    if let Some(refusal) = pay(state, &meta.id, &mut charged, &document) {
+    if let Some(refusal) = reserve(state, meta, admitted, &document) {
         return Ok(refusal);
     }
     let loaded = match super::widget_html::load(state, meta, &document).await? {
@@ -180,52 +196,54 @@ async fn publish(
         Load::None => None,
     };
     // A new widget's first version is 1.
-    let html = match super::widget_html::stamp(&mut document, loaded.as_ref(), None, 1) {
+    let html = match super::widget_html::stamp(
+        &mut document,
+        loaded.as_ref(),
+        None,
+        1,
+        controller_bytes(state),
+    ) {
         Ok(html) => html,
         Err(refusal) => return Ok(refusal),
     };
-    charge_bytes(state, &meta.id, html.as_ref());
-    if let Some(refusal) = super::widget_images::resolve(state, meta, &mut document).await? {
-        return Ok(refusal);
-    }
-    if let Err(error) = widgets::validate(&document) {
-        return Ok(invalid(&error));
-    }
-    let _order = WIDGET_WRITES.lock(&meta.id).await;
-    // Everything a definite refusal depends on is checked before the source
-    // is installed; whatever the transaction still refuses discards it.
-    let result = super::widget_html::publish_installing(
-        store,
-        free_space_floor(state),
-        &meta.id,
-        &widget_id,
-        &document,
-        now,
-        html.as_ref(),
-        loaded.as_ref(),
-        generation,
-    )
-    .await?;
-    match result {
+    // Resolution validates the resolved document as a whole and stores
+    // nothing: its images are installed in the transaction below.
+    let mut images: ImageInstalls =
+        match super::widget_images::resolve(state, meta, &mut document).await? {
+            Ok(images) => images,
+            Err(refusal) => return Ok(refusal),
+        };
+    let mut install = || images.install();
+    let write = store.order_widget_write(&admitted.generation).await;
+    let result = store
+        .publish_session_widget(
+            &write,
+            &widget_id,
+            &document,
+            now,
+            extras(html.as_ref(), &mut install),
+        )
+        .await
+        .map_err(|error| unknown(&meta.id, error))?;
+    Ok(match result {
         PublishOutcome::Committed(widget) => {
-            push(state, &meta.id, &widget, operation, Map::new());
-            Ok(committed(
+            settle(admitted, html.as_ref());
+            push(state, &write, &widget, operation, Map::new());
+            committed(
                 json!({"status":"committed","widget_id":widget.widget_id,"handle":widget.handle,
                 "revision":widget.revision,"state_version":widget.state_version}),
                 &widget.document,
-            ))
+            )
         }
-        PublishOutcome::Exists(widget) => {
-            Ok(outcome("exists", json!({"widget":meta_view(&widget)})))
-        }
-        PublishOutcome::Limit => Ok(outcome(
+        PublishOutcome::Exists(widget) => outcome("exists", json!({"widget":meta_view(&widget)})),
+        PublishOutcome::Limit => outcome(
             "widget_limit",
             json!({"message":"at most 200 open and 500 total widgets per session"}),
-        )),
-        PublishOutcome::HtmlLimit => Ok(html_limit()),
-        PublishOutcome::Cleared => Ok(cleared()),
-        PublishOutcome::Unstored(refusal) => Ok(unstored(refusal)),
-    }
+        ),
+        PublishOutcome::HtmlLimit(bound) => html_limit(bound),
+        PublishOutcome::Cleared => cleared(),
+        PublishOutcome::Unstored => unstored(),
+    })
 }
 
 /// The document a `replace` or `patch` change writes over `current`.
@@ -259,7 +277,7 @@ async fn preload(
     meta: &SessionMeta,
     widget_id: &str,
     change: &Map<String, Value>,
-    charged: &mut Charged,
+    admitted: &mut Admitted,
 ) -> Result<Result<Option<super::widget_html::Loaded>, Value>, &'static str> {
     let store = state.store.as_ref().ok_or("unavailable")?;
     let current = store
@@ -270,7 +288,7 @@ async fn preload(
     else {
         return Ok(Ok(None));
     };
-    if let Some(refusal) = pay(state, &meta.id, charged, &document) {
+    if let Some(refusal) = reserve(state, meta, admitted, &document) {
         return Ok(Err(refusal));
     }
     Ok(
@@ -308,7 +326,7 @@ async fn update(
     args: &Value,
     operation: &str,
     now: i64,
-    charged: Charged,
+    admitted: &mut Admitted,
 ) -> Result<Value, &'static str> {
     let store = state.store.as_ref().ok_or("unavailable")?;
     only_keys(args, &["widget_id", "expected_revision", "change"])
@@ -327,25 +345,23 @@ async fn update(
         .and_then(Value::as_object)
         .ok_or("invalid_argument")?;
     let closing = change.get("type").and_then(Value::as_str) == Some("close");
-    let mut charged = charged;
     let preloaded = if closing {
         None
     } else {
-        match preload(state, meta, widget_id, change, &mut charged).await? {
+        match preload(state, meta, widget_id, change, admitted).await? {
             Ok(preloaded) => preloaded,
             Err(refusal) => return Ok(refusal),
         }
     };
-    let _order = WIDGET_WRITES.lock(&meta.id).await;
+    let write = store.order_widget_write(&admitted.generation).await;
     let current = store
         .session_widget(&meta.id, widget_id)
         .await
         .map_err(|_| "unavailable")?;
     let mut html = None;
-    let mut loaded = None;
-    let mut write = if closing {
+    let mut change_write = if closing {
         match close_write(change, current.as_ref())? {
-            Ok(write) => write,
+            Ok(change_write) => change_write,
             Err(refusal) => return Ok(refusal),
         }
     } else {
@@ -363,12 +379,12 @@ async fn update(
                 Ok(document) => document,
                 Err(refusal) => return Ok(refusal),
             };
-        if let Some(refusal) = pay(state, &meta.id, &mut charged, &document) {
+        if let Some(refusal) = reserve(state, meta, admitted, &document) {
             return Ok(refusal);
         }
         // The rare write whose source changed since it was read above is
         // read again, in order.
-        loaded = match preloaded {
+        let loaded = match preloaded {
             Some(loaded)
                 if crate::widgets::html::html_source(&document).as_ref()
                     == Some(&loaded.source) =>
@@ -390,6 +406,7 @@ async fn update(
             loaded.as_ref(),
             current.as_ref().map(|widget| &widget.document),
             next,
+            controller_bytes(state),
         ) {
             Ok(html) => html,
             Err(refusal) => return Ok(refusal),
@@ -399,47 +416,51 @@ async fn update(
         }
         WidgetWrite::Document(document)
     };
-    // Resolution validates the resolved document as a whole: what is
-    // installed and committed is exactly what was validated.
-    if let WidgetWrite::Document(document) = &mut write
-        && let Some(refusal) = super::widget_images::resolve(state, meta, document).await?
-    {
-        return Ok(refusal);
+    // Resolution validates the resolved document as a whole and stores
+    // nothing: what is committed is exactly what was validated, and its
+    // images are installed in the transaction once every predicate passed.
+    let mut images = None;
+    if let WidgetWrite::Document(document) = &mut change_write {
+        match super::widget_images::resolve(state, meta, document).await? {
+            Ok(resolved) => images = Some(resolved),
+            Err(refusal) => return Ok(refusal),
+        }
     }
-    charge_bytes(state, &meta.id, html.as_ref());
-    // The store decides every refusal (live, open, expected revision, the
-    // session's HTML bound) in its transaction before it installs a new
-    // version's source, and reclaims the versions its retention dropped.
-    let result = super::widget_html::update_installing(
-        store,
-        free_space_floor(state),
-        &meta.id,
-        widget_id,
-        expected,
-        write,
-        now,
-        html.as_ref(),
-        loaded.as_ref(),
-    )
-    .await?;
-    match result {
+    let mut install = || images.as_mut().map_or(Ok(()), ImageInstalls::install);
+    // The store checks the admitted generation and decides every refusal
+    // (live, open, expected revision, the stored-bytes bounds) in the
+    // transaction that writes the new version's bytes.
+    let result = store
+        .update_session_widget(
+            &write,
+            widget_id,
+            expected,
+            change_write,
+            now,
+            extras(html.as_ref(), &mut install),
+        )
+        .await
+        .map_err(|error| unknown(&meta.id, error))?;
+    Ok(match result {
         UpdateOutcome::Committed(widget) => {
-            let decided = super::widget_interactions::refresh(store, &meta.id, &widget).await;
-            push(state, &meta.id, &widget, operation, decided);
-            Ok(committed(
+            settle(admitted, html.as_ref());
+            let decided = super::widget_interactions::refresh(store, &write, &widget).await;
+            push(state, &write, &widget, operation, decided);
+            committed(
                 json!({"status":"committed","widget_id":widget.widget_id,"revision":widget.revision,
                 "state_version":widget.state_version,"closed":widget.closed}),
                 &widget.document,
-            ))
+            )
         }
         UpdateOutcome::Conflict(current) => {
-            Ok(outcome("revision_conflict", json!({"current":current})))
+            outcome("revision_conflict", json!({"current":current}))
         }
-        UpdateOutcome::Unknown => Ok(outcome("unknown_widget", json!({}))),
-        UpdateOutcome::Closed => Ok(outcome("closed", json!({}))),
-        UpdateOutcome::HtmlLimit => Ok(html_limit()),
-        UpdateOutcome::Unstored(refusal) => Ok(unstored(refusal)),
-    }
+        UpdateOutcome::Unknown => outcome("unknown_widget", json!({})),
+        UpdateOutcome::Closed => outcome("closed", json!({})),
+        UpdateOutcome::HtmlLimit(bound) => html_limit(bound),
+        UpdateOutcome::Cleared => cleared(),
+        UpdateOutcome::Unstored => unstored(),
+    })
 }
 
 async fn effect(
@@ -448,20 +469,19 @@ async fn effect(
     action: &str,
     args: &Value,
     operation: &str,
-    admitted: (i64, Charged),
+    admitted: &mut Admitted,
 ) -> Result<Value, &'static str> {
     let now = chrono::Utc::now().timestamp_millis();
     match action {
         "widgets.publish" => publish(state, meta, args, operation, now, admitted).await,
-        "widgets.update" => update(state, meta, args, operation, now, admitted.1).await,
+        "widgets.update" => update(state, meta, args, operation, now, admitted).await,
         _ => Err("unknown_operation"),
     }
 }
 
 /// Orders admission across concurrent requests of this Controller: a replay
-/// is answered from its receipt, and only an operation that is about to be
-/// admitted is charged, so two requests can never both pass on one token and
-/// nothing is ever refunded.
+/// is answered from its receipt before anything is reserved, and a fresh
+/// write reserves its request token and bytes atomically with its admission.
 static ADMISSIONS: std::sync::LazyLock<tokio::sync::Mutex<()>> =
     std::sync::LazyLock::new(Default::default);
 
@@ -490,9 +510,9 @@ pub(super) async fn execute(
     let owner = meta.owner_user_id.clone().unwrap_or_default();
     let key = operation_key(operation);
     let hash = crate::managed_calls::canonical_digest(&json!({"action":action,"arguments":args}));
-    let admitted = {
+    let mut admitted = {
         let _admission = ADMISSIONS.lock().await;
-        // A replay is answered from its record before anything is charged.
+        // A replay is answered from its record before anything is reserved.
         if let Some(existing) = store
             .lookup_agent_operation(&owner, &meta.id, &key, &hash)
             .await
@@ -500,24 +520,23 @@ pub(super) async fn execute(
         {
             return replayed(existing);
         }
-        // A fresh write that may carry an HTML source is charged before it
-        // is admitted and before any worktree read or artifact write. An
-        // excess write is not admitted, so the same operation may retry.
-        let charged = super::widget_html::may_carry_source(store, &meta.id, action, &args).await?;
-        let budget = super::widget_html::ByteBudget::of(&state.service_config);
-        if charged
-            && let Err(wait) = super::widget_html::HTML_WRITES.lock().take(
-                &meta.id,
-                std::time::Instant::now(),
-                budget,
-            )
-        {
-            return Ok(super::widget_html::rate_limited(wait, budget));
-        }
-        // The transcript generation this write is admitted under; a publish
+        // A fresh write that may carry an HTML source reserves a request
+        // token and a whole source's bytes before it is admitted and before
+        // any worktree read. An excess write is not admitted, so the same
+        // operation may retry.
+        let bytes = if super::widget_html::may_carry_source(store, &meta.id, action, &args).await? {
+            let budget = super::widget_html::ByteBudget::of(&state.service_config);
+            match ByteReservation::take(&meta.id, budget) {
+                Ok(reservation) => Some(reservation),
+                Err(refusal) => return Ok(refusal),
+            }
+        } else {
+            None
+        };
+        // The transcript generation this write is admitted under: a write
         // committing after a later Clear is refused as `cleared`.
         let generation = store
-            .session_widget_generation(&meta.id)
+            .admit_widget_write(&meta.id)
             .await
             .map_err(|_| "unavailable")?;
         match store
@@ -525,12 +544,23 @@ pub(super) async fn execute(
             .await
             .map_err(|_| "unavailable")?
         {
-            Admission::New => (generation, Charged(charged)),
-            // Another Controller admitted it meanwhile; its token stays spent.
+            Admission::New => Admitted { generation, bytes },
+            // Another Controller admitted it meanwhile; its token stays spent
+            // and the reserved bytes are released.
             existing => return replayed(existing),
         }
     };
-    let result = effect(state, meta, action, &args, operation, admitted).await?;
+    let result = effect(state, meta, action, &args, operation, &mut admitted).await;
+    // Whatever the write did not settle: an unknown outcome keeps its bytes
+    // charged; a definite refusal releases them.
+    if let Some(reservation) = admitted.bytes.take() {
+        if result == Err("outcome_unknown") {
+            reservation.keep();
+        } else {
+            drop(reservation);
+        }
+    }
+    let result = result?;
     store
         .finish_agent_operation(&owner, &meta.id, &key, &result)
         .await

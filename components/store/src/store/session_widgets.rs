@@ -6,8 +6,10 @@ use super::{StorageBackend, Store};
 pub mod clears;
 pub mod html_versions;
 pub mod interactions;
+pub mod order;
 use anyhow::Result;
-use html_versions::{HtmlVersionWrite, record_html_version};
+use html_versions::{HtmlBound, HtmlVersionWrite, record_html_version};
+use order::OrderedWidgetWrite;
 use serde_json::Value;
 
 /// Open (not closed) widgets a session may hold at once.
@@ -32,27 +34,29 @@ pub enum PublishOutcome {
     Committed(StoredWidget),
     Exists(StoredWidget),
     Limit,
-    /// The session would hold more HTML than `HTML_BYTES_PER_SESSION`.
-    HtmlLimit,
+    /// The write would exceed a stored HTML bound.
+    HtmlLimit(HtmlBound),
     /// The transcript was cleared after the write was admitted.
     Cleared,
-    /// The version's object could not be stored; nothing was committed.
-    Unstored(InstallRefusal),
+    /// An artifact the document references could not be stored; nothing
+    /// was committed.
+    Unstored,
 }
 
-/// Why a write's object could not be installed. The write committed
-/// nothing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InstallRefusal {
-    /// The artifact store's disk is below its free-space floor.
-    StorageLow,
-    /// Storing the object failed.
-    Failed,
+/// What a widget write stores besides its document.
+#[derive(Default)]
+pub struct WriteExtras<'a> {
+    /// A new `html_app` version, written in the same transaction.
+    pub html: Option<&'a HtmlVersionWrite>,
+    /// Runs once, inside the transaction, after every predicate the write
+    /// depends on passed and before commit: installs the artifacts (images)
+    /// the document references, so a refused write installs nothing. An
+    /// error rolls the write back as [`PublishOutcome::Unstored`] /
+    /// [`UpdateOutcome::Unstored`]. When the commit itself fails afterwards,
+    /// what it installed is unreferenced and the collector removes it after
+    /// its grace period.
+    pub before_commit: Option<&'a mut (dyn FnMut() -> Result<()> + Send)>,
 }
-
-/// Installs a write's object inside its transaction, after every predicate
-/// passed and before commit.
-pub type Installer<'a> = &'a mut (dyn FnMut() -> std::result::Result<(), InstallRefusal> + Send);
 
 /// What an update changes; validation happened before.
 #[derive(Debug)]
@@ -67,10 +71,13 @@ pub enum UpdateOutcome {
     Conflict(i64),
     Unknown,
     Closed,
-    /// The session would hold more HTML than `HTML_BYTES_PER_SESSION`.
-    HtmlLimit,
-    /// The version's object could not be stored; nothing was committed.
-    Unstored(InstallRefusal),
+    /// The write would exceed a stored HTML bound.
+    HtmlLimit(HtmlBound),
+    /// The transcript was cleared after the write was admitted.
+    Cleared,
+    /// An artifact the document references could not be stored; nothing
+    /// was committed.
+    Unstored,
 }
 
 type Row = (String, String, i64, i64, bool, String, i64, i64);
@@ -100,6 +107,32 @@ fn widget(row: Row) -> Result<StoredWidget> {
 
 const COLUMNS: &str =
     "widget_id, handle, revision, state_version, closed, document, created_at_ms, updated_at_ms";
+
+/// Inside a widget write's transaction: take the session row and then its
+/// generation row (the lock order Clear follows) and compare the generation
+/// with the one the write was admitted under. `Some(Err)` when the session
+/// is gone, `Some(Ok(()))` when a Clear committed since admission (the write
+/// is `cleared`), `None` to go on.
+macro_rules! lock_admitted {
+    ($tx:expr, $lock:expr, $session:expr, $admitted:expr) => {{
+        if sqlx::query($lock)
+            .bind($session)
+            .fetch_optional(&mut *$tx)
+            .await?
+            .is_none()
+        {
+            Some(Err(anyhow::anyhow!("session {} does not exist", $session)))
+        } else {
+            let (generation,): (i64,) =
+                sqlx::query_as($crate::store::session_widgets::clears::LOCK_GENERATION)
+                    .bind($session)
+                    .fetch_one(&mut *$tx)
+                    .await?;
+            (generation != $admitted).then_some(Ok(()))
+        }
+    }};
+}
+pub(in crate::store) use lock_admitted;
 
 impl Store {
     /// A live (not cleared) widget of the session.
@@ -157,90 +190,31 @@ impl Store {
         rows.into_iter().map(widget).collect()
     }
 
-    /// Insert revision 1 of a widget, or report the existing one.
+    /// Insert revision 1 of a widget, or report the existing one: the one
+    /// publish path. Every predicate a refusal depends on (the transcript
+    /// generation `write` was admitted under, an existing or tombstoned id,
+    /// the open and total caps, the stored HTML bounds) is decided inside the
+    /// transaction, and an `html` version's bytes are written there too, so
+    /// a refused write leaves nothing behind.
     pub async fn publish_session_widget(
         &self,
-        session_id: &str,
+        write: &OrderedWidgetWrite,
         widget_id: &str,
         document: &Value,
         now_ms: i64,
+        extras: WriteExtras<'_>,
     ) -> Result<PublishOutcome> {
-        self.publish_session_widget_with_html(session_id, widget_id, document, now_ms, None)
-            .await
-    }
-
-    /// [`Self::publish_session_widget`], recording an `html_app` version in
-    /// the same transaction.
-    pub async fn publish_session_widget_with_html(
-        &self,
-        session_id: &str,
-        widget_id: &str,
-        document: &Value,
-        now_ms: i64,
-        html: Option<&HtmlVersionWrite>,
-    ) -> Result<PublishOutcome> {
-        let mut nothing = || -> std::result::Result<(), InstallRefusal> { Ok(()) };
-        let (outcome, _) = self
-            .publish_session_widget_installing(
-                session_id,
-                widget_id,
-                document,
-                now_ms,
-                html.map(|html| (html, &mut nothing as Installer<'_>)),
-                None,
-            )
-            .await?;
-        Ok(outcome)
-    }
-
-    /// [`Self::publish_session_widget_with_html`] for a write admitted at
-    /// transcript generation `admitted` (see `clears`): refused as
-    /// [`PublishOutcome::Cleared`] when a Clear committed since.
-    pub async fn publish_session_widget_admitted(
-        &self,
-        session_id: &str,
-        widget_id: &str,
-        document: &Value,
-        now_ms: i64,
-        html: Option<&HtmlVersionWrite>,
-        admitted: Option<i64>,
-    ) -> Result<PublishOutcome> {
-        let mut nothing = || -> std::result::Result<(), InstallRefusal> { Ok(()) };
-        let (outcome, _) = self
-            .publish_session_widget_installing(
-                session_id,
-                widget_id,
-                document,
-                now_ms,
-                html.map(|html| (html, &mut nothing as Installer<'_>)),
-                admitted,
-            )
-            .await?;
-        Ok(outcome)
-    }
-
-    /// The one publish path. Every predicate a refusal depends on (the
-    /// transcript generation, an existing or tombstoned id, the open and
-    /// total caps, the session's HTML bound) is decided inside the
-    /// transaction; only then does `install` store the version's object,
-    /// still before commit, so a predictably refused write never installs
-    /// anything. Returns the outcome and the objects the write's retention
-    /// drop retired (always none for a publish).
-    pub async fn publish_session_widget_installing(
-        &self,
-        session_id: &str,
-        widget_id: &str,
-        document: &Value,
-        now_ms: i64,
-        html: Option<(&HtmlVersionWrite, Installer<'_>)>,
-        admitted: Option<i64>,
-    ) -> Result<(PublishOutcome, Vec<String>)> {
+        let WriteExtras {
+            html,
+            mut before_commit,
+        } = extras;
+        let session_id = write.session_id();
+        let admitted = write.generation();
         let encoded = serde_json::to_string(document)?;
         let select = format!(
             "SELECT {COLUMNS} FROM session_widgets WHERE session_id = $1 AND widget_id = $2"
         );
-        let mut html = html;
-        macro_rules! publish { ($db:expr, $lock:expr) => {{
+        macro_rules! publish { ($db:expr, $lock:expr, $total:expr) => {{
             let mut tx = $db.pool.begin().await?;
             // Reserve the writer before the first SELECT: upgrading a deferred
             // SQLite read transaction fails at once with SQLITE_BUSY when
@@ -248,21 +222,13 @@ impl Store {
             // This statement changes no rows.
             sqlx::query("UPDATE session_widgets SET revision = revision WHERE FALSE")
                 .execute(&mut *tx).await?;
-            // Lock order, shared with Clear and updates: the session row,
-            // then its generation row, then widget rows.
-            if sqlx::query($lock).bind(session_id).fetch_optional(&mut *tx).await?.is_none() {
+            if let Some(refused) = lock_admitted!(tx, $lock, session_id, admitted) {
                 tx.rollback().await?;
-                anyhow::bail!("session {session_id} does not exist");
-            }
-            let (generation,): (i64,) = sqlx::query_as(clears::LOCK_GENERATION)
-                .bind(session_id).fetch_one(&mut *tx).await?;
-            if admitted.is_some_and(|admitted| admitted != generation) {
-                tx.rollback().await?;
-                return Ok((PublishOutcome::Cleared, Vec::new()));
+                return refused.map(|()| PublishOutcome::Cleared);
             }
             if let Some(row) = sqlx::query_as::<_, Row>(&select).bind(session_id).bind(widget_id).fetch_optional(&mut *tx).await? {
                 tx.rollback().await?;
-                return Ok((PublishOutcome::Exists(widget(row)?), Vec::new()));
+                return Ok(PublishOutcome::Exists(widget(row)?));
             }
             let (total, open): (i64, i64) = sqlx::query_as(
                 "SELECT COUNT(*), COALESCE(SUM(CASE WHEN closed = FALSE AND cleared = FALSE THEN 1 ELSE 0 END), 0) \
@@ -271,7 +237,7 @@ impl Store {
             .bind(session_id).fetch_one(&mut *tx).await?;
             if total >= WIDGETS_PER_SESSION || open >= OPEN_WIDGETS_PER_SESSION {
                 tx.rollback().await?;
-                return Ok((PublishOutcome::Limit, Vec::new()));
+                return Ok(PublishOutcome::Limit);
             }
             let handle = format!("w{}", total + 1);
             sqlx::query(
@@ -280,106 +246,81 @@ impl Store {
             )
             .bind(session_id).bind(widget_id).bind(&handle).bind(&encoded).bind(now_ms)
             .execute(&mut *tx).await?;
-            let mut retired = Vec::new();
-            if let Some((version, install)) = html.as_mut() {
-                let (within, dropped) = record_html_version!(tx, session_id, widget_id, 1_i64, *version, now_ms);
-                if !within {
-                    tx.rollback().await?;
-                    return Ok((PublishOutcome::HtmlLimit, Vec::new()));
-                }
-                if let Err(refusal) = install() {
-                    tx.rollback().await?;
-                    return Ok((PublishOutcome::Unstored(refusal), Vec::new()));
-                }
-                retired = dropped;
+            if let Some(version) = html
+                && let Some(bound) = record_html_version!(tx, session_id, widget_id, 1_i64, version, now_ms, $total)
+            {
+                tx.rollback().await?;
+                return Ok(PublishOutcome::HtmlLimit(bound));
+            }
+            if let Some(install) = before_commit.as_mut()
+                && let Err(error) = install()
+            {
+                tracing::warn!(%session_id, %error, "widget artifacts not stored");
+                tx.rollback().await?;
+                return Ok(PublishOutcome::Unstored);
             }
             tx.commit().await?;
-            (PublishOutcome::Committed(StoredWidget {
-                widget_id: widget_id.to_owned(),
-                handle,
-                revision: 1,
-                state_version: 1,
-                closed: false,
-                document: document.clone(),
-                created_at_ms: now_ms,
-                updated_at_ms: now_ms,
-            }), retired)
+            handle
         }}; }
-        Ok(match &self.backend {
-            StorageBackend::Postgres(db) => publish!(db, LOCK_SESSION_PG),
-            StorageBackend::Sqlite(db) => publish!(db, LOCK_SESSION_SQLITE),
-        })
+        let handle = match &self.backend {
+            StorageBackend::Postgres(db) => {
+                publish!(db, LOCK_SESSION_PG, html_versions::LOCK_HTML_TOTAL_PG)
+            }
+            StorageBackend::Sqlite(db) => publish!(
+                db,
+                LOCK_SESSION_SQLITE,
+                html_versions::LOCK_HTML_TOTAL_SQLITE
+            ),
+        };
+        Ok(PublishOutcome::Committed(StoredWidget {
+            widget_id: widget_id.to_owned(),
+            handle,
+            revision: 1,
+            state_version: 1,
+            closed: false,
+            document: document.clone(),
+            created_at_ms: now_ms,
+            updated_at_ms: now_ms,
+        }))
     }
 
-    /// Compare-and-swap on the document revision of a live widget.
+    /// Compare-and-swap on the document revision of a live widget: the one
+    /// update path. Like [`Self::publish_session_widget`] it checks the
+    /// admitted generation and decides every refusal (live, open, expected
+    /// revision, stored HTML bounds) in the transaction that writes a new
+    /// version's bytes.
     pub async fn update_session_widget(
         &self,
-        session_id: &str,
+        write: &OrderedWidgetWrite,
         widget_id: &str,
         expected_revision: i64,
-        write: WidgetWrite,
+        change: WidgetWrite,
         now_ms: i64,
+        extras: WriteExtras<'_>,
     ) -> Result<UpdateOutcome> {
-        self.update_session_widget_with_html(
-            session_id,
-            widget_id,
-            expected_revision,
-            write,
-            now_ms,
-            None,
-        )
-        .await
-    }
-
-    /// [`Self::update_session_widget`], recording an `html_app` version at
-    /// the new revision in the same transaction.
-    pub async fn update_session_widget_with_html(
-        &self,
-        session_id: &str,
-        widget_id: &str,
-        expected_revision: i64,
-        write: WidgetWrite,
-        now_ms: i64,
-        html: Option<&HtmlVersionWrite>,
-    ) -> Result<UpdateOutcome> {
-        let mut nothing = || -> std::result::Result<(), InstallRefusal> { Ok(()) };
-        let (outcome, _) = self
-            .update_session_widget_installing(
-                session_id,
-                widget_id,
-                expected_revision,
-                write,
-                now_ms,
-                html.map(|html| (html, &mut nothing as Installer<'_>)),
-            )
-            .await?;
-        Ok(outcome)
-    }
-
-    /// The one update path; like [`Self::publish_session_widget_installing`]
-    /// it decides every refusal (live, open, expected revision, HTML bound)
-    /// in the transaction before `install` stores a new version's object.
-    /// Returns the outcome and the objects of the versions the retention
-    /// bound dropped, for the caller to reclaim once nothing names them.
-    pub async fn update_session_widget_installing(
-        &self,
-        session_id: &str,
-        widget_id: &str,
-        expected_revision: i64,
-        write: WidgetWrite,
-        now_ms: i64,
-        html: Option<(&HtmlVersionWrite, Installer<'_>)>,
-    ) -> Result<(UpdateOutcome, Vec<String>)> {
+        let WriteExtras {
+            html,
+            mut before_commit,
+        } = extras;
+        let session_id = write.session_id();
+        let admitted = write.generation();
         let Some(current) = self.session_widget(session_id, widget_id).await? else {
-            return Ok((UpdateOutcome::Unknown, Vec::new()));
+            // A widget a Clear since admission tombstoned is `cleared`.
+            return Ok(
+                if self.session_widget_generation(session_id).await? == admitted {
+                    UpdateOutcome::Unknown
+                } else {
+                    UpdateOutcome::Cleared
+                },
+            );
         };
         if current.closed {
-            return Ok((UpdateOutcome::Closed, Vec::new()));
+            return Ok(UpdateOutcome::Closed);
         }
         if current.revision != expected_revision {
-            return Ok((UpdateOutcome::Conflict(current.revision), Vec::new()));
+            return Ok(UpdateOutcome::Conflict(current.revision));
         }
-        let (document, closed, revision) = match write {
+        let (document, closed, revision) = match change {
             WidgetWrite::Document(document) => (document, false, current.revision + 1),
             WidgetWrite::Close(summary) => {
                 let mut document = current.document.clone();
@@ -391,17 +332,15 @@ impl Store {
         };
         let encoded = serde_json::to_string(&document)?;
         // A close never changes the document's source.
-        let mut html = html.filter(|_| !closed);
-        macro_rules! update { ($db:expr, $lock:expr) => {{
+        let html = html.filter(|_| !closed);
+        macro_rules! update { ($db:expr, $lock:expr, $total:expr) => {{
             let mut tx = $db.pool.begin().await?;
             sqlx::query("UPDATE session_widgets SET revision = revision WHERE FALSE")
                 .execute(&mut *tx).await?;
-            // The same lock order as publish and Clear.
-            if sqlx::query($lock).bind(session_id).fetch_optional(&mut *tx).await?.is_none() {
+            if let Some(refused) = lock_admitted!(tx, $lock, session_id, admitted) {
                 tx.rollback().await?;
-                return Ok((UpdateOutcome::Unknown, Vec::new()));
+                return refused.map(|()| UpdateOutcome::Cleared);
             }
-            sqlx::query(clears::LOCK_GENERATION).bind(session_id).execute(&mut *tx).await?;
             let affected = sqlx::query(
                 "UPDATE session_widgets SET document = $1, revision = $2, state_version = state_version + 1, closed = $3, updated_at_ms = $4 \
                  WHERE session_id = $5 AND widget_id = $6 AND revision = $7 AND closed = FALSE AND cleared = FALSE",
@@ -409,48 +348,50 @@ impl Store {
             .bind(&encoded).bind(revision).bind(closed).bind(now_ms)
             .bind(session_id).bind(widget_id).bind(expected_revision)
             .execute(&mut *tx).await?.rows_affected();
-            let mut retired = Vec::new();
-            if affected == 1 && let Some((version, install)) = html.as_mut() {
-                let (within, dropped) = record_html_version!(tx, session_id, widget_id, revision, *version, now_ms);
-                if !within {
-                    tx.rollback().await?;
-                    return Ok((UpdateOutcome::HtmlLimit, Vec::new()));
-                }
-                if let Err(refusal) = install() {
-                    tx.rollback().await?;
-                    return Ok((UpdateOutcome::Unstored(refusal), Vec::new()));
-                }
-                retired = dropped;
+            if affected == 1
+                && let Some(version) = html
+                && let Some(bound) = record_html_version!(tx, session_id, widget_id, revision, version, now_ms, $total)
+            {
+                tx.rollback().await?;
+                return Ok(UpdateOutcome::HtmlLimit(bound));
+            }
+            if affected == 1
+                && let Some(install) = before_commit.as_mut()
+                && let Err(error) = install()
+            {
+                tracing::warn!(%session_id, %error, "widget artifacts not stored");
+                tx.rollback().await?;
+                return Ok(UpdateOutcome::Unstored);
             }
             tx.commit().await?;
-            (affected, retired)
+            affected
         }}; }
-        let (affected, retired) = match &self.backend {
-            StorageBackend::Postgres(db) => update!(db, LOCK_SESSION_PG),
-            StorageBackend::Sqlite(db) => update!(db, LOCK_SESSION_SQLITE),
+        let affected = match &self.backend {
+            StorageBackend::Postgres(db) => {
+                update!(db, LOCK_SESSION_PG, html_versions::LOCK_HTML_TOTAL_PG)
+            }
+            StorageBackend::Sqlite(db) => update!(
+                db,
+                LOCK_SESSION_SQLITE,
+                html_versions::LOCK_HTML_TOTAL_SQLITE
+            ),
         };
         if affected != 1 {
             // A concurrent write won; report what is there now.
-            return Ok((
-                match self.session_widget(session_id, widget_id).await? {
-                    None => UpdateOutcome::Unknown,
-                    Some(widget) if widget.closed => UpdateOutcome::Closed,
-                    Some(widget) => UpdateOutcome::Conflict(widget.revision),
-                },
-                Vec::new(),
-            ));
+            return Ok(match self.session_widget(session_id, widget_id).await? {
+                None => UpdateOutcome::Unknown,
+                Some(widget) if widget.closed => UpdateOutcome::Closed,
+                Some(widget) => UpdateOutcome::Conflict(widget.revision),
+            });
         }
-        Ok((
-            UpdateOutcome::Committed(StoredWidget {
-                revision,
-                state_version: current.state_version + 1,
-                closed,
-                document,
-                updated_at_ms: now_ms,
-                ..current
-            }),
-            retired,
-        ))
+        Ok(UpdateOutcome::Committed(StoredWidget {
+            revision,
+            state_version: current.state_version + 1,
+            closed,
+            document,
+            updated_at_ms: now_ms,
+            ..current
+        }))
     }
 }
 
@@ -547,6 +488,7 @@ mod tests {
     use serde_json::json;
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines)] // one walk through the widget lifecycle
     async fn publish_update_close_and_clear() {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::connect("sqlite::memory:", directory.path().to_owned())
@@ -559,7 +501,13 @@ mod tests {
             .unwrap();
         let document = json!({"schema":"cowboy.widget/1","title":"T","root":{"type":"divider"}});
         let PublishOutcome::Committed(first) = store
-            .publish_session_widget("s1", "a", &document, 10)
+            .publish_session_widget(
+                &store.widget_write_now("s1").await.unwrap(),
+                "a",
+                &document,
+                10,
+                WriteExtras::default(),
+            )
             .await
             .unwrap()
         else {
@@ -571,7 +519,13 @@ mod tests {
         );
         assert!(matches!(
             store
-                .publish_session_widget("s1", "a", &document, 11)
+                .publish_session_widget(
+                    &store.widget_write_now("s1").await.unwrap(),
+                    "a",
+                    &document,
+                    11,
+                    WriteExtras::default()
+                )
                 .await
                 .unwrap(),
             PublishOutcome::Exists(_)
@@ -579,13 +533,27 @@ mod tests {
         let next = json!({"schema":"cowboy.widget/1","title":"U","root":{"type":"divider"}});
         assert_eq!(
             store
-                .update_session_widget("s1", "a", 7, WidgetWrite::Document(next.clone()), 12)
+                .update_session_widget(
+                    &store.widget_write_now("s1").await.unwrap(),
+                    "a",
+                    7,
+                    WidgetWrite::Document(next.clone()),
+                    12,
+                    WriteExtras::default()
+                )
                 .await
                 .unwrap(),
             UpdateOutcome::Conflict(1)
         );
         let UpdateOutcome::Committed(updated) = store
-            .update_session_widget("s1", "a", 1, WidgetWrite::Document(next), 12)
+            .update_session_widget(
+                &store.widget_write_now("s1").await.unwrap(),
+                "a",
+                1,
+                WidgetWrite::Document(next),
+                12,
+                WriteExtras::default(),
+            )
             .await
             .unwrap()
         else {
@@ -593,7 +561,14 @@ mod tests {
         };
         assert_eq!((updated.revision, updated.state_version), (2, 2));
         let UpdateOutcome::Committed(closed) = store
-            .update_session_widget("s1", "a", 2, WidgetWrite::Close(Some("done".into())), 13)
+            .update_session_widget(
+                &store.widget_write_now("s1").await.unwrap(),
+                "a",
+                2,
+                WidgetWrite::Close(Some("done".into())),
+                13,
+                WriteExtras::default(),
+            )
             .await
             .unwrap()
         else {
@@ -602,7 +577,14 @@ mod tests {
         assert!(closed.closed && closed.state_version == 3 && closed.document["summary"] == "done");
         assert_eq!(
             store
-                .update_session_widget("s1", "a", 2, WidgetWrite::Close(None), 14)
+                .update_session_widget(
+                    &store.widget_write_now("s1").await.unwrap(),
+                    "a",
+                    2,
+                    WidgetWrite::Close(None),
+                    14,
+                    WriteExtras::default()
+                )
                 .await
                 .unwrap(),
             UpdateOutcome::Closed
@@ -617,7 +599,13 @@ mod tests {
                 .is_empty()
         );
         let PublishOutcome::Committed(again) = store
-            .publish_session_widget("s1", "b", &document, 15)
+            .publish_session_widget(
+                &store.widget_write_now("s1").await.unwrap(),
+                "b",
+                &document,
+                15,
+                WriteExtras::default(),
+            )
             .await
             .unwrap()
         else {
@@ -627,11 +615,24 @@ mod tests {
 
         // Closed widgets must not consume page slots when include_closed is false.
         let _ = store
-            .publish_session_widget("s1", "c", &document, 16)
+            .publish_session_widget(
+                &store.widget_write_now("s1").await.unwrap(),
+                "c",
+                &document,
+                16,
+                WriteExtras::default(),
+            )
             .await
             .unwrap();
         let _ = store
-            .update_session_widget("s1", "b", 1, WidgetWrite::Close(None), 17)
+            .update_session_widget(
+                &store.widget_write_now("s1").await.unwrap(),
+                "b",
+                1,
+                WidgetWrite::Close(None),
+                17,
+                WriteExtras::default(),
+            )
             .await
             .unwrap();
         let open_page = store.session_widgets("s1", None, false, 1).await.unwrap();

@@ -7,6 +7,7 @@
 use super::*;
 use crate::store::session_widgets::StoredWidget;
 use crate::store::session_widgets::interactions::StoredInteraction;
+use crate::store::session_widgets::order::OrderedWidgetWrite;
 use crate::widgets::interactions::{self, Decided};
 use axum::Json;
 use axum::extract::{Extension, Path, State};
@@ -94,9 +95,10 @@ pub(super) async fn decided(
 /// later revision restoring it asks again), then the inputs still decided.
 pub(super) async fn refresh(
     store: &crate::store::Store,
-    session_id: &str,
+    write: &OrderedWidgetWrite,
     widget: &StoredWidget,
 ) -> Map<String, Value> {
+    let session_id = write.session_id();
     let Ok(records) = active(store, session_id, &widget.widget_id).await else {
         return Map::new();
     };
@@ -110,7 +112,7 @@ pub(super) async fn refresh(
         .collect();
     if !obsolete.is_empty()
         && let Err(error) = store
-            .retire_widget_interactions(session_id, &widget.widget_id, &obsolete)
+            .retire_widget_interactions(write, &widget.widget_id, &obsolete)
             .await
     {
         tracing::warn!(session = %session_id, %error, "widget decisions not retired");
@@ -141,7 +143,11 @@ pub(super) async fn recent(
 
 /// Decisions recorded before a Controller restart whose prompt never
 /// reached the transcript are queued again under their own `cmid`, the
-/// guarantee the browser outbox gives a typed message.
+/// guarantee the browser outbox gives a typed message. Each is admitted
+/// under the transcript generation it was recorded in and queued only under
+/// its session's widget write order once the store confirms, against that
+/// generation, that it is still deliverable: a Clear since it was recorded
+/// (or one racing this recovery) keeps it out of the new transcript.
 pub(in crate::server) async fn recover_decisions(state: &AppState) {
     let Some(store) = state.store.as_ref() else {
         return;
@@ -154,16 +160,27 @@ pub(in crate::server) async fn recover_decisions(state: &AppState) {
             return;
         }
     };
-    for (session_id, cmid, message) in pending {
-        if admissible(state, &session_id).is_ok() {
-            tracing::info!(session = %session_id, %cmid, "re-queued an undelivered widget decision");
-            state.hub.submit(
-                &session_id,
-                message,
-                Vec::new(),
-                Some(cmid),
-                &crate::prompt_origin::RequestCaller::Person,
-            );
+    for (admission, cmid, message) in pending {
+        let session_id = admission.session_id().to_owned();
+        if admissible(state, &session_id).is_err() {
+            continue;
+        }
+        let write = store.order_widget_write(&admission).await;
+        match store.widget_prompt_deliverable(&write, &cmid).await {
+            Ok(true) => {
+                tracing::info!(session = %session_id, %cmid, "re-queued an undelivered widget decision");
+                state.hub.submit(
+                    &session_id,
+                    message,
+                    Vec::new(),
+                    Some(cmid),
+                    &crate::prompt_origin::RequestCaller::Person,
+                );
+            }
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(session = %session_id, %error, "widget decision recovery unavailable");
+            }
         }
     }
 }
@@ -224,7 +241,12 @@ pub(in crate::server) async fn api_widget_interaction(
     let Some(store) = state.store.as_ref() else {
         return unavailable();
     };
-    let _order = super::widgets::WIDGET_WRITES.lock(&session_id).await;
+    // Admitted now: a Clear after this point refuses the record and the
+    // queueing below.
+    let Ok(admission) = store.admit_widget_write(&session_id).await else {
+        return unavailable();
+    };
+    let write = store.order_widget_write(&admission).await;
     let widget = match store.session_widget(&session_id, &widget_id).await {
         Ok(Some(widget)) => widget,
         Ok(None) => return refusal(StatusCode::NOT_FOUND, "unknown_widget", json!({})),
@@ -265,17 +287,18 @@ pub(in crate::server) async fn api_widget_interaction(
     if confirmed != message_sha256 {
         return refusal(StatusCode::CONFLICT, "changed", preview);
     }
-    send(&state, store, &session_id, &widget, &decision).await
+    send(&state, store, &write, &widget, &decision).await
 }
 
-/// Record, queue and republish one confirmed decision.
+/// Record, queue and republish one confirmed decision, under `write`.
 async fn send(
     state: &AppState,
     store: &crate::store::Store,
-    session_id: &str,
+    write: &OrderedWidgetWrite,
     widget: &StoredWidget,
     decision: &interactions::Decision,
 ) -> Response {
+    let session_id = write.session_id();
     let cmid =
         interactions::decision_cmid(session_id, &widget.widget_id, widget.revision, decision);
     let sent = || {
@@ -300,14 +323,12 @@ async fn send(
     match store.widget_interaction(session_id, &cmid).await {
         Ok(Some(_)) => {
             // The same decision again: answer from its record. Queue it again
-            // only while no stored echo proves delivery; the queue drops a
-            // duplicate it still holds.
+            // only while no stored echo proves delivery and the store
+            // confirms, under this order, that it was recorded in the current
+            // transcript; the queue drops a duplicate it still holds.
             match store.prompt_echoed(session_id, &cmid).await {
                 Ok(true) => {}
-                Ok(false) => match store
-                    .widget_interaction_deliverable(session_id, &cmid)
-                    .await
-                {
+                Ok(false) => match store.widget_prompt_deliverable(write, &cmid).await {
                     Ok(true) => queue(),
                     Ok(false) => {}
                     Err(_) => return unavailable(),
@@ -340,7 +361,7 @@ async fn send(
         created_at_ms: chrono::Utc::now().timestamp_millis(),
     };
     let updated = match store
-        .record_widget_interaction(session_id, &widget.widget_id, &record)
+        .record_widget_interaction(write, &widget.widget_id, &record)
         .await
     {
         Ok(Some(updated)) => updated,
@@ -352,7 +373,7 @@ async fn send(
     };
     queue();
     let decided = decided(store, session_id, &updated).await;
-    super::widgets::push(state, session_id, &updated, "interaction", decided);
+    super::widgets::push(state, write, &updated, "interaction", decided);
     sent()
 }
 

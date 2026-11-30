@@ -1,7 +1,10 @@
 //! Widget writes against Clear, and HTML versions after a Controller
 //! rollback (docs/widget-html.md §12.2), on both backends.
 use super::super::session_widgets::html_versions::{HTML_BYTES_PER_SESSION, HtmlVersionWrite};
-use super::super::session_widgets::{PublishOutcome, WidgetWrite};
+use super::super::session_widgets::order::OrderedWidgetWrite;
+use super::super::session_widgets::{
+    PublishOutcome, UpdateOutcome, WidgetWrite, WriteExtras, html_versions::HtmlBound,
+};
 use super::{Store, session, test_support};
 use crate::store::StorageBackend;
 use serde_json::{Value, json};
@@ -15,10 +18,23 @@ fn version(number: i64, bytes: i64) -> HtmlVersionWrite {
     HtmlVersionWrite {
         version: number,
         html_sha256: format!("{number:064x}"),
-        bytes,
+        html: vec![b'x'; usize::try_from(bytes).unwrap()],
+        frame_css: None,
         design: None,
         warnings: None,
+        controller_bytes: i64::MAX,
     }
+}
+
+fn html(version: &HtmlVersionWrite) -> WriteExtras<'_> {
+    WriteExtras {
+        html: Some(version),
+        before_commit: None,
+    }
+}
+
+async fn now(store: &Store, id: &str) -> OrderedWidgetWrite {
+    store.widget_write_now(id).await.unwrap()
 }
 
 async fn execute(store: &Store, sql: &str, session_id: &str) {
@@ -56,46 +72,159 @@ async fn version_rows(store: &Store, session_id: &str) -> i64 {
     }
 }
 
-/// A publish admitted before a Clear never recreates a widget after it.
-async fn publish_admitted_before_clear_is_refused(store: &Store) {
+/// Writes admitted before a Clear never commit after it: a publish does not
+/// recreate a widget, an update does not change one, a decision is not
+/// recorded, and nothing of their bytes stays.
+async fn writes_admitted_before_clear_are_refused(store: &Store) {
     let id = "widget-clear-race";
     store.insert_session(&session(id)).await.unwrap();
-    let admitted = store.session_widget_generation(id).await.unwrap();
-    assert_eq!(admitted, 0);
-    store.clear_events(id, 0).await.unwrap();
-    assert_eq!(store.session_widget_generation(id).await.unwrap(), 1);
-    assert_eq!(
-        store
-            .publish_session_widget_admitted(
-                id,
-                "fresh",
-                &html_document(1),
-                10,
-                Some(&version(1, 10)),
-                Some(admitted),
-            )
-            .await
-            .unwrap(),
-        PublishOutcome::Cleared
-    );
-    assert!(store.session_widget(id, "fresh").await.unwrap().is_none());
-    assert_eq!(version_rows(store, id).await, 0, "no version after Clear");
-    // A publish admitted after the Clear goes into the new transcript.
-    let current = store.session_widget_generation(id).await.unwrap();
     assert!(matches!(
         store
-            .publish_session_widget_admitted(
-                id,
-                "fresh",
+            .publish_session_widget(
+                &now(store, id).await,
+                "kept",
                 &html_document(1),
-                11,
-                Some(&version(1, 10)),
-                Some(current),
+                1,
+                html(&version(1, 10))
             )
             .await
             .unwrap(),
         PublishOutcome::Committed(_)
     ));
+    let admitted = store.admit_widget_write(id).await.unwrap();
+    assert_eq!(admitted.generation(), 0);
+    store.clear_events(id, 0).await.unwrap();
+    assert_eq!(store.session_widget_generation(id).await.unwrap(), 1);
+    let stale = store.order_widget_write(&admitted).await;
+    assert_eq!(
+        store
+            .publish_session_widget(
+                &stale,
+                "fresh",
+                &html_document(1),
+                10,
+                html(&version(1, 10))
+            )
+            .await
+            .unwrap(),
+        PublishOutcome::Cleared
+    );
+    assert_eq!(
+        store
+            .update_session_widget(
+                &stale,
+                "kept",
+                1,
+                WidgetWrite::Document(html_document(2)),
+                10,
+                html(&version(2, 10))
+            )
+            .await
+            .unwrap(),
+        UpdateOutcome::Cleared
+    );
+    let record = super::super::session_widgets::interactions::StoredInteraction {
+        cmid: "cmid-stale".into(),
+        revision: 1,
+        node_id: "app".into(),
+        group_key: "app".into(),
+        signature: "sig".into(),
+        labels: Vec::new(),
+        message: "hello".into(),
+        created_at_ms: 2,
+    };
+    assert!(
+        store
+            .record_widget_interaction(&stale, "kept", &record)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    drop(stale);
+    assert!(store.session_widget(id, "fresh").await.unwrap().is_none());
+    assert_eq!(version_rows(store, id).await, 0, "Clear deleted the bytes");
+    assert_eq!(store.total_html_bytes().await.unwrap(), 0);
+    // A write admitted after the Clear goes into the new transcript.
+    assert!(matches!(
+        store
+            .publish_session_widget(
+                &now(store, id).await,
+                "fresh",
+                &html_document(1),
+                11,
+                html(&version(1, 10))
+            )
+            .await
+            .unwrap(),
+        PublishOutcome::Committed(_)
+    ));
+}
+
+/// The Controller-wide bound counts every session's stored bytes and is
+/// checked in the write's transaction; concurrent writers of different
+/// sessions serialize on it, so they never both pass on the same headroom.
+async fn the_controller_bound_is_checked_in_the_transaction(store: &Store) {
+    let ids = ["widget-total-a", "widget-total-b", "widget-total-c"];
+    for id in ids {
+        store.insert_session(&session(id)).await.unwrap();
+    }
+    let base = store.total_html_bytes().await.unwrap();
+    let cap = |bytes: i64| {
+        let mut write = version(1, bytes);
+        write.controller_bytes = base + 150;
+        write
+    };
+    let first = cap(100);
+    assert!(matches!(
+        store
+            .publish_session_widget(
+                &now(store, ids[0]).await,
+                "w",
+                &html_document(1),
+                1,
+                html(&first)
+            )
+            .await
+            .unwrap(),
+        PublishOutcome::Committed(_)
+    ));
+    // Two writers that each fit alone but not together: exactly one wins.
+    let (left, right) = (cap(40), cap(40));
+    let (a, b) = (now(store, ids[1]).await, now(store, ids[2]).await);
+    let document = html_document(1);
+    let (left, right) = tokio::join!(
+        store.publish_session_widget(&a, "w", &document, 2, html(&left)),
+        store.publish_session_widget(&b, "w", &document, 2, html(&right)),
+    );
+    let outcomes = [left.unwrap(), right.unwrap()];
+    assert_eq!(
+        outcomes
+            .iter()
+            .filter(|outcome| matches!(outcome, PublishOutcome::Committed(_)))
+            .count(),
+        1,
+        "{outcomes:?}"
+    );
+    assert!(
+        outcomes
+            .iter()
+            .any(|outcome| *outcome == PublishOutcome::HtmlLimit(HtmlBound::Controller))
+    );
+    assert_eq!(store.total_html_bytes().await.unwrap(), base + 140);
+    // Clear frees its session's bytes in its own transaction.
+    store.clear_events(ids[0], 0).await.unwrap();
+    assert_eq!(store.total_html_bytes().await.unwrap(), base + 40);
+}
+
+#[tokio::test]
+async fn sqlite_the_controller_bound_is_checked_in_the_transaction() {
+    the_controller_bound_is_checked_in_the_transaction(&test_support::sqlite().await.store).await;
+}
+
+#[tokio::test]
+#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
+async fn postgres_the_controller_bound_is_checked_in_the_transaction() {
+    the_controller_bound_is_checked_in_the_transaction(&test_support::postgres().await.store).await;
 }
 
 /// Upgrade, publish, roll back to a predecessor whose Clear only tombstones
@@ -107,12 +236,12 @@ async fn versions_left_by_a_predecessor_clear_are_reconciled(store: &Store) {
     let half = HTML_BYTES_PER_SESSION / 2 + 1;
     assert!(matches!(
         store
-            .publish_session_widget_with_html(
-                id,
+            .publish_session_widget(
+                &now(store, id).await,
                 "a",
                 &html_document(1),
                 10,
-                Some(&version(1, half))
+                html(&version(1, half))
             )
             .await
             .unwrap(),
@@ -131,12 +260,12 @@ async fn versions_left_by_a_predecessor_clear_are_reconciled(store: &Store) {
     assert_eq!(store.session_html_bytes(id).await.unwrap(), 0);
     assert!(matches!(
         store
-            .publish_session_widget_with_html(
-                id,
+            .publish_session_widget(
+                &now(store, id).await,
                 "b",
                 &html_document(1),
                 11,
-                Some(&version(2, half))
+                html(&version(2, half))
             )
             .await
             .unwrap(),
@@ -156,29 +285,29 @@ async fn versions_left_by_a_predecessor_clear_are_reconciled(store: &Store) {
     // An update of the tombstoned widget stays refused.
     assert!(matches!(
         store
-            .update_session_widget_with_html(
-                id,
+            .update_session_widget(
+                &now(store, id).await,
                 "a",
                 1,
                 WidgetWrite::Document(html_document(3)),
                 12,
-                Some(&version(3, 1)),
+                html(&version(3, 1)),
             )
             .await
             .unwrap(),
-        super::super::session_widgets::UpdateOutcome::Unknown
+        UpdateOutcome::Unknown
     ));
 }
 
 #[tokio::test]
-async fn sqlite_publish_admitted_before_clear_is_refused() {
-    publish_admitted_before_clear_is_refused(&test_support::sqlite().await.store).await;
+async fn sqlite_writes_admitted_before_clear_are_refused() {
+    writes_admitted_before_clear_are_refused(&test_support::sqlite().await.store).await;
 }
 
 #[tokio::test]
 #[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_publish_admitted_before_clear_is_refused() {
-    publish_admitted_before_clear_is_refused(&test_support::postgres().await.store).await;
+async fn postgres_writes_admitted_before_clear_are_refused() {
+    writes_admitted_before_clear_are_refused(&test_support::postgres().await.store).await;
 }
 
 #[tokio::test]
@@ -193,9 +322,10 @@ async fn postgres_versions_left_by_a_predecessor_clear_are_reconciled() {
         .await;
 }
 
-/// A recorded send whose widget a Clear tombstoned is no longer
-/// deliverable, so a retried send answers from its record and queues
-/// nothing into the new transcript.
+/// A recorded send is deliverable only under an admission of the current
+/// generation and while it was recorded in that generation: after a Clear a
+/// retried send answers from its record and queues nothing into the new
+/// transcript, and neither does startup recovery.
 async fn recorded_sends_of_cleared_widgets_are_not_deliverable(store: &Store) {
     use super::super::session_widgets::interactions::StoredInteraction;
     let id = "widget-send-clear";
@@ -203,7 +333,13 @@ async fn recorded_sends_of_cleared_widgets_are_not_deliverable(store: &Store) {
     let document = json!({"schema":"cowboy.widget/1","title":"T","root":{"type":"divider"}});
     assert!(matches!(
         store
-            .publish_session_widget(id, "w", &document, 1)
+            .publish_session_widget(
+                &now(store, id).await,
+                "w",
+                &document,
+                1,
+                WriteExtras::default()
+            )
             .await
             .unwrap(),
         PublishOutcome::Committed(_)
@@ -218,18 +354,25 @@ async fn recorded_sends_of_cleared_widgets_are_not_deliverable(store: &Store) {
         message: "hello".into(),
         created_at_ms: 2,
     };
+    let admitted = store.admit_widget_write(id).await.unwrap();
     assert!(
         store
-            .record_widget_interaction(id, "w", &record)
+            .record_widget_interaction(&store.order_widget_write(&admitted).await, "w", &record)
             .await
             .unwrap()
             .is_some()
     );
     assert!(
         store
-            .widget_interaction_deliverable(id, "cmid-send-1")
+            .widget_prompt_deliverable(&now(store, id).await, "cmid-send-1")
             .await
             .unwrap()
+    );
+    let recovered = store.undelivered_widget_decisions(0).await.unwrap();
+    assert!(
+        recovered
+            .iter()
+            .any(|(admission, cmid, _)| cmid == "cmid-send-1" && admission.generation() == 0)
     );
     store.clear_events(id, 0).await.unwrap();
     assert!(
@@ -240,15 +383,22 @@ async fn recorded_sends_of_cleared_widgets_are_not_deliverable(store: &Store) {
             .is_some(),
         "the record survives to answer retries"
     );
+    // Neither a fresh admission nor the record's own (recovery) delivers it.
     assert!(
         !store
-            .widget_interaction_deliverable(id, "cmid-send-1")
+            .widget_prompt_deliverable(&now(store, id).await, "cmid-send-1")
             .await
             .unwrap()
     );
     assert!(
         !store
-            .widget_interaction_deliverable(id, "unknown")
+            .widget_prompt_deliverable(&store.order_widget_write(&admitted).await, "cmid-send-1")
+            .await
+            .unwrap()
+    );
+    assert!(
+        !store
+            .widget_prompt_deliverable(&now(store, id).await, "unknown")
             .await
             .unwrap()
     );
@@ -305,11 +455,18 @@ async fn postgres_publish_and_clear_never_deadlock() {
     // The generation row exists, as it does after any earlier widget write.
     assert!(matches!(
         store
-            .publish_session_widget_admitted(id, "first", &html_document(1), 1, None, Some(0))
+            .publish_session_widget(
+                &now(store, id).await,
+                "first",
+                &html_document(1),
+                1,
+                WriteExtras::default()
+            )
             .await
             .unwrap(),
         PublishOutcome::Committed(_)
     ));
+    let admitted = store.admit_widget_write(id).await.unwrap();
     let mut gate = db.pool.begin().await.unwrap();
     sqlx::query("SELECT id FROM sessions WHERE id = $1 FOR UPDATE")
         .bind(id)
@@ -324,14 +481,14 @@ async fn postgres_publish_and_clear_never_deadlock() {
     let publish = tokio::spawn({
         let store = store.clone();
         async move {
+            let write = store.order_widget_write(&admitted).await;
             store
-                .publish_session_widget_admitted(
-                    id,
+                .publish_session_widget(
+                    &write,
                     "second",
                     &html_document(1),
                     2,
-                    Some(&version(1, 10)),
-                    Some(0),
+                    html(&version(1, 10)),
                 )
                 .await
         }

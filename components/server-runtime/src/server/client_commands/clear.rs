@@ -9,29 +9,21 @@ use super::*;
 /// transcript notice under the same order, so a notice is either written
 /// before this Clear deletes the transcript (and goes with it) or after the
 /// reset, for a widget the cleared transcript no longer tombstones. Nothing
-/// can commit before Clear and push its notice into the new transcript. The
-/// order is per session, so waiting for the store's ack never holds another
-/// session's widget writes. The HTML objects of the versions this Clear drops
-/// are reclaimed once it committed, under the store's HTML object fence.
+/// can commit before Clear and push its notice into the new transcript: a
+/// write admitted before this Clear is refused in its transaction by the
+/// transcript generation Clear's commit advances. The order is per session,
+/// so waiting for the store's ack never holds another session's widget
+/// writes. The HTML versions Clear drops are deleted, with their bytes, in
+/// its own transaction.
 pub(super) async fn clear_conversation(state: &AppState, session_id: &str) -> Result<(), String> {
-    clear_conversation_with(&state.hub, state.store.as_ref(), session_id).await
+    clear_conversation_with(&state.hub, session_id).await
 }
 
 pub(in crate::server) async fn clear_conversation_with(
     hub: &crate::core::Hub,
-    store: Option<&crate::store::Store>,
     session_id: &str,
 ) -> Result<(), String> {
-    let _order = crate::server::agent_api_bridge::WIDGET_WRITES
-        .lock(session_id)
-        .await;
-    let retired = match store {
-        Some(store) => store
-            .session_html_objects(session_id)
-            .await
-            .unwrap_or_default(),
-        None => Vec::new(),
-    };
+    let _order = crate::store::session_widgets::order::order_session_clear(session_id).await;
     let commit = match hub.begin_clear_conversation(session_id)? {
         None => None,
         Some((ack, commit)) => match ack.await {
@@ -46,13 +38,6 @@ pub(in crate::server) async fn clear_conversation_with(
         },
     };
     crate::subagent_transcripts::fence(session_id);
-    let committed = commit.is_some();
     hub.finish_clear_conversation(session_id, commit);
-    if committed
-        && let Some(store) = store
-        && let Err(error) = store.reclaim_html_objects(&retired).await
-    {
-        tracing::warn!(%session_id, %error, "reclaiming cleared widget HTML failed");
-    }
     Ok(())
 }

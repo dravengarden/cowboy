@@ -1,17 +1,30 @@
-//! Versions of an `html_app` widget (docs/widget-html.md §9.2). Each row names
-//! the content-addressed source artifact (`<html_sha256>.html`) of one version
-//! and the widget revision that published it. A version is appended in the
-//! same transaction as the widget write that changed the source, the oldest
-//! beyond `HTML_VERSIONS_PER_WIDGET` is dropped there, and the write is
-//! refused when the session would hold more than `HTML_BYTES_PER_SESSION`.
+//! Versions of an `html_app` widget (docs/widget-html.md §9.2, §12.2). Each
+//! row holds one version's source bytes (and frame CSS, once design packs
+//! stamp it) and the widget revision that published it. Nothing is shared
+//! across sessions or widgets: a version is appended in the same transaction
+//! as the widget write that changed the source, the oldest beyond
+//! `HTML_VERSIONS_PER_WIDGET` is deleted there, Clear deletes a session's
+//! rows in its own transaction, and the write is refused when the session
+//! would hold more than `HTML_BYTES_PER_SESSION` or the Controller more than
+//! its configured total. Deleting a row is the whole reclaim.
 use super::super::{StorageBackend, Store};
 use anyhow::Result;
 use serde_json::Value;
 
 /// Versions one widget retains; publishing another drops the oldest.
 pub const HTML_VERSIONS_PER_WIDGET: i64 = 50;
-/// Stored HTML (and, later, frame CSS) bytes of one session's versions.
+/// Stored HTML and frame CSS bytes of one session's live versions.
 pub const HTML_BYTES_PER_SESSION: i64 = 64 * 1024 * 1024;
+
+/// Which stored-bytes bound a write would exceed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HtmlBound {
+    /// The session's live versions would exceed `HTML_BYTES_PER_SESSION`.
+    Session,
+    /// Every version the Controller stores would exceed
+    /// `widgets.html_bytes_total`.
+    Controller,
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct HtmlVersion {
@@ -20,29 +33,52 @@ pub struct HtmlVersion {
     pub revision: i64,
     pub html_sha256: String,
     pub bytes: i64,
+    pub frame_css_bytes: i64,
     /// The node's stamped `design`, when it had one.
     pub design: Option<Value>,
     pub warnings: Option<Value>,
     pub created_at_ms: i64,
 }
 
-/// A version to record with a widget write; the store fills in the revision.
+/// A version to record with a widget write; the store fills in the
+/// revision. The bytes are written in the widget write's transaction.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HtmlVersionWrite {
     pub version: i64,
     pub html_sha256: String,
-    pub bytes: i64,
+    pub html: Vec<u8>,
+    pub frame_css: Option<Vec<u8>>,
     pub design: Option<Value>,
     pub warnings: Option<Value>,
+    /// `widgets.html_bytes_total`, the Controller-wide bound in force.
+    pub controller_bytes: i64,
 }
 
-type Row = (i64, i64, String, i64, Option<String>, Option<String>, i64);
+impl HtmlVersionWrite {
+    /// The bytes this version adds to the stored total.
+    #[must_use]
+    pub fn stored_bytes(&self) -> i64 {
+        let css = self.frame_css.as_ref().map_or(0, Vec::len);
+        i64::try_from(self.html.len().saturating_add(css)).unwrap_or(i64::MAX)
+    }
+}
 
-const COLUMNS: &str =
-    "version, revision, html_sha256, bytes, design_json, warnings_json, created_at_ms";
+type Row = (
+    i64,
+    i64,
+    String,
+    i64,
+    i64,
+    Option<String>,
+    Option<String>,
+    i64,
+);
+
+const COLUMNS: &str = "version, revision, html_sha256, bytes, frame_css_bytes, design_json, warnings_json, created_at_ms";
 
 fn version(row: Row) -> Result<HtmlVersion> {
-    let (version, revision, html_sha256, bytes, design, warnings, created_at_ms) = row;
+    let (version, revision, html_sha256, bytes, frame_css_bytes, design, warnings, created_at_ms) =
+        row;
     let parse = |text: Option<String>| -> Result<Option<Value>> {
         text.map(|text| serde_json::from_str(&text))
             .transpose()
@@ -53,6 +89,7 @@ fn version(row: Row) -> Result<HtmlVersion> {
         revision,
         html_sha256,
         bytes,
+        frame_css_bytes,
         design: parse(design)?,
         warnings: parse(warnings)?,
         created_at_ms,
@@ -66,73 +103,76 @@ pub(crate) fn encoded(value: Option<&Value>) -> Result<Option<String>> {
         .map_err(Into::into)
 }
 
-/// Records `write` at `revision` inside the widget write's transaction, drops
-/// the versions beyond the retention bound and reports whether the session
-/// stays within its byte bound (the caller rolls back on `false`) and the
-/// digests of the dropped versions, which the caller reclaims after commit.
+/// Serializes the Controller-wide byte check of concurrent writers on
+/// PostgreSQL (held to commit). SQLite has one writer already.
+pub(super) const LOCK_HTML_TOTAL_PG: &str =
+    "SELECT pg_advisory_xact_lock(hashtext('cowboy-widget-html-bytes-v1'))";
+pub(super) const LOCK_HTML_TOTAL_SQLITE: &str = "SELECT 1";
+
+pub(super) const TOTAL_HTML_BYTES: &str = "SELECT CAST(COALESCE(SUM(bytes + frame_css_bytes), 0) AS BIGINT) FROM session_widget_html_versions";
+
+/// Records `write` at `revision` inside the widget write's transaction,
+/// deletes the versions beyond the retention bound and reports the bound the
+/// write would exceed, if any (the caller rolls back). The Controller-wide
+/// sum is taken under `$total_lock`, after this write's row is in place, so
+/// two concurrent writers can never both pass on the same headroom.
 macro_rules! record_html_version {
-    ($tx:expr, $session:expr, $widget:expr, $revision:expr, $write:expr, $now:expr) => {{
+    ($tx:expr, $session:expr, $widget:expr, $revision:expr, $write:expr, $now:expr, $total_lock:expr) => {{
         use $crate::store::session_widgets::html_versions::{
-            HTML_BYTES_PER_SESSION, HTML_VERSIONS_PER_WIDGET, HtmlVersionWrite, encoded,
+            HTML_BYTES_PER_SESSION, HTML_VERSIONS_PER_WIDGET, HtmlBound, HtmlVersionWrite, encoded,
         };
         let write: &HtmlVersionWrite = $write;
+        let css_bytes = i64::try_from(write.frame_css.as_ref().map_or(0, Vec::len)).unwrap_or(i64::MAX);
         sqlx::query(
             "INSERT INTO session_widget_html_versions \
-             (session_id, widget_id, version, revision, html_sha256, bytes, design_json, warnings_json, created_at_ms) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+             (session_id, widget_id, version, revision, html_sha256, bytes, frame_css_bytes, design_json, warnings_json, created_at_ms, html, frame_css) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
         )
         .bind($session)
         .bind($widget)
         .bind(write.version)
         .bind($revision)
         .bind(&write.html_sha256)
-        .bind(write.bytes)
+        .bind(i64::try_from(write.html.len()).unwrap_or(i64::MAX))
+        .bind(css_bytes)
         .bind(encoded(write.design.as_ref())?)
         .bind(encoded(write.warnings.as_ref())?)
         .bind($now)
+        .bind(&write.html)
+        .bind(write.frame_css.as_deref())
         .execute(&mut *$tx)
         .await?;
-        let retired: Vec<(String,)> = sqlx::query_as(
+        sqlx::query(
             "DELETE FROM session_widget_html_versions \
-             WHERE session_id = $1 AND widget_id = $2 AND version <= $3 RETURNING html_sha256",
+             WHERE session_id = $1 AND widget_id = $2 AND version <= $3",
         )
         .bind($session)
         .bind($widget)
         .bind(write.version - HTML_VERSIONS_PER_WIDGET)
-        .fetch_all(&mut *$tx)
+        .execute(&mut *$tx)
         .await?;
         // Versions a predecessor's Clear left behind (cleared widgets) do
-        // not count; the collector deletes them.
-        let (bytes,): (i64,) = sqlx::query_as(
+        // not count toward the session; reconciliation deletes them.
+        let (session_bytes,): (i64,) = sqlx::query_as(
             $crate::store::session_widgets::clears::LIVE_HTML_BYTES,
         )
         .bind($session)
         .fetch_one(&mut *$tx)
         .await?;
-        (
-            bytes <= HTML_BYTES_PER_SESSION,
-            retired.into_iter().map(|(sha,)| sha).collect::<Vec<String>>(),
-        )
+        if session_bytes > HTML_BYTES_PER_SESSION {
+            Some(HtmlBound::Session)
+        } else {
+            sqlx::query($total_lock).execute(&mut *$tx).await?;
+            let (total,): (i64,) = sqlx::query_as($crate::store::session_widgets::html_versions::TOTAL_HTML_BYTES)
+                .fetch_one(&mut *$tx)
+                .await?;
+            (total > write.controller_bytes).then_some(HtmlBound::Controller)
+        }
     }};
 }
 pub(super) use record_html_version;
 
-/// Orders installing HTML objects against reclaiming them, across sessions.
-/// Objects are content-addressed, so two sessions' versions can name the
-/// same one, while the widget write order is per session. An install holds
-/// the fence shared from storing the object until its row committed (or the
-/// write failed); a reclaim holds it exclusively while it decides that no row
-/// names an object and unlinks it. So no reclaim ever runs between another
-/// session's install and the commit of the row that names it.
-static HTML_OBJECTS: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
-
 impl Store {
-    /// The shared side of the HTML object fence, held by a write from before
-    /// it installs a version's object until its transaction finished.
-    pub async fn html_install_fence(&self) -> tokio::sync::RwLockReadGuard<'static, ()> {
-        HTML_OBJECTS.read().await
-    }
-
     /// Versions of a widget, newest first, below `before` when given.
     pub async fn session_widget_html_versions(
         &self,
@@ -192,65 +232,70 @@ impl Store {
         row.map(version).transpose()
     }
 
-    /// Digests of the HTML objects the session's version rows name, captured
-    /// before a Clear so their objects can be reclaimed once it committed.
-    pub async fn session_html_objects(&self, session_id: &str) -> Result<Vec<String>> {
-        let sql =
-            "SELECT DISTINCT html_sha256 FROM session_widget_html_versions WHERE session_id = $1";
+    /// A retained version's metadata with its source bytes, or with its
+    /// frame CSS when `frame_css` is set (`None` bytes when it has none).
+    pub async fn session_widget_html_bytes(
+        &self,
+        session_id: &str,
+        widget_id: &str,
+        number: i64,
+        frame_css: bool,
+    ) -> Result<Option<(HtmlVersion, Option<Vec<u8>>)>> {
+        let column = if frame_css { "frame_css" } else { "html" };
+        let sql = format!(
+            "SELECT {COLUMNS}, {column} FROM session_widget_html_versions \
+             WHERE session_id = $1 AND widget_id = $2 AND version = $3"
+        );
         macro_rules! read {
-            ($db:expr) => {
-                sqlx::query_as::<_, (String,)>(sql)
+            ($db:expr) => {{
+                use sqlx::Row as _;
+                let row = sqlx::query(&sql)
                     .bind(session_id)
-                    .fetch_all(&$db.pool)
-                    .await?
-            };
+                    .bind(widget_id)
+                    .bind(number)
+                    .fetch_optional(&$db.pool)
+                    .await?;
+                match row {
+                    None => None,
+                    Some(row) => Some((
+                        (
+                            row.try_get::<i64, _>(0)?,
+                            row.try_get::<i64, _>(1)?,
+                            row.try_get::<String, _>(2)?,
+                            row.try_get::<i64, _>(3)?,
+                            row.try_get::<i64, _>(4)?,
+                            row.try_get::<Option<String>, _>(5)?,
+                            row.try_get::<Option<String>, _>(6)?,
+                            row.try_get::<i64, _>(7)?,
+                        ),
+                        row.try_get::<Option<Vec<u8>>, _>(8)?,
+                    )),
+                }
+            }};
         }
-        let rows = match &self.backend {
+        let row = match &self.backend {
             StorageBackend::Postgres(db) => read!(db),
             StorageBackend::Sqlite(db) => read!(db),
         };
-        Ok(rows.into_iter().map(|(sha,)| sha).collect())
+        row.map(|(row, bytes)| Ok((version(row)?, bytes)))
+            .transpose()
     }
 
-    /// Remove at once each candidate HTML object that no version row (of any
-    /// session) names any more, instead of leaving it for the collector's
-    /// grace period. Returns how many objects went.
-    ///
-    /// Runs under the exclusive HTML object fence: every install holds it
-    /// shared from storing its object until its transaction finished, so
-    /// while this runs no writer of any session has an object installed
-    /// whose row is not yet visible. The caller must not hold the fence. A
-    /// failed lookup keeps the object for the collector.
-    pub async fn reclaim_html_objects(&self, candidates: &[String]) -> Result<u64> {
-        if candidates.is_empty() {
-            return Ok(0);
-        }
-        let _fence = HTML_OBJECTS.write().await;
-        let sql = "SELECT COUNT(*) FROM session_widget_html_versions WHERE html_sha256 = $1";
-        let mut removed = 0_u64;
-        let mut seen = std::collections::HashSet::new();
-        for sha in candidates.iter().filter(|sha| seen.insert(sha.as_str())) {
-            macro_rules! count {
-                ($db:expr) => {
-                    sqlx::query_as::<_, (i64,)>(sql)
-                        .bind(sha)
-                        .fetch_one(&$db.pool)
-                        .await?
-                };
-            }
-            let (rows,) = match &self.backend {
-                StorageBackend::Postgres(db) => count!(db),
-                StorageBackend::Sqlite(db) => count!(db),
+    /// Every stored version's bytes across the Controller, as the
+    /// Controller-wide bound counts them.
+    pub async fn total_html_bytes(&self) -> Result<i64> {
+        macro_rules! read {
+            ($db:expr) => {
+                sqlx::query_as::<_, (i64,)>(TOTAL_HTML_BYTES)
+                    .fetch_one(&$db.pool)
+                    .await?
             };
-            if rows == 0
-                && self
-                    .artifacts()
-                    .reclaim_private(sha, crate::artifacts::PrivateKind::Html)?
-            {
-                removed += 1;
-            }
         }
-        Ok(removed)
+        let (total,) = match &self.backend {
+            StorageBackend::Postgres(db) => read!(db),
+            StorageBackend::Sqlite(db) => read!(db),
+        };
+        Ok(total)
     }
 
     /// The number the widget's next version takes. Numbers are never reused,
@@ -281,7 +326,7 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{PublishOutcome, UpdateOutcome, WidgetWrite};
+    use super::super::{PublishOutcome, UpdateOutcome, WidgetWrite, WriteExtras};
     use super::*;
     use serde_json::json;
 
@@ -289,9 +334,18 @@ mod tests {
         HtmlVersionWrite {
             version,
             html_sha256: format!("{version:064x}"),
-            bytes,
+            html: vec![b'x'; usize::try_from(bytes).unwrap()],
+            frame_css: None,
             design: None,
             warnings: (version == 1).then(|| json!({"remote_refs": 2})),
+            controller_bytes: i64::MAX,
+        }
+    }
+
+    fn html(version: &HtmlVersionWrite) -> WriteExtras<'_> {
+        WriteExtras {
+            html: Some(version),
+            before_commit: None,
         }
     }
 
@@ -317,7 +371,13 @@ mod tests {
     async fn versions_follow_widget_writes_are_bounded_and_cleared() {
         let (_directory, store) = store().await;
         let PublishOutcome::Committed(widget) = store
-            .publish_session_widget_with_html("s1", "a", &document(1), 10, Some(&write(1, 10)))
+            .publish_session_widget(
+                &store.widget_write_now("s1").await.unwrap(),
+                "a",
+                &document(1),
+                10,
+                html(&write(1, 10)),
+            )
             .await
             .unwrap()
         else {
@@ -330,6 +390,26 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!((first.revision, first.bytes), (1, 10));
+        // The bytes live in the row, private to this widget's version.
+        let (_, source) = store
+            .session_widget_html_bytes("s1", "a", 1, false)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(source, Some(vec![b'x'; 10]));
+        let (_, css) = store
+            .session_widget_html_bytes("s1", "a", 1, true)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(css, None);
+        assert!(
+            store
+                .session_widget_html_bytes("s1", "other", 1, false)
+                .await
+                .unwrap()
+                .is_none()
+        );
         assert_eq!(first.warnings, Some(json!({"remote_refs": 2})));
         assert_eq!(
             store
@@ -340,13 +420,13 @@ mod tests {
         );
         // A write that keeps the source records no version.
         let UpdateOutcome::Committed(kept) = store
-            .update_session_widget_with_html(
-                "s1",
+            .update_session_widget(
+                &store.widget_write_now("s1").await.unwrap(),
                 "a",
                 1,
                 WidgetWrite::Document(document(1)),
                 11,
-                None,
+                WriteExtras::default(),
             )
             .await
             .unwrap()
@@ -357,13 +437,13 @@ mod tests {
         // A conflicting write records nothing.
         assert_eq!(
             store
-                .update_session_widget_with_html(
-                    "s1",
+                .update_session_widget(
+                    &store.widget_write_now("s1").await.unwrap(),
                     "a",
                     1,
                     WidgetWrite::Document(document(2)),
                     12,
-                    Some(&write(2, 10))
+                    html(&write(2, 10))
                 )
                 .await
                 .unwrap(),
@@ -391,19 +471,25 @@ mod tests {
     async fn the_oldest_versions_beyond_fifty_are_pruned() {
         let (_directory, store) = store().await;
         store
-            .publish_session_widget_with_html("s1", "a", &document(1), 10, Some(&write(1, 10)))
+            .publish_session_widget(
+                &store.widget_write_now("s1").await.unwrap(),
+                "a",
+                &document(1),
+                10,
+                html(&write(1, 10)),
+            )
             .await
             .unwrap();
         let mut revision = 1;
         for number in 2..=55 {
             let UpdateOutcome::Committed(next) = store
-                .update_session_widget_with_html(
-                    "s1",
+                .update_session_widget(
+                    &store.widget_write_now("s1").await.unwrap(),
                     "a",
                     revision,
                     WidgetWrite::Document(document(number)),
                     20 + number,
-                    Some(&write(number, 10)),
+                    html(&write(number, 10)),
                 )
                 .await
                 .unwrap()
@@ -440,24 +526,42 @@ mod tests {
         let big = HTML_BYTES_PER_SESSION / 2;
         assert!(matches!(
             store
-                .publish_session_widget_with_html("s1", "a", &document(1), 10, Some(&write(1, big)))
+                .publish_session_widget(
+                    &store.widget_write_now("s1").await.unwrap(),
+                    "a",
+                    &document(1),
+                    10,
+                    html(&write(1, big))
+                )
                 .await
                 .unwrap(),
             PublishOutcome::Committed(_)
         ));
         assert!(matches!(
             store
-                .publish_session_widget_with_html("s1", "b", &document(1), 11, Some(&write(1, big)))
+                .publish_session_widget(
+                    &store.widget_write_now("s1").await.unwrap(),
+                    "b",
+                    &document(1),
+                    11,
+                    html(&write(1, big))
+                )
                 .await
                 .unwrap(),
             PublishOutcome::Committed(_)
         ));
         assert_eq!(
             store
-                .publish_session_widget_with_html("s1", "c", &document(1), 12, Some(&write(1, 1)))
+                .publish_session_widget(
+                    &store.widget_write_now("s1").await.unwrap(),
+                    "c",
+                    &document(1),
+                    12,
+                    html(&write(1, 1))
+                )
                 .await
                 .unwrap(),
-            PublishOutcome::HtmlLimit
+            PublishOutcome::HtmlLimit(HtmlBound::Session)
         );
         assert!(
             store.session_widget("s1", "c").await.unwrap().is_none(),
@@ -465,17 +569,17 @@ mod tests {
         );
         assert_eq!(
             store
-                .update_session_widget_with_html(
-                    "s1",
+                .update_session_widget(
+                    &store.widget_write_now("s1").await.unwrap(),
                     "a",
                     1,
                     WidgetWrite::Document(document(2)),
                     13,
-                    Some(&write(2, 1))
+                    html(&write(2, 1))
                 )
                 .await
                 .unwrap(),
-            UpdateOutcome::HtmlLimit
+            UpdateOutcome::HtmlLimit(HtmlBound::Session)
         );
         let current = store.session_widget("s1", "a").await.unwrap().unwrap();
         assert_eq!(current.revision, 1, "a refused update changes nothing");

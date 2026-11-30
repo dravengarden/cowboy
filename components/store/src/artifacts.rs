@@ -35,22 +35,6 @@ fn write_guard() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// The artifact disk is below its free-space floor.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct StorageLow;
-
-/// Space reserved for one install until it is dropped.
-pub struct SpaceReservation {
-    reserved: std::sync::Arc<AtomicU64>,
-    bytes: u64,
-}
-
-impl Drop for SpaceReservation {
-    fn drop(&mut self) {
-        self.reserved.fetch_sub(self.bytes, Ordering::Relaxed);
-    }
-}
-
 // The worker-side half (prompt-echo image references) lives in `echo.rs`, the
 // only part of this module hashed into the worker generation.
 mod echo;
@@ -60,13 +44,11 @@ pub use echo::{ECHO_ARTIFACT_FIELD, large_image_digest, reference_echoed_image};
 #[derive(Clone)]
 pub struct ArtifactStore {
     root: PathBuf,
-    /// Bytes reserved by installs in flight, beyond what `statvfs` shows.
-    reserved: std::sync::Arc<AtomicU64>,
 }
 
 impl ArtifactStore {
     pub fn new(root: PathBuf) -> Result<Self> {
-        std::fs::create_dir_all(&root)
+        create_durable_dir(&root)
             .with_context(|| format!("creating artifact directory {}", root.display()))?;
         Ok(Self::unopened(root))
     }
@@ -74,36 +56,7 @@ impl ArtifactStore {
     /// A store over `root` that never creates it, for a read-only `Store`
     /// that only inspects rows and never writes an artifact.
     pub(crate) fn unopened(root: PathBuf) -> Self {
-        Self {
-            root,
-            reserved: std::sync::Arc::default(),
-        }
-    }
-
-    /// Reserve `bytes` for an install, or refuse when the artifact
-    /// filesystem would keep less than `floor` free after it and every
-    /// install already in flight (docs/widget-html.md §12.2). The Controller
-    /// passes its live `widgets.html_free_space_floor`, so an install never
-    /// fills the disk the database and transcripts share.
-    ///
-    /// # Errors
-    /// [`StorageLow`] when the space is not there or cannot be measured.
-    pub fn reserve_space(
-        &self,
-        bytes: u64,
-        floor: u64,
-    ) -> std::result::Result<SpaceReservation, StorageLow> {
-        let stat = rustix::fs::statvfs(&self.root).map_err(|_| StorageLow)?;
-        let available = stat.f_bavail.saturating_mul(stat.f_frsize);
-        let reserved = self.reserved.fetch_add(bytes, Ordering::Relaxed) + bytes;
-        let reservation = SpaceReservation {
-            reserved: std::sync::Arc::clone(&self.reserved),
-            bytes,
-        };
-        if available.saturating_sub(reserved) < floor {
-            return Err(StorageLow);
-        }
-        Ok(reservation)
+        Self { root }
     }
 
     /// Replace embedded ACP image data with a stable HTTP reference. Live ACP
@@ -184,6 +137,19 @@ impl ArtifactStore {
         self.put_bytes(&bytes, mime).map(Some)
     }
 
+    /// The URL [`Self::put_bytes`] stores `bytes` under, computed without
+    /// storing anything: a widget write resolves its images to these URLs,
+    /// validates the whole document and installs the bytes only inside its
+    /// transaction once every predicate passed.
+    #[must_use]
+    pub fn url_for(bytes: &[u8], mime: &str) -> String {
+        format!(
+            "/api/artifacts/{:x}.{}",
+            Sha256::digest(bytes),
+            extension_for_mime(mime)
+        )
+    }
+
     /// Explicit binary deliveries also persist small images. Callers validate
     /// the format and limits before publishing a managed artifact.
     pub fn put_bytes(&self, bytes: &[u8], mime: &str) -> Result<String> {
@@ -254,45 +220,6 @@ impl ArtifactStore {
         Ok(created)
     }
 
-    /// Store agent-written HTML or CSS (docs/widget-html.md §4.3, §9.2) as
-    /// `<sha256>.<html|css>`, ordered against collection like
-    /// [`Self::put_pinned`]. These names share the content-addressed store
-    /// but never its public route: [`Self::path`] and `/api/artifacts/`
-    /// admit image names only.
-    pub fn put_private_pinned(&self, bytes: &[u8], kind: PrivateKind) -> Result<PrivateObject> {
-        let sha256 = format!("{:x}", Sha256::digest(bytes));
-        let _guard = pin_guard();
-        let created = self.write_object(&format!("{sha256}.{}", kind.extension()), bytes)?;
-        Ok(PrivateObject { sha256, created })
-    }
-
-    /// Remove a private object that no version row names any more. The
-    /// caller has just established that (holding the HTML object fence
-    /// exclusively, so no write of any session is between installing the
-    /// object and committing its row).
-    /// Returns whether a file was removed.
-    pub fn reclaim_private(&self, sha256: &str, kind: PrivateKind) -> Result<bool> {
-        let name = format!("{sha256}.{}", kind.extension());
-        if !valid_private_artifact_name(&name) {
-            return Ok(false);
-        }
-        let _pin = pin_guard();
-        let _write = write_guard();
-        match std::fs::remove_file(self.root.join(name)) {
-            Ok(()) => Ok(true),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-            Err(error) => Err(error).context("reclaiming artifact"),
-        }
-    }
-
-    /// The file of a private object by its digest, when it exists.
-    pub fn private_path(&self, sha256: &str, kind: PrivateKind) -> Option<PathBuf> {
-        let name = format!("{sha256}.{}", kind.extension());
-        valid_private_artifact_name(&name)
-            .then(|| self.root.join(name))
-            .filter(|path| path.is_file())
-    }
-
     /// Keep an existing artifact for a reference about to be committed.
     /// Returns false when no such artifact exists.
     pub fn pin(&self, name: &str) -> Result<bool> {
@@ -358,9 +285,7 @@ impl ArtifactStore {
                 }
                 continue;
             }
-            if !(valid_artifact_name(&name) || valid_private_artifact_name(&name))
-                || referenced.contains(&name)
-            {
+            if !valid_artifact_name(&name) || referenced.contains(&name) {
                 continue;
             }
             let metadata = entry.metadata()?;
@@ -407,7 +332,7 @@ fn staged_name(name: &str) -> bool {
     [sequence, pid]
         .iter()
         .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
-        && (valid_artifact_name(artifact) || valid_private_artifact_name(artifact))
+        && valid_artifact_name(artifact)
 }
 
 pub fn collect_references(value: &serde_json::Value, output: &mut HashSet<String>) {
@@ -433,14 +358,6 @@ pub fn collect_references(value: &serde_json::Value, output: &mut HashSet<String
     }
 }
 
-/// A private object as stored: its digest and whether the store call that
-/// returned it created the file (so a failed write may discard it).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PrivateObject {
-    pub sha256: String,
-    pub created: bool,
-}
-
 #[cfg(test)]
 static DIRECTORY_SYNCS: AtomicU64 = AtomicU64::new(0);
 
@@ -448,6 +365,39 @@ static DIRECTORY_SYNCS: AtomicU64 = AtomicU64::new(0);
 thread_local! {
     static FAIL_DIRECTORY_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static FAIL_STAGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Create `directory` and any missing ancestors, fsyncing each newly created
+/// directory's parent once, so the directory every object is renamed into
+/// cannot itself vanish in a crash after an object was made durable in it.
+fn create_durable_dir(directory: &std::path::Path) -> Result<()> {
+    let mut missing = Vec::new();
+    let mut cursor = Some(directory);
+    while let Some(path) = cursor {
+        if path.is_dir() {
+            break;
+        }
+        missing.push(path);
+        cursor = path.parent();
+    }
+    for path in missing.into_iter().rev() {
+        match std::fs::create_dir(path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && path.is_dir() => {
+                continue;
+            }
+            Err(error) => {
+                return Err(error).with_context(|| format!("creating {}", path.display()));
+            }
+        }
+        if let Some(parent) = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        {
+            sync_directory(parent)?;
+        }
+    }
+    Ok(())
 }
 
 /// Make a rename into `directory` durable.
@@ -462,62 +412,6 @@ fn sync_directory(directory: &std::path::Path) -> Result<()> {
     #[cfg(test)]
     DIRECTORY_SYNCS.fetch_add(1, Ordering::Relaxed);
     Ok(())
-}
-
-/// Agent-written documents kept out of the public artifact route.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PrivateKind {
-    Html,
-    Css,
-}
-
-impl PrivateKind {
-    #[must_use]
-    pub fn extension(self) -> &'static str {
-        match self {
-            Self::Html => "html",
-            Self::Css => "css",
-        }
-    }
-}
-
-/// `<64 lowercase hex>.<html|css>`: a private object the collector manages.
-#[must_use]
-pub fn valid_private_artifact_name(name: &str) -> bool {
-    let Some((hash, extension)) = name.split_once('.') else {
-        return false;
-    };
-    hash.len() == 64
-        && hash
-            .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-        && matches!(extension, "html" | "css")
-}
-
-/// The private objects one HTML widget version roots: its source and, when
-/// its design was stamped, the captured frame CSS.
-pub fn html_version_references(
-    html_sha256: &str,
-    design_json: Option<&str>,
-    output: &mut HashSet<String>,
-) {
-    let mut add = |name: String| {
-        if valid_private_artifact_name(&name) {
-            output.insert(name);
-        }
-    };
-    add(format!("{html_sha256}.html"));
-    let css = design_json
-        .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
-        .and_then(|design| {
-            design
-                .pointer("/frame_css/sha256")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_owned)
-        });
-    if let Some(css) = css {
-        add(format!("{css}.css"));
-    }
 }
 
 pub fn valid_artifact_name(name: &str) -> bool {
@@ -717,84 +611,20 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    /// The artifact directory and every ancestor it creates are made
+    /// durable once, when the store is opened.
     #[test]
-    fn private_documents_are_never_public_and_are_collected_by_their_roots() {
-        let root =
-            std::env::temp_dir().join(format!("cowboy-artifact-private-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let store = ArtifactStore::new(root.clone()).unwrap();
-        let html = b"<!doctype html><script>alert(1)</script>";
+    fn a_new_artifact_directory_is_made_durable_at_init() {
+        let parent = tempfile::tempdir().unwrap();
+        let root = parent.path().join("a").join("b").join("artifacts");
         let syncs = DIRECTORY_SYNCS.load(Ordering::Relaxed);
-        let object = store.put_private_pinned(html, PrivateKind::Html).unwrap();
-        assert!(object.created);
-        assert!(
-            DIRECTORY_SYNCS.load(Ordering::Relaxed) > syncs,
-            "a new object's directory entry is fsynced before the row commits"
-        );
-        assert!(
-            !store
-                .put_private_pinned(html, PrivateKind::Html)
-                .unwrap()
-                .created,
-            "storing the same bytes again reuses the object"
-        );
-        let sha = object.sha256.clone();
-        // Reclaiming removes an object, and is idempotent.
-        let other = store
-            .put_private_pinned(b"<!doctype html>other", PrivateKind::Html)
-            .unwrap();
-        assert!(
-            store
-                .reclaim_private(&other.sha256, PrivateKind::Html)
-                .unwrap()
-        );
-        assert!(
-            !store
-                .reclaim_private(&other.sha256, PrivateKind::Html)
-                .unwrap()
-        );
-        assert!(
-            store
-                .private_path(&other.sha256, PrivateKind::Html)
-                .is_none()
-        );
-        assert_eq!(sha, format!("{:x}", Sha256::digest(html)));
-        let name = format!("{sha}.html");
-        assert!(root.join(&name).is_file());
-        assert!(
-            store.path(&name).is_none(),
-            "the public artifact route never serves HTML"
-        );
-        assert!(!valid_artifact_name(&name));
-        assert!(!store.pin(&name).unwrap());
-        assert_eq!(
-            store.private_path(&sha, PrivateKind::Html),
-            Some(root.join(&name))
-        );
-        assert_eq!(store.private_path(&sha, PrivateKind::Css), None);
-        assert_eq!(store.private_path("../x", PrivateKind::Html), None);
-        let mut referenced = HashSet::new();
-        html_version_references(
-            &sha,
-            Some(&serde_json::json!({"frame_css":{"sha256":"f".repeat(64),"bytes":1}}).to_string()),
-            &mut referenced,
-        );
-        assert!(referenced.contains(&name));
-        assert!(referenced.contains(&format!("{}.css", "f".repeat(64))));
-        assert_eq!(
-            store
-                .prune_unreferenced(&referenced, Duration::ZERO)
-                .unwrap(),
-            0
-        );
-        assert_eq!(
-            store
-                .prune_unreferenced(&HashSet::new(), Duration::ZERO)
-                .unwrap(),
-            1,
-            "an unrooted version is collected"
-        );
-        std::fs::remove_dir_all(root).unwrap();
+        ArtifactStore::new(root.clone()).unwrap();
+        assert!(root.is_dir());
+        assert!(DIRECTORY_SYNCS.load(Ordering::Relaxed) >= syncs + 3);
+        // Reopening an existing directory syncs nothing more.
+        let syncs = DIRECTORY_SYNCS.load(Ordering::Relaxed);
+        ArtifactStore::new(root).unwrap();
+        assert_eq!(DIRECTORY_SYNCS.load(Ordering::Relaxed), syncs);
     }
 
     fn entries(root: &std::path::Path) -> Vec<String> {
@@ -813,50 +643,29 @@ mod tests {
     fn failed_writes_leave_nothing_behind_and_reuse_requires_durability() {
         let root = tempfile::tempdir().unwrap();
         let store = ArtifactStore::new(root.path().to_owned()).unwrap();
+        let name = |bytes: &[u8]| format!("{:x}.png", Sha256::digest(bytes));
+        let (a, b) = (b"png-a".as_slice(), b"png-b".as_slice());
         FAIL_DIRECTORY_SYNC.with(|fail| fail.set(true));
-        assert!(
-            store
-                .put_private_pinned(b"<!doctype html>a", PrivateKind::Html)
-                .is_err()
-        );
+        assert!(store.write_object(&name(a), a).is_err());
         assert!(
             entries(root.path()).is_empty(),
             "{:?}",
             entries(root.path())
         );
         FAIL_DIRECTORY_SYNC.with(|fail| fail.set(false));
-        let object = store
-            .put_private_pinned(b"<!doctype html>a", PrivateKind::Html)
-            .unwrap();
-        assert!(object.created);
+        assert!(store.write_object(&name(a), a).unwrap());
         // Reuse fsyncs the directory too, and fails when it cannot.
         let syncs = DIRECTORY_SYNCS.load(Ordering::Relaxed);
-        assert!(
-            !store
-                .put_private_pinned(b"<!doctype html>a", PrivateKind::Html)
-                .unwrap()
-                .created
-        );
+        assert!(!store.write_object(&name(a), a).unwrap());
         assert!(DIRECTORY_SYNCS.load(Ordering::Relaxed) > syncs);
         FAIL_DIRECTORY_SYNC.with(|fail| fail.set(true));
-        assert!(
-            store
-                .put_private_pinned(b"<!doctype html>a", PrivateKind::Html)
-                .is_err()
-        );
+        assert!(store.put_pinned(a, "image/png").is_err());
         FAIL_DIRECTORY_SYNC.with(|fail| fail.set(false));
         // A failure before the rename removes the staged file.
         FAIL_STAGE.with(|fail| fail.set(true));
-        assert!(
-            store
-                .put_private_pinned(b"<!doctype html>b", PrivateKind::Html)
-                .is_err()
-        );
+        assert!(store.write_object(&name(b), b).is_err());
         FAIL_STAGE.with(|fail| fail.set(false));
-        assert_eq!(
-            entries(root.path()),
-            vec![format!("{}.html", object.sha256)]
-        );
+        assert_eq!(entries(root.path()), vec![name(a)]);
     }
 
     #[test]
@@ -864,7 +673,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let store = ArtifactStore::new(root.path().to_owned()).unwrap();
         let sha = "d".repeat(64);
-        let stale = format!(".{sha}.html.42.7.tmp");
+        let stale = format!(".{sha}.png.42.7.tmp");
         let fresh = format!(".{sha}.png.42.8.tmp");
         let foreign = ".something.else.tmp".to_owned();
         for name in [&stale, &fresh, &foreign] {
@@ -883,22 +692,6 @@ mod tests {
             1
         );
         assert_eq!(entries(root.path()), vec![fresh, foreign]);
-    }
-
-    #[test]
-    fn installs_are_refused_below_the_free_space_floor() {
-        let root = tempfile::tempdir().unwrap();
-        let store = ArtifactStore::new(root.path().to_owned()).unwrap();
-        let held = store.reserve_space(1024, 0).unwrap();
-        assert_eq!(store.reserved.load(Ordering::Relaxed), 1024);
-        drop(held);
-        assert_eq!(store.reserved.load(Ordering::Relaxed), 0);
-        assert!(store.reserve_space(1, u64::MAX).is_err());
-        assert_eq!(
-            store.reserved.load(Ordering::Relaxed),
-            0,
-            "a refusal holds nothing"
-        );
     }
 
     #[test]

@@ -20,15 +20,11 @@ const PUBLISHED_POSTGRES_MIGRATIONS: &[(&str, &str)] = &[
     ),
     (
         "0100_session_widget_html_versions.sql",
-        "27e3129d68a36a2fd66c622aa920cc0c2b7030348d760cc8d933dcc189c05357",
+        "0c82d252251fb6fae8442d49c3a5dca977d6ea3c82357b7f312088b00046560a",
     ),
     (
         "0101_session_widget_clears.sql",
-        "12acf6728a9cd608e49bee249af9f069de3450140b055d50b438a41bce7ada31",
-    ),
-    (
-        "0102_session_widget_html_objects.sql",
-        "f39ac4524c067f7d97e21c601906ed7febfd37bc3b61ee18c5ee75ec1c57a766",
+        "68e71549336555da0096d5ae3400743a27df04ac04e170d53c10061b6f13b051",
     ),
     (
         "0085_provider_account_controls.sql",
@@ -298,15 +294,11 @@ const PUBLISHED_SQLITE_MIGRATIONS: &[(&str, &str)] = &[
     ),
     (
         "0075_session_widget_html_versions.sql",
-        "27e3129d68a36a2fd66c622aa920cc0c2b7030348d760cc8d933dcc189c05357",
+        "a5ab75445f6fe644a412b23a4c2fe57098eb97f9b35522bf94ee7fc8b3b98142",
     ),
     (
         "0076_session_widget_clears.sql",
-        "12acf6728a9cd608e49bee249af9f069de3450140b055d50b438a41bce7ada31",
-    ),
-    (
-        "0077_session_widget_html_objects.sql",
-        "f39ac4524c067f7d97e21c601906ed7febfd37bc3b61ee18c5ee75ec1c57a766",
+        "7e09a622a1f84509463432dd6f298adadfe3a89001ace5cb71505b14abfbd2e5",
     ),
     (
         "0059_provider_account_controls.sql",

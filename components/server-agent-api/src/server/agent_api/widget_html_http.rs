@@ -4,7 +4,6 @@
 //! the untrusted-bytes policy, never as `text/html` from Cowboy's origin, and
 //! never cached. The scripted and static renders have their own routes.
 use super::*;
-use crate::artifacts::PrivateKind;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
@@ -50,7 +49,7 @@ async fn retained(
     session_id: &str,
     widget_id: &str,
     version: &str,
-) -> Option<crate::store::session_widgets::html_versions::HtmlVersion> {
+) -> Option<i64> {
     let store = state.store.as_ref()?;
     let version = version_number(version)?;
     // A cleared widget is gone, whatever rows a race left behind.
@@ -64,6 +63,31 @@ async fn retained(
         .await
         .ok()
         .flatten()
+        .map(|version| version.version)
+}
+
+/// A live widget's retained version's source, or its frame CSS, read from
+/// its row; the source is checked against its digest.
+async fn version_bytes(
+    state: &AppState,
+    session_id: &str,
+    widget_id: &str,
+    version: &str,
+    frame_css: bool,
+) -> Option<Vec<u8>> {
+    let number = retained(state, session_id, widget_id, version).await?;
+    let (version, bytes) = state
+        .store
+        .as_ref()?
+        .session_widget_html_bytes(session_id, widget_id, number, frame_css)
+        .await
+        .ok()
+        .flatten()?;
+    let bytes = bytes?;
+    if !frame_css && !super::widget_html::digest_matches(&bytes, &version.html_sha256) {
+        return None;
+    }
+    Some(bytes)
 }
 
 /// `GET /api/sessions/{id}/widgets/{widget_id}/html/{version}`: the source.
@@ -71,19 +95,9 @@ pub(in crate::server) async fn api_widget_html_source(
     State(state): State<Arc<AppState>>,
     Path((session_id, widget_id, version)): Path<(String, String, String)>,
 ) -> Response {
-    let Some(version) = retained(&state, &session_id, &widget_id, &version).await else {
-        return not_found();
-    };
-    let Some(store) = state.store.as_ref() else {
-        return not_found();
-    };
-    let sha256 = version.html_sha256.clone();
-    let store = store.clone();
-    match tokio::task::spawn_blocking(move || super::widget_html::version_bytes(&store, &sha256))
-        .await
-    {
-        Ok(Some(bytes)) => untrusted_text(bytes, "text/plain; charset=utf-8"),
-        _ => not_found(),
+    match version_bytes(&state, &session_id, &widget_id, &version, false).await {
+        Some(bytes) => untrusted_text(bytes, "text/plain; charset=utf-8"),
+        None => not_found(),
     }
 }
 
@@ -93,33 +107,9 @@ pub(in crate::server) async fn api_widget_html_frame_css(
     State(state): State<Arc<AppState>>,
     Path((session_id, widget_id, version)): Path<(String, String, String)>,
 ) -> Response {
-    let Some(version) = retained(&state, &session_id, &widget_id, &version).await else {
-        return not_found();
-    };
-    let Some(store) = state.store.as_ref() else {
-        return not_found();
-    };
-    let Some(sha256) = version
-        .design
-        .as_ref()
-        .and_then(|design| design.pointer("/frame_css/sha256"))
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-    else {
-        return not_found();
-    };
-    let Some(path) = store.artifacts().private_path(&sha256, PrivateKind::Css) else {
-        return not_found();
-    };
-    match tokio::fs::read(path).await {
-        Ok(bytes) => {
-            use sha2::{Digest as _, Sha256};
-            if format!("{:x}", Sha256::digest(&bytes)) != sha256 {
-                return not_found();
-            }
-            untrusted_text(bytes, "text/plain; charset=utf-8")
-        }
-        Err(_) => not_found(),
+    match version_bytes(&state, &session_id, &widget_id, &version, true).await {
+        Some(bytes) => untrusted_text(bytes, "text/plain; charset=utf-8"),
+        None => not_found(),
     }
 }
 

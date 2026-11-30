@@ -35,6 +35,10 @@
       "code": "not_html",
       "message": "widgets.read: not_html"
     },
+    "text_window_required": {
+      "code": "text_window_required",
+      "message": "widgets.read: text_window_required; pass {chars:1000} (max 4000; calls.result up to 12000, auto-fitted to 16 KiB); a single text read also takes {offset} and continues from range.next"
+    },
     "unknown_version": {
       "code": "unknown_version",
       "message": "widgets.read: unknown_version"

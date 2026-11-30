@@ -2,8 +2,13 @@
 //! a document is stored, every `artifact` source must name an existing
 //! artifact, which is pinned against collection, and every `event` source is
 //! rewritten to the `artifact` of that image block of this session's event.
-//! The stored notice event then carries the artifact URL, which the artifact
-//! collector already treats as a root for as long as the row exists.
+//! An event image whose bytes are inline (live events keep them) is only
+//! prepared here: its URL is computed from its digest and its bytes are held
+//! in [`ImageInstalls`], which the store write runs inside its transaction
+//! after every predicate passed (docs/widget-html.md §12.2), so a refused
+//! widget never writes an artifact. The stored notice event then carries the
+//! artifact URL, which the artifact collector already treats as a root for
+//! as long as the row exists.
 use super::*;
 use crate::widgets as rules;
 use base64::Engine as _;
@@ -19,13 +24,43 @@ fn refusal(path: &str, message: &str) -> Value {
     json!({"schema":1,"state":"error","error":{"code":"invalid_widget","path":path,"message":message}})
 }
 
+/// An event image resolved to its artifact URL; `bytes` holds an inline
+/// block's content and MIME type, to be installed with the write.
+pub(super) struct ResolvedImage {
+    url: String,
+    bytes: Option<(Vec<u8>, String)>,
+}
+
+/// Images a widget write installs inside its transaction, once every
+/// predicate passed (`WriteExtras::before_commit`).
+pub(super) struct ImageInstalls {
+    artifacts: cowboy::artifacts::ArtifactStore,
+    pending: Vec<(Vec<u8>, String)>,
+}
+
+impl ImageInstalls {
+    /// Store every prepared image, pinned against collection; the write
+    /// rolls back when one fails. Installing again is a no-op.
+    pub(super) fn install(&mut self) -> anyhow::Result<()> {
+        for (bytes, mime) in self.pending.drain(..) {
+            self.artifacts.put_pinned(&bytes, &mime)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(super) fn pending(&self) -> usize {
+        self.pending.len()
+    }
+}
+
 /// The `index`-th image block of an event payload, as an artifact URL; an
-/// inline block (live events keep their bytes) is stored first.
+/// inline block (live events keep their bytes) is prepared, not stored.
 fn event_image(
     store: &cowboy::artifacts::ArtifactStore,
     payload: &Value,
     index: usize,
-) -> Result<Option<String>, &'static str> {
+) -> Result<Option<ResolvedImage>, &'static str> {
     let mut blocks = Vec::new();
     collect_image_blocks(payload, &mut blocks);
     let Some(block) = blocks.get(index) else {
@@ -36,7 +71,10 @@ fn event_image(
             .map(|name| store.pin(name))
             .transpose()
             .map_err(|_| "unavailable")?;
-        return Ok(pinned.unwrap_or(false).then(|| url.to_owned()));
+        return Ok(pinned.unwrap_or(false).then(|| ResolvedImage {
+            url: url.to_owned(),
+            bytes: None,
+        }));
     }
     let inline = block
         .get("source")
@@ -60,10 +98,10 @@ fn event_image(
     let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(data) else {
         return Ok(None);
     };
-    store
-        .put_pinned(&bytes, mime)
-        .map(Some)
-        .map_err(|_| "unavailable")
+    Ok(Some(ResolvedImage {
+        url: cowboy::artifacts::ArtifactStore::url_for(&bytes, mime),
+        bytes: Some((bytes, mime.to_owned())),
+    }))
 }
 
 fn collect_image_blocks<'v>(value: &'v Value, out: &mut Vec<&'v Value>) {
@@ -143,7 +181,7 @@ async fn tool_span_image(
     seq: u64,
     call_id: &str,
     index: usize,
-) -> Result<Option<String>, &'static str> {
+) -> Result<Option<ResolvedImage>, &'static str> {
     let max_seq = seq.saturating_add(TOOL_SPAN_SCAN_LIMIT as u64);
     let owner = meta.owner_user_id.clone();
     let visible = |session: &SessionMeta| !session.system && session.owner_user_id == owner;
@@ -210,12 +248,12 @@ async fn resolve_event_image(
     artifacts: &cowboy::artifacts::ArtifactStore,
     seq: u64,
     index: usize,
-) -> Result<Option<String>, &'static str> {
+) -> Result<Option<ResolvedImage>, &'static str> {
     let Some(payload) = event_payload(hub, store, meta, seq).await? else {
         return Ok(None);
     };
-    if let Some(url) = event_image(artifacts, &payload, index)? {
-        return Ok(Some(url));
+    if let Some(image) = event_image(artifacts, &payload, index)? {
+        return Ok(Some(image));
     }
     let Some(call_id) = tool_call_id(&payload) else {
         return Ok(None);
@@ -229,6 +267,21 @@ fn app_image_pixels(
     store: &cowboy::artifacts::ArtifactStore,
     source: &Value,
 ) -> Result<u64, &'static str> {
+    app_image_pixels_of(store, source, None)
+}
+
+/// [`app_image_pixels`] of a prepared image's own bytes, when it has them.
+fn app_image_pixels_of(
+    store: &cowboy::artifacts::ArtifactStore,
+    source: &Value,
+    prepared: Option<&[u8]>,
+) -> Result<u64, &'static str> {
+    if let Some(bytes) = prepared {
+        if bytes.len() > rules::APP_IMAGE_BYTES {
+            return Err("larger than 1 MiB");
+        }
+        return rules::app_png(bytes);
+    }
     let bytes = match source["kind"].as_str() {
         Some("data") => base64::engine::general_purpose::STANDARD
             .decode(source["base64"].as_str().unwrap_or_default())
@@ -255,16 +308,17 @@ fn app_image_pixels(
 }
 
 /// Verify, pin and resolve every image source of `document` in place.
-/// `Ok(Some(refusal))` names the first source that cannot be used. The
+/// `Ok(Err(refusal))` names the first source that cannot be used. The
 /// resolved document is validated again as a whole: an artifact URL is longer
 /// than the `event` source it replaces, so a document within the size bound
-/// before resolution can exceed it after, and what a write installs and
-/// commits is exactly what was validated.
+/// before resolution can exceed it after, and what a write commits is
+/// exactly what was validated. Nothing new is stored here: the images to
+/// install come back in [`ImageInstalls`] for the write's transaction.
 pub(super) async fn resolve(
     state: &AppState,
     meta: &SessionMeta,
     document: &mut Value,
-) -> Result<Option<Value>, &'static str> {
+) -> Result<Result<ImageInstalls, Value>, &'static str> {
     resolve_in(&state.hub, state.store.as_ref(), meta, document).await
 }
 
@@ -273,13 +327,17 @@ async fn resolve_in(
     durable: Option<&crate::store::Store>,
     meta: &SessionMeta,
     document: &mut Value,
-) -> Result<Option<Value>, &'static str> {
-    if let Some(refusal) = resolve_sources(hub, durable, meta, document).await? {
-        return Ok(Some(refusal));
-    }
-    Ok(crate::widgets::validate(document).err().map(|error| {
-        json!({"schema":1,"state":"error","error":{"code":"invalid_widget","path":error.path,"message":error.message}})
-    }))
+) -> Result<Result<ImageInstalls, Value>, &'static str> {
+    let installs = match resolve_sources(hub, durable, meta, document).await? {
+        Ok(installs) => installs,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
+    Ok(match crate::widgets::validate(document) {
+        Ok(()) => Ok(installs),
+        Err(error) => Err(
+            json!({"schema":1,"state":"error","error":{"code":"invalid_widget","path":error.path,"message":error.message}}),
+        ),
+    })
 }
 
 async fn resolve_sources(
@@ -287,8 +345,12 @@ async fn resolve_sources(
     durable: Option<&crate::store::Store>,
     meta: &SessionMeta,
     document: &mut Value,
-) -> Result<Option<Value>, &'static str> {
+) -> Result<Result<ImageInstalls, Value>, &'static str> {
     let store = durable.ok_or("unavailable")?.artifacts();
+    let mut installs = ImageInstalls {
+        artifacts: store.clone(),
+        pending: Vec::new(),
+    };
     let mut app_pixels = 0_u64;
     for rules::SourceAt {
         pointer,
@@ -297,17 +359,17 @@ async fn resolve_sources(
         app,
     } in rules::image_sources(document)
     {
-        let url = match source["kind"].as_str() {
+        let image = match source["kind"].as_str() {
             Some("artifact") => {
                 let url = source["url"].as_str().unwrap_or_default();
                 let name = rules::artifact_name(url).unwrap_or_default();
                 if !store.pin(name).map_err(|_| "unavailable")? {
-                    return Ok(Some(refusal(&format!("{path}.url"), "no such artifact")));
+                    return Ok(Err(refusal(&format!("{path}.url"), "no such artifact")));
                 }
                 if app {
                     match app_image_pixels(&store, &source) {
                         Ok(pixels) => app_pixels += pixels,
-                        Err(message) => return Ok(Some(refusal(&path, message))),
+                        Err(message) => return Ok(Err(refusal(&path, message))),
                     }
                 }
                 continue;
@@ -324,41 +386,46 @@ async fn resolve_sources(
                     usize::try_from(index).unwrap_or(usize::MAX),
                 )
                 .await?;
-                let Some(url) = image else {
-                    return Ok(Some(refusal(
+                let Some(image) = image else {
+                    return Ok(Err(refusal(
                         &path,
                         &format!("event {seq} of this session has no image {index}"),
                     )));
                 };
-                url
+                image
             }
             _ => {
                 if app {
                     match app_image_pixels(&store, &source) {
                         Ok(pixels) => app_pixels += pixels,
-                        Err(message) => return Ok(Some(refusal(&path, message))),
+                        Err(message) => return Ok(Err(refusal(&path, message))),
                     }
                 }
                 continue;
             }
         };
+        let artifact = json!({"kind":"artifact","url":image.url});
         if app {
-            match app_image_pixels(&store, &json!({"kind":"artifact","url":url})) {
+            let prepared = image.bytes.as_ref().map(|(bytes, _)| bytes.as_slice());
+            match app_image_pixels_of(&store, &artifact, prepared) {
                 Ok(pixels) => app_pixels += pixels,
-                Err(message) => return Ok(Some(refusal(&path, message))),
+                Err(message) => return Ok(Err(refusal(&path, message))),
             }
         }
         if let Some(slot) = document.pointer_mut(&pointer) {
-            *slot = json!({"kind":"artifact","url":url});
+            *slot = artifact;
+        }
+        if let Some(bytes) = image.bytes {
+            installs.pending.push(bytes);
         }
     }
     if app_pixels > rules::APP_PIXELS {
-        return Ok(Some(refusal(
+        return Ok(Err(refusal(
             "root",
             "an app's images decode to more than 16 megapixels together",
         )));
     }
-    Ok(None)
+    Ok(Ok(installs))
 }
 
 #[cfg(test)]
@@ -377,32 +444,30 @@ mod tests {
             {"type":"content","content":{"type":"image","url":stored,"mimeType":"image/png"}},
             {"type":"content","content":{"type":"image","data":inline,"mimeType":"image/jpeg"}},
             {"type":"content","content":{"type":"image","data":"AAAA","mimeType":"text/html"}}]}});
-        assert_eq!(
-            event_image(&store, &payload, 0).unwrap(),
-            Some(stored.clone())
-        );
+        let url = |index| {
+            event_image(&store, &payload, index)
+                .unwrap()
+                .map(|image| image.url)
+        };
+        assert_eq!(url(0), Some(stored.clone()));
+        // An inline block is prepared, not stored: its URL is its digest's,
+        // and its bytes wait for the write's transaction.
         let second = event_image(&store, &payload, 1).unwrap().unwrap();
-        assert!(second.ends_with(".jpg"));
-        assert!(
-            root.join(second.trim_start_matches("/api/artifacts/"))
-                .is_file()
-        );
-        assert_eq!(
-            event_image(&store, &payload, 2).unwrap(),
-            None,
-            "not an image type"
-        );
-        assert_eq!(
-            event_image(&store, &payload, 3).unwrap(),
-            None,
-            "no such block"
-        );
+        assert!(second.url.ends_with(".jpg"));
+        assert_eq!(second.bytes.as_ref().unwrap().0, b"second");
+        let second_path = root.join(second.url.trim_start_matches("/api/artifacts/"));
+        assert!(!second_path.exists(), "nothing is stored before the write");
+        let mut installs = ImageInstalls {
+            artifacts: store.clone(),
+            pending: vec![second.bytes.clone().unwrap()],
+        };
+        installs.install().unwrap();
+        assert!(second_path.is_file());
+        assert_eq!(installs.pending(), 0);
+        assert_eq!(url(2), None, "not an image type");
+        assert_eq!(url(3), None, "no such block");
         std::fs::remove_file(root.join(stored.trim_start_matches("/api/artifacts/"))).unwrap();
-        assert_eq!(
-            event_image(&store, &payload, 0).unwrap(),
-            None,
-            "a vanished artifact"
-        );
+        assert_eq!(url(0), None, "a vanished artifact");
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -483,20 +548,20 @@ mod tests {
         let from_store = resolve_event_image(&cold_hub, Some(&store), &meta, &artifacts, 10, 0)
             .await
             .unwrap();
-        assert_eq!(from_store.as_deref(), Some(target.as_str()));
+        assert_eq!(from_store.map(|image| image.url), Some(target.clone()));
 
         // Direct completion seq 13 still resolves directly.
         let from_done = resolve_event_image(&cold_hub, Some(&store), &meta, &artifacts, 13, 0)
             .await
             .unwrap();
-        assert_eq!(from_done.as_deref(), Some(target.as_str()));
+        assert_eq!(from_done.map(|image| image.url), Some(target.clone()));
 
         // Out-of-range index stays None.
-        assert_eq!(
+        assert!(
             resolve_event_image(&cold_hub, Some(&store), &meta, &artifacts, 10, 1)
                 .await
-                .unwrap(),
-            None
+                .unwrap()
+                .is_none()
         );
 
         // 2. Live Hub hot log (after history_reducer collapses updates): citing the starting seq
@@ -509,7 +574,7 @@ mod tests {
         let from_mem = resolve_event_image(&hub, None, &meta, &artifacts, hot_start, 0)
             .await
             .unwrap();
-        assert_eq!(from_mem.as_deref(), Some(target.as_str()));
+        assert_eq!(from_mem.map(|image| image.url), Some(target.clone()));
 
         // A document within the size bound before resolution that the
         // longer artifact URLs push past it is refused as a whole.
@@ -529,17 +594,19 @@ mod tests {
         }
         let mut near = document(filler);
         assert!(crate::widgets::validate(&near).is_ok());
-        let refusal = resolve_in(&hub, Some(&store), &meta, &mut near)
+        let Err(refusal) = resolve_in(&hub, Some(&store), &meta, &mut near)
             .await
             .unwrap()
-            .expect("the resolved document is too large");
+        else {
+            panic!("the resolved document is too large")
+        };
         assert_eq!(refusal["error"]["code"], "invalid_widget");
         let mut small = document(0);
-        assert_eq!(
+        assert!(
             resolve_in(&hub, Some(&store), &meta, &mut small)
                 .await
-                .unwrap(),
-            None
+                .unwrap()
+                .is_ok()
         );
         assert_eq!(
             small["root"]["children"][0]["images"][0]["src"]["kind"],

@@ -1,24 +1,22 @@
-//! `html_app` on the widget write path (docs/widget-html.md §9.2). The agent
-//! writes `source`; the Controller reads it (a worktree file through the
+//! `html_app` on the widget write path (docs/widget-html.md §9.2, §12.2). The
+//! agent writes `source`; the Controller reads it (a worktree file through the
 //! worktree-only code-read path, or the inline text) and checks it in memory.
-//! Only after the write itself is validated (duplicate id, revision, stamps,
-//! the session's HTML bound and its transcript generation), and under the
-//! session's widget write order and the store's shared HTML object fence, is
-//! the source installed as a private `<sha256>.html` artifact; a write that
-//! then fails definitively discards the object it created unless a row of
-//! another session names it by then. The node is rewritten to its stored form
-//! `html: {sha256, bytes, version}`. A write whose source has the current
+//! The node is rewritten to its stored form `html: {sha256, bytes, version}`
+//! and the bytes go into the version's own database row, in the widget
+//! write's transaction, which decides every refusal first (the transcript
+//! generation, duplicate id, revision, the session's and the Controller's
+//! stored-bytes bounds). Nothing is shared across sessions or widgets and
+//! nothing touches the filesystem, so there is nothing to install, reclaim or
+//! make durable beside the row. A write whose source has the current
 //! version's digest keeps that version; any other source appends one. Cowboy
-//! alone writes `html` and a design stamp: a write may repeat the current ones
-//! (an agent replacing the document it read) but never forge them.
+//! alone writes `html` and a design stamp: a write may repeat the current
+//! ones (an agent replacing the document it read) but never forge them.
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use super::super::code_reads::session;
 use super::super::{CodeReadScope, read_worktree_text};
 use super::*;
-use crate::artifacts::{PrivateKind, PrivateObject};
-use crate::store::session_widgets::InstallRefusal;
 use crate::store::session_widgets::html_versions::HtmlVersionWrite;
 use crate::widgets::html::{self as rules, HtmlSource};
 
@@ -131,197 +129,20 @@ pub(super) async fn load(
     }))
 }
 
-/// The installer a widget write hands its store transaction: called once
-/// every predicate the write depends on has passed, before commit. It
-/// reserves the object's bytes against the artifact disk's free-space
-/// `floor` (`widgets.html_free_space_floor`) and stores the source;
-/// `installed` records an object this write created, so a definite failure
-/// can discard it.
-fn installer<'a>(
-    artifacts: &'a crate::artifacts::ArtifactStore,
-    floor: u64,
-    session_id: &'a str,
-    loaded: &'a Loaded,
-    installed: &'a mut Option<PrivateObject>,
-) -> impl FnMut() -> Result<(), InstallRefusal> + Send + 'a {
-    move || {
-        let _space = artifacts
-            .reserve_space(u64::try_from(loaded.bytes).unwrap_or(u64::MAX), floor)
-            .map_err(|_| InstallRefusal::StorageLow)?;
-        let object = artifacts
-            .put_private_pinned(&loaded.content, PrivateKind::Html)
-            .map_err(|error| {
-                tracing::warn!(session = %session_id, %error, "storing widget HTML failed");
-                InstallRefusal::Failed
-            })?;
-        let matches = object.sha256 == loaded.sha256;
-        *installed = Some(object);
-        if matches {
-            Ok(())
-        } else {
-            Err(InstallRefusal::Failed)
-        }
-    }
-}
-
-/// Remove the object a write created when the write failed definitively,
-/// unless a row names it by now: another session may have stored the same
-/// content and committed meanwhile. Called after the write released the
-/// install fence; the reclaim takes it exclusively.
-pub(super) async fn discard(
-    store: &crate::store::Store,
-    session_id: &str,
-    object: Option<&PrivateObject>,
-) {
-    if let Some(object) = object.filter(|object| object.created) {
-        reclaim(store, session_id, std::slice::from_ref(&object.sha256)).await;
-    }
-}
-
-/// Reclaim the objects of versions a committed write (or a Clear) retired,
-/// at once, when no row names them any more. The caller holds its session's
-/// widget write order and not the install fence. A failure leaves them to
-/// the collector.
-pub(super) async fn reclaim(store: &crate::store::Store, session_id: &str, retired: &[String]) {
-    if retired.is_empty() {
-        return;
-    }
-    if let Err(error) = store.reclaim_html_objects(retired).await {
-        tracing::warn!(session = %session_id, %error, "reclaiming widget HTML failed");
-    }
-}
-
-/// A store write whose commit state is unknown: log the cause, report it
-/// opaquely. The installed object is kept (the collector takes it after its
-/// grace if nothing roots it).
-fn unknown(session_id: &str, error: impl std::fmt::Display) -> &'static str {
-    tracing::warn!(session = %session_id, %error, "widget write outcome unknown");
-    "outcome_unknown"
-}
-
-/// Publish under the session's widget write order. The store decides every refusal
-/// (transcript generation, an existing or tombstoned id, the widget caps,
-/// the session's HTML bound) inside its transaction and only then installs
-/// the source, before commit; nothing is installed for a refused write.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "one widget write, split from its caller"
-)]
-pub(super) async fn publish_installing(
-    store: &crate::store::Store,
-    floor: u64,
-    session_id: &str,
-    widget_id: &str,
-    document: &Value,
-    now: i64,
-    html: Option<&HtmlVersionWrite>,
-    loaded: Option<&Loaded>,
-    generation: i64,
-) -> Result<crate::store::session_widgets::PublishOutcome, &'static str> {
-    use crate::store::session_widgets::PublishOutcome;
-    let artifacts = store.artifacts();
-    let mut installed = None;
-    let result = match (html, loaded) {
-        (Some(version), Some(loaded)) => {
-            let _fence = store.html_install_fence().await;
-            let mut install = installer(&artifacts, floor, session_id, loaded, &mut installed);
-            store
-                .publish_session_widget_installing(
-                    session_id,
-                    widget_id,
-                    document,
-                    now,
-                    Some((version, &mut install)),
-                    Some(generation),
-                )
-                .await
-        }
-        _ => {
-            store
-                .publish_session_widget_installing(
-                    session_id,
-                    widget_id,
-                    document,
-                    now,
-                    None,
-                    Some(generation),
-                )
-                .await
-        }
-    };
-    let (outcome, retired) = result.map_err(|error| unknown(session_id, error))?;
-    if matches!(outcome, PublishOutcome::Committed(_)) {
-        reclaim(store, session_id, &retired).await;
-    } else {
-        discard(store, session_id, installed.as_ref()).await;
-    }
-    Ok(outcome)
-}
-
-/// Update under the session's widget write order, like [`publish_installing`]: the
-/// store checks the widget is live and open at the expected revision and the
-/// session's HTML bound before it installs a new version's source. The
-/// versions its retention bound dropped are reclaimed once committed.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "one widget write, split from its caller"
-)]
-pub(super) async fn update_installing(
-    store: &crate::store::Store,
-    floor: u64,
-    session_id: &str,
-    widget_id: &str,
-    expected: i64,
-    write: crate::store::session_widgets::WidgetWrite,
-    now: i64,
-    html: Option<&HtmlVersionWrite>,
-    loaded: Option<&Loaded>,
-) -> Result<crate::store::session_widgets::UpdateOutcome, &'static str> {
-    use crate::store::session_widgets::UpdateOutcome;
-    let artifacts = store.artifacts();
-    let mut installed = None;
-    let result = match (html, loaded) {
-        (Some(version), Some(loaded)) => {
-            let _fence = store.html_install_fence().await;
-            let mut install = installer(&artifacts, floor, session_id, loaded, &mut installed);
-            store
-                .update_session_widget_installing(
-                    session_id,
-                    widget_id,
-                    expected,
-                    write,
-                    now,
-                    Some((version, &mut install)),
-                )
-                .await
-        }
-        _ => {
-            store
-                .update_session_widget_installing(session_id, widget_id, expected, write, now, None)
-                .await
-        }
-    };
-    let (outcome, retired) = result.map_err(|error| unknown(session_id, error))?;
-    if matches!(outcome, UpdateOutcome::Committed(_)) {
-        reclaim(store, session_id, &retired).await;
-    } else {
-        discard(store, session_id, installed.as_ref()).await;
-    }
-    Ok(outcome)
-}
-
 /// Per-session budgets for writes that carry an HTML source
 /// (docs/widget-html.md §10). Requests: a burst of `HTML_WRITE_BURST`,
-/// refilled at one per `HTML_WRITE_REFILL`. Bytes: every recorded version
-/// charges its size against a bucket of `widgets.html_bytes_burst` refilled
-/// at `widgets.html_bytes_per_hour` (Service configuration, live; [`ByteBudget`]),
-/// so with the defaults a session's sustained source writes stay below about
-/// 1.6 GiB a day however it spaces them. A write is admitted only
-/// while a request token and a whole source's worth of bytes
-/// (`HTML_SOURCE_BYTES`) are available; it pays its request token then and its
-/// actual bytes when it records a version, which may leave the byte bucket a
-/// few sources in debt. A replay is answered from its receipt before
-/// anything is charged, so nothing is ever refunded.
+/// refilled at one per `HTML_WRITE_REFILL`. Bytes: a bucket of
+/// `widgets.html_bytes_burst` refilled at `widgets.html_bytes_per_hour`
+/// (Service configuration, live; [`ByteBudget`]), so with the defaults a
+/// session's sustained source writes stay below about 1.6 GiB a day however
+/// it spaces them. Bytes are a reservation: a write is admitted only while a
+/// request token and a whole source's worth of bytes (`HTML_SOURCE_BYTES`)
+/// are available, and admission takes both at once ([`ByteReservation`]), so
+/// concurrent writes can never pass on the same bytes. The write then settles
+/// the reservation to the bytes it committed, releases all of it on any
+/// definite refusal (duplicate, stale revision, `cleared`, a bound, invalid),
+/// and keeps it when its outcome is unknown. A request token is spent once
+/// admitted. A replay is answered from its receipt before anything is taken.
 pub(super) const HTML_WRITE_BURST: f64 = 5.0;
 pub(super) const HTML_WRITE_REFILL: Duration = Duration::from_secs(1);
 const HTML_WRITE_SESSIONS: usize = 4096;
@@ -398,9 +219,10 @@ impl WriteRate {
         self.buckets.insert(session_id.to_owned(), bucket);
     }
 
-    /// Take a request token for a write that may carry a source, or report
-    /// how long until both a token and a whole source's bytes are available.
-    pub(super) fn take(
+    /// Admit a write that may carry a source: take a request token and
+    /// reserve a whole source's bytes together, or report how long until
+    /// both are available.
+    pub(super) fn reserve(
         &mut self,
         session_id: &str,
         now: Instant,
@@ -413,26 +235,80 @@ impl WriteRate {
             return Err(writes.max(budget.refill(needed_bytes - bucket.bytes)));
         }
         bucket.writes -= 1.0;
+        bucket.bytes -= needed_bytes;
         self.store(session_id, bucket, now, budget);
         Ok(())
     }
 
-    /// Charge the bytes of a version a write records.
-    pub(super) fn charge_bytes(
+    /// Return `bytes` of a reservation to the session's bucket.
+    pub(super) fn refund(
         &mut self,
         session_id: &str,
-        bytes: usize,
+        bytes: f64,
         now: Instant,
         budget: ByteBudget,
     ) {
         let mut bucket = self.level(session_id, now, budget);
-        bucket.bytes -= bytes as f64;
+        bucket.bytes = (bucket.bytes + bytes).min(budget.burst);
         self.store(session_id, bucket, now, budget);
     }
 }
 
 pub(super) static HTML_WRITES: std::sync::LazyLock<parking_lot::Mutex<WriteRate>> =
     std::sync::LazyLock::new(Default::default);
+
+/// A whole source's bytes reserved by an admitted write. Settle it to the
+/// bytes the write committed, keep it when the outcome is unknown; dropping
+/// it unsettled (any definite refusal) releases all of it.
+#[must_use]
+pub(super) struct ByteReservation {
+    session_id: String,
+    budget: ByteBudget,
+    settled: bool,
+}
+
+impl ByteReservation {
+    /// Reserve for `session_id`, or the refusal with its wait.
+    pub(super) fn take(session_id: &str, budget: ByteBudget) -> Result<Self, Value> {
+        HTML_WRITES
+            .lock()
+            .reserve(session_id, Instant::now(), budget)
+            .map_err(|wait| rate_limited(wait, budget))?;
+        Ok(Self {
+            session_id: session_id.to_owned(),
+            budget,
+            settled: false,
+        })
+    }
+
+    /// The write committed `bytes` of new HTML (0 when it kept a version):
+    /// keep that much charged and return the rest.
+    pub(super) fn settle(mut self, bytes: usize) {
+        self.settled = true;
+        let unused = (rules::HTML_SOURCE_BYTES as f64) - bytes as f64;
+        HTML_WRITES
+            .lock()
+            .refund(&self.session_id, unused, Instant::now(), self.budget);
+    }
+
+    /// The write's outcome is unknown: keep the whole reservation charged.
+    pub(super) fn keep(mut self) {
+        self.settled = true;
+    }
+}
+
+impl Drop for ByteReservation {
+    fn drop(&mut self) {
+        if !self.settled {
+            HTML_WRITES.lock().refund(
+                &self.session_id,
+                rules::HTML_SOURCE_BYTES as f64,
+                Instant::now(),
+                self.budget,
+            );
+        }
+    }
+}
 
 /// The refusal for a write over its session's HTML budgets.
 pub(super) fn rate_limited(wait: Duration, budget: ByteBudget) -> Value {
@@ -538,6 +414,7 @@ pub(super) fn stamp(
     loaded: Option<&Loaded>,
     current: Option<&Value>,
     next_version: i64,
+    controller_bytes: i64,
 ) -> Result<Option<HtmlVersionWrite>, Value> {
     let current = current.and_then(rules::html_root);
     let Some(root) = document
@@ -600,9 +477,11 @@ pub(super) fn stamp(
     Ok(Some(HtmlVersionWrite {
         version: next_version,
         html_sha256: loaded.sha256.clone(),
-        bytes: i64::try_from(loaded.bytes).unwrap_or(i64::MAX),
+        html: loaded.content.clone(),
+        frame_css: None,
         design: None,
         warnings,
+        controller_bytes,
     }))
 }
 
@@ -677,12 +556,10 @@ pub(super) async fn read_versions(
     }))
 }
 
-/// The bytes of a stored version, verified against its digest.
-pub(super) fn version_bytes(store: &crate::store::Store, sha256: &str) -> Option<Vec<u8>> {
+/// Whether `bytes` are the version its digest names.
+pub(super) fn digest_matches(bytes: &[u8], sha256: &str) -> bool {
     use sha2::{Digest as _, Sha256};
-    let path = store.artifacts().private_path(sha256, PrivateKind::Html)?;
-    let bytes = std::fs::read(path).ok()?;
-    (format!("{:x}", Sha256::digest(&bytes)) == sha256).then_some(bytes)
+    format!("{:x}", Sha256::digest(bytes)) == sha256
 }
 
 /// `widgets.read` with `select: "html"`: a text window over a version's
@@ -702,12 +579,14 @@ pub(super) async fn read_html(
             .filter(|version| *version > 0)
             .ok_or("invalid_argument: version is a version number")?,
     };
-    let version = store
-        .session_widget_html_version(&meta.id, &widget.widget_id, number)
+    let (version, bytes) = store
+        .session_widget_html_bytes(&meta.id, &widget.widget_id, number, false)
         .await
         .map_err(|_| "unavailable")?
         .ok_or("unknown_version")?;
-    let bytes = version_bytes(store, &version.html_sha256).ok_or("unavailable")?;
+    let bytes = bytes
+        .filter(|bytes| digest_matches(bytes, &version.html_sha256))
+        .ok_or("unavailable")?;
     let html = String::from_utf8(bytes).map_err(|_| "unavailable")?;
     let mut value = json!({
         "widget_id": widget.widget_id,
@@ -797,7 +676,7 @@ mod tests {
     #[test]
     fn a_new_source_appends_a_version_and_the_same_one_keeps_it() {
         let mut first = write_form();
-        let version = stamp(&mut first, Some(&loaded('a')), None, 1)
+        let version = stamp(&mut first, Some(&loaded('a')), None, 1, i64::MAX)
             .unwrap()
             .unwrap();
         assert_eq!(version.version, 1);
@@ -811,7 +690,7 @@ mod tests {
         let mut same = write_form();
         same["root"]["title"] = json!("Renamed");
         assert_eq!(
-            stamp(&mut same, Some(&loaded('a')), Some(&first), 2),
+            stamp(&mut same, Some(&loaded('a')), Some(&first), 2, i64::MAX),
             Ok(None)
         );
         assert_eq!(same["root"]["html"], first["root"]["html"]);
@@ -819,7 +698,7 @@ mod tests {
         let mut changed = write_form();
         let mut warned = loaded('b');
         warned.remote_refs = 3;
-        let next = stamp(&mut changed, Some(&warned), Some(&first), 2)
+        let next = stamp(&mut changed, Some(&warned), Some(&first), 2, i64::MAX)
             .unwrap()
             .unwrap();
         assert_eq!(
@@ -832,49 +711,50 @@ mod tests {
     #[test]
     fn stored_forms_are_repeated_never_forged() {
         let mut first = write_form();
-        stamp(&mut first, Some(&loaded('a')), None, 1).unwrap();
+        stamp(&mut first, Some(&loaded('a')), None, 1, i64::MAX).unwrap();
         // Replacing with the document as read keeps the current version.
         let mut again = first.clone();
         again["summary"] = json!("Reviewed");
-        assert_eq!(stamp(&mut again, None, Some(&first), 2), Ok(None));
+        assert_eq!(stamp(&mut again, None, Some(&first), 2, i64::MAX), Ok(None));
         let mut forged = first.clone();
         forged["root"]["html"]["sha256"] = json!("c".repeat(64));
         assert_eq!(
-            stamp(&mut forged, None, Some(&first), 2).unwrap_err()["error"]["path"],
+            stamp(&mut forged, None, Some(&first), 2, i64::MAX).unwrap_err()["error"]["path"],
             "root.html"
         );
         let mut publish = first.clone();
         assert_eq!(
-            stamp(&mut publish, None, None, 1).unwrap_err()["error"]["path"],
+            stamp(&mut publish, None, None, 1, i64::MAX).unwrap_err()["error"]["path"],
             "root.html",
             "a publish never carries a stored form"
         );
         let mut design = write_form();
         design["root"]["design"] = json!({"pack":"cowboy-app"});
         assert_eq!(
-            stamp(&mut design, Some(&loaded('a')), None, 1).unwrap_err()["error"]["message"],
+            stamp(&mut design, Some(&loaded('a')), None, 1, i64::MAX).unwrap_err()["error"]["message"],
             "no design provider is enabled for this session"
         );
         let mut stamped = write_form();
         stamped["root"]["design"] = json!({"provider":"p@1","pack":"x","version":"1",
             "digest":format!("sha256:{}", "d".repeat(64))});
         assert_eq!(
-            stamp(&mut stamped, Some(&loaded('a')), Some(&first), 2).unwrap_err()["error"]["message"],
+            stamp(&mut stamped, Some(&loaded('a')), Some(&first), 2, i64::MAX).unwrap_err()["error"]
+                ["message"],
             "design stamps are written by Cowboy"
         );
         let mut other = json!({"schema":"cowboy.widget/1","title":"T","root":{"type":"divider"}});
-        assert_eq!(stamp(&mut other, None, Some(&first), 2), Ok(None));
+        assert_eq!(stamp(&mut other, None, Some(&first), 2, i64::MAX), Ok(None));
     }
 
     #[test]
     fn a_supplied_stored_form_is_checked_even_with_a_source() {
         let mut first = write_form();
-        stamp(&mut first, Some(&loaded('a')), None, 1).unwrap();
+        stamp(&mut first, Some(&loaded('a')), None, 1, i64::MAX).unwrap();
         // Publish: a source with any stored form is refused.
         let mut publish = write_form();
         publish["root"]["html"] = first["root"]["html"].clone();
         assert_eq!(
-            stamp(&mut publish, Some(&loaded('a')), None, 1).unwrap_err()["error"]["path"],
+            stamp(&mut publish, Some(&loaded('a')), None, 1, i64::MAX).unwrap_err()["error"]["path"],
             "root.html"
         );
         // Update: a source with a forged stored form is refused, whatever
@@ -883,14 +763,15 @@ mod tests {
             let mut forged = write_form();
             forged["root"]["html"] = json!({"sha256":"c".repeat(64),"bytes":1,"version":9});
             assert_eq!(
-                stamp(&mut forged, Some(&loaded(sha)), Some(&first), 2).unwrap_err()["error"]["path"],
+                stamp(&mut forged, Some(&loaded(sha)), Some(&first), 2, i64::MAX).unwrap_err()["error"]
+                    ["path"],
                 "root.html"
             );
         }
         // Repeating the exact current stamp beside a new source is fine.
         let mut repeated = write_form();
         repeated["root"]["html"] = first["root"]["html"].clone();
-        let next = stamp(&mut repeated, Some(&loaded('b')), Some(&first), 2)
+        let next = stamp(&mut repeated, Some(&loaded('b')), Some(&first), 2, i64::MAX)
             .unwrap()
             .unwrap();
         assert_eq!(next.version, 2);
@@ -945,20 +826,24 @@ mod tests {
         let mut rate = WriteRate::default();
         let start = Instant::now();
         for _ in 0..5 {
-            rate.take("s1", start, budget).unwrap();
+            rate.reserve("s1", start, budget).unwrap();
         }
-        let wait = rate.take("s1", start, budget).unwrap_err();
+        let wait = rate.reserve("s1", start, budget).unwrap_err();
         assert!(wait > Duration::ZERO && wait <= HTML_WRITE_REFILL);
-        rate.take("s2", start, budget).unwrap();
+        rate.reserve("s2", start, budget).unwrap();
         // One token per second refills.
-        rate.take("s1", start + HTML_WRITE_REFILL, budget).unwrap();
-        assert!(rate.take("s1", start + HTML_WRITE_REFILL, budget).is_err());
+        rate.reserve("s1", start + HTML_WRITE_REFILL, budget)
+            .unwrap();
+        assert!(
+            rate.reserve("s1", start + HTML_WRITE_REFILL, budget)
+                .is_err()
+        );
         // The burst never exceeds five.
         let later = start + HTML_WRITE_REFILL * 60;
         for _ in 0..5 {
-            rate.take("s1", later, budget).unwrap();
+            rate.reserve("s1", later, budget).unwrap();
         }
-        assert!(rate.take("s1", later, budget).is_err());
+        assert!(rate.reserve("s1", later, budget).is_err());
     }
 
     fn default_budget() -> ByteBudget {
@@ -1012,13 +897,11 @@ mod tests {
         // A two-MiB burst admits two sources, then waits for one to refill.
         let mut rate = WriteRate::default();
         let start = Instant::now();
-        let source = rules::HTML_SOURCE_BYTES;
         for at in [start, start + HTML_WRITE_REFILL] {
-            rate.take("s1", at, budget).unwrap();
-            rate.charge_bytes("s1", source, at, budget);
+            rate.reserve("s1", at, budget).unwrap();
         }
         let wait = rate
-            .take("s1", start + HTML_WRITE_REFILL * 2, budget)
+            .reserve("s1", start + HTML_WRITE_REFILL * 2, budget)
             .unwrap_err();
         assert!(wait > Duration::from_secs(400), "{wait:?}");
         let message = rate_limited(wait, budget)["message"]
@@ -1043,34 +926,67 @@ mod tests {
         let mut now = start;
         let mut written = 0_f64;
         // Writes spaced at the request rate exhaust the byte burst.
-        while rate.take("s1", now, budget).is_ok() {
-            rate.charge_bytes("s1", source, now, budget);
+        while rate.reserve("s1", now, budget).is_ok() {
             written += source as f64;
             now += HTML_WRITE_REFILL;
             assert!(written <= budget.burst + 2.0 * source as f64);
         }
-        let wait = rate.take("s1", now, budget).unwrap_err();
+        let wait = rate.reserve("s1", now, budget).unwrap_err();
         assert!(wait > HTML_WRITE_REFILL, "{wait:?}");
         // A full source refills in about a minute, not a second.
         let refill = Duration::from_secs_f64(source as f64 / budget.per_hour * 3600.0);
         assert!(wait <= refill + HTML_WRITE_REFILL);
-        rate.take("s1", now + wait, budget).unwrap();
+        rate.reserve("s1", now + wait, budget).unwrap();
         // Other sessions are unaffected.
-        rate.take("s2", now, budget).unwrap();
+        rate.reserve("s2", now, budget).unwrap();
         // Over a day the session writes at most the burst plus the refill.
         let day = Duration::from_secs(24 * 3600);
         let mut total = written;
         let mut at = now + wait;
         while at < now + day {
-            match rate.take("s1", at, budget) {
+            match rate.reserve("s1", at, budget) {
                 Ok(()) => {
-                    rate.charge_bytes("s1", source, at, budget);
                     total += source as f64;
                 }
                 Err(wait) => at += wait,
             }
         }
         assert!(total <= budget.burst + 24.0 * budget.per_hour + 2.0 * source as f64);
+    }
+
+    /// Admission reserves a whole source's bytes at once, so concurrent
+    /// writes can never pass on the same bytes; a definite refusal releases
+    /// its reservation, a commit settles it to what it stored and an
+    /// unknown outcome keeps it.
+    #[test]
+    fn byte_reservations_never_over_admit_and_refusals_release_them() {
+        let source = rules::HTML_SOURCE_BYTES as f64;
+        // No measurable refill during the test.
+        let budget = ByteBudget {
+            burst: 2.0 * source,
+            per_hour: 1.0,
+        };
+        let session = "reservation-session";
+        let take = || ByteReservation::take(session, budget);
+        let first = take().unwrap();
+        let second = take().unwrap();
+        // Two writes in flight hold the whole burst: a third is refused
+        // before either commits, not after.
+        assert_eq!(take().err().unwrap()["error"]["code"], "rate_limited");
+        // A definite refusal (duplicate, stale revision, cleared…) releases.
+        drop(first);
+        let third = take().unwrap();
+        // A commit of 100 bytes keeps only those charged.
+        second.settle(100);
+        assert!(take().is_err(), "a whole source is not back yet");
+        // An unknown outcome keeps the whole reservation charged.
+        third.keep();
+        assert!(take().is_err());
+        HTML_WRITES
+            .lock()
+            .refund(session, 2.0 * source, Instant::now(), budget);
+        let fourth = take().unwrap();
+        fourth.settle(rules::HTML_SOURCE_BYTES);
     }
 
     #[test]
@@ -1103,27 +1019,42 @@ mod tests {
         store.migrate().await.unwrap();
         let meta = crate::store::fixtures::session("s1");
         store.insert_session(&meta).await.unwrap();
-        let html = "<!doctype html>\n<p>Hello</p>\n";
-        let object = store
-            .artifacts()
-            .put_private_pinned(html.as_bytes(), PrivateKind::Html)
-            .unwrap();
-        let mut document = write_form();
-        let loaded = Loaded {
-            sha256: object.sha256.clone(),
-            bytes: html.len(),
-            ..loaded('a')
+        let publish = |id: &'static str, html: String| {
+            let store = store.clone();
+            async move {
+                use sha2::{Digest as _, Sha256};
+                let mut document = write_form();
+                let loaded = Loaded {
+                    sha256: format!("{:x}", Sha256::digest(html.as_bytes())),
+                    bytes: html.len(),
+                    content: html.into_bytes(),
+                    ..loaded('a')
+                };
+                let version = stamp(&mut document, Some(&loaded), None, 1, i64::MAX)
+                    .unwrap()
+                    .unwrap();
+                let write = store.widget_write_now("s1").await.unwrap();
+                let crate::store::session_widgets::PublishOutcome::Committed(widget) = store
+                    .publish_session_widget(
+                        &write,
+                        id,
+                        &document,
+                        1_000,
+                        crate::store::session_widgets::WriteExtras {
+                            html: Some(&version),
+                            before_commit: None,
+                        },
+                    )
+                    .await
+                    .unwrap()
+                else {
+                    panic!("not committed")
+                };
+                widget
+            }
         };
-        let version = stamp(&mut document, Some(&loaded), None, 1)
-            .unwrap()
-            .unwrap();
-        let crate::store::session_widgets::PublishOutcome::Committed(widget) = store
-            .publish_session_widget_with_html("s1", "proto", &document, 1_000, Some(&version))
-            .await
-            .unwrap()
-        else {
-            panic!("not committed")
-        };
+        let widget = publish("proto", "<!doctype html>\n<p>Hello</p>\n".to_owned()).await;
+        let long = publish("long", format!("<!doctype html>\n{}", "x".repeat(1001))).await;
         let versions = read_versions(&store, &meta, &widget, &json!({}))
             .await
             .unwrap();
@@ -1148,7 +1079,13 @@ mod tests {
             .await
             .unwrap_err();
         let not_html = super::super::call_error("widgets.read", "{}", error);
-        let errors = json!({"not_html": not_html, "unknown_version": unknown_version});
+        // A source longer than the default window needs an explicit one.
+        let error = read_html(&store, &meta, &long, &json!({}))
+            .await
+            .unwrap_err();
+        let text_window_required = super::super::call_error("widgets.read", "{}", error);
+        let errors = json!({"not_html": not_html, "text_window_required": text_window_required,
+            "unknown_version": unknown_version});
         let fixture: Value = serde_json::from_str(include_str!(
             "../../../../../contracts/widget-html-read.fixture.json"
         ))
@@ -1161,420 +1098,6 @@ mod tests {
             "{}",
             serde_json::to_string_pretty(&produced).unwrap()
         );
-    }
-
-    /// A write installs its source only when it would commit, and a write
-    /// the transaction still refuses leaves no object behind.
-    #[tokio::test]
-    async fn sources_are_installed_only_for_writes_that_commit() {
-        use crate::store::session_widgets::{PublishOutcome, UpdateOutcome, WidgetWrite};
-        use sha2::{Digest as _, Sha256};
-        let directory = tempfile::tempdir().unwrap();
-        let store = crate::store::Store::connect("sqlite::memory:", directory.path().to_owned())
-            .await
-            .unwrap();
-        store.migrate().await.unwrap();
-        store
-            .insert_session(&crate::store::fixtures::session("s1"))
-            .await
-            .unwrap();
-        let source = |text: &str| {
-            let content = format!("<!doctype html><p>{text}</p>").into_bytes();
-            Loaded {
-                sha256: format!("{:x}", Sha256::digest(&content)),
-                bytes: content.len(),
-                content,
-                ..loaded('a')
-            }
-        };
-        let version = |loaded: &Loaded, number: i64, bytes: i64| HtmlVersionWrite {
-            version: number,
-            html_sha256: loaded.sha256.clone(),
-            bytes,
-            design: None,
-            warnings: None,
-        };
-        let stored = |loaded: &Loaded| {
-            store
-                .artifacts()
-                .private_path(&loaded.sha256, PrivateKind::Html)
-                .is_some()
-        };
-        let document = |loaded: &Loaded, number: i64| {
-            json!({"schema":"cowboy.widget/1","title":"T","root":{"type":"html_app","id":"p",
-                "title":"P","fallback":"f","html":{"sha256":loaded.sha256,"bytes":loaded.bytes,"version":number}}})
-        };
-        let publish = |loaded: Loaded, id: &'static str, bytes: i64, generation: i64| {
-            let store = store.clone();
-            async move {
-                let write = version(&loaded, 1, bytes);
-                publish_installing(
-                    &store,
-                    0,
-                    "s1",
-                    id,
-                    &document(&loaded, 1),
-                    1,
-                    Some(&write),
-                    Some(&loaded),
-                    generation,
-                )
-                .await
-                .unwrap()
-            }
-        };
-
-        // Admitted before a Clear: refused before anything is installed.
-        store.clear_events("s1", 0).await.unwrap();
-        let stale = source("stale");
-        assert_eq!(
-            publish(stale.clone(), "a", 10, 0).await,
-            PublishOutcome::Cleared
-        );
-        assert!(!stored(&stale));
-        // Beyond the session's bound: refused before installing.
-        let huge = source("huge");
-        assert_eq!(
-            publish(
-                huge.clone(),
-                "a",
-                crate::store::session_widgets::html_versions::HTML_BYTES_PER_SESSION + 1,
-                1
-            )
-            .await,
-            PublishOutcome::HtmlLimit
-        );
-        assert!(!stored(&huge));
-        // A write that commits installs its source.
-        let first = source("first");
-        let PublishOutcome::Committed(widget) = publish(first.clone(), "a", 10, 1).await else {
-            panic!("not committed")
-        };
-        assert!(stored(&first));
-        // A duplicate id is refused before installing.
-        let duplicate = source("duplicate");
-        assert!(matches!(
-            publish(duplicate.clone(), "a", 10, 1).await,
-            PublishOutcome::Exists(_)
-        ));
-        assert!(!stored(&duplicate));
-
-        let update = |loaded: Loaded, expected: i64| {
-            let store = store.clone();
-            async move {
-                let write = version(&loaded, 2, 10);
-                update_installing(
-                    &store,
-                    0,
-                    "s1",
-                    "a",
-                    expected,
-                    WidgetWrite::Document(document(&loaded, 2)),
-                    2,
-                    Some(&write),
-                    Some(&loaded),
-                )
-                .await
-                .unwrap()
-            }
-        };
-        // A stale revision is refused before installing.
-        let conflicting = source("conflicting");
-        assert_eq!(
-            update(conflicting.clone(), 7).await,
-            UpdateOutcome::Conflict(1)
-        );
-        assert!(!stored(&conflicting));
-        // Another write moved the widget on: the transaction refuses before
-        // installing.
-        let raced = source("raced");
-        let UpdateOutcome::Committed(_) = store
-            .update_session_widget("s1", "a", 1, WidgetWrite::Document(document(&first, 1)), 3)
-            .await
-            .unwrap()
-        else {
-            panic!("not committed")
-        };
-        assert_eq!(update(raced.clone(), 1).await, UpdateOutcome::Conflict(2));
-        assert!(!stored(&raced), "a refused write installs nothing");
-        assert!(stored(&first), "an object a version roots stays");
-        let _ = widget;
-
-        // A tombstoned id is refused before installing, like a live one.
-        let PublishOutcome::Committed(_) = publish(source("doomed"), "gone", 10, 1).await else {
-            panic!("not committed")
-        };
-        store.clear_events("s1", 0).await.unwrap();
-        let reused = source("reused");
-        assert!(matches!(
-            publish(reused.clone(), "gone", 10, 2).await,
-            PublishOutcome::Exists(_)
-        ));
-        assert!(!stored(&reused));
-        // So is a publish over the open-widget cap.
-        for index in 0..crate::store::session_widgets::OPEN_WIDGETS_PER_SESSION {
-            let document =
-                json!({"schema":"cowboy.widget/1","title":"T","root":{"type":"divider"}});
-            let PublishOutcome::Committed(_) = store
-                .publish_session_widget("s1", &format!("open-{index}"), &document, 5)
-                .await
-                .unwrap()
-            else {
-                panic!("not committed")
-            };
-        }
-        let capped = source("capped");
-        assert_eq!(
-            publish(capped.clone(), "capped", 10, 2).await,
-            PublishOutcome::Limit
-        );
-        assert!(!stored(&capped));
-    }
-
-    /// Below the artifact disk's free-space floor nothing is installed or
-    /// committed, and the refusal is definite.
-    #[tokio::test]
-    async fn installs_are_refused_when_the_disk_is_low() {
-        use crate::store::session_widgets::PublishOutcome;
-        use sha2::{Digest as _, Sha256};
-        let directory = tempfile::tempdir().unwrap();
-        let store = crate::store::Store::connect("sqlite::memory:", directory.path().to_owned())
-            .await
-            .unwrap();
-        store.migrate().await.unwrap();
-        store
-            .insert_session(&crate::store::fixtures::session("s1"))
-            .await
-            .unwrap();
-        let content = b"<!doctype html>low".to_vec();
-        let loaded = Loaded {
-            sha256: format!("{:x}", Sha256::digest(&content)),
-            bytes: content.len(),
-            content,
-            ..loaded('a')
-        };
-        let write = HtmlVersionWrite {
-            version: 1,
-            html_sha256: loaded.sha256.clone(),
-            bytes: 10,
-            design: None,
-            warnings: None,
-        };
-        let document = json!({"schema":"cowboy.widget/1","title":"T","root":{"type":"html_app","id":"p",
-            "title":"P","fallback":"f","html":{"sha256":loaded.sha256,"bytes":loaded.bytes,"version":1}}});
-        assert_eq!(
-            publish_installing(
-                &store,
-                u64::MAX,
-                "s1",
-                "a",
-                &document,
-                1,
-                Some(&write),
-                Some(&loaded),
-                0
-            )
-            .await
-            .unwrap(),
-            PublishOutcome::Unstored(InstallRefusal::StorageLow)
-        );
-        assert!(store.session_widget("s1", "a").await.unwrap().is_none());
-        assert!(
-            store
-                .artifacts()
-                .private_path(&loaded.sha256, PrivateKind::Html)
-                .is_none()
-        );
-        assert!(matches!(
-            publish_installing(
-                &store,
-                0,
-                "s1",
-                "a",
-                &document,
-                1,
-                Some(&write),
-                Some(&loaded),
-                0
-            )
-            .await
-            .unwrap(),
-            PublishOutcome::Committed(_)
-        ));
-    }
-
-    /// Objects of versions the retention bound drops, and of versions Clear
-    /// drops, are removed at once unless another row still names them.
-    #[tokio::test]
-    async fn retired_objects_are_reclaimed_when_nothing_names_them() {
-        use crate::store::session_widgets::{PublishOutcome, UpdateOutcome, WidgetWrite};
-        use sha2::{Digest as _, Sha256};
-        let directory = tempfile::tempdir().unwrap();
-        let store = crate::store::Store::connect("sqlite::memory:", directory.path().to_owned())
-            .await
-            .unwrap();
-        store.migrate().await.unwrap();
-        store
-            .insert_session(&crate::store::fixtures::session("s1"))
-            .await
-            .unwrap();
-        let source = |text: String| {
-            let content = format!("<!doctype html><p>{text}</p>").into_bytes();
-            Loaded {
-                sha256: format!("{:x}", Sha256::digest(&content)),
-                bytes: content.len(),
-                content,
-                ..loaded('a')
-            }
-        };
-        let write = |loaded: &Loaded, number: i64| HtmlVersionWrite {
-            version: number,
-            html_sha256: loaded.sha256.clone(),
-            bytes: 10,
-            design: None,
-            warnings: None,
-        };
-        let document = |loaded: &Loaded, number: i64| {
-            json!({"schema":"cowboy.widget/1","title":"T","root":{"type":"html_app","id":"p",
-                "title":"P","fallback":"f","html":{"sha256":loaded.sha256,"bytes":loaded.bytes,"version":number}}})
-        };
-        let stored = |loaded: &Loaded| {
-            store
-                .artifacts()
-                .private_path(&loaded.sha256, PrivateKind::Html)
-                .is_some()
-        };
-        let shared = source("shared".into());
-        let only = source("only".into());
-        for (id, first) in [("a", &shared), ("b", &shared), ("c", &only)] {
-            let PublishOutcome::Committed(_) = publish_installing(
-                &store,
-                0,
-                "s1",
-                id,
-                &document(first, 1),
-                1,
-                Some(&write(first, 1)),
-                Some(first),
-                0,
-            )
-            .await
-            .unwrap() else {
-                panic!("not committed")
-            };
-        }
-        // Churn `a` and `c` past the retention bound: their version 1 goes.
-        let mut last = None;
-        for id in ["a", "c"] {
-            for number in 2..=51 {
-                let next = source(format!("{id}-{number}"));
-                let UpdateOutcome::Committed(_) = update_installing(
-                    &store,
-                    0,
-                    "s1",
-                    id,
-                    number - 1,
-                    WidgetWrite::Document(document(&next, number)),
-                    number,
-                    Some(&write(&next, number)),
-                    Some(&next),
-                )
-                .await
-                .unwrap() else {
-                    panic!("not committed")
-                };
-                last = Some(next);
-            }
-        }
-        assert!(!stored(&only), "a dropped version's object goes at once");
-        assert!(stored(&shared), "b still names the shared object");
-        assert!(stored(last.as_ref().unwrap()));
-        // Clear drops every version; its objects go once it committed.
-        let retired = store.session_html_objects("s1").await.unwrap();
-        assert_eq!(retired.len(), 1 + 50 + 50);
-        store.clear_events("s1", 0).await.unwrap();
-        assert_eq!(store.reclaim_html_objects(&retired).await.unwrap(), 101);
-        assert!(!stored(&shared));
-        assert!(!stored(last.as_ref().unwrap()));
-    }
-
-    /// Widget writes are ordered per session, but objects are shared by
-    /// content: a failed write's discard keeps an object another session's
-    /// row names, and a reclaim waits for every install in flight.
-    #[tokio::test]
-    async fn objects_are_ordered_across_sessions_by_the_install_fence() {
-        use crate::store::session_widgets::PublishOutcome;
-        use sha2::{Digest as _, Sha256};
-        let directory = tempfile::tempdir().unwrap();
-        let store = crate::store::Store::connect("sqlite::memory:", directory.path().to_owned())
-            .await
-            .unwrap();
-        store.migrate().await.unwrap();
-        for id in ["s1", "s2"] {
-            store
-                .insert_session(&crate::store::fixtures::session(id))
-                .await
-                .unwrap();
-        }
-        let content = b"<!doctype html>shared".to_vec();
-        let shared = Loaded {
-            sha256: format!("{:x}", Sha256::digest(&content)),
-            bytes: content.len(),
-            content,
-            ..loaded('a')
-        };
-        let write = HtmlVersionWrite {
-            version: 1,
-            html_sha256: shared.sha256.clone(),
-            bytes: 10,
-            design: None,
-            warnings: None,
-        };
-        let document = json!({"schema":"cowboy.widget/1","title":"T","root":{"type":"html_app","id":"p",
-            "title":"P","fallback":"f","html":{"sha256":shared.sha256,"bytes":shared.bytes,"version":1}}});
-        let PublishOutcome::Committed(_) = publish_installing(
-            &store,
-            0,
-            "s2",
-            "a",
-            &document,
-            1,
-            Some(&write),
-            Some(&shared),
-            0,
-        )
-        .await
-        .unwrap() else {
-            panic!("not committed")
-        };
-        let stored = || {
-            store
-                .artifacts()
-                .private_path(&shared.sha256, PrivateKind::Html)
-                .is_some()
-        };
-        // Session s1 created the same object for a write that then failed.
-        let created = PrivateObject {
-            sha256: shared.sha256.clone(),
-            created: true,
-        };
-        discard(&store, "s1", Some(&created)).await;
-        assert!(stored(), "s2's row still names the object");
-        // While an install holds the fence, a reclaim of any session waits.
-        let candidates = vec![shared.sha256.clone()];
-        store.clear_events("s2", 0).await.unwrap();
-        let fence = store.html_install_fence().await;
-        let mut reclaiming = std::pin::pin!(store.reclaim_html_objects(&candidates));
-        assert!(
-            tokio::time::timeout(Duration::from_millis(50), &mut reclaiming)
-                .await
-                .is_err(),
-            "a reclaim ran beside an install"
-        );
-        assert!(stored());
-        drop(fence);
-        assert_eq!(reclaiming.await.unwrap(), 1);
-        assert!(!stored());
     }
 
     /// A source-free patch that turns the root into an `html_app` keeping a
@@ -1595,7 +1118,13 @@ mod tests {
         let current = json!({"schema":"cowboy.widget/1","title":"T","root":{"type":"text","text":"t",
             "id":"p","title":"P","fallback":"f","source":{"html":"<!doctype html>x"}}});
         let crate::store::session_widgets::PublishOutcome::Committed(_) = store
-            .publish_session_widget("s1", "w", &current, 1)
+            .publish_session_widget(
+                &store.widget_write_now("s1").await.unwrap(),
+                "w",
+                &current,
+                1,
+                crate::store::session_widgets::WriteExtras::default(),
+            )
             .await
             .unwrap()
         else {
