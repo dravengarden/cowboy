@@ -76,6 +76,40 @@ fn validate_purge_request(purge: &NativeConversationPurgeRequest) -> Option<Stri
     None
 }
 
+async fn read_prior_purge_state(
+    providers: &Arc<MachinePluginStore>,
+    purge: &NativeConversationPurgeRequest,
+) -> Result<Option<NativePurgeOpState>, Box<NativePurgeDispatchResult>> {
+    let providers_journal = Arc::clone(providers);
+    let purge_journal = purge.clone();
+    match tokio::task::spawn_blocking(move || {
+        providers_journal.read_native_purge_op_state(&purge_journal)
+    })
+    .await
+    {
+        Ok(Ok(state)) => Ok(state),
+        Ok(Err(error)) => {
+            let msg = format!("{error:#}");
+            if msg.contains("scope mismatch") {
+                Err(Box::new(NativePurgeDispatchResult::Observation(
+                    NativeConversationPurgeObservation {
+                        request: purge.clone(),
+                        outcome: NativeConversationPurgeOutcome::Refused,
+                        detail: Some(msg),
+                    },
+                )))
+            } else {
+                Err(Box::new(NativePurgeDispatchResult::Uncertain(format!(
+                    "native purge op journal check failed: {msg}"
+                ))))
+            }
+        }
+        Err(error) => Err(Box::new(NativePurgeDispatchResult::Uncertain(format!(
+            "native purge op journal join error: {error}"
+        )))),
+    }
+}
+
 async fn execute(
     providers: &Arc<MachinePluginStore>,
     durable_state: &crate::machine_broker::DurableStateView,
@@ -110,29 +144,9 @@ async fn execute(
     // Reconcile any persisted operation journal BEFORE checking live writers:
     // an already-completed operation replays `Purged` immediately, while an
     // interrupted `started` operation must NEVER report `Busy`.
-    let providers_journal = Arc::clone(providers);
-    let purge_journal = purge.clone();
-    let prior_state = match tokio::task::spawn_blocking(move || {
-        providers_journal.read_native_purge_op_state(&purge_journal)
-    })
-    .await
-    {
-        Ok(Ok(state)) => state,
-        Ok(Err(error)) => {
-            let msg = format!("{error:#}");
-            return if msg.contains("scope mismatch") {
-                refused(msg)
-            } else {
-                NativePurgeDispatchResult::Uncertain(format!(
-                    "native purge op journal check failed: {msg}"
-                ))
-            };
-        }
-        Err(error) => {
-            return NativePurgeDispatchResult::Uncertain(format!(
-                "native purge op journal join error: {error}"
-            ));
-        }
+    let prior_state = match read_prior_purge_state(providers, purge).await {
+        Ok(state) => state,
+        Err(early) => return *early,
     };
     if prior_state == Some(NativePurgeOpState::Completed) {
         return NativePurgeDispatchResult::Observation(NativeConversationPurgeObservation {
@@ -204,6 +218,26 @@ async fn execute(
         }
         Err(error) => {
             return defer_or_uncertain(format!("writer quiescence revalidation failed: {error:#}"));
+        }
+    }
+
+    // R5-M6: Reconcile any abandoned same-boot `usage-unit.json` under the
+    // account observation lock before entering the blocking purge check; defer
+    // immediately if a live usage collector holds that lock.
+    match providers
+        .try_reconcile_direct_usage_unit_if_idle(&purge.account_id)
+        .await
+    {
+        Ok(true) => {}
+        Ok(false) => {
+            return defer_or_uncertain(
+                "native usage collector for account is currently active".into(),
+            );
+        }
+        Err(error) => {
+            return defer_or_uncertain(format!(
+                "direct native usage unit reconciliation failed: {error:#}"
+            ));
         }
     }
 

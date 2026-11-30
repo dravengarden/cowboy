@@ -143,6 +143,27 @@ impl MachinePluginStore {
             .await
     }
 
+    /// Reconcile an abandoned same-boot `usage-unit.json` during native
+    /// conversation GC without waiting on a live usage collector (R5-M6).
+    /// Returns `Ok(false)` immediately when a collector currently holds the
+    /// account observation lock; otherwise reconciles under that lock and
+    /// returns `Ok(true)`.
+    pub async fn try_reconcile_direct_usage_unit_if_idle(
+        &self,
+        account_id: &ProviderAccountId,
+    ) -> Result<bool> {
+        let Ok(obs) = self
+            .native_observations
+            .account(account_id)
+            .try_lock_owned()
+        else {
+            return Ok(false);
+        };
+        self.reconcile_direct_usage_unit_locked(account_id, &obs)
+            .await?;
+        Ok(true)
+    }
+
     /// Stop and verify exit of any durably recorded `cowboy-usage-*` unit for
     /// `account_id` while the caller holds the per-account observation lock,
     /// clearing `usage-unit.json` only after confirmed exit.

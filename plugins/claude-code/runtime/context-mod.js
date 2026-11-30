@@ -1487,14 +1487,30 @@ const POST_EDIT_PATHS = 5;
 const postEdit = {
   pending: new Map(),
   pathWriteEpoch: new Map(),
+  inFlightWrites: new Map(),
   turnEpoch: 0,
   running: false,
   edits: 0,
-  changed: false,
+  changedTurnEpoch: null,
 };
 
 function notePostEditTurnBoundary() {
   postEdit.turnEpoch += 1;
+  postEdit.changedTurnEpoch = null;
+  postEdit.pending.clear();
+}
+
+function beginInFlightPathWrite(path) {
+  if (typeof path !== "string" || !path) return;
+  notePathWrite(path);
+  postEdit.inFlightWrites.set(path, (postEdit.inFlightWrites.get(path) ?? 0) + 1);
+}
+
+function endInFlightPathWrite(path) {
+  if (typeof path !== "string" || !path) return;
+  const next = (postEdit.inFlightWrites.get(path) ?? 0) - 1;
+  if (next > 0) postEdit.inFlightWrites.set(path, next);
+  else postEdit.inFlightWrites.delete(path);
 }
 
 function notePathWrite(path) {
@@ -1563,16 +1579,18 @@ export function postEditValue(run) {
 }
 
 function scheduleShellChanges($) {
-  postEdit.changed = true;
+  postEdit.changedTurnEpoch = postEdit.turnEpoch;
   if (!postEdit.running) runPostEdit($).catch(() => {});
 }
 
-function schedulePostEdit($, path, callId = null, pathEpoch = null) {
+function schedulePostEdit($, path, callId = null, pathEpoch = null, turnEpoch = null) {
   if (postEdit.pending.size >= 64 && !postEdit.pending.has(path)) return;
+  const epoch = turnEpoch ?? postEdit.turnEpoch;
+  if (epoch !== postEdit.turnEpoch) return;
   postEdit.pending.set(path, {
     seq: ++postEdit.edits,
     callId: typeof callId === "string" && callId ? callId : null,
-    turnEpoch: postEdit.turnEpoch,
+    turnEpoch: epoch,
     pathEpoch: pathEpoch ?? postEdit.pathWriteEpoch.get(path) ?? 0,
   });
   if (!postEdit.running) runPostEdit($).catch(() => {});
@@ -1581,6 +1599,7 @@ function schedulePostEdit($, path, callId = null, pathEpoch = null) {
 function isPostEditEntryCurrent(path, entry) {
   return (
     !postEdit.pending.has(path) &&
+    (postEdit.inFlightWrites.get(path) ?? 0) === 0 &&
     postEdit.turnEpoch === entry.turnEpoch &&
     (postEdit.pathWriteEpoch.get(path) ?? 0) === entry.pathEpoch
   );
@@ -1589,13 +1608,16 @@ function isPostEditEntryCurrent(path, entry) {
 async function runPostEdit($) {
   postEdit.running = true;
   try {
-    while (postEdit.pending.size || postEdit.changed) {
-      const batchTurnEpoch = postEdit.turnEpoch;
+    while (postEdit.pending.size || postEdit.changedTurnEpoch === postEdit.turnEpoch) {
       const batch = [...postEdit.pending].slice(0, POST_EDIT_PATHS);
       for (const [path] of batch) postEdit.pending.delete(path);
       // Explicit edits first; the watcher's report follows on its own.
       const changed = !batch.length;
-      if (changed) postEdit.changed = false;
+      const batchTurnEpoch = changed ? postEdit.changedTurnEpoch : postEdit.turnEpoch;
+      if (changed) {
+        postEdit.changedTurnEpoch = null;
+        if (batchTurnEpoch !== postEdit.turnEpoch) continue;
+      }
       let fallbackEntries = batch;
       if (!changed && context?.diagnostics === true) {
         fallbackEntries = [];
@@ -1803,6 +1825,8 @@ export function register(on) {
     };
     const run = { abandoned, abandon, hooks };
     signal?.addEventListener("abort", abandon, { once: true });
+    let writeTarget = null;
+    let writeInFlight = false;
     try {
       // A PostToolUse review that cannot run after the effect refuses first.
       const unsupported = ["PostToolUse", "PostToolUseFailure"]
@@ -1824,9 +1848,12 @@ export function register(on) {
       const permitted = await permit($, event, pre.input ?? requested, run, pre);
       if (permitted.deny) return permitted;
       const input = permitted.input;
-      if (event.agentId !== undefined) {
-        const subEdited = editedPath(event.tool, input, context);
-        if (subEdited) notePathWrite(subEdited);
+      writeTarget = editedPath(event.tool, input, context);
+      const writeTurnEpoch = postEdit.turnEpoch;
+      let writeCompletedEpoch = 0;
+      if (writeTarget) {
+        beginInFlightPathWrite(writeTarget);
+        writeInFlight = true;
       }
       let path = "/tool";
       let body = {
@@ -1852,6 +1879,13 @@ export function register(on) {
           result = await nativeLocalRead($, event, next, result);
         }
         if (response.status !== 202) {
+          if (writeInFlight) {
+            writeInFlight = false;
+            endInFlightPathWrite(writeTarget);
+            if (result.result !== undefined) {
+              writeCompletedEpoch = notePathWrite(writeTarget);
+            }
+          }
           if (result.result === undefined) {
             if (typeof result.deny !== "string") return result;
             // The target operation failed: the project's failure hooks run,
@@ -1894,10 +1928,14 @@ export function register(on) {
                 : []),
             ...post.context,
           ];
-          const anyEdited = editedPath(event.tool, input, context);
-          const writeEpoch = anyEdited ? notePathWrite(anyEdited) : 0;
-          if (event.agentId === undefined && anyEdited) {
-            schedulePostEdit($, anyEdited, event.tool_use_id, writeEpoch);
+          if (event.agentId === undefined && writeTarget) {
+            schedulePostEdit(
+              $,
+              writeTarget,
+              event.tool_use_id,
+              writeCompletedEpoch,
+              writeTurnEpoch,
+            );
           } else if (
             event.agentId === undefined &&
             event.tool === "Bash" &&
@@ -1916,6 +1954,10 @@ export function register(on) {
         body = { id: event.tool_use_id };
       }
     } finally {
+      if (writeInFlight) {
+        writeInFlight = false;
+        endInFlightPathWrite(writeTarget);
+      }
       signal?.removeEventListener("abort", abandon);
     }
   }).catch(() => ({

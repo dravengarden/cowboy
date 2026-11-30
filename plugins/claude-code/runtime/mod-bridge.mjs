@@ -111,9 +111,18 @@ export async function startModBridge(
   const token = randomBytes(32).toString("hex");
   const authorization = Buffer.from(`Bearer ${token}`);
   const admitted = new Map();
+  const stoppedOwners = new Set();
   const spent = new SpentCalls(directory);
   const postEditDedupe = new PostEditDedupe();
   const pendingPostEditAcks = new Map();
+  const markOwnerStopped = (agentId) => {
+    if (typeof agentId !== "string" || !agentId) return;
+    stoppedOwners.delete(agentId);
+    if (stoppedOwners.size >= 4096) {
+      stoppedOwners.delete(stoppedOwners.values().next().value);
+    }
+    stoppedOwners.add(agentId);
+  };
   const normalizeTurnNonce = (value) => {
     if (value && typeof value === "object") {
       const turnNonce =
@@ -445,11 +454,13 @@ export async function startModBridge(
         return;
       }
       if (request.url === "/agent-stop") {
-        // Native TaskStop succeeded for this agent; its held calls are moot.
+        // Native TaskStop succeeded for this agent; fence delayed owned
+        // admissions until resume and cancel every live call synchronously.
         if (typeof call.agentId !== "string" || !AGENT_ID.test(call.agentId)) {
           answer(400, { deny: "Invalid execution call" });
           return;
         }
+        markOwnerStopped(call.agentId);
         for (const operation of admitted.values()) {
           if (operation.owner === call.agentId && !operation.result) {
             operation.cancelled = true;
@@ -461,15 +472,26 @@ export async function startModBridge(
       }
       if (["/agent", "/agent-complete", "/agent-resume"].includes(request.url)) {
         if (
+          (request.url === "/agent" || request.url === "/agent-resume") &&
+          typeof call.agentId === "string"
+        ) {
+          stoppedOwners.delete(call.agentId);
+        }
+        if (
           request.url === "/agent-complete" &&
           call.isAborted === true &&
           typeof call.agentId === "string"
         ) {
+          // R5-M1 + R5-M2: Fence delayed admissions and cancel the tool-layer
+          // owner synchronously BEFORE awaiting `completeAgent` state persistence
+          // so an in-flight hook cannot start a target command during `save()`.
+          markOwnerStopped(call.agentId);
           for (const operation of admitted.values()) {
             if (operation.owner === call.agentId && !operation.result) {
               operation.cancelled = true;
             }
           }
+          tools.cancelOwner?.(call.agentId)?.catch?.(() => {});
         }
         // Native agent lifecycle observations; the registry validates fields.
         const registered =
@@ -620,7 +642,7 @@ export async function startModBridge(
           // started; cancelling a pending root nonce read or transcript copy
           // through the bridge alone avoids leaking entries in `tools.calls`.
           if (operation.dispatched) {
-            tools.cancelCall(call.id).catch(() => {});
+            tools.cancelCall(call.id, { create: false }).catch(() => {});
           } else if (operation.registeredInTools) {
             tools.releasePendingCall?.(call.id);
             operation.registeredInTools = false;
@@ -643,6 +665,14 @@ export async function startModBridge(
         return;
       }
       if (!polling) {
+        if (call.owner !== undefined && stoppedOwners.has(call.owner)) {
+          spent.claim(call.id, "cancelled");
+          answer(200, {
+            code: "call_cancelled",
+            deny: "Tool call was cancelled because its agent was stopped",
+          });
+          return;
+        }
         const previous = spent.claim(call.id, "admitted");
         if (previous !== undefined) {
           answer(409, {

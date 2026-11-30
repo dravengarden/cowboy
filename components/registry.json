@@ -47472,7 +47472,7 @@
                 "version": "0.2.2"
               }
             ],
-            "source_digest": "sha256:24aabd572643a20f9095e1d2636356461d4c47466d5e3d54d081a457284c9025"
+            "source_digest": "sha256:78d159017b31b7bef8843ffa016cb51637ef20d53f6e41802944531a582c9eb0"
           },
           "claude-deepseek": {
             "component_release": "3.172.0",

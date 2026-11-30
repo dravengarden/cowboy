@@ -1110,10 +1110,32 @@ async fn same_boot_direct_usage_unit_recovers_while_daemon_alive_when_containmen
         .to_string(),
     )
     .unwrap();
-    store.cancel_and_drain_native_usage(&account).await.unwrap();
+    // R5-M6: While a live usage collector holds the account observation lock,
+    // non-blocking purge recovery returns Ok(false) and leaves usage-unit.json intact.
+    let held_obs = store
+        .for_account(&account)
+        .unwrap()
+        .native_observation_guard()
+        .await;
+    assert!(
+        !store
+            .try_reconcile_direct_usage_unit_if_idle(&account)
+            .await
+            .unwrap()
+    );
+    assert!(dir.join("usage-unit.json").exists());
+    drop(held_obs);
+
+    // Once idle, purge recovery reconciles and clears usage-unit.json on the same boot!
+    assert!(
+        store
+            .try_reconcile_direct_usage_unit_if_idle(&account)
+            .await
+            .unwrap()
+    );
     assert!(
         !dir.join("usage-unit.json").exists(),
-        "R4-F8: same-boot recovery must clear usage-unit.json once containment is gone"
+        "R4-F8 / R5-M6: same-boot purge recovery must clear usage-unit.json once containment is gone"
     );
 }
 

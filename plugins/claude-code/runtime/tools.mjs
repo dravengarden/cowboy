@@ -1435,12 +1435,14 @@ export class WorkspaceTools {
         await this.cancelTasks([id]).catch(() => {});
       }
       this.foreground.delete(id);
-      if (call?.id) this.calls.delete(call.id);
       // Queue immediately only when no unclosed hook job still owns these files
       // (e.g., failed before process/start persisted a job record).
       if (!settled && !this.state.jobs[id]) {
         await this.queueRemovals(hookFiles).catch(() => {});
       }
+      // R5-M7: Delete the call entry LAST after async cleanup finishes so a
+      // `/cancel` arriving during cleanup hits the live entry and never leaks.
+      if (call?.id) this.calls.delete(call.id);
     }
   }
 
@@ -4283,8 +4285,9 @@ Command is still running (ID: ${id}). Read ${TASK_OUTPUT_PREFIX}${id} for its fu
   // Native Claude abandoned this call. Unlike an interrupt, this stops only
   // its own processes; a background start whose handle was never delivered
   // would otherwise be unobservable. Returns ids still awaiting confirmation.
-  async cancelCall(id) {
-    const entry = this.completedCalls.get(id) ?? this.callEntry(id);
+  async cancelCall(id, { create = true } = {}) {
+    const entry = this.completedCalls.get(id) ?? (create ? this.callEntry(id) : this.calls.get(id));
+    if (!entry) return [];
     this.completedCalls.delete(id);
     entry.cancelled = true;
     const ids = [...entry.processes];

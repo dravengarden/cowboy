@@ -75,10 +75,11 @@ fn fail_write_ack(write: &StoreWrite, acks: Option<&crate::core::StoreAckSink>, 
 /// against interleaved events and non-metadata writes.
 struct PendingSessionMetadata {
     entries: BTreeMap<String, crate::store::SessionMetadataBatchEntry>,
-    /// R4-F6: Preceding coalesced `SetAgentSessionId` candidates in arrival
-    /// order so a purge-fenced later root ID falls back to the preceding
-    /// healthy update instead of erasing it.
+    /// R4-F6 / R5-M5: Preceding coalesced `SetAgentSessionId` candidates in
+    /// arrival order, charged against item and byte queue budgets so a
+    /// purge-fenced later root ID falls back without bypassing backpressure.
     agent_session_id_fallbacks: HashMap<String, Vec<Option<String>>>,
+    fallback_bytes: HashMap<String, usize>,
     entry_bytes: HashMap<String, usize>,
     bytes: usize,
 }
@@ -88,9 +89,14 @@ impl PendingSessionMetadata {
         Self {
             entries: BTreeMap::new(),
             agent_session_id_fallbacks: HashMap::new(),
+            fallback_bytes: HashMap::new(),
             entry_bytes: HashMap::new(),
             bytes: 0,
         }
+    }
+
+    fn fallback_candidate_bytes(session_id: &str, candidate: &Option<String>) -> usize {
+        session_id.len() + candidate.as_deref().map_or(0, str::len) + 64
     }
 
     fn is_empty(&self) -> bool {
@@ -103,6 +109,11 @@ impl PendingSessionMetadata {
 
     fn item_count(&self) -> usize {
         self.entries.len()
+            + self
+                .agent_session_id_fallbacks
+                .values()
+                .map(Vec::len)
+                .sum::<usize>()
     }
 
     fn estimated_bytes(&self) -> usize {
@@ -159,10 +170,13 @@ impl PendingSessionMetadata {
                 {
                     let history = self
                         .agent_session_id_fallbacks
-                        .entry(session_id)
+                        .entry(session_id.clone())
                         .or_default();
                     if history.last() != Some(prev) {
+                        let added = Self::fallback_candidate_bytes(&session_id, prev);
                         history.push(prev.clone());
+                        *self.fallback_bytes.entry(session_id).or_default() += added;
+                        self.bytes = self.bytes.saturating_add(added);
                     }
                 }
                 entry.agent_session_id = crate::store::NullableFieldUpdate::Set(agent_session_id);
@@ -199,6 +213,9 @@ impl PendingSessionMetadata {
     fn remove_session(&mut self, session_id: &str) {
         self.entries.remove(session_id);
         self.agent_session_id_fallbacks.remove(session_id);
+        if let Some(removed) = self.fallback_bytes.remove(session_id) {
+            self.bytes = self.bytes.saturating_sub(removed);
+        }
         if let Some(removed) = self.entry_bytes.remove(session_id) {
             self.bytes = self.bytes.saturating_sub(removed);
         }
@@ -217,6 +234,7 @@ impl PendingSessionMetadata {
             match store.apply_session_metadata_batch(&entries).await {
                 Ok(()) => {
                     self.agent_session_id_fallbacks.clear();
+                    self.fallback_bytes.clear();
                     return BatchFlushOutcome::Committed;
                 }
                 Err(error) => {
@@ -276,6 +294,13 @@ impl PendingSessionMetadata {
         self.bytes = self.bytes.saturating_add(bytes);
         self.entry_bytes.insert(entry.session_id.clone(), bytes);
         if !fallbacks.is_empty() {
+            let fb_bytes: usize = fallbacks
+                .iter()
+                .map(|c| Self::fallback_candidate_bytes(&entry.session_id, c))
+                .sum();
+            self.bytes = self.bytes.saturating_add(fb_bytes);
+            self.fallback_bytes
+                .insert(entry.session_id.clone(), fb_bytes);
             self.agent_session_id_fallbacks
                 .insert(entry.session_id.clone(), fallbacks);
         }
@@ -330,6 +355,7 @@ impl PendingSessionMetadata {
         let entries: Vec<crate::store::SessionMetadataBatchEntry> =
             std::mem::take(&mut self.entries).into_values().collect();
         let mut saved_fallbacks = std::mem::take(&mut self.agent_session_id_fallbacks);
+        self.fallback_bytes.clear();
         let total = entries.len();
         let saved_entry_bytes = std::mem::take(&mut self.entry_bytes);
         self.bytes = 0;

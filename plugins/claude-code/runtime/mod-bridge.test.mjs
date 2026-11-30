@@ -675,4 +675,42 @@ test("R4-F3 + R4-F11: stopped agent cancels owned /hook before runHook and /canc
   assert.equal(hookRes.body.code, "call_cancelled");
   assert.equal(runHookCalls, 0, "R4-F3: cancelled owned hook must not call runHook");
   assert.equal(callsMap.size, 0, "R4-F3: cancelled hook entry must be cleaned up");
+
+  // R5-M2: Delayed owned /tool or /hook arriving AFTER /agent-stop is fenced
+  // until /agent-resume clears the owner fence.
+  const lateRes = await post(bridge, "/tool", {
+    id: "late_after_stop",
+    owner: "agent_r4f3",
+    tool: "Bash",
+    input: { command: "echo late" },
+  });
+  assert.equal(lateRes.body.code, "call_cancelled");
+
+  // R5-M1: Aborted /agent-complete cancels tool-layer owner synchronously BEFORE
+  // awaiting completeAgent persistence.
+  let releaseComplete;
+  let ownerCancelledBeforeComplete = false;
+  let completeEntered = false;
+  tools.completeAgent = () => {
+    completeEntered = true;
+    ownerCancelledBeforeComplete = Boolean(callsMap.get("live_hook_m1")?.cancelled);
+    return new Promise((resolve) => (releaseComplete = () => resolve(true)));
+  };
+  tools.resumeAgent = async () => true;
+  assert.equal((await post(bridge, "/agent-resume", { agentId: "agent_m1" })).status, 200);
+  callsMap.set("live_hook_m1", { cancelled: false, owner: "agent_m1", processes: new Set() });
+  const completeReq = post(bridge, "/agent-complete", {
+    agentId: "agent_m1",
+    answer: "",
+    reason: "aborted",
+    isAborted: true,
+  });
+  while (!completeEntered) await new Promise((r) => setImmediate(r));
+  assert.equal(
+    ownerCancelledBeforeComplete,
+    true,
+    "R5-M1: tool-layer cancelOwner must run synchronously before completeAgent persistence",
+  );
+  releaseComplete();
+  assert.equal((await completeReq).status, 200);
 });
