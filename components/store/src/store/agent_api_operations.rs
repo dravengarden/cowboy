@@ -35,6 +35,41 @@ impl Store {
         })
     }
 
+    /// The admission an operation already has, without admitting it:
+    /// `Existing` or `Conflict` when it was admitted before, `None` when it
+    /// is new. Lets a caller answer a replay before charging anything.
+    pub async fn lookup_agent_operation(
+        &self,
+        owner: &str,
+        parent: &str,
+        operation: &str,
+        request_hash: &str,
+    ) -> Result<Option<Admission>> {
+        let sql = "SELECT request_hash,result FROM agent_api_operations WHERE owner_user_id=$1 AND parent_session_id=$2 AND operation_id=$3";
+        macro_rules! read {
+            ($db:expr) => {
+                sqlx::query_as::<_, (String, Option<String>)>(sql)
+                    .bind(owner)
+                    .bind(parent)
+                    .bind(operation)
+                    .fetch_optional(&$db.pool)
+                    .await?
+            };
+        }
+        let row = match &self.backend {
+            StorageBackend::Postgres(db) => read!(db),
+            StorageBackend::Sqlite(db) => read!(db),
+        };
+        row.map(|(hash, result)| {
+            Ok(if hash == request_hash {
+                Admission::Existing(result.map(|s| serde_json::from_str(&s)).transpose()?)
+            } else {
+                Admission::Conflict
+            })
+        })
+        .transpose()
+    }
+
     pub async fn finish_agent_operation(
         &self,
         owner: &str,
@@ -105,6 +140,14 @@ mod tests {
     }
 
     async fn exercise(store: &Store) {
+        // A lookup never admits: a new operation stays new.
+        assert!(
+            store
+                .lookup_agent_operation("owner", "parent", "op", "hash")
+                .await
+                .unwrap()
+                .is_none()
+        );
         let (a, b) = tokio::join!(
             store.admit_agent_operation("owner", "parent", "op", "hash"),
             store.admit_agent_operation("owner", "parent", "op", "hash")
@@ -162,6 +205,20 @@ mod tests {
                 .unwrap(),
             Some(Some(receipt))
         );
+        assert!(matches!(
+            store
+                .lookup_agent_operation("owner", "parent", "op", "hash")
+                .await
+                .unwrap(),
+            Some(Admission::Existing(_))
+        ));
+        assert!(matches!(
+            store
+                .lookup_agent_operation("owner", "parent", "op", "other")
+                .await
+                .unwrap(),
+            Some(Admission::Conflict)
+        ));
     }
 
     #[tokio::test]

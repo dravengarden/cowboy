@@ -36,7 +36,23 @@ pub enum PublishOutcome {
     HtmlLimit,
     /// The transcript was cleared after the write was admitted.
     Cleared,
+    /// The version's object could not be stored; nothing was committed.
+    Unstored(InstallRefusal),
 }
+
+/// Why a write's object could not be installed. The write committed
+/// nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallRefusal {
+    /// The artifact store's disk is below its free-space floor.
+    StorageLow,
+    /// Storing the object failed.
+    Failed,
+}
+
+/// Installs a write's object inside its transaction, after every predicate
+/// passed and before commit.
+pub type Installer<'a> = &'a mut (dyn FnMut() -> std::result::Result<(), InstallRefusal> + Send);
 
 /// What an update changes; validation happened before.
 #[derive(Debug)]
@@ -53,6 +69,8 @@ pub enum UpdateOutcome {
     Closed,
     /// The session would hold more HTML than `HTML_BYTES_PER_SESSION`.
     HtmlLimit,
+    /// The version's object could not be stored; nothing was committed.
+    Unstored(InstallRefusal),
 }
 
 type Row = (String, String, i64, i64, bool, String, i64, i64);
@@ -161,8 +179,18 @@ impl Store {
         now_ms: i64,
         html: Option<&HtmlVersionWrite>,
     ) -> Result<PublishOutcome> {
-        self.publish_session_widget_admitted(session_id, widget_id, document, now_ms, html, None)
-            .await
+        let mut nothing = || -> std::result::Result<(), InstallRefusal> { Ok(()) };
+        let (outcome, _) = self
+            .publish_session_widget_installing(
+                session_id,
+                widget_id,
+                document,
+                now_ms,
+                html.map(|html| (html, &mut nothing as Installer<'_>)),
+                None,
+            )
+            .await?;
+        Ok(outcome)
     }
 
     /// [`Self::publish_session_widget_with_html`] for a write admitted at
@@ -177,11 +205,42 @@ impl Store {
         html: Option<&HtmlVersionWrite>,
         admitted: Option<i64>,
     ) -> Result<PublishOutcome> {
+        let mut nothing = || -> std::result::Result<(), InstallRefusal> { Ok(()) };
+        let (outcome, _) = self
+            .publish_session_widget_installing(
+                session_id,
+                widget_id,
+                document,
+                now_ms,
+                html.map(|html| (html, &mut nothing as Installer<'_>)),
+                admitted,
+            )
+            .await?;
+        Ok(outcome)
+    }
+
+    /// The one publish path. Every predicate a refusal depends on (the
+    /// transcript generation, an existing or tombstoned id, the open and
+    /// total caps, the session's HTML bound) is decided inside the
+    /// transaction; only then does `install` store the version's object,
+    /// still before commit, so a predictably refused write never installs
+    /// anything. Returns the outcome and the objects the write's retention
+    /// drop retired (always none for a publish).
+    pub async fn publish_session_widget_installing(
+        &self,
+        session_id: &str,
+        widget_id: &str,
+        document: &Value,
+        now_ms: i64,
+        html: Option<(&HtmlVersionWrite, Installer<'_>)>,
+        admitted: Option<i64>,
+    ) -> Result<(PublishOutcome, Vec<String>)> {
         let encoded = serde_json::to_string(document)?;
         let select = format!(
             "SELECT {COLUMNS} FROM session_widgets WHERE session_id = $1 AND widget_id = $2"
         );
-        macro_rules! publish { ($db:expr) => {{
+        let mut html = html;
+        macro_rules! publish { ($db:expr, $lock:expr) => {{
             let mut tx = $db.pool.begin().await?;
             // Reserve the writer before the first SELECT: upgrading a deferred
             // SQLite read transaction fails at once with SQLITE_BUSY when
@@ -189,18 +248,21 @@ impl Store {
             // This statement changes no rows.
             sqlx::query("UPDATE session_widgets SET revision = revision WHERE FALSE")
                 .execute(&mut *tx).await?;
-            if let Some(admitted) = admitted {
-                // Ordered against Clear by the generation row's lock.
-                let (generation,): (i64,) = sqlx::query_as(clears::LOCK_GENERATION)
-                    .bind(session_id).fetch_one(&mut *tx).await?;
-                if generation != admitted {
-                    tx.rollback().await?;
-                    return Ok(PublishOutcome::Cleared);
-                }
+            // Lock order, shared with Clear and updates: the session row,
+            // then its generation row, then widget rows.
+            if sqlx::query($lock).bind(session_id).fetch_optional(&mut *tx).await?.is_none() {
+                tx.rollback().await?;
+                anyhow::bail!("session {session_id} does not exist");
+            }
+            let (generation,): (i64,) = sqlx::query_as(clears::LOCK_GENERATION)
+                .bind(session_id).fetch_one(&mut *tx).await?;
+            if admitted.is_some_and(|admitted| admitted != generation) {
+                tx.rollback().await?;
+                return Ok((PublishOutcome::Cleared, Vec::new()));
             }
             if let Some(row) = sqlx::query_as::<_, Row>(&select).bind(session_id).bind(widget_id).fetch_optional(&mut *tx).await? {
                 tx.rollback().await?;
-                return Ok(PublishOutcome::Exists(widget(row)?));
+                return Ok((PublishOutcome::Exists(widget(row)?), Vec::new()));
             }
             let (total, open): (i64, i64) = sqlx::query_as(
                 "SELECT COUNT(*), COALESCE(SUM(CASE WHEN closed = FALSE AND cleared = FALSE THEN 1 ELSE 0 END), 0) \
@@ -209,7 +271,7 @@ impl Store {
             .bind(session_id).fetch_one(&mut *tx).await?;
             if total >= WIDGETS_PER_SESSION || open >= OPEN_WIDGETS_PER_SESSION {
                 tx.rollback().await?;
-                return Ok(PublishOutcome::Limit);
+                return Ok((PublishOutcome::Limit, Vec::new()));
             }
             let handle = format!("w{}", total + 1);
             sqlx::query(
@@ -218,12 +280,21 @@ impl Store {
             )
             .bind(session_id).bind(widget_id).bind(&handle).bind(&encoded).bind(now_ms)
             .execute(&mut *tx).await?;
-            if let Some(html) = html && !record_html_version!(tx, session_id, widget_id, 1_i64, html, now_ms) {
-                tx.rollback().await?;
-                return Ok(PublishOutcome::HtmlLimit);
+            let mut retired = Vec::new();
+            if let Some((version, install)) = html.as_mut() {
+                let (within, dropped) = record_html_version!(tx, session_id, widget_id, 1_i64, *version, now_ms);
+                if !within {
+                    tx.rollback().await?;
+                    return Ok((PublishOutcome::HtmlLimit, Vec::new()));
+                }
+                if let Err(refusal) = install() {
+                    tx.rollback().await?;
+                    return Ok((PublishOutcome::Unstored(refusal), Vec::new()));
+                }
+                retired = dropped;
             }
             tx.commit().await?;
-            PublishOutcome::Committed(StoredWidget {
+            (PublishOutcome::Committed(StoredWidget {
                 widget_id: widget_id.to_owned(),
                 handle,
                 revision: 1,
@@ -232,11 +303,11 @@ impl Store {
                 document: document.clone(),
                 created_at_ms: now_ms,
                 updated_at_ms: now_ms,
-            })
+            }), retired)
         }}; }
         Ok(match &self.backend {
-            StorageBackend::Postgres(db) => publish!(db),
-            StorageBackend::Sqlite(db) => publish!(db),
+            StorageBackend::Postgres(db) => publish!(db, LOCK_SESSION_PG),
+            StorageBackend::Sqlite(db) => publish!(db, LOCK_SESSION_SQLITE),
         })
     }
 
@@ -271,14 +342,42 @@ impl Store {
         now_ms: i64,
         html: Option<&HtmlVersionWrite>,
     ) -> Result<UpdateOutcome> {
+        let mut nothing = || -> std::result::Result<(), InstallRefusal> { Ok(()) };
+        let (outcome, _) = self
+            .update_session_widget_installing(
+                session_id,
+                widget_id,
+                expected_revision,
+                write,
+                now_ms,
+                html.map(|html| (html, &mut nothing as Installer<'_>)),
+            )
+            .await?;
+        Ok(outcome)
+    }
+
+    /// The one update path; like [`Self::publish_session_widget_installing`]
+    /// it decides every refusal (live, open, expected revision, HTML bound)
+    /// in the transaction before `install` stores a new version's object.
+    /// Returns the outcome and the objects of the versions the retention
+    /// bound dropped, for the caller to reclaim once nothing names them.
+    pub async fn update_session_widget_installing(
+        &self,
+        session_id: &str,
+        widget_id: &str,
+        expected_revision: i64,
+        write: WidgetWrite,
+        now_ms: i64,
+        html: Option<(&HtmlVersionWrite, Installer<'_>)>,
+    ) -> Result<(UpdateOutcome, Vec<String>)> {
         let Some(current) = self.session_widget(session_id, widget_id).await? else {
-            return Ok(UpdateOutcome::Unknown);
+            return Ok((UpdateOutcome::Unknown, Vec::new()));
         };
         if current.closed {
-            return Ok(UpdateOutcome::Closed);
+            return Ok((UpdateOutcome::Closed, Vec::new()));
         }
         if current.revision != expected_revision {
-            return Ok(UpdateOutcome::Conflict(current.revision));
+            return Ok((UpdateOutcome::Conflict(current.revision), Vec::new()));
         }
         let (document, closed, revision) = match write {
             WidgetWrite::Document(document) => (document, false, current.revision + 1),
@@ -292,9 +391,17 @@ impl Store {
         };
         let encoded = serde_json::to_string(&document)?;
         // A close never changes the document's source.
-        let html = html.filter(|_| !closed);
-        macro_rules! update { ($db:expr) => {{
+        let mut html = html.filter(|_| !closed);
+        macro_rules! update { ($db:expr, $lock:expr) => {{
             let mut tx = $db.pool.begin().await?;
+            sqlx::query("UPDATE session_widgets SET revision = revision WHERE FALSE")
+                .execute(&mut *tx).await?;
+            // The same lock order as publish and Clear.
+            if sqlx::query($lock).bind(session_id).fetch_optional(&mut *tx).await?.is_none() {
+                tx.rollback().await?;
+                return Ok((UpdateOutcome::Unknown, Vec::new()));
+            }
+            sqlx::query(clears::LOCK_GENERATION).bind(session_id).execute(&mut *tx).await?;
             let affected = sqlx::query(
                 "UPDATE session_widgets SET document = $1, revision = $2, state_version = state_version + 1, closed = $3, updated_at_ms = $4 \
                  WHERE session_id = $5 AND widget_id = $6 AND revision = $7 AND closed = FALSE AND cleared = FALSE",
@@ -302,35 +409,58 @@ impl Store {
             .bind(&encoded).bind(revision).bind(closed).bind(now_ms)
             .bind(session_id).bind(widget_id).bind(expected_revision)
             .execute(&mut *tx).await?.rows_affected();
-            if affected == 1 && let Some(html) = html && !record_html_version!(tx, session_id, widget_id, revision, html, now_ms) {
-                tx.rollback().await?;
-                return Ok(UpdateOutcome::HtmlLimit);
+            let mut retired = Vec::new();
+            if affected == 1 && let Some((version, install)) = html.as_mut() {
+                let (within, dropped) = record_html_version!(tx, session_id, widget_id, revision, *version, now_ms);
+                if !within {
+                    tx.rollback().await?;
+                    return Ok((UpdateOutcome::HtmlLimit, Vec::new()));
+                }
+                if let Err(refusal) = install() {
+                    tx.rollback().await?;
+                    return Ok((UpdateOutcome::Unstored(refusal), Vec::new()));
+                }
+                retired = dropped;
             }
             tx.commit().await?;
-            affected
+            (affected, retired)
         }}; }
-        let affected = match &self.backend {
-            StorageBackend::Postgres(db) => update!(db),
-            StorageBackend::Sqlite(db) => update!(db),
+        let (affected, retired) = match &self.backend {
+            StorageBackend::Postgres(db) => update!(db, LOCK_SESSION_PG),
+            StorageBackend::Sqlite(db) => update!(db, LOCK_SESSION_SQLITE),
         };
         if affected != 1 {
             // A concurrent write won; report what is there now.
-            return Ok(match self.session_widget(session_id, widget_id).await? {
-                None => UpdateOutcome::Unknown,
-                Some(widget) if widget.closed => UpdateOutcome::Closed,
-                Some(widget) => UpdateOutcome::Conflict(widget.revision),
-            });
+            return Ok((
+                match self.session_widget(session_id, widget_id).await? {
+                    None => UpdateOutcome::Unknown,
+                    Some(widget) if widget.closed => UpdateOutcome::Closed,
+                    Some(widget) => UpdateOutcome::Conflict(widget.revision),
+                },
+                Vec::new(),
+            ));
         }
-        Ok(UpdateOutcome::Committed(StoredWidget {
-            revision,
-            state_version: current.state_version + 1,
-            closed,
-            document,
-            updated_at_ms: now_ms,
-            ..current
-        }))
+        Ok((
+            UpdateOutcome::Committed(StoredWidget {
+                revision,
+                state_version: current.state_version + 1,
+                closed,
+                document,
+                updated_at_ms: now_ms,
+                ..current
+            }),
+            retired,
+        ))
     }
 }
+
+/// Every widget write takes the session row first (in a mode that conflicts
+/// with Clear's `FOR UPDATE`), then the generation row, then widget rows:
+/// the order Clear follows, so the two never wait on each other in a cycle.
+const LOCK_SESSION_PG: &str = "SELECT 1 FROM sessions WHERE id = $1 FOR KEY SHARE";
+/// SQLite has one writer, reserved by the first statement; this only checks
+/// that the session exists.
+const LOCK_SESSION_SQLITE: &str = "SELECT 1 FROM sessions WHERE id = $1";
 
 /// Clearing a transcript drops its anchors (leaving the backfill sentinel) and
 /// tombstones its widgets, which are never published or updated again

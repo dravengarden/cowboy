@@ -68,7 +68,8 @@ pub(crate) fn encoded(value: Option<&Value>) -> Result<Option<String>> {
 
 /// Records `write` at `revision` inside the widget write's transaction, drops
 /// the versions beyond the retention bound and reports whether the session
-/// stays within its byte bound. The caller rolls back on `false`.
+/// stays within its byte bound (the caller rolls back on `false`) and the
+/// digests of the dropped versions, which the caller reclaims after commit.
 macro_rules! record_html_version {
     ($tx:expr, $session:expr, $widget:expr, $revision:expr, $write:expr, $now:expr) => {{
         use $crate::store::session_widgets::html_versions::{
@@ -91,14 +92,14 @@ macro_rules! record_html_version {
         .bind($now)
         .execute(&mut *$tx)
         .await?;
-        sqlx::query(
+        let retired: Vec<(String,)> = sqlx::query_as(
             "DELETE FROM session_widget_html_versions \
-             WHERE session_id = $1 AND widget_id = $2 AND version <= $3",
+             WHERE session_id = $1 AND widget_id = $2 AND version <= $3 RETURNING html_sha256",
         )
         .bind($session)
         .bind($widget)
         .bind(write.version - HTML_VERSIONS_PER_WIDGET)
-        .execute(&mut *$tx)
+        .fetch_all(&mut *$tx)
         .await?;
         // Versions a predecessor's Clear left behind (cleared widgets) do
         // not count; the collector deletes them.
@@ -108,7 +109,10 @@ macro_rules! record_html_version {
         .bind($session)
         .fetch_one(&mut *$tx)
         .await?;
-        bytes <= HTML_BYTES_PER_SESSION
+        (
+            bytes <= HTML_BYTES_PER_SESSION,
+            retired.into_iter().map(|(sha,)| sha).collect::<Vec<String>>(),
+        )
     }};
 }
 pub(super) use record_html_version;
@@ -171,6 +175,63 @@ impl Store {
             StorageBackend::Sqlite(db) => read!(db),
         };
         row.map(version).transpose()
+    }
+
+    /// Digests of the HTML objects the session's version rows name, captured
+    /// before a Clear so their objects can be reclaimed once it committed.
+    pub async fn session_html_objects(&self, session_id: &str) -> Result<Vec<String>> {
+        let sql =
+            "SELECT DISTINCT html_sha256 FROM session_widget_html_versions WHERE session_id = $1";
+        macro_rules! read {
+            ($db:expr) => {
+                sqlx::query_as::<_, (String,)>(sql)
+                    .bind(session_id)
+                    .fetch_all(&$db.pool)
+                    .await?
+            };
+        }
+        let rows = match &self.backend {
+            StorageBackend::Postgres(db) => read!(db),
+            StorageBackend::Sqlite(db) => read!(db),
+        };
+        Ok(rows.into_iter().map(|(sha,)| sha).collect())
+    }
+
+    /// Remove at once each candidate HTML object that no version row (of any
+    /// session) names any more, instead of leaving it for the collector's
+    /// grace period. Returns how many objects went.
+    ///
+    /// The caller holds the Controller's widget write order: every install
+    /// happens under it, between the transaction's predicates and its
+    /// commit, so while the order is held no writer has an object installed
+    /// whose row is not yet visible. A failed lookup keeps the object for the
+    /// collector.
+    pub async fn reclaim_html_objects(&self, candidates: &[String]) -> Result<u64> {
+        let sql = "SELECT COUNT(*) FROM session_widget_html_versions WHERE html_sha256 = $1";
+        let mut removed = 0_u64;
+        let mut seen = std::collections::HashSet::new();
+        for sha in candidates.iter().filter(|sha| seen.insert(sha.as_str())) {
+            macro_rules! count {
+                ($db:expr) => {
+                    sqlx::query_as::<_, (i64,)>(sql)
+                        .bind(sha)
+                        .fetch_one(&$db.pool)
+                        .await?
+                };
+            }
+            let (rows,) = match &self.backend {
+                StorageBackend::Postgres(db) => count!(db),
+                StorageBackend::Sqlite(db) => count!(db),
+            };
+            if rows == 0
+                && self
+                    .artifacts()
+                    .reclaim_private(sha, crate::artifacts::PrivateKind::Html)?
+            {
+                removed += 1;
+            }
+        }
+        Ok(removed)
     }
 
     /// The number the widget's next version takes. Numbers are never reused,

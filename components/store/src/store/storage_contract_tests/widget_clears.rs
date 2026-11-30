@@ -192,3 +192,89 @@ async fn postgres_versions_left_by_a_predecessor_clear_are_reconciled() {
     versions_left_by_a_predecessor_clear_are_reconciled(&test_support::postgres().await.store)
         .await;
 }
+
+/// Waits until `count` backends of this database wait on a lock.
+async fn lock_waiters(pool: &sqlx::PgPool, count: i64) {
+    for _ in 0..500 {
+        let (waiting,): (i64,) = sqlx::query_as(
+            "SELECT COUNT(*) FROM pg_stat_activity \
+             WHERE datname = current_database() AND wait_event_type = 'Lock'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        if waiting >= count {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("{count} lock waiters never appeared");
+}
+
+/// Publish and Clear take the session row before the generation row, so
+/// neither can hold one while waiting for the other. A third connection
+/// holds the session row until Clear and then a publish queue behind it;
+/// the old order (generation row first, then the session row through the
+/// widget insert's foreign key) deadlocked here: the publish held the
+/// generation row Clear's bump needed while waiting for the session row
+/// Clear held.
+#[tokio::test]
+#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
+async fn postgres_publish_and_clear_never_deadlock() {
+    let fixture = test_support::postgres().await;
+    let store = &fixture.store;
+    let StorageBackend::Postgres(db) = &store.backend else {
+        panic!("postgres fixture")
+    };
+    let id = "widget-lock-order";
+    store.insert_session(&session(id)).await.unwrap();
+    // The generation row exists, as it does after any earlier widget write.
+    assert!(matches!(
+        store
+            .publish_session_widget_admitted(id, "first", &html_document(1), 1, None, Some(0))
+            .await
+            .unwrap(),
+        PublishOutcome::Committed(_)
+    ));
+    let mut gate = db.pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM sessions WHERE id = $1 FOR UPDATE")
+        .bind(id)
+        .execute(&mut *gate)
+        .await
+        .unwrap();
+    let clear = tokio::spawn({
+        let store = store.clone();
+        async move { store.clear_events(id, 0).await }
+    });
+    lock_waiters(&db.pool, 1).await;
+    let publish = tokio::spawn({
+        let store = store.clone();
+        async move {
+            store
+                .publish_session_widget_admitted(
+                    id,
+                    "second",
+                    &html_document(1),
+                    2,
+                    Some(&version(1, 10)),
+                    Some(0),
+                )
+                .await
+        }
+    });
+    lock_waiters(&db.pool, 2).await;
+    gate.commit().await.unwrap();
+    let cleared = tokio::time::timeout(std::time::Duration::from_secs(20), clear)
+        .await
+        .expect("Clear finished")
+        .unwrap();
+    let published = tokio::time::timeout(std::time::Duration::from_secs(20), publish)
+        .await
+        .expect("publish finished")
+        .unwrap();
+    cleared.expect("Clear committed without a deadlock");
+    // Clear queued first, so the publish admitted before it is refused.
+    assert_eq!(published.unwrap(), PublishOutcome::Cleared);
+    assert!(store.session_widget(id, "second").await.unwrap().is_none());
+    assert_eq!(version_rows(store, id).await, 0);
+}

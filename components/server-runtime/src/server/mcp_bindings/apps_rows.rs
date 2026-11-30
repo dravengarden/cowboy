@@ -186,7 +186,8 @@ async fn publish(state: &Arc<AppState>, session: &str, document: Value) {
             PublishOutcome::Exists(_)
             | PublishOutcome::Limit
             | PublishOutcome::HtmlLimit
-            | PublishOutcome::Cleared,
+            | PublishOutcome::Cleared
+            | PublishOutcome::Unstored(_),
         ) => {}
         Err(error) => tracing::warn!(%session, %error, "mcp_app row not published"),
     }

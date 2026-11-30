@@ -255,13 +255,40 @@ fn app_image_pixels(
 }
 
 /// Verify, pin and resolve every image source of `document` in place.
-/// `Ok(Some(refusal))` names the first source that cannot be used.
+/// `Ok(Some(refusal))` names the first source that cannot be used. The
+/// resolved document is validated again as a whole: an artifact URL is longer
+/// than the `event` source it replaces, so a document within the size bound
+/// before resolution can exceed it after, and what a write installs and
+/// commits is exactly what was validated.
 pub(super) async fn resolve(
     state: &AppState,
     meta: &SessionMeta,
     document: &mut Value,
 ) -> Result<Option<Value>, &'static str> {
-    let store = state.store.as_ref().ok_or("unavailable")?.artifacts();
+    resolve_in(&state.hub, state.store.as_ref(), meta, document).await
+}
+
+async fn resolve_in(
+    hub: &crate::core::Hub,
+    durable: Option<&crate::store::Store>,
+    meta: &SessionMeta,
+    document: &mut Value,
+) -> Result<Option<Value>, &'static str> {
+    if let Some(refusal) = resolve_sources(hub, durable, meta, document).await? {
+        return Ok(Some(refusal));
+    }
+    Ok(crate::widgets::validate(document).err().map(|error| {
+        json!({"schema":1,"state":"error","error":{"code":"invalid_widget","path":error.path,"message":error.message}})
+    }))
+}
+
+async fn resolve_sources(
+    hub: &crate::core::Hub,
+    durable: Option<&crate::store::Store>,
+    meta: &SessionMeta,
+    document: &mut Value,
+) -> Result<Option<Value>, &'static str> {
+    let store = durable.ok_or("unavailable")?.artifacts();
     let mut app_pixels = 0_u64;
     for rules::SourceAt {
         pointer,
@@ -289,8 +316,8 @@ pub(super) async fn resolve(
                 let seq = source["seq"].as_u64().unwrap_or(u64::MAX);
                 let index = source["index"].as_u64().unwrap_or(0);
                 let image = resolve_event_image(
-                    &state.hub,
-                    state.store.as_ref(),
+                    hub,
+                    durable,
                     meta,
                     &store,
                     seq,
@@ -483,5 +510,40 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(from_mem.as_deref(), Some(target.as_str()));
+
+        // A document within the size bound before resolution that the
+        // longer artifact URLs push past it is refused as a whole.
+        let document = |filler: usize| {
+            let images: Vec<Value> = (0..24)
+                .map(|_| json!({"alt":"a","src":{"kind":"event","seq":hot_start}}))
+                .collect();
+            let mut children = vec![json!({"type":"gallery","images":images})];
+            children.extend((0..4).map(|part| {
+                json!({"type":"text","text":"x".repeat(filler.saturating_sub(part * 8000).min(8000))})
+            }));
+            json!({"schema":"cowboy.widget/1","title":"T","root":{"type":"stack","children":children}})
+        };
+        let mut filler = 0;
+        while crate::widgets::validate(&document(filler + 64)).is_ok() {
+            filler += 64;
+        }
+        let mut near = document(filler);
+        assert!(crate::widgets::validate(&near).is_ok());
+        let refusal = resolve_in(&hub, Some(&store), &meta, &mut near)
+            .await
+            .unwrap()
+            .expect("the resolved document is too large");
+        assert_eq!(refusal["error"]["code"], "invalid_widget");
+        let mut small = document(0);
+        assert_eq!(
+            resolve_in(&hub, Some(&store), &meta, &mut small)
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            small["root"]["children"][0]["images"][0]["src"]["kind"],
+            "artifact"
+        );
     }
 }
