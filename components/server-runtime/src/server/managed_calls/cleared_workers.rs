@@ -10,6 +10,7 @@ use std::collections::HashMap;
 
 use parking_lot::Mutex;
 
+use super::super::AppState;
 use crate::managed_calls::authority::Authority;
 
 #[derive(Default)]
@@ -45,5 +46,38 @@ impl ClearedWorkers {
     /// Forget a removed session.
     pub fn forget(&self, parent: &str) {
         self.0.lock().remove(parent);
+    }
+}
+
+/// Whether `current`, `parent`'s live authority, may act ([`ClearedWorkers::admits`]).
+pub(super) fn admitted(state: &AppState, parent: &str, current: &Authority) -> bool {
+    state.managed_calls.cleared_workers.admits(parent, current)
+}
+
+/// Fence the worker a user Clear of `parent` is about to discard: no action
+/// of its grant is authorized again, even if replacing it fails. Returns the
+/// fence to restore when the Clear does not commit.
+pub fn fence_cleared_worker(state: &AppState, parent: &str) -> Option<ClearFence> {
+    let (_, discarded) = super::coordinator::current_authority(state, parent)?;
+    Some(ClearFence {
+        previous: state
+            .managed_calls
+            .cleared_workers
+            .fence(parent, &discarded),
+    })
+}
+
+/// A Clear's fence of the worker it discards ([`fence_cleared_worker`]).
+pub struct ClearFence {
+    previous: Option<String>,
+}
+
+impl ClearFence {
+    /// The Clear did not commit: the worker it would have discarded acts again.
+    pub fn lift(self, state: &AppState, parent: &str) {
+        state
+            .managed_calls
+            .cleared_workers
+            .restore(parent, self.previous);
     }
 }

@@ -149,7 +149,7 @@ fn random_id(prefix: &str) -> String {
 }
 
 /// Current authority for a parent, derived only from Controller state.
-fn current_authority(
+pub(super) fn current_authority(
     state: &AppState,
     parent: &str,
 ) -> Option<(crate::core::SessionMeta, Authority)> {
@@ -395,10 +395,7 @@ pub fn authorize(
     let (meta, current) =
         current_authority(state, &grant.parent_session_id).ok_or("permission_denied")?;
     if !issued.0.accepts(&current)
-        || !state
-            .managed_calls
-            .cleared_workers
-            .admits(&grant.parent_session_id, &current)
+        || !super::cleared_workers::admitted(state, &grant.parent_session_id, &current)
         || (grant.mcp
             && state
                 .extensions
@@ -425,34 +422,6 @@ pub fn mcp_parent(state: &AppState, parent: &str) -> Option<(Grant, ConnectionTo
     authorize(state, &connection, &grant)
         .is_ok()
         .then_some((grant, connection))
-}
-
-/// Fence the worker a user Clear of `parent` is about to discard: no action
-/// of its grant is authorized again, even if replacing it fails. Returns the
-/// fence to restore when the Clear does not commit.
-pub fn fence_cleared_worker(state: &AppState, parent: &str) -> Option<ClearFence> {
-    let (_, discarded) = current_authority(state, parent)?;
-    Some(ClearFence {
-        previous: state
-            .managed_calls
-            .cleared_workers
-            .fence(parent, &discarded),
-    })
-}
-
-/// A Clear's fence of the worker it discards ([`fence_cleared_worker`]).
-pub struct ClearFence {
-    previous: Option<String>,
-}
-
-impl ClearFence {
-    /// The Clear did not commit: the worker it would have discarded acts again.
-    pub fn lift(self, state: &AppState, parent: &str) {
-        state
-            .managed_calls
-            .cleared_workers
-            .restore(parent, self.previous);
-    }
 }
 
 /// Report only a live grant acknowledged on its original execution connection.
@@ -525,10 +494,7 @@ async fn dispatch(
                     &action,
                     arguments,
                     operation.as_deref(),
-                    super::super::agent_api_bridge::Invocation {
-                        clear_epoch,
-                        grant_id: grant.grant_id.clone(),
-                    },
+                    super::super::agent_api_bridge::Invocation::of(clear_epoch, grant),
                 )
                 .await
         }

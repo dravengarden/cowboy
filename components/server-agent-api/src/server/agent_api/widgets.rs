@@ -547,9 +547,24 @@ fn replayed(admission: Admission) -> Result<Value, &'static str> {
     }
 }
 
+/// `widgets.publish`, `widgets.update` and `widgets.html_stage`.
+pub(super) async fn invoke(
+    state: &Arc<AppState>,
+    meta: &SessionMeta,
+    action: &str,
+    args: Value,
+    operation: &str,
+    invocation: &super::super::agent_api_bridge::Invocation,
+) -> Result<Value, &'static str> {
+    if action == "widgets.html_stage" {
+        return super::widget_html_stage::execute(state, meta, args, operation, invocation).await;
+    }
+    execute(state, meta, action, args, operation, invocation).await
+}
+
 /// `widgets.publish` / `widgets.update`: admitted once per operation; a replay
 /// returns the recorded result and never writes twice.
-pub(super) async fn execute(
+async fn execute(
     state: &Arc<AppState>,
     meta: &SessionMeta,
     action: &str,

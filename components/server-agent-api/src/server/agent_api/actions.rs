@@ -871,11 +871,8 @@ async fn execute(
                 .await,
             ))
         }
-        "widgets.publish" | "widgets.update" => {
-            super::widgets::execute(state, meta, action, args, operation, invocation).await
-        }
-        "widgets.html_stage" => {
-            super::widget_html_stage::execute(state, meta, args, operation, invocation).await
+        "widgets.publish" | "widgets.update" | "widgets.html_stage" => {
+            super::widgets::invoke(state, meta, action, args, operation, invocation).await
         }
         "documents.mutate" => {
             let input = document_input(args)?;

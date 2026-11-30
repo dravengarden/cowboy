@@ -35,6 +35,17 @@ pub struct Invocation {
     pub grant_id: String,
 }
 
+impl Invocation {
+    /// An action that arrived under `grant`.
+    #[must_use]
+    pub fn of(clear_epoch: Option<crate::core::ClearEpoch>, grant: &Grant) -> Self {
+        Self {
+            clear_epoch,
+            grant_id: grant.grant_id.clone(),
+        }
+    }
+}
+
 pub trait AgentApiBridge: Send + Sync {
     fn status(&self, state: &Arc<AppState>, meta: &SessionMeta, grant: &Grant) -> Value;
 
