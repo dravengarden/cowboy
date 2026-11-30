@@ -155,7 +155,7 @@ where
         if supplied != capability_digest {
             refusal("permission_denied", "not_submitted")
         } else {
-            let timeout = Duration::from_millis(request.action.gateway_reply_budget_ms());
+            let timeout = Duration::from_millis(super::reply_budget::gateway_ms(&request.action));
             match tokio::time::timeout(timeout, dispatch(request.action)).await {
                 Ok(value) if value.get("schema").and_then(Value::as_u64) == Some(1) => value,
                 _ => refusal("outcome_unknown", "unknown"),

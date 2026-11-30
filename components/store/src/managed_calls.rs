@@ -8,6 +8,8 @@ pub mod gateway;
 #[cfg(all(unix, feature = "machine-host"))]
 pub mod host;
 #[cfg(unix)]
+pub mod reply_budget;
+#[cfg(unix)]
 pub mod round;
 #[cfg(all(unix, feature = "machine-host"))]
 pub mod snapshot;
