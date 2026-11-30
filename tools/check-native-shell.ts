@@ -194,6 +194,55 @@ function verifyCustomUrlSchemes(iosInfo: string, macInfo: string): void {
   }
 }
 
+// Android: SDK Manager-owned components are pinned exactly, the Tauri config
+// agrees with the pin, and the generated activity is replaced by the owned
+// Kotlin source rather than Tauri's template.
+async function verifyAndroidShell(
+  read: (path: string) => Promise<string>,
+  android: {
+    ndk?: unknown;
+    platform: string;
+    buildTools: string;
+    minSdk: number;
+    abis: { name: string; tauriTarget: string; rustTarget: string }[];
+  },
+  config: { bundle: { android?: { minSdkVersion?: number } } },
+): Promise<void> {
+  requireValue(
+    typeof android?.ndk === "string" &&
+      /^\d+\.\d+\.\d+$/.test(android.ndk) &&
+      /^android-\d+$/.test(android.platform) &&
+      /^\d+\.\d+\.\d+$/.test(android.buildTools),
+    "Android SDK components need exact pins",
+  );
+  requireValue(
+    config.bundle.android?.minSdkVersion === android.minSdk,
+    "Android minSdk differs from the toolchain pin",
+  );
+  requireValue(
+    JSON.stringify(android.abis.map((abi) => [abi.name, abi.tauriTarget, abi.rustTarget])) ===
+      JSON.stringify([
+        ["arm64-v8a", "aarch64", "aarch64-linux-android"],
+        ["x86_64", "x86_64", "x86_64-linux-android"],
+      ]),
+    "unexpected Android ABI inventory",
+  );
+  const androidActivity = await read(
+    "android/app/src/main/java/top/thundersparrow/cowboy/MainActivity.kt",
+  );
+  requireValue(
+    /class MainActivity : TauriActivity\(\)/.test(androidActivity),
+    "Android activity must extend the generated TauriActivity",
+  );
+  // Without the authentication browser the remote UI navigates the only
+  // WebView to the Provider, where repeated taps exhaust OIDC transactions.
+  requireValue(
+    androidActivity.includes("authenticationBrowser.install(webView)") &&
+      androidActivity.includes("authenticationBrowser.onResume()"),
+    "Android activity must install the authentication browser",
+  );
+}
+
 export async function verifyNativeShell(repository: string): Promise<void> {
   const root = await realpath(repository);
   const native = resolve(root, "apps/native-shell");
@@ -364,51 +413,7 @@ export async function verifyNativeShell(repository: string): Promise<void> {
     "android/app/src/main/java/top/thundersparrow/cowboy/NativeHaptics.kt",
   ])
     await read(path);
-  // Android: SDK Manager-owned components are pinned exactly, the Tauri
-  // config agrees with the pin, and the generated activity is replaced by the
-  // owned Kotlin source rather than Tauri's template.
-  const android = toolchain.android;
-  requireValue(
-    typeof android?.ndk === "string" &&
-      /^\d+\.\d+\.\d+$/.test(android.ndk) &&
-      /^android-\d+$/.test(android.platform) &&
-      /^\d+\.\d+\.\d+$/.test(android.buildTools),
-    "Android SDK components need exact pins",
-  );
-  requireValue(
-    config.bundle.android?.minSdkVersion === android.minSdk,
-    "Android minSdk differs from the toolchain pin",
-  );
-  requireValue(
-    JSON.stringify(
-      (
-        android.abis as {
-          name: string;
-          tauriTarget: string;
-          rustTarget: string;
-        }[]
-      ).map((abi) => [abi.name, abi.tauriTarget, abi.rustTarget]),
-    ) ===
-      JSON.stringify([
-        ["arm64-v8a", "aarch64", "aarch64-linux-android"],
-        ["x86_64", "x86_64", "x86_64-linux-android"],
-      ]),
-    "unexpected Android ABI inventory",
-  );
-  const androidActivity = await read(
-    "android/app/src/main/java/top/thundersparrow/cowboy/MainActivity.kt",
-  );
-  requireValue(
-    /class MainActivity : TauriActivity\(\)/.test(androidActivity),
-    "Android activity must extend the generated TauriActivity",
-  );
-  // Without the authentication browser the remote UI navigates the only
-  // WebView to the Provider, where repeated taps exhaust OIDC transactions.
-  requireValue(
-    androidActivity.includes("authenticationBrowser.install(webView)") &&
-      androidActivity.includes("authenticationBrowser.onResume()"),
-    "Android activity must install the authentication browser",
-  );
+  await verifyAndroidShell(read, toolchain.android, config);
   await verifyAppleProject(read);
   verifyHtmlSurfaceExclusion(await readSourceTree(resolve(native, "apple/Sources/cowboy-app")));
   requireValue(

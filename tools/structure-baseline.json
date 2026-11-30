@@ -170,7 +170,7 @@
     "src/remote_runtime.rs::handle_frame": 288,
     "src/worker.rs::handle_command": 260,
     "src/worker.rs::run": 238,
-    "tools/check-native-shell.ts::verifyNativeShell": 223,
+    "tools/check-native-shell.ts::verifyNativeShell": 184,
     "tools/check-plugin-components.ts::checkRepository": 205,
     "tools/execution_environment_lifetime_probe.ts::main": 209,
     "tools/plugin-component-closure.ts::validateReleaseHistory": 191,
