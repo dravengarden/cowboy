@@ -429,16 +429,23 @@ the executor never reports the process closed, every turn's stop stays
 unconfirmed and parks the session with an uncertain effect, and the tree runs
 indefinitely. Descendants in their own process group or session escape the
 group kill as well. The keeper therefore adds
-`COWBOY_EXECUTION_PROCESS=<incarnation>:<processId>` to every native start,
-user MCP servers included, and after admitting a `process/terminate` sends
-`SIGKILL` to every process of its own cgroup whose initial environment carries
-that entry, repeating until a pass finds none. Reparented and detached
-descendants are found the same way. A descendant that replaces its
-environment, or moves itself out of the keeper's cgroup (for example through
-`systemd-run`), is not found, and nothing outside that cgroup is signalled.
-Unlike a native local stop, a detached (`setsid`) descendant of a stopped
-command ends too; a command whose result must outlive its stop belongs in its
-own unit.
+`COWBOY_EXECUTION_PROCESS=<incarnation>:<start operation>` to every admitted
+native start, user MCP servers included, and remembers the latest mark of each
+process id. Once the executor has answered a newly admitted
+`process/terminate`, and whenever a user MCP server exits, the keeper sends
+`SIGKILL` to every process of its own cgroup v2 subtree whose initial
+environment carries that mark, repeating until a pass finds none, one sweep at
+a time on a blocking worker within a two-second budget. Each candidate is
+pinned by a pidfd before its cgroup and environment are checked and signalled
+through it, so a reused PID is never signalled. Without a verifiable cgroup v2
+scope nothing is swept. A descendant that replaces its environment, or moves
+itself out of the keeper's cgroup (for example through `systemd-run`), is not
+found. Unlike a native local stop, a detached (`setsid`) descendant of a
+stopped command ends too; a command whose result must outlive its stop belongs
+in its own unit. Only keepers started by a release with this change mark their
+processes: a live keeper retained across a Machine activation keeps its old
+stop, and processes started before cannot be found, so an affected binding
+needs execution recovery (or its leftover tree a manual stop).
 
 Older keepers can already have discarded history. A `CursorExpired` response
 must clear the worker's saved cursor and close its local WebSocket with a
