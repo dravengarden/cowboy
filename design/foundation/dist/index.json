@@ -1,9 +1,9 @@
 {
   "$schema": "https://github.com/dravengarden/ux-pack/schemas/v0/dist-index.schema.json",
   "specVersion": "0.3",
-  "rulesVersion": "0.3.1",
+  "rulesVersion": "0.3.2",
   "generator": "ux-pack",
-  "digest": "sha256:bfad833e9ba9f7e592f4a204b50ff39e744ee03ddf1f1e3f2bc365889801d21d",
+  "digest": "sha256:184f043f2bc428279c3ee54c83170bce1939fa6c59d549c302eee31a87f8fd8c",
   "pack": {
     "id": "cowboy.foundation",
     "version": "0.3.0",
