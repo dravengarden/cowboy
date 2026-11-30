@@ -63,6 +63,19 @@ export function SurfaceProvider(
   );
 }
 
+/**
+ * Provides a fixed surface profile instead of measuring the device.
+ * @ux-role provider
+ * @ux-usage Scenes and tests pin Desktop or phone behaviour with it; the
+ * product root keeps SurfaceProvider.
+ * @ux-status stable
+ */
+export function SurfaceScope(
+  { profile, children }: { profile: SurfaceProfile; children: React.ReactNode },
+): React.JSX.Element {
+  return <SurfaceContext.Provider value={profile}>{children}</SurfaceContext.Provider>;
+}
+
 export function useSurfaceProfile(): SurfaceProfile {
   const profile = useContext(SurfaceContext);
   if (!profile) {

@@ -2,7 +2,7 @@
 // the inline height budget (docs/widgets.md §7.1). **Open** shows the whole
 // widget in the inspector. Lazy-loaded by the fence and notice dispatchers.
 
-import { lazy, Suspense, useContext, useState } from "react";
+import { lazy, type ReactNode, Suspense, useContext, useState } from "react";
 import { Box, IconButton, Paper, Tooltip, Typography } from "@mui/material";
 import { StatusChip } from "../StatusChip";
 import OpenInFullRounded from "@mui/icons-material/OpenInFullRounded";
@@ -12,6 +12,7 @@ import { relativeAge } from "../syncStatus";
 import { shortcutKey } from "../desktop/commands/imeShortcut";
 import { DESKTOP_INSET_RADIUS, DESKTOP_SURFACE_RADIUS, desktopRowFocusSx } from "../desktop/DesktopEmbeddedControl";
 import { SurfaceContext } from "../surface/SurfaceProfile";
+import { useServices } from "../services/context";
 import type { ParsedDocument } from "./widgetDocument";
 import { WidgetNode } from "./WidgetNodes";
 import { useWidgetSorts, WidgetSortContext, WidgetVerifiedContext } from "./widgetMode";
@@ -34,19 +35,45 @@ export type WidgetViewProps = {
   interaction?: WidgetInteraction | undefined;
 };
 
+export type WidgetCardProps = {
+  /** The widget's title, the row's Desktop conversation toggle. */
+  title: string;
+  summary?: string | undefined;
+  /** Public handle of a published widget, shown as `#<handle>`. */
+  handle?: string | undefined;
+  closed?: boolean | undefined;
+  /** When the published widget last changed. */
+  updatedAtMs?: number | undefined;
+  /** The current time for the relative age (an injected clock). */
+  now: number;
+  /** Desktop surface: the title becomes the row's keyboard toggle. */
+  desktop: boolean;
+  /** The inspector is open (the toggle's `aria-expanded`). */
+  open: boolean;
+  onOpen: () => void;
+  /** Inline fold height in px; `null` shows the body unfolded. */
+  foldHeight: number | null;
+  /** The widget body. */
+  children: ReactNode;
+  /** Rendered after the body inside the card (the inspector). */
+  overlay?: ReactNode;
+};
+
 function Header({
-  document,
+  title,
+  summary,
   handle,
   closed,
   updatedAtMs,
+  now,
+  desktop,
   open,
   onOpen,
-}: WidgetViewProps & { open: boolean; onOpen: () => void }): React.JSX.Element {
-  const age = relativeAge(updatedAtMs, Date.now());
+}: Omit<WidgetCardProps, "children" | "overlay" | "foldHeight">): React.JSX.Element {
+  const age = relativeAge(updatedAtMs, now);
   // Desktop: the title is the row's conversation toggle, like tool and task
   // rows. Tab selects it; Enter or `l` opens the inspector, whose modal
   // grammar operates the controls; Esc returns focus here.
-  const desktop = useContext(SurfaceContext)?.kind === "desktop";
   const toggle = desktop
     ? {
         role: "button",
@@ -54,7 +81,7 @@ function Header({
         "data-desktop-widget-toggle": "widget",
         "aria-expanded": open,
         "aria-haspopup": "dialog" as const,
-        "aria-label": `${document.title}. Open widget`,
+        "aria-label": `${title}. Open widget`,
         onClick: onOpen,
         onKeyDown: (event: React.KeyboardEvent<HTMLDivElement>): void => {
           const key = shortcutKey(event.nativeEvent);
@@ -87,15 +114,15 @@ function Header({
         }}
       >
         <Typography variant="subtitle2" sx={{ fontWeight: 600, overflowWrap: "anywhere" }}>
-          {document.title}
+          {title}
         </Typography>
-        {document.summary ? (
+        {summary ? (
           <Typography
             variant="caption"
             color="text.secondary"
             sx={{ display: "block", overflowWrap: "anywhere" }}
           >
-            {document.summary}
+            {summary}
           </Typography>
         ) : null}
       </Box>
@@ -129,7 +156,7 @@ function Header({
         <Tooltip title="Open">
           <IconButton
             size="small"
-            aria-label={`Open ${document.title}`}
+            aria-label={`Open ${title}`}
             data-widget-open=""
             onClick={onOpen}
             // Touch keeps the 44 px target (§7.3).
@@ -143,10 +170,56 @@ function Header({
   );
 }
 
+/**
+ * One widget row's card: header (title, summary, handle, age, Open) and the
+ * body within its inline fold (docs/widgets.md §7.1).
+ * @ux-role view
+ * @ux-usage The chrome of every widget row in the transcript; give new widget
+ * bodies (for example an HTML poster) as children instead of a new card.
+ * @ux-status stable
+ */
+export function WidgetCard({
+  foldHeight,
+  children,
+  overlay,
+  ...header
+}: WidgetCardProps): React.JSX.Element {
+  return (
+    <Paper
+      variant="outlined"
+      data-cowboy-widget=""
+      sx={{
+        my: 1,
+        px: 1.5,
+        py: 1.25,
+        borderRadius: `${DESKTOP_SURFACE_RADIUS}px`,
+        display: "grid",
+        gap: 1,
+        minWidth: 0,
+        bgcolor: "background.paper",
+        contain: "layout paint",
+      }}
+    >
+      <Header {...header} />
+      {foldHeight === null ? children : <Collapsible maxHeight={foldHeight}>{children}</Collapsible>}
+      {overlay}
+    </Paper>
+  );
+}
+
+/**
+ * A parsed widget document as a transcript row, with its inspector.
+ * @ux-role container
+ * @ux-usage Transcript and fence dispatchers render it; scenes render
+ * WidgetCard with fixtures instead.
+ * @ux-status stable
+ */
 export default function WidgetView(props: WidgetViewProps): React.JSX.Element {
   const { document } = props;
   const [open, setOpen] = useState(false);
   const sorts = useWidgetSorts();
+  const { clock } = useServices();
+  const desktop = useContext(SurfaceContext)?.kind === "desktop";
   const body = (
     <Box sx={{ display: "grid", gap: 1.25, minWidth: 0 }}>
       <WidgetNode node={document.root} />
@@ -156,35 +229,25 @@ export default function WidgetView(props: WidgetViewProps): React.JSX.Element {
     <WidgetVerifiedContext.Provider value={props.verified === true}>
       <WidgetInteractionContext.Provider value={props.interaction ?? null}>
         <WidgetSortContext.Provider value={sorts}>
-          <Paper
-            variant="outlined"
-            data-cowboy-widget=""
-            sx={{
-              my: 1,
-              px: 1.5,
-              py: 1.25,
-              borderRadius: `${DESKTOP_SURFACE_RADIUS}px`,
-              display: "grid",
-              gap: 1,
-              minWidth: 0,
-              bgcolor: "background.paper",
-              contain: "layout paint",
-            }}
-          >
-            <Header {...props} open={open} onOpen={(): void => setOpen(true)} />
-            {document.presentation?.inline === false ? (
-              body
-            ) : (
-              <Collapsible maxHeight={HEIGHT[document.presentation?.height ?? "md"]}>
-                {body}
-              </Collapsible>
-            )}
-            {open ? (
+          <WidgetCard
+            title={document.title}
+            summary={document.summary}
+            handle={props.handle}
+            closed={props.closed}
+            updatedAtMs={props.updatedAtMs}
+            now={clock.now()}
+            desktop={desktop}
+            open={open}
+            onOpen={(): void => setOpen(true)}
+            foldHeight={document.presentation?.inline === false ? null : HEIGHT[document.presentation?.height ?? "md"]}
+            overlay={open ? (
               <Suspense fallback={null}>
                 <WidgetInspector {...props} onClose={(): void => setOpen(false)} />
               </Suspense>
             ) : null}
-          </Paper>
+          >
+            {body}
+          </WidgetCard>
         </WidgetSortContext.Provider>
       </WidgetInteractionContext.Provider>
     </WidgetVerifiedContext.Provider>
