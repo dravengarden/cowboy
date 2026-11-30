@@ -132,7 +132,14 @@ impl ArtifactStore {
         let hash = format!("{:x}", Sha256::digest(bytes));
         let extension = extension_for_mime(mime);
         let name = format!("{hash}.{extension}");
-        let path = self.root.join(&name);
+        self.write_object(&name, bytes)?;
+        Ok(format!("/api/artifacts/{name}"))
+    }
+
+    /// Store content-addressed bytes under `name`, or refresh the age of the
+    /// object already there.
+    fn write_object(&self, name: &str, bytes: &[u8]) -> Result<()> {
+        let path = self.root.join(name);
         if path.exists() {
             // Refresh the age of a content-addressed object when a new event
             // reuses it. The event row is committed after this method returns;
@@ -158,7 +165,27 @@ impl ArtifactStore {
                 Err(error) => return Err(error).context("publishing artifact"),
             }
         }
-        Ok(format!("/api/artifacts/{name}"))
+        Ok(())
+    }
+
+    /// Store agent-written HTML or CSS (docs/widget-html.md §4.3, §9.2) as
+    /// `<sha256>.<html|css>`, ordered against collection like
+    /// [`Self::put_pinned`]. These names share the content-addressed store
+    /// but never its public route: [`Self::path`] and `/api/artifacts/`
+    /// admit image names only. Returns the SHA-256 of `bytes`.
+    pub fn put_private_pinned(&self, bytes: &[u8], kind: PrivateKind) -> Result<String> {
+        let hash = format!("{:x}", Sha256::digest(bytes));
+        let _guard = pin_guard();
+        self.write_object(&format!("{hash}.{}", kind.extension()), bytes)?;
+        Ok(hash)
+    }
+
+    /// The file of a private object by its digest, when it exists.
+    pub fn private_path(&self, sha256: &str, kind: PrivateKind) -> Option<PathBuf> {
+        let name = format!("{sha256}.{}", kind.extension());
+        valid_private_artifact_name(&name)
+            .then(|| self.root.join(name))
+            .filter(|path| path.is_file())
     }
 
     /// Keep an existing artifact for a reference about to be committed.
@@ -202,7 +229,9 @@ impl ArtifactStore {
         {
             let entry = entry?;
             let name = entry.file_name().to_string_lossy().into_owned();
-            if !valid_artifact_name(&name) || referenced.contains(&name) {
+            if !(valid_artifact_name(&name) || valid_private_artifact_name(&name))
+                || referenced.contains(&name)
+            {
                 continue;
             }
             let metadata = entry.metadata()?;
@@ -253,6 +282,62 @@ pub fn collect_references(value: &serde_json::Value, output: &mut HashSet<String
             }
         }
         _ => {}
+    }
+}
+
+/// Agent-written documents kept out of the public artifact route.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrivateKind {
+    Html,
+    Css,
+}
+
+impl PrivateKind {
+    #[must_use]
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Html => "html",
+            Self::Css => "css",
+        }
+    }
+}
+
+/// `<64 lowercase hex>.<html|css>`: a private object the collector manages.
+#[must_use]
+pub fn valid_private_artifact_name(name: &str) -> bool {
+    let Some((hash, extension)) = name.split_once('.') else {
+        return false;
+    };
+    hash.len() == 64
+        && hash
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        && matches!(extension, "html" | "css")
+}
+
+/// The private objects one HTML widget version roots: its source and, when
+/// its design was stamped, the captured frame CSS.
+pub fn html_version_references(
+    html_sha256: &str,
+    design_json: Option<&str>,
+    output: &mut HashSet<String>,
+) {
+    let mut add = |name: String| {
+        if valid_private_artifact_name(&name) {
+            output.insert(name);
+        }
+    };
+    add(format!("{html_sha256}.html"));
+    let css = design_json
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+        .and_then(|design| {
+            design
+                .pointer("/frame_css/sha256")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        });
+    if let Some(css) = css {
+        add(format!("{css}.css"));
     }
 }
 
@@ -450,6 +535,53 @@ mod tests {
             "a missing artifact cannot be pinned"
         );
         assert!(!store.pin("../etc/passwd").unwrap());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn private_documents_are_never_public_and_are_collected_by_their_roots() {
+        let root =
+            std::env::temp_dir().join(format!("cowboy-artifact-private-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let store = ArtifactStore::new(root.clone()).unwrap();
+        let html = b"<!doctype html><script>alert(1)</script>";
+        let sha = store.put_private_pinned(html, PrivateKind::Html).unwrap();
+        assert_eq!(sha, format!("{:x}", Sha256::digest(html)));
+        let name = format!("{sha}.html");
+        assert!(root.join(&name).is_file());
+        assert!(
+            store.path(&name).is_none(),
+            "the public artifact route never serves HTML"
+        );
+        assert!(!valid_artifact_name(&name));
+        assert!(!store.pin(&name).unwrap());
+        assert_eq!(
+            store.private_path(&sha, PrivateKind::Html),
+            Some(root.join(&name))
+        );
+        assert_eq!(store.private_path(&sha, PrivateKind::Css), None);
+        assert_eq!(store.private_path("../x", PrivateKind::Html), None);
+        let mut referenced = HashSet::new();
+        html_version_references(
+            &sha,
+            Some(&serde_json::json!({"frame_css":{"sha256":"f".repeat(64),"bytes":1}}).to_string()),
+            &mut referenced,
+        );
+        assert!(referenced.contains(&name));
+        assert!(referenced.contains(&format!("{}.css", "f".repeat(64))));
+        assert_eq!(
+            store
+                .prune_unreferenced(&referenced, Duration::ZERO)
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            store
+                .prune_unreferenced(&HashSet::new(), Duration::ZERO)
+                .unwrap(),
+            1,
+            "an unrooted version is collected"
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 

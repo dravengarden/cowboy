@@ -206,8 +206,32 @@ async fn sqlite_purge_prunes_only_unreferenced_aged_artifacts() {
     let fresh = artifacts.join(format!("{}.png", "c".repeat(64)));
     std::fs::write(&aged, b"stale").unwrap();
     std::fs::write(&fresh, b"recent").unwrap();
+    // An HTML widget version roots its private source; an unrooted one goes.
+    let html = store
+        .artifacts()
+        .put_private_pinned(b"<!doctype html>", crate::artifacts::PrivateKind::Html)
+        .unwrap();
+    let rooted_html = artifacts.join(format!("{html}.html"));
+    let orphan_html = artifacts.join(format!("{}.html", "d".repeat(64)));
+    std::fs::write(&orphan_html, b"<!doctype html>orphan").unwrap();
+    let document =
+        serde_json::json!({"schema":"cowboy.widget/1","title":"T","root":{"type":"divider"}});
+    let version = super::session_widgets::html_versions::HtmlVersionWrite {
+        version: 1,
+        html_sha256: html,
+        bytes: 15,
+        design: None,
+        warnings: None,
+    };
+    assert!(matches!(
+        store
+            .publish_session_widget_with_html(session_id, "w", &document, 1, Some(&version))
+            .await
+            .unwrap(),
+        super::session_widgets::PublishOutcome::Committed(_)
+    ));
     let two_days_ago = std::time::SystemTime::now() - Duration::from_hours(48);
-    for path in [&referenced_path, &aged] {
+    for path in [&referenced_path, &aged, &rooted_html, &orphan_html] {
         std::fs::File::options()
             .write(true)
             .open(path)
@@ -230,6 +254,11 @@ async fn sqlite_purge_prunes_only_unreferenced_aged_artifacts() {
         fresh.exists(),
         "an unreferenced artifact inside the minimum age is kept"
     );
+    assert!(
+        rooted_html.exists(),
+        "a retained HTML version keeps its source"
+    );
+    assert!(!orphan_html.exists(), "an unrooted HTML source is pruned");
 }
 
 /// A fresh SQLite store keeps its free pages reclaimable: after a purged

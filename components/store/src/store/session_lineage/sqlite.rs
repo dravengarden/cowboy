@@ -803,6 +803,19 @@ async fn prune_sqlite_artifacts(storage: &SqliteStorage) -> Result<()> {
             &mut referenced,
         );
     }
+    drop(rows);
+    // HTML widget versions root their private source and frame CSS objects.
+    let mut versions = sqlx::query_as::<_, (String, Option<String>)>(
+        "SELECT html_sha256, design_json FROM session_widget_html_versions",
+    )
+    .fetch(&storage.pool);
+    while let Some((sha256, design)) = versions
+        .try_next()
+        .await
+        .context("scan retained SQLite widget HTML versions")?
+    {
+        crate::artifacts::html_version_references(&sha256, design.as_deref(), &mut referenced);
+    }
     let artifacts_removed = storage
         .artifacts
         .prune_unreferenced(&referenced, Duration::from_hours(24))

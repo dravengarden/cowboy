@@ -2,6 +2,7 @@
 //! Controller validates and stores the document, then projects it into the
 //! parent transcript as one anchored notice row that later writes replace in
 //! place. Interactions are not admitted yet; inputs render inert.
+use super::widget_html::Load;
 use super::*;
 use crate::store::agent_api_operations::Admission;
 use crate::store::session_widgets::{PublishOutcome, StoredWidget, UpdateOutcome, WidgetWrite};
@@ -60,6 +61,22 @@ fn generated_id(operation: &str) -> String {
     )
 }
 
+fn html_limit() -> Value {
+    outcome(
+        "html_limit",
+        json!({"message":"a session holds at most 64 MiB of HTML widget versions; Clear releases them"}),
+    )
+}
+
+/// The committed result, with the stored `html` of an `html_app` so the
+/// agent learns its version and warnings.
+fn committed(mut value: Value, document: &Value) -> Value {
+    if let Some(html) = super::widget_html::committed_html(document) {
+        value["html"] = html;
+    }
+    success(value)
+}
+
 async fn publish(
     state: &Arc<AppState>,
     meta: &SessionMeta,
@@ -83,20 +100,34 @@ async fn publish(
     if let Err(error) = widgets::validate(&document) {
         return Ok(invalid(&error));
     }
+    let loaded = match super::widget_html::load(state, meta, &document).await? {
+        Load::Refused(refusal) => return Ok(refusal),
+        Load::Loaded(loaded) => Some(loaded),
+        Load::None => None,
+    };
+    // A new widget's first version is 1.
+    let html = match super::widget_html::stamp(&mut document, loaded.as_ref(), None, 1) {
+        Ok(html) => html,
+        Err(refusal) => return Ok(refusal),
+    };
     if let Some(refusal) = super::widget_images::resolve(state, meta, &mut document).await? {
         return Ok(refusal);
     }
+    if let Err(error) = widgets::validate(&document) {
+        return Ok(invalid(&error));
+    }
     let _order = WIDGET_WRITES.lock().await;
     match store
-        .publish_session_widget(&meta.id, &widget_id, &document, now)
+        .publish_session_widget_with_html(&meta.id, &widget_id, &document, now, html.as_ref())
         .await
         .map_err(|error| unknown(&meta.id, error))?
     {
         PublishOutcome::Committed(widget) => {
             push(state, &meta.id, &widget, operation, Map::new());
-            Ok(success(
+            Ok(committed(
                 json!({"status":"committed","widget_id":widget.widget_id,"handle":widget.handle,
                 "revision":widget.revision,"state_version":widget.state_version}),
+                &widget.document,
             ))
         }
         PublishOutcome::Exists(widget) => {
@@ -106,6 +137,169 @@ async fn publish(
             "widget_limit",
             json!({"message":"at most 200 open and 500 total widgets per session"}),
         )),
+        PublishOutcome::HtmlLimit => Ok(html_limit()),
+    }
+}
+
+/// The document a `replace` or `patch` change writes over `current`.
+fn changed_document(current: Option<&Value>, change: &Map<String, Value>) -> Result<Value, Value> {
+    match change.get("type").and_then(Value::as_str) {
+        Some("replace") => {
+            let document = change.get("document").cloned().unwrap_or(Value::Null);
+            widgets::validate(&document).map_err(|error| invalid(&error))?;
+            Ok(document)
+        }
+        Some("patch") => {
+            let current = current.ok_or_else(|| outcome("unknown_widget", json!({})))?;
+            let ops = change
+                .get("ops")
+                .and_then(Value::as_array)
+                .ok_or_else(|| outcome("invalid_argument", json!({})))?;
+            widgets::apply_patch(current, ops).map_err(|error| invalid(&error))
+        }
+        _ => Err(outcome(
+            "invalid_argument",
+            json!({"message":"change.type is replace, patch or close"}),
+        )),
+    }
+}
+
+async fn update(
+    state: &Arc<AppState>,
+    meta: &SessionMeta,
+    args: &Value,
+    operation: &str,
+    now: i64,
+) -> Result<Value, &'static str> {
+    let store = state.store.as_ref().ok_or("unavailable")?;
+    only_keys(args, &["widget_id", "expected_revision", "change"])
+        .map_err(|_| "invalid_argument")?;
+    let widget_id = args
+        .get("widget_id")
+        .and_then(Value::as_str)
+        .filter(|id| widgets::valid_id(id))
+        .ok_or("invalid_argument")?;
+    let expected = args
+        .get("expected_revision")
+        .and_then(Value::as_i64)
+        .ok_or("invalid_argument")?;
+    let change = args
+        .get("change")
+        .and_then(Value::as_object)
+        .ok_or("invalid_argument")?;
+    let closing = change.get("type").and_then(Value::as_str) == Some("close");
+    // Read an HTML source before taking the write order: a worktree read may
+    // take a while and must not hold every widget write of the Controller.
+    let preloaded = if closing {
+        None
+    } else {
+        let current = store
+            .session_widget(&meta.id, widget_id)
+            .await
+            .map_err(|_| "unavailable")?;
+        match changed_document(current.as_ref().map(|widget| &widget.document), change) {
+            Ok(document) => match super::widget_html::load(state, meta, &document).await? {
+                Load::Refused(refusal) => return Ok(refusal),
+                Load::Loaded(loaded) => Some(loaded),
+                Load::None => None,
+            },
+            // Answered again, in order, below.
+            Err(_) => None,
+        }
+    };
+    let _order = WIDGET_WRITES.lock().await;
+    let current = store
+        .session_widget(&meta.id, widget_id)
+        .await
+        .map_err(|_| "unavailable")?;
+    let mut html = None;
+    let mut write = if closing {
+        let summary = match change.get("summary") {
+            None => None,
+            Some(Value::String(summary)) => Some(summary.clone()),
+            Some(_) => return Err("invalid_argument"),
+        };
+        if let (Some(summary), Some(current)) = (&summary, &current) {
+            let mut probe = current.document.clone();
+            probe["summary"] = json!(summary);
+            if let Err(error) = widgets::validate(&probe) {
+                return Ok(invalid(&error));
+            }
+        }
+        WidgetWrite::Close(summary)
+    } else {
+        if change.get("type").and_then(Value::as_str) == Some("patch")
+            && let Some(current) = &current
+            && current.revision != expected
+        {
+            return Ok(outcome(
+                "revision_conflict",
+                json!({"current":current.revision}),
+            ));
+        }
+        let mut document =
+            match changed_document(current.as_ref().map(|widget| &widget.document), change) {
+                Ok(document) => document,
+                Err(refusal) => return Ok(refusal),
+            };
+        // The rare write whose source changed since it was read above is
+        // read again, in order.
+        let loaded = match preloaded {
+            Some(loaded)
+                if crate::widgets::html::html_source(&document).as_ref()
+                    == Some(&loaded.source) =>
+            {
+                Some(loaded)
+            }
+            _ => match super::widget_html::load(state, meta, &document).await? {
+                Load::Refused(refusal) => return Ok(refusal),
+                Load::Loaded(loaded) => Some(loaded),
+                Load::None => None,
+            },
+        };
+        let next = store
+            .next_session_widget_html_version(&meta.id, widget_id)
+            .await
+            .map_err(|_| "unavailable")?;
+        html = match super::widget_html::stamp(
+            &mut document,
+            loaded.as_ref(),
+            current.as_ref().map(|widget| &widget.document),
+            next,
+        ) {
+            Ok(html) => html,
+            Err(refusal) => return Ok(refusal),
+        };
+        if let Err(error) = widgets::validate(&document) {
+            return Ok(invalid(&error));
+        }
+        WidgetWrite::Document(document)
+    };
+    if let WidgetWrite::Document(document) = &mut write
+        && let Some(refusal) = super::widget_images::resolve(state, meta, document).await?
+    {
+        return Ok(refusal);
+    }
+    match store
+        .update_session_widget_with_html(&meta.id, widget_id, expected, write, now, html.as_ref())
+        .await
+        .map_err(|error| unknown(&meta.id, error))?
+    {
+        UpdateOutcome::Committed(widget) => {
+            let decided = super::widget_interactions::refresh(store, &meta.id, &widget).await;
+            push(state, &meta.id, &widget, operation, decided);
+            Ok(committed(
+                json!({"status":"committed","widget_id":widget.widget_id,"revision":widget.revision,
+                "state_version":widget.state_version,"closed":widget.closed}),
+                &widget.document,
+            ))
+        }
+        UpdateOutcome::Conflict(current) => {
+            Ok(outcome("revision_conflict", json!({"current":current})))
+        }
+        UpdateOutcome::Unknown => Ok(outcome("unknown_widget", json!({}))),
+        UpdateOutcome::Closed => Ok(outcome("closed", json!({}))),
+        UpdateOutcome::HtmlLimit => Ok(html_limit()),
     }
 }
 
@@ -116,111 +310,10 @@ async fn effect(
     args: &Value,
     operation: &str,
 ) -> Result<Value, &'static str> {
-    let store = state.store.as_ref().ok_or("unavailable")?;
     let now = chrono::Utc::now().timestamp_millis();
     match action {
         "widgets.publish" => publish(state, meta, args, operation, now).await,
-        "widgets.update" => {
-            only_keys(args, &["widget_id", "expected_revision", "change"])
-                .map_err(|_| "invalid_argument")?;
-            let widget_id = args
-                .get("widget_id")
-                .and_then(Value::as_str)
-                .filter(|id| widgets::valid_id(id))
-                .ok_or("invalid_argument")?;
-            let expected = args
-                .get("expected_revision")
-                .and_then(Value::as_i64)
-                .ok_or("invalid_argument")?;
-            let change = args
-                .get("change")
-                .and_then(Value::as_object)
-                .ok_or("invalid_argument")?;
-            let _order = WIDGET_WRITES.lock().await;
-            let mut write = match change.get("type").and_then(Value::as_str) {
-                Some("replace") => {
-                    let document = change.get("document").cloned().unwrap_or(Value::Null);
-                    if let Err(error) = widgets::validate(&document) {
-                        return Ok(invalid(&error));
-                    }
-                    WidgetWrite::Document(document)
-                }
-                Some("patch") => {
-                    let current = store
-                        .session_widget(&meta.id, widget_id)
-                        .await
-                        .map_err(|_| "unavailable")?;
-                    let Some(current) = current else {
-                        return Ok(outcome("unknown_widget", json!({})));
-                    };
-                    if current.revision != expected {
-                        return Ok(outcome(
-                            "revision_conflict",
-                            json!({"current":current.revision}),
-                        ));
-                    }
-                    let ops = change
-                        .get("ops")
-                        .and_then(Value::as_array)
-                        .ok_or("invalid_argument")?;
-                    match widgets::apply_patch(&current.document, ops) {
-                        Ok(document) => WidgetWrite::Document(document),
-                        Err(error) => return Ok(invalid(&error)),
-                    }
-                }
-                Some("close") => {
-                    let summary = match change.get("summary") {
-                        None => None,
-                        Some(Value::String(summary)) => Some(summary.clone()),
-                        Some(_) => return Err("invalid_argument"),
-                    };
-                    WidgetWrite::Close(summary)
-                }
-                _ => {
-                    return Ok(outcome(
-                        "invalid_argument",
-                        json!({"message":"change.type is replace, patch or close"}),
-                    ));
-                }
-            };
-            if let WidgetWrite::Document(document) = &mut write
-                && let Some(refusal) = super::widget_images::resolve(state, meta, document).await?
-            {
-                return Ok(refusal);
-            }
-            if let WidgetWrite::Close(Some(summary)) = &write {
-                let current = store
-                    .session_widget(&meta.id, widget_id)
-                    .await
-                    .map_err(|_| "unavailable")?;
-                if let Some(mut probe) = current.map(|w| w.document) {
-                    probe["summary"] = json!(summary);
-                    if let Err(error) = widgets::validate(&probe) {
-                        return Ok(invalid(&error));
-                    }
-                }
-            }
-            match store
-                .update_session_widget(&meta.id, widget_id, expected, write, now)
-                .await
-                .map_err(|error| unknown(&meta.id, error))?
-            {
-                UpdateOutcome::Committed(widget) => {
-                    let decided =
-                        super::widget_interactions::refresh(store, &meta.id, &widget).await;
-                    push(state, &meta.id, &widget, operation, decided);
-                    Ok(success(
-                        json!({"status":"committed","widget_id":widget.widget_id,"revision":widget.revision,
-                        "state_version":widget.state_version,"closed":widget.closed}),
-                    ))
-                }
-                UpdateOutcome::Conflict(current) => {
-                    Ok(outcome("revision_conflict", json!({"current":current})))
-                }
-                UpdateOutcome::Unknown => Ok(outcome("unknown_widget", json!({}))),
-                UpdateOutcome::Closed => Ok(outcome("closed", json!({}))),
-            }
-        }
+        "widgets.update" => update(state, meta, args, operation, now).await,
         _ => Err("unknown_operation"),
     }
 }
@@ -308,13 +401,33 @@ pub(super) async fn read(
         let items: Vec<Value> = widgets.iter().take(limit).map(meta_view).collect();
         return Ok(json!({"widgets":items,"next":next}));
     }
-    only_keys(args, &["widget_id", "offset", "chars"])?;
+    only_keys(
+        args,
+        &[
+            "widget_id",
+            "select",
+            "offset",
+            "chars",
+            "version",
+            "before",
+            "limit",
+        ],
+    )?;
     let id = arg_str(args, "widget_id")?;
     let widget = store
         .session_widget(&meta.id, id)
         .await
         .map_err(|_| "unavailable")?
         .ok_or("unknown_widget")?;
+    match args.get("select").and_then(Value::as_str) {
+        None if args.get("select").is_none() => {}
+        Some("document") => {}
+        Some("versions") => {
+            return super::widget_html::read_versions(store, meta, &widget, args).await;
+        }
+        Some("html") => return super::widget_html::read_html(store, meta, &widget, args).await,
+        _ => return Err("invalid_argument: select is document, versions or html".into()),
+    }
     let mut value = meta_view(&widget);
     value["interactions"] = super::widget_interactions::recent(store, &meta.id, &widget).await?;
     value["document"] = json!(serde_json::to_string(&widget.document).map_err(|_| "unavailable")?);

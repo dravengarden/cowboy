@@ -3,8 +3,10 @@
 //! stores, compares revisions and tombstones.
 use super::{StorageBackend, Store};
 
+pub mod html_versions;
 pub mod interactions;
 use anyhow::Result;
+use html_versions::{HtmlVersionWrite, record_html_version};
 use serde_json::Value;
 
 /// Open (not closed) widgets a session may hold at once.
@@ -29,6 +31,8 @@ pub enum PublishOutcome {
     Committed(StoredWidget),
     Exists(StoredWidget),
     Limit,
+    /// The session would hold more HTML than `HTML_BYTES_PER_SESSION`.
+    HtmlLimit,
 }
 
 /// What an update changes; validation happened before.
@@ -44,6 +48,8 @@ pub enum UpdateOutcome {
     Conflict(i64),
     Unknown,
     Closed,
+    /// The session would hold more HTML than `HTML_BYTES_PER_SESSION`.
+    HtmlLimit,
 }
 
 type Row = (String, String, i64, i64, bool, String, i64, i64);
@@ -138,6 +144,20 @@ impl Store {
         document: &Value,
         now_ms: i64,
     ) -> Result<PublishOutcome> {
+        self.publish_session_widget_with_html(session_id, widget_id, document, now_ms, None)
+            .await
+    }
+
+    /// [`Self::publish_session_widget`], recording an `html_app` version in
+    /// the same transaction.
+    pub async fn publish_session_widget_with_html(
+        &self,
+        session_id: &str,
+        widget_id: &str,
+        document: &Value,
+        now_ms: i64,
+        html: Option<&HtmlVersionWrite>,
+    ) -> Result<PublishOutcome> {
         let encoded = serde_json::to_string(document)?;
         let select = format!(
             "SELECT {COLUMNS} FROM session_widgets WHERE session_id = $1 AND widget_id = $2"
@@ -170,6 +190,10 @@ impl Store {
             )
             .bind(session_id).bind(widget_id).bind(&handle).bind(&encoded).bind(now_ms)
             .execute(&mut *tx).await?;
+            if let Some(html) = html && !record_html_version!(tx, session_id, widget_id, 1_i64, html, now_ms) {
+                tx.rollback().await?;
+                return Ok(PublishOutcome::HtmlLimit);
+            }
             tx.commit().await?;
             PublishOutcome::Committed(StoredWidget {
                 widget_id: widget_id.to_owned(),
@@ -197,6 +221,28 @@ impl Store {
         write: WidgetWrite,
         now_ms: i64,
     ) -> Result<UpdateOutcome> {
+        self.update_session_widget_with_html(
+            session_id,
+            widget_id,
+            expected_revision,
+            write,
+            now_ms,
+            None,
+        )
+        .await
+    }
+
+    /// [`Self::update_session_widget`], recording an `html_app` version at
+    /// the new revision in the same transaction.
+    pub async fn update_session_widget_with_html(
+        &self,
+        session_id: &str,
+        widget_id: &str,
+        expected_revision: i64,
+        write: WidgetWrite,
+        now_ms: i64,
+        html: Option<&HtmlVersionWrite>,
+    ) -> Result<UpdateOutcome> {
         let Some(current) = self.session_widget(session_id, widget_id).await? else {
             return Ok(UpdateOutcome::Unknown);
         };
@@ -217,15 +263,24 @@ impl Store {
             }
         };
         let encoded = serde_json::to_string(&document)?;
-        macro_rules! update { ($db:expr) => {
-            sqlx::query(
+        // A close never changes the document's source.
+        let html = html.filter(|_| !closed);
+        macro_rules! update { ($db:expr) => {{
+            let mut tx = $db.pool.begin().await?;
+            let affected = sqlx::query(
                 "UPDATE session_widgets SET document = $1, revision = $2, state_version = state_version + 1, closed = $3, updated_at_ms = $4 \
                  WHERE session_id = $5 AND widget_id = $6 AND revision = $7 AND closed = FALSE AND cleared = FALSE",
             )
             .bind(&encoded).bind(revision).bind(closed).bind(now_ms)
             .bind(session_id).bind(widget_id).bind(expected_revision)
-            .execute(&$db.pool).await?.rows_affected()
-        }; }
+            .execute(&mut *tx).await?.rows_affected();
+            if affected == 1 && let Some(html) = html && !record_html_version!(tx, session_id, widget_id, revision, html, now_ms) {
+                tx.rollback().await?;
+                return Ok(UpdateOutcome::HtmlLimit);
+            }
+            tx.commit().await?;
+            affected
+        }}; }
         let affected = match &self.backend {
             StorageBackend::Postgres(db) => update!(db),
             StorageBackend::Sqlite(db) => update!(db),
@@ -276,6 +331,11 @@ pub(super) async fn clear_transcript_projections_pg(
         .execute(&mut **tx)
         .await
         .with_context(|| format!("tombstone widgets for {session_id}"))?;
+    sqlx::query("DELETE FROM session_widget_html_versions WHERE session_id = $1")
+        .bind(session_id)
+        .execute(&mut **tx)
+        .await
+        .with_context(|| format!("drop widget HTML versions for {session_id}"))?;
     Ok(())
 }
 
@@ -303,6 +363,11 @@ pub(super) async fn clear_transcript_projections_sqlite(
         .execute(&mut **tx)
         .await
         .with_context(|| format!("tombstone SQLite widgets for {session_id}"))?;
+    sqlx::query("DELETE FROM session_widget_html_versions WHERE session_id = ?1")
+        .bind(session_id)
+        .execute(&mut **tx)
+        .await
+        .with_context(|| format!("drop SQLite widget HTML versions for {session_id}"))?;
     Ok(())
 }
 

@@ -45,11 +45,16 @@ mod review_defaults;
 mod session_reads;
 mod usage_reads;
 mod widget_app_messages;
+mod widget_html;
+mod widget_html_http;
 mod widget_images;
 mod widget_interactions;
 mod widgets;
 pub(super) use actions::invoke;
 pub(super) use widget_app_messages::api_widget_app_message;
+pub(super) use widget_html_http::{
+    api_widget_html_diff, api_widget_html_frame_css, api_widget_html_source,
+};
 pub(super) use widget_interactions::{api_widget_interaction, recover_decisions};
 /// Raw hot-log events one `session.events` call may coalesce.
 const EVENT_WINDOW: usize = 2000;

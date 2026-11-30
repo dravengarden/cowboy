@@ -748,6 +748,8 @@ const WIDGETS_TYPES: &str = r##"
 // All ops apply or none; a missing path is invalid. Receipts: cowboy_receipt({domain:"widgets",operation}).
 // widgets.list({after?,limit?,include_closed?}) -> {widgets:{widget_id,handle,title,summary,revision,state_version,closed,updated_at_ms}[],next}
 // widgets.read(id,{offset,chars}) -> that meta + interactions (newest 20) + document (JSON text window) + range.
+// widgets.read(id,{select:"versions",before?,limit?}) -> html_app versions newest first {version,revision,sha256,bytes,
+//   created_at_ms,warnings?}[], current, next, pruned; {select:"html",version?,offset,chars} -> that version's source window.
 type Id = string; // [A-Za-z0-9_-]{1,64}
 type Tone = "neutral"|"info"|"success"|"warning"|"error"|"running";
 type Ref = {kind:"url";url:string /* https: only */}|{kind:"file";path:string;line?:number};
@@ -781,7 +783,9 @@ type Node = {id?:Id;fallback?:string} & (
       max_selected?:number;value?:Id|Id[];submit?:{label?:string};group?:string}
   | {type:"app";id:Id;title:string;fallback:string;code:string /* TSX ≤14 KiB */;props?:object /* ≤6 KiB */;
       images?:{[key:Id]:Img} /* ≤8 still PNGs, each ≤1 MiB and ≤2048², ≤16 Mpx together */}
-  | {type:"dom_app";id:Id;title:string;fallback:string;code:string;props?:object;images?:{[key:Id]:Img}});
+  | {type:"dom_app";id:Id;title:string;fallback:string;code:string;props?:object;images?:{[key:Id]:Img}}
+  | {type:"html_app";id:Id;title:string;fallback:string;source:{path:string}|{html:string};poster?:Img|{light:Img;dark:Img};
+      viewport?:Id;height?:"xs"|"sm"|"md"|"lg"} /* only as the root; stored as html:{sha256,bytes,version,warnings?} */);
 // Bounds: 24 KiB, 400 nodes, depth 12, table 200x12, 2000 cells/document; percent cells are 0..1, bytes integers,
 // duration seconds. Labels are one printable line; unknown node types are refused.
 // Layout: inline rows fold past presentation.height (xs 160 / sm 240 / md 400 / lg 600 px); keep choices/buttons
@@ -797,7 +801,16 @@ type Node = {id?:Id;fallback?:string} & (
 // Hooks: useHostContext(), useSend() — a send is shown to the person to confirm. Patch `props` to update in place.
 // dom_app: the same bounds, but real DOM (canvas, WebGL, SVG, CSS) in an isolated frame with no network; it runs when
 // the person taps Run, on admitted desktop browsers only (mobile shows `fallback`). Imports: react, react-dom/client,
-// three, @cowboy/dom ({useSend, images}: images[key] is a local URL). Prefer `app` for mobile+desktop interactivity.
+// three, @cowboy/dom ({useSend, images}: images[key] is a local URL).
+// html_app: one self-contained HTML file (inline CSS/JS, data: images and fonts; no network, no remote assets, no
+// storage that survives a reload) shown as a poster card; admitted clients open it full screen in an opaque
+// sandboxed frame, the others show the poster and fallback.
+// source.path is a worktree .html file ≤1 MiB (source.html ≤14 KiB inline); it must start with <!doctype html>.
+// Publishing or setting /root/source again appends a version when the bytes change (50 kept); the result's
+// html.warnings.remote_refs counts remote references to inline. Guest API: window.cowboy.send(text) (the person
+// confirms), .hostContext + "cowboy:host-context" event (theme, safe area, MCP Apps style variables),
+// .requestDisplayMode("inline"|"fullscreen"). Use html_app for prototypes and reviewable pages, `app` for small
+// interactive widgets in the transcript.
 "##;
 
 #[cfg(test)]
