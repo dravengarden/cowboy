@@ -81,6 +81,37 @@ impl Store {
         Ok(row.map_or(0, |(generation,)| generation))
     }
 
+    /// The session's transcript generation once no transaction that may
+    /// still advance it is in flight: the read takes the generation row's
+    /// lock (waiting for a Clear that holds it to commit or roll back), so
+    /// its answer tells a Clear whose commit reply was lost from one that
+    /// never committed.
+    ///
+    /// # Errors
+    /// The generation cannot be read.
+    pub async fn settled_widget_generation(&self, session_id: &str) -> Result<i64> {
+        macro_rules! read {
+            ($db:expr, $begin:expr) => {{
+                let mut tx = $db.pool.begin().await?;
+                if let Some(begin) = $begin {
+                    sqlx::query(begin).execute(&mut *tx).await?;
+                }
+                let (generation,): (i64,) = sqlx::query_as(LOCK_GENERATION)
+                    .bind(session_id)
+                    .fetch_one(&mut *tx)
+                    .await?;
+                tx.commit().await?;
+                generation
+            }};
+        }
+        Ok(match &self.backend {
+            StorageBackend::Postgres(db) => {
+                read!(db, Some("SET TRANSACTION ISOLATION LEVEL READ COMMITTED"))
+            }
+            StorageBackend::Sqlite(db) => read!(db, None::<&str>),
+        })
+    }
+
     /// The HTML bytes the session's live widgets hold.
     pub async fn session_html_bytes(&self, session_id: &str) -> Result<i64> {
         macro_rules! read {
