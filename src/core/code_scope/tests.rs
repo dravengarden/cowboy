@@ -249,7 +249,8 @@ fn the_root_is_bound_when_the_workspace_is_admitted() {
         return;
     };
     let read = |identity: &crate::code_review::WorktreeRootIdentity| {
-        crate::code_review::LocalCodeProvider::new(&cwd).worktree_file_page(
+        crate::code_review::LocalCodeProvider::worktree_file_page(
+            std::path::Path::new(&cwd),
             "page.html",
             None,
             identity,

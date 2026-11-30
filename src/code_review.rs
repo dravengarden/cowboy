@@ -1395,7 +1395,15 @@ fn safe_relative(relative: &str) -> Result<PathBuf, String> {
     Ok(path.to_path_buf())
 }
 
+/// Aggregate-checkout discoveries (Git runs on a root), for tests that
+/// prove a reader never starts one.
+#[cfg(test)]
+pub(crate) static AGGREGATE_DISCOVERIES: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
 fn aggregate_checkout_root(root: &Path) -> Option<PathBuf> {
+    #[cfg(test)]
+    AGGREGATE_DISCOVERIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let common_dir = git_output(
         root,
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
@@ -2272,15 +2280,23 @@ mod tests {
         // The worktree-only reader (HTML widget sources) never projects.
         let observed = super::WorktreeRootIdentity::observe(&linked).unwrap();
         assert!(
-            provider
-                .worktree_file_page("projects/external/src/lib.rs", None, &observed)
-                .is_err()
+            LocalCodeProvider::worktree_file_page(
+                &linked,
+                "projects/external/src/lib.rs",
+                None,
+                &observed
+            )
+            .is_err()
         );
         assert_eq!(
-            provider
-                .worktree_file_page("projects/tracked/README.md", None, &observed)
-                .unwrap()
-                .text,
+            LocalCodeProvider::worktree_file_page(
+                &linked,
+                "projects/tracked/README.md",
+                None,
+                &observed
+            )
+            .unwrap()
+            .text,
             "tracked\n"
         );
         let (worktree, inner) = provider

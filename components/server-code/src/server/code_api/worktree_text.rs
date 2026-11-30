@@ -160,8 +160,11 @@ pub async fn read_worktree_text(
                     Ok(None) => {
                         let root =
                             local.ok_or_else(|| "the session's worktree changed".to_owned())?;
+                        // The descriptor-based reader alone: no provider,
+                        // so nothing runs on the root before it is bound.
                         tokio::task::spawn_blocking(move || {
-                            crate::code_review::LocalCodeProvider::new(cwd).worktree_file_page(
+                            crate::code_review::LocalCodeProvider::worktree_file_page(
+                                std::path::Path::new(&cwd),
                                 &path,
                                 cursor.as_deref(),
                                 &root,
@@ -280,16 +283,18 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let body = format!("<!doctype html>\n{}", "line of text\n".repeat(50_000));
         std::fs::write(directory.path().join("proto.html"), &body).unwrap();
-        let provider = crate::code_review::LocalCodeProvider::new(
-            directory.path().to_string_lossy().into_owned(),
-        );
         let root = crate::code_review::WorktreeRootIdentity::observe(directory.path()).unwrap();
         let text = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap()
             .block_on(read_paged(
                 |cursor| {
-                    let page = provider.worktree_file_page("proto.html", cursor.as_deref(), &root);
+                    let page = crate::code_review::LocalCodeProvider::worktree_file_page(
+                        directory.path(),
+                        "proto.html",
+                        cursor.as_deref(),
+                        &root,
+                    );
                     async move { page }
                 },
                 1024 * 1024,
@@ -301,8 +306,12 @@ mod tests {
             .unwrap()
             .block_on(read_paged(
                 |cursor| {
-                    let page =
-                        provider.worktree_file_page("../proto.html", cursor.as_deref(), &root);
+                    let page = crate::code_review::LocalCodeProvider::worktree_file_page(
+                        directory.path(),
+                        "../proto.html",
+                        cursor.as_deref(),
+                        &root,
+                    );
                     async move { page }
                 },
                 1024,

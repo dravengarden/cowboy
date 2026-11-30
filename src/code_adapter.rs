@@ -176,6 +176,31 @@ fn execute(request: CodeAdapterRequest, roots: &[PathBuf]) -> Result<CodeAdapter
     {
         bail!("workspace is outside the trusted Machine roots");
     }
+    // A worktree-only read runs nothing on the root (no provider, so no Git
+    // discovery of an aggregate checkout) before the reader opens it bound
+    // to the admitted directory object.
+    if let CodeOperation::WorktreeFile {
+        path,
+        cursor,
+        root_identity,
+        ..
+    } = request.operation
+    {
+        let identity = root_identity.context("worktree reads need the observed session root")?;
+        // Open the root by the path the session was admitted with, never
+        // its canonical form: a root replaced by a symlink is refused by the
+        // `O_NOFOLLOW` open instead of being followed to whatever it names,
+        // and the opened object must be the pinned one.
+        return Ok(CodeAdapterResponse::File(
+            LocalCodeProvider::worktree_file_page(
+                Path::new(&request.root),
+                &path,
+                cursor.as_deref(),
+                &identity,
+            )
+            .map_err(anyhow::Error::msg)?,
+        ));
+    }
     let provider = LocalCodeProvider::new(&root);
     Ok(match request.operation {
         CodeOperation::Manifest => {
@@ -229,23 +254,7 @@ fn execute(request: CodeAdapterRequest, roots: &[PathBuf]) -> Result<CodeAdapter
                 .file_page(&path, cursor.as_deref())
                 .map_err(anyhow::Error::msg)?,
         ),
-        CodeOperation::WorktreeFile {
-            path,
-            cursor,
-            root_identity,
-        } => {
-            let identity =
-                root_identity.context("worktree reads need the observed session root")?;
-            // Open the root by the path the session was admitted with, never
-            // its canonical form: a root replaced by a symlink is refused by
-            // the `O_NOFOLLOW` open instead of being followed to whatever it
-            // names, and the opened object must be the pinned one.
-            CodeAdapterResponse::File(
-                LocalCodeProvider::new(&request.root)
-                    .worktree_file_page(&path, cursor.as_deref(), &identity)
-                    .map_err(anyhow::Error::msg)?,
-            )
-        }
+        CodeOperation::WorktreeFile { .. } => bail!("worktree reads never use the provider"),
         CodeOperation::FileRaw { path } => {
             CodeAdapterResponse::FileRaw(provider.file_raw(&path).map_err(anyhow::Error::msg)?)
         }
@@ -349,6 +358,12 @@ mod tests {
         let worktree_file = |path: &str| worktree_file_as(path, observed);
         // Without the Machine's observed root the read is refused.
         assert!(worktree_file_as("hello.rs", None).is_err());
+        // Nothing runs on the root before the bound open: no Git discovery.
+        let discoveries =
+            || crate::code_review::AGGREGATE_DISCOVERIES.load(std::sync::atomic::Ordering::Relaxed);
+        let before = discoveries();
+        assert!(worktree_file("hello.rs").is_ok());
+        assert_eq!(discoveries(), before, "a worktree-only read ran Git");
         let Ok(CodeAdapterResponse::File(file)) = worktree_file("hello.rs") else {
             panic!("wrong response")
         };

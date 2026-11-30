@@ -70,17 +70,19 @@ fn created(metadata: &std::fs::Metadata) -> Option<std::time::Duration> {
 }
 
 impl LocalCodeProvider {
-    /// One page of a regular file inside the worktree itself, opened beneath
-    /// the root directory object `root` without following any symlink and
-    /// without the aggregate-checkout projection.
+    /// One page of a regular file inside the worktree at `root` itself,
+    /// opened beneath the root directory object `identity` without following
+    /// any symlink and without the aggregate-checkout projection. It needs no
+    /// provider: nothing (no Git discovery, no projection) runs on the root
+    /// before the descriptor bound to `identity` is opened.
     pub fn worktree_file_page(
-        &self,
+        root: &Path,
         relative: &str,
         cursor: Option<&str>,
-        root: &WorktreeRootIdentity,
+        identity: &WorktreeRootIdentity,
     ) -> Result<FileDocument, String> {
         let relative = safe_relative(relative)?;
-        let file = open_beneath(&self.root, root, &relative).map_err(open_error)?;
+        let file = open_beneath(root, identity, &relative).map_err(open_error)?;
         page_from_file(&relative, file, cursor)
     }
 }
@@ -395,7 +397,7 @@ mod tests {
     }
 
     fn page(root: &Path, relative: &str, cursor: Option<&str>) -> Result<FileDocument, String> {
-        LocalCodeProvider::new(root).worktree_file_page(relative, cursor, &identity(root))
+        LocalCodeProvider::worktree_file_page(root, relative, cursor, &identity(root))
     }
 
     fn open_both(root: &Path, relative: &str) -> [std::io::Result<File>; 2] {
@@ -553,32 +555,19 @@ mod tests {
             std::fs::write(directory.join("site/proto.html"), "x\n").unwrap();
         }
         let observed = identity(&root);
-        let provider = LocalCodeProvider::new(&root);
-        assert!(
-            provider
-                .worktree_file_page("site/proto.html", None, &observed)
-                .is_ok()
-        );
+        let read = |root: &Path| {
+            LocalCodeProvider::worktree_file_page(root, "site/proto.html", None, &observed)
+        };
+        assert!(read(&root).is_ok());
         std::fs::rename(&root, parent.path().join("old")).unwrap();
         symlink(&other, &root).unwrap();
-        let refused = provider
-            .worktree_file_page("site/proto.html", None, &observed)
-            .unwrap_err();
+        let refused = read(&root).unwrap_err();
         assert!(refused.contains("link"), "{refused}");
         std::fs::remove_file(&root).unwrap();
         std::fs::rename(&other, &root).unwrap();
-        assert_eq!(
-            provider
-                .worktree_file_page("site/proto.html", None, &observed)
-                .unwrap_err(),
-            ROOT_CHANGED
-        );
+        assert_eq!(read(&root).unwrap_err(), ROOT_CHANGED);
         // The same object under its new name is still the observed root.
-        assert!(
-            LocalCodeProvider::new(parent.path().join("old"))
-                .worktree_file_page("site/proto.html", None, &observed)
-                .is_ok()
-        );
+        assert!(read(&parent.path().join("old")).is_ok());
     }
 
     /// A parent directory swapped for a symlink between two pages cannot
