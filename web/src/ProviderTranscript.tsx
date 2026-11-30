@@ -8,7 +8,7 @@ import {
   useTheme,
 } from "@mui/material";
 import { alpha } from "@mui/material/styles";
-import { LightbulbOutlined, TerminalRounded } from "@mui/icons-material";
+import { LightbulbOutlined, TerminalRounded, TipsAndUpdatesOutlined } from "@mui/icons-material";
 import type {
   ProviderUiManifest,
   TranscriptPresentationContract,
@@ -42,6 +42,50 @@ const terminalCaret = keyframes`
   51%, 100% { opacity: 0; }
 `;
 const SIGNAL_THOUGHT_MARK_SIZE = 14;
+const THOUGHT_BULB_SIZE = 15;
+const THOUGHT_BULB_GEOMETRY = { size: THOUGHT_BULB_SIZE, gap: 7, paddingLeft: 0 } as const;
+
+function stepIndicatorColor(
+  useThoughtBulb: boolean,
+  dark: boolean,
+  current: boolean,
+  accent: string,
+  variant: ThoughtPresentation["variant"],
+): string {
+  if (useThoughtBulb) return thoughtBulbColor(dark, current);
+  if (current) return accent;
+  return variant === "signal" ? alpha(accent, 0.72) : "text.disabled";
+}
+
+function thoughtBulbColor(dark: boolean, current: boolean): string {
+  const tone = dark ? "#60a5fa" : "#3b82f6";
+  return current ? tone : alpha(tone, dark ? 0.8 : 0.78);
+}
+
+function ThoughtBulbGlyph({
+  current,
+}: {
+  current: boolean;
+}): React.JSX.Element {
+  const Icon = current ? TipsAndUpdatesOutlined : LightbulbOutlined;
+  return (
+    <Icon
+      aria-hidden
+      data-thought-bulb-glyph={current ? "active" : "settled"}
+      sx={{
+        fontSize: desktopSize(THOUGHT_BULB_SIZE),
+        display: "block",
+        flexShrink: 0,
+        animation: current
+          ? `${thoughtPulse} 1.6s ease-in-out infinite`
+          : "none",
+        "@media (prefers-reduced-motion: reduce)": {
+          animation: "none",
+        },
+      }}
+    />
+  );
+}
 
 export function manifestHasIconMark(manifest?: ProviderUiManifest): boolean {
   if (!manifest) return false;
@@ -128,16 +172,16 @@ function VariantGlyph({
   manifest,
   current,
   header = false,
-  useProviderMark = false,
+  useThoughtBulb = false,
 }: {
   presentation: ThoughtPresentation;
   manifest?: ProviderUiManifest | undefined;
   current: boolean;
   header?: boolean;
-  useProviderMark?: boolean;
+  useThoughtBulb?: boolean;
 }): React.JSX.Element {
-  if (useProviderMark && manifest) {
-    return <ProviderThoughtMark manifest={manifest} current={current} />;
+  if (useThoughtBulb) {
+    return <ThoughtBulbGlyph current={current} />;
   }
   switch (presentation.variant) {
     case "timeline":
@@ -265,8 +309,10 @@ export function ProviderThoughtSteps({
     ? manifest.host.transcript.thought
     : DEFAULT_THOUGHT_PRESENTATION;
   const visible = sections.filter((section) => section.trim() !== "");
-  const useProviderMark = Boolean(contained && manifest && manifestHasIconMark(manifest));
-  const geometry = useProviderMark ? markerGeometry("signal") : markerGeometry(presentation.variant);
+  const useThoughtBulb = Boolean(
+    contained && (presentation.variant === "timeline" || presentation.variant === "workcell"),
+  );
+  const geometry = useThoughtBulb ? THOUGHT_BULB_GEOMETRY : markerGeometry(presentation.variant);
   const visual = providerVisual(
     provider,
     theme.palette.mode,
@@ -278,7 +324,8 @@ export function ProviderThoughtSteps({
   const muted = theme.palette.text.secondary;
   const compact = presentation.density === "compact";
   const currentSurface = !contained && presentation.current_surface === "soft";
-  const signalHeader = useProviderMark || presentation.variant === "signal";
+  const signalHeader = useThoughtBulb || presentation.variant === "signal";
+  const dark = theme.palette.mode === "dark";
   const dualAccent = presentation.variant === "workcell" ||
     presentation.variant === "signal";
 
@@ -312,11 +359,11 @@ export function ProviderThoughtSteps({
               py: 0,
               borderRadius: 0,
               bgcolor: "transparent",
-              color: accent,
+              color: useThoughtBulb ? thoughtBulbColor(dark, true) : accent,
             }}
             aria-label={presentation.active_label}
           >
-            <VariantGlyph presentation={presentation} manifest={manifest} current header useProviderMark={useProviderMark} />
+            <VariantGlyph presentation={presentation} manifest={manifest} current header useThoughtBulb={useThoughtBulb} />
           <Typography
             aria-hidden
             variant="caption"
@@ -398,10 +445,10 @@ export function ProviderThoughtSteps({
                   height: desktopSize(geometry.size),
                   display: "grid",
                   placeItems: "center",
-                  color: current ? accent : useProviderMark || presentation.variant === "signal" ? alpha(accent, 0.72) : "text.disabled",
+                  color: stepIndicatorColor(useThoughtBulb, dark, current, accent, presentation.variant),
                 }}
               >
-                <VariantGlyph presentation={presentation} manifest={manifest} current={current} useProviderMark={useProviderMark} />
+                <VariantGlyph presentation={presentation} manifest={manifest} current={current} useThoughtBulb={useThoughtBulb} />
               </Box>
               {hasNext && (
                 <Box

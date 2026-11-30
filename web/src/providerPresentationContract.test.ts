@@ -619,15 +619,23 @@ test("Provider activity keeps motion provider-authored and geometry renderer-own
   assertEquals(grok.host.transcript.thought.active_label, "Working…");
 });
 
-test("contained ThoughtCards lead every Provider with its declared brand icon mark", async () => {
+test("contained ThoughtCards pair signal marks with cerulean lightbulb glyphs for timeline/workcell", async () => {
   assertEquals(
     transcriptPresentationSource.includes(
-      "const useProviderMark = Boolean(contained && manifest && manifestHasIconMark(manifest));",
+      'contained && (presentation.variant === "timeline" || presentation.variant === "workcell")',
     ),
     true,
   );
   assertEquals(
-    transcriptPresentationSource.includes("data-thought-provider-mark=\"true\""),
+    transcriptPresentationSource.includes("TipsAndUpdatesOutlined"),
+    true,
+  );
+  assertEquals(
+    transcriptPresentationSource.includes('data-thought-bulb-glyph={current ? "active" : "settled"}'),
+    true,
+  );
+  assertEquals(
+    transcriptPresentationSource.includes('data-thought-provider-mark="true"'),
     true,
   );
   assertEquals(
