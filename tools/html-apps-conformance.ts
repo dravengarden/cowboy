@@ -83,6 +83,7 @@ const digest = (...parts: (string | Buffer)[]): string => {
 const toolDigest = digest(
   await readFile(new URL(import.meta.url)),
   await readFile(new URL("./lib/html-apps-verdict.ts", import.meta.url)),
+  await readFile(new URL("./lib/html-apps-scenarios.ts", import.meta.url)),
 );
 /** The real shell script and document (`shell` entry). */
 const productShellScript = await readFile(
