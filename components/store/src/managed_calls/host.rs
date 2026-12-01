@@ -283,7 +283,7 @@ impl CallHost {
         } else {
             refusal("gateway_unavailable", "not_submitted")
         };
-        let wait = Duration::from_millis(action.wait_ms()) + Duration::from_secs(10);
+        let wait = Duration::from_millis(super::reply_budget::host_ms(&action));
         let request_id = format!(
             "call-{}-{}",
             self.instance,

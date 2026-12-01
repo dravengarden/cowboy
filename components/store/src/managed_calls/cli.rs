@@ -197,7 +197,9 @@ pub async fn exchange(context: Wiring, action: Action, timeout_ms: u64) -> Value
     };
     // Once the write begins an error cannot prove non-admission. The caller
     // must observe its original id; this client never retries the start effect.
-    let result = tokio::time::timeout(Duration::from_millis(timeout_ms + 5000), async {
+    // Outlast the gateway so its definite answer, not our timeout, is returned.
+    let budget = (timeout_ms + 5000).max(super::reply_budget::client_ms(&action));
+    let result = tokio::time::timeout(Duration::from_millis(budget), async {
         let frame = LocalRequest {
             schema: 1,
             capability: context.capability,

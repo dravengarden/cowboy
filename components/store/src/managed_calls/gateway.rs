@@ -155,7 +155,7 @@ where
         if supplied != capability_digest {
             refusal("permission_denied", "not_submitted")
         } else {
-            let timeout = Duration::from_millis(request.action.wait_ms() + 2000);
+            let timeout = Duration::from_millis(super::reply_budget::gateway_ms(&request.action));
             match tokio::time::timeout(timeout, dispatch(request.action)).await {
                 Ok(value) if value.get("schema").and_then(Value::as_u64) == Some(1) => value,
                 _ => refusal("outcome_unknown", "unknown"),
@@ -213,6 +213,40 @@ mod tests {
         let mut line = String::new();
         BufReader::new(stream).read_line(&mut line).await.unwrap();
         serde_json::from_str(&line).unwrap()
+    }
+
+    #[tokio::test]
+    async fn slow_admission_returns_the_controller_answer_not_outcome_unknown() {
+        let root = std::env::temp_dir().join(format!(
+            "cw-gw-slow-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&root)
+            .unwrap();
+        // Admission (routing, quota, ledger) slower than the former 2 s window.
+        let gateway = Gateway::bind(&root.join("a"), |_| async {
+            tokio::time::sleep(Duration::from_millis(2_500)).await;
+            json!({"schema":1,"state":"queued","call_id":"call-1"})
+        })
+        .unwrap();
+        let context: Value =
+            serde_json::from_slice(&std::fs::read(gateway.context_path()).unwrap()).unwrap();
+        let socket = Path::new(context["socket"].as_str().unwrap());
+        let reply = request(
+            socket,
+            json!({"schema":1,"capability":context["capability"],"action":{
+                "kind":"agent_invoke","action":"review.start",
+                "arguments":{"design":true},"operation":"op-1"
+            }}),
+        )
+        .await;
+        assert_eq!(reply["state"], "queued");
+        assert_eq!(reply["call_id"], "call-1");
+        drop(gateway);
+        std::fs::remove_dir(root).unwrap();
     }
 
     #[tokio::test]
