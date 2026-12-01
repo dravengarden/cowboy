@@ -106,6 +106,9 @@ pub fn origin_from_cmid(cmid: Option<&str>) -> PromptOrigin {
         {
             PromptOrigin::cowboy("managed_call")
         }
+        Some(value) if value.starts_with(crate::agent_model::BG_COMMAND_NOTICE_PREFIX) => {
+            PromptOrigin::cowboy("background_command")
+        }
         Some(value) if value.starts_with(PEER_NOTICE_PREFIX) => {
             PromptOrigin::cowboy("session_notice")
         }

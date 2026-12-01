@@ -23,7 +23,9 @@ pub(super) async fn clear_conversation(state: &AppState, session_id: &str) -> Re
         session_id,
         Some((&state.managed_calls.cleared_workers, &discarded)),
     )
-    .await
+    .await?;
+    crate::server::background_commands::on_session_cleared(state, session_id);
+    Ok(())
 }
 
 /// [`clear_conversation`] without a worker to fence (tests).

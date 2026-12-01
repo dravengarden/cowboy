@@ -251,6 +251,12 @@ pub fn delete_now(state: &Arc<AppState>, session_id: &str) -> Result<(), String>
         let result = execution::sessions::delete(state, session_id);
         managed_calls::parent_deleted(state, session_id);
         result
+    } else if state.store.is_some()
+        && state
+            .background_commands
+            .may_have_active_commands(session_id)
+    {
+        background_commands::delete_local_session_async(state, session_id)
     } else {
         state.supervisor.delete_session(session_id);
         state.hub.delete_session(session_id);

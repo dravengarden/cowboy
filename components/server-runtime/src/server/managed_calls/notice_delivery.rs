@@ -7,7 +7,9 @@
 //! `upsert_event_batch_with_anchors` transaction.
 
 use super::super::AppState;
-use crate::agent_model::{CALL_NOTICE_PREFIX, Status};
+use crate::agent_model::{
+    BG_COMMAND_NOTICE_PREFIX, CALL_NOTICE_PREFIX, Status, is_tracked_notice_cmid,
+};
 use crate::core::Hub;
 use crate::store::{
     CallNoticeDelivery, DispatchClaim, LegacyAdoptionOutcome, NoticeDeliveryState,
@@ -65,7 +67,7 @@ async fn before_notice_dispatch_in(
     session_id: &str,
     cmid: Option<&str>,
 ) -> DispatchGate {
-    let Some(completion_id) = cmid.filter(|id| id.starts_with(CALL_NOTICE_PREFIX)) else {
+    let Some(completion_id) = cmid.filter(|id| is_tracked_notice_cmid(id)) else {
         return DispatchGate::Proceed(None);
     };
     let _commit_guard = hub.pending_commit_lock(session_id).await;
@@ -252,6 +254,9 @@ async fn adopt_legacy_queued_notice_before_dispatch(
     if hub.has_echoed_cmid(session_id, completion_id) {
         return DispatchGate::DropDuplicate;
     }
+    if completion_id.starts_with(BG_COMMAND_NOTICE_PREFIX) {
+        return DispatchGate::DropDuplicate;
+    }
     let Some(call_id) = completion_id.strip_prefix(CALL_NOTICE_PREFIX) else {
         return DispatchGate::Proceed(None);
     };
@@ -387,7 +392,7 @@ async fn after_notice_dispatch_error_in(
     cmid: Option<&str>,
     claim_token: Option<&NoticeDispatchToken>,
 ) {
-    let Some(completion_id) = cmid.filter(|id| id.starts_with(CALL_NOTICE_PREFIX)) else {
+    let Some(completion_id) = cmid.filter(|id| is_tracked_notice_cmid(id)) else {
         return;
     };
     hub.clear_notice_claim(session_id, completion_id);
@@ -434,24 +439,21 @@ pub async fn prune_settled_restored_notices(
         let mut retained = Vec::with_capacity(session.queue.len());
         let mut changed = false;
         for msg in session.queue.drain(..) {
-            let drop_settled = if let Some(cmid) = msg
-                .cmid
-                .as_deref()
-                .filter(|id| id.starts_with(CALL_NOTICE_PREFIX))
-            {
-                matches!(
-                    store
-                        .call_notice_by_parent_completion_id(&session.meta.id, cmid)
-                        .await,
-                    Ok(Some(delivery))
-                        if matches!(
-                            delivery.state,
-                            NoticeDeliveryState::Consumed | NoticeDeliveryState::Unknown
-                        )
-                )
-            } else {
-                false
-            };
+            let drop_settled =
+                if let Some(cmid) = msg.cmid.as_deref().filter(|id| is_tracked_notice_cmid(id)) {
+                    matches!(
+                        store
+                            .call_notice_by_parent_completion_id(&session.meta.id, cmid)
+                            .await,
+                        Ok(Some(delivery))
+                            if matches!(
+                                delivery.state,
+                                NoticeDeliveryState::Consumed | NoticeDeliveryState::Unknown
+                            )
+                    )
+                } else {
+                    false
+                };
             if drop_settled {
                 changed = true;
             } else {

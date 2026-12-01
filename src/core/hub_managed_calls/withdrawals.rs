@@ -484,7 +484,7 @@ impl Hub {
                 if let Some(cmid) = row
                     .cmid
                     .as_deref()
-                    .filter(|c| c.starts_with(crate::agent_model::CALL_NOTICE_PREFIX))
+                    .filter(|c| crate::agent_model::is_tracked_notice_cmid(c))
                 {
                     notices.push((id.clone(), cmid.to_owned()));
                 }
@@ -493,7 +493,7 @@ impl Hub {
         notices
     }
 
-    /// The `call-notice:` completion ID at the head of a session's queue, if any.
+    /// The tracked completion notice ID at the head of a session's queue, if any.
     #[must_use]
     pub fn queue_head_call_notice(&self, session_id: &str) -> Option<String> {
         let sessions = self.inner.sessions.lock();
@@ -502,12 +502,12 @@ impl Hub {
             .queue
             .first()
             .and_then(|row| row.cmid.as_deref())
-            .filter(|cmid| cmid.starts_with(crate::agent_model::CALL_NOTICE_PREFIX))
+            .filter(|cmid| crate::agent_model::is_tracked_notice_cmid(cmid))
             .map(str::to_owned)
     }
 
     /// Park an unacknowledged prompt as a draft during execution recovery.
-    /// For a `call-notice:`, strips the reserved `cmid` so the parked draft is
+    /// For a tracked completion notice, strips the reserved `cmid` so the parked draft is
     /// never rejected or re-bound to the notice lifecycle, clears any active
     /// claim, and records `execution_recovery_parked` atomically with the draft.
     pub fn park_recovery_draft(
@@ -519,7 +519,7 @@ impl Hub {
     ) {
         let Some(notice_cid) = cmid
             .as_deref()
-            .filter(|id| id.starts_with(crate::agent_model::CALL_NOTICE_PREFIX))
+            .filter(|id| crate::agent_model::is_tracked_notice_cmid(id))
             .map(str::to_owned)
         else {
             let ack_rx = {

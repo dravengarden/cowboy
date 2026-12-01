@@ -804,12 +804,22 @@ pub fn delete(state: &AppState, session_id: &str) -> Result<(), String> {
     let supervisor = Arc::clone(&state.supervisor);
     let hub = state.hub.clone();
     let closures = Arc::clone(&state.execution_closures);
+    let bg_store = state.store.clone();
+    let bg_coord = Arc::clone(&state.background_commands);
     let session_id = session_id.to_owned();
     tokio::spawn(async move {
-        if matches!(
+        let exec_closed = matches!(
             control.execution_request(&machine, request).await,
             Ok(Response::Closed)
-        ) {
+        );
+        let bg_stopped = crate::server::background_commands::stop_for_session_delete(
+            bg_store.as_ref(),
+            &control,
+            &bg_coord,
+            &session_id,
+        )
+        .await;
+        if exec_closed && bg_stopped {
             supervisor.delete_session(&session_id);
             hub.delete_session(&session_id);
         } else {

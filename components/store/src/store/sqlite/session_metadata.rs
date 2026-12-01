@@ -142,6 +142,10 @@ impl SqliteStorage {
                 calls_before_ms,
             )
             .await?;
+            crate::store::background_commands::clear_on_transcript_clear_sqlite(
+                &mut tx, session_id, now,
+            )
+            .await?;
         }
         if fence.is_some() {
             sqlx::query(

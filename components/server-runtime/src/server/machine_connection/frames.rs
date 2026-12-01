@@ -248,14 +248,6 @@ impl MachineLink<'_> {
                     .complete(&hello.machine_id, &request_id, response);
                 return ControlFlow::Continue(());
             }
-            MachineFrame::Event {
-                event: MachineEvent::BackgroundCommandCapability { capability, .. },
-            } => {
-                state
-                    .machine_control
-                    .set_background_commands_capability(connection, Some(capability));
-                return ControlFlow::Continue(());
-            }
             MachineFrame::Event { event } => {
                 self.record_remote_event(event);
                 Ok(())
@@ -271,6 +263,22 @@ impl MachineLink<'_> {
     }
 
     fn record_remote_event(&self, event: MachineEvent) {
+        if let MachineEvent::BackgroundCommandCapability { capability, .. } = event {
+            self.state
+                .machine_control
+                .set_background_commands_capability(self.connection, Some(capability));
+            return;
+        }
+        if let MachineEvent::BackgroundCommandTerminal { report } = event {
+            let bg_state = Arc::clone(self.state);
+            tokio::spawn(async move {
+                let _ = crate::server::background_commands::handle_terminal_report(
+                    &bg_state, *report, true,
+                )
+                .await;
+            });
+            return;
+        }
         self.fail_signed_out_login(&event);
         if let MachineEvent::AdapterResponse {
             ref request_id,

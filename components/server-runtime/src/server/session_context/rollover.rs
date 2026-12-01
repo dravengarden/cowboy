@@ -478,7 +478,7 @@ fn allows_rollover(
     dispatch_origin: &crate::prompt_origin::DeliveryOrigin,
     cmid: &str,
 ) -> bool {
-    if cmid.starts_with(crate::agent_model::CALL_NOTICE_PREFIX)
+    if crate::agent_model::is_tracked_notice_cmid(cmid)
         || cmid.starts_with(crate::agent_model::WAKEUP_PREFIX)
     {
         return false;
@@ -505,7 +505,7 @@ pub async fn before_dispatch(
     dispatch_origin: &crate::prompt_origin::DeliveryOrigin,
 ) {
     if let Some(cmid) = cmid
-        && cmid.starts_with(crate::agent_model::CALL_NOTICE_PREFIX)
+        && crate::agent_model::is_tracked_notice_cmid(cmid)
         && let Some(info) = state.hub.session_info(id)
     {
         let used = state.hub.verified_context_usage(&info.meta);

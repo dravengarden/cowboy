@@ -29,6 +29,8 @@ pub struct Report {
     status: &'static str,
     logins: Vec<Target>,
     sessions: Vec<Target>,
+    #[serde(skip)]
+    background_commands_stopped: bool,
     local_grants: Vec<Target>,
     native_logout: State,
 }
@@ -39,6 +41,10 @@ impl Report {
             .iter()
             .all(|target| target.state == State::Stopped)
     }
+
+    pub fn background_commands_stopped(&self) -> bool {
+        self.background_commands_stopped
+    }
 }
 
 /// The caller supplies its owner-authorized login canceller. Each stage still
@@ -46,6 +52,7 @@ impl Report {
 pub async fn run<F, Fut>(
     store: &Store,
     router: &RuntimeRouter,
+    machine_control: &crate::machine_control::MachineControl,
     vault: &ProviderAuthService,
     owner: &str,
     operation: &str,
@@ -105,9 +112,15 @@ where
             },
         }
     });
-    let (logins, sessions) = tokio::join!(
+    let (logins, sessions, bg_stopped) = tokio::join!(
         logins,
-        batch::stop_sessions(store, router, owner, operation)
+        batch::stop_sessions(store, router, owner, operation),
+        crate::machine_control::background_command::stop_account_background_commands(
+            store,
+            machine_control,
+            receipt.account_id.as_str(),
+            "account_revoking",
+        )
     );
     let sessions: Vec<_> = sessions?
         .into_iter()
@@ -121,9 +134,10 @@ where
             },
         })
         .collect();
-    // Do not erase central grant material while a planned session may still
-    // be running. Failed/offline targets remain visible and retryable.
-    let local_grants = if sessions.iter().all(|target| target.state == State::Stopped) {
+    // Do not erase central grant material while a planned session OR any Target
+    // Machine background command for this account may still be running.
+    let local_grants = if sessions.iter().all(|target| target.state == State::Stopped) && bg_stopped
+    {
         grants::revoke_local_grants(store, vault, owner, operation)
             .await?
             .into_iter()
@@ -159,6 +173,7 @@ where
         status: "revoking",
         logins,
         sessions,
+        background_commands_stopped: bg_stopped,
         local_grants,
         native_logout: State::Pending,
     })

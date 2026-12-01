@@ -95,6 +95,16 @@ pub trait Env: Send + Sync + 'static {
         'static,
         Result<crate::provider_account::NativeLogoutObservation, String>,
     >;
+
+    /// Stop every active/unconfirmed Target Machine background command for an
+    /// account whose control state stops units (`Suspended | Blocked | NeedsAttention`).
+    fn stop_account_background_commands(
+        &self,
+        _account_id: String,
+        _reason: String,
+    ) -> futures::future::BoxFuture<'static, bool> {
+        Box::pin(async { true })
+    }
 }
 
 /// The production [`Env`].
@@ -235,6 +245,26 @@ impl Env for AppEnv {
                 return Err("machine_connection_replaced".to_owned());
             }
             Ok(observation)
+        })
+    }
+
+    fn stop_account_background_commands(
+        &self,
+        account_id: String,
+        reason: String,
+    ) -> futures::future::BoxFuture<'static, bool> {
+        let state = Arc::clone(&self.0);
+        Box::pin(async move {
+            let Some(store) = state.store.as_ref() else {
+                return true;
+            };
+            crate::machine_control::background_command::stop_account_background_commands(
+                store,
+                &state.machine_control,
+                &account_id,
+                &reason,
+            )
+            .await
         })
     }
 }

@@ -448,7 +448,7 @@ impl Hub {
             && let Some(cmid) = envelope
                 .cmid
                 .as_deref()
-                .filter(|id| id.starts_with(crate::agent_model::CALL_NOTICE_PREFIX))
+                .filter(|id| crate::agent_model::is_tracked_notice_cmid(id))
         {
             self.clear_notice_claim(session_id, cmid);
         }

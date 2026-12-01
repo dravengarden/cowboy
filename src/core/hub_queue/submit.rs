@@ -38,7 +38,7 @@ impl Hub {
         let duplicate;
         let notice_cmid = cmid
             .as_ref()
-            .filter(|id| id.starts_with(crate::agent_model::CALL_NOTICE_PREFIX))
+            .filter(|id| crate::agent_model::is_tracked_notice_cmid(id))
             .cloned();
         {
             let mut sessions = self.inner.sessions.lock();
@@ -203,7 +203,7 @@ impl Hub {
             let mut settled = Vec::new();
             s.queue.retain(|m| {
                 if m.cmid.as_deref() == Some(cmid) {
-                    if cmid.starts_with(crate::agent_model::CALL_NOTICE_PREFIX) {
+                    if crate::agent_model::is_tracked_notice_cmid(cmid) {
                         settled.push((cmid.to_owned(), "owner_withdrawn".to_owned()));
                     }
                     false
@@ -243,7 +243,7 @@ impl Hub {
     pub fn is_authored_cmid(cmid: &str) -> bool {
         Self::is_client_cmid(cmid)
             && !cmid.starts_with(MANAGED_CALL_CMID_PREFIX)
-            && !cmid.starts_with(crate::agent_model::CALL_NOTICE_PREFIX)
+            && !crate::agent_model::is_tracked_notice_cmid(cmid)
             && !cmid.starts_with(crate::agent_model::PEER_NOTICE_PREFIX)
     }
 
@@ -415,7 +415,7 @@ pub(super) fn extract_notice_settlements<'a>(
     items
         .into_iter()
         .filter_map(|m| m.cmid.as_deref())
-        .filter(|c| c.starts_with(crate::agent_model::CALL_NOTICE_PREFIX))
+        .filter(|c| crate::agent_model::is_tracked_notice_cmid(c))
         .map(|c| (c.to_owned(), "owner_withdrawn".to_owned()))
         .collect()
 }

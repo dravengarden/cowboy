@@ -177,6 +177,13 @@ impl Controls {
             .cloned()
             .collect();
         for control in stopped {
+            let _ = self
+                .env
+                .stop_account_background_commands(
+                    control.account_id.clone(),
+                    control.reason.clone(),
+                )
+                .await;
             let Ok(machines) = self.account_machines(&control.account_id).await else {
                 continue;
             };

@@ -40,6 +40,7 @@ pub mod account_controls;
 pub mod account_reset_schedules;
 pub use account_reset_schedules::AccountResetSchedule;
 pub mod agent_api_operations;
+pub mod background_commands;
 mod browser_devices;
 mod cardea_operations;
 mod context_start;

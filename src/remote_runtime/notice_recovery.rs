@@ -11,7 +11,7 @@ use super::{
     Arc, CoreCommand, HashMap, Ordering, Result, RuntimeEvent, Shared, StartSession, Status,
     WorkerSnapshot, WorkerState,
 };
-use crate::agent_model::CALL_NOTICE_PREFIX;
+use crate::agent_model::{BG_COMMAND_NOTICE_PREFIX, CALL_NOTICE_PREFIX, is_tracked_notice_cmid};
 use crate::core::{NoticeRequeueRequest, UndeliveredRequeue};
 use crate::store::NoticeDeliveryState;
 
@@ -329,7 +329,7 @@ pub(super) async fn record_dispatch_worker_epoch_if_notice(shared: &Shared, comm
     else {
         return;
     };
-    if !cid.starts_with(CALL_NOTICE_PREFIX) {
+    if !is_tracked_notice_cmid(cid) {
         return;
     }
     if shared.resetting.lock().contains(session_id) {
@@ -384,7 +384,7 @@ pub(super) fn spawn_record_snapshot_worker_epoch_if_notice(
                         command_id,
                         cmid: Some(cid),
                         ..
-                    } if owner == session_id && cid.starts_with(CALL_NOTICE_PREFIX) => {
+                    } if owner == session_id && is_tracked_notice_cmid(cid) => {
                         Some((cid.clone(), command_id.clone()))
                     }
                     _ => None,
@@ -458,7 +458,7 @@ pub(super) fn project_worker_outcome(
                 cmid: Some(cid),
                 content,
                 error,
-            } if cid.starts_with(CALL_NOTICE_PREFIX) => {
+            } if is_tracked_notice_cmid(&cid) => {
                 shared.in_flight_prompts.lock().retire_command(&command_id);
                 let text = content
                     .iter()
@@ -522,7 +522,7 @@ pub(super) fn suppressed_undelivered(
     else {
         return None;
     };
-    if !cid.starts_with(CALL_NOTICE_PREFIX) {
+    if !is_tracked_notice_cmid(cid) {
         return None;
     }
     let text = content
@@ -550,6 +550,16 @@ pub(super) async fn canonical_notice_payload(
     session_id: &str,
     cmid: &str,
 ) -> Result<Option<(String, Vec<serde_json::Value>)>> {
+    if cmid.starts_with(BG_COMMAND_NOTICE_PREFIX) {
+        let Some(notice) = store.background_command_notice(session_id, cmid).await? else {
+            return Ok(None);
+        };
+        if notice.state == NoticeDeliveryState::Consumed {
+            return Ok(None);
+        }
+        let content = vec![serde_json::json!({ "type": "text", "text": notice.notice_text })];
+        return Ok(Some((notice.notice_text, content)));
+    }
     let Some(call_id) = cmid.strip_prefix(CALL_NOTICE_PREFIX) else {
         return Ok(None);
     };
@@ -1099,7 +1109,7 @@ async fn abort_failed_execution_recovery(
     for (command_id, text, content, cmid) in post_recovery_prompts {
         if let Some(cid) = cmid
             .as_deref()
-            .filter(|id| id.starts_with(CALL_NOTICE_PREFIX))
+            .filter(|id| is_tracked_notice_cmid(id))
             .map(str::to_owned)
         {
             let _commit_guard = shared.hub.pending_commit_lock(session_id).await;
@@ -1175,10 +1185,7 @@ fn snapshot_pre_recovery_pending(
                 cmid.as_deref(),
                 content.clone(),
             );
-            if let Some(cid) = cmid
-                .as_deref()
-                .filter(|id| id.starts_with(CALL_NOTICE_PREFIX))
-            {
+            if let Some(cid) = cmid.as_deref().filter(|id| is_tracked_notice_cmid(id)) {
                 notices.push((text, cleaned, cid.to_owned()));
             } else {
                 others.push((text, cleaned, cmid.clone()));

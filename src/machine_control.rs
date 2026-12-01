@@ -20,7 +20,7 @@ use parking_lot::RwLock;
 use tokio::sync::{mpsc, oneshot};
 
 mod account_fence;
-mod background_command;
+pub mod background_command;
 mod browser;
 mod code_buffer_navigation;
 mod code_buffer_sync;

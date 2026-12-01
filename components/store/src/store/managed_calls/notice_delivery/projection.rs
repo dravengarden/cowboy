@@ -1,8 +1,10 @@
 //! Live transcript event and transcript-clear projection into `managed_call_notices`.
 
-use super::{Result, is_completed_turn_stop_reason};
-use crate::agent_model::{CALL_NOTICE_PREFIX, Event, Status};
+use super::{Result, is_completed_turn_stop_reason, notice_table};
+use crate::agent_model::{Event, Status, is_tracked_notice_cmid};
 use crate::model::Envelope;
+
+const NOTICE_TABLES: [&str; 2] = ["managed_call_notices", "background_command_notices"];
 
 /// Archive old Calls on transcript clear while keeping visible any Call whose
 /// opted-in completion notice is unconfirmed OR any active Call whose typed
@@ -130,34 +132,39 @@ macro_rules! project_events_fn {
             if let Some(cmid) = envelope
                 .cmid
                 .as_deref()
-                .filter(|id| id.starts_with(CALL_NOTICE_PREFIX))
+                .filter(|id| is_tracked_notice_cmid(id))
             {
-                let supersede_sql = concat!(
-                    "UPDATE managed_call_notices \
-                     SET state = 'unknown', reason = 'superseded_by_user_turn', \
-                         updated_at_ms = ", $max_fn, "(updated_at_ms + 1, $4) \
-                     WHERE parent_session_id = $1 AND state = 'accepted' \
-                       AND echo_seq IS NOT NULL AND echo_seq < $2 \
-                       AND completion_id != $3"
-                );
-                sqlx::query(supersede_sql)
-                    .bind(&envelope.session_id)
-                    .bind(seq)
-                    .bind(cmid)
-                    .bind(now_ms)
-                    .execute(&mut **tx)
-                    .await?;
+                for table in NOTICE_TABLES {
+                    let supersede_sql = format!(
+                        "UPDATE {table} \
+                         SET state = 'unknown', reason = 'superseded_by_user_turn', \
+                             updated_at_ms = {}(updated_at_ms + 1, $4) \
+                         WHERE parent_session_id = $1 AND state = 'accepted' \
+                           AND echo_seq IS NOT NULL AND echo_seq < $2 \
+                           AND completion_id != $3",
+                        $max_fn
+                    );
+                    sqlx::query(&supersede_sql)
+                        .bind(&envelope.session_id)
+                        .bind(seq)
+                        .bind(cmid)
+                        .bind(now_ms)
+                        .execute(&mut **tx)
+                        .await?;
+                }
                 // Only accept `enqueued` notices or a late surviving echo for a
                 // `dispatch_unconfirmed` row; never resurrect cancelled,
                 // superseded, withdrawn, or cleared notices.
-                let accept_sql = concat!(
-                    "UPDATE managed_call_notices \
+                let target_table = notice_table(cmid);
+                let accept_sql = format!(
+                    "UPDATE {target_table} \
                      SET state = 'accepted', echo_seq = COALESCE(echo_seq, $3), \
-                         reason = NULL, updated_at_ms = ", $max_fn, "(updated_at_ms + 1, $4) \
+                         reason = NULL, updated_at_ms = {}(updated_at_ms + 1, $4) \
                      WHERE parent_session_id = $1 AND completion_id = $2 \
-                       AND (state = 'enqueued' OR (state = 'unknown' AND reason = 'dispatch_unconfirmed'))"
+                       AND (state = 'enqueued' OR (state = 'unknown' AND reason = 'dispatch_unconfirmed'))",
+                    $max_fn
                 );
-                sqlx::query(accept_sql)
+                sqlx::query(&accept_sql)
                     .bind(&envelope.session_id)
                     .bind(cmid)
                     .bind(seq)
@@ -165,48 +172,54 @@ macro_rules! project_events_fn {
                     .execute(&mut **tx)
                     .await?;
             } else if envelope.cmid.is_some() {
-                let sql = concat!(
-                    "UPDATE managed_call_notices \
-                     SET state = 'unknown', reason = 'superseded_by_user_turn', \
-                         updated_at_ms = ", $max_fn, "(updated_at_ms + 1, $3) \
-                     WHERE parent_session_id = $1 AND state = 'accepted' \
-                       AND echo_seq IS NOT NULL AND echo_seq < $2"
-                );
-                sqlx::query(sql)
-                    .bind(&envelope.session_id)
-                    .bind(seq)
-                    .bind(now_ms)
-                    .execute(&mut **tx)
-                    .await?;
+                for table in NOTICE_TABLES {
+                    let sql = format!(
+                        "UPDATE {table} \
+                         SET state = 'unknown', reason = 'superseded_by_user_turn', \
+                             updated_at_ms = {}(updated_at_ms + 1, $3) \
+                         WHERE parent_session_id = $1 AND state = 'accepted' \
+                           AND echo_seq IS NOT NULL AND echo_seq < $2",
+                        $max_fn
+                    );
+                    sqlx::query(&sql)
+                        .bind(&envelope.session_id)
+                        .bind(seq)
+                        .bind(now_ms)
+                        .execute(&mut **tx)
+                        .await?;
+                }
             } else {
                 // Contiguous untagged multi-block continuation chunks (such as a
                 // rollover preamble followed by the notice text) belong to the
                 // same turn and must not supersede their own notice.
-                let sql = concat!(
-                    "UPDATE managed_call_notices \
-                     SET state = 'unknown', reason = 'superseded_by_user_turn', \
-                         updated_at_ms = ", $max_fn, "(updated_at_ms + 1, $3) \
-                     WHERE parent_session_id = $1 AND state = 'accepted' \
-                       AND echo_seq IS NOT NULL AND echo_seq < $2 \
-                       AND EXISTS ( \
-                           SELECT 1 FROM events AS p \
-                           WHERE p.session_id = $1 \
-                             AND p.seq > managed_call_notices.echo_seq \
-                             AND p.seq < $2 \
-                             AND NOT ( \
-                                 ", $p_kind, " = 'update' \
-                                 AND ", $p_update, " = 'user_message_chunk' \
-                                 AND (", $p_cmid, " IS NULL OR ", $p_cmid, " = managed_call_notices.completion_id) \
-                                 AND COALESCE(", $p_delivery, ", '') != 'current_turn' \
-                             ) \
-                       )"
-                );
-                sqlx::query(sql)
-                    .bind(&envelope.session_id)
-                    .bind(seq)
-                    .bind(now_ms)
-                    .execute(&mut **tx)
-                    .await?;
+                for table in NOTICE_TABLES {
+                    let sql = format!(
+                        "UPDATE {table} \
+                         SET state = 'unknown', reason = 'superseded_by_user_turn', \
+                             updated_at_ms = {}(updated_at_ms + 1, $3) \
+                         WHERE parent_session_id = $1 AND state = 'accepted' \
+                           AND echo_seq IS NOT NULL AND echo_seq < $2 \
+                           AND EXISTS ( \
+                               SELECT 1 FROM events AS p \
+                               WHERE p.session_id = $1 \
+                                 AND p.seq > {table}.echo_seq \
+                                 AND p.seq < $2 \
+                                 AND NOT ( \
+                                     {} = 'update' \
+                                     AND {} = 'user_message_chunk' \
+                                     AND ({} IS NULL OR {} = {table}.completion_id) \
+                                     AND COALESCE({}, '') != 'current_turn' \
+                                 ) \
+                           )",
+                        $max_fn, $p_kind, $p_update, $p_cmid, $p_cmid, $p_delivery
+                    );
+                    sqlx::query(&sql)
+                        .bind(&envelope.session_id)
+                        .bind(seq)
+                        .bind(now_ms)
+                        .execute(&mut **tx)
+                        .await?;
+                }
             }
             Ok(())
         }
@@ -224,36 +237,26 @@ macro_rules! project_events_fn {
             } else {
                 ("unknown", "turn_not_completed")
             };
-            let settle_sql = concat!(
-                "UPDATE managed_call_notices \
-                 SET state = $3, reason = $4, updated_at_ms = ", $max_fn, "(updated_at_ms + 1, $5) \
-                 WHERE parent_session_id = $1 AND state = 'accepted' \
-                   AND echo_seq IS NOT NULL AND echo_seq < $2"
-            );
-            sqlx::query(settle_sql)
-                .bind(session_id)
-                .bind(seq)
-                .bind(next_state)
-                .bind(reason)
-                .bind(now_ms)
-                .execute(&mut **tx)
-                .await?;
+            for table in NOTICE_TABLES {
+                let settle_sql = format!(
+                    "UPDATE {table} \
+                     SET state = $3, reason = $4, updated_at_ms = {}(updated_at_ms + 1, $5) \
+                     WHERE parent_session_id = $1 AND state = 'accepted' \
+                       AND echo_seq IS NOT NULL AND echo_seq < $2",
+                    $max_fn
+                );
+                sqlx::query(&settle_sql)
+                    .bind(session_id)
+                    .bind(seq)
+                    .bind(next_state)
+                    .bind(reason)
+                    .bind(now_ms)
+                    .execute(&mut **tx)
+                    .await?;
+            }
             if !completed {
                 return Ok(());
             }
-            let candidates: Vec<(String, i64)> = sqlx::query_as(
-                "SELECT completion_id, echo_seq FROM managed_call_notices \
-                 WHERE parent_session_id = $1 AND state = 'unknown' \
-                   AND reason IN ('worker_stopped', 'turn_unconfirmed') \
-                   AND echo_seq IS NOT NULL AND echo_seq < $2",
-            )
-            .bind(session_id)
-            .bind(seq)
-            .fetch_all(&mut **tx)
-            .await?;
-            // Unified turn-boundary check shared with call_notice_echo_outcome:
-            // ignore current_turn steering, repeated same-notice echoes, and
-            // contiguous untagged continuation chunks.
             let check_sql = concat!(
                 "SELECT EXISTS(SELECT 1 FROM events AS e WHERE e.session_id = $1 \
                  AND e.seq > $2 AND e.seq < $3 AND (",
@@ -276,27 +279,41 @@ macro_rules! project_events_fn {
                         AND COALESCE(", $p_delivery, ", '') != 'current_turn' \
                     ))))))"
             );
-            let promote_sql = concat!(
-                "UPDATE managed_call_notices \
-                 SET state = 'consumed', reason = 'turn_completed', \
-                     updated_at_ms = ", $max_fn, "(updated_at_ms + 1, $3) \
-                 WHERE parent_session_id = $1 AND completion_id = $2 AND state != 'consumed'"
-            );
-            for (completion_id, echo_seq) in candidates {
-                let (intervening,): (bool,) = sqlx::query_as(check_sql)
+            for table in NOTICE_TABLES {
+                let candidates_sql = format!(
+                    "SELECT completion_id, echo_seq FROM {table} \
+                     WHERE parent_session_id = $1 AND state = 'unknown' \
+                       AND reason IN ('worker_stopped', 'turn_unconfirmed') \
+                       AND echo_seq IS NOT NULL AND echo_seq < $2"
+                );
+                let candidates: Vec<(String, i64)> = sqlx::query_as(&candidates_sql)
                     .bind(session_id)
-                    .bind(echo_seq)
                     .bind(seq)
-                    .bind(&completion_id)
-                    .fetch_one(&mut **tx)
+                    .fetch_all(&mut **tx)
                     .await?;
-                if !intervening {
-                    sqlx::query(promote_sql)
+                let promote_sql = format!(
+                    "UPDATE {table} \
+                     SET state = 'consumed', reason = 'turn_completed', \
+                         updated_at_ms = {}(updated_at_ms + 1, $3) \
+                     WHERE parent_session_id = $1 AND completion_id = $2 AND state != 'consumed'",
+                    $max_fn
+                );
+                for (completion_id, echo_seq) in candidates {
+                    let (intervening,): (bool,) = sqlx::query_as(check_sql)
                         .bind(session_id)
+                        .bind(echo_seq)
+                        .bind(seq)
                         .bind(&completion_id)
-                        .bind(now_ms)
-                        .execute(&mut **tx)
+                        .fetch_one(&mut **tx)
                         .await?;
+                    if !intervening {
+                        sqlx::query(&promote_sql)
+                            .bind(session_id)
+                            .bind(&completion_id)
+                            .bind(now_ms)
+                            .execute(&mut **tx)
+                            .await?;
+                    }
                 }
             }
             Ok(())
@@ -331,13 +348,6 @@ macro_rules! project_events_fn {
                         .await?;
                 }
             }
-            let stop_sql = concat!(
-                "UPDATE managed_call_notices \
-                 SET state = 'unknown', reason = 'worker_stopped', \
-                     updated_at_ms = ", $max_fn, "(updated_at_ms + 1, $3) \
-                 WHERE parent_session_id = $1 AND state = 'accepted' \
-                   AND echo_seq IS NOT NULL AND echo_seq < $2"
-            );
             for envelope in relevant {
                 let seq = i64::try_from(envelope.seq)?;
                 match &envelope.event {
@@ -351,12 +361,22 @@ macro_rules! project_events_fn {
                         status: Status::Crashed | Status::Interrupted | Status::Exited,
                         ..
                     } => {
-                        sqlx::query(stop_sql)
-                            .bind(&envelope.session_id)
-                            .bind(seq)
-                            .bind(now_ms)
-                            .execute(&mut **tx)
-                            .await?;
+                        for table in NOTICE_TABLES {
+                            let stop_sql = format!(
+                                "UPDATE {table} \
+                                 SET state = 'unknown', reason = 'worker_stopped', \
+                                     updated_at_ms = {}(updated_at_ms + 1, $3) \
+                                 WHERE parent_session_id = $1 AND state = 'accepted' \
+                                   AND echo_seq IS NOT NULL AND echo_seq < $2",
+                                $max_fn
+                            );
+                            sqlx::query(&stop_sql)
+                                .bind(&envelope.session_id)
+                                .bind(seq)
+                                .bind(now_ms)
+                                .execute(&mut **tx)
+                                .await?;
+                        }
                     }
                     _ => {}
                 }

@@ -612,7 +612,7 @@ impl Hub {
         }
         let released_claims: Vec<crate::store::NoticeClaimRelease> = cmid
             .as_deref()
-            .filter(|id| id.starts_with(crate::agent_model::CALL_NOTICE_PREFIX))
+            .filter(|id| crate::agent_model::is_tracked_notice_cmid(id))
             .and_then(|id| self.take_requeue_claim_release(session_id, id))
             .map(|(cid, stamp, cmd_id)| crate::store::NoticeClaimRelease {
                 completion_id: cid,

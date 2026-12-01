@@ -453,6 +453,10 @@ async fn serve_axum(
             &state.accounts,
         ))),
         tokio::spawn(session_context::rollover::observe(Arc::clone(&state))),
+        tokio::spawn(background_commands::reconcile::run_reconciler(
+            Arc::clone(&state),
+            state.shutdown.clone(),
+        )),
     ];
     let code_buffers = Arc::clone(&state.code_buffers);
     let result = axum::serve(

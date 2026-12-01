@@ -40,6 +40,7 @@ pub async fn reconcile(
     let run = pass::run(
         store,
         &state.runtime_router,
+        &state.machine_control,
         &state.provider_auth,
         owner,
         operation,
@@ -51,7 +52,7 @@ pub async fn reconcile(
         },
     );
     let report = run.await.map_err(|_| "revocation_reconciliation_failed")?;
-    let ready = report.sessions_stopped();
+    let ready = report.sessions_stopped() && report.background_commands_stopped();
     let mut result = serde_json::to_value(report).map_err(|_| "unavailable")?;
     result["worker_trees"] = worker_trees::run(state, owner, operation)
         .await
@@ -424,10 +425,12 @@ mod tests {
         router.install("step-machine".into(), runtime.clone());
         let vault =
             crate::provider_service::ProviderAuthService::open(&dir.path().join("vault")).unwrap();
+        let machine_control = crate::machine_control::MachineControl::default();
         let (report, ()) = tokio::join!(
             pass::run(
                 &store,
                 &router,
+                &machine_control,
                 &vault,
                 OWNER,
                 "revoke",
@@ -445,9 +448,15 @@ mod tests {
         assert_eq!(report["sessions"][0]["state"], "pending");
         assert_eq!(report["sessions"][1]["state"], "stopped");
         assert!(!report.to_string().contains("fixture error"));
-        let retry = pass::run(&store, &router, &vault, OWNER, "revoke", |_| {
-            std::future::pending::<Result<()>>()
-        })
+        let retry = pass::run(
+            &store,
+            &router,
+            &machine_control,
+            &vault,
+            OWNER,
+            "revoke",
+            |_| std::future::pending::<Result<()>>(),
+        )
         .await
         .unwrap();
         let retry = serde_json::to_value(retry).unwrap();
@@ -466,6 +475,7 @@ mod tests {
             pass::run(
                 &store,
                 &router,
+                &machine_control,
                 &vault,
                 "other-owner",
                 "revoke",

@@ -645,6 +645,7 @@ async fn gc_unreferenced_segments_pg(tx: &mut Transaction<'_, Postgres>) -> Resu
 /// Purge expired soft-deleted sessions while archiving referenced lineage
 /// prefixes for surviving descendants, revalidating retention protection at
 /// deletion time, and separating display GC from auth-only edge retention.
+#[allow(clippy::too_many_lines)]
 pub(in crate::store) async fn purge_deleted_pg(
     storage: &PostgresStorage,
     retention_days: i64,
@@ -658,6 +659,9 @@ pub(in crate::store) async fn purge_deleted_pg(
          AND NOT EXISTS (SELECT 1 FROM managed_agent_calls AS call \
              WHERE (call.parent_session_id = sessions.id OR call.child_session_id = sessions.id) \
              AND call.state NOT IN ('completed', 'failed', 'cancelled')) \
+         AND NOT EXISTS (SELECT 1 FROM background_commands AS bg \
+             WHERE bg.session_id = sessions.id \
+             AND (bg.state IN ('starting', 'running', 'stopping') OR bg.cleanup_state <> 'confirmed')) \
          AND NOT EXISTS (SELECT 1 FROM plugin_uninstall_operations AS operation \
              WHERE operation.machine_id = sessions.machine_id AND operation.plugin_id = sessions.provider \
              AND operation.phase NOT IN ('completed', 'compensated', 'aborted')) \
@@ -714,6 +718,9 @@ pub(in crate::store) async fn purge_deleted_pg(
              AND NOT EXISTS (SELECT 1 FROM managed_agent_calls AS call \
                  WHERE (call.parent_session_id = sessions.id OR call.child_session_id = sessions.id) \
                  AND call.state NOT IN ('completed', 'failed', 'cancelled')) \
+             AND NOT EXISTS (SELECT 1 FROM background_commands AS bg \
+                 WHERE bg.session_id = sessions.id \
+                 AND (bg.state IN ('starting', 'running', 'stopping') OR bg.cleanup_state <> 'confirmed')) \
              AND NOT EXISTS (SELECT 1 FROM plugin_uninstall_operations AS operation \
                  WHERE operation.machine_id = sessions.machine_id AND operation.plugin_id = sessions.provider \
                  AND operation.phase NOT IN ('completed', 'compensated', 'aborted')) \

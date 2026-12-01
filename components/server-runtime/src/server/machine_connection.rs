@@ -1258,6 +1258,7 @@ fn spawn_machine_reconnect_sync(
         Arc::clone(&state.accounts),
         connection.clone(),
     ));
+    background_commands::reconcile::on_machine_connected(state, hello.machine_id.clone());
     let sync_state = Arc::clone(state);
     let machine_id = hello.machine_id.clone();
     tokio::spawn(async move {

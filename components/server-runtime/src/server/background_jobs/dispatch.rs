@@ -456,7 +456,7 @@ fn notice_preflight_gate(
     cmid: Option<&str>,
     recovery_none: bool,
 ) -> Option<SyncSendOutcome> {
-    if !cmid.is_some_and(|id| id.starts_with(crate::agent_model::CALL_NOTICE_PREFIX)) {
+    if !cmid.is_some_and(crate::agent_model::is_tracked_notice_cmid) {
         return None;
     }
     match check_sync_dispatch_gates(state, plugin_key, session_id, cmid, recovery_none) {
@@ -471,7 +471,7 @@ fn notice_runtime_before_send(
     cmid: Option<&str>,
 ) -> Option<(String, Option<Arc<RemoteRuntime>>)> {
     let machine_id = cmid
-        .filter(|id| id.starts_with(crate::agent_model::CALL_NOTICE_PREFIX))
+        .filter(|id| crate::agent_model::is_tracked_notice_cmid(id))
         .and_then(|_| state.hub.session_info(session_id))
         .map(|info| info.meta.machine_id)?;
     let runtime = state.runtime_router.runtime(&machine_id);

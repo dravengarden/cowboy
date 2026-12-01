@@ -59,6 +59,7 @@ pub struct AppState {
     pub execution_closures:
         Arc<parking_lot::Mutex<std::collections::HashMap<String, execution::Maintenance>>>,
     pub managed_calls: Arc<managed_calls::Coordinator>,
+    pub background_commands: Arc<background_commands::Coordinator>,
     pub extensions: SessionExtensions,
     /// Machines permitted to have their Code reads executed on the
     /// Controller's own filesystem. A hello's declared connection mode is a
@@ -264,6 +265,7 @@ impl AppState {
             lost_turns: Default::default(),
             execution_closures: Arc::default(),
             managed_calls: Arc::default(),
+            background_commands: Arc::default(),
             extensions: SessionExtensions::default(),
             colocated_machines: i.colocated_machines,
             zed_adapter_socket: i.zed_adapter_socket,

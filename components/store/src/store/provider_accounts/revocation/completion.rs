@@ -54,6 +54,17 @@ impl Store {
             // A named-only account's sandbox (home and system user) is removed on every Machine.
             if !super::account_removals::missing(&receipt).is_empty() { return Ok(false); }
             if !super::super::portable::missing(&receipt).is_empty() { return Ok(false); }
+            // Refuse completion while any Target Machine background command for
+            // this account is still active or lacks confirmed cleanup.
+            let active_bg: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM background_commands \
+                 WHERE provider_account_id = $1 \
+                   AND (state IN ('starting', 'running', 'stopping') OR cleanup_state <> 'confirmed')",
+            )
+            .bind(receipt.account_id.as_str())
+            .fetch_one(&mut *tx)
+            .await?;
+            if active_bg > 0 { return Ok(false); }
             receipt.revocation_completed = true;
             sqlx::query("UPDATE provider_account_operations SET result=$3 WHERE owner_user_id=$1 AND operation_id=$2")
                 .bind(owner).bind(operation).bind(serde_json::to_string(&receipt)?).execute(&mut *tx).await?;
