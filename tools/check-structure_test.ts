@@ -21,7 +21,6 @@ const body = (lines: number, indent = "    "): string =>
 test("production paths exclude tests, fixtures, conformance drivers and generated files", () => {
   expect(measured("src/core.rs")).toBe(true);
   expect(measured("web/src/App.tsx")).toBe(true);
-  expect(measured("web/src/uxEntry.ts")).toBe(true);
   expect(measured("components/server/src/server.rs")).toBe(true);
   for (const path of [
     "src/core_tests.rs",
@@ -35,8 +34,6 @@ test("production paths exclude tests, fixtures, conformance drivers and generate
     "components/machine/src/worker_execution_tests/native_managed.rs",
     "docs/notes.md",
     "web/src/types.d.ts",
-    "web/src/ux/drafts/HtmlStage.tsx",
-    "web/src/ux/scenes/html-widget/html-widget.scene.tsx",
   ])
     expect(measured(path)).toBe(false);
 });

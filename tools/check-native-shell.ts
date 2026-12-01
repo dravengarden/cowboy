@@ -25,161 +25,6 @@ async function verifyAppleProject(read: (path: string) => Promise<string>): Prom
   );
 }
 
-function withoutComments(source: string): string {
-  return source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
-}
-
-function functionBody(source: string, signature: RegExp): string | undefined {
-  const match = signature.exec(source);
-  if (!match) return undefined;
-  let depth = 0;
-  const start = source.indexOf("{", match.index + match[0].length - 1);
-  for (let index = start; index < source.length; index++) {
-    if (source[index] === "{") depth++;
-    else if (source[index] === "}" && --depth === 0) return source.slice(start + 1, index);
-  }
-  return undefined;
-}
-
-// docs/widget-html.md §3.2.1: agent-authored HTML runs in a CowboyHtmlWebView
-// that must receive none of the shell's init-time bridges and can never become
-// the main web view. Holds for every swizzle a later change adds as well.
-export function verifyHtmlSurfaceExclusion(sources: Record<string, string>): void {
-  const header = sources["CowboyHtmlSurface.h"];
-  requireValue(header, "HTML surface exclusion header is missing");
-  requireValue(
-    /^#define COWBOY_HTML_SURFACE_EXCLUSION 1$/m.test(header) &&
-      /@interface CowboyHtmlWebView : WKWebView\b/.test(header) &&
-      /static inline BOOL CowboyIsHtmlSurfaceWebView\(id view\)/.test(header) &&
-      header.includes('NSClassFromString(@"CowboyHtmlWebView")') &&
-      /\[view isKindOfClass:\w+\]/.test(header),
-    "HTML surface header must define the class marker and its isKindOfClass guard",
-  );
-  requireValue(
-    Object.values(sources).some((text) =>
-      /@implementation CowboyHtmlWebView\b|@objc\(CowboyHtmlWebView\)/.test(text),
-    ),
-    "CowboyHtmlWebView must be defined in the shell sources",
-  );
-  const initSwizzleFiles: string[] = [];
-  for (const [name, raw] of Object.entries(sources)) {
-    const text = withoutComments(raw);
-    if (name.endsWith(".swift")) {
-      requireValue(
-        !/method_setImplementation|method_exchangeImplementations|class_replaceMethod/.test(text),
-        "Swift sources must not swizzle; add native swizzles to the guarded .mm bridges: " + name,
-      );
-      continue;
-    }
-    if (!/initWithFrame:configuration:/.test(text)) continue;
-    if (!/method_setImplementation|method_exchangeImplementations|class_replaceMethod/.test(text))
-      continue;
-    requireValue(
-      !/method_exchangeImplementations|class_replaceMethod/.test(text),
-      "WKWebView init swizzles must chain a captured IMP through method_setImplementation: " + name,
-    );
-    const blocks = [
-      ...text.matchAll(
-        /imp_implementationWithBlock\(\s*\^\s*WKWebView\s*\*\s*\(\s*(?:id|WKWebView\s*\*)\s*(\w+)\s*,\s*CGRect\s+(\w+)\s*,\s*WKWebViewConfiguration\s*\*\s*(\w+)\s*\)\s*\{/g,
-      ),
-    ];
-    requireValue(blocks.length > 0, "unrecognized WKWebView init swizzle: " + name);
-    // A replacement written in any other shape would escape the guard check.
-    requireValue(
-      blocks.length ===
-        [...text.matchAll(/imp_implementationWithBlock\(\s*\^[^{]*WKWebViewConfiguration/g)].length,
-      "unrecognized WKWebView init swizzle: " + name,
-    );
-    for (const block of blocks) {
-      const [, receiver, frame, configuration] = block;
-      const rest = text.slice((block.index ?? 0) + block[0].length);
-      const guard = new RegExp(
-        String.raw`^\s*if \(CowboyIsHtmlSurfaceWebView\(${receiver}\)\) \{\s*return \(\(WKWebView \* ?\(\*\)\(id, SEL, CGRect, WKWebViewConfiguration \*\)\) ?(\w+)\)\(\s*${receiver},\s*[^,]+,\s*${frame},\s*${configuration}\s*\);\s*\}`,
-      ).exec(rest);
-      requireValue(
-        guard && new RegExp(String.raw`IMP ${guard[1]} = method_getImplementation\(`).test(text),
-        "every WKWebView init swizzle must first return its predecessor untouched for an HTML surface view: " +
-          name,
-      );
-    }
-    requireValue(
-      raw.includes('#import "CowboyHtmlSurface.h"') ||
-        raw.includes('#include "CowboyHtmlSurface.h"'),
-      "WKWebView init swizzles must include CowboyHtmlSurface.h: " + name,
-    );
-    requireValue(
-      /#if !COWBOY_HTML_SURFACE_EXCLUSION\n#error /.test(raw),
-      "WKWebView init swizzles must require COWBOY_HTML_SURFACE_EXCLUSION: " + name,
-    );
-    initSwizzleFiles.push(name);
-  }
-  requireValue(
-    ["CowboyAppIconBridge.mm", "CowboyNativeTweaks.mm", "CowboyPasskeyBridge.mm"].every((name) =>
-      initSwizzleFiles.includes(name),
-    ),
-    "a known WKWebView init swizzle is no longer recognized",
-  );
-  // The main web view slot: only the guarded setter writes it and only the
-  // guarded accessor reads it, so no consumer can address an HTML view.
-  for (const [name, raw] of Object.entries(sources)) {
-    const text = withoutComments(raw);
-    if (name !== "CowboyNativeTweaks.mm") {
-      requireValue(!text.includes("gCowboyWebView"), "gCowboyWebView escapes its owner: " + name);
-      continue;
-    }
-    const getter = functionBody(text, /static WKWebView \*cowboyMainWebView\(void\) \{/);
-    const setter = functionBody(text, /static void cowboySetMainWebView\(WKWebView \*(\w+)\) \{/);
-    requireValue(
-      getter !== undefined &&
-        /return CowboyIsHtmlSurfaceWebView\((\w+)\) \? nil : \1;/.test(getter) &&
-        setter !== undefined &&
-        /^\s*if \(CowboyIsHtmlSurfaceWebView\(\w+\)\) \{[^}]*return;\s*\}\s*gCowboyWebView = \w+;\s*$/.test(
-          setter,
-        ),
-      "gCowboyWebView needs a guarded accessor and a guarded setter",
-    );
-    const outside = text.replace(getter, "").replace(setter, "");
-    requireValue(
-      [...outside.matchAll(/gCowboyWebView/g)].length === 1 &&
-        /static __weak WKWebView \*gCowboyWebView = nil;/.test(outside),
-      "gCowboyWebView may be used only through cowboyMainWebView/cowboySetMainWebView",
-    );
-    for (const consumer of [
-      "cowboyConfigureDocumentScrollView",
-      "cowboyScheduleDocumentScrollView",
-      "cowboyRepairAuthenticationBrowserBridge",
-    ]) {
-      const body = functionBody(
-        text,
-        new RegExp(String.raw`static void ${consumer}\(WKWebView \*(\w+)\) \{`),
-      );
-      requireValue(
-        body && /^\s*if \(\w+ == nil \|\| CowboyIsHtmlSurfaceWebView\(\w+\)\) return;/.test(body),
-        consumer + " must return early for an HTML surface view",
-      );
-    }
-  }
-  // Advertise the capability only once the surface itself exists (§3.2.1 5).
-  const all = Object.values(sources).map(withoutComments).join("\n");
-  requireValue(
-    !/\bhtmlSurface\b/.test(all) ||
-      /\bclass CowboyHtmlSurfaceController\b|@implementation CowboyHtmlSurfaceController\b/.test(
-        all,
-      ),
-    "htmlSurface capability must not be advertised before the surface controller exists",
-  );
-}
-
-async function readSourceTree(directory: string): Promise<Record<string, string>> {
-  const sources: Record<string, string> = {};
-  for (const entry of await readdir(directory, { withFileTypes: true })) {
-    if (entry.isFile() && /\.(?:h|m|mm|swift)$/.test(entry.name))
-      sources[entry.name] = await readFile(resolve(directory, entry.name), "utf8");
-  }
-  return sources;
-}
-
-// Read-only: never repair, unlink or copy a borrowed native project.
 function verifyCustomUrlSchemes(iosInfo: string, macInfo: string): void {
   const schemeRe =
     /<key>CFBundleURLTypes<\/key>[\s\S]*?<key>CFBundleURLSchemes<\/key>\s*<array>\s*<string>xyz\.stormbird\.cowboy<\/string>\s*<\/array>/;
@@ -404,8 +249,6 @@ export async function verifyNativeShell(repository: string): Promise<void> {
     "apple/Sources/cowboy-app/CowboyPasskeyBridge.mm",
     "apple/Sources/cowboy-app/CowboyAppIconBridge.mm",
     "apple/Sources/cowboy-app/CowboyKeyboardGeometry.h",
-    "apple/Sources/cowboy-app/CowboyHtmlSurface.h",
-    "apple/Sources/cowboy-app/CowboyHtmlSurface.mm",
     "apple/Sources/cowboy-app/CowboyDevBridge.swift",
     "apple/Assets.xcassets/AppIcon.appiconset/Contents.json",
     "android/app/src/main/java/top/thundersparrow/cowboy/MainActivity.kt",
@@ -415,11 +258,6 @@ export async function verifyNativeShell(repository: string): Promise<void> {
     await read(path);
   await verifyAndroidShell(read, toolchain.android, config);
   await verifyAppleProject(read);
-  verifyHtmlSurfaceExclusion(await readSourceTree(resolve(native, "apple/Sources/cowboy-app")));
-  requireValue(
-    conformanceMain.includes("[[CowboyHtmlWebView alloc] initWithFrame:"),
-    "native conformance must exercise a real CowboyHtmlWebView",
-  );
   const capabilities = JSON.parse(await read("tauri/capabilities/remote-haptics.json"));
   requireValue(
     JSON.stringify(capabilities.remote.urls) ===

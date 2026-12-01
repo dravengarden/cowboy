@@ -29,7 +29,6 @@ import { WidgetTable } from "./WidgetTable";
 import { GalleryNode, ImageNode } from "./WidgetImages";
 import { ButtonNode, ChoiceNode } from "./WidgetInputs";
 import { WidgetApp } from "./WidgetApp";
-import { HtmlAppNode } from "./html/HtmlAppPoster";
 import { moreLabel, previewSlice, useWidgetMode } from "./widgetMode";
 import { WIDGET_LIMITS } from "../../../contracts/widget-v1.ts";
 
@@ -422,7 +421,6 @@ type Leaf = Of<
   | "app"
   | "dom_app"
   | "mcp_app"
-  | "html_app"
   | "button"
   | "choice"
   | "unsupported"
@@ -455,8 +453,6 @@ function WidgetLeaf({ node }: { node: Leaf }): React.JSX.Element {
           <WidgetMcpApp node={node} />
         </Suspense>
       );
-    case "html_app":
-      return <HtmlAppNode node={node} />;
     case "button":
       return <ButtonNode node={node} />;
     case "choice":

@@ -840,9 +840,6 @@ async fn prune_pg_artifacts(storage: &PostgresStorage) -> Result<()> {
     .context("scan live widget artifact references")?;
     // Versions of cleared widgets (a predecessor's Clear leaves them) are
     // deleted with their bytes; HTML versions hold no artifacts.
-    crate::store::session_widgets::clears::delete_cleared_versions_pg(&storage.pool)
-        .await
-        .context("drop HTML versions of cleared widgets")?;
     let artifacts_removed = storage
         .artifacts
         .prune_unreferenced(&referenced, Duration::from_hours(24))

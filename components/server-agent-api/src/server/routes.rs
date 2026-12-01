@@ -14,19 +14,7 @@ pub fn widget_routes() -> Router<Arc<AppState>> {
             "/api/sessions/{id}/widgets/{widget_id}/apps/{node_id}/messages",
             post(agent_api::api_widget_app_message),
         )
-        // HTML widget versions (docs/widget-html.md §4.3): reads only.
-        .route(
-            "/api/sessions/{id}/widgets/{widget_id}/html/diff",
-            get(agent_api::api_widget_html_diff),
-        )
-        .route(
-            "/api/sessions/{id}/widgets/{widget_id}/html/{version}",
-            get(agent_api::api_widget_html_source),
-        )
-        .route(
-            "/api/sessions/{id}/widgets/{widget_id}/html/{version}/frame.css",
-            get(agent_api::api_widget_html_frame_css),
-        )
+    // HTML widget versions (docs/widget-html.md §4.3): reads only.
 }
 
 /// Independent authenticated Machine HTTPS route for Antigravity post-edit

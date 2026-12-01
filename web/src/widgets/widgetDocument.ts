@@ -13,7 +13,6 @@ import {
   WIDGET_SCHEMA,
   type WidgetDocument,
 } from "../../../contracts/widget-v1.ts";
-import { stillPngError } from "./stillPng";
 
 export type UnsupportedNode = {
   type: "unsupported";
@@ -57,7 +56,6 @@ const KNOWN = new Set([
   "app",
   "dom_app",
   "mcp_app",
-  "html_app",
 ]);
 const TONES = new Set(["neutral", "info", "success", "warning", "error", "running"]);
 const STEP_STATES = new Set(["pending", "active", "done", "failed", "skipped"]);
@@ -134,33 +132,36 @@ function listItems(value: unknown, path: string, depth: number): number {
 /** An agent-written app (docs/widget-apps.md §8): bounds only; `props`
  *  stays opaque and every image is a source the Controller verified. */
 function app(node: Record<string, unknown>, path: string, budget: Budget): void {
-  if (typeof node["id"] !== "string") fail(`${path}.id`, "required");
-  line(node["title"], `${path}.title`, WIDGET_LIMITS.titleChars);
-  text(node["fallback"], `${path}.fallback`, 2048);
-  if (
-    typeof node["code"] !== "string" ||
-    JSON.stringify(node["code"]).length > WIDGET_LIMITS.appCodeBytes
-  ) {
-    fail(`${path}.code`, `expected TSX of at most ${WIDGET_LIMITS.appCodeBytes} bytes`);
-  }
-  if (node["props"] !== undefined) {
+    if (typeof node["id"] !== "string") fail(`${path}.id`, "required");
+    line(node["title"], `${path}.title`, WIDGET_LIMITS.titleChars);
+    text(node["fallback"], `${path}.fallback`, 2048);
     if (
-      !isObject(node["props"]) ||
-      JSON.stringify(node["props"]).length > WIDGET_LIMITS.appPropsBytes
+      typeof node["code"] !== "string" ||
+      JSON.stringify(node["code"]).length > WIDGET_LIMITS.appCodeBytes
     ) {
-      fail(`${path}.props`, `expected an object of at most ${WIDGET_LIMITS.appPropsBytes} bytes`);
+      fail(`${path}.code`, `expected TSX of at most ${WIDGET_LIMITS.appCodeBytes} bytes`);
     }
-  }
-  if (node["images"] !== undefined) {
-    if (!isObject(node["images"])) fail(`${path}.images`, "expected an object");
-    const entries = Object.entries(node["images"] as Record<string, unknown>);
-    if (entries.length > WIDGET_LIMITS.appImages) fail(`${path}.images`, "at most 8 images");
-    for (const [key, source] of entries) {
-      if (!/^[A-Za-z0-9_-]{1,64}$/.test(key)) fail(`${path}.images.${key}`, "expected an id");
-      if (!isObject(source)) fail(`${path}.images.${key}`, "expected an image source");
+    if (node["props"] !== undefined) {
+      if (
+        !isObject(node["props"]) ||
+        JSON.stringify(node["props"]).length > WIDGET_LIMITS.appPropsBytes
+      ) {
+        fail(
+          `${path}.props`,
+          `expected an object of at most ${WIDGET_LIMITS.appPropsBytes} bytes`,
+        );
+      }
     }
-    budget.images += entries.length;
-  }
+    if (node["images"] !== undefined) {
+      if (!isObject(node["images"])) fail(`${path}.images`, "expected an object");
+      const entries = Object.entries(node["images"] as Record<string, unknown>);
+      if (entries.length > WIDGET_LIMITS.appImages) fail(`${path}.images`, "at most 8 images");
+      for (const [key, source] of entries) {
+        if (!/^[A-Za-z0-9_-]{1,64}$/.test(key)) fail(`${path}.images.${key}`, "expected an id");
+        if (!isObject(source)) fail(`${path}.images.${key}`, "expected an image source");
+      }
+      budget.images += entries.length;
+    }
 }
 
 // Written only by the Controller (docs/widget-apps-mcp.md §8); an inline
@@ -179,10 +180,7 @@ function mcpApp(node: Record<string, unknown>, path: string): void {
     typeof uri !== "string" ||
     uri.length > 256 ||
     !/^ui:\/\/[a-z0-9._-]+(\/[a-z0-9._-]+)*$/.test(uri) ||
-    uri
-      .slice(5)
-      .split("/")
-      .some((segment) => segment === "." || segment === "..")
+    uri.slice(5).split("/").some((segment) => segment === "." || segment === "..")
   ) {
     fail(`${path}.uri`, "expected a ui:// resource URI");
   }
@@ -192,179 +190,6 @@ function mcpApp(node: Record<string, unknown>, path: string): void {
     fail(`${path}.epoch`, "expected a policy epoch");
   text(node["input"], `${path}.input`, 8 * 1024);
   if (node["result"] !== null) text(node["result"], `${path}.result`, 12 * 1024);
-}
-
-const HEX64 = /^[0-9a-f]{64}$/;
-const MAX_COUNTER = 2 ** 31 - 1;
-
-function only(value: Record<string, unknown>, path: string, keys: readonly string[]): void {
-  const extra = Object.keys(value).find((key) => !keys.includes(key));
-  if (extra !== undefined) fail(`${path}.${extra}`, "unknown field");
-}
-
-function counter(value: unknown, path: string, min: number): void {
-  if (!Number.isInteger(value) || (value as number) < min || (value as number) > MAX_COUNTER)
-    fail(path, `expected an integer ≥ ${min}`);
-}
-
-const ARTIFACT_URL = /^\/api\/artifacts\/[0-9a-fA-F]{64}\.(png|jpg|webp|gif|avif)$/;
-/** Canonical padded Base64, as the Controller's decoder (Rust `base64`
- *  STANDARD) requires: padding present, no whitespace, and the unused bits of
- *  the last character before `=` zero. `atob` alone accepts non-zero padding
- *  bits, so the last group is spelled out. */
-const BASE64 =
-  /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/][AQgw]==|[A-Za-z0-9+/]{2}[AEIMQUYcgkosw048]=)?$/;
-const INLINE_IMAGE_BYTES = 8 * 1024;
-
-/** An `ImageSource` as the Controller checks it (`image_source` in
- *  `components/server-runtime/src/widgets/images.rs`), refused at the same
- *  path: an artifact URL, an event image or a small inline PNG, decoded
- *  completely by the same rule (`stillPng.ts`). */
-function imageSource(value: unknown, path: string): void {
-  if (!isObject(value)) fail(path, "expected an object");
-  switch (value["kind"]) {
-    case "artifact":
-      if (typeof value["url"] !== "string" || !ARTIFACT_URL.test(value["url"]))
-        fail(`${path}.url`, "expected /api/artifacts/<sha256>.<png|jpg|webp|gif|avif>");
-      return;
-    case "event": {
-      const seq = value["seq"];
-      if (!Number.isSafeInteger(seq) || (seq as number) < 0)
-        fail(`${path}.seq`, "expected an integer ≥ 0");
-      const index = value["index"];
-      if (
-        index !== undefined &&
-        (!Number.isInteger(index) || (index as number) < 0 || (index as number) > 63)
-      )
-        fail(`${path}.index`, "expected an integer 0..63");
-      return;
-    }
-    case "data": {
-      if (value["mime"] !== "image/png")
-        fail(
-          `${path}.mime`,
-          "data images are image/png; publish larger or other images as artifacts",
-        );
-      const encoded = value["base64"];
-      if (typeof encoded !== "string" || !BASE64.test(encoded))
-        fail(`${path}.base64`, "expected base64 text");
-      if (encoded.length > Math.ceil(INLINE_IMAGE_BYTES / 3) * 4)
-        fail(`${path}.base64`, "larger than 8 KiB");
-      const bytes = Uint8Array.from(atob(encoded), (c) => c.charCodeAt(0));
-      const refused = stillPngError(bytes, INLINE_IMAGE_BYTES, 256);
-      if (refused !== null) fail(`${path}.base64`, refused);
-      return;
-    }
-    default:
-      fail(`${path}.kind`, "expected one of artifact, event, data");
-  }
-}
-
-/** A staged upload id as `widgets.html_stage` issues it. */
-const STAGED_ID = /^stg-[0-9a-f]{32}$/;
-
-/** Agent-written HTML (docs/widget-html.md §9.1), mirroring the Controller:
- *  only the root, `source` (write form) and/or `html` (stored form). */
-function htmlApp(node: Record<string, unknown>, path: string, budget: Budget): void {
-  if (path !== "root") fail(path, "an html_app is the widget's root");
-  if (typeof node["id"] !== "string") fail(`${path}.id`, "required");
-  line(node["title"], `${path}.title`, WIDGET_LIMITS.titleChars);
-  text(node["fallback"], `${path}.fallback`, WIDGET_LIMITS.fallbackChars);
-  const source = node["source"];
-  const html = node["html"];
-  if (source === undefined && html === undefined) fail(`${path}.source`, "required");
-  if (source !== undefined) {
-    if (!isObject(source)) fail(`${path}.source`, "expected an object");
-    only(source, `${path}.source`, ["html", "staged", "sha256"]);
-    const hasStaged = "staged" in source;
-    const hasHtml = "html" in source;
-    if (hasStaged === hasHtml || (hasHtml && "sha256" in source))
-      fail(`${path}.source`, "expected exactly one of html, staged");
-    if (hasStaged) {
-      if (typeof source["staged"] !== "string" || !STAGED_ID.test(source["staged"]))
-        fail(`${path}.source.staged`, "expected a staged upload id");
-      if (typeof source["sha256"] !== "string" || !HEX64.test(source["sha256"]))
-        fail(`${path}.source.sha256`, "expected the sealed upload's sha256");
-    }
-    if (
-      hasHtml &&
-      (typeof source["html"] !== "string" ||
-        new TextEncoder().encode(JSON.stringify(source["html"])).length >
-          WIDGET_LIMITS.appCodeBytes)
-    )
-      fail(`${path}.source.html`, "expected HTML of at most 14 KiB");
-  }
-  if (html !== undefined) {
-    const at = `${path}.html`;
-    if (!isObject(html)) fail(at, "expected an object");
-    only(html, at, ["sha256", "bytes", "version", "warnings"]);
-    if (typeof html["sha256"] !== "string" || !HEX64.test(html["sha256"]))
-      fail(`${at}.sha256`, "expected a digest");
-    const bytes = html["bytes"];
-    if (
-      !Number.isInteger(bytes) ||
-      (bytes as number) < 1 ||
-      (bytes as number) > WIDGET_LIMITS.htmlSourceBytes
-    )
-      fail(`${at}.bytes`, "expected 1 to 4 MiB");
-    counter(html["version"], `${at}.version`, 1);
-    if (html["warnings"] !== undefined) {
-      const warnings = html["warnings"];
-      if (!isObject(warnings)) fail(`${at}.warnings`, "expected an object");
-      only(warnings, `${at}.warnings`, ["remote_refs"]);
-      counter(warnings["remote_refs"], `${at}.warnings.remote_refs`, 0);
-    }
-  }
-  const design = node["design"];
-  if (design !== undefined) {
-    const at = `${path}.design`;
-    if (!isObject(design)) fail(at, "expected an object");
-    if (!("provider" in design)) {
-      only(design, at, ["pack"]);
-    } else {
-      only(design, at, ["provider", "pack", "version", "digest", "frame_css"]);
-      line(design["provider"], `${at}.provider`, 160);
-      line(design["version"], `${at}.version`, 64);
-      if (typeof design["digest"] !== "string" || !/^sha256:[0-9a-f]{64}$/.test(design["digest"]))
-        fail(`${at}.digest`, "expected sha256:<hex>");
-      const css = design["frame_css"];
-      if (css !== undefined) {
-        if (!isObject(css)) fail(`${at}.frame_css`, "expected an object");
-        only(css, `${at}.frame_css`, ["sha256", "bytes"]);
-        if (typeof css["sha256"] !== "string" || !HEX64.test(css["sha256"]))
-          fail(`${at}.frame_css.sha256`, "expected a digest");
-        if (
-          !Number.isInteger(css["bytes"]) ||
-          (css["bytes"] as number) < 0 ||
-          (css["bytes"] as number) > WIDGET_LIMITS.htmlFrameCssBytes
-        )
-          fail(`${at}.frame_css.bytes`, "expected at most 256 KiB");
-      }
-    }
-    if (typeof design["pack"] !== "string" || !WIDGET_ID_PATTERN.test(design["pack"]))
-      fail(`${at}.pack`, "expected an id");
-  }
-  const poster = node["poster"];
-  if (poster !== undefined) {
-    if (!isObject(poster)) fail(`${path}.poster`, "expected an object");
-    if ("kind" in poster) {
-      imageSource(poster, `${path}.poster`);
-      budget.images += 1;
-    } else {
-      only(poster, `${path}.poster`, ["light", "dark"]);
-      for (const scheme of ["light", "dark"]) {
-        if (poster[scheme] === undefined) fail(`${path}.poster.${scheme}`, "required");
-        imageSource(poster[scheme], `${path}.poster.${scheme}`);
-      }
-      budget.images += 2;
-    }
-  }
-  const viewport = node["viewport"];
-  if (viewport !== undefined && (typeof viewport !== "string" || !WIDGET_ID_PATTERN.test(viewport)))
-    fail(`${path}.viewport`, "expected a preset id");
-  const height = node["height"];
-  if (height !== undefined && !["xs", "sm", "md", "lg"].includes(height as string))
-    fail(`${path}.height`, "expected xs, sm, md or lg");
 }
 
 function leaf(node: Record<string, unknown>, type: string, path: string, budget: Budget): void {
@@ -458,9 +283,6 @@ function leaf(node: Record<string, unknown>, type: string, path: string, budget:
       return;
     case "mcp_app":
       mcpApp(node, path);
-      return;
-    case "html_app":
-      htmlApp(node, path, budget);
       return;
     case "button":
       if (typeof node["id"] !== "string") fail(`${path}.id`, "required");

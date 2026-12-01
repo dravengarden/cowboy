@@ -871,7 +871,7 @@ async fn execute(
                 .await,
             ))
         }
-        "widgets.publish" | "widgets.update" | "widgets.html_stage" => {
+        "widgets.publish" | "widgets.update" => {
             super::widgets::invoke(state, meta, action, args, operation, invocation).await
         }
         "documents.mutate" => {

@@ -106,7 +106,6 @@ pub const INVOKE_OPERATIONS: &[&str] = &[
     "documents.mutate",
     "widgets.publish",
     "widgets.update",
-    "widgets.html_stage",
     "preferences.update",
     "superagent.follow_up",
     "superagent.propose",
@@ -329,10 +328,7 @@ pub const HELP_TOPICS: &[&str] = &[
     "actions",
 ];
 
-/// The help of `topic`. `html_apps` is the Service setting
-/// `widgets.html_apps`: while it is off, `html_app` and `widgets.html_stage`
-/// are not offered.
-pub fn help(topic: &str, html_apps: bool) -> Option<serde_json::Value> {
+pub fn help(topic: &str) -> Option<serde_json::Value> {
     use serde_json::json;
     // Agents ask for the operation they are about to call ("review.start",
     // "sessions.history"); answer with the topic that documents it.
@@ -347,8 +343,7 @@ pub fn help(topic: &str, html_apps: bool) -> Option<serde_json::Value> {
             json!({"api":API_VERSION,"types":control::SDK,"domains":["sessions","queue","drafts","configuration","tools","folders","usage","machines","projects","plugins","diagnostics","sync"]}),
         ),
         "index" => Some(json!({"api":API_VERSION,"read":READ_OPERATIONS,
-            "actions":INVOKE_OPERATIONS.iter().filter(|op| **op != "receipts.get"
-                && (html_apps || **op != "widgets.html_stage")).collect::<Vec<_>>(),
+            "actions":INVOKE_OPERATIONS.iter().filter(|op| **op != "receipts.get").collect::<Vec<_>>(),
             "help":HELP_TOPICS,"example":"return (await cowboy.sessions.list({query:'review'})).map(s=>({id:s.id,status:s.status}));"})),
         "accounts" => {
             Some(json!({"api":API_VERSION,"types":([ACCOUNTS_READ_SDK,ACCOUNTS_SDK].concat())}))
@@ -385,7 +380,7 @@ pub fn help(topic: &str, html_apps: bool) -> Option<serde_json::Value> {
             Some(json!({"api":API_VERSION,"types":([SDK_HEADER,CODE_SDK,CODE_TYPES].concat())}))
         }
         "widgets" => Some(
-            json!({"api":API_VERSION,"types":([SDK_HEADER,TEXT_TYPES,WIDGETS_SDK,&widgets_types(html_apps)].concat())}),
+            json!({"api":API_VERSION,"types":([SDK_HEADER,TEXT_TYPES,WIDGETS_SDK,WIDGETS_TYPES].concat())}),
         ),
         "actions" | "review" | "receipts" => Some(
             // Account and preference actions live in their own topics; embedding
@@ -396,16 +391,14 @@ pub fn help(topic: &str, html_apps: bool) -> Option<serde_json::Value> {
         ),
         _ => None,
     }?;
-    value["revision"] = json!(revision(html_apps));
+    value["revision"] = json!(revision());
     Some(value)
 }
 
-/// Content identity for Controller-owned discovery; unchanged data is
-/// cacheable. It differs with `widgets.html_apps`, which changes what
-/// `help` offers.
-pub fn revision(html_apps: bool) -> &'static str {
+/// Content identity for Controller-owned discovery; unchanged data is cacheable.
+pub fn revision() -> &'static str {
     use sha2::{Digest as _, Sha256};
-    fn compute(html_apps: bool) -> String {
+    static REVISION: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         let mut hash = Sha256::new();
         for source in [
             SDK,
@@ -414,7 +407,7 @@ pub fn revision(html_apps: bool) -> &'static str {
             PREFERENCES_TYPES,
             control::SDK,
             SUPERAGENT_SDK,
-            &widgets_types(html_apps),
+            WIDGETS_TYPES,
             ACCOUNTS_SDK,
         ] {
             hash.update(source.as_bytes());
@@ -425,10 +418,8 @@ pub fn revision(html_apps: bool) -> &'static str {
             );
         }
         format!("{:x}", hash.finalize())[..16].to_owned()
-    }
-    static ENABLED: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| compute(true));
-    static DISABLED: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| compute(false));
-    if html_apps { &ENABLED } else { &DISABLED }
+    });
+    &REVISION
 }
 
 // One declaration source for complete discovery and self-contained topic help.
@@ -741,9 +732,7 @@ export interface Cowboy {
 "#;
 
 /// Write side and document model of `widgets`; only in `help("widgets")`.
-/// The `html_app` parts are offered only while the Service setting
-/// `widgets.html_apps` is on ([`widgets_types`]).
-const WIDGETS_TYPES_HEAD: &str = r##"
+const WIDGETS_TYPES: &str = r##"
 // A widget is a cowboy.widget/1 JSON document drawn as one row of this transcript; a later write
 // replaces the row in place. Prose stays Markdown: publish only a table/status you will update,
 // an image, or a decision with fixed options. A person's tap arrives as their next user message,
@@ -759,13 +748,7 @@ const WIDGETS_TYPES_HEAD: &str = r##"
 // All ops apply or none; a missing path is invalid. Receipts: cowboy_receipt({domain:"widgets",operation}).
 // widgets.list({after?,limit?,include_closed?}) -> {widgets:{widget_id,handle,title,summary,revision,state_version,closed,updated_at_ms}[],next}
 // widgets.read(id,{offset,chars}) -> that meta + interactions (newest 20) + document (JSON text window) + range.
-"##;
-
-const HTML_APP_READS: &str = r##"// widgets.read(id,{select:"versions",before?,limit?}) -> html_app versions newest first {version,revision,sha256,bytes,
-//   created_at_ms,warnings?}[], current, next, pruned; {select:"html",version?,offset,chars} -> that version's source window.
-"##;
-
-const WIDGETS_NODES: &str = r##"type Id = string; // [A-Za-z0-9_-]{1,64}
+type Id = string; // [A-Za-z0-9_-]{1,64}
 type Tone = "neutral"|"info"|"success"|"warning"|"error"|"running";
 type Ref = {kind:"url";url:string /* https: only */}|{kind:"file";path:string;line?:number};
 type Cell = string|number|boolean|null|{v:string|number|boolean|null;tone?:Tone;to?:Ref};
@@ -798,20 +781,8 @@ type Node = {id?:Id;fallback?:string} & (
       max_selected?:number;value?:Id|Id[];submit?:{label?:string};group?:string}
   | {type:"app";id:Id;title:string;fallback:string;code:string /* TSX ≤14 KiB */;props?:object /* ≤6 KiB */;
       images?:{[key:Id]:Img} /* ≤8 still PNGs, each ≤1 MiB and ≤2048², ≤16 Mpx together */}
-  | {type:"dom_app";id:Id;title:string;fallback:string;code:string;props?:object;images?:{[key:Id]:Img}}
-"##;
-
-const HTML_APP_NODE: &str = r##"  | {type:"html_app";id:Id;title:string;fallback:string;source:{html:string /* ≤14 KiB */}|{staged:string;sha256:string};
-      poster?:Img|{light:Img;dark:Img};viewport?:Id;height?:"xs"|"sm"|"md"|"lg"} /* only as the root; stored as html:{sha256,bytes,version,warnings?} */
-"##;
-
-const HTML_APP_UPLOAD: &str = r##"// Larger HTML (≤4 MiB): upload the bytes yourself, then publish source:{staged,sha256} within 15 min, once.
-// In a shell, `cowboy widget html-upload <file>` streams the file (no tokens) and prints {staged,sha256,bytes,source}.
-// An execution environment created before this Controller keeps its older pinned CLI: if `cowboy widget
-// html-upload` is an unknown command there, send the widgets.html_stage steps below yourself. Cowboy never reads files.
-"##;
-
-const WIDGETS_RULES: &str = r##"// Bounds: 24 KiB, 400 nodes, depth 12, table 200x12, 2000 cells/document; percent cells are 0..1, bytes integers,
+  | {type:"dom_app";id:Id;title:string;fallback:string;code:string;props?:object;images?:{[key:Id]:Img}});
+// Bounds: 24 KiB, 400 nodes, depth 12, table 200x12, 2000 cells/document; percent cells are 0..1, bytes integers,
 // duration seconds. Labels are one printable line; unknown node types are refused.
 // Layout: inline rows fold past presentation.height (xs 160 / sm 240 / md 400 / lg 600 px); keep choices/buttons
 // reachable above the fold or concise. Tapping any `image`, `gallery` item, or `app` `<Image>` opens the lightbox.
@@ -826,43 +797,8 @@ const WIDGETS_RULES: &str = r##"// Bounds: 24 KiB, 400 nodes, depth 12, table 20
 // Hooks: useHostContext(), useSend() — a send is shown to the person to confirm. Patch `props` to update in place.
 // dom_app: the same bounds, but real DOM (canvas, WebGL, SVG, CSS) in an isolated frame with no network; it runs when
 // the person taps Run, on admitted desktop browsers only (mobile shows `fallback`). Imports: react, react-dom/client,
-// three, @cowboy/dom ({useSend, images}: images[key] is a local URL).
+// three, @cowboy/dom ({useSend, images}: images[key] is a local URL). Prefer `app` for mobile+desktop interactivity.
 "##;
-
-const HTML_APP_RULES: &str = r##"// html_app: one self-contained HTML file (inline CSS/JS, data: images and fonts; no network, no remote assets, no
-// storage that survives a reload) shown as a poster card; admitted clients open it full screen in an opaque
-// sandboxed frame, the others show the poster and fallback.
-// source.html ≤14 KiB inline, or an upload (above) ≤4 MiB; it must start with <!doctype html>. Upload steps (no
-// shell, or an older CLI): widgets.html_stage {step:"begin"} -> {staged} (a new operation per upload; a retried
-// begin answers the same one); {step:"append",staged,offset,base64} in order (≤22 KiB a call, ≤512 chunks);
-// {step:"seal",staged,bytes,sha256}; {step:"abort",staged}. Uploads: 4 and 8 MiB per session, bound to this worker.
-// Publishing or setting /root/source again appends a version when the bytes change (50 kept); the result's
-// html.warnings.remote_refs counts remote references to inline. Writes carrying a source: burst 5, then 1/s per
-// session (`rate_limited` with retry_after_ms); a publish that races a Clear is `cleared`. Guest API:
-// window.cowboy.send(text) (the person confirms; bound to the version it was composed on as
-// html_app:<version>:<sha256>, so a send from an older version, even one with the same bytes, is refused), .hostContext + "cowboy:host-context" event (theme, safe area, MCP Apps style variables),
-// .requestDisplayMode("inline"|"fullscreen"). Use html_app for prototypes and reviewable pages, `app` for small
-// interactive widgets in the transcript.
-"##;
-
-/// `help("widgets")`'s declarations, with `html_app` only when `html_apps`.
-fn widgets_types(html_apps: bool) -> String {
-    if html_apps {
-        [
-            WIDGETS_TYPES_HEAD,
-            HTML_APP_READS,
-            WIDGETS_NODES,
-            HTML_APP_NODE,
-            ");\n",
-            HTML_APP_UPLOAD,
-            WIDGETS_RULES,
-            HTML_APP_RULES,
-        ]
-        .concat()
-    } else {
-        [WIDGETS_TYPES_HEAD, WIDGETS_NODES, ");\n", WIDGETS_RULES].concat()
-    }
-}
 
 #[cfg(test)]
 mod tests {
@@ -890,55 +826,11 @@ mod tests {
                 < 1500
         );
         assert!(SDK.len() < 14 * 1024, "read SDK: {} UTF-8 bytes", SDK.len());
-        assert!(
-            serde_json::to_vec(&help("read", true).unwrap())
-                .unwrap()
-                .len()
-                < MAX_RESULT_BYTES
-        );
+        assert!(serde_json::to_vec(&help("read").unwrap()).unwrap().len() < MAX_RESULT_BYTES);
         // Review discovery is the most frequent action help; account and
         // preference declarations are separate topics.
-        let actions = serde_json::to_vec(&help("actions", true).unwrap())
-            .unwrap()
-            .len();
+        let actions = serde_json::to_vec(&help("actions").unwrap()).unwrap().len();
         assert!(actions < 4096, "actions help: {actions} UTF-8 bytes");
-    }
-
-    /// `widgets.html_apps` decides whether help offers `html_app`, the upload
-    /// action and the CLI; the revision changes with it. The upload text
-    /// names the fallback for an execution environment's older pinned CLI.
-    #[test]
-    fn html_apps_are_offered_only_while_enabled() {
-        let types = |enabled: bool| {
-            help("widgets", enabled).unwrap()["types"]
-                .as_str()
-                .unwrap()
-                .to_owned()
-        };
-        let (on, off) = (types(true), types(false));
-        for offered in [
-            "html_app",
-            "widgets.html_stage",
-            "cowboy widget html-upload",
-        ] {
-            assert!(on.contains(offered), "{offered} missing while enabled");
-            assert!(!off.contains(offered), "{offered} offered while disabled");
-        }
-        assert!(on.contains("older pinned CLI") && on.contains("≤4 MiB"));
-        assert!(off.contains("type:\"dom_app\"") && off.contains("\n);\n"));
-        let staged = |enabled: bool| {
-            help("index", enabled).unwrap()["actions"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|action| action == "widgets.html_stage")
-        };
-        assert!(staged(true) && !staged(false));
-        assert_ne!(revision(true), revision(false));
-        assert_eq!(
-            help("widgets", false).unwrap()["revision"],
-            serde_json::json!(revision(false))
-        );
     }
 
     #[test]
@@ -952,9 +844,9 @@ mod tests {
             ("sessions.history", "sessions"),
             ("calls.result", "calls"),
         ] {
-            assert_eq!(help(name, true), help(topic, true), "{name}");
+            assert_eq!(help(name), help(topic), "{name}");
         }
-        assert!(help("process", true).is_none() && help("process.run", true).is_none());
+        assert!(help("process").is_none() && help("process.run").is_none());
     }
 
     #[test]
@@ -968,7 +860,7 @@ mod tests {
             ("machines", "type Selection", "session: {"),
             ("configuration", "type Selection", "usage: {"),
         ] {
-            let help = help(topic, true).unwrap();
+            let help = help(topic).unwrap();
             let types = help["types"].as_str().unwrap();
             assert!(types.contains(declaration), "missing dependency in {topic}");
             assert!(!types.contains(unrelated), "unrelated API in {topic}");

@@ -186,23 +186,6 @@ fn automation_credentials_are_confined_to_declared_route_scopes() {
         );
     }
 
-    // HTML widget version reads need `api:read`; `sessions:write` alone
-    // never reaches them, with any method.
-    for html_read in [
-        "/api/sessions/example/widgets/w/html/1",
-        "/api/sessions/example/widgets/w/html/1/frame.css",
-        "/api/sessions/example/widgets/w/html/diff",
-    ] {
-        for method in [Method::GET, Method::HEAD] {
-            assert!(
-                !automation_route_allowed(writer, &method, html_read),
-                "{html_read} needs api:read"
-            );
-            assert!(automation_route_allowed(reader, &method, html_read));
-        }
-        assert!(!automation_route_allowed(writer, &Method::POST, html_read));
-    }
-
     let human = device_request("user-a", "human", "cli", &[]);
     assert!(automation_route_allowed(
         human.device_identity.as_ref().unwrap(),

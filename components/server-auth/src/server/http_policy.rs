@@ -486,18 +486,6 @@ fn human_only_session_route(path: &str) -> bool {
     )
 }
 
-/// The reads of HTML widget versions (docs/widget-html.md §4.3): source,
-/// frame CSS and diff. They serve untrusted agent HTML, so an automation
-/// credential needs `api:read` like every other read; `sessions:write`
-/// alone never reaches them.
-fn html_read_session_route(path: &str) -> bool {
-    let parts: Vec<&str> = path.trim_end_matches('/').split('/').collect();
-    matches!(
-        parts.as_slice(),
-        ["", "api", "sessions", _, "widgets", _, "html", ..]
-    )
-}
-
 pub fn automation_route_allowed(
     identity: &crate::client_auth::DeviceAccessIdentity,
     method: &Method,
@@ -518,7 +506,7 @@ pub fn automation_route_allowed(
     }
     // A widget decision or an app's message speaks for the person who read it:
     // no automation credential may submit one, whatever its scopes.
-    if human_only_session_route(path) || html_read_session_route(path) {
+    if human_only_session_route(path) {
         return false;
     }
     identity.has_scope("sessions:write")

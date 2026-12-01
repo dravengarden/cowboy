@@ -41,11 +41,6 @@ routinely breaks another.
 - **NEVER `biome format --write` `src/App.tsx`** — it is a pre-existing 4-space outlier
   (rest of `src/` is 2-space); a format would wholesale-reflow ~3700 lines.
   Match 4-space when editing it.
-- The design packs in `../design` (start at `design/index.yaml`) mirror this
-  theme and these components for prototypes. Changing a palette value,
-  `shape`, a transcript radius or a primitive's look updates
-  `design/foundation` or `design/app` too; `src/designPackTokens.test.ts`
-  checks the palette and radii against `design/foundation/dist/index.json`.
 - App-shell primitives are Cowboy-owned under `src/components/app-shell`.
   Keep product-specific behavior in consumers and reusable interaction,
   accessibility, motion, and shell geometry inside that component boundary.

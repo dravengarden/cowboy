@@ -1,6 +1,4 @@
 import { test } from "bun:test";
-import { assertEquals } from "../tools/test-assert.ts";
-import htmlReadFixture from "./widget-html-read.fixture.json" with { type: "json" };
 import {
   approval,
   approvalMarkdown,
@@ -35,10 +33,6 @@ import {
   worstCaseMessageBytes,
   worstCaseRecordBytes,
   worstCaseSnapshotBytes,
-  type HtmlReadError,
-  type HtmlSourceReadResult,
-  type HtmlVersionsReadResult,
-  type ReadReply,
 } from "./widget-v1.ts";
 
 const encoder = new TextEncoder();
@@ -802,59 +796,4 @@ test("a single interaction record always fits a read response under the cap", ()
   ) {
     throw new Error("one record plus metadata cannot exceed the response cap");
   }
-});
-
-test("html_app read replies match the Controller's fixture and types", () => {
-  const keys = (value: object): string[] => Object.keys(value).sort();
-  // Produced by the Controller (`read_replies_match_the_contract_fixture`).
-  const versions: ReadReply<"versions"> = htmlReadFixture.versions;
-  const source: ReadReply<"html"> = htmlReadFixture.html;
-  const typed: [HtmlVersionsReadResult, HtmlSourceReadResult] = [versions, source];
-  assertEquals(typed.length, 2);
-  // Refusals are call errors, not replies.
-  const errorCodes: HtmlReadError["code"][] = [
-    "unknown_version",
-    "not_html",
-    "text_window_required",
-  ];
-  assertEquals(keys(htmlReadFixture.errors), [...errorCodes].sort());
-  for (const code of errorCodes) {
-    const error = (htmlReadFixture.errors as Record<string, HtmlReadError>)[code];
-    if (!error) throw new Error(`fixture lacks the ${code} error`);
-    assertEquals(keys(error), ["code", "message"]);
-    assertEquals(error.code, code);
-    // The window refusal also tells the agent how to ask for a window.
-    if (code === "text_window_required") {
-      assertEquals(error.message.startsWith(`widgets.read: ${code}; pass {chars:`), true);
-    } else {
-      assertEquals(error.message, `widgets.read: ${code}`);
-    }
-  }
-  assertEquals(keys(versions), [
-    "current",
-    "handle",
-    "next",
-    "pruned",
-    "revision",
-    "versions",
-    "widget_id",
-  ]);
-  assertEquals(keys(versions.versions[0] ?? {}), [
-    "bytes",
-    "created_at_ms",
-    "revision",
-    "sha256",
-    "version",
-  ]);
-  assertEquals(keys(source), [
-    "bytes",
-    "handle",
-    "html",
-    "range",
-    "sha256",
-    "version",
-    "widget_id",
-  ]);
-  assertEquals(typeof source.html, "string");
-  assertEquals(source.range.next, source.range.offset + Array.from(source.html).length);
 });

@@ -35,7 +35,6 @@ pub use bridge::Bridge;
 mod code_reads;
 pub use code_reads::maintain_holdings;
 pub use code_reads::post_edit_inspect::api_machine_post_edit_inspect;
-pub use widget_html_stage::run_expiry as run_html_stage_expiry;
 mod control;
 mod event_reads;
 mod json_reads;
@@ -46,17 +45,11 @@ mod review_defaults;
 mod session_reads;
 mod usage_reads;
 mod widget_app_messages;
-mod widget_html;
-mod widget_html_http;
-mod widget_html_stage;
 mod widget_images;
 mod widget_interactions;
 mod widgets;
 pub(super) use actions::invoke;
 pub(super) use widget_app_messages::api_widget_app_message;
-pub(super) use widget_html_http::{
-    api_widget_html_diff, api_widget_html_frame_css, api_widget_html_source,
-};
 pub(super) use widget_interactions::{api_widget_interaction, recover_decisions};
 /// Raw hot-log events one `session.events` call may coalesce.
 const EVENT_WINDOW: usize = 2000;
@@ -81,7 +74,6 @@ pub(super) fn status(state: &Arc<AppState>, meta: &SessionMeta, grant: &Grant) -
         &info,
         super::agent_tools::effective(state, meta).calls.enabled,
         grant,
-        crate::widgets::html::enabled(&state.service_config),
     );
     value["control"] = json!({"writes": control_supported(state,meta),"minimum_execution_protocol":crate::machine_protocol::AGENT_CONTROL_PROTOCOL_VERSION});
     value
@@ -100,12 +92,12 @@ fn control_supported(state: &AppState, meta: &SessionMeta) -> bool {
         .is_some()
 }
 
-fn status_view(info: &SessionInfo, calls_enabled: bool, grant: &Grant, html_apps: bool) -> Value {
+fn status_view(info: &SessionInfo, calls_enabled: bool, grant: &Grant) -> Value {
     json!({
         "schema": 1,
         "state": "ok",
         "api": API_VERSION,
-        "revision": crate::agent_api::revision(html_apps),
+        "revision": crate::agent_api::revision(),
         // The authenticated grant describes the execution Machine. The
         // session's runtime Machine can have a different protocol version.
         "actions": grant.agent_actions,
@@ -279,14 +271,14 @@ fn after_id(args: &Value) -> Result<Option<&str>, String> {
 
 // Name the rejected key and the accepted ones; a bare code was the most
 // common reason agents retried a read with another guessed option.
-fn help(args: &Value, html_apps: bool) -> Result<Value, String> {
+fn help(args: &Value) -> Result<Value, String> {
     only_keys(args, &["topic"])?;
     let topic = arg_str(args, "topic")?;
     // Model evidence ships with the Controller, not the shared SDK crate.
     if topic == "models" || topic.starts_with("models.") {
         return Ok(super::model_catalog::help());
     }
-    let mut value = crate::agent_api::help(topic, html_apps).ok_or("invalid_help")?;
+    let mut value = crate::agent_api::help(topic).ok_or("invalid_help")?;
     if topic == "index"
         && let Some(topics) = value["help"].as_array_mut()
     {
@@ -752,10 +744,7 @@ impl SessionHost<'_> {
             | "configuration.schema"
             | "configuration.read"
             | "usage.diagnostics" => observations::read(self.state, self.meta, op, args).await?,
-            "api.help" => help(
-                args,
-                crate::widgets::html::enabled(&self.state.service_config),
-            )?,
+            "api.help" => help(args)?,
             "widgets.list" | "widgets.read" => {
                 widgets::read(self.state, self.meta, op, args).await?
             }

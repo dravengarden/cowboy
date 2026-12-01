@@ -129,15 +129,6 @@ export const WIDGET_LIMITS = {
   lookupBytes: 256 * 1024,
   /** Bootstrap entries per page. */
   bootstrapEntries: 500,
-  /** An `html_app` source (docs/widget-html.md §9.1); an inline
-   *  `source.html` is bounded by `appCodeBytes` serialized. */
-  htmlSourceBytes: 4 * 1024 * 1024,
-  /** Captured design-pack frame CSS of one version (§7.2). */
-  htmlFrameCssBytes: 256 * 1024,
-  /** Versions one `html_app` widget retains; the oldest beyond are pruned. */
-  htmlVersions: 50,
-  /** Stored HTML and frame CSS of one session's versions. */
-  htmlSessionBytes: 256 * 1024 * 1024,
 } as const;
 
 /** Ids name nodes, groups, option values, agent-chosen widget ids and
@@ -256,8 +247,7 @@ export type Node =
   | InputNode
   | AppNode
   | DomAppNode
-  | McpAppNode
-  | HtmlAppNode;
+  | McpAppNode;
 
 // Layout. A container adapts to the width it is actually given (a phone, a
 // split Desktop pane, an inspector), never to a surface name; documents
@@ -438,71 +428,6 @@ export type McpAppNode = NodeBase & {
   epoch: string;
   input: string;
   result: string | null;
-};
-
-/** Agent-written HTML (docs/widget-html.md §9.1): one self-contained
- *  document shown as a poster and opened in an opaque sandboxed frame on
- *  admitted clients. Only ever the widget's root. Written by the agent with
- *  `source`; stored by the Controller with `html` in its place (a write may
- *  repeat the current `html` and design stamp, never forge them). A send is
- *  identified as `html_app:<html.version>:<html.sha256>`, so restoring older
- *  bytes as a new version still refuses a send composed on the old one.
- *  Older clients show `fallback`. */
-export type HtmlAppNode = NodeBase & {
-  type: "html_app";
-  id: string;
-  title: string;
-  /** Required, ≤ `fallbackChars`. */
-  fallback: string;
-  /** Write form only: the document inline (≤ `appCodeBytes` serialized),
-   *  or an upload the agent staged itself with `widgets.html_stage` (`cowboy
-   *  widget html-upload`), named by its id and sealed digest
-   *  (≤ `htmlSourceBytes`). Valid UTF-8 without NUL that starts with
-   *  `<!doctype html>` after an optional BOM, whitespace and comments. */
-  source?: { html: string } | { staged: string; sha256: string };
-  /** Stored form only. `warnings.remote_refs` counts remote references,
-   *  which never load in the frame. */
-  html?: {
-    sha256: string;
-    bytes: number;
-    version: number;
-    warnings?: { remote_refs: number };
-  };
-  design?:
-    | { pack: string }
-    | {
-        provider: string;
-        pack: string;
-        version: string;
-        /** `sha256:<hex>`. */
-        digest: string;
-        frame_css?: { sha256: string; bytes: number };
-      };
-  /** One poster for both schemes (dimmed in dark mode) or one per scheme. */
-  poster?: ImageSource | { light: ImageSource; dark: ImageSource };
-  /** Default viewport preset id. */
-  viewport?: string;
-  /** Inline run height. */
-  height?: Size;
-};
-
-/** One retained `html_app` version (`widgets.read` `select: "versions"`). */
-export type HtmlVersionMeta = {
-  version: number;
-  /** The widget revision that published it. */
-  revision: number;
-  sha256: string;
-  bytes: number;
-  created_at_ms: number;
-  warnings?: { remote_refs: number };
-  /** The version's design stamp, when it had one. */
-  design?: {
-    provider: string;
-    pack: string;
-    version: string;
-    digest: string;
-    frame_css?: { sha256: string; bytes: number };
-  };
 };
 
 // Input. A tap resolves to an `Action`. The only path back to the agent is
@@ -783,22 +708,12 @@ export type ListPacking = "packed";
  *  pages are bound to `document.sha256`, so interaction settlement or later
  *  revisions never interrupt it. Interaction records are paged by cursor
  *  with at least one record per page. */
-export type ReadSelection =
-  | "meta"
-  | "document"
-  | "interactions"
-  | "revisions"
-  | "versions"
-  | "html";
+export type ReadSelection = "meta" | "document" | "interactions" | "revisions";
 export type ReadArguments = {
   session_id?: string;
   widget_id: string;
   select: ReadSelection;
   revision?: number;
-  /** `html`: a retained `html_app` version (default: the current one). */
-  version?: number;
-  /** `versions`: the page below this version number, newest first. */
-  before?: number;
   offset?: number;
   chars?: number;
   after?: string;
@@ -822,67 +737,6 @@ export type ReadResult =
   | { status: "unknown_widget" }
   | { status: "cleared" }
   | { status: "unknown_revision" };
-
-/** The reply of `widgets.read` for each `select`: the `html_app` reads
- *  reply flat objects, not the `ReadResult` envelope. */
-export type ReadResultBySelection = {
-  meta: ReadResult;
-  document: ReadResult;
-  interactions: ReadResult;
-  revisions: ReadResult;
-  versions: HtmlVersionsReadResult;
-  html: HtmlSourceReadResult;
-};
-export type ReadReply<S extends ReadSelection> = ReadResultBySelection[S];
-
-/** A refused `select: "versions"` or `select: "html"` read is not a reply
- *  but the call error the gateway raises (`cowboy_read` throws it with
- *  `.code`): `unknown_widget`, `unknown_version` (a version that was never
- *  published or was pruned), `not_html` (no current `html_app` version),
- *  `text_window_required` (`select: "html"` without `offset` or `chars` on
- *  a source longer than the default 1,000-scalar window; its message names
- *  the window arguments), `invalid_argument` or `unavailable`. Fixture:
- *  `contracts/widget-html-read.fixture.json` (`errors`). */
-export type HtmlReadErrorCode =
-  | "unknown_widget"
-  | "unknown_version"
-  | "not_html"
-  | "text_window_required"
-  | "invalid_argument"
-  | "unavailable";
-export type HtmlReadError = { code: HtmlReadErrorCode; message: string };
-
-/** `widgets.read` with `select: "versions"`, as the Controller replies: a
- *  flat page of version metadata, newest first. `next` is the `before` of
- *  the following page; `pruned` when older versions were dropped. Fixture:
- *  `contracts/widget-html-read.fixture.json` (`versions`). */
-export type HtmlVersionsReadResult = {
-  widget_id: string;
-  handle: string;
-  /** The widget's current document revision. */
-  revision: number;
-  /** The current version number, `null` if the root is not `html_app`. */
-  current: number | null;
-  versions: HtmlVersionMeta[];
-  next: number | null;
-  pruned: boolean;
-};
-
-/** `widgets.read` with `select: "html"`, as the Controller replies: a
- *  window of the version's source by Unicode scalars (`offset`, `chars` up
- *  to 4,000), shrunk so the serialized reply fits the 16 KiB read budget;
- *  `range.next` follows the scalars actually returned. Fixture:
- *  `contracts/widget-html-read.fixture.json` (`html`). */
-export type HtmlSourceReadResult = {
-  widget_id: string;
-  handle: string;
-  version: number;
-  sha256: string;
-  /** Size of the whole source in bytes. */
-  bytes: number;
-  html: string;
-  range: { offset: number; next: number | null; total: number };
-};
 
 /** The person's use of an interactive node, as the agent and the Web see it.
  *  Everything the person saw and chose is recorded immutably with the

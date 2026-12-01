@@ -152,27 +152,3 @@ schema = 1
 # Owner delivery.
 # boolean (true or false); applies live.
 # wrap_up_steering = true
-
-[widgets]
-# Accept agent-written HTML widgets (`html_app`). While false, publishing or
-# updating an `html_app` is refused, `widgets.html_stage` is neither offered
-# nor accepted and the HTML source routes answer 404; stored widgets keep
-# showing their poster and fallback, and expiry and collection keep running.
-# boolean (true or false); applies live.
-# html_apps = false
-# Agent-written widget HTML (and frame CSS) the Controller stores in its
-# database across every session, staged uploads included. A write that would
-# exceed it is refused as `html_limit` and writes nothing; Clear and the
-# 50-version retention free it.
-# size string such as "1.5GiB", from 256MiB to 1TiB; applies live.
-# html_bytes_total = "4GiB"
-# New widget HTML one session may store per hour: staged upload chunks and
-# inline sources charge their size against a bucket refilled at this rate. A
-# write over it is refused as `rate_limited` with the wait until it would be
-# admitted.
-# size string such as "1.5GiB", from 4MiB to 64GiB; applies live.
-# html_bytes_per_hour = "64MiB"
-# Capacity of one session's HTML byte bucket. It is at least a whole source
-# (4MiB), so one upload of the largest source always fits.
-# size string such as "1.5GiB", from 4MiB to 64GiB; applies live.
-# html_bytes_burst = "64MiB"

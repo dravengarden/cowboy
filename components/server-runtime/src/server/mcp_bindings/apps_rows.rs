@@ -198,13 +198,7 @@ async fn publish(
         Ok(PublishOutcome::Cleared) => {
             tracing::info!(%session, "mcp_app row dropped: the transcript was cleared during the call");
         }
-        Ok(
-            PublishOutcome::Exists(_)
-            | PublishOutcome::Limit
-            | PublishOutcome::HtmlLimit(_)
-            | PublishOutcome::Unstored
-            | PublishOutcome::StagedGone,
-        ) => {}
+        Ok(PublishOutcome::Exists(_) | PublishOutcome::Limit | PublishOutcome::Unstored) => {}
         Err(error) => tracing::warn!(%session, %error, "mcp_app row not published"),
     }
 }

@@ -240,10 +240,6 @@
           ./contracts/code-buffer-sync-budget.fixture.json
           ./contracts/code-buffer-navigation.fixture.json
           ./contracts/code-buffer-destination.fixture.json
-          # The html_app validator and widgets.read tests compare the
-          # Controller with these shared vectors and reply fixtures.
-          ./contracts/widget-html-vectors.json
-          ./contracts/widget-html-read.fixture.json
           # src/protocol_contract.rs compares its serialization with these.
           ./contracts/protocol
           ./plugins/zed/adapter/fixtures/content.json
@@ -518,8 +514,6 @@
           ./README.zh-CN.md
           ./docs/architecture/09-frontend.md
           ./docs/mobile-spatial-presentation.md
-          # designPackTokens.test.ts holds theme.ts to the design pack.
-          ./design/foundation/dist/index.json
         ];
       };
       cowboy-web-bundle = buildBunViteApp {
@@ -1139,8 +1133,6 @@
         test -e ${cowboy-src}/contracts/code-buffer-sync-budget.fixture.json
         test -e ${cowboy-src}/contracts/code-buffer-navigation.fixture.json
         test -e ${cowboy-src}/contracts/code-buffer-destination.fixture.json
-        test -e ${cowboy-src}/contracts/widget-html-vectors.json
-        test -e ${cowboy-src}/contracts/widget-html-read.fixture.json
         test -e ${cowboy-src}/components/provider-sdk/Cargo.toml
         test -e ${cowboy-src}/components/plugin-sdk/Cargo.toml
         test -e ${cowboy-src}/plugins/codex/provider.json

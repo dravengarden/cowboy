@@ -214,8 +214,7 @@ workspace-extensions-browser-conformance BROWSER:
     unshare --user --map-current-user --keep-caps --net bash -euc 'ip link set lo up; exec bun tools/idb-browser-conformance.ts "$1" workspace-extensions' conformance "{{BROWSER}}"
 
 idb-conformance-check:
-    bun x --no-install biome format tools/idb-browser-conformance.ts tools/idb-browser-bundle.mjs tools/cdp-fixture.ts tools/cdp-browser-conformance.ts tools/cdp-keyboard-acceptance.ts tools/ios-simulator-conformance.ts tools/dom-apps-conformance.ts tools/html-apps-conformance.ts tools/lib/html-apps-verdict.ts tools/html-apps-verdict_test.ts tools/mcp-apps-conformance.ts
-    bun test ./tools/html-apps-verdict_test.ts
+    bun x --no-install biome format tools/idb-browser-conformance.ts tools/idb-browser-bundle.mjs tools/cdp-fixture.ts tools/cdp-browser-conformance.ts tools/cdp-keyboard-acceptance.ts tools/ios-simulator-conformance.ts tools/dom-apps-conformance.ts tools/mcp-apps-conformance.ts
     if [ "${COWBOY_CHECK_DEDUPE:-0}" != "1" ]; then bun run typecheck; fi
 
 # Retain an actual product-store bundle before and after a latency change.
@@ -240,48 +239,6 @@ site-check:
     if [ "${COWBOY_CHECK_DEDUPE:-0}" != "1" ]; then bun run typecheck; fi
     bun test ./site/build_test.ts
     just build-site
-
-# Check the design packs (design/index.yaml) and the scenes of the real web
-# components (web/src/ux). ux-pack >= 0.3 is an external, opt-in tool: it is
-# not a flake input and this recipe is not part of `check`, so release
-# outputs, `checks`, CI and other machines never fetch it. The recipe uses
-# $UX_PACK and $UX_SCENE, else `ux-pack` and `ux-scene` on PATH, and skips
-# (exit 0, with a message) what is missing. ux-pack finds the principles
-# through UX_PRINCIPLES_PATH; when it is unset, this recipe sets it from
-# $COWBOY_UX_PRINCIPLES, then from the registered `ux-design` project of the
-# Columbus workspace ($LASSO_ROOT, else ~/columbus). Steps: pack lint, dist
-# `build --check`, component manifest `--check`, `ux-scene check` (scene
-# metadata, layering, imports, types, JSX, colors, token drift) and the
-# screenshot baselines (`ux-scene diff`). See AGENTS.md "Design packs".
-design-check:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    ux_pack="${UX_PACK:-$(command -v ux-pack || true)}"
-    ux_scene="${UX_SCENE:-$(command -v ux-scene || true)}"
-    if [ -z "$ux_pack" ]; then
-      echo "design-check: skipped: ux-pack not found (set UX_PACK or put ux-pack >= 0.3.2 on PATH; see AGENTS.md \"Design packs\")" >&2
-      exit 0
-    fi
-    if [ -z "${UX_PRINCIPLES_PATH:-}" ]; then
-      principles="${COWBOY_UX_PRINCIPLES:-}"
-      if [ -z "$principles" ] && command -v harness-cli >/dev/null; then
-        principles="$(harness-cli --root "${LASSO_ROOT:-$HOME/columbus}" project path ux-design 2>/dev/null || true)"
-      fi
-      [ -n "$principles" ] || { echo "design-check: set UX_PRINCIPLES_PATH (or COWBOY_UX_PRINCIPLES) to the columbus.ux principles directory" >&2; exit 2; }
-      export UX_PRINCIPLES_PATH="$principles"
-    fi
-    "$ux_pack" lint design
-    "$ux_pack" build design/foundation --check
-    "$ux_pack" build design/app --check
-    if [ -z "$ux_scene" ]; then
-      echo "design-check: scene checks skipped: ux-scene not found (set UX_SCENE or put ux-scene on PATH)" >&2
-      exit 0
-    fi
-    cd web
-    "$ux_scene" types --out src/ux --check
-    "$ux_scene" manifest --check
-    "$ux_scene" check
-    "$ux_scene" diff --strict
 
 # Rebuild the project-owned browser bridge around mvdan/sh's core parser.
 shellfmt-wasm:

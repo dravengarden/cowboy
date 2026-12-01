@@ -336,11 +336,7 @@ pub fn app_message(
 /// of its code (existing sends and outbox retries stay valid); a `dom_app`
 /// carries `dom_app:<hex>`, a format no plain digest can equal, so the same
 /// code changing kind refuses as `app_updated`. (Hashing a prefixed text would
-/// not separate them: any text can be an `app`'s code.) An `html_app` carries
-/// `html_app:<version>:<sha256>` of its stored version: the monotonic version
-/// number as well as the digest, because restoring older bytes makes a new
-/// version with an old digest, and a send composed on the old version must
-/// still refuse.
+/// not separate them: any text can be an `app`'s code.)
 #[must_use]
 pub fn app_code_digest(app: &Map<String, Value>) -> String {
     if app.get("type").and_then(Value::as_str) == Some("mcp_app") {
@@ -350,21 +346,6 @@ pub fn app_code_digest(app: &Map<String, Value>) -> String {
             .and_then(Value::as_str)
             .unwrap_or_default();
         return format!("mcp_app:{view}");
-    }
-    if app.get("type").and_then(Value::as_str) == Some("html_app") {
-        // A document is identified by its version and the digest of that
-        // version's bytes (docs/widget-html.md §9.1): a send composed on any
-        // other version refuses as `app_updated`, even one with equal bytes.
-        let html = app.get("html");
-        let version = html
-            .and_then(|html| html.get("version"))
-            .and_then(Value::as_i64)
-            .unwrap_or_default();
-        let sha256 = html
-            .and_then(|html| html.get("sha256"))
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        return format!("html_app:{version}:{sha256}");
     }
     let code = app.get("code").and_then(Value::as_str).unwrap_or_default();
     let digest = format!("{:x}", Sha256::digest(code.as_bytes()));
@@ -379,7 +360,7 @@ fn app_node<'v>(node: &'v Value, id: &str) -> Option<&'v Map<String, Value>> {
     let map = node.as_object()?;
     if matches!(
         map.get("type").and_then(Value::as_str),
-        Some("app" | "dom_app" | "mcp_app" | "html_app")
+        Some("app" | "dom_app" | "mcp_app")
     ) && map.get("id").and_then(Value::as_str) == Some(id)
     {
         return Some(map);
@@ -499,60 +480,6 @@ mod tests {
             app_message(&app, "d", &typed, "hi").unwrap_err().code,
             "app_updated",
             "no app code can carry a dom_app identity"
-        );
-    }
-
-    #[test]
-    fn html_app_messages_are_bound_to_the_stored_version() {
-        let v1 = "a".repeat(64);
-        let versioned = |sha: &str, version: i64| {
-            json!({"title":"T","root":{"type":"html_app","id":"proto","title":"P","fallback":"f",
-                "html":{"sha256":sha,"bytes":10,"version":version}}})
-        };
-        let doc = |sha: &str| versioned(sha, 1);
-        let identity = format!("html_app:1:{v1}");
-        assert!(app_message(&doc(&v1), "proto", &identity, "hi").is_ok());
-        // Restoring v1's bytes as v3 gives a new identity: a send composed
-        // on v1 refuses although the digests are equal.
-        assert_eq!(
-            app_message(&versioned(&v1, 3), "proto", &identity, "hi")
-                .unwrap_err()
-                .code,
-            "app_updated"
-        );
-        assert!(
-            app_message(
-                &versioned(&v1, 3),
-                "proto",
-                &format!("html_app:3:{v1}"),
-                "hi"
-            )
-            .is_ok()
-        );
-        assert_eq!(
-            app_message(&doc(&v1), "proto", &format!("html_app:{v1}"), "hi")
-                .unwrap_err()
-                .code,
-            "app_updated",
-            "the digest alone no longer names a version"
-        );
-        assert_eq!(
-            app_message(&doc(&"b".repeat(64)), "proto", &identity, "hi")
-                .unwrap_err()
-                .code,
-            "app_updated",
-            "a send composed on an earlier version"
-        );
-        assert_eq!(
-            app_message(&doc(&v1), "proto", &v1, "hi").unwrap_err().code,
-            "app_updated",
-            "a plain digest never names an HTML document"
-        );
-        assert_eq!(
-            app_message(&doc(&v1), "proto", &format!("dom_app:{v1}"), "hi")
-                .unwrap_err()
-                .code,
-            "app_updated"
         );
     }
 

@@ -7,7 +7,6 @@ mod prompt_dispatches;
 mod rollover_observation;
 mod test_support;
 mod widget_clears;
-mod widget_stages;
 
 pub(super) use super::fixtures::session;
 

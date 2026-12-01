@@ -4,13 +4,9 @@
 use super::{StorageBackend, Store};
 
 pub mod clears;
-pub mod html_stages;
-pub mod html_versions;
 pub mod interactions;
 pub mod order;
 use anyhow::Result;
-use html_stages::{StagedClaim, consume_stage};
-use html_versions::{HtmlBound, HtmlVersionWrite, record_html_version};
 use order::OrderedWidgetWrite;
 use serde_json::Value;
 
@@ -36,26 +32,16 @@ pub enum PublishOutcome {
     Committed(StoredWidget),
     Exists(StoredWidget),
     Limit,
-    /// The write would exceed a stored HTML bound.
-    HtmlLimit(HtmlBound),
     /// The transcript was cleared after the write was admitted.
     Cleared,
     /// An artifact the document references could not be stored; nothing
     /// was committed.
     Unstored,
-    /// The staged upload the write claimed is gone (expired, aborted,
-    /// consumed, cleared, or another worker's); nothing was committed.
-    StagedGone,
 }
 
-/// What a widget write stores besides its document.
+/// What a widget write runs besides storing its document.
 #[derive(Default)]
 pub struct WriteExtras<'a> {
-    /// A new `html_app` version, written in the same transaction.
-    pub html: Option<&'a HtmlVersionWrite>,
-    /// The staged upload the write's source came from, consumed in the same
-    /// transaction (whether or not it adds a version).
-    pub staged: Option<&'a StagedClaim>,
     /// Runs once, inside the transaction, after every predicate the write
     /// depends on passed and before commit: installs the artifacts (images)
     /// the document references, so a refused write installs nothing. An
@@ -79,16 +65,11 @@ pub enum UpdateOutcome {
     Conflict(i64),
     Unknown,
     Closed,
-    /// The write would exceed a stored HTML bound.
-    HtmlLimit(HtmlBound),
     /// The transcript was cleared after the write was admitted.
     Cleared,
     /// An artifact the document references could not be stored; nothing
     /// was committed.
     Unstored,
-    /// The staged upload the write claimed is gone (expired, aborted,
-    /// consumed, cleared, or another worker's); nothing was committed.
-    StagedGone,
 }
 
 pub(super) type Row = (String, String, i64, i64, bool, String, i64, i64);
@@ -145,48 +126,6 @@ macro_rules! lock_admitted {
 }
 pub(in crate::store) use lock_admitted;
 
-/// Why a write's extras refused it inside its transaction.
-enum ExtrasRefusal {
-    StagedGone,
-    Html(HtmlBound),
-}
-
-impl From<ExtrasRefusal> for PublishOutcome {
-    fn from(refusal: ExtrasRefusal) -> Self {
-        match refusal {
-            ExtrasRefusal::StagedGone => Self::StagedGone,
-            ExtrasRefusal::Html(bound) => Self::HtmlLimit(bound),
-        }
-    }
-}
-
-impl From<ExtrasRefusal> for UpdateOutcome {
-    fn from(refusal: ExtrasRefusal) -> Self {
-        match refusal {
-            ExtrasRefusal::StagedGone => Self::StagedGone,
-            ExtrasRefusal::Html(bound) => Self::HtmlLimit(bound),
-        }
-    }
-}
-
-/// Inside a widget write's transaction, after its generation check: consume
-/// the staged upload it claims, then record its new version. The refusal
-/// when the upload is gone or a stored-bytes bound would be exceeded.
-macro_rules! write_extras {
-    ($tx:expr, $session:expr, $admitted:expr, $widget:expr, $revision:expr, $staged:expr, $html:expr, $now:expr, $total:expr) => {{
-        if let Some(claim) = $staged
-            && !consume_stage!($tx, $session, $admitted, claim)
-        {
-            Some(ExtrasRefusal::StagedGone)
-        } else if let Some(version) = $html {
-            record_html_version!($tx, $session, $widget, $revision, version, $now, $total)
-                .map(ExtrasRefusal::Html)
-        } else {
-            None
-        }
-    }};
-}
-
 impl Store {
     /// A live (not cleared) widget of the session.
     pub async fn session_widget(
@@ -222,8 +161,7 @@ impl Store {
         limit: i64,
     ) -> Result<Vec<StoredWidget>> {
         let sql = format!(
-            "SELECT {COLUMNS} FROM session_widgets WHERE session_id = $1 AND cleared = FALSE \
-             AND ($2 IS NULL OR widget_id > $2) AND ($3 OR closed = FALSE) ORDER BY widget_id LIMIT $4"
+            "SELECT {COLUMNS} FROM session_widgets WHERE session_id = $1 AND cleared = FALSE              AND ($2 IS NULL OR widget_id > $2) AND ($3 OR closed = FALSE) ORDER BY widget_id LIMIT $4"
         );
         macro_rules! read {
             ($db:expr) => {
@@ -246,9 +184,8 @@ impl Store {
     /// Insert revision 1 of a widget, or report the existing one: the one
     /// publish path. Every predicate a refusal depends on (the transcript
     /// generation `write` was admitted under, an existing or tombstoned id,
-    /// the open and total caps, the stored HTML bounds) is decided inside the
-    /// transaction, and an `html` version's bytes are written there too, so
-    /// a refused write leaves nothing behind.
+    /// the open and total caps) is decided inside the transaction so a
+    /// refused write leaves nothing behind.
     pub async fn publish_session_widget(
         &self,
         write: &OrderedWidgetWrite,
@@ -257,18 +194,14 @@ impl Store {
         now_ms: i64,
         extras: WriteExtras<'_>,
     ) -> Result<PublishOutcome> {
-        let WriteExtras {
-            html,
-            staged,
-            mut before_commit,
-        } = extras;
+        let WriteExtras { mut before_commit } = extras;
         let session_id = write.session_id();
         let admitted = write.generation();
         let encoded = serde_json::to_string(document)?;
         let select = format!(
             "SELECT {COLUMNS} FROM session_widgets WHERE session_id = $1 AND widget_id = $2"
         );
-        macro_rules! publish { ($db:expr, $begin:expr, $lock:expr, $total:expr) => {{
+        macro_rules! publish { ($db:expr, $begin:expr, $lock:expr) => {{
             let mut tx = $db.pool.begin().await?;
             sqlx::query($begin).execute(&mut *tx).await?;
             if let Some(refused) = lock_admitted!(tx, $lock, session_id, admitted) {
@@ -280,8 +213,7 @@ impl Store {
                 return Ok(PublishOutcome::Exists(widget(row)?));
             }
             let (total, open): (i64, i64) = sqlx::query_as(
-                "SELECT COUNT(*), COALESCE(SUM(CASE WHEN closed = FALSE AND cleared = FALSE THEN 1 ELSE 0 END), 0) \
-                 FROM session_widgets WHERE session_id = $1",
+                "SELECT COUNT(*), COALESCE(SUM(CASE WHEN closed = FALSE AND cleared = FALSE THEN 1 ELSE 0 END), 0)                  FROM session_widgets WHERE session_id = $1",
             )
             .bind(session_id).fetch_one(&mut *tx).await?;
             if total >= WIDGETS_PER_SESSION || open >= OPEN_WIDGETS_PER_SESSION {
@@ -290,15 +222,10 @@ impl Store {
             }
             let handle = format!("w{}", total + 1);
             sqlx::query(
-                "INSERT INTO session_widgets (session_id, widget_id, handle, revision, state_version, closed, cleared, document, created_at_ms, updated_at_ms) \
-                 VALUES ($1, $2, $3, 1, 1, FALSE, FALSE, $4, $5, $5)",
+                "INSERT INTO session_widgets (session_id, widget_id, handle, revision, state_version, closed, cleared, document, created_at_ms, updated_at_ms)                  VALUES ($1, $2, $3, 1, 1, FALSE, FALSE, $4, $5, $5)",
             )
             .bind(session_id).bind(widget_id).bind(&handle).bind(&encoded).bind(now_ms)
             .execute(&mut *tx).await?;
-            if let Some(refused) = write_extras!(tx, session_id, admitted, widget_id, 1_i64, staged, html, now_ms, $total) {
-                tx.rollback().await?;
-                return Ok(refused.into());
-            }
             if let Some(install) = before_commit.as_mut()
                 && let Err(error) = install()
             {
@@ -311,19 +238,11 @@ impl Store {
         }}; }
         let handle = match &self.backend {
             StorageBackend::Postgres(db) => {
-                publish!(
-                    db,
-                    BEGIN_WRITE_PG,
-                    LOCK_SESSION_PG,
-                    html_versions::LOCK_HTML_TOTAL_PG
-                )
+                publish!(db, BEGIN_WRITE_PG, LOCK_SESSION_PG)
             }
-            StorageBackend::Sqlite(db) => publish!(
-                db,
-                BEGIN_WRITE_SQLITE,
-                LOCK_SESSION_SQLITE,
-                html_versions::LOCK_HTML_TOTAL_SQLITE
-            ),
+            StorageBackend::Sqlite(db) => {
+                publish!(db, BEGIN_WRITE_SQLITE, LOCK_SESSION_SQLITE)
+            }
         };
         Ok(PublishOutcome::Committed(StoredWidget {
             widget_id: widget_id.to_owned(),
@@ -337,11 +256,8 @@ impl Store {
         }))
     }
 
-    /// Compare-and-swap on the document revision of a live widget: the one
-    /// update path. Like [`Self::publish_session_widget`] it checks the
-    /// admitted generation and decides every refusal (live, open, expected
-    /// revision, stored HTML bounds) in the transaction that writes a new
-    /// version's bytes.
+    /// Update a live, open widget only if its revision matches
+    /// `expected_revision` and no Clear committed since `write` was admitted.
     pub async fn update_session_widget(
         &self,
         write: &OrderedWidgetWrite,
@@ -351,11 +267,7 @@ impl Store {
         now_ms: i64,
         extras: WriteExtras<'_>,
     ) -> Result<UpdateOutcome> {
-        let WriteExtras {
-            html,
-            staged,
-            mut before_commit,
-        } = extras;
+        let WriteExtras { mut before_commit } = extras;
         let session_id = write.session_id();
         let admitted = write.generation();
         let Some(current) = self.session_widget(session_id, widget_id).await? else {
@@ -385,10 +297,7 @@ impl Store {
             }
         };
         let encoded = serde_json::to_string(&document)?;
-        // A close never changes the document's source.
-        let html = html.filter(|_| !closed);
-        let staged = staged.filter(|_| !closed);
-        macro_rules! update { ($db:expr, $begin:expr, $lock:expr, $total:expr) => {{
+        macro_rules! update { ($db:expr, $begin:expr, $lock:expr) => {{
             let mut tx = $db.pool.begin().await?;
             sqlx::query($begin).execute(&mut *tx).await?;
             if let Some(refused) = lock_admitted!(tx, $lock, session_id, admitted) {
@@ -396,18 +305,11 @@ impl Store {
                 return refused.map(|()| UpdateOutcome::Cleared);
             }
             let affected = sqlx::query(
-                "UPDATE session_widgets SET document = $1, revision = $2, state_version = state_version + 1, closed = $3, updated_at_ms = $4 \
-                 WHERE session_id = $5 AND widget_id = $6 AND revision = $7 AND closed = FALSE AND cleared = FALSE",
+                "UPDATE session_widgets SET document = $1, revision = $2, state_version = state_version + 1, closed = $3, updated_at_ms = $4                  WHERE session_id = $5 AND widget_id = $6 AND revision = $7 AND closed = FALSE AND cleared = FALSE",
             )
             .bind(&encoded).bind(revision).bind(closed).bind(now_ms)
             .bind(session_id).bind(widget_id).bind(expected_revision)
             .execute(&mut *tx).await?.rows_affected();
-            if affected == 1
-                && let Some(refused) = write_extras!(tx, session_id, admitted, widget_id, revision, staged, html, now_ms, $total)
-            {
-                tx.rollback().await?;
-                return Ok(refused.into());
-            }
             if affected == 1
                 && let Some(install) = before_commit.as_mut()
                 && let Err(error) = install()
@@ -421,19 +323,11 @@ impl Store {
         }}; }
         let affected = match &self.backend {
             StorageBackend::Postgres(db) => {
-                update!(
-                    db,
-                    BEGIN_WRITE_PG,
-                    LOCK_SESSION_PG,
-                    html_versions::LOCK_HTML_TOTAL_PG
-                )
+                update!(db, BEGIN_WRITE_PG, LOCK_SESSION_PG)
             }
-            StorageBackend::Sqlite(db) => update!(
-                db,
-                BEGIN_WRITE_SQLITE,
-                LOCK_SESSION_SQLITE,
-                html_versions::LOCK_HTML_TOTAL_SQLITE
-            ),
+            StorageBackend::Sqlite(db) => {
+                update!(db, BEGIN_WRITE_SQLITE, LOCK_SESSION_SQLITE)
+            }
         };
         if affected != 1 {
             // A concurrent write won; report what is there now.
@@ -454,12 +348,8 @@ impl Store {
     }
 }
 
-/// The first statement of a widget write that may record HTML. On
-/// PostgreSQL it pins READ COMMITTED whatever the role's or database's
-/// default isolation: the Controller-wide byte sum, taken after the advisory
-/// lock, must see every writer that committed before the lock was granted,
-/// which a REPEATABLE READ snapshot taken earlier in the transaction would
-/// not (docs/widget-html.md §12.2).
+/// Pin READ COMMITTED on PostgreSQL so generation checks always observe
+/// committed Clears regardless of role defaults.
 const BEGIN_WRITE_PG: &str = "SET TRANSACTION ISOLATION LEVEL READ COMMITTED";
 /// Reserves the SQLite writer before the first SELECT: upgrading a deferred
 /// read transaction fails at once with `SQLITE_BUSY` when another writer
@@ -508,21 +398,6 @@ pub(super) async fn clear_transcript_projections_pg(
         .execute(&mut **tx)
         .await
         .with_context(|| format!("tombstone widgets for {session_id}"))?;
-    sqlx::query("DELETE FROM session_widget_html_versions WHERE session_id = $1")
-        .bind(session_id)
-        .execute(&mut **tx)
-        .await
-        .with_context(|| format!("drop widget HTML versions for {session_id}"))?;
-    sqlx::query(html_stages::CLEAR_CHUNKS)
-        .bind(session_id)
-        .execute(&mut **tx)
-        .await
-        .with_context(|| format!("drop staged widget HTML chunks for {session_id}"))?;
-    sqlx::query(html_stages::CLEAR)
-        .bind(session_id)
-        .execute(&mut **tx)
-        .await
-        .with_context(|| format!("drop staged widget HTML for {session_id}"))?;
     Ok(())
 }
 
@@ -555,30 +430,14 @@ pub(super) async fn clear_transcript_projections_sqlite(
         .execute(&mut **tx)
         .await
         .with_context(|| format!("tombstone SQLite widgets for {session_id}"))?;
-    sqlx::query("DELETE FROM session_widget_html_versions WHERE session_id = ?1")
-        .bind(session_id)
-        .execute(&mut **tx)
-        .await
-        .with_context(|| format!("drop SQLite widget HTML versions for {session_id}"))?;
-    sqlx::query(html_stages::CLEAR_CHUNKS)
-        .bind(session_id)
-        .execute(&mut **tx)
-        .await
-        .with_context(|| format!("drop SQLite staged widget HTML chunks for {session_id}"))?;
-    sqlx::query(html_stages::CLEAR)
-        .bind(session_id)
-        .execute(&mut **tx)
-        .await
-        .with_context(|| format!("drop SQLite staged widget HTML for {session_id}"))?;
     Ok(())
 }
 
 /// The artifact references of live (not cleared) widget documents, parsed
-/// in Rust for the collector (docs/widget-html.md §12.2). Documents are
-/// TEXT; a database JSON cast would refuse valid JSON such as an escaped NUL
-/// in opaque app props and fail every sweep. A row that does not parse (none
-/// should: every write is validated) is scanned as text, so it still roots
-/// what it names.
+/// in Rust for the collector. Documents are TEXT; a database JSON cast
+/// would refuse valid JSON such as an escaped NUL in opaque app props and
+/// fail every sweep. A row that does not parse (none should: every write is
+/// validated) is scanned as text, so it still roots what it names.
 macro_rules! collect_live_widget_references {
     ($pool:expr, $referenced:expr) => {{
         use futures::TryStreamExt as _;
@@ -624,165 +483,4 @@ pub(in crate::store) async fn collect_live_widget_references_sqlite(
     referenced: &mut std::collections::HashSet<String>,
 ) -> Result<()> {
     collect_live_widget_references!(pool, referenced)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[tokio::test]
-    #[allow(clippy::too_many_lines)] // one walk through the widget lifecycle
-    async fn publish_update_close_and_clear() {
-        let directory = tempfile::tempdir().unwrap();
-        let store = Store::connect("sqlite::memory:", directory.path().to_owned())
-            .await
-            .unwrap();
-        store.migrate().await.unwrap();
-        store
-            .insert_session(&super::super::storage_contract_tests::session("s1"))
-            .await
-            .unwrap();
-        let document = json!({"schema":"cowboy.widget/1","title":"T","root":{"type":"divider"}});
-        let PublishOutcome::Committed(first) = store
-            .publish_session_widget(
-                &store.widget_write_now("s1").await.unwrap(),
-                "a",
-                &document,
-                10,
-                WriteExtras::default(),
-            )
-            .await
-            .unwrap()
-        else {
-            panic!("not committed")
-        };
-        assert_eq!(
-            (first.handle.as_str(), first.revision, first.state_version),
-            ("w1", 1, 1)
-        );
-        assert!(matches!(
-            store
-                .publish_session_widget(
-                    &store.widget_write_now("s1").await.unwrap(),
-                    "a",
-                    &document,
-                    11,
-                    WriteExtras::default()
-                )
-                .await
-                .unwrap(),
-            PublishOutcome::Exists(_)
-        ));
-        let next = json!({"schema":"cowboy.widget/1","title":"U","root":{"type":"divider"}});
-        assert_eq!(
-            store
-                .update_session_widget(
-                    &store.widget_write_now("s1").await.unwrap(),
-                    "a",
-                    7,
-                    WidgetWrite::Document(next.clone()),
-                    12,
-                    WriteExtras::default()
-                )
-                .await
-                .unwrap(),
-            UpdateOutcome::Conflict(1)
-        );
-        let UpdateOutcome::Committed(updated) = store
-            .update_session_widget(
-                &store.widget_write_now("s1").await.unwrap(),
-                "a",
-                1,
-                WidgetWrite::Document(next),
-                12,
-                WriteExtras::default(),
-            )
-            .await
-            .unwrap()
-        else {
-            panic!("not committed")
-        };
-        assert_eq!((updated.revision, updated.state_version), (2, 2));
-        let UpdateOutcome::Committed(closed) = store
-            .update_session_widget(
-                &store.widget_write_now("s1").await.unwrap(),
-                "a",
-                2,
-                WidgetWrite::Close(Some("done".into())),
-                13,
-                WriteExtras::default(),
-            )
-            .await
-            .unwrap()
-        else {
-            panic!("not committed")
-        };
-        assert!(closed.closed && closed.state_version == 3 && closed.document["summary"] == "done");
-        assert_eq!(
-            store
-                .update_session_widget(
-                    &store.widget_write_now("s1").await.unwrap(),
-                    "a",
-                    2,
-                    WidgetWrite::Close(None),
-                    14,
-                    WriteExtras::default()
-                )
-                .await
-                .unwrap(),
-            UpdateOutcome::Closed
-        );
-        store.clear_events("s1", 0).await.unwrap();
-        assert!(store.session_widget("s1", "a").await.unwrap().is_none());
-        assert!(
-            store
-                .session_widgets("s1", None, true, 50)
-                .await
-                .unwrap()
-                .is_empty()
-        );
-        let PublishOutcome::Committed(again) = store
-            .publish_session_widget(
-                &store.widget_write_now("s1").await.unwrap(),
-                "b",
-                &document,
-                15,
-                WriteExtras::default(),
-            )
-            .await
-            .unwrap()
-        else {
-            panic!("not committed")
-        };
-        assert_eq!(again.handle, "w2", "handles are never reused after Clear");
-
-        // Closed widgets must not consume page slots when include_closed is false.
-        let _ = store
-            .publish_session_widget(
-                &store.widget_write_now("s1").await.unwrap(),
-                "c",
-                &document,
-                16,
-                WriteExtras::default(),
-            )
-            .await
-            .unwrap();
-        let _ = store
-            .update_session_widget(
-                &store.widget_write_now("s1").await.unwrap(),
-                "b",
-                1,
-                WidgetWrite::Close(None),
-                17,
-                WriteExtras::default(),
-            )
-            .await
-            .unwrap();
-        let open_page = store.session_widgets("s1", None, false, 1).await.unwrap();
-        assert_eq!(open_page.len(), 1);
-        assert_eq!(open_page[0].widget_id, "c");
-        let all_page = store.session_widgets("s1", None, true, 5).await.unwrap();
-        assert_eq!(all_page.len(), 2);
-    }
 }

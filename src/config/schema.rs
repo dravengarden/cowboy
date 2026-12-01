@@ -63,12 +63,6 @@ pub const SESSIONS_MEMORY_RECLAIM_MIN_IDLE: Key<Duration> =
 
 pub const MEMORY_HOME_MACHINES: Key<Vec<String>> = Key::new(Scope::Service, "memory.home_machines");
 
-pub const WIDGETS_HTML_APPS: Key<bool> = Key::new(Scope::Service, "widgets.html_apps");
-pub const WIDGETS_HTML_BYTES_TOTAL: Key<u64> = Key::new(Scope::Service, "widgets.html_bytes_total");
-pub const WIDGETS_HTML_BYTES_PER_HOUR: Key<u64> =
-    Key::new(Scope::Service, "widgets.html_bytes_per_hour");
-pub const WIDGETS_HTML_BYTES_BURST: Key<u64> = Key::new(Scope::Service, "widgets.html_bytes_burst");
-
 pub static SERVICE_FIELDS: &[Field] = &[
     Field {
         key: "memory.home_machines",
@@ -304,43 +298,6 @@ pub static SERVICE_FIELDS: &[Field] = &[
         default: Value::Bool(true),
         reload: Reload::Live,
         doc: "Allow best-effort wrap-up steering hints for verified Antigravity sessions.\nDisabling stops new wrap-up hints live while preserving front-of-queue\nOwner delivery.",
-    },
-    Field {
-        key: "widgets.html_apps",
-        kind: Kind::Bool,
-        default: Value::Bool(false),
-        reload: Reload::Live,
-        doc: "Accept agent-written HTML widgets (`html_app`). While false, publishing or\nupdating an `html_app` is refused, `widgets.html_stage` is neither offered\nnor accepted and the HTML source routes answer 404; stored widgets keep\nshowing their poster and fallback, and expiry and collection keep running.",
-    },
-    Field {
-        key: "widgets.html_bytes_total",
-        kind: Kind::Bytes {
-            min: 256 << 20,
-            max: 1 << 40,
-        },
-        default: Value::Bytes(4 << 30),
-        reload: Reload::Live,
-        doc: "Agent-written widget HTML (and frame CSS) the Controller stores in its\ndatabase across every session, staged uploads included. A write that would\nexceed it is refused as `html_limit` and writes nothing; Clear and the\n50-version retention free it.",
-    },
-    Field {
-        key: "widgets.html_bytes_per_hour",
-        kind: Kind::Bytes {
-            min: 4 << 20,
-            max: 64 << 30,
-        },
-        default: Value::Bytes(64 << 20),
-        reload: Reload::Live,
-        doc: "New widget HTML one session may store per hour: staged upload chunks and\ninline sources charge their size against a bucket refilled at this rate. A\nwrite over it is refused as `rate_limited` with the wait until it would be\nadmitted.",
-    },
-    Field {
-        key: "widgets.html_bytes_burst",
-        kind: Kind::Bytes {
-            min: 4 << 20,
-            max: 64 << 30,
-        },
-        default: Value::Bytes(64 << 20),
-        reload: Reload::Live,
-        doc: "Capacity of one session's HTML byte bucket. It is at least a whole source\n(4MiB), so one upload of the largest source always fits.",
     },
 ];
 

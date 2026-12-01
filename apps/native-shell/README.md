@@ -245,7 +245,7 @@ fallback for older page bundles.
 ## Acceptance
 
 `just native-plugin-conformance` on a Mac compiles both production Objective-C
-bridges into an isolated WKWebView fixture and runs twenty-two checks on
+bridges into an isolated WKWebView fixture and runs sixteen checks on
 a new disposable Simulator. This does not replace a full Tauri build or device
 acceptance. The keyboard check opens a real system keyboard and samples the
 native root offset while an editable child owns focus. See

@@ -65,9 +65,6 @@ export function measured(path: string): boolean {
     return false;
   }
   if (/(^|\/)[a-z_]*tests\//.test(path)) return false;
-  // Design-pack scenes, drafts, fixtures and mocks are prototypes: production
-  // code may not import them (design/app/pack.yaml, ux-scene UX-ALN-001).
-  if (path.startsWith("web/src/ux/")) return false;
   return true;
 }
 

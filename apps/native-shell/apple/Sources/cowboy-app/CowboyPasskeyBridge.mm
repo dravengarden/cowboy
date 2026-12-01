@@ -3,12 +3,6 @@
 #import <WebKit/WebKit.h>
 #import <objc/runtime.h>
 
-#import "CowboyHtmlSurface.h"
-
-#if !COWBOY_HTML_SURFACE_EXCLUSION
-#error "the Passkey bridge must exclude HTML surface web views"
-#endif
-
 // This bridge is deliberately ceremony-only. JavaScript obtains the challenge
 // from Cowboy and submits the standard WebAuthn JSON result back to Cowboy;
 // native code never receives a cookie, password, account role, or plugin state.
@@ -570,11 +564,6 @@ __attribute__((constructor)) static void cowboyInstallPasskeyBridge(void) {
         IMP predecessor = method_getImplementation(method);
         IMP replacement = imp_implementationWithBlock(
             ^WKWebView *(id receiver, CGRect frame, WKWebViewConfiguration *configuration) {
-                // Agent HTML never reaches the Passkey or plugin host bridges.
-                if (CowboyIsHtmlSurfaceWebView(receiver)) {
-                    return ((WKWebView *(*)(id, SEL, CGRect, WKWebViewConfiguration *))predecessor)(
-                        receiver, selector, frame, configuration);
-                }
                 @try {
                     WKUserContentController *controller =
                         configuration.userContentController;
