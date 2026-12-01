@@ -1,7 +1,7 @@
 {
   "authoring_schema": 2,
   "id": "deepseek-harness",
-  "version": "1.0.70",
+  "version": "1.0.71",
   "publisher": "cowboy-first-party",
   "sdk_version": "3.7.1",
   "display": {

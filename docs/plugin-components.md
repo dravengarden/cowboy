@@ -88,6 +88,22 @@ adapter's lock moves `url` to 2.5.9 for RUSTSEC-2026-0592 (unbounded
 recursion in `Url::origin()` on nested `blob:` URLs). Native pins and its
 component release are unchanged.
 
+Component release 3.174.0 records `cowboy.provider-runtime` 1.3.50
+(`cowboy-antigravity-acp` 1.0.42), delivering Stage 1 of Antigravity M1 (D3
+cross-turn Target Machine background commands) and M2 (`agy` Orchestrator
+support): `extensions.mjs` and `facade.mjs` advertise capability-gated
+`RunCommand({ background: true })` / `commands.*` routing (preserving
+`shellCwd`, propagating `outcome_unknown` as `UncertainEffect`, and blocking
+child subagents) and propagate Controller's `(account_id, agy_build)`
+Orchestrator acceptance capability; `subagents.mjs` maps Orchestrator models
+to an undefined quota group and fails closed on child subagent replay unless
+explicitly accepted via `accounts.antigravity_orchestrator_grants` on Provider
+releases `>= 0.2.54`. `antigravity` advances to 0.2.54, and the six companion
+Providers pinning `cowboy.provider-runtime` advance by one patch version with
+unchanged runtime bytes (`claude-code` 3.20.98, `claude-deepseek` 3.1.115,
+`codex` 3.6.56, `codex-deepseek` 3.1.114, `deepseek-harness` 1.0.71, `grok`
+3.2.56).
+
 Component release 3.173.0 records `cowboy.provider-runtime` 1.3.49
 (`cowboy-antigravity-acp` 1.0.41), fixing Antigravity `agy` 1.5.20 (`ccpahttp`)
 backend evidence classification and silent turn-truncation recovery:
