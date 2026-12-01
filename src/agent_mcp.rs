@@ -95,6 +95,7 @@ struct Surface {
     enabled: bool,
     actions: bool,
     commands: bool,
+    orchestrator_accepted: bool,
 }
 
 impl From<bool> for Surface {
@@ -103,6 +104,7 @@ impl From<bool> for Surface {
             enabled,
             actions: enabled,
             commands: false,
+            orchestrator_accepted: false,
         }
     }
 }
@@ -135,6 +137,7 @@ fn startup_surface(reply: &Value) -> Surface {
             enabled: true,
             actions: reply["actions"] == true,
             commands: reply["commands"]["enabled"] == true,
+            orchestrator_accepted: reply["orchestrator_accepted"] == true,
         }
     } else if matches!(
         reply["error"]["code"].as_str(),
@@ -296,6 +299,7 @@ async fn handle(
         enabled,
         actions,
         commands,
+        orchestrator_accepted,
     } = surface.into();
     match method {
         "initialize" => {
@@ -309,7 +313,8 @@ async fn handle(
                     "tools": {},
                     "resources": {},
                     "experimental": {
-                        "cowboyCommands": {"enabled": commands}
+                        "cowboyCommands": {"enabled": commands},
+                        "cowboyOrchestrator": {"accepted": orchestrator_accepted}
                     }
                 },
                 "serverInfo": {"name": "cowboy", "version": env!("CARGO_PKG_VERSION")},
@@ -784,21 +789,32 @@ mod tests {
             enabled: true,
             actions: false,
             commands: false,
+            orchestrator_accepted: false,
         };
         let init_old = handle("initialize", &json!({}), old).await.unwrap();
         assert_eq!(
             init_old["capabilities"]["experimental"]["cowboyCommands"]["enabled"],
             false
         );
+        assert_eq!(
+            init_old["capabilities"]["experimental"]["cowboyOrchestrator"]["accepted"],
+            false
+        );
         let with_cmd = startup_surface(&json!({
             "state": "ok",
             "actions": true,
-            "commands": {"enabled": true}
+            "commands": {"enabled": true},
+            "orchestrator_accepted": true
         }));
         assert!(with_cmd.commands);
+        assert!(with_cmd.orchestrator_accepted);
         let init_cmd = handle("initialize", &json!({}), with_cmd).await.unwrap();
         assert_eq!(
             init_cmd["capabilities"]["experimental"]["cowboyCommands"]["enabled"],
+            true
+        );
+        assert_eq!(
+            init_cmd["capabilities"]["experimental"]["cowboyOrchestrator"]["accepted"],
             true
         );
         let list = handle("tools/list", &Value::Null, old).await.unwrap();

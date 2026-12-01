@@ -271,9 +271,13 @@ impl MachineLink<'_> {
         }
         if let MachineEvent::BackgroundCommandTerminal { report } = event {
             let bg_state = Arc::clone(self.state);
+            let source_machine_id = self.connection.machine_id().to_owned();
             tokio::spawn(async move {
                 let _ = crate::server::background_commands::handle_terminal_report(
-                    &bg_state, *report, true,
+                    &bg_state,
+                    &source_machine_id,
+                    *report,
+                    true,
                 )
                 .await;
             });

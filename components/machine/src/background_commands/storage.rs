@@ -255,6 +255,7 @@ pub struct ManifestV1 {
 #[derive(Debug, Clone)]
 pub struct NamespaceStore {
     root: PathBuf,
+    ns_tag: String,
     claims_dir: PathBuf,
     specs_dir: PathBuf,
     manifests_dir: PathBuf,
@@ -271,6 +272,7 @@ impl NamespaceStore {
         hasher.update(b"\0");
         hasher.update(machine_id.as_bytes());
         let digest = format!("{:x}", hasher.finalize());
+        let ns_tag = digest[..8].to_owned();
         let root = state_dir.join("bg-commands").join(digest);
         let claims_dir = root.join("claims");
         let specs_dir = root.join("specs");
@@ -307,12 +309,25 @@ impl NamespaceStore {
         }
         Ok(Self {
             root,
+            ns_tag,
             claims_dir,
             specs_dir,
             manifests_dir,
             results_dir,
             output_dir,
         })
+    }
+
+    /// Short 8-hex namespace tag embedded in systemd unit names to isolate
+    /// namespaces sharing one host user manager.
+    #[must_use]
+    pub fn namespace_tag(&self) -> &str {
+        &self.ns_tag
+    }
+
+    pub fn verified_path(&self, command_id: &str) -> Result<PathBuf> {
+        ensure!(valid_command_id(command_id), "invalid command_id");
+        Ok(self.results_dir.join(format!("{command_id}.verified")))
     }
 
     #[must_use]
@@ -492,6 +507,7 @@ impl NamespaceStore {
             self.spec_path(command_id)?,
             self.manifest_path(command_id)?,
             self.result_path(command_id)?,
+            self.verified_path(command_id)?,
             self.output_path(command_id)?,
         ] {
             if path.exists() {

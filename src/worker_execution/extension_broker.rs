@@ -108,6 +108,8 @@ struct Discovery {
     instructions: Vec<String>,
     /// True when the `cowboy` MCP server advertised background command support.
     background_commands: bool,
+    /// True when the `cowboy` MCP server advertised an accepted Antigravity Orchestrator grant.
+    orchestrator_accepted: bool,
     /// Set when a required server failed: the session must not start.
     failed: Option<String>,
 }
@@ -361,9 +363,14 @@ impl Broker {
             FACADE_TOOLS.iter().map(|name| (*name).to_owned()).collect();
         for (index, (result, plan)) in servers.into_iter().zip(&plan.servers).enumerate() {
             match result {
-                Ok((instructions, tools, background_commands)) => {
-                    if plan.name == "cowboy" && background_commands {
-                        discovery.background_commands = true;
+                Ok((instructions, tools, background_commands, orchestrator_accepted)) => {
+                    if plan.name == "cowboy" {
+                        if background_commands {
+                            discovery.background_commands = true;
+                        }
+                        if orchestrator_accepted {
+                            discovery.orchestrator_accepted = true;
+                        }
                     }
                     if !instructions.is_empty() {
                         discovery
@@ -482,6 +489,7 @@ impl Broker {
             "guidance": self.guidance,
             "capabilities": {
                 "backgroundCommands": found.background_commands,
+                "orchestratorAccepted": found.orchestrator_accepted,
             },
         }})
     }
@@ -718,7 +726,7 @@ impl Server {
         &self,
         client: &Arc<Client>,
         plan: &ServerPlan,
-    ) -> Result<(String, Vec<Value>, bool), String> {
+    ) -> Result<(String, Vec<Value>, bool, bool), String> {
         let ledger = client.ledger().cloned().ok_or("no execution ledger")?;
         let cwd = workspace_url(client)?;
         if plan.required {
@@ -758,12 +766,21 @@ impl Server {
             .pointer("/capabilities/experimental/cowboyCommands/enabled")
             .and_then(Value::as_bool)
             == Some(true);
+        let orchestrator_accepted = ready
+            .pointer("/capabilities/experimental/cowboyOrchestrator/accepted")
+            .and_then(Value::as_bool)
+            == Some(true);
         let tools = listed
             .get("tools")
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        Ok((instructions, tools, background_commands))
+        Ok((
+            instructions,
+            tools,
+            background_commands,
+            orchestrator_accepted,
+        ))
     }
 
     async fn write(&self, client: &Arc<Client>, message: &Value) -> Result<(), Failure> {

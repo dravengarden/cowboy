@@ -237,8 +237,9 @@ async fn m2_orchestrator_quota_turn_bound_attribution_legacy_and_acceptance_gate
     }
     assert!(!policy::release_supports_m2_orchestrator(""));
     assert!(!policy::release_supports_m2_orchestrator("0.2.52"));
+    assert!(!policy::release_supports_m2_orchestrator("0.2.53"));
     assert!(!policy::release_supports_m2_orchestrator("invalid"));
-    assert!(policy::release_supports_m2_orchestrator("0.2.53"));
+    assert!(policy::release_supports_m2_orchestrator("0.2.54"));
     assert!(policy::release_supports_m2_orchestrator("0.3.0"));
     assert!(policy::orchestrator_grant_matches(
         &["ag-1@1.5.20-6722198040346624".into()],
@@ -275,7 +276,7 @@ async fn m2_orchestrator_quota_turn_bound_attribution_legacy_and_acceptance_gate
         .unwrap();
     controls.before_dispatch("s2").await.unwrap();
 
-    // 4. Orchestrator model fails closed without acceptance grant on >= 0.2.53,
+    // 4. Orchestrator model fails closed without acceptance grant on >= 0.2.54,
     //    and proceeds once explicitly accepted (while still mapping to account-wide 429).
     fake.models
         .lock()

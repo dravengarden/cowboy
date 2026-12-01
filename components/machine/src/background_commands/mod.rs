@@ -16,9 +16,10 @@ pub mod verify;
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
@@ -87,13 +88,20 @@ struct LiveJob {
     terminal_notify: Arc<Notify>,
 }
 
+struct LiveState {
+    jobs: HashMap<String, LiveJob>,
+    reserved: HashSet<String>,
+}
+
 /// Standalone Target Machine background-command manager.
 pub struct Manager {
     config: ManagerConfig,
     store: NamespaceStore,
     capability: Mutex<Capability>,
-    live: Mutex<HashMap<String, LiveJob>>,
+    live: Mutex<LiveState>,
     id_locks: Mutex<HashMap<String, Arc<AsyncMutex<()>>>>,
+    loops_started: AtomicBool,
+    events_tx: Mutex<Option<mpsc::UnboundedSender<MachineEvent>>>,
 }
 
 impl Manager {
@@ -109,9 +117,50 @@ impl Manager {
             config,
             store,
             capability: Mutex::new(cap),
-            live: Mutex::new(HashMap::new()),
+            live: Mutex::new(LiveState {
+                jobs: HashMap::new(),
+                reserved: HashSet::new(),
+            }),
             id_locks: Mutex::new(HashMap::new()),
+            loops_started: AtomicBool::new(false),
+            events_tx: Mutex::new(None),
         }))
+    }
+
+    fn emit_event(&self, event: MachineEvent) {
+        if let Some(tx) = self.events_tx.lock().as_ref() {
+            let _ = tx.send(event);
+        }
+    }
+
+    fn emit_event_or(&self, fallback: &mpsc::UnboundedSender<MachineEvent>, event: MachineEvent) {
+        if let Some(tx) = self.events_tx.lock().as_ref() {
+            let _ = tx.send(event);
+        } else {
+            let _ = fallback.send(event);
+        }
+    }
+
+    fn try_reserve_slot(&self, command_id: &str) -> bool {
+        let mut live = self.live.lock();
+        if live.jobs.contains_key(command_id) || live.reserved.contains(command_id) {
+            return true;
+        }
+        if live.jobs.len() + live.reserved.len() >= usize::from(self.config.max_concurrent) {
+            return false;
+        }
+        live.reserved.insert(command_id.to_owned());
+        true
+    }
+
+    fn release_reserved_slot(&self, command_id: &str) {
+        self.live.lock().reserved.remove(command_id);
+    }
+
+    fn promote_slot_to_live(&self, command_id: String, job: LiveJob) {
+        let mut live = self.live.lock();
+        live.reserved.remove(&command_id);
+        live.jobs.insert(command_id, job);
     }
 
     /// Construct a standalone background-command manager from Machine CLI wiring.
@@ -138,8 +187,10 @@ impl Manager {
         })
     }
 
-    /// Attach recovery and retryable self-probe to a newly authenticated
-    /// Controller connection speaking Machine 57+.
+    /// Attach a Controller connection speaking Machine 57+.
+    /// Runs startup recovery and the retryable self-probe loop at most once per
+    /// `Manager` lifetime; reconnects update the outbound channel and resend
+    /// the current capability without spawning duplicate loops or re-sweeping.
     pub fn attach_controller_connection(
         self: &Arc<Self>,
         protocol: u16,
@@ -148,14 +199,23 @@ impl Manager {
         if protocol < crate::machine_protocol::BACKGROUND_COMMANDS_PROTOCOL_VERSION {
             return;
         }
-        let bg_recover = Arc::clone(self);
-        let bg_events = events.clone();
+        *self.events_tx.lock() = Some(events.clone());
+        if self.loops_started.swap(true, Ordering::AcqRel) {
+            let cap = self.capability();
+            let _ = events.send(MachineEvent::BackgroundCommandCapability {
+                capability: cap,
+                observed_at_ms: unix_ms(),
+            });
+            return;
+        }
+        let manager = Arc::clone(self);
+        let initial_events = events.clone();
         tokio::spawn(async move {
-            if let Err(err) = bg_recover.recover(bg_events).await {
+            if let Err(err) = manager.recover(initial_events.clone()).await {
                 tracing::warn!(%err, "background command recovery failed");
             }
+            let _probe = manager.spawn_self_probe_loop(initial_events);
         });
-        let _bg_probe = self.spawn_self_probe_loop(events.clone());
     }
 
     #[must_use]
@@ -248,7 +308,9 @@ impl Manager {
                 test_cgroup_root: None,
             };
             storage::write_atomic_json(&spec_path, &spec)?;
-            let unit = systemd::start_unit(&self.config.runner_binary, &probe_id, &spec_path).await;
+            let probe_unit = systemd::probe_unit_name(self.store.namespace_tag(), &probe_id);
+            let unit =
+                systemd::start_unit(&self.config.runner_binary, &probe_unit, &spec_path).await;
             let result = match unit {
                 Ok(unit) => {
                     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
@@ -294,10 +356,15 @@ impl Manager {
             let mut backoff_secs = 5u64;
             loop {
                 let cap = manager.run_self_probe().await;
-                let _ = events.send(MachineEvent::BackgroundCommandCapability {
+                let event = MachineEvent::BackgroundCommandCapability {
                     capability: cap.clone(),
                     observed_at_ms: unix_ms(),
-                });
+                };
+                if manager.events_tx.lock().is_some() {
+                    manager.emit_event(event);
+                } else {
+                    let _ = events.send(event);
+                }
                 if cap.ready {
                     tracing::info!(
                         max_concurrent = cap.max_concurrent,
@@ -344,16 +411,19 @@ impl Manager {
             }
             match systemd::query_unit_state(&manifest.unit_name).await {
                 Ok(UnitState::Active) => {
-                    let notify = Arc::new(Notify::new());
-                    self.live.lock().insert(
-                        id.clone(),
-                        LiveJob {
-                            session_id: manifest.session_id.clone(),
-                            account_id: manifest.account_id.clone(),
-                            terminal_notify: Arc::clone(&notify),
-                        },
-                    );
-                    self.spawn_unit_watcher(id, manifest.unit_name, notify, events.clone());
+                    let already_live = self.live.lock().jobs.contains_key(&id);
+                    if !already_live {
+                        let notify = Arc::new(Notify::new());
+                        self.live.lock().jobs.insert(
+                            id.clone(),
+                            LiveJob {
+                                session_id: manifest.session_id.clone(),
+                                account_id: manifest.account_id.clone(),
+                                terminal_notify: Arc::clone(&notify),
+                            },
+                        );
+                        self.spawn_unit_watcher(id, manifest.unit_name, notify, events.clone());
+                    }
                 }
                 Ok(state) => {
                     let reason = match state {
@@ -387,13 +457,31 @@ impl Manager {
                 }
             }
         }
-        // Stop any orphaned `cowboy-bg-*.service` unit with no manifest in this namespace.
-        if let Ok(active_units) = systemd::list_active_bg_units().await {
+        // Stop any orphaned `cowboy-bg-<ns_tag>-*.service` unit with no manifest
+        // in THIS namespace, re-checking manifests and in-flight starts first so
+        // concurrent Starts are never killed. Probe units are already excluded.
+        let ns_tag = self.store.namespace_tag();
+        if let Ok(active_units) = systemd::list_active_bg_units(ns_tag).await {
+            let prefix = format!("{}{ns_tag}-", systemd::UNIT_PREFIX);
             for unit in active_units {
-                if !known_units.contains(&unit) {
-                    tracing::warn!(unit, "stopping orphaned cowboy-bg unit without manifest");
-                    let _ = systemd::stop_unit(&unit).await;
+                if known_units.contains(&unit) {
+                    continue;
                 }
+                if let Some(cmd_id) = unit
+                    .strip_prefix(&prefix)
+                    .and_then(|s| s.strip_suffix(".service"))
+                {
+                    let live = self.live.lock();
+                    if live.jobs.contains_key(cmd_id) || live.reserved.contains(cmd_id) {
+                        continue;
+                    }
+                    drop(live);
+                    if matches!(self.store.read_manifest(cmd_id), Ok(Some(_))) {
+                        continue;
+                    }
+                }
+                tracing::warn!(unit, "stopping orphaned cowboy-bg unit without manifest");
+                let _ = systemd::stop_unit(&unit).await;
             }
         }
         let _ = self.store.gc(unix_ms());
@@ -539,8 +627,9 @@ impl Manager {
             Err(err) => return refused("storage_error", &format!("{err:#}")),
         }
 
-        // Enforce Machine-wide concurrent cap atomically.
-        if self.live.lock().len() >= usize::from(self.config.max_concurrent) {
+        // Reserve a Machine-wide capacity slot atomically under one mutex before
+        // launching so concurrent Starts with distinct IDs cannot exceed the cap.
+        if !self.try_reserve_slot(&command_id) {
             let _ = self.store.purge(&command_id, now);
             return refused(
                 "machine_capacity",
@@ -548,18 +637,23 @@ impl Manager {
             );
         }
 
-        self.launch_claimed_command(
-            command_id,
-            session_id,
-            account_id,
-            verified,
-            command,
-            deadline_ms,
-            now,
-            ctx.storage_environment,
-            events,
-        )
-        .await
+        let response = self
+            .launch_claimed_command(
+                command_id.clone(),
+                session_id,
+                account_id,
+                verified,
+                command,
+                deadline_ms,
+                now,
+                ctx.storage_environment,
+                events,
+            )
+            .await;
+        if !matches!(response, Response::Started { .. }) {
+            self.release_reserved_slot(&command_id);
+        }
+        response
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -615,7 +709,11 @@ impl Manager {
             Ok(p) => p,
             Err(err) => return refused("storage_error", &format!("{err:#}")),
         };
-        let unit = unit_name(&command_id);
+        let unit = unit_name(self.store.namespace_tag(), &command_id);
+        let verified_path = match self.store.verified_path(&command_id) {
+            Ok(p) => p,
+            Err(err) => return refused("storage_error", &format!("{err:#}")),
+        };
         let manifest = ManifestV1 {
             schema: SCHEMA_VERSION,
             command_id: command_id.clone(),
@@ -632,9 +730,7 @@ impl Manager {
             return refused("storage_error", &format!("{err:#}"));
         }
 
-        if let Err(err) =
-            systemd::start_unit(&self.config.runner_binary, &command_id, &spec_path).await
-        {
+        if let Err(err) = systemd::start_unit(&self.config.runner_binary, &unit, &spec_path).await {
             let failed_report = TerminalReport {
                 command_id: command_id.clone(),
                 session_id,
@@ -653,8 +749,33 @@ impl Manager {
             return refused("spawn_failed", &format!("{err:#}"));
         }
 
+        // Wait (bounded) for the runner's pre-exec containment verification gate
+        // before acknowledging `Response::Started`.
+        if let Err((code, message)) = self
+            .await_pre_exec_verification(&command_id, &unit, &verified_path)
+            .await
+        {
+            let _ = systemd::stop_unit(&unit).await;
+            let failed_report = TerminalReport {
+                command_id: command_id.clone(),
+                session_id,
+                status: TerminalStatus::Failed,
+                exit_code: None,
+                reason: Some(sanitize_str(&message)),
+                cleanup_confirmed: true,
+                output_tail: String::new(),
+                output_total_bytes: 0,
+                output_truncated: false,
+                finished_at_ms: unix_ms(),
+            };
+            let mut failed_manifest = manifest;
+            failed_manifest.terminal = Some(failed_report);
+            let _ = self.store.write_manifest(&failed_manifest);
+            return refused(code, &message);
+        }
+
         let notify = Arc::new(Notify::new());
-        self.live.lock().insert(
+        self.promote_slot_to_live(
             command_id.clone(),
             LiveJob {
                 session_id,
@@ -668,6 +789,58 @@ impl Manager {
             command_id,
             started_at_ms: now,
             deadline_ms,
+        }
+    }
+
+    async fn await_pre_exec_verification(
+        &self,
+        command_id: &str,
+        unit: &str,
+        verified_path: &std::path::Path,
+    ) -> std::result::Result<(), (&'static str, String)> {
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(4_500);
+        loop {
+            if let Ok(marker) = std::fs::read_to_string(verified_path) {
+                let marker = marker.trim();
+                if marker == "ok" {
+                    return Ok(());
+                }
+                let detail = marker.strip_prefix("err:").unwrap_or(marker).to_owned();
+                return Err(("containment_verification_failed", detail));
+            }
+            if let Ok(Some(res)) = self.store.read_runner_result(command_id) {
+                if res
+                    .reason
+                    .as_deref()
+                    .is_some_and(|r| r.contains("containment_verification_failed"))
+                {
+                    return Err((
+                        "containment_verification_failed",
+                        res.reason
+                            .unwrap_or_else(|| "containment verification failed".into()),
+                    ));
+                }
+                // Runner already completed cleanly before we polled the verified marker.
+                return Ok(());
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err((
+                    "containment_verification_failed",
+                    "timed out waiting for runner pre-exec containment verification".to_owned(),
+                ));
+            }
+            if matches!(
+                systemd::query_unit_state(unit).await,
+                Ok(UnitState::Inactive | UnitState::FailedOom | UnitState::FailedOther)
+            ) && !verified_path.exists()
+                && !matches!(self.store.read_runner_result(command_id), Ok(Some(_)))
+            {
+                return Err((
+                    "containment_verification_failed",
+                    "background runner exited before passing containment verification".to_owned(),
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
         }
     }
 
@@ -706,6 +879,7 @@ impl Manager {
                             let session_id = manager
                                 .live
                                 .lock()
+                                .jobs
                                 .get(&command_id)
                                 .map(|j| j.session_id.clone())
                                 .unwrap_or_default();
@@ -738,6 +912,23 @@ impl Manager {
         });
     }
 
+    async fn recheck_terminal_cleanup(&self, manifest: &mut ManifestV1) -> bool {
+        let Some(term) = manifest.terminal.as_ref() else {
+            return false;
+        };
+        if term.cleanup_confirmed {
+            return true;
+        }
+        if systemd::verify_unit_cleaned(&manifest.unit_name).await {
+            if let Some(term) = manifest.terminal.as_mut() {
+                term.cleanup_confirmed = true;
+            }
+            let _ = self.store.write_manifest(manifest);
+            return true;
+        }
+        false
+    }
+
     async fn finish_live(
         &self,
         command_id: &str,
@@ -746,17 +937,27 @@ impl Manager {
     ) {
         let lock = self.id_lock(command_id);
         let _guard = lock.lock().await;
-        self.live.lock().remove(command_id);
+        self.live.lock().jobs.remove(command_id);
+        let mut final_report = report;
         if let Ok(Some(mut manifest)) = self.store.read_manifest(command_id) {
             if manifest.terminal.is_some() {
                 return;
             }
-            manifest.terminal = Some(report.clone());
+            manifest.terminal = Some(final_report.clone());
+            if !final_report.cleanup_confirmed {
+                let _ = self.recheck_terminal_cleanup(&mut manifest).await;
+                if let Some(updated) = manifest.terminal.clone() {
+                    final_report = updated;
+                }
+            }
             let _ = self.store.write_manifest(&manifest);
         }
-        let _ = events.send(MachineEvent::BackgroundCommandTerminal {
-            report: Box::new(report),
-        });
+        self.emit_event_or(
+            events,
+            MachineEvent::BackgroundCommandTerminal {
+                report: Box::new(final_report),
+            },
+        );
         let _ = self.store.gc(unix_ms());
     }
 
@@ -777,6 +978,7 @@ impl Manager {
             let notify = self
                 .live
                 .lock()
+                .jobs
                 .get(command_id)
                 .map(|j| Arc::clone(&j.terminal_notify));
             if let Some(notify) = notify {
@@ -785,7 +987,7 @@ impl Manager {
             }
         }
 
-        let running = self.live.lock().contains_key(command_id);
+        let running = self.live.lock().jobs.contains_key(command_id);
         let manifest = match self.store.read_manifest(command_id) {
             Ok(Some(m)) => m,
             Ok(None) => return refused("not_found", "background command not found"),
@@ -828,10 +1030,24 @@ impl Manager {
                 terminal: None,
             };
         };
-        if let Some(term) = manifest.terminal.clone() {
+        if manifest.terminal.is_some() {
+            let mut confirmed = self.recheck_terminal_cleanup(&mut manifest).await;
+            if !confirmed {
+                let stopped = systemd::stop_unit(&manifest.unit_name)
+                    .await
+                    .unwrap_or(false);
+                if stopped && systemd::verify_unit_cleaned(&manifest.unit_name).await {
+                    if let Some(term) = manifest.terminal.as_mut() {
+                        term.cleanup_confirmed = true;
+                    }
+                    let _ = self.store.write_manifest(&manifest);
+                    confirmed = true;
+                }
+            }
+            let term = manifest.terminal.expect("checked is_some above");
             return Response::Stopped {
                 command_id: command_id.to_owned(),
-                cleanup_confirmed: term.cleanup_confirmed,
+                cleanup_confirmed: confirmed,
                 terminal: Some(Box::new(term)),
             };
         }
@@ -845,8 +1061,8 @@ impl Manager {
                 terminal: None,
             };
         }
-        self.live.lock().remove(command_id);
-        let report = if let Ok(Some(res)) = self.store.read_runner_result(command_id) {
+        self.live.lock().jobs.remove(command_id);
+        let mut report = if let Ok(Some(res)) = self.store.read_runner_result(command_id) {
             res.into_report()
         } else {
             TerminalReport {
@@ -866,11 +1082,15 @@ impl Manager {
                 finished_at_ms: unix_ms(),
             }
         };
+        report.cleanup_confirmed = true;
         manifest.terminal = Some(report.clone());
         let _ = self.store.write_manifest(&manifest);
-        let _ = events.send(MachineEvent::BackgroundCommandTerminal {
-            report: Box::new(report.clone()),
-        });
+        self.emit_event_or(
+            events,
+            MachineEvent::BackgroundCommandTerminal {
+                report: Box::new(report.clone()),
+            },
+        );
         Response::Stopped {
             command_id: command_id.to_owned(),
             cleanup_confirmed: true,
@@ -885,7 +1105,7 @@ impl Manager {
         events: &mpsc::UnboundedSender<MachineEvent>,
     ) -> Response {
         let mut target_ids = Vec::new();
-        for (id, job) in self.live.lock().iter() {
+        for (id, job) in self.live.lock().jobs.iter() {
             let matches = match scope {
                 Scope::Session(s) => job.session_id == *s,
                 Scope::Account(a) => !a.is_empty() && job.account_id == *a,
@@ -894,14 +1114,15 @@ impl Manager {
                 target_ids.push(id.clone());
             }
         }
-        // Also scan non-terminal manifests on disk in case recovery missed one.
+        // Also scan non-terminal and unconfirmed-cleanup manifests on disk.
         if let Ok(ids) = self.store.list_manifest_ids() {
             for id in ids {
                 if target_ids.contains(&id) {
                     continue;
                 }
                 if let Ok(Some(m)) = self.store.read_manifest(&id)
-                    && m.terminal.is_none()
+                    && (m.terminal.is_none()
+                        || m.terminal.as_ref().is_some_and(|t| !t.cleanup_confirmed))
                 {
                     let matches = match scope {
                         Scope::Session(s) => m.session_id == *s,
@@ -950,7 +1171,7 @@ impl Manager {
             }
             let lock = self.id_lock(id);
             let _guard = lock.lock().await;
-            if let Some(entry) = self.reconcile_entry_for(id) {
+            if let Some(entry) = self.reconcile_entry_for(id).await {
                 entries.push(entry);
                 continue;
             }
@@ -964,7 +1185,7 @@ impl Manager {
                         command_id: id.clone(),
                     }),
                     ClaimKind::Started => {
-                        if let Some(entry) = self.reconcile_entry_for(id) {
+                        if let Some(entry) = self.reconcile_entry_for(id).await {
                             entries.push(entry);
                         } else {
                             entries.push(ReconcileEntry::NotFoundTombstoned {
@@ -979,7 +1200,7 @@ impl Manager {
         let mut all_manifests = Vec::new();
         if include_all_manifests && let Ok(ids) = self.store.list_manifest_ids() {
             for id in ids {
-                if let Some(entry) = self.reconcile_entry_for(&id) {
+                if let Some(entry) = self.reconcile_entry_for(&id).await {
                     all_manifests.push(entry);
                 }
             }
@@ -990,16 +1211,20 @@ impl Manager {
         }
     }
 
-    fn reconcile_entry_for(&self, id: &str) -> Option<ReconcileEntry> {
+    async fn reconcile_entry_for(&self, id: &str) -> Option<ReconcileEntry> {
         if let Ok(Some(mut manifest)) = self.store.read_manifest(id) {
-            if let Some(term) = manifest.terminal {
+            if manifest.terminal.is_some() {
+                let _ = self.recheck_terminal_cleanup(&mut manifest).await;
+                let term = manifest.terminal.expect("checked is_some above");
                 return Some(ReconcileEntry::Terminal(Box::new(term)));
             }
             if let Ok(Some(res)) = self.store.read_runner_result(id) {
                 let report = res.into_report();
-                manifest.terminal = Some(report.clone());
+                manifest.terminal = Some(report);
+                let _ = self.recheck_terminal_cleanup(&mut manifest).await;
                 let _ = self.store.write_manifest(&manifest);
-                return Some(ReconcileEntry::Terminal(Box::new(report)));
+                let term = manifest.terminal.expect("set above");
+                return Some(ReconcileEntry::Terminal(Box::new(term)));
             }
             let output_bytes = self
                 .store
@@ -1024,8 +1249,11 @@ impl Manager {
         }
         let lock = self.id_lock(command_id);
         let _guard = lock.lock().await;
-        if self.live.lock().contains_key(command_id) {
-            return refused("command_still_running", "cannot purge a running command");
+        {
+            let live = self.live.lock();
+            if live.jobs.contains_key(command_id) || live.reserved.contains(command_id) {
+                return refused("command_still_running", "cannot purge a running command");
+            }
         }
         if let Err(err) = self.store.purge(command_id, unix_ms()) {
             return refused("storage_error", &format!("{err:#}"));

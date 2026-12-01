@@ -313,4 +313,14 @@ test("M2 Orchestrator models map to undefined quota group and fail closed on chi
     }),
     /acceptance grant/,
   );
+
+  // When Cowboy extensions advertise `orchestratorAccepted: true`, `isOrchestratorAccepted()`
+  // becomes true without needing a Runtime protocol bump, allowing child replay to pass the gate.
+  assert.equal(subagents.isOrchestratorAccepted(), false);
+  fakeProxy.facade.extensions = new Extensions({
+    tools: [],
+    capabilities: { orchestratorAccepted: true },
+  });
+  assert.equal(fakeProxy.facade.extensions.supportsOrchestrator(), true);
+  assert.equal(subagents.isOrchestratorAccepted(), true);
 });

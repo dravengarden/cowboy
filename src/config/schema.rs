@@ -136,7 +136,7 @@ pub static SERVICE_FIELDS: &[Field] = &[
         kind: Kind::Patterns { max_items: 64 },
         default: Value::Patterns(std::borrow::Cow::Borrowed(&[])),
         reload: Reload::Live,
-        doc: "Explicit `<account_id>@<agy_build>` acceptance grants for Antigravity\nOrchestrator models on Provider releases >= 0.2.53. Without a matching grant\nfor the pinned release's bundled agy build, Orchestrator fails closed.",
+        doc: "Explicit `<account_id>@<agy_build>` acceptance grants for Antigravity\nOrchestrator models on Provider releases >= 0.2.54. Without a matching grant\nfor the pinned release's bundled agy build, Orchestrator fails closed.",
     },
     Field {
         key: "accounts.antigravity_admission",

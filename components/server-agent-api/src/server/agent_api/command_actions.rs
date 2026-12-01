@@ -48,13 +48,14 @@ fn target_context(meta: &SessionMeta) -> Result<TargetContext, &'static str> {
         return Ok(TargetContext {
             target_machine_id: decoded.environment.machine_id,
             workspace_root: decoded.workspace.cwd,
-            source_path: Some(decoded.workspace.source_path),
+            source_path: (!decoded.workspace.source_path.is_empty())
+                .then_some(decoded.workspace.source_path),
         });
     }
     Ok(TargetContext {
         target_machine_id: meta.machine_id.clone(),
         workspace_root: meta.cwd.clone(),
-        source_path: meta.workspace_source_path.clone(),
+        source_path: meta.workspace_source_path.clone().filter(|s| !s.is_empty()),
     })
 }
 

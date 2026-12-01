@@ -24,8 +24,13 @@ pub const UNIT_TASKS_MAX: &str = "2048";
 pub const UNIT_CPU_WEIGHT: &str = "50";
 
 #[must_use]
-pub fn unit_name(command_id: &str) -> String {
-    format!("{UNIT_PREFIX}{command_id}.service")
+pub fn unit_name(ns_tag: &str, command_id: &str) -> String {
+    format!("{UNIT_PREFIX}{ns_tag}-{command_id}.service")
+}
+
+#[must_use]
+pub fn probe_unit_name(ns_tag: &str, probe_id: &str) -> String {
+    format!("{UNIT_PREFIX}{ns_tag}-probe-{probe_id}.service")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,9 +125,9 @@ fn is_finite_systemd_limit(raw: &str) -> bool {
     }
 }
 
-/// Launch `cowboy-bg-<command_id>.service` inside `cowboy-background.slice`.
-pub async fn start_unit(binary: &Path, command_id: &str, spec_path: &Path) -> Result<String> {
-    let unit = unit_name(command_id);
+/// Launch `unit` inside `cowboy-background.slice`.
+pub async fn start_unit(binary: &Path, unit: &str, spec_path: &Path) -> Result<String> {
+    let unit = unit.to_owned();
     let status = tokio::time::timeout(
         Duration::from_secs(10),
         Command::new("systemd-run")
@@ -219,8 +224,49 @@ pub async fn stop_unit(unit: &str) -> Result<bool> {
     Ok(!matches!(query_unit_state(unit).await?, UnitState::Active))
 }
 
-/// List all currently active `cowboy-bg-*.service` unit names under `systemd --user`.
-pub async fn list_active_bg_units() -> Result<Vec<String>> {
+/// Verify a terminal background-command unit is inactive and has no live
+/// processes remaining in its cgroup (allowing `cleanup_confirmed=false` to
+/// recover cleanly once D-state or lingering tasks exit).
+pub async fn verify_unit_cleaned(unit: &str) -> bool {
+    if matches!(query_unit_state(unit).await, Ok(UnitState::Active) | Err(_)) {
+        return false;
+    }
+    let output = tokio::time::timeout(
+        Duration::from_secs(5),
+        Command::new("systemctl")
+            .args(["--user", "show", unit, "--property=ControlGroup"])
+            .stdin(Stdio::null())
+            .output(),
+    )
+    .await;
+    let Ok(Ok(out)) = output else {
+        return false;
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    let cg = text
+        .lines()
+        .find_map(|line| line.strip_prefix("ControlGroup="))
+        .map(str::trim)
+        .unwrap_or("");
+    if cg.is_empty() {
+        return true;
+    }
+    let procs = Path::new("/sys/fs/cgroup")
+        .join(cg.trim_start_matches('/'))
+        .join("cgroup.procs");
+    match std::fs::read_to_string(&procs) {
+        Ok(contents) => contents.trim().is_empty(),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => true,
+        Err(_) => false,
+    }
+}
+
+/// List all currently active `cowboy-bg-<ns_tag>-*.service` unit names under
+/// `systemd --user` belonging to this namespace, excluding self-probe units.
+pub async fn list_active_bg_units(ns_tag: &str) -> Result<Vec<String>> {
+    let prefix = format!("{UNIT_PREFIX}{ns_tag}-");
+    let probe_prefix = format!("{UNIT_PREFIX}{ns_tag}-probe-");
+    let pattern = format!("{prefix}*.service");
     let output = tokio::time::timeout(
         Duration::from_secs(5),
         Command::new("systemctl")
@@ -231,7 +277,7 @@ pub async fn list_active_bg_units() -> Result<Vec<String>> {
                 "--state=active,activating,deactivating",
                 "--no-legend",
                 "--plain",
-                "cowboy-bg-*.service",
+                &pattern,
             ])
             .stdin(Stdio::null())
             .output(),
@@ -243,7 +289,8 @@ pub async fn list_active_bg_units() -> Result<Vec<String>> {
     let mut units = Vec::new();
     for line in text.lines() {
         if let Some(name) = line.split_whitespace().next()
-            && name.starts_with(UNIT_PREFIX)
+            && name.starts_with(&prefix)
+            && !name.starts_with(&probe_prefix)
             && name.ends_with(".service")
         {
             units.push(name.to_owned());

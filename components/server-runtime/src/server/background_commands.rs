@@ -454,6 +454,7 @@ pub async fn stop_command(
         });
     };
     if rec.state.is_terminal() && rec.cleanup_state == BackgroundCleanupState::Confirmed {
+        withdraw_notice_with_reason(state, session_id, command_id, "stopped_by_caller").await;
         return Ok(rec);
     }
     let _ = store
@@ -477,13 +478,18 @@ pub async fn stop_command(
             ..
         }) => {
             if let Some(report) = terminal
-                && let Some(updated) = handle_terminal_report(state, *report, true).await
+                && let Some(updated) =
+                    handle_terminal_report(state, &rec.target_machine_id, *report, false).await
             {
+                withdraw_notice_with_reason(state, session_id, command_id, "stopped_by_caller")
+                    .await;
                 return Ok(updated);
             }
             if cleanup_confirmed {
                 let _ = store
                     .confirm_background_command_cleanup(command_id, now_ms())
+                    .await;
+                withdraw_notice_with_reason(state, session_id, command_id, "stopped_by_caller")
                     .await;
             }
             Ok(store
@@ -567,7 +573,8 @@ pub async fn read_command(
         }) => {
             if let Some(report) = terminal
                 && withdraw_notice
-                && let Some(settled) = handle_terminal_report(state, *report, false).await
+                && let Some(settled) =
+                    handle_terminal_report(state, &rec.target_machine_id, *report, false).await
             {
                 rec = settled;
             }
@@ -618,9 +625,11 @@ pub async fn read_command(
 }
 
 /// Handle an unsolicited `MachineEvent::BackgroundCommandTerminal` or a
-/// terminal report returned by `Stop`/`Reconcile`.
+/// terminal report returned by `Stop`/`Reconcile`. Verifies `source_machine_id`
+/// owns the row before mutating Controller state.
 pub async fn handle_terminal_report(
     state: &Arc<AppState>,
+    source_machine_id: &str,
     report: TerminalReport,
     enqueue_notice: bool,
 ) -> Option<BackgroundCommandRecord> {
@@ -629,6 +638,15 @@ pub async fn handle_terminal_report(
         .background_command_by_id(&report.command_id)
         .await
         .ok()??;
+    if existing.target_machine_id != source_machine_id {
+        tracing::warn!(
+            command_id = %report.command_id,
+            expected_machine = %existing.target_machine_id,
+            source_machine = %source_machine_id,
+            "ignoring background command terminal report from mismatched Machine"
+        );
+        return None;
+    }
     let was_terminal = existing.state.is_terminal();
 
     let next_state = terminal_status_to_state(report.status);
@@ -720,11 +738,22 @@ pub async fn withdraw_notice_for_result_read(
     session_id: &str,
     command_id: &str,
 ) {
+    withdraw_notice_with_reason(state, session_id, command_id, "result_read").await;
+}
+
+/// Mark a terminal command's notice `consumed(reason)` and withdraw any
+/// untouched queued notice from Hub.
+pub async fn withdraw_notice_with_reason(
+    state: &Arc<AppState>,
+    session_id: &str,
+    command_id: &str,
+    reason: &str,
+) {
     let completion_id = completion_id_for_bg_command(command_id);
     let _commit_guard = state.hub.pending_commit_lock(session_id).await;
     if let Some(store) = state.store.as_ref() {
         let _ = store
-            .mark_call_notice_consumed(session_id, &completion_id, "result_read", None, now_ms())
+            .mark_call_notice_consumed(session_id, &completion_id, reason, None, now_ms())
             .await;
     }
     state

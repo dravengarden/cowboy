@@ -14,7 +14,7 @@ use super::{
 use crate::machine_protocol::background_command::{Command, ReconcileEntry, Response};
 use crate::store::background_commands::{
     BackgroundCleanupState, BackgroundCommandRecord, BackgroundCommandState,
-    SettleBackgroundCommand,
+    SettleBackgroundCommand, completion_id_for_bg_command,
 };
 use crate::store::{NoticeDeliveryState, NoticeEchoEvidence};
 
@@ -23,6 +23,12 @@ const FULL_MANIFEST_EVERY_TICKS: u64 = 20; // 20 * 30s = 10 minutes
 const RECONCILE_RPC_TIMEOUT: Duration = Duration::from_secs(20);
 const PURGE_RPC_TIMEOUT: Duration = Duration::from_secs(10);
 const NOTICE_PAGE_SIZE: i64 = 200;
+/// Purge confirmed terminal manifests on Target Machine once the 24h output
+/// spool retention window has elapsed (matching Target GC's `OUTPUT_EVICT_AGE_MS`).
+const TARGET_MANIFEST_PURGE_AGE_MS: i64 = 24 * 60 * 60 * 1000;
+/// Purge confirmed terminal manifests earlier (1h) once their completion notice
+/// is already settled (consumed/unknown/absent).
+const CONSUMED_MANIFEST_PURGE_AGE_MS: i64 = 60 * 60 * 1000;
 
 /// Spawn an immediate full-manifest reconcile pass when a Machine 57+ connects.
 pub fn on_machine_connected(state: &Arc<AppState>, machine_id: String) {
@@ -134,54 +140,89 @@ async fn apply_reconcile_entry(
             deadline_ms,
             ..
         } => {
-            if let Some(row) = by_id.get(&command_id) {
-                match row.state {
-                    BackgroundCommandState::Starting => {
-                        let _ = store
-                            .mark_background_command_running(
-                                &command_id,
-                                started_at_ms,
-                                deadline_ms,
-                                now,
-                            )
-                            .await;
-                    }
-                    BackgroundCommandState::Stopping => {
-                        let _ = state
-                            .machine_control
-                            .background_command(
-                                machine_id,
-                                Command::Stop {
-                                    command_id,
-                                    reason: "reconcile_stopping".into(),
-                                },
-                                PURGE_RPC_TIMEOUT,
-                            )
-                            .await;
-                    }
-                    _ => {}
-                }
-            } else if !known_ids.contains(&command_id)
-                && store
-                    .background_command_by_id(&command_id)
-                    .await
-                    .ok()
-                    .flatten()
-                    .is_none()
-            {
-                // Orphan running unit with no Controller row (e.g., deleted during rollback):
-                // stop it and immediately purge its manifest.
+            apply_running_entry(
+                state,
+                store,
+                machine_id,
+                by_id,
+                known_ids,
+                command_id,
+                started_at_ms,
+                deadline_ms,
+                now,
+            )
+            .await;
+        }
+        ReconcileEntry::Terminal(report) => {
+            apply_terminal_entry(state, store, machine_id, *report, now).await;
+        }
+        ReconcileEntry::NotFoundTombstoned { command_id } => {
+            apply_tombstoned_entry(state, store, by_id, command_id, now).await;
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn apply_running_entry(
+    state: &Arc<AppState>,
+    store: &crate::store::Store,
+    machine_id: &str,
+    by_id: &HashMap<String, BackgroundCommandRecord>,
+    known_ids: &HashSet<String>,
+    command_id: String,
+    started_at_ms: i64,
+    deadline_ms: i64,
+    now: i64,
+) {
+    if let Some(row) = by_id.get(&command_id) {
+        match row.state {
+            BackgroundCommandState::Starting => {
+                let _ = store
+                    .mark_background_command_running(&command_id, started_at_ms, deadline_ms, now)
+                    .await;
+            }
+            BackgroundCommandState::Stopping => {
                 let _ = state
                     .machine_control
                     .background_command(
                         machine_id,
                         Command::Stop {
-                            command_id: command_id.clone(),
-                            reason: "orphan_unit".into(),
+                            command_id,
+                            reason: "reconcile_stopping".into(),
                         },
                         PURGE_RPC_TIMEOUT,
                     )
                     .await;
+            }
+            _ => {}
+        }
+        return;
+    }
+    match store.background_command_by_id(&command_id).await {
+        Ok(Some(row)) => {
+            if row.target_machine_id != machine_id {
+                tracing::warn!(
+                    command_id = %command_id,
+                    expected_machine = %row.target_machine_id,
+                    source_machine = %machine_id,
+                    "ignoring running reconcile entry from mismatched Machine"
+                );
+            } else if row.state.is_terminal()
+                && let Ok(Response::Stopped {
+                    cleanup_confirmed: true,
+                    ..
+                }) = state
+                    .machine_control
+                    .background_command(
+                        machine_id,
+                        Command::Stop {
+                            command_id: command_id.clone(),
+                            reason: "reconcile_terminal_row".into(),
+                        },
+                        PURGE_RPC_TIMEOUT,
+                    )
+                    .await
+            {
                 let _ = state
                     .machine_control
                     .background_command(
@@ -192,68 +233,142 @@ async fn apply_reconcile_entry(
                     .await;
             }
         }
-        ReconcileEntry::Terminal(report) => {
-            let id = report.command_id.clone();
-            if store
-                .background_command_by_id(&id)
-                .await
-                .ok()
-                .flatten()
-                .is_some()
+        Ok(None) if !known_ids.contains(&command_id) => {
+            // Orphan running unit with no Controller row (e.g., deleted during rollback):
+            // stop it and immediately purge its manifest.
+            let _ = state
+                .machine_control
+                .background_command(
+                    machine_id,
+                    Command::Stop {
+                        command_id: command_id.clone(),
+                        reason: "orphan_unit".into(),
+                    },
+                    PURGE_RPC_TIMEOUT,
+                )
+                .await;
+            let _ = state
+                .machine_control
+                .background_command(machine_id, Command::Purge { command_id }, PURGE_RPC_TIMEOUT)
+                .await;
+        }
+        _ => {}
+    }
+}
+
+async fn apply_terminal_entry(
+    state: &Arc<AppState>,
+    store: &crate::store::Store,
+    machine_id: &str,
+    report: crate::machine_protocol::background_command::TerminalReport,
+    now: i64,
+) {
+    let id = report.command_id.clone();
+    match store.background_command_by_id(&id).await {
+        Ok(Some(row)) => {
+            if row.target_machine_id != machine_id {
+                tracing::warn!(
+                    command_id = %id,
+                    expected_machine = %row.target_machine_id,
+                    source_machine = %machine_id,
+                    "ignoring terminal reconcile entry from mismatched Machine"
+                );
+            } else if row.state.is_terminal()
+                && row.cleanup_state == BackgroundCleanupState::Confirmed
             {
-                let _ = handle_terminal_report(state, *report, true).await;
+                if should_purge_confirmed_terminal(store, &row, now).await {
+                    let _ = state
+                        .machine_control
+                        .background_command(
+                            machine_id,
+                            Command::Purge { command_id: id },
+                            PURGE_RPC_TIMEOUT,
+                        )
+                        .await;
+                }
             } else {
-                // Orphan terminal manifest with no Controller row: immediately Purge.
-                let _ = state
-                    .machine_control
-                    .background_command(
-                        machine_id,
-                        Command::Purge { command_id: id },
-                        PURGE_RPC_TIMEOUT,
-                    )
-                    .await;
+                let _ = handle_terminal_report(state, machine_id, report, true).await;
             }
         }
-        ReconcileEntry::NotFoundTombstoned { command_id } => {
-            let Some(row) = by_id.get(&command_id) else {
-                return;
-            };
-            let terminal_state = if row.state == BackgroundCommandState::Starting {
-                BackgroundCommandState::Failed
-            } else {
-                BackgroundCommandState::Interrupted
-            };
-            let reason = if row.state == BackgroundCommandState::Starting {
-                "not_found_tombstoned"
-            } else {
-                "unit_missing_tombstoned"
-            };
-            let mut preview = row.clone();
-            preview.state = terminal_state;
-            preview.cleanup_state = BackgroundCleanupState::Confirmed;
-            preview.reason = Some(reason.to_owned());
-            preview.finished_at_ms = Some(now);
-            let notice_text = format_completion_notice(&preview);
-            if let Ok(Some(settled)) = store
-                .settle_background_command(SettleBackgroundCommand {
-                    command_id,
-                    state: terminal_state,
-                    cleanup_state: BackgroundCleanupState::Confirmed,
-                    exit_code: None,
-                    reason: Some(reason.to_owned()),
-                    output_preview: None,
-                    output_total_bytes: row.output_total_bytes,
-                    output_truncated: row.output_truncated,
-                    finished_at_ms: now,
-                    now_ms: now,
-                    enqueue_notice: true,
-                    notice_text: Some(notice_text),
-                })
-                .await
-            {
-                submit_bg_notice_if_enqueued(state, &settled).await;
-            }
+        Ok(None) => {
+            // Orphan terminal manifest with no Controller row: immediately Purge.
+            let _ = state
+                .machine_control
+                .background_command(
+                    machine_id,
+                    Command::Purge { command_id: id },
+                    PURGE_RPC_TIMEOUT,
+                )
+                .await;
         }
+        Err(_) => {}
+    }
+}
+
+async fn apply_tombstoned_entry(
+    state: &Arc<AppState>,
+    store: &crate::store::Store,
+    by_id: &HashMap<String, BackgroundCommandRecord>,
+    command_id: String,
+    now: i64,
+) {
+    let Some(row) = by_id.get(&command_id) else {
+        return;
+    };
+    let terminal_state = if row.state == BackgroundCommandState::Starting {
+        BackgroundCommandState::Failed
+    } else {
+        BackgroundCommandState::Interrupted
+    };
+    let reason = if row.state == BackgroundCommandState::Starting {
+        "not_found_tombstoned"
+    } else {
+        "unit_missing_tombstoned"
+    };
+    let mut preview = row.clone();
+    preview.state = terminal_state;
+    preview.cleanup_state = BackgroundCleanupState::Confirmed;
+    preview.reason = Some(reason.to_owned());
+    preview.finished_at_ms = Some(now);
+    let notice_text = format_completion_notice(&preview);
+    if let Ok(Some(settled)) = store
+        .settle_background_command(SettleBackgroundCommand {
+            command_id,
+            state: terminal_state,
+            cleanup_state: BackgroundCleanupState::Confirmed,
+            exit_code: None,
+            reason: Some(reason.to_owned()),
+            output_preview: None,
+            output_total_bytes: row.output_total_bytes,
+            output_truncated: row.output_truncated,
+            finished_at_ms: now,
+            now_ms: now,
+            enqueue_notice: true,
+            notice_text: Some(notice_text),
+        })
+        .await
+    {
+        submit_bg_notice_if_enqueued(state, &settled).await;
+    }
+}
+
+async fn should_purge_confirmed_terminal(
+    store: &crate::store::Store,
+    row: &BackgroundCommandRecord,
+    now: i64,
+) -> bool {
+    let age_ms = now.saturating_sub(row.finished_at_ms.unwrap_or(row.updated_at_ms));
+    if age_ms >= TARGET_MANIFEST_PURGE_AGE_MS {
+        return true;
+    }
+    if age_ms < CONSUMED_MANIFEST_PURGE_AGE_MS {
+        return false;
+    }
+    let cid = completion_id_for_bg_command(&row.command_id);
+    match store.background_command_notice(&row.session_id, &cid).await {
+        Ok(None) => true,
+        Ok(Some(notice)) => notice.state != NoticeDeliveryState::Enqueued,
+        Err(_) => false,
     }
 }
 

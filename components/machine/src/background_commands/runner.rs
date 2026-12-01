@@ -148,11 +148,11 @@ impl TaskCgroup {
             };
             own
         };
-        let sub_name = if root
+        let in_bg_unit = root
             .file_name()
             .and_then(|n| n.to_str())
-            .is_some_and(|n| n.starts_with("cowboy-bg-") && n.ends_with(".service"))
-        {
+            .is_some_and(|n| n.starts_with("cowboy-bg-") && n.ends_with(".service"));
+        let sub_name = if in_bg_unit {
             "task".to_owned()
         } else {
             format!("task-{}", spec.command_id)
@@ -161,10 +161,10 @@ impl TaskCgroup {
         if let Err(err) = fs::create_dir(&task_dir)
             && err.kind() != std::io::ErrorKind::AlreadyExists
         {
-            // Non-delegated test environments (e.g., plain cargo test) may
-            // not have a writable unit cgroup; production units have
-            // `Delegate=yes` and require this to succeed.
-            if spec.test_cgroup_root.is_some() {
+            // Production `cowboy-bg-*.service` units have `Delegate=yes` and
+            // MUST fail closed if `task/` cannot be created; only non-delegated
+            // cargo test environments without `test_cgroup_root` may skip it.
+            if in_bg_unit || spec.test_cgroup_root.is_some() {
                 return Err(err).context("creating delegated task/ sub-cgroup");
             }
             return Ok(None);
@@ -398,13 +398,19 @@ pub fn execute_spec(spec: &RunnerSpecV1, spec_path: &Path) -> Result<RunnerResul
         &check_passthroughs,
     );
 
+    let verified_path = spec.result_path.with_extension("verified");
     if let Err(err) = verify_res {
-        // Deny execve by closing go_w without sending `"G"`.
+        // Deny execve by closing go_w without sending `"G"`, and publish
+        // verification failure so `Manager::handle_start` refuses synchronously.
+        let _ = write_atomic_bytes(&verified_path, format!("err:{err:#}").as_bytes());
         drop(go_w);
         let cleaned = cleanup_child(task_cgroup.as_ref(), pid1_host, &mut helper, Duration::ZERO);
         let _ = cleaned;
         return Err(err.context("containment_verification_failed"));
     }
+
+    // Publish verified pre-exec gate marker before releasing PID 1.
+    let _ = write_atomic_bytes(&verified_path, b"ok");
 
     // Release PID 1 to spawn PID-2 shell.
     let mut go_file = File::from(go_w);
@@ -449,6 +455,7 @@ fn supervise_until_terminal(
     let terminal_status: TerminalStatus;
     let mut exit_code: Option<i32> = None;
     let mut reason: Option<String> = None;
+    let cleanup_confirmed: bool;
 
     loop {
         if let Ok(maybe_exit) = exit_rx.try_recv() {
@@ -469,25 +476,25 @@ fn supervise_until_terminal(
                     reason = Some("child exited without status report".to_owned());
                 }
             }
+            // PID 1 has already exited/been reaped; never SIGTERM a potentially
+            // recycled host PID. `cgroup.kill` on `task/` still drains descendants.
+            cleanup_confirmed = cleanup_child(task_cgroup, 0, helper, Duration::ZERO);
             break;
         }
         if stop_requested.load(Ordering::Acquire) {
             terminal_status = TerminalStatus::Stopped;
             reason = Some("stopped".to_owned());
-            let _ = cleanup_child(task_cgroup, pid1_host, helper, STOP_GRACE);
+            cleanup_confirmed = cleanup_child(task_cgroup, pid1_host, helper, STOP_GRACE);
             break;
         }
         if Instant::now() >= deadline {
             terminal_status = TerminalStatus::Expired;
             reason = Some("timeout_expired".to_owned());
-            let _ = cleanup_child(task_cgroup, pid1_host, helper, STOP_GRACE);
+            cleanup_confirmed = cleanup_child(task_cgroup, pid1_host, helper, STOP_GRACE);
             break;
         }
         std::thread::sleep(Duration::from_millis(25));
     }
-
-    let cleanup_confirmed =
-        cleanup_child(task_cgroup, pid1_host, helper, Duration::from_millis(200));
     let _ = status_thread.join();
     let bounded = reader_handle.join().unwrap_or_default();
 

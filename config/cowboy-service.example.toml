@@ -47,7 +47,7 @@ schema = 1
 # array of at most 16 distinct lowercase slug identifiers; applies live.
 # antigravity_admitted = []
 # Explicit `<account_id>@<agy_build>` acceptance grants for Antigravity
-# Orchestrator models on Provider releases >= 0.2.53. Without a matching grant
+# Orchestrator models on Provider releases >= 0.2.54. Without a matching grant
 # for the pinned release's bundled agy build, Orchestrator fails closed.
 # array of at most 64 glob strings (`*`, `**`, `?`), each up to 256 characters; applies live.
 # antigravity_orchestrator_grants = []

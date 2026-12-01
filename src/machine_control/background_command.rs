@@ -2,6 +2,7 @@
 //! with split 16-permit control and wait concurrency lanes independent of
 //! `execution_calls`.
 
+use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -9,12 +10,13 @@ use tokio::sync::Semaphore;
 
 use super::{ConnectionToken, MachineControl, Reply, ReplyKind};
 use crate::machine_protocol::background_command::{
-    Capability, Command, Response, Scope, TerminalStatus,
+    Capability, Command, ReconcileEntry, Response, Scope, TerminalStatus,
 };
 use crate::machine_protocol::{BACKGROUND_COMMANDS_PROTOCOL_VERSION, MachineCommand};
 use crate::store::Store;
 use crate::store::background_commands::{
-    BackgroundCleanupState, BackgroundCommandState, SettleBackgroundCommand,
+    BackgroundCleanupState, BackgroundCommandRecord, BackgroundCommandState,
+    SettleBackgroundCommand,
 };
 
 /// Dedicated concurrency permits for fast control commands (`Start`, `Stop`,
@@ -152,36 +154,253 @@ pub const fn terminal_status_to_state(status: TerminalStatus) -> BackgroundComma
     }
 }
 
-async fn settle_scope_stopped_rows(
+async fn settle_stopped_row(
     store: &Store,
-    rows: &[crate::store::background_commands::BackgroundCommandRecord],
-    machine_id: &str,
-    reason: &str,
-    all_confirmed: bool,
+    row: &BackgroundCommandRecord,
+    state: BackgroundCommandState,
+    cleanup_state: BackgroundCleanupState,
+    exit_code: Option<i32>,
+    reason: Option<String>,
+    finished_at_ms: i64,
 ) {
     let now_ms = chrono::Utc::now().timestamp_millis();
-    let cleanup_state = if all_confirmed {
-        BackgroundCleanupState::Confirmed
-    } else {
-        BackgroundCleanupState::Unconfirmed
+    let _ = store
+        .settle_background_command(SettleBackgroundCommand {
+            command_id: row.command_id.clone(),
+            state,
+            cleanup_state,
+            exit_code,
+            reason,
+            output_preview: None,
+            output_total_bytes: row.output_total_bytes,
+            output_truncated: row.output_truncated,
+            finished_at_ms,
+            now_ms,
+            enqueue_notice: false,
+            notice_text: None,
+        })
+        .await;
+}
+
+/// Stop every active/unconfirmed row in `machine_rows` on `machine_id`,
+/// reconciling and tombstoning any row absent from `StopScope`'s `stopped_ids`
+/// (such as an in-flight `Start` that has not yet created its manifest) so a
+/// late `Start` can never race past Clear/Close/Delete/Revocation.
+async fn stop_rows_on_machine(
+    store: &Store,
+    machine_control: &MachineControl,
+    machine_id: &str,
+    scope: Scope,
+    machine_rows: &[&BackgroundCommandRecord],
+    reason: &str,
+) -> bool {
+    let Ok(Response::ScopeStopped { stopped_ids, .. }) = machine_control
+        .background_command(
+            machine_id,
+            Command::StopScope {
+                scope,
+                reason: reason.to_owned(),
+            },
+            Duration::from_secs(20),
+        )
+        .await
+    else {
+        return false;
     };
-    for row in rows.iter().filter(|r| r.target_machine_id == machine_id) {
-        let _ = store
-            .settle_background_command(SettleBackgroundCommand {
-                command_id: row.command_id.clone(),
-                state: BackgroundCommandState::Stopped,
-                cleanup_state,
-                exit_code: None,
-                reason: Some(reason.to_owned()),
-                output_preview: None,
-                output_total_bytes: row.output_total_bytes,
-                output_truncated: row.output_truncated,
-                finished_at_ms: now_ms,
+    let stopped_set: HashSet<&str> = stopped_ids.iter().map(String::as_str).collect();
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let mut any_confirmed = false;
+    let mut missing_rows: Vec<&BackgroundCommandRecord> = Vec::new();
+    for row in machine_rows {
+        if stopped_set.contains(row.command_id.as_str()) {
+            settle_stopped_row(
+                store,
+                row,
+                BackgroundCommandState::Stopped,
+                BackgroundCleanupState::Confirmed,
+                None,
+                Some(reason.to_owned()),
                 now_ms,
-                enqueue_notice: false,
-                notice_text: None,
-            })
+            )
             .await;
+            any_confirmed = true;
+            let _ = machine_control
+                .background_command(
+                    machine_id,
+                    Command::Purge {
+                        command_id: row.command_id.clone(),
+                    },
+                    Duration::from_secs(10),
+                )
+                .await;
+        } else {
+            missing_rows.push(*row);
+        }
+    }
+    if missing_rows.is_empty() {
+        return any_confirmed;
+    }
+    let expected_ids: Vec<String> = missing_rows.iter().map(|r| r.command_id.clone()).collect();
+    let Ok(Response::Reconciled { entries, .. }) = machine_control
+        .background_command(
+            machine_id,
+            Command::Reconcile {
+                expected_ids,
+                include_all_manifests: false,
+            },
+            Duration::from_secs(20),
+        )
+        .await
+    else {
+        return any_confirmed;
+    };
+    let by_id: std::collections::HashMap<&str, &BackgroundCommandRecord> = missing_rows
+        .into_iter()
+        .map(|r| (r.command_id.as_str(), r))
+        .collect();
+    for entry in entries {
+        if settle_missing_reconcile_entry(store, machine_control, machine_id, &by_id, entry, reason)
+            .await
+        {
+            any_confirmed = true;
+        }
+    }
+    any_confirmed
+}
+
+async fn settle_missing_reconcile_entry(
+    store: &Store,
+    machine_control: &MachineControl,
+    machine_id: &str,
+    by_id: &std::collections::HashMap<&str, &BackgroundCommandRecord>,
+    entry: ReconcileEntry,
+    reason: &str,
+) -> bool {
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    match entry {
+        ReconcileEntry::NotFoundTombstoned { command_id } => {
+            let Some(row) = by_id.get(command_id.as_str()) else {
+                return false;
+            };
+            // Target Machine atomically tombstoned `command_id` via
+            // `renameat2(RENAME_NOREPLACE)`, so any late `Start` will be refused.
+            settle_stopped_row(
+                store,
+                row,
+                BackgroundCommandState::Stopped,
+                BackgroundCleanupState::Confirmed,
+                None,
+                Some(reason.to_owned()),
+                now_ms,
+            )
+            .await;
+            true
+        }
+        ReconcileEntry::Terminal(report) => {
+            let Some(row) = by_id.get(report.command_id.as_str()) else {
+                return false;
+            };
+            let mut confirmed = report.cleanup_confirmed;
+            if !confirmed
+                && let Ok(Response::Stopped {
+                    cleanup_confirmed: true,
+                    ..
+                }) = machine_control
+                    .background_command(
+                        machine_id,
+                        Command::Stop {
+                            command_id: report.command_id.clone(),
+                            reason: reason.to_owned(),
+                        },
+                        Duration::from_secs(20),
+                    )
+                    .await
+            {
+                confirmed = true;
+            }
+            let cleanup_state = if confirmed {
+                BackgroundCleanupState::Confirmed
+            } else {
+                BackgroundCleanupState::Unconfirmed
+            };
+            settle_stopped_row(
+                store,
+                row,
+                terminal_status_to_state(report.status),
+                cleanup_state,
+                report.exit_code,
+                report.reason.or_else(|| Some(reason.to_owned())),
+                report.finished_at_ms,
+            )
+            .await;
+            if confirmed {
+                let _ = machine_control
+                    .background_command(
+                        machine_id,
+                        Command::Purge {
+                            command_id: report.command_id,
+                        },
+                        Duration::from_secs(10),
+                    )
+                    .await;
+            }
+            confirmed
+        }
+        ReconcileEntry::Running { command_id, .. } => {
+            let Some(row) = by_id.get(command_id.as_str()) else {
+                return false;
+            };
+            // A `Start` raced in between `StopScope` and `Reconcile`; stop it explicitly.
+            if let Ok(Response::Stopped {
+                cleanup_confirmed: true,
+                terminal,
+                ..
+            }) = machine_control
+                .background_command(
+                    machine_id,
+                    Command::Stop {
+                        command_id: command_id.clone(),
+                        reason: reason.to_owned(),
+                    },
+                    Duration::from_secs(20),
+                )
+                .await
+            {
+                let (state, exit_code, term_reason, finished_at) = match terminal {
+                    Some(report) => (
+                        terminal_status_to_state(report.status),
+                        report.exit_code,
+                        report.reason.or_else(|| Some(reason.to_owned())),
+                        report.finished_at_ms,
+                    ),
+                    None => (
+                        BackgroundCommandState::Stopped,
+                        None,
+                        Some(reason.to_owned()),
+                        now_ms,
+                    ),
+                };
+                settle_stopped_row(
+                    store,
+                    row,
+                    state,
+                    BackgroundCleanupState::Confirmed,
+                    exit_code,
+                    term_reason,
+                    finished_at,
+                )
+                .await;
+                let _ = machine_control
+                    .background_command(
+                        machine_id,
+                        Command::Purge { command_id },
+                        Duration::from_secs(10),
+                    )
+                    .await;
+                return true;
+            }
+            false
+        }
     }
 }
 
@@ -194,32 +413,41 @@ pub async fn stop_session_background_commands(
     session_id: &str,
     reason: &str,
 ) -> bool {
-    let Ok(rows) = store
-        .active_or_unconfirmed_background_commands_for_session(session_id)
-        .await
-    else {
-        return false;
-    };
-    if rows.is_empty() {
-        return true;
-    }
-    let machines: std::collections::BTreeSet<String> = rows
-        .iter()
-        .map(|row| row.target_machine_id.clone())
-        .collect();
-    for machine_id in machines {
-        if let Ok(Response::ScopeStopped { all_confirmed, .. }) = machine_control
-            .background_command(
+    for _ in 0..2 {
+        let Ok(rows) = store
+            .active_or_unconfirmed_background_commands_for_session(session_id)
+            .await
+        else {
+            return false;
+        };
+        if rows.is_empty() {
+            return true;
+        }
+        let machines: BTreeSet<String> = rows
+            .iter()
+            .map(|row| row.target_machine_id.clone())
+            .collect();
+        let mut any_confirmed = false;
+        for machine_id in machines {
+            let machine_rows: Vec<&BackgroundCommandRecord> = rows
+                .iter()
+                .filter(|r| r.target_machine_id == machine_id)
+                .collect();
+            if stop_rows_on_machine(
+                store,
+                machine_control,
                 &machine_id,
-                Command::StopScope {
-                    scope: Scope::Session(session_id.to_owned()),
-                    reason: reason.to_owned(),
-                },
-                Duration::from_secs(20),
+                Scope::Session(session_id.to_owned()),
+                &machine_rows,
+                reason,
             )
             .await
-        {
-            settle_scope_stopped_rows(store, &rows, &machine_id, reason, all_confirmed).await;
+            {
+                any_confirmed = true;
+            }
+        }
+        if !any_confirmed {
+            break;
         }
     }
     store
@@ -250,27 +478,27 @@ pub async fn stop_account_background_commands(
         if rows.is_empty() {
             return true;
         }
-        let machines: std::collections::BTreeSet<String> = rows
+        let machines: BTreeSet<String> = rows
             .iter()
             .map(|row| row.target_machine_id.clone())
             .collect();
         let mut any_confirmed = false;
         for machine_id in machines {
-            if let Ok(Response::ScopeStopped { all_confirmed, .. }) = machine_control
-                .background_command(
-                    &machine_id,
-                    Command::StopScope {
-                        scope: Scope::Account(account_id.to_owned()),
-                        reason: reason.to_owned(),
-                    },
-                    Duration::from_secs(20),
-                )
-                .await
+            let machine_rows: Vec<&BackgroundCommandRecord> = rows
+                .iter()
+                .filter(|r| r.target_machine_id == machine_id)
+                .collect();
+            if stop_rows_on_machine(
+                store,
+                machine_control,
+                &machine_id,
+                Scope::Account(account_id.to_owned()),
+                &machine_rows,
+                reason,
+            )
+            .await
             {
-                if all_confirmed {
-                    any_confirmed = true;
-                }
-                settle_scope_stopped_rows(store, &rows, &machine_id, reason, all_confirmed).await;
+                any_confirmed = true;
             }
         }
         if !any_confirmed {

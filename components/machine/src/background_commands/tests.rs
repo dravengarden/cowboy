@@ -275,13 +275,75 @@ fn mountinfo_parser_handles_escaped_spaces_and_ro_options() {
 }
 
 #[test]
-fn unit_name_uses_cowboy_bg_prefix() {
+fn unit_name_uses_namespace_scoped_cowboy_bg_prefix() {
     assert_eq!(
-        super::systemd::unit_name("bg-abc123"),
-        "cowboy-bg-bg-abc123.service"
+        super::systemd::unit_name("a1b2c3d4", "bg-abc123"),
+        "cowboy-bg-a1b2c3d4-bg-abc123.service"
+    );
+    assert_eq!(
+        super::systemd::probe_unit_name("a1b2c3d4", "123"),
+        "cowboy-bg-a1b2c3d4-probe-123.service"
     );
     assert_eq!(
         Path::new("/tmp/cowboy-gate-slots"),
         PathBuf::from("/tmp/cowboy-gate-slots")
     );
+}
+
+#[test]
+fn manager_slot_reservation_bounds_concurrent_starts() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = super::ManagerConfig {
+        state_dir: dir.path().to_path_buf(),
+        service_id: "svc-slot".into(),
+        machine_id: "hawk".into(),
+        machine_tmpdir: dir.path().join("tmp"),
+        gate_slots_dir: dir.path().join("gate"),
+        external_sockets: Vec::new(),
+        extra_environment: Vec::new(),
+        max_concurrent: 2,
+        runner_binary: PathBuf::from("/bin/true"),
+    };
+    let manager = super::Manager::new(cfg).unwrap();
+    assert!(manager.try_reserve_slot("bg-1"));
+    assert!(manager.try_reserve_slot("bg-2"));
+    assert!(!manager.try_reserve_slot("bg-3"));
+    // Duplicate reservation for an already-reserved id is idempotent.
+    assert!(manager.try_reserve_slot("bg-1"));
+    manager.release_reserved_slot("bg-2");
+    assert!(manager.try_reserve_slot("bg-3"));
+}
+
+#[tokio::test]
+async fn await_pre_exec_verification_accepts_ok_and_rejects_err_markers() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = super::ManagerConfig {
+        state_dir: dir.path().to_path_buf(),
+        service_id: "svc-verify".into(),
+        machine_id: "hawk".into(),
+        machine_tmpdir: dir.path().join("tmp"),
+        gate_slots_dir: dir.path().join("gate"),
+        external_sockets: Vec::new(),
+        extra_environment: Vec::new(),
+        max_concurrent: 2,
+        runner_binary: PathBuf::from("/bin/true"),
+    };
+    let manager = super::Manager::new(cfg).unwrap();
+    let ok_path = manager.store.verified_path("bg-ok1").unwrap();
+    fs::write(&ok_path, "ok\n").unwrap();
+    assert!(
+        manager
+            .await_pre_exec_verification("bg-ok1", "cowboy-bg-test-bg-ok1.service", &ok_path)
+            .await
+            .is_ok()
+    );
+
+    let err_path = manager.store.verified_path("bg-err1").unwrap();
+    fs::write(&err_path, "err:mount check failed\n").unwrap();
+    let err = manager
+        .await_pre_exec_verification("bg-err1", "cowboy-bg-test-bg-err1.service", &err_path)
+        .await
+        .unwrap_err();
+    assert_eq!(err.0, "containment_verification_failed");
+    assert!(err.1.contains("mount check failed"));
 }

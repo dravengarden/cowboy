@@ -55,11 +55,17 @@ export class Extensions {
       : [];
     this.backgroundCommands =
       capabilities?.backgroundCommands === true && this.routes.has("cowboy_execute");
+    this.orchestratorAccepted = capabilities?.orchestratorAccepted === true;
   }
 
   /** Whether Controller and Target Machine 57 advertised background commands. */
   supportsBackgroundCommands() {
     return this.backgroundCommands;
+  }
+
+  /** Whether Controller advertised an explicit `(account_id, agy_build)` Orchestrator grant. */
+  supportsOrchestrator() {
+    return this.orchestratorAccepted;
   }
 
   /**

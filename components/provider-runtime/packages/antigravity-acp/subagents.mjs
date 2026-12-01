@@ -274,6 +274,13 @@ export class Subagents {
     return this.children.has(sessionId);
   }
 
+  /** Whether `(account_id, agy_build)` was accepted via initialize capability or Cowboy extensions. */
+  isOrchestratorAccepted() {
+    return (
+      this.orchestratorAccepted || this.proxy?.facade?.extensions?.supportsOrchestrator?.() === true
+    );
+  }
+
   /** The parent of a child session, else `undefined`. */
   parentOf(sessionId) {
     return this.children.get(sessionId)?.parent;
@@ -665,15 +672,16 @@ export class Subagents {
     }
     // Validate optional same-quota-group model override and Orchestrator acceptance
     // grant before opening any native session.
+    const orchestratorAccepted = this.isOrchestratorAccepted();
     const modelOverride = resolveModelOverride(setup, model, {
-      orchestratorAccepted: this.orchestratorAccepted,
+      orchestratorAccepted,
     });
     const effectiveChildModel =
       modelOverride?.requestedModel ??
       setup.config.get("model")?.params?.modelId ??
       setup.config.get("option:model")?.params?.value ??
       setup.model?.currentValue;
-    if (isOrchestratorModel(effectiveChildModel) && !this.orchestratorAccepted) {
+    if (isOrchestratorModel(effectiveChildModel) && !orchestratorAccepted) {
       throw new ToolError(
         `Orchestrator model "${effectiveChildModel}" requires an explicit (account_id, agy_build) acceptance grant for child subagent replay.`,
       );

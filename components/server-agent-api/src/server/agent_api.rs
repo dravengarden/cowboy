@@ -78,6 +78,8 @@ pub(super) fn status(state: &Arc<AppState>, meta: &SessionMeta, grant: &Grant) -
     );
     value["control"] = json!({"writes": control_supported(state,meta),"minimum_execution_protocol":crate::machine_protocol::AGENT_CONTROL_PROTOCOL_VERSION});
     value["commands"] = json!({"enabled": command_actions::commands_enabled(state, meta)});
+    value["orchestrator_accepted"] =
+        json!(super::session_configuration::antigravity_orchestrator_accepted(state, meta));
     value
 }
 

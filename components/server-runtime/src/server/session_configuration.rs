@@ -59,6 +59,13 @@ pub fn check_orchestrator_model_allowed(
     Ok(())
 }
 
+/// Whether `meta` holds an explicit `(account_id, agy_build)` acceptance grant
+/// for Antigravity Orchestrator models on an M2-safe Provider release.
+pub fn antigravity_orchestrator_accepted(state: &AppState, meta: &SessionMeta) -> bool {
+    meta.provider == "antigravity"
+        && check_orchestrator_model_allowed(state, meta, "gemini-pro-orchestrator").is_ok()
+}
+
 /// Validate a `(config_id, value)` write for `session_id` against M2
 /// Antigravity Orchestrator acceptance rules and persist it on Hub.
 pub fn set_checked_preference(

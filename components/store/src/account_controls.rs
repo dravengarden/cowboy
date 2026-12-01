@@ -258,7 +258,7 @@ pub fn fence_revision(fence: &Fence, current: i64) -> Option<u64> {
 
 /// Minimum Antigravity Provider release that enforces M2 Orchestrator
 /// turn-bound attribution and child-subagent safety (`docs/antigravity-d3-background-commands.md` §7).
-pub const M2_ORCHESTRATOR_SAFE_RELEASE: &str = "0.2.53";
+pub const M2_ORCHESTRATOR_SAFE_RELEASE: &str = "0.2.54";
 
 /// Whether `model` is an Antigravity Orchestrator model (`gemini-pro-orchestrator*`, etc.).
 #[must_use]
