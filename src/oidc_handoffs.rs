@@ -48,6 +48,25 @@ struct BackchannelRevocation {
 }
 
 impl BackchannelRevocation {
+    fn matches_scope(&self, provider_id: &str, identity: &VerifiedIdentity) -> bool {
+        if !constant_time_equal(self.provider_id.as_bytes(), provider_id.as_bytes())
+            || !constant_time_equal(self.issuer.as_bytes(), identity.issuer.as_bytes())
+        {
+            return false;
+        }
+        if let Some(subject) = self.subject.as_deref()
+            && !constant_time_equal(subject.as_bytes(), identity.subject.as_bytes())
+        {
+            return false;
+        }
+        if let Some(session_id) = self.session_id.as_deref() {
+            return identity.session_id.as_deref().is_some_and(|candidate| {
+                constant_time_equal(session_id.as_bytes(), candidate.as_bytes())
+            });
+        }
+        true
+    }
+
     fn matches(&self, provider_id: &str, identity: &VerifiedIdentity) -> bool {
         if !constant_time_equal(self.provider_id.as_bytes(), provider_id.as_bytes())
             || !constant_time_equal(self.issuer.as_bytes(), identity.issuer.as_bytes())
@@ -92,6 +111,7 @@ impl NativeHandoffState {
 #[derive(Debug, Default)]
 pub struct NativeHandoffs {
     state: parking_lot::Mutex<NativeHandoffState>,
+    admission_gate: tokio::sync::RwLock<()>,
 }
 
 #[derive(Debug)]
@@ -110,6 +130,14 @@ pub enum BrowserHandoffPoll {
 }
 
 impl NativeHandoffs {
+    pub async fn admission_guard(&self) -> tokio::sync::RwLockReadGuard<'_, ()> {
+        self.admission_gate.read().await
+    }
+
+    pub async fn logout_guard(&self) -> tokio::sync::RwLockWriteGuard<'_, ()> {
+        self.admission_gate.write().await
+    }
+
     pub fn record_backchannel_logout(
         &self,
         provider_id: &str,
@@ -131,12 +159,12 @@ impl NativeHandoffs {
         state.prune(now);
         state
             .entries
-            .retain(|_, row| !revocation.matches(&row.provider_id, &row.identity));
+            .retain(|_, row| !revocation.matches_scope(&row.provider_id, &row.identity));
         for row in state.browser_entries.values_mut() {
             let revoked = matches!(
                 &row.state,
                 BrowserHandoffState::Ready { identity, .. }
-                    if revocation.matches(&row.provider_id, identity)
+                    if revocation.matches_scope(&row.provider_id, identity)
             );
             if revoked {
                 row.state = BrowserHandoffState::Failed;

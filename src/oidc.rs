@@ -195,6 +195,7 @@ struct StoredTransaction {
     nonce: String,
     pkce_verifier: String,
     source_ip: IpAddr,
+    started_at_unix_secs: u64,
     expires: Instant,
     created: Instant,
     target: AuthorizationTarget,
@@ -217,6 +218,7 @@ pub struct OidcTransaction {
     provider_id: String,
     nonce: String,
     pkce_verifier: String,
+    started_at_unix_secs: u64,
     target: AuthorizationTarget,
 }
 
@@ -670,11 +672,7 @@ impl OidcProvider {
             post_logout_redirect_uri.is_none() || end_session_endpoint.is_some(),
             "OIDC post-logout redirect requires an end-session endpoint"
         );
-        let http = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(10))
-            .build()
-            .context("building OIDC HTTP client")?;
+        let http = build_oidc_http_client()?;
         Ok(Self {
             id: "cardea".to_owned(),
             display_name: document.display_name,
@@ -762,6 +760,7 @@ impl OidcProvider {
             post_logout_redirect_uri.is_none() || end_session_endpoint.is_some(),
             "OIDC post-logout redirect requires an end-session endpoint"
         );
+        validate_max_age_parameter(&protocol.authorization_parameters)?;
         let account = crate::credentials::normalize_username(&runtime.account)
             .context("normalizing OIDC account mapping")?;
         let admin_account = runtime
@@ -849,11 +848,7 @@ impl OidcProvider {
                 }
             }
         };
-        let http = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(10))
-            .build()
-            .context("building OIDC HTTP client")?;
+        let http = build_oidc_http_client()?;
         Ok(Self {
             id: contract.id.clone(),
             display_name: contract.display_name.clone(),
@@ -1158,11 +1153,11 @@ impl OidcProvider {
             .verify_id_token(&token.id_token, &transaction.nonce, now)
             .await
             .context("OIDC ID token verification failed")?;
-        if self.authorization_parameters.contains_key("max_age") {
-            anyhow::ensure!(
-                identity.authenticated_at.is_some(),
-                "OIDC ID token missing required auth_time for max_age"
-            );
+        if let Some(raw_max_age) = self.authorization_parameters.get("max_age") {
+            let max_age_secs: u64 = raw_max_age
+                .parse()
+                .context("invalid OIDC max_age configuration")?;
+            enforce_max_age(&identity, max_age_secs, transaction.started_at_unix_secs)?;
         }
         anyhow::ensure!(
             identity.subject == self.subject,
@@ -1316,6 +1311,7 @@ impl OidcTransactions {
         let nonce = new_session_token()?;
         let pkce_verifier = new_session_token()?;
         let challenge = pkce_challenge(&pkce_verifier).context("building OIDC PKCE challenge")?;
+        let started_at_unix_secs = now_seconds()?;
         let now = Instant::now();
         {
             let mut entries = self.entries.lock();
@@ -1344,6 +1340,7 @@ impl OidcTransactions {
                     nonce: nonce.clone(),
                     pkce_verifier,
                     source_ip,
+                    started_at_unix_secs,
                     expires: now + TRANSACTION_TTL,
                     created: now,
                     target,
@@ -1397,6 +1394,7 @@ impl OidcTransactions {
             provider_id: stored.provider_id,
             nonce: stored.nonce,
             pkce_verifier: stored.pkce_verifier,
+            started_at_unix_secs: stored.started_at_unix_secs,
             target: stored.target,
         })
     }
@@ -1463,6 +1461,42 @@ pub fn clear_transaction_cookie_for_path(
         cookie.push_str("; Secure");
     }
     cookie
+}
+
+fn build_oidc_http_client() -> Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(10))
+        .build()
+        .context("building OIDC HTTP client")
+}
+
+fn validate_max_age_parameter(parameters: &BTreeMap<String, String>) -> Result<()> {
+    if let Some(raw_max_age) = parameters.get("max_age") {
+        let parsed: u64 = raw_max_age
+            .parse()
+            .context("OIDC max_age authorization parameter must be an integer")?;
+        anyhow::ensure!(
+            parsed <= 365 * 86_400,
+            "OIDC max_age authorization parameter exceeds maximum bound"
+        );
+    }
+    Ok(())
+}
+
+fn enforce_max_age(
+    identity: &VerifiedIdentity,
+    max_age_secs: u64,
+    started_at_unix_secs: u64,
+) -> Result<()> {
+    let auth_time = identity
+        .authenticated_at
+        .context("OIDC ID token missing required auth_time for max_age")?;
+    anyhow::ensure!(
+        auth_time.saturating_add(max_age_secs).saturating_add(60) >= started_at_unix_secs,
+        "OIDC auth_time is older than required max_age"
+    );
+    Ok(())
 }
 
 async fn read_bounded_bytes(
@@ -3067,5 +3101,37 @@ mod tests {
             .unwrap_err();
         assert!(format!("{err:#}").contains("too large"), "got: {err:#}");
         server.await.unwrap();
+    }
+
+    #[test]
+    fn max_age_enforcement_requires_fresh_auth_time_and_rejects_invalid_config() {
+        let base_identity = super::VerifiedIdentity {
+            issuer: "https://auth.example.com/api/auth".to_owned(),
+            subject: "ba_user_01".to_owned(),
+            session_id: Some("sid-1".to_owned()),
+            issued_at: 2_000,
+            authenticated_at: None,
+            authentication_context: None,
+            authentication_methods: vec![],
+        };
+        assert!(super::enforce_max_age(&base_identity, 0, 2_000).is_err());
+
+        let stale = super::VerifiedIdentity {
+            authenticated_at: Some(1_939),
+            ..base_identity.clone()
+        };
+        assert!(super::enforce_max_age(&stale, 0, 2_000).is_err());
+
+        let fresh = super::VerifiedIdentity {
+            authenticated_at: Some(1_940),
+            ..base_identity.clone()
+        };
+        assert!(super::enforce_max_age(&fresh, 0, 2_000).is_ok());
+
+        let within_max_age = super::VerifiedIdentity {
+            authenticated_at: Some(1_640),
+            ..base_identity
+        };
+        assert!(super::enforce_max_age(&within_max_age, 300, 2_000).is_ok());
     }
 }

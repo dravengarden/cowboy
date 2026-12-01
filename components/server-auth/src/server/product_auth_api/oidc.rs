@@ -509,6 +509,7 @@ async fn finalize_oidc_callback(
         }
         crate::oidc::AuthorizationTarget::Browser => {}
     }
+    let _admission_guard = state.oidc_native_handoffs.admission_guard().await;
     let mut response =
         issue_product_session(state, store, user, headers, provider_id, Some(identity)).await;
     if let Ok(value) =
@@ -687,6 +688,7 @@ pub async fn api_auth_oidc_native_exchange(
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
     };
+    let _admission_guard = state.oidc_native_handoffs.admission_guard().await;
     let mut response = issue_product_session(
         &state,
         &store,
@@ -904,6 +906,7 @@ pub async fn api_auth_oidc_native_poll(
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
     };
+    let _admission_guard = state.oidc_native_handoffs.admission_guard().await;
     let mut response = issue_product_session(
         &state,
         &store,

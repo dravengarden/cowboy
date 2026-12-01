@@ -222,17 +222,7 @@ pub async fn api_auth_oidc_passkey_verify(
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
     };
-    let admin_cookie = match oidc_admin_session_cookie(&state, provider, &headers) {
-        Ok(cookie) => cookie,
-        Err(error) => {
-            tracing::error!(%error, "oidc_passkey_admin_session_issue");
-            return json_with_cookies(
-                StatusCode::SERVICE_UNAVAILABLE,
-                serde_json::json!({ "error": "admin_session_unavailable" }),
-                &[&clear_cookie],
-            );
-        }
-    };
+    let _admission_guard = state.oidc_native_handoffs.admission_guard().await;
     let mut response = issue_product_session(
         &state,
         &store,
@@ -248,6 +238,17 @@ pub async fn api_auth_oidc_passkey_verify(
     if !response.status().is_success() {
         return response;
     }
+    let admin_cookie = match oidc_admin_session_cookie(&state, provider, &headers) {
+        Ok(cookie) => cookie,
+        Err(error) => {
+            tracing::error!(%error, "oidc_passkey_admin_session_issue");
+            return json_with_cookies(
+                StatusCode::SERVICE_UNAVAILABLE,
+                serde_json::json!({ "error": "admin_session_unavailable" }),
+                &[&clear_cookie],
+            );
+        }
+    };
     if let Some(cookie) = admin_cookie
         && let Ok(value) = cookie.parse()
     {

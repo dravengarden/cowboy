@@ -15,8 +15,9 @@ It is optional and can coexist alongside `cardea`, `password`, `google`, or
   `auth_time` presence when `max_age` is declared and requires a recent verified
   `auth_time` (or fresh local Cowboy Passkey) before granting step-up for
   sensitive operations.
-- **RFC 9207 issuer check**: Cowboy strictly verifies the `iss` parameter
-  returned by Better Auth on both success and error callbacks.
+- **RFC 9207 issuer check**: Cowboy validates the `iss` parameter whenever
+  present on GET and `form_post` callbacks and rejects duplicate or mismatched
+  issuers (while preserving compatibility for providers that omit `iss`).
 - **No default `admin_account` mapping**: `runtime.example.json` intentionally
   omits `admin_account` so `/admin` stays isolated as the break-glass plane and
   cannot be evicted or left out of sync across federated providers.
@@ -93,8 +94,11 @@ Better Auth domain must build and sign its own package:
   in Better Auth. Cowboy clears its local session before redirecting, and
   `/api/auth/logout/complete` is redirect-only so a delayed return never clears
   a newer Cardea or Password cookie.
-- **Back-Channel Logout window**: Better Auth resolves back-channel recipients
-  through retained opaque access/refresh token rows and makes one 5-second
-  delivery attempt. Monitor delivery failures and pair with local session
-  deadlines or an administrative revocation backstop if immediate upstream
-  termination is required.
+- **Back-Channel Logout window and `sid` verification**: Verify that your
+  Better Auth deployment includes `sid` in issued ID tokens when
+  `backchannel_logout_session_required: true` is configured so sid-scoped
+  logout tokens match Cowboy's stored sessions. Better Auth resolves
+  back-channel recipients through retained opaque access/refresh token rows and
+  makes one 5-second delivery attempt; monitor delivery failures and pair with
+  local session deadlines or an administrative revocation backstop if immediate
+  upstream termination is required.

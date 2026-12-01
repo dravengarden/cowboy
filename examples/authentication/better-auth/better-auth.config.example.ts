@@ -47,9 +47,13 @@ export function buildHardenedBetterAuthConfig(env: CowboyBetterAuthReferenceEnv)
     baseURL: env.authOrigin,
     basePath: "/api/auth",
     trustedOrigins: [env.authOrigin],
-    // Close open registration; provision the owner account out-of-band.
+    // Prefer Passkey-only authentication on the IdP so a provisioned owner
+    // without verified TOTP can never authorize Cowboy with a single-factor
+    // password. If enabling `emailAndPassword` (`disableSignUp: true`), also
+    // enforce `user.twoFactorEnabled === true` before authorizing the Cowboy
+    // client (Better Auth's 2FA plugin gates already-enrolled accounts only).
     emailAndPassword: {
-      enabled: true,
+      enabled: false,
       disableSignUp: true,
     },
     // Disable implicit account linking across providers. Even Google's

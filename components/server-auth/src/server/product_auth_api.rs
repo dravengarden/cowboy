@@ -982,14 +982,6 @@ pub async fn api_auth_logout(
         )
             .into_response();
     };
-    // This cookie session's enrollments end with it; a later account on the
-    // same installation must not receive them.
-    if let Err(error) = store
-        .remove_web_push_subscriptions_of_session(&session.session_id)
-        .await
-    {
-        tracing::warn!(%error, "removing Web Push subscriptions at logout");
-    }
     let provider_id = session.auth_provider_id.as_deref();
     let offer_provider_logout = match state.product_authentication.logout.provider_logout {
         crate::auth_plugins::ProviderLogoutPolicy::Never => false,
@@ -1051,6 +1043,12 @@ pub async fn api_auth_logout(
                 .into_response();
         }
     };
+    if let Err(error) = store
+        .remove_web_push_subscriptions_of_session(&session.session_id)
+        .await
+    {
+        tracing::warn!(%error, "removing Web Push subscriptions at logout");
+    }
     state.capacity_runtime.notify_changed();
     tracing::info!(
         user_id = session.user_id,
@@ -1121,6 +1119,7 @@ pub async fn api_auth_oidc_backchannel_logout(
     let expires_at_ms = i64::try_from(verified.expires_at)
         .unwrap_or(i64::MAX)
         .saturating_mul(1_000);
+    let _logout_guard = state.oidc_native_handoffs.logout_guard().await;
     match store
         .apply_oidc_backchannel_logout(
             provider_id,

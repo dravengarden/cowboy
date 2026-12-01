@@ -326,7 +326,7 @@ pub async fn persist_product_passkey_assertion(
         .product_authentication
         .passkeys
         .session_refresh_enabled
-        && policy.enabled
+        && (policy.enabled || crate::product_auth::user_cookie_token(headers).is_some())
     {
         let Some(previous_token) = crate::product_auth::user_cookie_token(headers) else {
             return Err(StatusCode::UNAUTHORIZED.into_response());
