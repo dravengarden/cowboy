@@ -6,9 +6,7 @@ import type { SessionMeta } from "./protocol";
 import { sessionAttentionLabel } from "./sessionAttentionModel";
 import { effectiveSessionFolder, folderAncestors, projectFolderIndex, type SessionFoldersValue } from "./sessionFolders";
 
-export function SessionActionBadge({ session }: { session: SessionMeta }): React.JSX.Element | null {
-  const call = useCallApproval(session.id);
-  const label = sessionAttentionLabel(session, call !== null);
+export function SessionActionBadgeView({ label }: { label: string | null }): React.JSX.Element | null {
   if (!label) return null;
   return <Tooltip title={`${label} · open this session to respond`}>
     <Box component="span" data-session-action-needed role="status" sx={{
@@ -16,6 +14,11 @@ export function SessionActionBadge({ session }: { session: SessionMeta }): React
       color: "text.primary", fontSize: "0.6875rem", fontWeight: 600,
     }}><PendingActionsOutlined sx={{ fontSize: "1em", color: "warning.main" }} />{label}</Box>
   </Tooltip>;
+}
+
+export function SessionActionBadge({ session }: { session: SessionMeta }): React.JSX.Element | null {
+  const call = useCallApproval(session.id);
+  return <SessionActionBadgeView label={sessionAttentionLabel(session, call !== null)} />;
 }
 
 /** The same persistent inbox is available globally and on a collapsed folder.

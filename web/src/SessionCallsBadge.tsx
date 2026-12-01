@@ -25,14 +25,10 @@ export function runningCallsByParent(
   return counts;
 }
 
-/** A session waiting on Agents it called: a compact live pill (spinner and
- * count) beside the title, in the same tinted style as the Calls chips. */
-export function SessionCallsBadge(
-  { sessionId }: { sessionId: string },
+/** Pure presentation of the running managed-calls pill. */
+export function SessionCallsBadgeView(
+  { running }: { running: number },
 ): React.JSX.Element | null {
-  const running = useStoreSelector((snapshot) =>
-    runningCallsByParent(snapshot.sessions).get(sessionId) ?? 0
-  );
   if (running === 0) return null;
   const label = `${running} managed call${running === 1 ? "" : "s"}`;
   return (
@@ -70,4 +66,15 @@ export function SessionCallsBadge(
       </Box>
     </Tooltip>
   );
+}
+
+/** A session waiting on Agents it called: a compact live pill (spinner and
+ * count) beside the title, in the same tinted style as the Calls chips. */
+export function SessionCallsBadge(
+  { sessionId }: { sessionId: string },
+): React.JSX.Element | null {
+  const running = useStoreSelector((snapshot) =>
+    runningCallsByParent(snapshot.sessions).get(sessionId) ?? 0
+  );
+  return <SessionCallsBadgeView running={running} />;
 }

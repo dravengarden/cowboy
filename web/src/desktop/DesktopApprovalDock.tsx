@@ -45,7 +45,7 @@ const MONOSPACE = "ui-monospace, SFMono-Regular, Menlo, monospace";
 
 type Tone = "warning" | "primary";
 
-interface DockChoice extends DesktopApprovalChoice {
+export interface DesktopApprovalDockChoice extends DesktopApprovalChoice {
   id: string;
   /** A refusal is outlined in the error colour, never the primary fill. */
   reject: boolean;
@@ -108,7 +108,7 @@ export function DesktopPermissionDock({
   const rawChoices = item.elicitation
     ? form.choices
     : permissionFallbackChoices(item.options, item.invalidElicitation, response.respond);
-  const choices: DockChoice[] = rawChoices.map((choice, index) => ({
+  const choices: DesktopApprovalDockChoice[] = rawChoices.map((choice, index) => ({
     id: choice.id,
     label: choice.label,
     reject: choice.reject,
@@ -117,7 +117,7 @@ export function DesktopPermissionDock({
     run: choice.run,
   }));
   return (
-    <ApprovalDock
+    <DesktopApprovalDockView
       kind="permission"
       sessionId={sessionId}
       approvalTarget={item.subagentId ? `subagent:${item.subagentId}` : `permission:${item.requestId}`}
@@ -174,7 +174,7 @@ export function DesktopPermissionDock({
         {item.title}
       <ScrollEdges /></Box>
         )}
-    </ApprovalDock>
+    </DesktopApprovalDockView>
   );
 }
 
@@ -197,7 +197,7 @@ function CallApprovalDock({
     session: "Allow for this session",
     decline: "Decline",
   };
-  const choices: DockChoice[] = CALL_DECISIONS.map((decision) => ({
+  const choices: DesktopApprovalDockChoice[] = CALL_DECISIONS.map((decision) => ({
     id: decision,
     label: labels[decision],
     reject: decision === "decline",
@@ -207,7 +207,7 @@ function CallApprovalDock({
   const shown = approval.items.slice(0, 3);
   const more = approval.requests - shown.length;
   return (
-    <ApprovalDock
+    <DesktopApprovalDockView
       kind="call"
       sessionId={sessionId}
       approvalTarget={`approval:${approval.request_ids?.join(",") ?? String(approval.prompt_revision ?? 0)}`}
@@ -268,11 +268,11 @@ function CallApprovalDock({
           </Box>
         )}
       </Stack>
-    </ApprovalDock>
+    </DesktopApprovalDockView>
   );
 }
 
-function ApprovalDock({
+export function DesktopApprovalDockView({
   kind,
   sessionId,
   approvalTarget,
@@ -299,7 +299,7 @@ function ApprovalDock({
   icon: ReactNode;
   title: string;
   detail: string | null;
-  choices: readonly DockChoice[];
+  choices: readonly DesktopApprovalDockChoice[];
   /** The choice whose answer is in flight; every choice waits on it. */
   busyId: string | null;
   notice: string | null;

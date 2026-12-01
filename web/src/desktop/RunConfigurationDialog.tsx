@@ -1,5 +1,5 @@
 import { ScrollEdges } from "@cowboy/app-shell";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Box, Button, Divider, Stack, Typography } from "@mui/material";
 import { alpha } from "@mui/material/styles";
 import { Tune } from "@mui/icons-material";
@@ -517,9 +517,6 @@ function RunConfigurationDialogContent({
     initialFocus === "new_from" || initialFocus === "cache" ? "context" : "agent",
   );
   useRunConfigKeyboard(true, panelRef, runConfigStart(initialFocus));
-  const directConfigShortcuts = options.map(optionShortcut).filter(
-    (shortcut): shortcut is string => shortcut !== undefined,
-  );
   const recommendedPresets = runConfigPresets(
     liveSession?.provider,
     options,
@@ -540,9 +537,104 @@ function RunConfigurationDialogContent({
     savedNames,
   } = useRunConfigDraft(sessionId, options, true, onClose, panelRef);
   return (
-    <DesktopModal
+    <RunConfigurationDialogView
       open
       onClose={closeConfig}
+      dead={dead}
+      status={status}
+      options={options}
+      draftOptions={draftOptions}
+      optionPresentations={optionPresentations}
+      savedNames={savedNames}
+      recommendedPresets={recommendedPresets}
+      unsaved={unsaved}
+      draftChangesCount={draftChanges.length}
+      discardArmed={discardArmed}
+      applying={applying}
+      applyError={applyError}
+      activePane={activePane}
+      onActivePaneChange={setActivePane}
+      panelRef={panelRef}
+      onEditConfig={editConfig}
+      onApply={(): void => void applyConfig()}
+      onDiscard={discardConfig}
+      agentHeader={!unsaved ? <ConfigRevertBack sessionId={sessionId} options={options} /> : undefined}
+      toolsContent={<SessionToolsSection sessionId={sessionId} heading={false} />}
+      contextContent={
+        <RunConfigContextBody
+          sessionId={sessionId}
+          liveSession={liveSession}
+          initialFocus={initialFocus}
+          onNavigateToDefaults={closeConfig}
+        />
+      }
+    />
+  );
+}
+
+export interface RunConfigurationDialogViewProps {
+  open: boolean;
+  onClose: () => void;
+  dead: boolean;
+  status: Status;
+  options: readonly ConfigOption[];
+  draftOptions: readonly ConfigOption[];
+  optionPresentations: ReadonlyMap<string, ProviderConfigOptionPresentation>;
+  savedNames: ReadonlyMap<string, string>;
+  recommendedPresets?: ReturnType<typeof runConfigPresets>;
+  unsaved: boolean;
+  draftChangesCount: number;
+  discardArmed?: boolean;
+  applying?: boolean;
+  applyError?: string;
+  activePane?: "agent" | "tools" | "context";
+  onActivePaneChange?: (pane: "agent" | "tools" | "context") => void;
+  panelRef?: RefObject<HTMLDivElement | null>;
+  onEditConfig: (id: string, value: string | boolean) => void;
+  onApply: () => void;
+  onDiscard: () => void;
+  agentHeader?: ReactNode;
+  toolsContent: ReactNode;
+  contextContent: ReactNode;
+}
+
+/** Pure 3-pane Desktop Run Configuration workbench (Agent · Tools · Context). */
+export function RunConfigurationDialogView({
+  open,
+  onClose,
+  dead,
+  status,
+  options,
+  draftOptions,
+  optionPresentations,
+  savedNames,
+  recommendedPresets = [],
+  unsaved,
+  draftChangesCount,
+  discardArmed = false,
+  applying = false,
+  applyError = "",
+  activePane: controlledPane,
+  onActivePaneChange,
+  panelRef,
+  onEditConfig,
+  onApply,
+  onDiscard,
+  agentHeader,
+  toolsContent,
+  contextContent,
+}: RunConfigurationDialogViewProps): React.JSX.Element | null {
+  const [internalPane, setInternalPane] = useState<"agent" | "tools" | "context">("agent");
+  const activePane = controlledPane ?? internalPane;
+  const setActivePane = onActivePaneChange ?? setInternalPane;
+  const directConfigShortcuts = options.map(optionShortcut).filter(
+    (shortcut): shortcut is string => shortcut !== undefined,
+  );
+  if (!open) return null;
+  return (
+    <DesktopModal
+      open
+      onClose={onClose}
       title="Run configuration"
       description={dead
         ? "Changes are saved for your next message once you apply them; the session stays asleep. Tools and linked sessions save as you change them."
@@ -578,24 +670,22 @@ function RunConfigurationDialogContent({
           footer={unsaved || applyError
             ? (
               <RunConfigApplyBar
-                count={draftChanges.length}
+                count={draftChangesCount}
                 applying={applying}
                 discardArmed={discardArmed}
                 error={applyError}
-                onApply={(): void => void applyConfig()}
-                onDiscard={discardConfig}
+                onApply={onApply}
+                onDiscard={onDiscard}
               />
             )
             : undefined}
         >
-          {!unsaved && (
-            <ConfigRevertBack sessionId={sessionId} options={options} />
-          )}
+          {agentHeader}
           {recommendedPresets.length > 0 && (
             <RecommendedPresetControls
               presets={recommendedPresets}
               options={draftOptions}
-              onChange={editConfig}
+              onChange={onEditConfig}
             />
           )}
           {draftOptions.map((option) => (
@@ -604,7 +694,7 @@ function RunConfigurationDialogContent({
               option={option}
               presentation={optionPresentations.get(option.id)}
               savedName={savedNames.get(option.id)}
-              onChange={editConfig}
+              onChange={onEditConfig}
               disabled={applying || providerConfigOptionDisabled(
                 status,
                 optionPresentations.get(option.id),
@@ -618,7 +708,7 @@ function RunConfigurationDialogContent({
           title="Tools"
           caption="What this agent may call and remember"
         >
-          <SessionToolsSection sessionId={sessionId} heading={false} />
+          {toolsContent}
         </RunConfigPane>
         <RunConfigPane
           pane="context"
@@ -626,14 +716,10 @@ function RunConfigurationDialogContent({
           title="Context"
           caption="Where the work goes, and what the next message reads"
         >
-          <RunConfigContextBody
-            sessionId={sessionId}
-            liveSession={liveSession}
-            initialFocus={initialFocus}
-            onNavigateToDefaults={closeConfig}
-          />
+          {contextContent}
         </RunConfigPane>
-      <ScrollEdges /></Box>
+        <ScrollEdges />
+      </Box>
     </DesktopModal>
   );
 }

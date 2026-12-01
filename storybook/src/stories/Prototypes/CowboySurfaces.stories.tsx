@@ -12,24 +12,46 @@ import {
   Typography,
   useTheme,
 } from "@mui/material";
-import { Add, DeleteOutline, Stop } from "@mui/icons-material";
+import { Add, DeleteOutline, Stop, WarningAmberRounded } from "@mui/icons-material";
 import preview from "../../../.storybook/preview";
 import {
+  ApprovalChoiceButtons,
+  BackgroundTasksBarView,
   ConfirmSheet,
+  DesktopApprovalDockView,
+  DesktopLeaderMenuView,
   DesktopModal,
+  DesktopPromptBufferBar,
   DesktopShortcutBar,
   MessageBubble,
   ProviderMark,
   ProviderQuotaStatusRow,
   ProviderSurface,
+  RunConfigurationDialogView,
+  SessionActionBadgeView,
+  SessionMachineBadge,
+  SessionObligationBadgeView,
+  SessionRowTitleView,
   Sheet,
   ShortcutKeycap,
   StatusChip,
   ThoughtCard,
   ToolCard,
+  UsageGroupedSegment,
   type DesktopShortcutGroup,
   type RenderItem,
 } from "@cowboy/web/components";
+import type { ConfigOption, SessionMeta } from "@cowboy/web/protocol";
+import type { TaskSummary } from "@cowboy/web/backgroundTasks";
+import {
+  type RunConfigDraft,
+  runConfigDraftChanges,
+  runConfigDraftEdit,
+  withRunConfigDraft,
+} from "@cowboy/web/runConfigPresets";
+import { currentOptionName } from "@cowboy/web/desktop/runConfigOptions";
+import type { UsageAccountCard } from "@cowboy/web/usageAccounts";
+import type { UsageWidgetGroup } from "@cowboy/web/usageWidget";
 import { desktopFocusBoundary, desktopFocusFill } from "@cowboy/web/theme";
 import { DEFAULT_HOST_CONTEXT, PROVIDER_MANIFESTS } from "../../fixtures/providers";
 
@@ -82,6 +104,84 @@ const PROVIDER_SLUGS: Record<ProviderKey, string> = {
   claudeCode: "claude-code",
   codex: "codex",
 };
+
+const FIXED_USAGE_NOW = Date.UTC(2026, 11, 1, 13, 30, 0);
+const ANTIGRAVITY_USAGE_GROUPS: readonly UsageWidgetGroup[] = [
+  {
+    id: "gemini",
+    label: "Gemini",
+    binding: { periodLabel: "5h", remaining: 62, resetsAt: FIXED_USAGE_NOW + 2 * 3600_000 },
+    windows: [
+      { periodLabel: "5h", remaining: 62, resetsAt: FIXED_USAGE_NOW + 2 * 3600_000 },
+      { periodLabel: "Weekly", remaining: 84, resetsAt: FIXED_USAGE_NOW + 3 * 86400_000 },
+    ],
+  },
+  {
+    id: "claude",
+    label: "Claude",
+    binding: { periodLabel: "5h", remaining: 39, resetsAt: FIXED_USAGE_NOW + 90 * 60_000 },
+    windows: [
+      { periodLabel: "5h", remaining: 39, resetsAt: FIXED_USAGE_NOW + 90 * 60_000 },
+      { periodLabel: "Weekly", remaining: 58, resetsAt: FIXED_USAGE_NOW + 2 * 86400_000 },
+    ],
+  },
+];
+const DEMO_USAGE_ACCOUNT = { id: "acct-ag", title: "Antigravity · Draven" } as unknown as UsageAccountCard;
+
+function makeDemoTasks(session: DemoSession): readonly TaskSummary[] {
+  if (session.status !== "Doing") return [];
+  const isPasskey = session.id === "s3";
+  return [{
+    key: isPasskey ? "call:passkey-review" : "subagent:ui-audit",
+    source: isPasskey ? "call" : "subagent",
+    title: isPasskey ? "Passkey biometric boundary check" : "Verify 44px touch targets",
+    subtitle: isPasskey ? "codex · waiting" : "claude-code · 28s",
+    group: isPasskey ? "needs_you" : "active",
+    chip: isPasskey ? "Needs you" : "Working",
+    attention: isPasskey ? "needs_you" : "none",
+    parentKey: null,
+    childAttention: 0,
+    childCount: 0,
+    canStop: !isPasskey,
+    anchorSeq: 12,
+    health: null,
+    pendingRequests: isPasskey ? 1 : 0,
+    sortAt: 1,
+    diag: { source: isPasskey ? "call" : "subagent", entity: session.id, execution: "exec-1", incarnation: "inc-1", sourceRevision: "1", observedSeq: 12, anchorSeq: 12, reconciledBy: "live", reconciledAt: 0 },
+  }];
+}
+
+function toDemoSessionMeta(session: DemoSession): SessionMeta {
+  return {
+    id: session.id,
+    provider: session.providerSlug,
+    cwd: `/srv/storage/fast0/agent/worktrees/${session.repo}/${session.branch}`,
+    workspace_name: session.repo,
+    title: session.title,
+    status: session.status === "Doing" ? "busy" : "running",
+    machine_id: session.machine,
+    execution_binding: { machine_id: session.machine, machine_name: session.machine, remote: session.machine !== "hawk" },
+  };
+}
+
+function buildDemoConfigOptions(session: DemoSession): readonly ConfigOption[] {
+  return [
+    {
+      id: "model",
+      name: "Model",
+      category: "model",
+      currentValue: session.model,
+      options: PROVIDER_MODELS[session.providerKey].map((m) => ({ value: m, name: m })),
+    },
+    {
+      id: "reasoning_effort",
+      name: "Reasoning Effort",
+      category: "thought_level",
+      currentValue: session.effort,
+      options: EFFORT_LEVELS.map((l) => ({ value: l, name: l })),
+    },
+  ];
+}
 
 const INITIAL_SESSIONS: readonly DemoSession[] = [
   {
@@ -441,7 +541,13 @@ function MobileAgentPrototype() {
           bgcolor: "background.paper",
         }}
       >
-        <Stack spacing={1}>
+        <Stack spacing={0.75}>
+          <BackgroundTasksBarView
+            sessionId="mobile-s1"
+            desktop={false}
+            tasks={makeDemoTasks(INITIAL_SESSIONS[0]!)}
+            onOpen={() => setProviderSheetOpen(true)}
+          />
           <ProviderQuotaStatusRow
             displayName={manifest.display.name}
             details={quotaDetails}
@@ -573,8 +679,10 @@ function DesktopCockpitPrototype() {
 
   // Modals & sheets
   const [runConfigOpen, setRunConfigOpen] = useState(false);
-  const [stagedModel, setStagedModel] = useState("");
-  const [stagedEffort, setStagedEffort] = useState("");
+  const [runConfigDraft, setRunConfigDraft] = useState<RunConfigDraft>({});
+  const [discardArmed, setDiscardArmed] = useState(false);
+  const [approvalDismissed, setApprovalDismissed] = useState<Record<string, boolean>>({});
+  const [editingDraftId, setEditingDraftId] = useState<string | null>(null);
   const [usageOpen, setUsageOpen] = useState(false);
   const [usageRefreshing, setUsageRefreshing] = useState(false);
   const [usageUpdatedAt, setUsageUpdatedAt] = useState("just now");
@@ -616,22 +724,46 @@ function DesktopCockpitPrototype() {
     [],
   );
 
+  const savedConfigOptions = useMemo(() => buildDemoConfigOptions(activeSession), [activeSession]);
+  const draftConfigOptions = useMemo(
+    () => withRunConfigDraft(savedConfigOptions, runConfigDraft),
+    [savedConfigOptions, runConfigDraft],
+  );
+  const draftConfigChanges = useMemo(
+    () => runConfigDraftChanges(savedConfigOptions, runConfigDraft),
+    [savedConfigOptions, runConfigDraft],
+  );
+  const savedConfigNames = useMemo(
+    () =>
+      new Map(
+        draftConfigChanges.map(({ configId }) => {
+          const saved = savedConfigOptions.find((o) => o.id === configId);
+          return [configId, saved ? currentOptionName(saved) : ""] as const;
+        }),
+      ),
+    [draftConfigChanges, savedConfigOptions],
+  );
+
   const openRunConfig = useCallback(() => {
     setLeaderOpen(false);
-    setStagedModel(activeSession.model);
-    setStagedEffort(activeSession.effort);
+    setRunConfigDraft({});
+    setDiscardArmed(false);
     setRunConfigOpen(true);
-  }, [activeSession.effort, activeSession.model]);
+  }, []);
 
   const applyRunConfig = useCallback(() => {
+    const nextModel = String(draftConfigOptions.find((o) => o.id === "model")?.currentValue ?? activeSession.model);
+    const nextEffort = String(draftConfigOptions.find((o) => o.id === "reasoning_effort")?.currentValue ?? activeSession.effort);
     updateSession(activeSession.id, (s) => ({
       ...s,
-      model: stagedModel || s.model,
-      effort: stagedEffort || s.effort,
+      model: nextModel,
+      effort: nextEffort,
     }));
+    setRunConfigDraft({});
+    setDiscardArmed(false);
     setRunConfigOpen(false);
-    showToast(`Applied ${stagedModel} · ${stagedEffort}`);
-  }, [activeSession.id, showToast, stagedEffort, stagedModel, updateSession]);
+    showToast(`Applied ${nextModel} · ${nextEffort}`);
+  }, [activeSession.effort, activeSession.id, activeSession.model, draftConfigOptions, showToast, updateSession]);
 
   const handleSaveDraft = useCallback(() => {
     const trimmed = activeSession.prompt.trim();
@@ -1014,8 +1146,6 @@ function DesktopCockpitPrototype() {
     };
   };
 
-  const configDirty =
-    stagedModel !== activeSession.model || stagedEffort !== activeSession.effort;
 
   return (
     <Box
@@ -1168,27 +1298,26 @@ function DesktopCockpitPrototype() {
                     },
                   }}
                 >
-                  <Stack direction="row" spacing={1} alignItems="center" justifyContent="space-between">
-                    <Stack direction="row" spacing={0.75} alignItems="center" sx={{ minWidth: 0 }}>
+                  <SessionRowTitleView
+                    session={toDemoSessionMeta(session)}
+                    providerIcon={
                       <ProviderMark
                         manifest={PROVIDER_MANIFESTS[session.providerKey]}
                         size={16}
                         appearance="plain"
                       />
-                      <Box sx={{ minWidth: 0 }}>
-                        <Typography variant="caption" fontWeight={700} noWrap display="block">
-                          {session.title}
-                        </Typography>
-                        <Typography variant="caption" color="text.secondary" noWrap display="block">
-                          {session.machine} · {session.model}
-                        </Typography>
-                      </Box>
-                    </Stack>
-                    <StatusChip
-                      label={session.status}
-                      color={session.status === "Doing" ? "primary" : "success"}
-                      variant="outlined"
+                    }
+                    runningCalls={session.id === "s1" ? 1 : 0}
+                  />
+                  <Stack direction="row" spacing={0.5} alignItems="center" flexWrap="wrap" useFlexGap sx={{ mt: 0.5 }}>
+                    <Typography variant="caption" color="text.secondary" noWrap>
+                      {session.repo} · {session.model}
+                    </Typography>
+                    <SessionMachineBadge session={toDemoSessionMeta(session)} compact />
+                    <SessionActionBadgeView
+                      label={session.id === "s3" && !approvalDismissed.s3 ? "1 approval" : null}
                     />
+                    <SessionObligationBadgeView pending={session.id === "s3" ? 1 : 0} />
                   </Stack>
                 </Paper>
               );
@@ -1221,6 +1350,30 @@ function DesktopCockpitPrototype() {
             />
           </Stack>
 
+          <BackgroundTasksBarView
+            sessionId={activeSession.id}
+            desktop
+            tasks={makeDemoTasks(activeSession)}
+            shortcut={<ShortcutKeycap keyLabel="␣G" variant="context" />}
+            onOpen={() => showToast(`Opened background tasks for ${activeSession.title}`)}
+          />
+          {editingDraftId && (
+            <DesktopPromptBufferBar
+              kind="draft"
+              index={0}
+              total={Math.max(1, activeSession.drafts.length + 1)}
+              dirty={activeSession.prompt.trim().length > 0}
+              saving={false}
+              savedLabel="Restored"
+              holdStatus="none"
+              flashHint={null}
+              onBack={() => setEditingDraftId(null)}
+              onDiscard={() => {
+                setEditingDraftId(null);
+                updateSession(activeSession.id, (cur) => ({ ...cur, prompt: "" }));
+              }}
+            />
+          )}
           <Stack spacing={1.25} sx={{ p: 1.5, flex: 1, minHeight: 0, overflowY: "auto" }}>
             <TextField
               inputRef={promptInputRef}
@@ -1316,6 +1469,7 @@ function DesktopCockpitPrototype() {
                           prompt: d.text,
                           drafts: s.drafts.filter((x) => x.id !== d.id),
                         }));
+                        setEditingDraftId(d.id);
                         showToast("Restored draft into prompt");
                         promptInputRef.current?.focus();
                       }}
@@ -1447,174 +1601,133 @@ function DesktopCockpitPrototype() {
               />
             ))}
           </Box>
+          {activeSession.id === "s3" && !approvalDismissed.s3 && (
+            <DesktopApprovalDockView
+              kind="permission"
+              sessionId={activeSession.id}
+              approvalTarget="permission:passkey-push"
+              approvalRequest="passkey-push:1"
+              promptKey="permission:s3:1"
+              tone="warning"
+              icon={<WarningAmberRounded sx={{ fontSize: 16 }} />}
+              title="Permission required"
+              detail="1 of 1 waiting"
+              busyId={null}
+              notice={null}
+              noticeTone="warning"
+              choices={[
+                {
+                  id: "allow",
+                  label: "Allow once",
+                  primary: true,
+                  reject: false,
+                  run: () => {
+                    setApprovalDismissed((prev) => ({ ...prev, s3: true }));
+                    showToast("Approved permission request");
+                  },
+                },
+                {
+                  id: "deny",
+                  label: "Deny",
+                  primary: false,
+                  reject: true,
+                  run: () => {
+                    setApprovalDismissed((prev) => ({ ...prev, s3: true }));
+                    showToast("Denied permission request");
+                  },
+                },
+              ]}
+            >
+              <Typography variant="caption" sx={{ fontFamily: "monospace" }}>
+                swift test --filter PasskeyBiometricGateTests
+              </Typography>
+            </DesktopApprovalDockView>
+          )}
         </Box>
       </Box>
 
-      {/* Space Leader which-key Menu */}
+      {/* Real Production DesktopLeaderMenuView (Space Leader which-key) */}
       {leaderOpen && (
-        <Paper
-          elevation={8}
-          sx={{
-            position: "fixed",
-            right: 20,
-            bottom: 56,
-            zIndex: 1300,
-            width: 280,
-            p: 1.5,
-            border: 1,
-            borderColor: "primary.main",
-            bgcolor: "background.paper",
-          }}
-        >
-          <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 1 }}>
-            <Typography variant="caption" fontWeight={700} color="primary.main">
-              LEADER · WHICH-KEY
-            </Typography>
-            <ShortcutKeycap keyLabel="Esc" variant="context" />
-          </Stack>
-          <Stack spacing={0.5}>
-            {[
-              { key: "R", label: "Run Configuration", action: openRunConfig },
-              {
-                key: "U",
-                label: "Usage & Quotas",
-                action: () => {
-                  setLeaderOpen(false);
-                  setUsageOpen(true);
-                },
-              },
-              { key: "D", label: "Save Draft", action: handleSaveDraft },
-              { key: "N", label: "New Session", action: handleNewSession },
-              {
-                key: "1",
-                label: "Focus Sessions Pane",
-                action: () => {
-                  setFocusedPane("sessions");
-                  setLeaderOpen(false);
-                },
-              },
-              {
-                key: "2",
-                label: "Focus Prompt Pane",
-                action: () => {
-                  setFocusedPane("prompt");
-                  setLeaderOpen(false);
-                },
-              },
-              {
-                key: "3",
-                label: "Focus Conversation Pane",
-                action: () => {
-                  setFocusedPane("conversation");
-                  setLeaderOpen(false);
-                },
-              },
-            ].map((entry) => (
-              <Button
-                key={entry.key}
-                size="small"
-                color="inherit"
-                onClick={entry.action}
-                sx={{
-                  justifyContent: "space-between",
-                  textTransform: "none",
-                  px: 1,
-                  py: 0.5,
-                }}
-              >
-                <Typography variant="caption">{entry.label}</Typography>
-                <ShortcutKeycap keyLabel={entry.key} variant="context" />
-              </Button>
-            ))}
-          </Stack>
-        </Paper>
+        <DesktopLeaderMenuView
+          compact
+          title="Leader"
+          groups={[
+            {
+              label: "Here",
+              highlight: true,
+              entries: [
+                { key: "r", keyLabel: "R", title: "Run configuration", enabled: true, onRun: openRunConfig },
+                { key: "u", keyLabel: "U", title: "Usage & quotas", enabled: true, onRun: () => { setLeaderOpen(false); setUsageOpen(true); } },
+                { key: "d", keyLabel: "D", title: "Save draft", enabled: Boolean(activeSession.prompt.trim()), onRun: handleSaveDraft },
+                { key: "n", keyLabel: "N", title: "New session", enabled: true, onRun: handleNewSession },
+              ],
+            },
+            {
+              label: "Panes",
+              entries: [
+                { key: "1", keyLabel: "1", title: "Focus Sessions", enabled: true, onRun: () => { setFocusedPane("sessions"); setLeaderOpen(false); } },
+                { key: "2", keyLabel: "2", title: "Focus Prompt", enabled: true, onRun: () => { setFocusedPane("prompt"); setLeaderOpen(false); } },
+                { key: "3", keyLabel: "3", title: "Focus Conversation", enabled: true, onRun: () => { setFocusedPane("conversation"); setLeaderOpen(false); } },
+              ],
+            },
+          ]}
+        />
       )}
 
       {/* Canonical Keyboard-Owned Footer */}
       <DesktopShortcutBar groups={shortcutGroups} />
 
-      {/* Run Configuration Modal (staged writes with Apply / Mod+Enter) */}
-      <DesktopModal
+      {/* Real Production 3-Pane RunConfigurationDialogView */}
+      <RunConfigurationDialogView
         open={runConfigOpen}
-        onClose={() => setRunConfigOpen(false)}
-        title="Run Configuration"
-        description={`${activeSession.machine} · ${activeManifest.display.name} · ${activeSession.branch}`}
-        width={560}
-        footer={
-          <Stack direction="row" spacing={1} justifyContent="flex-end" sx={{ width: "100%" }}>
-            <Button
-              size="small"
-              color="inherit"
-              onClick={() => setRunConfigOpen(false)}
-              endIcon={<ShortcutKeycap keyLabel="Esc" variant="modal" />}
-            >
-              Cancel
-            </Button>
-            <Button
-              size="small"
-              variant="contained"
-              disabled={!configDirty}
-              onClick={applyRunConfig}
-              endIcon={<ShortcutKeycap keyLabel="Mod+Enter" variant="modal" accent />}
-            >
-              Apply Changes
-            </Button>
+        onClose={() => {
+          if (draftConfigChanges.length > 0 && !discardArmed) {
+            setDiscardArmed(true);
+            return;
+          }
+          setRunConfigOpen(false);
+        }}
+        dead={false}
+        status={activeSession.status === "Doing" ? "busy" : "running"}
+        options={savedConfigOptions}
+        draftOptions={draftConfigOptions}
+        optionPresentations={new Map()}
+        savedNames={savedConfigNames}
+        unsaved={draftConfigChanges.length > 0}
+        draftChangesCount={draftConfigChanges.length}
+        discardArmed={discardArmed}
+        onEditConfig={(id, value) => {
+          setRunConfigDraft((prev) => runConfigDraftEdit(prev, savedConfigOptions, id, value));
+          setDiscardArmed(false);
+        }}
+        onApply={applyRunConfig}
+        onDiscard={() => {
+          setRunConfigDraft({});
+          setDiscardArmed(false);
+        }}
+        toolsContent={
+          <Stack spacing={1}>
+            <Typography variant="body2" color="text.secondary">
+              Managed MCP & workspace tools for {activeManifest.display.name}:
+            </Typography>
+            <Stack direction="row" spacing={0.75} flexWrap="wrap" useFlexGap>
+              <Chip size="small" label="cowboy-mcp" color="primary" variant="outlined" />
+              <Chip size="small" label="chrome-devtools" color="primary" variant="outlined" />
+              <Chip size="small" label="matrix-memory" color="primary" variant="outlined" />
+            </Stack>
           </Stack>
         }
-      >
-        <Stack spacing={2.25}>
-          <Box>
-            <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1 }}>
-              <Typography variant="caption" fontWeight={700} color="text.secondary">
-                MODEL
-              </Typography>
-              {stagedModel !== activeSession.model && (
-                <Typography variant="caption" color="warning.main">
-                  (saved: {activeSession.model})
-                </Typography>
-              )}
-            </Stack>
-            <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
-              {PROVIDER_MODELS[activeSession.providerKey].map((model) => (
-                <Chip
-                  key={model}
-                  label={model}
-                  variant={stagedModel === model ? "filled" : "outlined"}
-                  color={stagedModel === model ? "primary" : "default"}
-                  onClick={() => setStagedModel(model)}
-                  sx={{ fontFamily: "monospace" }}
-                />
-              ))}
-            </Stack>
-          </Box>
-
-          <Divider />
-
-          <Box>
-            <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1 }}>
-              <Typography variant="caption" fontWeight={700} color="text.secondary">
-                REASONING EFFORT
-              </Typography>
-              {stagedEffort !== activeSession.effort && (
-                <Typography variant="caption" color="warning.main">
-                  (saved: {activeSession.effort})
-                </Typography>
-              )}
-            </Stack>
-            <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
-              {EFFORT_LEVELS.map((level) => (
-                <Chip
-                  key={level}
-                  label={level}
-                  variant={stagedEffort === level ? "filled" : "outlined"}
-                  color={stagedEffort === level ? "primary" : "default"}
-                  onClick={() => setStagedEffort(level)}
-                />
-              ))}
-            </Stack>
-          </Box>
-        </Stack>
-      </DesktopModal>
+        contextContent={
+          <Stack spacing={1}>
+            <Typography variant="body2" fontWeight={600}>
+              {activeSession.machine} · {activeSession.repo} · {activeSession.branch}
+            </Typography>
+            <Typography variant="caption" color="text.secondary">
+              Isolated worktree session. Agent changes stage locally until Apply (⌘↵).
+            </Typography>
+          </Stack>
+        }
+      />
 
       {/* Usage & Quotas Modal */}
       <DesktopModal
@@ -1645,6 +1758,21 @@ function DesktopCockpitPrototype() {
         }
       >
         <Stack spacing={1.5}>
+          <UsageGroupedSegment
+            groups={ANTIGRAVITY_USAGE_GROUPS}
+            kind="antigravity"
+            account={DEMO_USAGE_ACCOUNT}
+            refreshing={usageRefreshing}
+            now={FIXED_USAGE_NOW}
+            label="Antigravity quotas"
+            nameCell={
+              <Stack direction="row" spacing={0.5} alignItems="center">
+                <ProviderMark manifest={PROVIDER_MANIFESTS.antigravity} size={14} appearance="plain" />
+                <Typography variant="caption" fontWeight={700}>Antigravity</Typography>
+              </Stack>
+            }
+            sx={{ display: "inline-grid", px: 1.25, py: 0.75, borderRadius: 1.5, border: 1, borderColor: "divider", bgcolor: "background.default" }}
+          />
           <ProviderQuotaStatusRow
             displayName="Antigravity"
             details={`38% used · Gemini 3.1 Pro healthy · updated ${usageUpdatedAt}`}

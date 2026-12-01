@@ -28,10 +28,9 @@ import {
 // transform, no shadow, no work on finger-down.
 
 /** Pending offline sends only; held messages are handled at the next send. */
-export function SessionObligationBadge(
-  { sessionId }: { sessionId: string },
+export function SessionObligationBadgeView(
+  { pending }: { pending: number },
 ): React.JSX.Element | null {
-  const { pending } = useSessionObligations(sessionId);
   if (pending === 0) return null;
   const label = `${pending} ${
     pending === 1 ? "message waits" : "messages wait"
@@ -59,14 +58,17 @@ export function SessionObligationBadge(
   );
 }
 
-/** Marks a session whose transcript this device has not cached while the Hub
- * cannot be reached, so the user knows before tapping it. */
-export function SessionCacheGlyph(
-  { sessionId, active }: { sessionId: string; active: boolean },
+export function SessionObligationBadge(
+  { sessionId }: { sessionId: string },
 ): React.JSX.Element | null {
-  const status = useSyncStatus();
-  const cached = useCachedTailSessions();
-  if (active || status.phase === "live" || cached.has(sessionId)) return null;
+  const { pending } = useSessionObligations(sessionId);
+  return <SessionObligationBadgeView pending={pending} />;
+}
+
+export function SessionCacheGlyphView(
+  { visible }: { visible: boolean },
+): React.JSX.Element | null {
+  if (!visible) return null;
   return (
     <Tooltip title="Not cached on this device" enterDelay={300}>
       <CloudOffOutlined
@@ -74,6 +76,20 @@ export function SessionCacheGlyph(
         sx={{ fontSize: glyphSize(15), flexShrink: 0, color: "text.disabled" }}
       />
     </Tooltip>
+  );
+}
+
+/** Marks a session whose transcript this device has not cached while the Hub
+ * cannot be reached, so the user knows before tapping it. */
+export function SessionCacheGlyph(
+  { sessionId, active }: { sessionId: string; active: boolean },
+): React.JSX.Element | null {
+  const status = useSyncStatus();
+  const cached = useCachedTailSessions();
+  return (
+    <SessionCacheGlyphView
+      visible={!active && status.phase !== "live" && !cached.has(sessionId)}
+    />
   );
 }
 

@@ -1,5 +1,5 @@
 import { ScrollEdges } from "@cowboy/app-shell";
-import { useEffect, useReducer, useState } from "react";
+import { type ReactNode, useEffect, useReducer, useState } from "react";
 import { alpha, Box, ButtonBase, Stack, Typography } from "@mui/material";
 import { ShortcutKeycap } from "../../ShortcutKeycap";
 import { HintTooltip } from "../../HintTooltip";
@@ -269,17 +269,94 @@ function DesktopLeaderMenuContent({
     (next) => leader.open(next),
   );
 
+  const viewGroups: DesktopLeaderMenuGroup[] = [...groups.entries()].map(
+    ([group, list]) => ({
+      label: group,
+      highlight: group === "Here",
+      entries: list.map((entry) => ({
+        key: entry.key,
+        keyLabel: desktopLeaderLabel(entry.key).slice(DESKTOP_LEADER_GLYPH.length),
+        title: entry.command.title,
+        description: entry.command.description,
+        enabled: entry.enabled,
+        onRun: () => run(entry.command),
+      })),
+    }),
+  );
+
+  return (
+    <DesktopLeaderMenuView
+      layer={leader.layer}
+      ariaLabel={sessionsLayer ? "Switch session" : modalLayer ? "Dialog keys" : "Leader keys"}
+      compact={sessionsLayer || modalLayer || groupKey !== null}
+      badgeLabel={sessionsLayer
+        ? desktopLeaderLabel(" ")
+        : groupKey !== null
+        ? desktopLeaderLabel(groupKey)
+        : DESKTOP_LEADER_GLYPH}
+      title={sessionsLayer
+        ? "Switch session"
+        : modalLayer
+        ? "This dialog"
+        : groupKey !== null
+        ? DESKTOP_LEADER_GROUPS[groupKey] ?? "Group"
+        : "Leader"}
+      hintText={sessionsLayer || groupKey !== null ? "⌫ back · Esc close" : "Esc close"}
+      groups={modalLayer || sessionsLayer ? undefined : viewGroups}
+      body={modalLayer
+        ? <LeaderModalHints hints={hints} onClose={leader.close} />
+        : sessionsLayer
+        ? <LeaderSessionsList sessions={sessions} onClose={leader.close} />
+        : undefined}
+    />
+  );
+}
+
+export interface DesktopLeaderMenuEntry {
+  key: string;
+  keyLabel: string;
+  title: string;
+  description?: string | undefined;
+  enabled: boolean;
+  onRun: () => void;
+}
+
+export interface DesktopLeaderMenuGroup {
+  label: string;
+  highlight?: boolean | undefined;
+  entries: readonly DesktopLeaderMenuEntry[];
+}
+
+export function DesktopLeaderMenuView({
+  layer = "root",
+  ariaLabel = "Leader keys",
+  compact = false,
+  badgeLabel = DESKTOP_LEADER_GLYPH,
+  title = "Leader",
+  hintText = "Esc close",
+  groups,
+  body,
+}: {
+  layer?: string;
+  ariaLabel?: string;
+  compact?: boolean;
+  badgeLabel?: string;
+  title?: string;
+  hintText?: string;
+  groups?: readonly DesktopLeaderMenuGroup[] | undefined;
+  body?: ReactNode | undefined;
+}): React.JSX.Element {
   return (
     <Box
-      data-desktop-leader-menu={leader.layer}
+      data-desktop-leader-menu={layer}
       role="group"
-      aria-label={sessionsLayer ? "Switch session" : modalLayer ? "Dialog keys" : "Leader keys"}
+      aria-label={ariaLabel}
       sx={{
         position: "fixed",
         right: 16,
         bottom: 44,
         zIndex: (theme) => theme.zIndex.modal + 2,
-        width: sessionsLayer || modalLayer || groupKey !== null
+        width: compact
           ? "min(26rem, calc(100vw - 32px))"
           : "min(72rem, calc(100vw - 32px))",
         maxHeight: "min(50vh, 30rem)",
@@ -300,86 +377,67 @@ function DesktopLeaderMenuContent({
       }}
     >
       <Stack direction="row" alignItems="center" spacing={1} sx={{ mb: 1, px: 0.5 }}>
-        <ShortcutKeycap
-          keyLabel={sessionsLayer
-            ? desktopLeaderLabel(" ")
-            : groupKey !== null
-            ? desktopLeaderLabel(groupKey)
-            : DESKTOP_LEADER_GLYPH}
-          availability="active"
-          accent
-        />
+        <ShortcutKeycap keyLabel={badgeLabel} availability="active" accent />
         <Typography variant="subtitle2" fontWeight={750}>
-          {sessionsLayer
-            ? "Switch session"
-            : modalLayer
-            ? "This dialog"
-            : groupKey !== null
-            ? DESKTOP_LEADER_GROUPS[groupKey] ?? "Group"
-            : "Leader"}
+          {title}
         </Typography>
         <Box sx={{ flex: 1 }} />
         <Typography variant="caption" color="text.secondary">
-          {sessionsLayer || groupKey !== null ? "⌫ back · Esc close" : "Esc close"}
+          {hintText}
         </Typography>
       </Stack>
-      {modalLayer
-        ? <LeaderModalHints hints={hints} onClose={leader.close} />
-        : sessionsLayer
-        ? <LeaderSessionsList sessions={sessions} onClose={leader.close} />
-        : (
-          <Box
-            sx={{
-              display: "grid",
-              gridTemplateColumns: "repeat(auto-fill, minmax(13rem, 1fr))",
-              columnGap: 2,
-              rowGap: 0.75,
-            }}
-          >
-            {[...groups.entries()].map(([group, list]) => (
-              <Box key={group}>
-                <Typography
-                  variant="overline"
-                  color={group === "Here" ? "primary.main" : "text.secondary"}
-                  sx={{ px: 0.5, lineHeight: 1.6, display: "block" }}
+      {body ?? (
+        <Box
+          sx={{
+            display: "grid",
+            gridTemplateColumns: "repeat(auto-fill, minmax(13rem, 1fr))",
+            columnGap: 2,
+            rowGap: 0.75,
+          }}
+        >
+          {(groups ?? []).map((group) => (
+            <Box key={group.label}>
+              <Typography
+                variant="overline"
+                color={group.highlight ? "primary.main" : "text.secondary"}
+                sx={{ px: 0.5, lineHeight: 1.6, display: "block" }}
+              >
+                {group.label}
+              </Typography>
+              {group.entries.map((entry) => (
+                <HintTooltip
+                  key={entry.key}
+                  title={entry.enabled ? entry.description ?? "" : ""}
+                  placement="left"
                 >
-                  {group}
-                </Typography>
-                {list.map((entry) => (
-                  <HintTooltip
-                    key={entry.key}
-                    // A disabled entry has no pointer events; an empty title
-                    // keeps MUI from wrapping it.
-                    title={entry.enabled ? entry.command.description ?? "" : ""}
-                    placement="left"
+                  <ButtonBase
+                    data-leader-entry={entry.key}
+                    disabled={!entry.enabled}
+                    onClick={entry.onRun}
+                    sx={entrySx(false)}
                   >
-                    <ButtonBase
-                      data-leader-entry={entry.key}
-                      disabled={!entry.enabled}
-                      onClick={() => run(entry.command)}
-                      sx={entrySx(false)}
+                    <ShortcutKeycap
+                      keyLabel={entry.keyLabel}
+                      availability={entry.enabled ? "active" : "inactive"}
+                      accent={entry.enabled}
+                    />
+                    <Typography
+                      variant="body2"
+                      noWrap
+                      color={entry.enabled ? "text.primary" : "text.disabled"}
+                      sx={{ flex: 1, minWidth: 0, textAlign: "left" }}
                     >
-                      <ShortcutKeycap
-                        keyLabel={desktopLeaderLabel(entry.key).slice(DESKTOP_LEADER_GLYPH.length)}
-                        availability={entry.enabled ? "active" : "inactive"}
-                        accent={entry.enabled}
-                      />
-                      <Typography
-                        variant="body2"
-                        noWrap
-                        color={entry.enabled ? "text.primary" : "text.disabled"}
-                        sx={{ flex: 1, minWidth: 0, textAlign: "left" }}
-                      >
-                        {entry.command.title}
-                      </Typography>
-                    </ButtonBase>
-                  </HintTooltip>
-                ))}
-              </Box>
-            ))}
-          </Box>
-        )}
-    <ScrollEdges /></Box>
+                      {entry.title}
+                    </Typography>
+                  </ButtonBase>
+                </HintTooltip>
+              ))}
+            </Box>
+          ))}
+        </Box>
+      )}
+      <ScrollEdges />
+    </Box>
   );
 }
 

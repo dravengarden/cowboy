@@ -43,12 +43,14 @@ export function BackgroundTasksBarView({
   shortcut,
   tasks,
   backgroundActivity = 0,
+  onOpen,
 }: {
   sessionId: string;
   desktop: boolean;
   shortcut?: ReactNode;
   tasks: readonly TaskSummary[];
   backgroundActivity?: number;
+  onOpen?: () => void;
 }): React.JSX.Element | null {
   const summary = barSummary(tasks, backgroundActivity);
   // Marks the slot so `␣G` can open the inspector even while the bar hides.
@@ -88,8 +90,13 @@ export function BackgroundTasksBarView({
         data-background-tasks-open
         aria-label={`Background tasks: ${parts.map((part) => part.text.replace(/^[^ ]+ /, "")).join(", ") || "agent background activity"}. Open the list`}
         aria-haspopup="dialog"
-        onClick={(event): void =>
-          openBackgroundTask(sessionId, desktop ? (lead?.key ?? null) : null, "bar", event.currentTarget)}
+        onClick={(event): void => {
+          if (onOpen) {
+            onOpen();
+            return;
+          }
+          openBackgroundTask(sessionId, desktop ? (lead?.key ?? null) : null, "bar", event.currentTarget);
+        }}
         sx={{
           width: "100%",
           minWidth: 0,
