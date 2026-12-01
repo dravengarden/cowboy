@@ -489,8 +489,10 @@ their limits are Service settings, read at every use:
   and the `html_app` declarations are absent from the action index and
   `help("widgets")` (Cowboy MCP's `cowboy_read({help})` included; the help
   revision differs with the setting), and the HTML source, frame CSS and
-  diff routes answer 404. An `html_app` widget already stored keeps
-  rendering its poster and fallback. Staged-upload expiry and artifact
+  diff routes and the scripted shell `/html-shell.html` answer 404. The Web
+  reads that 404 as "off": an `html_app` widget already stored keeps
+  rendering its poster and fallback, and no Run, Fullscreen or stage is
+  offered (docs/widget-html.md §12.4). Staged-upload expiry and artifact
   collection run whatever it says. Turning it on applies to the next
   request; turning it off refuses new HTML at once and hides stored
   sources, without deleting anything. A full-feature review is required

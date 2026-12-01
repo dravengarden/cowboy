@@ -151,6 +151,32 @@ no test drives the HTTP routes, which need a full `AppState`.
 harness: publish with the flag on, read the source (200), turn the flag off
 live, read again (404), turn it on (200).
 
+### 3.4 Step 3 (Desktop scripted) follow-ups
+
+Left by step 3 (docs/widget-html.md §12.4) for the full-feature review or
+the step that owns them:
+
+- **Trusted-input Desktop keyboard acceptance of the stage.** The stage
+  keys (`1`–`3`, `0`, `t`, `r`, `s`, `y`, `f`, `i`/`Enter`, `Esc`) are a
+  `[data-desktop-keys='own']` region handler with no automated test yet;
+  `just desktop-browser-gate` with the stage open in the real app (inside
+  the Conversation pane's `conversation.transcript` region) has not been
+  run. Test idea: a keyboard-acceptance fixture that opens a fixture
+  `html_app` in the panel and drives each key with trusted input.
+- **The row toggle keys.** §8.2 says the row's widget toggle opens the
+  stage with `Enter` or `l`; the toggle now opens the stage (instead of the
+  inspector) where scripted HTML runs, but no test drives it by key.
+- **Out-of-view stop in the product.** The store stops a frame left
+  without a visible slot or on a hidden page after 1.5 s (unit-tested
+  state, IntersectionObserver wiring untested in a browser); the suite's
+  product rows (no frame before Run, one live frame, out-of-view stop,
+  theme and viewport context updates) still run only in the html-widget
+  scene, not against a disposable Controller.
+- **Controller-side flag for sends.** An `html_app` send
+  (`html_app:<version>:<sha256>`) is accepted by the interaction route
+  whatever `widgets.html_apps` says; the Web never offers it while the
+  flag is off. Decide whether the route refuses it too.
+
 ## Pre-existing, fixed in this branch
 
 Two other findings also predate the redesign but were small and safe enough

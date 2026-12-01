@@ -1,7 +1,9 @@
 # HTML widgets: agent-written HTML, sandboxed, fullscreen on Desktop and Mobile
 
-Status: design, revision 2 (2026-11-30); step 2 of §12 (contract and
-Controller) is implemented, see §12.2 for what it decided. Revision 2
+Status: design, revision 2 (2026-11-30); steps 2 (contract and Controller)
+and 3 (Desktop scripted) of §12 are implemented, see §12.2 and §12.4 for
+what they decided. Both stay behind the Service setting `widgets.html_apps`
+(off by default). Revision 2
 encodes the owner's second round of decisions (§13.2): a native iOS surface,
 no keep-alive, a simple Safari/PWA path and the iOS swizzle exclusion. Owner direction
 2026-11-30: agent-written HTML may enter the transcript as a sandboxed tier.
@@ -63,7 +65,7 @@ never through `/api/artifacts/`.
 
 | Client | Path | Why |
 |---|---|---|
-| Google Chrome on macOS at a major the `html-apps` suite passed (the starting rows are those of `ADMITTED` in `web/src/widgets/dom/domAppsEnabled.ts:21-23`, rerun for this policy) | **Scripted** in an opaque `sandbox="allow-scripts"` frame on `/html-shell.html` (§3.1, §4) | `Connection-Allowlist: ()` closes WebRTC and every other connection (widget-apps-dom.md §2, §7.4) |
+| Google Chrome on macOS at a major the `html-apps` suite passed (`HTML_ADMITTED` in `web/src/widgets/html/htmlAppsEnabled.ts`: from 158, §11.1.2) | **Scripted** in an opaque `sandbox="allow-scripts"` frame on `/html-shell.html` (§3.1, §4) | `Connection-Allowlist: ()` closes WebRTC and every other connection (widget-apps-dom.md §2, §7.4) |
 | Cowboy iOS/iPadOS native shell, iOS ≥ 16 at an admitted major, reporting `window.__cowboyNativeApp.htmlSurface === 1` | **Scripted** in a dedicated native `CowboyHtmlWebView` with Lockdown Mode, presented by the native `CowboyHtmlSurfaceController` (§3.2, §8.4) | Lockdown Mode removes `RTCPeerConnection` in every frame. CSP cannot close WebRTC in WebKit |
 | Safari (macOS, iOS), the iOS home-screen PWA, the macOS and Tauri desktop shells, Android, Firefox, older shells, unadmitted Chrome | **Static** no-script render (§3.3) where the static suite passed, else the fallback text | No admitted mechanism closes WebRTC for scripts there (widget-apps-dom.md §7, :193-197) |
 | Text-only surfaces (notifications, search, old clients) | `fallback` and the notice description (widgets.md §7.7) | |
@@ -1392,6 +1394,40 @@ Controller, a public sink with authoritative DNS, `data:` fonts, `moveBefore`,
 the product rows, isolation and flood containment. These are step 3, and
 admission stays empty until then.
 
+#### 11.1.2 Step 3 evidence: the product shell (2026-12-01)
+
+The suite gained the `shell` entry (`bun tools/html-apps-conformance.ts
+<mode> shell`, `verify shell`): the shell is no longer a harness script but
+the Web release's own `/html-shell.html` bytes (`web/htmlShellPlugin.mjs`
+around `web/src/widgets/html/htmlShellBoot.js`), served under the
+Controller's `HTML_SHELL_CSP` read from `web_security.rs` (the value
+`html_shell_headers()` sends, checked by the Rust tests), and the parent
+speaks the product handshake: the shell echoes nonce **and generation**,
+and the boot carries `styles` and `context`. Every step 1 scenario runs on
+it in all four header modes, with the same verdict rules, plus a **move**
+scenario: once the written document counted a click, the parent reparents
+the running frame with `Element.moveBefore()` into another element, and the
+same counter must go on (`n:2`) with no `load` after the move
+(`moveFailures` in `tools/lib/html-apps-verdict.ts`).
+
+The reports are `docs/evidence/html-apps/<mode>-shell.json` (Chrome
+158.0.8127.89, macOS 26.6.2, 2026-12-01); the `write` reports were rerun
+with the same tool version. All eight passed and `verify write` and `verify
+shell` passed: the product shell shows the §11.1.1 table unchanged (zero
+egress under `policy` and `allowlist-only`, the expected leaks under
+`control` and `csp-only`), the positive document rendered with the host
+style first and two inline-handler clicks, load accounting was one `load`
+after `writing`, and the moved document kept its state with no `load` and
+no request.
+
+Still not shown by the suite (the Web's own rows run in the html-widget
+scene and in unit tests, §12.4): a disposable Controller answering the
+route, a public sink with authoritative DNS, `data:` fonts, isolation and
+flood containment against the real Web host. Admission therefore records
+one row: Google Chrome on macOS from major 158 (`HTML_ADMITTED` in
+`web/src/widgets/html/htmlAppsEnabled.ts`), policy version
+`html-shell/1`.
+
 ### 11.2 Static (`tools/html-static-conformance.ts`)
 
 Desktop Chrome, Safari on macOS, iOS Simulator Safari and the PWA run it, and
@@ -1479,10 +1515,10 @@ Each step is shippable on its own and leaves the rest fail-closed.
    artifacts and the versions table, `widgets.read` `versions`/`html`, the
    send identity, the §4.3 routes, and `help("widgets")`. The Web shows the
    poster and fallback only.
-3. **Desktop scripted:** the shell route and headers, `HtmlStage` with one
-   frame and slots, the side panel and immersive modal, the toolbar, host
-   styles, and the `html-apps` suite. The first admission row is the Mac's
-   Chrome.
+3. **Desktop scripted** (done 2026-12-01, §12.4): the shell route and
+   headers, `HtmlStage` with one frame and slots, the side panel and
+   immersive modal, the toolbar, host styles, and the `html-apps` suite.
+   The first admission row is the Mac's Chrome (158, macOS 26.6.2).
 4. **Static path:** the sanitizer (html5ever, a third-party record), the
    `/html-view/` route, the Web `sandbox=""` frame, the static suite, and the
    Desktop Safari and Chrome rows.
@@ -1874,6 +1910,102 @@ limiter reads its budget under its lock; and the conformance verdict tags
 requests from the parsed URL only. §7.2's design-pack reader, when step 7
 builds it, must follow the same rule: bytes come from the agent or the pack
 Plugin, not from a privileged Controller read of the worktree.
+
+### 12.4 Step 3 as implemented
+
+Step 3 shipped behind the same Service setting as step 2. Decisions and
+deviations:
+
+- **Flag.** `/html-shell.html` is an exact GET handler
+  (`components/server-runtime/src/server/static_web.rs` `html_shell`) with
+  `html_shell_headers()` (§4.1, plus nothing else); it answers an empty 404
+  for any other method, path or query, a missing file, **and while
+  `widgets.html_apps` is off**. The Web learns the setting from that route:
+  `htmlShellServed()` asks it once per page (a no is asked again after a
+  minute), so with the flag off a stored `html_app` shows exactly the step 2
+  poster and fallback, nothing offers Run, and no stage exists. The service
+  worker never answers `/html-shell*`.
+- **Shell.** `htmlShellBoot.js` is the only script of the release file
+  `html-shell.html` (emitted by `web/htmlShellPlugin.mjs`). It runs by the
+  policy's `'unsafe-inline'`, posts `cowboy-html-ready` to its URL origin,
+  takes exactly one `cowboy-html-port` from its parent with a nonce and a
+  generation, echoes both, and on `boot` installs `window.cowboy` (`send`,
+  a `hostContext` getter, `requestDisplayMode`) as a writable,
+  configurable, frozen object, writes the doctype, `<style
+  data-cowboy="host">`, the optional frame style and the rest of the source
+  through `document.open()`, and reports `writing` and `written`. It
+  installs its Escape forwarder after `close()` (open() erased the earlier
+  listeners) and rewrites the host style element on `context`. A CSS text
+  containing `</style` is refused.
+- **Host.** `htmlAppProtocol.ts` is the parent's protocol without a
+  browser (unit-tested); `htmlAppHost.ts` wires it to a detached
+  `sandbox="allow-scripts"` frame with phase B's denied-feature `allow`
+  list. Heartbeats start once the document is written, so a large write
+  is bounded by the 10 s timeout rather than by missed pings. The host
+  bounds guest sends to 3 per 30 s and 2,000 characters per open; one
+  pending confirmation per page is the stage store's.
+- **One frame, slots.** `HtmlStageStore` (`htmlStageStore.ts`) is the
+  page's single live frame and its placement (inline, panel, immersive). It
+  is a service (`useServices().htmlApps`), as the scene audit proposed for
+  `FrameOwner`, so scenes and tests inject their own. Slots are
+  `HtmlGuestFrame` containers that attach their element in a layout
+  effect; a slot's cleanup parks the frame in a hidden dock with
+  `moveBefore()` before React removes the element, and the next slot takes
+  it in the same commit, so a move never reloads. Without `moveBefore()`
+  the document restarts with "The app's state was discarded." once it had
+  focus. A frame left in the dock, in a slot out of view, or on a hidden
+  page is stopped after 1.5 s (§10). Ownership (`claimFullApp`) and a
+  runtime slot (`reserveExternalRuntime`, loaded lazily so the app runtime
+  stays out of the main bundle) are taken when the person acts.
+- **Sources.** The store fetches the version from §4.3 and refuses bytes
+  whose sha256 differs from the node's before anything reaches the frame;
+  only `[hostCss]` is sent until step 7 adds frame CSS.
+- **Host styles.** `hostStyles.ts` follows §6's table for the frame scheme
+  (the app theme, or the other scheme of the same appearance for the frame
+  theme toggle), adds the MCP Apps text, heading, weight and border-width
+  keys, the `--ux-*` and `--cowboy-*` extensions and the layout variables,
+  validates every value (no `url(`, `;`, braces, angle brackets or
+  backslashes) and sets `color-scheme`. `displayMode` is `inline` or
+  `fullscreen` only: the panel and immersive both report `fullscreen`.
+- **Placement.** `HtmlStageHost` wraps the Conversation pane's transcript
+  in `DesktopWorkspace`: `StageSplit` (320/360 px minimums, the ratio kept
+  per device in `localStorage`) and a `DesktopModal fill` for immersive.
+  Below 680 px of pane the panel moves to immersive, and leaving immersive
+  where no panel fits closes the stage. A document of another session is
+  closed when the workspace switches sessions. Where scripted HTML runs,
+  the row's widget toggle opens the panel instead of the inspector; the
+  inspector never mounts a second inline slot.
+- **Toolbar and keys.** Title, `v<n>`, presets with the scale, frame theme,
+  Reload, Source (an overlay that keeps the frame mounted), More (Copy
+  source, Download `.html` with the sandbox warning), Immersive and Close.
+  The stage region is `[data-desktop-keys='own']`: `1` `2` `3` `0`, `t`,
+  `r`, `s`, `y`, `f`, `i`/`Enter`, and `Esc` (close in the panel; the
+  modal's own `Esc` leaves immersive). Two guest Escapes within 400 ms
+  focus the stage region. **Not in this step:** the version list,
+  `[`/`]` and Compare (step 5, the menu says so), Copy link and the
+  keyboard-shortcuts entry of the scene's More menu.
+- **Sends.** A guest `cowboy.send` becomes the stage's pending send;
+  `HtmlSendConfirmHost` prepares it as `html_app:<version>:<sha256>`
+  (`appMessages.ts` gained the `html_app` kind) and sends it through the
+  phase A outbox. Further sends while one is pending are dropped and
+  counted.
+- **Admission.** `htmlAppsAdmitted()` is its own table (Chrome on macOS
+  from 158), never `dom_app`'s; the Tauri and WebKit shells, mobile and
+  other browsers keep the poster.
+- **Scene.** The accepted html-widget scene now renders the real Desktop
+  Chrome components (`HtmlPosterView` in the real `WidgetCard`,
+  `HtmlGuestFrame` slots, `HtmlStageHost` with the panel and the immersive
+  modal, the real stage store) with a scene stand-in only for the shell
+  (`web/src/ux/mocks/htmlStage.ts`, a srcdoc frame with the real host
+  styles and context). The static, Safari/PWA and iOS views stay drafts
+  until steps 4, 6 and 8. Visual deviations from the accepted baselines,
+  regenerated for the five Desktop Chrome cells: the poster shows the §8.1
+  viewport glyph instead of a static preview of the document (the fixture
+  has no agent poster, and the static render is step 4); the guest reports
+  `fullscreen` instead of `panel` (§6 has no `panel` mode); the guest's
+  monospace text uses the host `--font-mono` stack; the version menu holds
+  the current version only.
+- **Suite.** §11.1.2.
 
 ## 13. Owner decisions
 
