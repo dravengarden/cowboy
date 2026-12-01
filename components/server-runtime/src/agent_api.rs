@@ -73,6 +73,8 @@ pub const READ_OPERATIONS: &[&str] = &[
     "documents.read",
     "widgets.list",
     "widgets.read",
+    "commands.list",
+    "commands.read",
     "preferences.schema",
     "preferences.get",
     "superagent.catalog",
@@ -106,6 +108,9 @@ pub const INVOKE_OPERATIONS: &[&str] = &[
     "documents.mutate",
     "widgets.publish",
     "widgets.update",
+    "commands.start",
+    "commands.stop",
+    "commands.read",
     "preferences.update",
     "superagent.follow_up",
     "superagent.propose",
@@ -302,11 +307,10 @@ export type DraftChange =
   | {type:"write";body:string;attachments:unknown[]} // explicit replacement
   | {type:"rename";title:string} | {type:"move";parent_id:string|null}
   | {type:"trash"} | {type:"restore"};
-// widgets.publish / widgets.update: structured UI rows in this transcript; types: cowboy_read({help:"widgets"}).
-// cowboy_receipt({domain:"calls"|"documents"|"widgets"|"preferences"|"control",operation}) needs no sandbox.
-// Call admission returns call_id/state; use cowboy_read to wait/result. A running,
-// failed, interrupted or partial review is never evidence of a clean review.
-// Document receipt returns committed + document_id, or unknown. A replay never edits twice.
+// widgets.* & commands.*: help("widgets") / help("commands").
+// cowboy_receipt({domain:"calls"|"documents"|"widgets"|"commands"|"preferences"|"control",operation}) needs no sandbox.
+// Call admission returns call_id/state; read calls.result (running/failed/partial is never clean).
+// Document receipt returns committed + document_id, or unknown. Replay never edits twice.
 "#;
 
 /// Topics advertised by `help:"index"`; `review` and `receipts` alias `actions`.
@@ -319,6 +323,7 @@ pub const HELP_TOPICS: &[&str] = &[
     "configuration",
     "documents",
     "widgets",
+    "commands",
     "preferences",
     "superagent",
     "code",
@@ -333,7 +338,9 @@ pub fn help(topic: &str) -> Option<serde_json::Value> {
     // Agents ask for the operation they are about to call ("review.start",
     // "sessions.history"); answer with the topic that documents it.
     let topic = match topic.split_once('.') {
-        Some((namespace @ ("accounts" | "preferences" | "superagent"), _)) => namespace,
+        Some((namespace @ ("accounts" | "preferences" | "superagent" | "commands"), _)) => {
+            namespace
+        }
         Some(_) if INVOKE_OPERATIONS.contains(&topic) => "actions",
         Some((namespace, _)) => namespace,
         None => topic,
@@ -382,10 +389,14 @@ pub fn help(topic: &str) -> Option<serde_json::Value> {
         "widgets" => Some(
             json!({"api":API_VERSION,"types":([SDK_HEADER,TEXT_TYPES,WIDGETS_SDK,WIDGETS_TYPES].concat())}),
         ),
+        "commands" => Some(
+            json!({"api":API_VERSION,"types":([SDK_HEADER,COMMANDS_SDK,COMMANDS_TYPES].concat())}),
+        ),
         "actions" | "review" | "receipts" => Some(
             // Account and preference actions live in their own topics; embedding
             // them here more than tripled the most common review discovery.
             json!({"api":API_VERSION,"types":ACTION_SDK,
+                "commands":"help(\"commands\")",
                 "preferences":"preferences.update: cowboy_read({help:\"preferences\"})",
                 "accounts":"accounts.* actions and logins: cowboy_read({help:\"accounts\"})"}),
         ),
@@ -408,6 +419,7 @@ pub fn revision() -> &'static str {
             control::SDK,
             SUPERAGENT_SDK,
             WIDGETS_TYPES,
+            COMMANDS_TYPES,
             ACCOUNTS_SDK,
         ] {
             hash.update(source.as_bytes());
@@ -528,20 +540,9 @@ export interface Cowboy {
 }
 "#,
 ACCOUNTS_READ_SDK: r#"
-export interface AccountList {registry:{revision:number;accounts:{id:string;provider_id:string;label:string;enabled:boolean;revoking:boolean}[];defaults:Record<string,string>};retired_default_providers:string[];session_admission:string;session_providers:string[]}
-export interface AccountLogin {status:string;request_id:string;account_id:string;provider_id:string;machine_id:string;cancel_requested:boolean;native_generation:number|null;continue_url:string}
-export interface Cowboy {
-  accounts: {
-    usage(account_id:string):Promise<unknown>;
-    logins(account_id:string,q?:{after_machine?:string;limit?:number}):Promise<{account_id:string;provider_id:string;logins:AccountLogin[];next_after_machine:string|null}>;
-    login_status(account_id:string,request_id:string):Promise<AccountLogin>;
-    revocation_status(account_id:string):Promise<{status:string;account_id:string;completion?:{account_completed:boolean;missing:{kind:string;target:string}[]}}>;
-    transition_status(operation:string):Promise<{operation:string;stage:string;evidence:string;worker_state:string}>;
-    list():Promise<AccountList>;
-    login_options(account_id:string,machine_id:string):Promise<{account_id:string;provider_id:string;machine_id:string;registry_revision:number;available:boolean;reason:string|null;release:{provider_version:string;generation_digest:string}|null;methods:{id:string;available:boolean;reason:string|null}[];session_admission:string}>;
-    browser(account_id:string):Promise<{machine_id:string|null;state:unknown;admission:string|null}>;
-  };
-}
+export interface AccountList{registry:{revision:number;accounts:{id:string;provider_id:string;label:string;enabled:boolean;revoking:boolean}[];defaults:Record<string,string>};retired_default_providers:string[];session_admission:string;session_providers:string[]}
+export interface AccountLogin{status:string;request_id:string;account_id:string;provider_id:string;machine_id:string;cancel_requested:boolean;native_generation:number|null;continue_url:string}
+export interface Cowboy{accounts: {usage(account_id:string):Promise<unknown>;logins(account_id:string,q?:{after_machine?:string;limit?:number}):Promise<{account_id:string;provider_id:string;logins:AccountLogin[];next_after_machine:string|null}>;login_status(account_id:string,request_id:string):Promise<AccountLogin>;revocation_status(account_id:string):Promise<{status:string;account_id:string;completion?:{account_completed:boolean;missing:{kind:string;target:string}[]}}>;transition_status(operation:string):Promise<{operation:string;stage:string;evidence:string;worker_state:string}>;list():Promise<AccountList>;login_options(account_id:string,machine_id:string):Promise<{account_id:string;provider_id:string;machine_id:string;registry_revision:number;available:boolean;reason:string|null;release:{provider_version:string;generation_digest:string}|null;methods:{id:string;available:boolean;reason:string|null}[];session_admission:string}>;browser(account_id:string):Promise<{machine_id:string|null;state:unknown;admission:string|null}>}}
 "#,
 SESSIONS_SDK: r#"
 export interface Cowboy {
@@ -621,23 +622,34 @@ export interface Cowboy {
 WIDGETS_SDK: r#"
 export interface Cowboy{widgets: {list(q?:object):unknown;read(id:string,q?:TextWindow):unknown}}//help("widgets")
 "#,
+COMMANDS_SDK: r#"
+export interface Cowboy{commands: {list(q?:object):unknown;read(id:string,q?:object):unknown}}//help("commands")
+"#,
 CODE_SDK: r#"
-type CodeP=Promise<unknown>;export interface Cowboy{code: {search(q:string,o?:object):CodeP;outline(path:string):CodeP;symbols(q:string,o?:object):CodeP;diagnostics(paths:string[]):CodeP;hover(locator:object):CodeP;summary():CodeP;checks():CodeP}} // help("code")
+type CodeP=Promise<unknown>;export interface Cowboy{code: {search(q:string,o?:object):CodeP;outline(path:string):CodeP;symbols(q:string,o?:object):CodeP;diagnostics(paths:string[]):CodeP;hover(locator:object):CodeP;summary():CodeP;checks():CodeP}}//help("code")
 "#,
 PREFERENCES_READ_SDK: r#"
-export interface Cowboy { preferences: {
- schema():Promise<unknown>;
- get(scope:"code"|"about"|"superagent"):Promise<unknown>;
-}} // typed results and writes: help("preferences")
+export interface Cowboy{preferences: {schema():Promise<unknown>;get(scope:"code"|"about"|"superagent"):Promise<unknown>}}//help("preferences")
 "#,
 SUPERAGENT_READ_SDK: r#"
-export interface Cowboy { superagent: {
- catalog():Promise<unknown>;
- document(id:string,options?:{offset?:number;chars?:number}):Promise<unknown>;
- context(session_id:string,options?:{offset?:number;chars?:number}):Promise<unknown>;
-}} // help("superagent"); scoped coordinator reads only
+export interface Cowboy{superagent: {catalog():Promise<unknown>;document(id:string,o?:{offset?:number;chars?:number}):Promise<unknown>;context(session_id:string,o?:{offset?:number;chars?:number}):Promise<unknown>}}//help("superagent")
 "#,
 }
+
+/// Complete `commands` declarations and action signatures; discovered on demand.
+const COMMANDS_TYPES: &str = r#"
+export type BgCommand = {command_id:string;status:"starting"|"running"|"stopping"|"completed"|"failed"|"timed_out"|"stopped"|"lost";
+  cleanup_state:"none"|"unconfirmed"|"confirmed";command:string;cwd:string;exit_code:number|null;reason:string|null;
+  output_total_bytes:number;output_truncated:boolean;created_at_ms:number;started_at_ms:number|null;deadline_ms:number;finished_at_ms:number|null};
+export type BgRead = {command_id:string;status:BgCommand["status"];cleanup_state:BgCommand["cleanup_state"];exit_code:number|null;reason:string|null;
+  output:string;offset:number;total_bytes:number;truncated:boolean;output_evicted:boolean;deadline_ms:number;finished_at_ms:number|null};
+// Read-only (no side effects): cowboy.commands.list({state?,limit?}) -> {commands:BgCommand[]}; cowboy.commands.read(command_id,{offset?,max_bytes?}) -> BgRead.
+// Actions via cowboy_execute:
+// - commands.start (requires operation): {command:string,cwd?:string,timeout_seconds?:number} -> {command_id,status,deadline_ms,notice_armed,replayed}.
+//   Completion delivers a [Cowboy] notice into the session automatically; on outcome_unknown, check cowboy_receipt({domain:"commands",operation}).
+// - commands.read (no operation): {command_id:string,offset?:number,max_bytes?:number,wait_seconds?:number,wait_ms?:number} -> BgRead (long-polls up to 30s; withdraws pending terminal notice).
+// - commands.stop (requires operation): {command_id:string,reason?:string} -> BgCommand.
+"#;
 
 /// Detailed preference results are discovered only by callers using this domain.
 const PREFERENCES_TYPES: &str = r#"

@@ -94,6 +94,7 @@ fn tools(actions: bool) -> Value {
 struct Surface {
     enabled: bool,
     actions: bool,
+    commands: bool,
 }
 
 impl From<bool> for Surface {
@@ -101,6 +102,7 @@ impl From<bool> for Surface {
         Self {
             enabled,
             actions: enabled,
+            commands: false,
         }
     }
 }
@@ -132,6 +134,7 @@ fn startup_surface(reply: &Value) -> Surface {
         Surface {
             enabled: true,
             actions: reply["actions"] == true,
+            commands: reply["commands"]["enabled"] == true,
         }
     } else if matches!(
         reply["error"]["code"].as_str(),
@@ -289,7 +292,11 @@ async fn handle(
     params: &Value,
     surface: impl Into<Surface>,
 ) -> Result<Value, (i64, String)> {
-    let Surface { enabled, actions } = surface.into();
+    let Surface {
+        enabled,
+        actions,
+        commands,
+    } = surface.into();
     match method {
         "initialize" => {
             let requested = params.get("protocolVersion").and_then(Value::as_str);
@@ -298,7 +305,13 @@ async fn handle(
                 .unwrap_or(PROTOCOL_VERSIONS[0]);
             Ok(json!({
                 "protocolVersion": version,
-                "capabilities": {"tools": {}, "resources": {}},
+                "capabilities": {
+                    "tools": {},
+                    "resources": {},
+                    "experimental": {
+                        "cowboyCommands": {"enabled": commands}
+                    }
+                },
                 "serverInfo": {"name": "cowboy", "version": env!("CARGO_PKG_VERSION")},
                 "instructions": if enabled { INSTRUCTIONS } else { "" },
             }))
@@ -770,7 +783,24 @@ mod tests {
         let old = Surface {
             enabled: true,
             actions: false,
+            commands: false,
         };
+        let init_old = handle("initialize", &json!({}), old).await.unwrap();
+        assert_eq!(
+            init_old["capabilities"]["experimental"]["cowboyCommands"]["enabled"],
+            false
+        );
+        let with_cmd = startup_surface(&json!({
+            "state": "ok",
+            "actions": true,
+            "commands": {"enabled": true}
+        }));
+        assert!(with_cmd.commands);
+        let init_cmd = handle("initialize", &json!({}), with_cmd).await.unwrap();
+        assert_eq!(
+            init_cmd["capabilities"]["experimental"]["cowboyCommands"]["enabled"],
+            true
+        );
         let list = handle("tools/list", &Value::Null, old).await.unwrap();
         assert_eq!(list["tools"].as_array().unwrap().len(), 2);
         let modern = handle("tools/list", &Value::Null, true).await.unwrap();

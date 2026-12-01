@@ -66,6 +66,7 @@ for (const name of ["log", "info", "warn", "error", "debug"]) {
 // `.map`, `.filter`, `for...of` and `.length` reach the primary array.
 const LIST_KEYS = {
   "calls.list": ["calls"],
+  "commands.list": ["commands"],
   "machines.list": ["machines"],
   "sessions.list": ["sessions"],
   "usage.list": ["accounts"],
@@ -245,6 +246,10 @@ const cowboy = strict(Object.freeze({
   widgets: namespace("widgets", {
     list: query,
     read: keyed("widget_id", ["id"]),
+  }),
+  commands: namespace("commands", {
+    list: query,
+    read: keyed("command_id", ["id"]),
   }),
   code: namespace("code", {
     search: (text, q) =>

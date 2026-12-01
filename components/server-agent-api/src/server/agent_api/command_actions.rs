@@ -1,0 +1,661 @@
+//! Agent API surface for Target Machine background commands
+//! (`docs/antigravity-d3-background-commands.md` §6.1).
+
+use std::sync::Arc;
+
+use cowboy_provider_sdk::PermissionBehavior;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::super::AppState;
+use super::super::agent_api_bridge::Invocation;
+use super::super::background_commands::{
+    CommandError, DEFAULT_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS, ReadResult, StartOutcome,
+    StartParams, read_command, start_command, stop_command,
+};
+use super::{arg_str, only_keys};
+use crate::core::{Hub, SessionMeta};
+use crate::machine_protocol::background_command::{MAX_READ_BYTES, MAX_READ_WAIT_MS};
+use crate::store::background_commands::{BackgroundCommandRecord, BackgroundCommandState};
+
+const MAX_COMMAND_BYTES: usize = 64 * 1024;
+const DEFAULT_READ_BYTES: usize = 8 * 1024;
+
+#[derive(Debug, Clone)]
+struct TargetContext {
+    target_machine_id: String,
+    workspace_root: String,
+    source_path: Option<String>,
+}
+
+fn success(value: Value) -> Value {
+    json!({"schema": 1, "state": "ok", "value": value})
+}
+
+fn refused(code: &str, message: &str) -> Value {
+    json!({"schema": 1, "state": "error", "error": {"code": code, "message": message}})
+}
+
+fn target_context(meta: &SessionMeta) -> Result<TargetContext, &'static str> {
+    if meta.system || meta.closing {
+        return Err("permission_denied");
+    }
+    if let Some(binding) = meta.execution_binding.as_ref() {
+        if binding.managed().is_some() {
+            return Err("permission_denied");
+        }
+        let decoded = binding.decode().map_err(|_| "unavailable")?;
+        return Ok(TargetContext {
+            target_machine_id: decoded.environment.machine_id,
+            workspace_root: decoded.workspace.cwd,
+            source_path: Some(decoded.workspace.source_path),
+        });
+    }
+    Ok(TargetContext {
+        target_machine_id: meta.machine_id.clone(),
+        workspace_root: meta.cwd.clone(),
+        source_path: meta.workspace_source_path.clone(),
+    })
+}
+
+fn provider_supports_commands(meta: &SessionMeta) -> bool {
+    if meta.provider == "antigravity" {
+        return true;
+    }
+    meta.provider_behavior
+        .as_ref()
+        .is_some_and(|b| !matches!(b.permission, PermissionBehavior::PortableV1))
+}
+
+fn confirmed_config_str(hub: &Hub, session_id: &str, config_id: &str) -> Option<String> {
+    if hub.config_option_change_pending(session_id, config_id) {
+        return None;
+    }
+    hub.persisted_config_options(session_id)?
+        .as_array()?
+        .iter()
+        .find(|opt| opt.get("id").and_then(Value::as_str) == Some(config_id))
+        .and_then(|opt| opt.get("currentValue").and_then(Value::as_str))
+        .map(str::to_owned)
+}
+
+/// Enforce `PermissionBehavior` + confirmed session mode for `commands.start`
+/// (`docs/antigravity-d3-background-commands.md` §6.1).
+pub(super) fn permission_mode_allowed(hub: &Hub, meta: &SessionMeta) -> Result<(), &'static str> {
+    let Some(info) = hub.session_info(&meta.id) else {
+        return Err("permission_denied");
+    };
+    if info.meta.system
+        || info.meta.closing
+        || info.meta.trashed_at_ms.is_some()
+        || info.meta.owner_user_id != meta.owner_user_id
+    {
+        return Err("permission_denied");
+    }
+    if meta
+        .execution_binding
+        .as_ref()
+        .is_some_and(|binding| binding.managed().is_some())
+    {
+        return Err("permission_denied");
+    }
+    if meta.provider == "antigravity" {
+        return match confirmed_config_str(hub, &meta.id, "mode").as_deref() {
+            Some("default" | "plan") => Ok(()),
+            _ => Err("permission_mode_denied"),
+        };
+    }
+    let Some(permission) = meta.provider_behavior.as_ref().map(|b| &b.permission) else {
+        return Err("permission_mode_denied");
+    };
+    let (config_id, required) = match permission {
+        PermissionBehavior::AcpConfigFullAccessV1 => ("mode", "agent-full-access"),
+        PermissionBehavior::AcpSessionModeBypassPermissionsV1 => ("mode", "bypassPermissions"),
+        PermissionBehavior::AcpSessionModeYoloV1 => ("mode", "yolo"),
+        PermissionBehavior::XaiSessionV1 => ("permission_mode", "always-approve"),
+        PermissionBehavior::PortableV1 => return Err("permission_mode_denied"),
+    };
+    if confirmed_config_str(hub, &meta.id, config_id).as_deref() == Some(required) {
+        Ok(())
+    } else {
+        Err("permission_mode_denied")
+    }
+}
+
+/// Whether `cowboy_status` advertises background command support for `meta`.
+/// Checked at session/facade initialization so `antigravity-acp` only exposes
+/// `RunCommand`'s `background` parameter when Controller and Target Machine 57
+/// are both ready.
+pub(super) fn commands_enabled(state: &AppState, meta: &SessionMeta) -> bool {
+    if state.store.is_none() || !provider_supports_commands(meta) {
+        return false;
+    }
+    let Ok(ctx) = target_context(meta) else {
+        return false;
+    };
+    let Some(info) = state.hub.session_info(&meta.id) else {
+        return false;
+    };
+    if info.meta.system || info.meta.closing || info.meta.trashed_at_ms.is_some() {
+        return false;
+    }
+    state
+        .machine_control
+        .background_commands_ready(&ctx.target_machine_id)
+}
+
+fn command_view(record: &BackgroundCommandRecord) -> Value {
+    json!({
+        "command_id": record.command_id,
+        "status": record.state.as_str(),
+        "cleanup_state": record.cleanup_state.as_str(),
+        "command": record.command_preview,
+        "cwd": record.cwd,
+        "exit_code": record.exit_code,
+        "reason": record.reason,
+        "output_total_bytes": record.output_total_bytes,
+        "output_truncated": record.output_truncated,
+        "created_at_ms": record.created_at_ms,
+        "started_at_ms": record.started_at_ms,
+        "deadline_ms": record.deadline_ms,
+        "finished_at_ms": record.finished_at_ms,
+    })
+}
+
+fn read_view(res: &ReadResult) -> Value {
+    json!({
+        "command_id": res.record.command_id,
+        "status": res.record.state.as_str(),
+        "cleanup_state": res.record.cleanup_state.as_str(),
+        "exit_code": res.record.exit_code,
+        "reason": res.record.reason,
+        "output": res.output,
+        "offset": res.next_offset,
+        "total_bytes": res.total_bytes,
+        "truncated": res.truncated,
+        "output_evicted": res.output_evicted,
+        "deadline_ms": res.record.deadline_ms,
+        "finished_at_ms": res.record.finished_at_ms,
+    })
+}
+
+fn map_command_error(err: CommandError) -> Result<Value, &'static str> {
+    match err {
+        CommandError::Refused { code, message } => Ok(refused(&code, &message)),
+        CommandError::Uncertain { message } => Ok(refused("outcome_unknown", &message)),
+        CommandError::Internal(_) => Err("unavailable"),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StartInput {
+    command: String,
+    #[serde(default)]
+    cwd: Option<String>,
+    #[serde(default)]
+    timeout_seconds: Option<u64>,
+}
+
+pub(super) async fn execute_start(
+    state: &Arc<AppState>,
+    meta: &SessionMeta,
+    args: Value,
+    operation: &str,
+    invocation: &Invocation,
+) -> Result<Value, &'static str> {
+    let input: StartInput = serde_json::from_value(args).map_err(|_| "invalid_argument")?;
+    if input.command.trim().is_empty() || input.command.len() > MAX_COMMAND_BYTES {
+        return Ok(refused(
+            "invalid_argument",
+            "command must be non-empty text up to 64 KiB",
+        ));
+    }
+    let timeout_seconds = input.timeout_seconds.unwrap_or(DEFAULT_TIMEOUT_SECONDS);
+    if !(1..=MAX_TIMEOUT_SECONDS).contains(&timeout_seconds) {
+        return Ok(refused(
+            "invalid_argument",
+            "timeout_seconds must be between 1 and 14400",
+        ));
+    }
+    let ctx = target_context(meta)?;
+    if let Err(code) = permission_mode_allowed(&state.hub, meta) {
+        return Ok(refused(
+            code,
+            "session permission mode does not permit background commands",
+        ));
+    }
+    let owner_user_id = meta
+        .owner_user_id
+        .as_deref()
+        .ok_or("permission_denied")?
+        .to_owned();
+    if state.hub.clear_epoch(&meta.id) != invocation.clear_epoch {
+        return Ok(refused(
+            "session_cleared",
+            "session transcript was cleared; retry if still needed",
+        ));
+    }
+    if let Some(worker) = super::super::managed_calls::current_worker(state, &meta.id)
+        && !state.managed_calls.cleared_workers.admits(
+            &meta.id,
+            &worker,
+            &state.hub.cleared_workers(&meta.id),
+        )
+    {
+        return Err("permission_denied");
+    }
+    let store = state.store.as_ref().ok_or("unavailable")?;
+    let expected_clear_generation = store
+        .session_widget_generation(&meta.id)
+        .await
+        .map_err(|_| "unavailable")?;
+    if state.hub.clear_epoch(&meta.id) != invocation.clear_epoch {
+        return Ok(refused(
+            "session_cleared",
+            "session transcript was cleared; retry if still needed",
+        ));
+    }
+    let params = StartParams {
+        session_id: meta.id.clone(),
+        owner_user_id,
+        provider_account_id: meta.provider_account_id.as_str().to_owned(),
+        target_machine_id: ctx.target_machine_id,
+        workspace_root: ctx.workspace_root,
+        source_path: ctx.source_path,
+        operation_id: operation.to_owned(),
+        command: input.command,
+        cwd: input.cwd,
+        timeout_seconds,
+        expected_clear_generation: Some(expected_clear_generation),
+    };
+    match start_command(state, params).await {
+        Ok(StartOutcome::Running(rec)) => Ok(success(json!({
+            "command_id": rec.command_id,
+            "status": rec.state.as_str(),
+            "deadline_ms": rec.deadline_ms,
+            "notice_armed": true,
+            "replayed": false,
+        }))),
+        Ok(StartOutcome::Replayed(rec)) => Ok(success(json!({
+            "command_id": rec.command_id,
+            "status": rec.state.as_str(),
+            "deadline_ms": rec.deadline_ms,
+            "notice_armed": !rec.state.is_terminal(),
+            "replayed": true,
+        }))),
+        Ok(StartOutcome::Uncertain {
+            command_id,
+            operation_id,
+        }) => Ok(json!({
+            "schema": 1,
+            "state": "error",
+            "error": {
+                "code": "outcome_unknown",
+                "message": "background command start confirmation timed out; check cowboy_receipt({domain:\"commands\",operation})"
+            },
+            "command_id": command_id,
+            "operation": operation_id,
+        })),
+        Err(err) => map_command_error(err),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StopInput {
+    command_id: String,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+pub(super) async fn execute_stop(
+    state: &Arc<AppState>,
+    meta: &SessionMeta,
+    args: Value,
+) -> Result<Value, &'static str> {
+    let _ = target_context(meta)?;
+    let input: StopInput = serde_json::from_value(args).map_err(|_| "invalid_argument")?;
+    if !crate::managed_calls::valid_id(&input.command_id) {
+        return Err("invalid_argument");
+    }
+    let reason = input
+        .reason
+        .as_deref()
+        .filter(|r| !r.trim().is_empty())
+        .unwrap_or("stopped_by_caller");
+    match stop_command(state, &meta.id, &input.command_id, reason).await {
+        Ok(rec) => Ok(success(command_view(&rec))),
+        Err(err) => map_command_error(err),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExecuteReadInput {
+    command_id: String,
+    #[serde(default)]
+    offset: Option<u64>,
+    #[serde(default)]
+    max_bytes: Option<usize>,
+    #[serde(default)]
+    wait_seconds: Option<u64>,
+    #[serde(default)]
+    wait_ms: Option<u64>,
+}
+
+/// Explicit post-terminal/long-poll read over `cowboy_execute` (no `operation`
+/// required). Withdraws any still-enqueued completion notice as `result_read`.
+pub(super) async fn execute_read(
+    state: &Arc<AppState>,
+    meta: &SessionMeta,
+    args: Value,
+) -> Result<Value, &'static str> {
+    let _ = target_context(meta)?;
+    let input: ExecuteReadInput = serde_json::from_value(args).map_err(|_| "invalid_argument")?;
+    if !crate::managed_calls::valid_id(&input.command_id) {
+        return Err("invalid_argument");
+    }
+    if input.wait_seconds.is_some() && input.wait_ms.is_some() {
+        return Ok(refused(
+            "invalid_argument",
+            "pass wait_seconds or wait_ms, not both",
+        ));
+    }
+    let wait_ms = if let Some(secs) = input.wait_seconds {
+        secs.saturating_mul(1000).min(MAX_READ_WAIT_MS)
+    } else {
+        input.wait_ms.unwrap_or(0).min(MAX_READ_WAIT_MS)
+    };
+    let max_bytes = input
+        .max_bytes
+        .unwrap_or(MAX_READ_BYTES)
+        .clamp(1, MAX_READ_BYTES);
+    match read_command(
+        state,
+        &meta.id,
+        &input.command_id,
+        input.offset.unwrap_or(0),
+        max_bytes,
+        wait_ms,
+        true,
+    )
+    .await
+    {
+        Ok(res) => Ok(success(read_view(&res))),
+        Err(err) => map_command_error(err),
+    }
+}
+
+pub(super) async fn receipt(
+    state: &Arc<AppState>,
+    meta: &SessionMeta,
+    operation: &str,
+) -> Result<Value, &'static str> {
+    let store = state.store.as_ref().ok_or("unavailable")?;
+    let record = store
+        .background_command_by_operation(&meta.id, operation)
+        .await
+        .map_err(|_| "unavailable")?;
+    Ok(success(match record {
+        Some(rec) => json!({
+            "status": "committed",
+            "command": command_view(&rec),
+        }),
+        None => json!({"status": "unknown"}),
+    }))
+}
+
+pub(super) async fn read_list(
+    state: &Arc<AppState>,
+    meta: &SessionMeta,
+    args: &Value,
+) -> Result<Value, String> {
+    only_keys(args, &["state", "limit"])?;
+    let store = state.store.as_ref().ok_or("unavailable")?;
+    let state_filter = match args.get("state") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => {
+            Some(BackgroundCommandState::parse(s).map_err(|_| "invalid_argument".to_owned())?)
+        }
+        Some(_) => return Err("invalid_argument".into()),
+    };
+    let limit = match args.get("limit") {
+        None | Some(Value::Null) => 50,
+        Some(v) => {
+            let n = v.as_i64().ok_or("invalid_argument")?;
+            if !(1..=200).contains(&n) {
+                return Err("invalid_argument".into());
+            }
+            n
+        }
+    };
+    let records = store
+        .list_background_commands(&meta.id, state_filter, limit)
+        .await
+        .map_err(|_| "unavailable".to_owned())?;
+    Ok(json!({
+        "commands": records.iter().map(command_view).collect::<Vec<_>>(),
+    }))
+}
+
+/// Strictly read-only, side-effect-free command read for `cowboy_read`
+/// (`withdraw_notice = false`, `wait_ms = 0`).
+pub(super) async fn read_one(
+    state: &Arc<AppState>,
+    meta: &SessionMeta,
+    args: &Value,
+) -> Result<Value, String> {
+    only_keys(args, &["command_id", "offset", "max_bytes"])?;
+    let command_id = arg_str(args, "command_id")?;
+    if !crate::managed_calls::valid_id(command_id) {
+        return Err("invalid_argument".into());
+    }
+    let offset = match args.get("offset") {
+        None | Some(Value::Null) => 0,
+        Some(v) => v.as_u64().ok_or("invalid_argument")?,
+    };
+    let max_bytes = match args.get("max_bytes") {
+        None | Some(Value::Null) => DEFAULT_READ_BYTES,
+        Some(v) => {
+            let n = v.as_u64().ok_or("invalid_argument")?;
+            usize::try_from(n)
+                .unwrap_or(MAX_READ_BYTES)
+                .clamp(1, MAX_READ_BYTES)
+        }
+    };
+    match read_command(state, &meta.id, command_id, offset, max_bytes, 0, false).await {
+        Ok(res) => Ok(read_view(&res)),
+        Err(CommandError::Refused { code, .. }) => Err(code),
+        Err(CommandError::Uncertain { .. }) => Err("outcome_unknown".into()),
+        Err(CommandError::Internal(_)) => Err("unavailable".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::{Hub, SessionOrigin, SessionRegistration};
+    use cowboy_provider_sdk::{
+        ConfigurationBehavior, ManagedRuntimeProfile, ProviderBehaviorContract, SessionBehavior,
+        TurnEndBehavior,
+    };
+
+    fn behavior(permission: PermissionBehavior) -> ProviderBehaviorContract {
+        ProviderBehaviorContract {
+            schema_version: 1,
+            permission,
+            session: SessionBehavior::PortableV1,
+            turn_end: TurnEndBehavior::PortableV1,
+            configuration: ConfigurationBehavior::PortableV1,
+            default_preferences: Default::default(),
+            error_rules: Default::default(),
+            execution: Default::default(),
+        }
+    }
+
+    fn register(
+        hub: &Hub,
+        id: &str,
+        provider: &str,
+        permission: Option<PermissionBehavior>,
+        managed: bool,
+    ) -> SessionMeta {
+        let execution_binding = if managed {
+            let child = crate::execution_environment::ManagedChildV1 {
+                schema: 1,
+                phase: "managed_child".into(),
+                session_id: id.into(),
+                parent_session_id: "parent-1".into(),
+                machine_id: "hawk".into(),
+                workspace_id: "project".into(),
+                cwd: "/tmp/work".into(),
+                profile: ManagedRuntimeProfile::ReadOnlyV1,
+            };
+            Some(crate::execution_environment::ExecutionBinding::from_record(
+                serde_json::to_value(child).unwrap(),
+            ))
+        } else {
+            None
+        };
+        hub.create_session(SessionRegistration {
+            id: id.into(),
+            provider: provider.into(),
+            provider_version: "0.2.52".into(),
+            provider_generation_digest: "sha256:test".into(),
+            provider_account_id: crate::provider_account::ProviderAccountId::default(),
+            provider_auth_generation: None,
+            provider_behavior: permission.map(behavior),
+            machine_id: "hawk".into(),
+            workspace_id: None,
+            workspace_name: None,
+            workspace_source_path: None,
+            execution_binding,
+            cwd: "/tmp/work".into(),
+            title: String::new(),
+            origin: SessionOrigin::Web,
+            system: false,
+            owner_user_id: Some("owner".into()),
+            owner_username: None,
+        });
+        hub.session_info(id).unwrap().meta
+    }
+
+    #[test]
+    fn permission_mode_gate_enforces_confirmed_modes_and_rejects_managed_children() {
+        let hub = Hub::new();
+        // Antigravity requires confirmed "default" or "plan".
+        let ag = register(
+            &hub,
+            "s-ag",
+            "antigravity",
+            Some(PermissionBehavior::PortableV1),
+            false,
+        );
+        assert_eq!(
+            permission_mode_allowed(&hub, &ag),
+            Err("permission_mode_denied")
+        );
+        hub.set_config_options("s-ag", json!([{"id": "mode", "currentValue": "default"}]));
+        assert_eq!(permission_mode_allowed(&hub, &ag), Ok(()));
+        hub.set_config_options("s-ag", json!([{"id": "mode", "currentValue": "plan"}]));
+        assert_eq!(permission_mode_allowed(&hub, &ag), Ok(()));
+        hub.set_config_options("s-ag", json!([{"id": "mode", "currentValue": "other"}]));
+        assert_eq!(
+            permission_mode_allowed(&hub, &ag),
+            Err("permission_mode_denied")
+        );
+
+        // Codex AcpConfigFullAccessV1 requires agent-full-access.
+        let codex = register(
+            &hub,
+            "s-codex",
+            "codex",
+            Some(PermissionBehavior::AcpConfigFullAccessV1),
+            false,
+        );
+        hub.set_config_options("s-codex", json!([{"id": "mode", "currentValue": "auto"}]));
+        assert_eq!(
+            permission_mode_allowed(&hub, &codex),
+            Err("permission_mode_denied")
+        );
+        hub.set_config_options(
+            "s-codex",
+            json!([{"id": "mode", "currentValue": "agent-full-access"}]),
+        );
+        assert_eq!(permission_mode_allowed(&hub, &codex), Ok(()));
+
+        // Claude AcpSessionModeBypassPermissionsV1 requires bypassPermissions.
+        let claude = register(
+            &hub,
+            "s-claude",
+            "claude",
+            Some(PermissionBehavior::AcpSessionModeBypassPermissionsV1),
+            false,
+        );
+        hub.set_config_options(
+            "s-claude",
+            json!([{"id": "mode", "currentValue": "bypassPermissions"}]),
+        );
+        assert_eq!(permission_mode_allowed(&hub, &claude), Ok(()));
+
+        // Gemini AcpSessionModeYoloV1 requires yolo.
+        let gemini = register(
+            &hub,
+            "s-gemini",
+            "gemini",
+            Some(PermissionBehavior::AcpSessionModeYoloV1),
+            false,
+        );
+        hub.set_config_options("s-gemini", json!([{"id": "mode", "currentValue": "yolo"}]));
+        assert_eq!(permission_mode_allowed(&hub, &gemini), Ok(()));
+
+        // xAI XaiSessionV1 requires permission_mode == always-approve.
+        let xai = register(
+            &hub,
+            "s-xai",
+            "xai",
+            Some(PermissionBehavior::XaiSessionV1),
+            false,
+        );
+        hub.set_config_options(
+            "s-xai",
+            json!([{"id": "permission_mode", "currentValue": "always-approve"}]),
+        );
+        assert_eq!(permission_mode_allowed(&hub, &xai), Ok(()));
+
+        // Other PortableV1 providers are refused.
+        let other = register(
+            &hub,
+            "s-other",
+            "other",
+            Some(PermissionBehavior::PortableV1),
+            false,
+        );
+        hub.set_config_options(
+            "s-other",
+            json!([{"id": "mode", "currentValue": "default"}]),
+        );
+        assert_eq!(
+            permission_mode_allowed(&hub, &other),
+            Err("permission_mode_denied")
+        );
+
+        // Managed children are refused even with Antigravity default mode.
+        let child = register(
+            &hub,
+            "s-child",
+            "antigravity",
+            Some(PermissionBehavior::PortableV1),
+            true,
+        );
+        hub.set_config_options(
+            "s-child",
+            json!([{"id": "mode", "currentValue": "default"}]),
+        );
+        assert_eq!(
+            permission_mode_allowed(&hub, &child),
+            Err("permission_denied")
+        );
+    }
+}

@@ -33,7 +33,7 @@ async function acknowledgeCall(connection, cowboyAck) {
 }
 
 export class Extensions {
-  constructor({ tools = [], instructions = "", guidance = [] } = {}) {
+  constructor({ tools = [], instructions = "", guidance = [], capabilities = {} } = {}) {
     this.listed = [];
     this.routes = new Map();
     for (const tool of Array.isArray(tools) ? tools : []) {
@@ -53,6 +53,13 @@ export class Extensions {
     this.guidance = Array.isArray(guidance)
       ? guidance.filter((text) => typeof text === "string")
       : [];
+    this.backgroundCommands =
+      capabilities?.backgroundCommands === true && this.routes.has("cowboy_execute");
+  }
+
+  /** Whether Controller and Target Machine 57 advertised background commands. */
+  supportsBackgroundCommands() {
+    return this.backgroundCommands;
   }
 
   /**

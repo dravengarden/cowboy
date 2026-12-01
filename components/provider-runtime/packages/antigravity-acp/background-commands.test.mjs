@@ -1,0 +1,262 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { Extensions } from "./extensions.mjs";
+import { Facade } from "./facade.mjs";
+import { planToolPolicy } from "./plan-gate.mjs";
+
+function makeFacade({ backgroundCommands = true, managed = false, onCall } = {}) {
+  const calls = [];
+  const uncertain = [];
+  const connection = {
+    async call(method, params) {
+      calls.push({ method, params });
+      if (method === "cowboy/extensionCall" && onCall) {
+        return await onCall(params);
+      }
+      if (method === "cowboy/uncertain") {
+        return { ok: true };
+      }
+      return { content: [{ type: "text", text: "{}" }] };
+    },
+  };
+  const facade = new Facade(connection, {
+    root: "/workspace/repo",
+    shell: "/bin/bash",
+    managed,
+    onUncertain: (sessionId, method) => uncertain.push({ sessionId, method }),
+  });
+  if (!managed) {
+    facade.extensions = new Extensions({
+      tools: [
+        { name: "cowboy_status", server: "cowboy", tool: "cowboy_status" },
+        { name: "cowboy_execute", server: "cowboy", tool: "cowboy_execute" },
+      ],
+      capabilities: { backgroundCommands },
+    });
+  }
+  const session = facade.session("sess-1");
+  session.turn = { id: "turn-1", closed: false, cancelled: false, inflight: new Set() };
+  return { facade, session, calls, uncertain };
+}
+
+test("RunCommand advertises background only when Controller and Machine 57 support it", () => {
+  const withoutCap = makeFacade({ backgroundCommands: false });
+  const runWithout = withoutCap.facade.tools().find((t) => t.name === "RunCommand");
+  assert.equal(runWithout.inputSchema.properties.background, undefined);
+  assert.equal(runWithout.inputSchema.properties.timeout_seconds.maximum, 600);
+
+  const withCap = makeFacade({ backgroundCommands: true });
+  const runWith = withCap.facade.tools().find((t) => t.name === "RunCommand");
+  assert.equal(runWith.inputSchema.properties.background?.type, "boolean");
+  assert.equal(runWith.inputSchema.properties.timeout_seconds.maximum, 14_400);
+
+  const managed = makeFacade({ backgroundCommands: true, managed: true });
+  const runManaged = managed.facade.tools().find((t) => t.name === "RunCommand");
+  assert.equal(runManaged.inputSchema.properties.background, undefined);
+});
+
+test("RunCommand background validates arguments and routes start/read/stop preserving shellCwd", async () => {
+  const { facade, session, calls } = makeFacade({
+    backgroundCommands: true,
+    onCall: async ({ arguments: execArgs }) => {
+      if (execArgs.action === "commands.start") {
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({
+                command_id: "bg-abc123",
+                status: "running",
+                deadline_ms: 999_000,
+                notice_armed: true,
+              }),
+            },
+          ],
+        };
+      }
+      if (execArgs.action === "commands.read") {
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({
+                command_id: "bg-abc123",
+                status: "completed",
+                exit_code: 0,
+                output: "all tests passed\n",
+                truncated: false,
+                output_evicted: false,
+              }),
+            },
+          ],
+        };
+      }
+      if (execArgs.action === "commands.stop") {
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({
+                command_id: "bg-abc123",
+                status: "stopped",
+                cleanup_state: "confirmed",
+              }),
+            },
+          ],
+        };
+      }
+      throw new Error(`unexpected action ${execArgs.action}`);
+    },
+  });
+
+  // Invalid background type and combinations fail before dispatching.
+  const badType = await facade.answerOnce({
+    sessionId: "sess-1",
+    name: "RunCommand",
+    args: { command: "echo hi", background: "yes" },
+  });
+  assert.equal(badType.isError, true);
+  assert.match(badType.content[0].text, /boolean/);
+
+  const badComboId = await facade.answerOnce({
+    sessionId: "sess-1",
+    name: "RunCommand",
+    args: { command_id: "bg-1", background: true },
+  });
+  assert.equal(badComboId.isError, true);
+  assert.match(badComboId.content[0].text, /command_id/);
+
+  const badComboWait = await facade.answerOnce({
+    sessionId: "sess-1",
+    name: "RunCommand",
+    args: { command: "echo hi", background: true, wait_seconds: 10 },
+  });
+  assert.equal(badComboWait.isError, true);
+  assert.match(badComboWait.content[0].text, /wait_seconds/);
+  assert.equal(calls.length, 0);
+
+  // Set persistent shellCwd and verify commands.start passes it without mutating it.
+  session.shellCwd = "/workspace/repo/crates/foo";
+  const started = await facade.answerOnce({
+    sessionId: "sess-1",
+    name: "RunCommand",
+    args: { command: "cd /tmp && cargo test", background: true, timeout_seconds: 1800 },
+  });
+  assert.notEqual(started.isError, true);
+  assert.match(started.content[0].text, /bg-abc123/);
+  assert.equal(session.shellCwd, "/workspace/repo/crates/foo");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].params.name, "cowboy_execute");
+  assert.equal(calls[0].params.arguments.action, "commands.start");
+  assert.deepEqual(calls[0].params.arguments.arguments, {
+    command: "cd /tmp && cargo test",
+    cwd: "/workspace/repo/crates/foo",
+    timeout_seconds: 1800,
+  });
+  assert.match(calls[0].params.arguments.operation, /^bg-start-/);
+
+  // RunCommand with bg-* command_id routes to commands.read and clamps wait_seconds <= 30.
+  const read = await facade.answerOnce({
+    sessionId: "sess-1",
+    name: "RunCommand",
+    args: { command_id: "bg-abc123", wait_seconds: 60 },
+  });
+  assert.notEqual(read.isError, true);
+  assert.match(read.content[0].text, /all tests passed/);
+  assert.equal(calls[1].params.arguments.action, "commands.read");
+  assert.deepEqual(calls[1].params.arguments.arguments, {
+    command_id: "bg-abc123",
+    wait_seconds: 30,
+  });
+
+  // StopCommand with bg-* routes to commands.stop.
+  const stopped = await facade.answerOnce({
+    sessionId: "sess-1",
+    name: "StopCommand",
+    args: { command_id: "bg-abc123" },
+  });
+  assert.notEqual(stopped.isError, true);
+  assert.match(stopped.content[0].text, /Stopped background command bg-abc123/);
+  assert.equal(calls[2].params.arguments.action, "commands.stop");
+  assert.deepEqual(calls[2].params.arguments.arguments, { command_id: "bg-abc123" });
+});
+
+test("child subagents are blocked from background RunCommand, StopCommand, and direct cowboy_execute commands.*", async () => {
+  const { facade, calls } = makeFacade({ backgroundCommands: true });
+  facade.link("child-1", "sess-1");
+  const child = facade.session("child-1");
+  child.turn = { id: "turn-child", closed: false, cancelled: false, inflight: new Set() };
+
+  for (const [name, args] of [
+    ["RunCommand", { command: "echo hi", background: true }],
+    ["RunCommand", { command_id: "bg-1" }],
+    ["StopCommand", { command_id: "bg-1" }],
+    [
+      "cowboy_execute",
+      { action: "commands.start", operation: "op-1", arguments: { command: "echo hi" } },
+    ],
+  ]) {
+    const res = await facade.answerOnce({ sessionId: "child-1", name, args });
+    assert.equal(res.isError, true, `${name} should be refused for subagent`);
+    assert.match(res.content[0].text, /subagent|managed/);
+  }
+  assert.equal(calls.length, 0);
+});
+
+test("outcome_unknown on commands.start propagates UncertainEffect without blind retry", async () => {
+  const { facade, calls, uncertain } = makeFacade({
+    backgroundCommands: true,
+    onCall: async () => ({
+      isError: true,
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify({
+            state: "error",
+            error: { code: "outcome_unknown", message: "start confirmation timed out" },
+          }),
+        },
+      ],
+    }),
+  });
+
+  const res = await facade.answerOnce({
+    sessionId: "sess-1",
+    name: "RunCommand",
+    args: { command: "sleep 10", background: true },
+  });
+  assert.equal(res.isError, true);
+  assert.match(res.content[0].text, /outcome unknown/);
+  assert.equal(uncertain.length, 1);
+  assert.equal(uncertain[0].method, "commands.start");
+  // Exactly one extension call + one uncertain report: never retried.
+  assert.equal(calls.filter((c) => c.method === "cowboy/extensionCall").length, 1);
+});
+
+test("Plan mode enforces exact-payload approval on RunCommand(background:true) and auto-allows StopCommand", async () => {
+  assert.equal(planToolPolicy("RunCommand"), "approve");
+  assert.equal(planToolPolicy("StopCommand"), "allow");
+
+  const seenAuth = [];
+  const { facade, calls } = makeFacade({ backgroundCommands: true });
+  facade.setAuthorizer(async (call, meta) => {
+    seenAuth.push({ name: call.name, args: meta.args });
+    return { allowed: false, reason: "owner denied background command in plan mode" };
+  });
+
+  const denied = await facade.answerOnce({
+    sessionId: "sess-1",
+    name: "RunCommand",
+    args: { command: "cargo build", background: true, timeout_seconds: 300 },
+  });
+  assert.equal(denied.isError, true);
+  assert.match(denied.content[0].text, /denied/);
+  assert.deepEqual(seenAuth, [
+    {
+      name: "RunCommand",
+      args: { command: "cargo build", background: true, timeout_seconds: 300 },
+    },
+  ]);
+  assert.equal(calls.length, 0);
+});

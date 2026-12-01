@@ -7,6 +7,17 @@ impl Hub {
     pub fn config_changes_pending(&self, session_id: &str) -> bool {
         self.inner.config_in_flight.lock().contains_key(session_id)
     }
+
+    /// Whether a specific config option (such as `mode` or `permission_mode`)
+    /// has an unconfirmed in-flight change overlay.
+    #[must_use]
+    pub fn config_option_change_pending(&self, session_id: &str, config_id: &str) -> bool {
+        self.inner
+            .config_in_flight
+            .lock()
+            .get(session_id)
+            .is_some_and(|pending| pending.contains_key(config_id))
+    }
     /// Snapshot the captured config options for one session — used by the
     /// WS connect handler to replay the agent's last-seen `configOptions`
     /// to a freshly-connected client (so its composer dropdowns hydrate

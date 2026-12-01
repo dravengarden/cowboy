@@ -206,6 +206,20 @@ pub async fn start_command(
         .machine_control
         .background_commands_ready(&params.target_machine_id)
     {
+        if let Some((_, proto)) = state
+            .machine_control
+            .connection_protocol(&params.target_machine_id)
+            && proto < crate::machine_protocol::BACKGROUND_COMMANDS_PROTOCOL_VERSION
+        {
+            return Err(CommandError::Refused {
+                code: "machine_upgrade_required".into(),
+                message: format!(
+                    "Target Machine {} is on protocol {proto}; background commands require protocol {}",
+                    params.target_machine_id,
+                    crate::machine_protocol::BACKGROUND_COMMANDS_PROTOCOL_VERSION
+                ),
+            });
+        }
         return Err(CommandError::Refused {
             code: "background_commands_unavailable".into(),
             message: format!(
@@ -636,6 +650,8 @@ pub async fn handle_terminal_report(
     preview_rec.output_truncated = report.output_truncated;
     preview_rec.finished_at_ms = Some(report.finished_at_ms);
 
+    let _clear_order =
+        crate::store::session_widgets::order::order_session_clear(&existing.session_id).await;
     let notice_text = enqueue_notice.then(|| format_completion_notice(&preview_rec));
     let settled = store
         .settle_background_command(SettleBackgroundCommand {

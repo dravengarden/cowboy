@@ -697,6 +697,9 @@ async fn execute(
             super::code_reads::post_edit(state, meta, &args).await?,
         ));
     }
+    if action == "commands.read" {
+        return super::command_actions::execute_read(state, meta, args).await;
+    }
     let operation = operation
         .filter(|id| crate::managed_calls::valid_id(id))
         .ok_or("invalid_operation")?;
@@ -704,6 +707,10 @@ async fn execute(
         return Err("reserved_operation_prefix");
     }
     match action {
+        "commands.start" => {
+            super::command_actions::execute_start(state, meta, args, operation, invocation).await
+        }
+        "commands.stop" => super::command_actions::execute_stop(state, meta, args).await,
         "superagent.follow_up" | "superagent.propose" => Ok(success(
             super::super::superagent::execute(state, meta, action, args, operation).await?,
         )),
@@ -874,76 +881,81 @@ async fn execute(
         "widgets.publish" | "widgets.update" => {
             super::widgets::invoke(state, meta, action, args, operation, invocation).await
         }
-        "documents.mutate" => {
-            let input = document_input(args)?;
-            let owner = document_owner(&state.hub, state.store.as_ref(), meta).await?;
-            let mutation = DraftMutation {
-                operation_id: document_operation(&meta.id, operation),
-                document_id: input.document_id,
-                expected_revision: input.expected_revision,
-                change: input.change,
-            };
-            if let DraftChange::Create {
-                parent_id: Some(pid),
-                ..
-            }
-            | DraftChange::Move {
-                parent_id: Some(pid),
-            } = &mutation.change
-                && state.hub.folder_is_trashing_only(pid)
-            {
-                return Ok(
-                    json!({"state":"error","error":{"code":"revision_conflict","message":"Destination folder is moving to Trash; try again"}}),
-                );
-            }
-            let folders = state.hub.sync_value("folders")["folders"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default()
-                .into_iter()
-                .filter_map(|v| {
-                    serde_json::from_value::<crate::session_folders::SessionFolder>(v).ok()
-                })
-                .filter(|f| f.owner_user_id.as_deref().is_none_or(|id| id == owner))
-                .collect::<Vec<_>>();
-            let outcome = state
-                .store
-                .as_ref()
-                .ok_or("unavailable")?
-                .mutate_draft_document_with_options(
-                    &owner,
-                    &mutation,
-                    &folders,
-                    &DraftArchiveOptions::default(),
-                )
-                .await
-                .map_err(|_| "outcome_unknown")?;
-            match outcome.result {
-                DraftResult::Applied(document) => {
-                    if let Some(folder) = outcome.imported_folder {
-                        state.hub.adopt_imported_draft_folder(folder);
-                    }
-                    let view = document_view(&document, false);
-                    // Use the existing product notification projection, including tombstones.
-                    let mut notification = view.clone();
-                    notification["deleted"] = json!(document.deleted);
-                    state.hub.announce_draft(&owner, notification);
-                    Ok(success(
-                        json!({"status":"committed","document":view,"deleted":document.deleted}),
-                    ))
-                }
-                DraftResult::Conflict(current) => Ok(
-                    json!({"state":"error","error":{"code":"revision_conflict"},"current":current.as_ref().map(|d|document_view(d,false))}),
-                ),
-                DraftResult::Invalid(message) => Ok(
-                    json!({"state":"error","error":{"code":"invalid_mutation","message":message}}),
-                ),
-                DraftResult::Purged { id, revision } => Ok(
-                    json!({"state":"error","error":{"code":"purged","message":"This draft was permanently deleted"},"id":id,"revision":revision}),
-                ),
-            }
-        }
+        "documents.mutate" => documents_mutate(state, meta, args, operation).await,
         _ => Err("unknown_operation"),
+    }
+}
+
+async fn documents_mutate(
+    state: &Arc<AppState>,
+    meta: &SessionMeta,
+    args: Value,
+    operation: &str,
+) -> Result<Value, &'static str> {
+    let input = document_input(args)?;
+    let owner = document_owner(&state.hub, state.store.as_ref(), meta).await?;
+    let mutation = DraftMutation {
+        operation_id: document_operation(&meta.id, operation),
+        document_id: input.document_id,
+        expected_revision: input.expected_revision,
+        change: input.change,
+    };
+    if let DraftChange::Create {
+        parent_id: Some(pid),
+        ..
+    }
+    | DraftChange::Move {
+        parent_id: Some(pid),
+    } = &mutation.change
+        && state.hub.folder_is_trashing_only(pid)
+    {
+        return Ok(
+            json!({"state":"error","error":{"code":"revision_conflict","message":"Destination folder is moving to Trash; try again"}}),
+        );
+    }
+    let folders = state.hub.sync_value("folders")["folders"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|v| serde_json::from_value::<crate::session_folders::SessionFolder>(v).ok())
+        .filter(|f| f.owner_user_id.as_deref().is_none_or(|id| id == owner))
+        .collect::<Vec<_>>();
+    let outcome = state
+        .store
+        .as_ref()
+        .ok_or("unavailable")?
+        .mutate_draft_document_with_options(
+            &owner,
+            &mutation,
+            &folders,
+            &DraftArchiveOptions::default(),
+        )
+        .await
+        .map_err(|_| "outcome_unknown")?;
+    match outcome.result {
+        DraftResult::Applied(document) => {
+            if let Some(folder) = outcome.imported_folder {
+                state.hub.adopt_imported_draft_folder(folder);
+            }
+            let view = document_view(&document, false);
+            // Use the existing product notification projection, including tombstones.
+            let mut notification = view.clone();
+            notification["deleted"] = json!(document.deleted);
+            state.hub.announce_draft(&owner, notification);
+            Ok(success(
+                json!({"status":"committed","document":view,"deleted":document.deleted}),
+            ))
+        }
+        DraftResult::Conflict(current) => Ok(
+            json!({"state":"error","error":{"code":"revision_conflict"},"current":current.as_ref().map(|d|document_view(d,false))}),
+        ),
+        DraftResult::Invalid(message) => {
+            Ok(json!({"state":"error","error":{"code":"invalid_mutation","message":message}}))
+        }
+        DraftResult::Purged { id, revision } => Ok(
+            json!({"state":"error","error":{"code":"purged","message":"This draft was permanently deleted"},"id":id,"revision":revision}),
+        ),
     }
 }
 
@@ -1058,6 +1070,7 @@ async fn receipt(
                 None => Ok(success(json!({"status":"unknown"}))),
             }
         }
+        "commands" => super::command_actions::receipt(state, meta, &input.operation).await,
         "widgets" => super::widgets::receipt(state, meta, &input.operation).await,
         "documents" => {
             let owner = document_owner(&state.hub, state.store.as_ref(), meta).await?;

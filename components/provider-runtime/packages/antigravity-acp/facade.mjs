@@ -297,7 +297,22 @@ export class Facade {
             : tool,
         );
     }
-    return [...structuredClone(TOOLS), ...(this.extensions?.tools() ?? [])];
+    const base = structuredClone(TOOLS);
+    if (this.extensions?.supportsBackgroundCommands?.() === true) {
+      const run = base.find((tool) => tool.name === "RunCommand");
+      if (run?.inputSchema?.properties) {
+        run.description = `${run.description} Set background:true to run asynchronously across turns on the workspace Machine (timeout_seconds up to 14400; Cowboy delivers a [Cowboy] completion notice when it exits, and RunCommand(command_id)/StopCommand(command_id) inspect or stop it).`;
+        run.inputSchema.properties.background = {
+          type: "boolean",
+          description:
+            "Run asynchronously across turns on the workspace Machine; Cowboy delivers a [Cowboy] completion notice when it exits (cannot be combined with command_id or wait_seconds)",
+        };
+        if (run.inputSchema.properties.timeout_seconds) {
+          run.inputSchema.properties.timeout_seconds.maximum = 14_400;
+        }
+      }
+    }
+    return [...base, ...(this.extensions?.tools() ?? [])];
   }
 
   session(sessionId) {
@@ -1294,7 +1309,7 @@ ${WRAP_UP_NOTE}`,
           },
           { decision, signal },
         ),
-      StopCommand: () => this.stopCommand(session, execArgs),
+      StopCommand: (decision) => this.stopCommand(session, turn, execArgs, { decision, signal }),
       Subagent: (decision) => this.subagent(sessionId, turn, execArgs, { decision, signal }),
       StopSubagent: () => this.stopSubagent(sessionId, execArgs),
       // Presentation only (the proxy shows it as the session's plan); it
@@ -1345,6 +1360,18 @@ ${WRAP_UP_NOTE}`,
     const execute = async () => {
       try {
         if (extension) {
+          // Cooperative facade usage policy: managed children and subagents
+          // may not invoke Controller background command actions directly.
+          if (
+            name === "cowboy_execute" &&
+            (this.managed || session.parent !== undefined) &&
+            typeof execArgs?.action === "string" &&
+            execArgs.action.startsWith("commands.")
+          ) {
+            return failure(
+              "Background commands are not available inside a subagent or managed call.",
+            );
+          }
           return await this.extensions.call(this.connection, name, execArgs, {
             beforeSend: () => this.assertAuthorizedBeforeEffect(session, turn, decision, signal),
           });
@@ -3130,13 +3157,31 @@ ${WRAP_UP_NOTE}`,
 
   async runCommand(session, turn, args, progress = () => {}, { decision, signal } = {}) {
     const callStart = this.now();
-    const { command, command_id: id, timeout_seconds: timeout, wait_seconds: wait } = args;
+    const {
+      command,
+      command_id: id,
+      timeout_seconds: timeout,
+      wait_seconds: wait,
+      background,
+    } = args;
     // Validated before anything starts: a bad argument starts no process.
+    if (background !== undefined && typeof background !== "boolean") {
+      throw new ToolError("background must be a boolean");
+    }
+    if (background === true && id !== undefined) {
+      throw new ToolError("Cannot combine background: true with command_id");
+    }
+    if (background === true && wait !== undefined) {
+      throw new ToolError("Cannot combine background: true with wait_seconds");
+    }
     if (
       wait !== undefined &&
       (!Number.isInteger(wait) || wait < 0 || wait > LIMITS.commandMaxSeconds)
     ) {
       throw new ToolError(`wait_seconds must be between 0 and ${LIMITS.commandMaxSeconds}`);
+    }
+    if (background === true || (typeof id === "string" && id.startsWith("bg-"))) {
+      return await this.runBackgroundCommand(session, turn, args, { decision, signal });
     }
     let running;
     if (id !== undefined) {
@@ -3350,7 +3395,129 @@ ${WRAP_UP_NOTE}`,
     }
   }
 
-  async stopCommand(session, { command_id: id }) {
+  async callBackgroundCommand(
+    session,
+    turn,
+    action,
+    argumentsObj,
+    operation,
+    { decision, signal },
+  ) {
+    const reply = await this.extensions.call(
+      this.connection,
+      "cowboy_execute",
+      { action, arguments: argumentsObj, operation },
+      { beforeSend: () => this.assertAuthorizedBeforeEffect(session, turn, decision, signal) },
+    );
+    const text = Array.isArray(reply?.content)
+      ? reply.content
+          .filter((block) => block?.type === "text" && typeof block.text === "string")
+          .map((block) => block.text)
+          .join("\n")
+      : "";
+    let parsed;
+    try {
+      parsed = text ? JSON.parse(text) : undefined;
+    } catch {
+      parsed = undefined;
+    }
+    if (parsed?.error?.code === "outcome_unknown") {
+      throw new UncertainEffect(action);
+    }
+    if (reply?.isError || parsed?.state === "error") {
+      const msg = parsed?.error?.message ?? parsed?.error?.code ?? (text || `${action} failed`);
+      throw new ToolError(String(msg));
+    }
+    return parsed ?? {};
+  }
+
+  async runBackgroundCommand(session, turn, args, { decision, signal }) {
+    if (this.managed || session.parent !== undefined) {
+      throw new ToolError(
+        "Background commands are not available inside a subagent or managed call.",
+      );
+    }
+    if (!this.extensions?.has("cowboy_execute")) {
+      throw new ToolError("Background commands are not available in this session.");
+    }
+    const { command, command_id: id, timeout_seconds: timeout, wait_seconds: wait } = args;
+    if (id !== undefined) {
+      if (command !== undefined) throw new ToolError("Give either command or command_id");
+      const readArgs = { command_id: id };
+      if (wait !== undefined) readArgs.wait_seconds = Math.min(wait, 30);
+      const operation = `bg-read-${randomUUID().replaceAll("-", "").slice(0, 24)}`;
+      const data = await this.callBackgroundCommand(
+        session,
+        turn,
+        "commands.read",
+        readArgs,
+        operation,
+        { decision, signal },
+      );
+      const meta = [`status=${data.status ?? "unknown"}`];
+      if (data.exit_code !== undefined && data.exit_code !== null) {
+        meta.push(`exit_code=${data.exit_code}`);
+      }
+      if (data.reason) meta.push(`reason=${data.reason}`);
+      if (data.truncated) meta.push("truncated=true");
+      if (data.output_evicted) meta.push("output_evicted=true");
+      const header = `[${data.command_id ?? id} ${meta.join(" ")}]`;
+      const output = typeof data.output === "string" ? data.output : "";
+      return output ? `${header}\n${output}` : header;
+    }
+    if (this.extensions?.supportsBackgroundCommands?.() !== true) {
+      throw new ToolError("Background commands are not enabled on this Machine or Controller.");
+    }
+    if (typeof command !== "string" || !command.trim() || command.length > 65536) {
+      throw new ToolError("Invalid command");
+    }
+    const seconds = timeout ?? 600;
+    if (!Number.isInteger(seconds) || seconds < 1 || seconds > 14_400) {
+      throw new ToolError("timeout_seconds must be between 1 and 14400");
+    }
+    // Pass current shellCwd without ever mutating it for background commands.
+    const startArgs = { command, timeout_seconds: seconds };
+    if (session.shellCwd !== undefined && session.shellCwd !== this.root) {
+      startArgs.cwd = session.shellCwd;
+    }
+    const operation = `bg-start-${randomUUID().replaceAll("-", "").slice(0, 24)}`;
+    const data = await this.callBackgroundCommand(
+      session,
+      turn,
+      "commands.start",
+      startArgs,
+      operation,
+      { decision, signal },
+    );
+    const cmdId = data.command_id ?? "unknown";
+    const status = data.status ?? "running";
+    const deadline = data.deadline_ms !== undefined ? ` deadline_ms=${data.deadline_ms}` : "";
+    return `Started background command ${cmdId} (status=${status}${deadline}). Cowboy will deliver a [Cowboy] completion notice when it exits; you may end your turn or inspect/stop it with RunCommand/StopCommand.`;
+  }
+
+  async stopCommand(session, turn, { command_id: id }, { decision, signal } = {}) {
+    if (typeof id === "string" && id.startsWith("bg-")) {
+      if (this.managed || session.parent !== undefined) {
+        throw new ToolError(
+          "Background commands are not available inside a subagent or managed call.",
+        );
+      }
+      if (!this.extensions?.has("cowboy_execute")) {
+        throw new ToolError("Background commands are not available in this session.");
+      }
+      const operation = `bg-stop-${randomUUID().replaceAll("-", "").slice(0, 24)}`;
+      const data = await this.callBackgroundCommand(
+        session,
+        turn,
+        "commands.stop",
+        { command_id: id },
+        operation,
+        { decision, signal },
+      );
+      const status = data.status ?? "stopped";
+      const cleanup = data.cleanup_state ?? "unknown";
+      return `Stopped background command ${id} (status=${status}, cleanup=${cleanup}).`;
+    }
     const running = typeof id === "string" ? session.commands.get(id) : undefined;
     if (!running) throw new ToolError(`No running command ${String(id)}`);
     let closed;
