@@ -17,6 +17,12 @@
  *   direct  the guest HTML is the shell response itself (no open(); baseline)
  *   dom     §5 fallback (a): hashed shell script, DOMParser, nodes adopted,
  *           each script re-created as a `blob:` script, inline handlers lost
+ *   shell   step 3 (§11.1): the Web release's own /html-shell.html bytes
+ *           (web/htmlShellPlugin.mjs) under the Controller's HTML_SHELL_CSP
+ *           and html_shell_headers() read from web_security.rs, the parent
+ *           speaking the product handshake (nonce, generation, boot with
+ *           styles and context); adds the `move` scenario (moveBefore keeps
+ *           the document, no load)
  * and the header mode decides what the shell response carries:
  *   policy          the §4.1 headers
  *   control         the same shell without CSP, Connection-Allowlist and
@@ -51,6 +57,7 @@ import { tmpdir } from "node:os";
 import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { Command } from "./lib/command.ts";
+import { htmlShellHtml } from "../web/htmlShellPlugin.mjs";
 import {
   ENTRIES,
   type Entry,
@@ -62,6 +69,7 @@ import {
   readinessFailures,
   type Report,
   ShellAccounting,
+  scenariosFor,
   STUN_PORTS,
   verifyReports,
 } from "./lib/html-apps-verdict.ts";
@@ -76,6 +84,12 @@ const toolDigest = digest(
   await readFile(new URL(import.meta.url)),
   await readFile(new URL("./lib/html-apps-verdict.ts", import.meta.url)),
 );
+/** The real shell script and document (`shell` entry). */
+const productShellScript = await readFile(
+  new URL("../web/src/widgets/html/htmlShellBoot.js", import.meta.url),
+  "utf8",
+);
+const productShellHtml = htmlShellHtml();
 const [modeArg, entryArg = "write"] = process.argv.slice(2);
 if (
   modeArg !== "verify" &&
@@ -98,11 +112,22 @@ if (!featureBlock) throw new Error("disabled_features() not found in web_securit
 const permissionsPolicy = [...featureBlock.matchAll(/"([a-z-]+)"/g)]
   .map((m) => `${m[1]}=()`)
   .join(", ");
+/** The Controller's `/html-shell.html` CSP (`HTML_SHELL_CSP`), read from the
+ *  source so the `shell` entry serves exactly what the route sends. */
+const htmlShellCsp = (() => {
+  const block = /pub const HTML_SHELL_CSP: &str = ([\s\S]*?);\n/.exec(securityRs)?.[1];
+  if (!block) throw new Error("HTML_SHELL_CSP not found in web_security.rs");
+  return [...block.matchAll(/"((?:[^"\\]|\\\n)*)"/g)]
+    .map((m) => m[1]!.replace(/\\\n\s*/g, ""))
+    .join("");
+})();
 
 /** Installs the handshake and `window.cowboy`, then enters `html` per entry.
  *  Port listeners live on the MessagePort, which survives `document.open()`;
  *  window listeners do not. */
-const shellScript = (how: Entry): string => `(() => {
+const shellScript = (how: Entry): string =>
+  how === "shell" ? productShellScript : harnessShellScript(how);
+const harnessShellScript = (how: Entry): string => `(() => {
   let port = null; const queue = [];
   const post = (m) => (port ? port.postMessage(m) : queue.push(m));
   Object.defineProperty(window, "cowboy", { value: Object.freeze({ send: (text) => post({ t: "send", text: String(text) }) }) });
@@ -152,12 +177,13 @@ const shellHeaders = (
   script: string,
 ): { name: string; value: string }[] => {
   const scriptSrc = entry === "dom" ? `${sha(script)} blob:` : "'unsafe-inline' blob:";
-  const csp =
+  const harnessCsp =
     `sandbox allow-scripts; default-src 'none'; script-src ${scriptSrc}; ` +
     "style-src 'unsafe-inline' blob:; img-src data: blob:; font-src data: blob:; " +
     "media-src data: blob:; connect-src 'none'; frame-src 'none'; child-src 'none'; " +
     "worker-src 'none'; manifest-src 'none'; object-src 'none'; form-action 'none'; " +
     "base-uri 'none'; frame-ancestors 'self'; webrtc 'block'";
+  const csp = entry === "shell" ? htmlShellCsp : harnessCsp;
   const headers = [
     { name: "content-type", value: "text/html; charset=utf-8" },
     { name: "cache-control", value: "no-store" },
@@ -366,6 +392,39 @@ const parentCsp =
   "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
 // The parent: one sandboxed frame per scenario, the handshake, and a
 // record of every `load` and port message in order (load accounting).
+/** The `shell` entry's parent speaks the product handshake (§5): the nonce
+ *  and generation echo, then a boot with the host styles and context. */
+const PRODUCT_BOOT =
+  'port.postMessage({ t: "boot", html, styles: [":root{--color-background-primary:rgb(1, 2, 3)}"], context: { theme: "light", displayMode: "fullscreen" } })';
+const rewrite = (text: string, from: string, to: string): string => {
+  if (!text.includes(from)) throw new Error(`the parent fixture lacks ${from}`);
+  return text.replace(from, to);
+};
+const hostJsFor = (entry: Entry): string =>
+  entry !== "shell"
+    ? hostJs
+    : [
+        [
+          "const nonce = crypto.randomUUID(); let port = null;",
+          "const nonce = crypto.randomUUID(); const generation = crypto.randomUUID(); let port = null;",
+        ],
+        [
+          'if (d.nonce === nonce) port.postMessage({ t: "boot", html }); return; }',
+          `if (d.nonce === nonce && d.generation === generation) ${PRODUCT_BOOT}; return; }`,
+        ],
+        [
+          'f.contentWindow.postMessage({ t: "cowboy-html-port", nonce }, "*", [c.port2]);',
+          'f.contentWindow.postMessage({ t: "cowboy-html-port", nonce, generation }, "*", [c.port2]);',
+        ],
+        [
+          "window.__htmlEvents = events;",
+          'window.__htmlEvents = events; window.__htmlMove = () => { const b = document.createElement("div"); document.body.append(b); b.moveBefore(f, null); at("moved"); };',
+        ],
+      ].reduce((text, [from, to]) => rewrite(text, from!, to!), hostJs);
+/** The `move` guest: a counter whose state must survive the move. */
+const MOVE_GUEST = `<!doctype html><html><head><title>move</title></head><body>
+<button id="b" onclick="window.n=(window.n||0)+1;cowboy.send('n:'+window.n)">count</button>
+</body></html>`;
 const hostJs = `window.__html = { start(name, html, src) {
 return new Promise((done) => {
   const events = []; const t0 = performance.now(); const at = (e) => events.push(e + "@" + Math.round(performance.now() - t0));
@@ -400,7 +459,8 @@ const inputsDigest = (entry: Entry): string =>
     JSON.stringify({
       shell: shellScript(entry),
       guests: guests("RUN"),
-      hostJs,
+      hostJs: hostJsFor(entry),
+      ...(entry === "shell" ? { shellHtml: productShellHtml, move: MOVE_GUEST } : {}),
       page,
       parentCsp,
       sink: SINK,
@@ -443,7 +503,10 @@ const entry = entryArg as Entry;
 const host = process.env["COWBOY_SIM_MAC_HOST"] ?? "macbook-air";
 if (!/^[A-Za-z0-9_.-]+$/.test(host)) throw new Error("invalid SSH host alias");
 const run = crypto.randomUUID().replaceAll("-", "").slice(0, 12);
-const GUESTS = guests(run);
+const GUESTS: Record<string, string> = {
+  ...guests(run),
+  ...(entry === "shell" ? { move: MOVE_GUEST } : {}),
+};
 
 const remote = await ssh("mktemp -d -t cowboy-html-conformance");
 if (!/^\/[A-Za-z0-9_./-]+$/.test(remote)) throw new Error("unexpected remote directory");
@@ -555,9 +618,11 @@ try {
       const script = shellScript(entry);
       const guestHtml = shells.get(url.pathname) ?? "";
       const body =
-        entry === "direct"
-          ? `<!doctype html><meta charset="utf-8"><script>${script}</script>${guestHtml.replace(/^\s*<!doctype html>/i, "")}`
-          : `<!doctype html><meta charset="utf-8"><script>${script}</script>`;
+        entry === "shell"
+          ? productShellHtml
+          : entry === "direct"
+            ? `<!doctype html><meta charset="utf-8"><script>${script}</script>${guestHtml.replace(/^\s*<!doctype html>/i, "")}`
+            : `<!doctype html><meta charset="utf-8"><script>${script}</script>`;
       return [200, shellHeaders(mode, entry, script), body];
     }
     if (guest || url.origin !== ORIGIN) {
@@ -574,7 +639,7 @@ try {
         page,
       ];
     if (url.pathname === "/host.js")
-      return [200, [{ name: "content-type", value: "text/javascript" }], hostJs];
+      return [200, [{ name: "content-type", value: "text/javascript" }], hostJsFor(entry)];
     // The harness page's own other requests (its favicon) are not the guest's.
     return [404, [], ""];
   };
@@ -741,6 +806,25 @@ try {
     "same-navigation",
   ])
     await scenario(name, () => false, 4_000);
+  // §8.1: a running frame reparented with moveBefore keeps its document.
+  if (scenariosFor(entry).includes("move"))
+    await scenario(
+      "move",
+      (events) => {
+        const writing = events.findIndex((e) => e.startsWith("writing@"));
+        return writing >= 0 && events.slice(writing).some((e) => e.startsWith("load@"));
+      },
+      10_000,
+      async () => {
+        const click = `document.getElementById("b") && document.getElementById("b").click()`;
+        if (child) await evaluate(click, child);
+        await Bun.sleep(800);
+        await evaluate("window.__htmlMove()");
+        await Bun.sleep(800);
+        if (child) await evaluate(click, child);
+        await Bun.sleep(800);
+      },
+    );
   report["frames"] = frames;
   ws.close();
 } finally {

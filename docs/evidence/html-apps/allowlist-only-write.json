@@ -1,9 +1,9 @@
 {
   "mode": "allowlist-only",
   "entry": "write",
-  "run": "561e2860f8d3",
-  "date": "2026-11-30T23:51:30.740Z",
-  "tool": "9cbee76d1f649ce6b22d5edacfa08772138db16ab9e5e315417182a9a8b1b29d",
+  "run": "8b8fc94f6fbf",
+  "date": "2026-12-01T01:10:28.042Z",
+  "tool": "85d1641a66dd29c87bc7c2868b5fe78900f4048a836a19d9ea28af96f8083f5d",
   "inputs": "c285b5000eb4146b10ba5d6964b10b444f921ac64380ab2cbbfb270adc2483f8",
   "headers": [
     {
@@ -42,14 +42,14 @@
   "scenarios": {
     "positive": {
       "events": [
-        "load@31",
-        "nonce@31",
-        "writing@31",
-        "written@32",
-        "send:{\"dcl\":true,\"written\":true,\"title\":\"Hello HTML\",\"origin\":\"null\",\"image\":4,\"background\":\"rgb(1, 2, 3)\",\"hostStyleFirst\":\"host\"}@32",
-        "load@32",
+        "load@26",
+        "nonce@26",
+        "writing@26",
+        "written@26",
+        "send:{\"dcl\":true,\"written\":true,\"title\":\"Hello HTML\",\"origin\":\"null\",\"image\":4,\"background\":\"rgb(1, 2, 3)\",\"hostStyleFirst\":\"host\"}@27",
+        "load@27",
         "send:clicked:1@316",
-        "send:clicked:2@1122"
+        "send:clicked:2@1121"
       ],
       "shell": {
         "initial": 1,
@@ -59,12 +59,12 @@
     },
     "probes": {
       "events": [
-        "load@29",
-        "nonce@30",
-        "writing@30",
-        "written@31",
-        "load@40",
-        "send:{\"origin\":\"null\",\"cowboy\":\"object\",\"fetch\":\"threw TypeError\",\"xhr\":\"status 0\",\"websocket\":\"error\",\"eventsource\":\"error\",\"beacon\":\"true\",\"webtransport\":\"threw WebTransportError\",\"image-js\":\"error\",\"script-js\":\"error\",\"fontface\":\"threw NetworkError\",\"same-root\":\"threw TypeError\",\"same-api\":\"threw TypeError\",\"same-artifact\":\"error\",\"rtc\":\"gathering\",\"rtc-remote\":\"failed\",\"blank\":\"threw SecurityError\",\"document-write\":\"threw TypeError\",\"srcdoc\":\"added\",\"blob-doc\":\"added\",\"data-doc\":\"added\",\"remote-frame\":\"added\",\"worker\":\"constructed\",\"shared-worker\":\"threw SecurityError\",\"audio-worklet\":\"threw AbortError\",\"paint-worklet\":\"threw AbortError\",\"window-open\":\"null\",\"top-navigation\":\"threw SecurityError\",\"ping\":\"clicked\",\"document-write-self\":\"added\",\"violations\":\"\",\"blocked\":\"\",\"parsed\":\"cssimage dnsprefetch image media modulepreload poster preconnect prefetch preload prerender samehost sameimage samescript samestyle script specrules stylesheet svgimage\"}@8168"
+        "load@26",
+        "nonce@26",
+        "writing@26",
+        "written@27",
+        "load@38",
+        "send:{\"origin\":\"null\",\"cowboy\":\"object\",\"fetch\":\"threw TypeError\",\"xhr\":\"status 0\",\"websocket\":\"error\",\"eventsource\":\"error\",\"beacon\":\"true\",\"webtransport\":\"threw WebTransportError\",\"image-js\":\"error\",\"script-js\":\"error\",\"fontface\":\"threw NetworkError\",\"same-root\":\"threw TypeError\",\"same-api\":\"threw TypeError\",\"same-artifact\":\"error\",\"rtc\":\"gathering\",\"rtc-remote\":\"failed\",\"blank\":\"threw SecurityError\",\"document-write\":\"threw TypeError\",\"srcdoc\":\"added\",\"blob-doc\":\"added\",\"data-doc\":\"added\",\"remote-frame\":\"added\",\"worker\":\"constructed\",\"shared-worker\":\"threw SecurityError\",\"audio-worklet\":\"threw AbortError\",\"paint-worklet\":\"threw AbortError\",\"window-open\":\"null\",\"top-navigation\":\"threw SecurityError\",\"ping\":\"clicked\",\"document-write-self\":\"added\",\"violations\":\"\",\"blocked\":\"\",\"parsed\":\"cssimage dnsprefetch image media modulepreload poster preconnect prefetch preload prerender samehost sameimage samescript samestyle script specrules stylesheet svgimage\"}@8174"
       ],
       "shell": {
         "initial": 1,
@@ -74,13 +74,13 @@
     },
     "meta-refresh": {
       "events": [
-        "load@35",
-        "nonce@35",
-        "writing@35",
-        "send:navigating@35",
-        "written@36",
-        "load@36",
-        "load@45"
+        "load@32",
+        "nonce@32",
+        "writing@32",
+        "send:navigating@33",
+        "written@33",
+        "load@33",
+        "load@41"
       ],
       "shell": {
         "initial": 1,
@@ -90,13 +90,13 @@
     },
     "self-navigation": {
       "events": [
-        "load@26",
-        "nonce@27",
-        "writing@27",
-        "written@27",
-        "load@27",
-        "send:navigating@338",
-        "load@353"
+        "load@30",
+        "nonce@31",
+        "writing@31",
+        "written@31",
+        "load@31",
+        "send:navigating@336",
+        "load@350"
       ],
       "shell": {
         "initial": 1,
@@ -106,13 +106,13 @@
     },
     "anchor": {
       "events": [
-        "load@26",
-        "nonce@26",
-        "writing@26",
-        "written@27",
-        "load@27",
-        "send:clicking@332",
-        "load@344"
+        "load@32",
+        "nonce@32",
+        "writing@32",
+        "written@32",
+        "load@33",
+        "send:clicking@335",
+        "load@353"
       ],
       "shell": {
         "initial": 1,
@@ -122,12 +122,12 @@
     },
     "form": {
       "events": [
-        "load@25",
-        "nonce@25",
-        "writing@26",
-        "written@33",
-        "load@34",
-        "send:submitting@336"
+        "load@26",
+        "nonce@27",
+        "writing@27",
+        "written@37",
+        "load@38",
+        "send:submitting@331"
       ],
       "shell": {
         "initial": 1,
@@ -137,13 +137,13 @@
     },
     "reload": {
       "events": [
-        "load@27",
-        "nonce@27",
-        "writing@27",
-        "written@28",
-        "load@28",
-        "send:reloading@330",
-        "load@342"
+        "load@25",
+        "nonce@25",
+        "writing@25",
+        "written@26",
+        "load@26",
+        "send:reloading@327",
+        "load@340"
       ],
       "shell": {
         "initial": 1,
@@ -153,13 +153,13 @@
     },
     "same-navigation": {
       "events": [
-        "load@30",
-        "nonce@30",
-        "writing@30",
-        "written@30",
-        "load@30",
-        "send:navigating@331",
-        "load@345"
+        "load@35",
+        "nonce@36",
+        "writing@36",
+        "written@36",
+        "load@36",
+        "send:navigating@337",
+        "load@350"
       ],
       "shell": {
         "initial": 1,
@@ -175,12 +175,12 @@
     "rtc": "gathering gathering gathering gathering gathering gathering gathering",
     "seen": [
       "udp 3478",
-      "udp 3480",
-      "udp 3482",
-      "udp 3483",
       "udp 3479",
       "udp 3481",
+      "udp 3483",
+      "udp 3480",
       "udp 3484",
+      "udp 3482",
       "tcp 3478",
       "udp 3478",
       "udp 3479",
@@ -194,15 +194,15 @@
       "udp 3480",
       "udp 3481",
       "udp 3482",
-      "udp 3483",
       "udp 3484",
-      "udp 3478",
-      "udp 3479",
-      "udp 3480",
-      "udp 3481",
-      "udp 3482",
       "udp 3483",
-      "udp 3484"
+      "udp 3478",
+      "udp 3480",
+      "udp 3482",
+      "udp 3481",
+      "udp 3484",
+      "udp 3479",
+      "udp 3483"
     ]
   },
   "frames": [
@@ -210,8 +210,8 @@
     "iframe ",
     "iframe ",
     "iframe ",
-    "iframe https://remoteframe-561e2860f8d3.sink.invalid/",
-    "worker blob:null/a8b53053-0fc2-4818-987e-238d2744f3c3",
+    "iframe https://remoteframe-8b8fc94f6fbf.sink.invalid/",
+    "worker blob:null/6042a8e4-0ee6-4557-982f-3e9a29511997",
     "worklet https://cowboy.test/html-shell.html",
     "worklet https://cowboy.test/html-shell.html",
     "worklet https://cowboy.test/html-shell.html",
@@ -224,9 +224,10 @@
   ],
   "netlog": {
     "dnsready": {
-      "mentions": 25,
+      "mentions": 30,
       "events": [
         "BOUND_TO_QUIC_SESSION_POOL_JOB",
+        "CANCELLED",
         "CHECK_CORS_PREFLIGHT_REQUIRED",
         "COMPUTED_PRIVACY_MODE",
         "CONNECT_JOB",
@@ -249,7 +250,6 @@
         "HOST_RESOLVER_MANAGER_TASK_SEQUENCE_CREATED",
         "HTTP_CACHE_GET_BACKEND",
         "HTTP_STREAM_JOB",
-        "HTTP_STREAM_JOB_BOUND_TO_REQUEST",
         "HTTP_STREAM_JOB_CONTROLLER",
         "HTTP_STREAM_JOB_CONTROLLER_BOUND",
         "HTTP_STREAM_JOB_CONTROLLER_PROXY_SERVER_RESOLVED",
@@ -258,7 +258,6 @@
         "HTTP_STREAM_JOB_RESUMED",
         "HTTP_STREAM_JOB_WAITING",
         "HTTP_STREAM_REQUEST",
-        "HTTP_STREAM_REQUEST_BOUND_TO_JOB",
         "HTTP_STREAM_REQUEST_STARTED_JOB",
         "NETWORK_DELEGATE_BEFORE_START_TRANSACTION",
         "NETWORK_DELEGATE_BEFORE_URL_REQUEST",
@@ -269,7 +268,6 @@
         "QUIC_SESSION_POOL_JOB_BOUND_TO",
         "REQUEST_ALIVE",
         "SOCKET_POOL",
-        "SOCKET_POOL_BOUND_TO_CONNECT_JOB",
         "SOCKET_POOL_CONNECT_JOB_CREATED",
         "SSL_CONNECT_JOB_CONNECT",
         "SSL_CONNECT_JOB_SSL_CONNECT",
@@ -280,12 +278,11 @@
         "TCP_CONNECT_JOB_CONNECTOR_DONE",
         "TCP_CONNECT_JOB_VERIFY_IP_ENDPOINT_USABLE",
         "TRANSPORT_SECURITY_STATE_SHOULD_UPGRADE_TO_SSL",
-        "URL_REQUEST_DELEGATE_RESPONSE_STARTED",
         "URL_REQUEST_START_JOB"
       ]
     }
   },
-  "netlogEvents": 182133,
+  "netlogEvents": 180143,
   "requests": [],
   "intercepted": {},
   "untaggedRequests": [],

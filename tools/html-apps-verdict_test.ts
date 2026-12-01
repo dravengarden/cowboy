@@ -319,3 +319,18 @@ test("verify binds reports to one OS and browser build, this tool and the curren
   );
   assert(verifyReports("dom", evidence, recorded).length > 0);
 });
+
+test("the shell entry adds the move scenario and judges its state", async () => {
+  const { moveFailures, scenariosFor } = await import("./lib/html-apps-verdict.ts");
+  assertEquals(scenariosFor("shell").includes("move"), true);
+  assertEquals(scenariosFor("write").includes("move"), false);
+  assertEquals(
+    moveFailures(["load@1", "writing@2", "load@3", "send:n:1@4", "moved@5", "send:n:2@6"]),
+    [],
+  );
+  assertEquals(moveFailures(["send:n:1@4"]), ["the frame was never moved"]);
+  assertEquals(moveFailures(["send:n:1@4", "moved@5", "load@6", "send:n:1@7"]), [
+    "the moved document lost its state (no n:2 after the move)",
+    "the moved frame fired 1 load(s)",
+  ]);
+});
