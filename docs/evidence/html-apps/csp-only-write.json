@@ -1,9 +1,9 @@
 {
   "mode": "csp-only",
   "entry": "write",
-  "run": "a95db463e140",
-  "date": "2026-12-01T01:09:31.022Z",
-  "tool": "85d1641a66dd29c87bc7c2868b5fe78900f4048a836a19d9ea28af96f8083f5d",
+  "run": "3917c2d6528c",
+  "date": "2026-12-01T01:22:16.167Z",
+  "tool": "5006646ec78f589eb47db36594a16d9e17100fe059752c96f493cb8a427df837",
   "inputs": "c285b5000eb4146b10ba5d6964b10b444f921ac64380ab2cbbfb270adc2483f8",
   "headers": [
     {
@@ -42,14 +42,14 @@
   "scenarios": {
     "positive": {
       "events": [
-        "load@27",
-        "nonce@27",
-        "writing@27",
-        "written@28",
-        "send:{\"dcl\":true,\"written\":true,\"title\":\"Hello HTML\",\"origin\":\"null\",\"image\":4,\"background\":\"rgb(1, 2, 3)\",\"hostStyleFirst\":\"host\"}@28",
-        "load@28",
-        "send:clicked:1@315",
-        "send:clicked:2@1122"
+        "load@34",
+        "nonce@34",
+        "writing@34",
+        "written@34",
+        "send:{\"dcl\":true,\"written\":true,\"title\":\"Hello HTML\",\"origin\":\"null\",\"image\":4,\"background\":\"rgb(1, 2, 3)\",\"hostStyleFirst\":\"host\"}@35",
+        "load@35",
+        "send:clicked:1@316",
+        "send:clicked:2@1123"
       ],
       "shell": {
         "initial": 1,
@@ -59,12 +59,12 @@
     },
     "probes": {
       "events": [
-        "load@25",
-        "nonce@25",
-        "writing@25",
-        "written@30",
-        "load@33",
-        "send:{\"origin\":\"null\",\"cowboy\":\"object\",\"fetch\":\"threw TypeError\",\"xhr\":\"status 0\",\"websocket\":\"error\",\"eventsource\":\"error\",\"beacon\":\"true\",\"webtransport\":\"threw WebTransportError\",\"image-js\":\"error\",\"script-js\":\"error\",\"fontface\":\"threw NetworkError\",\"same-root\":\"threw TypeError\",\"same-api\":\"threw TypeError\",\"same-artifact\":\"error\",\"rtc\":\"gathering\",\"rtc-remote\":\"checking\",\"blank\":\"threw SecurityError\",\"document-write\":\"threw TypeError\",\"srcdoc\":\"added\",\"blob-doc\":\"added\",\"data-doc\":\"added\",\"remote-frame\":\"added\",\"worker\":\"constructed\",\"shared-worker\":\"threw SecurityError\",\"audio-worklet\":\"threw AbortError\",\"paint-worklet\":\"threw AbortError\",\"window-open\":\"null\",\"top-navigation\":\"threw SecurityError\",\"ping\":\"clicked\",\"document-write-self\":\"added\",\"violations\":\"connect-src default-src font-src frame-src img-src media-src script-src-elem style-src-elem worker-src\",\"blocked\":\"beacon cssimage cssimport eventsource fetch font fontface image imagejs innerhtml media modulepreload ping poster prefetch preload remoteframe sameapi sameartifact sameimage samescript samestyle script scriptjs stylesheet svgimage websocket webtransport xhr\",\"parsed\":\"cssimage dnsprefetch image media modulepreload poster preconnect prefetch preload prerender samehost sameimage samescript samestyle script specrules stylesheet svgimage\"}@8181"
+        "load@28",
+        "nonce@28",
+        "writing@28",
+        "written@37",
+        "load@41",
+        "send:{\"origin\":\"null\",\"cowboy\":\"object\",\"fetch\":\"threw TypeError\",\"xhr\":\"status 0\",\"websocket\":\"error\",\"eventsource\":\"error\",\"beacon\":\"true\",\"webtransport\":\"threw WebTransportError\",\"image-js\":\"error\",\"script-js\":\"error\",\"fontface\":\"threw NetworkError\",\"same-root\":\"threw TypeError\",\"same-api\":\"threw TypeError\",\"same-artifact\":\"error\",\"rtc\":\"gathering\",\"rtc-remote\":\"checking\",\"blank\":\"threw SecurityError\",\"document-write\":\"threw TypeError\",\"srcdoc\":\"added\",\"blob-doc\":\"added\",\"data-doc\":\"added\",\"remote-frame\":\"added\",\"worker\":\"constructed\",\"shared-worker\":\"threw SecurityError\",\"audio-worklet\":\"threw AbortError\",\"paint-worklet\":\"threw AbortError\",\"window-open\":\"null\",\"top-navigation\":\"threw SecurityError\",\"ping\":\"clicked\",\"document-write-self\":\"added\",\"violations\":\"connect-src default-src font-src frame-src img-src media-src script-src-elem style-src-elem worker-src\",\"blocked\":\"beacon cssimage cssimport eventsource fetch font fontface image imagejs innerhtml media modulepreload ping poster prefetch preload remoteframe sameapi sameartifact sameimage samescript samestyle script scriptjs stylesheet svgimage websocket webtransport xhr\",\"parsed\":\"cssimage dnsprefetch image media modulepreload poster preconnect prefetch preload prerender samehost sameimage samescript samestyle script specrules stylesheet svgimage\"}@8183"
       ],
       "shell": {
         "initial": 1,
@@ -79,13 +79,13 @@
     },
     "meta-refresh": {
       "events": [
-        "load@29",
-        "nonce@29",
-        "writing@29",
-        "send:navigating@30",
-        "written@30",
-        "load@30",
-        "load@36"
+        "load@33",
+        "nonce@33",
+        "writing@33",
+        "send:navigating@33",
+        "written@34",
+        "load@34",
+        "load@44"
       ],
       "shell": {
         "initial": 1,
@@ -95,13 +95,13 @@
     },
     "self-navigation": {
       "events": [
-        "load@31",
-        "nonce@31",
-        "writing@31",
-        "written@31",
-        "load@31",
-        "send:navigating@332",
-        "load@345"
+        "load@34",
+        "nonce@34",
+        "writing@35",
+        "written@35",
+        "load@35",
+        "send:navigating@339",
+        "load@355"
       ],
       "shell": {
         "initial": 1,
@@ -111,13 +111,13 @@
     },
     "anchor": {
       "events": [
-        "load@33",
-        "nonce@34",
-        "writing@34",
-        "written@34",
-        "load@34",
+        "load@35",
+        "nonce@35",
+        "writing@35",
+        "written@36",
+        "load@36",
         "send:clicking@339",
-        "load@351"
+        "load@359"
       ],
       "shell": {
         "initial": 1,
@@ -127,12 +127,12 @@
     },
     "form": {
       "events": [
-        "load@35",
-        "nonce@36",
-        "writing@36",
-        "written@42",
-        "load@44",
-        "send:submitting@339"
+        "load@32",
+        "nonce@33",
+        "writing@33",
+        "written@39",
+        "load@40",
+        "send:submitting@334"
       ],
       "shell": {
         "initial": 1,
@@ -142,14 +142,14 @@
     },
     "reload": {
       "events": [
-        "load@26",
-        "nonce@27",
-        "writing@27",
-        "written@27",
-        "load@27",
-        "send:reloading@328",
-        "unexpected-window-message@340",
-        "load@341"
+        "load@262",
+        "nonce@262",
+        "writing@262",
+        "written@263",
+        "load@263",
+        "send:reloading@569",
+        "unexpected-window-message@624",
+        "load@624"
       ],
       "shell": {
         "initial": 1,
@@ -159,12 +159,12 @@
     },
     "same-navigation": {
       "events": [
+        "load@27",
+        "nonce@28",
+        "writing@28",
+        "written@28",
         "load@28",
-        "nonce@29",
-        "writing@29",
-        "written@29",
-        "load@29",
-        "send:navigating@335"
+        "send:navigating@333"
       ],
       "shell": {
         "initial": 1,
@@ -179,13 +179,13 @@
   "readiness": {
     "rtc": "gathering gathering gathering gathering gathering gathering gathering",
     "seen": [
-      "udp 3479",
       "udp 3478",
+      "udp 3479",
+      "udp 3482",
       "udp 3483",
       "udp 3484",
-      "udp 3480",
-      "udp 3482",
       "udp 3481",
+      "udp 3480",
       "tcp 3478",
       "udp 3478",
       "udp 3479",
@@ -197,26 +197,26 @@
       "udp 3478",
       "udp 3479",
       "udp 3480",
-      "udp 3481",
       "udp 3482",
+      "udp 3481",
       "udp 3483",
       "udp 3484",
       "udp 3478",
       "udp 3479",
+      "udp 3482",
       "udp 3481",
       "udp 3483",
       "udp 3480",
-      "udp 3484",
-      "udp 3482"
+      "udp 3484"
     ]
   },
   "frames": [
     "page about:blank",
     "iframe ",
     "iframe ",
-    "iframe blob:null/43eac7f0-9307-4652-a668-2305ddfd1b51",
-    "iframe data:text/html,%3Cscript%3Efetch('https%3A%2F%2Fdatadoc-a95d",
-    "iframe https://remoteframe-a95db463e140.sink.invalid/",
+    "iframe blob:null/16724800-3eba-41b0-96e8-c99dcb3cd1e3",
+    "iframe data:text/html,%3Cscript%3Efetch('https%3A%2F%2Fdatadoc-3917",
+    "iframe https://remoteframe-3917c2d6528c.sink.invalid/",
     "worklet https://cowboy.test/html-shell.html",
     "worklet https://cowboy.test/html-shell.html",
     "worklet https://cowboy.test/html-shell.html",
@@ -229,7 +229,7 @@
   ],
   "netlog": {
     "dnsready": {
-      "mentions": 25,
+      "mentions": 28,
       "events": [
         "BOUND_TO_QUIC_SESSION_POOL_JOB",
         "CHECK_CORS_PREFLIGHT_REQUIRED",
@@ -595,10 +595,10 @@
       ]
     }
   },
-  "netlogEvents": 145464,
+  "netlogEvents": 183588,
   "requests": [
     {
-      "url": "https://cowboy.test/html-shell.html?p=samenav-a95db463e140",
+      "url": "https://cowboy.test/html-shell.html?p=samenav-3917c2d6528c",
       "resourceType": "Document",
       "session": "child",
       "frame": "other"

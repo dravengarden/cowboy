@@ -1408,7 +1408,7 @@ it in all four header modes, with the same verdict rules, plus a **move**
 scenario: once the written document counted a click, the parent reparents
 the running frame with `Element.moveBefore()` into another element, and the
 same counter must go on (`n:2`) with no `load` after the move
-(`moveFailures` in `tools/lib/html-apps-verdict.ts`).
+(`moveFailures` in `tools/lib/html-apps-scenarios.ts`).
 
 The reports are `docs/evidence/html-apps/<mode>-shell.json` (Chrome
 158.0.8127.89, macOS 26.6.2, 2026-12-01); the `write` reports were rerun

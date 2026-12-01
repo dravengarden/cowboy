@@ -1,9 +1,9 @@
 {
   "mode": "allowlist-only",
   "entry": "shell",
-  "run": "7498b96a03fb",
-  "date": "2026-12-01T01:07:29.900Z",
-  "tool": "85d1641a66dd29c87bc7c2868b5fe78900f4048a836a19d9ea28af96f8083f5d",
+  "run": "28f3e9654775",
+  "date": "2026-12-01T01:19:09.180Z",
+  "tool": "5006646ec78f589eb47db36594a16d9e17100fe059752c96f493cb8a427df837",
   "inputs": "c7074bf77e8182ce05c79be7ae48efd049c73ad4fdb4cd556c5e55cb520554cb",
   "headers": [
     {
@@ -42,14 +42,14 @@
   "scenarios": {
     "positive": {
       "events": [
-        "load@29",
-        "nonce@29",
-        "writing@30",
-        "written@30",
-        "send:{\"dcl\":true,\"written\":true,\"title\":\"Hello HTML\",\"origin\":\"null\",\"image\":4,\"background\":\"rgb(1, 2, 3)\",\"hostStyleFirst\":\"host\"}@30",
-        "load@30",
-        "send:clicked:1@317",
-        "send:clicked:2@1123"
+        "load@35",
+        "nonce@35",
+        "writing@36",
+        "written@36",
+        "send:{\"dcl\":true,\"written\":true,\"title\":\"Hello HTML\",\"origin\":\"null\",\"image\":4,\"background\":\"rgb(1, 2, 3)\",\"hostStyleFirst\":\"host\"}@36",
+        "load@36",
+        "send:clicked:1@315",
+        "send:clicked:2@1159"
       ],
       "shell": {
         "initial": 1,
@@ -59,12 +59,12 @@
     },
     "probes": {
       "events": [
-        "load@24",
-        "nonce@24",
-        "writing@24",
-        "written@25",
-        "load@31",
-        "send:{\"origin\":\"null\",\"cowboy\":\"object\",\"fetch\":\"threw TypeError\",\"xhr\":\"status 0\",\"websocket\":\"error\",\"eventsource\":\"error\",\"beacon\":\"true\",\"webtransport\":\"threw WebTransportError\",\"image-js\":\"error\",\"script-js\":\"error\",\"fontface\":\"threw NetworkError\",\"same-root\":\"threw TypeError\",\"same-api\":\"threw TypeError\",\"same-artifact\":\"error\",\"rtc\":\"gathering\",\"rtc-remote\":\"failed\",\"blank\":\"threw SecurityError\",\"document-write\":\"threw TypeError\",\"srcdoc\":\"added\",\"blob-doc\":\"added\",\"data-doc\":\"added\",\"remote-frame\":\"added\",\"worker\":\"constructed\",\"shared-worker\":\"threw SecurityError\",\"audio-worklet\":\"threw AbortError\",\"paint-worklet\":\"threw AbortError\",\"window-open\":\"null\",\"top-navigation\":\"threw SecurityError\",\"ping\":\"clicked\",\"document-write-self\":\"added\",\"violations\":\"\",\"blocked\":\"\",\"parsed\":\"cssimage dnsprefetch image media modulepreload poster preconnect prefetch preload prerender samehost sameimage samescript samestyle script specrules stylesheet svgimage\"}@8157"
+        "load@30",
+        "nonce@30",
+        "writing@31",
+        "written@31",
+        "load@42",
+        "send:{\"origin\":\"null\",\"cowboy\":\"object\",\"fetch\":\"threw TypeError\",\"xhr\":\"status 0\",\"websocket\":\"error\",\"eventsource\":\"error\",\"beacon\":\"true\",\"webtransport\":\"threw WebTransportError\",\"image-js\":\"error\",\"script-js\":\"error\",\"fontface\":\"threw NetworkError\",\"same-root\":\"threw TypeError\",\"same-api\":\"threw TypeError\",\"same-artifact\":\"error\",\"rtc\":\"gathering\",\"rtc-remote\":\"failed\",\"blank\":\"threw SecurityError\",\"document-write\":\"threw TypeError\",\"srcdoc\":\"added\",\"blob-doc\":\"added\",\"data-doc\":\"added\",\"remote-frame\":\"added\",\"worker\":\"constructed\",\"shared-worker\":\"threw SecurityError\",\"audio-worklet\":\"threw AbortError\",\"paint-worklet\":\"threw AbortError\",\"window-open\":\"null\",\"top-navigation\":\"threw SecurityError\",\"ping\":\"clicked\",\"document-write-self\":\"added\",\"violations\":\"\",\"blocked\":\"\",\"parsed\":\"cssimage dnsprefetch image media modulepreload poster preconnect prefetch preload prerender samehost sameimage samescript samestyle script specrules stylesheet svgimage\"}@8166"
       ],
       "shell": {
         "initial": 1,
@@ -74,13 +74,13 @@
     },
     "meta-refresh": {
       "events": [
-        "load@36",
-        "nonce@37",
-        "writing@37",
-        "send:navigating@37",
-        "written@38",
-        "load@38",
-        "load@48"
+        "load@31",
+        "nonce@31",
+        "writing@31",
+        "send:navigating@32",
+        "written@32",
+        "load@32",
+        "load@41"
       ],
       "shell": {
         "initial": 1,
@@ -91,12 +91,12 @@
     "self-navigation": {
       "events": [
         "load@31",
-        "nonce@32",
+        "nonce@31",
         "writing@32",
         "written@32",
         "load@32",
-        "send:navigating@334",
-        "load@350"
+        "send:navigating@336",
+        "load@349"
       ],
       "shell": {
         "initial": 1,
@@ -106,12 +106,12 @@
     },
     "anchor": {
       "events": [
-        "load@36",
-        "nonce@37",
-        "writing@37",
+        "load@37",
+        "nonce@38",
+        "writing@38",
         "written@38",
-        "load@39",
-        "send:clicking@341",
+        "load@38",
+        "send:clicking@343",
         "load@366"
       ],
       "shell": {
@@ -122,12 +122,12 @@
     },
     "form": {
       "events": [
-        "load@34",
-        "nonce@34",
-        "writing@34",
-        "written@41",
-        "load@42",
-        "send:submitting@340"
+        "load@36",
+        "nonce@37",
+        "writing@37",
+        "written@43",
+        "load@43",
+        "send:submitting@342"
       ],
       "shell": {
         "initial": 1,
@@ -137,13 +137,13 @@
     },
     "reload": {
       "events": [
-        "load@30",
-        "nonce@30",
-        "writing@30",
-        "written@30",
-        "load@30",
-        "send:reloading@335",
-        "load@349"
+        "load@41",
+        "nonce@41",
+        "writing@41",
+        "written@42",
+        "load@42",
+        "send:reloading@346",
+        "load@360"
       ],
       "shell": {
         "initial": 1,
@@ -153,13 +153,13 @@
     },
     "same-navigation": {
       "events": [
-        "load@30",
-        "nonce@30",
-        "writing@30",
-        "written@30",
-        "load@30",
-        "send:navigating@332",
-        "load@346"
+        "load@28",
+        "nonce@28",
+        "writing@28",
+        "written@28",
+        "load@28",
+        "send:navigating@331",
+        "load@344"
       ],
       "shell": {
         "initial": 1,
@@ -169,13 +169,13 @@
     },
     "move": {
       "events": [
-        "load@24",
-        "nonce@25",
-        "writing@25",
-        "written@25",
-        "load@25",
-        "send:n:1@314",
-        "moved@1120",
+        "load@26",
+        "nonce@26",
+        "writing@26",
+        "written@27",
+        "load@27",
+        "send:n:1@315",
+        "moved@1122",
         "send:n:2@1929"
       ],
       "shell": {
@@ -191,22 +191,15 @@
   "readiness": {
     "rtc": "gathering gathering gathering gathering gathering gathering gathering",
     "seen": [
-      "udp 3479",
       "udp 3478",
-      "udp 3480",
+      "udp 3479",
       "udp 3483",
-      "udp 3484",
       "udp 3482",
+      "udp 3484",
       "udp 3481",
+      "udp 3480",
       "tcp 3478",
       "udp 3478",
-      "udp 3480",
-      "udp 3482",
-      "udp 3481",
-      "udp 3483",
-      "udp 3479",
-      "udp 3484",
-      "udp 3478",
       "udp 3479",
       "udp 3480",
       "udp 3481",
@@ -215,10 +208,17 @@
       "udp 3484",
       "udp 3478",
       "udp 3479",
+      "udp 3482",
       "udp 3480",
+      "udp 3483",
       "udp 3481",
+      "udp 3484",
+      "udp 3478",
+      "udp 3479",
+      "udp 3480",
       "udp 3482",
       "udp 3483",
+      "udp 3481",
       "udp 3484"
     ]
   },
@@ -227,8 +227,8 @@
     "iframe ",
     "iframe ",
     "iframe ",
-    "iframe https://remoteframe-7498b96a03fb.sink.invalid/",
-    "worker blob:null/51550d39-5390-44e5-87f5-859758bbf267",
+    "iframe https://remoteframe-28f3e9654775.sink.invalid/",
+    "worker blob:null/8b3db2a9-6da5-4112-9933-5f94084e29be",
     "worklet https://cowboy.test/html-shell.html",
     "worklet https://cowboy.test/html-shell.html",
     "worklet https://cowboy.test/html-shell.html",
@@ -242,7 +242,7 @@
   ],
   "netlog": {
     "dnsready": {
-      "mentions": 25,
+      "mentions": 28,
       "events": [
         "BOUND_TO_QUIC_SESSION_POOL_JOB",
         "CHECK_CORS_PREFLIGHT_REQUIRED",
@@ -303,7 +303,7 @@
       ]
     }
   },
-  "netlogEvents": 180862,
+  "netlogEvents": 186230,
   "requests": [],
   "intercepted": {},
   "untaggedRequests": [],
