@@ -47,7 +47,7 @@ import { useSurfaceProfile } from "./surface/SurfaceProfile";
 import { HintTooltip } from "./HintTooltip";
 import { AccountBadge } from "./AccountBadge";
 import { sessionAccountIdentity } from "./accountIdentity";
-import { useSubscriptionAccounts } from "./subscriptionAccounts";
+import { type SubscriptionSnapshot, useSubscriptionAccounts } from "./subscriptionAccounts";
 
 // Geometry follows the Sessions sidebar (App.tsx SessionList) so a picker
 // reads as the same tree: rows indent by MARGIN, one step clears the parent
@@ -103,6 +103,30 @@ export interface SessionDestinationTreeState {
  * With `selected` the tree is a multi-select: rows carry a checkbox and
  * L/Enter toggles the row through `onPick` without leaving the tree.
  */
+export interface SessionDestinationTreeProps {
+  sessions: readonly SessionMeta[];
+  folders: SessionFoldersValue;
+  order: readonly string[];
+  /** Folder whose path starts open; defaults to the current Session's. */
+  initialFolder?: string | null;
+  /** The Session the item lives in today: shown, never selectable. */
+  currentId?: string | null;
+  busy?: boolean;
+  onPick: (session: SessionMeta) => void;
+  onStateChange?: (state: SessionDestinationTreeState) => void;
+  listSx?: SxProps<Theme>;
+  /** Multi-select: the chosen Session ids; rows toggle through `onPick`. */
+  selected?: ReadonlySet<string>;
+  /** Sessions this picker offers at all (default: every non-system one). */
+  include?: (session: SessionMeta) => boolean;
+  /** Shown but not choosable now, e.g. a selection limit was reached. */
+  isDisabled?: (session: SessionMeta) => boolean;
+  searchLabel?: string;
+  treeLabel?: string;
+  /** Optional pre-loaded subscription accounts snapshot (skips live network hook). */
+  accounts?: SubscriptionSnapshot | null;
+}
+
 export function SessionDestinationTree(
   {
     sessions,
@@ -119,27 +143,8 @@ export function SessionDestinationTree(
     isDisabled,
     searchLabel = "Search destination Sessions",
     treeLabel = "Destination Sessions",
-  }: {
-    sessions: readonly SessionMeta[];
-    folders: SessionFoldersValue;
-    order: readonly string[];
-    /** Folder whose path starts open; defaults to the current Session's. */
-    initialFolder?: string | null;
-    /** The Session the item lives in today: shown, never selectable. */
-    currentId?: string | null;
-    busy?: boolean;
-    onPick: (session: SessionMeta) => void;
-    onStateChange?: (state: SessionDestinationTreeState) => void;
-    listSx?: SxProps<Theme>;
-    /** Multi-select: the chosen Session ids; rows toggle through `onPick`. */
-    selected?: ReadonlySet<string>;
-    /** Sessions this picker offers at all (default: every non-system one). */
-    include?: (session: SessionMeta) => boolean;
-    /** Shown but not choosable now, e.g. a selection limit was reached. */
-    isDisabled?: (session: SessionMeta) => boolean;
-    searchLabel?: string;
-    treeLabel?: string;
-  },
+    accounts,
+  }: SessionDestinationTreeProps,
 ): React.JSX.Element {
   const multi = selected !== undefined;
   const desktop = useSurfaceProfile().kind === "desktop";
@@ -534,6 +539,7 @@ export function SessionDestinationTree(
                     <SessionRowContent
                       session={row.session}
                       current={current}
+                      accounts={accounts}
                     />
                   )}
                 </ReliableListItemButton>
@@ -597,10 +603,22 @@ function FolderRowContent(
   );
 }
 
-function SessionRowContent(
-  { session, current }: { session: SessionMeta; current: boolean },
-): React.JSX.Element {
+function LiveSessionAccountBadge({ session }: { session: SessionMeta }): React.JSX.Element {
   const { data: accounts } = useSubscriptionAccounts();
+  return <AccountBadge account={sessionAccountIdentity(accounts, session)} />;
+}
+
+function SessionRowContent(
+  {
+    session,
+    current,
+    accounts,
+  }: {
+    session: SessionMeta;
+    current: boolean;
+    accounts?: SubscriptionSnapshot | null | undefined;
+  },
+): React.JSX.Element {
   return (
     <Stack
       sx={{
@@ -647,7 +665,9 @@ function SessionRowContent(
           {sessionListProjectLabel(session)}
         </Typography>
         <SessionMachineBadge session={session} compact />
-        <AccountBadge account={sessionAccountIdentity(accounts, session)} />
+        {accounts !== undefined
+          ? <AccountBadge account={sessionAccountIdentity(accounts ?? undefined, session)} />
+          : <LiveSessionAccountBadge session={session} />}
       </Stack>
     </Stack>
   );

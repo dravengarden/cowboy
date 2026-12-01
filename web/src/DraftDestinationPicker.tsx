@@ -2,6 +2,7 @@ import { useCallback, useState } from "react";
 import { Box } from "@mui/material";
 import { DriveFileMoveOutlined } from "@mui/icons-material";
 import type { SessionMeta } from "./protocol";
+import type { SubscriptionSnapshot } from "./subscriptionAccounts";
 import { useStoreSelector } from "./store";
 import type { SessionFoldersValue } from "./sessionFolders";
 import {
@@ -41,10 +42,11 @@ export function DraftDestinationPicker(
     : <DraftDestinationSheet {...data} />;
 }
 
-type DraftDestinationData = DraftDestinationProps & {
+export type DraftDestinationData = DraftDestinationProps & {
   sessions: readonly SessionMeta[];
   folders: SessionFoldersValue;
   order: readonly string[];
+  accounts?: SubscriptionSnapshot | null;
 };
 
 /** Touch: the Sessions tree in the compact inset sheet; it scrolls with the
@@ -60,6 +62,7 @@ export function DraftDestinationSheet(
     sessions,
     folders,
     order,
+    accounts,
   }: DraftDestinationData,
 ): React.JSX.Element {
   return (
@@ -77,6 +80,7 @@ export function DraftDestinationSheet(
           order={order}
           currentId={sourceId || null}
           {...(initialFolder !== undefined && { initialFolder })}
+          {...(accounts !== undefined && { accounts })}
           busy={busy}
           onPick={onPick}
         />
@@ -98,6 +102,7 @@ export function DraftDestinationModal(
     sessions,
     folders,
     order,
+    accounts,
   }: DraftDestinationData,
 ): React.JSX.Element {
   const [state, setState] = useState<SessionDestinationTreeState>({
@@ -186,6 +191,7 @@ export function DraftDestinationModal(
           order={order}
           currentId={sourceId || null}
           {...(initialFolder !== undefined && { initialFolder })}
+          {...(accounts !== undefined && { accounts })}
           busy={busy}
           onPick={onPick}
           onStateChange={onStateChange}

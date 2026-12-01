@@ -104,3 +104,41 @@ export {
 export { ProviderThoughtSteps } from "../ProviderTranscript";
 export { WidgetCard } from "../widgets/WidgetView";
 export type { WidgetCardProps } from "../widgets/WidgetView";
+
+// Code Review — Desktop & Mobile Primitives
+export { DesktopWorkViewTabs } from "../desktop/review/DesktopWorkViewTabs";
+export { ReviewChangesList, entryKey } from "../desktop/review/ReviewChangesList";
+export { ReviewChangesOverview } from "../desktop/review/ReviewChangesOverview";
+export { ReviewFilesList } from "../desktop/review/ReviewFilesList";
+export {
+  ReviewInlineCommentBar,
+  ReviewNotesTrayButton,
+  type ReviewCommentTarget,
+} from "../desktop/review/ReviewInlineCommentBar";
+export { ReviewPathText } from "../desktop/review/ReviewPathText";
+export { ReviewChangeControls } from "../mobile/review/ReviewChangeControls";
+export { ReviewComparisonButton } from "../mobile/review/ReviewComparisonButton";
+export { ReviewContextButton } from "../mobile/review/ReviewContextButton";
+export { ReviewDocumentFooter } from "../mobile/review/ReviewDocumentFooter";
+export { ReviewEmptyState, type EmptyReviewContext } from "../mobile/review/ReviewEmptyState";
+export { ReviewFileSearchBar } from "../mobile/review/ReviewFileSearchBar";
+export { ReviewModeSwitcher } from "../mobile/review/ReviewModeSwitcher";
+export { ReviewTabStrip } from "../mobile/review/ReviewTabStrip";
+
+// Delivery, Destination Tree & Machine Browser
+export { DeliveryPicker, type DeliveryPickerProps } from "../DeliveryPicker";
+export {
+  DraftDestinationModal,
+  DraftDestinationSheet,
+  type DraftDestinationData,
+} from "../DraftDestinationPicker";
+export { QueuedAttachmentChips } from "../QueuedAttachmentChips";
+export {
+  SessionDestinationTree,
+  type SessionDestinationTreeState,
+} from "../SessionDestinationTree";
+export {
+  DesktopBrowserHeader,
+  DesktopBrowserModal,
+  type DesktopBrowserModalProps,
+} from "../machineBrowser/DesktopBrowserModal";

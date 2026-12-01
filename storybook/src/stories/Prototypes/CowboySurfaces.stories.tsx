@@ -12,17 +12,22 @@ import {
   Typography,
   useTheme,
 } from "@mui/material";
-import { Add, DeleteOutline, Stop, WarningAmberRounded } from "@mui/icons-material";
+import { Add, DeleteOutline, DriveFileMoveOutlined, ExpandMore, Stop, WarningAmberRounded } from "@mui/icons-material";
 import preview from "../../../.storybook/preview";
 import {
   ApprovalChoiceButtons,
   BackgroundTasksBarView,
   ConfirmSheet,
+  DeliveryPicker,
   DesktopApprovalDockView,
   DesktopLeaderMenuView,
   DesktopModal,
   DesktopPromptBufferBar,
   DesktopShortcutBar,
+  DesktopWorkViewTabs,
+  DraftDestinationModal,
+  ReviewChangesList,
+  entryKey,
   MessageBubble,
   ProviderMark,
   ProviderQuotaStatusRow,
@@ -52,6 +57,11 @@ import {
 import { currentOptionName } from "@cowboy/web/desktop/runConfigOptions";
 import type { UsageAccountCard } from "@cowboy/web/usageAccounts";
 import type { UsageWidgetGroup } from "@cowboy/web/usageWidget";
+import type { DesktopWorkView } from "@cowboy/web/desktop/review/desktopWorkView";
+import type { DesktopReviewChanges } from "@cowboy/web/desktop/review/useDesktopReviewChanges";
+import { groupGitChanges, reviewQueue } from "@cowboy/web/review/gitReviewModel";
+import type { SessionFoldersValue } from "@cowboy/web/sessionFolders";
+import type { DeliveryOptions } from "@cowboy/web/deliveryPolicy";
 import { desktopFocusBoundary, desktopFocusFill } from "@cowboy/web/theme";
 import { DEFAULT_HOST_CONTEXT, PROVIDER_MANIFESTS } from "../../fixtures/providers";
 
@@ -181,6 +191,50 @@ function buildDemoConfigOptions(session: DemoSession): readonly ConfigOption[] {
       options: EFFORT_LEVELS.map((l) => ({ value: l, name: l })),
     },
   ];
+}
+
+const DEMO_COCKPIT_FOLDERS: SessionFoldersValue = {
+  folders: [
+    { id: "f-columbus", name: "Columbus Core", parent: null, position: 0, project: "cowboy" },
+    { id: "f-security", name: "Security & Auth", parent: null, position: 1, project: "cardea" },
+  ],
+  placement: { s1: "f-columbus", s2: "f-columbus", s3: "f-security" },
+};
+
+const DEMO_COCKPIT_DELIVERY: DeliveryOptions = {
+  target: { worker_epoch: "epoch-1", turn_id: "turn-9" },
+  steer: true,
+  wrap_up_steering: true,
+  wrap_up_queued_supported: true,
+  wrap_up_draft_supported: true,
+  controls: { version: 2, next_checkpoint: true },
+  status: "busy",
+  paused: false,
+  hold: null,
+  policy: { mode: "next_turn", revision: 1 },
+};
+
+function buildCockpitReviewChanges(session: DemoSession): DesktopReviewChanges {
+  const raw = [
+    { path: `web/src/desktop/RunConfigurationDialog.tsx`, status: "modified" as const, staged: true, unstaged: false, fingerprint: "fp-1", additions: 112, deletions: 48 },
+    { path: `web/src/SessionDestinationTree.tsx`, status: "modified" as const, staged: false, unstaged: true, fingerprint: "fp-2", additions: 36, deletions: 12 },
+    { path: `storybook/src/stories/Prototypes/CowboySurfaces.stories.tsx`, status: "modified" as const, staged: false, unstaged: true, fingerprint: "fp-3", additions: 84, deletions: 21 },
+  ];
+  const sections = groupGitChanges(raw);
+  return {
+    sections,
+    queue: reviewQueue(sections),
+    comparison: null,
+    ownerKey: `${session.id}:local`,
+    result: { apiVersion: 1, head: session.branch, revision: "rev-1", changes: raw, truncated: false, comparisons: [] },
+    comparisonMatched: true,
+    dataRevision: 1,
+    loading: false,
+    error: false,
+    bufferMode: "owned",
+    setComparison: () => {},
+    refresh: () => {},
+  };
 }
 
 const INITIAL_SESSIONS: readonly DemoSession[] = [
@@ -683,6 +737,10 @@ function DesktopCockpitPrototype() {
   const [discardArmed, setDiscardArmed] = useState(false);
   const [approvalDismissed, setApprovalDismissed] = useState<Record<string, boolean>>({});
   const [editingDraftId, setEditingDraftId] = useState<string | null>(null);
+  const [workView, setWorkView] = useState<DesktopWorkView>("conversation");
+  const [movingDraft, setMovingDraft] = useState<DraftEntry | null>(null);
+  const [deliveryAnchor, setDeliveryAnchor] = useState<HTMLElement | null>(null);
+  const [reviewOpenKey, setReviewOpenKey] = useState<string | undefined>(undefined);
   const [usageOpen, setUsageOpen] = useState(false);
   const [usageRefreshing, setUsageRefreshing] = useState(false);
   const [usageUpdatedAt, setUsageUpdatedAt] = useState("just now");
@@ -903,7 +961,7 @@ function DesktopCockpitPrototype() {
   }, []);
 
   const anyModalOpen =
-    runConfigOpen || usageOpen || inspectedTool !== null || pendingDeleteDraft !== null;
+    runConfigOpen || usageOpen || inspectedTool !== null || pendingDeleteDraft !== null || movingDraft !== null;
 
   // Global Vim / Desktop keyboard handler (IME-safe)
   useEffect(() => {
@@ -1482,16 +1540,28 @@ function DesktopCockpitPrototype() {
                           Saved {d.savedAt} · click to restore
                         </Typography>
                       </Box>
-                      <IconButton
-                        size="small"
-                        aria-label="Delete draft"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setPendingDeleteDraft(d);
-                        }}
-                      >
-                        <DeleteOutline fontSize="small" />
-                      </IconButton>
+                      <Stack direction="row" spacing={0.25}>
+                        <IconButton
+                          size="small"
+                          aria-label="Move draft"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setMovingDraft(d);
+                          }}
+                        >
+                          <DriveFileMoveOutlined fontSize="small" />
+                        </IconButton>
+                        <IconButton
+                          size="small"
+                          aria-label="Delete draft"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setPendingDeleteDraft(d);
+                          }}
+                        >
+                          <DeleteOutline fontSize="small" />
+                        </IconButton>
+                      </Stack>
                     </Paper>
                   ))}
                 </Stack>
@@ -1518,25 +1588,39 @@ function DesktopCockpitPrototype() {
               >
                 Save Draft
               </Button>
-              <Button
-                size="small"
-                variant="contained"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handleSend();
-                }}
-                disabled={!activeSession.prompt.trim()}
-                endIcon={
-                  <ShortcutKeycap
-                    keyLabel="Mod+Enter"
-                    variant="modal"
-                    accent
-                    availability={activeSession.prompt.trim() ? "available" : "inactive"}
-                  />
-                }
-              >
-                Send
-              </Button>
+              <Stack direction="row" spacing={0.5} alignItems="center">
+                <Button
+                  size="small"
+                  variant="outlined"
+                  aria-label="Delivery options"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setDeliveryAnchor(e.currentTarget);
+                  }}
+                  sx={{ minWidth: 32, px: 0.75 }}
+                >
+                  <ExpandMore fontSize="small" />
+                </Button>
+                <Button
+                  size="small"
+                  variant="contained"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleSend();
+                  }}
+                  disabled={!activeSession.prompt.trim()}
+                  endIcon={
+                    <ShortcutKeycap
+                      keyLabel="Mod+Enter"
+                      variant="modal"
+                      accent
+                      availability={activeSession.prompt.trim() ? "available" : "inactive"}
+                    />
+                  }
+                >
+                  Send
+                </Button>
+              </Stack>
             </Stack>
           </Stack>
         </Box>
@@ -1547,17 +1631,50 @@ function DesktopCockpitPrototype() {
             direction="row"
             justifyContent="space-between"
             alignItems="center"
-            sx={{ px: 1.5, py: 1, borderBottom: 1, borderColor: "divider" }}
+            sx={{ px: 1, py: 0.5, borderBottom: 1, borderColor: "divider" }}
           >
-            <Typography variant="caption" fontWeight={700} color="text.secondary">
-              CONVERSATION · {activeManifest.display.name.toUpperCase()}
-            </Typography>
+            <DesktopWorkViewTabs
+              view={workView}
+              onChange={(next) => {
+                setWorkView(next);
+                setFocusedPane("conversation");
+              }}
+              tasks={{
+                hasTasks: makeDemoTasks(activeSession).length > 0,
+                activeCount: makeDemoTasks(activeSession).filter((t) => t.group === "active").length,
+                needsYouCount: makeDemoTasks(activeSession).filter((t) => t.group === "needs_you").length,
+                failedUnseenCount: 0,
+              }}
+            />
             <ShortcutKeycap
               keyLabel="3"
               variant="context"
               availability={focusedPane === "conversation" ? "active" : "available"}
             />
           </Stack>
+          {workView === "review" ? (
+            <Box sx={{ flex: 1, minHeight: 0, overflow: "hidden", display: "flex", flexDirection: "column" }}>
+              <ReviewChangesList
+                sessionId={activeSession.id}
+                agentSessionId={activeSession.id}
+                findings={[]}
+                changes={buildCockpitReviewChanges(activeSession)}
+                reviewed={new Set()}
+                progress={{}}
+                openKey={reviewOpenKey}
+                unreadOnly={false}
+                onUnreadOnly={() => {}}
+                streamMode={false}
+                onToggleStream={() => showToast("Toggled All-Changes Stream")}
+                filter=""
+                compareRequest={0}
+                onOpen={(entry) => {
+                  setReviewOpenKey(entryKey(entry));
+                  showToast(`Reviewing ${entry.change.path}`);
+                }}
+              />
+            </Box>
+          ) : (
           <Box
             sx={{
               flex: 1,
@@ -1601,6 +1718,7 @@ function DesktopCockpitPrototype() {
               />
             ))}
           </Box>
+          )}
           {activeSession.id === "s3" && !approvalDismissed.s3 && (
             <DesktopApprovalDockView
               kind="permission"
@@ -1859,6 +1977,56 @@ function DesktopCockpitPrototype() {
           </Stack>
         )}
       </DesktopModal>
+
+      {/* Real Production DeliveryPicker */}
+      <DeliveryPicker
+        sessionId={activeSession.id}
+        anchor={deliveryAnchor}
+        busy={activeSession.status === "Doing"}
+        paused={false}
+        queueCount={activeSession.drafts.length}
+        steerReady={activeSession.status === "Doing"}
+        wrapUpReady={activeSession.providerKey === "antigravity" && activeSession.status === "Doing"}
+        contextReady
+        ownerAuthored
+        deliveryOptions={DEMO_COCKPIT_DELIVERY}
+        onClose={() => setDeliveryAnchor(null)}
+        onNextTurn={() => { setDeliveryAnchor(null); handleSend(); }}
+        onQueueFront={() => { setDeliveryAnchor(null); showToast("Moved message to queue front"); }}
+        onSteer={() => { setDeliveryAnchor(null); handleSend(); showToast("Steered into active turn"); }}
+        onWrapUp={() => { setDeliveryAnchor(null); handleSend(); showToast("Sent Antigravity wrap-up steer"); }}
+        onSendAndPause={() => { setDeliveryAnchor(null); handleSend(); showToast("Sent & paused queue"); }}
+        onStop={() => { setDeliveryAnchor(null); handleStop(); }}
+      />
+
+      {/* Real Production DraftDestinationModal (Move Draft Tree) */}
+      {movingDraft && (
+        <DraftDestinationModal
+          title="Move draft to session"
+          sourceId={activeSession.id}
+          sessions={sessions.map(toDemoSessionMeta)}
+          folders={DEMO_COCKPIT_FOLDERS}
+          order={["cowboy", "cardea"]}
+          accounts={null}
+          onPick={(target) => {
+            const moved = movingDraft;
+            setSessions((prev) =>
+              prev.map((sess) => {
+                if (sess.id === activeSession.id) {
+                  return { ...sess, drafts: sess.drafts.filter((d) => d.id !== moved.id) };
+                }
+                if (sess.id === target.id) {
+                  return { ...sess, drafts: [moved, ...sess.drafts] };
+                }
+                return sess;
+              }),
+            );
+            setMovingDraft(null);
+            showToast(`Moved draft to ${target.title}`);
+          }}
+          onClose={() => setMovingDraft(null)}
+        />
+      )}
 
       {/* ConfirmSheet for Destructive Draft Deletion */}
       <ConfirmSheet

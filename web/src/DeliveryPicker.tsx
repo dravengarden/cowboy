@@ -76,6 +76,8 @@ export interface DeliveryPickerProps {
   onWrapUp?: (target: DeliveryTarget | undefined) => void;
   /** Disable Steer/checkpoint regardless of legacy Controller capability flags. */
   disallowSteer?: boolean;
+  /** Optional pre-resolved delivery policy (skips live network fetch in pure views/stories). */
+  deliveryOptions?: DeliveryOptions;
 }
 
 export function DeliveryPicker(props: DeliveryPickerProps): React.JSX.Element | null {
@@ -97,7 +99,7 @@ export function DeliveryPicker(props: DeliveryPickerProps): React.JSX.Element | 
   wasOpen.current = open;
   const openingKey = open ? `${props.sessionId}:${opening.current}` : "";
   const fresh = Boolean(open && loaded?.key === openingKey);
-  const options = fresh ? loaded!.options : (open ? cachedDeliveryOptions(props.sessionId) : null);
+  const options = props.deliveryOptions ?? (fresh ? loaded!.options : (open ? cachedDeliveryOptions(props.sessionId) : null));
   const error = errorState?.key === openingKey ? errorState.message : null;
   const anchorRect = useRef<DOMRect | null>(null);
   // Keyboard dismissal and busy/idle transitions can replace the real button.
@@ -135,7 +137,7 @@ export function DeliveryPicker(props: DeliveryPickerProps): React.JSX.Element | 
     };
   }, [open, props.anchor]);
   useEffect(() => {
-    if (!open) return;
+    if (!open || props.deliveryOptions) return;
     let live = true;
     interacted.current = false;
     initializedFocus.current = false;
@@ -154,7 +156,7 @@ export function DeliveryPicker(props: DeliveryPickerProps): React.JSX.Element | 
       optionsCurrent.current = false;
       initializedFocus.current = false;
     };
-  }, [open, openingKey, props.sessionId]);
+  }, [open, openingKey, props.deliveryOptions, props.sessionId]);
   const {
     target,
     steer,
