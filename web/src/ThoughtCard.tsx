@@ -2,6 +2,7 @@ import { Box } from "@mui/material";
 import type { Theme } from "@mui/material/styles";
 import { DESKTOP_INSET_RADIUS } from "./desktop/DesktopEmbeddedControl";
 import { providerPresentationEntry, useProviderCatalog } from "./providerCatalog";
+import type { ProviderUiManifest } from "@cowboy/provider-ui";
 import { ProviderThoughtSteps } from "./ProviderTranscript";
 import { manifestUsesLevitation, thoughtCardSurfaceSx } from "./thoughtSurface";
 
@@ -46,6 +47,7 @@ export function ThoughtCard({
   providerVersion,
   providerDigest,
   desktop,
+  manifest: manifestOverride,
 }: {
   sections: string[];
   streaming: boolean;
@@ -53,15 +55,20 @@ export function ThoughtCard({
   providerVersion?: string | undefined;
   providerDigest?: string | undefined;
   desktop: boolean;
+  /** Optional injected Provider manifest for pure-props previews and tests. */
+  manifest?: ProviderUiManifest | undefined;
 }): React.JSX.Element {
-  const { catalog } = useProviderCatalog();
-  const entry = providerPresentationEntry(
-    catalog?.providers ?? [],
-    provider,
-    providerVersion,
-    providerDigest,
-  );
-  const levitate = manifestUsesLevitation(entry?.manifest);
+  const { catalog } = useProviderCatalog(manifestOverride === undefined);
+  const entry = manifestOverride
+    ? undefined
+    : providerPresentationEntry(
+        catalog?.providers ?? [],
+        provider,
+        providerVersion,
+        providerDigest,
+      );
+  const manifest = manifestOverride ?? entry?.manifest;
+  const levitate = manifestUsesLevitation(manifest);
   return (
     <Box
       data-thought-card
@@ -77,6 +84,7 @@ export function ThoughtCard({
           providerVersion={providerVersion}
           providerDigest={providerDigest}
           contained
+          manifest={manifest}
         />
       </Box>
     </Box>

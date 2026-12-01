@@ -279,6 +279,23 @@ function markerGeometry(variant: ThoughtPresentation["variant"]): {
   }
 }
 
+function useThoughtManifestAndVisual(
+  provider: string,
+  mode: "light" | "dark",
+  providerVersion?: string,
+  providerDigest?: string,
+  manifestOverride?: ProviderUiManifest,
+): { manifest: ProviderUiManifest | undefined; visual: { primary: string; secondary: string } } {
+  const { catalog } = useProviderCatalog(manifestOverride === undefined);
+  const manifest = manifestOverride ??
+    providerPresentationEntry(catalog?.providers ?? [], provider, providerVersion, providerDigest)
+      ?.manifest;
+  const visual = manifestOverride
+    ? { primary: manifestOverride.display.accent, secondary: manifestOverride.display.secondary_accent }
+    : providerVisual(provider, mode, providerVersion, providerDigest);
+  return { manifest, visual };
+}
+
 export function ProviderThoughtSteps({
   sections,
   streaming,
@@ -286,25 +303,24 @@ export function ProviderThoughtSteps({
   providerVersion,
   providerDigest,
   contained = false,
+  manifest: manifestOverride,
 }: {
   sections: string[];
   streaming: boolean;
   provider: string;
   providerVersion?: string | undefined;
   providerDigest?: string | undefined;
-  /** True when an outer ThoughtCard already provides the tinted surface so the
-   *  active step stays flush without a nested inner box or layout shift. */
   contained?: boolean | undefined;
+  manifest?: ProviderUiManifest | undefined;
 }): React.JSX.Element {
   const theme = useTheme();
-  const { catalog } = useProviderCatalog();
-  const entry = providerPresentationEntry(
-    catalog?.providers ?? [],
+  const { manifest, visual } = useThoughtManifestAndVisual(
     provider,
+    theme.palette.mode,
     providerVersion,
     providerDigest,
+    manifestOverride,
   );
-  const manifest = entry?.manifest;
   const presentation = manifest?.host.schema_version === 2
     ? manifest.host.transcript.thought
     : DEFAULT_THOUGHT_PRESENTATION;
@@ -313,12 +329,6 @@ export function ProviderThoughtSteps({
     contained && (presentation.variant === "timeline" || presentation.variant === "workcell"),
   );
   const geometry = useThoughtBulb ? THOUGHT_BULB_GEOMETRY : markerGeometry(presentation.variant);
-  const visual = providerVisual(
-    provider,
-    theme.palette.mode,
-    providerVersion,
-    providerDigest,
-  );
   const accent = readableProviderMarkColor(visual.primary, theme);
   const secondary = readableProviderMarkColor(visual.secondary, theme);
   const muted = theme.palette.text.secondary;

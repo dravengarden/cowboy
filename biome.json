@@ -7,7 +7,8 @@
       "!!web/src/App.tsx",
       "!!**/node_modules",
       "!!**/dist",
-      "!!**/target"
+      "!!**/target",
+      "!!storybook/storybook-static"
     ]
   },
   "formatter": {
