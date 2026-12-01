@@ -19,6 +19,31 @@ import {
   setPadding,
 } from "@cowboy/web/readingSettings";
 import { ServicesProvider } from "@cowboy/web/services";
+import { SurfaceScope, type SurfaceProfile } from "@cowboy/web/surface/SurfaceProfile";
+
+const MOBILE_SURFACE: SurfaceProfile = {
+  kind: "mobile",
+  input: "touch",
+  touchCapable: true,
+  finePointer: false,
+  hover: false,
+};
+
+const TABLET_SURFACE: SurfaceProfile = {
+  kind: "tablet",
+  input: "touch",
+  touchCapable: true,
+  finePointer: false,
+  hover: false,
+};
+
+const DESKTOP_SURFACE: SurfaceProfile = {
+  kind: "desktop",
+  input: "keyboard-pointer",
+  touchCapable: false,
+  finePointer: true,
+  hover: true,
+};
 
 const FIXED_STORY_CLOCK = {
   now: () => Date.UTC(2026, 11, 1, 13, 30, 0),
@@ -29,12 +54,14 @@ function CowboyReadingSettingsBridge({
   fontVariant,
   padding,
   lineHeight,
+  surfaceKind,
   children,
 }: {
   fontScale: number;
   fontVariant: string;
   padding: number;
   lineHeight: number;
+  surfaceKind: SurfaceProfile["kind"];
   children: React.ReactNode;
 }) {
   useLayoutEffect(() => {
@@ -52,6 +79,10 @@ function CowboyReadingSettingsBridge({
     // Compose Cowboy's global root scale multiplicatively with iOS Dynamic Type scale.
     root.style.fontSize = `calc(${String(fontScale * 100)}% * var(--apple-dynamic-type-scale, 1))`;
     root.style.setProperty("--cowboy-font-scale", String(fontScale));
+    root.style.setProperty(
+      "--cowboy-desktop-size-unit",
+      surfaceKind === "desktop" ? "1rem" : "16px",
+    );
     root.style.setProperty("--cowboy-reading-padding", `${String(padding)}px`);
     root.style.setProperty("--cowboy-reading-line-height", String(lineHeight));
     root.style.setProperty("--cowboy-reading-font", preset.stack);
@@ -60,7 +91,7 @@ function CowboyReadingSettingsBridge({
     return () => {
       delete root.dataset.appOwnsFontScale;
     };
-  }, [fontScale, fontVariant, padding, lineHeight]);
+  }, [fontScale, fontVariant, padding, lineHeight, surfaceKind]);
 
   return <>{children}</>;
 }
@@ -187,40 +218,52 @@ const preview = definePreview({
           : LINE_HEIGHT_DEFAULT;
 
       const viewportValue = (context.globals.viewport as { value?: string } | undefined)?.value;
-      const isAppleTouch = typeof viewportValue === "string" && /^(iphone|ipad)/.test(viewportValue);
-      const baseFontSize = isAppleTouch ? 16 : 13;
+      const surfaceProfile: SurfaceProfile =
+        typeof viewportValue === "string" && viewportValue.startsWith("iphone")
+          ? MOBILE_SURFACE
+          : typeof viewportValue === "string" && viewportValue.startsWith("ipad")
+            ? TABLET_SURFACE
+            : DESKTOP_SURFACE;
+      const baseFontSize = surfaceProfile.kind === "desktop" ? 13 : 16;
 
       return (
-        <CowboyReadingSettingsBridge
-          fontScale={fontScale}
-          fontVariant={fontVariant}
-          padding={padding}
-          lineHeight={lineHeight}
-        >
-          <ServicesProvider services={{ clock: FIXED_STORY_CLOCK }}>
-            <CowboyThemeProvider
-              mode={mode}
-              appearance={appearance}
-              baseFontSize={baseFontSize}
-            >
-              <Box
-                data-cowboy-storybook-stage="true"
-                sx={{
-                  minHeight: "100%",
-                  width: "100%",
-                  bgcolor: "background.default",
-                  color: "text.primary",
-                  boxSizing: "border-box",
-                }}
+        <SurfaceScope profile={surfaceProfile}>
+          <CowboyReadingSettingsBridge
+            fontScale={fontScale}
+            fontVariant={fontVariant}
+            padding={padding}
+            lineHeight={lineHeight}
+            surfaceKind={surfaceProfile.kind}
+          >
+            <ServicesProvider services={{ clock: FIXED_STORY_CLOCK }}>
+              <CowboyThemeProvider
+                mode={mode}
+                appearance={appearance}
+                baseFontSize={baseFontSize}
               >
-                <Story />
-              </Box>
-            </CowboyThemeProvider>
-          </ServicesProvider>
-        </CowboyReadingSettingsBridge>
+                <Box
+                  data-cowboy-storybook-stage="true"
+                  sx={{
+                    minHeight: "100%",
+                    width: "100%",
+                    bgcolor: "background.default",
+                    color: "text.primary",
+                    boxSizing: "border-box",
+                  }}
+                >
+                  <Story />
+                </Box>
+              </CowboyThemeProvider>
+            </ServicesProvider>
+          </CowboyReadingSettingsBridge>
+        </SurfaceScope>
       );
     },
   ],
 });
+
+// Expose globalTypes and initialGlobals at module top level so Storybook 11's
+// composeConfigs registers all Cowboy reading-settings & Curlseal toolbar menus.
+export const { globalTypes, initialGlobals } = preview.composed;
 
 export default preview;
