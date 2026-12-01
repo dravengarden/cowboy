@@ -55,7 +55,8 @@ function TranscriptShowcase({ desktop = false }: { desktop?: boolean }) {
   return (
     <Box
       sx={{
-        p: { xs: 1.5, md: 3 },
+        px: "var(--cowboy-reading-padding, 8px)",
+        py: 2,
         pt: "calc(var(--apple-safe-area-top, 0px) + 14px)",
         pb: "calc(var(--apple-safe-area-bottom, 0px) + 28px)",
         maxWidth: desktop ? 860 : 520,

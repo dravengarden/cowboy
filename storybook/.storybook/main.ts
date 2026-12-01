@@ -103,6 +103,8 @@ export default defineMain({
           { find: /^@mui\/material\/(.+)$/, replacement: `${path.join(webNodeModules, "@mui/material")}/$1` },
           { find: /^@mui\/icons-material$/, replacement: path.join(webNodeModules, "@mui/icons-material/esm/index.js") },
           { find: /^@mui\/icons-material\/(.+)$/, replacement: `${path.join(webNodeModules, "@mui/icons-material/esm")}/$1` },
+          { find: /^@fontsource\/(.+)$/, replacement: `${path.join(webNodeModules, "@fontsource")}/$1` },
+          { find: /^@fontsource-variable\/(.+)$/, replacement: `${path.join(webNodeModules, "@fontsource-variable")}/$1` },
         ],
       },
       server: {

@@ -3,6 +3,8 @@ import { Box, Chip, Paper, Stack, Typography, useTheme } from "@mui/material";
 import preview from "../../../.storybook/preview";
 import { appearancePalette } from "@cowboy/web/appearanceThemes";
 import { desktopFocusBoundary, desktopFocusFill } from "@cowboy/web/theme";
+import { getFontPreset } from "@cowboy/web/fonts";
+import { useReadingSettings } from "@cowboy/web/readingSettings";
 
 const CURATED_CURLSEAL_IDS = [
   { id: "curlseal-026", label: "26 · Lilac Flow (Default)" },
@@ -16,6 +18,8 @@ const CURATED_CURLSEAL_IDS = [
 function DesignTokensBoard() {
   const theme = useTheme();
   const isDark = theme.palette.mode === "dark";
+  const reading = useReadingSettings();
+  const activeFont = getFontPreset(reading.fontVariant);
 
   return (
     <Box
@@ -39,6 +43,37 @@ function DesignTokensBoard() {
           <strong>{theme.typography.htmlFontSize}px</strong>.
         </Typography>
       </Box>
+
+      {/* Live Cowboy Reading Settings */}
+      <Paper variant="outlined" sx={{ p: 2, borderRadius: 2 }}>
+        <Typography variant="overline" color="text.secondary">
+          Live Cowboy Reading Settings (Toolbar Controls · Product Defaults: 65% · Source Serif 4 · 8px · LH 1.6)
+        </Typography>
+        <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap" sx={{ mt: 1 }}>
+          <Chip size="small" color="primary" label={`Font Scale: ${Math.round(reading.fontScale * 100)}%`} />
+          <Chip size="small" variant="outlined" label={`Reading Font: ${activeFont.label}`} />
+          <Chip size="small" variant="outlined" label={`Side Padding: ${reading.padding}px`} />
+          <Chip size="small" variant="outlined" label={`Line Height: ${reading.lineHeight}`} />
+        </Stack>
+        <Box
+          sx={{
+            mt: 1.5,
+            py: 1.25,
+            px: `${reading.padding}px`,
+            borderRadius: 1.5,
+            border: "1px dashed",
+            borderColor: "divider",
+            fontFamily: "var(--cowboy-reading-font, inherit)",
+            lineHeight: "var(--cowboy-reading-line-height, 1.6)",
+            fontSize: "1rem",
+          }}
+        >
+          Cowboy uses <strong>{activeFont.label}</strong> at{" "}
+          <strong>{Math.round(reading.fontScale * 100)}%</strong> root scale with{" "}
+          <strong>{reading.padding}px</strong> transcript side gutter and{" "}
+          <strong>{reading.lineHeight}</strong> line height — 中英文混排阅读体验与生产环境完全一致。
+        </Box>
+      </Paper>
 
       {/* Active Theme Surfaces */}
       <Paper variant="outlined" sx={{ p: 2, borderRadius: 2 }}>
@@ -161,23 +196,23 @@ function DesignTokensBoard() {
                 </Typography>
                 <Stack direction="row" spacing={0.75}>
                   <Box
-                    title={`primary: ${pal.primary}`}
+                    title={`primary: ${pal.primary.main}`}
                     sx={{
                       width: 22,
                       height: 22,
                       borderRadius: "50%",
-                      bgcolor: pal.primary,
+                      bgcolor: pal.primary.main,
                       border: 1,
                       borderColor: "divider",
                     }}
                   />
                   <Box
-                    title={`secondary: ${pal.secondary}`}
+                    title={`secondary: ${pal.secondary.main}`}
                     sx={{
                       width: 22,
                       height: 22,
                       borderRadius: "50%",
-                      bgcolor: pal.secondary,
+                      bgcolor: pal.secondary.main,
                       border: 1,
                       borderColor: "divider",
                     }}

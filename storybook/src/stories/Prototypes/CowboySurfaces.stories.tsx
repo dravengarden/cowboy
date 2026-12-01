@@ -117,7 +117,7 @@ function MobileAgentPrototype() {
         sx={{
           flex: 1,
           overflowY: "auto",
-          px: 1.5,
+          px: "var(--cowboy-reading-padding, 8px)",
           py: 1.5,
           display: "flex",
           flexDirection: "column",
@@ -161,7 +161,7 @@ function MobileAgentPrototype() {
           activeTurn={streaming}
           desktop={false}
         />
-        <Stack direction="row" spacing={1} sx={{ px: 1.5, pt: 1 }} alignItems="center">
+        <Stack direction="row" spacing={1} sx={{ px: "var(--cowboy-reading-padding, 8px)", pt: 1 }} alignItems="center">
           <TextField
             size="small"
             fullWidth
@@ -369,7 +369,7 @@ function DesktopCockpitPrototype() {
             </Typography>
             <ShortcutKeycap keyLabel="3" variant="context" availability={focusedPane === "conversation" ? "active" : "available"} />
           </Stack>
-          <Box sx={{ flex: 1, overflowY: "auto", p: 1.5, display: "flex", flexDirection: "column", gap: 1.25 }}>
+          <Box sx={{ flex: 1, overflowY: "auto", px: "var(--cowboy-reading-padding, 8px)", py: 1.5, display: "flex", flexDirection: "column", gap: 1.25 }}>
             {INITIAL_CHAT.map((msg) => (
               <MessageBubble
                 key={msg.id}

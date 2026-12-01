@@ -57,6 +57,24 @@ down for passive beginners.
   (`#D8C0FF → #9776DB` on `#211B34`). Switching styles changes `primary` and
   `secondary` accents only; neutral surfaces and semantic `error` / `warning` /
   `success` / `info` palettes stay invariant in both light and dark modes.
+- **Global Reading Settings & Product Defaults** (`web/src/readingSettings.ts`,
+  `web/src/fonts.ts`):
+  - **Root Font Scale**: default **`65%`** (`FONT_SCALE_DEFAULT = 0.65`,
+    presets `50%`–`125%`), applied at `<html>` (`root.style.fontSize`) and
+    `--cowboy-font-scale` so typography, MUI chrome, keycaps, and icons scale
+    together without shrinking touch targets.
+  - **Reading Font Family**: default **`Source Serif 4`** + **`Noto Serif SC`**
+    (`DEFAULT_FONT_ID = "source-serif-4"`, presets: `Source Serif 4`, `System`,
+    `Inter`, `IBM Plex Sans`, `Atkinson Hyperlegible`, `Lora`, `Newsreader`),
+    self-hosted via `@fontsource` and exposed as `--cowboy-reading-font`.
+  - **Side Gutter Padding**: default **`8px`** (`PADDING_DEFAULT = 8`, presets
+    `8px`–`48px`), exposed as `--cowboy-reading-padding` for transcript and
+    composer gutters.
+  - **Reading Line Height**: default **`1.6`** (`LINE_HEIGHT_DEFAULT = 1.6`,
+    presets `1.3`–`2.0`), exposed as `--cowboy-reading-line-height`.
+  - In Storybook 11, all four settings appear as live toolbar globals
+    defaulting to the exact production defaults (`65%`, `Source Serif 4`, `8px`,
+    `1.6`) and compose multiplicatively with Apple Dynamic Type.
 - **OS-native base font size** (`web/src/theme.ts`):
   - macOS desktop: `13px` (native app density like Zed)
   - Windows / Linux desktop: `14px`
