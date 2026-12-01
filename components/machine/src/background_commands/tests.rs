@@ -346,4 +346,33 @@ async fn await_pre_exec_verification_accepts_ok_and_rejects_err_markers() {
         .unwrap_err();
     assert_eq!(err.0, "containment_verification_failed");
     assert!(err.1.contains("mount check failed"));
+
+    // A runner result written without an `"ok"` verified marker (e.g., cgroup or
+    // userns/mount setup error before pre-exec verification) must fail closed.
+    let no_marker_path = manager.store.verified_path("bg-preexec1").unwrap();
+    let res_path = manager.store.result_path("bg-preexec1").unwrap();
+    let pre_exec_res = super::storage::RunnerResultV1 {
+        schema: SCHEMA_VERSION,
+        command_id: "bg-preexec1".into(),
+        session_id: "sess-1".into(),
+        status: TerminalStatus::Failed,
+        exit_code: None,
+        reason: Some("reading ready byte from PID-1 init".into()),
+        cleanup_confirmed: true,
+        output_tail: String::new(),
+        output_total_bytes: 0,
+        output_truncated: false,
+        finished_at_ms: 1_800_000_000_000,
+    };
+    super::storage::write_atomic_json(&res_path, &pre_exec_res).unwrap();
+    let pre_exec_err = manager
+        .await_pre_exec_verification(
+            "bg-preexec1",
+            "cowboy-bg-test-bg-preexec1.service",
+            &no_marker_path,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(pre_exec_err.0, "containment_verification_failed");
+    assert!(pre_exec_err.1.contains("PID-1 init"));
 }

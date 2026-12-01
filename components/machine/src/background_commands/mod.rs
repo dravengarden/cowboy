@@ -809,19 +809,20 @@ impl Manager {
                 return Err(("containment_verification_failed", detail));
             }
             if let Ok(Some(res)) = self.store.read_runner_result(command_id) {
-                if res
-                    .reason
-                    .as_deref()
-                    .is_some_and(|r| r.contains("containment_verification_failed"))
+                // Runner always writes `results/<id>.verified = "ok"` strictly
+                // before releasing PID 1. Re-check the marker: any result file
+                // without an `"ok"` marker means pre-exec containment setup failed.
+                if let Ok(marker) = std::fs::read_to_string(verified_path)
+                    && marker.trim() == "ok"
                 {
-                    return Err((
-                        "containment_verification_failed",
-                        res.reason
-                            .unwrap_or_else(|| "containment verification failed".into()),
-                    ));
+                    return Ok(());
                 }
-                // Runner already completed cleanly before we polled the verified marker.
-                return Ok(());
+                return Err((
+                    "containment_verification_failed",
+                    res.reason.unwrap_or_else(|| {
+                        "background runner exited before passing containment verification".into()
+                    }),
+                ));
             }
             if tokio::time::Instant::now() >= deadline {
                 return Err((

@@ -650,6 +650,9 @@ pub async fn handle_terminal_report(
     let was_terminal = existing.state.is_terminal();
 
     let next_state = terminal_status_to_state(report.status);
+    let suppressed_caller_stop = existing.state == BackgroundCommandState::Stopping
+        && next_state == BackgroundCommandState::Stopped;
+    let effective_enqueue = enqueue_notice && !suppressed_caller_stop;
     let cleanup_state = if report.cleanup_confirmed {
         BackgroundCleanupState::Confirmed
     } else {
@@ -670,7 +673,7 @@ pub async fn handle_terminal_report(
 
     let _clear_order =
         crate::store::session_widgets::order::order_session_clear(&existing.session_id).await;
-    let notice_text = enqueue_notice.then(|| format_completion_notice(&preview_rec));
+    let notice_text = effective_enqueue.then(|| format_completion_notice(&preview_rec));
     let settled = store
         .settle_background_command(SettleBackgroundCommand {
             command_id: report.command_id.clone(),
@@ -683,13 +686,13 @@ pub async fn handle_terminal_report(
             output_truncated: report.output_truncated,
             finished_at_ms: report.finished_at_ms,
             now_ms: now,
-            enqueue_notice,
+            enqueue_notice: effective_enqueue,
             notice_text,
         })
         .await
         .ok()??;
 
-    if !was_terminal && enqueue_notice {
+    if !was_terminal && effective_enqueue {
         submit_bg_notice_if_enqueued(state, &settled).await;
     }
     Some(settled)
