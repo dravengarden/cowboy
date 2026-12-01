@@ -80,6 +80,13 @@ fn html_send_refusal(
     ))
 }
 
+/// [`html_send_refusal`] under the setting in force, as a response.
+fn html_send_refused(state: &AppState, document: &Value, node_id: &str) -> Option<Response> {
+    let enabled = crate::widgets::html::enabled(&state.service_config);
+    html_send_refusal(enabled, document, node_id)
+        .map(|(status, code, message)| refusal(status, code, json!({"message": message})))
+}
+
 /// `POST /api/sessions/{id}/widgets/{widget_id}/apps/{node_id}/messages`.
 pub(in crate::server) async fn api_widget_app_message(
     State(state): State<Arc<AppState>>,
@@ -164,12 +171,8 @@ pub(in crate::server) async fn api_widget_app_message(
     if widget.closed {
         return refusal(StatusCode::CONFLICT, "closed", json!({}));
     }
-    if let Some((status, code, message)) = html_send_refusal(
-        crate::widgets::html::enabled(&state.service_config),
-        &widget.document,
-        &node_id,
-    ) {
-        return refusal(status, code, json!({"message": message}));
+    if let Some(response) = html_send_refused(&state, &widget.document, &node_id) {
+        return response;
     }
     let message = match interactions::app_message(
         &widget.document,
