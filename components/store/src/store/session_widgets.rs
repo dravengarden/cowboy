@@ -594,11 +594,11 @@ macro_rules! collect_live_widget_references {
 }
 
 fn collect_document_references(document: &str, referenced: &mut std::collections::HashSet<String>) {
+    const PREFIX: &str = "/api/artifacts/";
     if let Ok(value) = serde_json::from_str::<Value>(document) {
         crate::artifacts::collect_references(&value, referenced);
         return;
     }
-    const PREFIX: &str = "/api/artifacts/";
     let mut rest = document;
     while let Some(at) = rest.find(PREFIX) {
         let tail = &rest[at..];

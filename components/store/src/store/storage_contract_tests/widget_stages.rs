@@ -18,6 +18,10 @@ fn owner(id: &str, generation: i64) -> StageOwner<'_> {
     }
 }
 
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the byte charge's signature: this one never refuses"
+)]
 fn free(_: i64) -> Result<(), ()> {
     Ok(())
 }

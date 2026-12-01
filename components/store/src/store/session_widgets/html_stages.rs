@@ -267,6 +267,7 @@ impl Store {
     /// Begin an upload for `owner` as `operation`. A retried begin of the
     /// same operation answers the upload it began (or that it is gone)
     /// while its receipt lasts, and never creates another.
+    #[allow(clippy::too_many_lines)]
     pub async fn begin_html_stage(
         &self,
         owner: StageOwner<'_>,
