@@ -326,7 +326,7 @@ pub async fn persist_product_passkey_assertion(
         .product_authentication
         .passkeys
         .session_refresh_enabled
-        && (policy.enabled || crate::product_auth::user_cookie_token(headers).is_some())
+        && policy.enabled
     {
         let Some(previous_token) = crate::product_auth::user_cookie_token(headers) else {
             return Err(StatusCode::UNAUTHORIZED.into_response());
@@ -398,11 +398,20 @@ pub async fn persist_product_passkey_assertion(
         });
     }
     let current_session = match crate::product_auth::user_cookie_token(headers) {
-        Some(token) => store
-            .user_session_by_token_hash(&crate::admin::hex_sha256(token.as_bytes()))
-            .await
-            .ok()
-            .flatten(),
+        Some(token) => {
+            let token_hash = crate::admin::hex_sha256(token.as_bytes());
+            if let Err(error) = store
+                .touch_user_session_passkey_verified(&token_hash, now)
+                .await
+            {
+                tracing::warn!(%error, "recording live session Passkey verification");
+            }
+            store
+                .user_session_by_token_hash(&token_hash)
+                .await
+                .ok()
+                .flatten()
+        }
         None => None,
     };
     let me = product_me_for_user_with_policy(

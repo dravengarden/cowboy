@@ -510,6 +510,14 @@ async fn finalize_oidc_callback(
         crate::oidc::AuthorizationTarget::Browser => {}
     }
     let _admission_guard = state.oidc_native_handoffs.admission_guard().await;
+    if !oidc_admin_account_available(state, provider) {
+        return oidc_callback_error_for_path(
+            StatusCode::SERVICE_UNAVAILABLE,
+            callback_path,
+            secure,
+            cross_site_post,
+        );
+    }
     let mut response =
         issue_product_session(state, store, user, headers, provider_id, Some(identity)).await;
     if let Ok(value) =
@@ -614,6 +622,19 @@ pub fn oidc_browser_shell_completion_response(
         .into_response()
 }
 
+pub fn oidc_admin_account_available(
+    state: &ProductAuthState,
+    provider: &crate::oidc::OidcProvider,
+) -> bool {
+    let Some(account) = provider.admin_account() else {
+        return true;
+    };
+    admin_identities(&state.hub)
+        .accounts
+        .iter()
+        .any(|entry| entry.account == account)
+}
+
 pub fn oidc_admin_session_cookie(
     state: &ProductAuthState,
     provider: &crate::oidc::OidcProvider,
@@ -663,6 +684,7 @@ pub async fn api_auth_oidc_native_exchange(
     };
     let source_ip = crate::product_auth::client_ip(&headers, peer).to_string();
     apply_rate_limit(&state, "oidc:native", &source_ip).await;
+    let _admission_guard = state.oidc_native_handoffs.admission_guard().await;
     let (user_id, identity) =
         match state
             .oidc_native_handoffs
@@ -688,7 +710,9 @@ pub async fn api_auth_oidc_native_exchange(
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
     };
-    let _admission_guard = state.oidc_native_handoffs.admission_guard().await;
+    if !oidc_admin_account_available(&state, provider) {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
     let mut response = issue_product_session(
         &state,
         &store,
@@ -873,6 +897,7 @@ pub async fn api_auth_oidc_native_poll(
     let Some(store) = durable_store(&state.store).cloned() else {
         return missing_store();
     };
+    let _admission_guard = state.oidc_native_handoffs.admission_guard().await;
     let (user_id, identity) = match state.oidc_native_handoffs.poll_browser(
         provider_id,
         &request.handoff_token,
@@ -906,7 +931,9 @@ pub async fn api_auth_oidc_native_poll(
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
     };
-    let _admission_guard = state.oidc_native_handoffs.admission_guard().await;
+    if !oidc_admin_account_available(&state, provider) {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
     let mut response = issue_product_session(
         &state,
         &store,

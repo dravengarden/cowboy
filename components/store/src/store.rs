@@ -47,6 +47,7 @@ mod copy;
 mod core_security;
 pub mod draft_documents;
 mod managed_calls;
+mod passkey_step_up;
 pub mod prompt_dispatches;
 pub use managed_calls::{
     CallNoticeDelivery, DispatchClaim, LegacyAdoptionOutcome, NoticeClaimRelease,

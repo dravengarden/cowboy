@@ -1120,6 +1120,13 @@ pub async fn api_auth_oidc_backchannel_logout(
         .unwrap_or(i64::MAX)
         .saturating_mul(1_000);
     let _logout_guard = state.oidc_native_handoffs.logout_guard().await;
+    state.oidc_native_handoffs.record_backchannel_logout(
+        provider_id,
+        &verified.issuer,
+        verified.subject.as_deref(),
+        verified.session_id.as_deref(),
+        verified.issued_at,
+    );
     match store
         .apply_oidc_backchannel_logout(
             provider_id,
@@ -1133,13 +1140,6 @@ pub async fn api_auth_oidc_backchannel_logout(
         .await
     {
         Ok(crate::store::OidcBackchannelLogout::Applied { revoked_sessions }) => {
-            state.oidc_native_handoffs.record_backchannel_logout(
-                provider_id,
-                &verified.issuer,
-                verified.subject.as_deref(),
-                verified.session_id.as_deref(),
-                verified.issued_at,
-            );
             state.rate_limits.reset(&rate_name, &source_ip);
             state.capacity_runtime.notify_changed();
             tracing::info!(

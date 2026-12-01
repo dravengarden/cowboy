@@ -223,6 +223,13 @@ pub async fn api_auth_oidc_passkey_verify(
         }
     };
     let _admission_guard = state.oidc_native_handoffs.admission_guard().await;
+    if !oidc_admin_account_available(&state, provider) {
+        return json_with_cookies(
+            StatusCode::SERVICE_UNAVAILABLE,
+            serde_json::json!({ "error": "admin_session_unavailable" }),
+            &[&clear_cookie],
+        );
+    }
     let mut response = issue_product_session(
         &state,
         &store,
