@@ -13,6 +13,7 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod background_command;
 pub mod code_buffer_navigation;
 pub mod code_buffer_sync;
 pub mod code_observer;
@@ -33,6 +34,7 @@ pub mod telemetry_recovery_audit;
 mod challenge_proof;
 mod convergence;
 pub use challenge_proof::{challenge_proof_v1, challenge_proof_v2, challenge_proof_v3};
+use convergence::deserialize_provider_contracts;
 pub use convergence::{ComponentConvergence, ComponentConvergenceState, PluginLifecycleOwner};
 
 /// An owner-confirmed or owner-scheduled reset of a named native account's
@@ -49,7 +51,12 @@ pub const CRASHED_WORKER_DRAIN_PROTOCOL_VERSION: u16 = 55;
 /// `MachineCommand::PurgeNativeConversation` and perform confined,
 /// writer-quiesced removal of deleted native conversation artifacts.
 pub const NATIVE_CONVERSATION_PURGE_PROTOCOL_VERSION: u16 = 56;
-pub const MACHINE_PROTOCOL_VERSION: u16 = 56;
+/// Machines speaking Machine 57+ accept Controller-owned standalone
+/// `MachineCommand::BackgroundCommand` RPCs and emit
+/// `MachineEvent::BackgroundCommandResponse`, `BackgroundCommandTerminal`, and
+/// `BackgroundCommandCapability` (`docs/antigravity-d3-background-commands.md`).
+pub const BACKGROUND_COMMANDS_PROTOCOL_VERSION: u16 = 57;
+pub const MACHINE_PROTOCOL_VERSION: u16 = 57;
 pub use crate::wrap_up::WRAP_UP_STEERING_PROTOCOL_VERSION;
 /// The conservative reading of a `PluginHostResponse` that omits `started`.
 const fn started_unless_proven() -> bool {
@@ -334,35 +341,8 @@ pub struct MachineHello {
     /// installed Plugin generation. Absent on Machines without the Plugin.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub browser: Option<machine_browser::Capability>,
-}
-
-fn deserialize_provider_contracts<'de, D>(
-    deserializer: D,
-) -> Result<Option<cowboy_provider_sdk::ProviderContractInventory>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let Some(mut value) = Option::<serde_json::Value>::deserialize(deserializer)? else {
-        return Ok(None);
-    };
-    if let Some(object) = value.as_object_mut() {
-        for (legacy, current) in [
-            ("min_release_schema", "min_runtime_binding_schema"),
-            ("max_release_schema", "max_runtime_binding_schema"),
-        ] {
-            if let Some(legacy_value) = object.remove(legacy) {
-                if object.contains_key(current) {
-                    return Err(serde::de::Error::custom(format!(
-                        "duplicate Provider contract field {current}"
-                    )));
-                }
-                object.insert(current.to_owned(), legacy_value);
-            }
-        }
-    }
-    serde_json::from_value(value)
-        .map(Some)
-        .map_err(serde::de::Error::custom)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_commands: Option<background_command::Capability>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -889,6 +869,11 @@ pub enum MachineCommand {
         request_id: String,
         purge: crate::provider_account::NativeConversationPurgeRequest,
     },
+    /// Controller-owned Target Machine background command RPC (Machine 57+).
+    BackgroundCommand {
+        request_id: String,
+        request: Box<background_command::Command>,
+    },
     PrepareNativeBinding {
         request_id: String,
         binding: Box<crate::provider_account::PreparedBinding>,
@@ -1331,6 +1316,20 @@ pub enum MachineEvent {
         observation: Option<crate::provider_account::NativeConversationPurgeObservation>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
+    },
+    /// Reply to `MachineCommand::BackgroundCommand` (Machine 57+).
+    BackgroundCommandResponse {
+        request_id: String,
+        response: Box<background_command::Response>,
+    },
+    /// Unsolicited terminal report when a background command exits or expires.
+    BackgroundCommandTerminal {
+        report: Box<background_command::TerminalReport>,
+    },
+    /// Capability update emitted when background-command self-probe converges.
+    BackgroundCommandCapability {
+        capability: background_command::Capability,
+        observed_at_ms: i64,
     },
     NativeBindingPrepared {
         request_id: String,
@@ -1996,6 +1995,7 @@ mod tests {
                 workspace_owner: None,
                 capacity: MachineCapacity::default(),
                 browser: None,
+                background_commands: None,
             },
         };
         let value = serde_json::to_value(frame).expect("serialize machine hello");
@@ -2058,6 +2058,45 @@ mod tests {
                 },
             ),
             detail: None,
+        };
+        let decoded: MachineEvent =
+            serde_json::from_slice(&serde_json::to_vec(&event).unwrap()).unwrap();
+        assert_eq!(decoded, event);
+    }
+
+    #[test]
+    fn background_command_and_events_gate_on_protocol_57() {
+        let command = MachineCommand::BackgroundCommand {
+            request_id: "req-bg-1".into(),
+            request: Box::new(background_command::Command::Start {
+                command_id: "bg-1".into(),
+                session_id: "sess-1".into(),
+                account_id: String::new(),
+                workspace_root: "/srv/storage/work".into(),
+                source_path: None,
+                cwd: None,
+                command: "echo hi".into(),
+                deadline_ms: 1_800_000_000_000,
+            }),
+        };
+        assert_eq!(
+            command.minimum_protocol(),
+            BACKGROUND_COMMANDS_PROTOCOL_VERSION
+        );
+        const { assert!(BACKGROUND_COMMANDS_PROTOCOL_VERSION <= MACHINE_PROTOCOL_VERSION) };
+        let event = MachineEvent::BackgroundCommandTerminal {
+            report: Box::new(background_command::TerminalReport {
+                command_id: "bg-1".into(),
+                session_id: "sess-1".into(),
+                status: background_command::TerminalStatus::Completed,
+                exit_code: Some(0),
+                reason: None,
+                cleanup_confirmed: true,
+                output_tail: "hi\n".into(),
+                output_total_bytes: 3,
+                output_truncated: false,
+                finished_at_ms: 1_800_000_001_000,
+            }),
         };
         let decoded: MachineEvent =
             serde_json::from_slice(&serde_json::to_vec(&event).unwrap()).unwrap();

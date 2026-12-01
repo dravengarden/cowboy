@@ -248,6 +248,14 @@ impl MachineLink<'_> {
                     .complete(&hello.machine_id, &request_id, response);
                 return ControlFlow::Continue(());
             }
+            MachineFrame::Event {
+                event: MachineEvent::BackgroundCommandCapability { capability, .. },
+            } => {
+                state
+                    .machine_control
+                    .set_background_commands_capability(connection, Some(capability));
+                return ControlFlow::Continue(());
+            }
             MachineFrame::Event { event } => {
                 self.record_remote_event(event);
                 Ok(())

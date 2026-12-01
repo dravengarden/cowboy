@@ -42,3 +42,32 @@ pub enum ComponentConvergenceState {
     /// Automatic convergence is stopped Service-wide.
     Frozen,
 }
+
+pub(super) fn deserialize_provider_contracts<'de, D>(
+    deserializer: D,
+) -> Result<Option<cowboy_provider_sdk::ProviderContractInventory>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let Some(mut value) = Option::<serde_json::Value>::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    if let Some(object) = value.as_object_mut() {
+        for (legacy, current) in [
+            ("min_release_schema", "min_runtime_binding_schema"),
+            ("max_release_schema", "max_runtime_binding_schema"),
+        ] {
+            if let Some(legacy_value) = object.remove(legacy) {
+                if object.contains_key(current) {
+                    return Err(serde::de::Error::custom(format!(
+                        "duplicate Provider contract field {current}"
+                    )));
+                }
+                object.insert(current.to_owned(), legacy_value);
+            }
+        }
+    }
+    serde_json::from_value(value)
+        .map(Some)
+        .map_err(serde::de::Error::custom)
+}

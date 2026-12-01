@@ -17,6 +17,7 @@ pub enum ReplyKind {
     AccountFence,
     AccountRemove,
     NativeConversationPurge,
+    BackgroundCommand,
     NativeProfile,
     Execution,
     Adapter,
@@ -48,6 +49,7 @@ pub enum Reply {
     NativeConversationPurge(
         Result<crate::provider_account::NativeConversationPurgeObservation, String>,
     ),
+    BackgroundCommand(Box<crate::machine_protocol::background_command::Response>),
     NativeProfile(Option<Box<crate::provider_account::NativeProfileReceipt>>),
     Execution(Box<crate::machine_protocol::execution::Response>),
     InstallationTarget(Box<crate::machine_protocol::plugin_install::InstallTargetObservation>),
@@ -86,6 +88,7 @@ impl Reply {
             Self::AccountFence(_) => ReplyKind::AccountFence,
             Self::AccountRemove(_) => ReplyKind::AccountRemove,
             Self::NativeConversationPurge(_) => ReplyKind::NativeConversationPurge,
+            Self::BackgroundCommand(_) => ReplyKind::BackgroundCommand,
             Self::NativeBinding(_) => ReplyKind::NativeBinding,
             Self::Execution(_) => ReplyKind::Execution,
             Self::InstallationTarget(_) => ReplyKind::InstallationTarget,
@@ -146,6 +149,10 @@ impl Reply {
                     observation.ok_or_else(|| detail.unwrap_or_default()),
                 ),
             ),
+            MachineEvent::BackgroundCommandResponse {
+                request_id,
+                response,
+            } => (request_id, Self::BackgroundCommand(response)),
             MachineEvent::LoginStopObserved {
                 request_id,
                 observation,

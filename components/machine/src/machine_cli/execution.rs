@@ -224,6 +224,36 @@ impl Manager {
         self
     }
 
+    /// Resolve a bound session's authoritative `(workspace_root, source_path)`
+    /// and storage environment for standalone background commands.
+    #[must_use]
+    pub fn background_session_context(
+        &self,
+        session_id: &str,
+        workspace_root: &Path,
+        source_path: Option<&Path>,
+    ) -> crate::background_commands::SessionBindingContext {
+        let bound = keeper::valid_operation_id(session_id)
+            .then(|| self.root.join(session_id))
+            .filter(|dir| !dir.join("closed.json").exists())
+            .and_then(|dir| read_contract(&dir.join("contract.json")).ok())
+            .map(|c| {
+                let src = (!c.binding.workspace.source_path.is_empty())
+                    .then(|| PathBuf::from(&c.binding.workspace.source_path));
+                (PathBuf::from(&c.binding.workspace.cwd), src)
+            });
+        let mut env = std::collections::BTreeMap::new();
+        for p in source_path
+            .into_iter()
+            .chain(std::iter::once(workspace_root))
+        {
+            if let Ok(extra) = self.worktrees.storage_environment(p) {
+                env.extend(extra);
+            }
+        }
+        (bound, env)
+    }
+
     /// Attach live-reloadable Device configuration for `execution.user_mcp*`.
     pub fn with_device_config(mut self, device_config: crate::config::Handle) -> Self {
         let current = device_config.current();

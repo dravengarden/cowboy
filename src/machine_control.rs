@@ -20,6 +20,7 @@ use parking_lot::RwLock;
 use tokio::sync::{mpsc, oneshot};
 
 mod account_fence;
+mod background_command;
 mod browser;
 mod code_buffer_navigation;
 mod code_buffer_sync;
@@ -47,6 +48,7 @@ mod telemetry_recovery;
 mod telemetry_resolution;
 mod workspace;
 
+pub use background_command::BackgroundCommandRpcError;
 pub use browser::{BrowserCommandError, BrowserObserver, BrowserResultObserver};
 pub use reply::{Reply, ReplyKind};
 pub use session_reads::SessionReadScope;
@@ -222,6 +224,9 @@ struct Connection {
     protocol: u16,
     hibernation_epoch: bool,
     managed_resume: bool,
+    background_commands: Option<crate::machine_protocol::background_command::Capability>,
+    bg_control_lane: Arc<tokio::sync::Semaphore>,
+    bg_wait_lane: Arc<tokio::sync::Semaphore>,
     tx: mpsc::UnboundedSender<MachineCommand>,
     connected_at: std::time::Instant,
 }
@@ -535,6 +540,13 @@ impl MachineControl {
                 protocol,
                 hibernation_epoch: false,
                 managed_resume: false,
+                background_commands: None,
+                bg_control_lane: Arc::new(tokio::sync::Semaphore::new(
+                    background_command::BG_CONTROL_LANE_PERMITS,
+                )),
+                bg_wait_lane: Arc::new(tokio::sync::Semaphore::new(
+                    background_command::BG_WAIT_LANE_PERMITS,
+                )),
                 tx,
                 connected_at: std::time::Instant::now(),
             },

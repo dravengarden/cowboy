@@ -1240,6 +1240,9 @@ fn observe_hello_capabilities(
         .accounts
         .browsers
         .connected(connection, hello.browser.clone());
+    state
+        .machine_control
+        .set_background_commands_capability(connection, hello.background_commands.clone());
 }
 
 /// Converges a reconnected Machine's account grants, interrupted plugin

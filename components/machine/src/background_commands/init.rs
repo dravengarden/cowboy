@@ -1,0 +1,360 @@
+//! Single-threaded `__bg-init` helper: unshares `user|mnt|cgroup|pid`, forks
+//! minimal PID-1 init inside the new PID namespace, applies private `/tmp` +
+//! shared `/tmp/cowboy-gate-slots` + sensitive-path masks, runs the host-side
+//! pre-exec verification handshake, supervises `[shell, "-c", command]` as
+//! PID 2, forwards `SIGTERM`/`SIGINT`/`SIGHUP`, reaps zombies, and reports
+//! exact exit status over a status pipe.
+
+use std::ffi::CString;
+use std::fs::{self, File};
+use std::io::{Read as _, Write as _};
+use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd, RawFd};
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context as _, Result, ensure};
+use serde::{Deserialize, Serialize};
+
+use super::storage::{RunnerSpecV1, SCHEMA_VERSION};
+
+/// Internal hidden subcommand executed by `--bg-runner`.
+pub const BG_INIT_SUBCOMMAND: &str = "__bg-init";
+
+/// Exact exit report sent by PID 1 to `--bg-runner` over `status_fd`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChildExitStatus {
+    pub exit_code: Option<i32>,
+    pub signal: Option<i32>,
+}
+
+/// Parse arguments and run `__bg-init` synchronously on a single thread.
+#[cfg(target_os = "linux")]
+pub fn run_from_args(args: &[std::ffi::OsString]) -> i32 {
+    match run_inner(args) {
+        Ok(code) => code,
+        Err(err) => {
+            let _ = writeln!(std::io::stderr(), "cowboy __bg-init failed: {err:#}");
+            126
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn run_from_args(_args: &[std::ffi::OsString]) -> i32 {
+    let _ = writeln!(
+        std::io::stderr(),
+        "cowboy __bg-init is only supported on Linux"
+    );
+    126
+}
+
+#[cfg(target_os = "linux")]
+fn run_inner(args: &[std::ffi::OsString]) -> Result<i32> {
+    use super::raw;
+
+    let mut spec_path: Option<PathBuf> = None;
+    let mut scratch_tmp: Option<PathBuf> = None;
+    let mut cgroup_procs: Option<PathBuf> = None;
+    let mut pid_fd: Option<RawFd> = None;
+    let mut ready_fd: Option<RawFd> = None;
+    let mut go_fd: Option<RawFd> = None;
+    let mut status_fd: Option<RawFd> = None;
+
+    let mut idx = 0;
+    while idx < args.len() {
+        let key = args[idx].to_str().unwrap_or("");
+        let mut next = || -> Result<&std::ffi::OsString> {
+            idx += 1;
+            args.get(idx)
+                .ok_or_else(|| anyhow::anyhow!("missing value for {key}"))
+        };
+        match key {
+            "--spec" => spec_path = Some(PathBuf::from(next()?)),
+            "--scratch-tmp" => scratch_tmp = Some(PathBuf::from(next()?)),
+            "--cgroup-procs" => cgroup_procs = Some(PathBuf::from(next()?)),
+            "--pid-fd" => pid_fd = Some(next()?.to_string_lossy().parse()?),
+            "--ready-fd" => ready_fd = Some(next()?.to_string_lossy().parse()?),
+            "--go-fd" => go_fd = Some(next()?.to_string_lossy().parse()?),
+            "--status-fd" => status_fd = Some(next()?.to_string_lossy().parse()?),
+            other => anyhow::bail!("unknown __bg-init flag {other}"),
+        }
+        idx += 1;
+    }
+
+    let spec_path = spec_path.context("missing --spec")?;
+    let scratch_tmp = scratch_tmp.context("missing --scratch-tmp")?;
+    let pid_fd = pid_fd.context("missing --pid-fd")?;
+    let ready_fd = ready_fd.context("missing --ready-fd")?;
+    let go_fd = go_fd.context("missing --go-fd")?;
+    let status_fd = status_fd.context("missing --status-fd")?;
+
+    let spec_bytes = fs::read(&spec_path).context("reading RunnerSpecV1")?;
+    let spec: RunnerSpecV1 = serde_json::from_slice(&spec_bytes).context("parsing RunnerSpecV1")?;
+    ensure!(
+        spec.schema == SCHEMA_VERSION,
+        "unsupported RunnerSpec schema {}",
+        spec.schema
+    );
+
+    // Join delegated `task/` sub-cgroup BEFORE unsharing cgroup namespace.
+    if let Some(procs) = cgroup_procs {
+        fs::write(&procs, format!("{}\n", std::process::id()))
+            .with_context(|| format!("joining cgroup {}", procs.display()))?;
+    }
+
+    let uid = rustix::process::getuid().as_raw();
+    let gid = rustix::process::getgid().as_raw();
+
+    raw::prctl_set_child_subreaper().context("PR_SET_CHILD_SUBREAPER")?;
+    raw::unshare_bg_namespaces().context("unshare(USER|NS|CGROUP|PID)")?;
+
+    fs::write("/proc/self/setgroups", "deny\n").context("writing /proc/self/setgroups")?;
+    fs::write("/proc/self/uid_map", format!("{uid} {uid} 1\n"))
+        .context("writing /proc/self/uid_map")?;
+    fs::write("/proc/self/gid_map", format!("{gid} {gid} 1\n"))
+        .context("writing /proc/self/gid_map")?;
+
+    match raw::fork().context("forking PID-1 init")? {
+        raw::Fork::Parent(pid1) => {
+            // Report PID 1's host PID to `--bg-runner`, then close inherited
+            // child pipe ends so EOF reflects PID 1's lifetime.
+            let mut pid_file = own_fd(pid_fd);
+            let _ = pid_file.write_all(&pid1.to_le_bytes());
+            drop(pid_file);
+            drop(own_fd(ready_fd));
+            drop(own_fd(go_fd));
+            drop(own_fd(status_fd));
+            let _ = raw::waitpid_blocking(pid1);
+            Ok(0)
+        }
+        raw::Fork::Child => {
+            // We are PID 1 inside the new PID namespace.
+            drop(own_fd(pid_fd));
+            if let Err(err) = run_pid1(&spec, &scratch_tmp, uid, ready_fd, go_fd, status_fd) {
+                let _ = writeln!(std::io::stderr(), "cowboy __bg-init pid1 failed: {err:#}");
+                raw::exit_immediate(126);
+            }
+            raw::exit_immediate(0);
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn run_pid1(
+    spec: &RunnerSpecV1,
+    scratch_tmp: &Path,
+    uid: u32,
+    ready_fd: RawFd,
+    go_fd: RawFd,
+    status_fd: RawFd,
+) -> Result<()> {
+    use super::raw;
+
+    raw::mount_private_root().context("MS_REC|MS_PRIVATE on /")?;
+    raw::mount_proc().context("mounting fresh /proc")?;
+
+    // Disk-backed private `/tmp` with host `/tmp/cowboy-gate-slots` rw bind-mounted in.
+    let gate_fd = raw::open_opath_dir(&spec.gate_slots_dir)
+        .with_context(|| format!("opening gate slots {}", spec.gate_slots_dir.display()))?;
+    raw::mount_bind(scratch_tmp, Path::new("/tmp"), true).context("bind-mounting private /tmp")?;
+    let private_gate = Path::new("/tmp/cowboy-gate-slots");
+    fs::create_dir_all(private_gate).context("creating /tmp/cowboy-gate-slots in private /tmp")?;
+    let gate_fd_path = PathBuf::from(format!("/proc/self/fd/{}", gate_fd.as_raw_fd()));
+    raw::mount_bind(&gate_fd_path, private_gate, false)
+        .context("bind-mounting host /tmp/cowboy-gate-slots")?;
+    drop(gate_fd);
+
+    // Mask `/sys/fs/cgroup`, `/run/user/<uid>`, and `/run/cowboy`.
+    raw::mount_ro_tmpfs(Path::new("/sys/fs/cgroup")).context("masking /sys/fs/cgroup")?;
+    let run_user = PathBuf::from(format!("/run/user/{uid}"));
+    if run_user.exists() {
+        raw::mount_ro_tmpfs(&run_user).context("masking /run/user/<uid>")?;
+    }
+    let run_cowboy = Path::new("/run/cowboy");
+    if run_cowboy.exists() {
+        raw::mount_ro_tmpfs(run_cowboy).context("masking /run/cowboy")?;
+    }
+
+    // Mask `state_dir` (with single-leaf `state_dir/worktrees/<session>` passthrough if needed).
+    if spec.state_dir.exists() {
+        mask_state_dir(spec)?;
+    }
+
+    // Mask configured external Machine sockets outside masked dirs.
+    for sock in &spec.external_sockets {
+        if !sock.exists() || sock.is_dir() {
+            continue;
+        }
+        if is_under(sock, &spec.state_dir)
+            || is_under(sock, &run_user)
+            || is_under(sock, run_cowboy)
+            || is_under(sock, Path::new("/tmp"))
+        {
+            continue;
+        }
+        raw::mount_bind(Path::new("/dev/null"), sock, false)
+            .with_context(|| format!("masking socket {}", sock.display()))?;
+        raw::remount_ro(sock, true)
+            .with_context(|| format!("remounting socket {} ro", sock.display()))?;
+    }
+
+    // Strictly post-mask: close extra FDs, chdir into verified cwd, set NoNewPrivs.
+    raw::close_fds_except(&[0, 1, 2, ready_fd, go_fd, status_fd]).context("closing extra fds")?;
+    std::env::set_current_dir(&spec.cwd)
+        .with_context(|| format!("chdir {}", spec.cwd.display()))?;
+    raw::prctl_set_no_new_privs().context("PR_SET_NO_NEW_PRIVS")?;
+
+    // Signal ready and wait for host-side verification `"G"` token.
+    let mut ready_file = own_fd(ready_fd);
+    ready_file
+        .write_all(b"R")
+        .context("signaling ready to __bg-runner")?;
+    drop(ready_file);
+
+    let mut go_file = own_fd(go_fd);
+    let mut token = [0u8; 1];
+    let n = go_file.read(&mut token).context("reading go token")?;
+    drop(go_file);
+    ensure!(
+        n == 1 && token[0] == b'G',
+        "host verification denied execve"
+    );
+
+    // Block signals and supervise PID 2 via signalfd.
+    let tracked = [libc::SIGTERM, libc::SIGINT, libc::SIGHUP, libc::SIGCHLD];
+    raw::block_signals(&tracked).context("blocking PID-1 signals")?;
+    let sigfd = raw::signalfd_create(&tracked).context("creating PID-1 signalfd")?;
+
+    // Prepare execve arguments before fork so child does zero allocations.
+    let shell_c = raw::path_cstring(&spec.shell)?;
+    let argv = vec![
+        shell_c.clone(),
+        CString::new("-c")?,
+        CString::new(spec.command.as_str())?,
+    ];
+    let mut envp = Vec::with_capacity(spec.environment.len());
+    for (k, v) in &spec.environment {
+        if !k.contains('\0') && !v.contains('\0') {
+            envp.push(CString::new(format!("{k}={v}"))?);
+        }
+    }
+
+    let pid2 = match raw::fork().context("forking PID-2 shell")? {
+        raw::Fork::Child => {
+            let _ = raw::unblock_all_signals();
+            let _ = raw::setpgid_self();
+            drop(sigfd);
+            drop(own_fd(status_fd));
+            let err = raw::execve(&shell_c, &argv, &envp);
+            let _ = writeln!(
+                std::io::stderr(),
+                "execve {} failed: {err}",
+                spec.shell.display()
+            );
+            raw::exit_immediate(if err.kind() == std::io::ErrorKind::NotFound {
+                127
+            } else {
+                126
+            });
+        }
+        raw::Fork::Parent(pid) => pid,
+    };
+
+    // PID-1 event loop: forward signals to PID-2's process group, reap all
+    // zombies, and report exact PID-2 exit status over `status_fd`.
+    let mut status_file = own_fd(status_fd);
+    loop {
+        let sig = raw::read_signalfd(&sigfd).context("reading signalfd")?;
+        match sig as i32 {
+            libc::SIGTERM | libc::SIGINT | libc::SIGHUP => {
+                raw::kill_process_group(pid2, sig as i32);
+            }
+            libc::SIGCHLD => {
+                while let Some((reaped, raw_status)) = raw::waitpid_any_nonblocking()? {
+                    if reaped == pid2 {
+                        let report = decode_wait_status(raw_status);
+                        let mut line = serde_json::to_vec(&report)?;
+                        line.push(b'\n');
+                        let _ = status_file.write_all(&line);
+                        drop(status_file);
+                        return Ok(());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn mask_state_dir(spec: &RunnerSpecV1) -> Result<()> {
+    use super::raw;
+
+    let mut passthroughs: Vec<PathBuf> = Vec::new();
+    let worktrees_dir = spec.state_dir.join("worktrees");
+    for candidate in std::iter::once(&spec.workspace_root).chain(spec.source_path.iter()) {
+        if is_strict_descendant(candidate, &worktrees_dir) && !passthroughs.contains(candidate) {
+            passthroughs.push(candidate.clone());
+        }
+    }
+
+    if passthroughs.is_empty() {
+        raw::mount_ro_tmpfs(&spec.state_dir).context("masking state_dir")?;
+        return Ok(());
+    }
+
+    // Open O_PATH fds to authorized leaf path(s) BEFORE mounting tmpfs over `state_dir`.
+    let mut opened: Vec<(PathBuf, OwnedFd)> = Vec::with_capacity(passthroughs.len());
+    for path in &passthroughs {
+        let fd = raw::open_opath_dir(path)
+            .with_context(|| format!("opening passthrough {}", path.display()))?;
+        opened.push((path.clone(), fd));
+    }
+
+    raw::mount_rw_tmpfs_small(&spec.state_dir).context("mounting staging tmpfs on state_dir")?;
+    for (target, fd) in &opened {
+        fs::create_dir_all(target)
+            .with_context(|| format!("creating passthrough mountpoint {}", target.display()))?;
+        let fd_path = PathBuf::from(format!("/proc/self/fd/{}", fd.as_raw_fd()));
+        raw::mount_bind(&fd_path, target, true)
+            .with_context(|| format!("bind-mounting passthrough {}", target.display()))?;
+    }
+    drop(opened);
+    raw::remount_ro(&spec.state_dir, false).context("remounting state_dir read-only")?;
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn decode_wait_status(raw_status: i32) -> ChildExitStatus {
+    if libc::WIFEXITED(raw_status) {
+        ChildExitStatus {
+            exit_code: Some(libc::WEXITSTATUS(raw_status)),
+            signal: None,
+        }
+    } else if libc::WIFSIGNALED(raw_status) {
+        let sig = libc::WTERMSIG(raw_status);
+        ChildExitStatus {
+            exit_code: Some(128 + sig),
+            signal: Some(sig),
+        }
+    } else {
+        ChildExitStatus {
+            exit_code: None,
+            signal: None,
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+fn own_fd(fd: RawFd) -> File {
+    // SAFETY: each fd passed via `--*-fd` is uniquely owned by `__bg-init`.
+    unsafe { File::from_raw_fd(fd) }
+}
+
+pub fn is_under(path: &Path, ancestor: &Path) -> bool {
+    path == ancestor || path.starts_with(ancestor)
+}
+
+pub fn is_strict_descendant(path: &Path, ancestor: &Path) -> bool {
+    path != ancestor && path.starts_with(ancestor)
+}

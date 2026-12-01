@@ -13,6 +13,7 @@ pub(super) fn handle(
     let MachineCommandContext {
         protocol,
         execution_manager,
+        background_commands,
         service_id,
         machine_id,
         events,
@@ -30,16 +31,7 @@ pub(super) fn handle(
         MachineCommand::Execution {
             request_id,
             request,
-        } => {
-            let workspaces = workspaces.snapshot().workspaces;
-            tokio::spawn(async move {
-                let response = execution_manager.request(*request, &workspaces).await;
-                let _ = events.send(MachineEvent::ExecutionResponse {
-                    request_id,
-                    response: Box::new(response),
-                });
-            });
-        }
+        } => spawn_execution_command(execution_manager, workspaces, events, request_id, *request),
         MachineCommand::CodeBufferNavigation {
             request_id,
             request,
@@ -162,6 +154,18 @@ pub(super) fn handle(
         MachineCommand::PurgeNativeConversation { request_id, purge } => {
             native_purge::spawn(providers, durable_state, events, request_id, purge);
         }
+        MachineCommand::BackgroundCommand {
+            request_id,
+            request,
+        } => spawn_background_command(
+            background_commands,
+            execution_manager,
+            workspaces,
+            worktree_roots,
+            events,
+            request_id,
+            *request,
+        ),
         MachineCommand::AdapterRequest {
             request_id,
             adapter,
@@ -387,5 +391,162 @@ fn spawn_plugin_host(
             },
         };
         let _ = events.send(event);
+    });
+}
+
+pub(super) struct ExecutionStartup {
+    pub service_id: Option<String>,
+    pub machine_id: String,
+    pub state_dir: PathBuf,
+    pub systemd_user: bool,
+    pub execution_config_path: Option<PathBuf>,
+    pub worktree_roots: crate::session_workspace::WorktreeRoots,
+    pub execution_env: Vec<String>,
+    pub device_config: crate::config::Handle,
+    pub sockets: [Option<PathBuf>; 4],
+}
+
+pub(super) fn start_execution_and_background(
+    startup: ExecutionStartup,
+) -> anyhow::Result<(
+    Arc<execution::Manager>,
+    Arc<crate::background_commands::Manager>,
+)> {
+    let execution_config = startup
+        .execution_config_path
+        .as_deref()
+        .map(|path| -> anyhow::Result<execution::Configuration> {
+            let bytes = std::fs::read(path)?;
+            anyhow::ensure!(
+                bytes.len() <= 16 * 1024,
+                "execution configuration exceeds limit"
+            );
+            serde_json::from_slice(&bytes).context("invalid execution component configuration")
+        })
+        .transpose()?;
+    let mut execution = execution::Manager::new(
+        startup.service_id.clone(),
+        startup.machine_id.clone(),
+        &startup.state_dir,
+        execution_config,
+        startup.systemd_user,
+    )?
+    .with_placement(startup.worktree_roots, startup.execution_env.clone());
+    if startup.service_id.is_some() {
+        match crate::managed_calls::host::CallHost::new(&startup.state_dir) {
+            Ok(calls) => execution = execution.with_calls(calls),
+            Err(error) => tracing::warn!(%error, "managed call ingress unavailable"),
+        }
+    }
+    let execution = execution.start_with_device_config(startup.device_config);
+    let background_commands = crate::background_commands::Manager::from_machine_cli(
+        startup.state_dir,
+        startup.service_id,
+        startup.machine_id,
+        startup.sockets,
+        startup.execution_env,
+    )?;
+    Ok((execution, background_commands))
+}
+
+pub(super) async fn reconcile_welcome_components(
+    components: &Arc<ComponentStore>,
+    desired_components: Vec<crate::machine_protocol::DesiredComponent>,
+) -> (Vec<MachineEvent>, bool) {
+    let active = components.active().unwrap_or_default();
+    let restart_host = desired_components.iter().any(|component| {
+        component_requires_host_restart(&component.id.kind)
+            && !active.iter().any(|(current, _)| {
+                current.id == component.id && current.digest.eq_ignore_ascii_case(&component.digest)
+            })
+    });
+    let events = reconcile_components(
+        "welcome".to_owned(),
+        desired_components,
+        Arc::clone(components),
+    )
+    .await;
+    let restart_host = accepted_component_restart(restart_host, &events);
+    (events, restart_host)
+}
+
+pub(super) fn compute_challenge_proof(
+    proof_version: u16,
+    challenge_id: &str,
+    nonce: &str,
+    expires_at_ms: i64,
+    hello: &MachineHello,
+) -> Vec<u8> {
+    if proof_version >= 3 {
+        crate::machine_protocol::challenge_proof_v3(challenge_id, nonce, expires_at_ms, hello)
+    } else if proof_version >= 2 {
+        crate::machine_protocol::challenge_proof_v2(challenge_id, nonce, expires_at_ms, hello)
+    } else {
+        crate::machine_protocol::challenge_proof_v1(challenge_id, nonce, expires_at_ms, hello)
+    }
+}
+
+fn spawn_execution_command(
+    execution_manager: Arc<execution::Manager>,
+    workspaces: Arc<WorkspaceConfig>,
+    events: tokio::sync::mpsc::UnboundedSender<MachineEvent>,
+    request_id: String,
+    request: crate::machine_protocol::execution::Request,
+) {
+    let workspaces = workspaces.snapshot().workspaces;
+    tokio::spawn(async move {
+        let response = execution_manager.request(request, &workspaces).await;
+        let _ = events.send(MachineEvent::ExecutionResponse {
+            request_id,
+            response: Box::new(response),
+        });
+    });
+}
+
+fn spawn_background_command(
+    background_commands: Arc<crate::background_commands::Manager>,
+    execution_manager: Arc<execution::Manager>,
+    workspaces: Arc<WorkspaceConfig>,
+    worktree_roots: crate::session_workspace::WorktreeRoots,
+    events: tokio::sync::mpsc::UnboundedSender<MachineEvent>,
+    request_id: String,
+    command: crate::machine_protocol::background_command::Command,
+) {
+    let target_ctx = match &command {
+        crate::machine_protocol::background_command::Command::Start {
+            session_id,
+            workspace_root,
+            source_path,
+            ..
+        } => {
+            let (bound, storage_env) = execution_manager.background_session_context(
+                session_id,
+                Path::new(workspace_root),
+                source_path.as_deref().map(Path::new),
+            );
+            let registered = workspaces
+                .snapshot()
+                .workspaces
+                .into_iter()
+                .map(|w| PathBuf::from(w.canonical_path))
+                .collect();
+            let wt_roots = worktree_roots.all().map(Path::to_path_buf).collect();
+            Some(crate::background_commands::TargetContext {
+                bound_workspace: bound,
+                registered_workspaces: registered,
+                worktree_roots: wt_roots,
+                storage_environment: storage_env,
+            })
+        }
+        _ => None,
+    };
+    tokio::spawn(async move {
+        let response = background_commands
+            .handle_command(command, target_ctx, events.clone())
+            .await;
+        let _ = events.send(MachineEvent::BackgroundCommandResponse {
+            request_id,
+            response: Box::new(response),
+        });
     });
 }

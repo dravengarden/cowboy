@@ -11,6 +11,7 @@ impl MachineCommand {
     pub fn minimum_protocol(&self) -> u16 {
         match self {
             Self::McpTransport { .. } | Self::Browser { .. } => self.relay_protocol(),
+            Self::BackgroundCommand { .. } => BACKGROUND_COMMANDS_PROTOCOL_VERSION,
             Self::CollectNativeUsage { .. }
             | Self::ConsumeNativeReset { .. }
             | Self::CollectPortableUsage { .. }

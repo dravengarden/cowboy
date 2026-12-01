@@ -36,6 +36,8 @@ pub use cowboy_cli::machine_install;
 pub mod provider_usage_spool;
 
 #[cfg(feature = "machine-host")]
+pub mod background_commands;
+#[cfg(feature = "machine-host")]
 mod boot_identity;
 
 #[cfg(feature = "machine-host")]

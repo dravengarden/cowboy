@@ -175,6 +175,7 @@ mod tests {
             workspace_owner: None,
             capacity: MachineCapacity::default(),
             browser: None,
+            background_commands: None,
         };
         let proof = challenge_proof_v1("id", "nonce", 42, &hello);
         let mut renamed = hello.clone();

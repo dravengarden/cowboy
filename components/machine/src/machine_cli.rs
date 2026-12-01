@@ -71,6 +71,7 @@ mod preflight_tests;
 struct ControllerConfig {
     memory_relay: Option<Arc<crate::memory_relay::MemoryRelay>>,
     execution: Arc<execution::Manager>,
+    background_commands: Arc<crate::background_commands::Manager>,
     controller_url: String,
     service_id: Option<String>,
     plugin_operation_admission: bool,
@@ -124,6 +125,7 @@ impl ControllerConfig {
         MachineCommandContext {
             protocol,
             execution_manager: Arc::clone(&self.execution),
+            background_commands: Arc::clone(&self.background_commands),
             service_id: self.service_id.clone(),
             machine_id: self.machine_id.clone(),
             plugin_operation_admission: self.plugin_operation_admission,
@@ -668,39 +670,29 @@ async fn run_args(args: Args) -> anyhow::Result<()> {
             .as_ref()
             .and_then(|_| std::env::var_os("COWBOY_DEFAULT_EXECUTION_CONFIG").map(PathBuf::from))
     });
-    let execution_config = execution_config_path
-        .as_ref()
-        .map(|path| -> anyhow::Result<execution::Configuration> {
-            let bytes = std::fs::read(path)?;
-            anyhow::ensure!(
-                bytes.len() <= 16 * 1024,
-                "execution configuration exceeds limit"
-            );
-            serde_json::from_slice(&bytes).context("invalid execution component configuration")
-        })
-        .transpose()?;
-    let mut execution = execution::Manager::new(
-        args.service_id.clone(),
-        machine_id.clone(),
-        &args.state_dir,
-        execution_config,
-        matches!(args.spawn_mode, CliSpawnMode::SystemdUser),
-    )?
-    .with_placement(worktree_roots.clone(), execution_env);
-    // Call ingress is an enrolled-Service capability. A failure to create its
-    // private directories leaves calls unavailable, never the Machine down.
-    if args.service_id.is_some() {
-        match crate::managed_calls::host::CallHost::new(&args.state_dir) {
-            Ok(calls) => execution = execution.with_calls(calls),
-            Err(error) => tracing::warn!(%error, "managed call ingress unavailable"),
-        }
-    }
-    let execution = execution.start_with_device_config(device_config.clone());
+    let (execution, background_commands) =
+        command_sessions::start_execution_and_background(command_sessions::ExecutionStartup {
+            service_id: args.service_id.clone(),
+            machine_id: machine_id.clone(),
+            state_dir: args.state_dir.clone(),
+            systemd_user: matches!(args.spawn_mode, CliSpawnMode::SystemdUser),
+            execution_config_path,
+            worktree_roots: worktree_roots.clone(),
+            execution_env,
+            device_config: device_config.clone(),
+            sockets: [
+                Some(args.socket.clone()),
+                Some(args.provider_usage_socket.clone()),
+                zed_adapter_socket.clone(),
+                code_adapter_socket.clone(),
+            ],
+        })?;
     let deletion_service_id = args.service_id.clone();
     let durable_state = crate::machine_broker::DurableStateView::default();
     let controller = reconnect::run(ControllerConfig {
         memory_relay,
         execution,
+        background_commands,
         controller_url,
         service_id: args.service_id,
         plugin_operation_admission: args.plugin_operation_admission,
@@ -1320,14 +1312,15 @@ async fn controller_connection(config: &ControllerConfig, retry: &mut Backoff) -
         workspace_owner: Some(workspace_snapshot.owner),
         capacity: config.capacity.clone(),
         browser: config.browsers.hello_capability_async().await,
+        background_commands: Some(config.background_commands.capability()),
     };
-    let proof = if proof_version >= 3 {
-        crate::machine_protocol::challenge_proof_v3(&challenge_id, &nonce, expires_at_ms, &hello)
-    } else if proof_version >= 2 {
-        crate::machine_protocol::challenge_proof_v2(&challenge_id, &nonce, expires_at_ms, &hello)
-    } else {
-        crate::machine_protocol::challenge_proof_v1(&challenge_id, &nonce, expires_at_ms, &hello)
-    };
+    let proof = command_sessions::compute_challenge_proof(
+        proof_version,
+        &challenge_id,
+        &nonce,
+        expires_at_ms,
+        &hello,
+    );
     hello.challenge_signature = Some(config.identity.sign(&proof)?);
     send_frame(&mut socket, &MachineFrame::Hello { hello }).await?;
     let MachineFrame::Welcome {
@@ -1341,21 +1334,9 @@ async fn controller_connection(config: &ControllerConfig, retry: &mut Backoff) -
     };
     tracing::info!(machine = %config.machine_id, protocol, "Machine controller authenticated");
     if !desired_components.is_empty() {
-        let active = config.components.active().unwrap_or_default();
-        let restart_host = desired_components.iter().any(|component| {
-            component_requires_host_restart(&component.id.kind)
-                && !active.iter().any(|(current, _)| {
-                    current.id == component.id
-                        && current.digest.eq_ignore_ascii_case(&component.digest)
-                })
-        });
-        let events = reconcile_components(
-            "welcome".to_owned(),
-            desired_components,
-            Arc::clone(&config.components),
-        )
-        .await;
-        let restart_host = accepted_component_restart(restart_host, &events);
+        let (events, restart_host) =
+            command_sessions::reconcile_welcome_components(&config.components, desired_components)
+                .await;
         for event in events {
             send_frame(&mut socket, &MachineFrame::Event { event }).await?;
         }
@@ -1377,6 +1358,9 @@ async fn controller_connection(config: &ControllerConfig, retry: &mut Backoff) -
     let mut heartbeat =
         tokio::time::interval(Duration::from_millis(heartbeat_interval_ms.max(1_000)));
     let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
+    config
+        .background_commands
+        .attach_controller_connection(protocol, &event_tx);
     command_plugins::spawn_post_welcome_inventory_publish(&config.providers, &event_tx);
     let plugin_execution = Arc::new(PluginExecutionScope::new(
         config.service_id.as_deref(),
@@ -2512,6 +2496,7 @@ fn probe_declared_auth(
 struct MachineCommandContext {
     protocol: u16,
     execution_manager: Arc<execution::Manager>,
+    background_commands: Arc<crate::background_commands::Manager>,
     service_id: Option<String>,
     machine_id: String,
     plugin_operation_admission: bool,
@@ -2559,6 +2544,7 @@ fn handle_machine_command(
         | MachineCommand::AccountSandboxFence { .. }
         | MachineCommand::AccountSandboxRemove { .. }
         | MachineCommand::PurgeNativeConversation { .. }
+        | MachineCommand::BackgroundCommand { .. }
         | MachineCommand::AdapterRequest { .. }
         | MachineCommand::InvokePluginHost { .. }
         | MachineCommand::Reconcile { .. }) => {
