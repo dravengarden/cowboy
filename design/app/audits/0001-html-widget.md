@@ -83,11 +83,16 @@ but their module graphs:
    `store.ts` alias.
 4. `DesktopWorkspace`: a `conversationAside` slot for the HTML stage and the
    splitter (§8.2), so the scene can render the real workbench instead of the
-   bare conversation column. Effort M.
+   bare conversation column. Effort M. Step 3 wraps the transcript in
+   `HtmlStageHost` instead; the scene renders that host around its rows,
+   still without the real workbench.
 5. `MobilePushedPage` page View extracted from `MobileReviewPage` chrome
    (§12 step 6), with `header`, `children` and `footer` slots. Effort S.
 6. `FrameOwner` service replacing `claimFullApp`/`reserveExternalRuntime`
-   module state. Effort M; required by html_app anyway.
+   module state. Effort M; required by html_app anyway. **Done for
+   html_app in step 3** as `Services.htmlApps` (the page's
+   `HtmlStageStore`, docs/widget-html.md §12.4); `dom_app` and `mcp_app`
+   still use the module singletons it shares.
 7. `ThoughtCard`/`CompactingWidget` provider visual as props. Effort S.
 8. `@ux-role` tags and entrypoint exports for the rest, when touched.
 

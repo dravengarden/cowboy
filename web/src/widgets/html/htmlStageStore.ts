@@ -114,6 +114,8 @@ export class HtmlStageStore {
   readonly #now: () => number;
   /** Whether a page host renders the panel and the modal (Desktop only). */
   hosted = 0;
+  /** Whether the Conversation pane is wide enough for the panel (§8.2). */
+  panelFits = true;
 
   constructor(private readonly deps: HtmlStageDeps) {
     this.#now = deps.now ?? (() => performance.now());

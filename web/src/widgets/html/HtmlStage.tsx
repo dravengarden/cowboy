@@ -71,7 +71,12 @@ export function HtmlStage({
     const base = target.title.replace(/[^\w.-]+/g, "-").replace(/^-+|-+$/g, "") || "document";
     download(`${base}-v${target.version}.html`, snapshot.source);
   };
-  const immersive = (): void => stage.move(placement === "panel" ? "immersive" : "panel");
+  // Leaving immersive restores the panel, or closes where none fits (§8.2).
+  const immersive = (): void => {
+    if (placement === "panel") stage.move("immersive");
+    else if (stage.panelFits) stage.move("panel");
+    else stage.close();
+  };
   const onKeyDown = (event: React.KeyboardEvent<HTMLElement>): void => {
     if (event.target !== region.current || event.metaKey || event.ctrlKey || event.altKey) return;
     const preset = VIEWPORT_PRESETS.find((p) => p.key === event.key);
@@ -199,16 +204,15 @@ export function HtmlStageHost({
     } catch {}
   }, []);
   // Below 680 px of pane the panel is not offered: Fullscreen is immersive.
-  const fitsRef = useRef(true);
   const onFits = useCallback(
     (fits: boolean): void => {
-      fitsRef.current = fits;
+      stage.panelFits = fits;
       if (!fits && stage.getSnapshot().placement === "panel") stage.move("immersive");
     },
     [stage],
   );
   // Leaving immersive restores the panel, or closes where none fits.
-  const leaveImmersive = (): void => (fitsRef.current ? stage.move("panel") : stage.close());
+  const leaveImmersive = (): void => (stage.panelFits ? stage.move("panel") : stage.close());
   const target = snapshot.target;
   return (
     <>
