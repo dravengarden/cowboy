@@ -1,4 +1,5 @@
-import type { Clock, Services } from "cowboy-web/services";
+import type { Clock, HtmlApps, Services } from "cowboy-web/services";
+import { sceneHtmlApps } from "./htmlStage";
 
 /**
  * The application clock read from the scene clock (window.uxScene.clock),
@@ -13,6 +14,12 @@ export function sceneClock(now: number): Clock {
   return { now: () => clock.now() };
 }
 
-export function fakeServices({ now }: { now: number }): Services {
-  return { clock: sceneClock(now) };
+export function fakeServices({
+  now,
+  htmlApps = sceneHtmlApps(() => "<!doctype html>"),
+}: {
+  now: number;
+  htmlApps?: HtmlApps;
+}): Services {
+  return { clock: sceneClock(now), htmlApps };
 }

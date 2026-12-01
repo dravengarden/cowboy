@@ -1,0 +1,103 @@
+{
+  "components": {
+    "html-send-confirm-view": {
+      "id": "html-send-confirm-view",
+      "name": "HtmlSendConfirmView",
+      "path": "src/widgets/html/HtmlSendConfirm.tsx",
+      "description": "The text an HTML widget asked to send, before anything leaves the device.",
+      "summary": null,
+      "jsDocTags": {
+        "ux-role": [
+          "view"
+        ],
+        "ux-usage": [
+          "Over the transcript when a running HTML widget calls cowboy.send."
+        ],
+        "ux-status": [
+          "experimental"
+        ]
+      },
+      "reactComponentMeta": {
+        "displayName": "HtmlSendConfirmView",
+        "props": {
+          "busy": {
+            "name": "busy",
+            "description": "",
+            "required": false,
+            "type": {
+              "name": "boolean | undefined"
+            }
+          },
+          "notice": {
+            "name": "notice",
+            "description": "Why the last send did not go through.",
+            "required": false,
+            "type": {
+              "name": "string | null | undefined"
+            }
+          },
+          "onCancel": {
+            "name": "onCancel",
+            "description": "",
+            "required": true,
+            "type": {
+              "name": "() => void"
+            }
+          },
+          "onSend": {
+            "name": "onSend",
+            "description": "",
+            "required": true,
+            "type": {
+              "name": "() => void"
+            }
+          },
+          "open": {
+            "name": "open",
+            "description": "",
+            "required": true,
+            "type": {
+              "name": "boolean"
+            }
+          },
+          "portal": {
+            "name": "portal",
+            "description": "Render inline (scenes) instead of in a portal.",
+            "required": false,
+            "type": {
+              "name": "boolean | undefined"
+            },
+            "defaultValue": {
+              "value": "true"
+            }
+          },
+          "source": {
+            "name": "source",
+            "description": "`HTML #w<n> v<k>`.",
+            "required": true,
+            "type": {
+              "name": "string"
+            }
+          },
+          "text": {
+            "name": "text",
+            "description": "",
+            "required": true,
+            "type": {
+              "name": "string"
+            }
+          }
+        }
+      },
+      "x-ux": {
+        "role": "view",
+        "usage": "Over the transcript when a running HTML widget calls cowboy.send.",
+        "status": "experimental",
+        "import": "cowboy-web/components",
+        "entrypoint": "src/components/index.ts",
+        "inheritedFrom": [],
+        "scenes": []
+      }
+    }
+  }
+}

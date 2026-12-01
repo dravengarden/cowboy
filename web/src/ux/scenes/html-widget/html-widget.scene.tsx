@@ -4,18 +4,27 @@ import WidgetsOutlined from "@mui/icons-material/WidgetsOutlined";
 import {
   CowboyThemeProvider,
   DesktopModal,
+  HtmlGuestFrame,
+  HtmlPosterView,
+  HtmlStageHost,
   MessageBubble,
   ToolCard,
   WidgetCard,
 } from "cowboy-web/components";
-import { ServicesProvider, SurfaceScope } from "cowboy-web/services";
-import { useEffect, useMemo, useState } from "react";
+import {
+  type HtmlStageTarget,
+  ServicesProvider,
+  SurfaceScope,
+  useServices,
+} from "cowboy-web/services";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { HtmlPoster } from "../../drafts/HtmlPoster";
 import { HtmlSendConfirm } from "../../drafts/HtmlSendConfirm";
 import { HtmlStage } from "../../drafts/HtmlStage";
 import { MobileHtmlPage } from "../../drafts/MobileHtmlPage";
 import { NativeHtmlSurface } from "../../drafts/NativeHtmlSurface";
 import { StageSplit } from "../../drafts/StageSplit";
+import { versionOf } from "../../drafts/htmlWidgetModel";
 import { backgroundTasksApp, guestSendText } from "../../fixtures/htmlWidget";
 import {
   agentReply,
@@ -27,20 +36,31 @@ import {
   toolCalls,
   userRequest,
 } from "../../fixtures/transcript";
+import { sceneGuestSend, sceneHtmlApps } from "../../mocks/htmlStage";
 import { fakeServices } from "../../mocks/services";
 
 /**
- * The HTML widget (docs/widget-html.md §8) on real transcript rows: the
- * poster inside the real WidgetCard, the Desktop stage beside the transcript
- * or in the real DesktopModal, the Safari/PWA pushed page and the iOS native
- * surface.
+ * The HTML widget (docs/widget-html.md §8) on real transcript rows. Desktop
+ * Chrome (step 3) renders the real components: the HtmlPosterView row in the
+ * real WidgetCard, the real stage store with its slots (inline, the
+ * HtmlStageHost panel beside the transcript, the immersive DesktopModal) and
+ * the real send confirmation; only the shell is a scene stand-in
+ * (mocks/htmlStage.ts). The static path, the Safari/PWA pushed page and the
+ * iOS native surface are still drafts (steps 4, 6 and 8).
  */
 const meta = {
   title: "Widgets/HTML widget",
   component: WidgetCard,
   decorators: [
     (Story, { review }) => {
-      const services = useMemo(() => fakeServices({ now: NOW }), []);
+      const services = useMemo(
+        () =>
+          fakeServices({
+            now: NOW,
+            htmlApps: sceneHtmlApps((t) => versionOf(backgroundTasksApp, t.version).html),
+          }),
+        [],
+      );
       const mobile = review.viewport === "mobile";
       return (
         <CowboyThemeProvider
@@ -148,6 +168,27 @@ export const Default: Scene<typeof WidgetCard> = {
       platform !== "chrome" && (viewState === "inline" || viewState === "immersive")
         ? "open"
         : viewState;
+    // Desktop Chrome runs on the real stage store: the review axis drives it
+    // and its placement drives the axis back.
+    const stage = useServices().htmlApps.stage;
+    const snapshot = useSyncExternalStore(stage.subscribe, stage.getSnapshot);
+    const realStage = !mobile && platform === "chrome";
+    useEffect(() => {
+      if (!realStage) return;
+      if (view === "row") stage.close();
+      else
+        stage.open(
+          TARGET,
+          view === "inline" ? "inline" : view === "immersive" ? "immersive" : "panel",
+        );
+    }, [stage, view, realStage]);
+    useEffect(() => {
+      if (!realStage) return;
+      // The live placement: the effect above may have just moved it.
+      const p = stage.getSnapshot().placement;
+      const next = p === null ? "row" : p === "panel" ? "open" : p;
+      if (next !== view) setView(next);
+    }, [snapshot.placement, realStage]);
     const [version, setVersion] = useState(3);
     const [frameTheme, setFrameTheme] = useState<"light" | "dark">(
       ctx.review.theme === "dark" ? "dark" : "light",
@@ -168,7 +209,11 @@ export const Default: Scene<typeof WidgetCard> = {
     useEffect(
       () =>
         ctx.client?.on("action", (id) => {
-          if (id === "guest-send") send(guestSendText);
+          if (id === "guest-send") {
+            // A running real stage takes the send from its guest frame.
+            if (document.querySelector("iframe[data-html-frame]")) sceneGuestSend(guestSendText);
+            else send(guestSendText);
+          }
           if (id === "background") {
             log("background: snapshot, destroy; return: re-boot");
             setLifecycle("reset");
@@ -302,6 +347,73 @@ export const Default: Scene<typeof WidgetCard> = {
         </Box>
       );
     }
+    if (realStage) {
+      const at = snapshot.placement ?? "row";
+      const row = (
+        <WidgetCard
+          title={TARGET.title}
+          summary="Interactive prototype"
+          handle={TARGET.handle ?? undefined}
+          updatedAtMs={PUBLISHED_AT}
+          now={NOW}
+          desktop
+          open={at === "panel" || at === "immersive"}
+          onOpen={() => stage.open(TARGET, "panel")}
+          foldHeight={null}
+        >
+          <HtmlPosterView
+            title={TARGET.title}
+            version={TARGET.version}
+            age={versionOf(app, TARGET.version).age}
+            bytes={TARGET.bytes}
+            pack={TARGET.pack}
+            poster={null}
+            placement={at}
+            stopped={snapshot.status === "stopped" ? snapshot.message : null}
+            inlineHeight={360}
+            inlineFrame={
+              at === "inline" ? (
+                <HtmlGuestFrame placement="inline" background="background.default" />
+              ) : null
+            }
+            onRun={() => stage.open(TARGET, "inline")}
+            onStop={() => stage.close()}
+            onFullscreen={() => stage.open(TARGET, "panel")}
+            onImmersive={() => stage.open(TARGET, "immersive")}
+            onShow={() => stage.open(TARGET, snapshot.placement ?? "panel")}
+          />
+        </WidgetCard>
+      );
+      return (
+        <Box
+          sx={{
+            height: "100vh",
+            display: "flex",
+            bgcolor: "background.default",
+            color: "text.primary",
+          }}
+        >
+          <HtmlStageHost sessionId="scene">
+            <Box sx={{ flex: 1, minHeight: 0, overflow: "auto" }}>
+              <Stack spacing={1.25} sx={{ maxWidth: 760, mx: "auto", px: 2.5, py: 2 }}>
+                <MessageBubble role="user" chunks={userRequest} provider={PROVIDER} desktop />
+                {toolCalls.map((item) => (
+                  <ToolCard
+                    key={item.key}
+                    item={item}
+                    desktop
+                    selected={false}
+                    onOpen={() => log(`tool ${item.id}`)}
+                  />
+                ))}
+                <MessageBubble role="assistant" chunks={agentReply} provider={PROVIDER} desktop />
+                {row}
+              </Stack>
+            </Box>
+          </HtmlStageHost>
+        </Box>
+      );
+    }
     return (
       <Box sx={{ height: "100vh", bgcolor: "background.default", color: "text.primary" }}>
         <StageSplit
@@ -336,4 +448,17 @@ export const Default: Scene<typeof WidgetCard> = {
       </Box>
     );
   },
+};
+
+const TARGET: HtmlStageTarget = {
+  sessionId: "scene",
+  widgetId: backgroundTasksApp.widgetId,
+  nodeId: "proto",
+  handle: backgroundTasksApp.handle,
+  title: backgroundTasksApp.title,
+  version: 3,
+  sha256: "0".repeat(64),
+  bytes: new TextEncoder().encode(versionOf(backgroundTasksApp, 3).html).length,
+  pack: backgroundTasksApp.pack ?? null,
+  publishedAtMs: PUBLISHED_AT,
 };

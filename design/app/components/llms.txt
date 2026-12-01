@@ -10,6 +10,55 @@
 
 ## Components
 
+### HtmlGuestFrame (container, experimental)
+
+The stage's slot at `placement`: attaches to the page's stage store,
+reports its size and whether it is in view (§10).
+
+```ts
+import { HtmlGuestFrame } from "cowboy-web/components";
+```
+
+Usage: The inline row, the panel and the immersive stage; scenes inject a
+stage store through `ServicesProvider`.
+
+Props:
+- `background: string`
+- `placement: HtmlStagePlacement`
+
+Stories: widgets-html-widget--default
+
+### HtmlStage (container, experimental)
+
+The stage of one placement (panel or immersive), keyboard-first.
+
+```ts
+import { HtmlStage } from "cowboy-web/components";
+```
+
+Usage: Rendered by HtmlStageHost; reads the page's stage store.
+
+Props:
+- `placement: "panel" | "immersive"`
+
+### HtmlStageHost (container, experimental)
+
+The Conversation pane's transcript with the page's HTML stage: the side
+panel, the immersive modal and the guest-send confirmation.
+
+```ts
+import { HtmlStageHost } from "cowboy-web/components";
+```
+
+Usage: DesktopWorkspace wraps the transcript in it; scenes render it
+with a fake stage store from `cowboy-web/services`.
+
+Props:
+- `children: React.ReactNode`
+- `sessionId: string | null`
+
+Stories: widgets-html-widget--default
+
 ### ConfirmSheet (view, stable)
 
 A confirmation: the inset Obsidian-style card on touch, a centered dialog on
@@ -61,6 +110,108 @@ and let the content lay out its own scrolling regions.
 
 Stories: widgets-html-widget--default
 
+### HtmlGuestFrameView (view, experimental)
+
+The box a sandboxed HTML widget document is shown in, with its starting
+and stopped states drawn over it.
+
+```ts
+import { HtmlGuestFrameView } from "cowboy-web/components";
+```
+
+Usage: Inside the HTML poster (Run) and the HTML stage.
+
+Props:
+- `background: string` — The frame scheme's background, painted under the document.
+- `message: string | null` — Why the document stopped, or a notice about its last restart.
+- `onReload?: (() => void) | undefined`
+- `slotRef: React.Ref<HTMLDivElement>` — Where the store places the frame element.
+- `status: HtmlStageStatus`
+
+### HtmlPosterView (view, experimental)
+
+A scripted HTML widget version in the transcript: poster, facts and the
+Run / Fullscreen / Immersive actions, or its inline frame while running.
+
+```ts
+import { HtmlPosterView } from "cowboy-web/components";
+```
+
+Usage: The body of an `html_app` widget row on an admitted Desktop Chrome.
+
+Props:
+- `age: string | null` — The version's age, or null when unknown.
+- `bytes: number`
+- `inlineFrame: React.ReactNode` — The inline slot (`HtmlGuestFrame`), while running inline.
+- `inlineHeight: number`
+- `onFullscreen: () => void`
+- `onImmersive: () => void`
+- `onRun: () => void`
+- `onShow: () => void`
+- `onStop: () => void`
+- `pack: string | null`
+- `placement: HtmlRowPlacement` — Where the page's live frame is, as seen from this row.
+- `poster: React.ReactNode` — The agent's poster, or null for the viewport glyph.
+- `stopped: string | null` — Why this row's document stopped, while it is stopped.
+- `title: string`
+- `version: number`
+
+Stories: widgets-html-widget--default
+
+### HtmlSendConfirmView (view, experimental)
+
+The text an HTML widget asked to send, before anything leaves the device.
+
+```ts
+import { HtmlSendConfirmView } from "cowboy-web/components";
+```
+
+Usage: Over the transcript when a running HTML widget calls cowboy.send.
+
+Props:
+- `busy?: boolean | undefined`
+- `notice?: string | null | undefined` — Why the last send did not go through.
+- `onCancel: () => void`
+- `onSend: () => void`
+- `open: boolean`
+- `portal?: boolean | undefined = true` — Render inline (scenes) instead of in a portal.
+- `source: string` — `HTML #w<n> v<k>`.
+- `text: string`
+
+### HtmlStageView (view, experimental)
+
+The Desktop stage of an HTML widget: toolbar, frame and key line.
+
+```ts
+import { HtmlStageView } from "cowboy-web/components";
+```
+
+Usage: The Conversation pane's side panel and the immersive modal.
+
+Props:
+- `age: string | null` — The version's age, for the version menu.
+- `frame: React.ReactNode` — The frame area (an `HtmlGuestFrame`).
+- `frameTheme: "light" | "dark"`
+- `handle: string | null`
+- `notice?: React.ReactNode` — A notice above the frame (a restart's state loss).
+- `onClose: () => void`
+- `onCopySource: () => void`
+- `onDownload: () => void`
+- `onFrameTheme: () => void`
+- `onKeyDown?: ((event: React.KeyboardEvent<HTMLElement>) => void) | undefined`
+- `onPreset: (preset: ViewportPresetId) => void`
+- `onReload: () => void`
+- `onToggleImmersive: () => void`
+- `onToggleSource: () => void`
+- `placement: Exclude<HtmlStagePlacement, "inline">`
+- `preset: ViewportPresetId`
+- `regionRef?: React.Ref<HTMLElement> | undefined`
+- `scale: number`
+- `showSource: boolean` — The source view replaces the frame.
+- `source: string | null`
+- `title: string`
+- `version: number`
+
 ### MessageBubble (view, stable)
 
 A user or assistant message in the transcript (chat card, Markdown body).
@@ -111,6 +262,23 @@ full-screen mode).
 - `title?: ReactNode` — Heading shown at the top of the sheet/dialog.
 
 Also accepts the attributes of BottomSheetProps (not listed).
+
+### StageSplit (view, experimental)
+
+The Conversation pane's transcript beside the HTML stage, with a splitter.
+
+```ts
+import { StageSplit } from "cowboy-web/components";
+```
+
+Usage: Desktop Conversation pane while an HTML widget is open in the panel.
+
+Props:
+- `initialRatio?: number | undefined = 0.6` — Initial stage share of the pane (a per-device layout preference).
+- `onFits?: ((fits: boolean) => void) | undefined` — Whether the pane is wide enough for the panel.
+- `onRatio?: ((ratio: number) => void) | undefined` — The stage share after the person moved the splitter.
+- `stage: React.ReactNode | null`
+- `transcript: React.ReactNode`
 
 ### ToolCard (view)
 

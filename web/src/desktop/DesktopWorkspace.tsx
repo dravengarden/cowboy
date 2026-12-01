@@ -1,4 +1,5 @@
 import { desktopSize } from "../surface/desktopSize";
+import { HtmlStageHost } from "../widgets/html/HtmlStage";
 import { alpha, Box, Typography } from "@mui/material";
 import { lazy, memo, Suspense, useEffect, useMemo } from "react";
 import {
@@ -443,7 +444,7 @@ export const DesktopWorkspace = memo(function DesktopWorkspace({
           tabIndex={-1}
           sx={{ flex: 1, minHeight: 0, display: conversationShown ? "flex" : "none", flexDirection: "column", overflow: "hidden" }}
         >
-          {conversation}
+          <HtmlStageHost sessionId={sessionId}>{conversation}</HtmlStageHost>
         </Box>
         {reviewMounted && (
           <Box

@@ -1,0 +1,158 @@
+{
+  "components": {
+    "html-poster-view": {
+      "id": "html-poster-view",
+      "name": "HtmlPosterView",
+      "path": "src/widgets/html/HtmlPosterView.tsx",
+      "description": "A scripted HTML widget version in the transcript: poster, facts and the\nRun / Fullscreen / Immersive actions, or its inline frame while running.",
+      "summary": null,
+      "jsDocTags": {
+        "ux-role": [
+          "view"
+        ],
+        "ux-usage": [
+          "The body of an `html_app` widget row on an admitted Desktop Chrome."
+        ],
+        "ux-status": [
+          "experimental"
+        ]
+      },
+      "reactComponentMeta": {
+        "displayName": "HtmlPosterView",
+        "props": {
+          "age": {
+            "name": "age",
+            "description": "The version's age, or null when unknown.",
+            "required": true,
+            "type": {
+              "name": "string | null"
+            }
+          },
+          "bytes": {
+            "name": "bytes",
+            "description": "",
+            "required": true,
+            "type": {
+              "name": "number"
+            }
+          },
+          "inlineFrame": {
+            "name": "inlineFrame",
+            "description": "The inline slot (`HtmlGuestFrame`), while running inline.",
+            "required": true,
+            "type": {
+              "name": "React.ReactNode"
+            }
+          },
+          "inlineHeight": {
+            "name": "inlineHeight",
+            "description": "",
+            "required": true,
+            "type": {
+              "name": "number"
+            }
+          },
+          "onFullscreen": {
+            "name": "onFullscreen",
+            "description": "",
+            "required": true,
+            "type": {
+              "name": "() => void"
+            }
+          },
+          "onImmersive": {
+            "name": "onImmersive",
+            "description": "",
+            "required": true,
+            "type": {
+              "name": "() => void"
+            }
+          },
+          "onRun": {
+            "name": "onRun",
+            "description": "",
+            "required": true,
+            "type": {
+              "name": "() => void"
+            }
+          },
+          "onShow": {
+            "name": "onShow",
+            "description": "",
+            "required": true,
+            "type": {
+              "name": "() => void"
+            }
+          },
+          "onStop": {
+            "name": "onStop",
+            "description": "",
+            "required": true,
+            "type": {
+              "name": "() => void"
+            }
+          },
+          "pack": {
+            "name": "pack",
+            "description": "",
+            "required": true,
+            "type": {
+              "name": "string | null"
+            }
+          },
+          "placement": {
+            "name": "placement",
+            "description": "Where the page's live frame is, as seen from this row.",
+            "required": true,
+            "type": {
+              "name": "HtmlRowPlacement"
+            }
+          },
+          "poster": {
+            "name": "poster",
+            "description": "The agent's poster, or null for the viewport glyph.",
+            "required": true,
+            "type": {
+              "name": "React.ReactNode"
+            }
+          },
+          "stopped": {
+            "name": "stopped",
+            "description": "Why this row's document stopped, while it is stopped.",
+            "required": true,
+            "type": {
+              "name": "string | null"
+            }
+          },
+          "title": {
+            "name": "title",
+            "description": "",
+            "required": true,
+            "type": {
+              "name": "string"
+            }
+          },
+          "version": {
+            "name": "version",
+            "description": "",
+            "required": true,
+            "type": {
+              "name": "number"
+            }
+          }
+        }
+      },
+      "x-ux": {
+        "role": "view",
+        "usage": "The body of an `html_app` widget row on an admitted Desktop Chrome.",
+        "status": "experimental",
+        "import": "cowboy-web/components",
+        "entrypoint": "src/components/index.ts",
+        "inheritedFrom": [],
+        "scenes": [
+          "widgets-html-widget"
+        ]
+      }
+    }
+  }
+}

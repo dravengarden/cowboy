@@ -1,0 +1,79 @@
+{
+  "components": {
+    "stage-split": {
+      "id": "stage-split",
+      "name": "StageSplit",
+      "path": "src/widgets/html/StageSplit.tsx",
+      "description": "The Conversation pane's transcript beside the HTML stage, with a splitter.",
+      "summary": null,
+      "jsDocTags": {
+        "ux-role": [
+          "view"
+        ],
+        "ux-usage": [
+          "Desktop Conversation pane while an HTML widget is open in the panel."
+        ],
+        "ux-status": [
+          "experimental"
+        ]
+      },
+      "reactComponentMeta": {
+        "displayName": "StageSplit",
+        "props": {
+          "initialRatio": {
+            "name": "initialRatio",
+            "description": "Initial stage share of the pane (a per-device layout preference).",
+            "required": false,
+            "type": {
+              "name": "number | undefined"
+            },
+            "defaultValue": {
+              "value": "0.6"
+            }
+          },
+          "onFits": {
+            "name": "onFits",
+            "description": "Whether the pane is wide enough for the panel.",
+            "required": false,
+            "type": {
+              "name": "((fits: boolean) => void) | undefined"
+            }
+          },
+          "onRatio": {
+            "name": "onRatio",
+            "description": "The stage share after the person moved the splitter.",
+            "required": false,
+            "type": {
+              "name": "((ratio: number) => void) | undefined"
+            }
+          },
+          "stage": {
+            "name": "stage",
+            "description": "",
+            "required": true,
+            "type": {
+              "name": "React.ReactNode | null"
+            }
+          },
+          "transcript": {
+            "name": "transcript",
+            "description": "",
+            "required": true,
+            "type": {
+              "name": "React.ReactNode"
+            }
+          }
+        }
+      },
+      "x-ux": {
+        "role": "view",
+        "usage": "Desktop Conversation pane while an HTML widget is open in the panel.",
+        "status": "experimental",
+        "import": "cowboy-web/components",
+        "entrypoint": "src/components/index.ts",
+        "inheritedFrom": [],
+        "scenes": []
+      }
+    }
+  }
+}

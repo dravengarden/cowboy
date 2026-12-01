@@ -1,0 +1,11 @@
+{
+  "components": {
+    "html-guest-frame-view": {
+      "id": "html-guest-frame-view",
+      "name": "HtmlGuestFrameView",
+      "path": "src/widgets/html/HtmlGuestFrame.tsx",
+      "import": "import { HtmlGuestFrameView } from \"cowboy-web/components\";",
+      "stories": {}
+    }
+  }
+}

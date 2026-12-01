@@ -17,6 +17,7 @@ import type { ParsedDocument } from "./widgetDocument";
 import { WidgetNode } from "./WidgetNodes";
 import { useWidgetSorts, WidgetSortContext, WidgetVerifiedContext } from "./widgetMode";
 import { WidgetInteractionContext, type WidgetInteraction } from "./widgetInteractions";
+import { HtmlRowContext, htmlStageTarget, useScriptedHtml } from "./html/HtmlAppPoster";
 
 const WidgetInspector = lazy(() => import("./WidgetInspector"));
 
@@ -218,8 +219,16 @@ export default function WidgetView(props: WidgetViewProps): React.JSX.Element {
   const { document } = props;
   const [open, setOpen] = useState(false);
   const sorts = useWidgetSorts();
-  const { clock } = useServices();
+  const { clock, htmlApps } = useServices();
   const desktop = useContext(SurfaceContext)?.kind === "desktop";
+  // A scripted `html_app` opens the page's stage, not the inspector (§8.2).
+  const html = document.root.type === "html_app" ? document.root : null;
+  const scriptedHtml = useScriptedHtml(html !== null);
+  const row = { handle: props.handle ?? null, updatedAtMs: props.updatedAtMs ?? null };
+  const htmlTarget =
+    html && scriptedHtml && props.verified === true && props.interaction && !props.interaction.closed
+      ? htmlStageTarget(html, { ...row, sessionId: props.interaction.sessionId, widgetId: props.interaction.widgetId })
+      : null;
   const body = (
     <Box sx={{ display: "grid", gap: 1.25, minWidth: 0 }}>
       <WidgetNode node={document.root} />
@@ -238,7 +247,7 @@ export default function WidgetView(props: WidgetViewProps): React.JSX.Element {
             now={clock.now()}
             desktop={desktop}
             open={open}
-            onOpen={(): void => setOpen(true)}
+            onOpen={(): void => (htmlTarget ? htmlApps.stage.open(htmlTarget, "panel") : setOpen(true))}
             foldHeight={document.presentation?.inline === false ? null : HEIGHT[document.presentation?.height ?? "md"]}
             overlay={open ? (
               <Suspense fallback={null}>
@@ -246,7 +255,7 @@ export default function WidgetView(props: WidgetViewProps): React.JSX.Element {
               </Suspense>
             ) : null}
           >
-            {body}
+            <HtmlRowContext.Provider value={row}>{body}</HtmlRowContext.Provider>
           </WidgetCard>
         </WidgetSortContext.Provider>
       </WidgetInteractionContext.Provider>

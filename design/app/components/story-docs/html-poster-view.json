@@ -1,0 +1,11 @@
+{
+  "components": {
+    "html-poster-view": {
+      "id": "html-poster-view",
+      "name": "HtmlPosterView",
+      "path": "src/widgets/html/HtmlPosterView.tsx",
+      "import": "import { HtmlPosterView } from \"cowboy-web/components\";",
+      "stories": {}
+    }
+  }
+}

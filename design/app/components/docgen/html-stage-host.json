@@ -1,0 +1,54 @@
+{
+  "components": {
+    "html-stage-host": {
+      "id": "html-stage-host",
+      "name": "HtmlStageHost",
+      "path": "src/widgets/html/HtmlStage.tsx",
+      "description": "The Conversation pane's transcript with the page's HTML stage: the side\npanel, the immersive modal and the guest-send confirmation.",
+      "summary": null,
+      "jsDocTags": {
+        "ux-role": [
+          "container"
+        ],
+        "ux-usage": [
+          "DesktopWorkspace wraps the transcript in it; scenes render it\nwith a fake stage store from `cowboy-web/services`."
+        ],
+        "ux-status": [
+          "experimental"
+        ]
+      },
+      "reactComponentMeta": {
+        "displayName": "HtmlStageHost",
+        "props": {
+          "children": {
+            "name": "children",
+            "description": "",
+            "required": true,
+            "type": {
+              "name": "React.ReactNode"
+            }
+          },
+          "sessionId": {
+            "name": "sessionId",
+            "description": "",
+            "required": true,
+            "type": {
+              "name": "string | null"
+            }
+          }
+        }
+      },
+      "x-ux": {
+        "role": "container",
+        "usage": "DesktopWorkspace wraps the transcript in it; scenes render it\nwith a fake stage store from `cowboy-web/services`.",
+        "status": "experimental",
+        "import": "cowboy-web/components",
+        "entrypoint": "src/components/index.ts",
+        "inheritedFrom": [],
+        "scenes": [
+          "widgets-html-widget"
+        ]
+      }
+    }
+  }
+}

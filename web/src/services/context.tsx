@@ -1,11 +1,15 @@
 import { createContext, type ReactNode, useContext } from "react";
+import { createHtmlStageStore, scriptedHtmlAvailable } from "../widgets/html/htmlStageDefaults";
 import type { Clock, Services } from "./types";
 
 export const systemClock: Clock = { now: () => Date.now() };
 
 /** The production services. The context defaults to them, so the product
  *  root needs no provider and its behaviour does not change. */
-export const defaultServices: Services = { clock: systemClock };
+export const defaultServices: Services = {
+  clock: systemClock,
+  htmlApps: { stage: createHtmlStageStore(), available: scriptedHtmlAvailable },
+};
 
 const ServicesContext = createContext<Services>(defaultServices);
 

@@ -70,6 +70,152 @@
         ]
       }
     },
+    "html-guest-frame": {
+      "id": "html-guest-frame",
+      "name": "HtmlGuestFrame",
+      "description": "The stage's slot at `placement`: attaches to the page's stage store,\nreports its size and whether it is in view (§10).",
+      "docgen": {
+        "$ref": "docgen/html-guest-frame.json#/components/html-guest-frame"
+      },
+      "stories": {
+        "$ref": "story-docs/html-guest-frame.json#/components/html-guest-frame"
+      },
+      "x-ux": {
+        "role": "container",
+        "usage": "The inline row, the panel and the immersive stage; scenes inject a\nstage store through `ServicesProvider`.",
+        "status": "experimental",
+        "import": "cowboy-web/components",
+        "entrypoint": "src/components/index.ts",
+        "inheritedFrom": [],
+        "scenes": [
+          "widgets-html-widget"
+        ]
+      }
+    },
+    "html-guest-frame-view": {
+      "id": "html-guest-frame-view",
+      "name": "HtmlGuestFrameView",
+      "description": "The box a sandboxed HTML widget document is shown in, with its starting\nand stopped states drawn over it.",
+      "docgen": {
+        "$ref": "docgen/html-guest-frame-view.json#/components/html-guest-frame-view"
+      },
+      "stories": {
+        "$ref": "story-docs/html-guest-frame-view.json#/components/html-guest-frame-view"
+      },
+      "x-ux": {
+        "role": "view",
+        "usage": "Inside the HTML poster (Run) and the HTML stage.",
+        "status": "experimental",
+        "import": "cowboy-web/components",
+        "entrypoint": "src/components/index.ts",
+        "inheritedFrom": [],
+        "scenes": []
+      }
+    },
+    "html-poster-view": {
+      "id": "html-poster-view",
+      "name": "HtmlPosterView",
+      "description": "A scripted HTML widget version in the transcript: poster, facts and the\nRun / Fullscreen / Immersive actions, or its inline frame while running.",
+      "docgen": {
+        "$ref": "docgen/html-poster-view.json#/components/html-poster-view"
+      },
+      "stories": {
+        "$ref": "story-docs/html-poster-view.json#/components/html-poster-view"
+      },
+      "x-ux": {
+        "role": "view",
+        "usage": "The body of an `html_app` widget row on an admitted Desktop Chrome.",
+        "status": "experimental",
+        "import": "cowboy-web/components",
+        "entrypoint": "src/components/index.ts",
+        "inheritedFrom": [],
+        "scenes": [
+          "widgets-html-widget"
+        ]
+      }
+    },
+    "html-send-confirm-view": {
+      "id": "html-send-confirm-view",
+      "name": "HtmlSendConfirmView",
+      "description": "The text an HTML widget asked to send, before anything leaves the device.",
+      "docgen": {
+        "$ref": "docgen/html-send-confirm-view.json#/components/html-send-confirm-view"
+      },
+      "stories": {
+        "$ref": "story-docs/html-send-confirm-view.json#/components/html-send-confirm-view"
+      },
+      "x-ux": {
+        "role": "view",
+        "usage": "Over the transcript when a running HTML widget calls cowboy.send.",
+        "status": "experimental",
+        "import": "cowboy-web/components",
+        "entrypoint": "src/components/index.ts",
+        "inheritedFrom": [],
+        "scenes": []
+      }
+    },
+    "html-stage": {
+      "id": "html-stage",
+      "name": "HtmlStage",
+      "description": "The stage of one placement (panel or immersive), keyboard-first.",
+      "docgen": {
+        "$ref": "docgen/html-stage.json#/components/html-stage"
+      },
+      "stories": {
+        "$ref": "story-docs/html-stage.json#/components/html-stage"
+      },
+      "x-ux": {
+        "role": "container",
+        "usage": "Rendered by HtmlStageHost; reads the page's stage store.",
+        "status": "experimental",
+        "import": "cowboy-web/components",
+        "entrypoint": "src/components/index.ts",
+        "inheritedFrom": [],
+        "scenes": []
+      }
+    },
+    "html-stage-host": {
+      "id": "html-stage-host",
+      "name": "HtmlStageHost",
+      "description": "The Conversation pane's transcript with the page's HTML stage: the side\npanel, the immersive modal and the guest-send confirmation.",
+      "docgen": {
+        "$ref": "docgen/html-stage-host.json#/components/html-stage-host"
+      },
+      "stories": {
+        "$ref": "story-docs/html-stage-host.json#/components/html-stage-host"
+      },
+      "x-ux": {
+        "role": "container",
+        "usage": "DesktopWorkspace wraps the transcript in it; scenes render it\nwith a fake stage store from `cowboy-web/services`.",
+        "status": "experimental",
+        "import": "cowboy-web/components",
+        "entrypoint": "src/components/index.ts",
+        "inheritedFrom": [],
+        "scenes": [
+          "widgets-html-widget"
+        ]
+      }
+    },
+    "html-stage-view": {
+      "id": "html-stage-view",
+      "name": "HtmlStageView",
+      "description": "The Desktop stage of an HTML widget: toolbar, frame and key line.",
+      "docgen": {
+        "$ref": "docgen/html-stage-view.json#/components/html-stage-view"
+      },
+      "stories": {
+        "$ref": "story-docs/html-stage-view.json#/components/html-stage-view"
+      },
+      "x-ux": {
+        "role": "view",
+        "usage": "The Conversation pane's side panel and the immersive modal.",
+        "status": "experimental",
+        "import": "cowboy-web/components",
+        "entrypoint": "src/components/index.ts",
+        "inheritedFrom": [],
+        "scenes": []
+      }
+    },
     "message-bubble": {
       "id": "message-bubble",
       "name": "MessageBubble",
@@ -111,6 +257,26 @@
         "inheritedFrom": [
           "BottomSheetProps"
         ],
+        "scenes": []
+      }
+    },
+    "stage-split": {
+      "id": "stage-split",
+      "name": "StageSplit",
+      "description": "The Conversation pane's transcript beside the HTML stage, with a splitter.",
+      "docgen": {
+        "$ref": "docgen/stage-split.json#/components/stage-split"
+      },
+      "stories": {
+        "$ref": "story-docs/stage-split.json#/components/stage-split"
+      },
+      "x-ux": {
+        "role": "view",
+        "usage": "Desktop Conversation pane while an HTML widget is open in the panel.",
+        "status": "experimental",
+        "import": "cowboy-web/components",
+        "entrypoint": "src/components/index.ts",
+        "inheritedFrom": [],
         "scenes": []
       }
     },

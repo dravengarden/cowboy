@@ -1,7 +1,17 @@
+import type { HtmlStageStore } from "../widgets/html/htmlStageStore";
+
 /** Wall-clock reads for relative ages and timestamps shown in Views. */
 export interface Clock {
   /** Milliseconds since the epoch, like `Date.now()`. */
   now(): number;
+}
+
+/** Scripted HTML widgets (docs/widget-html.md §8): the page's one stage and
+ *  whether this client may run them at all. */
+export interface HtmlApps {
+  stage: HtmlStageStore;
+  /** An admitted engine and a Controller with `widgets.html_apps` on. */
+  available(): Promise<boolean>;
 }
 
 /**
@@ -12,4 +22,5 @@ export interface Clock {
  */
 export interface Services {
   clock: Clock;
+  htmlApps: HtmlApps;
 }

@@ -1,0 +1,11 @@
+{
+  "components": {
+    "html-stage-view": {
+      "id": "html-stage-view",
+      "name": "HtmlStageView",
+      "path": "src/widgets/html/HtmlStageView.tsx",
+      "import": "import { HtmlStageView } from \"cowboy-web/components\";",
+      "stories": {}
+    }
+  }
+}

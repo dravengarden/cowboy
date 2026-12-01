@@ -1,0 +1,11 @@
+{
+  "components": {
+    "html-send-confirm-view": {
+      "id": "html-send-confirm-view",
+      "name": "HtmlSendConfirmView",
+      "path": "src/widgets/html/HtmlSendConfirm.tsx",
+      "import": "import { HtmlSendConfirmView } from \"cowboy-web/components\";",
+      "stories": {}
+    }
+  }
+}

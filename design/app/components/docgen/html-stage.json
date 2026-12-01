@@ -1,0 +1,44 @@
+{
+  "components": {
+    "html-stage": {
+      "id": "html-stage",
+      "name": "HtmlStage",
+      "path": "src/widgets/html/HtmlStage.tsx",
+      "description": "The stage of one placement (panel or immersive), keyboard-first.",
+      "summary": null,
+      "jsDocTags": {
+        "ux-role": [
+          "container"
+        ],
+        "ux-usage": [
+          "Rendered by HtmlStageHost; reads the page's stage store."
+        ],
+        "ux-status": [
+          "experimental"
+        ]
+      },
+      "reactComponentMeta": {
+        "displayName": "HtmlStage",
+        "props": {
+          "placement": {
+            "name": "placement",
+            "description": "",
+            "required": true,
+            "type": {
+              "name": "\"panel\" | \"immersive\""
+            }
+          }
+        }
+      },
+      "x-ux": {
+        "role": "container",
+        "usage": "Rendered by HtmlStageHost; reads the page's stage store.",
+        "status": "experimental",
+        "import": "cowboy-web/components",
+        "entrypoint": "src/components/index.ts",
+        "inheritedFrom": [],
+        "scenes": []
+      }
+    }
+  }
+}

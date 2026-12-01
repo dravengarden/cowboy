@@ -1,0 +1,11 @@
+{
+  "components": {
+    "stage-split": {
+      "id": "stage-split",
+      "name": "StageSplit",
+      "path": "src/widgets/html/StageSplit.tsx",
+      "import": "import { StageSplit } from \"cowboy-web/components\";",
+      "stories": {}
+    }
+  }
+}

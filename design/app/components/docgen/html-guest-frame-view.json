@@ -1,0 +1,76 @@
+{
+  "components": {
+    "html-guest-frame-view": {
+      "id": "html-guest-frame-view",
+      "name": "HtmlGuestFrameView",
+      "path": "src/widgets/html/HtmlGuestFrame.tsx",
+      "description": "The box a sandboxed HTML widget document is shown in, with its starting\nand stopped states drawn over it.",
+      "summary": null,
+      "jsDocTags": {
+        "ux-role": [
+          "view"
+        ],
+        "ux-usage": [
+          "Inside the HTML poster (Run) and the HTML stage."
+        ],
+        "ux-status": [
+          "experimental"
+        ]
+      },
+      "reactComponentMeta": {
+        "displayName": "HtmlGuestFrameView",
+        "props": {
+          "background": {
+            "name": "background",
+            "description": "The frame scheme's background, painted under the document.",
+            "required": true,
+            "type": {
+              "name": "string"
+            }
+          },
+          "message": {
+            "name": "message",
+            "description": "Why the document stopped, or a notice about its last restart.",
+            "required": true,
+            "type": {
+              "name": "string | null"
+            }
+          },
+          "onReload": {
+            "name": "onReload",
+            "description": "",
+            "required": false,
+            "type": {
+              "name": "(() => void) | undefined"
+            }
+          },
+          "slotRef": {
+            "name": "slotRef",
+            "description": "Where the store places the frame element.",
+            "required": true,
+            "type": {
+              "name": "React.Ref<HTMLDivElement>"
+            }
+          },
+          "status": {
+            "name": "status",
+            "description": "",
+            "required": true,
+            "type": {
+              "name": "HtmlStageStatus"
+            }
+          }
+        }
+      },
+      "x-ux": {
+        "role": "view",
+        "usage": "Inside the HTML poster (Run) and the HTML stage.",
+        "status": "experimental",
+        "import": "cowboy-web/components",
+        "entrypoint": "src/components/index.ts",
+        "inheritedFrom": [],
+        "scenes": []
+      }
+    }
+  }
+}

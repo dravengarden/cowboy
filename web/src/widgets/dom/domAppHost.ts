@@ -8,7 +8,8 @@
 export const DOM_APP_SANDBOX = "allow-scripts";
 export const APP_SHELL_URL = "/app-shell.html";
 
-const FEATURES = [
+/** Features every guest frame is denied through its `allow` list. */
+export const FRAME_DENIED_FEATURES: readonly string[] = [
   "accelerometer", "ambient-light-sensor", "autoplay", "bluetooth", "camera",
   "clipboard-read", "clipboard-write", "display-capture", "encrypted-media",
   "fullscreen", "gamepad", "geolocation", "gyroscope", "hid", "idle-detection",
@@ -51,7 +52,7 @@ export function startDomApp(
 ): DomApp {
   const frame = document.createElement("iframe");
   frame.setAttribute("sandbox", DOM_APP_SANDBOX);
-  frame.setAttribute("allow", FEATURES.map((feature) => `${feature} 'none'`).join("; "));
+  frame.setAttribute("allow", FRAME_DENIED_FEATURES.map((feature) => `${feature} 'none'`).join("; "));
   frame.setAttribute("referrerpolicy", "no-referrer");
   frame.setAttribute("title", "App");
   frame.style.cssText = "display:block;width:100%;height:120px;border:0;background:transparent";

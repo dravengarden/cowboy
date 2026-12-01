@@ -15,8 +15,10 @@ export type AppMessageTarget = {
   code: string;
   /** A `dom_app` identity is `dom_app:<hex>`, never a plain digest. An
    *  `mcp_app` passes its signed view's digest as `code` and its frame
-   *  lease: its identity is `mcp_app:<hex>`. */
-  kind?: "app" | "dom_app" | "mcp_app";
+   *  lease: its identity is `mcp_app:<hex>`. An `html_app` passes
+   *  `<version>:<sha256>` of the stored version it runs: its identity is
+   *  `html_app:<version>:<sha256>` (docs/widget-html.md §9.1). */
+  kind?: "app" | "dom_app" | "mcp_app" | "html_app";
   lease?: string;
 };
 
@@ -104,6 +106,8 @@ export async function prepareAppMessage(
     codeSha256:
       target.kind === "mcp_app"
         ? `mcp_app:${target.code}`
+        : target.kind === "html_app"
+          ? `html_app:${target.code}`
         : target.kind === "dom_app"
           ? `dom_app:${await sha256(target.code)}`
           : await sha256(target.code),

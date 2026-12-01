@@ -1,0 +1,54 @@
+{
+  "components": {
+    "html-guest-frame": {
+      "id": "html-guest-frame",
+      "name": "HtmlGuestFrame",
+      "path": "src/widgets/html/HtmlGuestFrame.tsx",
+      "description": "The stage's slot at `placement`: attaches to the page's stage store,\nreports its size and whether it is in view (§10).",
+      "summary": null,
+      "jsDocTags": {
+        "ux-role": [
+          "container"
+        ],
+        "ux-usage": [
+          "The inline row, the panel and the immersive stage; scenes inject a\nstage store through `ServicesProvider`."
+        ],
+        "ux-status": [
+          "experimental"
+        ]
+      },
+      "reactComponentMeta": {
+        "displayName": "HtmlGuestFrame",
+        "props": {
+          "background": {
+            "name": "background",
+            "description": "",
+            "required": true,
+            "type": {
+              "name": "string"
+            }
+          },
+          "placement": {
+            "name": "placement",
+            "description": "",
+            "required": true,
+            "type": {
+              "name": "HtmlStagePlacement"
+            }
+          }
+        }
+      },
+      "x-ux": {
+        "role": "container",
+        "usage": "The inline row, the panel and the immersive stage; scenes inject a\nstage store through `ServicesProvider`.",
+        "status": "experimental",
+        "import": "cowboy-web/components",
+        "entrypoint": "src/components/index.ts",
+        "inheritedFrom": [],
+        "scenes": [
+          "widgets-html-widget"
+        ]
+      }
+    }
+  }
+}

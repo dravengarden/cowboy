@@ -1,0 +1,212 @@
+{
+  "components": {
+    "html-stage-view": {
+      "id": "html-stage-view",
+      "name": "HtmlStageView",
+      "path": "src/widgets/html/HtmlStageView.tsx",
+      "description": "The Desktop stage of an HTML widget: toolbar, frame and key line.",
+      "summary": null,
+      "jsDocTags": {
+        "ux-role": [
+          "view"
+        ],
+        "ux-usage": [
+          "The Conversation pane's side panel and the immersive modal."
+        ],
+        "ux-status": [
+          "experimental"
+        ]
+      },
+      "reactComponentMeta": {
+        "displayName": "HtmlStageView",
+        "props": {
+          "age": {
+            "name": "age",
+            "description": "The version's age, for the version menu.",
+            "required": true,
+            "type": {
+              "name": "string | null"
+            }
+          },
+          "frame": {
+            "name": "frame",
+            "description": "The frame area (an `HtmlGuestFrame`).",
+            "required": true,
+            "type": {
+              "name": "React.ReactNode"
+            }
+          },
+          "frameTheme": {
+            "name": "frameTheme",
+            "description": "",
+            "required": true,
+            "type": {
+              "name": "\"light\" | \"dark\""
+            }
+          },
+          "handle": {
+            "name": "handle",
+            "description": "",
+            "required": true,
+            "type": {
+              "name": "string | null"
+            }
+          },
+          "notice": {
+            "name": "notice",
+            "description": "A notice above the frame (a restart's state loss).",
+            "required": false,
+            "type": {
+              "name": "React.ReactNode"
+            }
+          },
+          "onClose": {
+            "name": "onClose",
+            "description": "",
+            "required": true,
+            "type": {
+              "name": "() => void"
+            }
+          },
+          "onCopySource": {
+            "name": "onCopySource",
+            "description": "",
+            "required": true,
+            "type": {
+              "name": "() => void"
+            }
+          },
+          "onDownload": {
+            "name": "onDownload",
+            "description": "",
+            "required": true,
+            "type": {
+              "name": "() => void"
+            }
+          },
+          "onFrameTheme": {
+            "name": "onFrameTheme",
+            "description": "",
+            "required": true,
+            "type": {
+              "name": "() => void"
+            }
+          },
+          "onKeyDown": {
+            "name": "onKeyDown",
+            "description": "",
+            "required": false,
+            "type": {
+              "name": "((event: React.KeyboardEvent<HTMLElement>) => void) | undefined"
+            }
+          },
+          "onPreset": {
+            "name": "onPreset",
+            "description": "",
+            "required": true,
+            "type": {
+              "name": "(preset: ViewportPresetId) => void"
+            }
+          },
+          "onReload": {
+            "name": "onReload",
+            "description": "",
+            "required": true,
+            "type": {
+              "name": "() => void"
+            }
+          },
+          "onToggleImmersive": {
+            "name": "onToggleImmersive",
+            "description": "",
+            "required": true,
+            "type": {
+              "name": "() => void"
+            }
+          },
+          "onToggleSource": {
+            "name": "onToggleSource",
+            "description": "",
+            "required": true,
+            "type": {
+              "name": "() => void"
+            }
+          },
+          "placement": {
+            "name": "placement",
+            "description": "",
+            "required": true,
+            "type": {
+              "name": "Exclude<HtmlStagePlacement, \"inline\">"
+            }
+          },
+          "preset": {
+            "name": "preset",
+            "description": "",
+            "required": true,
+            "type": {
+              "name": "ViewportPresetId"
+            }
+          },
+          "regionRef": {
+            "name": "regionRef",
+            "description": "",
+            "required": false,
+            "type": {
+              "name": "React.Ref<HTMLElement> | undefined"
+            }
+          },
+          "scale": {
+            "name": "scale",
+            "description": "",
+            "required": true,
+            "type": {
+              "name": "number"
+            }
+          },
+          "showSource": {
+            "name": "showSource",
+            "description": "The source view replaces the frame.",
+            "required": true,
+            "type": {
+              "name": "boolean"
+            }
+          },
+          "source": {
+            "name": "source",
+            "description": "",
+            "required": true,
+            "type": {
+              "name": "string | null"
+            }
+          },
+          "title": {
+            "name": "title",
+            "description": "",
+            "required": true,
+            "type": {
+              "name": "string"
+            }
+          },
+          "version": {
+            "name": "version",
+            "description": "",
+            "required": true,
+            "type": {
+              "name": "number"
+            }
+          }
+        }
+      },
+      "x-ux": {
+        "role": "view",
+        "usage": "The Conversation pane's side panel and the immersive modal.",
+        "status": "experimental",
+        "import": "cowboy-web/components",
+        "entrypoint": "src/components/index.ts",
+        "inheritedFrom": [],
+        "scenes": []
+      }
+    }
+  }
+}
