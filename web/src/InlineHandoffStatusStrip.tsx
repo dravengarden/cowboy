@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Alert, Box, Button, CircularProgress, keyframes, Stack, Typography } from "@mui/material";
+import { Alert, Box, Button, CircularProgress, Stack, Typography } from "@mui/material";
 import { alpha } from "@mui/material/styles";
 import CallSplitOutlined from "@mui/icons-material/CallSplitOutlined";
 import ErrorOutline from "@mui/icons-material/ErrorOutline";
@@ -8,11 +8,7 @@ import { reloadSession } from "./sessionReload";
 import { handoffOperation, SessionHandoffCancel } from "./SessionHandoffCancel";
 import { useStoreSelector } from "./store";
 import { glyphSize } from "./surface/desktopSize";
-
-const sheen = keyframes`
-  0% { transform: translateX(-100%); }
-  100% { transform: translateX(260%); }
-`;
+import { bottomEdgeLoadingSx } from "./thoughtSurface";
 
 function focusComposer(): void {
   document.querySelector<HTMLElement>(
@@ -113,26 +109,29 @@ export function InlineHandoffStatusStrip({
         role="region"
         aria-label={`Forked conversation ready for ${agent}`}
         onClick={focusComposer}
-        sx={(theme) => ({
-          mt: 1.5,
-          px: 1.75,
-          py: 1.25,
-          borderRadius: "12px",
-          border: 1,
-          borderStyle: "dashed",
-          borderColor: alpha(theme.palette.divider, 0.9),
-          bgcolor: alpha(theme.palette.action.hover, theme.palette.mode === "dark" ? 0.35 : 0.45),
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 1.25,
-          cursor: "text",
-          transition: "border-color 160ms ease, background-color 160ms ease",
-          "&:hover": {
-            borderColor: alpha(theme.palette.primary.main, 0.45),
-            bgcolor: alpha(theme.palette.primary.main, theme.palette.mode === "dark" ? 0.08 : 0.04),
-          },
-        })}
+        sx={(theme) => {
+          const dark = theme.palette.mode === "dark";
+          return {
+            mt: 1.5,
+            px: 1.5,
+            py: 1.15,
+            borderRadius: { xs: "14px", sm: "10px" },
+            border: "none",
+            bgcolor: theme.palette.background.paper,
+            boxShadow: dark
+              ? `0 2px 8px ${alpha(theme.palette.common.black, 0.28)}, inset 0 1px 0 rgba(255, 255, 255, 0.055)`
+              : "0 2px 8px rgba(15, 23, 42, 0.04), 0 1px 2px rgba(15, 23, 42, 0.045)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 1.25,
+            cursor: "text",
+            transition: "background-color 180ms ease, box-shadow 180ms ease",
+            "&:hover": {
+              bgcolor: `color-mix(in srgb, ${theme.palette.background.paper} ${dark ? 92 : 95}%, ${theme.palette.primary.main})`,
+            },
+          };
+        }}
       >
         <Stack direction="row" spacing={1} alignItems="center" sx={{ minWidth: 0 }}>
           <CallSplitOutlined sx={{ fontSize: glyphSize(16), color: "primary.main", flexShrink: 0 }} />
@@ -153,42 +152,43 @@ export function InlineHandoffStatusStrip({
   const isBlocked = kind === "blocked";
   return (
     <Box
-      sx={(theme) => ({
-        position: "relative",
-        overflow: "hidden",
-        mt: 1.5,
-        px: 1.75,
-        py: 1.35,
-        borderRadius: "12px",
-        border: 1,
-        borderColor: isBlocked
-          ? alpha(theme.palette.error.main, theme.palette.mode === "dark" ? 0.45 : 0.3)
-          : alpha(theme.palette.primary.main, theme.palette.mode === "dark" ? 0.3 : 0.2),
-        bgcolor: isBlocked
-          ? alpha(theme.palette.error.main, theme.palette.mode === "dark" ? 0.1 : 0.04)
-          : alpha(theme.palette.primary.main, theme.palette.mode === "dark" ? 0.09 : 0.04),
-      })}
+      data-handoff-status-strip={kind}
+      sx={(theme) => {
+        const dark = theme.palette.mode === "dark";
+        const fill = theme.palette.background.paper;
+        const accent = isBlocked ? theme.palette.error.main : theme.palette.primary.main;
+        return {
+          position: "relative",
+          overflow: "hidden",
+          mt: 1.5,
+          px: 1.5,
+          py: 1.2,
+          borderRadius: { xs: "14px", sm: "10px" },
+          border: "none",
+          bgcolor: `color-mix(in srgb, ${fill} ${dark ? (isBlocked ? 88 : 87) : (isBlocked ? 94 : 90)}%, ${accent})`,
+          boxShadow: isBlocked
+            ? dark
+              ? `0 1px 4px ${alpha(theme.palette.common.black, 0.28)}, inset 0 1px 0 rgba(255, 255, 255, 0.055)`
+              : `0 2px 6px ${alpha(accent, 0.14)}, 0 1px 2px rgba(15, 23, 42, 0.04)`
+            : dark
+              ? `0 2px 12px ${alpha(accent, 0.22)}, inset 0 1px 0 rgba(255, 255, 255, 0.06)`
+              : `0 2px 10px ${alpha(accent, 0.12)}, 0 1px 3px rgba(15, 23, 42, 0.04)`,
+          ...(!isBlocked && {
+            "&::after": bottomEdgeLoadingSx(
+              theme.palette.primary.main,
+              theme.palette.primary.light,
+              dark,
+            ),
+          }),
+        };
+      }}
     >
-      {!isBlocked && (
-        <Box
-          aria-hidden
-          sx={(theme) => ({
-            position: "absolute",
-            top: 0,
-            left: 0,
-            width: "40%",
-            height: 2,
-            borderRadius: 999,
-            background: `linear-gradient(90deg, transparent, ${theme.palette.primary.main}, transparent)`,
-            animation: `${sheen} 1.8s ease-in-out infinite`,
-          })}
-        />
-      )}
       <Stack
         direction={{ xs: "column", sm: "row" }}
-        spacing={1.25}
+        spacing={1}
         alignItems={{ xs: "stretch", sm: "center" }}
         justifyContent="space-between"
+        sx={{ position: "relative", zIndex: 1 }}
       >
         {isBlocked ? (
           <BlockedStripContent sessionId={sessionId} location={location} detail={crashDetail} />
@@ -209,7 +209,7 @@ export function InlineHandoffStatusStrip({
           </Stack>
         )}
         {operation !== undefined && (
-          <Box sx={{ flexShrink: 0, alignSelf: { xs: "flex-start", sm: "center" } }}>
+          <Box sx={{ flexShrink: 0, alignSelf: { xs: "flex-end", sm: "center" } }}>
             <SessionHandoffCancel sessionId={sessionId} operation={operation} />
           </Box>
         )}

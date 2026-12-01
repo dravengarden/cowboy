@@ -28,16 +28,30 @@ function tonalBadgeSx(theme: Theme, muted = false): Record<string, unknown> {
   return {
     display: "inline-flex",
     alignItems: "center",
-    height: 22,
-    px: 0.9,
+    height: "max(24px, 1.5rem)",
+    px: 1,
     borderRadius: 999,
-    fontSize: "0.7rem",
+    fontSize: "0.72rem",
     fontWeight: muted ? 500 : 550,
     lineHeight: 1,
     whiteSpace: "nowrap",
     flexShrink: 0,
     color: "text.secondary",
-    bgcolor: alpha(theme.palette.text.primary, dark ? (muted ? 0.065 : 0.09) : (muted ? 0.05 : 0.07)),
+    bgcolor: alpha(theme.palette.text.primary, dark ? (muted ? 0.06 : 0.085) : (muted ? 0.045 : 0.065)),
+  };
+}
+
+function continuitySurfaceSx(theme: Theme): Record<string, unknown> {
+  const dark = theme.palette.mode === "dark";
+  return {
+    border: "none",
+    bgcolor: theme.palette.background.paper,
+    backgroundImage: dark
+      ? "linear-gradient(180deg, rgba(255, 255, 255, 0.025) 0%, transparent 50%)"
+      : "none",
+    boxShadow: dark
+      ? `0 2px 8px ${alpha(theme.palette.common.black, 0.28)}, inset 0 1px 0 rgba(255, 255, 255, 0.055)`
+      : "0 2px 8px rgba(15, 23, 42, 0.04), 0 1px 2px rgba(15, 23, 42, 0.045), inset 0 1px 0 rgba(255, 255, 255, 0.9)",
   };
 }
 
@@ -60,14 +74,16 @@ function DividerActions({
 }): React.JSX.Element {
   const openable = hop.parent_state === "live";
   const peekable = hop.history_state === "live" || hop.history_state === "archived";
+  const controlHeight = compact ? 24 : 30;
   const iconButtonSx = (theme: Theme) => ({
-    width: compact ? 26 : 32,
-    height: compact ? 26 : 32,
-    minWidth: compact ? 26 : 32,
-    minHeight: compact ? 26 : 32,
+    width: controlHeight,
+    height: controlHeight,
+    minWidth: controlHeight,
+    minHeight: controlHeight,
     p: 0,
     borderRadius: 999,
     color: "text.secondary",
+    "& .MuiSvgIcon-root": { fontSize: glyphSize(compact ? 14 : 15) },
     bgcolor: compact
       ? "transparent"
       : alpha(theme.palette.text.primary, theme.palette.mode === "dark" ? 0.075 : 0.055),
@@ -87,7 +103,7 @@ function DividerActions({
             onClick={(): void => openSessionLink(link, session)}
             sx={iconButtonSx}
           >
-            <OpenInNewRounded sx={{ fontSize: glyphSize(compact ? 14 : 16) }} />
+            <OpenInNewRounded />
           </IconButton>
         </Tooltip>
       )}
@@ -100,7 +116,7 @@ function DividerActions({
             onClick={onPeek}
             sx={iconButtonSx}
           >
-            <VisibilityOutlined sx={{ fontSize: glyphSize(compact ? 14 : 16) }} />
+            <VisibilityOutlined />
           </IconButton>
         </Tooltip>
       )}
@@ -112,11 +128,13 @@ function DividerActions({
           onClick={onRestore}
           sx={(theme) => ({
             minWidth: "auto",
-            minHeight: compact ? 24 : 30,
-            height: compact ? 24 : 30,
+            minHeight: controlHeight,
+            height: controlHeight,
+            "@media (pointer: coarse)": { minHeight: controlHeight },
             py: 0,
-            px: compact ? 1.15 : 1.4,
+            px: compact ? 1.1 : 1.45,
             borderRadius: 999,
+            border: "none",
             fontSize: compact ? "0.7rem" : "0.75rem",
             fontWeight: 600,
             lineHeight: 1,
@@ -124,7 +142,6 @@ function DividerActions({
             textTransform: "none",
             color: "primary.main",
             bgcolor: alpha(theme.palette.primary.main, theme.palette.mode === "dark" ? 0.16 : 0.10),
-            border: `1px solid ${alpha(theme.palette.primary.main, theme.palette.mode === "dark" ? 0.34 : 0.24)}`,
             "&:hover": {
               bgcolor: alpha(theme.palette.primary.main, theme.palette.mode === "dark" ? 0.24 : 0.16),
             },
@@ -167,11 +184,10 @@ function MobileContinuityCard({
         flexDirection: "column",
         width: "100%",
         minWidth: 0,
-        px: 1.5,
-        py: 1.1,
+        px: 1.35,
+        py: 1.05,
         borderRadius: "14px",
-        border: `1px solid ${alpha(theme.palette.divider, theme.palette.mode === "dark" ? 0.85 : 0.72)}`,
-        bgcolor: alpha(theme.palette.background.paper, theme.palette.mode === "dark" ? 0.68 : 0.9),
+        ...continuitySurfaceSx(theme),
       })}
     >
       <Stack direction="row" spacing={0.85} alignItems="center" sx={{ minWidth: 0 }}>
@@ -282,9 +298,7 @@ export function ContinuityDivider({
             px: 1.25,
             py: 0.5,
             borderRadius: 999,
-            border: 1,
-            borderColor: "divider",
-            bgcolor: alpha(theme.palette.background.paper, theme.palette.mode === "dark" ? 0.78 : 0.92),
+            ...continuitySurfaceSx(theme),
           })}
         >
           <Icon sx={{ fontSize: glyphSize(15), color: "primary.main", flexShrink: 0 }} />

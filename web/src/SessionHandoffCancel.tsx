@@ -1,4 +1,5 @@
 import { Button, Stack, Typography } from "@mui/material";
+import { alpha } from "@mui/material/styles";
 import { useState } from "react";
 import { blocksToAttachments } from "./attachments";
 import { appendComposerDraft } from "./draftStore";
@@ -51,7 +52,28 @@ export function SessionHandoffCancel(
         disabled={busy}
         title="Go back to the original session with this message"
         onClick={cancel}
-        sx={{ flexShrink: 0, minWidth: 0, minHeight: 44, px: 1.25, textTransform: "none" }}
+        sx={(theme) => ({
+          flexShrink: 0,
+          minWidth: "auto",
+          height: 30,
+          minHeight: 30,
+          "@media (pointer: coarse)": { minHeight: 30 },
+          py: 0,
+          px: 1.4,
+          borderRadius: 999,
+          border: "none",
+          fontSize: "0.75rem",
+          fontWeight: 600,
+          lineHeight: 1,
+          whiteSpace: "nowrap",
+          textTransform: "none",
+          color: "text.secondary",
+          bgcolor: alpha(theme.palette.text.primary, theme.palette.mode === "dark" ? 0.08 : 0.06),
+          "&:hover": {
+            color: "text.primary",
+            bgcolor: alpha(theme.palette.text.primary, theme.palette.mode === "dark" ? 0.14 : 0.1),
+          },
+        })}
       >
         {busy ? "Cancelling…" : "Cancel switch"}
       </Button>

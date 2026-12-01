@@ -28,10 +28,22 @@ test("non-fullscreen Mobile sheets render a visible grabber pill while full-scre
   expect(obsidianSheet).toContain("FLOATING_CONTROLS_BOTTOM");
 });
 
-test("ContinuityDivider uses structured two-row Mobile card without squished Restore oval", async () => {
+test("ContinuityDivider uses borderless two-row Mobile card without squished Restore oval", async () => {
   const divider = await readFile(new URL("./ContinuityDivider.tsx", import.meta.url), "utf8");
   expect(divider).toContain('data-continuity-card="mobile"');
   expect(divider).toContain('data-continuity-card="desktop"');
   expect(divider).toContain('whiteSpace: "nowrap"');
   expect(divider).toContain('borderRadius: "14px"');
+  expect(divider).toContain('border: "none"');
+  expect(divider).toContain('"@media (pointer: coarse)": { minHeight: controlHeight }');
+  expect(divider).not.toContain("alpha(theme.palette.divider");
+});
+
+test("InlineHandoffStatusStrip uses borderless surface with paint-only bottom-edge loading", async () => {
+  const strip = await readFile(new URL("./InlineHandoffStatusStrip.tsx", import.meta.url), "utf8");
+  expect(strip).toContain("bottomEdgeLoadingSx");
+  expect(strip).toContain('border: "none"');
+  expect(strip).not.toContain("top: 0");
+  expect(strip).not.toContain("translateX(");
+  expect(strip).not.toContain("alpha(theme.palette.divider");
 });

@@ -1168,9 +1168,9 @@ export const ItemView = memo(function ItemView({
             py: 0.5,
             borderRadius: 999,
             color: "text.secondary",
-            bgcolor: alpha(theme.palette.background.paper, 0.88),
-            border: `1px solid ${alpha(theme.palette.divider, 0.72)}`,
-            boxShadow: `0 4px 14px ${alpha(theme.palette.common.black, 0.045)}`,
+            bgcolor: theme.palette.background.paper,
+            border: "none",
+            boxShadow: theme.palette.mode === "dark" ? `0 2px 8px ${alpha(theme.palette.common.black, 0.28)}, inset 0 1px 0 rgba(255, 255, 255, 0.055)` : "0 2px 8px rgba(15, 23, 42, 0.045), 0 1px 2px rgba(15, 23, 42, 0.04)",
           })}
         >
           <Box

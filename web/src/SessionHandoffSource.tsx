@@ -1,5 +1,5 @@
 import { Box, Button, ButtonBase, IconButton, Tooltip, Typography } from "@mui/material";
-import { alpha } from "@mui/material/styles";
+import { alpha, type Theme } from "@mui/material/styles";
 import CallSplitOutlined from "@mui/icons-material/CallSplitOutlined";
 import LinkOutlined from "@mui/icons-material/LinkOutlined";
 import LinkOffOutlined from "@mui/icons-material/LinkOffOutlined";
@@ -107,23 +107,28 @@ function HandoffCardBody({
   );
 }
 
-const FRAME_SX = {
-  display: "flex",
-  alignItems: "center",
-  gap: 0.75,
-  width: "fit-content",
-  maxWidth: "min(100%, 26rem)",
-  minWidth: 0,
-  minHeight: 44,
-  boxSizing: "border-box",
-  pl: 0.75,
-  pr: 0.75,
-  py: 0.5,
-  border: 1,
-  borderColor: "divider",
-  borderRadius: 3,
-  bgcolor: "background.paper",
-} as const;
+const FRAME_SX = (theme: Theme) => {
+  const dark = theme.palette.mode === "dark";
+  return {
+    display: "flex",
+    alignItems: "center",
+    gap: 0.75,
+    width: "fit-content",
+    maxWidth: "min(100%, 26rem)",
+    minWidth: 0,
+    minHeight: 44,
+    boxSizing: "border-box",
+    pl: 0.75,
+    pr: 0.75,
+    py: 0.5,
+    border: "none",
+    borderRadius: "14px",
+    bgcolor: theme.palette.background.paper,
+    boxShadow: dark
+      ? `0 2px 8px ${alpha(theme.palette.common.black, 0.28)}, inset 0 1px 0 rgba(255, 255, 255, 0.055)`
+      : "0 2px 8px rgba(15, 23, 42, 0.04), 0 1px 2px rgba(15, 23, 42, 0.045)",
+  };
+};
 
 const TRIGGER_SX = {
   flex: 1,
@@ -200,10 +205,30 @@ export function SessionHandoffSource({ link }: { link: SessionLinkRow }): React.
         {link.state === "trash" && (
           <Button
             size="small"
-            variant="outlined"
+            variant="text"
             disabled={busy}
             onClick={restore}
-            sx={{ flexShrink: 0, minWidth: 0, px: 1.25, borderRadius: 999, textTransform: "none" }}
+            sx={(theme) => ({
+              flexShrink: 0,
+              minWidth: "auto",
+              height: 30,
+              minHeight: 30,
+              "@media (pointer: coarse)": { minHeight: 30 },
+              py: 0,
+              px: 1.4,
+              borderRadius: 999,
+              border: "none",
+              fontSize: "0.75rem",
+              fontWeight: 600,
+              lineHeight: 1,
+              whiteSpace: "nowrap",
+              textTransform: "none",
+              color: "primary.main",
+              bgcolor: alpha(theme.palette.primary.main, theme.palette.mode === "dark" ? 0.16 : 0.1),
+              "&:hover": {
+                bgcolor: alpha(theme.palette.primary.main, theme.palette.mode === "dark" ? 0.24 : 0.16),
+              },
+            })}
           >
             {busy ? "Restoring…" : "Restore"}
           </Button>

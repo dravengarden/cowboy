@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { test } from "bun:test";
 import { createTheme } from "@mui/material/styles";
 import { assert, assertEquals } from "../../tools/test-assert.ts";
-import { thoughtCardSurfaceSx, thoughtLensGlobals } from "./thoughtSurface.ts";
+import { bottomEdgeLoadingSx, thoughtCardSurfaceSx, thoughtLensGlobals } from "./thoughtSurface.ts";
 
 const source = await readFile(new URL("./thoughtSurface.ts", import.meta.url), "utf8");
 const themeSource = await readFile(new URL("./theme.ts", import.meta.url), "utf8");
@@ -19,7 +19,7 @@ test("thought surface hoists its sweep keyframe once into MuiCssBaseline and sta
   assertEquals(codeOnly.includes('"antigravity"'), false);
 });
 
-test("thought cards stay borderless with original blue tint and tool-matched silk loading", () => {
+test("thought cards stay borderless with original blue tint and bottom-edge luminous loading", () => {
   for (const mode of ["light", "dark"] as const) {
     const theme = createTheme({ palette: { mode } });
     for (const levitate of [false, true]) {
@@ -35,13 +35,29 @@ test("thought cards stay borderless with original blue tint and tool-matched sil
       assertEquals("&::after" in settled, false);
       assert("&::after" in active);
 
-      const sheen = active["&::after"] as Record<string, unknown>;
-      assertEquals(sheen["backgroundSize"], "340% 100%");
-      assertEquals(sheen["backgroundRepeat"], "no-repeat");
-      assert(String(sheen["animation"]).includes("cowboy-thought-sweep"));
-      assert(String(sheen["animation"]).includes("linear"));
+      const edge = active["&::after"] as Record<string, unknown>;
+      assertEquals(edge["bottom"], 0);
+      assertEquals("top" in edge, false);
+      assertEquals(edge["backgroundSize"], "340% 2px, 340% 100%");
+      assertEquals(edge["backgroundRepeat"], "no-repeat, no-repeat");
+      assert(String(edge["animation"]).includes("cowboy-thought-sweep"));
+      assert(String(edge["animation"]).includes("linear"));
       assert(active["boxShadow"] !== settled["boxShadow"]);
       assert(String(settled["transition"]).includes("box-shadow"));
     }
+  }
+});
+
+test("bottomEdgeLoadingSx paints a bottom-anchored glow with reduced-motion fallback", () => {
+  for (const dark of [false, true]) {
+    const edge = bottomEdgeLoadingSx("#7c3aed", "#a78bfa", dark);
+    assertEquals(edge["bottom"], 0);
+    assertEquals(edge["left"], 0);
+    assertEquals(edge["right"], 0);
+    assert(String(edge["backgroundImage"]).includes("linear-gradient(90deg, transparent"));
+    assert(String(edge["backgroundImage"]).includes("radial-gradient("));
+    const reduced = edge["@media (prefers-reduced-motion: reduce)"] as Record<string, unknown>;
+    assertEquals(reduced["animation"], "none");
+    assertEquals(reduced["backgroundImage"], "none");
   }
 });

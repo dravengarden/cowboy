@@ -8,14 +8,51 @@ import type { ProviderUiManifest, UiNode } from "@cowboy/provider-ui";
 // mirrors `toolCardStatusSx` and repaints strictly in ordinary flow.
 
 /** Declared once in MuiCssBaseline so mounting another active ThoughtCard
- *  never re-injects duplicate keyframe rules (which can reset running
- *  animations in WebKit/Blink). */
+ *  or status strip never re-injects duplicate keyframe rules (which can reset
+ *  running animations in WebKit/Blink). */
 export const thoughtLensGlobals = {
   "@keyframes cowboy-thought-sweep": {
-    "0%": { backgroundPosition: "100% 0" },
-    "100%": { backgroundPosition: "0% 0" },
+    "0%": { backgroundPosition: "100% 100%" },
+    "100%": { backgroundPosition: "0% 100%" },
   },
 } as const;
+
+/** Paint-only bottom-edge luminous loading sweep for borderless transcript
+ *  cards. Renders only the traveling 2px bottom light hairline plus a soft
+ *  upward radial halo along `bottom: 0` (where newest transcript output grows),
+ *  leaving the rest of the card edge completely borderless and transparent. */
+export function bottomEdgeLoadingSx(
+  accent: string,
+  accentLight: string,
+  dark: boolean,
+): Record<string, unknown> {
+  const beam = dark
+    ? `linear-gradient(90deg, transparent 35%, ${alpha(accent, 0.30)} 41%, ${alpha(accentLight, 0.90)} 46.5%, rgba(255, 255, 255, 0.96) 50%, ${alpha(accentLight, 0.90)} 53.5%, ${alpha(accent, 0.30)} 59%, transparent 65%)`
+    : `linear-gradient(90deg, transparent 35%, ${alpha(accent, 0.22)} 41%, ${alpha(accent, 0.74)} 46.5%, ${alpha(accent, 0.98)} 50%, ${alpha(accent, 0.74)} 53.5%, ${alpha(accent, 0.22)} 59%, transparent 65%)`;
+  const bloom = dark
+    ? `radial-gradient(ellipse 14% 92% at 50% 100%, ${alpha(accentLight, 0.30)} 0%, ${alpha(accent, 0.12)} 48%, transparent 100%)`
+    : `radial-gradient(ellipse 14% 92% at 50% 100%, ${alpha(accent, 0.20)} 0%, ${alpha(accent, 0.07)} 48%, transparent 100%)`;
+
+  return {
+    content: '""',
+    position: "absolute",
+    left: 0,
+    right: 0,
+    bottom: 0,
+    height: 16,
+    zIndex: 0,
+    pointerEvents: "none",
+    backgroundImage: `${beam}, ${bloom}`,
+    backgroundRepeat: "no-repeat, no-repeat",
+    backgroundSize: "340% 2px, 340% 100%",
+    animation: "cowboy-thought-sweep 2.4s linear infinite",
+    animationPlayState: "inherit",
+    "@media (prefers-reduced-motion: reduce)": {
+      animation: "none",
+      backgroundImage: "none",
+    },
+  };
+}
 
 function nodeUsesLevitation(node: UiNode | undefined): boolean {
   if (!node) return false;
@@ -37,18 +74,17 @@ export function manifestUsesLevitation(manifest?: ProviderUiManifest): boolean {
 // Calm cerulean-sky blue for thought surfaces so reasoning stays visually
 // distinct from neutral completed tool cards and plain assistant prose.
 const THOUGHT_BLUE = "#3b82f6";
+const THOUGHT_BLUE_LIGHT = "#60a5fa";
 
 // Single-curve transition with identical 2-layer shadow parity across states
 // so streaming -> settled glides smoothly with 0px layout shift and zero flash.
 const THOUGHT_SURFACE_TRANSITION =
   "background-color 320ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 320ms cubic-bezier(0.22, 1, 0.36, 1)";
 
-/** Borderless sky-blue tonal surface for transcript thought rows, mirroring
- *  `toolCardStatusSx` (`toolBreath.ts`) so active reasoning and active tools
- *  share one cohesive borderless luminous material language:
+/** Borderless sky-blue tonal surface for transcript thought rows:
  *  - While streaming: slightly brighter cerulean tint, soft luminous blue glow,
- *    and a seamless 340%-wide diagonal silk sheen (`::after`) identical in feel
- *    to a running ToolCard.
+ *    and a paint-only bottom-edge luminous light sweep (`::after`) along the
+ *    bottom growth edge with no visible static border.
  *  - When settled: retains the calm, borderless sky-blue tint (`91%` dark /
  *    `94.5%` light) with subtle elevation shadow matching completed cards. */
 export function thoughtCardSurfaceSx(
@@ -71,33 +107,14 @@ export function thoughtCardSurfaceSx(
   if (streaming) {
     const runningSurface = `color-mix(in srgb, ${fill} ${dark ? 86 : 88}%, ${THOUGHT_BLUE})`;
     const runningShadow = dark
-      ? "0 2px 12px rgba(59, 130, 246, 0.28), inset 0 1px 0 rgba(147, 197, 253, 0.14)"
-      : "0 2px 12px rgba(59, 130, 246, 0.16), 0 1px 3px rgba(59, 130, 246, 0.10)";
-    const sheen = dark
-      ? "linear-gradient(104deg, transparent 40%, rgba(96, 165, 250, 0.12) 45%, rgba(219, 234, 254, 0.20) 50%, rgba(96, 165, 250, 0.12) 55%, transparent 60%)"
-      : "linear-gradient(104deg, transparent 40%, rgba(191, 219, 254, 0.24) 45%, rgba(255, 255, 255, 0.66) 50%, rgba(191, 219, 254, 0.24) 55%, transparent 60%)";
+      ? "0 2px 12px rgba(59, 130, 246, 0.24), inset 0 1px 0 rgba(147, 197, 253, 0.10)"
+      : "0 2px 10px rgba(59, 130, 246, 0.14), 0 1px 3px rgba(59, 130, 246, 0.08)";
 
     return {
       ...baseMotion,
       bgcolor: runningSurface,
       boxShadow: runningShadow,
-      "&::after": {
-        content: '""',
-        position: "absolute",
-        inset: 0,
-        zIndex: 0,
-        borderRadius: "inherit",
-        pointerEvents: "none",
-        backgroundImage: sheen,
-        backgroundRepeat: "no-repeat",
-        backgroundSize: "340% 100%",
-        animation: "cowboy-thought-sweep 2.6s linear infinite",
-        animationPlayState: "inherit",
-        "@media (prefers-reduced-motion: reduce)": {
-          animation: "none",
-          backgroundImage: "none",
-        },
-      },
+      "&::after": bottomEdgeLoadingSx(THOUGHT_BLUE, THOUGHT_BLUE_LIGHT, dark),
     };
   }
 
