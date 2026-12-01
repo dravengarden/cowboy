@@ -29,8 +29,10 @@ export function SessionStatusBar({
   const recoveryEnabled = useContext(ComposerRecovery);
   const recoverableLiveWorker = useStoreSelector(
     (snapshot) =>
+      snapshot.connected &&
+      snapshot.sessionsSource === "live" &&
       snapshot.sessions.find((candidate) => candidate.id === sessionId)?.recoverable_live_worker ===
-      true,
+        true,
   );
   const [continuing, setContinuing] = useState(false);
 

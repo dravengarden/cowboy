@@ -3369,6 +3369,24 @@ export class AcpProxy {
       record.cancelled !== true &&
       (!hadSubagents || turn.terminalNotice !== undefined)
     ) {
+      if (rawStepFailure.recoverable === false) {
+        // Non-recoverable auth/permission failure (bare 401/403 with no proven
+        // refusal): fail the turn and hold the queue without parking the
+        // account, matching keep_worker_alive, or offering one-tap Continue.
+        return this.endPrompt(record, {
+          jsonrpc: "2.0",
+          id: replyId,
+          error: {
+            code: TURN_ERROR_CODE,
+            message: "antigravity_turn_error",
+            data: {
+              message: stepFailureText(rawStepFailure),
+              errorKind: "provider_auth_failed",
+              cowboy,
+            },
+          },
+        });
+      }
       cowboy.antigravity_step_failure = {
         status: rawStepFailure.status,
         code: rawStepFailure.code,

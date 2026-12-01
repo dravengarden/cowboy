@@ -3757,3 +3757,25 @@ test("uncertain_effect takes precedence over terminal step failure so fenced tur
   assert.equal(reply?.result?._meta?.cowboy?.uncertain_effect, "RunCommand");
   assert.equal(reply?.result?._meta?.cowboy?.antigravity_step_failure, undefined);
 });
+
+test("bare 401/403 terminal step failure fails the turn as non-recoverable antigravity_turn_error without parking or offering Continue", async () => {
+  const log401 =
+    "E1201 14:15:17.817513 24675 errorreport.go:282] agent executor error: generating and executing: transport error (Unauthenticated, HTTP 401): invalid credentials";
+  const settled = classify(parseRecords(log401));
+  const { proxy, client } = harness({ backend: settled });
+  await openedSession(proxy);
+  await proxy.fromClient(
+    request(24, "session/prompt", { sessionId: "s", prompt: [{ type: "text", text: "go" }] }),
+  );
+  await proxy.fromAgent({ jsonrpc: "2.0", id: 24, result: { stopReason: "end_turn" } });
+  const reply = client.find((message) => message.id === 24);
+  assert.equal(reply?.error?.code, -32603);
+  assert.equal(reply?.error?.message, "antigravity_turn_error");
+  assert.equal(reply?.error?.data?.errorKind, "provider_auth_failed");
+  assert.equal(
+    reply?.error?.data?.message,
+    "Antigravity backend error (UNAUTHENTICATED, HTTP 401).",
+  );
+  assert.equal(reply?.error?.data?.cowboy?.antigravity_backend?.class, "ok");
+  assert.equal(reply?.error?.data?.cowboy?.antigravity_step_failure, undefined);
+});

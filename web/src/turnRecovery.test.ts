@@ -205,6 +205,8 @@ test("proven Antigravity step failure offers Continue in SessionStatusBar when r
       'status === "crashed" && recoverableLiveWorker && isRecoverableLiveTurnFailure(crashDetail)',
     ),
   );
+  assert(statusBar.includes("snapshot.connected"));
+  assert(statusBar.includes('snapshot.sessionsSource === "live"'));
   assert(/\?\.recoverable_live_worker\s*===\s*true/.test(statusBar));
   assert(statusBar.includes("useContext(ComposerRecovery)"));
   assert(statusBar.includes("submitPrompt(sessionId, TURN_CONTINUATION_PROMPT)"));

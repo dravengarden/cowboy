@@ -396,7 +396,11 @@ test("agy 1.5.20 ccpahttp transport errors classify 429/403 refusals and expose 
   const r404 = classify(parseRecords(notFound404));
   assert.equal(r404.class, "ok");
   assert.deepEqual(r404.refusals, []);
-  assert.deepEqual(terminalStepFailureFor(r404), { status: "NOT_FOUND", code: 404 });
+  assert.deepEqual(terminalStepFailureFor(r404), {
+    status: "NOT_FOUND",
+    code: 404,
+    recoverable: true,
+  });
   assert.equal(stepFailureCode(terminalStepFailureFor(r404)), "not_found_404");
   assert.equal(
     stepFailureText(terminalStepFailureFor(r404)),
@@ -411,7 +415,11 @@ test("agy 1.5.20 ccpahttp transport errors classify 429/403 refusals and expose 
   ].join("\n");
   const r400 = classify(parseRecords(invalidArg400));
   assert.equal(r400.class, "ok");
-  assert.deepEqual(terminalStepFailureFor(r400), { status: "INVALID_ARGUMENT", code: 400 });
+  assert.deepEqual(terminalStepFailureFor(r400), {
+    status: "INVALID_ARGUMENT",
+    code: 400,
+    recoverable: true,
+  });
   assert.equal(stepFailureCode(terminalStepFailureFor(r400)), "invalid_argument_400");
   assert.equal(
     stepFailureText(terminalStepFailureFor(r400)),
@@ -430,28 +438,51 @@ test("agy 1.5.20 ccpahttp transport errors classify 429/403 refusals and expose 
     "E1201 14:15:17.817513   24675 errorreport.go:282] agent executor error: generating and executing: transport error (PermissionDenied): Verify your account to continue.";
   assert.equal(classify(parseRecords(statusPermOnly), { prior }).class, "verification_required");
 
-  // Bare 401/403 auth/permission failures and Canceled are never recoverable terminal step failures.
-  for (const nonRecoverable of [
-    "E1201 14:15:17.817513 24675 errorreport.go:282] agent executor error: generating and executing: transport error (PermissionDenied, HTTP 403): caller lacks permission",
-    "E1201 14:15:17.817513 24675 errorreport.go:282] agent executor error: generating and executing: transport error (Unauthenticated, HTTP 401): invalid credentials",
-    "E1201 14:15:17.817513 24675 errorreport.go:282] agent executor error: generating and executing: transport error (HTTP 403): forbidden",
+  // Bare 401/403 auth/permission failures are recorded as NON-recoverable terminal
+  // step failures so the turn still fails cleanly without parking the account or offering Continue.
+  for (const [line, expected] of [
+    [
+      "E1201 14:15:17.817513 24675 errorreport.go:282] agent executor error: generating and executing: transport error (PermissionDenied, HTTP 403): caller lacks permission",
+      { status: "PERMISSION_DENIED", code: 403, recoverable: false },
+    ],
+    [
+      "E1201 14:15:17.817513 24675 errorreport.go:282] agent executor error: generating and executing: transport error (Unauthenticated, HTTP 401): invalid credentials",
+      { status: "UNAUTHENTICATED", code: 401, recoverable: false },
+    ],
+    [
+      "E1201 14:15:17.817513 24675 errorreport.go:282] agent executor error: generating and executing: transport error (HTTP 403): forbidden",
+      { status: null, code: 403, recoverable: false },
+    ],
+  ]) {
+    const settled = classify(parseRecords(line));
+    assert.equal(settled.class, "ok", line);
+    assert.deepEqual(terminalStepFailureFor(settled), expected, line);
+  }
+  // Canceled / HTTP 499 are not backend step failures and clear an earlier 404.
+  for (const cancelled of [
     "E1201 14:15:17.817513 24675 errorreport.go:282] agent executor error: generating and executing: transport error (Canceled): context canceled",
     "E1201 14:15:17.817513 24675 errorreport.go:282] agent executor error: generating and executing: transport error (HTTP 499): client closed request",
   ]) {
-    const settled = classify(parseRecords(nonRecoverable));
-    assert.equal(settled.class, "ok", nonRecoverable);
-    assert.equal(terminalStepFailureFor(settled), undefined, nonRecoverable);
+    const settled = classify(parseRecords(cancelled));
+    assert.equal(settled.class, "ok", cancelled);
+    assert.equal(terminalStepFailureFor(settled), undefined, cancelled);
   }
-  // A later non-recoverable step failure (e.g. Canceled) clears an earlier 404 terminal step failure.
   const cancelledAfter404 = `${notFound404}\nE1201 14:15:18.000000 24675 errorreport.go:282] agent executor error: generating and executing: transport error (Canceled): context canceled`;
   assert.equal(terminalStepFailureFor(classify(parseRecords(cancelledAfter404))), undefined);
+  // A later bare 403 overrides an earlier 404 as non-recoverable.
+  const authAfter404 = `${notFound404}\nE1201 14:15:18.000000 24675 errorreport.go:282] agent executor error: generating and executing: transport error (PermissionDenied, HTTP 403): forbidden`;
+  assert.deepEqual(terminalStepFailureFor(classify(parseRecords(authAfter404))), {
+    status: "PERMISSION_DENIED",
+    code: 403,
+    recoverable: false,
+  });
 
   // HTTP-only and status-only ccpahttp transport errors.
   const http502 =
     "E1201 14:15:17.817513   24675 errorreport.go:282] generating and executing: transport error (HTTP 502): Bad Gateway";
   const r502 = classify(parseRecords(http502));
   assert.equal(r502.class, "ok");
-  assert.deepEqual(terminalStepFailureFor(r502), { status: null, code: 502 });
+  assert.deepEqual(terminalStepFailureFor(r502), { status: null, code: 502, recoverable: true });
   assert.equal(stepFailureCode(terminalStepFailureFor(r502)), "http_502");
   assert.equal(
     stepFailureText(terminalStepFailureFor(r502)),
@@ -462,7 +493,11 @@ test("agy 1.5.20 ccpahttp transport errors classify 429/403 refusals and expose 
     "E1201 14:15:17.817513   24675 errorreport.go:282] generating and executing: transport error (Unavailable): upstream reset";
   const rUnavail = classify(parseRecords(statusOnly));
   assert.equal(rUnavail.class, "ok");
-  assert.deepEqual(terminalStepFailureFor(rUnavail), { status: "UNAVAILABLE", code: null });
+  assert.deepEqual(terminalStepFailureFor(rUnavail), {
+    status: "UNAVAILABLE",
+    code: null,
+    recoverable: true,
+  });
   assert.equal(stepFailureCode(terminalStepFailureFor(rUnavail)), "unavailable");
   assert.equal(
     stepFailureText(terminalStepFailureFor(rUnavail)),
