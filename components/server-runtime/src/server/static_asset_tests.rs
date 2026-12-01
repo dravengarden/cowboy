@@ -177,3 +177,85 @@ async fn missing_admin_html_is_not_the_session_spa() {
 
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+/// `/html-shell.html` (docs/widget-html.md §4.1) answers only an exact GET
+/// while `widgets.html_apps` is on, with the shell's own policy; every other
+/// request, and every request while the setting is off, is an empty 404.
+#[tokio::test]
+async fn the_html_shell_is_served_exactly_and_only_while_html_apps_are_on() {
+    use super::{ShellRequest, html_shell};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("web-a");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("html-shell.html"), b"<!doctype html><script>s()</script>").unwrap();
+    std::fs::write(root.join("index.html"), b"spa").unwrap();
+    let link = dir.path().join("web");
+    std::os::unix::fs::symlink(&root, &link).unwrap();
+    let roots = super::web_roots::WebRoots::new(link);
+    let exact = || ShellRequest {
+        get: true,
+        path: "html-shell.html",
+        query: false,
+    };
+    let body = |response: axum::response::Response| async move {
+        axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap()
+    };
+
+    let served = html_shell(&roots, true, exact()).await;
+    assert_eq!(served.status(), StatusCode::OK);
+    let headers = served.headers().clone();
+    assert_eq!(
+        headers["content-security-policy"],
+        crate::server::web_security::HTML_SHELL_CSP
+    );
+    assert_eq!(headers["connection-allowlist"], "()");
+    assert_eq!(headers["cache-control"], "no-store");
+    assert_eq!(headers["x-dns-prefetch-control"], "off");
+    assert!(headers.get(header::X_FRAME_OPTIONS).is_none());
+    assert_eq!(&body(served).await[..], b"<!doctype html><script>s()</script>");
+
+    let refused = [
+        (false, exact()),
+        (
+            true,
+            ShellRequest {
+                get: false,
+                ..exact()
+            },
+        ),
+        (
+            true,
+            ShellRequest {
+                query: true,
+                ..exact()
+            },
+        ),
+        (
+            true,
+            ShellRequest {
+                path: "html-shell.html/x",
+                ..exact()
+            },
+        ),
+        (
+            true,
+            ShellRequest {
+                path: "html-shell",
+                ..exact()
+            },
+        ),
+    ];
+    for (enabled, request) in refused {
+        let response = html_shell(&roots, enabled, request).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert!(response.headers().get(header::CONTENT_SECURITY_POLICY).is_none());
+        assert!(body(response).await.is_empty(), "an empty 404, never the SPA");
+    }
+
+    std::fs::remove_file(root.join("html-shell.html")).unwrap();
+    let missing = html_shell(&roots, true, exact()).await;
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    assert!(body(missing).await.is_empty());
+}

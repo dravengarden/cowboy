@@ -186,6 +186,7 @@ pub fn static_content_type(name: &str) -> String {
 ///     pinned to a stale copy in the browser's HTTP cache.
 pub async fn static_handler(
     State(state): State<Arc<AppState>>,
+    method: axum::http::Method,
     uri: Uri,
     headers: HeaderMap,
 ) -> Response {
@@ -197,6 +198,15 @@ pub async fn static_handler(
     };
     if requested.starts_with("app-shell") {
         return app_shell(&state, requested, uri.query().is_some()).await;
+    }
+    if requested.starts_with("html-shell") {
+        let request = ShellRequest {
+            get: method == axum::http::Method::GET,
+            path: requested,
+            query: uri.query().is_some(),
+        };
+        let enabled = crate::widgets::html::enabled(&state.service_config);
+        return html_shell(&state.web_roots, enabled, request).await;
     }
     if requested.starts_with("mcp-app/") || requested == "mcp-app" {
         return super::mcp_bindings::apps::serve(
@@ -329,6 +339,43 @@ async fn app_shell(state: &AppState, requested: &str, query: bool) -> Response {
     };
     let mut response = Response::builder().status(StatusCode::OK);
     for (name, value) in web_security::app_shell_headers(&html) {
+        response = response.header(name, value);
+    }
+    response
+        .body(Body::from(html))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+/// What [`html_shell`] looks at in a request.
+pub(super) struct ShellRequest<'a> {
+    pub get: bool,
+    /// The path without its leading `/`.
+    pub path: &'a str,
+    pub query: bool,
+}
+
+/// `GET /html-shell.html`, exactly (docs/widget-html.md §4.1): the scripted
+/// HTML widget shell under its own policy. Any other method, path below it,
+/// query string, a missing shell, and every request while the Service setting
+/// `widgets.html_apps` is off get an empty 404, never the SPA document: a
+/// frame that navigated itself with data must find nothing, and the Web reads
+/// the 404 as "HTML apps are off" and keeps showing posters.
+pub(super) async fn html_shell(
+    roots: &super::web_roots::WebRoots,
+    enabled: bool,
+    request: ShellRequest<'_>,
+) -> Response {
+    if !enabled || !request.get || request.query || request.path != "html-shell.html" {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let Some(root) = roots.observe() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Ok(html) = tokio::fs::read(root.join("html-shell.html")).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let mut response = Response::builder().status(StatusCode::OK);
+    for (name, value) in web_security::html_shell_headers() {
         response = response.header(name, value);
     }
     response

@@ -140,6 +140,41 @@ pub fn app_shell_headers(html: &[u8]) -> Vec<(&'static str, String)> {
     ]
 }
 
+/// The scripted HTML widget shell (docs/widget-html.md §4.1), a policy
+/// version of its own. The shell replaces itself with agent HTML through
+/// `document.open()`, which keeps this response's policy container, and that
+/// HTML relies on inline scripts and `onclick=""`, so `script-src` allows
+/// `'unsafe-inline'` and carries no hash (a hash would make the browser
+/// ignore `'unsafe-inline'`). Nothing of I1 or I2 rests on `script-src`: the
+/// document is opaque (`sandbox allow-scripts` here and on the frame), holds
+/// only what the parent sent, and reaches nothing (`connect-src 'none'`, every
+/// fetch directive `'none'` or local, and `Connection-Allowlist: ()` for
+/// WebRTC, navigation and DNS). `'unsafe-eval'` and `'wasm-unsafe-eval'` stay
+/// off (§14.3). The value is fixed: it does not depend on the served bytes.
+pub const HTML_SHELL_CSP: &str = "sandbox allow-scripts; default-src 'none'; \
+     script-src 'unsafe-inline' blob:; style-src 'unsafe-inline' blob:; \
+     img-src data: blob:; font-src data: blob:; media-src data: blob:; \
+     connect-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; \
+     manifest-src 'none'; object-src 'none'; form-action 'none'; \
+     base-uri 'none'; frame-ancestors 'self'; webrtc 'block'";
+
+/// Headers of `GET /html-shell.html` (docs/widget-html.md §4.1). They replace
+/// Cowboy's document headers, as [`app_shell_headers`] does.
+#[must_use]
+pub fn html_shell_headers() -> Vec<(&'static str, String)> {
+    vec![
+        ("content-type", "text/html; charset=utf-8".to_owned()),
+        ("cache-control", "no-store".to_owned()),
+        ("content-security-policy", HTML_SHELL_CSP.to_owned()),
+        ("connection-allowlist", "()".to_owned()),
+        ("permissions-policy", disabled_features()),
+        ("referrer-policy", "no-referrer".to_owned()),
+        ("x-content-type-options", "nosniff".to_owned()),
+        ("x-dns-prefetch-control", "off".to_owned()),
+        ("cross-origin-resource-policy", "same-origin".to_owned()),
+    ]
+}
+
 /// `Permissions-Policy` turning every powerful feature off.
 fn disabled_features() -> String {
     let features = [
@@ -265,6 +300,49 @@ mod tests {
         );
         assert_eq!(headers["connection-allowlist"], "()");
         assert!(headers["permissions-policy"].contains("camera=()"));
+        assert!(!headers.contains_key("x-frame-options"));
+        assert!(!headers.contains_key("set-cookie"));
+    }
+
+    #[test]
+    fn the_html_shell_runs_inline_guest_code_and_reaches_nothing() {
+        let headers: std::collections::HashMap<_, _> = html_shell_headers().into_iter().collect();
+        let csp = &headers["content-security-policy"];
+        assert!(csp.starts_with("sandbox allow-scripts;"), "{csp}");
+        let script_src = csp
+            .split(';')
+            .find(|directive| directive.trim().starts_with("script-src"))
+            .unwrap();
+        // A hash or nonce would make the browser ignore 'unsafe-inline'.
+        assert_eq!(script_src.trim(), "script-src 'unsafe-inline' blob:");
+        assert!(!csp.contains("sha256-") && !csp.contains("nonce-"), "{csp}");
+        assert!(!csp.contains("unsafe-eval"), "{csp}");
+        for directive in [
+            "default-src 'none'",
+            "connect-src 'none'",
+            "frame-src 'none'",
+            "child-src 'none'",
+            "worker-src 'none'",
+            "manifest-src 'none'",
+            "object-src 'none'",
+            "form-action 'none'",
+            "base-uri 'none'",
+            "frame-ancestors 'self'",
+            "webrtc 'block'",
+        ] {
+            assert!(csp.contains(directive), "{directive}");
+        }
+        assert!(
+            !csp.contains("'self' ") && !csp.contains("https:") && !csp.contains('*'),
+            "no network source: {csp}"
+        );
+        assert_eq!(headers["connection-allowlist"], "()");
+        assert_eq!(headers["cache-control"], "no-store");
+        assert_eq!(headers["referrer-policy"], "no-referrer");
+        assert_eq!(headers["x-content-type-options"], "nosniff");
+        assert_eq!(headers["x-dns-prefetch-control"], "off");
+        assert_eq!(headers["cross-origin-resource-policy"], "same-origin");
+        assert_eq!(headers["permissions-policy"], disabled_features());
         assert!(!headers.contains_key("x-frame-options"));
         assert!(!headers.contains_key("set-cookie"));
     }
