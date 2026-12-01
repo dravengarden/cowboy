@@ -130,15 +130,9 @@ pub(super) async fn read(
         return error("timeout");
     }
     let resolve_started = tokio::time::Instant::now();
-    let sandbox = match tokio::time::timeout(
-        Duration::from_millis(program.timeout_ms),
-        Sandbox::resolve(),
-    )
-    .await
-    {
-        Ok(Ok(sandbox)) => sandbox,
-        Ok(Err(code)) => return error(code),
-        Err(_) => return error("timeout"),
+    let sandbox = match Sandbox::resolve(Duration::from_millis(program.timeout_ms)).await {
+        Ok(sandbox) => sandbox,
+        Err(code) => return error(code),
     };
     let resolve_elapsed = u64::try_from(resolve_started.elapsed().as_millis()).unwrap_or(u64::MAX);
     program.timeout_ms = program.timeout_ms.saturating_sub(resolve_elapsed);

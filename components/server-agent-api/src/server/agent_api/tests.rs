@@ -976,6 +976,76 @@ fn blitz_selection_fails_closed_on_partial_or_broken_config() {
 }
 
 #[tokio::test]
+async fn retryable_pool_timeout_preserves_single_flight_startup_and_backoff() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    // 1. Caller times out while startup is in progress; startup still finishes
+    // once and caches Ready without spawning parallel cold starts.
+    let ok_pool = Arc::new(sandbox::RetryablePool::<u32>::new(Duration::from_millis(
+        200,
+    )));
+    let starts = Arc::new(AtomicUsize::new(0));
+    let s1 = Arc::clone(&starts);
+    let first = ok_pool
+        .get_or_start(Duration::from_millis(25), move || {
+            s1.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(120));
+            Ok(42)
+        })
+        .await;
+    assert_eq!(first, Err("timeout"));
+
+    // A second caller arriving during the same startup shares it (starts stays 1).
+    let s2 = Arc::clone(&starts);
+    let second = ok_pool
+        .get_or_start(Duration::from_secs(1), move || {
+            s2.fetch_add(1, Ordering::SeqCst);
+            Ok(99)
+        })
+        .await;
+    assert_eq!(second.as_deref(), Ok(&42));
+    assert_eq!(starts.load(Ordering::SeqCst), 1);
+
+    // 2. Slow failing startup whose caller times out still records Failed with
+    // backoff intact, preventing parallel retries until backoff elapses.
+    let fail_pool = sandbox::RetryablePool::<u32>::new(Duration::from_millis(180));
+    let fail_starts = Arc::new(AtomicUsize::new(0));
+    let f1 = Arc::clone(&fail_starts);
+    let err1 = fail_pool
+        .get_or_start(Duration::from_millis(20), move || {
+            f1.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(80));
+            Err("probe failed".into())
+        })
+        .await;
+    assert_eq!(err1, Err("timeout"));
+
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let f2 = Arc::clone(&fail_starts);
+    let err2 = fail_pool
+        .get_or_start(Duration::from_secs(1), move || {
+            f2.fetch_add(1, Ordering::SeqCst);
+            Ok(7)
+        })
+        .await;
+    assert_eq!(err2, Err("runtime_unavailable"));
+    assert_eq!(fail_starts.load(Ordering::SeqCst), 1);
+
+    // After backoff expires, next caller retries and succeeds.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let f3 = Arc::clone(&fail_starts);
+    let ok3 = fail_pool
+        .get_or_start(Duration::from_secs(1), move || {
+            f3.fetch_add(1, Ordering::SeqCst);
+            Ok(7)
+        })
+        .await;
+    assert_eq!(ok3.as_deref(), Ok(&7));
+    assert_eq!(fail_starts.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
 async fn blitz_sandbox_preserves_cowboy_sdk_proxies_aliases_and_budgets() {
     if std::env::var("COWBOY_BLITZ_TESTS").as_deref() != Ok("1") {
         return;

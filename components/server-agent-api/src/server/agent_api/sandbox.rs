@@ -6,12 +6,12 @@
 //! completely unconfigured.
 
 use std::path::PathBuf;
-use std::sync::{Arc, LazyLock, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::Duration;
 
 use cowboy_codeact_runtime::blitz::{BlitzConfig, BlitzPool, default_run_root};
 use serde_json::Value;
-use tokio::sync::Mutex;
+use tokio::sync::watch;
 use tokio::time::Instant;
 
 use super::{Host, Program, admission, call_error, finish};
@@ -123,14 +123,115 @@ pub(super) fn configured_blitz_selection() -> BlitzSelection {
     select_blitz_tools(workerd_raw, esbuild_raw, supervisor_raw, bwrap)
 }
 
-enum BlitzPoolState {
+#[derive(Clone)]
+enum PoolOutcome<T> {
+    Pending,
+    Ready(Arc<T>),
+    Failed,
+}
+
+enum PoolState<T> {
     Empty,
-    Ready(Arc<BlitzPool>),
+    Starting(watch::Receiver<PoolOutcome<T>>),
+    Ready(Arc<T>),
     Failed { retry_after: Instant },
 }
 
-static BLITZ_POOL: LazyLock<Mutex<BlitzPoolState>> =
-    LazyLock::new(|| Mutex::new(BlitzPoolState::Empty));
+/// Single-flight, detached, retryable pool initializer: at most one blocking
+/// startup runs at a time, caller timeouts cancel only the wait (never the
+/// startup task), and completion always caches `Ready` or records `Failed` with
+/// backoff.
+pub(super) struct RetryablePool<T: Send + Sync + 'static> {
+    state: Arc<Mutex<PoolState<T>>>,
+    backoff: Duration,
+}
+
+impl<T: Send + Sync + 'static> RetryablePool<T> {
+    pub(super) fn new(backoff: Duration) -> Self {
+        Self {
+            state: Arc::new(Mutex::new(PoolState::Empty)),
+            backoff,
+        }
+    }
+
+    pub(super) async fn get_or_start<F>(
+        &self,
+        timeout: Duration,
+        init: F,
+    ) -> Result<Arc<T>, &'static str>
+    where
+        F: FnOnce() -> Result<T, String> + Send + 'static,
+    {
+        let mut rx = {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            match &*guard {
+                PoolState::Ready(pool) => return Ok(Arc::clone(pool)),
+                PoolState::Failed { retry_after } if Instant::now() < *retry_after => {
+                    return Err("runtime_unavailable");
+                }
+                PoolState::Starting(existing) => existing.clone(),
+                PoolState::Empty | PoolState::Failed { .. } => {
+                    let (tx, rx) = watch::channel(PoolOutcome::Pending);
+                    *guard = PoolState::Starting(rx.clone());
+                    let state = Arc::clone(&self.state);
+                    let backoff = self.backoff;
+                    tokio::spawn(async move {
+                        let outcome = tokio::task::spawn_blocking(init).await;
+                        let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+                        match outcome {
+                            Ok(Ok(val)) => {
+                                let pool = Arc::new(val);
+                                *guard = PoolState::Ready(Arc::clone(&pool));
+                                tracing::info!(
+                                    "Agent sandbox engine: blitz-sandbox (workerd+seccomp+cgroup)"
+                                );
+                                let _ = tx.send(PoolOutcome::Ready(pool));
+                            }
+                            Ok(Err(err)) => {
+                                tracing::error!(
+                                    error = %err,
+                                    retry_after_secs = backoff.as_secs(),
+                                    "Blitz agent sandbox failed startup checks; failing closed until retry"
+                                );
+                                *guard = PoolState::Failed {
+                                    retry_after: Instant::now() + backoff,
+                                };
+                                let _ = tx.send(PoolOutcome::Failed);
+                            }
+                            Err(err) => {
+                                tracing::error!(
+                                    error = %err,
+                                    retry_after_secs = backoff.as_secs(),
+                                    "Blitz agent sandbox startup task panicked; failing closed until retry"
+                                );
+                                *guard = PoolState::Failed {
+                                    retry_after: Instant::now() + backoff,
+                                };
+                                let _ = tx.send(PoolOutcome::Failed);
+                            }
+                        }
+                    });
+                    rx
+                }
+            }
+        };
+
+        let waited =
+            tokio::time::timeout(timeout, rx.wait_for(|o| !matches!(o, PoolOutcome::Pending)))
+                .await;
+        match waited {
+            Ok(Ok(guard)) => match &*guard {
+                PoolOutcome::Ready(pool) => Ok(Arc::clone(pool)),
+                PoolOutcome::Failed | PoolOutcome::Pending => Err("runtime_unavailable"),
+            },
+            Ok(Err(_)) => Err("runtime_unavailable"),
+            Err(_) => Err("timeout"),
+        }
+    }
+}
+
+static BLITZ_POOL: LazyLock<RetryablePool<BlitzPool>> =
+    LazyLock::new(|| RetryablePool::new(BLITZ_RETRY_BACKOFF));
 static BUN_ENGINE_LOGGED: OnceLock<()> = OnceLock::new();
 static BROKEN_CONFIG_LOGGED: OnceLock<()> = OnceLock::new();
 
@@ -157,7 +258,7 @@ fn start_blitz_pool_blocking(tools: BlitzTools) -> Result<BlitzPool, String> {
 }
 
 impl Sandbox {
-    pub(super) async fn resolve() -> Result<Self, &'static str> {
+    pub(super) async fn resolve(timeout: Duration) -> Result<Self, &'static str> {
         match configured_blitz_selection() {
             BlitzSelection::Unconfigured => {
                 BUN_ENGINE_LOGGED.get_or_init(|| {
@@ -174,48 +275,10 @@ impl Sandbox {
                 });
                 Err("runtime_unavailable")
             }
-            BlitzSelection::Ready(tools) => {
-                let mut guard = BLITZ_POOL.lock().await;
-                match &*guard {
-                    BlitzPoolState::Ready(pool) => return Ok(Self::Blitz(Arc::clone(pool))),
-                    BlitzPoolState::Failed { retry_after } if Instant::now() < *retry_after => {
-                        return Err("runtime_unavailable");
-                    }
-                    BlitzPoolState::Empty | BlitzPoolState::Failed { .. } => {}
-                }
-                match tokio::task::spawn_blocking(move || start_blitz_pool_blocking(tools)).await {
-                    Ok(Ok(pool)) => {
-                        let pool = Arc::new(pool);
-                        *guard = BlitzPoolState::Ready(Arc::clone(&pool));
-                        tracing::info!(
-                            "Agent sandbox engine: blitz-sandbox (workerd+seccomp+cgroup)"
-                        );
-                        Ok(Self::Blitz(pool))
-                    }
-                    Ok(Err(err)) => {
-                        tracing::error!(
-                            error = %err,
-                            retry_after_secs = BLITZ_RETRY_BACKOFF.as_secs(),
-                            "Blitz agent sandbox failed startup checks; failing closed until retry"
-                        );
-                        *guard = BlitzPoolState::Failed {
-                            retry_after: Instant::now() + BLITZ_RETRY_BACKOFF,
-                        };
-                        Err("runtime_unavailable")
-                    }
-                    Err(err) => {
-                        tracing::error!(
-                            error = %err,
-                            retry_after_secs = BLITZ_RETRY_BACKOFF.as_secs(),
-                            "Blitz agent sandbox startup task panicked; failing closed until retry"
-                        );
-                        *guard = BlitzPoolState::Failed {
-                            retry_after: Instant::now() + BLITZ_RETRY_BACKOFF,
-                        };
-                        Err("runtime_unavailable")
-                    }
-                }
-            }
+            BlitzSelection::Ready(tools) => BLITZ_POOL
+                .get_or_start(timeout, move || start_blitz_pool_blocking(tools))
+                .await
+                .map(Self::Blitz),
         }
     }
 
