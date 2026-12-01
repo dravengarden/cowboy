@@ -126,10 +126,25 @@ pub(super) async fn read(
         }
         Err(scope) => return admission.refusal(scope, &meta.id, wait),
     };
-    let sandbox = match Sandbox::resolve().await {
-        Ok(sandbox) => sandbox,
-        Err(code) => return error(code),
+    if program.timeout_ms == 0 {
+        return error("timeout");
+    }
+    let resolve_started = tokio::time::Instant::now();
+    let sandbox = match tokio::time::timeout(
+        Duration::from_millis(program.timeout_ms),
+        Sandbox::resolve(),
+    )
+    .await
+    {
+        Ok(Ok(sandbox)) => sandbox,
+        Ok(Err(code)) => return error(code),
+        Err(_) => return error("timeout"),
     };
+    let resolve_elapsed = u64::try_from(resolve_started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    program.timeout_ms = program.timeout_ms.saturating_sub(resolve_elapsed);
+    if program.timeout_ms == 0 {
+        return error("timeout");
+    }
     let host = SessionHost {
         state,
         connection,

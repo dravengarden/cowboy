@@ -319,6 +319,28 @@ export default async function () {
         .await;
     assert_eq!(out["state"], "ok", "large envelope output: {out}");
     assert_eq!(out["value"].as_str().map(str::len), Some(200_000));
+
+    // 9. In-flight calls drained after shutdown must not turn a completed frame
+    // into a false budget_exceeded error (Promise.all early reject & Promise.race).
+    let reject_src = r#"
+export default async function ({ cowboy }) {
+  return await Promise.all([cowboy.slow(1), Promise.reject(new Error("early_boom"))]);
+}
+"#;
+    let out = pool
+        .execute(reject_src, false, 10_000, TEST_SDK, host)
+        .await;
+    assert_eq!(out["state"], "error", "early reject output: {out}");
+    assert_eq!(out["error"]["code"], "program_error", "early reject: {out}");
+
+    let race_src = r#"
+export default async function ({ cowboy }) {
+  return await Promise.race([cowboy.slow(1), Promise.resolve("winner")]);
+}
+"#;
+    let out = pool.execute(race_src, false, 10_000, TEST_SDK, host).await;
+    assert_eq!(out["state"], "ok", "race output: {out}");
+    assert_eq!(out["value"], json!("winner"));
 }
 
 #[test]

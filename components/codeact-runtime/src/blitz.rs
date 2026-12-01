@@ -942,6 +942,7 @@ impl BlitzPool {
         });
 
         let budget = ReplyBudget::new(MAX_BROKER_BYTES);
+        let shutting_down = AtomicBool::new(false);
         let budget_exceeded = AtomicBool::new(false);
         let calls = AtomicUsize::new(0);
         let mut accept_failed = false;
@@ -949,7 +950,8 @@ impl BlitzPool {
         use futures::StreamExt as _;
         use futures::stream::FuturesUnordered;
         let mut active_calls = FuturesUnordered::new();
-        let hard_timeout = tokio::time::sleep_until(deadline + HARD_TIMEOUT_GRACE);
+        let hard_deadline = deadline + HARD_TIMEOUT_GRACE;
+        let hard_timeout = tokio::time::sleep_until(hard_deadline);
         tokio::pin!(hard_timeout);
 
         let stage_res = loop {
@@ -968,6 +970,7 @@ impl BlitzPool {
                                 stream,
                                 &nonce,
                                 &budget,
+                                &shutting_down,
                                 &budget_exceeded,
                                 &calls,
                                 cancel_flag,
@@ -977,6 +980,7 @@ impl BlitzPool {
                         }
                         Err(_) => {
                             accept_failed = true;
+                            shutting_down.store(true, Ordering::Release);
                             budget.close();
                             cancel_flag.store(true, Ordering::SeqCst);
                         }
@@ -985,9 +989,13 @@ impl BlitzPool {
             }
         };
 
+        shutting_down.store(true, Ordering::Release);
         budget.close();
         if stage_res.is_some() {
-            while active_calls.next().await.is_some() {}
+            let _ = tokio::time::timeout_at(hard_deadline, async {
+                while active_calls.next().await.is_some() {}
+            })
+            .await;
         } else {
             let _ = tokio::time::timeout(Duration::from_secs(2), async {
                 while active_calls.next().await.is_some() {}
@@ -1034,9 +1042,14 @@ impl BlitzPool {
         let cancel_flag = Arc::new(AtomicBool::new(false));
         let _cancel_guard = CancelOnDrop(Arc::clone(&cancel_flag));
 
-        let Ok(sup) = self.acquire_supervisor().await else {
-            return error("runtime_unavailable");
-        };
+        let sup =
+            match tokio::time::timeout_at(deadline + HARD_TIMEOUT_GRACE, self.acquire_supervisor())
+                .await
+            {
+                Ok(Ok(sup)) => sup,
+                Ok(Err(_)) => return error("runtime_unavailable"),
+                Err(_) => return error("timeout"),
+            };
         let (sup, compiled_js) = match self
             .compile_stage(
                 sup,
@@ -1065,11 +1078,35 @@ impl BlitzPool {
     }
 }
 
+fn try_charge_or_mark_exceeded(
+    budget: &ReplyBudget,
+    bytes: usize,
+    shutting_down: &AtomicBool,
+    budget_exceeded: &AtomicBool,
+    cancel_flag: &AtomicBool,
+) -> bool {
+    if shutting_down.load(Ordering::Acquire) || budget.is_closed() {
+        return false;
+    }
+    if budget.charge(bytes) {
+        return true;
+    }
+    // Only record budget_exceeded for genuine byte exhaustion, never when the
+    // broker intentionally closed the budget at stage shutdown or accept error.
+    if !shutting_down.load(Ordering::Acquire) && !budget.is_closed() {
+        budget_exceeded.store(true, Ordering::Release);
+        budget.close();
+        cancel_flag.store(true, Ordering::SeqCst);
+    }
+    false
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn handle_broker_connection<H: Host>(
     mut stream: tokio::net::UnixStream,
     nonce: &str,
     budget: &ReplyBudget,
+    shutting_down: &AtomicBool,
     budget_exceeded: &AtomicBool,
     calls: &AtomicUsize,
     cancel_flag: &AtomicBool,
@@ -1085,11 +1122,17 @@ async fn handle_broker_connection<H: Host>(
         let _ = write_http_json(&mut stream, 400, br#"{"error":{"code":"protocol"}}"#).await;
         return;
     };
-    if !budget.charge(body.len() + 1) {
-        budget.close();
-        budget_exceeded.store(true, Ordering::Release);
-        cancel_flag.store(true, Ordering::SeqCst);
-        let _ = write_http_json(&mut stream, 200, br#"{"error":{"code":"budget_exceeded"}}"#).await;
+    if !try_charge_or_mark_exceeded(
+        budget,
+        body.len() + 1,
+        shutting_down,
+        budget_exceeded,
+        cancel_flag,
+    ) {
+        if budget_exceeded.load(Ordering::Acquire) {
+            let _ =
+                write_http_json(&mut stream, 200, br#"{"error":{"code":"budget_exceeded"}}"#).await;
+        }
         return;
     }
     let Ok(req) = serde_json::from_slice::<Value>(&body) else {
@@ -1133,10 +1176,13 @@ async fn handle_broker_connection<H: Host>(
     if !oversized && reply.get("ok").is_some() {
         let needed = bytes.len() + 1;
         if needed > held {
-            if !budget.charge(needed - held) {
-                budget.close();
-                budget_exceeded.store(true, Ordering::Release);
-                cancel_flag.store(true, Ordering::SeqCst);
+            if !try_charge_or_mark_exceeded(
+                budget,
+                needed - held,
+                shutting_down,
+                budget_exceeded,
+                cancel_flag,
+            ) {
                 return;
             }
             held = needed;
@@ -1154,15 +1200,17 @@ async fn handle_broker_connection<H: Host>(
     let final_len = bytes.len() + 1;
     if final_len <= held {
         budget.refund(held - final_len);
-    } else if !budget.charge(final_len - held) {
-        budget.close();
-        budget_exceeded.store(true, Ordering::Release);
-        cancel_flag.store(true, Ordering::SeqCst);
+    } else if !try_charge_or_mark_exceeded(
+        budget,
+        final_len - held,
+        shutting_down,
+        budget_exceeded,
+        cancel_flag,
+    ) {
         return;
     }
 
     if write_http_json(&mut stream, 200, &bytes).await.is_err() {
-        budget.close();
         return;
     }
     if authorized_ok {
