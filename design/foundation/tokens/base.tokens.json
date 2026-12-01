@@ -838,7 +838,7 @@
         }
       },
       "bubble": {
-        "$value": "{primitive.size.18}",
+        "$value": "{primitive.size.12}",
         "$description": "MESSAGE_BUBBLE_RADIUS_PX.",
         "$extensions": {
           "com.github.dravengarden.meta-ux-design": {
@@ -847,7 +847,7 @@
         }
       },
       "bubble-tail": {
-        "$value": "{primitive.size.6}",
+        "$value": "{primitive.size.4}",
         "$description": "MESSAGE_BUBBLE_TAIL_RADIUS_PX: speaker-side bottom corner."
       },
       "full": {

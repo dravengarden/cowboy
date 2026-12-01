@@ -12,11 +12,11 @@ import { readTranscriptSource } from "./appSource.test.ts";
 test("only the speaker-side bottom corner is the small radius", () => {
   assertEquals(
     messageBubbleBorderRadius("user"),
-    "18px 18px 6px 18px",
+    "12px 12px 4px 12px",
   );
   assertEquals(
     messageBubbleBorderRadius("assistant"),
-    "18px 18px 18px 6px",
+    "12px 12px 12px 4px",
   );
 });
 

@@ -115,7 +115,7 @@ export function InlineHandoffStatusStrip({
             mt: 1.5,
             px: 1.5,
             py: 1.15,
-            borderRadius: { xs: "14px", sm: "10px" },
+            borderRadius: { xs: "12px", sm: "10px" },
             border: "none",
             bgcolor: theme.palette.background.paper,
             boxShadow: dark
@@ -163,7 +163,7 @@ export function InlineHandoffStatusStrip({
           mt: 1.5,
           px: 1.5,
           py: 1.2,
-          borderRadius: { xs: "14px", sm: "10px" },
+          borderRadius: { xs: "12px", sm: "10px" },
           border: "none",
           bgcolor: `color-mix(in srgb, ${fill} ${dark ? (isBlocked ? 88 : 87) : (isBlocked ? 94 : 90)}%, ${accent})`,
           boxShadow: isBlocked

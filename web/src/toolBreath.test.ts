@@ -13,14 +13,14 @@ const items = await readFile(new URL("./TranscriptItems.tsx", import.meta.url), 
 
 test("a running tool card animates only non-compositor paint properties", () => {
   const blocks = [...source.matchAll(/keyframes`([\s\S]*?)`/g)].map((m) => m[1] ?? "");
-  assert(blocks.length >= 2);
+  assert(blocks.length >= 1);
   assert(blocks[0]!.includes("background-color"));
-  assert(blocks[1]!.includes("background-position"));
   for (const frames of blocks) {
     for (const property of ["opacity", "transform", "filter", "will-change"]) {
       assertEquals(frames.includes(property), false);
     }
   }
+  assert(source.includes("bottomEdgeLoadingSx"));
   // The card must not be dimmed or lifted into a layer in any other way.
   const card = items.slice(items.indexOf("...toolBreathSx(running, theme)"));
   assertEquals(items.includes("${pulse}"), false);
@@ -49,15 +49,20 @@ test("only a running card animates, completed cards stay neutral, and statuses s
     assert("&::after" in doing);
     assert("&::after" in pending);
     const doingAfter = doing["&::after"] as Record<string, unknown>;
-    assertEquals(doingAfter["inset"], 0);
-    // Single smooth linear sweep without competing breath or loop-boundary clip.
+    assertEquals(doing["border"], "none");
+    assertEquals(doingAfter["bottom"], 0);
+    assertEquals("top" in doingAfter, false);
+    assertEquals(doingAfter["height"], 11);
+    // Single smooth linear bottom-edge sweep without competing breath or loop-boundary clip.
     assertEquals(doing["animation"], "none");
     assertEquals(pending["animation"], "none");
     assertEquals(done["animation"], "none");
+    assert(String(doingAfter["animation"]).includes("cowboy-thought-sweep"));
     assert(String(doingAfter["animation"]).includes("linear"));
-    const sizePct = Number.parseFloat(String(doingAfter["backgroundSize"]));
-    const stopPcts = [...String(doingAfter["backgroundImage"]).matchAll(/(\d+(?:\.\d+)?)%/g)].map((m) => Number(m[1]));
-    const windowPct = 100 / (sizePct / 100);
+    assertEquals(doingAfter["backgroundSize"], "340% 2px, 340% 100%");
+    const beamLayer = String(doingAfter["backgroundImage"]).split("radial-gradient")[0] ?? "";
+    const stopPcts = [...beamLayer.matchAll(/(\d+(?:\.\d+)?)%/g)].map((m) => Number(m[1]));
+    const windowPct = 100 / 3.4;
     assert(stopPcts.length >= 2 && stopPcts[0]! > windowPct && stopPcts.at(-1)! < 100 - windowPct);
     // Pending shares the active running surface and sheen with in_progress so
     // providers that execute directly from `pending` (such as Claude Code) show

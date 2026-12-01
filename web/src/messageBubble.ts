@@ -1,9 +1,9 @@
 import { alpha, type Theme } from "@mui/material";
 
-/** Three corners stay pill-like. Only the bottom corner on the speaker side
- * is tighter — assistant bottom-left, user bottom-right. */
-export const MESSAGE_BUBBLE_RADIUS_PX = 18;
-export const MESSAGE_BUBBLE_TAIL_RADIUS_PX = 6;
+/** Three corners match the transcript card family (12px). Only the bottom
+ * corner on the speaker side is tighter — assistant bottom-left, user bottom-right. */
+export const MESSAGE_BUBBLE_RADIUS_PX = 12;
+export const MESSAGE_BUBBLE_TAIL_RADIUS_PX = 4;
 
 /** Widest image preview or file card inside a message. A pixel value, never a
  * percentage: the user bubble is `width: fit-content`, and a percentage

@@ -15,6 +15,7 @@ import { callKey, subagentKey } from "./backgroundTasks";
 import { type BackgroundTasks } from "./useBackgroundTasks";
 import { providerVisual } from "./providerVisual";
 import { ThoughtCard } from "./ThoughtCard";
+import { bottomEdgeLoadingSx, compactingCardSurfaceSx } from "./thoughtSurface";
 import { Markdown } from "./Markdown";
 import { attachmentDisplayParts, isLoadablePreviewUrl } from "./attachments";
 import { applySendImagePreviews } from "./sendImagePreviews";
@@ -147,25 +148,15 @@ export function CompactingWidget({
   ).primary;
   return (
     <Stack
+      data-compacting-widget={active ? "active" : "settled"}
       direction="row"
       spacing={0.75}
       alignItems="center"
-      sx={{
-        alignSelf: "flex-start",
-        my: desktop ? 0.25 : 0.5,
-        px: desktop ? 1 : 0.25,
-        py: desktop ? 0.4 : 0.5,
-        borderRadius: 1.5,
-        border: desktop ? 1 : 0,
-        borderColor: active ? alpha(accent, 0.35) : "divider",
-        bgcolor: desktop
-          ? active ? alpha(accent, 0.08) : "action.hover"
-          : "transparent",
-      }}
+      sx={compactingCardSurfaceSx(active, accent, theme, desktop)}
     >
       {active
-        ? <CircularProgress size={16} color="inherit" aria-label="Compacting" sx={{ color: accent }} />
-        : <UnfoldLess aria-hidden sx={{ fontSize: glyphSize(16), color: muted }} />}
+        ? <CircularProgress size={16} color="inherit" aria-label="Compacting" sx={{ position: "relative", zIndex: 1, color: accent }} />
+        : <UnfoldLess aria-hidden sx={{ position: "relative", zIndex: 1, fontSize: glyphSize(16), color: muted }} />}
       {active
         ? (
           <Typography
@@ -495,13 +486,22 @@ export function OptimisticUserBubble({
     >
       <Paper
         elevation={0}
+        data-optimistic-user-bubble={inFlight ? "in-flight" : failed ? "failed" : "settled"}
         sx={(theme) => ({
           position: "relative",
           p: { xs: 1, sm: 1.25 },
-          opacity: inFlight ? 0.62 : 1,
+          opacity: inFlight ? 0.72 : 1,
           transition: "opacity 0.2s ease",
           ...messageBubbleLayoutSx("user"),
           ...messageBubbleSurfaceSx("user", theme, failed),
+          ...(inFlight && {
+            "&::after": bottomEdgeLoadingSx(
+              theme.palette.primary.main,
+              theme.palette.primary.light,
+              theme.palette.mode === "dark",
+              { height: 12, onSolidAccent: theme.palette.mode !== "dark" },
+            ),
+          }),
         })}
       >
         {content.length === 0
@@ -526,21 +526,6 @@ export function OptimisticUserBubble({
                 />
               )
           )}
-        {inFlight && (
-          <Box
-            aria-hidden
-            sx={{
-              position: "absolute",
-              inset: 0,
-              pointerEvents: "none",
-              background:
-                "linear-gradient(90deg, transparent 0%, rgba(255,255,255,0.34) 50%, transparent 100%)",
-              backgroundSize: "200% 100%",
-              animation: `${shimmer} 1.6s linear infinite`,
-              "@media (prefers-reduced-motion: reduce)": { animation: "none" },
-            }}
-          />
-        )}
       </Paper>
       {(saving || sending) && (
         <Stack

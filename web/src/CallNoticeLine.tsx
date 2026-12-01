@@ -73,6 +73,8 @@ export function CallNoticeLine({
         ...(embedded
           ? { border: 0, bgcolor: "transparent", borderRadius: "6px" }
           : {
+            position: "relative",
+            overflow: "hidden",
             ...toolCardStatusSx(cardStatus, theme),
             borderRadius: 1,
           }),

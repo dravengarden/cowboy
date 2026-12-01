@@ -186,7 +186,7 @@ function MobileContinuityCard({
         minWidth: 0,
         px: 1.35,
         py: 1.05,
-        borderRadius: "14px",
+        borderRadius: "12px",
         ...continuitySurfaceSx(theme),
       })}
     >

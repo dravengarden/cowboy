@@ -1,5 +1,6 @@
 import { keyframes } from "@mui/material";
 import { alpha, type Theme } from "@mui/material/styles";
+import { bottomEdgeLoadingSx } from "./thoughtSurface";
 
 // A tool card breathes while its call is in flight. Every animation here MUST
 // stay off the compositor: iOS WebKit gives an element with a running opacity,
@@ -11,15 +12,6 @@ import { alpha, type Theme } from "@mui/material/styles";
 const breath = keyframes`
   0%, 100% { background-color: var(--tool-fill); }
   50%      { background-color: var(--tool-fill-dim); }
-`;
-
-// Seamless left-to-right specular sheen across a 340%-wide background layer:
-// with the ribbon strictly inside 40%..60%, the visible 29.4% viewport window
-// sees only transparent flanks at both 0% (70.6%..100%) and 100% (0%..29.4%),
-// guaranteeing a zero-jump loop with a calm rest between waves.
-const sweep = keyframes`
-  0%   { background-position: 100% 0; }
-  100% { background-position: 0% 0; }
 `;
 
 // Smooth single-curve surface transition. Every status shares identical 2-layer
@@ -82,6 +74,7 @@ export function toolCardStatusSx(status: string, theme: Theme): Record<string, u
     "rgba(255, 255, 255, 0.055)",
   );
   const baseMotion = {
+    border: "none",
     animation: "none",
     transition: SURFACE_TRANSITION,
     "@media (prefers-reduced-motion: reduce)": {
@@ -95,13 +88,10 @@ export function toolCardStatusSx(status: string, theme: Theme): Record<string, u
     const runningSurface = `color-mix(in srgb, ${fill} ${dark ? 86 : 88}%, ${accent})`;
     const runningShadow = cardShadow(
       dark,
-      `0 2px 12px ${alpha(accent, dark ? 0.26 : 0.16)}`,
-      `0 1px 3px ${alpha(accent, 0.1)}`,
+      `0 2px 12px ${alpha(accent, dark ? 0.24 : 0.14)}`,
+      `0 1px 3px ${alpha(accent, 0.09)}`,
       "rgba(255, 255, 255, 0.08)",
     );
-    const sheen = dark
-      ? `linear-gradient(104deg, transparent 40%, ${alpha(accentLight, 0.09)} 45%, rgba(255, 255, 255, 0.14) 50%, ${alpha(accentLight, 0.09)} 55%, transparent 60%)`
-      : "linear-gradient(104deg, transparent 40%, rgba(255, 255, 255, 0.22) 45%, rgba(255, 255, 255, 0.62) 50%, rgba(255, 255, 255, 0.22) 55%, transparent 60%)";
     return {
       ...baseMotion,
       bgcolor: runningSurface,
@@ -111,23 +101,7 @@ export function toolCardStatusSx(status: string, theme: Theme): Record<string, u
         transition: "none",
         bgcolor: runningSurface,
       },
-      "&::after": {
-        content: '""',
-        position: "absolute",
-        inset: 0,
-        zIndex: 0,
-        borderRadius: "inherit",
-        pointerEvents: "none",
-        backgroundImage: sheen,
-        backgroundRepeat: "no-repeat",
-        backgroundSize: "340% 100%",
-        animation: `${sweep} 2.6s linear infinite`,
-        animationPlayState: "inherit",
-        "@media (prefers-reduced-motion: reduce)": {
-          animation: "none",
-          backgroundImage: "none",
-        },
-      },
+      "&::after": bottomEdgeLoadingSx(accent, accentLight, dark, { height: 11 }),
     };
   }
 

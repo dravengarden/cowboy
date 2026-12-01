@@ -23,7 +23,7 @@ function thoughtCardPaperSx(
       color: "text.secondary",
       px: 1.25,
       py: 0.875,
-      borderRadius: desktop ? `${DESKTOP_INSET_RADIUS}px` : 1.25,
+      borderRadius: desktop ? `${DESKTOP_INSET_RADIUS}px` : "12px",
       ...thoughtCardSurfaceSx(streaming, theme, levitate),
     });
     thoughtCardSxCache.set(key, cached);

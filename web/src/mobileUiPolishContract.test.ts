@@ -33,7 +33,7 @@ test("ContinuityDivider uses borderless two-row Mobile card without squished Res
   expect(divider).toContain('data-continuity-card="mobile"');
   expect(divider).toContain('data-continuity-card="desktop"');
   expect(divider).toContain('whiteSpace: "nowrap"');
-  expect(divider).toContain('borderRadius: "14px"');
+  expect(divider).toContain('borderRadius: "12px"');
   expect(divider).toContain('border: "none"');
   expect(divider).toContain('"@media (pointer: coarse)": { minHeight: controlHeight }');
   expect(divider).not.toContain("alpha(theme.palette.divider");

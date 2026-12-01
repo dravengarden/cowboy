@@ -145,8 +145,8 @@
   --cb-motion-shortest: 150ms;
   --cb-motion-standard: 300ms;
   --cb-motion-sweep: 2600ms;
-  --cb-radius-bubble: var(--border-radius-xl, var(--cb-primitive-size-18));
-  --cb-radius-bubble-tail: var(--cb-primitive-size-6);
+  --cb-radius-bubble: var(--border-radius-xl, var(--cb-primitive-size-12));
+  --cb-radius-bubble-tail: var(--cb-primitive-size-4);
   --cb-radius-full: var(--border-radius-full, var(--cb-primitive-size-999));
   --cb-radius-lg: var(--border-radius-lg, var(--cb-primitive-size-16));
   --cb-radius-md: var(--border-radius-md, var(--cb-primitive-size-10));

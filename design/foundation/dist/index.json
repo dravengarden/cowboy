@@ -3,7 +3,7 @@
   "specVersion": "0.3",
   "rulesVersion": "0.3.2",
   "generator": "ux-pack",
-  "digest": "sha256:184f043f2bc428279c3ee54c83170bce1939fa6c59d549c302eee31a87f8fd8c",
+  "digest": "sha256:48ca29b604f92b5093547395492e5f973732f21c0223b042dc158d6ff5b4364f",
   "pack": {
     "id": "cowboy.foundation",
     "version": "0.3.0",
@@ -66,10 +66,10 @@
     }
   ],
   "files": {
-    "DESIGN.stitch.md": "sha256:eecac553244e526f3d4920f5310355a8ec7e627e3bc877c5b02aa7b8aa3fd90c",
+    "DESIGN.stitch.md": "sha256:1b214d2b7116d5dd6d6f970f88adfadecacd4e02d2a1a06f5081df5f9678921b",
     "kit.css": "sha256:6a2a65ddaaa1d51c720358d1620d37d55b16502773846b059809543350b1ffe7",
-    "reference.html": "sha256:eaa97dfcab33d46ed6ce6d0149a1f54d5182dc02e1a673563d2233e2ff9ac008",
-    "tokens.css": "sha256:7218274e10bfdeec3dca267ba5b59d0a2e510ab7736b75f85a5d4303e1069ae8"
+    "reference.html": "sha256:cc78f7918b017a483ec71a4406dafeb3c0eccc7095295b8b2eb4c0021019e304",
+    "tokens.css": "sha256:38d1094b7c1fe7c9d0b0de94d7b2c85c6d9e8e40d911df12095de8242393878b"
   },
   "tokens": [
     {
@@ -2182,12 +2182,12 @@
       "description": "MESSAGE_BUBBLE_RADIUS_PX.",
       "values": {
         "dark": {
-          "value": "18px",
-          "alias": "primitive.size.18"
+          "value": "12px",
+          "alias": "primitive.size.12"
         },
         "light": {
-          "value": "18px",
-          "alias": "primitive.size.18"
+          "value": "12px",
+          "alias": "primitive.size.12"
         }
       }
     },
@@ -2198,12 +2198,12 @@
       "description": "MESSAGE_BUBBLE_TAIL_RADIUS_PX: speaker-side bottom corner.",
       "values": {
         "dark": {
-          "value": "6px",
-          "alias": "primitive.size.6"
+          "value": "4px",
+          "alias": "primitive.size.4"
         },
         "light": {
-          "value": "6px",
-          "alias": "primitive.size.6"
+          "value": "4px",
+          "alias": "primitive.size.4"
         }
       }
     },

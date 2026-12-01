@@ -35,8 +35,8 @@ typography:
   sans:
     fontFamily: "system-ui, -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, \"Noto Sans\", sans-serif"
 rounded:
-  bubble: "18px"
-  bubble-tail: "6px"
+  bubble: "12px"
+  bubble-tail: "4px"
   full: "999px"
   lg: "16px"
   md: "10px"

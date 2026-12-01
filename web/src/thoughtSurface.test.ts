@@ -2,7 +2,12 @@ import { readFile } from "node:fs/promises";
 import { test } from "bun:test";
 import { createTheme } from "@mui/material/styles";
 import { assert, assertEquals } from "../../tools/test-assert.ts";
-import { bottomEdgeLoadingSx, thoughtCardSurfaceSx, thoughtLensGlobals } from "./thoughtSurface.ts";
+import {
+  bottomEdgeLoadingSx,
+  compactingCardSurfaceSx,
+  thoughtCardSurfaceSx,
+  thoughtLensGlobals,
+} from "./thoughtSurface.ts";
 
 const source = await readFile(new URL("./thoughtSurface.ts", import.meta.url), "utf8");
 const themeSource = await readFile(new URL("./theme.ts", import.meta.url), "utf8");
@@ -54,10 +59,28 @@ test("bottomEdgeLoadingSx paints a bottom-anchored glow with reduced-motion fall
     assertEquals(edge["bottom"], 0);
     assertEquals(edge["left"], 0);
     assertEquals(edge["right"], 0);
+    assertEquals(edge["height"], 16);
     assert(String(edge["backgroundImage"]).includes("linear-gradient(90deg, transparent"));
     assert(String(edge["backgroundImage"]).includes("radial-gradient("));
     const reduced = edge["@media (prefers-reduced-motion: reduce)"] as Record<string, unknown>;
     assertEquals(reduced["animation"], "none");
     assertEquals(reduced["backgroundImage"], "none");
+  }
+  const compact = bottomEdgeLoadingSx("#7c3aed", "#a78bfa", false, { height: 11, onSolidAccent: true });
+  assertEquals(compact["height"], 11);
+  assert(String(compact["backgroundImage"]).includes("rgba(255, 255, 255, 0.98)"));
+});
+
+test("compactingCardSurfaceSx stays borderless and attaches bottom loading only while active", () => {
+  for (const mode of ["light", "dark"] as const) {
+    const theme = createTheme({ palette: { mode } });
+    const active = compactingCardSurfaceSx(true, "#7c3aed", theme, false);
+    const settled = compactingCardSurfaceSx(false, "#7c3aed", theme, false);
+    assertEquals(active["border"], "none");
+    assertEquals(settled["border"], "none");
+    assertEquals(active["borderRadius"], "12px");
+    assert("&::after" in active);
+    assertEquals("&::after" in settled, false);
+    assertEquals((active["&::after"] as Record<string, unknown>)["bottom"], 0);
   }
 });

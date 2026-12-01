@@ -122,7 +122,7 @@ const FRAME_SX = (theme: Theme) => {
     pr: 0.75,
     py: 0.5,
     border: "none",
-    borderRadius: "14px",
+    borderRadius: "12px",
     bgcolor: theme.palette.background.paper,
     boxShadow: dark
       ? `0 2px 8px ${alpha(theme.palette.common.black, 0.28)}, inset 0 1px 0 rgba(255, 255, 255, 0.055)`
