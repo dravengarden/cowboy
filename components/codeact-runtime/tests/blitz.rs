@@ -3,7 +3,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use cowboy_codeact_runtime::blitz::{BlitzConfig, BlitzPool};
+use std::os::unix::fs::{PermissionsExt as _, symlink};
+
+use cowboy_codeact_runtime::blitz::{BlitzConfig, BlitzPool, ensure_private_run_root};
 use cowboy_codeact_runtime::{CallBudget, Host};
 use serde_json::{Value, json};
 use tokio::sync::Barrier;
@@ -13,6 +15,7 @@ export default function createSdk(call) {
   return {
     cowboy: {
       echo: (v) => call("echo", v),
+      slow: (n) => call("slow", { n }),
       parallel: (n) => call("parallel", { n }),
       big: () => call("big", {}),
       secret_commit: (id) => call("secret_commit", { id }),
@@ -70,6 +73,10 @@ impl Host for TestHost {
     async fn call(&self, op: &str, args: Value, _remaining: Duration) -> Result<Value, String> {
         match op {
             "echo" => Ok(args),
+            "slow" => {
+                tokio::time::sleep(Duration::from_millis(40)).await;
+                Ok(args["n"].clone())
+            }
             "parallel" => {
                 self.barrier.wait().await;
                 Ok(args["n"].clone())
@@ -263,6 +270,85 @@ export default async function () {
     assert_eq!(out["state"], "ok", "forge output: {out}");
     assert_eq!(out["value"], json!({"net": "closed", "hasFs": false}));
 
+    assert_concurrency_and_large_envelope(&pool, &host).await;
+
     drop(pool);
     let _ = std::fs::remove_dir_all(&run_root);
+}
+
+struct LargeResultHost;
+
+impl Host for LargeResultHost {
+    async fn call(&self, _op: &str, args: Value, _remaining: Duration) -> Result<Value, String> {
+        Ok(args)
+    }
+
+    fn finish(&self, done: bool, frame: Value) -> Value {
+        if !done {
+            return json!({"schema": 1, "state": "error", "error": frame["error"], "logs": frame["logs"]});
+        }
+        json!({"schema": 1, "state": "ok", "value": frame["value"], "logs": frame["logs"]})
+    }
+
+    fn call_error(&self, op: &str, _echo: &str, code: String) -> Value {
+        json!({"code": code, "message": format!("{op}: {code}")})
+    }
+}
+
+async fn assert_concurrency_and_large_envelope(pool: &BlitzPool, host: &TestHost) {
+    // 7. >4 concurrent calls (8 overlapping host calls) must never deadlock the broker
+    let burst_src = r#"
+export default async function ({ cowboy }) {
+  const nums = [0, 1, 2, 3, 4, 5, 6, 7];
+  return await Promise.all(nums.map((n) => cowboy.slow(n)));
+}
+"#;
+    let out = pool.execute(burst_src, false, 10_000, TEST_SDK, host).await;
+    assert_eq!(out["state"], "ok", "burst output: {out}");
+    assert_eq!(out["value"], json!([0, 1, 2, 3, 4, 5, 6, 7]));
+
+    // 8. Final result envelope supports ~200 KiB payloads (parity with Bun 256 KiB cap)
+    let large_host = LargeResultHost;
+    let large_src = r#"
+export default async function () {
+  return "y".repeat(200000);
+}
+"#;
+    let out = pool
+        .execute(large_src, false, 10_000, TEST_SDK, &large_host)
+        .await;
+    assert_eq!(out["state"], "ok", "large envelope output: {out}");
+    assert_eq!(out["value"].as_str().map(str::len), Some(200_000));
+}
+
+#[test]
+fn ensure_private_run_root_rejects_symlinks_and_permissive_modes() {
+    let dir = tempfile::tempdir().expect("tempdir");
+
+    let target = dir.path().join("real");
+    std::fs::create_dir(&target).expect("create target");
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o700)).expect("chmod 700");
+    let link = dir.path().join("link");
+    symlink(&target, &link).expect("symlink");
+    let err = ensure_private_run_root(&link).expect_err("symlink must be rejected");
+    assert!(err.contains("symlink"), "unexpected error: {err}");
+
+    let open = dir.path().join("open");
+    std::fs::create_dir(&open).expect("create open");
+    std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o755)).expect("chmod 755");
+    let err = ensure_private_run_root(&open).expect_err("0755 dir must be rejected");
+    assert!(err.contains("0700"), "unexpected error: {err}");
+
+    let fresh = dir.path().join("fresh");
+    let canon = ensure_private_run_root(&fresh).expect("fresh private dir created");
+    assert_eq!(
+        std::fs::symlink_metadata(&canon)
+            .expect("meta")
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+    let again = ensure_private_run_root(&fresh).expect("existing 0700 dir accepted");
+    assert_eq!(canon, again);
 }

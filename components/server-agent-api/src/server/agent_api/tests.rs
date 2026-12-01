@@ -922,18 +922,79 @@ fn renewal_read_evidence_keeps_request_shape_without_query_text() {
     assert_eq!((empty.seq, empty.kinds.as_str()), (Some(7), ""));
 }
 
+#[test]
+fn blitz_selection_fails_closed_on_partial_or_broken_config() {
+    use sandbox::{BlitzSelection, select_blitz_tools};
+
+    assert!(matches!(
+        select_blitz_tools(None, None, None, None),
+        BlitzSelection::Unconfigured
+    ));
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let tool = dir.path().join("tool");
+    std::fs::write(&tool, b"").expect("write tool");
+
+    // Partial configuration (only workerd configured) must fail closed, never downgrade to Bun.
+    assert!(matches!(
+        select_blitz_tools(Some(tool.clone()), None, None, Some(tool.clone())),
+        BlitzSelection::Broken(_)
+    ));
+
+    // Unresolvable path when Blitz is configured must fail closed.
+    assert!(matches!(
+        select_blitz_tools(
+            Some(tool.clone()),
+            Some(dir.path().join("missing-esbuild")),
+            Some(tool.clone()),
+            Some(tool.clone()),
+        ),
+        BlitzSelection::Broken(_)
+    ));
+
+    // Missing bwrap when Blitz is configured must fail closed.
+    assert!(matches!(
+        select_blitz_tools(
+            Some(tool.clone()),
+            Some(tool.clone()),
+            Some(tool.clone()),
+            None,
+        ),
+        BlitzSelection::Broken(_)
+    ));
+
+    // Complete resolvable toolset selects Blitz.
+    assert!(matches!(
+        select_blitz_tools(
+            Some(tool.clone()),
+            Some(tool.clone()),
+            Some(tool.clone()),
+            Some(tool),
+        ),
+        BlitzSelection::Ready(_)
+    ));
+}
+
 #[tokio::test]
 async fn blitz_sandbox_preserves_cowboy_sdk_proxies_aliases_and_budgets() {
     if std::env::var("COWBOY_BLITZ_TESTS").as_deref() != Ok("1") {
         return;
     }
-    let Some(cfg) = sandbox::configured_blitz_config() else {
+    let sandbox::BlitzSelection::Ready(tools) = sandbox::configured_blitz_selection() else {
         panic!("COWBOY_BLITZ_TESTS=1 requires COWBOY_AGENT_SANDBOX_WORKERD/ESBUILD/SUPERVISOR");
     };
-    let run_root = cfg.run_root.clone();
+    let run_root_dir = tempfile::tempdir().expect("tempdir for blitz run_root");
+    let cfg = cowboy_codeact_runtime::blitz::BlitzConfig {
+        workerd: tools.workerd,
+        esbuild: tools.esbuild,
+        bwrap: tools.bwrap,
+        supervisor: tools.supervisor,
+        run_root: run_root_dir.path().join("blitz"),
+        memory_bytes: cowboy_codeact_runtime::blitz::BlitzConfig::default_memory_bytes(),
+    };
     let pool = cowboy_codeact_runtime::blitz::BlitzPool::start(cfg, 2)
         .expect("Production BlitzPool starts");
-    let sandbox = Sandbox::Blitz(Box::leak(Box::new(pool)));
+    let sandbox = Sandbox::Blitz(std::sync::Arc::new(pool));
     let host = FakeHost;
 
     // 1. Positional + object aliases + listLike array proxy + strict proxy hint + UTF-8 logs
@@ -1026,5 +1087,6 @@ async fn blitz_sandbox_preserves_cowboy_sdk_proxies_aliases_and_budgets() {
         .await;
     assert_eq!(to_out["error"]["code"], "timeout");
 
-    let _ = std::fs::remove_dir_all(&run_root);
+    drop(sandbox);
+    drop(run_root_dir);
 }

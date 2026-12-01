@@ -1,21 +1,27 @@
 //! Contained read-program execution: prefers `blitz-sandbox` (`workerd` +
 //! `esbuild` + `blitz-supervisor` with seccomp-BPF, delegated cgroup v2, and
-//! denied-egress self-checks) when configured, falling back to Bubblewrap +
-//! Bun + `prlimit` only when Blitz tools are unconfigured.
+//! denied-egress self-checks) when any Blitz tool is configured, failing closed
+//! on incomplete/broken Blitz configuration or startup probe failure, and
+//! falling back to Bubblewrap + Bun + `prlimit` only when Blitz tools are
+//! completely unconfigured.
 
 use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::Duration;
 
+use cowboy_codeact_runtime::blitz::{BlitzConfig, BlitzPool, default_run_root};
 use serde_json::Value;
+use tokio::sync::Mutex;
+use tokio::time::Instant;
 
 use super::{Host, Program, admission, call_error, finish};
 
 const RUNNER: &str = include_str!("runner.js");
 const BLITZ_SDK: &str = include_str!("blitz_sdk.js");
+const BLITZ_RETRY_BACKOFF: Duration = Duration::from_secs(5);
 
 pub(super) enum Sandbox {
-    Blitz(&'static cowboy_codeact_runtime::blitz::BlitzPool),
+    Blitz(Arc<BlitzPool>),
     Bun {
         prlimit: PathBuf,
         bwrap: PathBuf,
@@ -23,11 +29,27 @@ pub(super) enum Sandbox {
     },
 }
 
+#[derive(Debug, Clone)]
+pub(super) struct BlitzTools {
+    pub(super) workerd: PathBuf,
+    pub(super) esbuild: PathBuf,
+    pub(super) bwrap: PathBuf,
+    pub(super) supervisor: PathBuf,
+}
+
+#[derive(Debug)]
+pub(super) enum BlitzSelection {
+    Unconfigured,
+    Ready(BlitzTools),
+    Broken(String),
+}
+
 /// A runtime override, then the path the Nix build pinned, then PATH.
 fn executable(variable: &str, pinned: Option<&str>, name: &str) -> Option<PathBuf> {
     let found = std::env::var_os(variable)
+        .filter(|v| !v.is_empty())
         .map(PathBuf::from)
-        .or_else(|| pinned.map(PathBuf::from))
+        .or_else(|| pinned.filter(|v| !v.is_empty()).map(PathBuf::from))
         .or_else(|| {
             std::env::split_paths(&std::env::var_os("PATH")?)
                 .map(|directory| directory.join(name))
@@ -36,82 +58,165 @@ fn executable(variable: &str, pinned: Option<&str>, name: &str) -> Option<PathBu
     std::fs::canonicalize(found).ok()
 }
 
-/// Explicit env override or build-time pin (never ambient PATH) for Blitz tools.
-fn configured_executable(variable: &str, pinned: Option<&str>) -> Option<PathBuf> {
-    let found = std::env::var_os(variable)
+fn raw_configured(variable: &str, pinned: Option<&str>) -> Option<PathBuf> {
+    std::env::var_os(variable)
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
-        .or_else(|| pinned.filter(|v| !v.is_empty()).map(PathBuf::from))?;
-    std::fs::canonicalize(found).ok()
+        .or_else(|| pinned.filter(|v| !v.is_empty()).map(PathBuf::from))
 }
 
-fn default_blitz_run_root() -> PathBuf {
-    if let Some(root) = std::env::var_os("COWBOY_AGENT_SANDBOX_RUN_ROOT").filter(|v| !v.is_empty())
-    {
-        return PathBuf::from(root);
-    }
-    if let Some(xdg) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
-        let candidate = PathBuf::from(xdg).join("cowboy-blitz");
-        if candidate.as_os_str().len() + 28 <= 100 {
-            return candidate;
-        }
-    }
-    PathBuf::from(format!("/tmp/cowboy-blitz-{}", std::process::id()))
+fn canonicalize_tool(name: &str, raw: Option<PathBuf>) -> Result<PathBuf, String> {
+    let path = raw.ok_or_else(|| format!("missing Blitz tool: {name}"))?;
+    std::fs::canonicalize(&path).map_err(|e| format!("unresolvable Blitz tool {name}: {e}"))
 }
 
-pub(super) fn configured_blitz_config() -> Option<cowboy_codeact_runtime::blitz::BlitzConfig> {
-    if std::env::var("COWBOY_AGENT_SANDBOX_ENGINE").as_deref() == Ok("bun") {
-        return None;
+pub(super) fn select_blitz_tools(
+    workerd_raw: Option<PathBuf>,
+    esbuild_raw: Option<PathBuf>,
+    supervisor_raw: Option<PathBuf>,
+    bwrap: Option<PathBuf>,
+) -> BlitzSelection {
+    if workerd_raw.is_none() && esbuild_raw.is_none() && supervisor_raw.is_none() {
+        return BlitzSelection::Unconfigured;
     }
-    let workerd = configured_executable(
-        "COWBOY_AGENT_SANDBOX_WORKERD",
-        option_env!("COWBOY_AGENT_SANDBOX_WORKERD"),
-    )?;
-    let esbuild = configured_executable(
-        "COWBOY_AGENT_SANDBOX_ESBUILD",
-        option_env!("COWBOY_AGENT_SANDBOX_ESBUILD"),
-    )?;
-    let supervisor = configured_executable(
-        "COWBOY_AGENT_SANDBOX_SUPERVISOR",
-        option_env!("COWBOY_AGENT_SANDBOX_SUPERVISOR"),
-    )?;
-    let bwrap = executable(
-        "COWBOY_AGENT_SANDBOX_BWRAP",
-        option_env!("COWBOY_AGENT_SANDBOX_BWRAP"),
-        "bwrap",
-    )?;
-    Some(cowboy_codeact_runtime::blitz::BlitzConfig {
+    let workerd = match canonicalize_tool("workerd", workerd_raw) {
+        Ok(p) => p,
+        Err(e) => return BlitzSelection::Broken(e),
+    };
+    let esbuild = match canonicalize_tool("esbuild", esbuild_raw) {
+        Ok(p) => p,
+        Err(e) => return BlitzSelection::Broken(e),
+    };
+    let supervisor = match canonicalize_tool("blitz-supervisor", supervisor_raw) {
+        Ok(p) => p,
+        Err(e) => return BlitzSelection::Broken(e),
+    };
+    let Some(bwrap) = bwrap else {
+        return BlitzSelection::Broken("unresolvable bwrap for Blitz sandbox".into());
+    };
+    BlitzSelection::Ready(BlitzTools {
         workerd,
         esbuild,
         bwrap,
         supervisor,
-        run_root: default_blitz_run_root(),
-        memory_bytes: cowboy_codeact_runtime::blitz::BlitzConfig::default_memory_bytes(),
     })
 }
 
-static BLITZ_POOL: OnceLock<Result<cowboy_codeact_runtime::blitz::BlitzPool, String>> =
-    OnceLock::new();
+pub(super) fn configured_blitz_selection() -> BlitzSelection {
+    let workerd_raw = raw_configured(
+        "COWBOY_AGENT_SANDBOX_WORKERD",
+        option_env!("COWBOY_AGENT_SANDBOX_WORKERD"),
+    );
+    let esbuild_raw = raw_configured(
+        "COWBOY_AGENT_SANDBOX_ESBUILD",
+        option_env!("COWBOY_AGENT_SANDBOX_ESBUILD"),
+    );
+    let supervisor_raw = raw_configured(
+        "COWBOY_AGENT_SANDBOX_SUPERVISOR",
+        option_env!("COWBOY_AGENT_SANDBOX_SUPERVISOR"),
+    );
+    let bwrap = executable(
+        "COWBOY_AGENT_SANDBOX_BWRAP",
+        option_env!("COWBOY_AGENT_SANDBOX_BWRAP"),
+        "bwrap",
+    );
+    select_blitz_tools(workerd_raw, esbuild_raw, supervisor_raw, bwrap)
+}
+
+enum BlitzPoolState {
+    Empty,
+    Ready(Arc<BlitzPool>),
+    Failed { retry_after: Instant },
+}
+
+static BLITZ_POOL: LazyLock<Mutex<BlitzPoolState>> =
+    LazyLock::new(|| Mutex::new(BlitzPoolState::Empty));
+static BUN_ENGINE_LOGGED: OnceLock<()> = OnceLock::new();
+static BROKEN_CONFIG_LOGGED: OnceLock<()> = OnceLock::new();
+
+fn start_blitz_pool_blocking(tools: BlitzTools) -> Result<BlitzPool, String> {
+    let run_root = default_run_root()?;
+    let ephemeral_tmp = run_root
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.starts_with("cb-"))
+        && run_root.parent() == Some(std::path::Path::new("/tmp"));
+    let cfg = BlitzConfig {
+        workerd: tools.workerd,
+        esbuild: tools.esbuild,
+        bwrap: tools.bwrap,
+        supervisor: tools.supervisor,
+        run_root: run_root.clone(),
+        memory_bytes: BlitzConfig::default_memory_bytes(),
+    };
+    let res = BlitzPool::start(cfg, admission::GLOBAL_SLOTS);
+    if res.is_err() && ephemeral_tmp {
+        let _ = std::fs::remove_dir(&run_root);
+    }
+    res
+}
 
 impl Sandbox {
-    pub(super) fn resolve() -> Result<Self, &'static str> {
-        if let Some(config) = configured_blitz_config() {
-            let pool = BLITZ_POOL.get_or_init(|| {
-                let res = cowboy_codeact_runtime::blitz::BlitzPool::start(
-                    config,
-                    admission::GLOBAL_SLOTS,
-                );
-                if let Err(ref err) = res {
-                    tracing::error!(error = %err, "Blitz agent sandbox failed startup checks");
+    pub(super) async fn resolve() -> Result<Self, &'static str> {
+        match configured_blitz_selection() {
+            BlitzSelection::Unconfigured => {
+                BUN_ENGINE_LOGGED.get_or_init(|| {
+                    tracing::info!("Agent sandbox engine: bun+bwrap (Blitz tools not configured)");
+                });
+                Self::resolve_bun()
+            }
+            BlitzSelection::Broken(reason) => {
+                BROKEN_CONFIG_LOGGED.get_or_init(|| {
+                    tracing::error!(
+                        error = %reason,
+                        "Blitz agent sandbox configuration is incomplete or unresolvable; failing closed"
+                    );
+                });
+                Err("runtime_unavailable")
+            }
+            BlitzSelection::Ready(tools) => {
+                let mut guard = BLITZ_POOL.lock().await;
+                match &*guard {
+                    BlitzPoolState::Ready(pool) => return Ok(Self::Blitz(Arc::clone(pool))),
+                    BlitzPoolState::Failed { retry_after } if Instant::now() < *retry_after => {
+                        return Err("runtime_unavailable");
+                    }
+                    BlitzPoolState::Empty | BlitzPoolState::Failed { .. } => {}
                 }
-                res
-            });
-            return match pool {
-                Ok(pool) => Ok(Self::Blitz(pool)),
-                Err(_) => Err("runtime_unavailable"),
-            };
+                match tokio::task::spawn_blocking(move || start_blitz_pool_blocking(tools)).await {
+                    Ok(Ok(pool)) => {
+                        let pool = Arc::new(pool);
+                        *guard = BlitzPoolState::Ready(Arc::clone(&pool));
+                        tracing::info!(
+                            "Agent sandbox engine: blitz-sandbox (workerd+seccomp+cgroup)"
+                        );
+                        Ok(Self::Blitz(pool))
+                    }
+                    Ok(Err(err)) => {
+                        tracing::error!(
+                            error = %err,
+                            retry_after_secs = BLITZ_RETRY_BACKOFF.as_secs(),
+                            "Blitz agent sandbox failed startup checks; failing closed until retry"
+                        );
+                        *guard = BlitzPoolState::Failed {
+                            retry_after: Instant::now() + BLITZ_RETRY_BACKOFF,
+                        };
+                        Err("runtime_unavailable")
+                    }
+                    Err(err) => {
+                        tracing::error!(
+                            error = %err,
+                            retry_after_secs = BLITZ_RETRY_BACKOFF.as_secs(),
+                            "Blitz agent sandbox startup task panicked; failing closed until retry"
+                        );
+                        *guard = BlitzPoolState::Failed {
+                            retry_after: Instant::now() + BLITZ_RETRY_BACKOFF,
+                        };
+                        Err("runtime_unavailable")
+                    }
+                }
+            }
         }
-        Self::resolve_bun()
     }
 
     pub(super) fn resolve_bun() -> Result<Self, &'static str> {
@@ -142,10 +247,7 @@ impl Sandbox {
             program.code.clone()
         } else {
             format!(
-                "export default async function ({{ cowboy }}) {{
-{}
-}}
-",
+                "export default async function ({{ cowboy }}) {{\n{}\n}}\n",
                 program.code
             )
         };

@@ -7,7 +7,7 @@
 //! two-phase relay commit hooks.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
-use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -21,7 +21,7 @@ use rand::Rng as _;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::UnixListener;
-use tokio::sync::{Mutex, Semaphore};
+use tokio::sync::Mutex;
 use tokio::time::Instant;
 
 use crate::{CallBudget, Host, MAX_BROKER_BYTES, MAX_CALLS, MAX_REPLY_BYTES, ReplyBudget, error};
@@ -29,9 +29,11 @@ use crate::{CallBudget, Host, MAX_BROKER_BYTES, MAX_CALLS, MAX_REPLY_BYTES, Repl
 const MAX_COMPILED_BYTES: usize = 256 * 1024;
 const MAX_CONCURRENT_CALLS: usize = 4;
 const DEFAULT_MEMORY_BYTES: u64 = 512 * 1024 * 1024;
+const HARD_TIMEOUT_GRACE: Duration = Duration::from_secs(5);
 
 const RUNNER_JS: &str = r#"
-const MAX_ENVELOPE = 65536;
+// 256 KiB payload + 4 KiB logs + wrapper headroom (matches Bun MAX_REPLY_BYTES, under supervisor 1 MiB cap).
+const MAX_ENVELOPE = 270336;
 
 async function readBounded(stream, limit) {
   if (!stream) return "";
@@ -235,6 +237,7 @@ pub struct BlitzPool {
     workerd_closure: ToolClosure,
     esbuild_closure: ToolClosure,
     ca: Option<PathBuf>,
+    seccomp_baseline: u32,
     workers: Mutex<Vec<SupervisorClient>>,
     max_workers: usize,
 }
@@ -283,6 +286,93 @@ fn random_hex(bytes_len: usize) -> String {
     let mut bytes = vec![0u8; bytes_len];
     rand::thread_rng().fill(&mut bytes[..]);
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn effective_uid() -> Result<u32, String> {
+    let status = std::fs::read_to_string("/proc/self/status")
+        .map_err(|e| format!("read /proc/self/status: {e}"))?;
+    status
+        .lines()
+        .find_map(|line| {
+            let rest = line.strip_prefix("Uid:")?;
+            rest.split_whitespace().nth(1)?.parse::<u32>().ok()
+        })
+        .ok_or_else(|| "effective uid unavailable".to_owned())
+}
+
+fn validate_private_dir(path: &Path, euid: u32) -> Result<std::fs::Metadata, String> {
+    let meta = std::fs::symlink_metadata(path).map_err(|e| format!("run_root metadata: {e}"))?;
+    if meta.file_type().is_symlink() {
+        return Err("run_root: must not be a symlink".into());
+    }
+    if !meta.is_dir() {
+        return Err("run_root: not a directory".into());
+    }
+    if meta.uid() != euid {
+        return Err("run_root: not owned by current user".into());
+    }
+    if meta.mode() & 0o077 != 0 {
+        return Err("run_root: permissions must be 0700 (no group/other access)".into());
+    }
+    Ok(meta)
+}
+
+/// Validate or atomically create a private (`0700`, owned by effective UID,
+/// non-symlink) run root directory with headroom for Unix domain socket paths.
+pub fn ensure_private_run_root(path: &Path) -> Result<PathBuf, String> {
+    let euid = effective_uid()?;
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(_) => validate_private_dir(path, euid)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            match std::fs::DirBuilder::new().mode(0o700).create(path) {
+                Ok(()) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(err) => return Err(format!("run_root create: {err}")),
+            }
+            validate_private_dir(path, euid)?
+        }
+        Err(e) => return Err(format!("run_root metadata: {e}")),
+    };
+    let canon = std::fs::canonicalize(path).map_err(|e| format!("run_root canonicalize: {e}"))?;
+    let canon_meta =
+        std::fs::symlink_metadata(&canon).map_err(|e| format!("run_root canonical meta: {e}"))?;
+    if canon_meta.dev() != meta.dev() || canon_meta.ino() != meta.ino() {
+        return Err("run_root: changed during validation".into());
+    }
+    // <run_root>/cb-<16 hex>/sock/b must stay under 108-byte sun_path limit.
+    if canon.as_os_str().len() + 28 > 100 {
+        return Err("run_root: path too long for Unix sockets".into());
+    }
+    Ok(canon)
+}
+
+/// Resolve a private run root for Blitz: prefers `XDG_RUNTIME_DIR/cowboy-blitz`,
+/// then `/run/user/<euid>/cowboy-blitz`, otherwise atomically creates a random
+/// `0700` directory under `/tmp` (never a predictable PID path).
+pub fn default_run_root() -> Result<PathBuf, String> {
+    let euid = effective_uid()?;
+    let mut bases = Vec::with_capacity(2);
+    if let Some(xdg) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
+        bases.push(PathBuf::from(xdg));
+    }
+    bases.push(PathBuf::from(format!("/run/user/{euid}")));
+    for base in bases {
+        if validate_private_dir(&base, euid).is_ok() {
+            let candidate = base.join("cowboy-blitz");
+            if candidate.as_os_str().len() + 28 <= 100 {
+                return ensure_private_run_root(&candidate);
+            }
+        }
+    }
+    for _ in 0..16 {
+        let candidate = PathBuf::from(format!("/tmp/cb-{}", random_hex(8)));
+        match std::fs::DirBuilder::new().mode(0o700).create(&candidate) {
+            Ok(()) => return ensure_private_run_root(&candidate),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("default run_root create: {e}")),
+        }
+    }
+    Err("default run_root: exhausted random directory attempts".into())
 }
 
 fn write_private(path: &Path, content: &str) -> std::io::Result<()> {
@@ -540,6 +630,87 @@ fn egress_probe(
     Ok(())
 }
 
+fn spawn_and_probe_supervisor(
+    cfg: &BlitzConfig,
+    esbuild_closure: &ToolClosure,
+    seccomp_baseline: u32,
+) -> Result<SupervisorClient, String> {
+    let mut sup = SupervisorClient::start(
+        &cfg.supervisor,
+        &cfg.bwrap,
+        &cfg.run_root,
+        &[cfg.workerd.as_path(), cfg.esbuild.as_path()],
+    )?;
+    if !seccomp_probe(
+        &mut sup,
+        &cfg.esbuild,
+        esbuild_closure,
+        seccomp_baseline,
+        cfg.memory_bytes,
+    ) {
+        return Err("seccomp probe failed".into());
+    }
+    Ok(sup)
+}
+
+fn write_stage_files(
+    code_dir: &Path,
+    nonce: &str,
+    sdk_module: &str,
+    compiled_js: String,
+) -> std::io::Result<()> {
+    let writes = [
+        ("config.capnp", capnp_config(nonce)),
+        ("runner.js", RUNNER_JS.to_owned()),
+        ("gateway.js", GATEWAY_JS.to_owned()),
+        ("program_entry.js", PROGRAM_ENTRY_JS.to_owned()),
+        ("sdk.js", sdk_module.to_owned()),
+        ("user.js", compiled_js),
+    ];
+    for (name, content) in writes {
+        write_private(&code_dir.join(name), &content)?;
+    }
+    Ok(())
+}
+
+fn finalize_workerd_verdict<H: Host>(
+    verdict: &Value,
+    nonce: &str,
+    budget_exceeded: bool,
+    accept_failed: bool,
+    host: &H,
+) -> Value {
+    if budget_exceeded {
+        return error("budget_exceeded");
+    }
+    if verdict["verdict"] == "deadline" {
+        return error("timeout");
+    }
+    if verdict["verdict"] == "output_too_large" {
+        return error("result_too_large");
+    }
+    if verdict["verdict"] != "completed" {
+        return if accept_failed {
+            error("runtime_unavailable")
+        } else {
+            error("sandbox_failed")
+        };
+    }
+    let stdout = decode_base64(verdict["output_b64"].as_str().unwrap_or(""));
+    let Some(frame) = extract_terminal_frame(&stdout, nonce) else {
+        return if accept_failed {
+            error("runtime_unavailable")
+        } else {
+            error("sandbox_failed")
+        };
+    };
+    let done = frame["done"].as_bool().unwrap_or(false);
+    if accept_failed && !done {
+        return error("runtime_unavailable");
+    }
+    host.finish(done, frame)
+}
+
 impl BlitzPool {
     /// Validate tool closures, spawn the initial `blitz-supervisor`, and verify
     /// seccomp-BPF and denied-egress containment before accepting any program.
@@ -555,15 +726,7 @@ impl BlitzPool {
         if config.memory_bytes == 0 {
             config.memory_bytes = DEFAULT_MEMORY_BYTES;
         }
-
-        std::fs::create_dir_all(&config.run_root).map_err(|e| format!("run_root create: {e}"))?;
-        let _ = std::fs::set_permissions(&config.run_root, std::fs::Permissions::from_mode(0o700));
-        config.run_root = std::fs::canonicalize(&config.run_root)
-            .map_err(|e| format!("run_root canonicalize: {e}"))?;
-        // <run_root>/cb-<16 hex>/sock/b must stay under 108-byte sun_path limit.
-        if config.run_root.as_os_str().len() + 28 > 100 {
-            return Err("run_root: path too long for Unix sockets".into());
-        }
+        config.run_root = ensure_private_run_root(&config.run_root)?;
 
         let workerd_closure = resolve_tool_closure(&config.workerd)
             .ok_or_else(|| "workerd closure unavailable".to_owned())?;
@@ -571,26 +734,12 @@ impl BlitzPool {
             .ok_or_else(|| "esbuild closure unavailable".to_owned())?;
         let ca = std::fs::canonicalize(CA_BUNDLE).ok();
 
-        let baseline = std::fs::read_to_string("/proc/thread-self/status")
+        let seccomp_baseline = std::fs::read_to_string("/proc/thread-self/status")
             .ok()
             .and_then(|s| seccomp_filter_count(&s))
             .ok_or_else(|| "seccomp baseline unavailable".to_owned())?;
 
-        let mut first = SupervisorClient::start(
-            &config.supervisor,
-            &config.bwrap,
-            &config.run_root,
-            &[config.workerd.as_path(), config.esbuild.as_path()],
-        )?;
-        if !seccomp_probe(
-            &mut first,
-            &config.esbuild,
-            &esbuild_closure,
-            baseline,
-            config.memory_bytes,
-        ) {
-            return Err("seccomp probe failed".into());
-        }
+        let mut first = spawn_and_probe_supervisor(&config, &esbuild_closure, seccomp_baseline)?;
         egress_probe(
             &mut first,
             &config.workerd,
@@ -605,6 +754,7 @@ impl BlitzPool {
             workerd_closure,
             esbuild_closure,
             ca,
+            seccomp_baseline,
             workers: Mutex::new(vec![first]),
             max_workers: max_workers.max(1),
         })
@@ -620,13 +770,10 @@ impl BlitzPool {
             }
         }
         let cfg = self.config.clone();
+        let esbuild_closure = self.esbuild_closure.clone();
+        let baseline = self.seccomp_baseline;
         tokio::task::spawn_blocking(move || {
-            SupervisorClient::start(
-                &cfg.supervisor,
-                &cfg.bwrap,
-                &cfg.run_root,
-                &[cfg.workerd.as_path(), cfg.esbuild.as_path()],
-            )
+            spawn_and_probe_supervisor(&cfg, &esbuild_closure, baseline)
         })
         .await
         .map_err(|e| format!("supervisor join: {e}"))?
@@ -642,12 +789,14 @@ impl BlitzPool {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn compile_stage<H: Host>(
         &self,
         mut sup: SupervisorClient,
         source: &str,
         typescript: bool,
         deadline_ns: u64,
+        deadline: Instant,
         cancel_flag: &Arc<AtomicBool>,
         host: &H,
     ) -> Result<(SupervisorClient, String), Value> {
@@ -661,7 +810,7 @@ impl BlitzPool {
         let src_bytes = source.as_bytes().to_vec();
         let mem = self.config.memory_bytes;
         let cancel_c = Arc::clone(cancel_flag);
-        let compile_res = tokio::task::spawn_blocking(move || {
+        let compile_handle = tokio::task::spawn_blocking(move || {
             let v = sup.run_stage(
                 &esbuild_closure,
                 &[],
@@ -678,8 +827,15 @@ impl BlitzPool {
                 Some(&cancel_c),
             );
             (sup, v)
-        })
-        .await;
+        });
+        let compile_res =
+            match tokio::time::timeout_at(deadline + HARD_TIMEOUT_GRACE, compile_handle).await {
+                Ok(res) => res,
+                Err(_) => {
+                    cancel_flag.store(true, Ordering::SeqCst);
+                    return Err(error("timeout"));
+                }
+            };
         let Ok((sup, compile_v)) = compile_res else {
             return Err(error("runtime_unavailable"));
         };
@@ -741,25 +897,18 @@ impl BlitzPool {
         let sock_path = run_dir.path().join("sock/b");
         let nonce = random_hex(16);
 
-        let writes = [
-            ("config.capnp", capnp_config(&nonce)),
-            ("runner.js", RUNNER_JS.to_owned()),
-            ("gateway.js", GATEWAY_JS.to_owned()),
-            ("program_entry.js", PROGRAM_ENTRY_JS.to_owned()),
-            ("sdk.js", sdk_module.to_owned()),
-            ("user.js", compiled_js),
-        ];
-        for (name, content) in writes {
-            if write_private(&code_dir.join(name), &content).is_err() {
-                self.release_supervisor(sup).await;
-                return error("runtime_unavailable");
-            }
+        if write_stage_files(&code_dir, &nonce, sdk_module, compiled_js).is_err() {
+            self.release_supervisor(sup).await;
+            return error("runtime_unavailable");
         }
         let Ok(listener) = UnixListener::bind(&sock_path) else {
             self.release_supervisor(sup).await;
             return error("runtime_unavailable");
         };
-        let _ = std::fs::set_permissions(&sock_path, std::fs::Permissions::from_mode(0o600));
+        if std::fs::set_permissions(&sock_path, std::fs::Permissions::from_mode(0o600)).is_err() {
+            self.release_supervisor(sup).await;
+            return error("runtime_unavailable");
+        }
 
         let workerd_closure = self.workerd_closure.clone();
         let workerd_bin = self.config.workerd.display().to_string();
@@ -795,20 +944,26 @@ impl BlitzPool {
         let budget = ReplyBudget::new(MAX_BROKER_BYTES);
         let budget_exceeded = AtomicBool::new(false);
         let calls = AtomicUsize::new(0);
-        let call_slots = Arc::new(Semaphore::new(MAX_CONCURRENT_CALLS));
+        let mut accept_failed = false;
 
         use futures::StreamExt as _;
         use futures::stream::FuturesUnordered;
         let mut active_calls = FuturesUnordered::new();
+        let hard_timeout = tokio::time::sleep_until(deadline + HARD_TIMEOUT_GRACE);
+        tokio::pin!(hard_timeout);
 
         let stage_res = loop {
             tokio::select! {
-                res = &mut stage_handle => break res,
+                res = &mut stage_handle => break Some(res),
+                () = &mut hard_timeout => {
+                    cancel_flag.store(true, Ordering::SeqCst);
+                    stage_handle.abort();
+                    break None;
+                }
                 Some(()) = active_calls.next(), if !active_calls.is_empty() => {}
-                accept = listener.accept() => {
-                    if let Ok((stream, _)) = accept {
-                        let permit = Arc::clone(&call_slots).acquire_owned().await;
-                        if let Ok(permit) = permit {
+                accept = listener.accept(), if !accept_failed && active_calls.len() < MAX_CONCURRENT_CALLS => {
+                    match accept {
+                        Ok((stream, _)) => {
                             active_calls.push(handle_broker_connection(
                                 stream,
                                 &nonce,
@@ -818,8 +973,12 @@ impl BlitzPool {
                                 cancel_flag,
                                 deadline,
                                 host,
-                                permit,
                             ));
+                        }
+                        Err(_) => {
+                            accept_failed = true;
+                            budget.close();
+                            cancel_flag.store(true, Ordering::SeqCst);
                         }
                     }
                 }
@@ -827,33 +986,31 @@ impl BlitzPool {
         };
 
         budget.close();
-        while active_calls.next().await.is_some() {}
+        if stage_res.is_some() {
+            while active_calls.next().await.is_some() {}
+        } else {
+            let _ = tokio::time::timeout(Duration::from_secs(2), async {
+                while active_calls.next().await.is_some() {}
+            })
+            .await;
+        }
         drop(listener);
         drop(run_dir);
 
+        let Some(stage_res) = stage_res else {
+            return error("timeout");
+        };
         let Ok((sup, verdict)) = stage_res else {
             return error("runtime_unavailable");
         };
         self.release_supervisor(sup).await;
-
-        if budget_exceeded.load(Ordering::Acquire) {
-            return error("budget_exceeded");
-        }
-        if verdict["verdict"] == "deadline" || Instant::now() >= deadline {
-            return error("timeout");
-        }
-        if verdict["verdict"] == "output_too_large" {
-            return error("result_too_large");
-        }
-        if verdict["verdict"] != "completed" {
-            return error("sandbox_failed");
-        }
-        let stdout = decode_base64(verdict["output_b64"].as_str().unwrap_or(""));
-        let Some(frame) = extract_terminal_frame(&stdout, &nonce) else {
-            return error("sandbox_failed");
-        };
-        let done = frame["done"].as_bool().unwrap_or(false);
-        host.finish(done, frame)
+        finalize_workerd_verdict(
+            &verdict,
+            &nonce,
+            budget_exceeded.load(Ordering::Acquire),
+            accept_failed,
+            host,
+        )
     }
 
     /// Compile and run one JS/TS program inside `blitz-supervisor` + `workerd`,
@@ -881,7 +1038,15 @@ impl BlitzPool {
             return error("runtime_unavailable");
         };
         let (sup, compiled_js) = match self
-            .compile_stage(sup, source, typescript, deadline_ns, &cancel_flag, host)
+            .compile_stage(
+                sup,
+                source,
+                typescript,
+                deadline_ns,
+                deadline,
+                &cancel_flag,
+                host,
+            )
             .await
         {
             Ok(pair) => pair,
@@ -910,9 +1075,13 @@ async fn handle_broker_connection<H: Host>(
     cancel_flag: &AtomicBool,
     deadline: Instant,
     host: &H,
-    _permit: tokio::sync::OwnedSemaphorePermit,
 ) {
-    let Some(body) = read_http_post_body(&mut stream, nonce, MAX_REPLY_BYTES).await else {
+    let Ok(Some(body)) = tokio::time::timeout_at(
+        deadline,
+        read_http_post_body(&mut stream, nonce, MAX_REPLY_BYTES),
+    )
+    .await
+    else {
         let _ = write_http_json(&mut stream, 400, br#"{"error":{"code":"protocol"}}"#).await;
         return;
     };

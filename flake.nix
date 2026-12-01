@@ -590,7 +590,7 @@
         url = "ssh://git@github.com/dravengarden/cardea.git";
         rev = cardeaSdkRev;
       };
-      blitzMcpRev = "622fd6c4f25103b3c164d3b0ed7092e0b4a8a87d";
+      blitzMcpRev = blitz-mcp.rev;
       blitzRuntime = blitz-mcp.packages.${system}.blitz-runtime;
       cardeaVendorGit = pkgs.writeShellScriptBin "nix-prefetch-git" ''
         set -euo pipefail

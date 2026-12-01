@@ -126,7 +126,7 @@ pub(super) async fn read(
         }
         Err(scope) => return admission.refusal(scope, &meta.id, wait),
     };
-    let sandbox = match Sandbox::resolve() {
+    let sandbox = match Sandbox::resolve().await {
         Ok(sandbox) => sandbox,
         Err(code) => return error(code),
     };
