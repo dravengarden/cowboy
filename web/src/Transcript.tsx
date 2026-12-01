@@ -2312,39 +2312,33 @@ export function Transcript({
   useLayoutEffect(() => {
     const previous = previousOptimisticDeliveriesRef.current;
     const pageKey = pageId ?? "";
-    const arrived = previous.sessionId === sessionId &&
-      previous.pageId === pageKey && (
-        hasNewOptimisticDelivery(previous.ids, optimisticDeliveryIds) ||
-        hasNewerLiveUserItem(previous.newestItemSeq, liveUserItemKeys)
-      );
+    const samePage = previous.sessionId === sessionId && previous.pageId === pageKey;
+    const initialHydration = previous.newestItemSeq === 0 && viewportRestoreActiveRef.current;
+    const arrived = samePage && (
+      hasNewOptimisticDelivery(previous.ids, optimisticDeliveryIds) ||
+      (!initialHydration && hasNewerLiveUserItem(previous.newestItemSeq, liveUserItemKeys))
+    );
     previousOptimisticDeliveriesRef.current = {
       sessionId,
       pageId: pageKey,
       ids: optimisticDeliveryIds,
-      newestItemSeq,
+      newestItemSeq: samePage ? Math.max(previous.newestItemSeq, newestItemSeq) : newestItemSeq,
     };
     if (!arrived) return undefined;
     if (renderPausedRef.current || drawerCatchupActiveRef.current) {
-      renderPausedRef.current = false;
-      drawerCatchupActiveRef.current = false;
-      presentedTimelineRef.current = latestTimelineRef.current;
-      setRenderPausedForScroll(false);
+      renderPausedRef.current = false; drawerCatchupActiveRef.current = false;
+      presentedTimelineRef.current = latestTimelineRef.current; setRenderPausedForScroll(false);
     }
-    if (
-      shouldInterruptTranscriptViewportRestore(
-        viewportRestoreActiveRef.current,
-        optimisticMsgs.length,
-      )
-    ) {
-      viewportRestoreActiveRef.current = false;
-      setMaskingViewportRestore(false);
+    if (shouldInterruptTranscriptViewportRestore(viewportRestoreActiveRef.current, optimisticMsgs.length)) {
+      viewportRestoreActiveRef.current = false; setMaskingViewportRestore(false);
     }
-    stick.current = true;
-    setFollowingLive(true);
-    resetSticky(sessionId);
-    freezeRef.current.key = null;
-    let frame = 0;
-    let attempts = 0;
+    const wasFollowing = stick.current;
+    stick.current = true; setFollowingLive(true); resetSticky(sessionId); freezeRef.current.key = null;
+    if (!wasFollowing && parentRef.current) {
+      const sc = parentRef.current;
+      transcriptScrollTracker(sc).onFollowChanged(true, "optimistic_send", { scrollTop: sc.scrollTop, scrollHeight: sc.scrollHeight, clientHeight: sc.clientHeight }, { sessionId, mode: managesScrollHistoryRef.current ? "history" : "page", working: workingRef.current, windowLive: false, itemsCount: items.length });
+    }
+    let frame = 0, attempts = 0;
     const pin = (): void => {
       const el = parentRef.current;
       if (el) pinTranscriptToLatest(el);
@@ -2352,12 +2346,7 @@ export function Transcript({
     };
     pin();
     return () => cancelAnimationFrame(frame);
-  }, [
-    liveUserItemSignature,
-    optimisticDeliverySignature,
-    pageId,
-    sessionId,
-  ]);
+  }, [liveUserItemSignature, newestItemSeq, optimisticDeliverySignature, pageId, sessionId]);
 
   // A live Page is allowed to follow only for the duration of its active turn.
   // As soon as that turn settles, freeze it as an ordinary reading page at its
@@ -2449,10 +2438,12 @@ export function Transcript({
       presentedTimelineRef.current = latestTimelineRef.current;
       setRenderPausedForScroll(false);
     }
-    stick.current = true;
-    setFollowingLive(true);
-    freezeRef.current.key = null;
-    scheduleHistoryRelease();
+    const wasFollowing = stick.current;
+    stick.current = true; setFollowingLive(true); freezeRef.current.key = null; scheduleHistoryRelease();
+    if (!wasFollowing && parentRef.current) {
+      const sc = parentRef.current;
+      transcriptScrollTracker(sc).onFollowChanged(true, "catch_up_tap", { scrollTop: sc.scrollTop, scrollHeight: sc.scrollHeight, clientHeight: sc.clientHeight }, { sessionId, mode: managesScrollHistoryRef.current ? "history" : "page", working: workingRef.current, windowLive: false, itemsCount: items.length });
+    }
     let raf = 0;
     let tries = 0;
     const pin = (): void => {
