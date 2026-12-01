@@ -799,9 +799,8 @@ fn apply_preset(
     };
     let applied = json!(values);
     for (config_id, value) in values {
-        state
-            .hub
-            .set_config_preference(&record.child_session_id, config_id, json!(value))
+        let f = super::super::session_configuration::set_checked_preference;
+        f(state, &record.child_session_id, config_id, json!(value))
             .map_err(|_| "preset_unavailable")?;
     }
     Ok(Some(applied))

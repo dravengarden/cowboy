@@ -29,16 +29,36 @@ pub(super) struct InFlightPrompt {
     pub(super) content: Vec<serde_json::Value>,
     pub(super) origin: Option<DeliveryOrigin>,
     pub(super) initiator: Option<DeliveryOrigin>,
+    /// Confirmed effective model captured at prompt dispatch for turn-bound
+    /// 429 refusal attribution (`docs/antigravity-d3-background-commands.md` §7.2).
+    pub(super) model: Option<String>,
 }
 
 #[derive(Default)]
 pub(super) struct InFlightPrompts {
     entries: HashMap<String, InFlightPrompt>,
     order: VecDeque<String>,
+    /// Turn-bound confirmed effective model keyed by `(session_id, turn_id)`.
+    /// Survives `user_message_chunk` echo so `TurnEnded` receives the exact
+    /// model that ran the turn even if the user switched models mid-turn.
+    turn_models: HashMap<(String, String), Option<String>>,
+    turn_model_order: VecDeque<(String, String)>,
 }
 
 impl InFlightPrompts {
     pub(super) fn record(&mut self, command_id: String, entry: InFlightPrompt) {
+        let turn_key = (entry.session_id.clone(), entry.turn_id.clone());
+        if self.turn_models.contains_key(&turn_key) {
+            self.turn_model_order.retain(|k| k != &turn_key);
+        }
+        while self.turn_model_order.len() >= MAX_IN_FLIGHT_PROMPTS {
+            if let Some(oldest) = self.turn_model_order.pop_front() {
+                self.turn_models.remove(&oldest);
+            }
+        }
+        self.turn_model_order.push_back(turn_key.clone());
+        self.turn_models.insert(turn_key, entry.model.clone());
+
         if self.entries.contains_key(&command_id) {
             self.order.retain(|id| id != &command_id);
         }
@@ -49,6 +69,12 @@ impl InFlightPrompts {
         }
         self.order.push_back(command_id.clone());
         self.entries.insert(command_id, entry);
+    }
+
+    pub(super) fn take_turn_model(&mut self, session_id: &str, turn_id: &str) -> Option<String> {
+        let key = (session_id.to_owned(), turn_id.to_owned());
+        self.turn_model_order.retain(|k| k != &key);
+        self.turn_models.remove(&key).flatten()
     }
 
     pub(super) fn take_command(&mut self, command_id: &str) -> Option<InFlightPrompt> {
@@ -108,6 +134,38 @@ impl InFlightPrompts {
     pub(super) fn clear(&mut self) {
         self.entries.clear();
         self.order.clear();
+        self.turn_models.clear();
+        self.turn_model_order.clear();
+    }
+}
+
+/// Confirmed effective model of `session_id` at prompt dispatch. Returns `None`
+/// whenever a model switch is still in flight, unconfirmed, or disagrees
+/// between durable preference and the agent's last reported options.
+fn confirmed_dispatch_model(hub: &crate::core::Hub, session_id: &str) -> Option<String> {
+    if hub.config_option_change_pending(session_id, "model") {
+        return None;
+    }
+    let advertised = hub
+        .persisted_config_options(session_id)
+        .and_then(|options| {
+            options
+                .as_array()?
+                .iter()
+                .find(|opt| opt.get("id").and_then(serde_json::Value::as_str) == Some("model"))?
+                .get("currentValue")?
+                .as_str()
+                .map(str::to_owned)
+        })
+        .filter(|m| !m.trim().is_empty());
+    let preferred = hub
+        .config_preferences(session_id)
+        .and_then(|prefs| prefs.get("model")?.as_str().map(str::to_owned))
+        .filter(|m| !m.trim().is_empty());
+    match (advertised, preferred) {
+        (Some(adv), Some(pref)) if adv == pref => Some(adv),
+        (Some(adv), None) => Some(adv),
+        _ => None,
     }
 }
 
@@ -140,6 +198,7 @@ pub(super) fn prepare_sent_prompt(
     content: &[serde_json::Value],
 ) -> InFlightPrompt {
     let (origin, initiator) = provenance_from_hub_or_reserved(hub, session_id, cmid);
+    let model = confirmed_dispatch_model(hub, session_id);
     InFlightPrompt {
         session_id: session_id.to_owned(),
         turn_id: turn_id.to_owned(),
@@ -147,6 +206,7 @@ pub(super) fn prepare_sent_prompt(
         content: content.to_vec(),
         origin,
         initiator,
+        model,
     }
 }
 

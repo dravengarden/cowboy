@@ -223,3 +223,78 @@ async fn the_final_handoff_requeues_on_a_limit_that_ended_after_the_gate() {
     controls.before_dispatch("s1").await.unwrap();
     assert!(controls.handoff_reason(&meta(&fake, "s1")).is_none());
 }
+
+#[tokio::test]
+async fn m2_orchestrator_quota_turn_bound_attribution_legacy_and_acceptance_gate() {
+    // 1. Orchestrator models classify as None (account-wide hold).
+    for model in [
+        "gemini-pro-orchestrator-neon",
+        "gemini-pro-orchestrator",
+        "gemini-pro-orchestrator-argon",
+    ] {
+        assert!(policy::is_orchestrator_model(model));
+        assert_eq!(policy::quota_group(model), None);
+    }
+    assert!(!policy::release_supports_m2_orchestrator(""));
+    assert!(!policy::release_supports_m2_orchestrator("0.2.52"));
+    assert!(!policy::release_supports_m2_orchestrator("invalid"));
+    assert!(policy::release_supports_m2_orchestrator("0.2.53"));
+    assert!(policy::release_supports_m2_orchestrator("0.3.0"));
+    assert!(policy::orchestrator_grant_matches(
+        &["ag-1@1.5.20-6722198040346624".into()],
+        "ag-1",
+        "1.5.20-6722198040346624"
+    ));
+    assert!(!policy::orchestrator_grant_matches(
+        &["ag-1@1.5.20-other".into()],
+        "ag-1",
+        "1.5.20-6722198040346624"
+    ));
+
+    // 2. Turn-bound 429 refusal uses dispatch model even after mid-turn switch.
+    let (fake, controls, _root) = fixture().await;
+    fake.models.lock().insert("s1".into(), GEMINI.into()); // switched mid-turn
+    fake.models.lock().insert("s2".into(), GEMINI.into());
+    end_with_model(&controls, &fake, "s1", &rate_limited(), Some(CLAUDE)).await;
+    assert_eq!(control(&controls).await.reason, "rate_limited:claude_gpt");
+    // Gemini session on >= M2_ORCHESTRATOR_SAFE_RELEASE proceeds.
+    controls.before_dispatch("s2").await.unwrap();
+
+    // 3. Legacy release (< M2_ORCHESTRATOR_SAFE_RELEASE) is parked during active
+    //    scoped rate-limit hold, but NOT parked on AccountState::Ok (zero-outage).
+    {
+        let mut sessions = fake.sessions.lock();
+        sessions.get_mut("s2").unwrap().0.provider_version = "0.2.52".into();
+    }
+    parked(controls.before_dispatch("s2").await, "until");
+    // Clear rate limit -> legacy non-Orchestrator session runs normally.
+    let current = control(&controls).await;
+    controls
+        .enter(&current, AccountState::Ok, "cleared", None, None, false)
+        .await
+        .unwrap();
+    controls.before_dispatch("s2").await.unwrap();
+
+    // 4. Orchestrator model fails closed without acceptance grant on >= 0.2.53,
+    //    and proceeds once explicitly accepted (while still mapping to account-wide 429).
+    fake.models
+        .lock()
+        .insert("s1".into(), "gemini-pro-orchestrator-neon".into());
+    parked(controls.before_dispatch("s1").await, "acceptance grant");
+    assert!(controls.revival_gate(&meta(&fake, "s1")).is_err());
+
+    fake.orchestrator_accepted.lock().insert(ACCOUNT.into());
+    controls.before_dispatch("s1").await.unwrap();
+    assert!(controls.revival_gate(&meta(&fake, "s1")).is_ok());
+
+    // Orchestrator 429 widens conservatively to account-wide hold.
+    end_with_model(
+        &controls,
+        &fake,
+        "s1",
+        &rate_limited(),
+        Some("gemini-pro-orchestrator-neon"),
+    )
+    .await;
+    assert_eq!(control(&controls).await.reason, "rate_limited");
+}

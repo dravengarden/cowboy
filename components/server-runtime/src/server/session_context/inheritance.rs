@@ -227,6 +227,13 @@ pub fn apply(
 ) -> Result<(), String> {
     let values = configuration(state, source, target, selection)?;
     for (key, value) in values {
+        if key == "model"
+            && let Some(model) = value.as_str()
+        {
+            super::super::session_configuration::check_orchestrator_model_allowed(
+                state, target, model,
+            )?;
+        }
         state.hub.set_config_preference(&target.id, key, value)?;
     }
     state

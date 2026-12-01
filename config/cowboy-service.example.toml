@@ -46,6 +46,11 @@ schema = 1
 # and every worker revival. Removing an ID parks its queues; nothing is deleted.
 # array of at most 16 distinct lowercase slug identifiers; applies live.
 # antigravity_admitted = []
+# Explicit `<account_id>@<agy_build>` acceptance grants for Antigravity
+# Orchestrator models on Provider releases >= 0.2.53. Without a matching grant
+# for the pinned release's bundled agy build, Orchestrator fails closed.
+# array of at most 64 glob strings (`*`, `**`, `?`), each up to 256 characters; applies live.
+# antigravity_orchestrator_grants = []
 # Deprecated and ignored: replaced by accounts.antigravity_admitted.
 # Accepted so an older configuration still starts; it admits nothing.
 # Remove it from the file.

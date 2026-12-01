@@ -56,6 +56,34 @@ mod service_catalog {
         package: ProviderPackage,
     }
 
+    /// Extract the pinned `google-antigravity-cli` build identifier from a
+    /// `ProviderPackage` manifest (preferring `<version>-<build>` from `source`,
+    /// falling back to `version`). Returns `None` when absent.
+    #[must_use]
+    pub fn agy_build_from_package(package: &ProviderPackage) -> Option<String> {
+        let dep = package
+            .manifest
+            .runtime
+            .dependencies
+            .iter()
+            .find(|dep| dep.id == "google-antigravity-cli")?;
+        let version = dep.version.trim();
+        if version.is_empty() {
+            return None;
+        }
+        let prefix = format!("{version}-");
+        if let Some(segment) = dep
+            .source
+            .trim_end_matches('/')
+            .rsplit('/')
+            .next()
+            .filter(|seg| seg.starts_with(&prefix) && seg.len() > prefix.len())
+        {
+            return Some(segment.to_owned());
+        }
+        Some(version.to_owned())
+    }
+
     pub struct ProviderCatalog {
         embedded: BTreeMap<(String, String), CatalogEntry>,
         external: RwLock<BTreeMap<(String, String, String), CatalogArtifact>>,
@@ -200,6 +228,19 @@ mod service_catalog {
                 .read()
                 .get(&key)
                 .map(|artifact| artifact.package.clone())
+        }
+
+        /// Statically derive the bundled `google-antigravity-cli` (`agy`) build
+        /// identifier from the pinned Antigravity Provider package manifest
+        /// (`docs/antigravity-d3-background-commands.md` §7).
+        #[must_use]
+        pub fn antigravity_agy_build(
+            &self,
+            provider_version: &str,
+            generation_digest: &str,
+        ) -> Option<String> {
+            let package = self.package("antigravity", provider_version, generation_digest)?;
+            agy_build_from_package(&package)
         }
 
         pub fn latest_package(
@@ -877,7 +918,7 @@ mod service_catalog {
 
 #[cfg(feature = "full")]
 pub use service_catalog::{
-    ProviderCatalog, account_vault_contract, portable_account_contract,
+    ProviderCatalog, account_vault_contract, agy_build_from_package, portable_account_contract,
     subscription_account_contract,
 };
 
@@ -892,5 +933,21 @@ mod tests {
             "/nix/var/nix/profiles/columbus-components/codex-deepseek/share/codex-deepseek/codex-models.json"
         );
         assert!(!catalog.starts_with("/etc/"));
+    }
+
+    #[cfg(feature = "full")]
+    #[test]
+    fn antigravity_agy_build_derives_statically_from_pinned_manifest() {
+        let (_, source) = crate::first_party_sources::PROVIDER_SOURCES
+            .iter()
+            .find(|(id, _)| *id == "antigravity")
+            .expect("embedded antigravity provider manifest");
+        let parsed: cowboy_provider_sdk::StandardProviderSource =
+            serde_json::from_str(source).unwrap();
+        let pkg = cowboy_provider_sdk::build_package(parsed.compile().unwrap()).unwrap();
+        assert_eq!(
+            super::agy_build_from_package(&pkg).as_deref(),
+            Some("1.5.20-6722198040346624")
+        );
     }
 }

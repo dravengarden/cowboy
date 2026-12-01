@@ -12,6 +12,9 @@ use std::sync::Arc;
 pub struct TurnEnd {
     pub session_id: String,
     pub stop_reason: String,
+    /// Confirmed effective model captured when this turn was dispatched (`None`
+    /// when unknown/unconfirmed, causing conservative account-wide scoping).
+    pub model: Option<String>,
 }
 
 /// Observes every turn ending before it is projected into the Hub.
@@ -33,12 +36,22 @@ pub(super) fn ended(shared: &Shared, session: &str, event: &RuntimeEvent) {
 /// Report a turn ending of an admitted worker epoch to the listener (account
 /// signals), whether or not the session projects it now (a reset does not).
 pub(super) fn signal(shared: &Shared, session: &str, event: &RuntimeEvent) {
-    if let RuntimeEvent::TurnEnded { stop_reason, .. } = event {
+    if let RuntimeEvent::TurnEnded {
+        turn_id,
+        stop_reason,
+        ..
+    } = event
+    {
+        let model = shared
+            .in_flight_prompts
+            .lock()
+            .take_turn_model(session, turn_id);
         let listener = shared.turn_ends.lock().clone();
         if let Some(listener) = listener {
             listener(TurnEnd {
                 session_id: session.to_owned(),
                 stop_reason: stop_reason.clone(),
+                model,
             });
         }
     }
@@ -108,6 +121,73 @@ mod tests {
             [TurnEnd {
                 session_id: "s".into(),
                 stop_reason: "EndTurn".into(),
+                model: None,
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn turn_end_carries_the_model_confirmed_at_dispatch_across_mid_turn_switches() {
+        let hub = Hub::new();
+        hub.create_local_session(
+            "s".into(),
+            "antigravity".into(),
+            "/tmp".into(),
+            "t".into(),
+            crate::core::SessionOrigin::Api,
+            false,
+        );
+        let _ =
+            hub.set_config_preference("s", "model".into(), serde_json::json!("claude-opus-5-5"));
+        hub.set_config_options(
+            "s",
+            serde_json::json!([{
+                "id": "model",
+                "currentValue": "claude-opus-5-5",
+                "options": [
+                    {"value": "claude-opus-5-5", "name": "Claude"},
+                    {"value": "gemini-4-neon", "name": "Gemini"}
+                ]
+            }]),
+        );
+        let runtime = RemoteRuntime::for_test(hub.clone(), Vec::new());
+        let seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        runtime.set_turn_end_listener(Arc::new(move |end| sink.lock().push(end)));
+        runtime.prompt_traced("s", Vec::new(), Some("c1".into()), None);
+        let turn = runtime
+            .pending_for_test()
+            .into_iter()
+            .find_map(|command| match command {
+                CoreCommand::Prompt { turn_id, .. } => Some(turn_id),
+                _ => None,
+            })
+            .unwrap();
+        // Echo user_message_chunk and switch model mid-turn to Gemini.
+        super::super::prompt_tracking::observe_worker_event(
+            &runtime.shared,
+            "s",
+            &RuntimeEvent::Update {
+                update: serde_json::json!({"sessionUpdate": "user_message_chunk"}),
+                cmid: Some("c1".into()),
+            },
+        );
+        hub.set_config_options(
+            "s",
+            serde_json::json!([{"id": "model", "currentValue": "gemini-4-neon"}]),
+        );
+        let event = RuntimeEvent::TurnEnded {
+            turn_id: turn,
+            stop_reason: "rate_limited".into(),
+            usage: None,
+        };
+        signal(&runtime.shared, "s", &event);
+        assert_eq!(
+            *seen.lock(),
+            [TurnEnd {
+                session_id: "s".into(),
+                stop_reason: "rate_limited".into(),
+                model: Some("claude-opus-5-5".into()),
             }]
         );
     }

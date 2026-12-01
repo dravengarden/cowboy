@@ -9,6 +9,75 @@ use std::collections::BTreeMap;
 use super::AppState;
 use crate::core::SessionMeta;
 
+/// Enforce M2 Antigravity Orchestrator release + `(account_id, agy_build)`
+/// acceptance gate (`docs/antigravity-d3-background-commands.md` §7.3–§7.4).
+/// Non-Antigravity sessions and non-Orchestrator models always return `Ok(())`.
+pub fn check_orchestrator_model_allowed(
+    state: &AppState,
+    meta: &SessionMeta,
+    model: &str,
+) -> Result<(), String> {
+    if meta.provider != "antigravity" || !crate::account_controls::is_orchestrator_model(model) {
+        return Ok(());
+    }
+    if !crate::account_controls::release_supports_m2_orchestrator(&meta.provider_version) {
+        return Err(format!(
+            "Antigravity Orchestrator models require Provider release >= {} (current: {})",
+            crate::account_controls::M2_ORCHESTRATOR_SAFE_RELEASE,
+            if meta.provider_version.is_empty() {
+                "unknown"
+            } else {
+                &meta.provider_version
+            }
+        ));
+    }
+    if meta.provider_account_id.is_default() {
+        return Err("Antigravity Orchestrator models require a named account".to_owned());
+    }
+    let Some(agy_build) = state
+        .provider_catalog
+        .antigravity_agy_build(&meta.provider_version, &meta.provider_generation_digest)
+    else {
+        return Err(
+            "Antigravity Orchestrator models require a pinned Provider release manifest with a known agy build"
+                .to_owned(),
+        );
+    };
+    let grants = state
+        .service_config
+        .get(&crate::config::schema::ACCOUNT_ANTIGRAVITY_ORCHESTRATOR_GRANTS);
+    if !crate::account_controls::orchestrator_grant_matches(
+        &grants,
+        meta.provider_account_id.as_str(),
+        &agy_build,
+    ) {
+        return Err(format!(
+            "Antigravity Orchestrator models require an explicit acceptance grant ({}@{agy_build}) in accounts.antigravity_orchestrator_grants",
+            meta.provider_account_id.as_str()
+        ));
+    }
+    Ok(())
+}
+
+/// Validate a `(config_id, value)` write for `session_id` against M2
+/// Antigravity Orchestrator acceptance rules and persist it on Hub.
+pub fn set_checked_preference(
+    state: &AppState,
+    session_id: &str,
+    config_id: String,
+    value: Value,
+) -> Result<(), String> {
+    if config_id == "model"
+        && let Some(model) = value.as_str()
+        && let Some(info) = state.hub.session_info(session_id)
+    {
+        check_orchestrator_model_allowed(state, &info.meta, model)?;
+    }
+    state
+        .hub
+        .set_config_preference(session_id, config_id, value)
+}
+
 fn same_scope(left: &SessionMeta, right: &SessionMeta) -> bool {
     left.provider == right.provider
         && left.provider_account_id == right.provider_account_id

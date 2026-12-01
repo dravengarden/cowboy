@@ -30,6 +30,8 @@ struct Fake {
     models: parking_lot::Mutex<HashMap<String, String>>,
     /// The account's last usage observation's `rate_limits`.
     rate_limits: parking_lot::Mutex<Option<Value>>,
+    /// Sessions/accounts accepted for M2 Antigravity Orchestrator models.
+    orchestrator_accepted: parking_lot::Mutex<HashSet<String>>,
 }
 
 impl Env for Fake {
@@ -57,6 +59,11 @@ impl Env for Fake {
     }
     fn admitted(&self, account: &ProviderAccountId) -> bool {
         self.admitted.lock().contains(account.as_str())
+    }
+    fn orchestrator_accepted(&self, meta: &SessionMeta) -> bool {
+        self.orchestrator_accepted
+            .lock()
+            .contains(meta.provider_account_id.as_str())
     }
     fn models(&self, session: &str) -> Vec<String> {
         self.models
@@ -160,6 +167,7 @@ impl Fake {
             false,
         );
         let mut meta = hub.session_info(id).unwrap().meta;
+        meta.provider_version = policy::M2_ORCHESTRATOR_SAFE_RELEASE.into();
         meta.provider_account_id = ACCOUNT.parse().unwrap();
         meta.machine_id = "ovh".into();
         meta.owner_user_id = Some("owner".into());
@@ -227,9 +235,22 @@ fn parked(result: Result<(), String>, needle: &str) {
 
 /// A turn ending of `session`, as the runtime reports it.
 async fn end(controls: &Controls, fake: &Fake, session: &str, stop_reason: &str) {
+    let model = fake.models.lock().get(session).cloned();
+    end_with_model(controls, fake, session, stop_reason, model.as_deref()).await;
+}
+
+async fn end_with_model(
+    controls: &Controls,
+    fake: &Fake,
+    session: &str,
+    stop_reason: &str,
+    turn_model: Option<&str>,
+) {
     if let Some(transition) = policy::signal_transition(&policy::classify_stop_reason(stop_reason))
     {
-        controls.signal(&meta(fake, session), &transition).await;
+        controls
+            .signal(&meta(fake, session), &transition, turn_model)
+            .await;
     }
 }
 

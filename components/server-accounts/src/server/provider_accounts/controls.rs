@@ -105,6 +105,13 @@ pub trait Env: Send + Sync + 'static {
     ) -> futures::future::BoxFuture<'static, bool> {
         Box::pin(async { true })
     }
+
+    /// Whether `(meta.provider_account_id, pinned agy_build)` has an explicit
+    /// acceptance grant for M2 Antigravity Orchestrator models
+    /// (`docs/antigravity-d3-background-commands.md` §7.4). Fails closed (`false`).
+    fn orchestrator_accepted(&self, _meta: &SessionMeta) -> bool {
+        false
+    }
 }
 
 /// The production [`Env`].
@@ -266,6 +273,27 @@ impl Env for AppEnv {
             )
             .await
         })
+    }
+
+    fn orchestrator_accepted(&self, meta: &SessionMeta) -> bool {
+        if meta.provider != "antigravity"
+            || meta.provider_account_id.is_default()
+            || !policy::release_supports_m2_orchestrator(&meta.provider_version)
+        {
+            return false;
+        }
+        let Some(agy_build) = self
+            .0
+            .provider_catalog
+            .antigravity_agy_build(&meta.provider_version, &meta.provider_generation_digest)
+        else {
+            return false;
+        };
+        let grants = self
+            .0
+            .service_config
+            .get(&crate::config::schema::ACCOUNT_ANTIGRAVITY_ORCHESTRATOR_GRANTS);
+        policy::orchestrator_grant_matches(&grants, meta.provider_account_id.as_str(), &agy_build)
     }
 }
 
@@ -473,22 +501,54 @@ impl Controls {
         Ok(())
     }
 
-    /// The quota group a session's turns draw on, only when every model
-    /// value the Controller holds for it (durable selection, last advertised
-    /// value, the worker's reported options) is of one group: a selection the
-    /// worker has not confirmed yet, or an unknown model, is no group.
-    fn quota_group(&self, session: &str) -> Option<&'static str> {
+    fn session_models(&self, session: &str) -> Vec<String> {
         let reported = self
             .env
             .worker(session)
             .and_then(|worker| worker.config_options)
             .and_then(|options| model_option(&options))
             .and_then(|value| value.as_str().map(str::to_owned));
-        let mut groups = self
-            .env
+        self.env
             .models(session)
             .into_iter()
             .chain(reported)
+            .collect()
+    }
+
+    fn orchestrator_gate_error(&self, meta: &SessionMeta) -> Option<String> {
+        if meta.provider != "antigravity" {
+            return None;
+        }
+        let uses_orchestrator = self
+            .session_models(&meta.id)
+            .iter()
+            .any(|model| policy::is_orchestrator_model(model));
+        if !uses_orchestrator {
+            return None;
+        }
+        if !policy::release_supports_m2_orchestrator(&meta.provider_version) {
+            return Some(format!(
+                "Antigravity Orchestrator models require Provider release >= {}",
+                policy::M2_ORCHESTRATOR_SAFE_RELEASE
+            ));
+        }
+        if !self.env.orchestrator_accepted(meta) {
+            return Some(
+                "Antigravity Orchestrator models require an explicit (account_id, agy_build) acceptance grant"
+                    .to_owned(),
+            );
+        }
+        None
+    }
+
+    /// The quota group a session's turns draw on, only when every model
+    /// value the Controller holds for it (durable selection, last advertised
+    /// value, the worker's reported options) is of one group: a selection the
+    /// worker has not confirmed yet, or an unknown model, is no group.
+    fn quota_group(&self, session: &str) -> Option<&'static str> {
+        let mut groups = self
+            .session_models(session)
+            .into_iter()
             .map(|model| policy::quota_group(&model));
         let first = groups.next()??;
         groups.all(|group| group == Some(first)).then_some(first)
@@ -507,8 +567,21 @@ impl Controls {
         if self.signal_pending(&meta.provider_account_id) {
             return Gate::Park(SIGNAL_PENDING.into());
         }
+        if let Some(reason) = self.orchestrator_gate_error(meta) {
+            return Gate::Park(reason);
+        }
         let control = self.cache.control(meta.provider_account_id.as_str());
-        let group = self.quota_group(&meta.id);
+        // Legacy Antigravity releases (< M2_ORCHESTRATOR_SAFE_RELEASE or unparseable)
+        // continue running non-Orchestrator turns normally when AccountState::Ok
+        // (zero-outage deploy), but fall back to conservative quota_group=None
+        // so they park during any active scoped rate-limit hold (§7.3).
+        let legacy_antigravity = meta.provider == "antigravity"
+            && !policy::release_supports_m2_orchestrator(&meta.provider_version);
+        let group = if legacy_antigravity {
+            None
+        } else {
+            self.quota_group(&meta.id)
+        };
         let admitted = !crate::provider_account::requires_service_admission(&meta.provider)
             || self.env.admitted(&meta.provider_account_id);
         policy::gate(&GateInput {
@@ -560,6 +633,9 @@ impl Controls {
         }
         if self.signal_pending(&meta.provider_account_id) {
             return Err(wait(SIGNAL_PENDING));
+        }
+        if let Some(reason) = self.orchestrator_gate_error(meta) {
+            return Err(wait(&reason));
         }
         let control = self.cache.control(meta.provider_account_id.as_str());
         let admitted = !crate::provider_account::requires_service_admission(&meta.provider)

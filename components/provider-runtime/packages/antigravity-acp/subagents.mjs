@@ -88,16 +88,23 @@ export function modelOption(result) {
   };
 }
 
+/** Whether `modelId` is an Antigravity Orchestrator model. */
+export function isOrchestratorModel(modelId) {
+  return typeof modelId === "string" && modelId.trim().toLowerCase().includes("orchestrator");
+}
+
 /**
  * Quota group of an Antigravity model ID, matching
  * `components/store/src/account_controls.rs::quota_group`.
  * Gemini and third-party (Claude/GPT) models draw on separate account quotas;
- * Argon and unknown models belong to no shared group.
+ * Argon, Orchestrator, and unknown models belong to no shared group.
  */
 export function modelQuotaGroup(modelId) {
   if (typeof modelId !== "string") return undefined;
   const normalized = modelId.trim().toLowerCase();
-  if (!normalized || normalized.includes("argon")) return undefined;
+  if (!normalized || normalized.includes("argon") || normalized.includes("orchestrator")) {
+    return undefined;
+  }
   if (normalized.startsWith("gemini")) return "gemini";
   if (normalized.startsWith("claude") || normalized.startsWith("gpt")) return "claude_gpt";
   return undefined;
@@ -127,8 +134,13 @@ export function confirmedModelChoices(option) {
  * confirmed model option: must be an already-confirmed choice within the same
  * admitted quota group (preserving exact 429 attribution in controls.rs).
  */
-function resolveModelOverride(setup, requestedModel) {
+function resolveModelOverride(setup, requestedModel, { orchestratorAccepted = false } = {}) {
   if (requestedModel === undefined) return undefined;
+  if (isOrchestratorModel(requestedModel) && !orchestratorAccepted) {
+    throw new ToolError(
+      `Orchestrator model "${requestedModel}" requires an explicit (account_id, agy_build) acceptance grant.`,
+    );
+  }
   const parentOption = setup.model;
   const parentModel = parentOption?.currentValue;
   if (typeof parentModel !== "string" || !parentModel) {
@@ -208,6 +220,7 @@ export class Subagents {
       settleMs = SETTLE_TIMEOUT_MS,
       requestMs = REQUEST_TIMEOUT_MS,
       evidenceMs = EVIDENCE_WAIT_MS,
+      orchestratorAccepted = false,
     } = {},
   ) {
     this.proxy = proxy;
@@ -215,6 +228,8 @@ export class Subagents {
     this.settleMs = settleMs;
     this.requestMs = requestMs;
     this.evidenceMs = evidenceMs;
+    /** Whether `(account_id, agy_build)` was explicitly accepted for Orchestrator models. */
+    this.orchestratorAccepted = orchestratorAccepted === true;
     /** Whether the worker's `initialize` declared `clientCapabilities.subagents`. */
     this.supported = false;
     /** Per parent session: the setup a child repeats and what it configured. */
@@ -249,6 +264,9 @@ export class Subagents {
   /** The worker's `initialize` request. */
   initialize(params) {
     this.supported = isObject(params?.clientCapabilities?.subagents);
+    if (params?.clientCapabilities?.subagents?.orchestratorAccepted === true) {
+      this.orchestratorAccepted = true;
+    }
   }
 
   /** Whether `sessionId` is one of this host's children. */
@@ -645,8 +663,21 @@ export class Subagents {
       if (mode === "plan") throw new ToolError("Subagents are not available in plan mode.");
       throw new ToolError("The session's mode is not known yet.");
     }
-    // Validate optional same-quota-group model override before opening any native session.
-    const modelOverride = resolveModelOverride(setup, model);
+    // Validate optional same-quota-group model override and Orchestrator acceptance
+    // grant before opening any native session.
+    const modelOverride = resolveModelOverride(setup, model, {
+      orchestratorAccepted: this.orchestratorAccepted,
+    });
+    const effectiveChildModel =
+      modelOverride?.requestedModel ??
+      setup.config.get("model")?.params?.modelId ??
+      setup.config.get("option:model")?.params?.value ??
+      setup.model?.currentValue;
+    if (isOrchestratorModel(effectiveChildModel) && !this.orchestratorAccepted) {
+      throw new ToolError(
+        `Orchestrator model "${effectiveChildModel}" requires an explicit (account_id, agy_build) acceptance grant for child subagent replay.`,
+      );
+    }
     const group = this.group(parentId);
     group.started += 1;
     // Latched whatever the child settles to: its traffic shares the log.

@@ -256,6 +256,52 @@ pub fn fence_revision(fence: &Fence, current: i64) -> Option<u64> {
         .and_then(|revision| u64::try_from(revision).ok())
 }
 
+/// Minimum Antigravity Provider release that enforces M2 Orchestrator
+/// turn-bound attribution and child-subagent safety (`docs/antigravity-d3-background-commands.md` §7).
+pub const M2_ORCHESTRATOR_SAFE_RELEASE: &str = "0.2.53";
+
+/// Whether `model` is an Antigravity Orchestrator model (`gemini-pro-orchestrator*`, etc.).
+#[must_use]
+pub fn is_orchestrator_model(model: &str) -> bool {
+    model.trim().to_ascii_lowercase().contains("orchestrator")
+}
+
+/// Strict `major.minor.patch` comparison against [`M2_ORCHESTRATOR_SAFE_RELEASE`].
+/// Empty or unparseable versions fail closed (`false`).
+#[must_use]
+pub fn release_supports_m2_orchestrator(provider_version: &str) -> bool {
+    fn parse_triplet(v: &str) -> Option<(u64, u64, u64)> {
+        let mut parts = v.trim().split('.');
+        let major = parts.next()?.parse::<u64>().ok()?;
+        let minor = parts.next()?.parse::<u64>().ok()?;
+        let patch = parts.next()?.parse::<u64>().ok()?;
+        if parts.next().is_some() {
+            return None;
+        }
+        Some((major, minor, patch))
+    }
+    let Some(actual) = parse_triplet(provider_version) else {
+        return false;
+    };
+    let Some(min) = parse_triplet(M2_ORCHESTRATOR_SAFE_RELEASE) else {
+        return false;
+    };
+    actual >= min
+}
+
+/// Whether `grants` (`accounts.antigravity_orchestrator_grants`) explicitly
+/// accepts `(account_id, agy_build)` (`"<account_id>@<agy_build>"`).
+#[must_use]
+pub fn orchestrator_grant_matches(grants: &[String], account_id: &str, agy_build: &str) -> bool {
+    let account_id = account_id.trim();
+    let agy_build = agy_build.trim();
+    if account_id.is_empty() || agy_build.is_empty() {
+        return false;
+    }
+    let expected = format!("{account_id}@{agy_build}");
+    grants.iter().any(|entry| entry.trim() == expected)
+}
+
 /// The quota group a model draws on. Antigravity meters Gemini models and
 /// third-party (Claude and GPT) models in separate quotas of one account, so
 /// a rate limit of one group leaves the other usable. `None` for a model of
@@ -263,9 +309,10 @@ pub fn fence_revision(fence: &Fence, current: i64) -> Option<u64> {
 #[must_use]
 pub fn quota_group(model: &str) -> Option<&'static str> {
     let model = model.trim().to_ascii_lowercase();
-    // Pro's Argon models draw on a separate "Gemini 4 Argon" quota, which no
-    // group here tracks.
-    if model.contains("argon") {
+    // Pro's Argon models draw on a separate "Gemini 4 Argon" quota, and
+    // Orchestrator models can route across heterogeneous sub-models; neither
+    // belongs to a narrow quota group, so both hold account-wide (`None`).
+    if model.contains("argon") || model.contains("orchestrator") {
         None
     } else if model.starts_with("gemini") {
         Some(GEMINI_GROUP)

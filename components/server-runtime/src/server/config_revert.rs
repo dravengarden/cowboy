@@ -151,6 +151,12 @@ pub fn apply(
     if state.hub.is_managed_child(session_id) {
         return Err(MANAGED_CHILD_REFUSAL.to_owned());
     }
+    if config_id == "model"
+        && let Some(model) = value.as_str()
+        && let Some(info) = state.hub.session_info(session_id)
+    {
+        session_configuration::check_orchestrator_model_allowed(state, &info.meta, model)?;
+    }
     session_configuration::prepare(state, session_id);
     // Read what the change replaces before applying it; record it only once
     // the change is accepted, so a refused value leaves nothing to go back to.

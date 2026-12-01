@@ -4,6 +4,7 @@ import test from "node:test";
 import { Extensions } from "./extensions.mjs";
 import { Facade } from "./facade.mjs";
 import { planToolPolicy } from "./plan-gate.mjs";
+import { isOrchestratorModel, modelQuotaGroup, Subagents } from "./subagents.mjs";
 
 function makeFacade({ backgroundCommands = true, managed = false, onCall } = {}) {
   const calls = [];
@@ -259,4 +260,57 @@ test("Plan mode enforces exact-payload approval on RunCommand(background:true) a
     },
   ]);
   assert.equal(calls.length, 0);
+});
+
+test("M2 Orchestrator models map to undefined quota group and fail closed on child subagent replay", async () => {
+  for (const id of [
+    "gemini-pro-orchestrator-neon",
+    "gemini-pro-orchestrator",
+    "gemini-pro-orchestrator-argon",
+  ]) {
+    assert.equal(isOrchestratorModel(id), true);
+    assert.equal(modelQuotaGroup(id), undefined);
+  }
+  assert.equal(isOrchestratorModel("gemini-4-neon"), false);
+  assert.equal(modelQuotaGroup("gemini-4-neon"), "gemini");
+  assert.equal(modelQuotaGroup("claude-opus-5-5"), "claude_gpt");
+
+  // Unaccepted Subagents host refuses child subagent replay when parent is on an Orchestrator model.
+  const fakeProxy = {
+    managed: false,
+    turns: new Map([["parent-1", { cancelled: false, closed: false, uncertain: undefined }]]),
+    effectiveMode: () => "default",
+    facade: { session: () => ({ turn: { cancelled: false, ended: false, uncertain: undefined } }) },
+  };
+  const subagents = new Subagents(fakeProxy);
+  subagents.initialize({ clientCapabilities: { subagents: {} } });
+  subagents.opened("parent-1", {
+    cwd: "/workspace/repo",
+    projection: "",
+    result: {
+      configOptions: [
+        {
+          id: "model",
+          category: "model",
+          currentValue: "gemini-pro-orchestrator-neon",
+          options: [
+            { value: "gemini-pro-orchestrator-neon", name: "Orchestrator Neon" },
+            { value: "gemini-4-neon", name: "Gemini 4 Neon" },
+          ],
+        },
+      ],
+    },
+  });
+  await assert.rejects(
+    subagents.start("parent-1", { prompt: "inspect", description: "inspect" }),
+    /acceptance grant/,
+  );
+  await assert.rejects(
+    subagents.start("parent-1", {
+      prompt: "inspect",
+      description: "inspect",
+      model: "gemini-pro-orchestrator-neon",
+    }),
+    /acceptance grant/,
+  );
 });

@@ -67,7 +67,12 @@ pub fn turn_end_listener(state: &Arc<AppState>) -> crate::remote_runtime::turn_e
         // is acknowledged): the account's next dispatch or revival waits
         // until the signal is committed.
         controls.begin_signal(&meta);
-        tokio::spawn(async move { controls.signal(&meta, &transition).await });
+        let turn_model = end.model;
+        tokio::spawn(async move {
+            controls
+                .signal(&meta, &transition, turn_model.as_deref())
+                .await;
+        });
     })
 }
 
@@ -84,11 +89,16 @@ impl Controls {
     /// Apply one backend signal of `meta`'s account, registered by
     /// [`Self::begin_signal`]. A store failure is retried until the signal
     /// commits; the account stays parked meanwhile.
-    pub async fn signal(&self, meta: &SessionMeta, transition: &policy::Transition) {
+    pub async fn signal(
+        &self,
+        meta: &SessionMeta,
+        transition: &policy::Transition,
+        turn_model: Option<&str>,
+    ) {
         let account = meta.provider_account_id.as_str().to_owned();
         if !meta.provider_account_id.is_default() {
             let owner = meta.owner_user_id.clone().unwrap_or_default();
-            let transition = self.scope_rate_limit(meta, transition).await;
+            let transition = self.scope_rate_limit(meta, transition, turn_model).await;
             while let Err(error) = self
                 .raise(&account, &owner, &meta.provider, &transition)
                 .await
@@ -112,22 +122,20 @@ impl Controls {
     }
 
     /// A rate limit of `meta`'s turn holds for the quota group of the
-    /// session's model (account-wide when the model has none) until that
-    /// group's exhausted windows reset, as the account's last usage
-    /// observation shows them; without one it holds the default hour.
+    /// turn-bound effective model captured at prompt dispatch (`turn_model`),
+    /// falling back conservatively to account-wide (`None`) when unknown or
+    /// unconfirmed (`docs/antigravity-d3-background-commands.md` §7.2).
     async fn scope_rate_limit(
         &self,
         meta: &SessionMeta,
         transition: &policy::Transition,
+        turn_model: Option<&str>,
     ) -> policy::Transition {
         let mut scoped = transition.clone();
         if transition.state != AccountState::RateLimited {
             return scoped;
         }
-        // Reread after the turn: a model switch during it shows as a
-        // disagreement (no group, account-wide) or, at worst, scopes the
-        // wrong group, whose next refusal widens the limit to the account.
-        let group = self.quota_group(&meta.id);
+        let group = turn_model.and_then(policy::quota_group);
         scoped.reason = policy::rate_limit_reason(group);
         if let Some(group) = group {
             scoped.until_ms = self

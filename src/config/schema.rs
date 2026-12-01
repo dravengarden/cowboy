@@ -20,6 +20,8 @@ pub const ACCOUNT_NATIVE_CLAUDE_SESSIONS: Key<bool> =
     Key::new(Scope::Service, "accounts.native_claude_sessions");
 pub const ACCOUNT_ANTIGRAVITY_ADMITTED: Key<Vec<String>> =
     Key::new(Scope::Service, "accounts.antigravity_admitted");
+pub const ACCOUNT_ANTIGRAVITY_ORCHESTRATOR_GRANTS: Key<Vec<String>> =
+    Key::new(Scope::Service, "accounts.antigravity_orchestrator_grants");
 pub const ACCOUNT_MACHINE_BROWSER: Key<bool> = Key::new(Scope::Service, "accounts.machine_browser");
 pub const PROVIDER_ANTIGRAVITY_WRAP_UP_STEERING: Key<bool> =
     Key::new(Scope::Service, "providers.antigravity.wrap_up_steering");
@@ -128,6 +130,13 @@ pub static SERVICE_FIELDS: &[Field] = &[
         default: Value::Patterns(std::borrow::Cow::Borrowed(&[])),
         reload: Reload::Live,
         doc: "Antigravity account IDs admitted to sign in, create sessions and run turns.\nChecked at login start and completion, session creation, every prompt dispatch\nand every worker revival. Removing an ID parks its queues; nothing is deleted.",
+    },
+    Field {
+        key: "accounts.antigravity_orchestrator_grants",
+        kind: Kind::Patterns { max_items: 64 },
+        default: Value::Patterns(std::borrow::Cow::Borrowed(&[])),
+        reload: Reload::Live,
+        doc: "Explicit `<account_id>@<agy_build>` acceptance grants for Antigravity\nOrchestrator models on Provider releases >= 0.2.53. Without a matching grant\nfor the pinned release's bundled agy build, Orchestrator fails closed.",
     },
     Field {
         key: "accounts.antigravity_admission",
