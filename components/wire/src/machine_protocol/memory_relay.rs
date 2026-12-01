@@ -24,7 +24,7 @@ pub const UNAVAILABLE: u16 = 503;
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Request {
-    /// `/mcp` or `/v1/<action>`.
+    /// `/mcp`, `/mcp/blitz`, or `/v1/<action>`.
     pub path: String,
     /// JSON text; the relay never interprets it beyond its binding.
     pub body: String,
@@ -33,9 +33,15 @@ pub struct Request {
 }
 
 impl Request {
+    /// Whether this request targets an MCP JSON-RPC endpoint (`/mcp` or `/mcp/blitz`).
+    #[must_use]
+    pub fn is_mcp_path(&self) -> bool {
+        matches!(self.path.as_str(), "/mcp" | "/mcp/blitz")
+    }
+
     pub fn validate(&self) -> Result<()> {
         ensure!(
-            self.path == "/mcp"
+            self.is_mcp_path()
                 || self.path.strip_prefix("/v1/").is_some_and(|action| {
                     !action.is_empty()
                         && action.len() <= 64

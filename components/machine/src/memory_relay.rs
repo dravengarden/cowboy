@@ -62,21 +62,26 @@ struct Persisted {
 #[serde(transparent)]
 struct McpDiscovery(HashMap<String, Value>);
 
-fn discovery_key(message: &Value) -> Option<String> {
-    match message["method"].as_str()? {
-        "initialize" => Some(format!(
+fn discovery_key(path: &str, message: &Value) -> Option<String> {
+    let base = match message["method"].as_str()? {
+        "initialize" => format!(
             "initialize:{}",
             message["params"]["protocolVersion"].as_str()?
-        )),
-        method @ ("tools/list" | "resources/list") => Some(method.to_owned()),
-        _ => None,
+        ),
+        method @ ("tools/list" | "resources/list" | "server/discover") => method.to_owned(),
+        _ => return None,
+    };
+    if path == "/mcp" {
+        Some(base)
+    } else {
+        Some(format!("{path}:{base}"))
     }
 }
 
 impl McpDiscovery {
     /// Keep a successful answer; report whether it changed.
-    fn learn(&mut self, request: &Value, reply: &str) -> bool {
-        let Some(key) = discovery_key(request) else {
+    fn learn(&mut self, path: &str, request: &Value, reply: &str) -> bool {
+        let Some(key) = discovery_key(path, request) else {
             return false;
         };
         let Ok(reply) = serde_json::from_str::<Value>(reply) else {
@@ -91,7 +96,7 @@ impl McpDiscovery {
     }
 
     /// Stand in for an unavailable backend during client startup.
-    fn answer(&self, request: &Value) -> Option<Response> {
+    fn answer(&self, path: &str, request: &Value) -> Option<Response> {
         let id = &request["id"];
         let method = request["method"].as_str()?;
         if method.starts_with("notifications/") {
@@ -100,7 +105,15 @@ impl McpDiscovery {
                 body: String::new(),
             });
         }
-        // The backend refuses this probe too; clients then use `initialize`.
+        if let Some(key) = discovery_key(path, request)
+            && let Some(result) = self.0.get(&key)
+        {
+            return Some(Response {
+                status: 200,
+                body: json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string(),
+            });
+        }
+        // Legacy `/mcp` refuses `server/discover` unless cached; clients then use `initialize`.
         if method == "server/discover" {
             return Some(Response {
                 status: 400,
@@ -112,11 +125,7 @@ impl McpDiscovery {
                 .to_string(),
             });
         }
-        let result = self.0.get(&discovery_key(request)?)?;
-        Some(Response {
-            status: 200,
-            body: json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string(),
-        })
+        None
     }
 }
 
@@ -293,11 +302,12 @@ impl MemoryRelay {
 
     /// One MCP request: discovery survives an unavailable backend.
     async fn forward_mcp(&self, session_id: String, request: Request) -> Response {
+        let path = request.path.clone();
         let message: Value = serde_json::from_str(&request.body).unwrap_or_default();
         let response = self.forward(session_id, request).await;
         if response.status == 200 {
             let mut discovery = self.discovery.lock();
-            if discovery.learn(&message, &response.body)
+            if discovery.learn(&path, &message, &response.body)
                 && let Ok(bytes) = serde_json::to_vec(&*discovery)
             {
                 drop(discovery);
@@ -310,7 +320,7 @@ impl MemoryRelay {
             return response;
         }
         if response.status == UNAVAILABLE
-            && let Some(answer) = self.discovery.lock().answer(&message)
+            && let Some(answer) = self.discovery.lock().answer(&path, &message)
         {
             return answer;
         }
@@ -321,7 +331,7 @@ impl MemoryRelay {
         let Ok(_permit) = self.capacity.try_acquire() else {
             return Response::unavailable();
         };
-        let deadline = if request.path == "/mcp" {
+        let deadline = if request.is_mcp_path() {
             TOOL_DEADLINE
         } else {
             TURN_DEADLINE
@@ -395,7 +405,7 @@ async fn serve(
     if request.validate().is_err() {
         return StatusCode::NOT_FOUND.into_response();
     }
-    let response = if request.path == "/mcp" {
+    let response = if request.is_mcp_path() {
         relay.forward_mcp(session, request).await
     } else {
         relay.forward(session, request).await
@@ -538,7 +548,7 @@ fn backend_binding(identity: &Identity, project: String) -> Value {
 
 /// `/v1` bodies carry the binding in JSON; the client's claim is replaced.
 fn bind_body(request: &Request, binding: &Value) -> Result<String> {
-    if request.path == "/mcp" {
+    if request.is_mcp_path() {
         return Ok(request.body.clone());
     }
     let mut body: Value = serde_json::from_str(&request.body).context("parsing memory request")?;
@@ -555,7 +565,7 @@ async fn home_request(identity: &Identity, request: &Request) -> Result<Response
     let selected = backend_binding(identity, project_for(&binding, identity)?);
     let body = bind_body(request, &selected)?;
     let url = format!("{}{}", binding.endpoint.trim_end_matches('/'), request.path);
-    let deadline = if request.path == "/mcp" {
+    let deadline = if request.is_mcp_path() {
         TOOL_DEADLINE
     } else {
         TURN_DEADLINE
@@ -733,34 +743,40 @@ mod tests {
         let list = json!({"id": 8, "method": "tools/list"});
         let mut discovery = McpDiscovery::default();
         // Nothing learned yet: the client sees the outage.
-        assert!(discovery.answer(&list).is_none());
+        assert!(discovery.answer("/mcp", &list).is_none());
         assert!(discovery.learn(
+            "/mcp",
             &list,
             r#"{"id":1,"result":{"tools":[{"name":"memory_search"}]}}"#
         ));
         assert!(!discovery.learn(
+            "/mcp",
             &list,
             r#"{"id":2,"result":{"tools":[{"name":"memory_search"}]}}"#
         ));
-        assert!(!discovery.learn(&list, r#"{"id":3,"error":{"code":1}}"#));
-        assert!(discovery.learn(&initialize, r#"{"result":{"protocolVersion":"v1"}}"#));
+        assert!(!discovery.learn("/mcp", &list, r#"{"id":3,"error":{"code":1}}"#));
+        assert!(discovery.learn(
+            "/mcp",
+            &initialize,
+            r#"{"result":{"protocolVersion":"v1"}}"#
+        ));
 
-        let answer = discovery.answer(&list).unwrap();
+        let answer = discovery.answer("/mcp", &list).unwrap();
         assert_eq!(answer.status, 200);
         let answer: Value = serde_json::from_str(&answer.body).unwrap();
         assert_eq!(answer["id"], 8);
         assert_eq!(answer["result"]["tools"][0]["name"], "memory_search");
         // Another protocol version was never negotiated.
         let other = json!({"id": 9, "method": "initialize", "params": {"protocolVersion": "v2"}});
-        assert!(discovery.answer(&other).is_none());
+        assert!(discovery.answer("/mcp", &other).is_none());
         // Startup continues; a real call still reports the outage.
         let notification = json!({"method": "notifications/initialized"});
-        assert_eq!(discovery.answer(&notification).unwrap().status, 202);
+        assert_eq!(discovery.answer("/mcp", &notification).unwrap().status, 202);
         let probe = json!({"id": 1, "method": "server/discover"});
-        assert_eq!(discovery.answer(&probe).unwrap().status, 400);
+        assert_eq!(discovery.answer("/mcp", &probe).unwrap().status, 400);
         let call = json!({"id": 2, "method": "tools/call", "params": {"name": "memory_search"}});
-        assert!(discovery.answer(&call).is_none());
-        assert!(!discovery.learn(&call, r#"{"result":{"content":"private"}}"#));
+        assert!(discovery.answer("/mcp", &call).is_none());
+        assert!(!discovery.learn("/mcp", &call, r#"{"result":{"content":"private"}}"#));
     }
 
     #[tokio::test]
@@ -768,6 +784,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let relay = MemoryRelay::start(root.path()).await.unwrap();
         relay.discovery.lock().learn(
+            "/mcp",
             &json!({"method": "tools/list"}),
             r#"{"result":{"tools":[]}}"#,
         );
@@ -852,5 +869,31 @@ mod tests {
             .unwrap();
         assert_eq!(answered.status(), 200);
         assert_eq!(answered.text().await.unwrap(), r#"{"ok":true}"#);
+    }
+
+    #[tokio::test]
+    async fn blitz_mcp_path_is_relayed_and_keeps_isolated_discovery_cache() {
+        let root = tempfile::tempdir().unwrap();
+        let relay = MemoryRelay::start(root.path()).await.unwrap();
+        relay.discovery.lock().learn(
+            "/mcp",
+            &json!({"method": "tools/list"}),
+            r#"{"result":{"tools":[{"name":"memory_search"}]}}"#,
+        );
+        relay.discovery.lock().learn(
+            "/mcp/blitz",
+            &json!({"method": "tools/list"}),
+            r#"{"result":{"tools":[{"name":"status"},{"name":"read"}]}}"#,
+        );
+        let blitz_req = Request {
+            path: "/mcp/blitz".to_owned(),
+            body: r#"{"id":7,"method":"tools/list"}"#.to_owned(),
+            headers: Vec::new(),
+        };
+        blitz_req.validate().unwrap();
+        let blitz_resp = relay.forward_mcp("s".to_owned(), blitz_req).await;
+        assert_eq!(blitz_resp.status, 200);
+        assert!(blitz_resp.body.contains(r#""name":"status""#));
+        assert!(!blitz_resp.body.contains("memory_search"));
     }
 }

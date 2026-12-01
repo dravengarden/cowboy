@@ -141,7 +141,7 @@ async fn relay(
         "memory-{}",
         state.extensions.memory.next.fetch_add(1, Ordering::Relaxed)
     );
-    let deadline = if request.path == "/mcp" {
+    let deadline = if request.is_mcp_path() {
         TOOL_DEADLINE
     } else {
         TURN_DEADLINE
