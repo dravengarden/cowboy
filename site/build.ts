@@ -10,6 +10,7 @@ interface PluginManifest {
   kind:
     | "agent_provider"
     | "code_intelligence"
+    | "authentication_provider"
     | "telemetry_backend"
     | "workspace_extension"
     | "memory_backend"
@@ -81,10 +82,15 @@ const PLUGIN_ORDER = [
   "matrix",
   "github",
   "machine-browser",
+  "better-auth",
+  "passkey",
+  "password",
+  "google",
+  "apple",
   "victoria",
 ];
 
-const PLUGIN_SOURCE_ROOTS = ["plugins", "examples/telemetry"];
+const PLUGIN_SOURCE_ROOTS = ["plugins", "examples/authentication", "examples/telemetry"];
 
 // Declaration order is the website filter order.
 const PLUGIN_KINDS = {
@@ -110,6 +116,11 @@ const PLUGIN_KINDS = {
     filterLabel: "Machine browser",
     translation: "browser",
   },
+  authentication_provider: {
+    label: "Authentication",
+    filterLabel: "Authentication",
+    translation: "authentication",
+  },
   telemetry_backend: { label: "Telemetry", filterLabel: "Telemetry", translation: "telemetry" },
 } satisfies Record<
   PluginManifest["kind"],
@@ -119,6 +130,78 @@ const PLUGIN_KINDS = {
 const WEBSITE_PROVIDER_ACCENTS: Partial<Record<string, { light: string; dark: string }>> = {
   codex: { light: "#29252F", dark: "#F0ECF8" },
   grok: { light: "#44403C", dark: "#E8E4DC" },
+};
+
+const AUTHENTICATION_PRESENTATION: Record<
+  string,
+  Omit<
+    SitePlugin,
+    | "id"
+    | "name"
+    | "version"
+    | "componentRelease"
+    | "publisher"
+    | "kind"
+    | "kindLabel"
+    | "sourcePath"
+  >
+> = {
+  "better-auth": {
+    vendor: "Better Auth · OIDC",
+    summary:
+      "Self-hosted Better Auth (v1.7+) over strict OIDC: private_key_jwt Ed25519, EdDSA JWKS, max_age=0, RFC 9207 iss, and Back-Channel Logout.",
+    accentLight: "#29252F",
+    accentDark: "#E6E1F2",
+    secondaryAccent: "#6E56CF",
+    markViewBox: "0 0 24 24",
+    markPath: "M12 3 5 6v6c0 4.5 3 7.7 7 9 4-1.3 7-4.5 7-9V6l-7-3Zm-2.5 9.2 1.8 1.8 3.7-4",
+    markMode: "stroke",
+  },
+  passkey: {
+    vendor: "WebAuthn",
+    summary:
+      "Hardware-backed Passkeys for primary sign-in and step-up verification with plugin-owned credential storage.",
+    accentLight: "#6E56CF",
+    accentDark: "#B99AF3",
+    secondaryAccent: "#168B78",
+    markViewBox: "0 0 24 24",
+    markPath: "M7.5 11.5a4.5 4.5 0 1 0 9 0 4.5 4.5 0 1 0-9 0ZM12 16v5m0-2.5h3",
+    markMode: "stroke",
+  },
+  password: {
+    vendor: "Local",
+    summary:
+      "Optional local password sign-in using the Controller's built-in password driver, with zero extra tables or browser code.",
+    accentLight: "#4B5563",
+    accentDark: "#CBD5E1",
+    secondaryAccent: "#6E56CF",
+    markViewBox: "0 0 24 24",
+    markPath: "M6 11h12v9H6v-9Zm3 0V8a3 3 0 0 1 6 0v3",
+    markMode: "stroke",
+  },
+  google: {
+    vendor: "Google · OIDC",
+    summary:
+      "Sign in with Google Accounts through signed OIDC endpoints and private server-side credentials.",
+    accentLight: "#2F6FDB",
+    accentDark: "#8DB4FF",
+    secondaryAccent: "#168B78",
+    markViewBox: "0 0 24 24",
+    markPath:
+      "M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18ZM3.5 12h17M12 3a13 13 0 0 1 0 18M12 3a13 13 0 0 0 0 18",
+    markMode: "stroke",
+  },
+  apple: {
+    vendor: "Apple · OIDC",
+    summary:
+      "Sign in with Apple for a Services ID using ES256 client assertions and form_post callbacks.",
+    accentLight: "#3F3D46",
+    accentDark: "#E4E2EC",
+    secondaryAccent: "#6E56CF",
+    markViewBox: "0 0 24 24",
+    markPath: "M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18Zm-3.2 9.2 2.2 2.2 4.4-4.6",
+    markMode: "stroke",
+  },
 };
 
 const NON_AGENT_PRESENTATION: Record<
@@ -352,6 +435,25 @@ export async function loadSitePlugins(root: string): Promise<SitePlugin[]> {
             ? "M12 3a6 6 0 0 0-6 6c0 2.2 1.2 3.6 2 4.5V17h8v-3.5c.8-.9 2-2.3 2-4.5a6 6 0 0 0-6-6ZM9 21h6"
             : "M4 5h16v10H9l-5 4V5Zm5 5 2 2 4-4",
           markMode: "stroke" as const,
+        };
+      }
+      if (manifest.kind === "authentication_provider") {
+        const contract = await readJson<{
+          id: string;
+          version: string;
+          display_name: string;
+        }>(joinPath(root, sourcePath, manifest.entrypoint));
+        if (contract.id !== manifest.id || contract.version !== manifest.version) {
+          throw new Error(`${manifest.id}: authentication identity mismatch`);
+        }
+        const presentation = AUTHENTICATION_PRESENTATION[manifest.id];
+        if (!presentation) {
+          throw new Error(`${manifest.id}: missing website authentication presentation metadata`);
+        }
+        return {
+          ...shared,
+          name: contract.display_name,
+          ...presentation,
         };
       }
       if (manifest.kind !== "agent_provider") {

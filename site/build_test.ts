@@ -31,7 +31,7 @@ test("website catalog follows every first-party Plugin manifest", async () => {
     kind: SitePlugin["kind"];
   }> = [];
 
-  for (const source of ["plugins", "examples/telemetry"]) {
+  for (const source of ["plugins", "examples/authentication", "examples/telemetry"]) {
     for (const entry of await readdir(`${ROOT}/${source}`, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue;
       try {
@@ -56,6 +56,11 @@ test("website catalog follows every first-party Plugin manifest", async () => {
     "code-intelligence Plugin count",
   );
   assertEquals(
+    plugins.filter((plugin) => plugin.kind === "authentication_provider").length,
+    manifests.filter((manifest) => manifest.kind === "authentication_provider").length,
+    "authentication Plugin count",
+  );
+  assertEquals(
     plugins.filter((plugin) => plugin.kind === "telemetry_backend").length,
     manifests.filter((manifest) => manifest.kind === "telemetry_backend").length,
     "telemetry Plugin count",
@@ -69,6 +74,11 @@ test("website catalog follows every first-party Plugin manifest", async () => {
     "claude-deepseek",
     "deepseek-harness",
     "zed",
+    "better-auth",
+    "passkey",
+    "password",
+    "google",
+    "apple",
     "victoria",
     "github",
     "matrix",
@@ -185,6 +195,7 @@ for (const failure of ["duplicate", "unknown kind"] as const) {
     const temporary = await mkdtemp(join(tmpdir(), "cowboy-site-catalog-"));
     try {
       await mkdir(`${temporary}/plugins/zed`, { recursive: true });
+      await mkdir(`${temporary}/examples/authentication`, { recursive: true });
       await mkdir(`${temporary}/examples/telemetry/victoria`, {
         recursive: true,
       });
@@ -218,11 +229,52 @@ for (const failure of ["duplicate", "unknown kind"] as const) {
   });
 }
 
-test("website deployment watches telemetry Plugin updates", async () => {
+test("website authentication has its own category, Better Auth card, and guide", async () => {
+  const plugins = await loadSitePlugins(ROOT);
+  const authPlugins = plugins.filter((plugin) => plugin.kind === "authentication_provider");
+  assertEquals(authPlugins.length, 5, "all five authentication plugins should appear");
+
+  const betterAuth = authPlugins.find((plugin) => plugin.id === "better-auth");
+  assert(betterAuth, "Better Auth must appear in the public catalog");
+  assertEquals(betterAuth.kindLabel, "Authentication", "Better Auth category label");
+  assertEquals(betterAuth.sourcePath, "examples/authentication/better-auth", "canonical source");
+  const cardHtml = renderPluginCards([betterAuth]);
+  assert(cardHtml.includes('data-kind="authentication_provider"'), "auth filter identity");
+  assert(cardHtml.includes('data-i18n="plugins.kind.authentication"'), "auth translation key");
+  assert(
+    cardHtml.includes(
+      'href="https://github.com/dravengarden/cowboy/tree/main/examples/authentication/better-auth"',
+    ),
+    "Better Auth card links directly to its source directory",
+  );
+
+  const html = await readFile(`${ROOT}/site/index.html`, "utf8");
+  const start = html.indexOf('<aside class="auth-guide');
+  assert(start >= 0, "authentication has a discoverable explanation");
+  const guide = html.slice(start, html.indexOf("</aside>", start));
+  for (const phrase of [
+    'id="authentication"',
+    "Better Auth",
+    "Password &amp; Passkeys",
+    "Google, Apple &amp; OIDC",
+    "private_key_jwt Ed25519",
+    "RFC 9207 iss",
+    "Back-Channel Logout",
+    "COWBOY_AUTH_CONFIG",
+    "examples/authentication/README.md",
+    "examples/authentication/better-auth/README.md",
+  ]) {
+    assert(guide.includes(phrase), `authentication explanation must include ${phrase}`);
+  }
+});
+
+test("website deployment watches authentication and telemetry Plugin updates", async () => {
   const workflow = await readFile(`${ROOT}/.github/workflows/website.yml`, "utf8");
   for (const source of [
     "plugins/*/plugin.json",
     "plugins/*/provider.json",
+    "examples/authentication/*/plugin.json",
+    "examples/authentication/*/authentication.json",
     "examples/telemetry/*/plugin.json",
     "examples/telemetry/*/telemetry.json",
   ]) {
@@ -413,6 +465,10 @@ test("website build produces a complete self-contained Pages artifact", async ()
       "quick-start copy must exclude prompts and sample output",
     );
     assert(html.includes("Antigravity, Grok, and DeepSeek"), "hero must name every Agent family");
+    assert(
+      html.includes('data-filter="authentication_provider"'),
+      "authentication must have a selectable filter",
+    );
     assert(
       html.includes('data-filter="telemetry_backend"'),
       "telemetry must have a selectable filter",

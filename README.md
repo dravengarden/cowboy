@@ -110,10 +110,13 @@ COWBOY_PUBLIC_ORIGIN=https://cowboy.example ./target/release/cowboy-controller s
 ```
 
 Put a same-host TLS reverse proxy in front of `127.0.0.1:3333`, then open your
-configured HTTPS origin. Product login and device proofs are mandatory.
-See [transport security](docs/device-transport-security.md) for proxy setup and
-device enrollment. SQLite is the zero-operations store; PostgreSQL implements
-the same Store API for larger deployments.
+configured HTTPS origin. Product login and device proofs are mandatory: enable
+signed [Authentication Provider Plugins](examples/authentication/README.md) for
+optional local Password, WebAuthn Passkeys, or standard OIDC (including
+self-hosted [Better Auth](examples/authentication/better-auth/README.md),
+Google, or Apple). See [transport security](docs/device-transport-security.md)
+for proxy setup and device enrollment. SQLite is the zero-operations store;
+PostgreSQL implements the same Store API for larger deployments.
 
 The Controller requires a database for durable device bindings. Use
 `cowboy store-copy --source postgresql://… --destination sqlite:///…` for a
@@ -253,6 +256,7 @@ source → signed .cowboy-plugin → Catalog → stage + probe → atomic activa
 | Memory              | Matrix — shared, evidence-backed long-term memory across sessions                                     |
 | Workspace extension | GitHub — pull requests, issues, and Actions through the Machine's GitHub CLI session                  |
 | Machine browser     | Machine browser — owner-operated Chromium for account sign-in, isolated per account                   |
+| Authentication      | [Better Auth](examples/authentication/better-auth/README.md), Passkeys, Password, Google, Apple — signed data-only local and OIDC sign-in ([overview](examples/authentication/README.md)) |
 | Telemetry           | [Victoria](examples/telemetry/victoria/README.md) — opt-in OTLP export of logs, metrics, and traces   |
 
 Browse every Plugin, with live versions, on the [website](https://dravengarden.github.io/cowboy/#ecosystem).
@@ -282,6 +286,7 @@ Start with [Installable Plugin packages](docs/plugin-packages.md), then read
 | **Bounded enrollment**          | Codes are single-use, expire after 15 minutes, and are stored only by digest.        |
 | **Scoped credentials**          | Service credentials reach only compatible, installed Machine generations.           |
 | **Fail-closed activation**      | Signature, digest, schema, package, and platform mismatches cannot replace active bytes. |
+| **Modular authentication**      | Signed data-only Authentication Plugins (Better Auth, Passkeys, Password, Google, Apple, or any conforming OIDC IdP) keep client secrets and account mappings in private server config. |
 | **Data-only Plugin UI**         | Plugin surfaces have no ambient DOM, filesystem, process, network, clock, or randomness access. |
 
 The detailed contracts live in [core requirements](docs/requirements.md) and
@@ -338,6 +343,7 @@ the contracts in [docs/requirements.md](docs/requirements.md).
 | [Architecture overview](docs/architecture/00-overview.md) | Hub, Machines, workers, storage, and clients                     |
 | [Machine operations](docs/machine-operations.md)          | Enrollment, identity, services, and Provider installation        |
 | [Plugin packages](docs/plugin-packages.md)                | Package, typed UI, runtime, authentication, and release contract |
+| [Authentication plugins](docs/architecture/17-authentication-plugins.md) | Signed local Password, Passkey, and OIDC providers ([examples](examples/authentication/README.md), [Better Auth](examples/authentication/better-auth/README.md)) |
 | [Code review](docs/architecture/13-code-review.md)        | Worktree, Git, file, diff, and language-intelligence data plane  |
 | [Build and deploy](docs/architecture/10-deploy-build.md)  | Pinned builds and component-scoped releases                      |
 

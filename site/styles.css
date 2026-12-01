@@ -1886,6 +1886,7 @@ html[data-theme="dark"] .control-machine {
   margin-top: 20px;
 }
 
+.auth-guide,
 .telemetry-guide {
   margin-top: 28px;
   padding: clamp(20px, 4vw, 32px);
@@ -1895,11 +1896,14 @@ html[data-theme="dark"] .control-machine {
   scroll-margin-top: 100px;
 }
 
+.auth-guide h3,
 .telemetry-guide h3 {
   color: var(--ink);
   font-size: clamp(1.1rem, 2.5vw, 1.4rem);
 }
 
+.auth-guide p,
+.auth-methods dd,
 .telemetry-guide p,
 .telemetry-signals dd {
   color: var(--ink-soft);
@@ -1907,11 +1911,13 @@ html[data-theme="dark"] .control-machine {
   line-height: 1.7;
 }
 
+.auth-guide p,
 .telemetry-guide p {
   margin: 16px 0;
   max-width: 92ch;
 }
 
+.auth-methods,
 .telemetry-signals {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
@@ -1919,13 +1925,21 @@ html[data-theme="dark"] .control-machine {
   margin: 24px 0;
 }
 
+.auth-methods dt,
 .telemetry-signals dt {
   color: var(--ink-soft);
   font-weight: 650;
 }
 
+.auth-methods dd,
 .telemetry-signals dd {
   margin: 4px 0 0;
+}
+
+.guide-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px 24px;
 }
 
 .plugin-card {

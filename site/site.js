@@ -172,6 +172,7 @@ const zhMessages = {
   "plugins.filter.all": "全部",
   "plugins.filter.agent": "Agent 提供方",
   "plugins.filter.code": "代码智能",
+  "plugins.filter.authentication": "身份认证",
   "plugins.filter.telemetry": "遥测",
   "plugins.filter.extension": "工作区扩展",
   "plugins.filter.memory": "记忆",
@@ -180,6 +181,7 @@ const zhMessages = {
   "plugins.browse": "查看源码",
   "plugins.kind.agent": "Agent 提供方",
   "plugins.kind.code": "代码智能",
+  "plugins.kind.authentication": "身份认证",
   "plugins.kind.telemetry": "遥测",
   "plugins.kind.extension": "工作区扩展",
   "plugins.kind.memory": "记忆",
@@ -203,8 +205,27 @@ const zhMessages = {
   "plugins.summary.matrix": "在 Codex 与 Claude 会话之间共享、有证据支撑的长期记忆。",
   "plugins.summary.review":
     "通过 Cowboy 托管调用，由另一类 Agent 进行只读的代码审查、设计审查和分析。",
+  "plugins.summary.better-auth":
+    "通过严格 OIDC 接入自托管 Better Auth（v1.7+）：private_key_jwt Ed25519、EdDSA JWKS、max_age=0、RFC 9207 iss 与 Back-Channel Logout。",
+  "plugins.summary.passkey":
+    "由硬件支持的 Passkeys，支持主登录与高敏操作二次验证，凭据存储归插件所有。",
+  "plugins.summary.password":
+    "可选的本地密码登录，复用 Controller 内置密码驱动，无额外数据表或浏览器代码。",
+  "plugins.summary.google": "通过已签名的 OIDC 端点与服务端私有凭据使用 Google 账号登录。",
+  "plugins.summary.apple": "通过 ES256 客户端断言与 form_post 回调使用 Apple Services ID 登录。",
   "plugins.summary.victoria":
     "可选通过 OTLP 导出至 VictoriaLogs、VictoriaMetrics 和 VictoriaTraces。诊断数据默认保存在自动轮转的本地文件中。",
+  "auth.title": "模块化登录。已签名插件，私有凭据。",
+  "auth.intro":
+    "身份认证沿用与其他能力相同的已签名纯数据插件契约。插件包只声明协议元数据并选择由 Cowboy 封闭托管的登录渲染器，不包含任何浏览器代码。",
+  "auth.betterAuth":
+    "自托管 OIDC（v1.7+），支持 private_key_jwt Ed25519、EdDSA JWKS、max_age=0、RFC 9207 iss 与 Back-Channel Logout",
+  "auth.local": "可选本地密码登录与 WebAuthn Passkeys，支持主登录及高敏操作二次验证",
+  "auth.social": "面向 Google、Apple 或任意符合规范的 OIDC 身份提供方的标准插件包",
+  "auth.config":
+    "客户端凭据、上游 subject 映射与登录顺序均保留在 Controller 受保护的私有 COWBOY_AUTH_CONFIG 中。精确的版本与摘要固定确保发布新包不会静默替换正在使用的登录方式。",
+  "auth.guide": "身份认证插件总览 →",
+  "auth.betterAuthGuide": "Better Auth OIDC 配置指南 →",
   "telemetry.title": "默认本地记录，三种信号，一个可选插件。",
   "telemetry.default":
     "未启用后端插件时，诊断日志、指标和链路保存在 /tmp 下的私有 JSONL 文件中：每个文件 8 MiB，最多 8 个，按大小或 UTC 日期自动轮转。这些临时文件不是会话或用量账本数据库。",

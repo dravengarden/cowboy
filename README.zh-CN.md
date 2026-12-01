@@ -106,9 +106,13 @@ COWBOY_PUBLIC_ORIGIN=https://cowboy.example ./target/release/cowboy-controller s
 ```
 
 在同一台主机上配置 TLS 反向代理，转发到 `127.0.0.1:3333`，然后打开配置的
-HTTPS 地址。产品登录和设备签名认证均为必选；参见[通信安全](docs/device-transport-security.md)。
-Controller 需要数据库持久化设备绑定。SQLite 是零运维的存储方案；规模更大的部署
-可以通过同一个 Store API 使用 PostgreSQL。
+HTTPS 地址。产品登录和设备签名认证均为必选：按需启用已签名的
+[身份认证插件](examples/authentication/README.md)，支持可选本地密码、WebAuthn
+Passkeys 或标准 OIDC（包括自托管
+[Better Auth](examples/authentication/better-auth/README.md)、Google 与 Apple）；
+反向代理与设备注册参见[通信安全](docs/device-transport-security.md)。Controller
+需要数据库持久化设备绑定。SQLite 是零运维的存储方案；规模更大的部署可以通过同一
+个 Store API 使用 PostgreSQL。
 
 ### 3. 加入 Machine
 
@@ -234,6 +238,7 @@ Cowboy 负责目标绑定、传输、重连、取消与目标 worktree；各 Pro
 | 记忆           | Matrix —— 跨 Session 共享、有证据支撑的长期记忆                                                 |
 | 工作区扩展     | GitHub —— 通过 Machine 现有的 GitHub CLI 会话处理 PR、Issue 与 Actions                          |
 | Machine 浏览器 | Machine browser —— 由所有者操作的 Chromium，用于账号登录，按账号隔离                             |
+| 身份认证       | [Better Auth](examples/authentication/better-auth/README.md)、Passkeys、Password、Google、Apple —— 已签名纯数据本地与 OIDC 登录（[总览](examples/authentication/README.md)） |
 | 遥测           | [Victoria](examples/telemetry/victoria/README.md) —— 可选的日志、指标与追踪 OTLP 导出            |
 
 在[官网](https://dravengarden.github.io/cowboy/#ecosystem)浏览所有插件及其实时版本。
@@ -261,6 +266,7 @@ Cowboy 负责目标绑定、传输、重连、取消与目标 worktree；各 Pro
 | **有边界的 enrollment**        | Code 只能使用一次、15 分钟后过期，并且只保存 digest。                                |
 | **限定范围的凭据**             | Service 凭据只会到达兼容且已安装对应 generation 的 Machine。                         |
 | **故障关闭的启用流程**         | 签名、digest、schema、包或平台不匹配时，不能替换当前有效字节。                        |
+| **模块化身份认证**             | 已签名纯数据身份认证插件（Better Auth、Passkeys、Password、Google、Apple 或任意标准 OIDC IdP）将客户端密钥与账号映射保留在服务端私有配置中。 |
 | **纯数据插件 UI**              | 插件界面不能直接访问 DOM、文件系统、进程、网络、时钟或随机数。                        |
 
 详细契约请参阅[核心需求](docs/requirements.md)和
@@ -308,6 +314,7 @@ terminal 中分别运行 <code>just dev</code> 和 <code>just dev-web</code>。
 | [架构概览](docs/architecture/00-overview.md)            | Hub、Machine、worker、存储和客户端拓扑                           |
 | [Machine 运维](docs/machine-operations.md)              | Enrollment、身份、Service 和 Provider 安装                       |
 | [插件包](docs/plugin-packages.md)                       | 包、类型化 UI、runtime、authentication 和 release 契约           |
+| [身份认证插件](docs/architecture/17-authentication-plugins.md) | 已签名的本地 Password、Passkey 与 OIDC 提供方（[示例](examples/authentication/README.md)、[Better Auth](examples/authentication/better-auth/README.md)） |
 | [代码审查](docs/architecture/13-code-review.md)         | Worktree、Git、文件、diff 和语言智能数据平面                     |
 | [构建与部署](docs/architecture/10-deploy-build.md)      | 固定版本构建与按组件发布                                        |
 
