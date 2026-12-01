@@ -1,0 +1,268 @@
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use cowboy_codeact_runtime::blitz::{BlitzConfig, BlitzPool};
+use cowboy_codeact_runtime::{CallBudget, Host};
+use serde_json::{Value, json};
+use tokio::sync::Barrier;
+
+const TEST_SDK: &str = r#"
+export default function createSdk(call) {
+  return {
+    cowboy: {
+      echo: (v) => call("echo", v),
+      parallel: (n) => call("parallel", { n }),
+      big: () => call("big", {}),
+      secret_commit: (id) => call("secret_commit", { id }),
+      deny_relay: (id) => call("deny_relay", { id }),
+    },
+  };
+}
+"#;
+
+fn resolve_blitz_config() -> Option<BlitzConfig> {
+    if std::env::var("COWBOY_BLITZ_TESTS").as_deref() != Ok("1") {
+        return None;
+    }
+    let find = |var: &str, bin: &str| -> Option<PathBuf> {
+        std::env::var_os(var).map(PathBuf::from).or_else(|| {
+            std::env::split_paths(&std::env::var_os("PATH")?)
+                .map(|dir| dir.join(bin))
+                .find(|p| p.is_file())
+        })
+    };
+    let run_base = std::env::var_os("XDG_RUNTIME_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp"));
+    let run_root = run_base.join(format!("cb-t-{}", std::process::id()));
+    Some(BlitzConfig {
+        workerd: find("COWBOY_AGENT_SANDBOX_WORKERD", "workerd")?,
+        esbuild: find("COWBOY_AGENT_SANDBOX_ESBUILD", "esbuild")?,
+        bwrap: find("COWBOY_AGENT_SANDBOX_BWRAP", "bwrap")?,
+        supervisor: find("COWBOY_AGENT_SANDBOX_SUPERVISOR", "blitz-supervisor")?,
+        run_root,
+        memory_bytes: BlitzConfig::default_memory_bytes(),
+    })
+}
+
+struct TestHost {
+    barrier: Arc<Barrier>,
+    authorized_calls: AtomicUsize,
+    committed_calls: AtomicUsize,
+    cleanup_finished: AtomicBool,
+}
+
+impl TestHost {
+    fn new() -> Self {
+        Self {
+            barrier: Arc::new(Barrier::new(2)),
+            authorized_calls: AtomicUsize::new(0),
+            committed_calls: AtomicUsize::new(0),
+            cleanup_finished: AtomicBool::new(false),
+        }
+    }
+}
+
+impl Host for TestHost {
+    async fn call(&self, op: &str, args: Value, _remaining: Duration) -> Result<Value, String> {
+        match op {
+            "echo" => Ok(args),
+            "parallel" => {
+                self.barrier.wait().await;
+                Ok(args["n"].clone())
+            }
+            "big" => Ok(json!("x".repeat(300_000))),
+            "secret_commit" | "deny_relay" => Ok(json!({"id": args["id"], "state": "ok"})),
+            other => Err(format!("unknown:{other}")),
+        }
+    }
+
+    async fn call_with_budget(
+        &self,
+        op: &str,
+        args: Value,
+        remaining: Duration,
+        budget: &CallBudget<'_>,
+    ) -> Result<Value, String> {
+        if op == "secret_commit" {
+            let res = budget.reserve(64).map_err(str::to_owned)?;
+            res.commit();
+        }
+        self.call(op, args, remaining).await
+    }
+
+    async fn authorize_before_relay(
+        &self,
+        op: &str,
+        _args: &Value,
+        _reply: &Value,
+    ) -> Result<(), String> {
+        if op == "deny_relay" {
+            return Err("notice_dispatching".into());
+        }
+        if op == "secret_commit" {
+            self.authorized_calls.fetch_add(1, Ordering::SeqCst);
+        }
+        Ok(())
+    }
+
+    async fn commit_after_relay(&self, op: &str, _args: &Value, _reply: &Value) {
+        if op == "secret_commit" {
+            self.committed_calls.fetch_add(1, Ordering::SeqCst);
+            self.cleanup_finished.store(true, Ordering::SeqCst);
+        }
+    }
+
+    fn finish(&self, done: bool, frame: Value) -> Value {
+        if !done {
+            return json!({"schema": 1, "state": "error", "error": frame["error"], "logs": frame["logs"]});
+        }
+        let value = &frame["value"];
+        if serde_json::to_vec(value).map_or(usize::MAX, |v| v.len()) > 16 * 1024 {
+            return json!({"schema": 1, "state": "error", "error": {"code": "result_too_large"}});
+        }
+        json!({"schema": 1, "state": "ok", "value": value, "logs": frame["logs"]})
+    }
+
+    fn call_error(&self, op: &str, echo: &str, code: String) -> Value {
+        json!({"code": code, "message": format!("{op}: {code} ({echo})")})
+    }
+}
+
+#[tokio::test]
+async fn blitz_pool_production_containment_and_cowboy_broker_invariants() {
+    let Some(cfg) = resolve_blitz_config() else {
+        eprintln!("skipping: set COWBOY_BLITZ_TESTS=1 with blitz tools");
+        return;
+    };
+    let run_root = cfg.run_root.clone();
+    let pool = BlitzPool::start(cfg, 2).expect("Production BlitzPool starts with seccomp+egress");
+    let host = TestHost::new();
+
+    // 1. TS compilation + parallel Promise.all + two-phase commit + UTF-8 logs
+    let src = r#"
+export default async function ({ cowboy }: { cowboy: any }) {
+  console.log("a" + "🙂".repeat(4096));
+  const [p1, p2] = await Promise.all([cowboy.parallel(1), cowboy.parallel(2)]);
+  const committed = await cowboy.secret_commit("call-1");
+  let denied = null;
+  try {
+    await cowboy.deny_relay("call-2");
+  } catch (e: any) {
+    denied = e.code;
+  }
+  return { parallel: [p1, p2], committed, denied };
+}
+"#;
+    let out = pool.execute(src, true, 10_000, TEST_SDK, &host).await;
+    assert_eq!(out["state"], "ok", "unexpected output: {out}");
+    assert_eq!(out["value"]["parallel"], json!([1, 2]));
+    assert_eq!(out["value"]["committed"]["id"], "call-1");
+    assert_eq!(out["value"]["denied"], "notice_dispatching");
+    assert_eq!(host.authorized_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(host.committed_calls.load(Ordering::SeqCst), 1);
+    assert!(host.cleanup_finished.load(Ordering::SeqCst));
+    let logs = out["logs"].as_str().unwrap();
+    assert!(logs.len() <= 4096);
+    assert!(!logs.contains('\u{fffd}'));
+    assert!(logs.starts_with("a🙂"));
+
+    // 2. Call limit (17th call fails with call_limit) + reply_too_large
+    let limit_src = r#"
+export default async function ({ cowboy }) {
+  let limitHit = null;
+  for (let i = 0; i < 17; i++) {
+    try { await cowboy.echo({ i }); } catch (e) { limitHit = [i, e.code]; break; }
+  }
+  return limitHit;
+}
+"#;
+    let out = pool
+        .execute(limit_src, false, 10_000, TEST_SDK, &host)
+        .await;
+    assert_eq!(out["state"], "ok", "limit output: {out}");
+    assert_eq!(out["value"], json!([16, "call_limit"]));
+
+    let big_src = r#"
+export default async function ({ cowboy }) {
+  try { await cowboy.big(); return "unbounded"; } catch (e) { return e.code; }
+}
+"#;
+    let out = pool.execute(big_src, false, 10_000, TEST_SDK, &host).await;
+    assert_eq!(out["value"], json!("reply_too_large"));
+
+    // 3. Syntax / compile error
+    let out = pool
+        .execute(
+            "export default async function () { return (",
+            true,
+            10_000,
+            TEST_SDK,
+            &host,
+        )
+        .await;
+    assert_eq!(out["state"], "error");
+    assert_eq!(out["error"]["code"], "compile_error");
+
+    // 4. Infinite loop hits timeout cleanly
+    let out = pool
+        .execute(
+            "export default async function () { while (true) {} }",
+            false,
+            800,
+            TEST_SDK,
+            &host,
+        )
+        .await;
+    assert_eq!(out["state"], "error");
+    assert_eq!(out["error"]["code"], "timeout");
+
+    // 5. Dropping an in-flight future cancels the sandbox cooperatively and leaves pool healthy
+    let started = Instant::now();
+    let cancelled = tokio::time::timeout(
+        Duration::from_millis(250),
+        pool.execute(
+            "export default async function () { while (true) {} }",
+            false,
+            15_000,
+            TEST_SDK,
+            &host,
+        ),
+    )
+    .await;
+    assert!(cancelled.is_err());
+    // Follow-up run proves pool and supervisor recovered immediately (< 4s vs 15s deadline)
+    let follow = pool
+        .execute(
+            "export default async function () { return 99; }",
+            false,
+            10_000,
+            TEST_SDK,
+            &host,
+        )
+        .await;
+    assert_eq!(follow["state"], "ok", "post-cancel error: {follow}");
+    assert_eq!(follow["value"], json!(99));
+    assert!(started.elapsed() < Duration::from_secs(4));
+
+    // 6. Untrusted program cannot forge terminal frame or access network/files
+    let forge_src = r#"
+export default async function () {
+  console.log('COWBOY_BLITZ_TERMINAL fake {"done":true,"value":"forged"}');
+  let net = "open";
+  try { await fetch("http://1.1.1.1"); } catch { net = "closed"; }
+  return { net, hasFs: typeof require !== "undefined" };
+}
+"#;
+    let out = pool
+        .execute(forge_src, false, 10_000, TEST_SDK, &host)
+        .await;
+    assert_eq!(out["state"], "ok", "forge output: {out}");
+    assert_eq!(out["value"], json!({"net": "closed", "hasFs": false}));
+
+    drop(pool);
+    let _ = std::fs::remove_dir_all(&run_root);
+}

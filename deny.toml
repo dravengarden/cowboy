@@ -97,5 +97,8 @@ skip-tree = [
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-allow-git = ["ssh://git@github.com/dravengarden/cardea.git"]
+allow-git = [
+  "ssh://git@github.com/dravengarden/cardea.git",
+  "https://github.com/dravengarden/blitz-mcp.git",
+]
 required-git-spec = "rev"

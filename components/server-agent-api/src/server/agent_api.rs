@@ -9,7 +9,6 @@
 //! every reply. There is no unsandboxed fallback.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
@@ -26,7 +25,8 @@ use crate::managed_calls::service::Ledger;
 #[cfg(test)]
 use crate::agent_api::MAX_REPLY_BYTES;
 
-const RUNNER: &str = include_str!("agent_api/runner.js");
+mod sandbox;
+use sandbox::Sandbox;
 mod account_actions;
 mod actions;
 mod admission;
@@ -1242,110 +1242,6 @@ fn coalesce(window: &[Envelope], fold_tools: bool) -> Vec<Item> {
 }
 
 // ---------------------------------------------------------------------------
-// Contained runtime
-
-struct Sandbox {
-    prlimit: PathBuf,
-    bwrap: PathBuf,
-    bun: PathBuf,
-}
-
-/// A runtime override, then the path the Nix build pinned, then PATH.
-fn executable(variable: &str, pinned: Option<&str>, name: &str) -> Option<PathBuf> {
-    let found = std::env::var_os(variable)
-        .map(PathBuf::from)
-        .or_else(|| pinned.map(PathBuf::from))
-        .or_else(|| {
-            std::env::split_paths(&std::env::var_os("PATH")?)
-                .map(|directory| directory.join(name))
-                .find(|path| path.is_file())
-        })?;
-    std::fs::canonicalize(found).ok()
-}
-
-impl Sandbox {
-    fn resolve() -> Result<Self, &'static str> {
-        Ok(Self {
-            prlimit: executable(
-                "COWBOY_AGENT_SANDBOX_PRLIMIT",
-                option_env!("COWBOY_AGENT_SANDBOX_PRLIMIT"),
-                "prlimit",
-            )
-            .ok_or("runtime_unavailable")?,
-            bwrap: executable(
-                "COWBOY_AGENT_SANDBOX_BWRAP",
-                option_env!("COWBOY_AGENT_SANDBOX_BWRAP"),
-                "bwrap",
-            )
-            .ok_or("runtime_unavailable")?,
-            bun: executable(
-                "COWBOY_AGENT_SANDBOX_BUN",
-                option_env!("COWBOY_AGENT_SANDBOX_BUN"),
-                "bun",
-            )
-            .ok_or("runtime_unavailable")?,
-        })
-    }
-
-    async fn execute(&self, program: &Program, host: &impl Host) -> Value {
-        let source = if program.module {
-            program.code.clone()
-        } else {
-            format!(
-                "export default async function ({{ cowboy }}) {{\n{}\n}}\n",
-                program.code
-            )
-        };
-        cowboy_codeact_runtime::Sandbox {
-            runtime_directory: None,
-            bun_loader: None,
-            prlimit: self.prlimit.clone(),
-            bwrap: self.bwrap.clone(),
-            bun: self.bun.clone(),
-        }
-        .execute(
-            &source,
-            program.typescript,
-            program.timeout_ms,
-            RUNNER,
-            &RuntimeHost(host),
-        )
-        .await
-    }
-}
-struct RuntimeHost<'a, H>(&'a H);
-impl<H: Host> cowboy_codeact_runtime::Host for RuntimeHost<'_, H> {
-    async fn call(&self, op: &str, args: Value, remaining: Duration) -> Result<Value, String> {
-        self.0.call(op, args, remaining).await
-    }
-    async fn call_with_budget(
-        &self,
-        op: &str,
-        args: Value,
-        remaining: Duration,
-        budget: &cowboy_codeact_runtime::CallBudget<'_>,
-    ) -> Result<Value, String> {
-        self.0.call_with_budget(op, args, remaining, budget).await
-    }
-    async fn authorize_before_relay(
-        &self,
-        op: &str,
-        args: &Value,
-        reply: &Value,
-    ) -> Result<(), String> {
-        self.0.authorize_before_relay(op, args, reply).await
-    }
-    async fn commit_after_relay(&self, op: &str, args: &Value, reply: &Value) {
-        self.0.commit_after_relay(op, args, reply).await;
-    }
-    fn finish(&self, done: bool, frame: Value) -> Value {
-        finish(done, frame)
-    }
-    fn call_error(&self, op: &str, echo: &str, code: String) -> Value {
-        call_error(op, echo, code)
-    }
-}
-
 /// A failed operation keeps its stable code and gains a bounded message that
 /// names the operation and, for argument errors, what the broker received.
 /// Without it agents retried the same malformed call under a bare code.

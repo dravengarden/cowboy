@@ -18,7 +18,13 @@
   # Advance this exact source only with worker/adapter maintenance acceptance.
   inputs.cowboy-workers.url = "git+ssh://git@github.com/dravengarden/cowboy.git?rev=92d3bf7fd6ab9991ef4205aaa2afbcd877eed114";
 
-  outputs = { self, nixpkgs, rust-overlay, crane, cowboy-workers }:
+  # Pinned Blitz MCP sandbox runtime (workerd + esbuild + static blitz-supervisor).
+  inputs.blitz-mcp = {
+    url = "github:dravengarden/blitz-mcp/622fd6c4f25103b3c164d3b0ed7092e0b4a8a87d";
+    inputs.nixpkgs.follows = "nixpkgs";
+  };
+
+  outputs = { self, nixpkgs, rust-overlay, crane, cowboy-workers, blitz-mcp }:
     let
       system = "x86_64-linux";
       pkgs = import nixpkgs {
@@ -584,6 +590,8 @@
         url = "ssh://git@github.com/dravengarden/cardea.git";
         rev = cardeaSdkRev;
       };
+      blitzMcpRev = "622fd6c4f25103b3c164d3b0ed7092e0b4a8a87d";
+      blitzRuntime = blitz-mcp.packages.${system}.blitz-runtime;
       cardeaVendorGit = pkgs.writeShellScriptBin "nix-prefetch-git" ''
         set -euo pipefail
         sdk_vendor_url= sdk_vendor_rev= sdk_vendor_out=
@@ -596,18 +604,23 @@
             *) echo "Unsupported private SDK vendor argument" >&2; exit 1 ;;
           esac
         done
-        test "$sdk_vendor_url" = ssh://git@github.com/dravengarden/cardea.git
-        test "$sdk_vendor_rev" = ${cardeaSdkRev}
         test -n "$sdk_vendor_out"
         mkdir -p "$sdk_vendor_out"
-        cp -a ${cardeaSdkSource}/. "$sdk_vendor_out/"
+        if [ "$sdk_vendor_url" = ssh://git@github.com/dravengarden/cardea.git ] && [ "$sdk_vendor_rev" = ${cardeaSdkRev} ]; then
+          cp -a ${cardeaSdkSource}/. "$sdk_vendor_out/"
+        elif [ "$sdk_vendor_url" = https://github.com/dravengarden/blitz-mcp.git ] && [ "$sdk_vendor_rev" = ${blitzMcpRev} ]; then
+          cp -a ${blitz-mcp}/. "$sdk_vendor_out/"
+        else
+          echo "Unsupported git vendor dependency: $sdk_vendor_url @ $sdk_vendor_rev" >&2
+          exit 1
+        fi
       '';
 
       cowboy-cargo-deps = rustPlatform.fetchCargoVendor {
         pname = "cowboy";
         version = "0.1.0";
         src = cowboy-src;
-        hash = "sha256-lHR/Pv8Nji4Z33skkeXwwAI0p8P+cfwAenuTHslS9gw=";
+        hash = "sha256-HfTdcLgPg5y7Zp7Q+GagaBLeIrvwgbU47jB/8t5d2dM=";
         preBuild = staticCratesVendorPatch + ''
           export PATH="${cardeaVendorGit}/bin:$PATH"
         '';
@@ -664,7 +677,10 @@
       # The Agent API's contained program runtime (src/server/agent_api.rs).
       # Pinned at build time; the Controller has no unsandboxed fallback.
       cowboy-agent-sandbox = {
-        COWBOY_AGENT_SANDBOX_BWRAP = "${pkgs.bubblewrap}/bin/bwrap";
+        COWBOY_AGENT_SANDBOX_BWRAP = "${blitzRuntime}/bin/bwrap";
+        COWBOY_AGENT_SANDBOX_WORKERD = "${blitzRuntime}/bin/workerd";
+        COWBOY_AGENT_SANDBOX_ESBUILD = "${blitzRuntime}/bin/esbuild";
+        COWBOY_AGENT_SANDBOX_SUPERVISOR = "${blitzRuntime}/bin/blitz-supervisor";
         COWBOY_AGENT_SANDBOX_PRLIMIT = "${pkgs.util-linux}/bin/prlimit";
         COWBOY_AGENT_SANDBOX_BUN = "${bun}/bin/bun";
       };

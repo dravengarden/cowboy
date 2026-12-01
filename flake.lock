@@ -1,5 +1,26 @@
 {
   "nodes": {
+    "blitz-mcp": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1796137034,
+        "narHash": "sha256-t7X7g4FUEeateHVhu6jPOSrcZN0+kj8/ap4VUl7LfSY=",
+        "owner": "dravengarden",
+        "repo": "blitz-mcp",
+        "rev": "622fd6c4f25103b3c164d3b0ed7092e0b4a8a87d",
+        "type": "github"
+      },
+      "original": {
+        "owner": "dravengarden",
+        "repo": "blitz-mcp",
+        "rev": "622fd6c4f25103b3c164d3b0ed7092e0b4a8a87d",
+        "type": "github"
+      }
+    },
     "cowboy-workers": {
       "inputs": {
         "cowboy-workers": "cowboy-workers_2",
@@ -2005,6 +2026,7 @@
     },
     "root": {
       "inputs": {
+        "blitz-mcp": "blitz-mcp",
         "cowboy-workers": "cowboy-workers",
         "crane": "crane_11",
         "nixpkgs": "nixpkgs_50",

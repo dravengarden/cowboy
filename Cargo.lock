@@ -415,6 +415,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "blitz-core"
+version = "0.0.1"
+source = "git+https://github.com/dravengarden/blitz-mcp.git?rev=622fd6c4f25103b3c164d3b0ed7092e0b4a8a87d#622fd6c4f25103b3c164d3b0ed7092e0b4a8a87d"
+dependencies = [
+ "hmac 0.13.0",
+ "serde_json",
+ "sha2 0.11.3",
+]
+
+[[package]]
+name = "blitz-manifest"
+version = "0.0.1"
+source = "git+https://github.com/dravengarden/blitz-mcp.git?rev=622fd6c4f25103b3c164d3b0ed7092e0b4a8a87d#622fd6c4f25103b3c164d3b0ed7092e0b4a8a87d"
+dependencies = [
+ "serde_json",
+ "sha2 0.11.3",
+]
+
+[[package]]
+name = "blitz-sandbox"
+version = "0.0.1"
+source = "git+https://github.com/dravengarden/blitz-mcp.git?rev=622fd6c4f25103b3c164d3b0ed7092e0b4a8a87d#622fd6c4f25103b3c164d3b0ed7092e0b4a8a87d"
+dependencies = [
+ "blitz-core",
+ "blitz-manifest",
+ "libc",
+ "rustix",
+ "serde_json",
+]
+
+[[package]]
 name = "block-buffer"
 version = "0.10.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -850,6 +881,7 @@ dependencies = [
 name = "cowboy-codeact-runtime"
 version = "0.1.0"
 dependencies = [
+ "blitz-sandbox",
  "futures",
  "rand 0.8.8",
  "serde_json",
@@ -3993,9 +4025,9 @@ dependencies = [
 
 [[package]]
 name = "sha2"
-version = "0.11.0"
+version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "446ba717509524cb3f22f17ecc096f10f4822d76ab5c0b9822c5f9c284e825f4"
+checksum = "820083d430c52864bf834423fc988cbcf61685d6f9d22a765a64e3f6cfe3521c"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
@@ -5136,7 +5168,7 @@ dependencies = [
  "hkdf 0.13.0",
  "http",
  "p256",
- "sha2 0.11.0",
+ "sha2 0.11.3",
 ]
 
 [[package]]

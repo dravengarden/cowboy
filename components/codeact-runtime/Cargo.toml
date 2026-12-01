@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 license = "MIT"
 [dependencies]
+blitz-sandbox = { git = "https://github.com/dravengarden/blitz-mcp.git", rev = "622fd6c4f25103b3c164d3b0ed7092e0b4a8a87d" }
 serde_json = "1"
 tokio = { version = "1", features = ["full"] }
 rand = "0.8"

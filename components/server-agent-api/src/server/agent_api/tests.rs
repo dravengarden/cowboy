@@ -539,7 +539,7 @@ async fn transition_status_program_preserves_historical_evidence_boundary() {
 }
 
 async fn run(code: &str, typescript: bool, timeout_ms: u64) -> Option<Value> {
-    let Ok(sandbox) = Sandbox::resolve() else {
+    let Ok(sandbox) = Sandbox::resolve_bun() else {
         eprintln!("skipping: prlimit, bwrap or bun unavailable");
         return None;
     };
@@ -920,4 +920,111 @@ fn renewal_read_evidence_keeps_request_shape_without_query_text() {
     assert_eq!(request.kinds, "agent,plan,user");
     let empty = event_reads::ReadRequest::of(&json!({"seq": 7}));
     assert_eq!((empty.seq, empty.kinds.as_str()), (Some(7), ""));
+}
+
+#[tokio::test]
+async fn blitz_sandbox_preserves_cowboy_sdk_proxies_aliases_and_budgets() {
+    if std::env::var("COWBOY_BLITZ_TESTS").as_deref() != Ok("1") {
+        return;
+    }
+    let Some(cfg) = sandbox::configured_blitz_config() else {
+        panic!("COWBOY_BLITZ_TESTS=1 requires COWBOY_AGENT_SANDBOX_WORKERD/ESBUILD/SUPERVISOR");
+    };
+    let run_root = cfg.run_root.clone();
+    let pool = cowboy_codeact_runtime::blitz::BlitzPool::start(cfg, 2)
+        .expect("Production BlitzPool starts");
+    let sandbox = Sandbox::Blitz(Box::leak(Box::new(pool)));
+    let host = FakeHost;
+
+    // 1. Positional + object aliases + listLike array proxy + strict proxy hint + UTF-8 logs
+    let program = Program {
+        code: r#"
+            console.log("a" + "🙂".repeat(4096));
+            const byPos = await cowboy.sessions.history("s1", { limit: 2 });
+            const byObj = await cowboy.sessions.history({ id: "s1" }, { limit: 2 });
+            const list = await cowboy.sessions.list({ limit: 2 });
+            const mapped = list.map((s: any) => s.id);
+            const fromIter: string[] = [];
+            for (const s of list) fromIter.push(s.id);
+            let badOp = null;
+            try { cowboy.sessions.nope(); } catch (e: any) { badOp = [e.code, e.message.includes("cowboy.sessions.nope")]; }
+            const search = await cowboy.code.search("needle", { limit: 3 });
+            return { byPos, byObj, mapped, fromIter, next: list.next, length: list.length, badOp, search };
+        "#.to_owned(),
+        typescript: true,
+        module: false,
+        timeout_ms: 10_000,
+    };
+    let out = sandbox.execute(&program, &host).await;
+    assert_eq!(out["state"], "ok", "unexpected output: {out}");
+    assert_eq!(out["value"]["byPos"], out["value"]["byObj"]);
+    assert_eq!(out["value"]["mapped"], json!(["s1", "s2"]));
+    assert_eq!(out["value"]["fromIter"], json!(["s1", "s2"]));
+    assert_eq!(out["value"]["next"], "s2");
+    assert_eq!(out["value"]["length"], 2);
+    assert_eq!(out["value"]["badOp"], json!(["unknown_operation", true]));
+    assert_eq!(
+        out["value"]["search"]["args"],
+        json!({"query": "needle", "limit": 3})
+    );
+    let logs = out["logs"].as_str().unwrap();
+    assert!(logs.len() <= MAX_LOG_BYTES);
+    assert!(!logs.contains('\u{fffd}'));
+    assert!(logs.starts_with("a🙂"));
+
+    // 2. Call limit, reply_too_large, compile_error, timeout
+    let limit_out = sandbox
+        .execute(
+            &Program {
+                code: "for (let i = 0; i < 17; i++) { try { await cowboy.session.info(); } catch (e) { return [i, e.code]; } } return 'unbounded';".into(),
+                typescript: false,
+                module: false,
+                timeout_ms: 10_000,
+            },
+            &host,
+        )
+        .await;
+    assert_eq!(limit_out["value"], json!([16, "call_limit"]));
+
+    let big_out = sandbox
+        .execute(
+            &Program {
+                code: "try { await cowboy.documents.read('d'); } catch (e) { return e.code; }"
+                    .into(),
+                typescript: false,
+                module: false,
+                timeout_ms: 10_000,
+            },
+            &host,
+        )
+        .await;
+    assert_eq!(big_out["value"], json!("reply_too_large"));
+
+    let syn_out = sandbox
+        .execute(
+            &Program {
+                code: "return (".into(),
+                typescript: true,
+                module: false,
+                timeout_ms: 10_000,
+            },
+            &host,
+        )
+        .await;
+    assert_eq!(syn_out["error"]["code"], "compile_error");
+
+    let to_out = sandbox
+        .execute(
+            &Program {
+                code: "while (true) {}".into(),
+                typescript: false,
+                module: false,
+                timeout_ms: 800,
+            },
+            &host,
+        )
+        .await;
+    assert_eq!(to_out["error"]["code"], "timeout");
+
+    let _ = std::fs::remove_dir_all(&run_root);
 }
