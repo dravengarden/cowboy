@@ -77,8 +77,9 @@ async fn start_oidc_authorization(
             (header::CACHE_CONTROL, "no-store".to_owned()),
             (
                 header::SET_COOKIE,
-                crate::oidc::transaction_cookie(
+                crate::oidc::transaction_cookie_for_path(
                     &started.cookie_token,
+                    &provider.callback_path(),
                     secure,
                     provider.requires_cross_site_post_cookie(),
                 ),
@@ -197,12 +198,37 @@ pub async fn api_auth_oidc_launch(
     .await
 }
 
+const MAX_OIDC_CALLBACK_FORM_BYTES: usize = 16 * 1_024;
+
+fn parse_oidc_callback_pairs(raw: &[u8]) -> Result<OidcCallbackQuery, ()> {
+    let mut query = OidcCallbackQuery::default();
+    for (key, value) in url::form_urlencoded::parse(raw) {
+        let slot = match key.as_ref() {
+            "code" => &mut query.code,
+            "state" => &mut query.state,
+            "iss" => &mut query.iss,
+            "error" => &mut query.error,
+            "error_description" => &mut query.error_description,
+            "user" => &mut query.user,
+            _ => return Err(()),
+        };
+        if slot.is_some() {
+            return Err(());
+        }
+        *slot = Some(value.into_owned());
+    }
+    Ok(query)
+}
+
 pub async fn api_auth_oidc_callback(
     State(state): State<ProductAuthState>,
     uri: Uri,
     headers: HeaderMap,
-    Query(query): Query<OidcCallbackQuery>,
 ) -> Response {
+    let secure = crate::product_auth::request_is_https(&headers);
+    let Ok(query) = parse_oidc_callback_pairs(uri.query().unwrap_or_default().as_bytes()) else {
+        return oidc_callback_error_for_path(StatusCode::BAD_REQUEST, uri.path(), secure, false);
+    };
     api_auth_oidc_callback_inner(state, uri, headers, query).await
 }
 
@@ -210,8 +236,25 @@ pub async fn api_auth_oidc_callback_form(
     State(state): State<ProductAuthState>,
     uri: Uri,
     headers: HeaderMap,
-    Form(query): Form<OidcCallbackQuery>,
+    body: axum::body::Bytes,
 ) -> Response {
+    let secure = crate::product_auth::request_is_https(&headers);
+    let form_content_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| {
+            value.split(';').next().is_some_and(|media| {
+                media
+                    .trim()
+                    .eq_ignore_ascii_case("application/x-www-form-urlencoded")
+            })
+        });
+    if !form_content_type || body.len() > MAX_OIDC_CALLBACK_FORM_BYTES {
+        return oidc_callback_error_for_path(StatusCode::BAD_REQUEST, uri.path(), secure, true);
+    }
+    let Ok(query) = parse_oidc_callback_pairs(&body) else {
+        return oidc_callback_error_for_path(StatusCode::BAD_REQUEST, uri.path(), secure, true);
+    };
     api_auth_oidc_callback_inner(state, uri, headers, query).await
 }
 
@@ -223,7 +266,7 @@ pub async fn api_auth_oidc_callback_inner(
 ) -> Response {
     let secure = crate::product_auth::request_is_https(&headers);
     if !state.product_auth_enabled {
-        return oidc_callback_error(StatusCode::NOT_FOUND, secure);
+        return oidc_callback_error_for_path(StatusCode::NOT_FOUND, uri.path(), secure, false);
     }
     let provider_id = authentication_provider_id(uri.path(), "callback").unwrap_or("cardea");
     let Some(provider) = state
@@ -231,14 +274,26 @@ pub async fn api_auth_oidc_callback_inner(
         .provider(provider_id)
         .map(AsRef::as_ref)
     else {
-        return oidc_callback_error(StatusCode::NOT_FOUND, secure);
+        return oidc_callback_error_for_path(StatusCode::NOT_FOUND, uri.path(), secure, false);
     };
+    let callback_path = provider.callback_path();
+    let cross_site_post = provider.requires_cross_site_post_cookie();
     let Some(cookie) = crate::product_auth::cookie_value(&headers, crate::oidc::TRANSACTION_COOKIE)
     else {
-        return oidc_callback_error(StatusCode::UNAUTHORIZED, secure);
+        return oidc_callback_error_for_path(
+            StatusCode::UNAUTHORIZED,
+            &callback_path,
+            secure,
+            cross_site_post,
+        );
     };
     let Some(returned_state) = query.state.as_deref() else {
-        return oidc_callback_error(StatusCode::UNAUTHORIZED, secure);
+        return oidc_callback_error_for_path(
+            StatusCode::UNAUTHORIZED,
+            &callback_path,
+            secure,
+            cross_site_post,
+        );
     };
     let transaction = match state
         .oidc_transactions
@@ -247,14 +302,35 @@ pub async fn api_auth_oidc_callback_inner(
         Ok(transaction) => transaction,
         Err(error) => {
             tracing::info!(%error, "oidc_callback_rejected");
-            return oidc_callback_error(StatusCode::UNAUTHORIZED, secure);
+            return oidc_callback_error_for_path(
+                StatusCode::UNAUTHORIZED,
+                &callback_path,
+                secure,
+                cross_site_post,
+            );
         }
     };
     let target = transaction.target().clone();
+    if let Some(returned_issuer) = query.iss.as_deref()
+        && !provider.matches_issuer(returned_issuer)
+    {
+        tracing::info!(provider_id, "oidc_callback_issuer_mismatch");
+        return oidc_callback_target_error(
+            &state,
+            provider_id,
+            &callback_path,
+            cross_site_post,
+            StatusCode::UNAUTHORIZED,
+            secure,
+            &target,
+        );
+    }
     if query.user.as_ref().is_some_and(|user| user.len() > 8_192) {
         return oidc_callback_target_error(
             &state,
             provider_id,
+            &callback_path,
+            cross_site_post,
             StatusCode::BAD_REQUEST,
             secure,
             &target,
@@ -265,6 +341,8 @@ pub async fn api_auth_oidc_callback_inner(
         return oidc_callback_target_error(
             &state,
             provider_id,
+            &callback_path,
+            cross_site_post,
             StatusCode::UNAUTHORIZED,
             secure,
             &target,
@@ -274,6 +352,8 @@ pub async fn api_auth_oidc_callback_inner(
         return oidc_callback_target_error(
             &state,
             provider_id,
+            &callback_path,
+            cross_site_post,
             StatusCode::UNAUTHORIZED,
             secure,
             &target,
@@ -286,6 +366,8 @@ pub async fn api_auth_oidc_callback_inner(
             return oidc_callback_target_error(
                 &state,
                 provider_id,
+                &callback_path,
+                cross_site_post,
                 StatusCode::UNAUTHORIZED,
                 secure,
                 &target,
@@ -296,6 +378,8 @@ pub async fn api_auth_oidc_callback_inner(
         return oidc_callback_target_error(
             &state,
             provider_id,
+            &callback_path,
+            cross_site_post,
             StatusCode::SERVICE_UNAVAILABLE,
             secure,
             &target,
@@ -307,6 +391,8 @@ pub async fn api_auth_oidc_callback_inner(
             return oidc_callback_target_error(
                 &state,
                 provider_id,
+                &callback_path,
+                cross_site_post,
                 StatusCode::UNAUTHORIZED,
                 secure,
                 &target,
@@ -317,6 +403,8 @@ pub async fn api_auth_oidc_callback_inner(
             return oidc_callback_target_error(
                 &state,
                 provider_id,
+                &callback_path,
+                cross_site_post,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 secure,
                 &target,
@@ -335,18 +423,53 @@ pub async fn api_auth_oidc_callback_inner(
         ok = true,
         "product_oidc_login"
     );
-    match &target {
+    finalize_oidc_callback(
+        &state,
+        &store,
+        provider_id,
+        provider,
+        &user,
+        &headers,
+        &identity,
+        &target,
+        &callback_path,
+        secure,
+        cross_site_post,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn finalize_oidc_callback(
+    state: &ProductAuthState,
+    store: &Store,
+    provider_id: &str,
+    provider: &crate::oidc::OidcProvider,
+    user: &crate::store::ProductUser,
+    headers: &HeaderMap,
+    identity: &crate::oidc::VerifiedIdentity,
+    target: &crate::oidc::AuthorizationTarget,
+    callback_path: &str,
+    secure: bool,
+    cross_site_post: bool,
+) -> Response {
+    match target {
         crate::oidc::AuthorizationTarget::MacOs { code_challenge } => {
             let handoff = match state.oidc_native_handoffs.issue(
                 provider_id,
                 &user.id,
                 code_challenge,
-                &identity,
+                identity,
             ) {
                 Ok(handoff) => handoff,
                 Err(error) => {
                     tracing::error!(%error, "oidc_native_handoff_issue");
-                    return oidc_callback_error(StatusCode::INTERNAL_SERVER_ERROR, secure);
+                    return oidc_callback_error_for_path(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        callback_path,
+                        secure,
+                        cross_site_post,
+                    );
                 }
             };
             return (
@@ -355,7 +478,11 @@ pub async fn api_auth_oidc_callback_inner(
                     (header::LOCATION, handoff.location),
                     (
                         header::SET_COOKIE,
-                        crate::oidc::clear_transaction_cookie(secure),
+                        crate::oidc::clear_transaction_cookie_for_path(
+                            callback_path,
+                            secure,
+                            cross_site_post,
+                        ),
                     ),
                 ],
             )
@@ -368,37 +495,43 @@ pub async fn api_auth_oidc_callback_inner(
                 provider_id,
                 handoff_challenge,
                 &user.id,
-                &identity,
+                identity,
             ) {
                 tracing::error!(%error, "oidc_browser_handoff_complete");
-                return oidc_callback_error(StatusCode::INTERNAL_SERVER_ERROR, secure);
+                return oidc_callback_error_for_path(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    callback_path,
+                    secure,
+                    cross_site_post,
+                );
             }
-            return oidc_browser_shell_completion_response(secure);
+            return oidc_browser_shell_completion_response(callback_path, secure, cross_site_post);
         }
         crate::oidc::AuthorizationTarget::Browser => {}
     }
-    let admin_cookie = match oidc_admin_session_cookie(&state, provider, &headers) {
-        Ok(cookie) => cookie,
-        Err(error) => {
-            tracing::error!(%error, "oidc_admin_session_issue");
-            return oidc_callback_error(StatusCode::SERVICE_UNAVAILABLE, secure);
-        }
-    };
-    let mut response = issue_product_session(
-        &state,
-        &store,
-        &user,
-        &headers,
-        provider_id,
-        Some(&identity),
-    )
-    .await;
-    if let Ok(value) = crate::oidc::clear_transaction_cookie(secure).parse() {
+    let mut response =
+        issue_product_session(state, store, user, headers, provider_id, Some(identity)).await;
+    if let Ok(value) =
+        crate::oidc::clear_transaction_cookie_for_path(callback_path, secure, cross_site_post)
+            .parse()
+    {
         response.headers_mut().append(header::SET_COOKIE, value);
     }
     if !response.status().is_success() {
         return response;
     }
+    let admin_cookie = match oidc_admin_session_cookie(state, provider, headers) {
+        Ok(cookie) => cookie,
+        Err(error) => {
+            tracing::error!(%error, "oidc_admin_session_issue");
+            return oidc_callback_error_for_path(
+                StatusCode::SERVICE_UNAVAILABLE,
+                callback_path,
+                secure,
+                cross_site_post,
+            );
+        }
+    };
     *response.status_mut() = StatusCode::SEE_OTHER;
     response
         .headers_mut()
@@ -414,6 +547,8 @@ pub async fn api_auth_oidc_callback_inner(
 pub fn oidc_callback_target_error(
     state: &ProductAuthState,
     provider_id: &str,
+    callback_path: &str,
+    cross_site_post: bool,
     status: StatusCode,
     secure: bool,
     target: &crate::oidc::AuthorizationTarget,
@@ -428,7 +563,11 @@ pub fn oidc_callback_target_error(
                 ),
                 (
                     header::SET_COOKIE,
-                    crate::oidc::clear_transaction_cookie(secure),
+                    crate::oidc::clear_transaction_cookie_for_path(
+                        callback_path,
+                        secure,
+                        cross_site_post,
+                    ),
                 ),
             ],
         )
@@ -444,12 +583,16 @@ pub fn oidc_callback_target_error(
         {
             tracing::info!(%error, "oidc_browser_handoff_fail");
         }
-        return oidc_browser_shell_completion_response(secure);
+        return oidc_browser_shell_completion_response(callback_path, secure, cross_site_post);
     }
-    oidc_callback_error(status, secure)
+    oidc_callback_error_for_path(status, callback_path, secure, cross_site_post)
 }
 
-pub fn oidc_browser_shell_completion_response(secure: bool) -> Response {
+pub fn oidc_browser_shell_completion_response(
+    callback_path: &str,
+    secure: bool,
+    cross_site_post: bool,
+) -> Response {
     (
         StatusCode::SEE_OTHER,
         [
@@ -459,7 +602,11 @@ pub fn oidc_browser_shell_completion_response(secure: bool) -> Response {
             ),
             (
                 header::SET_COOKIE,
-                crate::oidc::clear_transaction_cookie(secure),
+                crate::oidc::clear_transaction_cookie_for_path(
+                    callback_path,
+                    secure,
+                    cross_site_post,
+                ),
             ),
         ],
     )
@@ -540,13 +687,6 @@ pub async fn api_auth_oidc_native_exchange(
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
     };
-    let admin_cookie = match oidc_admin_session_cookie(&state, provider, &headers) {
-        Ok(cookie) => cookie,
-        Err(error) => {
-            tracing::error!(%error, "oidc_native_admin_session_issue");
-            return StatusCode::SERVICE_UNAVAILABLE.into_response();
-        }
-    };
     let mut response = issue_product_session(
         &state,
         &store,
@@ -559,6 +699,13 @@ pub async fn api_auth_oidc_native_exchange(
     if !response.status().is_success() {
         return response;
     }
+    let admin_cookie = match oidc_admin_session_cookie(&state, provider, &headers) {
+        Ok(cookie) => cookie,
+        Err(error) => {
+            tracing::error!(%error, "oidc_native_admin_session_issue");
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+    };
     if let Some(cookie) = admin_cookie
         && let Ok(value) = cookie.parse()
     {
@@ -757,13 +904,6 @@ pub async fn api_auth_oidc_native_poll(
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
     };
-    let admin_cookie = match oidc_admin_session_cookie(&state, provider, &headers) {
-        Ok(cookie) => cookie,
-        Err(error) => {
-            tracing::error!(%error, "oidc_browser_handoff_admin_session_issue");
-            return StatusCode::SERVICE_UNAVAILABLE.into_response();
-        }
-    };
     let mut response = issue_product_session(
         &state,
         &store,
@@ -776,6 +916,13 @@ pub async fn api_auth_oidc_native_poll(
     if !response.status().is_success() {
         return response;
     }
+    let admin_cookie = match oidc_admin_session_cookie(&state, provider, &headers) {
+        Ok(cookie) => cookie,
+        Err(error) => {
+            tracing::error!(%error, "oidc_browser_handoff_admin_session_issue");
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+    };
     if let Some(cookie) = admin_cookie
         && let Ok(value) = cookie.parse()
     {
@@ -838,12 +985,17 @@ pub async fn api_auth_oidc_native_complete() -> Response {
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
-pub fn oidc_callback_error(status: StatusCode, secure: bool) -> Response {
+pub fn oidc_callback_error_for_path(
+    status: StatusCode,
+    callback_path: &str,
+    secure: bool,
+    cross_site_post: bool,
+) -> Response {
     (
         status,
         [(
             header::SET_COOKIE,
-            crate::oidc::clear_transaction_cookie(secure),
+            crate::oidc::clear_transaction_cookie_for_path(callback_path, secure, cross_site_post),
         )],
         "External login could not be completed",
     )

@@ -10,9 +10,9 @@ Cowboy account mappings belong only in the protected Controller runtime file.
   `host.json`; no example ships browser code.
 - `google/` covers Google Accounts, including accounts whose mailbox is Gmail.
 - `apple/` covers Sign in with Apple for a Services ID.
-- `cloudflare-email/` documents a Cloudflare Email Service identity-authority
-  boundary. It intentionally cannot be deployed until the operator supplies
-  atomic transaction storage and signing-key custody.
+- `better-auth/` targets a self-hosted Better Auth (`v1.7+`) OIDC provider
+  using `private_key_jwt_ed25519`, `EdDSA` JWKS verification, `max_age=0`,
+  RFC 9207 `iss` verification, and Back-Channel Logout.
 
 Build packages with the `cowboy-plugin-pack` binary from the matching component
 release; `build` emits the `.cowboy-plugin`, `.release.json`, and, when

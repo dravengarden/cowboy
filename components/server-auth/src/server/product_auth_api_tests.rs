@@ -4137,3 +4137,472 @@ async fn oidc_launch_redirects_signed_in_sessions_home_and_starts_oidc_when_sign
     handle.abort();
     let _ = std::fs::remove_dir_all(root);
 }
+
+fn make_owner_user(username: &str) -> crate::store::ProductUser {
+    let now = auth_now_ms();
+    crate::store::ProductUser {
+        id: "a".repeat(32),
+        username: username.to_owned(),
+        password_algo: crate::product_auth::PASSWORD_ALGO_ARGON2ID.to_owned(),
+        password_hash: crate::product_auth::hash_password("Correct-horse-bat1").unwrap(),
+        created_at_ms: now,
+        updated_at_ms: now,
+        disabled_at_ms: None,
+    }
+}
+
+fn test_better_auth_provider(
+    root: &std::path::Path,
+    product_account: &str,
+    admin_account: Option<&str>,
+) -> Arc<crate::oidc::OidcProvider> {
+    let client_key = SigningKey::from_bytes(&[11_u8; 32]);
+    let private_key_path = root.join("better-auth-client-private.jwk");
+    std::fs::write(
+        &private_key_path,
+        serde_json::to_vec(&serde_json::json!({
+            "kty": "OKP",
+            "crv": "Ed25519",
+            "d": URL_SAFE_NO_PAD.encode(client_key.to_bytes()),
+            "x": URL_SAFE_NO_PAD.encode(client_key.verifying_key().as_bytes()),
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    std::fs::set_permissions(&private_key_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+    let contract_bytes = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/authentication/better-auth/authentication.json"),
+    )
+    .unwrap();
+    let runtime: crate::oidc::OidcProviderRuntimeDocument =
+        serde_json::from_value(serde_json::json!({
+            "client_id": "cowboy-production",
+            "redirect_uri": "https://cowboy.example/api/auth/providers/better-auth/callback",
+            "post_logout_redirect_uri": "https://cowboy.example/api/auth/logout/complete",
+            "subject": "ba_user_01",
+            "account": product_account,
+            "admin_account": admin_account,
+            "client_authentication": {
+                "method": "private_key_jwt_ed25519",
+                "key_id": "cowboy-ed25519-2026-01",
+                "private_key_file": private_key_path,
+            }
+        }))
+        .unwrap();
+    Arc::new(crate::oidc::OidcProvider::load_plugin_json(&contract_bytes, runtime).unwrap())
+}
+
+#[tokio::test]
+async fn oidc_callback_validates_rfc9207_iss_and_rejects_duplicates_and_mismatches() {
+    install_rustls();
+    let (store, root) = test_store().await;
+    let user = make_owner_user("owner");
+    store.insert_user(&user).await.unwrap();
+    let mut state = auth_state(Hub::new(), Some(store));
+    state.product_authentication =
+        Arc::new(crate::auth_plugins::ProductAuthentication::test_default(
+            Some(test_better_auth_provider(&root, "owner", None)),
+        ));
+    let (base, handle) = spawn_auth(state).await;
+    let no_redirect = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+
+    let start = |client: &reqwest::Client, base: &str| {
+        let client = client.clone();
+        let base = base.to_owned();
+        async move {
+            let resp = client
+                .get(format!("{base}/api/auth/providers/better-auth/start"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+            let cookie = set_cookie(&resp, crate::oidc::TRANSACTION_COOKIE).unwrap();
+            let loc = resp
+                .headers()
+                .get(header::LOCATION)
+                .unwrap()
+                .to_str()
+                .unwrap();
+            let parsed = url::Url::parse(loc).unwrap();
+            let state_param = parsed
+                .query_pairs()
+                .find(|(k, _)| k == "state")
+                .unwrap()
+                .1
+                .into_owned();
+            (cookie, state_param)
+        }
+    };
+
+    // 1. Duplicate `iss` on GET returns 400 Bad Request before consuming transaction.
+    let (cookie, state_param) = start(&no_redirect, &base).await;
+    let dup_get = no_redirect
+        .get(format!(
+            "{base}/api/auth/providers/better-auth/callback?code=abc&state={state_param}&iss=https%3A%2F%2Fauth.example.com%2Fapi%2Fauth&iss=https%3A%2F%2Fauth.example.com%2Fapi%2Fauth"
+        ))
+        .header(header::COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dup_get.status(), StatusCode::BAD_REQUEST);
+
+    // 2. Duplicate `iss` on form POST returns 400 Bad Request.
+    let dup_post = no_redirect
+        .post(format!("{base}/api/auth/providers/better-auth/callback"))
+        .header(header::COOKIE, &cookie)
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(format!(
+            "code=abc&state={state_param}&iss=https%3A%2F%2Fauth.example.com%2Fapi%2Fauth&iss=https%3A%2F%2Fevil.example%2Fapi%2Fauth"
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dup_post.status(), StatusCode::BAD_REQUEST);
+
+    // 3. Mismatched `iss` on GET is rejected with 401 Unauthorized (never hits 400 unknown-field).
+    let mismatch = no_redirect
+        .get(format!(
+            "{base}/api/auth/providers/better-auth/callback?code=abc&state={state_param}&iss=https%3A%2F%2Fevil.example.com%2Fapi%2Fauth"
+        ))
+        .header(header::COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(mismatch.status(), StatusCode::UNAUTHORIZED);
+
+    // 4. Matching `iss` on GET is accepted by the parser (no 400); error callback fails cleanly with 401.
+    let (cookie2, state_param2) = start(&no_redirect, &base).await;
+    let matched_err = no_redirect
+        .get(format!(
+            "{base}/api/auth/providers/better-auth/callback?error=access_denied&state={state_param2}&iss=https%3A%2F%2Fauth.example.com%2Fapi%2Fauth"
+        ))
+        .header(header::COOKIE, &cookie2)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(matched_err.status(), StatusCode::UNAUTHORIZED);
+
+    // 5. Matching `iss` on form POST is accepted by the parser (no 400); missing code returns 401.
+    let (cookie3, state_param3) = start(&no_redirect, &base).await;
+    let matched_post = no_redirect
+        .post(format!("{base}/api/auth/providers/better-auth/callback"))
+        .header(header::COOKIE, &cookie3)
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(format!(
+            "state={state_param3}&iss=https%3A%2F%2Fauth.example.com%2Fapi%2Fauth"
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(matched_post.status(), StatusCode::UNAUTHORIZED);
+
+    handle.abort();
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn oidc_concurrent_cardea_and_better_auth_starts_scope_cookies_independently() {
+    install_rustls();
+    let (store, root) = test_store().await;
+    store.insert_user(&make_owner_user("owner")).await.unwrap();
+    let mut state = auth_state(Hub::new(), Some(store));
+    let cardea = test_oidc_provider(&root, "owner", None);
+    state.product_authentication = Arc::new(
+        crate::auth_plugins::ProductAuthentication::test_default(Some(cardea)),
+    );
+    let (base_cardea, handle_cardea) = spawn_auth(state).await;
+
+    let (store2, root2) = test_store().await;
+    store2.insert_user(&make_owner_user("owner")).await.unwrap();
+    let mut state2 = auth_state(Hub::new(), Some(store2));
+    state2.product_authentication =
+        Arc::new(crate::auth_plugins::ProductAuthentication::test_default(
+            Some(test_better_auth_provider(&root2, "owner", None)),
+        ));
+    let (base_ba, handle_ba) = spawn_auth(state2).await;
+
+    let no_redirect = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+
+    let cardea_resp = no_redirect
+        .get(format!("{base_cardea}/api/auth/oidc/start"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cardea_resp.status(), StatusCode::SEE_OTHER);
+    let cardea_set_cookie = cardea_resp
+        .headers()
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(
+        cardea_set_cookie.contains("Path=/api/auth/oidc/callback;"),
+        "expected Cardea callback-scoped cookie, got {cardea_set_cookie}"
+    );
+
+    let ba_resp = no_redirect
+        .get(format!("{base_ba}/api/auth/providers/better-auth/start"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ba_resp.status(), StatusCode::SEE_OTHER);
+    let ba_set_cookie = ba_resp
+        .headers()
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(
+        ba_set_cookie.contains("Path=/api/auth/providers/better-auth/callback;"),
+        "expected Better Auth callback-scoped cookie, got {ba_set_cookie}"
+    );
+    let ba_location = ba_resp
+        .headers()
+        .get(header::LOCATION)
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(
+        ba_location.contains("max_age=0"),
+        "Better Auth start URL must request max_age=0: {ba_location}"
+    );
+
+    handle_cardea.abort();
+    handle_ba.abort();
+    let _ = std::fs::remove_dir_all(root);
+    let _ = std::fs::remove_dir_all(root2);
+}
+
+#[tokio::test]
+async fn oidc_stale_or_missing_auth_time_does_not_grant_recent_step_up() {
+    install_rustls();
+    let (store, root) = test_store().await;
+    let user = make_owner_user("owner");
+    store.insert_user(&user).await.unwrap();
+    let mut state = auth_state(Hub::new(), Some(store));
+    state.product_authentication =
+        Arc::new(crate::auth_plugins::ProductAuthentication::test_default(
+            Some(test_better_auth_provider(&root, "owner", None)),
+        ));
+    let handoffs = Arc::clone(&state.oidc_native_handoffs);
+    let (base, handle) = spawn_auth(state).await;
+    let origin = origin_for(&base);
+    let now_secs = u64::try_from(auth_now_ms() / 1_000).unwrap();
+
+    // 1. Stale upstream auth_time (2 hours ago) on a freshly minted ID token must NOT grant step-up.
+    let stale_verifier = "s".repeat(64);
+    let stale_challenge = crate::oidc::pkce_challenge(&stale_verifier).unwrap();
+    let stale_identity = crate::oidc::VerifiedIdentity {
+        issuer: "https://auth.example.com/api/auth".to_owned(),
+        subject: "ba_user_01".to_owned(),
+        session_id: Some("ba-stale-sid".to_owned()),
+        issued_at: now_secs,
+        authenticated_at: Some(now_secs.saturating_sub(7_200)),
+        authentication_context: None,
+        authentication_methods: vec![],
+    };
+    let stale_handoff = handoffs
+        .issue("better-auth", &user.id, &stale_challenge, &stale_identity)
+        .unwrap();
+    let stale_code = url::Url::parse(&stale_handoff.location)
+        .unwrap()
+        .query_pairs()
+        .find(|(k, _)| k == "code")
+        .unwrap()
+        .1
+        .into_owned();
+    let stale_login = post_json(
+        &format!("{base}/api/auth/providers/better-auth/native/exchange"),
+        &origin,
+        None,
+        serde_json::json!({ "code": stale_code, "code_verifier": stale_verifier }),
+    )
+    .await;
+    assert_eq!(stale_login.status(), StatusCode::OK);
+    let stale_cookie = set_cookie(&stale_login, crate::product_auth::USER_SESSION_COOKIE).unwrap();
+    let stale_logout_all = post_json(
+        &format!("{base}/api/auth/logout"),
+        &origin,
+        Some(&stale_cookie),
+        serde_json::json!({ "scope": "all" }),
+    )
+    .await;
+    assert_eq!(
+        stale_logout_all.status(),
+        StatusCode::PRECONDITION_REQUIRED,
+        "stale upstream auth_time must not pass recent step-up gate"
+    );
+
+    // 2. Fresh upstream auth_time (5 seconds ago) grants recent step-up.
+    let fresh_verifier = "f".repeat(64);
+    let fresh_challenge = crate::oidc::pkce_challenge(&fresh_verifier).unwrap();
+    let fresh_identity = crate::oidc::VerifiedIdentity {
+        issuer: "https://auth.example.com/api/auth".to_owned(),
+        subject: "ba_user_01".to_owned(),
+        session_id: Some("ba-fresh-sid".to_owned()),
+        issued_at: now_secs,
+        authenticated_at: Some(now_secs.saturating_sub(5)),
+        authentication_context: None,
+        authentication_methods: vec![],
+    };
+    let fresh_handoff = handoffs
+        .issue("better-auth", &user.id, &fresh_challenge, &fresh_identity)
+        .unwrap();
+    let fresh_code = url::Url::parse(&fresh_handoff.location)
+        .unwrap()
+        .query_pairs()
+        .find(|(k, _)| k == "code")
+        .unwrap()
+        .1
+        .into_owned();
+    let fresh_login = post_json(
+        &format!("{base}/api/auth/providers/better-auth/native/exchange"),
+        &origin,
+        None,
+        serde_json::json!({ "code": fresh_code, "code_verifier": fresh_verifier }),
+    )
+    .await;
+    assert_eq!(fresh_login.status(), StatusCode::OK);
+    let fresh_cookie = set_cookie(&fresh_login, crate::product_auth::USER_SESSION_COOKIE).unwrap();
+    let fresh_logout_all = post_json(
+        &format!("{base}/api/auth/logout"),
+        &origin,
+        Some(&fresh_cookie),
+        serde_json::json!({ "scope": "all" }),
+    )
+    .await;
+    assert_eq!(fresh_logout_all.status(), StatusCode::OK);
+
+    handle.abort();
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn logout_complete_is_redirect_only_and_preserves_existing_session_cookie() {
+    install_rustls();
+    let (store, root) = test_store().await;
+    let state = auth_state(Hub::new(), Some(store));
+    let (base, handle) = spawn_auth(state).await;
+    let no_redirect = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let response = no_redirect
+        .get(format!("{base}/api/auth/logout/complete"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        response
+            .headers()
+            .get(header::LOCATION)
+            .and_then(|v| v.to_str().ok()),
+        Some("/")
+    );
+    assert_eq!(
+        response
+            .headers()
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store")
+    );
+    assert!(
+        response.headers().get(header::SET_COOKIE).is_none(),
+        "delayed logout completion must not clear a newer session cookie"
+    );
+
+    handle.abort();
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn backchannel_logout_blocks_pending_native_and_browser_handoff_redemption() {
+    install_rustls();
+    let (store, root) = test_store().await;
+    let user = make_owner_user("owner");
+    store.insert_user(&user).await.unwrap();
+    let mut state = auth_state(Hub::new(), Some(store));
+    state.product_authentication =
+        Arc::new(crate::auth_plugins::ProductAuthentication::test_default(
+            Some(test_better_auth_provider(&root, "owner", None)),
+        ));
+    let handoffs = Arc::clone(&state.oidc_native_handoffs);
+    let (base, handle) = spawn_auth(state).await;
+    let origin = origin_for(&base);
+    let now_secs = u64::try_from(auth_now_ms() / 1_000).unwrap();
+
+    let identity = crate::oidc::VerifiedIdentity {
+        issuer: "https://auth.example.com/api/auth".to_owned(),
+        subject: "ba_user_01".to_owned(),
+        session_id: Some("ba-revoked-sid".to_owned()),
+        issued_at: now_secs,
+        authenticated_at: Some(now_secs),
+        authentication_context: None,
+        authentication_methods: vec![],
+    };
+
+    let mac_verifier = "m".repeat(64);
+    let mac_challenge = crate::oidc::pkce_challenge(&mac_verifier).unwrap();
+    let mac_handoff = handoffs
+        .issue("better-auth", &user.id, &mac_challenge, &identity)
+        .unwrap();
+    let mac_code = url::Url::parse(&mac_handoff.location)
+        .unwrap()
+        .query_pairs()
+        .find(|(k, _)| k == "code")
+        .unwrap()
+        .1
+        .into_owned();
+
+    let browser_verifier = "b".repeat(64);
+    let browser_challenge = crate::oidc::pkce_challenge(&browser_verifier).unwrap();
+    let handoff_token = "t".repeat(64);
+    let handoff_challenge = crate::oidc::pkce_challenge(&handoff_token).unwrap();
+    handoffs
+        .begin_browser("better-auth", &browser_challenge, &handoff_challenge)
+        .unwrap();
+    handoffs
+        .complete_browser("better-auth", &handoff_challenge, &user.id, &identity)
+        .unwrap();
+
+    // Back-channel logout arrives before either pending handoff is redeemed.
+    handoffs.record_backchannel_logout(
+        "better-auth",
+        "https://auth.example.com/api/auth",
+        Some("ba_user_01"),
+        Some("ba-revoked-sid"),
+        now_secs,
+    );
+
+    let mac_redeem = post_json(
+        &format!("{base}/api/auth/providers/better-auth/native/exchange"),
+        &origin,
+        None,
+        serde_json::json!({ "code": mac_code, "code_verifier": mac_verifier }),
+    )
+    .await;
+    assert_eq!(mac_redeem.status(), StatusCode::UNAUTHORIZED);
+    assert!(set_cookie(&mac_redeem, crate::product_auth::USER_SESSION_COOKIE).is_none());
+
+    let browser_redeem = post_json(
+        &format!("{base}/api/auth/providers/better-auth/native/poll"),
+        &origin,
+        None,
+        serde_json::json!({ "handoff_token": handoff_token, "code_verifier": browser_verifier }),
+    )
+    .await;
+    assert_eq!(browser_redeem.status(), StatusCode::GONE);
+    assert!(set_cookie(&browser_redeem, crate::product_auth::USER_SESSION_COOKIE).is_none());
+
+    handle.abort();
+    let _ = std::fs::remove_dir_all(root);
+}

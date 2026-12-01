@@ -1,0 +1,17 @@
+{
+  "plugin_id": "better-auth",
+  "plugin_version": "1.0.0",
+  "artifact_digest": "sha256:<signed-release-composite-artifact-digest>",
+  "oidc": {
+    "client_id": "cowboy-production",
+    "redirect_uri": "https://cowboy.example/api/auth/providers/better-auth/callback",
+    "post_logout_redirect_uri": "https://cowboy.example/api/auth/logout/complete",
+    "subject": "<exact-immutable-better-auth-user-id>",
+    "account": "owner",
+    "client_authentication": {
+      "method": "private_key_jwt_ed25519",
+      "key_id": "cowboy-ed25519-2026-01",
+      "private_key_file": "/run/credentials/cowboy/better-auth-client-ed25519.jwk.json"
+    }
+  }
+}

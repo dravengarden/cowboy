@@ -1,0 +1,29 @@
+{
+  "schema_version": 2,
+  "id": "better-auth",
+  "version": "1.0.0",
+  "display_name": "Better Auth",
+  "button_label": "Continue with Better Auth",
+  "protocol": {
+    "kind": "open_id_connect",
+    "configuration": {
+      "issuer": "https://auth.example.com/api/auth",
+      "authorization_endpoint": "https://auth.example.com/api/auth/oauth2/authorize",
+      "token_endpoint": "https://auth.example.com/api/auth/oauth2/token",
+      "jwks_uri": "https://auth.example.com/api/auth/jwks",
+      "end_session_endpoint": "https://auth.example.com/api/auth/oauth2/end-session",
+      "scopes": [
+        "openid"
+      ],
+      "client_authentication_methods": [
+        "private_key_jwt_ed25519"
+      ],
+      "id_token_signing_algorithms": [
+        "EdDSA"
+      ],
+      "authorization_parameters": {
+        "max_age": "0"
+      }
+    }
+  }
+}

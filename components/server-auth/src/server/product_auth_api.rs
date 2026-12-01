@@ -748,55 +748,21 @@ pub async fn issue_product_session(
     } else {
         None
     };
-    if let Some(previous) = previous_session.as_ref() {
-        if previous.user_id != user.id {
-            return (
-                StatusCode::CONFLICT,
-                "Sign out before changing the account for this browser session.",
-            )
-                .into_response();
-        }
-        if previous
-            .primary_auth_method
-            .as_deref()
-            .is_some_and(|method| method != auth_method)
-        {
-            return (
-                StatusCode::CONFLICT,
-                "Sign out before switching this browser session's sign-in method.",
-            )
-                .into_response();
-        }
-        if let Some(identity) = external_identity
-            && (previous
-                .auth_issuer
-                .as_deref()
-                .is_some_and(|issuer| issuer != identity.issuer)
-                || previous
-                    .auth_subject
-                    .as_deref()
-                    .is_some_and(|subject| subject != identity.subject))
-        {
-            return (
-                StatusCode::CONFLICT,
-                "Sign out before changing this browser session's external identity.",
-            )
-                .into_response();
-        }
+    if let Some(previous) = previous_session.as_ref()
+        && let Some(rejected) =
+            validate_previous_session(previous, user, auth_method, external_identity)
+    {
+        return rejected;
     }
     let password_login = auth_method == crate::auth_plugins::PASSWORD_LOGIN_METHOD;
     if password_login != external_identity.is_none() {
         tracing::error!(auth_method, "product session identity binding mismatch");
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
-    if let Some(identity) = external_identity {
-        let Some(provider) = state.product_authentication.provider(auth_method) else {
-            return StatusCode::UNAUTHORIZED.into_response();
-        };
-        if !provider.accepts_identity(identity) {
-            tracing::warn!(auth_method, "product session external identity mismatch");
-            return StatusCode::UNAUTHORIZED.into_response();
-        }
+    if let Some(rejected) =
+        validate_external_identity_for_session(state, auth_method, external_identity)
+    {
+        return rejected;
     }
     let token = match crate::product_auth::new_session_token() {
         Ok(token) => token,
@@ -805,6 +771,7 @@ pub async fn issue_product_session(
         }
     };
     let now = auth_now_ms();
+    let primary_authenticated_at_ms = resolve_primary_authenticated_at_ms(external_identity, now);
     let session_ttl_ms = state.product_authentication.session.primary_max_age_ms;
     let session_id = match previous_session.as_ref() {
         Some(previous) => previous.session_id.clone(),
@@ -832,7 +799,7 @@ pub async fn issue_product_session(
             .and_then(|value| value.to_str().ok())
             .map(ToOwned::to_owned),
         passkey_verified_at_ms: None,
-        primary_authenticated_at_ms: now,
+        primary_authenticated_at_ms,
         primary_auth_method: Some(auth_method.to_owned()),
         revoked_at_ms: None,
         revoke_reason: None,
@@ -912,6 +879,17 @@ pub async fn issue_product_session(
             state.capacity_runtime.notify_changed();
         }
         None => {}
+    }
+    if let Some(rejected) = reject_concurrently_revoked_session(
+        state,
+        store,
+        auth_method,
+        external_identity,
+        &session.token_hash,
+    )
+    .await
+    {
+        return rejected;
     }
     let me = match product_me_for_user(
         Some(store),
@@ -1096,18 +1074,12 @@ pub async fn api_auth_logout(
         .into_response()
 }
 
-pub async fn api_auth_logout_complete(headers: HeaderMap) -> Response {
+pub async fn api_auth_logout_complete() -> Response {
     (
         StatusCode::SEE_OTHER,
         [
             (header::LOCATION, "/".to_owned()),
             (header::CACHE_CONTROL, "no-store".to_owned()),
-            (
-                header::SET_COOKIE,
-                crate::product_auth::clear_session_cookie(crate::product_auth::request_is_https(
-                    &headers,
-                )),
-            ),
         ],
     )
         .into_response()
@@ -1162,6 +1134,13 @@ pub async fn api_auth_oidc_backchannel_logout(
         .await
     {
         Ok(crate::store::OidcBackchannelLogout::Applied { revoked_sessions }) => {
+            state.oidc_native_handoffs.record_backchannel_logout(
+                provider_id,
+                &verified.issuer,
+                verified.subject.as_deref(),
+                verified.session_id.as_deref(),
+                verified.issued_at,
+            );
             state.rate_limits.reset(&rate_name, &source_ip);
             state.capacity_runtime.notify_changed();
             tracing::info!(
@@ -1241,13 +1220,132 @@ pub async fn api_auth_me(
     }
 }
 
+fn validate_previous_session(
+    previous: &crate::store::ProductUserSession,
+    user: &crate::store::ProductUser,
+    auth_method: &str,
+    external_identity: Option<&crate::oidc::VerifiedIdentity>,
+) -> Option<Response> {
+    if previous.user_id != user.id {
+        return Some(
+            (
+                StatusCode::CONFLICT,
+                "Sign out before changing the account for this browser session.",
+            )
+                .into_response(),
+        );
+    }
+    if previous
+        .primary_auth_method
+        .as_deref()
+        .is_some_and(|method| method != auth_method)
+    {
+        return Some(
+            (
+                StatusCode::CONFLICT,
+                "Sign out before switching this browser session's sign-in method.",
+            )
+                .into_response(),
+        );
+    }
+    if let Some(identity) = external_identity
+        && (previous
+            .auth_issuer
+            .as_deref()
+            .is_some_and(|issuer| issuer != identity.issuer)
+            || previous
+                .auth_subject
+                .as_deref()
+                .is_some_and(|subject| subject != identity.subject))
+    {
+        return Some(
+            (
+                StatusCode::CONFLICT,
+                "Sign out before changing this browser session's external identity.",
+            )
+                .into_response(),
+        );
+    }
+    None
+}
+
+fn validate_external_identity_for_session(
+    state: &ProductAuthState,
+    auth_method: &str,
+    external_identity: Option<&crate::oidc::VerifiedIdentity>,
+) -> Option<Response> {
+    let identity = external_identity?;
+    let Some(provider) = state.product_authentication.provider(auth_method) else {
+        return Some(StatusCode::UNAUTHORIZED.into_response());
+    };
+    if !provider.accepts_identity(identity) {
+        tracing::warn!(auth_method, "product session external identity mismatch");
+        return Some(StatusCode::UNAUTHORIZED.into_response());
+    }
+    if state
+        .oidc_native_handoffs
+        .is_identity_revoked(auth_method, identity)
+    {
+        tracing::info!(auth_method, "product session external identity revoked");
+        return Some(StatusCode::UNAUTHORIZED.into_response());
+    }
+    None
+}
+
+fn resolve_primary_authenticated_at_ms(
+    external_identity: Option<&crate::oidc::VerifiedIdentity>,
+    now: i64,
+) -> i64 {
+    let Some(identity) = external_identity else {
+        return now;
+    };
+    match identity
+        .authenticated_at
+        .and_then(|secs| i64::try_from(secs).ok())
+        .and_then(|secs| secs.checked_mul(1_000))
+    {
+        Some(auth_time_ms)
+            if auth_time_ms <= now.saturating_add(60_000)
+                && auth_time_ms.saturating_add(PASSKEY_MANAGEMENT_STEP_UP_MAX_AGE_MS) > now =>
+        {
+            auth_time_ms.min(now)
+        }
+        _ => now.saturating_sub(PASSKEY_MANAGEMENT_STEP_UP_MAX_AGE_MS),
+    }
+}
+
+async fn reject_concurrently_revoked_session(
+    state: &ProductAuthState,
+    store: &Store,
+    auth_method: &str,
+    external_identity: Option<&crate::oidc::VerifiedIdentity>,
+    token_hash: &str,
+) -> Option<Response> {
+    let identity = external_identity?;
+    if !state
+        .oidc_native_handoffs
+        .is_identity_revoked(auth_method, identity)
+    {
+        return None;
+    }
+    let _ = store.delete_user_session(token_hash).await;
+    state.capacity_runtime.notify_changed();
+    tracing::info!(
+        auth_method,
+        "product session revoked by concurrent back-channel logout"
+    );
+    Some(StatusCode::UNAUTHORIZED.into_response())
+}
+
 pub fn product_session_has_recent_step_up(
     session: &crate::store::ProductUserSession,
     now_ms: i64,
 ) -> bool {
-    let verified_at = session
-        .passkey_verified_at_ms
-        .unwrap_or(session.created_at_ms);
+    let verified_at = match session.passkey_verified_at_ms {
+        Some(verified_at) => verified_at,
+        None if session.auth_provider_id.is_some() => session.primary_authenticated_at_ms,
+        None => session.created_at_ms,
+    };
     verified_at <= now_ms.saturating_add(60_000)
         && verified_at.saturating_add(PASSKEY_MANAGEMENT_STEP_UP_MAX_AGE_MS) > now_ms
 }

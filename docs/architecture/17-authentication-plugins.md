@@ -379,17 +379,18 @@ PWAs, and desktop browsers continue to use direct WebAuthn.
 - [`../../examples/authentication/apple`](../../examples/authentication/apple)
   uses Apple's Services ID flow, `form_post`, RS256 ID tokens, and a freshly
   generated ES256 client-secret JWT.
-- [`../../examples/authentication/cloudflare-email`](../../examples/authentication/cloudflare-email)
-  is a deployment skeleton for an allow-listed Cloudflare Email OIDC façade.
-  Replace its example origin and complete key custody plus one-time transaction
-  storage before packaging. Cloudflare Email Service sender/domain and
-  destination verification rules still apply; the example does not turn Email
-  Routing into an unrestricted mail sender.
+- [`../../examples/authentication/better-auth`](../../examples/authentication/better-auth)
+  is a hardened OpenID Connect profile for a self-hosted Better Auth (`v1.7+`)
+  deployment using `private_key_jwt_ed25519`, `EdDSA` JWKS verification,
+  `max_age=0`, RFC 9207 `iss` verification, and Back-Channel Logout. Replace
+  its example origin with your deployment's HTTPS origin before packaging and
+  signing.
 
 Reference protocol sources:
 
 - [OpenID Connect Core](https://openid.net/specs/openid-connect-core-1_0-18.html)
 - [Google OpenID Connect](https://developers.google.com/identity/openid-connect/openid-connect)
 - [Sign in with Apple REST API](https://developer.apple.com/documentation/signinwithapplerestapi)
-- [Cloudflare Email Service bindings](https://developers.cloudflare.com/email-service/configuration/send-bindings/)
+- [Better Auth OAuth Provider](https://better-auth.com/docs/plugins/oauth-provider)
+- [RFC 9207: OAuth 2.0 Authorization Server Issuer Identification](https://www.rfc-editor.org/rfc/rfc9207.html)
 - [Web Authentication Level 3](https://www.w3.org/TR/webauthn-3/)

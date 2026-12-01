@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "id": "better-auth",
+  "version": "1.0.0",
+  "component_release": "3.172.0",
+  "publisher": "example-publisher",
+  "kind": "authentication_provider",
+  "entrypoint": "authentication.json",
+  "components": [
+    {
+      "id": "cowboy.plugin-contract",
+      "version": "1.13.0"
+    },
+    {
+      "id": "cowboy.plugin-sdk",
+      "version": "1.21.0"
+    }
+  ]
+}

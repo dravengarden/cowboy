@@ -29,6 +29,10 @@ use crate::digest::hex_sha256;
 mod consumer_passkey;
 pub use consumer_passkey::*;
 
+#[path = "oidc_handoffs.rs"]
+mod handoffs;
+pub use handoffs::*;
+
 pub const TRANSACTION_COOKIE: &str = "cowboy_oidc";
 pub const NATIVE_CALLBACK_SCHEME: &str = "xyz.stormbird.cowboy.manager";
 const CONFIG_SCHEMA: &str = "dravengarden.cowboy.cardea-oidc/v1";
@@ -40,7 +44,10 @@ const MAX_NATIVE_HANDOFFS: usize = 128;
 const MAX_SECRET_BYTES: u64 = 8_192;
 const MAX_TOKEN_RESPONSE_BYTES: usize = 32 * 1_024;
 const MAX_PAR_RESPONSE_BYTES: usize = 8 * 1_024;
+const MAX_JWKS_RESPONSE_BYTES: usize = 64 * 1_024;
 const MAX_JWT_BYTES: usize = 8_192;
+const BACKCHANNEL_REVOCATION_TTL: Duration = Duration::from_secs(3_600);
+const MAX_BACKCHANNEL_REVOCATIONS: usize = 512;
 const MAX_AUTHENTICATION_METHODS: usize = 16;
 const MAX_AUTHENTICATION_METHOD_BYTES: usize = 64;
 const MAX_AUTHENTICATION_CONTEXT_BYTES: usize = 256;
@@ -225,64 +232,6 @@ pub struct OidcTransactions {
     passkey_entries: parking_lot::Mutex<HashMap<String, StoredPasskeyTransaction>>,
 }
 
-#[derive(Debug)]
-struct StoredNativeHandoff {
-    provider_id: String,
-    user_id: String,
-    identity: VerifiedIdentity,
-    code_challenge: String,
-    expires: Instant,
-    created: Instant,
-}
-
-#[derive(Debug, Clone)]
-enum BrowserHandoffState {
-    Pending,
-    Ready {
-        user_id: String,
-        identity: VerifiedIdentity,
-    },
-    Failed,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BrowserHandoffEvent {
-    Pending,
-    Ready,
-    Failed,
-}
-
-#[derive(Debug)]
-struct StoredBrowserHandoff {
-    provider_id: String,
-    code_challenge: String,
-    state: BrowserHandoffState,
-    events: tokio::sync::watch::Sender<BrowserHandoffEvent>,
-    expires: Instant,
-    created: Instant,
-}
-
-#[derive(Debug, Default)]
-pub struct NativeHandoffs {
-    entries: parking_lot::Mutex<HashMap<String, StoredNativeHandoff>>,
-    browser_entries: parking_lot::Mutex<HashMap<String, StoredBrowserHandoff>>,
-}
-
-#[derive(Debug)]
-pub struct StartedNativeHandoff {
-    pub location: String,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum BrowserHandoffPoll {
-    Pending,
-    Ready {
-        user_id: String,
-        identity: VerifiedIdentity,
-    },
-    Failed,
-}
-
 #[derive(Debug, Deserialize)]
 struct TokenResponse {
     #[serde(default)]
@@ -453,6 +402,15 @@ impl JsonWebKeySet {
 }
 
 impl OidcProvider {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn load_plugin_json(
+        contract_json: &[u8],
+        runtime: OidcProviderRuntimeDocument,
+    ) -> Result<Self> {
+        let contract: AuthenticationProviderContract = serde_json::from_slice(contract_json)?;
+        Self::load_plugin(&contract, runtime)
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn cardea_device_fixture(origin: &str) -> Self {
         let signing = SigningKey::from_bytes(&[7; 32]);
@@ -954,6 +912,23 @@ impl OidcProvider {
     }
 
     #[must_use]
+    pub fn issuer(&self) -> &str {
+        &self.issuer
+    }
+
+    #[must_use]
+    pub fn matches_issuer(&self, candidate: &str) -> bool {
+        constant_time_equal(self.issuer.as_bytes(), candidate.as_bytes())
+    }
+
+    #[must_use]
+    pub fn callback_path(&self) -> String {
+        Url::parse(&self.redirect_uri)
+            .map(|url| url.path().to_owned())
+            .unwrap_or_else(|_| format!("/api/auth/providers/{}/callback", self.id))
+    }
+
+    #[must_use]
     pub fn account(&self) -> &str {
         &self.account
     }
@@ -1105,20 +1080,12 @@ impl OidcProvider {
                 .is_some_and(|value| value.split(';').next() == Some("application/json")),
             "OIDC pushed authorization endpoint returned an invalid content type"
         );
-        anyhow::ensure!(
-            response
-                .content_length()
-                .is_none_or(|length| length <= MAX_PAR_RESPONSE_BYTES as u64),
-            "OIDC pushed authorization response is too large"
-        );
-        let bytes = response
-            .bytes()
-            .await
-            .context("reading OIDC pushed authorization response")?;
-        anyhow::ensure!(
-            bytes.len() <= MAX_PAR_RESPONSE_BYTES,
-            "OIDC pushed authorization response is too large"
-        );
+        let bytes = read_bounded_bytes(
+            response,
+            MAX_PAR_RESPONSE_BYTES,
+            "OIDC pushed authorization response",
+        )
+        .await?;
         let pushed: PushedAuthorizationResponse = serde_json::from_slice(&bytes)
             .context("decoding OIDC pushed authorization response")?;
         self.pushed_authorization_location(pushed)
@@ -1163,20 +1130,8 @@ impl OidcProvider {
                 .is_some_and(|value| value.split(';').next() == Some("application/json")),
             "OIDC token endpoint returned an invalid content type"
         );
-        anyhow::ensure!(
-            response
-                .content_length()
-                .is_none_or(|length| length <= MAX_TOKEN_RESPONSE_BYTES as u64),
-            "OIDC token response is too large"
-        );
-        let bytes = response
-            .bytes()
-            .await
-            .context("reading OIDC token response")?;
-        anyhow::ensure!(
-            bytes.len() <= MAX_TOKEN_RESPONSE_BYTES,
-            "OIDC token response is too large"
-        );
+        let bytes =
+            read_bounded_bytes(response, MAX_TOKEN_RESPONSE_BYTES, "OIDC token response").await?;
         let token: TokenResponse =
             serde_json::from_slice(&bytes).context("decoding OIDC token response")?;
         anyhow::ensure!(
@@ -1203,6 +1158,12 @@ impl OidcProvider {
             .verify_id_token(&token.id_token, &transaction.nonce, now)
             .await
             .context("OIDC ID token verification failed")?;
+        if self.authorization_parameters.contains_key("max_age") {
+            anyhow::ensure!(
+                identity.authenticated_at.is_some(),
+                "OIDC ID token missing required auth_time for max_age"
+            );
+        }
         anyhow::ensure!(
             identity.subject == self.subject,
             "OIDC subject is not allowed"
@@ -1269,17 +1230,13 @@ impl OidcProvider {
                     return None;
                 }
                 let response = self.http.get(self.jwks_uri.as_deref()?).send().await.ok()?;
-                if !response.status().is_success()
-                    || response
-                        .content_length()
-                        .is_some_and(|length| length > 64 * 1_024)
-                {
+                if !response.status().is_success() {
                     return None;
                 }
-                let bytes = response.bytes().await.ok()?;
-                if bytes.len() > 64 * 1_024 {
-                    return None;
-                }
+                let bytes =
+                    read_bounded_bytes(response, MAX_JWKS_RESPONSE_BYTES, "OIDC JWKS response")
+                        .await
+                        .ok()?;
                 let set: JsonWebKeySet = serde_json::from_slice(&bytes).ok()?;
                 let key = set.signing_key(&header.kid, &header.alg)?;
                 match algorithm {
@@ -1460,291 +1417,6 @@ impl OidcTransaction {
     }
 }
 
-impl NativeHandoffs {
-    pub fn begin_browser(
-        &self,
-        provider_id: &str,
-        code_challenge: &str,
-        handoff_challenge: &str,
-    ) -> Result<()> {
-        anyhow::ensure!(
-            valid_identifier(provider_id),
-            "invalid browser handoff provider"
-        );
-        anyhow::ensure!(
-            valid_pkce_challenge(code_challenge),
-            "invalid browser-shell PKCE challenge"
-        );
-        anyhow::ensure!(
-            valid_pkce_challenge(handoff_challenge),
-            "invalid browser-shell handoff challenge"
-        );
-        let key = hex_sha256(handoff_challenge.as_bytes());
-        let now = Instant::now();
-        let (events, _) = tokio::sync::watch::channel(BrowserHandoffEvent::Pending);
-        let mut entries = self.browser_entries.lock();
-        entries.retain(|_, row| row.expires > now);
-        anyhow::ensure!(
-            !entries.contains_key(&key),
-            "browser handoff already exists"
-        );
-        if entries.len() >= MAX_NATIVE_HANDOFFS
-            && let Some(oldest) = entries
-                .iter()
-                .min_by_key(|(_, row)| row.created)
-                .map(|(key, _)| key.clone())
-        {
-            entries.remove(&oldest);
-        }
-        entries.insert(
-            key,
-            StoredBrowserHandoff {
-                provider_id: provider_id.to_owned(),
-                code_challenge: code_challenge.to_owned(),
-                state: BrowserHandoffState::Pending,
-                events,
-                expires: now + TRANSACTION_TTL,
-                created: now,
-            },
-        );
-        Ok(())
-    }
-
-    pub fn complete_browser(
-        &self,
-        provider_id: &str,
-        handoff_challenge: &str,
-        user_id: &str,
-        identity: &VerifiedIdentity,
-    ) -> Result<()> {
-        anyhow::ensure!(
-            valid_identifier(provider_id),
-            "invalid browser handoff provider"
-        );
-        anyhow::ensure!(valid_identifier(user_id), "invalid browser handoff user");
-        anyhow::ensure!(
-            valid_pkce_challenge(handoff_challenge),
-            "invalid browser-shell handoff challenge"
-        );
-        let now = Instant::now();
-        let mut entries = self.browser_entries.lock();
-        entries.retain(|_, row| row.expires > now);
-        let stored = entries
-            .get_mut(&hex_sha256(handoff_challenge.as_bytes()))
-            .context("browser handoff expired")?;
-        anyhow::ensure!(
-            constant_time_equal(stored.provider_id.as_bytes(), provider_id.as_bytes()),
-            "browser handoff provider mismatch"
-        );
-        stored.state = BrowserHandoffState::Ready {
-            user_id: user_id.to_owned(),
-            identity: identity.clone(),
-        };
-        stored.events.send_replace(BrowserHandoffEvent::Ready);
-        Ok(())
-    }
-
-    pub fn fail_browser(&self, provider_id: &str, handoff_challenge: &str) -> Result<()> {
-        anyhow::ensure!(
-            valid_identifier(provider_id),
-            "invalid browser handoff provider"
-        );
-        anyhow::ensure!(
-            valid_pkce_challenge(handoff_challenge),
-            "invalid browser-shell handoff challenge"
-        );
-        let now = Instant::now();
-        let mut entries = self.browser_entries.lock();
-        entries.retain(|_, row| row.expires > now);
-        let stored = entries
-            .get_mut(&hex_sha256(handoff_challenge.as_bytes()))
-            .context("browser handoff expired")?;
-        anyhow::ensure!(
-            constant_time_equal(stored.provider_id.as_bytes(), provider_id.as_bytes()),
-            "browser handoff provider mismatch"
-        );
-        stored.state = BrowserHandoffState::Failed;
-        stored.events.send_replace(BrowserHandoffEvent::Failed);
-        Ok(())
-    }
-
-    pub fn subscribe_browser(
-        &self,
-        provider_id: &str,
-        handoff_token: &str,
-        code_verifier: &str,
-    ) -> Result<tokio::sync::watch::Receiver<BrowserHandoffEvent>> {
-        anyhow::ensure!(
-            valid_identifier(provider_id),
-            "invalid browser handoff provider"
-        );
-        let handoff_challenge =
-            pkce_challenge(handoff_token).context("invalid browser handoff token")?;
-        let code_challenge =
-            pkce_challenge(code_verifier).context("invalid browser-shell PKCE verifier")?;
-        let key = hex_sha256(handoff_challenge.as_bytes());
-        let now = Instant::now();
-        let mut entries = self.browser_entries.lock();
-        entries.retain(|_, row| row.expires > now);
-        let stored = entries.get(&key).context("browser handoff expired")?;
-        anyhow::ensure!(
-            constant_time_equal(stored.provider_id.as_bytes(), provider_id.as_bytes()),
-            "browser handoff provider mismatch"
-        );
-        anyhow::ensure!(
-            constant_time_equal(code_challenge.as_bytes(), stored.code_challenge.as_bytes()),
-            "browser-shell PKCE mismatch"
-        );
-        Ok(stored.events.subscribe())
-    }
-
-    pub fn poll_browser(
-        &self,
-        provider_id: &str,
-        handoff_token: &str,
-        code_verifier: &str,
-    ) -> Result<BrowserHandoffPoll> {
-        anyhow::ensure!(
-            valid_identifier(provider_id),
-            "invalid browser handoff provider"
-        );
-        let handoff_challenge =
-            pkce_challenge(handoff_token).context("invalid browser handoff token")?;
-        let code_challenge =
-            pkce_challenge(code_verifier).context("invalid browser-shell PKCE verifier")?;
-        let key = hex_sha256(handoff_challenge.as_bytes());
-        let now = Instant::now();
-        let mut entries = self.browser_entries.lock();
-        entries.retain(|_, row| row.expires > now);
-        let stored = entries.remove(&key).context("browser handoff expired")?;
-        anyhow::ensure!(
-            constant_time_equal(stored.provider_id.as_bytes(), provider_id.as_bytes()),
-            "browser handoff provider mismatch"
-        );
-        anyhow::ensure!(
-            constant_time_equal(code_challenge.as_bytes(), stored.code_challenge.as_bytes()),
-            "browser-shell PKCE mismatch"
-        );
-        match stored.state {
-            BrowserHandoffState::Pending => {
-                entries.insert(key, stored);
-                Ok(BrowserHandoffPoll::Pending)
-            }
-            BrowserHandoffState::Ready { user_id, identity } => {
-                Ok(BrowserHandoffPoll::Ready { user_id, identity })
-            }
-            BrowserHandoffState::Failed => Ok(BrowserHandoffPoll::Failed),
-        }
-    }
-
-    pub fn cancel_browser(
-        &self,
-        provider_id: &str,
-        handoff_token: &str,
-        code_verifier: &str,
-    ) -> Result<()> {
-        anyhow::ensure!(
-            valid_identifier(provider_id),
-            "invalid browser handoff provider"
-        );
-        let handoff_challenge =
-            pkce_challenge(handoff_token).context("invalid browser handoff token")?;
-        let code_challenge =
-            pkce_challenge(code_verifier).context("invalid browser-shell PKCE verifier")?;
-        let key = hex_sha256(handoff_challenge.as_bytes());
-        let now = Instant::now();
-        let mut entries = self.browser_entries.lock();
-        entries.retain(|_, row| row.expires > now);
-        let stored = entries.remove(&key).context("browser handoff expired")?;
-        anyhow::ensure!(
-            constant_time_equal(stored.provider_id.as_bytes(), provider_id.as_bytes()),
-            "browser handoff provider mismatch"
-        );
-        anyhow::ensure!(
-            constant_time_equal(code_challenge.as_bytes(), stored.code_challenge.as_bytes()),
-            "browser-shell PKCE mismatch"
-        );
-        stored.events.send_replace(BrowserHandoffEvent::Failed);
-        Ok(())
-    }
-
-    pub fn issue(
-        &self,
-        provider_id: &str,
-        user_id: &str,
-        code_challenge: &str,
-        identity: &VerifiedIdentity,
-    ) -> Result<StartedNativeHandoff> {
-        anyhow::ensure!(
-            valid_identifier(provider_id),
-            "invalid native handoff provider"
-        );
-        anyhow::ensure!(valid_identifier(user_id), "invalid native handoff user");
-        anyhow::ensure!(
-            valid_pkce_challenge(code_challenge),
-            "invalid native PKCE challenge"
-        );
-        let code = new_session_token()?;
-        let now = Instant::now();
-        let mut entries = self.entries.lock();
-        entries.retain(|_, row| row.expires > now);
-        if entries.len() >= MAX_NATIVE_HANDOFFS
-            && let Some(oldest) = entries
-                .iter()
-                .min_by_key(|(_, row)| row.created)
-                .map(|(key, _)| key.clone())
-        {
-            entries.remove(&oldest);
-        }
-        entries.insert(
-            hex_sha256(code.as_bytes()),
-            StoredNativeHandoff {
-                provider_id: provider_id.to_owned(),
-                user_id: user_id.to_owned(),
-                identity: identity.clone(),
-                code_challenge: code_challenge.to_owned(),
-                expires: now + NATIVE_HANDOFF_TTL,
-                created: now,
-            },
-        );
-        drop(entries);
-        let mut callback = Url::parse(&format!("{NATIVE_CALLBACK_SCHEME}://auth/callback"))?;
-        callback.query_pairs_mut().append_pair("code", &code);
-        Ok(StartedNativeHandoff {
-            location: callback.into(),
-        })
-    }
-
-    pub fn consume(
-        &self,
-        provider_id: &str,
-        code: &str,
-        verifier: &str,
-    ) -> Result<(String, VerifiedIdentity)> {
-        anyhow::ensure!(
-            valid_identifier(provider_id),
-            "invalid native handoff provider"
-        );
-        anyhow::ensure!(valid_opaque_value(code), "invalid native handoff");
-        let challenge = pkce_challenge(verifier).context("invalid native PKCE verifier")?;
-        let stored = self
-            .entries
-            .lock()
-            .remove(&hex_sha256(code.as_bytes()))
-            .context("native handoff expired")?;
-        anyhow::ensure!(stored.expires > Instant::now(), "native handoff expired");
-        anyhow::ensure!(
-            constant_time_equal(stored.provider_id.as_bytes(), provider_id.as_bytes()),
-            "native handoff provider mismatch"
-        );
-        anyhow::ensure!(
-            constant_time_equal(challenge.as_bytes(), stored.code_challenge.as_bytes()),
-            "native PKCE mismatch"
-        );
-        Ok((stored.user_id, stored.identity))
-    }
-}
-
 #[must_use]
 pub fn native_error_location() -> &'static str {
     "xyz.stormbird.cowboy.manager://auth/callback?error=authorization_failed"
@@ -1752,9 +1424,19 @@ pub fn native_error_location() -> &'static str {
 
 #[must_use]
 pub fn transaction_cookie(token: &str, secure: bool, cross_site_post: bool) -> String {
+    transaction_cookie_for_path(token, "/api/auth", secure, cross_site_post)
+}
+
+#[must_use]
+pub fn transaction_cookie_for_path(
+    token: &str,
+    path: &str,
+    secure: bool,
+    cross_site_post: bool,
+) -> String {
     let same_site = if cross_site_post { "None" } else { "Lax" };
     let mut cookie = format!(
-        "{TRANSACTION_COOKIE}={token}; Path=/api/auth; HttpOnly; SameSite={same_site}; Max-Age={}",
+        "{TRANSACTION_COOKIE}={token}; Path={path}; HttpOnly; SameSite={same_site}; Max-Age={}",
         TRANSACTION_TTL.as_secs()
     );
     if secure {
@@ -1765,12 +1447,48 @@ pub fn transaction_cookie(token: &str, secure: bool, cross_site_post: bool) -> S
 
 #[must_use]
 pub fn clear_transaction_cookie(secure: bool) -> String {
+    clear_transaction_cookie_for_path("/api/auth", secure, false)
+}
+
+#[must_use]
+pub fn clear_transaction_cookie_for_path(
+    path: &str,
+    secure: bool,
+    cross_site_post: bool,
+) -> String {
+    let same_site = if cross_site_post { "None" } else { "Lax" };
     let mut cookie =
-        format!("{TRANSACTION_COOKIE}=; Path=/api/auth; HttpOnly; SameSite=Lax; Max-Age=0");
+        format!("{TRANSACTION_COOKIE}=; Path={path}; HttpOnly; SameSite={same_site}; Max-Age=0");
     if secure {
         cookie.push_str("; Secure");
     }
     cookie
+}
+
+async fn read_bounded_bytes(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+    label: &str,
+) -> Result<Vec<u8>> {
+    anyhow::ensure!(
+        response
+            .content_length()
+            .is_none_or(|length| length <= max_bytes as u64),
+        "{label} is too large"
+    );
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .with_context(|| format!("reading {label}"))?
+    {
+        anyhow::ensure!(
+            chunk.len() <= max_bytes.saturating_sub(bytes.len()),
+            "{label} is too large"
+        );
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
 }
 
 fn read_protected_file(path: &Path) -> Result<Vec<u8>> {
@@ -3106,5 +2824,248 @@ mod tests {
         }))
         .unwrap();
         assert!(encryption.signing_key("key-1", "RS256").is_none());
+    }
+
+    #[test]
+    fn better_auth_example_loads_with_strict_ed25519_profile() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        use std::os::unix::fs::PermissionsExt as _;
+        use std::path::Path;
+
+        let root = std::env::temp_dir().join(format!("cowboy-better-auth-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let signing = SigningKey::from_bytes(&[19; 32]);
+        let key_path = root.join("better-auth-client.jwk");
+        std::fs::write(
+            &key_path,
+            serde_json::to_vec(&serde_json::json!({
+                "kty": "OKP",
+                "crv": "Ed25519",
+                "x": URL_SAFE_NO_PAD.encode(signing.verifying_key().as_bytes()),
+                "d": URL_SAFE_NO_PAD.encode(signing.to_bytes()),
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        let example_dir =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/authentication/better-auth");
+        let contract: super::AuthenticationProviderContract = serde_json::from_slice(
+            &std::fs::read(example_dir.join("authentication.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(contract.schema_version, 2);
+        assert_eq!(contract.id, "better-auth");
+        let super::AuthenticationProtocol::OpenIdConnect(protocol) = &contract.protocol else {
+            panic!("expected open_id_connect protocol");
+        };
+        assert_eq!(
+            protocol.client_authentication_methods,
+            vec![super::OidcClientAuthenticationMethod::PrivateKeyJwtEd25519]
+        );
+        assert_eq!(
+            protocol.id_token_signing_algorithms,
+            vec![super::OidcIdTokenAlgorithm::EdDSA]
+        );
+        assert_eq!(protocol.scopes, vec!["openid"]);
+        assert_eq!(
+            protocol
+                .authorization_parameters
+                .get("max_age")
+                .map(String::as_str),
+            Some("0")
+        );
+        assert!(protocol.pushed_authorization_request_endpoint.is_none());
+
+        let runtime: super::OidcProviderRuntimeDocument =
+            serde_json::from_value(serde_json::json!({
+                "client_id": "cowboy-production",
+                "redirect_uri": "https://cowboy.example/api/auth/providers/better-auth/callback",
+                "post_logout_redirect_uri": "https://cowboy.example/api/auth/logout/complete",
+                "subject": "ba_user_01",
+                "account": "owner",
+                "client_authentication": {
+                    "method": "private_key_jwt_ed25519",
+                    "key_id": "cowboy-ed25519-2026-01",
+                    "private_key_file": key_path,
+                }
+            }))
+            .unwrap();
+        let provider = super::OidcProvider::load_plugin(&contract, runtime).unwrap();
+        assert_eq!(provider.id(), "better-auth");
+        assert_eq!(provider.issuer(), "https://auth.example.com/api/auth");
+        assert!(provider.matches_issuer("https://auth.example.com/api/auth"));
+        assert!(!provider.matches_issuer("https://evil.example.com/api/auth"));
+        assert_eq!(
+            provider.callback_path(),
+            "/api/auth/providers/better-auth/callback"
+        );
+        assert!(provider.admin_account().is_none());
+        let logout = provider.rp_logout_location().unwrap();
+        assert!(logout.starts_with("https://auth.example.com/api/auth/oauth2/end-session?"));
+        assert!(logout.contains("client_id=cowboy-production"));
+        assert!(logout.contains("post_logout_redirect_uri="));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn transaction_cookie_for_path_isolates_providers() {
+        let token = "b".repeat(64);
+        let cardea =
+            super::transaction_cookie_for_path(&token, "/api/auth/oidc/callback", true, false);
+        let better_auth = super::transaction_cookie_for_path(
+            &token,
+            "/api/auth/providers/better-auth/callback",
+            true,
+            false,
+        );
+        assert!(cardea.contains("Path=/api/auth/oidc/callback;"));
+        assert!(better_auth.contains("Path=/api/auth/providers/better-auth/callback;"));
+        let cleared_form = super::clear_transaction_cookie_for_path(
+            "/api/auth/providers/apple/callback",
+            true,
+            true,
+        );
+        assert!(cleared_form.contains("Path=/api/auth/providers/apple/callback;"));
+        assert!(cleared_form.contains("SameSite=None"));
+        assert!(cleared_form.contains("Max-Age=0"));
+    }
+
+    #[test]
+    fn backchannel_revocation_cancels_pending_handoffs_and_respects_subject_cutoff() {
+        let handoffs = super::NativeHandoffs::default();
+        let verifier = "v".repeat(64);
+        let challenge = super::pkce_challenge(&verifier).unwrap();
+        let handoff_token = "h".repeat(64);
+        let handoff_challenge = super::pkce_challenge(&handoff_token).unwrap();
+
+        let identity = super::VerifiedIdentity {
+            issuer: "https://auth.example.com/api/auth".to_owned(),
+            subject: "ba_user_01".to_owned(),
+            session_id: Some("sid-1".to_owned()),
+            issued_at: 2_000,
+            authenticated_at: Some(1_995),
+            authentication_context: None,
+            authentication_methods: vec![],
+        };
+
+        let mac = handoffs
+            .issue("better-auth", "user-1", &challenge, &identity)
+            .unwrap();
+        let mac_code = super::Url::parse(&mac.location)
+            .unwrap()
+            .query_pairs()
+            .find(|(k, _)| k == "code")
+            .unwrap()
+            .1
+            .into_owned();
+        handoffs
+            .begin_browser("better-auth", &challenge, &handoff_challenge)
+            .unwrap();
+        let events = handoffs
+            .subscribe_browser("better-auth", &handoff_token, &verifier)
+            .unwrap();
+        handoffs
+            .complete_browser("better-auth", &handoff_challenge, "user-1", &identity)
+            .unwrap();
+        assert_eq!(*events.borrow(), super::BrowserHandoffEvent::Ready);
+
+        // Revoking a different sid does not touch sid-1.
+        handoffs.record_backchannel_logout(
+            "better-auth",
+            "https://auth.example.com/api/auth",
+            Some("ba_user_01"),
+            Some("sid-other"),
+            2_010,
+        );
+        assert!(!handoffs.is_identity_revoked("better-auth", &identity));
+
+        // Revoking sid-1 invalidates both pending macOS and browser-shell handoffs.
+        handoffs.record_backchannel_logout(
+            "better-auth",
+            "https://auth.example.com/api/auth",
+            Some("ba_user_01"),
+            Some("sid-1"),
+            2_010,
+        );
+        assert!(handoffs.is_identity_revoked("better-auth", &identity));
+        assert_eq!(*events.borrow(), super::BrowserHandoffEvent::Failed);
+        assert!(
+            handoffs
+                .consume("better-auth", &mac_code, &verifier)
+                .is_err()
+        );
+        assert_eq!(
+            handoffs
+                .poll_browser("better-auth", &handoff_token, &verifier)
+                .unwrap(),
+            super::BrowserHandoffPoll::Failed
+        );
+
+        // Subject-wide logout revokes identities issued at or before cutoff, not newer ones.
+        handoffs.record_backchannel_logout(
+            "better-auth",
+            "https://auth.example.com/api/auth",
+            Some("ba_user_01"),
+            None,
+            3_000,
+        );
+        let stale_identity = super::VerifiedIdentity {
+            session_id: Some("sid-2".to_owned()),
+            issued_at: 3_000,
+            ..identity.clone()
+        };
+        let fresh_identity = super::VerifiedIdentity {
+            session_id: Some("sid-3".to_owned()),
+            issued_at: 3_001,
+            ..identity
+        };
+        assert!(handoffs.is_identity_revoked("better-auth", &stale_identity));
+        assert!(!handoffs.is_identity_revoked("better-auth", &fresh_identity));
+    }
+
+    #[tokio::test]
+    async fn read_bounded_bytes_rejects_oversized_chunked_response() {
+        use tokio::io::AsyncWriteExt as _;
+
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0_u8; 512];
+            let _ = tokio::io::AsyncReadExt::read(&mut socket, &mut buf).await;
+            let header = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Type: application/json\r\n\r\n";
+            socket.write_all(header.as_bytes()).await.unwrap();
+            let chunk = vec![b'a'; 64];
+            for _ in 0..4 {
+                if socket
+                    .write_all(format!("{:x}\r\n", chunk.len()).as_bytes())
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                if socket.write_all(&chunk).await.is_err() {
+                    return;
+                }
+                if socket.write_all(b"\r\n").await.is_err() {
+                    return;
+                }
+            }
+            let _ = socket.write_all(b"0\r\n\r\n").await;
+        });
+
+        let client = reqwest::Client::new();
+        let response = client.get(format!("http://{addr}/")).send().await.unwrap();
+        let err = super::read_bounded_bytes(response, 128, "chunked fixture")
+            .await
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("too large"), "got: {err:#}");
+        server.await.unwrap();
     }
 }

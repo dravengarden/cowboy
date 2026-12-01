@@ -1057,7 +1057,7 @@ mod tests {
             "passkey",
             "google",
             "apple",
-            "cloudflare-email",
+            "better-auth",
             "grok",
             "codex",
             "claude-code",

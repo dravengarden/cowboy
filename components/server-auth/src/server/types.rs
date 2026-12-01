@@ -231,11 +231,13 @@ pub struct ActiveClientReleaseQuery {
     pub fencing_token: i64,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OidcCallbackQuery {
     pub code: Option<String>,
     pub state: Option<String>,
+    #[serde(default)]
+    pub iss: Option<String>,
     pub error: Option<String>,
     pub error_description: Option<String>,
     #[serde(default)]

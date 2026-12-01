@@ -2050,3 +2050,267 @@ async fn local_auth_releases_replace_bootstrap_without_replacing_credentials() {
     unlock_tree(&root);
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn better_auth_example_matches_registry_pins_and_coexists_with_cardea_in_catalog() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    use sha2::Digest as _;
+
+    let root = std::env::temp_dir().join(format!(
+        "cowboy-better-auth-catalog-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let catalog_root = root.join("catalog");
+    let trust_root = catalog_root.join("trusted-publishers");
+    fs::create_dir_all(&trust_root).unwrap();
+    let identity =
+        crate::machine_auth::MachineIdentity::load_or_create(&root.join("identity")).unwrap();
+    fs::write(
+        trust_root.join("example-publisher.pub"),
+        identity.public_key(),
+    )
+    .unwrap();
+
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let example_dir = repo_root.join("examples/authentication/better-auth");
+    let manifest: PluginManifest =
+        serde_json::from_slice(&fs::read(example_dir.join("plugin.json")).unwrap()).unwrap();
+    let contract: AuthenticationProviderContract =
+        serde_json::from_slice(&fs::read(example_dir.join(&manifest.entrypoint)).unwrap()).unwrap();
+
+    // Verify component_release and component pins exist in components/registry.json.
+    let registry: serde_json::Value =
+        serde_json::from_slice(&fs::read(repo_root.join("components/registry.json")).unwrap())
+            .unwrap();
+    let release_entry = registry["releases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["version"].as_str() == Some(manifest.component_release.as_str()))
+        .expect("better-auth component_release must exist in components/registry.json");
+    for pin in &manifest.components {
+        let matched = release_entry["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|component| {
+                component["id"].as_str() == Some(pin.id.as_str())
+                    && component["version"].as_str() == Some(pin.version.as_str())
+            });
+        assert!(
+            matched,
+            "component pin {}@{} missing from release {}",
+            pin.id, pin.version, manifest.component_release
+        );
+    }
+
+    // Package, bundle host, sign, and verify better-auth release through PluginCatalog.
+    let package = PluginPackage::new(
+        manifest.clone(),
+        manifest.component_release.clone(),
+        cowboy_plugin_sdk::PluginPayload::AuthenticationProvider(contract),
+    )
+    .unwrap();
+    let bytes = package.canonical_bytes().unwrap();
+    let package_digest = PluginPackage::artifact_digest(&bytes);
+    let host_bundle = PluginHostBundle::from_plugin_dir(
+        &example_dir,
+        "better-auth",
+        &manifest.version,
+        &package_digest,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(host_bundle.files.len(), 1);
+    assert!(host_bundle.files.contains_key("host.json"));
+    let host_bytes = serde_json::to_vec(&host_bundle).unwrap();
+    let host_digest = format!("sha256:{:x}", sha2::Sha256::digest(&host_bytes));
+    let mut release = PluginRelease {
+        release_schema: 2,
+        plugin_id: "better-auth".to_owned(),
+        plugin_version: manifest.version.clone(),
+        plugin_kind: PluginKind::AuthenticationProvider,
+        package_digest,
+        artifact_digest: String::new(),
+        artifact_url: "https://plugins.example/better-auth.cowboy-plugin".to_owned(),
+        publisher: "example-publisher".to_owned(),
+        contract_fingerprint: package.contract_fingerprint.clone(),
+        component_release: manifest.component_release.clone(),
+        host_bundle_digest: Some(host_digest),
+        signature: String::new(),
+        supported_platforms: Vec::new(),
+        runtime_artifacts: Vec::new(),
+    };
+    release.artifact_digest = release.computed_artifact_digest().unwrap();
+    release.signature = identity
+        .sign_namespaced(PLUGIN_RELEASE_SIGNATURE_NAMESPACE, &release.proof())
+        .unwrap();
+    release.validate_bytes(&bytes).unwrap();
+    fs::write(catalog_root.join("better-auth.cowboy-plugin"), &bytes).unwrap();
+    fs::write(catalog_root.join("better-auth.hostbundle.json"), host_bytes).unwrap();
+    fs::write(
+        catalog_root.join("better-auth.release.json"),
+        serde_json::to_vec(&release).unwrap(),
+    )
+    .unwrap();
+
+    // Also publish a signed Cardea release so we verify coexistence in ProductAuthentication.
+    let cardea_manifest = PluginManifest {
+        schema_version: 1,
+        id: "cardea".to_owned(),
+        version: "1.2.0".to_owned(),
+        component_release: manifest.component_release.clone(),
+        publisher: "example-publisher".to_owned(),
+        kind: PluginKind::AuthenticationProvider,
+        entrypoint: "authentication.json".to_owned(),
+        components: manifest.components.clone(),
+    };
+    let cardea_contract: AuthenticationProviderContract =
+        serde_json::from_value(serde_json::json!({
+            "schema_version": 2,
+            "id": "cardea",
+            "version": "1.2.0",
+            "display_name": "Cardea",
+            "button_label": "Continue with Cardea",
+            "protocol": {
+                "kind": "open_id_connect",
+                "configuration": {
+                    "issuer": "https://cardea.example",
+                    "authorization_endpoint": "https://cardea.example/oauth2/authorize",
+                    "pushed_authorization_request_endpoint": "https://cardea.example/oauth2/par",
+                    "token_endpoint": "https://cardea.example/oauth2/token",
+                    "jwks_uri": "https://cardea.example/oauth2/jwks",
+                    "scopes": ["openid"],
+                    "client_authentication_methods": ["private_key_jwt_ed25519"],
+                    "id_token_signing_algorithms": ["EdDSA"],
+                    "authorization_parameters": { "approval_mode": "manual" }
+                }
+            }
+        }))
+        .unwrap();
+    let cardea_pkg = PluginPackage::new(
+        cardea_manifest.clone(),
+        cardea_manifest.component_release.clone(),
+        cowboy_plugin_sdk::PluginPayload::AuthenticationProvider(cardea_contract),
+    )
+    .unwrap();
+    let cardea_bytes = cardea_pkg.canonical_bytes().unwrap();
+    let mut cardea_release = PluginRelease {
+        release_schema: 1,
+        plugin_id: "cardea".to_owned(),
+        plugin_version: "1.2.0".to_owned(),
+        plugin_kind: PluginKind::AuthenticationProvider,
+        package_digest: PluginPackage::artifact_digest(&cardea_bytes),
+        artifact_digest: String::new(),
+        artifact_url: "https://plugins.example/cardea.cowboy-plugin".to_owned(),
+        publisher: "example-publisher".to_owned(),
+        contract_fingerprint: cardea_pkg.contract_fingerprint.clone(),
+        component_release: cardea_manifest.component_release.clone(),
+        host_bundle_digest: None,
+        signature: String::new(),
+        supported_platforms: Vec::new(),
+        runtime_artifacts: Vec::new(),
+    };
+    cardea_release.artifact_digest = cardea_release.computed_artifact_digest().unwrap();
+    cardea_release.signature = identity
+        .sign_namespaced(PLUGIN_RELEASE_SIGNATURE_NAMESPACE, &cardea_release.proof())
+        .unwrap();
+    fs::write(catalog_root.join("cardea.cowboy-plugin"), &cardea_bytes).unwrap();
+    fs::write(
+        catalog_root.join("cardea.release.json"),
+        serde_json::to_vec(&cardea_release).unwrap(),
+    )
+    .unwrap();
+
+    let catalog = PluginCatalog::open(&root, Some(catalog_root)).unwrap();
+    // RFC 8037 Appendix A.1 Ed25519 test keypair (exact 4-field private JWK accepted by Cowboy).
+    let key_file = root.join("ed25519-client.jwk");
+    fs::write(
+        &key_file,
+        serde_json::to_vec(&serde_json::json!({
+            "kty": "OKP",
+            "crv": "Ed25519",
+            "x": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo",
+            "d": "nWGxne_9WmC6hEr0kuwsxERJxWl7MmkZcDusAxyuf2A",
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::set_permissions(&key_file, fs::Permissions::from_mode(0o600)).unwrap();
+
+    let auth_config = root.join("authentication.json");
+    fs::write(
+        &auth_config,
+        serde_json::to_vec(&serde_json::json!({
+            "schema": "dravengarden.cowboy.authentication/v2",
+            "password": { "enabled": true },
+            "login_method_order": ["cardea", "better-auth", "password"],
+            "providers": [
+                {
+                    "plugin_id": "cardea",
+                    "plugin_version": "1.2.0",
+                    "artifact_digest": cardea_release.artifact_digest,
+                    "oidc": {
+                        "client_id": "cowboy-cardea",
+                        "redirect_uri": "https://cowboy.example/api/auth/oidc/callback",
+                        "subject": "cardea-sub",
+                        "account": "owner",
+                        "client_authentication": {
+                            "method": "private_key_jwt_ed25519",
+                            "key_id": "cardea-key-1",
+                            "private_key_file": key_file,
+                        }
+                    }
+                },
+                {
+                    "plugin_id": "better-auth",
+                    "plugin_version": "1.0.0",
+                    "artifact_digest": release.artifact_digest,
+                    "oidc": {
+                        "client_id": "cowboy-better-auth",
+                        "redirect_uri": "https://cowboy.example/api/auth/providers/better-auth/callback",
+                        "post_logout_redirect_uri": "https://cowboy.example/api/auth/logout/complete",
+                        "subject": "ba-sub",
+                        "account": "owner",
+                        "client_authentication": {
+                            "method": "private_key_jwt_ed25519",
+                            "key_id": "ba-key-1",
+                            "private_key_file": key_file,
+                        }
+                    }
+                }
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::set_permissions(&auth_config, fs::Permissions::from_mode(0o600)).unwrap();
+
+    let loaded =
+        crate::auth_plugins::ProductAuthentication::load(Some(&auth_config), &catalog, None)
+            .unwrap();
+    assert!(loaded.password_enabled);
+    assert_eq!(
+        loaded.login_method_order(),
+        &[
+            "cardea".to_owned(),
+            "better-auth".to_owned(),
+            "password".to_owned()
+        ]
+    );
+    assert!(loaded.provider("cardea").is_some());
+    let ba = loaded.provider("better-auth").unwrap();
+    assert_eq!(ba.account(), "owner");
+    assert!(ba.admin_account().is_none());
+    assert_eq!(
+        ba.callback_path(),
+        "/api/auth/providers/better-auth/callback"
+    );
+
+    unlock_tree(&root);
+    fs::remove_dir_all(root).unwrap();
+}

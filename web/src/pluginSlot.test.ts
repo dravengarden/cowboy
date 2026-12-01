@@ -230,7 +230,7 @@ test("retained passkey packages stay readable without owning core account UI", (
   assertEquals(passkeyHost.includes("ui/index.js"), false);
 });
 
-for (const id of ["google", "apple", "cloudflare-email"]) {
+for (const id of ["google", "apple", "better-auth"]) {
   const host = await readFile(
     new URL(`../../examples/authentication/${id}/host.json`, import.meta.url), "utf8",
   );
