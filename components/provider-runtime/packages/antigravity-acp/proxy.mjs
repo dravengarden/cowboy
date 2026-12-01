@@ -3362,6 +3362,7 @@ export class AcpProxy {
     const rawStepFailure = terminalStepFailureFor(settled);
     if (
       rawStepFailure !== undefined &&
+      uncertain === undefined &&
       message.result?.stopReason === "end_turn" &&
       turn !== undefined &&
       turn.cancelled !== true &&

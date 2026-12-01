@@ -1546,6 +1546,10 @@ impl RemoteRuntime {
         notice_recovery::requeue_unsent_notices_on_disconnect(&self.shared);
         notice_recovery::recover_pending_prompts_on_disconnect(&self.shared);
         self.shared.in_flight_prompts.lock().clear();
+        self.shared.hub.clear_recoverable_live_workers_for_machine(
+            self.shared.machine_id.as_deref(),
+            &HashSet::new(),
+        );
     }
 
     fn try_queue(&self, key: String, command: CoreCommand) -> std::result::Result<(), String> {
@@ -2389,6 +2393,7 @@ async fn update_worker_snapshots(
     shared.workers.lock().retain(|id, _| ids.contains(id));
     snapshot::retain_crashed_sightings_after_welcome(shared, &ids);
     snapshot::retain_departing_cleanup_after_welcome(shared, &ids);
+    snapshot::reconcile_recoverable_live_workers(shared);
 }
 
 async fn merge_worker_snapshots_with_protocol(
@@ -2621,12 +2626,16 @@ fn apply_worker_status(hub: &Hub, session_id: &str, state: WorkerState, detail: 
     }
     // Recoverable turn failures keep the native worker alive, but hold the
     // Controller queue. Supervisor reuses it for the next explicit prompt.
-    let status = if recoverable_live_worker_error(hub, session_id, state, detail.as_deref()) {
+    let live_recoverable = recoverable_live_worker_error(hub, session_id, state, detail.as_deref());
+    let status = if live_recoverable {
         Status::Crashed
     } else {
         worker_status(state)
     };
     hub.set_status(session_id, status, detail);
+    if live_recoverable {
+        hub.set_recoverable_live_worker(session_id, true);
+    }
 }
 
 #[allow(clippy::too_many_lines)] // Keep the exhaustive lifecycle projection behind one binding fence.
@@ -5377,6 +5386,83 @@ mod tests {
 
         assert_eq!(hub.status("s"), Some(Status::Crashed));
         assert_eq!(hub.latest_crash_detail("s").as_deref(), Some(detail));
+    }
+
+    #[tokio::test]
+    async fn recoverable_live_worker_flag_clears_on_worker_death_absence_and_disconnect() {
+        let hub = Hub::new();
+        let source: cowboy_provider_sdk::StandardProviderSource =
+            serde_json::from_str(include_str!("../plugins/antigravity/provider.json")).unwrap();
+        let behavior = source.compile().unwrap().runtime.behavior;
+        hub.create_session(crate::core::SessionRegistration {
+            id: "s".into(),
+            provider: "antigravity".into(),
+            provider_version: "0.2.53".into(),
+            provider_generation_digest: "sha256:test".into(),
+            provider_account_id: crate::provider_account::ProviderAccountId::default(),
+            provider_auth_generation: None,
+            provider_behavior: Some(behavior),
+            machine_id: "ovh".into(),
+            workspace_id: None,
+            workspace_name: None,
+            workspace_source_path: None,
+            execution_binding: None,
+            cwd: "/tmp".into(),
+            title: "test".into(),
+            origin: crate::model::SessionOrigin::Web,
+            system: false,
+            owner_user_id: None,
+            owner_username: None,
+        });
+        let runtime = RemoteRuntime::for_test(hub.clone(), Vec::new());
+        let step_detail = "antigravity_step_failed:not_found_404: {\n  \"message\": \"Antigravity backend error (NOT_FOUND, HTTP 404).\",\n  \"errorKind\": \"provider_step_failed\",\n  \"cowboy\": {\n    \"antigravity_backend\": { \"class\": \"ok\", \"successes\": 2, \"refusals\": [] },\n    \"antigravity_step_failure\": { \"status\": \"NOT_FOUND\", \"code\": 404 }\n  }\n}";
+
+        // 1. Live worker holding recoverable step failure sets recoverable_live_worker = true.
+        apply_worker_status(
+            &hub,
+            "s",
+            WorkerState::Running,
+            Some(step_detail.to_owned()),
+        );
+        assert_eq!(hub.status("s"), Some(Status::Crashed));
+        assert!(hub.session_info("s").unwrap().meta.recoverable_live_worker);
+
+        // 2. Subsequent detail-less Crashed snapshot clears the flag and supersedes the stale detail.
+        let mut crashed = snapshot("s");
+        crashed.state = WorkerState::Crashed;
+        crashed.current_turn_id = None;
+        crashed.exit_detail = None;
+        if let Some(launch) = crashed.launch.as_mut() {
+            launch.provider = "antigravity".to_owned();
+            launch.provider_version = "0.2.53".to_owned();
+            launch.provider_generation_digest = "sha256:test".to_owned();
+        }
+        assert!(apply_snapshot(&runtime.shared, &crashed));
+        assert_eq!(hub.status("s"), Some(Status::Crashed));
+        assert!(!hub.session_info("s").unwrap().meta.recoverable_live_worker);
+        assert_eq!(hub.latest_crash_detail("s"), None);
+
+        // 3. Re-enter live hold, then welcome inventory omits the worker -> clears flag.
+        apply_worker_status(
+            &hub,
+            "s",
+            WorkerState::Running,
+            Some(step_detail.to_owned()),
+        );
+        assert!(hub.session_info("s").unwrap().meta.recoverable_live_worker);
+        update_worker_snapshots(&runtime.shared, Vec::new(), PROTOCOL_VERSION).await;
+        assert!(!hub.session_info("s").unwrap().meta.recoverable_live_worker);
+
+        // 4. Re-enter live hold, then Machine disconnects -> clears flag.
+        apply_worker_status(
+            &hub,
+            "s",
+            WorkerState::Running,
+            Some(step_detail.to_owned()),
+        );
+        assert!(hub.session_info("s").unwrap().meta.recoverable_live_worker);
+        runtime.disconnect();
+        assert!(!hub.session_info("s").unwrap().meta.recoverable_live_worker);
     }
 
     #[tokio::test]

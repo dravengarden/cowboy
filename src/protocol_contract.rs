@@ -161,6 +161,7 @@ fn sample_session_meta() -> crate::model::SessionMeta {
         background_tasks: 0,
         supports_current_turn: false,
         wrap_up_steering: false,
+        recoverable_live_worker: false,
         provider_update: None,
         provider_update_available: None,
         resource_wait: None,

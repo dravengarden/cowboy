@@ -375,6 +375,25 @@ export function refusalClass({ status, code, reasons = [], suspendedMessage = fa
   return null;
 }
 
+// Account-level auth/permission errors and cancellations are never recoverable
+// backend step failures: they must not offer one-tap continuation.
+const NON_RECOVERABLE_STEP_STATUSES = new Set([
+  "CANCELLED",
+  "PERMISSION_DENIED",
+  "UNAUTHENTICATED",
+]);
+const NON_RECOVERABLE_STEP_CODES = new Set([401, 403, 499]);
+
+function isRecoverableStepFailure(record) {
+  if (record.status !== undefined && NON_RECOVERABLE_STEP_STATUSES.has(record.status)) {
+    return false;
+  }
+  if (record.code !== undefined && NON_RECOVERABLE_STEP_CODES.has(record.code)) {
+    return false;
+  }
+  return record.status !== undefined || record.code !== undefined;
+}
+
 /**
  * Classify a turn from the records of its window. Only explicit proven Google
  * backend refusals (`verification_required`, `location_unsupported`,
@@ -402,13 +421,17 @@ export function classify(records, { prior = [] } = {}) {
     }
     if (transient(record)) continue;
     if (record.kind === "step_failure" || record.kind === "retry") {
-      // Match strictly against the MOST RECENT preceding request_failure with
-      // the same status/code — never skipping a newer generic failure and never
-      // inheriting suspension from an earlier log window (`prior`).
+      // Match strictly against the MOST RECENT preceding request_failure on
+      // whichever status/code fields the step line provides (requiring at least
+      // one field present so `undefined === undefined` never matches) — never
+      // skipping a newer generic failure and never inheriting suspension from
+      // an earlier log window (`prior`).
       const matched =
-        record.status !== undefined && record.code !== undefined
+        record.status !== undefined || record.code !== undefined
           ? seenFailures.findLast(
-              ({ failure }) => failure.status === record.status && failure.code === record.code,
+              ({ failure }) =>
+                (record.status === undefined || failure.status === record.status) &&
+                (record.code === undefined || failure.code === record.code),
             )
           : undefined;
       const source = matched?.failure;
@@ -434,16 +457,19 @@ export function classify(records, { prior = [] } = {}) {
   }
   const end = records.findIndex((record) => record.kind === "barrier");
   const turn = end < 0 ? records : records.slice(0, end);
-  // A terminal step failure is a `step_failure` in this turn with no later
-  // successful backend step (a later `success` means the loop or parent
-  // recovered from an earlier or child failure).
+  // A terminal step failure is a recoverable `step_failure` in this turn with
+  // no later successful backend step or non-recoverable step failure (a later
+  // `success` means the loop or parent recovered; auth/permission/cancel errors
+  // clear any earlier recoverable step failure instead of offering Continue).
   let terminalStepFailure;
   for (const record of turn) {
     if (record.kind === "step_failure") {
-      terminalStepFailure = {
-        status: record.status ?? null,
-        code: record.code ?? null,
-      };
+      terminalStepFailure = isRecoverableStepFailure(record)
+        ? {
+            status: record.status ?? null,
+            code: record.code ?? null,
+          }
+        : undefined;
     } else if (record.kind === "success") {
       terminalStepFailure = undefined;
     }

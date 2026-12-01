@@ -348,6 +348,11 @@ pub struct SessionMeta {
     /// Live verified P2 Antigravity wrap-up steering capability. Transient.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub wrap_up_steering: bool,
+    /// True only while this session sits in a Controller-projected `Crashed`
+    /// hold for a recoverable turn failure whose native worker is still alive
+    /// and reusable for the next prompt. Transient; never persisted.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub recoverable_live_worker: bool,
     /// Provider release switch in progress while `status` is `Starting`.
     /// Lets clients present an unattended idle update as background
     /// maintenance instead of a cold start. Cleared on the next status change.

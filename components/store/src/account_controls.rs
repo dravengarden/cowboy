@@ -662,16 +662,23 @@ fn step_failure(cowboy: &serde_json::Map<String, serde_json::Value>) -> bool {
             !status.is_empty()
                 && status.len() <= 64
                 && status.chars().all(|c| c.is_ascii_uppercase() || c == '_')
+                && !matches!(
+                    status.as_str(),
+                    "CANCELLED" | "PERMISSION_DENIED" | "UNAUTHENTICATED"
+                )
         }
         Some(_) => false,
     };
     let valid_code = match failure.get("code") {
         None | Some(serde_json::Value::Null) => true,
-        Some(value) => value.as_u64().is_some_and(|n| (100..=599).contains(&n)),
+        Some(value) => value
+            .as_u64()
+            .is_some_and(|n| (100..=599).contains(&n) && !matches!(n, 401 | 403 | 499)),
     };
     let has_status_or_code = failure.get("status").is_some_and(|v| !v.is_null())
         || failure.get("code").is_some_and(|v| !v.is_null());
     cowboy.get("policy_violation").is_none()
+        && cowboy.get("uncertain_effect").is_none()
         && backend.get("class").and_then(serde_json::Value::as_str) == Some("ok")
         && valid_status
         && valid_code

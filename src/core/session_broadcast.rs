@@ -265,6 +265,54 @@ impl Hub {
         }
     }
 
+    /// Record whether this session currently sits in a recoverable turn-failure
+    /// hold whose native worker is still alive and reusable on its Machine.
+    pub fn set_recoverable_live_worker(&self, session_id: &str, live: bool) {
+        let changed = {
+            let mut sessions = self.inner.sessions.lock();
+            match sessions.get_mut(session_id) {
+                Some(s) if s.meta.recoverable_live_worker != live => {
+                    s.meta.recoverable_live_worker = live;
+                    true
+                }
+                _ => false,
+            }
+        };
+        if changed {
+            self.broadcast_session(session_id);
+        }
+    }
+
+    /// Clear `recoverable_live_worker` on sessions placed on `machine_id` (or
+    /// any session when `machine_id` is `None` in unbound test runtimes) whose
+    /// worker is absent from `live_ids`.
+    pub fn clear_recoverable_live_workers_for_machine(
+        &self,
+        machine_id: Option<&str>,
+        live_ids: &std::collections::HashSet<String>,
+    ) {
+        let cleared: Vec<String> = {
+            let mut sessions = self.inner.sessions.lock();
+            sessions
+                .iter_mut()
+                .filter_map(|(id, s)| {
+                    if machine_id.is_none_or(|target| s.meta.machine_id == target)
+                        && s.meta.recoverable_live_worker
+                        && !live_ids.contains(id)
+                    {
+                        s.meta.recoverable_live_worker = false;
+                        Some(id.clone())
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        };
+        for id in cleared {
+            self.broadcast_session(&id);
+        }
+    }
+
     fn next_session_fanout_seq(&self) -> u64 {
         self.inner.session_fanout_seq.fetch_add(1, Ordering::AcqRel) + 1
     }

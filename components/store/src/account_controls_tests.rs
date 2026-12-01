@@ -658,6 +658,47 @@ fn non_refusal_step_failure_is_recognised_without_parking_the_account() {
             serde_json::json!({
                 "errorKind": "provider_step_failed",
                 "cowboy": {
+                    "uncertain_effect": "RunCommand",
+                    "antigravity_backend": { "class": "ok" },
+                    "antigravity_step_failure": { "status": "NOT_FOUND", "code": 404 },
+                },
+            }),
+        ),
+        step_err(
+            "permission_denied_403",
+            serde_json::json!({
+                "errorKind": "provider_step_failed",
+                "cowboy": {
+                    "antigravity_backend": { "class": "ok" },
+                    "antigravity_step_failure": { "status": "PERMISSION_DENIED", "code": 403 },
+                },
+            }),
+        ),
+        step_err(
+            "unauthenticated_401",
+            serde_json::json!({
+                "errorKind": "provider_step_failed",
+                "cowboy": {
+                    "antigravity_backend": { "class": "ok" },
+                    "antigravity_step_failure": { "status": "UNAUTHENTICATED", "code": 401 },
+                },
+            }),
+        ),
+        step_err(
+            "cancelled",
+            serde_json::json!({
+                "errorKind": "provider_step_failed",
+                "cowboy": {
+                    "antigravity_backend": { "class": "ok" },
+                    "antigravity_step_failure": { "status": "CANCELLED", "code": null },
+                },
+            }),
+        ),
+        step_err(
+            "not_found_404",
+            serde_json::json!({
+                "errorKind": "provider_step_failed",
+                "cowboy": {
                     "antigravity_backend": { "class": "ok" },
                     "antigravity_step_failure": { "status": null, "code": null },
                 },

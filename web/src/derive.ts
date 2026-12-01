@@ -6,6 +6,7 @@
 import { placeNotice, widgetOfNotice, type WidgetRowData } from "./widgets/widgetRows";
 import { stripImageTokens } from "./attachments";
 import { crashDetailsMatch, prettifyCrashDetail, rpcErrorKind } from "./crashDetail";
+import { isRecoverableLiveTurnFailure } from "./turnRecovery";
 import { type Elicitation, elicitationOf, hasElicitationPayload } from "./elicitation";
 import type { AcpUpdate, Envelope, PermissionOption, PlanEntry, Status } from "./protocol";
 import { shouldPaintTranscriptLifecycle } from "./transcriptLoadingPresentation";
@@ -768,7 +769,7 @@ export function derive(timeline: Envelope[]): RenderItem[] {
             !previous.recovered &&
             (previous.status === env.status || previous.turnFailure) &&
             (previous.detail === env.detail || previous.detail === null ||
-              env.detail === null ||
+              (env.detail === null && !isRecoverableLiveTurnFailure(previous.detail)) ||
               crashDetailsMatch(previous.detail, env.detail))
           ) {
             if (env.detail !== null) previous.detail = env.detail;

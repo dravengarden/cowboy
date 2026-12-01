@@ -1,5 +1,6 @@
 import { test } from "bun:test";
 import { assert, assertEquals } from "../../tools/test-assert.ts";
+import { derive } from "./derive.ts";
 import {
   canContinueFailedTurn,
   isRecoverableLiveTurnFailure,
@@ -160,6 +161,35 @@ test("proven Antigravity step failure offers Continue in SessionStatusBar when r
     stepDetail("not_found_404", {
       errorKind: "provider_step_failed",
       cowboy: {
+        uncertain_effect: "RunCommand",
+        antigravity_backend: { class: "ok" },
+        antigravity_step_failure: { status: "NOT_FOUND", code: 404 },
+      },
+    }),
+    stepDetail("permission_denied_403", {
+      errorKind: "provider_step_failed",
+      cowboy: {
+        antigravity_backend: { class: "ok" },
+        antigravity_step_failure: { status: "PERMISSION_DENIED", code: 403 },
+      },
+    }),
+    stepDetail("unauthenticated_401", {
+      errorKind: "provider_step_failed",
+      cowboy: {
+        antigravity_backend: { class: "ok" },
+        antigravity_step_failure: { status: "UNAUTHENTICATED", code: 401 },
+      },
+    }),
+    stepDetail("cancelled", {
+      errorKind: "provider_step_failed",
+      cowboy: {
+        antigravity_backend: { class: "ok" },
+        antigravity_step_failure: { status: "CANCELLED", code: null },
+      },
+    }),
+    stepDetail("not_found_404", {
+      errorKind: "provider_step_failed",
+      cowboy: {
         antigravity_backend: { class: "ok" },
         antigravity_step_failure: { status: null, code: null },
       },
@@ -169,12 +199,23 @@ test("proven Antigravity step failure offers Continue in SessionStatusBar when r
   ]) {
     assertEquals(isRecoverableLiveTurnFailure(rejected), false, String(rejected));
   }
-  const statusBar = transcript.slice(
-    transcript.indexOf("function SessionStatusBar("),
-  );
+  const statusBar = transcript.slice(transcript.indexOf("function SessionStatusBar("));
   assert(
-    statusBar.includes('status === "crashed" && isRecoverableLiveTurnFailure(crashDetail)'),
+    statusBar.includes(
+      'status === "crashed" && recoverableLiveWorker && isRecoverableLiveTurnFailure(crashDetail)',
+    ),
   );
+  assert(/\?\.recoverable_live_worker\s*===\s*true/.test(statusBar));
   assert(statusBar.includes("useContext(ComposerRecovery)"));
   assert(statusBar.includes("submitPrompt(sessionId, TURN_CONTINUATION_PROMPT)"));
+
+  // A subsequent detail-less worker crash never inherits the earlier recoverable step-failure detail.
+  const items = derive([
+    { session_id: "s", seq: 1, kind: "turn_end", stop_reason: `error: ${valid404}` },
+    { session_id: "s", seq: 2, kind: "lifecycle", status: "crashed", detail: valid404 },
+    { session_id: "s", seq: 3, kind: "lifecycle", status: "crashed", detail: null },
+  ]);
+  const tail = items.at(-1);
+  assert(tail?.kind === "lifecycle" && tail.status === "crashed");
+  assertEquals(tail.detail, null);
 });

@@ -740,6 +740,7 @@ fn latest_crash_detail_for_session(session: &Session) -> Option<&str> {
     if session.meta.status != Status::Crashed {
         return None;
     }
+    let mut seen_detail_less_crash = false;
     for envelope in session.log.iter().rev() {
         let Event::Lifecycle { status, detail } = &envelope.event else {
             continue;
@@ -748,8 +749,11 @@ fn latest_crash_detail_for_session(session: &Session) -> Option<&str> {
             return None;
         }
         if let Some(detail) = detail.as_deref() {
-            return Some(detail);
+            return (!seen_detail_less_crash
+                || !cowboy_store::account_controls::is_step_failure(detail))
+            .then_some(detail);
         }
+        seen_detail_less_crash = true;
     }
     None
 }
@@ -2523,12 +2527,18 @@ impl Hub {
             return;
         }
         // A reconnect restates the level of a worker that already crashed.
-        // Appending it again would report the recorded crash as a new one.
+        // Appending it again would report the recorded crash as a new one,
+        // unless a detail-less worker death replaces a recoverable step-failure
+        // hold whose worker is no longer alive.
         if status == Status::Crashed
             && self.status(session_id) == Some(Status::Crashed)
-            && detail.as_deref().is_none_or(|detail| {
-                self.latest_crash_detail(session_id).as_deref() == Some(detail)
-            })
+            && match detail.as_deref() {
+                None => !self
+                    .latest_crash_detail(session_id)
+                    .as_deref()
+                    .is_some_and(cowboy_store::account_controls::is_step_failure),
+                Some(detail) => self.latest_crash_detail(session_id).as_deref() == Some(detail),
+            }
         {
             return;
         }
@@ -3056,6 +3066,7 @@ impl Hub {
             background_tasks: 0,
             supports_current_turn: false,
             wrap_up_steering: false,
+            recoverable_live_worker: false,
             provider_update: None,
             provider_update_available: None,
             resource_wait: None,
@@ -3841,6 +3852,7 @@ impl Hub {
                     },
                 );
             }
+            s.meta.recoverable_live_worker = false;
             s.meta.status = status;
             settled_update
         };

@@ -222,6 +222,10 @@ export interface SessionMeta {
   /** Native background tasks the agent still waits on after its prompt turn
    *  ended. Presentation only; it never holds the queue. Absent = none. */
   background_tasks?: number;
+  /** True while this session sits in a Controller-projected `crashed` hold
+   *  for a recoverable turn failure whose native worker is still alive and
+   *  reusable. Absent/false whenever the worker is gone or disconnected. */
+  recoverable_live_worker?: boolean;
   /** Provider release switch in progress while `status` is "starting".
    *  `automatic` marks the unattended idle update. Cleared on the next status
    *  change. Transient. */

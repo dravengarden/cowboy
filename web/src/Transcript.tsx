@@ -280,10 +280,8 @@ function WaitingElapsedCaption({
 function latestCrash(items: RenderItem[]): { key: string; detail: string } | null {
   for (let index = items.length - 1; index >= 0; index -= 1) {
     const item = items[index];
-    if (
-      item?.kind === "lifecycle" && item.status === "crashed" && !item.recovered && item.detail
-    ) {
-      return { key: item.key, detail: item.detail };
+    if (item?.kind === "lifecycle" && item.status === "crashed" && !item.recovered) {
+      return item.detail ? { key: item.key, detail: item.detail } : null;
     }
   }
   return null;

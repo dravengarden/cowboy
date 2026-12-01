@@ -5,7 +5,7 @@ import { useContext, useState } from "react";
 import { prettifyCrashDetail } from "./crashDetail";
 import type { Status } from "./protocol";
 import { ComposerRecovery, PutBackButton } from "./PutBackButton";
-import { submitPrompt } from "./store";
+import { submitPrompt, useStoreSelector } from "./store";
 import { ErrorDetails } from "./TranscriptItems";
 import {
   isRecoverableLiveTurnFailure,
@@ -27,6 +27,11 @@ export function SessionStatusBar({
   crashKey: string | null;
 }): React.JSX.Element | null {
   const recoveryEnabled = useContext(ComposerRecovery);
+  const recoverableLiveWorker = useStoreSelector(
+    (snapshot) =>
+      snapshot.sessions.find((candidate) => candidate.id === sessionId)?.recoverable_live_worker ===
+      true,
+  );
   const [continuing, setContinuing] = useState(false);
 
   let tone: "warning" | "error" | "neutral";
@@ -35,8 +40,7 @@ export function SessionStatusBar({
   if (status === "interrupted") {
     tone = "warning";
     icon = <WarningAmberRounded fontSize="small" />;
-    text =
-      "Last turn was interrupted before it finished — send a message to start a new one.";
+    text = "Last turn was interrupted before it finished — send a message to start a new one.";
   } else if (status === "crashed") {
     tone = "error";
     icon = <ErrorOutline fontSize="small" />;
@@ -51,7 +55,7 @@ export function SessionStatusBar({
     return null; // running / busy / starting → live
   }
   const recoverableLiveTurn =
-    status === "crashed" && isRecoverableLiveTurnFailure(crashDetail);
+    status === "crashed" && recoverableLiveWorker && isRecoverableLiveTurnFailure(crashDetail);
   return (
     <Stack
       role="status"

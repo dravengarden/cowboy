@@ -418,11 +418,33 @@ test("agy 1.5.20 ccpahttp transport errors classify 429/403 refusals and expose 
     "Antigravity backend error (INVALID_ARGUMENT, HTTP 400).",
   );
 
-  // ccpahttp 403 inherits prior VALIDATION_REQUIRED cleanly.
+  // ccpahttp 403 (full, HTTP-only, and status-only) inherits prior VALIDATION_REQUIRED cleanly.
   const prior = parseRecords(verification.split("\n").slice(0, 38).join("\n"));
   const perm403 =
     "E1201 14:15:17.817513   24675 errorreport.go:282] agent executor error: generating and executing: transport error (PermissionDenied, HTTP 403): Verify your account to continue.";
   assert.equal(classify(parseRecords(perm403), { prior }).class, "verification_required");
+  const http403Only =
+    "E1201 14:15:17.817513   24675 errorreport.go:282] agent executor error: generating and executing: transport error (HTTP 403): Verify your account to continue.";
+  assert.equal(classify(parseRecords(http403Only), { prior }).class, "verification_required");
+  const statusPermOnly =
+    "E1201 14:15:17.817513   24675 errorreport.go:282] agent executor error: generating and executing: transport error (PermissionDenied): Verify your account to continue.";
+  assert.equal(classify(parseRecords(statusPermOnly), { prior }).class, "verification_required");
+
+  // Bare 401/403 auth/permission failures and Canceled are never recoverable terminal step failures.
+  for (const nonRecoverable of [
+    "E1201 14:15:17.817513 24675 errorreport.go:282] agent executor error: generating and executing: transport error (PermissionDenied, HTTP 403): caller lacks permission",
+    "E1201 14:15:17.817513 24675 errorreport.go:282] agent executor error: generating and executing: transport error (Unauthenticated, HTTP 401): invalid credentials",
+    "E1201 14:15:17.817513 24675 errorreport.go:282] agent executor error: generating and executing: transport error (HTTP 403): forbidden",
+    "E1201 14:15:17.817513 24675 errorreport.go:282] agent executor error: generating and executing: transport error (Canceled): context canceled",
+    "E1201 14:15:17.817513 24675 errorreport.go:282] agent executor error: generating and executing: transport error (HTTP 499): client closed request",
+  ]) {
+    const settled = classify(parseRecords(nonRecoverable));
+    assert.equal(settled.class, "ok", nonRecoverable);
+    assert.equal(terminalStepFailureFor(settled), undefined, nonRecoverable);
+  }
+  // A later non-recoverable step failure (e.g. Canceled) clears an earlier 404 terminal step failure.
+  const cancelledAfter404 = `${notFound404}\nE1201 14:15:18.000000 24675 errorreport.go:282] agent executor error: generating and executing: transport error (Canceled): context canceled`;
+  assert.equal(terminalStepFailureFor(classify(parseRecords(cancelledAfter404))), undefined);
 
   // HTTP-only and status-only ccpahttp transport errors.
   const http502 =

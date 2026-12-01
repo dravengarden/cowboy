@@ -110,6 +110,13 @@ export function isRefusedInput(detail: string | null): boolean {
  *  terminated `agy`'s executor while keeping the worker alive. */
 const STEP_FAILED_PREFIX = "antigravity_step_failed:";
 
+const NON_RECOVERABLE_STEP_STATUSES = new Set([
+  "CANCELLED",
+  "PERMISSION_DENIED",
+  "UNAUTHENTICATED",
+]);
+const NON_RECOVERABLE_STEP_CODES = new Set([401, 403, 499]);
+
 /** Whether a failed turn's detail is a proven recoverable live-worker step
  *  failure: the provider kept the worker alive (and on a remote Machine the
  *  Controller projected `crashed` only to hold the queue), so offering
@@ -133,6 +140,7 @@ export function isRecoverableLiveTurnFailure(detail: string | null): boolean {
   const failure = cowboy.antigravity_step_failure;
   if (
     cowboy.policy_violation !== undefined ||
+    cowboy.uncertain_effect !== undefined ||
     !plainObject(backend) ||
     backend.class !== "ok" ||
     !plainObject(failure)
@@ -142,14 +150,17 @@ export function isRecoverableLiveTurnFailure(detail: string | null): boolean {
   const statusOk =
     failure.status === undefined ||
     failure.status === null ||
-    (typeof failure.status === "string" && /^[A-Z_]{1,64}$/.test(failure.status));
+    (typeof failure.status === "string" &&
+      /^[A-Z_]{1,64}$/.test(failure.status) &&
+      !NON_RECOVERABLE_STEP_STATUSES.has(failure.status));
   const codeOk =
     failure.code === undefined ||
     failure.code === null ||
     (typeof failure.code === "number" &&
       Number.isInteger(failure.code) &&
       failure.code >= 100 &&
-      failure.code <= 599);
+      failure.code <= 599 &&
+      !NON_RECOVERABLE_STEP_CODES.has(failure.code));
   const hasOne =
     (failure.status !== undefined && failure.status !== null) ||
     (failure.code !== undefined && failure.code !== null);

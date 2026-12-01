@@ -3740,3 +3740,20 @@ test("structured output turn fails immediately on terminal step failure instead 
   assert.equal(reply.id, 22);
   assert.equal(reply.error.message, `${STEP_FAILED_PREFIX}invalid_argument_400`);
 });
+
+test("uncertain_effect takes precedence over terminal step failure so fenced turns never offer Continue", async () => {
+  const log404 =
+    "E1201 14:15:17.817513 24675 errorreport.go:282] agent executor error: generating and executing: transport error (NotFound, HTTP 404): Requested entity was not found.";
+  const settled = classify(parseRecords(log404));
+  const { proxy, client } = harness({ backend: settled });
+  await openedSession(proxy);
+  await proxy.fromClient(
+    request(23, "session/prompt", { sessionId: "s", prompt: [{ type: "text", text: "go" }] }),
+  );
+  proxy.uncertain("s", "RunCommand");
+  await proxy.fromAgent({ jsonrpc: "2.0", id: 23, result: { stopReason: "end_turn" } });
+  const reply = client.find((message) => message.id === 23);
+  assert.equal(reply?.error, undefined, "uncertain turn must not become antigravity_step_failed");
+  assert.equal(reply?.result?._meta?.cowboy?.uncertain_effect, "RunCommand");
+  assert.equal(reply?.result?._meta?.cowboy?.antigravity_step_failure, undefined);
+});

@@ -137,6 +137,7 @@ pub(super) fn apply_snapshot(shared: &Shared, worker: &WorkerSnapshot) -> bool {
         });
     let preserves_refusal =
         recoverable_detail.as_deref() == Some(crate::core::MODEL_REFUSAL_DETAIL);
+    let live_recoverable = !busy && recoverable_detail.is_some();
     let status = if busy {
         Status::Busy
     } else if recoverable_detail.is_some() {
@@ -161,6 +162,9 @@ pub(super) fn apply_snapshot(shared: &Shared, worker: &WorkerSnapshot) -> bool {
             .hub
             .project_runtime_status(&worker.session_id, status, detail);
     }
+    shared
+        .hub
+        .set_recoverable_live_worker(&worker.session_id, live_recoverable);
     // A reconnect restores the live level; an exited worker has none left.
     let background_tasks = if matches!(worker.state, WorkerState::Exited | WorkerState::Crashed) {
         Some(0)
@@ -849,6 +853,24 @@ pub(super) fn retain_crashed_sightings_after_welcome(
         .draining_crashed_epochs
         .lock()
         .retain(|id, _| ids.contains(id));
+}
+
+pub(super) fn reconcile_recoverable_live_workers(shared: &Shared) {
+    let live_ids: std::collections::HashSet<String> = shared
+        .workers
+        .lock()
+        .iter()
+        .filter(|(_, w)| {
+            matches!(
+                w.state,
+                WorkerState::Running | WorkerState::Busy | WorkerState::Draining
+            )
+        })
+        .map(|(id, _)| id.clone())
+        .collect();
+    shared
+        .hub
+        .clear_recoverable_live_workers_for_machine(shared.machine_id.as_deref(), &live_ids);
 }
 
 pub(super) fn handle_crashed_worker_drained_frame(
