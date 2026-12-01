@@ -4,6 +4,10 @@ import { recordUiAnomaly, sanitizeUiTraceId } from "./uiTelemetry";
 const MIN_SWIPE_PX = 48;
 const EDGE_PX = 2;
 const REPORT_INTERVAL_MS = 60_000;
+/** Fast flicks on iOS WebKit often emit their first `scroll` event on the
+ *  compositor frame *after* `touchend` (1–30ms later). Waiting briefly before
+ *  measuring avoids both false positives and forced layout on momentum frame 1. */
+export const STALL_CONFIRM_DELAY_MS = 100;
 
 /** A deliberate vertical swipe that should have moved a scroller and did not.
  *  In a column-reverse scroller the newest edge is `scrollTop` 0 and older
@@ -22,16 +26,18 @@ export function swipeShouldHaveScrolled(sample: {
   if (Math.abs(deltaY) < Math.abs(deltaX) * 2) return false;
   const range = scrollHeight - clientHeight;
   if (range <= EDGE_PX) return false;
-  const position = Math.abs(scrollTop);
+  const position = Math.max(0, -scrollTop);
   return deltaY > 0 ? position < range - EDGE_PX : position > EDGE_PX;
 }
 
 /** Report a Transcript that ignored a vertical swipe, with what was under the
  *  finger. Read-only and passive: it measures only after a gesture that did not
- *  scroll, so a normal swipe costs no layout. */
+ *  scroll within `STALL_CONFIRM_DELAY_MS`, so normal swipes and fast flicks
+ *  cost zero layout. */
 export function watchTranscriptScroll(
   scroller: HTMLElement,
   sessionId: string,
+  confirmDelayMs = STALL_CONFIRM_DELAY_MS,
 ): () => void {
   let gesture: {
     x: number;
@@ -43,11 +49,21 @@ export function watchTranscriptScroll(
     target: EventTarget | null;
   } | null = null;
   let lastReportAt = -REPORT_INTERVAL_MS;
+  let pendingTimer: number | undefined;
+
+  const cancelPending = (): void => {
+    if (pendingTimer !== undefined) {
+      globalThis.clearTimeout(pendingTimer);
+      pendingTimer = undefined;
+    }
+  };
 
   const onScroll = (): void => {
     if (gesture) gesture.scrollEvents += 1;
+    cancelPending();
   };
   const onStart = (event: TouchEvent): void => {
+    cancelPending();
     const touch = event.touches[0];
     gesture = event.touches.length === 1 && touch
       ? {
@@ -68,13 +84,16 @@ export function watchTranscriptScroll(
     gesture.lastY = touch.clientY;
     gesture.prevented ||= event.defaultPrevented;
   };
-  const onEnd = (): void => {
-    const finished = gesture;
+  const onCancel = (): void => {
+    cancelPending();
     gesture = null;
-    if (!finished || !scroller.isConnected) return;
-    const deltaX = finished.lastX - finished.x;
-    const deltaY = finished.lastY - finished.y;
-    if (Math.abs(deltaY) < MIN_SWIPE_PX) return;
+  };
+  const inspectStalled = (
+    finished: NonNullable<typeof gesture>,
+    deltaX: number,
+    deltaY: number,
+  ): void => {
+    if (!scroller.isConnected) return;
     const { scrollTop, scrollHeight, clientHeight } = scroller;
     if (
       !swipeShouldHaveScrolled({
@@ -133,16 +152,34 @@ export function watchTranscriptScroll(
       sanitizeUiTraceId("s", sessionId),
     );
   };
+  const onEnd = (): void => {
+    const finished = gesture;
+    gesture = null;
+    if (!finished || !scroller.isConnected) return;
+    if (finished.scrollEvents > 0) return;
+    const deltaX = finished.lastX - finished.x;
+    const deltaY = finished.lastY - finished.y;
+    if (Math.abs(deltaY) < MIN_SWIPE_PX) return;
+    if (Math.abs(deltaY) < Math.abs(deltaX) * 2) return;
+    cancelPending();
+    pendingTimer = globalThis.setTimeout(() => {
+      pendingTimer = undefined;
+      inspectStalled(finished, deltaX, deltaY);
+    }, confirmDelayMs);
+  };
 
   scroller.addEventListener("scroll", onScroll, { passive: true });
   const options = { capture: true, passive: true };
   document.addEventListener("touchstart", onStart, options);
   document.addEventListener("touchmove", onMove, options);
   document.addEventListener("touchend", onEnd, options);
+  document.addEventListener("touchcancel", onCancel, options);
   return () => {
+    cancelPending();
     scroller.removeEventListener("scroll", onScroll);
     document.removeEventListener("touchstart", onStart, options);
     document.removeEventListener("touchmove", onMove, options);
     document.removeEventListener("touchend", onEnd, options);
+    document.removeEventListener("touchcancel", onCancel, options);
   };
 }

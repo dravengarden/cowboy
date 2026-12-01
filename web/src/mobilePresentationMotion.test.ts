@@ -194,3 +194,16 @@ test("settled product pages do not keep a permanent will-change layer", () => {
   );
   assertEquals(reviewDrawerSource.includes('willChange: "transform"'), false);
 });
+
+test("drawer prepare keeps transcript scrollable until swipe is claimed", () => {
+  assert(motionSource.includes("\"&[data-mobile-drawer-claimed='true']\""));
+  assert(drawerSource.includes('gestureTarget.setAttribute("data-mobile-drawer-claimed", "true")'));
+  assert(drawerSource.includes('gestureTarget.removeAttribute("data-mobile-drawer-claimed")'));
+  // Sheet presentation hold only pauses transcript rendering while the sheet moves.
+  const applyOpenAt = motionSource.indexOf("const applyOpen = (open: boolean): void => {");
+  const applyMovingAt = motionSource.indexOf("const applyMoving = (): void => {", applyOpenAt);
+  assert(applyOpenAt > 0 && applyMovingAt > applyOpenAt);
+  const openBody = motionSource.slice(applyOpenAt, applyMovingAt);
+  assertEquals(openBody.includes("cowboy:transcript-direct-manipulation-start"), false);
+  assert(motionSource.slice(applyMovingAt).includes("setTranscriptPaused(moving)"));
+});

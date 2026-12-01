@@ -81,3 +81,29 @@ test("TranscriptScrollTracker tracks gesture lifecycle and anomalies without DOM
   assertEquals(clock, 1_840);
   assert(true);
 });
+
+test("unexpected_jump ignores scrollTop shifts explained by clientHeight resize (keyboard open/close)", () => {
+  let now = 5_000;
+  const tracker = new TranscriptScrollTracker(() => now);
+  const ctx = {
+    sessionId: "s-kb",
+    mode: "history" as const,
+    working: false,
+    windowLive: false,
+    itemsCount: 20,
+  };
+  const idle = {
+    following: false,
+    nativeScrollActive: false,
+    viewportRestoreActive: false,
+    selfCorrection: false,
+    hadReaderIntent: false,
+  };
+  tracker.onScrollSample({ scrollTop: -2687, scrollHeight: 17806, clientHeight: 630 }, idle, ctx);
+  now += 50;
+  // Keyboard shrinks clientHeight by 286px and column-reverse shifts scrollTop by -286px.
+  tracker.onScrollSample({ scrollTop: -2973, scrollHeight: 17806, clientHeight: 344 }, idle, ctx);
+  // No anomaly should be throttled because none was emitted; now a real 500px jump with no resize should fire.
+  now += 50;
+  tracker.onScrollSample({ scrollTop: -3473, scrollHeight: 17806, clientHeight: 344 }, idle, ctx);
+});

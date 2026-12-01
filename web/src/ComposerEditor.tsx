@@ -8,11 +8,7 @@ import {
 } from "react";
 import { Box, useTheme } from "@mui/material";
 import CodeMirror, { type ReactCodeMirrorRef } from "@uiw/react-codemirror";
-import {
-  EditorView,
-  keymap,
-  placeholder as placeholderExt,
-} from "@codemirror/view";
+import { EditorView, keymap } from "@codemirror/view";
 import { type Extension, Prec, Transaction } from "@codemirror/state";
 import { textChanges } from "./documents/textMerge";
 import {
@@ -70,6 +66,7 @@ import { moveCaretOffImageLine } from "./composer/inlineImageCaretPolicy";
 import { mobileEmptyLineCaretRepair } from "./composer/mobileEmptyLineCaret";
 import { mobileLineBreakCaretTelemetry } from "./composer/mobileLineBreakCaretTelemetry";
 import { composerInputDebugExtension } from "./composer/composerInputDebug";
+import { createDynamicPlaceholderController } from "./composer/dynamicPlaceholder";
 import { handleComposerPasteEvent } from "./composer/composerPasteHandler";
 import { reportMobileNativePasteEvent } from "./composer/mobileNativePasteTelemetry";
 import { pastedTextBeatsFiles } from "./composer/clipboardPastePolicy";
@@ -485,6 +482,18 @@ export const ComposerEditor = forwardRef<
     view.dispatch({ effects: setPromptSuggestion.of(promptSuggestion) });
   }, [promptSuggestion]);
 
+  // Keep placeholder in its own Compartment so session-ready or agent-switch
+  // placeholder changes never trigger a full CM6 reconfigure mid-composition.
+  const placeholderRef = useRef(placeholder ?? "");
+  placeholderRef.current = placeholder ?? "";
+  const placeholderController = useMemo(
+    () => createDynamicPlaceholderController(),
+    [],
+  );
+  useEffect(() => {
+    placeholderController.sync(cmRef.current?.view, placeholder ?? "");
+  }, [placeholder, placeholderController]);
+
   // A held send-chord that unmounts mid-press must not leave its timer running.
   useEffect(() => (): void => {
     if (holdTimer.current !== undefined) {
@@ -882,7 +891,7 @@ export const ComposerEditor = forwardRef<
         // Removed at the root (PWA mobile path retired). Do NOT re-add.
       }),
       history(),
-      placeholderExt(placeholder ?? ""),
+      placeholderController.extension(placeholderRef.current),
       promptSuggestionExtension(() => onPromptSuggestionDismissRef.current?.()),
       // Monospace + the Zed block-cursor styling only when vim is active (the
       // "code editor" mode); normal chat keeps the prose font. vimExt is already
@@ -1109,7 +1118,7 @@ export const ComposerEditor = forwardRef<
     [
       theme,
       sessionId,
-      placeholder,
+      placeholderController,
       vim,
       vimExt,
       aboveCursor,

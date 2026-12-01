@@ -225,6 +225,7 @@ export class UiTelemetryClient {
   private inFlight = false;
   private cancelIdleFlush: (() => void) | null = null;
   private intervalId: ReturnType<typeof setInterval> | null = null;
+  private readonly bootTag = Math.floor(Math.random() * 0x1000000).toString(36);
   private incidentSeq = 0;
   private queueDropped = 0;
 
@@ -371,7 +372,7 @@ export class UiTelemetryClient {
   ): void {
     if (this.signedOut || !VALID_CODE_RE.test(code)) return;
     const ts = this.now();
-    const incident = `inc-${++this.incidentSeq}`;
+    const incident = `inc-${this.bootTag}-${++this.incidentSeq}`;
     const recent = this.breadcrumbs[domain];
     if (recent.length > 0) {
       for (const crumb of recent) {

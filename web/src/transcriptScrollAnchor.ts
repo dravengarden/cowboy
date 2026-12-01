@@ -60,6 +60,18 @@ export function pinTranscriptToLatest(
  *  in Blink/Gecko/modern WebKit, positive in older WebKit). Probe 1px away
  *  from 0 synchronously and restore `before` without mutating `anchor.self` so
  *  an immediately following keyboard/scroll write is never swallowed. */
+/** Distance from the newest (live) edge in a `column-reverse` scroller.
+ *  Modern Blink/Gecko/WebKit use negative `scrollTop` moving toward older
+ *  history (`awayDirection = -1`); positive `scrollTop` is rubber-band
+ *  overscroll past the live bottom edge and must clamp to `0` so bouncing at
+ *  the bottom never detaches Follow or triggers history scrollback. */
+export function columnReverseDistanceFromLatest(
+  scrollTop: number,
+  awayDirection: 1 | -1 = -1,
+): number {
+  return Math.max(0, scrollTop * awayDirection);
+}
+
 export function columnReverseAwayDirection(el: HTMLElement): 1 | -1 {
   if (el.scrollTop > 0.5) return 1;
   if (el.scrollTop < -0.5) return -1;

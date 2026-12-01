@@ -17,7 +17,7 @@ import {
 import { ComposerTextarea } from "../ComposerTextarea";
 import { IME_COMPOSITION_END_HOLD_MS, imeOwnsEditable } from "../imeKey";
 import { setUiTelemetryBusy } from "../uiTelemetry";
-import { recordPlatformEditorSwap } from "./richtextTelemetry";
+import { schedulePlatformEditorSwapReport } from "./textareaImeTelemetry";
 import { useSurfaceProfile } from "../surface/SurfaceProfile";
 import {
   isDesktopVimRuntimeLoaded,
@@ -229,18 +229,18 @@ export const PlatformComposerEditor = forwardRef<
     const promoted = previousNativeTouch && !nativeTouch;
     const demoted = !previousNativeTouch && nativeTouch;
     committedNativeTouchRef.current = nativeTouch;
+    let cancelSwapReport: (() => void) | undefined;
     if (promoted || demoted) {
-      recordPlatformEditorSwap({
+      cancelSwapReport = schedulePlatformEditorSwapReport({
         id: props.sessionId ?? documentId ?? editorId,
         surface: surfaceKindRef.current,
         promoted,
         text: latestTextRef.current,
         imeHeld: composingRef.current || compositionEndedAtRef.current > 0,
         hadFocus: promoted ? focusPromotedEditor : focusDemotedEditor,
-        hasFocusAfter: childEditorRef.current?.hasFocus() ?? false,
         pastePromotion: promoted && pastePromotionPendingRef.current,
         caretBefore: promoted ? promotionCaretRef.current : demotionSelectionRef.current?.head ?? null,
-        caretAfter: childEditorRef.current?.getSelection().head ?? null,
+        readEditor: () => childEditorRef.current,
       });
     }
     if (promoted) {
@@ -251,6 +251,7 @@ export const PlatformComposerEditor = forwardRef<
       demotionSelectionRef.current = null;
       demotionFocusPendingRef.current = false;
     }
+    return cancelSwapReport;
   }, [nativeTouch]);
 
   useEffect(() => {

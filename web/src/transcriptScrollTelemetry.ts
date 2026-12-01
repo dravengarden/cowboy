@@ -70,6 +70,7 @@ export class TranscriptScrollTracker {
   private gesture: ActiveGesture | null = null;
   private lastScrollTop: number | null = null;
   private lastScrollHeight: number | null = null;
+  private lastClientHeight: number | null = null;
   private lastSessionId = "";
   private lastAnomalyAt = new Map<string, number>();
 
@@ -84,6 +85,7 @@ export class TranscriptScrollTracker {
     this.lastSessionId = sessionId;
     this.lastScrollTop = null;
     this.lastScrollHeight = null;
+    this.lastClientHeight = null;
     this.gesture = null;
     setUiTelemetryBusy("scroll", false);
   }
@@ -126,7 +128,7 @@ export class TranscriptScrollTracker {
         {
           trigger,
           scroll_top: round1(geom.scrollTop),
-          from_bottom: round1(Math.abs(geom.scrollTop)),
+          from_bottom: round1(Math.max(0, -geom.scrollTop)),
           scroll_height: Math.round(geom.scrollHeight),
           client_height: Math.round(geom.clientHeight),
           following,
@@ -150,7 +152,7 @@ export class TranscriptScrollTracker {
           trigger: this.gesture.trigger,
           paused_ms: Math.round(t - this.gesture.renderPausedSinceMs),
           scroll_events: this.gesture.scrollEvents,
-          from_bottom: round1(Math.abs(geom.scrollTop)),
+          from_bottom: round1(Math.max(0, -geom.scrollTop)),
           working: ctx.working,
           mode: ctx.mode,
         },
@@ -175,8 +177,10 @@ export class TranscriptScrollTracker {
     this.resetIfSessionChanged(ctx.sessionId);
     const prevTop = this.lastScrollTop;
     const prevHeight = this.lastScrollHeight;
+    const prevClientHeight = this.lastClientHeight;
     this.lastScrollTop = geom.scrollTop;
     this.lastScrollHeight = geom.scrollHeight;
+    this.lastClientHeight = geom.clientHeight;
 
     if (this.gesture) {
       this.gesture.scrollEvents += 1;
@@ -194,9 +198,10 @@ export class TranscriptScrollTracker {
     }
 
     const deltaTop = geom.scrollTop - prevTop;
-    const prevFromBottom = Math.abs(prevTop);
-    const fromBottom = Math.abs(geom.scrollTop);
+    const prevFromBottom = Math.max(0, -prevTop);
+    const fromBottom = Math.max(0, -geom.scrollTop);
     const heightDelta = prevHeight === null ? 0 : geom.scrollHeight - prevHeight;
+    const clientHeightDelta = prevClientHeight === null ? 0 : geom.clientHeight - prevClientHeight;
 
     // 1) Detached reader unexpectedly snapped back to the bottom edge without
     //    active native scrolling.
@@ -230,9 +235,10 @@ export class TranscriptScrollTracker {
 
     // 2) Large unexpected scrollTop jump while idle (neither user gesture nor
     //    self-correction nor restore).
+    const residualJump = Math.abs(deltaTop - clientHeightDelta);
     if (
       !state.nativeScrollActive &&
-      Math.abs(deltaTop) >= UNEXPECTED_JUMP_PX &&
+      residualJump >= UNEXPECTED_JUMP_PX &&
       !(state.following && fromBottom <= 2) &&
       this.canEmitAnomaly("unexpected_jump")
     ) {
@@ -245,6 +251,7 @@ export class TranscriptScrollTracker {
           scroll_top: round1(geom.scrollTop),
           delta_px: round1(deltaTop),
           height_delta_px: Math.round(heightDelta),
+          client_height_delta_px: Math.round(clientHeightDelta),
           from_bottom: round1(fromBottom),
           scroll_height: Math.round(geom.scrollHeight),
           client_height: Math.round(geom.clientHeight),
@@ -278,7 +285,7 @@ export class TranscriptScrollTracker {
     const renderPausedMs = active.renderPausedSinceMs !== null
       ? Math.max(0, t - active.renderPausedSinceMs)
       : 0;
-    const fromBottom = Math.abs(geom.scrollTop);
+    const fromBottom = Math.max(0, -geom.scrollTop);
     const spanPx = Math.abs(active.maxScrollTop - active.minScrollTop);
 
     recordUiEvent(

@@ -808,3 +808,18 @@ test("restore uses the saved offset until the anchor mounts", () => {
     savedAnchorTop: 120,
   }), -400);
 });
+
+test("live-edge viewport restore converges in a short window without waiting 30 frames", () => {
+  assertEquals(
+    shouldContinueTranscriptViewportRestore({ tries: 5, stableFrames: 3, liveEdge: true }),
+    true,
+  );
+  assertEquals(
+    shouldContinueTranscriptViewportRestore({ tries: 6, stableFrames: 3, liveEdge: true }),
+    false,
+  );
+  assertEquals(
+    transcriptViewportRestoreTimedOut({ tries: 480, stableFrames: 3, liveEdge: true }),
+    false,
+  );
+});

@@ -207,17 +207,22 @@ export const TRANSCRIPT_VIEWPORT_RESTORE_FRAME_LIMIT = 480;
 export function shouldContinueTranscriptViewportRestore(input: {
   tries: number;
   stableFrames: number;
+  liveEdge?: boolean;
 }): boolean {
-  return (input.tries < 30 || input.stableFrames < 8) &&
+  const minTries = input.liveEdge ? 6 : 30;
+  const minStable = input.liveEdge ? 3 : 8;
+  return (input.tries < minTries || input.stableFrames < minStable) &&
     input.tries < TRANSCRIPT_VIEWPORT_RESTORE_FRAME_LIMIT;
 }
 
 export function transcriptViewportRestoreTimedOut(input: {
   tries: number;
   stableFrames: number;
+  liveEdge?: boolean;
 }): boolean {
+  const minStable = input.liveEdge ? 3 : 8;
   return input.tries >= TRANSCRIPT_VIEWPORT_RESTORE_FRAME_LIMIT &&
-    input.stableFrames < 8;
+    input.stableFrames < minStable;
 }
 
 export function shouldAllowTranscriptViewportBackfill(input: {

@@ -33,3 +33,10 @@ test("short and sideways gestures are not swipes", () => {
   assertEquals(swipeShouldHaveScrolled({ ...sample, deltaY: 20 }), false);
   assertEquals(swipeShouldHaveScrolled({ ...sample, deltaX: 150 }), false);
 });
+
+test("positive rubber-band overscroll at bottom edge is not treated as detached room", () => {
+  assertEquals(
+    swipeShouldHaveScrolled({ ...sample, deltaY: -200, scrollTop: 9 }),
+    false,
+  );
+});

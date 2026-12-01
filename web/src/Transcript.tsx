@@ -80,6 +80,7 @@ import {
   applyScrollbackReplacement,
   captureFreezeAnchor,
   columnReverseAwayDirection,
+  columnReverseDistanceFromLatest,
   createFreezeAnchor,
   desktopTranscriptScrollSteps,
   type FreezeAnchor,
@@ -939,7 +940,7 @@ export function Transcript({
     // placeholder instead of making a late spinner flash above them.
     setScrollbackLoading(true);
     setScrollbackFillHeight(targetHeight);
-    transcriptScrollTracker(el).onScrollback(sessionIdRef.current, "start", { beforeSeq: pagingRef.current?.beforeSeq ?? null, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight, fromBottom: Math.abs(el.scrollTop) });
+    transcriptScrollTracker(el).onScrollback(sessionIdRef.current, "start", { beforeSeq: pagingRef.current?.beforeSeq ?? null, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight, fromBottom: columnReverseDistanceFromLatest(el.scrollTop) });
     void (async (): Promise<void> => {
       let mountedContent = false;
       try {
@@ -972,7 +973,7 @@ export function Transcript({
                 scrollbackRetryTimerRef.current = null;
                 const currentEl = parentRef.current;
                 if (!currentEl) return;
-                const fromBottom = Math.abs(currentEl.scrollTop);
+                const fromBottom = columnReverseDistanceFromLatest(currentEl.scrollTop);
                 const fromTop = currentEl.scrollHeight -
                   currentEl.clientHeight - fromBottom;
                 if (fromTop <= currentEl.clientHeight * 3) {
@@ -981,7 +982,7 @@ export function Transcript({
               }, 700);
             } else if (currentPaging && !currentPaging.reachedStart) {
               setScrollbackFailed(true);
-              transcriptScrollTracker(el).onScrollback(sessionIdRef.current, "failed", { beforeSeq: currentPaging.beforeSeq, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight, fromBottom: Math.abs(el.scrollTop) });
+              transcriptScrollTracker(el).onScrollback(sessionIdRef.current, "failed", { beforeSeq: currentPaging.beforeSeq, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight, fromBottom: columnReverseDistanceFromLatest(el.scrollTop) });
             }
             break;
           }
@@ -1035,7 +1036,7 @@ export function Transcript({
             el.querySelectorAll<HTMLElement>("[data-key]").length -
               baseRowCount,
           );
-          const fromBottom = Math.abs(el.scrollTop);
+          const fromBottom = columnReverseDistanceFromLatest(el.scrollTop);
           const fromTop = el.scrollHeight - el.clientHeight - fromBottom;
           if (
             !currentPaging || !shouldContinueScrollbackFill({
@@ -1615,7 +1616,7 @@ export function Transcript({
       const el = parentRef.current;
       if (
         !stick.current || nativeScrollActiveRef.current || !el ||
-        Math.abs(el.scrollTop) > 1 || el.scrollHeight <= el.clientHeight + 1
+        columnReverseDistanceFromLatest(el.scrollTop) > 1 || el.scrollHeight <= el.clientHeight + 1
       ) return;
       releaseFollowedHistory(sessionIdRef.current);
     }, 750);
@@ -1666,9 +1667,16 @@ export function Transcript({
     let touching = false;
     let pointerScrolling = false;
     let magneticArmed = false;
-    let directManipulationActive = false;
+    let directManipulationCount = 0;
     let directManipulationShouldFollow = false;
     let nativeScrollSettleTimer: number | undefined;
+    let directManipWatchdogTimer: number | undefined;
+    const clearDirectManipWatchdog = (): void => {
+      if (directManipWatchdogTimer !== undefined) {
+        globalThis.clearTimeout(directManipWatchdogTimer);
+        directManipWatchdogTimer = undefined;
+      }
+    };
     const magneticThreshold = (): number => {
       const lineHeight =
         Number.parseFloat(globalThis.getComputedStyle(el).lineHeight) || 24;
@@ -1740,7 +1748,7 @@ export function Transcript({
         globalThis.clearTimeout(nativeScrollSettleTimer);
       }
       nativeScrollSettleTimer = globalThis.setTimeout(() => {
-        const fromBottom = Math.abs(el.scrollTop);
+        const fromBottom = columnReverseDistanceFromLatest(el.scrollTop);
         const settleDecision = transcriptScrollSettleDecision({
           history: managesScrollHistoryRef.current,
           working: workingRef.current,
@@ -1768,6 +1776,9 @@ export function Transcript({
           saveViewport();
           scheduleHistoryRelease();
           nativeScrollSettleTimer = globalThis.setTimeout(() => {
+            if (stick.current && columnReverseDistanceFromLatest(el.scrollTop) > 1) pinTranscriptToLatest(el, freezeRef.current);
+            directManipulationCount = 0;
+            clearDirectManipWatchdog();
             nativeScrollActiveRef.current = false;
             resumePresentedTimeline();
             tracker.onGestureSettled("follow", sGeom(), stick.current, false, sCtx());
@@ -1777,6 +1788,8 @@ export function Transcript({
         }
         if (!stick.current) captureAnchor();
         saveViewport();
+        directManipulationCount = 0;
+        clearDirectManipWatchdog();
         nativeScrollActiveRef.current = false;
         resumePresentedTimeline();
         tracker.onGestureSettled("detached", sGeom(), stick.current, freezeRef.current.key !== null, sCtx());
@@ -1800,7 +1813,7 @@ export function Transcript({
       // transcript touch; detach + setState here is a React render on the
       // same frames as the first peek translate. Unfollow when scroll
       // actually leaves the live edge.
-      const fromBottom = Math.abs(el.scrollTop);
+      const fromBottom = columnReverseDistanceFromLatest(el.scrollTop);
       const prefetch = historyPrefetchTransition({
         managed: managesScrollHistoryRef.current,
         detached: !stick.current,
@@ -1816,18 +1829,35 @@ export function Transcript({
     };
     const onTouchEnd = (): void => {
       touching = false;
-      if (nativeScrollActiveRef.current && !directManipulationActive) markNativeScrollActive("touch");
+      if (nativeScrollActiveRef.current && directManipulationCount === 0) markNativeScrollActive("touch");
+    };
+    const resetStuckInteraction = (): void => {
+      if (!touching && !pointerScrolling && directManipulationCount === 0 && !nativeScrollActiveRef.current && !renderPausedRef.current) return;
+      touching = false;
+      pointerScrolling = false;
+      directManipulationCount = 0;
+      directManipulationShouldFollow = false;
+      clearDirectManipWatchdog();
+      if (nativeScrollSettleTimer !== undefined) {
+        globalThis.clearTimeout(nativeScrollSettleTimer);
+        nativeScrollSettleTimer = undefined;
+      }
+      nativeScrollActiveRef.current = false;
+      resumePresentedTimeline();
+      tracker.onGestureSettled("direct_manip_end", sGeom(), stick.current, freezeRef.current.key !== null, sCtx());
     };
     const onDirectManipulationStart = (): void => {
-      if (directManipulationActive) return;
-      directManipulationActive = true;
+      directManipulationCount += 1;
+      clearDirectManipWatchdog();
+      directManipWatchdogTimer = globalThis.setTimeout(resetStuckInteraction, 12_000);
+      if (directManipulationCount > 1) return;
       drawerCatchupActiveRef.current = false;
       // Transcript's own touchstart runs before the app-shell bubble listener
       // can direction-lock the drawer gesture. It may already have detached a
       // bottom-following reader, so infer that original intent from geometry.
       directManipulationShouldFollow = stick.current ||
         (
-          Math.abs(el.scrollTop) <= 1 &&
+          columnReverseDistanceFromLatest(el.scrollTop) <= 1 &&
           (managesScrollHistoryRef.current || workingRef.current)
         );
       cancelHistoryRelease();
@@ -1841,8 +1871,10 @@ export function Transcript({
       }
     };
     const onDirectManipulationEnd = (): void => {
-      if (!directManipulationActive) return;
-      directManipulationActive = false;
+      if (directManipulationCount === 0) return;
+      directManipulationCount -= 1;
+      if (directManipulationCount > 0) return;
+      clearDirectManipWatchdog();
       if (directManipulationShouldFollow) {
         const was = stick.current;
         stick.current = true;
@@ -1885,7 +1917,7 @@ export function Transcript({
     const onPointerEnd = (): void => {
       if (!pointerScrolling) return;
       pointerScrolling = false;
-      if (nativeScrollActiveRef.current && !directManipulationActive) markNativeScrollActive("pointer_scrollbar");
+      if (nativeScrollActiveRef.current && directManipulationCount === 0) markNativeScrollActive("pointer_scrollbar");
     };
     const onPointerMove = (event: PointerEvent): void => {
       if (pointerScrolling && event.buttons === 0) onPointerEnd();
@@ -1924,12 +1956,12 @@ export function Transcript({
         nativeScrollActive: nativeScrollActiveRef.current,
         touchActive: touching,
         pointerActive: pointerScrolling,
-        directManipulationActive,
+        directManipulationActive: directManipulationCount > 0,
       });
       tracker.onScrollSample(geom, { following: stick.current, nativeScrollActive: nativeScrollActiveRef.current, viewportRestoreActive: false, selfCorrection: false, hadReaderIntent: readerOwned }, sCtx());
       const trig: TranscriptScrollTrigger = touching ? "touch" : pointerScrolling ? "pointer_scrollbar" : "unknown";
       if (readerOwned) markNativeScrollActive(trig);
-      const fromBottom = Math.abs(geom.scrollTop);
+      const fromBottom = columnReverseDistanceFromLatest(geom.scrollTop);
       if (readerOwned && fromBottom > 1 && stick.current) detach();
       if (!readerOwned) {
         if (!stick.current) captureAnchor();
@@ -2050,7 +2082,10 @@ export function Transcript({
     globalThis.addEventListener("pointercancel", onPointerEnd, {
       passive: true,
     });
+    const onVisibilityHide = (): void => { if (document.hidden) resetStuckInteraction(); };
     globalThis.addEventListener("blur", onPointerEnd);
+    globalThis.addEventListener("pagehide", resetStuckInteraction);
+    document.addEventListener("visibilitychange", onVisibilityHide);
     const unsubscribeSticky = subscribeSticky(() => {
       if (!getSticky(sessionIdRef.current) && stick.current) { detach("sticky_store"); if (!nativeScrollActiveRef.current) captureAnchor(); }
     });
@@ -2170,6 +2205,9 @@ export function Transcript({
       );
       el.removeEventListener("keydown", onKeyDown);
       ro.disconnect();
+      globalThis.removeEventListener("pagehide", resetStuckInteraction);
+      document.removeEventListener("visibilitychange", onVisibilityHide);
+      clearDirectManipWatchdog();
       if (nativeScrollSettleTimer !== undefined) {
         globalThis.clearTimeout(nativeScrollSettleTimer);
       }
@@ -2237,6 +2275,7 @@ export function Transcript({
       return () => cancelAnimationFrame(frame);
     }
     let raf = 0, tries = 0, stableFrames = 0, previousHeight = -1, anchorFound = false;
+    const restoreLiveEdge = mode === "history" && stick.current && !restoreOffset;
     const restoreStartedAt = performance.now();
     const position = (): void => {
       if (!viewportRestoreActiveRef.current) return;
@@ -2263,7 +2302,8 @@ export function Transcript({
           ? 0
           : columnReverseAwayDirection(el) *
             Math.max(0, el.scrollHeight - el.clientHeight);
-        if (Math.abs(el.scrollTop - expected) >= 0.5) {
+        const offsetTol = expected === 0 ? 1 : 0.5;
+        if (Math.abs(el.scrollTop - expected) > offsetTol) {
           el.scrollTop = expected;
         }
         if (restoreDetached) {
@@ -2275,7 +2315,7 @@ export function Transcript({
           };
         }
         const stable = Math.abs(el.scrollHeight - previousHeight) < 0.5 &&
-          Math.abs(el.scrollTop - expected) < 0.5;
+          Math.abs(el.scrollTop - expected) <= offsetTol;
         stableFrames = stable ? stableFrames + 1 : 0;
         previousHeight = el.scrollHeight;
       }
@@ -2283,10 +2323,10 @@ export function Transcript({
       // Lazy Markdown, fonts, images and deeper pages can commit after the
       // first frames. Keep the restore skeleton until the offset stabilizes
       // or the bounded restore window runs out. Reader input cancels it.
-      if (shouldContinueTranscriptViewportRestore({ tries, stableFrames })) {
+      if (shouldContinueTranscriptViewportRestore({ tries, stableFrames, liveEdge: restoreLiveEdge })) {
         raf = requestAnimationFrame(position);
       } else {
-        const timedOut = mode === "history" && transcriptViewportRestoreTimedOut({ tries, stableFrames });
+        const timedOut = mode === "history" && transcriptViewportRestoreTimedOut({ tries, stableFrames, liveEdge: restoreLiveEdge });
         if (timedOut) {
           // A stale/deep anchor must not expose an endless sequence of
           // intermediate pages after the bounded restore skeleton. Fall back

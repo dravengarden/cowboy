@@ -84,3 +84,48 @@ test("MdliveRebuildTracker aggregates fast rebuilds and flushes cleanly", () => 
   tracker.flushSummary();
   assertEquals(now, 41_000);
 });
+
+test("isUnexpectedCaretZero ignores Vim Normal moves and non-composing deletions", () => {
+  // Vim `k` / `gg` programmatic cursor move to offset 0 without editing text
+  assertEquals(
+    isUnexpectedCaretZero({
+      docChanged: false,
+      selectionSet: true,
+      prevHead: 75,
+      nextHead: 0,
+      docLenBefore: 201,
+      docLenAfter: 201,
+      userEvent: "programmatic",
+      composing: false,
+    }),
+    false,
+  );
+  // Vim `d4j` deleting lines from offset 0 while not composing
+  assertEquals(
+    isUnexpectedCaretZero({
+      docChanged: true,
+      selectionSet: true,
+      prevHead: 112,
+      nextHead: 0,
+      docLenBefore: 201,
+      docLenAfter: 89,
+      userEvent: "input.type.compose.start",
+      composing: false,
+    }),
+    false,
+  );
+  // Genuine bug: composing/inserting text jumps caret to 0
+  assertEquals(
+    isUnexpectedCaretZero({
+      docChanged: true,
+      selectionSet: true,
+      prevHead: 25,
+      nextHead: 0,
+      docLenBefore: 25,
+      docLenAfter: 28,
+      userEvent: "input.type.compose",
+      composing: true,
+    }),
+    true,
+  );
+});

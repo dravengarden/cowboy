@@ -53,6 +53,7 @@ export function reportRichTextHostSwap(detail: {
   caretBefore: number | null;
   caretAfter: number | null;
   docLen: number;
+  swapDelayMs?: number | undefined;
 }): void {
   const fields = {
     surface: detail.surface,
@@ -66,6 +67,7 @@ export function reportRichTextHostSwap(detail: {
     caret_before: detail.caretBefore,
     caret_after: detail.caretAfter,
     doc_len: detail.docLen,
+    ...(detail.swapDelayMs !== undefined ? { swap_delay_ms: Math.round(detail.swapDelayMs) } : {}),
   };
   const caretLostToZero = detail.docLen > 0 &&
     detail.caretBefore !== null && detail.caretBefore > 0 &&
@@ -110,6 +112,7 @@ export function recordPlatformEditorSwap(params: {
   pastePromotion: boolean;
   caretBefore: number | null;
   caretAfter: number | null;
+  swapDelayMs?: number | undefined;
 }): void {
   const reason = params.promoted
     ? (imageTokensInText(params.text).length > 0
@@ -129,8 +132,10 @@ export function recordPlatformEditorSwap(params: {
     caretBefore: params.caretBefore,
     caretAfter: params.caretAfter,
     docLen: params.text.length,
+    swapDelayMs: params.swapDelayMs,
   });
 }
+
 
 export function reportRichTextSourceModeToggle(enabled: boolean): void {
   recordUiEvent(
@@ -174,6 +179,7 @@ export function reportRichTextCommand(detail: {
     detail.traceId,
   );
 }
+
 
 export function reportRichTextPaste(detail: {
   traceId?: string | undefined;
@@ -439,8 +445,10 @@ export function isUnexpectedCaretZero(input: {
   selectionSet: boolean;
   prevHead: number;
   nextHead: number;
+  docLenBefore?: number | undefined;
   docLenAfter: number;
   userEvent: string;
+  composing?: boolean | undefined;
 }): boolean {
   if (input.docLenAfter <= 0 || input.prevHead <= 0 || input.nextHead !== 0) {
     return false;
@@ -452,6 +460,21 @@ export function isUnexpectedCaretZero(input: {
     input.userEvent.startsWith("delete") ||
     input.userEvent === "undo" ||
     input.userEvent === "redo"
+  ) {
+    return false;
+  }
+  // Vim Normal-mode navigation (e.g. `k` / `gg`) dispatches a programmatic
+  // selection-only transaction to offset 0 with no document edit.
+  if (!input.docChanged && input.userEvent === "programmatic") {
+    return false;
+  }
+  // Vim Normal-mode line deletions (e.g. `dd`, `d4j`) can delete from offset 0
+  // under a non-delete userEvent while not composing and land legitimately at 0.
+  if (
+    input.docChanged &&
+    !input.composing &&
+    input.docLenBefore !== undefined &&
+    input.docLenAfter < input.docLenBefore
   ) {
     return false;
   }
@@ -648,8 +671,10 @@ class RichTextViewTelemetry {
         selectionSet: update.selectionSet,
         prevHead: prevSel.head,
         nextHead: nextSel.head,
+        docLenBefore,
         docLenAfter,
         userEvent,
+        composing: update.view.composing,
       })
     ) {
       recordUiAnomaly(

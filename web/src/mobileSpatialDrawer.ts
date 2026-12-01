@@ -285,7 +285,7 @@ export function bindMobileSpatialDrawer({
       directManipulationActive = false;
       presentationArmed = false;
       for (const layer of animatedLayers()) demoteLayer(layer);
-      gestureTarget.removeAttribute("data-mobile-drawer-moving");
+      gestureTarget.removeAttribute("data-mobile-drawer-moving"); gestureTarget.removeAttribute("data-mobile-drawer-claimed");
       releasePresentation?.();
       releasePresentation = undefined;
       globalThis.dispatchEvent(
@@ -530,6 +530,7 @@ export function bindMobileSpatialDrawer({
     const claimed = !gesture.locked;
     if (!gesture.locked) {
       gesture.locked = true;
+      gestureTarget.setAttribute("data-mobile-drawer-claimed", "true");
       publishProgress(gesture.startOffset + normalizedDelta);
     }
     event.preventDefault();
@@ -591,9 +592,7 @@ export function bindMobileSpatialDrawer({
     settle(startOpen, 0, releaseDirectManipulation, width);
   };
   const onResize = (): void => {
-    presentationWidth = drawerWidth();
-    publishDrawerWidth(presentationWidth);
-    render(getOpen() ? presentationWidth : 0);
+    presentationWidth = drawerWidth(); publishDrawerWidth(presentationWidth); render(getOpen() ? presentationWidth : 0);
   };
 
   if (getOpen()) {
@@ -613,19 +612,17 @@ export function bindMobileSpatialDrawer({
   gestureTarget.addEventListener("touchstart", onTouchStart, { passive: true });
   gestureTarget.addEventListener("touchmove", onTouchMove, { passive: false });
   gestureTarget.addEventListener("touchend", onTouchEnd, { passive: true });
-  gestureTarget.addEventListener("touchcancel", onTouchCancel, {
-    passive: true,
-  });
+  gestureTarget.addEventListener("touchcancel", onTouchCancel, { passive: true });
+  const onPageHide = (): void => { if (gesture) onTouchCancel(); else restoreWedgedPeek(); };
   globalThis.addEventListener("resize", onResize);
+  globalThis.addEventListener("pagehide", onPageHide);
 
   return {
     settle,
     dispose: () => {
       stopFollowingDetachedStream();
       if (gesture?.locked || directManipulationActive) {
-        globalThis.dispatchEvent(
-          new CustomEvent("cowboy:transcript-direct-manipulation-end"),
-        );
+        globalThis.dispatchEvent(new CustomEvent("cowboy:transcript-direct-manipulation-end"));
       }
       releasePresentation?.();
       gestureTarget.removeEventListener("touchstart", onTouchStart);
@@ -633,9 +630,10 @@ export function bindMobileSpatialDrawer({
       gestureTarget.removeEventListener("touchend", onTouchEnd);
       gestureTarget.removeEventListener("touchcancel", onTouchCancel);
       globalThis.removeEventListener("resize", onResize);
+      globalThis.removeEventListener("pagehide", onPageHide);
       globalThis.clearTimeout(settleTimer);
       pendingSettle = false;
-      gestureTarget.removeAttribute("data-mobile-drawer-moving");
+      gestureTarget.removeAttribute("data-mobile-drawer-moving"); gestureTarget.removeAttribute("data-mobile-drawer-claimed");
       gestureTarget.style.removeProperty("--mobile-drawer-width");
       drawer.style.removeProperty("transform");
       drawer.style.removeProperty("isolation");

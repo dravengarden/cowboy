@@ -21,6 +21,7 @@ import {
 import { insertNativeInlineImages } from "./composer/mobileCompactEditorPolicy";
 import { attachComposerInputDebug } from "./composer/composerInputDebug";
 import { reportMobileNativePasteEvent } from "./composer/mobileNativePasteTelemetry";
+import { textareaImeTelemetry } from "./composer/textareaImeTelemetry";
 import { hasDraftMod, hasSendMod } from "./platform";
 import {
   IME_COMPOSITION_END_HOLD_MS,
@@ -1050,20 +1051,20 @@ export const ComposerTextarea = forwardRef<
           composingRef.current = true;
           compositionEndedAtRef.current = 0;
           lastNativeValueRef.current = e.currentTarget.value;
+          textareaImeTelemetry(e.currentTarget, sessionId).onStart(e.currentTarget);
         }}
         onCompositionUpdate={(e): void => {
           composingRef.current = true;
           lastNativeValueRef.current = e.currentTarget.value;
+          textareaImeTelemetry(e.currentTarget, sessionId).onUpdate();
         }}
         onCompositionEnd={(e): void => {
           composingRef.current = false;
           compositionEndedAtRef.current = Date.now();
           lastNativeValueRef.current = e.currentTarget.value;
+          textareaImeTelemetry(e.currentTarget, sessionId).onEnd(e.currentTarget);
           onChange(e.currentTarget.value);
-          sync(
-            e.currentTarget.value,
-            e.currentTarget.selectionStart ?? e.currentTarget.value.length,
-          );
+          sync(e.currentTarget.value, e.currentTarget.selectionStart ?? e.currentTarget.value.length);
           rememberSelection(e.currentTarget);
         }}
         onSelect={(e): void => {
@@ -1150,12 +1151,8 @@ export const ComposerTextarea = forwardRef<
           const files = pastedTextBeatsFiles(e.clipboardData)
             ? []
             : clipboardFiles(e.clipboardData);
-          reportMobileNativePasteEvent({
-            surface: "textarea",
-            clipboard: e.clipboardData,
-            fileCount: files.length,
-            consumed: files.length > 0 && !!onPasteFiles,
-          });
+          reportMobileNativePasteEvent({ surface: "textarea", clipboard: e.clipboardData, fileCount: files.length, consumed: files.length > 0 && !!onPasteFiles });
+          textareaImeTelemetry(e.currentTarget, sessionId).onPaste(e.currentTarget, files.length, (e.clipboardData?.getData("text/plain") ?? "").length);
           if (files.length > 0 && onPasteFiles) {
             e.preventDefault();
             onPasteFiles(files);

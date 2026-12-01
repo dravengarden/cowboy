@@ -4,6 +4,7 @@ import {
   applyScrollbackReplacement,
   binarySearchRowNearY,
   columnReverseAwayDirection,
+  columnReverseDistanceFromLatest,
   createFreezeAnchor,
   pinTranscriptToLatest,
   shouldTriggerSessionNonce,
@@ -175,4 +176,15 @@ test("Transcript scroll invariants protect Mobile and Desktop from scroll regres
   assertEquals(src.includes("rowHeightsRef.current.clear();"), true);
   assertEquals(src.includes("shouldTriggerSessionNonce(lastNonceRef.current, sessionId, scrollNonce)"), true);
   assertEquals(src.includes("shouldTriggerSessionNonce(lastTopNonceRef.current, sessionId, topNonce)"), true);
+});
+
+test("columnReverseDistanceFromLatest clamps bottom rubber-band overscroll to 0", () => {
+  assertEquals(columnReverseDistanceFromLatest(0), 0);
+  assertEquals(columnReverseDistanceFromLatest(-120), 120);
+  // Positive scrollTop on modern Blink/WebKit is bottom rubber-band overscroll.
+  assertEquals(columnReverseDistanceFromLatest(2), 0);
+  assertEquals(columnReverseDistanceFromLatest(9), 0);
+  // Explicit legacy positive-away engine still computes distance positively.
+  assertEquals(columnReverseDistanceFromLatest(48, 1), 48);
+  assertEquals(columnReverseDistanceFromLatest(-5, 1), 0);
 });

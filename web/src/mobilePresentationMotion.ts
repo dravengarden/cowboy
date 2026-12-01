@@ -67,9 +67,34 @@ export const mobileCompositorFlattenSx = {
     },
 };
 
+/** Non-destructive compositor pre-warming for drawer prepare (2px tremor).
+ *  Keeps overflow scrolling & pointer-events live until the swipe is claimed so
+ *  a vertical thumb flick on iOS is never killed by a 2px horizontal tremor. */
+const mobileDrawerPrepareSx = {
+  ...mobileCodeSwipeFlattenSx,
+  "& [data-mobile-drawer-surface] [data-key]": {
+    contain: "none",
+  },
+  "& [data-mobile-drawer-surface] .MuiCircularProgress-root, & [data-mobile-drawer-surface] .MuiSkeleton-root, & [data-mobile-drawer-surface] [data-mobile-css-animation]":
+    {
+      animationPlayState: "paused",
+    },
+};
+
 export function mobilePresentationMovingRootSx(
   attr: "data-mobile-drawer-moving" | "data-mobile-product-moving",
 ): Record<string, unknown> {
+  if (attr === "data-mobile-drawer-moving") {
+    return {
+      "&[data-mobile-drawer-moving='true']": mobileDrawerPrepareSx,
+      // Apply overflow:hidden + pointer-events:none only after the drawer
+      // actually claims the horizontal gesture (18px slop), never at 2px prepare.
+      "&[data-mobile-drawer-claimed='true']": {
+        ...mobileCompositorFlattenSx,
+        "& [data-mobile-overflow-layer]": mobileOverflowTileFlattenSx,
+      },
+    };
+  }
   const flatten = attr === "data-mobile-product-moving"
     ? {
       ...mobileCompositorFlattenSx,
@@ -153,24 +178,24 @@ export function bindMobileSheetPresentationHold(
 ): () => void {
   let release: (() => void) | undefined;
   let announced = false;
+  const setTranscriptPaused = (paused: boolean): void => {
+    if (paused === announced) return;
+    announced = paused;
+    globalThis.dispatchEvent(
+      new CustomEvent(
+        paused
+          ? "cowboy:transcript-direct-manipulation-start"
+          : "cowboy:transcript-direct-manipulation-end",
+      ),
+    );
+  };
   const applyOpen = (open: boolean): void => {
     if (open) {
       root.setAttribute("data-mobile-sheet-presented", "true");
-      if (!announced) {
-        announced = true;
-        globalThis.dispatchEvent(
-          new CustomEvent("cowboy:transcript-direct-manipulation-start"),
-        );
-      }
       applyMoving();
       return;
     }
-    if (announced) {
-      announced = false;
-      globalThis.dispatchEvent(
-        new CustomEvent("cowboy:transcript-direct-manipulation-end"),
-      );
-    }
+    setTranscriptPaused(false);
     release?.();
     release = undefined;
     root.removeAttribute("data-mobile-sheet-presented");
@@ -179,6 +204,7 @@ export function bindMobileSheetPresentationHold(
     const moving =
       root.querySelector("[data-detent-sheet][data-detent-moving]") !==
         null;
+    setTranscriptPaused(moving);
     if (moving) {
       release ??= holdStorePresentation();
       return;
