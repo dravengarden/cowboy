@@ -184,40 +184,13 @@ const meta = preview.meta({
 
 export default meta;
 
-export const IPhone18ProDark = meta.story({
-  name: "iPhone 18 Pro (Dark)",
+export const Default = meta.story({
+  name: "Default",
   parameters: {
     appleDevice: {
       defaults: {
         device: "iphone18Pro",
         chrome: true,
-        appearance: "dark",
-      },
-    },
-  },
-});
-
-export const IPhone17Light = meta.story({
-  name: "iPhone 17 (Light)",
-  parameters: {
-    appleDevice: {
-      defaults: {
-        device: "iphone17",
-        chrome: true,
-        appearance: "light",
-      },
-    },
-  },
-});
-
-export const IPadPro11 = meta.story({
-  name: 'iPad Pro 11" (Dark)',
-  parameters: {
-    appleDevice: {
-      defaults: {
-        device: "ipadPro11",
-        chrome: true,
-        appearance: "dark",
       },
     },
   },

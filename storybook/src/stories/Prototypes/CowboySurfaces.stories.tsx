@@ -407,8 +407,8 @@ const meta = preview.meta({
 
 export default meta;
 
-export const MobileAgentIPhone18Pro = meta.story({
-  name: "Mobile Agent · iPhone 18 Pro (Dark)",
+export const MobileAgent = meta.story({
+  name: "Mobile Agent",
   render: () => <MobileAgentPrototype />,
   parameters: {
     appleDevice: {
@@ -416,48 +416,18 @@ export const MobileAgentIPhone18Pro = meta.story({
         device: "iphone18Pro",
         chrome: true,
         keyboard: false,
-        appearance: "dark",
-      },
-    },
-  },
-});
-
-export const MobileAgentWithKeyboard = meta.story({
-  name: "Mobile Agent · iPhone 18 Pro + Keyboard",
-  render: () => <MobileAgentPrototype />,
-  parameters: {
-    appleDevice: {
-      defaults: {
-        device: "iphone18Pro",
-        chrome: true,
-        keyboard: true,
-        appearance: "dark",
       },
     },
   },
 });
 
 export const DesktopCockpit = meta.story({
-  name: "Desktop · 3-Pane Vim Cockpit (Dark)",
+  name: "Desktop · 3-Pane Vim Cockpit",
   render: () => <DesktopCockpitPrototype />,
   parameters: {
     appleDevice: {
       defaults: {
         device: "reset",
-        appearance: "dark",
-      },
-    },
-  },
-});
-
-export const DesktopCockpitLight = meta.story({
-  name: "Desktop · 3-Pane Vim Cockpit (Light)",
-  render: () => <DesktopCockpitPrototype />,
-  parameters: {
-    appleDevice: {
-      defaults: {
-        device: "reset",
-        appearance: "light",
       },
     },
   },

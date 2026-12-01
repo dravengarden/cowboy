@@ -190,39 +190,6 @@ const meta = preview.meta({
 
 export default meta;
 
-export const DesktopDark = meta.story({
-  name: "Desktop (Dark)",
-  parameters: {
-    appleDevice: {
-      defaults: {
-        device: "reset",
-        appearance: "dark",
-      },
-    },
-  },
-});
-
-export const DesktopLight = meta.story({
-  name: "Desktop (Light)",
-  parameters: {
-    appleDevice: {
-      defaults: {
-        device: "reset",
-        appearance: "light",
-      },
-    },
-  },
-});
-
-export const IPhone18Pro = meta.story({
-  name: "iPhone 18 Pro (Dark)",
-  parameters: {
-    appleDevice: {
-      defaults: {
-        device: "iphone18Pro",
-        chrome: true,
-        appearance: "dark",
-      },
-    },
-  },
+export const AllProviders = meta.story({
+  name: "All Providers",
 });

@@ -173,25 +173,12 @@ const meta = preview.meta({
 
 export default meta;
 
-export const DarkDesktop = meta.story({
-  name: "Desktop (Dark)",
+export const Default = meta.story({
+  name: "Default",
   parameters: {
     appleDevice: {
       defaults: {
         device: "reset",
-        appearance: "dark",
-      },
-    },
-  },
-});
-
-export const LightDesktop = meta.story({
-  name: "Desktop (Light)",
-  parameters: {
-    appleDevice: {
-      defaults: {
-        device: "reset",
-        appearance: "light",
       },
     },
   },
