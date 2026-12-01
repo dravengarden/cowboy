@@ -91,11 +91,67 @@ export function isRefusedInput(detail: string | null): boolean {
   if (!plainObject(data) || !plainObject(data.cowboy)) return false;
   const cowboy = data.cowboy;
   const backend = cowboy.antigravity_backend;
-  return REFUSED_INPUT_CODES.has(code) && cowboy.prompt_rejected === code &&
+  return (
+    REFUSED_INPUT_CODES.has(code) &&
+    cowboy.prompt_rejected === code &&
     cowboy.policy_violation === undefined &&
     cowboy.uncertain_effect === undefined &&
-    plainObject(backend) && backend.class === "not_dispatched" &&
-    backend.dispatches === 0 && backend.successes === 0 &&
-    backend.transient === 0 && Array.isArray(backend.refusals) &&
-    backend.refusals.length === 0;
+    plainObject(backend) &&
+    backend.class === "not_dispatched" &&
+    backend.dispatches === 0 &&
+    backend.successes === 0 &&
+    backend.transient === 0 &&
+    Array.isArray(backend.refusals) &&
+    backend.refusals.length === 0
+  );
+}
+
+/** The proxy's closed prefix of a non-refusal backend step failure that
+ *  terminated `agy`'s executor while keeping the worker alive. */
+const STEP_FAILED_PREFIX = "antigravity_step_failed:";
+
+/** Whether a failed turn's detail is a proven recoverable live-worker step
+ *  failure: the provider kept the worker alive (and on a remote Machine the
+ *  Controller projected `crashed` only to hold the queue), so offering
+ *  Continue in the status bar is honest and reuses the live worker. */
+export function isRecoverableLiveTurnFailure(detail: string | null): boolean {
+  if (detail == null || !detail.startsWith(STEP_FAILED_PREFIX)) return false;
+  const split = detail.indexOf(": ");
+  if (split < 0) return false;
+  const code = detail.slice(STEP_FAILED_PREFIX.length, split);
+  if (!/^[a-z0-9_.-]{1,128}$/i.test(code)) return false;
+  let data: unknown;
+  try {
+    data = JSON.parse(detail.slice(split + 2));
+  } catch {
+    return false;
+  }
+  if (!plainObject(data) || data.errorKind !== "provider_step_failed") return false;
+  if (!plainObject(data.cowboy)) return false;
+  const cowboy = data.cowboy;
+  const backend = cowboy.antigravity_backend;
+  const failure = cowboy.antigravity_step_failure;
+  if (
+    cowboy.policy_violation !== undefined ||
+    !plainObject(backend) ||
+    backend.class !== "ok" ||
+    !plainObject(failure)
+  ) {
+    return false;
+  }
+  const statusOk =
+    failure.status === undefined ||
+    failure.status === null ||
+    (typeof failure.status === "string" && /^[A-Z_]{1,64}$/.test(failure.status));
+  const codeOk =
+    failure.code === undefined ||
+    failure.code === null ||
+    (typeof failure.code === "number" &&
+      Number.isInteger(failure.code) &&
+      failure.code >= 100 &&
+      failure.code <= 599);
+  const hasOne =
+    (failure.status !== undefined && failure.status !== null) ||
+    (failure.code !== undefined && failure.code !== null);
+  return statusOk && codeOk && hasOne;
 }

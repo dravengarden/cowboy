@@ -19,6 +19,9 @@ pub const VIOLATION_PREFIX: &str = "antigravity_policy_violation:";
 /// The proxy's JSON-RPC error prefix of a prompt `agy` refused before
 /// dispatching it: its log proves nothing reached the backend.
 pub const PROMPT_REJECTED_PREFIX: &str = "antigravity_prompt_rejected:";
+/// The proxy's JSON-RPC error prefix of a non-refusal backend step failure
+/// that terminated `agy`'s executor while `agy` answered `end_turn`.
+pub const STEP_FAILED_PREFIX: &str = "antigravity_step_failed:";
 /// The backend class the proxy reports beside a prompt rejection.
 const NOT_DISPATCHED: &str = "not_dispatched";
 /// The prompt rejections the proxy may report (`LOCAL_REJECTIONS`).
@@ -607,6 +610,72 @@ fn prompt_rejection(code: &str, cowboy: &serde_json::Map<String, serde_json::Val
             .get("refusals")
             .and_then(|v| v.as_array())
             .is_some_and(Vec::is_empty)
+}
+
+/// Whether a turn ending (`error: …`) or its bare error text is the proxy's
+/// complete, consistent non-refusal backend step failure: `agy`'s executor
+/// aborted on a backend error (such as HTTP 404 or 400) without an account
+/// refusal or policy violation, and the worker stays alive for continuation.
+#[must_use]
+pub fn is_step_failure(ending: &str) -> bool {
+    let error = ending.strip_prefix("error: ").unwrap_or(ending);
+    let Some((message, data)) = error.split_once(": ") else {
+        return false;
+    };
+    let Some(code) = message.strip_prefix(STEP_FAILED_PREFIX) else {
+        return false;
+    };
+    if closed_code(code).is_none() {
+        return false;
+    }
+    serde_json::from_str::<serde_json::Value>(data)
+        .ok()
+        .and_then(|data| {
+            let obj = data.as_object()?;
+            if obj.get("errorKind").and_then(serde_json::Value::as_str)
+                != Some("provider_step_failed")
+            {
+                return Some(false);
+            }
+            let cowboy = obj.get("cowboy")?.as_object()?;
+            Some(step_failure(cowboy))
+        })
+        .unwrap_or(false)
+}
+
+fn step_failure(cowboy: &serde_json::Map<String, serde_json::Value>) -> bool {
+    let Some(backend) = cowboy
+        .get("antigravity_backend")
+        .and_then(serde_json::Value::as_object)
+    else {
+        return false;
+    };
+    let Some(failure) = cowboy
+        .get("antigravity_step_failure")
+        .and_then(serde_json::Value::as_object)
+    else {
+        return false;
+    };
+    let valid_status = match failure.get("status") {
+        None | Some(serde_json::Value::Null) => true,
+        Some(serde_json::Value::String(status)) => {
+            !status.is_empty()
+                && status.len() <= 64
+                && status.chars().all(|c| c.is_ascii_uppercase() || c == '_')
+        }
+        Some(_) => false,
+    };
+    let valid_code = match failure.get("code") {
+        None | Some(serde_json::Value::Null) => true,
+        Some(value) => value.as_u64().is_some_and(|n| (100..=599).contains(&n)),
+    };
+    let has_status_or_code = failure.get("status").is_some_and(|v| !v.is_null())
+        || failure.get("code").is_some_and(|v| !v.is_null());
+    cowboy.get("policy_violation").is_none()
+        && backend.get("class").and_then(serde_json::Value::as_str) == Some("ok")
+        && valid_status
+        && valid_code
+        && has_status_or_code
 }
 
 /// The account transition a signal causes: the state to enter (never lower

@@ -52,20 +52,89 @@ function monotonicDeltaMs(fromDayMs, toDayMs) {
   return delta >= 0 && delta <= DAY_MS ? delta : undefined;
 }
 
+// Canonical Google RPC status names as `agy` 1.5.20's `ccpahttp` transport
+// formats them (PascalCase from Go gRPC codes) mapped to wire SCREAMING_SNAKE.
+const RPC_STATUS = Object.freeze({
+  Canceled: "CANCELLED",
+  Cancelled: "CANCELLED",
+  Unknown: "UNKNOWN",
+  InvalidArgument: "INVALID_ARGUMENT",
+  DeadlineExceeded: "DEADLINE_EXCEEDED",
+  NotFound: "NOT_FOUND",
+  AlreadyExists: "ALREADY_EXISTS",
+  PermissionDenied: "PERMISSION_DENIED",
+  ResourceExhausted: "RESOURCE_EXHAUSTED",
+  FailedPrecondition: "FAILED_PRECONDITION",
+  Aborted: "ABORTED",
+  OutOfRange: "OUT_OF_RANGE",
+  Unimplemented: "UNIMPLEMENTED",
+  Internal: "INTERNAL",
+  Unavailable: "UNAVAILABLE",
+  DataLoss: "DATA_LOSS",
+  Unauthenticated: "UNAUTHENTICATED",
+});
+
+function normalizeRpcStatus(token) {
+  if (typeof token !== "string") return undefined;
+  if (Object.hasOwn(RPC_STATUS, token)) return RPC_STATUS[token];
+  return /^[A-Z][A-Z_]{1,63}$/.test(token) ? token : undefined;
+}
+
+/**
+ * Parse the structured status/code header immediately following an `agy`
+ * executor or retry log prefix. Anchored strictly at position 0 of the error
+ * tail so arbitrary message text later on the line is never inspected.
+ *
+ * Matches both legacy `agy` 1.5.9/1.5.14 lines (`RESOURCE_EXHAUSTED (code 429)`)
+ * and `agy` 1.5.20 `ccpahttp` transport lines (`transport error (NotFound, HTTP 404)`,
+ * `transport error (HTTP 502)`, `transport error (Unavailable)`).
+ */
+function parseBackendErrorHead(tail) {
+  const direct = /^([A-Z][A-Z_]{1,63}) \(code (\d{3})\)/.exec(tail);
+  if (direct) {
+    return { status: direct[1], code: Number(direct[2]) };
+  }
+  const typedTransport = /^transport error \(([A-Za-z][A-Za-z_]{1,63}), HTTP (\d{3})\)/.exec(tail);
+  if (typedTransport) {
+    return {
+      status: normalizeRpcStatus(typedTransport[1]),
+      code: Number(typedTransport[2]),
+    };
+  }
+  const httpTransport = /^transport error \(HTTP (\d{3})\)/.exec(tail);
+  if (httpTransport) {
+    return { status: undefined, code: Number(httpTransport[1]) };
+  }
+  const statusTransport = /^transport error \(([A-Za-z][A-Za-z_]{1,63})\)/.exec(tail);
+  if (statusTransport) {
+    const status = normalizeRpcStatus(statusTransport[1]);
+    return status ? { status, code: undefined } : undefined;
+  }
+  return undefined;
+}
+
 // One successful model request (a backend step) of the turn.
 const SUCCESS = new RegExp(
   `${PREFIX}http_helpers\\.go:\\d+\\] URL: https://[a-z0-9.-]+\\.googleapis\\.com/v1internal:streamGenerateContent\\?alt=sse Trace: 0x[0-9a-f]+ ResponseID: \\S+$`,
 );
 // The agent loop's terminal failure of a backend step: status and code.
 const STEP_FAILURE = new RegExp(
-  `${PREFIX}errorreport\\.go:\\d+\\] (?:agent executor error: )?generating and executing: ([A-Z_]+) \\(code (\\d{3})\\)`,
+  `${PREFIX}errorreport\\.go:\\d+\\] (?:agent executor error: )?generating and executing: (.+)$`,
 );
 // A failed attempt the agent loop retries: status and code.
-const RETRY = new RegExp(
-  `${PREFIX}run\\.go:\\d+\\] Run: attempt \\d+ failed \\(([A-Z_]+) \\(code (\\d{3})\\)`,
-);
+const RETRY = new RegExp(`${PREFIX}run\\.go:\\d+\\] Run: attempt \\d+ failed \\((.+)$`);
 const TRANSIENT_CODES = new Set([500, 502, 503, 504]);
 const transient = (record) => record.kind === "retry" && TRANSIENT_CODES.has(record.code);
+
+function parseStepFailureLine(line) {
+  const match = STEP_FAILURE.exec(line);
+  return match ? parseBackendErrorHead(match[1]) : undefined;
+}
+
+function parseRetryLine(line) {
+  const match = RETRY.exec(line);
+  return match ? parseBackendErrorHead(match[1]) : undefined;
+}
 const DISPATCH = new RegExp(
   `${PREFIX}(?:server\\.go:\\d+\\] Sending user message to conversation \\S+ \\(items=\\d+, media=\\d+\\)$|prompt\\.go:\\d+\\] Responding to pending ask_question for session )`,
 );
@@ -129,8 +198,8 @@ export function parseStepTimings(text, sessionId, nonce) {
       anchorMs = parseGlogDayMs(line);
       continue;
     }
-    const retry = RETRY.exec(line);
-    if (retry && TRANSIENT_CODES.has(Number(retry[2]))) {
+    const retry = parseRetryLine(line);
+    if (retry && TRANSIENT_CODES.has(retry.code)) {
       transientRetries += 1;
     }
   }
@@ -199,14 +268,14 @@ export function parseRecords(text, sessionId, nonce) {
       records.push({ kind: "prompt" });
       continue;
     }
-    const retry = RETRY.exec(line);
+    const retry = parseRetryLine(line);
     if (retry) {
-      records.push({ kind: "retry", status: retry[1], code: Number(retry[2]) });
+      records.push({ kind: "retry", status: retry.status, code: retry.code });
       continue;
     }
-    const step = STEP_FAILURE.exec(line);
+    const step = parseStepFailureLine(line);
     if (step) {
-      records.push({ kind: "step_failure", status: step[1], code: Number(step[2]) });
+      records.push({ kind: "step_failure", status: step.status, code: step.code });
       continue;
     }
     if (REQUEST_FAILURE.test(line)) {
@@ -336,9 +405,12 @@ export function classify(records, { prior = [] } = {}) {
       // Match strictly against the MOST RECENT preceding request_failure with
       // the same status/code — never skipping a newer generic failure and never
       // inheriting suspension from an earlier log window (`prior`).
-      const matched = seenFailures.findLast(
-        ({ failure }) => failure.status === record.status && failure.code === record.code,
-      );
+      const matched =
+        record.status !== undefined && record.code !== undefined
+          ? seenFailures.findLast(
+              ({ failure }) => failure.status === record.status && failure.code === record.code,
+            )
+          : undefined;
       const source = matched?.failure;
       const inheritedReasons = source
         ? matched.fromPrior
@@ -362,6 +434,20 @@ export function classify(records, { prior = [] } = {}) {
   }
   const end = records.findIndex((record) => record.kind === "barrier");
   const turn = end < 0 ? records : records.slice(0, end);
+  // A terminal step failure is a `step_failure` in this turn with no later
+  // successful backend step (a later `success` means the loop or parent
+  // recovered from an earlier or child failure).
+  let terminalStepFailure;
+  for (const record of turn) {
+    if (record.kind === "step_failure") {
+      terminalStepFailure = {
+        status: record.status ?? null,
+        code: record.code ?? null,
+      };
+    } else if (record.kind === "success") {
+      terminalStepFailure = undefined;
+    }
+  }
   const evidence = {
     successes,
     barrier,
@@ -377,15 +463,73 @@ export function classify(records, { prior = [] } = {}) {
   if (classes.size > 0) {
     return { class: PRECEDENCE.find((name) => classes.has(name)), ...evidence };
   }
-  return { class: "ok", ...evidence };
+  const result = { class: "ok", ...evidence };
+  if (terminalStepFailure !== undefined) {
+    TERMINAL_STEP_FAILURES.set(result, terminalStepFailure);
+  }
+  return result;
 }
 
 const STEP_TIMINGS = new WeakMap();
+const TERMINAL_STEP_FAILURES = new WeakMap();
 const INCOMPLETE_OBSERVATIONS = new WeakSet();
 
 /** Retrieve content-free step timings associated with a `settle()` result. */
 export function stepTimingsFor(classified) {
   return classified && typeof classified === "object" ? STEP_TIMINGS.get(classified) : undefined;
+}
+
+/**
+ * Retrieve the terminal non-refusal backend step failure (`{ status, code }`)
+ * associated with an `ok`-classified turn result, or `undefined`.
+ */
+export function terminalStepFailureFor(classified) {
+  return classified && typeof classified === "object"
+    ? TERMINAL_STEP_FAILURES.get(classified)
+    : undefined;
+}
+
+/** Associate a terminal non-refusal step failure with a classified backend observation. */
+export function markTerminalStepFailure(classified, failure) {
+  if (classified && typeof classified === "object" && failure && typeof failure === "object") {
+    TERMINAL_STEP_FAILURES.set(classified, failure);
+  }
+  return classified;
+}
+
+/** Closed slug for a terminal non-refusal step failure (`antigravity_step_failed:<slug>`). */
+export function stepFailureCode(failure) {
+  if (!failure || typeof failure !== "object") return "unknown";
+  const status =
+    typeof failure.status === "string" && /^[A-Z][A-Z_]{1,63}$/.test(failure.status)
+      ? failure.status.toLowerCase()
+      : undefined;
+  const code =
+    Number.isInteger(failure.code) && failure.code >= 100 && failure.code <= 599
+      ? String(failure.code)
+      : undefined;
+  if (status && code) return `${status}_${code}`;
+  if (status) return status;
+  if (code) return `http_${code}`;
+  return "unknown";
+}
+
+/** Content-free human summary for a terminal non-refusal step failure. */
+export function stepFailureText(failure) {
+  const status =
+    typeof failure?.status === "string" && /^[A-Z][A-Z_]{1,63}$/.test(failure.status)
+      ? failure.status
+      : undefined;
+  const code =
+    Number.isInteger(failure?.code) && failure.code >= 100 && failure.code <= 599
+      ? failure.code
+      : undefined;
+  if (status && code !== undefined) {
+    return `Antigravity backend error (${status}, HTTP ${code}).`;
+  }
+  if (status) return `Antigravity backend error (${status}).`;
+  if (code !== undefined) return `Antigravity backend error (HTTP ${code}).`;
+  return "Antigravity ended the turn after a backend error.";
 }
 
 /** Mark a classified backend observation as incomplete (missing cursor, unreadable, or truncated). */

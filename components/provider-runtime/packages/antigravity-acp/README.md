@@ -245,15 +245,15 @@ byte offset at the turn's start (window ≤ 4 MiB). Lines matched, observed with
 `agy` 1.5.9 and the dedicated test account (`testdata/`); the barrier with
 1.5.9 and 1.5.14 (`just agy-barrier-probe`):
 
-| Record                         | Line (glog prefix `I1117 05:11:38.187128     363 ` omitted)                                                                                              |
-| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| success (one per backend step) | `http_helpers.go:709] URL: https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse Trace: 0x… ResponseID: …`                  |
-| barrier (turn end)             | `server.go:213] ACP Request received: _cowboy/evidence_barrier/<nonce>` (1.5.9: `server.go:988]`)                                                        |
-| step failure                   | `errorreport.go:307] agent executor error: generating and executing: PERMISSION_DENIED (code 403): …` (and the same without `agent executor error: `)    |
-| retried attempt                | `run.go:316] Run: attempt 1 failed (UNAVAILABLE (code 503): …), retrying in 4s`                                                                          |
-| request failure                | `http_helpers.go:876] Failed to make code assist backend request (<url>): {` followed by the `google.rpc` JSON error ending in a line `}`                |
-| prompt receipt                 | `server.go:213] ACP Request received: session/prompt`                                                                                                    |
-| dispatch (prompt reached loop) | `server.go:1883] Sending user message to conversation <id> (items=…, media=…)` or `prompt.go:358] Responding to pending ask_question for session <id> …` |
+| Record                         | Line (glog prefix `I1117 05:11:38.187128     363 ` omitted)                                                                                                                                                                                     |
+| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| success (one per backend step) | `http_helpers.go:709] URL: https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse Trace: 0x… ResponseID: …`                                                                                                         |
+| barrier (turn end)             | `server.go:213] ACP Request received: _cowboy/evidence_barrier/<nonce>` (1.5.9: `server.go:988]`)                                                                                                                                               |
+| step failure                   | `errorreport.go:307] agent executor error: generating and executing: PERMISSION_DENIED (code 403): …` (or `agy` 1.5.20 `ccpahttp`: `…generating and executing: transport error (NotFound, HTTP 404): …`; also without `agent executor error: `) |
+| retried attempt                | `run.go:316] Run: attempt 1 failed (UNAVAILABLE (code 503): …), retrying in 4s` (or `transport error (Unavailable, HTTP 503): …`)                                                                                                               |
+| request failure                | `http_helpers.go:876] Failed to make code assist backend request (<url>): {` followed by the `google.rpc` JSON error ending in a line `}`                                                                                                       |
+| prompt receipt                 | `server.go:213] ACP Request received: session/prompt`                                                                                                                                                                                           |
+| dispatch (prompt reached loop) | `server.go:1883] Sending user message to conversation <id> (items=…, media=…)` or `prompt.go:358] Responding to pending ask_question for session <id> …`                                                                                        |
 
 The barrier is a request only the proxy sends, once the turn's reply has
 arrived: `_cowboy/evidence_barrier/<nonce>` with a fresh random nonce, which

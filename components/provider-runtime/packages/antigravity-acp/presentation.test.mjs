@@ -5,6 +5,7 @@ import {
   agyNotice,
   availableCommands,
   facadeTool,
+  isRetryAgyNotice,
   planUpdate,
   presentExtension,
   presentedTool,
@@ -278,6 +279,24 @@ test("agy's own status lines become notices; the model's text does not", () => {
   assert.equal(
     agyNotice({ sessionUpdate: "agent_thought_chunk", content: chunk("\u26a0 x").content }),
     undefined,
+  );
+  assert.equal(
+    isRetryAgyNotice(agyNotice(chunk("\n\u26a0 API error (attempt 1): UNAVAILABLE (code 503)\n"))),
+    true,
+  );
+  assert.equal(
+    isRetryAgyNotice(
+      agyNotice(chunk("\n\u26a0 NOT_FOUND (code 404): Requested entity was not found.\n")),
+    ),
+    false,
+  );
+  assert.equal(
+    isRetryAgyNotice(
+      agyNotice(
+        chunk("\n\u26a0 INVALID_ARGUMENT (code 400): Request contains an invalid argument.\n"),
+      ),
+    ),
+    false,
   );
 });
 

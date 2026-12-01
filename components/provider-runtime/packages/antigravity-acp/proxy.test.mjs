@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { markIncompleteObservation } from "./evidence.mjs";
+import {
+  classify,
+  markIncompleteObservation,
+  markTerminalStepFailure,
+  parseRecords,
+  terminalStepFailureFor,
+} from "./evidence.mjs";
 import {
   AcpProxy,
   accountPlan,
@@ -9,6 +15,7 @@ import {
   localRejection,
   PROMPT_REJECTED_PREFIX,
   REFUSAL_PREFIX,
+  STEP_FAILED_PREFIX,
   stripTier,
   supportsFormElicitation,
   TURN_ERROR_CODE,
@@ -63,6 +70,8 @@ function harness({
           sessionId,
           stopReason,
         };
+        const stepFailure = terminalStepFailureFor(backend);
+        if (stepFailure) markTerminalStepFailure(result, stepFailure);
         return backendIncomplete ? markIncompleteObservation(result) : result;
       },
     },
@@ -3628,4 +3637,106 @@ test("agentCwd rewrites agy session cwd on new/load/resume while projection keep
   );
   assert.equal(agent.at(-1).params.cwd, "/tmp/private-empty/workspace");
   assert.equal(agent.at(-1).params._meta.antigravity.systemPrompt.append, "PROJECTION /occupied");
+});
+
+test("terminal non-refusal step failure (404/400) turns agy end_turn into antigravity_step_failed without parking the account", async () => {
+  for (const [label, logLine, warning, slug, status, code, message] of [
+    [
+      "404",
+      "E1201 14:15:17.817513 24675 errorreport.go:282] agent executor error: generating and executing: transport error (NotFound, HTTP 404): Requested entity was not found.: NOT_FOUND (code 404): Requested entity was not found.",
+      "\n\u26a0 NOT_FOUND (code 404): Requested entity was not found.\n",
+      "not_found_404",
+      "NOT_FOUND",
+      404,
+      "Antigravity backend error (NOT_FOUND, HTTP 404).",
+    ],
+    [
+      "400",
+      "E1201 14:41:09.771572 627 errorreport.go:282] agent executor error: generating and executing: transport error (InvalidArgument, HTTP 400): Request contains an invalid argument.: INVALID_ARGUMENT (code 400): Request contains an invalid argument.",
+      "\n\u26a0 INVALID_ARGUMENT (code 400): Request contains an invalid argument.\n",
+      "invalid_argument_400",
+      "INVALID_ARGUMENT",
+      400,
+      "Antigravity backend error (INVALID_ARGUMENT, HTTP 400).",
+    ],
+  ]) {
+    const settled = classify(parseRecords(logLine));
+    const { proxy, client } = harness({ backend: settled });
+    await proxy.fromClient(
+      request(1, "initialize", { clientCapabilities: { session: { notices: true } } }),
+    );
+    await proxy.fromClient(request(9, "session/prompt", { sessionId: "s", prompt: [] }));
+    await proxy.fromAgent({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "s",
+        update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: warning } },
+      },
+    });
+    await proxy.fromAgent({ jsonrpc: "2.0", id: 9, result: { stopReason: "end_turn" } });
+    const reply = client.at(-1);
+    assert.equal(reply.id, 9, label);
+    assert.equal(reply.error.code, TURN_ERROR_CODE, label);
+    assert.equal(reply.error.message, `${STEP_FAILED_PREFIX}${slug}`, label);
+    assert.equal(reply.error.data.errorKind, "provider_step_failed", label);
+    assert.equal(reply.error.data.message, message, label);
+    assert.equal(reply.error.data.cowboy.antigravity_backend.class, "ok", label);
+    assert.deepEqual(reply.error.data.cowboy.antigravity_step_failure, { status, code }, label);
+  }
+});
+
+test("cancelled turn or parent with subagent-only step failure does not misreport antigravity_step_failed", async () => {
+  const log404 =
+    "E1201 14:15:17.817513 24675 errorreport.go:282] agent executor error: generating and executing: transport error (NotFound, HTTP 404): Requested entity was not found.";
+
+  // Cancelled turn keeps stopReason=cancelled even if a step_failure appeared.
+  const cancelledSettled = classify(parseRecords(log404));
+  const c = harness({ backend: cancelledSettled });
+  await c.proxy.fromClient(request(1, "session/prompt", { sessionId: "s", prompt: [] }));
+  await c.proxy.fromClient(request(2, "session/cancel", { sessionId: "s" }));
+  await c.proxy.fromAgent({ jsonrpc: "2.0", id: 1, result: { stopReason: "end_turn" } });
+  assert.equal(c.client.at(-1).error, undefined);
+
+  // Parent turn where a subagent ran (`turn.subagents = true`) and the parent
+  // received no terminal error notice (or produced prose after one) stays ok.
+  const subSettled = classify(parseRecords(log404));
+  const sub = harness({ backend: subSettled });
+  await sub.proxy.fromClient(request(3, "session/prompt", { sessionId: "s", prompt: [] }));
+  sub.proxy.turns.get("s").subagents = true;
+  await sub.proxy.fromAgent({
+    jsonrpc: "2.0",
+    method: "session/update",
+    params: {
+      sessionId: "s",
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "Subagent failed; handled cleanly." },
+      },
+    },
+  });
+  await sub.proxy.fromAgent({ jsonrpc: "2.0", id: 3, result: { stopReason: "end_turn" } });
+  assert.equal(sub.client.at(-1).error, undefined);
+  assert.equal(sub.client.at(-1).result.stopReason, "end_turn");
+});
+
+test("structured output turn fails immediately on terminal step failure instead of sending schema correction", async () => {
+  const log400 =
+    "E1201 14:41:09.771572 627 errorreport.go:282] agent executor error: generating and executing: transport error (InvalidArgument, HTTP 400): Request contains an invalid argument.";
+  const settled = classify(parseRecords(log400));
+  const { proxy, agent, client } = harness({ backend: settled, managed: true });
+  await openedSession(proxy);
+  await proxy.fromClient(structuredTurn(22));
+  await proxy.fromAgent(
+    agentText("\n\u26a0 INVALID_ARGUMENT (code 400): Request contains an invalid argument.\n"),
+  );
+  await proxy.fromAgent({ jsonrpc: "2.0", id: 22, result: { stopReason: "end_turn" } });
+  assert.equal(
+    agent.filter((message) => String(message.id).startsWith("cowboy-correction-")).length,
+    0,
+    "no schema correction prompt should be sent after a terminal backend step failure",
+  );
+  const reply = client.at(-1);
+  assert.equal(reply.id, 22);
+  assert.equal(reply.error.message, `${STEP_FAILED_PREFIX}invalid_argument_400`);
 });

@@ -340,6 +340,11 @@ pub fn classify_crash_detail(detail: Option<&str>) -> &'static str {
     if detail.is_some_and(crate::account_controls::is_prompt_rejection) {
         return "provider_input_rejected";
     }
+    // A non-refusal backend step error (such as HTTP 404 or 400) terminated
+    // the executor while keeping the worker alive and the account healthy.
+    if detail.is_some_and(crate::account_controls::is_step_failure) {
+        return "provider_step_failed";
+    }
     if detail.is_some_and(crate::provider_behavior::is_session_restore_timeout_error) {
         return "session_restore_timeout";
     }

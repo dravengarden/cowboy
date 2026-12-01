@@ -23,6 +23,7 @@ export const SPLIT_SOURCES = {
   ],
   "Transcript.tsx": [
     "./Transcript.tsx",
+    "./SessionStatusBar.tsx",
     "./ToolDetailsBrowser.tsx",
     "./TranscriptItems.tsx",
     "./TranscriptPlaceholders.tsx",

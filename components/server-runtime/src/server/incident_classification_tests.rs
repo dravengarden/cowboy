@@ -145,6 +145,32 @@ fn a_prompt_the_agent_refused_before_running_is_refused_input() {
 }
 
 #[test]
+fn antigravity_non_refusal_step_failure_classifies_as_provider_step_failed() {
+    let data = serde_json::json!({
+        "message": "Antigravity backend error (NOT_FOUND, HTTP 404).",
+        "errorKind": "provider_step_failed",
+        "cowboy": {
+            "antigravity_backend": {
+                "class": "ok", "successes": 4, "barrier": false,
+                "prompts": 1, "dispatches": 1, "transient": 0, "refusals": [],
+            },
+            "antigravity_step_failure": { "status": "NOT_FOUND", "code": 404 },
+        },
+    });
+    let detail = format!(
+        "antigravity_step_failed:not_found_404: {}",
+        serde_json::to_string_pretty(&data).unwrap()
+    );
+    assert_eq!(classify_crash_detail(Some(&detail)), "provider_step_failed");
+    assert_eq!(classify_session_error(&detail), "provider_step_failed");
+    assert_eq!(session_error_severity("provider_step_failed"), "error");
+    assert_eq!(
+        classify_session_error("antigravity_step_failed:not_found_404"),
+        "session_command_error"
+    );
+}
+
+#[test]
 fn incident_summaries_are_bounded_on_utf8_boundaries() {
     let (summary, truncated) = bounded_incident_summary(&"你".repeat(2_000));
     assert!(truncated);

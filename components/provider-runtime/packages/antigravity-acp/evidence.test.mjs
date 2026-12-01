@@ -11,7 +11,10 @@ import {
   parseRecords,
   parseStepTimings,
   refusalClass,
+  stepFailureCode,
+  stepFailureText,
   stepTimingsFor,
+  terminalStepFailureFor,
 } from "./evidence.mjs";
 
 const ok = readFileSync(new URL("./testdata/turn-ok.txt", import.meta.url), "utf8");
@@ -369,4 +372,101 @@ test("suspension classifier matches explicit ErrorInfo reasons and structured 40
 
   const freeformProse = `${glog}server.go:200] agent text: disabled in this account for violation of Terms of Service`;
   assert.equal(classify(parseRecords(freeformProse)).class, "ok");
+});
+
+test("agy 1.5.20 ccpahttp transport errors classify 429/403 refusals and expose terminal step failures for 404/400", () => {
+  // Real agy 1.5.20 ccpahttp 429 (observed 2026-11-30 in sess-1795766084110).
+  const quota429 = [
+    "I1130 10:50:55.219567  107312 http_helpers.go:787] URL: https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse Trace: 0x47ba5e3e2f3f294c ResponseID: ClUNa-m3K-bBjdoP6b22iQg",
+    "E1130 10:53:22.827093  107312 errorreport.go:282] agent executor error: generating and executing: transport error (ResourceExhausted, HTTP 429): Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 68h11m7s.: RESOURCE_EXHAUSTED (code 429): Individual quota reached.",
+    "E1130 10:53:22.832931  107312 errorreport.go:282] generating and executing: transport error (ResourceExhausted, HTTP 429): Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 68h11m7s.: RESOURCE_EXHAUSTED (code 429): Individual quota reached.",
+  ].join("\n");
+  const r429 = classify(parseRecords(quota429));
+  assert.equal(r429.class, "rate_limited");
+  assert.equal(r429.refusals.length, 2);
+  assert.deepEqual(r429.refusals[0], { status: "RESOURCE_EXHAUSTED", code: 429, reasons: [] });
+  assert.equal(terminalStepFailureFor(r429), undefined);
+
+  // Real agy 1.5.20 ccpahttp 404 (observed 2026-12-01 in sess-1796085530047).
+  const notFound404 = [
+    "I1201 14:15:15.784530   24675 http_helpers.go:787] URL: https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse Trace: 0xb3cea3b89c677311 ResponseID: bdYOa5XHH7q_jdoPlK7piA0",
+    "E1201 14:15:17.817513   24675 errorreport.go:282] agent executor error: generating and executing: transport error (NotFound, HTTP 404): Requested entity was not found.: NOT_FOUND (code 404): Requested entity was not found.",
+    "E1201 14:15:17.830329   24675 errorreport.go:282] generating and executing: transport error (NotFound, HTTP 404): Requested entity was not found.: NOT_FOUND (code 404): Requested entity was not found.",
+  ].join("\n");
+  const r404 = classify(parseRecords(notFound404));
+  assert.equal(r404.class, "ok");
+  assert.deepEqual(r404.refusals, []);
+  assert.deepEqual(terminalStepFailureFor(r404), { status: "NOT_FOUND", code: 404 });
+  assert.equal(stepFailureCode(terminalStepFailureFor(r404)), "not_found_404");
+  assert.equal(
+    stepFailureText(terminalStepFailureFor(r404)),
+    "Antigravity backend error (NOT_FOUND, HTTP 404).",
+  );
+
+  // Real agy 1.5.20 mid-stream 400 (observed 2026-12-01 in sess-1796085530064).
+  const invalidArg400 = [
+    "I1201 14:38:05.258475     627 http_helpers.go:787] URL: https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse Trace: 0x65af5a6953ae7fd1 ResponseID: wtsOa-ipM9jFjdoPsq6e-QM",
+    "E1201 14:41:09.771572     627 errorreport.go:282] agent executor error: generating and executing: transport error (InvalidArgument, HTTP 400): Request contains an invalid argument.: INVALID_ARGUMENT (code 400): Request contains an invalid argument.",
+    "E1201 14:41:09.794820     627 errorreport.go:282] generating and executing: transport error (InvalidArgument, HTTP 400): Request contains an invalid argument.: INVALID_ARGUMENT (code 400): Request contains an invalid argument.",
+  ].join("\n");
+  const r400 = classify(parseRecords(invalidArg400));
+  assert.equal(r400.class, "ok");
+  assert.deepEqual(terminalStepFailureFor(r400), { status: "INVALID_ARGUMENT", code: 400 });
+  assert.equal(stepFailureCode(terminalStepFailureFor(r400)), "invalid_argument_400");
+  assert.equal(
+    stepFailureText(terminalStepFailureFor(r400)),
+    "Antigravity backend error (INVALID_ARGUMENT, HTTP 400).",
+  );
+
+  // ccpahttp 403 inherits prior VALIDATION_REQUIRED cleanly.
+  const prior = parseRecords(verification.split("\n").slice(0, 38).join("\n"));
+  const perm403 =
+    "E1201 14:15:17.817513   24675 errorreport.go:282] agent executor error: generating and executing: transport error (PermissionDenied, HTTP 403): Verify your account to continue.";
+  assert.equal(classify(parseRecords(perm403), { prior }).class, "verification_required");
+
+  // HTTP-only and status-only ccpahttp transport errors.
+  const http502 =
+    "E1201 14:15:17.817513   24675 errorreport.go:282] generating and executing: transport error (HTTP 502): Bad Gateway";
+  const r502 = classify(parseRecords(http502));
+  assert.equal(r502.class, "ok");
+  assert.deepEqual(terminalStepFailureFor(r502), { status: null, code: 502 });
+  assert.equal(stepFailureCode(terminalStepFailureFor(r502)), "http_502");
+  assert.equal(
+    stepFailureText(terminalStepFailureFor(r502)),
+    "Antigravity backend error (HTTP 502).",
+  );
+
+  const statusOnly =
+    "E1201 14:15:17.817513   24675 errorreport.go:282] generating and executing: transport error (Unavailable): upstream reset";
+  const rUnavail = classify(parseRecords(statusOnly));
+  assert.equal(rUnavail.class, "ok");
+  assert.deepEqual(terminalStepFailureFor(rUnavail), { status: "UNAVAILABLE", code: null });
+  assert.equal(stepFailureCode(terminalStepFailureFor(rUnavail)), "unavailable");
+  assert.equal(
+    stepFailureText(terminalStepFailureFor(rUnavail)),
+    "Antigravity backend error (UNAVAILABLE).",
+  );
+
+  // ccpahttp retried 503 counts as transient and does not become a terminal step failure.
+  const ccpaRetry = [
+    "I1201 14:15:00.000000 100 server.go:230] ACP Request received: session/prompt",
+    "I1201 14:15:01.000000 100 run.go:316] Run: attempt 1 failed (transport error (Unavailable, HTTP 503): No capacity), retrying in 4s",
+    "I1201 14:15:06.000000 100 http_helpers.go:787] URL: https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse Trace: 0x1 ResponseID: R1",
+  ].join("\n");
+  const rRetry = classify(parseRecords(ccpaRetry));
+  assert.equal(rRetry.class, "ok");
+  assert.equal(rRetry.transient, 1);
+  assert.equal(terminalStepFailureFor(rRetry), undefined);
+  assert.equal(parseStepTimings(ccpaRetry)?.transient_retries, 1);
+
+  // A step failure followed by a later successful backend step is cleared (e.g. recovered parent).
+  const recovered = `${notFound404}\nI1201 14:16:00.000000   24675 http_helpers.go:787] URL: https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse Trace: 0x2 ResponseID: R2`;
+  assert.equal(terminalStepFailureFor(classify(parseRecords(recovered))), undefined);
+
+  // Free-form prose mentioning transport error or 429/404 never triggers records.
+  const prose =
+    "E1201 14:15:17.817513 1 errorreport.go:282] agent executor error: generating and executing: model note: transport error (ResourceExhausted, HTTP 429)";
+  const rProse = classify(parseRecords(prose));
+  assert.equal(rProse.class, "ok");
+  assert.equal(terminalStepFailureFor(rProse), undefined);
 });

@@ -1,7 +1,7 @@
 {
   "authoring_schema": 2,
   "id": "antigravity",
-  "version": "0.2.52",
+  "version": "0.2.53",
   "publisher": "cowboy-first-party",
   "sdk_version": "3.7.1",
   "display": {
@@ -228,6 +228,24 @@
         },
         {
           "when": {
+            "op": "all",
+            "values": [
+              {
+                "op": "contains",
+                "value": "antigravity_step_failed:"
+              },
+              {
+                "op": "contains",
+                "value": "\"provider_step_failed\""
+              }
+            ]
+          },
+          "classification": "antigravity-step-failed",
+          "keep_worker_alive": true,
+          "retry_once_without_visible_update": false
+        },
+        {
+          "when": {
             "op": "contains",
             "value": "antigravity_policy_violation:"
           },
@@ -281,9 +299,9 @@
       },
       {
         "id": "cowboy-antigravity-acp",
-        "version": "1.0.40",
+        "version": "1.0.41",
         "source": "cowboy:components/provider-runtime/packages/antigravity-acp",
-        "integrity": "sha256:f8fddddcf40493d837384a5400a0c08e76126c32a9a1d786de017f8a7e758ee7",
+        "integrity": "sha256:22e5c7ca7cf44ef830765f8d95953cb374f890dcc9e3e5b3bd5dbbcf0ef85e88",
         "private": true
       },
       {

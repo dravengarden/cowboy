@@ -1,7 +1,7 @@
 {
   "authoring_schema": 2,
   "id": "codex",
-  "version": "3.6.54",
+  "version": "3.6.55",
   "publisher": "cowboy-first-party",
   "sdk_version": "3.7.1",
   "display": {

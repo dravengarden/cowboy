@@ -330,6 +330,15 @@ export function agyNotice(update) {
   return notice;
 }
 
+/** Whether a parsed `agyNotice` represents a retried attempt rather than a terminal error. */
+export function isRetryAgyNotice(notice) {
+  return (
+    notice?.sessionUpdate === "notice" &&
+    typeof notice.title === "string" &&
+    /^Antigravity API error \(attempt \d+\)$/u.test(notice.title)
+  );
+}
+
 /**
  * Slash commands `agy` advertises that need a tool Cowboy denies (design
  * "Feature inventory and Cowboy adaptation"): offering them would only

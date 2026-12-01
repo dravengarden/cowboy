@@ -17,9 +17,10 @@
 // same way. Every stop fails closed: a child `agy` does not confirm stopped
 // ends the unit's `agy` process, so no native work can go on unseen.
 import { randomUUID } from "node:crypto";
+import { stepFailureText, terminalStepFailureFor } from "./evidence.mjs";
 import { LIMITS, ToolError } from "./facade-tools.mjs";
 import { isUnrestrictedMode } from "./plan-gate.mjs";
-import { agyNotice } from "./presentation.mjs";
+import { agyNotice, isRetryAgyNotice } from "./presentation.mjs";
 import { childProjection } from "./projection.mjs";
 
 /** What a child is told beside the projection its parent got. */
@@ -933,11 +934,21 @@ export class Subagents {
       case "tool_call":
         child.text = "";
         child.messageId = undefined;
+        child.terminalNotice = undefined;
+        break;
+      case "tool_call_update":
+        child.terminalNotice = undefined;
         break;
       case "agent_message_chunk": {
-        if (agyNotice(update) || update.content?.type !== "text") break;
+        const notice = agyNotice(update);
+        if (notice) {
+          if (!isRetryAgyNotice(notice)) child.terminalNotice = notice.title;
+          break;
+        }
+        if (update.content?.type !== "text") break;
         const text = update.content.text;
         if (typeof text !== "string") break;
+        if (text.trim().length > 0) child.terminalNotice = undefined;
         const own = typeof update.messageId === "string" ? update.messageId : undefined;
         if (own !== undefined && own !== child.messageId) {
           child.text = "";
@@ -1001,6 +1012,17 @@ export class Subagents {
     }
     if (child.cancelled || turn?.cancelled || message.result?.stopReason === "cancelled") {
       return this.finishChild(child, "cancelled", { stopReason: "cancelled" });
+    }
+    const stepFailure = terminalStepFailureFor(settled);
+    if (
+      stepFailure !== undefined &&
+      (message.result?.stopReason ?? "end_turn") === "end_turn" &&
+      child.terminalNotice !== undefined
+    ) {
+      return this.finishChild(child, "failed", {
+        stopReason: "error",
+        error: stepFailureText(stepFailure),
+      });
     }
     return this.finishChild(child, "completed", {
       stopReason: message.result?.stopReason ?? "end_turn",

@@ -2,6 +2,7 @@ import { test } from "bun:test";
 import { assert, assertEquals } from "../../tools/test-assert.ts";
 import {
   canContinueFailedTurn,
+  isRecoverableLiveTurnFailure,
   isRefusedInput,
   REFUSED_INPUT_HINT,
   TURN_CONTINUATION_PROMPT,
@@ -17,9 +18,7 @@ test("continuing is offered only where a worker survived the turn", () => {
   // recoverable turn failure (src/acp.rs).
   assertEquals(canContinueFailedTurn("running"), true);
   assertEquals(canContinueFailedTurn("busy"), true);
-  for (
-    const dead of ["crashed", "exited", "interrupted", "starting"] as const
-  ) {
+  for (const dead of ["crashed", "exited", "interrupted", "starting"] as const) {
     assertEquals(canContinueFailedTurn(dead), false, dead);
   }
 });
@@ -45,32 +44,18 @@ test("the failure is counted once per card, and never quotes the detail", () => 
     transcript.indexOf("function TurnFailureRecovery"),
     transcript.indexOf("const reportedTurnFailures"),
   );
-  assert(
-    card.includes(
-      'reportClientLog(\n      "warn",\n      "turn_failure_surfaced"',
-    ),
-  );
+  assert(card.includes('reportClientLog(\n      "warn",\n      "turn_failure_surfaced"'));
   assert(card.includes("reportedTurnFailures.has(itemKey)"));
   assert(card.includes("submitPrompt(sessionId, TURN_CONTINUATION_PROMPT)"));
   // The detail reaches telemetry only through turnFailureTelemetry, which
   // returns the classified kind — never the raw text.
-  assert(
-    card.includes(
-      "turnFailureTelemetry(provider, detail ? rpcErrorKind(detail) : null)",
-    ),
-  );
+  assert(card.includes("turnFailureTelemetry(provider, detail ? rpcErrorKind(detail) : null)"));
 });
 
 test("the card knows which session it is offering to continue", () => {
+  assert(transcript.includes("sessionId={sessionId}\n                      status={status}"));
   assert(
-    transcript.includes(
-      "sessionId={sessionId}\n                      status={status}",
-    ),
-  );
-  assert(
-    transcript.includes(
-      "const continuable = !refusedInput && canContinueFailedTurn(status);",
-    ),
+    transcript.includes("const continuable = !refusedInput && canContinueFailedTurn(status);"),
   );
 });
 
@@ -92,24 +77,22 @@ test("refused input asks for a text answer, never offers the continuation", () =
   assert(isRefusedInput(detail(proven)));
   // Only the proxy's complete, self-consistent result counts, as the
   // Controller requires it.
-  for (
-    const unproven of [
-      "antigravity_prompt_rejected:image_answer",
-      "antigravity_prompt_rejected:image_answer: {not json",
-      detail({ antigravity_backend: backend }),
-      detail(proven, "other"),
-      // Self-consistent, but not a code the Controller recognises.
-      detail({ ...proven, prompt_rejected: "other" }, "other"),
-      detail({ ...proven, policy_violation: "search_web" }),
-      detail({ ...proven, uncertain_effect: "fs/writeFile" }),
-      detail({ ...proven, antigravity_backend: { class: "not_dispatched" } }),
-      detail({ ...proven, antigravity_backend: { ...backend, dispatches: 1 } }),
-      detail({ ...proven, antigravity_backend: { ...backend, refusals: [{}] } }),
-      "antigravity_backend_refusal:rate_limited: {}",
-      "worker exited",
-      null,
-    ]
-  ) {
+  for (const unproven of [
+    "antigravity_prompt_rejected:image_answer",
+    "antigravity_prompt_rejected:image_answer: {not json",
+    detail({ antigravity_backend: backend }),
+    detail(proven, "other"),
+    // Self-consistent, but not a code the Controller recognises.
+    detail({ ...proven, prompt_rejected: "other" }, "other"),
+    detail({ ...proven, policy_violation: "search_web" }),
+    detail({ ...proven, uncertain_effect: "fs/writeFile" }),
+    detail({ ...proven, antigravity_backend: { class: "not_dispatched" } }),
+    detail({ ...proven, antigravity_backend: { ...backend, dispatches: 1 } }),
+    detail({ ...proven, antigravity_backend: { ...backend, refusals: [{}] } }),
+    "antigravity_backend_refusal:rate_limited: {}",
+    "worker exited",
+    null,
+  ]) {
     assertEquals(isRefusedInput(unproven), false, String(unproven));
   }
   assert(REFUSED_INPUT_HINT.includes("in text"));
@@ -124,4 +107,74 @@ test("refused input asks for a text answer, never offers the continuation", () =
       'status === "crashed" && crashKey !== null && isRefusedInput(crashDetail) && (',
     ),
   );
+});
+
+test("proven Antigravity step failure offers Continue in SessionStatusBar when remote worker projects crashed", () => {
+  const stepDetail = (slug: string, payload: unknown): string =>
+    `antigravity_step_failed:${slug}: ${JSON.stringify(payload, null, 2)}`;
+  const valid404 = stepDetail("not_found_404", {
+    message: "Antigravity backend error (NOT_FOUND, HTTP 404).",
+    errorKind: "provider_step_failed",
+    cowboy: {
+      antigravity_backend: { class: "ok", successes: 4, refusals: [] },
+      antigravity_step_failure: { status: "NOT_FOUND", code: 404 },
+    },
+  });
+  const valid400 = stepDetail("invalid_argument_400", {
+    message: "Antigravity backend error (INVALID_ARGUMENT, HTTP 400).",
+    errorKind: "provider_step_failed",
+    cowboy: {
+      antigravity_backend: { class: "ok", successes: 1, refusals: [] },
+      antigravity_step_failure: { status: "INVALID_ARGUMENT", code: 400 },
+    },
+  });
+  assertEquals(isRecoverableLiveTurnFailure(valid404), true);
+  assertEquals(isRecoverableLiveTurnFailure(valid400), true);
+  for (const rejected of [
+    null,
+    "worker exited",
+    "antigravity_step_failed:not_found_404",
+    "antigravity_step_failed:not_found_404: {not json",
+    stepDetail("not_found_404", {
+      errorKind: "other",
+      cowboy: {
+        antigravity_backend: { class: "ok" },
+        antigravity_step_failure: { status: "NOT_FOUND", code: 404 },
+      },
+    }),
+    stepDetail("not_found_404", {
+      errorKind: "provider_step_failed",
+      cowboy: {
+        antigravity_backend: { class: "rate_limited" },
+        antigravity_step_failure: { status: "NOT_FOUND", code: 404 },
+      },
+    }),
+    stepDetail("not_found_404", {
+      errorKind: "provider_step_failed",
+      cowboy: {
+        policy_violation: "search_web",
+        antigravity_backend: { class: "ok" },
+        antigravity_step_failure: { status: "NOT_FOUND", code: 404 },
+      },
+    }),
+    stepDetail("not_found_404", {
+      errorKind: "provider_step_failed",
+      cowboy: {
+        antigravity_backend: { class: "ok" },
+        antigravity_step_failure: { status: null, code: null },
+      },
+    }),
+    "antigravity_backend_refusal:rate_limited: {}",
+    "antigravity_prompt_rejected:image_answer: {}",
+  ]) {
+    assertEquals(isRecoverableLiveTurnFailure(rejected), false, String(rejected));
+  }
+  const statusBar = transcript.slice(
+    transcript.indexOf("function SessionStatusBar("),
+  );
+  assert(
+    statusBar.includes('status === "crashed" && isRecoverableLiveTurnFailure(crashDetail)'),
+  );
+  assert(statusBar.includes("useContext(ComposerRecovery)"));
+  assert(statusBar.includes("submitPrompt(sessionId, TURN_CONTINUATION_PROMPT)"));
 });

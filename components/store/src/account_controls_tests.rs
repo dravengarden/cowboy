@@ -581,3 +581,89 @@ fn a_prompt_agy_rejected_before_dispatch_leaves_the_account_alone() {
     ));
     assert!(!is_prompt_rejection("Cancelled"));
 }
+
+#[test]
+fn non_refusal_step_failure_is_recognised_without_parking_the_account() {
+    let step_err = |code: &str, data: serde_json::Value| {
+        format!(
+            "error: {STEP_FAILED_PREFIX}{code}: {}",
+            serde_json::to_string_pretty(&data).unwrap()
+        )
+    };
+    let proven_404 = step_err(
+        "not_found_404",
+        serde_json::json!({
+            "message": "Antigravity backend error (NOT_FOUND, HTTP 404).",
+            "errorKind": "provider_step_failed",
+            "cowboy": {
+                "antigravity_backend": { "class": "ok", "successes": 3, "refusals": [] },
+                "antigravity_step_failure": { "status": "NOT_FOUND", "code": 404 },
+            },
+        }),
+    );
+    assert_eq!(classify_stop_reason(&proven_404), Signal::Unclassified);
+    assert_eq!(signal_transition(&classify_stop_reason(&proven_404)), None);
+    assert!(is_step_failure(&proven_404));
+    assert!(is_step_failure(proven_404.strip_prefix("error: ").unwrap()));
+
+    let proven_400 = step_err(
+        "invalid_argument_400",
+        serde_json::json!({
+            "message": "Antigravity backend error (INVALID_ARGUMENT, HTTP 400).",
+            "errorKind": "provider_step_failed",
+            "cowboy": {
+                "antigravity_backend": { "class": "ok", "successes": 1, "refusals": [] },
+                "antigravity_step_failure": { "status": "INVALID_ARGUMENT", "code": 400 },
+            },
+        }),
+    );
+    assert!(is_step_failure(&proven_400));
+
+    // Only a complete, self-consistent non-refusal step failure counts.
+    for unproven in [
+        "error: antigravity_step_failed:not_found_404".to_owned(),
+        step_err(
+            "not_found_404",
+            serde_json::json!({
+                "errorKind": "other",
+                "cowboy": {
+                    "antigravity_backend": { "class": "ok" },
+                    "antigravity_step_failure": { "status": "NOT_FOUND", "code": 404 },
+                },
+            }),
+        ),
+        step_err(
+            "not_found_404",
+            serde_json::json!({
+                "errorKind": "provider_step_failed",
+                "cowboy": {
+                    "antigravity_backend": { "class": "rate_limited" },
+                    "antigravity_step_failure": { "status": "NOT_FOUND", "code": 404 },
+                },
+            }),
+        ),
+        step_err(
+            "not_found_404",
+            serde_json::json!({
+                "errorKind": "provider_step_failed",
+                "cowboy": {
+                    "policy_violation": "search_web",
+                    "antigravity_backend": { "class": "ok" },
+                    "antigravity_step_failure": { "status": "NOT_FOUND", "code": 404 },
+                },
+            }),
+        ),
+        step_err(
+            "not_found_404",
+            serde_json::json!({
+                "errorKind": "provider_step_failed",
+                "cowboy": {
+                    "antigravity_backend": { "class": "ok" },
+                    "antigravity_step_failure": { "status": null, "code": null },
+                },
+            }),
+        ),
+    ] {
+        assert!(!is_step_failure(&unproven), "{unproven}");
+    }
+}

@@ -16,12 +16,16 @@ import {
   isIncompleteObservation,
   markIncompleteObservation,
   PRECEDENCE,
+  stepFailureCode,
+  stepFailureText,
   stepTimingsFor,
+  terminalStepFailureFor,
 } from "./evidence.mjs";
 import { EVIDENCE_LIMITS, promptText, recall, updateObservation } from "./memory.mjs";
 import {
   agyNotice,
   availableCommands,
+  isRetryAgyNotice,
   planUpdate,
   presentExtension,
   presentedTool,
@@ -93,6 +97,13 @@ export const VIOLATION_PREFIX = "antigravity_policy_violation:";
  * Google, so the account's state does not change (`localRejection`).
  */
 export const PROMPT_REJECTED_PREFIX = "antigravity_prompt_rejected:";
+/**
+ * A turn `agy`'s executor terminated on a non-refusal backend error (such as
+ * HTTP 404 NOT_FOUND or HTTP 400 INVALID_ARGUMENT) while still answering ACP
+ * `session/prompt` with `stopReason: "end_turn"`. Fails the turn without
+ * parking the account and keeps the worker alive for continuation.
+ */
+export const STEP_FAILED_PREFIX = "antigravity_step_failed:";
 /**
  * The prompt errors `agy` answers locally, by exact text (`agy` 1.5.14), each
  * with its closed code and the owner-facing sentence. Only listed texts
@@ -2472,6 +2483,35 @@ export class AcpProxy {
   }
 
   /**
+   * Track `agy`'s own terminal warning notices on a turn (`⚠ <error>`),
+   * clearing the latch if the model later emits prose or a tool call. Used to
+   * attribute a log-level terminal step failure to this exact session when
+   * subagents share the `agy` process log.
+   */
+  observeStatusNotice(params) {
+    const turn = this.turns.get(params?.sessionId);
+    if (!turn) return;
+    const update = params?.update;
+    if (update?.sessionUpdate === "tool_call" || update?.sessionUpdate === "tool_call_update") {
+      turn.terminalNotice = undefined;
+      return;
+    }
+    if (update?.sessionUpdate !== "agent_message_chunk") return;
+    const notice = agyNotice(update);
+    if (notice) {
+      if (!isRetryAgyNotice(notice)) turn.terminalNotice = notice.title;
+      return;
+    }
+    if (
+      update.content?.type === "text" &&
+      typeof update.content.text === "string" &&
+      update.content.text.trim().length > 0
+    ) {
+      turn.terminalNotice = undefined;
+    }
+  }
+
+  /**
    * Carry the account plan on every `usage_update`, the reading the worker
    * already relays as the session's usage, under Cowboy's own `_meta`
    * namespace. Anything `agy` itself put there is dropped first. `message`
@@ -2796,6 +2836,7 @@ export class AcpProxy {
             return this.client(presented);
           }
           this.observe(message.params);
+          this.observeStatusNotice(message.params);
           this.subagents.collect(message.params);
           // Before presentation, which hides some tool calls (UpdatePlan).
           const answer = this.collectReply(message.params);
@@ -3318,6 +3359,33 @@ export class AcpProxy {
         },
       });
     }
+    const rawStepFailure = terminalStepFailureFor(settled);
+    if (
+      rawStepFailure !== undefined &&
+      message.result?.stopReason === "end_turn" &&
+      turn !== undefined &&
+      turn.cancelled !== true &&
+      record.cancelled !== true &&
+      (!hadSubagents || turn.terminalNotice !== undefined)
+    ) {
+      cowboy.antigravity_step_failure = {
+        status: rawStepFailure.status,
+        code: rawStepFailure.code,
+      };
+      return this.endPrompt(record, {
+        jsonrpc: "2.0",
+        id: replyId,
+        error: {
+          code: TURN_ERROR_CODE,
+          message: `${STEP_FAILED_PREFIX}${stepFailureCode(rawStepFailure)}`,
+          data: {
+            message: stepFailureText(rawStepFailure),
+            errorKind: "provider_step_failed",
+            cowboy,
+          },
+        },
+      });
+    }
     const result = structuredClone(message.result);
     result._meta = { ...(result._meta ?? {}), cowboy };
     const structured = turn?.structured;
@@ -3476,8 +3544,12 @@ export class AcpProxy {
   async correct(record, turn, problem, replyId, settled, message) {
     const { structured } = turn;
     const { runtime } = record;
+    const stepFailed =
+      terminalStepFailureFor(settled) !== undefined &&
+      (turn.subagents !== true || turn.terminalNotice !== undefined);
     const stopped = () =>
       settled.class !== "ok" ||
+      stepFailed ||
       // No room to retire this attempt's message: its answer would be lost.
       structured.retired.size >= MAX_MESSAGES ||
       structured.ambiguous === true ||
@@ -3510,6 +3582,7 @@ export class AcpProxy {
     const retry = `cowboy-correction-${randomUUID()}`;
     this.pending.set(retry, { ...record, cursor, replyId });
     turn.closed = false;
+    turn.terminalNotice = undefined;
     turn.attempt = Symbol("attempt");
     turn.attemptCleanup = null;
     runtime.facade.beginTurn(record.sessionId);

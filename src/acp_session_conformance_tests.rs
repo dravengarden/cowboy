@@ -1691,6 +1691,31 @@ fn codex_overloaded_model_fails_the_turn_but_keeps_the_worker() {
     }
 }
 
+#[test]
+fn antigravity_step_failure_keeps_worker_alive_and_never_replays_a_prompt() {
+    let source: cowboy_provider_sdk::StandardProviderSource =
+        serde_json::from_str(include_str!("../plugins/antigravity/provider.json")).unwrap();
+    let behavior = source.compile().unwrap().runtime.behavior;
+    for detail in [
+        "antigravity_step_failed:not_found_404: {\n  \"message\": \"Antigravity backend error (NOT_FOUND, HTTP 404).\",\n  \"errorKind\": \"provider_step_failed\",\n  \"cowboy\": {\"antigravity_backend\": {\"class\": \"ok\"}, \"antigravity_step_failure\": {\"status\": \"NOT_FOUND\", \"code\": 404}}\n}",
+        "antigravity_step_failed:invalid_argument_400: {\n  \"message\": \"Antigravity backend error (INVALID_ARGUMENT, HTTP 400).\",\n  \"errorKind\": \"provider_step_failed\",\n  \"cowboy\": {\"antigravity_backend\": {\"class\": \"ok\"}, \"antigravity_step_failure\": {\"status\": \"INVALID_ARGUMENT\", \"code\": 400}}\n}",
+    ] {
+        assert!(crate::provider::keeps_worker_alive_for_behavior(
+            &behavior, detail
+        ));
+        for visible in [false, true] {
+            assert!(!crate::provider::should_retry_without_visible_update(
+                &behavior, detail, visible, 0
+            ));
+        }
+    }
+    // Unstructured mention without the structured errorKind does not keep a dead worker alive.
+    assert!(!crate::provider::keeps_worker_alive_for_behavior(
+        &behavior,
+        "antigravity_step_failed:not_found_404"
+    ));
+}
+
 fn native_cycle(cycle: Option<&str>) -> ClaudeSdkMessageNotification {
     ClaudeSdkMessageNotification {
         session_id: NATIVE.to_owned(),

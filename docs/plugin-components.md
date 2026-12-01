@@ -88,6 +88,23 @@ adapter's lock moves `url` to 2.5.9 for RUSTSEC-2026-0592 (unbounded
 recursion in `Url::origin()` on nested `blob:` URLs). Native pins and its
 component release are unchanged.
 
+Component release 3.173.0 records `cowboy.provider-runtime` 1.3.49
+(`cowboy-antigravity-acp` 1.0.41), fixing Antigravity `agy` 1.5.20 (`ccpahttp`)
+backend evidence classification and silent turn-truncation recovery:
+`evidence.mjs` parses `transport error (<RpcStatus>, HTTP <Code>)` step-failure
+and retry lines alongside the legacy `STATUS (code NNN)` format so 429/403
+refusals are never missed and records unrecovered terminal step failures
+(such as `NOT_FOUND` 404 or `INVALID_ARGUMENT` 400); `proxy.mjs` and
+`subagents.mjs` fail such aborted `end_turn` replies with structured
+`antigravity_step_failed:<slug>` (`errorKind: "provider_step_failed"`) without
+parking the account or triggering spurious schema-correction prompts; and
+`plugins/antigravity/provider.json` classifies `antigravity_step_failed:` with
+`keep_worker_alive: true` and `retry_once_without_visible_update: false`.
+`antigravity` advances to 0.2.53, and the six companion Providers pinning
+`cowboy.provider-runtime` advance by one patch version with unchanged runtime
+bytes (`claude-code` 3.20.97, `claude-deepseek` 3.1.114, `codex` 3.6.55,
+`codex-deepseek` 3.1.113, `deepseek-harness` 1.0.70, `grok` 3.2.55).
+
 Component release 3.172.0 records `cowboy.plugin-sdk` 1.21.0 and `cowboy.provider-runtime` 1.3.48 (`cowboy-antigravity-acp` 1.0.40), delivering the remaining Antigravity <-> Claude convergence phases: `plugin-sdk` adds the first-class `named-native` usage collector contract (`UsageCollectorKind::NamedNative`, `named_native_command`, `named_native_args`) adopted by `plugins/antigravity/host.json`, while `cowboy-plugin-pack` retires `account_sandbox_v1` for new packages; `provider-runtime` shares `diagnostics-client.mjs` and `post-edit-notes.mjs` across `antigravity` (async non-blocking post-edit delivery + conservative `suspension` classifier in `evidence.mjs`) and `claude-code` (shared `/diagnostics` WS post-edit bridge with diagnostics-only attempt nonce stripped before vendor). All 12 first-party plugins advance by one patch version (`antigravity` 0.2.52, `claude-code` 3.20.96, `claude-deepseek` 3.1.113, `codex` 3.6.54, `codex-deepseek` 3.1.112, `deepseek-harness` 1.0.69, `github` 0.2.17, `grok` 3.2.54, `machine-browser` 1.0.14, `matrix` 1.0.15, `review` 1.0.18, `zed` 1.39.13).
 
 Component release 3.171.0 records provider-runtime 1.3.47, delivering Phase 2A and Phase 2B

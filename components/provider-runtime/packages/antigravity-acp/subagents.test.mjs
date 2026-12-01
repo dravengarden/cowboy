@@ -1,5 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import {
+  classify,
+  markTerminalStepFailure,
+  parseRecords,
+  terminalStepFailureFor,
+} from "./evidence.mjs";
 import { Facade, renderSubagent, ToolError } from "./facade.mjs";
 import { LIMITS, TOOL_NAMES } from "./facade-tools.mjs";
 import { allowedTool } from "./hook.mjs";
@@ -96,15 +102,21 @@ function unit({
         if (control.markDelay) await new Promise((done) => setTimeout(done, control.markDelay));
         return control.mark;
       },
-      settle: async (cursor, sessionId, stopReason) => ({
-        ...(control.settleDelay
-          ? await new Promise((done) => setTimeout(done, control.settleDelay))
-          : {}),
-        ...backend(sessionId),
-        cursor,
-        sessionId,
-        stopReason,
-      }),
+      settle: async (cursor, sessionId, stopReason) => {
+        if (control.settleDelay) {
+          await new Promise((done) => setTimeout(done, control.settleDelay));
+        }
+        const raw = backend(sessionId);
+        return markTerminalStepFailure(
+          {
+            ...raw,
+            cursor,
+            sessionId,
+            stopReason,
+          },
+          terminalStepFailureFor(raw),
+        );
+      },
     },
   };
   let proxy;
@@ -2454,4 +2466,40 @@ test("Subagent model override allows confirmed same-quota-group models and refus
     }),
     /did not confirm the requested subagent model/,
   );
+});
+
+test("a subagent terminated by a backend 404 step failure fails only the child, leaving the parent healthy", async () => {
+  const log404 =
+    "E1201 14:15:17.817513 24675 errorreport.go:282] agent executor error: generating and executing: transport error (NotFound, HTTP 404): Requested entity was not found.";
+  const made = await parent({
+    backend: (sessionId) =>
+      sessionId === "s"
+        ? { class: "ok", successes: 2, barrier: true, refusals: [] }
+        : classify(parseRecords(log404)),
+  });
+  const { proxy, agent, client } = made;
+  const childId = await startChild(made, { prompt: "check docs", description: "Check docs" });
+  const childPrompt = sent(agent, "session/prompt").find((m) => m.params.sessionId === childId);
+  await proxy.fromAgent(
+    childUpdate(childId, {
+      sessionUpdate: "agent_message_chunk",
+      content: {
+        type: "text",
+        text: "\n\u26a0 NOT_FOUND (code 404): Requested entity was not found.\n",
+      },
+    }),
+  );
+  await proxy.fromAgent({
+    jsonrpc: "2.0",
+    id: childPrompt.id,
+    result: { stopReason: "end_turn" },
+  });
+  const result = await proxy.subagents.wait("s", childId, 1);
+  assert.equal(result.state, "failed");
+  assert.equal(result.error, "Antigravity backend error (NOT_FOUND, HTTP 404).");
+  // Parent turn stays healthy and completes normally.
+  await proxy.fromAgent({ jsonrpc: "2.0", id: 9, result: { stopReason: "end_turn" } });
+  const parentReply = client.find((m) => m.id === 9);
+  assert.equal(parentReply?.error, undefined);
+  assert.equal(parentReply?.result?.stopReason, "end_turn");
 });

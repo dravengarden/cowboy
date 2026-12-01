@@ -12,11 +12,10 @@ import { readerTopEdge, readerTopInset } from "./readerTopEdge";
 import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { Box, Button, CircularProgress, keyframes, Stack, Typography } from "@mui/material";
-import { alpha } from "@mui/material/styles";
 
 import { desktopScrollbarSx } from "./desktop/desktopScrollbar";
 
-import { Bedtime, ErrorOutline, Stop, WarningAmberRounded } from "@mui/icons-material";
+import { Stop } from "@mui/icons-material";
 
 import { BackgroundTasksInspector } from "./BackgroundTasksInspector";
 import { ExploreOpenToolBridge } from "./tasks/MobileSessionActivityButton";
@@ -45,9 +44,8 @@ import {
 import { toolRuns } from "./tools/runs";
 
 import { derive, isCompactingTail, isCompactionCompletionTail, isCompactionRequestTail, isHumanPrompt, type RenderItem } from "./derive";
-import { hideLiveCrashDuplicate, prettifyCrashDetail } from "./crashDetail";
-import { PutBackButton } from "./PutBackButton";
-import { isRefusedInput, REFUSED_INPUT_HINT } from "./turnRecovery";
+import { hideLiveCrashDuplicate } from "./crashDetail";
+import { SessionStatusBar } from "./SessionStatusBar";
 
 import { optimisticQuestionKey } from "./explore/optimisticPages";
 import type { Envelope, Status } from "./protocol";
@@ -155,7 +153,7 @@ import { trackAnchorRestore, transcriptScrollTracker, type TranscriptScrollConte
 
 import { isImeKeyEvent } from "./imeKey";
 import { ToolDetailsBrowser } from "./ToolDetailsBrowser";
-import { ItemView, OptimisticUserBubble, CompactingWidget, ErrorDetails } from "./TranscriptItems";
+import { ItemView, OptimisticUserBubble, CompactingWidget } from "./TranscriptItems";
 import { TranscriptSkeleton, TranscriptLoadingFill, ScrollbackLoadingSkeleton, ConversationEmptyState, type ConversationEmptyContext, fallbackConversationContext } from "./TranscriptPlaceholders";
 export { ToolCard } from "./TranscriptItems";
 export { ToolDetailsBrowser } from "./ToolDetailsBrowser";
@@ -289,83 +287,6 @@ function latestCrash(items: RenderItem[]): { key: string; detail: string } | nul
     }
   }
   return null;
-}
-
-function SessionStatusBar({
-  sessionId,
-  status,
-  crashDetail,
-  crashKey,
-}: {
-  sessionId: string;
-  status: Status;
-  crashDetail: string | null;
-  /** The live crash's row: Back to Prompt restores what was sent before it. */
-  crashKey: string | null;
-}): React.JSX.Element | null {
-  let tone: "warning" | "error" | "neutral";
-  let icon: React.JSX.Element;
-  let text: string;
-  if (status === "interrupted") {
-    tone = "warning";
-    icon = <WarningAmberRounded fontSize="small" />;
-    text =
-      "Last turn was interrupted before it finished — send a message to start a new one.";
-  } else if (status === "crashed") {
-    tone = "error";
-    icon = <ErrorOutline fontSize="small" />;
-    text = crashDetail
-      ? prettifyCrashDetail(crashDetail)
-      : "Agent stopped unexpectedly — send a message to restart it.";
-  } else if (status === "exited") {
-    tone = "neutral";
-    icon = <Bedtime fontSize="small" />;
-    text = "Asleep · Settings stay available. Sending wakes the agent.";
-  } else {
-    return null; // running / busy / starting → live
-  }
-  return (
-    <Stack
-      role="status"
-      direction="row"
-      spacing={1}
-      alignItems="center"
-      sx={(theme) => {
-        const main = tone === "error"
-          ? theme.palette.error.main
-          : tone === "warning"
-          ? theme.palette.warning.main
-          : theme.palette.text.disabled;
-        return {
-          flexShrink: 0,
-          px: 1.5,
-          py: 0.75,
-          borderTop: 1,
-          borderColor: alpha(main, 0.4),
-          bgcolor: alpha(main, tone === "neutral" ? 0.08 : 0.14),
-          color: tone === "neutral" ? theme.palette.text.secondary : main,
-        };
-      }}
-    >
-      <Box sx={{ display: "flex", flexShrink: 0 }}>{icon}</Box>
-      <Box sx={{ minWidth: 0 }}>
-        <Typography variant="caption" sx={{ fontWeight: 600, lineHeight: 1.3 }}>
-          {text}
-        </Typography>
-        {status === "crashed" && crashKey !== null && isRefusedInput(crashDetail) && (
-          <Stack direction="row" spacing={0.75} alignItems="center" sx={{ flexWrap: "wrap" }}>
-            <Typography variant="caption" component="div" sx={{ lineHeight: 1.3 }}>
-              {REFUSED_INPUT_HINT}
-            </Typography>
-            <PutBackButton sessionId={sessionId} failureKey={crashKey} primary />
-          </Stack>
-        )}
-        {status === "crashed" && crashDetail && crashDetail !== text && (
-          <ErrorDetails detail={crashDetail} />
-        )}
-      </Box>
-    </Stack>
-  );
 }
 
 
