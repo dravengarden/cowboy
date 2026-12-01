@@ -42,6 +42,9 @@ function resolveAppleDeviceAddon(): { root: string; preset: string } {
 const appleDeviceAddon = resolveAppleDeviceAddon();
 
 export default defineMain({
+  core: {
+    allowedHosts: [".columbus.stormbird.xyz"],
+  },
   framework: {
     name: "@storybook/react-vite",
     options: {},
@@ -109,6 +112,7 @@ export default defineMain({
       },
       server: {
         ...config.server,
+        allowedHosts: [".columbus.stormbird.xyz"],
         fs: {
           ...config.server?.fs,
           allow: [
