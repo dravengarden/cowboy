@@ -82,6 +82,7 @@ import {
   createFreezeAnchor,
   desktopTranscriptScrollSteps,
   type FreezeAnchor,
+  pinTranscriptStoppingMomentum,
   pinTranscriptToLatest,
   restoreFreezeAnchor,
   revealLocatedTranscriptRow,
@@ -1408,7 +1409,7 @@ export function Transcript({
             managed: managesScrollHistoryRef.current,
             restoring: viewportRestoreActiveRef.current,
             requested: scrollbackBoundaryBootstrapRequestedRef.current,
-            busy: scrollbackFillActiveRef.current || currentPaging.loadingOlder,
+            busy: scrollbackFillActiveRef.current || viewportBackfillCursorRef.current !== null || currentPaging.loadingOlder,
             reachedStart: currentPaging.reachedStart,
             beforeSeq: currentPaging.beforeSeq,
             viewportTop: viewportRect.top,
@@ -1590,12 +1591,7 @@ export function Transcript({
     let directManipulationShouldFollow = false;
     let nativeScrollSettleTimer: number | undefined;
     let directManipWatchdogTimer: number | undefined;
-    const clearDirectManipWatchdog = (): void => {
-      if (directManipWatchdogTimer !== undefined) {
-        globalThis.clearTimeout(directManipWatchdogTimer);
-        directManipWatchdogTimer = undefined;
-      }
-    };
+    const clearDirectManipWatchdog = (): void => { if (directManipWatchdogTimer !== undefined) { globalThis.clearTimeout(directManipWatchdogTimer); directManipWatchdogTimer = undefined; } };
     const magneticThreshold = (): number => {
       const lineHeight =
         Number.parseFloat(globalThis.getComputedStyle(el).lineHeight) || 24;
@@ -1752,17 +1748,9 @@ export function Transcript({
     };
     const resetStuckInteraction = (): void => {
       if (!touching && !pointerScrolling && directManipulationCount === 0 && !nativeScrollActiveRef.current && !renderPausedRef.current) return;
-      touching = false;
-      pointerScrolling = false;
-      directManipulationCount = 0;
-      directManipulationShouldFollow = false;
-      clearDirectManipWatchdog();
-      if (nativeScrollSettleTimer !== undefined) {
-        globalThis.clearTimeout(nativeScrollSettleTimer);
-        nativeScrollSettleTimer = undefined;
-      }
-      nativeScrollActiveRef.current = false;
-      resumePresentedTimeline();
+      touching = false; pointerScrolling = false; directManipulationCount = 0; directManipulationShouldFollow = false; clearDirectManipWatchdog();
+      if (nativeScrollSettleTimer !== undefined) { globalThis.clearTimeout(nativeScrollSettleTimer); nativeScrollSettleTimer = undefined; }
+      nativeScrollActiveRef.current = false; resumePresentedTimeline();
       tracker.onGestureSettled("direct_manip_end", sGeom(), stick.current, freezeRef.current.key !== null, sCtx());
     };
     const onDirectManipulationStart = (): void => {
@@ -1817,10 +1805,15 @@ export function Transcript({
       startDrawerCatchupRef.current();
     };
     const onWheel = (event: WheelEvent): void => {
-      // Always keep native scroll ownership armed: an outer-latched trackpad
-      // gesture can pass over a nested scrollable block mid-inertia.
       markNativeScrollActive("wheel");
-      if (!canNestedElementScrollVertically(event.target, el, event.deltaY) && wheelLeavesLatest(event.deltaY, event.deltaX)) detach("wheel");
+      if (!canNestedElementScrollVertically(event.target, el, event.deltaY) && wheelLeavesLatest(event.deltaY, event.deltaX)) {
+        detach("wheel");
+        const fromTop = el.scrollHeight - el.clientHeight - columnReverseDistanceFromLatest(el.scrollTop);
+        const pg = pagingRef.current;
+        if (managesScrollHistoryRef.current && fromTop <= el.clientHeight * 3 && pg && !pg.reachedStart && pg.beforeSeq !== null) {
+          scrollbackRetryCountRef.current = 0; requestOlderPageRef.current();
+        }
+      }
     };
     const onPointerDown = (event: PointerEvent): void => {
       if (event.pointerType !== "mouse" || event.button !== 0) return;
@@ -2465,7 +2458,7 @@ export function Transcript({
     const pin = (): void => {
       if (!stick.current) return;
       const el = parentRef.current;
-      if (el) pinTranscriptToLatest(el, freezeRef.current);
+      if (el) (tries === 0 ? pinTranscriptStoppingMomentum : pinTranscriptToLatest)(el, freezeRef.current);
       if (++tries < 5) raf = requestAnimationFrame(pin);
     };
     pin();
