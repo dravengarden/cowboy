@@ -279,6 +279,7 @@ primary phone/desktop product path.
 - [`desktop-efficiency-redesign.md`](desktop-efficiency-redesign.md) — Desktop information density and interaction contract
 - [`desktop-code-review.md`](desktop-code-review.md) — Proposal: Desktop Code Review as a keyboard-first work-pane view (`␣V` group, read-only Vim buffer, CodeMirror split diff, MUI composition, device-local view state)
 - [`ux-principles.md`](ux-principles.md) — Core efficiency contract: bottom controls on Mobile, visible keyboard commands on Desktop, state continuity and rendered acceptance
+- [`design-primitives.md`](design-primitives.md) — Cowboy-level vs Provider-level component architecture, design tokens, and standalone Storybook 11 CSF 4 workbench (`storybook/`)
 - [`explore-transcript-design.md`](explore-transcript-design.md) — Explore's read-only transcript projection
 - [`mobile-spatial-presentation.md`](mobile-spatial-presentation.md) — Jank-free drawers, pager, transcript, CodeMirror, iPhone PWA status material, iPad standalone chrome, and iOS compositor contract
 - [`offline-first-sync.md`](offline-first-sync.md) — Offline-first design: local replica boot, prioritized hydration, one sync status, outbox classes, conflict catalog and required server changes

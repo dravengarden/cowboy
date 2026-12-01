@@ -303,6 +303,10 @@ Mobile keeps frequent controls in a bottom workbench and content above;
 Desktop keeps commands visible and keyboard reachable. Verify rendered task
 flows, not just static source or visual tidiness.
 
+For design tokens, Cowboy-level vs Provider-level component boundaries, and
+interactive UI prototypes, see [`docs/design-primitives.md`](docs/design-primitives.md)
+and the standalone Storybook 11 workbench in `storybook/` (`cd storybook && npm run storybook` / `npm run verify`).
+
 Composer (mdlive / CM6), optimistic-send, transcript (column-reverse scroll),
 the Tauri native shell — see `web/AGENTS.md` and the
 `cowboy-*` memories.
