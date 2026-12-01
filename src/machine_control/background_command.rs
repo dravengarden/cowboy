@@ -300,108 +300,132 @@ async fn settle_missing_reconcile_entry(
             let Some(row) = by_id.get(report.command_id.as_str()) else {
                 return false;
             };
-            let mut confirmed = report.cleanup_confirmed;
-            if !confirmed
-                && let Ok(Response::Stopped {
-                    cleanup_confirmed: true,
-                    ..
-                }) = machine_control
-                    .background_command(
-                        machine_id,
-                        Command::Stop {
-                            command_id: report.command_id.clone(),
-                            reason: reason.to_owned(),
-                        },
-                        Duration::from_secs(20),
-                    )
-                    .await
-            {
-                confirmed = true;
-            }
-            let cleanup_state = if confirmed {
-                BackgroundCleanupState::Confirmed
-            } else {
-                BackgroundCleanupState::Unconfirmed
-            };
-            settle_stopped_row(
-                store,
-                row,
-                terminal_status_to_state(report.status),
-                cleanup_state,
-                report.exit_code,
-                report.reason.or_else(|| Some(reason.to_owned())),
-                report.finished_at_ms,
-            )
-            .await;
-            if confirmed {
-                let _ = machine_control
-                    .background_command(
-                        machine_id,
-                        Command::Purge {
-                            command_id: report.command_id,
-                        },
-                        Duration::from_secs(10),
-                    )
-                    .await;
-            }
-            confirmed
+            settle_missing_terminal(store, machine_control, machine_id, row, *report, reason).await
         }
         ReconcileEntry::Running { command_id, .. } => {
             let Some(row) = by_id.get(command_id.as_str()) else {
                 return false;
             };
-            // A `Start` raced in between `StopScope` and `Reconcile`; stop it explicitly.
-            if let Ok(Response::Stopped {
-                cleanup_confirmed: true,
-                terminal,
-                ..
-            }) = machine_control
-                .background_command(
-                    machine_id,
-                    Command::Stop {
-                        command_id: command_id.clone(),
-                        reason: reason.to_owned(),
-                    },
-                    Duration::from_secs(20),
-                )
+            settle_missing_running(store, machine_control, machine_id, row, command_id, reason)
                 .await
-            {
-                let (state, exit_code, term_reason, finished_at) = match terminal {
-                    Some(report) => (
-                        terminal_status_to_state(report.status),
-                        report.exit_code,
-                        report.reason.or_else(|| Some(reason.to_owned())),
-                        report.finished_at_ms,
-                    ),
-                    None => (
-                        BackgroundCommandState::Stopped,
-                        None,
-                        Some(reason.to_owned()),
-                        now_ms,
-                    ),
-                };
-                settle_stopped_row(
-                    store,
-                    row,
-                    state,
-                    BackgroundCleanupState::Confirmed,
-                    exit_code,
-                    term_reason,
-                    finished_at,
-                )
-                .await;
-                let _ = machine_control
-                    .background_command(
-                        machine_id,
-                        Command::Purge { command_id },
-                        Duration::from_secs(10),
-                    )
-                    .await;
-                return true;
-            }
-            false
         }
     }
+}
+
+async fn settle_missing_terminal(
+    store: &Store,
+    machine_control: &MachineControl,
+    machine_id: &str,
+    row: &BackgroundCommandRecord,
+    report: crate::machine_protocol::background_command::TerminalReport,
+    reason: &str,
+) -> bool {
+    let mut confirmed = report.cleanup_confirmed;
+    if !confirmed
+        && let Ok(Response::Stopped {
+            cleanup_confirmed: true,
+            ..
+        }) = machine_control
+            .background_command(
+                machine_id,
+                Command::Stop {
+                    command_id: report.command_id.clone(),
+                    reason: reason.to_owned(),
+                },
+                Duration::from_secs(20),
+            )
+            .await
+    {
+        confirmed = true;
+    }
+    let cleanup_state = if confirmed {
+        BackgroundCleanupState::Confirmed
+    } else {
+        BackgroundCleanupState::Unconfirmed
+    };
+    settle_stopped_row(
+        store,
+        row,
+        terminal_status_to_state(report.status),
+        cleanup_state,
+        report.exit_code,
+        report.reason.or_else(|| Some(reason.to_owned())),
+        report.finished_at_ms,
+    )
+    .await;
+    if confirmed {
+        let _ = machine_control
+            .background_command(
+                machine_id,
+                Command::Purge {
+                    command_id: report.command_id,
+                },
+                Duration::from_secs(10),
+            )
+            .await;
+    }
+    confirmed
+}
+
+async fn settle_missing_running(
+    store: &Store,
+    machine_control: &MachineControl,
+    machine_id: &str,
+    row: &BackgroundCommandRecord,
+    command_id: String,
+    reason: &str,
+) -> bool {
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    // A `Start` raced in between `StopScope` and `Reconcile`; stop it explicitly.
+    let Ok(Response::Stopped {
+        cleanup_confirmed: true,
+        terminal,
+        ..
+    }) = machine_control
+        .background_command(
+            machine_id,
+            Command::Stop {
+                command_id: command_id.clone(),
+                reason: reason.to_owned(),
+            },
+            Duration::from_secs(20),
+        )
+        .await
+    else {
+        return false;
+    };
+    let (state, exit_code, term_reason, finished_at) = match terminal {
+        Some(report) => (
+            terminal_status_to_state(report.status),
+            report.exit_code,
+            report.reason.or_else(|| Some(reason.to_owned())),
+            report.finished_at_ms,
+        ),
+        None => (
+            BackgroundCommandState::Stopped,
+            None,
+            Some(reason.to_owned()),
+            now_ms,
+        ),
+    };
+    settle_stopped_row(
+        store,
+        row,
+        state,
+        BackgroundCleanupState::Confirmed,
+        exit_code,
+        term_reason,
+        finished_at,
+    )
+    .await;
+    let _ = machine_control
+        .background_command(
+            machine_id,
+            Command::Purge { command_id },
+            Duration::from_secs(10),
+        )
+        .await;
+    true
 }
 
 /// Stop every active or unconfirmed background command belonging to `session_id`
