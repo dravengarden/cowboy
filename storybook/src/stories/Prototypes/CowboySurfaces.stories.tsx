@@ -29,6 +29,7 @@ import {
   ReviewChangesList,
   entryKey,
   MessageBubble,
+  PlanDock,
   ProviderMark,
   ProviderQuotaStatusRow,
   ProviderSurface,
@@ -46,7 +47,7 @@ import {
   type DesktopShortcutGroup,
   type RenderItem,
 } from "@cowboy/web/components";
-import type { ConfigOption, SessionMeta } from "@cowboy/web/protocol";
+import type { ConfigOption, PlanEntry, SessionMeta } from "@cowboy/web/protocol";
 import type { TaskSummary } from "@cowboy/web/backgroundTasks";
 import {
   type RunConfigDraft,
@@ -237,6 +238,12 @@ function buildCockpitReviewChanges(session: DemoSession): DesktopReviewChanges {
   };
 }
 
+const DEMO_COCKPIT_PLAN: PlanEntry[] = [
+  { content: "Extract pure production Views from Desktop & Mobile containers", status: "completed", priority: "high" },
+  { content: "Wire real PlanDock, Review, Move Draft Tree & DeliveryPicker", status: "in_progress", priority: "high" },
+  { content: "Run full just check-compact & Chrome live verification", status: "pending", priority: "medium" },
+];
+
 const INITIAL_SESSIONS: readonly DemoSession[] = [
   {
     id: "s1",
@@ -426,6 +433,7 @@ function MobileAgentPrototype() {
   const [providerSheetOpen, setProviderSheetOpen] = useState(false);
   const [inspectedTool, setInspectedTool] = useState<ToolItem | null>(null);
   const [quotaRefreshing, setQuotaRefreshing] = useState(false);
+  const [mobilePlanDismissed, setMobilePlanDismissed] = useState(false);
   const [quotaDetails, setQuotaDetails] = useState("5h window 61% used · resets in 2h 14m");
   const streamTimerRef = useRef<number | null>(null);
 
@@ -596,6 +604,13 @@ function MobileAgentPrototype() {
         }}
       >
         <Stack spacing={0.75}>
+          {!mobilePlanDismissed && (
+            <PlanDock
+              entries={DEMO_COCKPIT_PLAN}
+              desktop={false}
+              onDismiss={() => setMobilePlanDismissed(true)}
+            />
+          )}
           <BackgroundTasksBarView
             sessionId="mobile-s1"
             desktop={false}
@@ -741,6 +756,7 @@ function DesktopCockpitPrototype() {
   const [movingDraft, setMovingDraft] = useState<DraftEntry | null>(null);
   const [deliveryAnchor, setDeliveryAnchor] = useState<HTMLElement | null>(null);
   const [reviewOpenKey, setReviewOpenKey] = useState<string | undefined>(undefined);
+  const [planDismissed, setPlanDismissed] = useState(false);
   const [usageOpen, setUsageOpen] = useState(false);
   const [usageRefreshing, setUsageRefreshing] = useState(false);
   const [usageUpdatedAt, setUsageUpdatedAt] = useState("just now");
@@ -1415,6 +1431,17 @@ function DesktopCockpitPrototype() {
             shortcut={<ShortcutKeycap keyLabel="␣G" variant="context" />}
             onOpen={() => showToast(`Opened background tasks for ${activeSession.title}`)}
           />
+          {activeSession.id === "s1" && !planDismissed && (
+            <PlanDock
+              entries={DEMO_COCKPIT_PLAN}
+              desktop
+              shortcut={<ShortcutKeycap keyLabel="␣P" variant="context" />}
+              onDismiss={() => {
+                setPlanDismissed(true);
+                showToast("Dismissed PlanDock");
+              }}
+            />
+          )}
           {editingDraftId && (
             <DesktopPromptBufferBar
               kind="draft"

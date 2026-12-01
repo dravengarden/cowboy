@@ -335,3 +335,30 @@ storybook/
    - Built Storybook (`npm run build-storybook`) + `index.json` + component
      manifest serve as the machine-readable Design Artifact alongside this
      Markdown document.
+
+## 5. Pure-View Extraction Status (Zero-Drift Production ↔ Storybook)
+
+`web/src/components/index.ts` now exports **70+ real production Cowboy views**
+across Tier 0 (`@cowboy/app-shell`), Tier 1A (already pure), and decoupled
+Tier 1B views:
+
+- **Decoupled production views (delegated from store-connected containers)**:
+  `RunConfigurationDialogView` (`desktop/RunConfigurationDialog.tsx`),
+  `DesktopLeaderMenuView` (`desktop/commands/DesktopLeaderMenu.tsx`),
+  `DesktopApprovalDockView` (`desktop/DesktopApprovalDock.tsx`),
+  `SessionRowTitleView` / `SessionCallsBadgeView` / `SessionActionBadgeView` /
+  `SessionObligationBadgeView` / `SessionCacheGlyphView`,
+  `BackgroundTasksBarView` (optional `onOpen`), `DeliveryPicker` (optional
+  `deliveryOptions`), `SessionDestinationTree` / `DraftDestinationModal` /
+  `DraftDestinationSheet` (optional `accounts`).
+- **Real production Storybook 11 CSF 4 suites (`storybook/src/stories/`)**:
+  - `Foundations/Design Tokens`
+  - `Cowboy/Desktop/Shortcuts & Modal`, `Cowboy/Desktop/Run Configuration & Usage`
+  - `Cowboy/Mobile/Sessions Dock & Sheets`
+  - `Cowboy/Review/Desktop Code Review`, `Cowboy/Review/Mobile Code Review`
+  - `Cowboy/Execution/Background Tasks & Approvals`, `Cowboy/Execution/Plan Dock & Widgets`
+  - `Cowboy/Workbench/Sessions, Buffers & Accessories`, `Cowboy/Workbench/Delivery, Move Draft Tree & Machine Browser`
+  - `Cowboy/Transcript/Primitives`
+  - `Cowboy/Auth/Login & Passkey Lock`
+  - `Cowboy/Provider/Accounts & Release Updates`, `Provider/Pure-Data Provider Surfaces`
+  - `Prototypes/Cowboy Full-Page Surfaces` (`Desktop · 3-Pane Vim Cockpit` & `Mobile Agent`, mounting the real production views above end-to-end)

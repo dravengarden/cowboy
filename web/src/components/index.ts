@@ -142,3 +142,20 @@ export {
   DesktopBrowserModal,
   type DesktopBrowserModalProps,
 } from "../machineBrowser/DesktopBrowserModal";
+
+// Plan Dock
+export { PlanDock } from "../PlanDock";
+
+// Auth & Security Surfaces
+export { ExternalSignInButton } from "../auth/ExternalSignInButton";
+export { PasskeyReauthLock } from "../auth/PasskeyReauthLock";
+export { ProductLoginPage } from "../auth/ProductLoginPage";
+
+// Provider Accounts & Release Updates
+export {
+  ProviderAccountIdentity,
+  ProviderAccountStatus,
+  providerAccountCardSx,
+} from "../ProviderAccountIdentity";
+export { ProviderAccountSwitch } from "../ProviderAccountSwitch";
+export { ProviderUpdateCard } from "../ProviderUpdateCard";
