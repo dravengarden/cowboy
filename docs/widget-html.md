@@ -1988,7 +1988,12 @@ deviations:
   `HtmlSendConfirmHost` prepares it as `html_app:<version>:<sha256>`
   (`appMessages.ts` gained the `html_app` kind) and sends it through the
   phase A outbox. Further sends while one is pending are dropped and
-  counted.
+  counted. **Owner direction (2026-12-01):** while `widgets.html_apps` is
+  off the app-message route refuses a send to an `html_app` node as
+  `html_apps_disabled` (409, the publish/update message; the Web treats it
+  as final), after a recorded occurrence has answered from its record, so a
+  send confirmed while the setting was on keeps its receipt
+  (`widget_app_messages::tests::html_app_sends_are_refused_only_while_html_apps_are_off`).
 - **Admission.** `htmlAppsAdmitted()` is its own table (Chrome on macOS
   from 158), never `dom_app`'s; the Tauri and WebKit shells, mobile and
   other browsers keep the poster.

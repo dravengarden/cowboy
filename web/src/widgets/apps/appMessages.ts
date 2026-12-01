@@ -156,6 +156,7 @@ const REFUSALS: Readonly<Record<string, string>> = {
   session_unavailable: "This session cannot take messages now.",
   lease_ended: "This view stopped, so its message was not sent.",
   not_granted: "This view is not allowed to send messages.",
+  html_apps_disabled: "HTML apps are off on this Cowboy, so this message was not sent.",
 };
 
 function url(pending: PendingAppMessage): string {

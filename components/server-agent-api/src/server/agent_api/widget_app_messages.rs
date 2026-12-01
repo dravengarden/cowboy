@@ -63,6 +63,23 @@ async fn requeue_recorded(
     None
 }
 
+/// While `widgets.html_apps` is off an `html_app` sends nothing new, like
+/// its publish and update (docs/widget-html.md §12.4): a definite refusal
+/// the Web treats as final. A recorded occurrence still answers from its
+/// record first, so a send confirmed while the setting was on keeps its
+/// receipt.
+fn html_send_refusal(
+    enabled: bool,
+    document: &Value,
+    node_id: &str,
+) -> Option<(StatusCode, &'static str, &'static str)> {
+    (!enabled && interactions::is_html_app(document, node_id)).then_some((
+        StatusCode::CONFLICT,
+        "html_apps_disabled",
+        crate::widgets::html::DISABLED,
+    ))
+}
+
 /// `POST /api/sessions/{id}/widgets/{widget_id}/apps/{node_id}/messages`.
 pub(in crate::server) async fn api_widget_app_message(
     State(state): State<Arc<AppState>>,
@@ -147,6 +164,13 @@ pub(in crate::server) async fn api_widget_app_message(
     if widget.closed {
         return refusal(StatusCode::CONFLICT, "closed", json!({}));
     }
+    if let Some((status, code, message)) = html_send_refusal(
+        crate::widgets::html::enabled(&state.service_config),
+        &widget.document,
+        &node_id,
+    ) {
+        return refusal(status, code, json!({"message": message}));
+    }
     let message = match interactions::app_message(
         &widget.document,
         &node_id,
@@ -208,4 +232,35 @@ pub(in crate::server) async fn api_widget_app_message(
     let decided = super::widget_interactions::decided(store, &session_id, &updated).await;
     super::widgets::push(&state, &write, &updated, "app_message", decided);
     sent()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn document(kind: &str) -> Value {
+        let node = if kind == "html_app" {
+            json!({"type":"html_app","id":"proto","title":"P","fallback":"f",
+                   "html":{"sha256":"a".repeat(64),"bytes":10,"version":1}})
+        } else {
+            json!({"type":"app","id":"proto","title":"P","fallback":"f","code":"x"})
+        };
+        json!({"title":"T","root":node})
+    }
+
+    /// Owner direction (docs/widget-html.md §12.4): with `widgets.html_apps`
+    /// off, an `html_app` send is refused as `html_apps_disabled`; with it on,
+    /// and for every other app kind, the ordinary checks decide.
+    #[test]
+    fn html_app_sends_are_refused_only_while_html_apps_are_off() {
+        let html = document("html_app");
+        let (status, code, message) =
+            html_send_refusal(false, &html, "proto").expect("refused while off");
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(code, "html_apps_disabled");
+        assert_eq!(message, crate::widgets::html::DISABLED);
+        assert_eq!(html_send_refusal(true, &html, "proto"), None);
+        assert_eq!(html_send_refusal(false, &document("app"), "proto"), None);
+        assert_eq!(html_send_refusal(false, &html, "other"), None);
+    }
 }

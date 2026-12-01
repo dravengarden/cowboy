@@ -172,10 +172,9 @@ the step that owns them:
   product rows (no frame before Run, one live frame, out-of-view stop,
   theme and viewport context updates) still run only in the html-widget
   scene, not against a disposable Controller.
-- **Controller-side flag for sends.** An `html_app` send
-  (`html_app:<version>:<sha256>`) is accepted by the interaction route
-  whatever `widgets.html_apps` says; the Web never offers it while the
-  flag is off. Decide whether the route refuses it too.
+- **Controller-side flag for sends** (resolved): the owner decided that
+  `html_app` sends are refused as `html_apps_disabled` while the flag is
+  off; done in step 3 (docs/widget-html.md §12.4).
 
 ## Pre-existing, fixed in this branch
 

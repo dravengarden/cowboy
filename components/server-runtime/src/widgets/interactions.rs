@@ -375,6 +375,15 @@ pub fn app_code_digest(app: &Map<String, Value>) -> String {
     }
 }
 
+/// Whether `node_id` names the document's `html_app` (docs/widget-html.md
+/// §9.1): its sends are refused while the Service setting
+/// `widgets.html_apps` is off.
+#[must_use]
+pub fn is_html_app(document: &Value, node_id: &str) -> bool {
+    app_node(&document["root"], node_id)
+        .is_some_and(|app| app.get("type").and_then(Value::as_str) == Some("html_app"))
+}
+
 fn app_node<'v>(node: &'v Value, id: &str) -> Option<&'v Map<String, Value>> {
     let map = node.as_object()?;
     if matches!(
