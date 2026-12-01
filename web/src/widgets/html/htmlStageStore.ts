@@ -333,7 +333,8 @@ export class HtmlStageStore {
         },
         onDisplayMode: (mode) => {
           if (this.#now() - this.#focusAt > DISPLAY_MODE_WINDOW_MS) return;
-          this.move(mode === "inline" ? "inline" : "panel");
+          if (mode === "inline") this.move("inline");
+          else this.move(this.panelFits ? "panel" : "immersive");
         },
         onStopped: (reason) => {
           if (run !== this.#run) return;

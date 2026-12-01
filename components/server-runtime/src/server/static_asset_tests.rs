@@ -187,7 +187,11 @@ async fn the_html_shell_is_served_exactly_and_only_while_html_apps_are_on() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("web-a");
     std::fs::create_dir_all(&root).unwrap();
-    std::fs::write(root.join("html-shell.html"), b"<!doctype html><script>s()</script>").unwrap();
+    std::fs::write(
+        root.join("html-shell.html"),
+        b"<!doctype html><script>s()</script>",
+    )
+    .unwrap();
     std::fs::write(root.join("index.html"), b"spa").unwrap();
     let link = dir.path().join("web");
     std::os::unix::fs::symlink(&root, &link).unwrap();
@@ -214,7 +218,10 @@ async fn the_html_shell_is_served_exactly_and_only_while_html_apps_are_on() {
     assert_eq!(headers["cache-control"], "no-store");
     assert_eq!(headers["x-dns-prefetch-control"], "off");
     assert!(headers.get(header::X_FRAME_OPTIONS).is_none());
-    assert_eq!(&body(served).await[..], b"<!doctype html><script>s()</script>");
+    assert_eq!(
+        &body(served).await[..],
+        b"<!doctype html><script>s()</script>"
+    );
 
     let refused = [
         (false, exact()),
@@ -250,8 +257,16 @@ async fn the_html_shell_is_served_exactly_and_only_while_html_apps_are_on() {
     for (enabled, request) in refused {
         let response = html_shell(&roots, enabled, request).await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
-        assert!(response.headers().get(header::CONTENT_SECURITY_POLICY).is_none());
-        assert!(body(response).await.is_empty(), "an empty 404, never the SPA");
+        assert!(
+            response
+                .headers()
+                .get(header::CONTENT_SECURITY_POLICY)
+                .is_none()
+        );
+        assert!(
+            body(response).await.is_empty(),
+            "an empty 404, never the SPA"
+        );
     }
 
     std::fs::remove_file(root.join("html-shell.html")).unwrap();
