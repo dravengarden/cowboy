@@ -96,10 +96,10 @@ function parseBackendErrorHead(tail) {
   }
   const typedTransport = /^transport error \(([A-Za-z][A-Za-z_]{1,63}), HTTP (\d{3})\)/.exec(tail);
   if (typedTransport) {
-    return {
-      status: normalizeRpcStatus(typedTransport[1]),
-      code: Number(typedTransport[2]),
-    };
+    const status = normalizeRpcStatus(typedTransport[1]);
+    return status !== undefined
+      ? { status, code: Number(typedTransport[2]) }
+      : { status: undefined, code: Number(typedTransport[2]), unrecognizedStatus: true };
   }
   const httpTransport = /^transport error \(HTTP (\d{3})\)/.exec(tail);
   if (httpTransport) {
@@ -130,17 +130,83 @@ const transient = (record) => record.kind === "retry" && TRANSIENT_CODES.has(rec
 // dropped the active model key from `agy`'s in-process cache (~5-6 min TTL).
 // Strictly anchored to `errorreport.go`'s `generating and executing:` line so
 // free-form model prose can never match.
-const UNKNOWN_MODEL_KEY_STEP = /^unknown model key [A-Za-z0-9_.-]{1,128}: model not found$/;
+const UNKNOWN_MODEL_KEY_STEP = /^unknown model key ([A-Za-z0-9_.-]{1,128}): model not found$/;
 
 function parseStepFailureLine(line) {
   const match = STEP_FAILURE.exec(line);
   if (!match) return undefined;
   const backend = parseBackendErrorHead(match[1]);
   if (backend) return backend;
-  if (UNKNOWN_MODEL_KEY_STEP.test(match[1])) {
-    return { status: "MODEL_NOT_FOUND", code: undefined };
+  const catalogMiss = UNKNOWN_MODEL_KEY_STEP.exec(match[1]);
+  if (catalogMiss) {
+    return {
+      status: "MODEL_NOT_FOUND",
+      code: undefined,
+      localCatalogMiss: true,
+      modelKey: catalogMiss[1],
+    };
   }
   return undefined;
+}
+
+/**
+ * Parse `agy`'s own terminal warning notice title (e.g.
+ * `Antigravity: NOT_FOUND (code 404): …` or
+ * `Antigravity: agent executor error: generating and executing: unknown model key …: model not found`)
+ * into a structured failure signature for session-scoped ownership checks.
+ */
+export function parseNoticeStepFailure(title) {
+  if (typeof title !== "string") return undefined;
+  const body = title.replace(/^Antigravity:\s*/, "");
+  const unwrapped = body.replace(
+    /^(?:agent executor error:\s*)?(?:generating and executing:\s*)?/,
+    "",
+  );
+  const backend = parseBackendErrorHead(unwrapped);
+  if (backend) {
+    return {
+      status: backend.status ?? null,
+      code: backend.code ?? null,
+      ...(backend.unrecognizedStatus ? { unrecognizedStatus: true } : {}),
+    };
+  }
+  const catalogMiss = UNKNOWN_MODEL_KEY_STEP.exec(unwrapped);
+  if (catalogMiss) {
+    return {
+      status: "MODEL_NOT_FOUND",
+      code: null,
+      localCatalogMiss: true,
+      modelKey: catalogMiss[1],
+    };
+  }
+  return undefined;
+}
+
+/**
+ * Verify that a session's own terminal warning notice matches the process-log
+ * terminal step failure, preventing a sibling session's 404/5xx log line from
+ * authorizing recovery on a session that actually hit a different failure
+ * (such as a local model-catalog miss).
+ */
+export function noticeMatchesStepFailure(title, failure) {
+  if (!failure || typeof failure !== "object" || typeof title !== "string") return false;
+  const parsed = parseNoticeStepFailure(title);
+  if (!parsed) return false;
+  if (Boolean(parsed.localCatalogMiss) !== Boolean(failure.localCatalogMiss)) return false;
+  if (parsed.localCatalogMiss && failure.localCatalogMiss) {
+    return !parsed.modelKey || !failure.modelKey || parsed.modelKey === failure.modelKey;
+  }
+  if (parsed.unrecognizedStatus === true || failure.unrecognizedStatus === true) return false;
+  const nStatus = typeof parsed.status === "string" ? parsed.status : null;
+  const nCode = Number.isInteger(parsed.code) ? parsed.code : null;
+  const fStatus = typeof failure.status === "string" ? failure.status : null;
+  const fCode = Number.isInteger(failure.code) ? failure.code : null;
+  if (nStatus === null && nCode === null) return false;
+  if (nStatus !== null && fStatus !== null && nStatus !== fStatus) return false;
+  if (nCode !== null && fCode !== null && nCode !== fCode) return false;
+  const statusMatched = nStatus !== null && fStatus !== null && nStatus === fStatus;
+  const codeMatched = nCode !== null && fCode !== null && nCode === fCode;
+  return statusMatched || codeMatched;
 }
 
 function parseRetryLine(line) {
@@ -287,7 +353,13 @@ export function parseRecords(text, sessionId, nonce) {
     }
     const step = parseStepFailureLine(line);
     if (step) {
-      records.push({ kind: "step_failure", status: step.status, code: step.code });
+      records.push({
+        kind: "step_failure",
+        status: step.status,
+        code: step.code,
+        ...(step.localCatalogMiss ? { localCatalogMiss: true, modelKey: step.modelKey } : {}),
+        ...(step.unrecognizedStatus ? { unrecognizedStatus: true } : {}),
+      });
       continue;
     }
     if (REQUEST_FAILURE.test(line)) {
@@ -394,12 +466,8 @@ export function refusalClass({ status, code, reasons = [], suspendedMessage = fa
 // alive, auto-continue in the same process, or offer one-tap Continue).
 const CANCELLED_STEP_STATUSES = new Set(["CANCELLED"]);
 const CANCELLED_STEP_CODES = new Set([499]);
-const NON_RECOVERABLE_STEP_STATUSES = new Set([
-  "PERMISSION_DENIED",
-  "UNAUTHENTICATED",
-  "MODEL_NOT_FOUND",
-]);
-const NON_RECOVERABLE_STEP_CODES = new Set([401, 403]);
+const AUTH_STEP_STATUSES = new Set(["PERMISSION_DENIED", "UNAUTHENTICATED"]);
+const AUTH_STEP_CODES = new Set([401, 403]);
 
 function classifyTerminalStepFailure(record) {
   if (record.status === undefined && record.code === undefined) return undefined;
@@ -410,12 +478,15 @@ function classifyTerminalStepFailure(record) {
     return undefined;
   }
   const recoverable =
-    !(record.status !== undefined && NON_RECOVERABLE_STEP_STATUSES.has(record.status)) &&
-    !(record.code !== undefined && NON_RECOVERABLE_STEP_CODES.has(record.code));
+    record.localCatalogMiss !== true &&
+    !(record.status !== undefined && AUTH_STEP_STATUSES.has(record.status)) &&
+    !(record.code !== undefined && AUTH_STEP_CODES.has(record.code));
   return {
     status: record.status ?? null,
     code: record.code ?? null,
     recoverable,
+    ...(record.localCatalogMiss ? { localCatalogMiss: true, modelKey: record.modelKey } : {}),
+    ...(record.unrecognizedStatus ? { unrecognizedStatus: true } : {}),
   };
 }
 
@@ -446,7 +517,7 @@ export function classify(records, { prior = [] } = {}) {
     }
     if (transient(record)) continue;
     if (record.kind === "step_failure" || record.kind === "retry") {
-      if (record.status === "MODEL_NOT_FOUND") continue;
+      if (record.localCatalogMiss === true) continue;
       // Match strictly against the MOST RECENT preceding request_failure on
       // whichever status/code fields the step line provides (requiring at least
       // one field present so `undefined === undefined` never matches) — never
@@ -487,9 +558,14 @@ export function classify(records, { prior = [] } = {}) {
   // no later successful backend step (a later `success` means the loop or
   // parent recovered; a later `CANCELLED` clears any earlier step failure).
   let terminalStepFailure;
+  let observedCatalogMiss;
   for (const record of turn) {
     if (record.kind === "step_failure") {
-      terminalStepFailure = classifyTerminalStepFailure(record);
+      const classifiedFailure = classifyTerminalStepFailure(record);
+      terminalStepFailure = classifiedFailure;
+      if (classifiedFailure?.localCatalogMiss === true) {
+        observedCatalogMiss = classifiedFailure;
+      }
     } else if (record.kind === "success") {
       terminalStepFailure = undefined;
     }
@@ -513,12 +589,47 @@ export function classify(records, { prior = [] } = {}) {
   if (terminalStepFailure !== undefined) {
     TERMINAL_STEP_FAILURES.set(result, terminalStepFailure);
   }
+  if (observedCatalogMiss !== undefined) {
+    OBSERVED_CATALOG_MISSES.set(result, observedCatalogMiss);
+  }
   return result;
 }
 
 const STEP_TIMINGS = new WeakMap();
 const TERMINAL_STEP_FAILURES = new WeakMap();
+const OBSERVED_CATALOG_MISSES = new WeakMap();
 const INCOMPLETE_OBSERVATIONS = new WeakSet();
+const SETTLED_END_OFFSETS = new WeakMap();
+
+/** Retrieve any anchored `errorreport.go` local model-catalog miss observed in the window. */
+export function observedCatalogMissFor(classified) {
+  return classified && typeof classified === "object"
+    ? OBSERVED_CATALOG_MISSES.get(classified)
+    : undefined;
+}
+
+/** Associate an anchored local model-catalog miss with a classified backend observation. */
+export function markObservedCatalogMiss(classified, failure) {
+  if (classified && typeof classified === "object" && failure && typeof failure === "object") {
+    OBSERVED_CATALOG_MISSES.set(classified, failure);
+  }
+  return classified;
+}
+
+/** Retrieve the exact log byte offset reached by a complete `AgyLog.settle()` read. */
+export function settledEndOffsetFor(classified) {
+  return classified && typeof classified === "object"
+    ? SETTLED_END_OFFSETS.get(classified)
+    : undefined;
+}
+
+/** Associate the exact log byte offset reached by a complete `settle()` read. */
+export function markSettledEndOffset(classified, offset) {
+  if (classified && typeof classified === "object" && Number.isSafeInteger(offset) && offset >= 0) {
+    SETTLED_END_OFFSETS.set(classified, offset);
+  }
+  return classified;
+}
 
 /** Retrieve content-free step timings associated with a `settle()` result. */
 export function stepTimingsFor(classified) {
@@ -574,7 +685,13 @@ const AUTO_CONTINUE_5XX_STATUSES = new Set(["INTERNAL", "UNAVAILABLE", "DEADLINE
  * cancellations (499 / `CANCELLED`), and rejects mismatched status/code pairs.
  */
 export function isAutoContinuableStepFailure(failure) {
-  if (!failure || typeof failure !== "object" || failure.recoverable !== true) {
+  if (
+    !failure ||
+    typeof failure !== "object" ||
+    failure.recoverable !== true ||
+    failure.unrecognizedStatus === true ||
+    failure.localCatalogMiss === true
+  ) {
     return false;
   }
   const status = typeof failure.status === "string" ? failure.status : null;
@@ -613,7 +730,7 @@ export function stepFailureLabel(failure) {
 
 /** Content-free human summary for a terminal non-refusal step failure. */
 export function stepFailureText(failure) {
-  if (failure?.status === "MODEL_NOT_FOUND") {
+  if (failure?.localCatalogMiss === true) {
     return "Antigravity lost the selected model from its local catalog (MODEL_NOT_FOUND).";
   }
   const label = stepFailureLabel(failure);
@@ -674,6 +791,7 @@ export class AgyLog {
       const length = Math.min(to - from, MAX_WINDOW);
       const buffer = Buffer.alloc(Math.max(0, length));
       const { bytesRead } = await handle.read(buffer, 0, buffer.length, from);
+      this.lastBytesRead = bytesRead;
       return buffer.subarray(0, bytesRead).toString("utf8");
     } finally {
       await handle.close();
@@ -693,13 +811,16 @@ export class AgyLog {
     try {
       let windowText;
       let truncated = false;
+      let endOffset;
       for (let pass = 0; pass < 2; pass++) {
         const exitedBefore = this.childExited;
         const size = (await stat(await this.locate())).size;
         const span = Math.max(0, size - cursor);
         truncated = span > MAX_WINDOW;
         const from = truncated ? size - MAX_WINDOW : cursor;
+        this.lastBytesRead = undefined;
         windowText = await this.read(from, size);
+        endOffset = from + (this.lastBytesRead ?? Buffer.byteLength(windowText, "utf8"));
         if (exitedBefore || !this.childExited) break;
       }
       const records = parseRecords(windowText);
@@ -707,7 +828,7 @@ export class AgyLog {
         (record) =>
           (record.kind === "step_failure" || record.kind === "retry") &&
           !transient(record) &&
-          record.status !== "MODEL_NOT_FOUND",
+          record.localCatalogMiss !== true,
       );
       const prior = needsPrior
         ? parseRecords(await this.read(Math.max(0, cursor - MAX_WINDOW), cursor))
@@ -716,6 +837,7 @@ export class AgyLog {
       if (truncated) {
         markIncompleteObservation(result);
       } else {
+        markSettledEndOffset(result, endOffset);
         const timings = parseStepTimings(windowText);
         if (timings) STEP_TIMINGS.set(result, timings);
       }

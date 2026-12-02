@@ -2781,9 +2781,10 @@ struct ClientState {
     /// Notification handlers attach progress only to the prompt that currently
     /// owns `prompt_lock`. Queued prompts cannot reset or consume its state.
     active_prompt: Mutex<Option<Arc<ActivePrompt>>>,
-    /// True only when the most recent prompt received a real terminal ACP reply
-    /// (not a transport drop, pipe EOF, or watchdog recycle).
+    /// True only when the most recent prompt received a real terminal ACP reply.
     last_prompt_terminal_reply: AtomicBool,
+    /// True when the adapter requested a clean idle recycle at the turn boundary.
+    recycle_requested: AtomicBool,
     /// Combine the requested prompt lifecycle with native autonomous activity.
     activity: Mutex<SessionActivity>,
     /// The cycle the adapter reports Claude running on its own (a follow-up
@@ -3103,6 +3104,7 @@ async fn agent_main(
         prompt_lock: tokio::sync::Mutex::new(()),
         active_prompt: Mutex::new(None),
         last_prompt_terminal_reply: AtomicBool::new(false),
+        recycle_requested: AtomicBool::new(false),
         steering_gate: tokio::sync::Mutex::new(()),
         activity: Mutex::new(SessionActivity::default()),
         native_cycle: Mutex::new(None),
@@ -3380,16 +3382,20 @@ async fn agent_main(
             exit_state.record_unconfirmed_if_prompt_open();
             r.map_err(|e| anyhow::anyhow!("acp connection: {e}"))
         }
-        status = process.exited() => {
-            if exit_state.current_prompt().is_some() {
-                let _ = tokio::time::timeout(Duration::from_millis(250), &mut conn).await;
-                if exit_state.current_prompt().is_some()
-                    || !exit_state.last_prompt_terminal_reply.load(Ordering::Acquire)
-                {
-                    exit_state.sink.record_unconfirmed_exit_if_sandboxed(&exit_state.session_id);
+        (clean_exit, status) = process.exited() => {
+            if exit_state.current_prompt().is_none() && clean_exit && exit_state.recycle_requested.load(Ordering::Acquire) {
+                Ok(())
+            } else {
+                if exit_state.current_prompt().is_some() {
+                    let _ = tokio::time::timeout(Duration::from_millis(250), &mut conn).await;
+                    if exit_state.current_prompt().is_some()
+                        || !exit_state.last_prompt_terminal_reply.load(Ordering::Acquire)
+                    {
+                        exit_state.sink.record_unconfirmed_exit_if_sandboxed(&exit_state.session_id);
+                    }
                 }
+                Err(anyhow::anyhow!("agent subprocess exited mid-session ({status})"))
             }
-            Err(anyhow::anyhow!("agent subprocess exited mid-session ({status})"))
         }
         timeout = watchdog => {
             exit_state.record_unconfirmed_if_prompt_open();
@@ -3415,18 +3421,7 @@ async fn agent_main(
 /// Usage is kept as ephemeral session metadata. Every remaining variant is
 /// passed through as serialized JSON (design §5), so the UI renders message /
 /// thought chunks, tool calls, plans, and modes without per-variant re-modelling.
-fn is_turn_progress_update(update: &serde_json::Value) -> bool {
-    match update
-        .get("sessionUpdate")
-        .and_then(serde_json::Value::as_str)
-    {
-        // Capability/heartbeat frames keep the socket alive without proving
-        // the model made progress. Grok re-emits available_commands on
-        // reconnect; counting those as work reset the idle clock for hours.
-        Some("usage_update" | "session_info_update" | "available_commands_update") => false,
-        Some(_) | None => true,
-    }
-}
+use crate::acp_wrap_up::is_turn_progress_update;
 
 fn tool_call_id(update: &serde_json::Value) -> Option<&str> {
     update
@@ -4832,6 +4827,9 @@ async fn run_session(
                             // the auto-drain send the next queued prompt.
                             let stop_reason = format!("{:?}", r.stop_reason);
                             let usage = r.usage.as_ref().and_then(|u| crate::agent_model::TurnUsage::from_acp_for_provider(&provider, u));
+                            if crate::acp_wrap_up::meta_requests_worker_recycle(r.meta.as_ref()) {
+                                state.recycle_requested.store(true, Ordering::Release);
+                            }
                             sink.prompt_completed(&sid, cmid.as_deref(), &stop_reason);
                             sink.record_prompt_observation(&sid, &stop_reason, usage, r.meta.as_ref());
                             sink.push(&sid, Event::TurnEnd { usage, stop_reason });
@@ -4883,9 +4881,10 @@ async fn run_session(
                             // prompt future alive so a late response cannot crash the
                             // connection.
                             let err_stop = format!("error: {detail}");
+                            let err_usage = crate::acp_wrap_up::turn_usage_from_error_data(&provider, e.data.as_ref());
                             sink.prompt_completed(&sid, cmid.as_deref(), "Error");
-                            sink.record_prompt_observation(&sid, &err_stop, None, e.data.as_ref().and_then(serde_json::Value::as_object));
-                            sink.push(&sid, Event::TurnEnd { usage: None, stop_reason: err_stop });
+                            sink.record_prompt_observation(&sid, &err_stop, err_usage, e.data.as_ref().and_then(serde_json::Value::as_object));
+                            sink.push(&sid, Event::TurnEnd { usage: err_usage, stop_reason: err_stop });
                             state.set_status(
                                 if worker_alive {
                                     Status::Running

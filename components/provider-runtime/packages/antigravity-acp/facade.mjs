@@ -609,10 +609,11 @@ export class Facade {
         // Run start-timeout uncertainty reporting CONCURRENTLY with stopping
         // known commands under a strict 3s request timeout so reporting can
         // never starve termination or wait 185s on a wedged transport.
-        const startReport =
-          isRoot && inflightTimedOut
-            ? this.reportUncertainBounded(sessionId, turn, "process/start", 3000)
-            : Promise.resolve();
+        // Both root and child unresolved mutations fence the turn family so
+        // child recovery can never overlap an unacknowledged start/publish.
+        const startReport = inflightTimedOut
+          ? this.reportUncertainBounded(sessionId, turn, "process/start", 3000)
+          : Promise.resolve();
         const commands = [...session.commands.values()];
         if (deadlineEntry) {
           if (commands.length > 0) {
@@ -650,16 +651,22 @@ export class Facade {
             }
           }),
         ]);
-        if (isRoot && anyUnconfirmed) {
+        if (anyUnconfirmed) {
           await this.reportUncertainBounded(sessionId, turn, "process/terminate", 3000);
         }
+        const unresolved = inflightTimedOut
+          ? "process/start"
+          : anyUnconfirmed
+            ? "process/terminate"
+            : undefined;
+        return { ok: unresolved === undefined, unresolved };
       } finally {
         if (deadlineEntry) this.rootCleanupDeadlines.delete(deadlineEntry);
       }
     })();
     this.activeCleanups.add(cleanup);
     try {
-      await cleanup;
+      return await cleanup;
     } finally {
       this.activeCleanups.delete(cleanup);
     }
@@ -714,7 +721,19 @@ export class Facade {
   /** Report uncertainty with a strict bound and local turn/proxy fallback so
    *  a refused or timed-out report still parks the turn on the trusted worker. */
   async reportUncertainBounded(sessionId, turn, method, timeoutMs = 3000) {
-    if (turn) this.fenceLost(turn, method);
+    if (turn) {
+      this.fenceLost(turn, method);
+    } else {
+      const session = this.sessions.get(sessionId);
+      if (session?.parentTurn) {
+        session.parentTurn.uncertain ??= method;
+        try {
+          this.onLost(sessionId, method);
+        } catch {
+          // Turn family still fenced by onUncertain below.
+        }
+      }
+    }
     this.onUncertain(sessionId, method);
     try {
       await Promise.race([

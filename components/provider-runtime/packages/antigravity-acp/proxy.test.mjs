@@ -2,9 +2,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   classify,
+  isIncompleteObservation,
   markIncompleteObservation,
+  markObservedCatalogMiss,
+  markSettledEndOffset,
   markTerminalStepFailure,
+  observedCatalogMissFor,
   parseRecords,
+  settledEndOffsetFor,
   terminalStepFailureFor,
 } from "./evidence.mjs";
 import {
@@ -34,6 +39,7 @@ function harness({
   backendIncomplete = false,
   agentCwd = undefined,
   stepRetryDelaysMs = [0, 0],
+  recycle = undefined,
 } = {}) {
   const agent = [];
   const client = [];
@@ -80,7 +86,14 @@ function harness({
         };
         const stepFailure = terminalStepFailureFor(current);
         if (stepFailure) markTerminalStepFailure(result, stepFailure);
-        return backendIncomplete ? markIncompleteObservation(result) : result;
+        const catalogMiss = observedCatalogMissFor(current);
+        if (catalogMiss) markObservedCatalogMiss(result, catalogMiss);
+        const endOffset = settledEndOffsetFor(current);
+        if (endOffset !== undefined) markSettledEndOffset(result, endOffset);
+        if (isIncompleteObservation(current) || backendIncomplete) {
+          markIncompleteObservation(result);
+        }
+        return result;
       },
     },
   };
@@ -89,6 +102,7 @@ function harness({
     client: (message) => client.push(message),
     runtime: ready ? Promise.resolve(runtime) : Promise.reject(new Error("policy file missing")),
     stepRetryDelaysMs,
+    recycle,
   });
   return { proxy, agent, client, turns, channels };
 }
@@ -3906,8 +3920,12 @@ test("structured output turn auto-continues on transient 404 without schema corr
   );
   const retry = agent.find((m) => String(m.id).startsWith("cowboy-step-retry-"));
   assert.ok(retry, "structured turn should auto-continue on transient 404");
+  const nonceMatch = /cowboy-nonce: ([a-f0-9-]{36})/.exec(retry.params.prompt[0].text);
+  assert.ok(nonceMatch, "structured step recovery must mint a fresh nonce");
   const validJson = '{"review_complete":true,"verdict":"approve","findings":[]}';
-  await proxy.fromAgent(agentText(validJson, "m-retry"));
+  // A delayed schema-valid approval WITHOUT the recovery nonce (even on an unseen ID) must be ignored.
+  await proxy.fromAgent(agentText(validJson, "m-stale-delayed"));
+  await proxy.fromAgent(agentText(`cowboy-nonce: ${nonceMatch[1]}\n${validJson}`, "m-retry"));
   await proxy.fromAgent({ jsonrpc: "2.0", id: retry.id, result: { stopReason: "end_turn" } });
   const reply = client.find((m) => m.id === 51);
   assert.equal(reply?.error, undefined);
@@ -3918,7 +3936,30 @@ test("structured output turn auto-continues on transient 404 without schema corr
       m.params?.update?.sessionUpdate === "agent_message_chunk" &&
       m.params?.update?.content?.text === validJson,
   );
-  assert.ok(finalChunk, "validated JSON answer must be published after recovery");
+  assert.ok(finalChunk, "nonce-bound validated JSON answer must be published after recovery");
+
+  // If only a delayed non-nonce answer arrives after recovery, it must NOT become the final verdict.
+  const delayed = harness({
+    backend: (call) =>
+      [classify(parseRecords(log404)), classify(parseRecords(logOk))][call] ??
+      classify(parseRecords(logOk)),
+    managed: true,
+    stepRetryDelaysMs: [0],
+  });
+  await openedSession(delayed.proxy);
+  await delayed.proxy.fromClient(structuredTurn(53));
+  await delayed.proxy.fromAgent({ jsonrpc: "2.0", id: 53, result: { stopReason: "end_turn" } });
+  const delayedRetry = delayed.agent.find((m) => String(m.id).startsWith("cowboy-step-retry-"));
+  await delayed.proxy.fromAgent(agentText(validJson, "m-delayed-unseen"));
+  await delayed.proxy.fromAgent({
+    jsonrpc: "2.0",
+    id: delayedRetry.id,
+    result: { stopReason: "end_turn" },
+  });
+  assert.ok(
+    delayed.agent.some((m) => String(m.id).startsWith("cowboy-correction-")),
+    "delayed non-nonce answer must be rejected rather than published as final verdict",
+  );
 
   // Once a structured turn is in a nonce-bound correction attempt, a 404 fails cleanly instead of auto-continuing.
   const seq2 = [classify(parseRecords(logOk)), classify(parseRecords(log404))];
@@ -4136,4 +4177,237 @@ test("unknown model key catalog miss fails as non-recoverable provider_model_not
   const cancelledReply = cancelled.client.find((message) => message.id === 27);
   assert.equal(cancelledReply?.error, undefined);
   assert.equal(cancelledReply?.result?.stopReason, "cancelled");
+
+  // JSON-RPC error reply alongside anchored MODEL_NOT_FOUND log line also gets provider_model_not_found.
+  const rpcErr = harness({
+    stepRetryDelaysMs: [0, 0],
+    backend: classify(parseRecords(logModelMissing)),
+  });
+  await openedSession(rpcErr.proxy);
+  await rpcErr.proxy.fromClient(
+    request(28, "session/prompt", { sessionId: "s", prompt: [{ type: "text", text: "go" }] }),
+  );
+  await rpcErr.proxy.fromAgent({
+    jsonrpc: "2.0",
+    id: 28,
+    error: { code: -32603, message: "unknown model key MODEL_PLACEHOLDER_M532: model not found" },
+  });
+  const rpcReply = rpcErr.client.find((message) => message.id === 28);
+  assert.equal(rpcReply?.error?.message, "antigravity_turn_error");
+  assert.equal(rpcReply?.error?.data?.errorKind, "provider_model_not_found");
+});
+
+test("step auto-continue review hardening: truncated observation, backoff refusal, Stop after retry, shutdown during backoff, error usage, recycle, and echo precision", async () => {
+  const log404 = [
+    "I1202 05:17:44.000000 100 http_helpers.go:787] URL: https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse Trace: 0x1 ResponseID: R1",
+    "E1202 05:17:44.577702 100 errorreport.go:282] agent executor error: generating and executing: transport error (NotFound, HTTP 404): Requested entity was not found.",
+  ].join("\n");
+  const log429 =
+    "E1202 05:17:45.000000 100 errorreport.go:282] agent executor error: generating and executing: transport error (ResourceExhausted, HTTP 429): quota exceeded";
+  const logOk =
+    "I1202 05:17:46.000000 100 http_helpers.go:787] URL: https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse Trace: 0x2 ResponseID: R2";
+
+  // 1. Truncated/incomplete evidence observation must NOT authorize automatic continuation.
+  const truncated = harness({
+    backend: markIncompleteObservation(classify(parseRecords(log404))),
+    stepRetryDelaysMs: [0, 0],
+  });
+  await openedSession(truncated.proxy);
+  await truncated.proxy.fromClient(
+    request(71, "session/prompt", { sessionId: "s", prompt: [{ type: "text", text: "go" }] }),
+  );
+  await truncated.proxy.fromAgent({ jsonrpc: "2.0", id: 71, result: { stopReason: "end_turn" } });
+  assert.equal(
+    truncated.agent.filter((m) => String(m.id).startsWith("cowboy-step-retry-")).length,
+    0,
+    "incomplete observation must not auto-continue",
+  );
+  assert.equal(
+    truncated.client.find((m) => m.id === 71)?.error?.message,
+    `${STEP_FAILED_PREFIX}not_found_404`,
+  );
+
+  // 2. Refusal written during backoff between cursors aborts retry and surfaces refusal.
+  const first404 = markSettledEndOffset(classify(parseRecords(log404)), 512);
+  const gap429 = markSettledEndOffset(classify(parseRecords(log429)), 700);
+  const gapRun = harness({
+    backend: (call, { cursor }) => {
+      if (call === 0) return first404;
+      assert.equal(cursor, 512, "gap inspection must start at exact settled end offset");
+      return gap429;
+    },
+    stepRetryDelaysMs: [0],
+  });
+  await openedSession(gapRun.proxy);
+  await gapRun.proxy.fromClient(
+    request(72, "session/prompt", { sessionId: "s", prompt: [{ type: "text", text: "go" }] }),
+  );
+  await gapRun.proxy.fromAgent({ jsonrpc: "2.0", id: 72, result: { stopReason: "end_turn" } });
+  assert.equal(
+    gapRun.agent.filter((m) => String(m.id).startsWith("cowboy-step-retry-")).length,
+    0,
+    "refusal written during backoff must stop retry dispatch",
+  );
+  assert.equal(
+    gapRun.client.find((m) => m.id === 72)?.error?.message,
+    `${REFUSAL_PREFIX}rate_limited`,
+  );
+
+  // 3. Stop arriving AFTER retry dispatch suppresses clean end_turn and structured final answer.
+  const stopAfter = harness({
+    backend: (call) =>
+      call === 0 ? classify(parseRecords(log404)) : classify(parseRecords(logOk)),
+    managed: true,
+    stepRetryDelaysMs: [0],
+  });
+  await openedSession(stopAfter.proxy);
+  await stopAfter.proxy.fromClient(structuredTurn(73));
+  await stopAfter.proxy.fromAgent({ jsonrpc: "2.0", id: 73, result: { stopReason: "end_turn" } });
+  const stopRetry = stopAfter.agent.find((m) => String(m.id).startsWith("cowboy-step-retry-"));
+  assert.ok(stopRetry);
+  const nonce = /cowboy-nonce: ([a-f0-9-]{36})/.exec(stopRetry.params.prompt[0].text)[1];
+  const validJson = '{"review_complete":true,"verdict":"approve","findings":[]}';
+  await stopAfter.proxy.fromClient({
+    jsonrpc: "2.0",
+    method: "session/cancel",
+    params: { sessionId: "s" },
+  });
+  await stopAfter.proxy.fromAgent(
+    agentText(`cowboy-nonce: ${nonce}\n${validJson}`, "m-after-stop"),
+  );
+  await stopAfter.proxy.fromAgent({
+    jsonrpc: "2.0",
+    id: stopRetry.id,
+    result: { stopReason: "end_turn" },
+  });
+  const stopReply = stopAfter.client.find((m) => m.id === 73);
+  assert.equal(stopReply?.error, undefined);
+  assert.equal(stopReply?.result?.stopReason, "cancelled");
+  assert.equal(
+    stopAfter.client.some(
+      (m) =>
+        m.params?.update?.sessionUpdate === "agent_message_chunk" &&
+        m.params?.update?.content?.text === validJson,
+    ),
+    false,
+    "cancelled recovered structured turn must not publish final JSON",
+  );
+
+  // 4. Worker exit (beginShutdown) during retry backoff must NOT advertise live-worker antigravity_step_failed.
+  const exiting = harness({
+    backend: classify(parseRecords(log404)),
+    stepRetryDelaysMs: [5000],
+  });
+  await openedSession(exiting.proxy);
+  await exiting.proxy.fromClient(
+    request(74, "session/prompt", { sessionId: "s", prompt: [{ type: "text", text: "go" }] }),
+  );
+  const replyPromise = exiting.proxy.fromAgent({
+    jsonrpc: "2.0",
+    id: 74,
+    result: {
+      stopReason: "end_turn",
+      usage: { totalTokens: 30, inputTokens: 20, outputTokens: 10 },
+    },
+  });
+  await new Promise((done) => setTimeout(done, 15));
+  exiting.proxy.beginShutdown();
+  await replyPromise;
+  const exitReply = exiting.client.find((m) => m.id === 74);
+  assert.equal(exitReply?.error?.message, "antigravity_turn_error");
+  assert.equal(exitReply?.error?.data?.errorKind, undefined);
+  assert.deepEqual(exitReply?.error?.data?.cowboy?.turn_usage, {
+    totalTokens: 30,
+    inputTokens: 20,
+    outputTokens: 10,
+  });
+
+  // 5. Exhausting retries carries reconciled multi-attempt usage on error.data.cowboy.turn_usage.
+  const usageRun = harness({
+    backend: () => classify(parseRecords(log404)),
+    stepRetryDelaysMs: [0],
+  });
+  await openedSession(usageRun.proxy);
+  await usageRun.proxy.fromClient(
+    request(75, "session/prompt", { sessionId: "s", prompt: [{ type: "text", text: "go" }] }),
+  );
+  await usageRun.proxy.fromAgent({
+    jsonrpc: "2.0",
+    id: 75,
+    result: {
+      stopReason: "end_turn",
+      usage: { totalTokens: 100, inputTokens: 80, outputTokens: 20, cachedReadTokens: 30 },
+    },
+  });
+  const usageRetry = usageRun.agent.find((m) => String(m.id).startsWith("cowboy-step-retry-"));
+  await usageRun.proxy.fromAgent({
+    jsonrpc: "2.0",
+    id: usageRetry.id,
+    result: {
+      stopReason: "end_turn",
+      usage: { totalTokens: 50, inputTokens: 40, outputTokens: 10, cachedReadTokens: 20 },
+    },
+  });
+  const usageReply = usageRun.client.find((m) => m.id === 75);
+  assert.equal(usageReply?.error?.message, `${STEP_FAILED_PREFIX}not_found_404`);
+  assert.deepEqual(usageReply?.error?.data?.cowboy?.turn_usage, {
+    totalTokens: 150,
+    inputTokens: 120,
+    outputTokens: 30,
+    cachedReadTokens: 50,
+  });
+
+  // 6. Stale catalog latched during turn recycles worker at turn boundary and blocks racing prompts.
+  let recycled = 0;
+  const stale = harness({
+    backend: classify(parseRecords(logOk)),
+    recycle: () => {
+      recycled += 1;
+    },
+  });
+  await openedSession(stale.proxy);
+  await stale.proxy.fromClient(
+    request(76, "session/prompt", { sessionId: "s", prompt: [{ type: "text", text: "go" }] }),
+  );
+  stale.proxy.markModelCatalogStale("MODEL_PLACEHOLDER_M532", "gemini-4-neon");
+  await stale.proxy.fromAgent({ jsonrpc: "2.0", id: 76, result: { stopReason: "end_turn" } });
+  const staleReply = stale.client.find((m) => m.id === 76);
+  assert.equal(staleReply?.result?.stopReason, "end_turn");
+  assert.equal(staleReply?.result?._meta?.cowboy?.recycle_worker, true);
+  assert.equal(recycled, 1, "stale catalog must trigger clean recycle at turn boundary");
+  await stale.proxy.fromClient(
+    request(77, "session/prompt", { sessionId: "s", prompt: [{ type: "text", text: "next" }] }),
+  );
+  const blockedReply = stale.client.find((m) => m.id === 77);
+  assert.equal(blockedReply?.error?.message, "antigravity_turn_error");
+  assert.equal(blockedReply?.error?.data?.errorKind, "provider_model_not_found");
+
+  // 7. Genuine user message starting with <cowboy_step_recovery> is NEVER dropped on live turn or load.
+  const echoTest = harness({ backend: classify(parseRecords(logOk)) });
+  await openedSession(echoTest.proxy);
+  await echoTest.proxy.fromClient(
+    request(78, "session/prompt", {
+      sessionId: "s",
+      prompt: [{ type: "text", text: `${STEP_RECOVERY_OPEN} user bug report` }],
+    }),
+  );
+  await echoTest.proxy.fromAgent({
+    jsonrpc: "2.0",
+    method: "session/update",
+    params: {
+      sessionId: "s",
+      update: {
+        sessionUpdate: "user_message_chunk",
+        content: { type: "text", text: `${STEP_RECOVERY_OPEN} user bug report` },
+      },
+    },
+  });
+  assert.ok(
+    echoTest.client.some(
+      (m) =>
+        m.params?.update?.sessionUpdate === "user_message_chunk" &&
+        m.params?.update?.content?.text === `${STEP_RECOVERY_OPEN} user bug report`,
+    ),
+    "genuine user message quoting recovery tag must not be suppressed",
+  );
 });

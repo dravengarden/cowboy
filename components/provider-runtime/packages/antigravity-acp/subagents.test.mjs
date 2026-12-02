@@ -2,8 +2,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   classify,
+  isIncompleteObservation,
+  markIncompleteObservation,
+  markObservedCatalogMiss,
+  markSettledEndOffset,
   markTerminalStepFailure,
+  observedCatalogMissFor,
   parseRecords,
+  settledEndOffsetFor,
   terminalStepFailureFor,
 } from "./evidence.mjs";
 import { Facade, renderSubagent, ToolError } from "./facade.mjs";
@@ -79,6 +85,8 @@ function unit({
         if (control.endTurnDelay && options?.cancelled) {
           await new Promise((done) => setTimeout(done, control.endTurnDelay));
         }
+        if (control.endTurnResult) return control.endTurnResult(id, options);
+        return { ok: true, unresolved: undefined };
       },
       session: (id) => ({
         turn: { id, uncertain: undefined, mark: (value) => uncertain.push([id, value]) },
@@ -107,8 +115,8 @@ function unit({
         if (control.settleDelay) {
           await new Promise((done) => setTimeout(done, control.settleDelay));
         }
-        const raw = backend(sessionId);
-        return markTerminalStepFailure(
+        const raw = backend(sessionId, cursor);
+        const result = markTerminalStepFailure(
           {
             ...raw,
             cursor,
@@ -117,6 +125,12 @@ function unit({
           },
           terminalStepFailureFor(raw),
         );
+        const miss = observedCatalogMissFor(raw);
+        if (miss) markObservedCatalogMiss(result, miss);
+        const offset = settledEndOffsetFor(raw);
+        if (offset !== undefined) markSettledEndOffset(result, offset);
+        if (isIncompleteObservation(raw)) markIncompleteObservation(result);
+        return result;
       },
     },
   };
@@ -2643,4 +2657,225 @@ test("a subagent auto-continues transient 404 step failures and fails only the c
     missingResult.error,
     "Antigravity lost the selected model from its local catalog (MODEL_NOT_FOUND).",
   );
+  assert.equal(
+    missing.proxy.staleModelCatalog,
+    true,
+    "child MODEL_NOT_FOUND must latch staleModelCatalog",
+  );
+  await assert.rejects(
+    () => startChild(missing, { prompt: "retry stale", description: "Retry stale" }),
+    /MODEL_NOT_FOUND/,
+    "subsequent child start on stale catalog must be blocked",
+  );
+});
+
+test("subagent recovery review hardening: unresolved cleanup, sibling mismatch, concurrent reopen, plan mode switch, compaction, backoff gap, and partial report reset", async () => {
+  const log404 =
+    "E1202 05:17:44.577644 43281 errorreport.go:282] agent executor error: generating and executing: transport error (NotFound, HTTP 404): Requested entity was not found.";
+  const logModelMissing =
+    "E1202 05:50:17.047414 44330 errorreport.go:282] agent executor error: generating and executing: unknown model key MODEL_PLACEHOLDER_M532: model not found";
+  const log429 =
+    "E1202 05:17:45.000000 100 errorreport.go:282] agent executor error: generating and executing: transport error (ResourceExhausted, HTTP 429): quota exceeded";
+  const warn404 = {
+    sessionUpdate: "agent_message_chunk",
+    content: {
+      type: "text",
+      text: "\n\u26a0 NOT_FOUND (code 404): Requested entity was not found.\n",
+    },
+  };
+  const warnCatalog = {
+    sessionUpdate: "agent_message_chunk",
+    content: {
+      type: "text",
+      text: "\n\u26a0 agent executor error: generating and executing: unknown model key MODEL_PLACEHOLDER_M532: model not found\n",
+    },
+  };
+
+  // 1. Unresolved child facade cleanup blocks auto-continuation.
+  const unresolved = await parent({
+    stepRetryDelaysMs: [0],
+    backend: (sid) =>
+      sid === "s"
+        ? { class: "ok", successes: 1, barrier: true, refusals: [] }
+        : classify(parseRecords(log404)),
+  });
+  unresolved.control.endTurnResult = () => ({ ok: false, unresolved: "process/start" });
+  const c1 = await startChild(unresolved, { prompt: "run", description: "Run" });
+  const p1 = sent(unresolved.agent, "session/prompt").find((m) => m.params.sessionId === c1);
+  await unresolved.proxy.fromAgent(childUpdate(c1, warn404));
+  await unresolved.proxy.fromAgent({
+    jsonrpc: "2.0",
+    id: p1.id,
+    result: { stopReason: "end_turn" },
+  });
+  await flush();
+  assert.equal(
+    sent(unresolved.agent, "session/prompt").filter((m) => m.params.sessionId === c1).length,
+    1,
+    "unresolved child mutation cleanup must block retry",
+  );
+  assert.equal((await unresolved.proxy.subagents.wait("s", c1, 1)).state, "failed");
+
+  // 2. Sibling 404 logged after child MODEL_NOT_FOUND must NOT authorize retrying the missing-model child.
+  const mixedLog = `${logModelMissing}\n${log404}`;
+  const sibling = await parent({
+    stepRetryDelaysMs: [0],
+    backend: (sid) =>
+      sid === "s"
+        ? { class: "ok", successes: 1, barrier: true, refusals: [] }
+        : classify(parseRecords(mixedLog)),
+  });
+  const c2 = await startChild(sibling, { prompt: "work", description: "Work" });
+  const p2 = sent(sibling.agent, "session/prompt").find((m) => m.params.sessionId === c2);
+  await sibling.proxy.fromAgent(childUpdate(c2, warnCatalog));
+  await sibling.proxy.fromAgent({ jsonrpc: "2.0", id: p2.id, result: { stopReason: "end_turn" } });
+  await flush();
+  assert.equal(
+    sent(sibling.agent, "session/prompt").filter((m) => m.params.sessionId === c2).length,
+    1,
+    "sibling 404 must never authorize retrying a child that hit MODEL_NOT_FOUND",
+  );
+  const r2 = await sibling.proxy.subagents.wait("s", c2, 1);
+  assert.equal(r2.state, "failed");
+  assert.match(r2.error, /MODEL_NOT_FOUND/);
+  assert.equal(sibling.proxy.staleModelCatalog, true);
+
+  // 3. Concurrent reopen() reserves child synchronously before await; second call is rejected.
+  const conc = await parent({
+    stepRetryDelaysMs: [0],
+    backend: () => ({ class: "ok", successes: 1, barrier: true, refusals: [] }),
+  });
+  const c3 = await startChild(conc, { prompt: "first", description: "First" });
+  const p3 = sent(conc.agent, "session/prompt").find((m) => m.params.sessionId === c3);
+  await conc.proxy.fromAgent({ jsonrpc: "2.0", id: p3.id, result: { stopReason: "end_turn" } });
+  await flush();
+  conc.control.markDelay = 40;
+  const rA = conc.proxy.subagents.reopen("s", c3, "follow-up A");
+  await assert.rejects(
+    () => conc.proxy.subagents.reopen("s", c3, "follow-up B"),
+    /currently running/,
+    "concurrent reopen must fail synchronously while first reopen awaits cursor",
+  );
+  await rA;
+  conc.control.markDelay = 0;
+
+  // 4. Parent switching to plan mode during backoff aborts write-enabled child retry.
+  const modeSwitch = await parent({
+    stepRetryDelaysMs: [60],
+    backend: (sid) =>
+      sid === "s"
+        ? { class: "ok", successes: 1, barrier: true, refusals: [] }
+        : classify(parseRecords(log404)),
+  });
+  const c4 = await startChild(modeSwitch, { prompt: "edit", description: "Edit" });
+  const p4 = sent(modeSwitch.agent, "session/prompt").find((m) => m.params.sessionId === c4);
+  await modeSwitch.proxy.fromAgent(childUpdate(c4, warn404));
+  await modeSwitch.proxy.fromAgent({
+    jsonrpc: "2.0",
+    id: p4.id,
+    result: { stopReason: "end_turn" },
+  });
+  await flush();
+  await modeSwitch.proxy.fromClient(
+    request(99, "session/set_mode", { sessionId: "s", modeId: "plan" }),
+  );
+  await new Promise((done) => setTimeout(done, 100));
+  assert.equal(
+    sent(modeSwitch.agent, "session/prompt").filter((m) => m.params.sessionId === c4).length,
+    1,
+    "mode switch to plan/switching during backoff must abort write-enabled child retry",
+  );
+  assert.equal((await modeSwitch.proxy.subagents.wait("s", c4, 1)).state, "failed");
+
+  // 5. Child /compact prompt and missing stopReason never auto-continue.
+  const compactChild = await parent({
+    stepRetryDelaysMs: [0],
+    backend: (sid) =>
+      sid === "s"
+        ? { class: "ok", successes: 1, barrier: true, refusals: [] }
+        : classify(parseRecords(log404)),
+  });
+  const c5 = await startChild(compactChild, { prompt: "/compact", description: "Compact" });
+  const p5 = sent(compactChild.agent, "session/prompt").find((m) => m.params.sessionId === c5);
+  await compactChild.proxy.fromAgent(childUpdate(c5, warn404));
+  await compactChild.proxy.fromAgent({
+    jsonrpc: "2.0",
+    id: p5.id,
+    result: { stopReason: "end_turn" },
+  });
+  await flush();
+  assert.equal(
+    sent(compactChild.agent, "session/prompt").filter((m) => m.params.sessionId === c5).length,
+    1,
+    "/compact child must never auto-continue",
+  );
+  assert.equal((await compactChild.proxy.subagents.wait("s", c5, 1)).state, "failed");
+
+  // 6. Backoff gap refusal between cursors fails child and cancels parent; retry clears prior partial report.
+  const gapChild = await parent({
+    stepRetryDelaysMs: [0],
+    backend: (sid, cursor) => {
+      if (sid === "s") return { class: "ok", successes: 1, barrier: true, refusals: [] };
+      if (cursor === 500) return markSettledEndOffset(classify(parseRecords(log429)), 700);
+      return markSettledEndOffset(classify(parseRecords(log404)), 500);
+    },
+  });
+  const c6 = await startChild(gapChild, { prompt: "gap", description: "Gap" });
+  const p6 = sent(gapChild.agent, "session/prompt").find((m) => m.params.sessionId === c6);
+  await gapChild.proxy.fromAgent(childUpdate(c6, warn404));
+  await gapChild.proxy.fromAgent({ jsonrpc: "2.0", id: p6.id, result: { stopReason: "end_turn" } });
+  await flush();
+  assert.equal(
+    sent(gapChild.agent, "session/prompt").filter((m) => m.params.sessionId === c6).length,
+    1,
+    "backoff gap refusal must stop child retry",
+  );
+  assert.equal((await gapChild.proxy.subagents.wait("s", c6, 1)).state, "failed");
+
+  // 7. Recovered child clears stale partial text and messageId from failed attempt.
+  let c7Calls = 0;
+  const resetText = await parent({
+    stepRetryDelaysMs: [0],
+    backend: (sid) => {
+      if (sid === "s") return { class: "ok", successes: 1, barrier: true, refusals: [] };
+      c7Calls += 1;
+      return c7Calls === 1
+        ? classify(parseRecords(log404))
+        : { class: "ok", successes: 1, barrier: true, refusals: [] };
+    },
+  });
+  const c7 = await startChild(resetText, { prompt: "partial", description: "Partial" });
+  const p7 = sent(resetText.agent, "session/prompt").find((m) => m.params.sessionId === c7);
+  await resetText.proxy.fromAgent(
+    childUpdate(c7, {
+      sessionUpdate: "agent_message_chunk",
+      messageId: "m-old",
+      content: { type: "text", text: "stale partial text" },
+    }),
+  );
+  await resetText.proxy.fromAgent(childUpdate(c7, warn404));
+  await resetText.proxy.fromAgent({
+    jsonrpc: "2.0",
+    id: p7.id,
+    result: { stopReason: "end_turn" },
+  });
+  await flush();
+  const p7Retry = sent(resetText.agent, "session/prompt").filter(
+    (m) => m.params.sessionId === c7,
+  )[1];
+  assert.ok(p7Retry);
+  await resetText.proxy.fromAgent(
+    childUpdate(c7, {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "fresh id-less answer" },
+    }),
+  );
+  await resetText.proxy.fromAgent({
+    jsonrpc: "2.0",
+    id: p7Retry.id,
+    result: { stopReason: "end_turn" },
+  });
+  const r7 = await resetText.proxy.subagents.wait("s", c7, 1);
+  assert.equal(r7.state, "completed");
+  assert.equal(r7.report, "fresh id-less answer");
 });

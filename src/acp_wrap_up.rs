@@ -374,6 +374,36 @@ pub(crate) fn proxy_uncertain_effect_from_error_data(data: Option<&Value>) -> Op
     validate_uncertain_effect_method(raw)
 }
 
+/// Extract reconciled multi-attempt usage carried in typed ACP error metadata
+/// (`error.data.cowboy.turn_usage`) when an adapter fails after consuming tokens.
+pub(crate) fn turn_usage_from_error_data(
+    provider: &str,
+    data: Option<&Value>,
+) -> Option<crate::agent_model::TurnUsage> {
+    let raw = data?.get("cowboy")?.get("turn_usage")?;
+    let usage: agent_client_protocol::schema::v1::Usage =
+        serde_json::from_value(raw.clone()).ok()?;
+    crate::agent_model::TurnUsage::from_acp_for_provider(provider, &usage)
+}
+
+/// True when an ACP prompt response `_meta` carries `cowboy.recycle_worker: true`,
+/// asking the worker to treat the adapter's subsequent clean idle exit as `Exited`.
+pub(crate) fn meta_requests_worker_recycle(meta: Option<&Map<String, Value>>) -> bool {
+    meta.and_then(|map| map.get("cowboy"))
+        .and_then(|cowboy| cowboy.get("recycle_worker"))
+        .and_then(Value::as_bool)
+        == Some(true)
+}
+
+/// Whether an ACP `session/update` represents genuine turn progress rather than
+/// a capability/heartbeat frame.
+pub(crate) fn is_turn_progress_update(update: &Value) -> bool {
+    match update.get("sessionUpdate").and_then(Value::as_str) {
+        Some("usage_update" | "session_info_update" | "available_commands_update") => false,
+        Some(_) | None => true,
+    }
+}
+
 /// True when an ACP `Error` indicates a transport/pipe failure rather than a
 /// terminal JSON-RPC error response from the peer or proxy (Finding 8).
 pub(crate) fn is_acp_transport_error(error: &agent_client_protocol::Error) -> bool {
@@ -554,5 +584,38 @@ mod tests {
             begin_attempt_for_diagnostics(&compacting, false, true),
             (None, None)
         );
+    }
+
+    #[test]
+    fn turn_usage_from_error_data_and_worker_recycle_meta_parse_strictly() {
+        let valid_err = serde_json::json!({
+            "cowboy": {
+                "turn_usage": {
+                    "totalTokens": 120,
+                    "inputTokens": 100,
+                    "outputTokens": 20,
+                    "cachedReadTokens": 40
+                }
+            }
+        });
+        let usage = turn_usage_from_error_data("antigravity", Some(&valid_err)).expect("valid");
+        assert_eq!(usage.total_tokens, 120);
+        assert_eq!(usage.input_tokens, 100);
+        assert_eq!(usage.output_tokens, 20);
+        assert_eq!(usage.cached_input_tokens, Some(40));
+
+        let bad_err = serde_json::json!({
+            "cowboy": { "turn_usage": { "totalTokens": 10, "inputTokens": 99, "outputTokens": 20 } }
+        });
+        assert!(turn_usage_from_error_data("antigravity", Some(&bad_err)).is_none());
+        assert!(turn_usage_from_error_data("antigravity", None).is_none());
+
+        let mut recycle_meta = Map::new();
+        recycle_meta.insert(
+            "cowboy".to_owned(),
+            serde_json::json!({ "recycle_worker": true }),
+        );
+        assert!(meta_requests_worker_recycle(Some(&recycle_meta)));
+        assert!(!meta_requests_worker_recycle(None));
     }
 }

@@ -9,9 +9,13 @@ import {
   classify,
   isAutoContinuableStepFailure,
   isIncompleteObservation,
+  noticeMatchesStepFailure,
+  observedCatalogMissFor,
+  parseNoticeStepFailure,
   parseRecords,
   parseStepTimings,
   refusalClass,
+  settledEndOffsetFor,
   stepFailureCode,
   stepFailureLabel,
   stepFailureText,
@@ -571,7 +575,7 @@ test("isAutoContinuableStepFailure strictly allowlists transient 404/5xx termina
   assert.equal(stepFailureLabel({ status: null, code: null }), undefined);
 });
 
-test("unknown model key step failure parses strictly as non-recoverable MODEL_NOT_FOUND", () => {
+test("unknown model key step failure parses strictly as non-recoverable MODEL_NOT_FOUND", async () => {
   const modelMissing = [
     "I1202 05:50:14.723311 45252 http_helpers.go:787] URL: https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels Trace: 0x8b0b864cde6c1f08",
     "E1202 05:50:17.047414 44330 errorreport.go:282] agent executor error: generating and executing: unknown model key MODEL_PLACEHOLDER_M532: model not found",
@@ -581,10 +585,22 @@ test("unknown model key step failure parses strictly as non-recoverable MODEL_NO
   assert.equal(r.class, "ok");
   assert.deepEqual(r.refusals, []);
   const failure = terminalStepFailureFor(r);
-  assert.deepEqual(failure, { status: "MODEL_NOT_FOUND", code: null, recoverable: false });
+  assert.deepEqual(failure, {
+    status: "MODEL_NOT_FOUND",
+    code: null,
+    recoverable: false,
+    localCatalogMiss: true,
+    modelKey: "MODEL_PLACEHOLDER_M532",
+  });
+  assert.deepEqual(observedCatalogMissFor(r), failure);
   assert.equal(isAutoContinuableStepFailure(failure), false);
   assert.equal(
-    isAutoContinuableStepFailure({ status: "MODEL_NOT_FOUND", code: null, recoverable: true }),
+    isAutoContinuableStepFailure({
+      status: "MODEL_NOT_FOUND",
+      code: null,
+      recoverable: true,
+      localCatalogMiss: true,
+    }),
     false,
   );
   assert.equal(stepFailureCode(failure), "model_not_found");
@@ -592,6 +608,47 @@ test("unknown model key step failure parses strictly as non-recoverable MODEL_NO
   assert.equal(
     stepFailureText(failure),
     "Antigravity lost the selected model from its local catalog (MODEL_NOT_FOUND).",
+  );
+
+  // Remote backend failure carrying uppercase MODEL_NOT_FOUND + 429 must NOT be exempted from refusal classification.
+  const remoteModel429 =
+    "E1202 05:50:17.047414 44330 errorreport.go:282] agent executor error: generating and executing: MODEL_NOT_FOUND (code 429): quota exceeded";
+  const rRemote429 = classify(parseRecords(remoteModel429));
+  assert.equal(rRemote429.class, "rate_limited");
+  assert.equal(observedCatalogMissFor(rRemote429), undefined);
+  assert.equal(
+    stepFailureText({ status: "MODEL_NOT_FOUND", code: null }),
+    "Antigravity backend error (MODEL_NOT_FOUND).",
+  );
+
+  // Unrecognized mixed-case transport status with HTTP 503 must NOT become eligible for HTTP-only auto-continue.
+  const other503 =
+    "E1202 05:50:17.047414 44330 errorreport.go:282] agent executor error: generating and executing: transport error (OtherFailure, HTTP 503): weird error";
+  const rOther503 = classify(parseRecords(other503));
+  assert.equal(rOther503.class, "ok");
+  const otherFailure = terminalStepFailureFor(rOther503);
+  assert.equal(otherFailure?.code, 503);
+  assert.equal(otherFailure?.unrecognizedStatus, true);
+  assert.equal(isAutoContinuableStepFailure(otherFailure), false);
+
+  // Session-scoped notice matching: prevents sibling 404 from authorizing retry on a local catalog miss.
+  const noticeCatalog =
+    "Antigravity: agent executor error: generating and executing: unknown model key MODEL_PLACEHOLDER_M532: model not found";
+  const notice404 = "Antigravity: NOT_FOUND (code 404): Requested entity was not found.";
+  assert.equal(parseNoticeStepFailure(noticeCatalog)?.localCatalogMiss, true);
+  assert.equal(noticeMatchesStepFailure(noticeCatalog, failure), true);
+  assert.equal(
+    noticeMatchesStepFailure(noticeCatalog, { status: "NOT_FOUND", code: 404, recoverable: true }),
+    false,
+  );
+  assert.equal(
+    noticeMatchesStepFailure(notice404, { status: "NOT_FOUND", code: 404, recoverable: true }),
+    true,
+  );
+  assert.equal(noticeMatchesStepFailure(notice404, failure), false);
+  assert.equal(
+    noticeMatchesStepFailure(notice404, { status: "UNAVAILABLE", code: 503, recoverable: true }),
+    false,
   );
 
   // Prior request_failure (e.g. a 403 refusal in an earlier window) is never inherited.
@@ -606,11 +663,28 @@ test("unknown model key step failure parses strictly as non-recoverable MODEL_NO
     status: "MODEL_NOT_FOUND",
     code: null,
     recoverable: false,
+    localCatalogMiss: true,
+    modelKey: "MODEL_PLACEHOLDER_M532",
   });
 
-  // A later successful backend step clears the local catalog miss.
+  // A later successful backend step clears terminalStepFailure (while observedCatalogMiss remains visible for sibling checks).
   const recovered = `${modelMissing}\nI1202 05:58:59.918807 45977 http_helpers.go:787] URL: https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse Trace: 0xfd446ed0d980256c ResponseID: nrMPa`;
   assert.equal(terminalStepFailureFor(classify(parseRecords(recovered))), undefined);
+
+  // AgyLog.settle records exact byte endOffset on complete reads for backoff gap inspection.
+  const dir = mkdtempSync(join(tmpdir(), "cowboy-agy-offset-"));
+  try {
+    const file = join(dir, "acp-server-20261202-9999.log");
+    writeFileSync(file, "");
+    const log = new AgyLog(dir, 9999);
+    const start = await log.mark();
+    appendFileSync(file, `${modelMissing}\n`);
+    const settled = await log.settle(start, "s", "end_turn");
+    assert.equal(isIncompleteObservation(settled), false);
+    assert.equal(settledEndOffsetFor(settled), Buffer.byteLength(`${modelMissing}\n`, "utf8"));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 
   // Unanchored prose, whitespace in the key, trailing text, or non-executor lines never match.
   for (const rejected of [

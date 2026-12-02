@@ -228,7 +228,6 @@
       "probe": [
         "--cowboy-probe"
       ],
-      "integrity": "sha256:f8fddddcf40493d837384a5400a0c08e76126c32a9a1d786de017f8a7e758ee7",
       "bundle_node": false
     }
   }
