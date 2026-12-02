@@ -369,6 +369,87 @@ async fn admit_portable_snapshot(
     }
 }
 
+async fn recover_restarted_reload_rollback(
+    shared: &Shared,
+    store: &crate::store::Store,
+    worker: &WorkerSnapshot,
+    meta: &crate::model::SessionMeta,
+    launch: &StartSession,
+) -> std::result::Result<crate::model::SessionMeta, EventAdmission> {
+    if shared
+        .hub
+        .is_provider_reload_rollback_in_flight_for_worker(worker)
+    {
+        return Err(EventAdmission::Retryable {
+            transient_store: true,
+        });
+    }
+    if shared.resetting.lock().contains(&worker.session_id) {
+        warn_declined_launch(meta, worker);
+        return Err(EventAdmission::DefinitiveDiscard);
+    }
+    let Some((rollback, restored_meta)) = shared.hub.restarted_provider_reload_rollback(worker)
+    else {
+        warn_declined_launch(meta, worker);
+        return Err(EventAdmission::DefinitiveDiscard);
+    };
+    match store
+        .rollback_provider_reload(
+            &restored_meta,
+            rollback.target_version(),
+            rollback.target_digest(),
+        )
+        .await
+    {
+        Ok(true) => {
+            if !shared
+                .hub
+                .commit_restarted_provider_reload_rollback(worker, &rollback)
+            {
+                warn_declined_launch(meta, worker);
+                return Err(EventAdmission::DefinitiveDiscard);
+            }
+            let Some(updated) = shared
+                .hub
+                .session_info(&worker.session_id)
+                .map(|info| info.meta)
+            else {
+                return Err(EventAdmission::DefinitiveDiscard);
+            };
+            if !matches(&updated, launch) {
+                warn_declined_launch(&updated, worker);
+                return Err(EventAdmission::DefinitiveDiscard);
+            }
+            Ok(updated)
+        }
+        Ok(false) => {
+            shared
+                .hub
+                .clear_provider_reload_rollback(&worker.session_id);
+            warn_declined_launch(meta, worker);
+            Err(EventAdmission::DefinitiveDiscard)
+        }
+        Err(error) if is_retryable_native_store_error(&error) => {
+            tracing::warn!(
+                %error,
+                session = %meta.id,
+                "transient error recovering persisted Provider reload rollback; withholding admission"
+            );
+            Err(EventAdmission::Retryable {
+                transient_store: true,
+            })
+        }
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                session = %meta.id,
+                "failed recovering persisted Provider reload rollback"
+            );
+            Err(EventAdmission::DefinitiveDiscard)
+        }
+    }
+}
+
 async fn snapshot_admission(
     shared: &Shared,
     worker: &WorkerSnapshot,
@@ -393,22 +474,28 @@ async fn snapshot_admission(
         project();
         return EventAdmission::Admitted;
     }
-    let (Some(meta), Some(launch)) = (meta, worker.launch.as_ref()) else {
+    let (Some(mut meta), Some(launch)) = (meta, worker.launch.as_ref()) else {
         return EventAdmission::DefinitiveDiscard;
     };
-    if !matches(&meta, launch) || meta.provider_account_id.is_default() {
+    if meta.provider_account_id.is_default() || meta.owner_user_id.is_none() {
         warn_declined_launch(&meta, worker);
         return EventAdmission::DefinitiveDiscard;
     }
-    let Some(owner) = meta.owner_user_id.as_deref() else {
-        return EventAdmission::DefinitiveDiscard;
-    };
     let Some((machine, store)) = shared.native_store.lock().clone() else {
         return EventAdmission::DefinitiveDiscard;
     };
     if meta.machine_id != machine {
         return EventAdmission::DefinitiveDiscard;
     }
+    if !matches(&meta, launch) {
+        match recover_restarted_reload_rollback(shared, &store, worker, &meta, launch).await {
+            Ok(updated) => meta = updated,
+            Err(outcome) => return outcome,
+        }
+    }
+    let Some(owner) = meta.owner_user_id.as_deref() else {
+        return EventAdmission::DefinitiveDiscard;
+    };
     let selection = match binding(&store, owner, &meta).await {
         Ok(selection) => selection,
         Err(error) if is_retryable_native_store_error(&error) => {
@@ -571,7 +658,7 @@ fn unchanged(before: &crate::model::SessionMeta, current: &crate::model::Session
 
 // Re-evaluate after queueing and after native-account awaits; a prepared launch
 // is not permission to ignore a policy configured while it was waiting.
-fn mcp_launch_current(hub: &crate::core::Hub, command: &CoreCommand) -> bool {
+pub(super) fn mcp_launch_current(hub: &crate::core::Hub, command: &CoreCommand) -> bool {
     let Some(launch) = launch(command) else {
         return true;
     };
@@ -647,6 +734,16 @@ fn reserve_for_write(
     true
 }
 
+fn send_superseded_or_disconnected(shared: &Shared, expected: Option<(&str, u64)>) -> bool {
+    if shared.shutdown.load(Ordering::Acquire) {
+        return true;
+    }
+    expected.is_some_and(|(key, version)| {
+        shared.pending.lock().version(key) != Some(version)
+            || shared.fenced_commands.lock().contains(key)
+    })
+}
+
 /// `Denied` is a pre-write denial; `Skipped` means the command became unfitted
 /// (disconnected/fenced/removed/superseded) before `write_broker_frame` began.
 /// Any failure after starting a write closes the transport: partially written
@@ -658,6 +755,9 @@ pub(super) async fn send<W: tokio::io::AsyncWrite + Unpin + Send>(
     expected: Option<(&str, u64)>,
     command: CoreCommand,
 ) -> Result<SendOutcome> {
+    if send_superseded_or_disconnected(shared, expected) {
+        return Ok(SendOutcome::Skipped);
+    }
     if matches!(
         command,
         CoreCommand::StopSession { .. }
@@ -740,11 +840,44 @@ pub(super) async fn send<W: tokio::io::AsyncWrite + Unpin + Send>(
         return Ok(SendOutcome::Denied);
     }
     let Ok(selection) = binding(&store, owner, &meta).await else {
-        return Ok(SendOutcome::Denied);
+        return Ok(if send_superseded_or_disconnected(shared, expected) {
+            SendOutcome::Skipped
+        } else {
+            SendOutcome::Denied
+        });
     };
+    if send_superseded_or_disconnected(shared, expected) {
+        return Ok(SendOutcome::Skipped);
+    }
     let Binding::Native(operation, completion) = selection else {
         return send_portable(shared, writer, &store, owner, &meta, expected, command).await;
     };
+    send_native(
+        shared,
+        writer,
+        &store,
+        owner,
+        &operation,
+        &completion,
+        &meta,
+        expected,
+        command,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn send_native<W: tokio::io::AsyncWrite + Unpin + Send>(
+    shared: &Shared,
+    writer: &mut W,
+    store: &crate::store::Store,
+    owner: &str,
+    operation: &str,
+    completion: &crate::store::provider_accounts::logins::NativeCompletion,
+    meta: &crate::core::SessionMeta,
+    expected: Option<(&str, u64)>,
+    command: CoreCommand,
+) -> Result<SendOutcome> {
     if !shared.auth_recipient_key.as_ref().is_some_and(|key| {
         crate::digest::hex_sha256(key.as_bytes()) == completion.recipient_fingerprint
     }) {
@@ -771,8 +904,8 @@ pub(super) async fn send<W: tokio::io::AsyncWrite + Unpin + Send>(
         let skipped = AtomicBool::new(false);
         let command = command.clone();
         let result = store
-            .with_native_session_release_binding(owner, &operation, &completion, &meta, || async {
-                validate_delivery(shared, &meta, &command)?;
+            .with_native_session_release_binding(owner, operation, completion, meta, || async {
+                validate_delivery(shared, meta, &command)?;
                 if !reserve_for_write(shared, expected, &command) {
                     skipped.store(true, Ordering::Release);
                     anyhow::bail!("send_skipped");
@@ -783,20 +916,39 @@ pub(super) async fn send<W: tokio::io::AsyncWrite + Unpin + Send>(
             .await;
         match result {
             Ok(()) => return Ok(SendOutcome::Sent),
-            Err(_) if skipped.load(Ordering::Acquire) => return Ok(SendOutcome::Skipped),
             Err(error) if started.load(Ordering::Acquire) => return Err(error),
+            Err(_)
+                if skipped.load(Ordering::Acquire)
+                    || send_superseded_or_disconnected(shared, expected) =>
+            {
+                return Ok(SendOutcome::Skipped);
+            }
             Err(error)
                 if attempt < BINDING_ATTEMPTS
                     && error
                         .chain()
                         .any(|cause| cause.to_string() == "native_session_binding_changed") =>
             {
+                let hub_matches = shared
+                    .hub
+                    .session_info(&meta.id)
+                    .is_some_and(|info| !info.meta.closing && unchanged(meta, &info.meta));
+                if !hub_matches {
+                    return Ok(SendOutcome::Denied);
+                }
                 tokio::time::sleep(BINDING_RETRY).await;
+                if send_superseded_or_disconnected(shared, expected) {
+                    return Ok(SendOutcome::Skipped);
+                }
             }
             Err(_) => return Ok(SendOutcome::Denied),
         }
     }
-    Ok(SendOutcome::Denied)
+    Ok(if send_superseded_or_disconnected(shared, expected) {
+        SendOutcome::Skipped
+    } else {
+        SendOutcome::Denied
+    })
 }
 
 async fn send_portable<W: tokio::io::AsyncWrite + Unpin + Send>(
@@ -833,25 +985,20 @@ async fn send_portable<W: tokio::io::AsyncWrite + Unpin + Send>(
         .await;
         match result {
             Ok(()) => return Ok(SendOutcome::Sent),
-            Err(_) if skipped.load(Ordering::Acquire) => return Ok(SendOutcome::Skipped),
             // Any failure after starting a write closes the transport.
             Err(error) if started.load(Ordering::Acquire) => return Err(error),
+            Err(_)
+                if skipped.load(Ordering::Acquire)
+                    || send_superseded_or_disconnected(shared, expected) =>
+            {
+                return Ok(SendOutcome::Skipped);
+            }
             Err(error)
                 if attempt < BINDING_ATTEMPTS
                     && error
                         .chain()
                         .any(|cause| cause.to_string() == "portable_session_binding_changed") =>
             {
-                if shared.shutdown.load(Ordering::Acquire) {
-                    return Ok(SendOutcome::Skipped);
-                }
-                if let Some((key, version)) = expected {
-                    let pending_current = shared.pending.lock().version(key) == Some(version);
-                    let fenced = shared.fenced_commands.lock().contains(key);
-                    if !pending_current || fenced {
-                        return Ok(SendOutcome::Skipped);
-                    }
-                }
                 let hub_matches = shared
                     .hub
                     .session_info(&meta.id)
@@ -860,11 +1007,18 @@ async fn send_portable<W: tokio::io::AsyncWrite + Unpin + Send>(
                     return Ok(SendOutcome::Denied);
                 }
                 tokio::time::sleep(BINDING_RETRY).await;
+                if send_superseded_or_disconnected(shared, expected) {
+                    return Ok(SendOutcome::Skipped);
+                }
             }
             Err(_) => return Ok(SendOutcome::Denied),
         }
     }
-    Ok(SendOutcome::Denied)
+    Ok(if send_superseded_or_disconnected(shared, expected) {
+        SendOutcome::Skipped
+    } else {
+        SendOutcome::Denied
+    })
 }
 
 /// How long admission waits for a just-reloaded session's stored binding.
@@ -1643,6 +1797,364 @@ mod tests {
         assert!(
             started.elapsed() < std::time::Duration::from_millis(500),
             "drifted Hub metadata must fail fast without waiting full retry budget"
+        );
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn send_portable_returns_skipped_on_shutdown_or_supersede_during_retry() {
+        use crate::store::provider_accounts::{Change, Mutation, MutationResult};
+        let root = tempfile::tempdir().unwrap();
+        let store = fixture_store(root.path()).await;
+        let MutationResult::Applied(created) = store
+            .mutate_provider_accounts(
+                OWNER,
+                "create-portable-shutdown-skip",
+                &Mutation {
+                    expected_revision: 0,
+                    change: Change::Create {
+                        provider_id: "codex-deepseek".into(),
+                        label: "DeepSeek".into(),
+                    },
+                },
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("create portable account");
+        };
+        let account = created.account_id;
+        let auth = Arc::new(
+            crate::provider_service::ProviderAuthService::open(&root.path().join("auth")).unwrap(),
+        );
+        let packages = deepseek_packages();
+        let bundle = crate::machine_protocol::PortableCredentialBundle {
+            portable_schema: "deepseek-api-key-v1".into(),
+            method_id: "api-key".into(),
+            values: std::collections::BTreeMap::from([("api_key".into(), "c2stbmFtZWQ=".into())]),
+        };
+        auth.account(&account)
+            .unwrap()
+            .commit_shared(&packages, &bundle, None, "codex-deepseek", Some(0))
+            .unwrap();
+
+        let mut initial = meta("codex-deepseek", &account, 1);
+        initial.provider_behavior = Some(packages[1].manifest.runtime.behavior.clone());
+        persist(&store, &initial).await.unwrap();
+
+        let mut reloaded = initial.clone();
+        reloaded.provider_version = "2.0.0".into();
+        reloaded.provider_generation_digest = "sha256:v2".into();
+
+        let hub = crate::core::Hub::new();
+        hub.project_persisted_session(reloaded.clone());
+        let mut runtime = RemoteRuntime::for_test(hub.clone(), Vec::new());
+        {
+            let shared_mut = Arc::get_mut(&mut Arc::get_mut(&mut runtime).unwrap().shared).unwrap();
+            shared_mut.provider_auth = Some(auth);
+        }
+        *runtime.shared.native_store.lock() = Some(("hawk".into(), store.clone()));
+
+        let mut launch = super::super::tests::snapshot(&reloaded.id).launch.unwrap();
+        launch.provider = reloaded.provider.clone();
+        launch.provider_version = reloaded.provider_version.clone();
+        launch.provider_generation_digest = reloaded.provider_generation_digest.clone();
+        launch.provider_account_id = reloaded.provider_account_id.clone();
+        launch.provider_auth_generation = reloaded.provider_auth_generation;
+        launch.provider_behavior = reloaded.provider_behavior.clone();
+        launch.cwd = reloaded.cwd.clone();
+        launch.adopt_only = true;
+
+        // Trigger shutdown mid-retry AND persist the row so `validate_delivery`
+        // returns `runtime_disconnected` before `reserve_for_write`: must be
+        // `Skipped`, never `Denied` (F10).
+        let key = format!("ensure:{}", reloaded.id);
+        let version = runtime.shared.pending.lock().insert(
+            key.clone(),
+            CoreCommand::EnsureSession {
+                session: launch.clone(),
+            },
+        );
+        let shared_for_shutdown = Arc::clone(&runtime.shared);
+        let store_for_persist = store.clone();
+        let reloaded_for_persist = reloaded.clone();
+        let stopper = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+            store_for_persist
+                .reload_provider(&reloaded_for_persist)
+                .await
+                .unwrap();
+            shared_for_shutdown.shutdown.store(true, Ordering::Release);
+        });
+        let mut wire = Vec::new();
+        let outcome = send_portable(
+            &runtime.shared,
+            &mut wire,
+            &store,
+            OWNER,
+            &reloaded,
+            Some((&key, version)),
+            CoreCommand::EnsureSession {
+                session: launch.clone(),
+            },
+        )
+        .await
+        .unwrap();
+        stopper.await.unwrap();
+        assert_eq!(
+            outcome,
+            SendOutcome::Skipped,
+            "shutdown during retry must return Skipped, never Denied"
+        );
+        assert!(wire.is_empty());
+
+        // Superseding the pending version during retry must also return Skipped.
+        let mut target_v3 = reloaded.clone();
+        target_v3.provider_version = "3.0.0".into();
+        target_v3.provider_generation_digest = "sha256:v3".into();
+        let hub2 = crate::core::Hub::new();
+        assert!(hub2.project_persisted_session(target_v3.clone()));
+        let mut runtime2 = RemoteRuntime::for_test(hub2, Vec::new());
+        {
+            let shared_mut =
+                Arc::get_mut(&mut Arc::get_mut(&mut runtime2).unwrap().shared).unwrap();
+            shared_mut.provider_auth = runtime.shared.provider_auth.clone();
+        }
+        *runtime2.shared.native_store.lock() = Some(("hawk".into(), store.clone()));
+        let mut launch_v3 = launch;
+        launch_v3.provider_version = "3.0.0".into();
+        launch_v3.provider_generation_digest = "sha256:v3".into();
+        let old_ver = runtime2.shared.pending.lock().insert(
+            key.clone(),
+            CoreCommand::EnsureSession {
+                session: launch_v3.clone(),
+            },
+        );
+        let shared_for_supersede = Arc::clone(&runtime2.shared);
+        let key_clone = key.clone();
+        let launch_clone = launch_v3.clone();
+        let superseder = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+            shared_for_supersede.pending.lock().insert(
+                key_clone,
+                CoreCommand::EnsureSession {
+                    session: launch_clone,
+                },
+            );
+        });
+        let mut wire2 = Vec::new();
+        let outcome2 = send_portable(
+            &runtime2.shared,
+            &mut wire2,
+            &store,
+            OWNER,
+            &target_v3,
+            Some((&key, old_ver)),
+            CoreCommand::EnsureSession { session: launch_v3 },
+        )
+        .await
+        .unwrap();
+        superseder.await.unwrap();
+        assert_eq!(outcome2, SendOutcome::Skipped);
+        assert!(wire2.is_empty());
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn named_snapshot_admission_recovers_persisted_rollback_after_restart_and_holds_in_flight_events()
+     {
+        use crate::store::provider_accounts::{Change, Mutation, MutationResult};
+        let root = tempfile::tempdir().unwrap();
+        let store = fixture_store(root.path()).await;
+        let MutationResult::Applied(created) = store
+            .mutate_provider_accounts(
+                OWNER,
+                "create-restart-rollback",
+                &Mutation {
+                    expected_revision: 0,
+                    change: Change::Create {
+                        provider_id: "codex-deepseek".into(),
+                        label: "DeepSeek".into(),
+                    },
+                },
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("create portable account");
+        };
+        let account = created.account_id;
+        let auth = Arc::new(
+            crate::provider_service::ProviderAuthService::open(&root.path().join("auth")).unwrap(),
+        );
+        let packages = deepseek_packages();
+        let bundle = crate::machine_protocol::PortableCredentialBundle {
+            portable_schema: "deepseek-api-key-v1".into(),
+            method_id: "api-key".into(),
+            values: std::collections::BTreeMap::from([("api_key".into(), "c2stbmFtZWQ=".into())]),
+        };
+        auth.account(&account)
+            .unwrap()
+            .commit_shared(&packages, &bundle, None, "codex-deepseek", Some(0))
+            .unwrap();
+
+        let old_behavior = packages[1].manifest.runtime.behavior.clone();
+        let mut initial = meta("codex-deepseek", &account, 1);
+        initial.provider_behavior = Some(old_behavior.clone());
+        initial.agent_session_id = Some("native-thread-restart".into());
+        persist(&store, &initial).await.unwrap();
+        store
+            .update_agent_session_id(&initial.id, Some("native-thread-restart"))
+            .await
+            .unwrap();
+        initial.status = Status::Running;
+
+        // Simulate Controller #1 beginning a reload: writes rollback setting +
+        // target release 2.0.0 to SQLite, then crashes BEFORE reset stop reaches Machine.
+        let (sink, mut store_rx) = crate::core::StoreSink::channel(
+            32,
+            Arc::new(crate::core::PersistenceHealth::default()),
+        );
+        let hub1 = crate::core::Hub::with_store(Some(sink));
+        hub1.project_persisted_session(initial.clone());
+        hub1.push(
+            &initial.id,
+            crate::core::Event::Update {
+                update: serde_json::json!({
+                    "sessionUpdate": "user_message_chunk",
+                    "content": {"text": "keep alive"}
+                }),
+            },
+        );
+        let before = hub1.session_info(&initial.id).unwrap().meta;
+        let carry = crate::core::NamedReleaseCarry {
+            session_id: initial.id.clone(),
+            auth_generation: 1,
+            version: "2.0.0".into(),
+            digest: "sha256:v2".into(),
+        };
+        hub1.begin_provider_reload(
+            &before,
+            "2.0.0",
+            "sha256:v2",
+            &old_behavior,
+            false,
+            Some(&carry),
+        )
+        .unwrap();
+        let mut persisted_rollback_setting = None;
+        while let Ok(write) = store_rx.try_recv() {
+            match write {
+                crate::core::StoreWrite::PutSetting { key, value }
+                    if key.starts_with(
+                        crate::core::settings_keys::SESSION_PROVIDER_RELOAD_ROLLBACK_PREFIX,
+                    ) =>
+                {
+                    store.put_setting(&key, &value).await.unwrap();
+                    persisted_rollback_setting = Some((key, value));
+                }
+                crate::core::StoreWrite::ReloadProvider(meta) => {
+                    store.reload_provider(&meta).await.unwrap();
+                }
+                _ => {}
+            }
+        }
+        let (rollback_key, rollback_val) =
+            persisted_rollback_setting.expect("rollback setting persisted before ReloadProvider");
+
+        // Build surviving worker snapshot still running on old release 1.0.0.
+        let mut worker = super::super::tests::snapshot(&initial.id);
+        worker.state = super::super::WorkerState::Running;
+        worker.worker_epoch = "epoch-surviving".into();
+        worker.agent_session_id = Some("native-thread-restart".into());
+        let launch = worker.launch.as_mut().unwrap();
+        launch.provider = initial.provider.clone();
+        launch.provider_version = initial.provider_version.clone();
+        launch.provider_generation_digest = initial.provider_generation_digest.clone();
+        launch.provider_account_id = initial.provider_account_id.clone();
+        launch.provider_auth_generation = initial.provider_auth_generation;
+        launch.provider_behavior = Some(old_behavior.clone());
+        launch.cwd = initial.cwd.clone();
+        launch.system = initial.system;
+
+        // First verify F6: while a rollback write is in flight on Controller #1,
+        // snapshot_admission classifies the surviving worker as Retryable
+        // (never DefinitiveDiscard!).
+        let prepared = hub1.prepare_provider_reload_rollback(
+            &initial.id,
+            Some(&worker),
+            ("2.0.0", "sha256:v2"),
+            false,
+        );
+        let crate::core::PrepareProviderReloadRollback::Pending(prepared, _rx) = prepared else {
+            panic!("expected Pending rollback");
+        };
+        let mut rt1 = RemoteRuntime::for_test(hub1.clone(), vec![worker.clone()]);
+        {
+            let shared_mut = Arc::get_mut(&mut Arc::get_mut(&mut rt1).unwrap().shared).unwrap();
+            shared_mut.provider_auth = Some(Arc::clone(&auth));
+        }
+        *rt1.shared.native_store.lock() = Some(("hawk".into(), store.clone()));
+        assert_eq!(
+            snapshot_admission(&rt1.shared, &worker, || {}).await,
+            EventAdmission::Retryable {
+                transient_store: true
+            },
+            "in-flight rollback must keep surviving worker events replayable instead of discarding"
+        );
+        hub1.abort_provider_reload_rollback(*prepared, false, false);
+
+        // Now simulate Controller #2 after restart: fresh Hub restored from SQLite
+        // (session at 2.0.0 + persisted rollback setting), empty in-memory rollback map!
+        let rows = store.load_all().await.unwrap();
+        let restored_meta = rows
+            .into_iter()
+            .find(|row| row.meta.id == initial.id)
+            .unwrap()
+            .meta;
+        assert_eq!(restored_meta.provider_version, "2.0.0");
+
+        let hub2 = crate::core::Hub::new();
+        hub2.project_persisted_session(restored_meta);
+        hub2.set_setting(rollback_key.clone(), rollback_val);
+
+        let mut rt2 = RemoteRuntime::for_test(hub2.clone(), Vec::new());
+        {
+            let shared_mut = Arc::get_mut(&mut Arc::get_mut(&mut rt2).unwrap().shared).unwrap();
+            shared_mut.provider_auth = Some(auth);
+        }
+        *rt2.shared.native_store.lock() = Some(("hawk".into(), store.clone()));
+
+        let mut projected = false;
+        let admitted = snapshot(&rt2.shared, &worker, || {
+            projected = true;
+        })
+        .await;
+        assert!(
+            admitted && projected,
+            "Controller restart must recover persisted rollback and admit surviving worker"
+        );
+
+        let recovered_hub = hub2.session_info(&initial.id).unwrap().meta;
+        assert_eq!(recovered_hub.provider_version, initial.provider_version);
+        assert_eq!(
+            recovered_hub.provider_generation_digest,
+            initial.provider_generation_digest
+        );
+        assert!(hub2.setting(&rollback_key).is_none());
+
+        let recovered_sql = store
+            .load_all()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|row| row.meta.id == initial.id)
+            .unwrap()
+            .meta;
+        assert_eq!(recovered_sql.provider_version, initial.provider_version);
+        assert_eq!(
+            recovered_sql.provider_generation_digest,
+            initial.provider_generation_digest
         );
     }
 }

@@ -475,6 +475,30 @@ async fn apply_non_event_write(
         );
         return NonEventWriteOutcome::Committed;
     }
+    if let StoreWrite::RollbackProvider {
+        meta,
+        expected_target_version,
+        expected_target_digest,
+        ack_id,
+    } = write
+    {
+        let outcome = retry_rollback_provider_write(
+            store,
+            meta,
+            expected_target_version,
+            expected_target_digest,
+        )
+        .await;
+        let ok = outcome.is_ok();
+        if let (Some(id), Some(acks)) = (ack_id, acks) {
+            acks.complete(*id, outcome);
+        }
+        return if ok {
+            NonEventWriteOutcome::Committed
+        } else {
+            NonEventWriteOutcome::RetryableFailure
+        };
+    }
     if let StoreWrite::UpdatePending {
         session_id,
         queue,
@@ -520,6 +544,32 @@ async fn apply_non_event_write(
         );
     }
     outcome
+}
+
+async fn retry_rollback_provider_write(
+    store: &Store,
+    meta: &crate::core::SessionMeta,
+    expected_target_version: &str,
+    expected_target_digest: &str,
+) -> Result<bool, String> {
+    let mut last_error = None;
+    for attempt in 0..4 {
+        match store
+            .rollback_provider_reload(meta, expected_target_version, expected_target_digest)
+            .await
+        {
+            Ok(applied) => return Ok(applied),
+            Err(error) => {
+                last_error = Some(error);
+                tokio::time::sleep(std::time::Duration::from_millis(50 * (1 << attempt))).await;
+            }
+        }
+    }
+    let error = last_error
+        .map(|error| error.to_string())
+        .unwrap_or_else(|| "durable Provider reload rollback write failed".to_owned());
+    tracing::error!(%error, session_id = %meta.id, "Provider reload rollback write exhausted retries");
+    Err(error)
 }
 
 async fn retry_conditional_pending_write(
@@ -649,6 +699,15 @@ pub async fn apply_store_write(store: &Store, write: &StoreWrite) -> anyhow::Res
             title,
         } => store.update_cwd(session_id, cwd, title.as_deref()).await,
         StoreWrite::ReloadProvider(meta) => store.reload_provider(meta).await,
+        StoreWrite::RollbackProvider {
+            meta,
+            expected_target_version,
+            expected_target_digest,
+            ..
+        } => store
+            .rollback_provider_reload(meta, expected_target_version, expected_target_digest)
+            .await
+            .map(|_| ()),
         StoreWrite::SetAgentSessionId {
             session_id,
             agent_session_id,

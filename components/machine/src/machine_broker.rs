@@ -1941,14 +1941,14 @@ impl Broker {
             .ensure_no_native_purge_active(&session.provider_account_id)
         {
             drop(sessions);
-            self.command_rejected(
-                &session.session_id,
-                format!("ensure:{}", session.session_id),
-                error.to_string(),
-            );
+            self.reject_ensure(&session.session_id, adopt_only, error.to_string());
             return false;
         }
         mcp_launch::declare(&mut sessions, session, adopt_only);
+        drop(sessions);
+        self.reset_fenced_sessions
+            .lock()
+            .remove(&session.session_id);
         true
     }
 
@@ -1991,9 +1991,9 @@ impl Broker {
         require_active_lease: bool,
     ) -> bool {
         if self.account_session_stopped(&session.session_id) {
-            self.command_rejected(
+            self.reject_ensure(
                 &session.session_id,
-                format!("ensure:{}", session.session_id),
+                session.adopt_only,
                 "account session is quiesced".into(),
             );
             return false;
@@ -2003,20 +2003,16 @@ impl Broker {
             .provider_store
             .ensure_no_native_purge_active(&session.provider_account_id)
         {
-            self.command_rejected(
-                &session.session_id,
-                format!("ensure:{}", session.session_id),
-                error.to_string(),
-            );
+            self.reject_ensure(&session.session_id, session.adopt_only, error.to_string());
             return false;
         }
         if !self
             .account_binding_matches(session, session.adopt_only)
             .await
         {
-            self.command_rejected(
+            self.reject_ensure(
                 &session.session_id,
-                format!("ensure:{}", session.session_id),
+                session.adopt_only,
                 "session subscription cannot change through worker adoption".into(),
             );
             return false;
@@ -2037,9 +2033,9 @@ impl Broker {
             return;
         }
         if let Err(error) = self.check_deletion_journal() {
-            self.command_rejected(
+            self.reject_ensure(
                 &session.session_id,
-                format!("ensure:{}", session.session_id),
+                session.adopt_only,
                 format!("Session deletion reader unavailable: {error}"),
             );
             return;
@@ -2052,17 +2048,17 @@ impl Broker {
             if self.redeclare_reset_fenced(&session) {
                 return;
             }
-            self.command_rejected(
+            self.reject_ensure(
                 &session.session_id,
-                format!("ensure:{}", session.session_id),
+                session.adopt_only,
                 "session was deleted; launch declaration was not adopted".into(),
             );
             return;
         }
         if self.mcp_launch_adoption_changed(&session) {
-            self.command_rejected(
+            self.reject_ensure(
                 &session.session_id,
-                format!("ensure:{}", session.session_id),
+                session.adopt_only,
                 "execution placement cannot change through worker adoption".into(),
             );
             return;
@@ -2075,9 +2071,9 @@ impl Broker {
             incarnations::Origin::Minted
         };
         if let Err(error) = self.ensure_incarnation(&session.session_id, origin).await {
-            self.command_rejected(
+            self.reject_ensure(
                 &session.session_id,
-                format!("ensure:{}", session.session_id),
+                session.adopt_only,
                 format!("durable Session incarnation was not confirmed: {error}"),
             );
             return;
@@ -2097,11 +2093,7 @@ impl Broker {
         {
             Ok(pair) => pair,
             Err(Some(reason)) => {
-                self.command_rejected(
-                    &session.session_id,
-                    format!("ensure:{}", session.session_id),
-                    reason,
-                );
+                self.reject_ensure(&session.session_id, adopt_only, reason);
                 return;
             }
             Err(None) => return,
@@ -11061,5 +11053,468 @@ mod tests {
         for path in [&db, &wal, &shm, &ann, &note] {
             assert!(!path.exists(), "helper targets {}", path.display());
         }
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn portable_service_vault_cross_release_adoption_and_spawn_carry_succeed_in_broker() {
+        use base64::Engine as _;
+        use chacha20poly1305::{
+            Key, XChaCha20Poly1305, XNonce,
+            aead::{Aead as _, KeyInit as _, Payload},
+        };
+        use cowboy_plugin_sdk::{
+            PluginArtifactFormat, PluginArtifactProbe, PluginComponentKind, PluginManifest,
+            PluginPackage, PluginPayload, PluginRelease, PluginRuntimeArtifacts,
+            ReleasedPluginComponent,
+        };
+        use cowboy_provider_sdk::PlatformTarget;
+        use sha2::{Digest as _, Sha256};
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        use x25519_dalek::{PublicKey, StaticSecret};
+
+        let root = tempfile::tempdir().unwrap();
+        let store = Arc::new(
+            crate::machine_plugins::MachinePluginStore::new(
+                &root.path().join("machine"),
+                crate::machine_protocol::Platform::Linux,
+                "x86_64".into(),
+            )
+            .unwrap(),
+        );
+        let accepting = root.path().join("accepting-worker");
+        std::fs::write(&accepting, b"#!/bin/sh\nexit 0\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&accepting, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        store.set_worker_command(accepting);
+
+        let script = b"#!/bin/sh\necho 1.0.0\n";
+        let script_digest = format!("sha256:{:x}", Sha256::digest(script));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let body = script;
+                tokio::spawn(async move {
+                    let mut buf = [0_u8; 1024];
+                    let _ = stream.read(&mut buf).await;
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(header.as_bytes()).await;
+                    let _ = stream.write_all(body).await;
+                });
+            }
+        });
+
+        let publisher =
+            crate::machine_auth::MachineIdentity::load_or_create(&root.path().join("publisher"))
+                .unwrap();
+        let install_version = |version: &str| {
+            let mut source: cowboy_provider_sdk::StandardProviderSource = serde_json::from_str(
+                include_str!("../../../plugins/claude-deepseek/provider.json"),
+            )
+            .unwrap();
+            source.version = version.to_owned();
+            let package = cowboy_provider_sdk::build_package(source.compile().unwrap()).unwrap();
+            let mut manifest: PluginManifest =
+                serde_json::from_str(include_str!("../../../plugins/claude-deepseek/plugin.json"))
+                    .unwrap();
+            manifest.version = version.to_owned();
+            let component_release = manifest.component_release.clone();
+            let plugin_package = PluginPackage::new(
+                manifest,
+                component_release.clone(),
+                PluginPayload::AgentProvider(Box::new(package.clone())),
+            )
+            .unwrap();
+            let bytes = plugin_package.canonical_bytes().unwrap();
+            let runtime_artifacts: Vec<PluginRuntimeArtifacts> = package
+                .manifest
+                .runtime
+                .platforms
+                .iter()
+                .map(|target| PluginRuntimeArtifacts {
+                    os: target.os.clone(),
+                    architecture: target.architecture.clone(),
+                    components: target
+                        .private_components
+                        .iter()
+                        .map(|component| ReleasedPluginComponent {
+                            kind: match component.kind {
+                                cowboy_provider_sdk::PrivateComponentKind::ProviderCli => {
+                                    PluginComponentKind::AgentCli
+                                }
+                                cowboy_provider_sdk::PrivateComponentKind::ProviderAdapter => {
+                                    PluginComponentKind::AgentAdapter
+                                }
+                                cowboy_provider_sdk::PrivateComponentKind::ProviderGateway => {
+                                    PluginComponentKind::AgentGateway
+                                }
+                                cowboy_provider_sdk::PrivateComponentKind::AcpRuntime => {
+                                    PluginComponentKind::AcpRuntime
+                                }
+                            },
+                            slot: component.slot.clone(),
+                            dependency: component.dependency.clone(),
+                            version: package
+                                .manifest
+                                .runtime
+                                .dependencies
+                                .iter()
+                                .find(|dep| dep.id == component.dependency)
+                                .unwrap()
+                                .version
+                                .clone(),
+                            command: component.command.clone(),
+                            artifact_url: format!("http://{addr}/runtime"),
+                            artifact_digest: script_digest.clone(),
+                            artifact_format: PluginArtifactFormat::Raw,
+                            entrypoint: None,
+                            probe: PluginArtifactProbe {
+                                args: vec!["--version".to_owned()],
+                                timeout_ms: 1_000,
+                            },
+                        })
+                        .collect(),
+                })
+                .collect();
+            let mut release = PluginRelease {
+                release_schema: 1,
+                plugin_id: package.manifest.id.clone(),
+                plugin_version: package.manifest.version.clone(),
+                plugin_kind: cowboy_plugin_sdk::PluginKind::AgentProvider,
+                package_digest: PluginPackage::artifact_digest(&bytes),
+                artifact_digest: String::new(),
+                artifact_url: "https://example.invalid/deepseek.cowboy-plugin".to_owned(),
+                publisher: package.manifest.publisher.clone(),
+                contract_fingerprint: plugin_package.contract_fingerprint.clone(),
+                component_release,
+                host_bundle_digest: None,
+                signature: String::new(),
+                supported_platforms: package
+                    .manifest
+                    .runtime
+                    .platforms
+                    .iter()
+                    .map(|p| PlatformTarget {
+                        os: p.os.clone(),
+                        architecture: p.architecture.clone(),
+                    })
+                    .collect(),
+                runtime_artifacts,
+            };
+            release.artifact_digest = release.computed_artifact_digest().unwrap();
+            release.signature = publisher
+                .sign_namespaced(
+                    cowboy_plugin_sdk::PLUGIN_RELEASE_SIGNATURE_NAMESPACE,
+                    &release.proof(),
+                )
+                .unwrap();
+            let desired = crate::machine_protocol::DesiredPlugin {
+                release,
+                package_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+                publisher_public_key: publisher.public_key().to_owned(),
+                host_bundle_base64: None,
+            };
+            (package, desired)
+        };
+
+        let (pkg_old, desired_old) = install_version("3.6.56");
+        let (pkg_new, desired_new) = install_version("3.6.58");
+        let inv_old = store.install(&desired_old).await.unwrap();
+        let inv_new = store.install(&desired_new).await.unwrap();
+        server.abort();
+
+        let account: crate::provider_account::ProviderAccountId =
+            uuid::Uuid::new_v4().to_string().try_into().unwrap();
+        let scoped = store.for_account(&account).unwrap();
+        let signer =
+            crate::machine_auth::MachineIdentity::load_or_create(&root.path().join("service"))
+                .unwrap();
+        let bundle = crate::machine_protocol::PortableCredentialBundle {
+            portable_schema: pkg_old.manifest.authentication.portable_schema.clone(),
+            method_id: "api-key".to_owned(),
+            values: BTreeMap::from([(
+                "api_key".to_owned(),
+                base64::engine::general_purpose::STANDARD.encode("sk-broker-test"),
+            )]),
+        };
+        let seal = |action: crate::machine_protocol::ProviderAuthAction, auth_generation: u64| {
+            let recipient: [u8; 32] = base64::engine::general_purpose::STANDARD
+                .decode(scoped.encryption_public_key())
+                .unwrap()
+                .try_into()
+                .unwrap();
+            let ephemeral = StaticSecret::from([21_u8; 32]);
+            let shared = ephemeral.diffie_hellman(&PublicKey::from(recipient));
+            let key = crate::machine_plugins::derive_seal_key(shared.as_bytes());
+            let nonce = [23_u8; 24];
+            let mut env =
+                crate::machine_protocol::SealedProviderAuth {
+                    envelope_schema: 2,
+                    account_id: account.clone(),
+                    provider_id: pkg_old.manifest.id.clone(),
+                    auth_generation,
+                    auth_contract_fingerprint:
+                        crate::provider_account::portable_contract::fingerprint(&pkg_old).unwrap(),
+                    projection_schema: pkg_old.manifest.authentication.projection_schema.clone(),
+                    action: action.clone(),
+                    ephemeral_public_key: base64::engine::general_purpose::STANDARD
+                        .encode(PublicKey::from(&ephemeral).as_bytes()),
+                    nonce: base64::engine::general_purpose::STANDARD.encode(nonce),
+                    ciphertext: String::new(),
+                    service_public_key: signer.public_key().to_owned(),
+                    signature: String::new(),
+                };
+            if action == crate::machine_protocol::ProviderAuthAction::Apply {
+                let pt = serde_json::to_vec(&bundle).unwrap();
+                let ct = XChaCha20Poly1305::new(Key::from_slice(&key))
+                    .encrypt(
+                        XNonce::from_slice(&nonce),
+                        Payload {
+                            msg: &pt,
+                            aad: &crate::machine_plugins::provider_auth_aad(&env),
+                        },
+                    )
+                    .unwrap();
+                env.ciphertext = base64::engine::general_purpose::STANDARD.encode(ct);
+            }
+            env.signature = signer
+                .sign_namespaced(
+                    crate::machine_auth::PROVIDER_AUTH_SIGNATURE_NAMESPACE,
+                    &env.proof(),
+                )
+                .unwrap();
+            env
+        };
+        store
+            .apply_auth(&seal(crate::machine_protocol::ProviderAuthAction::Apply, 2))
+            .await
+            .unwrap();
+
+        let old_launch = StartSession {
+            session_id: "sess-portable-carry".into(),
+            provider: pkg_old.manifest.id.clone(),
+            provider_version: "3.6.56".into(),
+            provider_generation_digest: inv_old.generation_digest.clone(),
+            provider_account_id: account.clone(),
+            provider_auth_generation: Some(2),
+            provider_behavior: None,
+            cwd: "/work".into(),
+            agent_session_id: Some("thread-1".into()),
+            system: false,
+            context_window: None,
+            auto_compact_token_limit: None,
+            cache_protection: None,
+            generation: "gen-1".into(),
+            fallback_for: None,
+            adopt_only: false,
+            execution_binding: None,
+            extensions: None,
+            mcp_plan: None,
+            native_fork: None,
+            subagent_policy: None,
+        };
+        let old_launch_id = store.begin_bound_account_worker(&old_launch).unwrap();
+
+        let broker = Arc::new(Broker::new(MachineBrokerArgs {
+            socket: PathBuf::from("/tmp/unused.sock"),
+            worker_command: PathBuf::from("/bin/false"),
+            desired_generation: "gen-1".into(),
+            spawn_mode: SpawnMode::Direct,
+            worker_environment: BTreeMap::new(),
+            provider_store: Arc::clone(&store),
+            worktree_root: root.path().join("worktrees").into(),
+            worker_ready_timeout: Duration::from_millis(10),
+            call_context_root: None,
+            memory_relay: None,
+        }));
+        let (controller_tx, mut controller_rx) = mpsc::unbounded_channel();
+        broker.install_controller(controller_tx);
+        let (worker_tx, _worker_rx) = mpsc::unbounded_channel();
+        broker
+            .register_worker(WorkerRegistration {
+                session_id: "sess-portable-carry".into(),
+                epoch: "epoch-old".into(),
+                generation: "gen-1".into(),
+                executable: Some("/bin/false".into()),
+                fallback_for: None,
+                connection_id: 1,
+                tx: worker_tx,
+            })
+            .unwrap();
+        broker
+            .workers
+            .lock()
+            .get_mut("sess-portable-carry")
+            .unwrap()
+            .snapshot
+            .launch = Some(old_launch.clone());
+        broker
+            .sessions
+            .lock()
+            .insert("sess-portable-carry".into(), old_launch.clone());
+        while controller_rx.try_recv().is_ok() {}
+
+        let mut new_launch = old_launch.clone();
+        new_launch.provider_version = pkg_new.manifest.version.clone();
+        new_launch.provider_generation_digest = inv_new.generation_digest.clone();
+        new_launch.adopt_only = true;
+
+        // Broker MUST accept the portable Service-vault cross-release adoption
+        // (emits Frame::Snapshot, NOT "session subscription cannot change").
+        handle_core_command(
+            &broker,
+            CoreCommand::EnsureSession {
+                session: new_launch.clone(),
+            },
+        )
+        .await;
+        let frame = controller_rx.recv().await.expect("snapshot emitted");
+        assert!(
+            matches!(frame, Frame::Snapshot { .. }),
+            "expected Snapshot acceptance for portable cross-release adoption, got {frame:?}"
+        );
+        assert_eq!(
+            broker
+                .sessions
+                .lock()
+                .get("sess-portable-carry")
+                .map(|s| s.provider_version.as_str()),
+            Some("3.6.58")
+        );
+
+        // After the old worker exits, spawn carry proof prepares AND commits cleanly.
+        store
+            .record_account_worker_exit("sess-portable-carry", &account, old_launch_id)
+            .unwrap();
+        let carry = store
+            .prepare_contained_account_worker_carry(&new_launch)
+            .unwrap()
+            .expect("portable carry proof prepared");
+        // TOCTOU: revoking the replica after prepare MUST cause begin to fail closed.
+        store
+            .apply_auth(&seal(crate::machine_protocol::ProviderAuthAction::Wipe, 3))
+            .await
+            .unwrap();
+        assert!(
+            store
+                .begin_contained_account_worker_with_carry(&new_launch, None, Some(&carry))
+                .is_err(),
+            "revoking replica between prepare and begin must fail closed"
+        );
+        // Re-applying credentials allows fresh carry preparation and commit.
+        store
+            .apply_auth(&seal(crate::machine_protocol::ProviderAuthAction::Apply, 4))
+            .await
+            .unwrap();
+        // Materialize generation 2 metadata so historical generation 2 stays valid under replica gen 4.
+        let mat_dir = store
+            .for_account(&account)
+            .unwrap()
+            .auth_watch_root()
+            .join(&pkg_old.manifest.id)
+            .join("materialized/generations/2");
+        std::fs::create_dir_all(&mat_dir).unwrap();
+        std::fs::write(
+            mat_dir.join("metadata.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "auth_generation": 2,
+                "auth_contract_fingerprint": crate::provider_account::portable_contract::fingerprint(&pkg_old).unwrap(),
+                "projection_schema": pkg_old.manifest.authentication.projection_schema,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let fresh_carry = store
+            .prepare_contained_account_worker_carry(&new_launch)
+            .unwrap()
+            .expect("fresh portable carry proof prepared");
+        assert!(
+            store
+                .begin_contained_account_worker_with_carry(&new_launch, None, Some(&fresh_carry))
+                .is_ok(),
+            "begin_contained_account_worker_with_carry must admit verified portable carry"
+        );
+    }
+
+    #[tokio::test]
+    async fn rejected_adopt_only_ensure_fences_pipelined_reset_stop_without_stopping_worker() {
+        let (broker, launch, mut worker_rx) = reconnecting_worker_fixture();
+        broker
+            .sessions
+            .lock()
+            .insert("sess-1".into(), launch.clone());
+        let broker = Arc::new(broker);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        broker.install_controller(tx);
+        while rx.try_recv().is_ok() {}
+        while worker_rx.try_recv().is_ok() {}
+
+        let mut bad_declaration = launch.clone();
+        bad_declaration.adopt_only = true;
+        bad_declaration.provider_account_id = uuid::Uuid::new_v4().to_string().try_into().unwrap();
+        handle_core_command(
+            &broker,
+            CoreCommand::EnsureSession {
+                session: bad_declaration,
+            },
+        )
+        .await;
+        assert!(matches!(
+            rx.recv().await,
+            Some(Frame::CommandAck {
+                command_id,
+                accepted: false,
+                reason: Some(reason),
+                ..
+            }) if command_id == "ensure:sess-1" && reason.contains("subscription cannot change")
+        ));
+
+        // A pipelined reset stop immediately behind the rejected adopt-only
+        // declaration MUST be rejected without stopping the healthy worker!
+        handle_core_command(
+            &broker,
+            CoreCommand::StopSession {
+                session_id: "sess-1".into(),
+                command_id: "reset-pipelined-1".into(),
+            },
+        )
+        .await;
+        assert!(matches!(
+            rx.recv().await,
+            Some(Frame::CommandAck {
+                command_id,
+                accepted: false,
+                reason: Some(reason),
+                ..
+            }) if command_id == "reset-pipelined-1" && reason.contains("not declared")
+        ));
+        assert!(
+            worker_rx.try_recv().is_err(),
+            "healthy running worker must NOT receive Stop after rejected adopt-only declaration"
+        );
+        assert!(broker.workers.lock().contains_key("sess-1"));
+
+        // A subsequent valid declaration clears the fence cleanly.
+        let mut valid_declaration = launch;
+        valid_declaration.adopt_only = true;
+        handle_core_command(
+            &broker,
+            CoreCommand::EnsureSession {
+                session: valid_declaration,
+            },
+        )
+        .await;
+        assert!(matches!(rx.recv().await, Some(Frame::Snapshot { .. })));
+        assert!(!broker.reset_awaits_declaration("sess-1"));
     }
 }

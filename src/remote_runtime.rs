@@ -1438,26 +1438,34 @@ impl RemoteRuntime {
             .insert(session_id.clone(), session.clone());
         // Declared adopt-only before the reset stop, which waits with it for its MCP
         // plan (reset_admission), so Machine relaunches from this specification.
+        // Enqueue both commands and record the active reset owner atomically so a
+        // racing admission denial never observes a half-staged replacement reset.
         let ensure_key = format!("ensure:{session_id}");
-        self.queue(ensure_key, CoreCommand::EnsureSession { session });
+        let command_id = self.next_id("reset");
+        let ensure_cmd = CoreCommand::EnsureSession { session };
+        let stop_cmd = CoreCommand::StopSession {
+            session_id: session_id.clone(),
+            command_id: command_id.clone(),
+        };
+        snapshot::capture_departing_cleanup_for_command(&self.shared, &ensure_cmd);
+        snapshot::capture_departing_cleanup_for_command(&self.shared, &stop_cmd);
+        notice_recovery::refresh_recovery_fence_for_reset(&self.shared, &session_id, &command_id);
+        {
+            let mut pending = self.shared.pending.lock();
+            let mut sent = self.shared.sent.lock();
+            let mut active = self.shared.active_reset_commands.lock();
+            sent.remove(&ensure_key);
+            pending.insert(ensure_key, ensure_cmd);
+            sent.remove(&command_id);
+            pending.insert(command_id.clone(), stop_cmd);
+            active.insert(session_id.clone(), command_id);
+        }
         // Cross-version reloads must wait for the replacement's own option
         // snapshot. Values accepted by the old release may have been removed.
         if same_provider_release {
             queue_persisted_config_for_session(&self.shared, &session_id, true);
         }
-        let command_id = self.next_id("reset");
-        self.shared
-            .active_reset_commands
-            .lock()
-            .insert(session_id.clone(), command_id.clone());
-        notice_recovery::refresh_recovery_fence_for_reset(&self.shared, &session_id, &command_id);
-        self.queue(
-            command_id.clone(),
-            CoreCommand::StopSession {
-                session_id,
-                command_id,
-            },
-        );
+        let _ = self.shared.notify.send(());
     }
 
     pub fn worker_matches_execution(
@@ -1972,12 +1980,20 @@ async fn send_pending<W: tokio::io::AsyncWrite + Unpin + Send>(
             native_admission::SendOutcome::Sent => {
                 shared.sent.lock().insert(key);
             }
-            native_admission::SendOutcome::Skipped => {}
-            native_admission::SendOutcome::Denied => {
-                let still_current = shared.pending.lock().version(&key) == Some(version);
-                if still_current {
-                    reset_admission::denied(shared, writer, key, &command).await?;
+            native_admission::SendOutcome::Skipped => {
+                if let CoreCommand::EnsureSession { session } = &command
+                    && session.adopt_only
+                {
+                    deferred.insert(session.session_id.clone());
                 }
+            }
+            native_admission::SendOutcome::Denied => {
+                if let CoreCommand::EnsureSession { session } = &command
+                    && session.adopt_only
+                {
+                    deferred.insert(session.session_id.clone());
+                }
+                reset_admission::denied(shared, key, version, &command).await?;
             }
         }
     }
@@ -2194,6 +2210,110 @@ fn reject_foreign_frame(shared: &Shared, session_id: &str, frame: &str) {
 
 use crate::subagent_transcripts::divert;
 
+async fn apply_command_ack(
+    shared: &Arc<Shared>,
+    session_id: String,
+    command_id: String,
+    accepted: bool,
+    reason: Option<String>,
+    command: Option<CoreCommand>,
+    parked_ambiguous: bool,
+) {
+    snapshot::clear_departing_cleanup_on_ack(
+        shared,
+        &session_id,
+        &command_id,
+        accepted,
+        command.as_ref(),
+    );
+    snapshot::handle_crashed_drain_command_ack(
+        shared,
+        &session_id,
+        command.as_ref(),
+        accepted,
+        reason.as_deref(),
+    );
+    if !accepted && matches!(&command, Some(CoreCommand::CancelSubagent { .. })) {
+        shared.hub.broadcast_error(
+            Some(session_id.clone()),
+            reason
+                .clone()
+                .unwrap_or_else(|| "the subagent could not be stopped".to_owned()),
+        );
+    }
+    account_stop::acknowledge(
+        shared,
+        &command_id,
+        command.as_ref(),
+        accepted,
+        reason.as_deref(),
+    );
+    if let Some(CoreCommand::Prompt {
+        trace: Some(trace), ..
+    }) = &command
+        && let Some((_, telemetry)) = shared.telemetry.lock().as_ref()
+    {
+        telemetry.finish_delivery_trace(trace, accepted);
+    }
+    let reset_stop = matches!(&command, Some(CoreCommand::RecoverExecutionSession { .. }))
+        || matches!(
+            &command,
+            Some(CoreCommand::StopSession { command_id, .. }) if command_id.starts_with("reset-")
+        );
+    let is_current_reset = reset_stop
+        && shared
+            .active_reset_commands
+            .lock()
+            .get(&session_id)
+            .is_some_and(|active| active == &command_id);
+    if let Some(CoreCommand::StopSession { command_id, .. }) = &command {
+        if !command_id.starts_with("reset-") {
+            shared.declarations.lock().remove(&session_id);
+            shared.workers.lock().remove(&session_id);
+        } else if is_current_reset && accepted {
+            shared.workers.lock().remove(&session_id);
+        }
+    }
+    if is_current_reset {
+        shared.resetting.lock().remove(&session_id);
+        shared.active_reset_commands.lock().remove(&session_id);
+        let replacement = shared
+            .reset_replacements
+            .lock()
+            .remove(&session_id)
+            .and_then(|(_, pending)| pending);
+        if accepted && let Some(worker) = replacement {
+            adopt_snapshot(shared, &worker).await;
+        }
+        shared.hub.set_status(
+            &session_id,
+            if accepted {
+                Status::Starting
+            } else {
+                Status::Crashed
+            },
+            None,
+        );
+    }
+    if !accepted
+        && matches!(&command, Some(CoreCommand::EnsureSession { .. }))
+        && shared.optimistic_revivals.lock().remove(&session_id)
+        && shared.hub.status(&session_id) == Some(Status::Starting)
+    {
+        shared.hub.set_status(&session_id, Status::Exited, None);
+    }
+    if !accepted && !parked_ambiguous {
+        notice_recovery::handle_rejected_ack(
+            shared,
+            &session_id,
+            &command_id,
+            command,
+            is_current_reset,
+            reason,
+        );
+    }
+}
+
 #[allow(clippy::too_many_lines)] // One exhaustive wire-frame dispatch keeps broker ordering visible.
 async fn handle_frame<W: tokio::io::AsyncWrite + Unpin + Send>(
     shared: &Arc<Shared>,
@@ -2238,100 +2358,16 @@ async fn handle_frame<W: tokio::io::AsyncWrite + Unpin + Send>(
             ) else {
                 return Ok(());
             };
-            snapshot::clear_departing_cleanup_on_ack(
+            apply_command_ack(
                 shared,
-                &session_id,
-                &command_id,
+                session_id,
+                command_id,
                 accepted,
-                command.as_ref(),
-            );
-            snapshot::handle_crashed_drain_command_ack(
-                shared,
-                &session_id,
-                command.as_ref(),
-                accepted,
-                reason.as_deref(),
-            );
-            if !accepted && matches!(&command, Some(CoreCommand::CancelSubagent { .. })) {
-                shared.hub.broadcast_error(
-                    Some(session_id.clone()),
-                    reason
-                        .clone()
-                        .unwrap_or_else(|| "the subagent could not be stopped".to_owned()),
-                );
-            }
-            account_stop::acknowledge(
-                shared,
-                &command_id,
-                command.as_ref(),
-                accepted,
-                reason.as_deref(),
-            );
-            if let Some(CoreCommand::Prompt {
-                trace: Some(trace), ..
-            }) = &command
-                && let Some((_, telemetry)) = shared.telemetry.lock().as_ref()
-            {
-                telemetry.finish_delivery_trace(trace, accepted);
-            }
-            let reset_stop = matches!(&command, Some(CoreCommand::RecoverExecutionSession { .. }))
-                || matches!(
-                    &command,
-                    Some(CoreCommand::StopSession { command_id, .. })
-                        if command_id.starts_with("reset-")
-                );
-            let is_current_reset = reset_stop
-                && shared
-                    .active_reset_commands
-                    .lock()
-                    .get(&session_id)
-                    .is_some_and(|active| active == &command_id);
-            if let Some(CoreCommand::StopSession { command_id, .. }) = &command {
-                if !command_id.starts_with("reset-") {
-                    shared.declarations.lock().remove(&session_id);
-                    shared.workers.lock().remove(&session_id);
-                } else if is_current_reset && accepted {
-                    shared.workers.lock().remove(&session_id);
-                }
-            }
-            if is_current_reset {
-                shared.resetting.lock().remove(&session_id);
-                shared.active_reset_commands.lock().remove(&session_id);
-                let replacement = shared
-                    .reset_replacements
-                    .lock()
-                    .remove(&session_id)
-                    .and_then(|(_, pending)| pending);
-                if accepted && let Some(worker) = replacement {
-                    adopt_snapshot(shared, &worker).await;
-                }
-                shared.hub.set_status(
-                    &session_id,
-                    if accepted {
-                        Status::Starting
-                    } else {
-                        Status::Crashed
-                    },
-                    None,
-                );
-            }
-            if !accepted
-                && matches!(&command, Some(CoreCommand::EnsureSession { .. }))
-                && shared.optimistic_revivals.lock().remove(&session_id)
-                && shared.hub.status(&session_id) == Some(Status::Starting)
-            {
-                shared.hub.set_status(&session_id, Status::Exited, None);
-            }
-            if !accepted && !parked_ambiguous {
-                notice_recovery::handle_rejected_ack(
-                    shared,
-                    &session_id,
-                    &command_id,
-                    command,
-                    is_current_reset,
-                    reason,
-                );
-            }
+                reason,
+                command,
+                parked_ambiguous,
+            )
+            .await;
         }
         Frame::Snapshot { worker } => {
             if foreign_session(shared, &worker.session_id) {

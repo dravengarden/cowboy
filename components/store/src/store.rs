@@ -50,6 +50,7 @@ pub mod draft_documents;
 mod managed_calls;
 mod passkey_step_up;
 pub mod prompt_dispatches;
+mod provider_reload;
 pub mod subagents;
 pub use managed_calls::{
     CallNoticeDelivery, DispatchClaim, LegacyAdoptionOutcome, NoticeClaimRelease,
@@ -1663,10 +1664,6 @@ impl Store {
 
     pub async fn update_cwd(&self, session_id: &str, cwd: &str, title: Option<&str>) -> Result<()> {
         dispatch_storage!(self, update_cwd(session_id, cwd, title))
-    }
-
-    pub async fn reload_provider(&self, meta: &SessionMeta) -> Result<()> {
-        dispatch_storage!(self, reload_provider(meta))
     }
 
     pub async fn execution_binding_matches(
@@ -5964,31 +5961,6 @@ impl PostgresStorage {
         .execute(&self.pool)
         .await
         .with_context(|| format!("UPDATE session cwd {session_id}"))?;
-        Ok(())
-    }
-
-    pub async fn reload_provider(&self, meta: &SessionMeta) -> Result<()> {
-        // A named session's write applies only while the row keeps the login
-        // generation the Hub admitted it with, so a committed transition is
-        // never overwritten. Other fields of the input are never persisted.
-        let result = sqlx::query(
-            "UPDATE sessions SET provider_version = $1, provider_generation_digest = $2, provider_behavior = $3, status = $5, updated_at = now() WHERE id = $4 \
-             AND ($7 OR provider_auth_generation IS NOT DISTINCT FROM $6)",
-        )
-        .bind(&meta.provider_version)
-        .bind(&meta.provider_generation_digest)
-        .bind(meta.provider_behavior.as_ref().map(serde_json::to_value).transpose()?)
-        .bind(&meta.id)
-        .bind(status_to_str(meta.status))
-        .bind(meta.provider_auth_generation.map(i64::try_from).transpose()?)
-        .bind(meta.provider_account_id.is_default())
-        .execute(&self.pool)
-        .await?;
-        anyhow::ensure!(
-            result.rows_affected() == 1 || meta.provider_account_id.is_default(),
-            "session {} login changed; Provider release not persisted",
-            meta.id
-        );
         Ok(())
     }
 

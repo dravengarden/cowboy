@@ -26,7 +26,9 @@ const QUARANTINED_WRITE_ERROR: &str =
 
 fn store_write_session_id(write: &StoreWrite) -> Option<&str> {
     match write {
-        StoreWrite::InsertSession(meta) | StoreWrite::ReloadProvider(meta) => Some(&meta.id),
+        StoreWrite::InsertSession(meta)
+        | StoreWrite::ReloadProvider(meta)
+        | StoreWrite::RollbackProvider { meta, .. } => Some(&meta.id),
         StoreWrite::AppendEvent(env) => Some(&env.session_id),
         StoreWrite::RecordOccurrence(occ) => Some(&occ.session_id),
         StoreWrite::UpdateStatus { session_id, .. }
@@ -61,7 +63,8 @@ fn fail_write_ack(write: &StoreWrite, acks: Option<&crate::core::StoreAckSink>, 
         StoreWrite::Barrier { ack_id }
         | StoreWrite::ClearEvents { ack_id, .. }
         | StoreWrite::FreezeLineagePrefix { ack_id, .. }
-        | StoreWrite::UpdatePending { ack_id, .. } => *ack_id,
+        | StoreWrite::UpdatePending { ack_id, .. }
+        | StoreWrite::RollbackProvider { ack_id, .. } => *ack_id,
         _ => None,
     };
     if let (Some(id), Some(acks)) = (ack_id, acks) {
@@ -1451,6 +1454,32 @@ async fn apply_store_batch_with_acks(
             }
             StoreWrite::ClearEvents { .. } => {
                 ok &= apply_clear_events(store, reducer, queue, &write, acks).await;
+            }
+            StoreWrite::RollbackProvider {
+                ref meta,
+                ack_id: Some(id),
+                ..
+            } => {
+                let drain = queue.drain(store, reducer, acks).await;
+                ok &= drain.all_ok;
+                if queue.is_quarantined(&meta.id) {
+                    if let Some(acks) = acks {
+                        acks.complete(id, Err(QUARANTINED_WRITE_ERROR.to_owned()));
+                    }
+                    ok = false;
+                } else if !queue.is_empty() {
+                    if let Some(acks) = acks {
+                        acks.complete(
+                            id,
+                            Err("Blocked by an earlier failed durable write; retry shortly"
+                                .to_owned()),
+                        );
+                    }
+                    ok = false;
+                } else {
+                    ok &= apply_non_event_write(store, &write, acks).await
+                        == NonEventWriteOutcome::Committed;
+                }
             }
             StoreWrite::UpdatePending {
                 ref session_id,

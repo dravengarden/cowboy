@@ -4,6 +4,7 @@ use crate::provider_account::{ProviderAccountId, prepare_private_directory};
 use anyhow::{Result, ensure};
 use sha2::{Digest as _, Sha256};
 use std::{fs, path::PathBuf};
+mod portable_carry;
 pub mod transition;
 mod worker_exit;
 pub use worker_exit::SystemdWorker;

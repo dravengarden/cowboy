@@ -1400,3 +1400,100 @@ async fn r4_f6_blocked_root_id_falls_back_to_preceding_healthy_root_update() {
     );
     assert_eq!(row.meta.status, Status::Busy);
 }
+
+#[tokio::test]
+async fn store_writer_rollback_provider_drains_fifo_and_enforces_expected_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("store.sqlite");
+    let store = Store::connect(
+        &format!("sqlite://{}?mode=rwc", db.display()),
+        dir.path().join("artifacts"),
+    )
+    .await
+    .unwrap();
+    store.migrate().await.unwrap();
+
+    let account: crate::provider_account::ProviderAccountId =
+        uuid::Uuid::new_v4().to_string().try_into().unwrap();
+    let mut initial = test_session_meta("sess-rollback-fifo");
+    initial.provider = "codex".to_owned();
+    initial.provider_account_id = account.clone();
+    initial.provider_auth_generation = Some(2);
+    initial.provider_version = "3.6.56".to_owned();
+    initial.provider_generation_digest = "sha256:old".to_owned();
+    store.insert_session(&initial).await.unwrap();
+
+    let health = std::sync::Arc::new(PersistenceHealth::default());
+    let (tx, rx) = StoreSink::channel(32, std::sync::Arc::clone(&health));
+    let acks = crate::core::StoreAckSink::default();
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let writer = tokio::spawn(run_store_writer_with_acks(
+        store.clone(),
+        rx,
+        std::sync::Arc::clone(&health),
+        shutdown_rx,
+        Some(acks.clone()),
+    ));
+
+    // Enqueue ReloadProvider(3.6.58) followed immediately by acknowledged
+    // RollbackProvider(3.6.56, expected_target=3.6.58): FIFO drain applies
+    // 3.6.58 first, then rolls back to 3.6.56 and confirms Ok(true).
+    let mut target = initial.clone();
+    target.provider_version = "3.6.58".to_owned();
+    target.provider_generation_digest = "sha256:new".to_owned();
+    assert!(tx.send(StoreWrite::ReloadProvider(Box::new(target.clone()))));
+
+    let (ack1, rx1) = acks.allocate();
+    assert!(tx.send(StoreWrite::RollbackProvider {
+        meta: Box::new(initial.clone()),
+        expected_target_version: "3.6.58".to_owned(),
+        expected_target_digest: "sha256:new".to_owned(),
+        ack_id: Some(ack1),
+    }));
+    assert_eq!(
+        tokio::time::timeout(std::time::Duration::from_secs(5), rx1)
+            .await
+            .unwrap()
+            .unwrap(),
+        Ok(true)
+    );
+    let loaded = store.load_all().await.unwrap();
+    let row = loaded
+        .iter()
+        .find(|r| r.meta.id == "sess-rollback-fifo")
+        .unwrap();
+    assert_eq!(row.meta.provider_version, "3.6.56");
+    assert_eq!(row.meta.provider_generation_digest, "sha256:old");
+
+    // Advance to 3.6.59, then send RollbackProvider expecting 3.6.58: MUST
+    // return Ok(false) and leave 3.6.59 untouched!
+    let mut third = initial.clone();
+    third.provider_version = "3.6.59".to_owned();
+    third.provider_generation_digest = "sha256:third".to_owned();
+    assert!(tx.send(StoreWrite::ReloadProvider(Box::new(third))));
+    let (ack2, rx2) = acks.allocate();
+    assert!(tx.send(StoreWrite::RollbackProvider {
+        meta: Box::new(initial),
+        expected_target_version: "3.6.58".to_owned(),
+        expected_target_digest: "sha256:new".to_owned(),
+        ack_id: Some(ack2),
+    }));
+    assert_eq!(
+        tokio::time::timeout(std::time::Duration::from_secs(5), rx2)
+            .await
+            .unwrap()
+            .unwrap(),
+        Ok(false)
+    );
+    let loaded2 = store.load_all().await.unwrap();
+    let row2 = loaded2
+        .iter()
+        .find(|r| r.meta.id == "sess-rollback-fifo")
+        .unwrap();
+    assert_eq!(row2.meta.provider_version, "3.6.59");
+    assert_eq!(row2.meta.provider_generation_digest, "sha256:third");
+
+    let _ = shutdown_tx.send(true);
+    drop(tx);
+    writer.await.unwrap();
+}

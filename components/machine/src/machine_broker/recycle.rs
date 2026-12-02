@@ -119,6 +119,18 @@ impl Broker {
         true
     }
 
+    /// Reject an `EnsureSession` declaration. When `adopt_only` is set (a
+    /// replacement declaration paired with a pipelined `StopSession("reset-...")`),
+    /// fence any immediately following reset until a valid declaration is
+    /// accepted so a rejected declaration can never recycle a healthy worker
+    /// onto its previous cached declaration.
+    pub(super) fn reject_ensure(&self, session_id: &str, adopt_only: bool, reason: String) {
+        if adopt_only && !self.permanently_deleted(session_id) {
+            self.fence_failed_reset(session_id, true);
+        }
+        self.command_rejected(session_id, format!("ensure:{session_id}"), reason);
+    }
+
     /// Keep a reset's tombstone after its old worker stop stayed unconfirmed,
     /// but let the Controller's next adopt-only declaration (sent ahead of its
     /// next reset) replace the restored one. After an unconfirmed stop no

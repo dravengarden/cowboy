@@ -303,6 +303,12 @@ pub struct SystemdWorker {
     pub cgroup: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ReleaseCarryEvidence {
+    Native(super::super::native_profile::NativeProfileCarryEvidence),
+    Portable(super::portable_carry::PortableReplicaCarryEvidence),
+}
+
 /// Proof that an incoming named-worker launch carries over from a specific
 /// previously recorded exit binding, verified off the broker's Tokio threads.
 pub struct VerifiedReleaseCarry {
@@ -310,7 +316,7 @@ pub struct VerifiedReleaseCarry {
     previous_launch: uuid::Uuid,
     previous: WorkerBinding,
     incoming: WorkerBinding,
-    profile_evidence: super::super::native_profile::NativeProfileCarryEvidence,
+    evidence: ReleaseCarryEvidence,
 }
 
 impl MachinePluginStore {
@@ -591,22 +597,47 @@ impl MachinePluginStore {
         if *previous == *incoming {
             return true;
         }
-        !account.is_default()
-            && previous.provider == incoming.provider
-            && previous.generation == incoming.generation
-            && retained(&incoming.provider, &incoming.digest)
-                .ok()
-                .filter(|package| {
-                    package.manifest.id == incoming.provider
-                        && package.manifest.version == incoming.version
-                })
-                .is_some_and(|package| {
-                    self.for_account(account).is_ok_and(|scoped| {
-                        scoped
-                            .native_profile_home_with(&package, incoming.generation, retained)
-                            .is_ok()
-                    })
-                })
+        self.verify_release_carry_with(account, previous, incoming, retained)
+            .is_ok()
+    }
+
+    fn verify_release_carry_with(
+        &self,
+        account: &ProviderAccountId,
+        previous: &WorkerBinding,
+        incoming: &WorkerBinding,
+        retained: &dyn Fn(&str, &str) -> Result<super::super::ProviderPackage>,
+    ) -> Result<ReleaseCarryEvidence> {
+        ensure!(
+            !account.is_default()
+                && previous.provider == incoming.provider
+                && previous.generation == incoming.generation
+                && incoming.generation > 0,
+            "release carry requires same named account, provider, and auth generation"
+        );
+        self.ensure_named_account_not_fenced(account, &incoming.provider)?;
+        let package = retained(&incoming.provider, &incoming.digest)?;
+        ensure!(
+            package.manifest.id == incoming.provider
+                && package.manifest.version == incoming.version,
+            "incoming release package identity mismatch"
+        );
+        let scoped = self.for_account(account)?;
+        if scoped.native_session(&package, incoming.generation) {
+            scoped.native_profile_home_with(&package, incoming.generation, retained)?;
+            Ok(ReleaseCarryEvidence::Native(
+                scoped.native_profile_carry_evidence(&incoming.provider, incoming.generation)?,
+            ))
+        } else {
+            Ok(ReleaseCarryEvidence::Portable(
+                scoped.portable_replica_carry_evidence_with(
+                    &package,
+                    previous,
+                    incoming.generation,
+                    retained,
+                )?,
+            ))
+        }
     }
 
     /// [`Self::account_release_carries`] for two launch declarations.
@@ -651,16 +682,21 @@ impl MachinePluginStore {
         if previous == incoming {
             return Ok(None);
         }
-        if self.account_release_carries(&launch.provider_account_id, &previous, &incoming) {
-            let profile_evidence = self
-                .for_account(&launch.provider_account_id)?
-                .native_profile_carry_evidence(&incoming.provider, incoming.generation)?;
+        if let Ok(evidence) = self.verify_release_carry_with(
+            &launch.provider_account_id,
+            &previous,
+            &incoming,
+            &|provider, digest| {
+                self.package_for_generation(provider, digest)
+                    .map(|(package, _)| package)
+            },
+        ) {
             return Ok(Some(VerifiedReleaseCarry {
                 account: launch.provider_account_id.clone(),
                 previous_launch: old.launch,
                 previous,
                 incoming,
-                profile_evidence,
+                evidence,
             }));
         }
         Ok(None)
@@ -747,13 +783,21 @@ impl MachinePluginStore {
                         && proof.incoming == *incoming
                         && self
                             .for_account(account)
-                            .and_then(|scoped| {
-                                scoped.native_profile_local_carry_evidence(
-                                    &incoming.provider,
-                                    incoming.generation,
-                                )
+                            .and_then(|scoped| match &proof.evidence {
+                                ReleaseCarryEvidence::Native(expected) => scoped
+                                    .native_profile_local_carry_evidence(
+                                        &incoming.provider,
+                                        incoming.generation,
+                                    )
+                                    .map(|live| live == *expected),
+                                ReleaseCarryEvidence::Portable(expected) => scoped
+                                    .portable_replica_local_carry_evidence(
+                                        &incoming.provider,
+                                        incoming.generation,
+                                    )
+                                    .map(|live| live == *expected),
                             })
-                            .is_ok_and(|live| live == proof.profile_evidence)
+                            .unwrap_or(false)
             );
             ensure!(
                 old.binding == binding || carry_valid,

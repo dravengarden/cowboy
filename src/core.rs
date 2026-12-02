@@ -60,6 +60,7 @@ pub use hub_managed_calls::{
 mod hub_peer_notice;
 pub use hub_peer_notice::PromptProgress;
 mod hub_provider_pins;
+pub(crate) use hub_provider_pins::PrepareProviderReloadRollback;
 mod hub_queue;
 pub use context_rollover::KeepaliveInactiveProof;
 pub use hub_queue::{
@@ -1258,6 +1259,12 @@ pub enum StoreWrite {
         title: Option<String>,
     },
     ReloadProvider(Box<SessionMeta>),
+    RollbackProvider {
+        meta: Box<SessionMeta>,
+        expected_target_version: String,
+        expected_target_digest: String,
+        ack_id: Option<u64>,
+    },
     SetAgentSessionId {
         session_id: String,
         agent_session_id: Option<String>,
@@ -1542,7 +1549,8 @@ struct HubInner {
     /// Pre-reload release bindings captured by `begin_provider_reload` so a
     /// reset cancelled before its stop leaves can restore the surviving worker's
     /// exact release. Lock after `sessions`.
-    provider_reload_rollbacks: Mutex<HashMap<String, hub_provider_pins::ProviderReloadRollback>>,
+    provider_reload_rollbacks:
+        Mutex<HashMap<String, hub_provider_pins::ProviderReloadRollbackSlot>>,
     /// When an unattended Provider update last left a session crashed, by
     /// (Machine, Provider, generation digest). Never held with `sessions`.
     /// When an unattended Provider update last left each session crashed.
@@ -3810,13 +3818,7 @@ impl Hub {
                 s.meta.background_tasks = 0;
             }
             let settled_update = (status != Status::Starting)
-                .then(|| {
-                    self.inner
-                        .provider_reload_rollbacks
-                        .lock()
-                        .remove(session_id);
-                    s.meta.provider_update.take()
-                })
+                .then(|| s.meta.provider_update.take())
                 .flatten()
                 .map(|update| {
                     (
@@ -3843,6 +3845,9 @@ impl Hub {
             s.meta.status = status;
             settled_update
         };
+        if status != Status::Starting {
+            self.clear_provider_reload_rollback(session_id);
+        }
         if let Some((update, machine, provider, digest)) = settled_update {
             let elapsed_ms = now_ms().saturating_sub(update.started_at_ms);
             if status == Status::Crashed {

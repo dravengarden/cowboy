@@ -114,6 +114,10 @@ pub const SESSION_CONFIG_REVERT_PREFIX: &str = "session_config_revert:";
 /// One-shot request to adopt the installed Provider release once the session
 /// is idle; the session id follows.
 pub const SESSION_PROVIDER_UPDATE_WHEN_IDLE_PREFIX: &str = "session_provider_update_when_idle:";
+/// Durable pre-reload release pin recorded before a cross-release Provider
+/// reload commits so a cancelled or crash-interrupted reload can safely roll
+/// back to the surviving worker; the session id follows.
+pub const SESSION_PROVIDER_RELOAD_ROLLBACK_PREFIX: &str = "session_provider_reload_rollback:";
 /// Product-neutral external Trigger run metadata; the session id follows.
 pub const SESSION_TRIGGER_PREFIX: &str = "session_trigger:";
 /// Deferred `call-notice:` undelivered receipts awaiting durable
@@ -169,6 +173,7 @@ pub const SESSION_STATE_PREFIXES: &[&str] = &[
     SESSION_TURN_BUDGET_PREFIX,
     SESSION_TRIGGER_PREFIX,
     SESSION_PENDING_UNDELIVERED_NOTICES_PREFIX,
+    SESSION_PROVIDER_RELOAD_ROLLBACK_PREFIX,
     SESSION_SUBAGENT_PARENT_PREFIX,
     SESSION_SUBAGENT_POLICY_PREFIX,
 ];
@@ -213,6 +218,7 @@ pub fn is_persisted_setting_key(key: &str) -> bool {
             SESSION_MCP_BINDINGS_PREFIX,
             SESSION_MCP_DEFAULT_PREFIX,
             SESSION_PROVIDER_UPDATE_WHEN_IDLE_PREFIX,
+            SESSION_PROVIDER_RELOAD_ROLLBACK_PREFIX,
             SESSION_CONFIG_REVERT_PREFIX,
             SESSION_TRIGGER_PREFIX,
             SESSION_PENDING_UNDELIVERED_NOTICES_PREFIX,
@@ -267,6 +273,7 @@ pub fn examples() -> Vec<String> {
         format!("{SESSION_MCP_BINDINGS_PREFIX}sess-1"),
         format!("{SESSION_MCP_DEFAULT_PREFIX}sess-1"),
         format!("{SESSION_PROVIDER_UPDATE_WHEN_IDLE_PREFIX}sess-1"),
+        format!("{SESSION_PROVIDER_RELOAD_ROLLBACK_PREFIX}sess-1"),
         format!("{SESSION_CONFIG_REVERT_PREFIX}sess-1"),
         format!("{SESSION_TRIGGER_PREFIX}sess-1"),
         format!("{SESSION_PENDING_UNDELIVERED_NOTICES_PREFIX}sess-1"),
@@ -301,6 +308,7 @@ mod tests {
             SESSION_MCP_BINDINGS_PREFIX,
             SESSION_MCP_DEFAULT_PREFIX,
             SESSION_PROVIDER_UPDATE_WHEN_IDLE_PREFIX,
+            SESSION_PROVIDER_RELOAD_ROLLBACK_PREFIX,
             SESSION_CONFIG_REVERT_PREFIX,
             SESSION_STEER_RESERVATIONS_PREFIX,
             SESSION_TRIGGER_PREFIX,
