@@ -88,6 +88,25 @@ adapter's lock moves `url` to 2.5.9 for RUSTSEC-2026-0592 (unbounded
 recursion in `Url::origin()` on nested `blob:` URLs). Native pins and its
 component release are unchanged.
 
+Component release 3.176.0 records `cowboy.provider-runtime` 1.3.52
+(`cowboy-antigravity-acp` 1.0.44), hardening Antigravity `agy` 1.5.20 step-failure
+recovery: `evidence.mjs`, `proxy.mjs`, and `subagents.mjs` add strictly gated
+bounded in-turn automatic continuation (up to 2 retries with interruptible
+backoff and echo-suppressed `<cowboy_step_recovery>` continuation prompts, never
+replaying the original user prompt) for proven transient non-refusal backend step
+failures (`NOT_FOUND`/HTTP 404 and terminal 5xx/`INTERNAL`/`UNAVAILABLE`/
+`DEADLINE_EXCEEDED`), falling back cleanly to `antigravity_step_failed:<slug>`
+when retries are exhausted; and `evidence.mjs`/`proxy.mjs` parse anchored local
+model-catalog cache misses (`errorreport.go: generating and executing: unknown
+model key <key>: model not found`) as non-recoverable `MODEL_NOT_FOUND` turn
+errors (`antigravity_turn_error`, `errorKind: "provider_model_not_found"`, never
+auto-retried in the stale worker and never parking the account) so the stale
+`agy` process is replaced cleanly on the next message. `antigravity` advances to
+0.2.56, and the six companion Providers pinning `cowboy.provider-runtime` advance
+by one patch version with unchanged runtime bytes (`claude-code` 3.20.100,
+`claude-deepseek` 3.1.117, `codex` 3.6.58, `codex-deepseek` 3.1.116,
+`deepseek-harness` 1.0.73, `grok` 3.2.58).
+
 Component release 3.175.0 records `cowboy.provider-runtime` 1.3.51
 (`cowboy-antigravity-acp` 1.0.43), delivering Stage 2 of Antigravity M3
 (complete subagents): the facade exposes the unified 5-tool subagent surface

@@ -13,10 +13,12 @@ import {
   managedPrompt,
 } from "./managed.mjs";
 import {
+  isAutoContinuableStepFailure,
   isIncompleteObservation,
   markIncompleteObservation,
   PRECEDENCE,
   stepFailureCode,
+  stepFailureLabel,
   stepFailureText,
   stepTimingsFor,
   terminalStepFailureFor,
@@ -76,6 +78,29 @@ export function memoryBlock(context) {
   return `${MEMORY_OPEN}\n${context}\n</cowboy_memory_context>`;
 }
 
+/** Prompt block prefix for internal transient step-failure recovery; suppressed from user echo. */
+export const STEP_RECOVERY_OPEN = "<cowboy_step_recovery>";
+/** Maximum automatic in-turn continuations after transient step failures (e.g. HTTP 404 / 5xx). */
+export const MAX_STEP_AUTO_CONTINUES = 2;
+/** Default backoff delays (ms) before each automatic in-turn continuation. */
+export const DEFAULT_STEP_RETRY_DELAYS_MS = Object.freeze([1500, 3000]);
+
+/** Internal continuation prompt after a transient non-refusal model step failure. */
+export function stepRecoveryBlock(failure) {
+  const summary = stepFailureText(failure);
+  return {
+    type: "text",
+    text: [
+      STEP_RECOVERY_OPEN,
+      `The previous inference step was interrupted by a transient backend error (${summary})`,
+      "The session and completed tool outputs are intact. Continue from where you stopped:",
+      "do not redo work that already completed, and before re-running any command with side",
+      "effects, verify whether it already took effect.",
+      "</cowboy_step_recovery>",
+    ].join("\n"),
+  };
+}
+
 /** A `user_message_chunk` echo of a block Cowboy injected into the prompt. */
 export function injectedEcho(update) {
   if (update?.sessionUpdate !== "user_message_chunk") return false;
@@ -84,7 +109,8 @@ export function injectedEcho(update) {
     typeof text === "string" &&
     (text.startsWith(MEMORY_OPEN) ||
       text.startsWith("<cowboy_context_restated>") ||
-      text.startsWith(CONTRACT_OPEN))
+      text.startsWith(CONTRACT_OPEN) ||
+      text.startsWith(STEP_RECOVERY_OPEN))
   );
 }
 
@@ -537,11 +563,26 @@ export function stripTier(message) {
  *   newChannel(), evidence: { mark(), settle(cursor, sessionId, stopReason) } }`
  */
 export class AcpProxy {
-  constructor({ agent, client, runtime, log = () => {}, terminate = () => {}, subagents = {} }) {
+  constructor({
+    agent,
+    client,
+    runtime,
+    log = () => {},
+    terminate = () => {},
+    subagents = {},
+    stepRetryDelaysMs = DEFAULT_STEP_RETRY_DELAYS_MS,
+  }) {
     this.agent = agent;
     this.client = client;
     this.runtime = runtime;
     this.log = log;
+    this.stepRetryDelaysMs = Array.isArray(stepRetryDelaysMs)
+      ? stepRetryDelaysMs
+          .slice(0, MAX_STEP_AUTO_CONTINUES)
+          .map((ms) => (Number.isFinite(ms) && ms >= 0 ? ms : 0))
+      : [...DEFAULT_STEP_RETRY_DELAYS_MS];
+    /** Active abort callbacks for in-flight step-recovery backoff timers (sessionId -> Set<() => void>). */
+    this.stepRetryWaiters = new Map();
     /** Set once this proxy ended `agy` (a stop it never confirmed). */
     this.killed = undefined;
     this.closing = false;
@@ -628,6 +669,7 @@ export class AcpProxy {
     /** The subagents this unit runs for its sessions (`subagents.mjs`). */
     this.subagents = new Subagents(this, {
       refusalText: (klass) => TURN_ERROR_TEXT[klass] ?? TURN_ERROR_TEXT.unknown_refusal,
+      stepRecoveryBlock,
       ...subagents,
     });
     Promise.resolve(runtime).then(
@@ -1450,6 +1492,9 @@ export class AcpProxy {
   recordViolation(sessionId, turn, name) {
     if (turn.violation !== undefined) return;
     turn.violation = name === undefined ? "unknown" : toolCode(name);
+    this.abortStepRetryWaiters(sessionId);
+    const parentId = this.subagents.parentOf(sessionId);
+    if (parentId !== undefined) this.abortStepRetryWaiters(parentId);
     this.log(`built-in tool ${turn.violation} executed; ending the turn`);
     this.agent({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId } });
     // A subagent's violation ends its parent's turn as well.
@@ -1657,11 +1702,54 @@ export class AcpProxy {
   beginShutdown() {
     if (this.closing) return;
     this.closing = true;
+    this.abortAllStepRetryWaiters();
     this.retirePermissions({ reason: "Antigravity proxy is shutting down.", notifyWorker: true });
     this.planGate.clearAll();
     this.results.clear();
     this.readyRuntime?.facade?.quiesce?.();
     this.abortAllReservations();
+  }
+
+  /**
+   * Wait `delayMs` before dispatching an in-turn transient step-failure retry,
+   * waking up immediately if the session is cancelled, fenced, or shutting down.
+   */
+  waitForStepRetry(sessionId, delayMs, isAborted) {
+    if (isAborted()) return Promise.resolve(false);
+    if (!Number.isFinite(delayMs) || delayMs <= 0) return Promise.resolve(!isAborted());
+    return new Promise((resolve) => {
+      let done = false;
+      let waiters = this.stepRetryWaiters.get(sessionId);
+      if (!waiters) {
+        waiters = new Set();
+        this.stepRetryWaiters.set(sessionId, waiters);
+      }
+      const finish = (proceed) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        waiters.delete(abort);
+        if (waiters.size === 0) this.stepRetryWaiters.delete(sessionId);
+        resolve(proceed && !isAborted());
+      };
+      const abort = () => finish(false);
+      waiters.add(abort);
+      const timer = setTimeout(() => finish(true), delayMs);
+    });
+  }
+
+  /** Immediately wake and abort any pending step-recovery backoff for `sessionId`. */
+  abortStepRetryWaiters(sessionId) {
+    const waiters = this.stepRetryWaiters.get(sessionId);
+    if (!waiters) return;
+    for (const abort of [...waiters]) abort();
+  }
+
+  /** Immediately wake and abort all pending step-recovery backoff timers. */
+  abortAllStepRetryWaiters() {
+    for (const sessionId of [...this.stepRetryWaiters.keys()]) {
+      this.abortStepRetryWaiters(sessionId);
+    }
   }
 
   /** Client stdin reached EOF: latch closing and settle unwritten reservations. */
@@ -2308,10 +2396,14 @@ export class AcpProxy {
             endContextUsed: null,
             contextSize: null,
           },
+          attemptBackends: [],
+          attemptStepTimings: [],
+          attemptUsage: [],
+          stepAutoRetries: 0,
+          stepAutoRetryCancelled: false,
           structured: promptRecord.schema
             ? {
                 schema: promptRecord.schema,
-                stepTimings: [],
                 reply: "",
                 messageId: undefined,
                 retired: new Set(),
@@ -2319,8 +2411,6 @@ export class AcpProxy {
                 closed: false,
                 corrections: 0,
                 final: undefined,
-                backends: [],
-                usage: [],
               }
             : undefined,
         });
@@ -2401,6 +2491,7 @@ export class AcpProxy {
         reserved.cancelled = true;
         reserved.cancelResolve?.();
         this.releaseReservation(sessionId, reserved);
+        this.abortStepRetryWaiters(sessionId);
         this.retirePermissions({ sessionId, reason: "The turn was cancelled." });
         if (!reserved.record.finalized) {
           this.endPrompt(reserved.record, {
@@ -2416,15 +2507,16 @@ export class AcpProxy {
       }
       const turn = this.turns.get(sessionId);
       if (turn) {
-        // Latch synchronously before any await so `proxy.correct()`, hints, and
-        // pending permissions fence immediately.
+        // Latch synchronously before any await so `proxy.correct()`, step
+        // recovery retries, hints, and pending permissions fence immediately.
         turn.cancelled = true;
         turn.closed = true;
         if (turn.wrapUp) turn.wrapUp.pending = false;
+        this.subagents.cancelled(sessionId);
+        this.abortStepRetryWaiters(sessionId);
         this.retirePermissions({ sessionId, reason: "The turn was cancelled." });
         this.planGate.clearTurn(sessionId, turn);
         this.clearResults(sessionId, turn);
-        this.subagents.cancelled(sessionId);
         const cleanup = this.startAttemptCleanup(sessionId, turn, { cancelled: true });
         const children = this.subagents.owns(sessionId)
           ? Promise.resolve()
@@ -2443,6 +2535,8 @@ export class AcpProxy {
         await Promise.all([cleanup, children]);
         return;
       }
+      this.subagents.cancelled(sessionId);
+      this.abortStepRetryWaiters(sessionId);
       this.retirePermissions({ sessionId, reason: "The turn was cancelled." });
     }
     if (message.id !== undefined) {
@@ -2619,6 +2713,7 @@ export class AcpProxy {
   uncertain(sessionId, method) {
     // A subagent's unknown effect ends its parent's turn too.
     this.subagents.uncertain(sessionId, method);
+    this.abortStepRetryWaiters(sessionId);
     const turn = this.turns.get(sessionId);
     if (!turn) return;
     turn.uncertain ??= method;
@@ -2677,7 +2772,8 @@ export class AcpProxy {
         transient: 0,
         refusals: [],
       };
-      const backend = turn?.childBackends?.length ? withChildren(turn, baseBackend) : baseBackend;
+      const mergedBase = attempts(turn, baseBackend);
+      const backend = turn?.childBackends?.length ? withChildren(turn, mergedBase) : mergedBase;
       const cowboy = { antigravity_backend: backend };
       if (turn?.uncertain !== undefined) cowboy.uncertain_effect = turn.uncertain;
       else if (this.facade?.hasOpenCommands?.(record.sessionId)) {
@@ -3264,6 +3360,10 @@ export class AcpProxy {
       this.settling.delete(replyId);
       return;
     }
+    if (await this.autoContinueStepFailure(record, turn, replyId, settled, message)) {
+      this.settling.delete(replyId);
+      return;
+    }
     if (turn?.structured) this.sealed.add(record.sessionId);
     const backend = withChildren(turn, attempts(turn, settled));
     if (this.turns.get(record.sessionId) === turn) {
@@ -3287,7 +3387,7 @@ export class AcpProxy {
       turn.cancelled !== true &&
       turn.subagents !== true &&
       !turn.childBackends?.length &&
-      !turn.structured?.backends?.length
+      !turn.attemptBackends?.length
         ? localRejection(message.error, backend, record.params)
         : undefined;
     // Emitted only while the proxy still runs this turn: a stop or a forced
@@ -3319,9 +3419,7 @@ export class AcpProxy {
     if (uncertain !== undefined) cowboy.uncertain_effect = uncertain;
     if (violation !== undefined) cowboy.policy_violation = violation;
     const stepTimings = stepTimingsFor(settled) ?? runtime.evidence?.lastStepTimings ?? null;
-    const attemptTimings = turn?.structured
-      ? [...turn.structured.stepTimings, stepTimings]
-      : [stepTimings];
+    const attemptTimings = [...(turn?.attemptStepTimings ?? []), stepTimings];
     const allAttemptsMatched =
       attemptTimings.length > 0 &&
       attemptTimings.every(
@@ -3398,9 +3496,12 @@ export class AcpProxy {
       (!hadSubagents || turn.terminalNotice !== undefined)
     ) {
       if (rawStepFailure.recoverable === false) {
-        // Non-recoverable auth/permission failure (bare 401/403 with no proven
-        // refusal): fail the turn and hold the queue without parking the
-        // account, matching keep_worker_alive, or offering one-tap Continue.
+        // Non-recoverable step failure (bare 401/403 with no proven refusal, or
+        // stale in-process model catalog `MODEL_NOT_FOUND`): fail the turn and
+        // hold the queue without parking the account, matching
+        // keep_worker_alive, or offering one-tap Continue so the next message
+        // starts a fresh worker.
+        const modelCatalogStale = rawStepFailure.status === "MODEL_NOT_FOUND";
         return this.endPrompt(record, {
           jsonrpc: "2.0",
           id: replyId,
@@ -3408,8 +3509,10 @@ export class AcpProxy {
             code: TURN_ERROR_CODE,
             message: "antigravity_turn_error",
             data: {
-              message: stepFailureText(rawStepFailure),
-              errorKind: "provider_auth_failed",
+              message: modelCatalogStale
+                ? `${stepFailureText(rawStepFailure)} Send a message to restart and continue.`
+                : stepFailureText(rawStepFailure),
+              errorKind: modelCatalogStale ? "provider_model_not_found" : "provider_auth_failed",
               cowboy,
             },
           },
@@ -3436,10 +3539,19 @@ export class AcpProxy {
     const result = structuredClone(message.result);
     result._meta = { ...(result._meta ?? {}), cowboy };
     const structured = turn?.structured;
-    if (structured) {
-      const usage = totalUsage([...structured.usage, result.usage]);
+    if (structured || turn?.attemptUsage?.length) {
+      const usage = totalUsage([...(turn?.attemptUsage ?? []), result.usage]);
       if (usage === undefined) delete result.usage;
       else result.usage = usage;
+    }
+    if (
+      (turn?.cancelled || record.cancelled) &&
+      (turn?.stepAutoRetryCancelled || rawStepFailure !== undefined)
+    ) {
+      // A turn cancelled after a step failure or during its retry backoff
+      // must never finish as a clean `end_turn` or publish an unchecked answer.
+      result.stopReason = "cancelled";
+      if (structured) structured.final = undefined;
     }
     if (structured) {
       // A stop that left no valid reply ends as cancelled, not as an
@@ -3610,11 +3722,11 @@ export class AcpProxy {
     const cursor = await runtime.evidence.mark();
     // Without a cursor the correction's evidence could not be settled.
     if (cursor === undefined || stopped()) return false;
-    structured.backends.push(settled);
-    structured.stepTimings.push(
+    turn.attemptBackends.push(settled);
+    turn.attemptStepTimings.push(
       stepTimingsFor(settled) ?? runtime.evidence?.lastStepTimings ?? null,
     );
-    structured.usage.push(message.result?.usage);
+    turn.attemptUsage.push(message.result?.usage);
     structured.corrections += 1;
     // Only a reply that begins with this nonce can answer the correction.
     structured.nonce = randomUUID();
@@ -3632,7 +3744,10 @@ export class AcpProxy {
     turn.terminalNotice = undefined;
     turn.attempt = Symbol("attempt");
     turn.attemptCleanup = null;
-    runtime.facade.beginTurn(record.sessionId);
+    runtime.facade.beginTurn(record.sessionId, {
+      wrapUp: turn.wrapUp,
+      turnNonce: turn.attemptNonce,
+    });
     this.agent({
       jsonrpc: "2.0",
       id: retry,
@@ -3640,6 +3755,113 @@ export class AcpProxy {
       params: {
         sessionId: record.sessionId,
         prompt: [correctionBlock(structured.schema, problem, structured.nonce)],
+      },
+    });
+    return true;
+  }
+
+  /**
+   * Automatically continue inside the same turn after a proven transient
+   * non-refusal model step failure (such as HTTP 404 NOT_FOUND or terminal 5xx)
+   * when no refusal, violation, uncertain effect, or cancellation intervened.
+   * Sends a bounded internal continuation prompt (never replaying the original
+   * user prompt) so completed tools are not re-executed and prompt cache stays warm.
+   */
+  async autoContinueStepFailure(record, turn, replyId, settled, message) {
+    if (!turn || record.compaction || turn.compacting) return false;
+    if (message.error !== undefined || message.result?.stopReason !== "end_turn") return false;
+    const hadSubagents = turn.subagents === true || Boolean(turn.childBackends?.length);
+    const failure = terminalStepFailureFor(settled);
+    if (!isAutoContinuableStepFailure(failure)) return false;
+    if (hadSubagents && turn.terminalNotice === undefined) return false;
+    const maxRetries = Math.min(MAX_STEP_AUTO_CONTINUES, this.stepRetryDelaysMs.length);
+    if (turn.stepAutoRetries >= maxRetries) return false;
+
+    const { structured } = turn;
+    const { runtime } = record;
+    const stopped = () =>
+      settled.class !== "ok" ||
+      Boolean(turn.childBackends?.some((item) => item.class !== "ok")) ||
+      this.closing === true ||
+      this.killed !== undefined ||
+      record.finalized === true ||
+      record.cancelled === true ||
+      turn.cancelled === true ||
+      turn.violation !== undefined ||
+      turn.uncertain !== undefined ||
+      runtime.facade?.hasOpenCommands?.(record.sessionId) === true ||
+      (structured !== undefined &&
+        (structured.nonce !== undefined ||
+          structured.retired.size >= MAX_MESSAGES ||
+          structured.ambiguous === true ||
+          structured.terminal !== undefined));
+    if (stopped()) return false;
+
+    const attemptNumber = turn.stepAutoRetries + 1;
+    const delayMs = this.stepRetryDelaysMs[turn.stepAutoRetries] ?? 0;
+    const label = stepFailureLabel(failure) ?? "backend error";
+    if (this.notices) {
+      this.client({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          sessionId: record.sessionId,
+          update: {
+            sessionUpdate: "notice",
+            severity: "info",
+            title: `Antigravity: retrying automatically after ${label} (${attemptNumber}/${maxRetries})`,
+          },
+        },
+      });
+    }
+    this.log(
+      `auto-continuing session ${record.sessionId} after ${stepFailureCode(failure)} (attempt ${attemptNumber}/${maxRetries}, delay=${delayMs}ms)`,
+    );
+
+    const shouldProceed = await this.waitForStepRetry(record.sessionId, delayMs, stopped);
+    if (!shouldProceed || stopped()) {
+      if (turn.cancelled || record.cancelled) turn.stepAutoRetryCancelled = true;
+      return false;
+    }
+
+    const cursor = await Promise.resolve(runtime.evidence.mark()).catch(() => undefined);
+    if (cursor === undefined || stopped()) {
+      if (turn.cancelled || record.cancelled) turn.stepAutoRetryCancelled = true;
+      return false;
+    }
+
+    turn.attemptBackends.push(settled);
+    turn.attemptStepTimings.push(
+      stepTimingsFor(settled) ?? runtime.evidence?.lastStepTimings ?? null,
+    );
+    turn.attemptUsage.push(message.result?.usage);
+    turn.stepAutoRetries += 1;
+    if (structured) {
+      for (const seen of [structured.mode, structured.stream]) {
+        if (typeof seen === "string") retire(structured, seen);
+      }
+      structured.mode = undefined;
+      restartReply(structured, undefined);
+      structured.closed = false;
+      structured.final = undefined;
+    }
+    const retry = `cowboy-step-retry-${randomUUID()}`;
+    this.pending.set(retry, { ...record, cursor, replyId });
+    turn.closed = false;
+    turn.terminalNotice = undefined;
+    turn.attempt = Symbol("attempt");
+    turn.attemptCleanup = null;
+    runtime.facade.beginTurn(record.sessionId, {
+      wrapUp: turn.wrapUp,
+      turnNonce: turn.attemptNonce,
+    });
+    this.agent({
+      jsonrpc: "2.0",
+      id: retry,
+      method: "session/prompt",
+      params: {
+        sessionId: record.sessionId,
+        prompt: [stepRecoveryBlock(failure)],
       },
     });
     return true;
@@ -3669,12 +3891,12 @@ export class AcpProxy {
 }
 
 /**
- * A structured turn's backend evidence over all its attempts: the last
- * attempt's class (an earlier one was clean, or no correction followed it)
- * with every attempt's counts and refusals.
+ * A multi-attempt turn's backend evidence over all its attempts: the last
+ * attempt's class (an earlier one was clean, or no continuation/correction
+ * followed it) with every attempt's counts and refusals.
  */
 function attempts(turn, settled) {
-  const earlier = turn?.structured?.backends ?? [];
+  const earlier = turn?.attemptBackends ?? [];
   if (!earlier.length) return settled;
   const all = [...earlier, settled];
   const total = (key) => all.reduce((sum, item) => sum + (Number(item[key]) || 0), 0);

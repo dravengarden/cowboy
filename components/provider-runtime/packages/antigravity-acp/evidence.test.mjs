@@ -7,11 +7,13 @@ import {
   AgyLog,
   BARRIER_METHOD,
   classify,
+  isAutoContinuableStepFailure,
   isIncompleteObservation,
   parseRecords,
   parseStepTimings,
   refusalClass,
   stepFailureCode,
+  stepFailureLabel,
   stepFailureText,
   stepTimingsFor,
   terminalStepFailureFor,
@@ -526,4 +528,100 @@ test("agy 1.5.20 ccpahttp transport errors classify 429/403 refusals and expose 
   const rProse = classify(parseRecords(prose));
   assert.equal(rProse.class, "ok");
   assert.equal(terminalStepFailureFor(rProse), undefined);
+});
+
+test("isAutoContinuableStepFailure strictly allowlists transient 404/5xx terminal failures", () => {
+  for (const allowed of [
+    { status: "NOT_FOUND", code: 404, recoverable: true },
+    { status: "NOT_FOUND", code: null, recoverable: true },
+    { status: null, code: 404, recoverable: true },
+    { status: "UNKNOWN", code: 404, recoverable: true },
+    { status: "INTERNAL", code: 500, recoverable: true },
+    { status: null, code: 502, recoverable: true },
+    { status: "UNKNOWN", code: 502, recoverable: true },
+    { status: "UNAVAILABLE", code: 503, recoverable: true },
+    { status: "DEADLINE_EXCEEDED", code: 504, recoverable: true },
+    { status: "UNAVAILABLE", code: null, recoverable: true },
+  ]) {
+    assert.equal(isAutoContinuableStepFailure(allowed), true, JSON.stringify(allowed));
+  }
+
+  for (const denied of [
+    undefined,
+    null,
+    {},
+    { status: null, code: null, recoverable: true },
+    { status: "INVALID_ARGUMENT", code: 400, recoverable: true },
+    { status: "NOT_FOUND", code: 400, recoverable: true },
+    { status: "INVALID_ARGUMENT", code: 404, recoverable: true },
+    { status: "UNAVAILABLE", code: 400, recoverable: true },
+    { status: "PERMISSION_DENIED", code: 403, recoverable: false },
+    { status: "UNAUTHENTICATED", code: 401, recoverable: false },
+    { status: "NOT_FOUND", code: 404, recoverable: false },
+    { status: "RESOURCE_EXHAUSTED", code: 429, recoverable: true },
+    { status: "CANCELLED", code: 499, recoverable: true },
+    { status: "FAILED_PRECONDITION", code: 400, recoverable: true },
+  ]) {
+    assert.equal(isAutoContinuableStepFailure(denied), false, JSON.stringify(denied));
+  }
+
+  assert.equal(stepFailureLabel({ status: "NOT_FOUND", code: 404 }), "NOT_FOUND, HTTP 404");
+  assert.equal(stepFailureLabel({ status: "UNAVAILABLE", code: null }), "UNAVAILABLE");
+  assert.equal(stepFailureLabel({ status: null, code: 502 }), "HTTP 502");
+  assert.equal(stepFailureLabel({ status: null, code: null }), undefined);
+});
+
+test("unknown model key step failure parses strictly as non-recoverable MODEL_NOT_FOUND", () => {
+  const modelMissing = [
+    "I1202 05:50:14.723311 45252 http_helpers.go:787] URL: https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels Trace: 0x8b0b864cde6c1f08",
+    "E1202 05:50:17.047414 44330 errorreport.go:282] agent executor error: generating and executing: unknown model key MODEL_PLACEHOLDER_M532: model not found",
+    "E1202 05:50:17.051552 44330 errorreport.go:282] generating and executing: unknown model key MODEL_PLACEHOLDER_M532: model not found",
+  ].join("\n");
+  const r = classify(parseRecords(modelMissing));
+  assert.equal(r.class, "ok");
+  assert.deepEqual(r.refusals, []);
+  const failure = terminalStepFailureFor(r);
+  assert.deepEqual(failure, { status: "MODEL_NOT_FOUND", code: null, recoverable: false });
+  assert.equal(isAutoContinuableStepFailure(failure), false);
+  assert.equal(
+    isAutoContinuableStepFailure({ status: "MODEL_NOT_FOUND", code: null, recoverable: true }),
+    false,
+  );
+  assert.equal(stepFailureCode(failure), "model_not_found");
+  assert.equal(stepFailureLabel(failure), "MODEL_NOT_FOUND");
+  assert.equal(
+    stepFailureText(failure),
+    "Antigravity lost the selected model from its local catalog (MODEL_NOT_FOUND).",
+  );
+
+  // Prior request_failure (e.g. a 403 refusal in an earlier window) is never inherited.
+  const priorRefusal = [
+    "E1202 05:00:00.000000 1 http_helpers.go:577] Failed to make code assist backend request (https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist): {",
+    '  "error": { "code": 403, "status": "PERMISSION_DENIED", "details": [{ "@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "VALIDATION_REQUIRED" }] }',
+    "}",
+  ].join("\n");
+  const rWithPrior = classify(parseRecords(modelMissing), { prior: parseRecords(priorRefusal) });
+  assert.equal(rWithPrior.class, "ok");
+  assert.deepEqual(terminalStepFailureFor(rWithPrior), {
+    status: "MODEL_NOT_FOUND",
+    code: null,
+    recoverable: false,
+  });
+
+  // A later successful backend step clears the local catalog miss.
+  const recovered = `${modelMissing}\nI1202 05:58:59.918807 45977 http_helpers.go:787] URL: https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse Trace: 0xfd446ed0d980256c ResponseID: nrMPa`;
+  assert.equal(terminalStepFailureFor(classify(parseRecords(recovered))), undefined);
+
+  // Unanchored prose, whitespace in the key, trailing text, or non-executor lines never match.
+  for (const rejected of [
+    "E1202 05:50:17.047414 44330 errorreport.go:282] conversation title generation: unknown model key MODEL_PLACEHOLDER_M532: model not found",
+    "E1202 05:50:17.047414 44330 errorreport.go:282] agent executor error: generating and executing: note: unknown model key MODEL_PLACEHOLDER_M532: model not found",
+    "E1202 05:50:17.047414 44330 errorreport.go:282] agent executor error: generating and executing: unknown model key bad key: model not found",
+    "E1202 05:50:17.047414 44330 errorreport.go:282] agent executor error: generating and executing: unknown model key MODEL_PLACEHOLDER_M532: model not found extra",
+    "I1202 05:50:17.047414 44330 server.go:100] unknown model key MODEL_PLACEHOLDER_M532: model not found",
+  ]) {
+    const parsed = classify(parseRecords(rejected));
+    assert.equal(parsed.class, "ok", rejected);
+    assert.equal(terminalStepFailureFor(parsed), undefined, rejected);
+  }
 });

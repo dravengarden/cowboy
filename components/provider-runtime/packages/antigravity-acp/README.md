@@ -281,7 +281,19 @@ and each refused turn repeats only `PERMISSION_DENIED (code 403)`).
 `location_unsupported`, `RESOURCE_EXHAUSTED` or 429 → `rate_limited`, any
 other refusal → `unknown_refusal`; several refusals settle by precedence
 `suspended` > `verification_required` > `location_unsupported` >
-`unknown_refusal` > `rate_limited`. No barrier within 10 s, no log or an
+`unknown_refusal` > `rate_limited`. For proven non-refusal transient terminal
+step failures that `agy` does not recover on its own (`NOT_FOUND` / HTTP 404
+and terminal 5xx / `INTERNAL` / `UNAVAILABLE` / `DEADLINE_EXCEEDED`), when the
+turn is clean (`class: "ok"`, no violation, uncertain effect, cancellation, or
+`/compact`), the proxy performs bounded in-turn automatic continuation (up to 2
+retries with backoff, sending an internal `<cowboy_step_recovery>` prompt whose
+echo is suppressed and aggregating backend/timing/usage across attempts) before
+falling back to `antigravity_step_failed:<slug>`. Local `agy` model-catalog
+cache misses (`errorreport.go: generating and executing: unknown model key
+<key>: model not found`) are classified as non-recoverable `MODEL_NOT_FOUND`
+step failures (`antigravity_turn_error`, `errorKind: "provider_model_not_found"`,
+never auto-retried inside the stale worker and never parking the account) so
+the poisoned `agy` process is replaced cleanly on the next message. No barrier within 10 s, no log or an
 oversized window → `unknown_refusal`. A cancelled turn with its barrier and without a
 refusal record is `ok`; a cancelled turn without its barrier is ambiguous and
 settles `unknown_refusal`. `suspended` has no matcher: no suspension line has been

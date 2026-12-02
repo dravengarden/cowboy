@@ -40,6 +40,7 @@ function unit({
   backend = () => ({ class: "ok", successes: 1, barrier: true, refusals: [] }),
   subagents = { settleMs: 40, requestMs: 1000 },
   projection = async (cwd) => `PROJECTION ${cwd}`,
+  stepRetryDelaysMs = [0, 0],
 } = {}) {
   /** What the fake `agy` does besides answering every request. */
   const control = {
@@ -162,6 +163,7 @@ function unit({
     runtime: Promise.resolve(runtime),
     terminate: (reason) => terminated.push(reason),
     subagents,
+    stepRetryDelaysMs,
   });
   return {
     proxy,
@@ -2481,20 +2483,28 @@ test("Subagent model override allows confirmed same-quota-group models and refus
   );
 });
 
-test("a subagent terminated by a backend 404 step failure fails only the child, leaving the parent healthy", async () => {
+test("a subagent auto-continues transient 404 step failures and fails only the child when retries are exhausted", async () => {
   const log404 =
     "E1201 14:15:17.817513 24675 errorreport.go:282] agent executor error: generating and executing: transport error (NotFound, HTTP 404): Requested entity was not found.";
-  const made = await parent({
-    backend: (sessionId) =>
-      sessionId === "s"
-        ? { class: "ok", successes: 2, barrier: true, refusals: [] }
-        : classify(parseRecords(log404)),
+  const logOk =
+    "I1201 14:16:00.000000 24675 http_helpers.go:787] URL: https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse Trace: 0x2 ResponseID: R2";
+
+  // 1. Transient 404 recovers cleanly on automatic retry.
+  let childCalls = 0;
+  const recovered = await parent({
+    stepRetryDelaysMs: [0, 0],
+    backend: (sessionId) => {
+      if (sessionId === "s") return { class: "ok", successes: 2, barrier: true, refusals: [] };
+      childCalls += 1;
+      return childCalls === 1 ? classify(parseRecords(log404)) : classify(parseRecords(logOk));
+    },
   });
-  const { proxy, agent, client } = made;
-  const childId = await startChild(made, { prompt: "check docs", description: "Check docs" });
-  const childPrompt = sent(agent, "session/prompt").find((m) => m.params.sessionId === childId);
-  await proxy.fromAgent(
-    childUpdate(childId, {
+  const childId1 = await startChild(recovered, { prompt: "check docs", description: "Check docs" });
+  const firstPrompt = sent(recovered.agent, "session/prompt").find(
+    (m) => m.params.sessionId === childId1,
+  );
+  await recovered.proxy.fromAgent(
+    childUpdate(childId1, {
       sessionUpdate: "agent_message_chunk",
       content: {
         type: "text",
@@ -2502,11 +2512,58 @@ test("a subagent terminated by a backend 404 step failure fails only the child, 
       },
     }),
   );
-  await proxy.fromAgent({
+  await recovered.proxy.fromAgent({
     jsonrpc: "2.0",
-    id: childPrompt.id,
+    id: firstPrompt.id,
     result: { stopReason: "end_turn" },
   });
+  await flush();
+  const childPrompts = sent(recovered.agent, "session/prompt").filter(
+    (m) => m.params.sessionId === childId1,
+  );
+  assert.equal(childPrompts.length, 2, "transient 404 must auto-continue the child");
+  assert.ok(childPrompts[1].params.prompt[0].text.startsWith("<cowboy_step_recovery>"));
+  await recovered.proxy.fromAgent(
+    childUpdate(childId1, {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "Recovered report." },
+    }),
+  );
+  await recovered.proxy.fromAgent({
+    jsonrpc: "2.0",
+    id: childPrompts[1].id,
+    result: { stopReason: "end_turn" },
+  });
+  const recoveredResult = await recovered.proxy.subagents.wait("s", childId1, 1);
+  assert.equal(recoveredResult.state, "completed");
+  assert.equal(recoveredResult.report, "Recovered report.");
+
+  // 2. Persistent 404 exhausts retries and fails only the child, leaving the parent healthy.
+  const made = await parent({
+    stepRetryDelaysMs: [0],
+    backend: (sessionId) =>
+      sessionId === "s"
+        ? { class: "ok", successes: 2, barrier: true, refusals: [] }
+        : classify(parseRecords(log404)),
+  });
+  const { proxy, agent, client } = made;
+  const childId = await startChild(made, { prompt: "check docs", description: "Check docs" });
+  const warn404 = {
+    sessionUpdate: "agent_message_chunk",
+    content: {
+      type: "text",
+      text: "\n\u26a0 NOT_FOUND (code 404): Requested entity was not found.\n",
+    },
+  };
+  const p1 = sent(agent, "session/prompt").find((m) => m.params.sessionId === childId);
+  await proxy.fromAgent(childUpdate(childId, warn404));
+  await proxy.fromAgent({ jsonrpc: "2.0", id: p1.id, result: { stopReason: "end_turn" } });
+  await flush();
+  const p2 = sent(agent, "session/prompt").filter((m) => m.params.sessionId === childId)[1];
+  assert.ok(p2, "child should retry once before failing");
+  await proxy.fromAgent(childUpdate(childId, warn404));
+  await proxy.fromAgent({ jsonrpc: "2.0", id: p2.id, result: { stopReason: "end_turn" } });
+  await flush();
   const result = await proxy.subagents.wait("s", childId, 1);
   assert.equal(result.state, "failed");
   assert.equal(result.error, "Antigravity backend error (NOT_FOUND, HTTP 404).");
@@ -2515,4 +2572,75 @@ test("a subagent terminated by a backend 404 step failure fails only the child, 
   const parentReply = client.find((m) => m.id === 9);
   assert.equal(parentReply?.error, undefined);
   assert.equal(parentReply?.result?.stopReason, "end_turn");
+
+  // 3. Stopping a child during step-retry backoff wakes immediately without arming the kill watchdog.
+  const cancelling = await parent({
+    stepRetryDelaysMs: [5000],
+    subagents: TIMING_OUT,
+    backend: (sessionId) =>
+      sessionId === "s"
+        ? { class: "ok", successes: 2, barrier: true, refusals: [] }
+        : classify(parseRecords(log404)),
+  });
+  const childId3 = await startChild(cancelling, { prompt: "cancel me", description: "Cancel me" });
+  const p3 = sent(cancelling.agent, "session/prompt").find((m) => m.params.sessionId === childId3);
+  await cancelling.proxy.fromAgent(childUpdate(childId3, warn404));
+  await cancelling.proxy.fromAgent({
+    jsonrpc: "2.0",
+    id: p3.id,
+    result: { stopReason: "end_turn" },
+  });
+  await flush();
+  const stopStarted = Date.now();
+  const stopped = await cancelling.proxy.subagents.stop("s", childId3);
+  assert.ok(
+    Date.now() - stopStarted < 500,
+    "stopping child during retry backoff must wake immediately",
+  );
+  assert.equal(stopped.state, "cancelled");
+  assert.equal(
+    sent(cancelling.agent, "session/prompt").filter((m) => m.params.sessionId === childId3).length,
+    1,
+    "stopped child must not dispatch a retry prompt",
+  );
+  await new Promise((done) => setTimeout(done, 80));
+  assert.deepEqual(cancelling.terminated, [], "stopping child during backoff must never kill agy");
+
+  // 4. Local MODEL_NOT_FOUND catalog miss fails the child immediately without retrying.
+  const logModelMissing =
+    "E1202 05:50:17.047414 44330 errorreport.go:282] agent executor error: generating and executing: unknown model key MODEL_PLACEHOLDER_M532: model not found";
+  const missing = await parent({
+    stepRetryDelaysMs: [0, 0],
+    backend: (sessionId) =>
+      sessionId === "s"
+        ? { class: "ok", successes: 1, barrier: true, refusals: [] }
+        : classify(parseRecords(logModelMissing)),
+  });
+  const childId4 = await startChild(missing, {
+    prompt: "check catalog",
+    description: "Check catalog",
+  });
+  const p4 = sent(missing.agent, "session/prompt").find((m) => m.params.sessionId === childId4);
+  await missing.proxy.fromAgent(
+    childUpdate(childId4, {
+      sessionUpdate: "agent_message_chunk",
+      content: {
+        type: "text",
+        text: "\n\u26a0 agent executor error: generating and executing: unknown model key MODEL_PLACEHOLDER_M532: model not found\n",
+      },
+    }),
+  );
+  await missing.proxy.fromAgent({ jsonrpc: "2.0", id: p4.id, result: { stopReason: "end_turn" } });
+  await flush();
+  assert.equal(
+    sent(missing.agent, "session/prompt").filter((m) => m.params.sessionId === childId4).length,
+    1,
+    "MODEL_NOT_FOUND must not auto-retry inside the stale agy process",
+  );
+  const missingResult = await missing.proxy.subagents.wait("s", childId4, 1);
+  assert.equal(missingResult.state, "failed");
+  assert.equal(
+    missingResult.error,
+    "Antigravity lost the selected model from its local catalog (MODEL_NOT_FOUND).",
+  );
 });

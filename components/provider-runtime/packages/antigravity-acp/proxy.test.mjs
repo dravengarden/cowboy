@@ -16,6 +16,7 @@ import {
   PROMPT_REJECTED_PREFIX,
   REFUSAL_PREFIX,
   STEP_FAILED_PREFIX,
+  STEP_RECOVERY_OPEN,
   stripTier,
   supportsFormElicitation,
   TURN_ERROR_CODE,
@@ -32,11 +33,13 @@ function harness({
   managedResumeSessionId = null,
   backendIncomplete = false,
   agentCwd = undefined,
+  stepRetryDelaysMs = [0, 0],
 } = {}) {
   const agent = [];
   const client = [];
   const turns = [];
   const channels = new Map();
+  let settleCalls = 0;
   const runtime = {
     memory,
     managed,
@@ -64,13 +67,18 @@ function harness({
     evidence: {
       mark: async () => 42,
       settle: async (cursor, sessionId, stopReason) => {
+        const current =
+          typeof backend === "function"
+            ? backend(settleCalls, { cursor, sessionId, stopReason })
+            : backend;
+        settleCalls += 1;
         const result = {
-          ...backend,
+          ...current,
           cursor,
           sessionId,
           stopReason,
         };
-        const stepFailure = terminalStepFailureFor(backend);
+        const stepFailure = terminalStepFailureFor(current);
         if (stepFailure) markTerminalStepFailure(result, stepFailure);
         return backendIncomplete ? markIncompleteObservation(result) : result;
       },
@@ -80,6 +88,7 @@ function harness({
     agent: (message) => agent.push(message),
     client: (message) => client.push(message),
     runtime: ready ? Promise.resolve(runtime) : Promise.reject(new Error("policy file missing")),
+    stepRetryDelaysMs,
   });
   return { proxy, agent, client, turns, channels };
 }
@@ -3639,51 +3648,319 @@ test("agentCwd rewrites agy session cwd on new/load/resume while projection keep
   assert.equal(agent.at(-1).params._meta.antigravity.systemPrompt.append, "PROJECTION /occupied");
 });
 
-test("terminal non-refusal step failure (404/400) turns agy end_turn into antigravity_step_failed without parking the account", async () => {
-  for (const [label, logLine, warning, slug, status, code, message] of [
-    [
-      "404",
-      "E1201 14:15:17.817513 24675 errorreport.go:282] agent executor error: generating and executing: transport error (NotFound, HTTP 404): Requested entity was not found.: NOT_FOUND (code 404): Requested entity was not found.",
-      "\n\u26a0 NOT_FOUND (code 404): Requested entity was not found.\n",
-      "not_found_404",
-      "NOT_FOUND",
-      404,
-      "Antigravity backend error (NOT_FOUND, HTTP 404).",
-    ],
-    [
-      "400",
-      "E1201 14:41:09.771572 627 errorreport.go:282] agent executor error: generating and executing: transport error (InvalidArgument, HTTP 400): Request contains an invalid argument.: INVALID_ARGUMENT (code 400): Request contains an invalid argument.",
-      "\n\u26a0 INVALID_ARGUMENT (code 400): Request contains an invalid argument.\n",
-      "invalid_argument_400",
-      "INVALID_ARGUMENT",
-      400,
-      "Antigravity backend error (INVALID_ARGUMENT, HTTP 400).",
-    ],
-  ]) {
-    const settled = classify(parseRecords(logLine));
-    const { proxy, client } = harness({ backend: settled });
-    await proxy.fromClient(
-      request(1, "initialize", { clientCapabilities: { session: { notices: true } } }),
-    );
-    await proxy.fromClient(request(9, "session/prompt", { sessionId: "s", prompt: [] }));
-    await proxy.fromAgent({
-      jsonrpc: "2.0",
-      method: "session/update",
-      params: {
-        sessionId: "s",
-        update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: warning } },
+test("terminal non-refusal step failure: 400 fails immediately while 404 exhausts bounded retries before antigravity_step_failed", async () => {
+  // INVALID_ARGUMENT (400) is not auto-retried: fails immediately without parking.
+  const log400 =
+    "E1201 14:41:09.771572 627 errorreport.go:282] agent executor error: generating and executing: transport error (InvalidArgument, HTTP 400): Request contains an invalid argument.: INVALID_ARGUMENT (code 400): Request contains an invalid argument.";
+  const settled400 = classify(parseRecords(log400));
+  const c400 = harness({ backend: settled400 });
+  await c400.proxy.fromClient(
+    request(1, "initialize", { clientCapabilities: { session: { notices: true } } }),
+  );
+  await c400.proxy.fromClient(request(9, "session/prompt", { sessionId: "s", prompt: [] }));
+  await c400.proxy.fromAgent({
+    jsonrpc: "2.0",
+    method: "session/update",
+    params: {
+      sessionId: "s",
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: {
+          type: "text",
+          text: "\n\u26a0 INVALID_ARGUMENT (code 400): Request contains an invalid argument.\n",
+        },
       },
-    });
-    await proxy.fromAgent({ jsonrpc: "2.0", id: 9, result: { stopReason: "end_turn" } });
-    const reply = client.at(-1);
-    assert.equal(reply.id, 9, label);
-    assert.equal(reply.error.code, TURN_ERROR_CODE, label);
-    assert.equal(reply.error.message, `${STEP_FAILED_PREFIX}${slug}`, label);
-    assert.equal(reply.error.data.errorKind, "provider_step_failed", label);
-    assert.equal(reply.error.data.message, message, label);
-    assert.equal(reply.error.data.cowboy.antigravity_backend.class, "ok", label);
-    assert.deepEqual(reply.error.data.cowboy.antigravity_step_failure, { status, code }, label);
-  }
+    },
+  });
+  await c400.proxy.fromAgent({ jsonrpc: "2.0", id: 9, result: { stopReason: "end_turn" } });
+  assert.equal(
+    c400.agent.filter((m) => String(m.id).startsWith("cowboy-step-retry-")).length,
+    0,
+    "400 must never auto-continue",
+  );
+  const reply400 = c400.client.at(-1);
+  assert.equal(reply400.id, 9);
+  assert.equal(reply400.error.code, TURN_ERROR_CODE);
+  assert.equal(reply400.error.message, `${STEP_FAILED_PREFIX}invalid_argument_400`);
+  assert.equal(reply400.error.data.errorKind, "provider_step_failed");
+  assert.equal(
+    reply400.error.data.message,
+    "Antigravity backend error (INVALID_ARGUMENT, HTTP 400).",
+  );
+  assert.equal(reply400.error.data.cowboy.antigravity_backend.class, "ok");
+  assert.deepEqual(reply400.error.data.cowboy.antigravity_step_failure, {
+    status: "INVALID_ARGUMENT",
+    code: 400,
+  });
+
+  // Persistent NOT_FOUND (404) retries twice in-turn then falls back cleanly to antigravity_step_failed.
+  const log404 =
+    "E1201 14:15:17.817513 24675 errorreport.go:282] agent executor error: generating and executing: transport error (NotFound, HTTP 404): Requested entity was not found.: NOT_FOUND (code 404): Requested entity was not found.";
+  const settled404 = classify(parseRecords(log404));
+  const c404 = harness({ backend: settled404, stepRetryDelaysMs: [0, 0] });
+  await c404.proxy.fromClient(
+    request(1, "initialize", { clientCapabilities: { session: { notices: true } } }),
+  );
+  await c404.proxy.fromClient(
+    request(9, "session/prompt", { sessionId: "s", prompt: [{ type: "text", text: "original" }] }),
+  );
+  await c404.proxy.fromAgent({ jsonrpc: "2.0", id: 9, result: { stopReason: "end_turn" } });
+  const retry1 = c404.agent.find((m) => String(m.id).startsWith("cowboy-step-retry-"));
+  assert.ok(retry1, "first 404 must trigger automatic in-turn continuation");
+  assert.ok(retry1.params.prompt[0].text.startsWith(STEP_RECOVERY_OPEN));
+  assert.ok(
+    !retry1.params.prompt[0].text.includes("original"),
+    "must not replay original user prompt",
+  );
+  await c404.proxy.fromAgent({ jsonrpc: "2.0", id: retry1.id, result: { stopReason: "end_turn" } });
+  const retries = c404.agent.filter((m) => String(m.id).startsWith("cowboy-step-retry-"));
+  assert.equal(retries.length, 2, "second 404 triggers second bounded retry");
+  await c404.proxy.fromAgent({
+    jsonrpc: "2.0",
+    id: retries[1].id,
+    result: { stopReason: "end_turn" },
+  });
+  assert.equal(
+    c404.agent.filter((m) => String(m.id).startsWith("cowboy-step-retry-")).length,
+    2,
+    "must not exceed bounded retry budget",
+  );
+  const reply404 = c404.client.at(-1);
+  assert.equal(reply404.id, 9);
+  assert.equal(reply404.error.code, TURN_ERROR_CODE);
+  assert.equal(reply404.error.message, `${STEP_FAILED_PREFIX}not_found_404`);
+  assert.equal(reply404.error.data.errorKind, "provider_step_failed");
+  assert.equal(reply404.error.data.message, "Antigravity backend error (NOT_FOUND, HTTP 404).");
+  assert.equal(reply404.error.data.cowboy.antigravity_backend.class, "ok");
+  assert.equal(reply404.error.data.cowboy.antigravity_backend.attempts, 3);
+  assert.deepEqual(reply404.error.data.cowboy.antigravity_step_failure, {
+    status: "NOT_FOUND",
+    code: 404,
+  });
+});
+
+test("transient 404 and 503 auto-continue in-turn, suppress recovery echo, and aggregate backend evidence and usage", async () => {
+  const log404 = [
+    "I1202 05:17:42.381591 43281 http_helpers.go:787] URL: https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse Trace: 0x1 ResponseID: R1",
+    "E1202 05:17:44.577644 43281 errorreport.go:282] agent executor error: generating and executing: transport error (NotFound, HTTP 404): Requested entity was not found.",
+  ].join("\n");
+  const log503 = [
+    "I1202 05:18:00.000000 43281 http_helpers.go:787] URL: https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse Trace: 0x2 ResponseID: R2",
+    "E1202 05:18:02.000000 43281 errorreport.go:282] generating and executing: transport error (Unavailable, HTTP 503): upstream reset",
+  ].join("\n");
+  const logOk =
+    "I1202 05:18:10.000000 43281 http_helpers.go:787] URL: https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse Trace: 0x3 ResponseID: R3";
+  const seq = [
+    classify(parseRecords(log404)),
+    classify(parseRecords(log503)),
+    classify(parseRecords(logOk)),
+  ];
+  const { proxy, agent, client } = harness({
+    backend: (call) => seq[call] ?? seq.at(-1),
+    stepRetryDelaysMs: [0, 0],
+  });
+  await proxy.fromClient(
+    request(1, "initialize", { clientCapabilities: { session: { notices: true } } }),
+  );
+  await proxy.fromClient(
+    request(15, "session/prompt", { sessionId: "s", prompt: [{ type: "text", text: "do work" }] }),
+  );
+  await proxy.fromAgent({
+    jsonrpc: "2.0",
+    id: 15,
+    result: {
+      stopReason: "end_turn",
+      usage: { totalTokens: 120, inputTokens: 100, outputTokens: 20, cachedReadTokens: 80 },
+    },
+  });
+  const retry1 = agent.find((m) => String(m.id).startsWith("cowboy-step-retry-"));
+  assert.ok(retry1);
+  // Echo of the injected step recovery prompt must be hidden from the client.
+  await proxy.fromAgent({
+    jsonrpc: "2.0",
+    method: "session/update",
+    params: {
+      sessionId: "s",
+      update: {
+        sessionUpdate: "user_message_chunk",
+        content: retry1.params.prompt[0],
+      },
+    },
+  });
+  assert.equal(
+    client.some((m) => m.params?.update?.sessionUpdate === "user_message_chunk"),
+    false,
+    "step recovery echo must be suppressed",
+  );
+  await proxy.fromAgent({
+    jsonrpc: "2.0",
+    id: retry1.id,
+    result: {
+      stopReason: "end_turn",
+      usage: { totalTokens: 60, inputTokens: 50, outputTokens: 10, cachedReadTokens: 40 },
+    },
+  });
+  const retry2 = agent.filter((m) => String(m.id).startsWith("cowboy-step-retry-"))[1];
+  assert.ok(retry2, "503 after 404 should trigger second bounded retry");
+  await proxy.fromAgent({
+    jsonrpc: "2.0",
+    id: retry2.id,
+    result: {
+      stopReason: "end_turn",
+      usage: { totalTokens: 40, inputTokens: 30, outputTokens: 10, cachedReadTokens: 20 },
+    },
+  });
+  const notices = client
+    .filter((m) => m.params?.update?.sessionUpdate === "notice")
+    .map((m) => [m.params.update.severity, m.params.update.title]);
+  assert.deepEqual(notices, [
+    ["info", "Antigravity: retrying automatically after NOT_FOUND, HTTP 404 (1/2)"],
+    ["info", "Antigravity: retrying automatically after UNAVAILABLE, HTTP 503 (2/2)"],
+  ]);
+  const reply = client.find((m) => m.id === 15);
+  assert.equal(reply?.error, undefined);
+  assert.equal(reply?.result?.stopReason, "end_turn");
+  assert.equal(reply?.result?._meta?.cowboy?.antigravity_backend?.class, "ok");
+  assert.equal(reply?.result?._meta?.cowboy?.antigravity_backend?.attempts, 3);
+  assert.equal(reply?.result?._meta?.cowboy?.antigravity_backend?.successes, 3);
+  assert.deepEqual(reply?.result?.usage, {
+    totalTokens: 220,
+    inputTokens: 180,
+    outputTokens: 40,
+    cachedReadTokens: 140,
+  });
+});
+
+test("cancelling or shutting down during step-failure backoff aborts immediately without retrying", async () => {
+  const log404 =
+    "E1202 05:17:44.577644 43281 errorreport.go:282] agent executor error: generating and executing: transport error (NotFound, HTTP 404): Requested entity was not found.";
+
+  // Cancel during backoff wakes immediately and returns stopReason=cancelled (never fake end_turn).
+  const c = harness({ backend: classify(parseRecords(log404)), stepRetryDelaysMs: [5000] });
+  await c.proxy.fromClient(request(31, "session/prompt", { sessionId: "s", prompt: [] }));
+  const started = Date.now();
+  const settling = c.proxy.fromAgent({
+    jsonrpc: "2.0",
+    id: 31,
+    result: { stopReason: "end_turn" },
+  });
+  await new Promise((done) => setImmediate(done));
+  await c.proxy.fromClient(request(32, "session/cancel", { sessionId: "s" }));
+  await settling;
+  assert.ok(Date.now() - started < 1000, "cancel must wake backoff timer immediately");
+  assert.equal(
+    c.agent.filter((m) => String(m.id).startsWith("cowboy-step-retry-")).length,
+    0,
+    "cancelled backoff must never dispatch a retry prompt",
+  );
+  const cancelledReply = c.client.find((m) => m.id === 31);
+  assert.equal(cancelledReply?.error, undefined);
+  assert.equal(cancelledReply?.result?.stopReason, "cancelled");
+
+  // Forced exit during backoff wakes immediately and replies exactly once.
+  const s = harness({ backend: classify(parseRecords(log404)), stepRetryDelaysMs: [5000] });
+  await s.proxy.fromClient(request(41, "session/prompt", { sessionId: "s", prompt: [] }));
+  const exitStarted = Date.now();
+  const exitSettling = s.proxy.fromAgent({
+    jsonrpc: "2.0",
+    id: 41,
+    result: { stopReason: "end_turn" },
+  });
+  await new Promise((done) => setImmediate(done));
+  s.proxy.settleExit({ force: true });
+  await exitSettling;
+  assert.ok(Date.now() - exitStarted < 1000, "shutdown must wake backoff timer immediately");
+  assert.equal(
+    s.agent.filter((m) => String(m.id).startsWith("cowboy-step-retry-")).length,
+    0,
+    "shutdown during backoff must never dispatch a retry prompt",
+  );
+  assert.equal(
+    s.client.filter((m) => m.id === 41).length,
+    1,
+    "forced exit during backoff must answer the open prompt exactly once",
+  );
+});
+
+test("structured output turn auto-continues on transient 404 without schema correction and validates the retried JSON", async () => {
+  const log404 =
+    "E1202 05:17:44.577644 43281 errorreport.go:282] agent executor error: generating and executing: transport error (NotFound, HTTP 404): Requested entity was not found.";
+  const logOk =
+    "I1202 05:18:10.000000 43281 http_helpers.go:787] URL: https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse Trace: 0x3 ResponseID: R3";
+  const seq = [classify(parseRecords(log404)), classify(parseRecords(logOk))];
+  const { proxy, agent, client } = harness({
+    backend: (call) => seq[call] ?? seq.at(-1),
+    managed: true,
+    stepRetryDelaysMs: [0],
+  });
+  await openedSession(proxy);
+  await proxy.fromClient(structuredTurn(51));
+  await proxy.fromAgent(
+    agentText("\n\u26a0 NOT_FOUND (code 404): Requested entity was not found.\n"),
+  );
+  await proxy.fromAgent({ jsonrpc: "2.0", id: 51, result: { stopReason: "end_turn" } });
+  assert.equal(
+    agent.filter((m) => String(m.id).startsWith("cowboy-correction-")).length,
+    0,
+    "must not send schema correction on 404",
+  );
+  const retry = agent.find((m) => String(m.id).startsWith("cowboy-step-retry-"));
+  assert.ok(retry, "structured turn should auto-continue on transient 404");
+  const validJson = '{"review_complete":true,"verdict":"approve","findings":[]}';
+  await proxy.fromAgent(agentText(validJson, "m-retry"));
+  await proxy.fromAgent({ jsonrpc: "2.0", id: retry.id, result: { stopReason: "end_turn" } });
+  const reply = client.find((m) => m.id === 51);
+  assert.equal(reply?.error, undefined);
+  assert.equal(reply?.result?.stopReason, "end_turn");
+  assert.equal(reply?.result?._meta?.cowboy?.antigravity_backend?.attempts, 2);
+  const finalChunk = client.find(
+    (m) =>
+      m.params?.update?.sessionUpdate === "agent_message_chunk" &&
+      m.params?.update?.content?.text === validJson,
+  );
+  assert.ok(finalChunk, "validated JSON answer must be published after recovery");
+
+  // Once a structured turn is in a nonce-bound correction attempt, a 404 fails cleanly instead of auto-continuing.
+  const seq2 = [classify(parseRecords(logOk)), classify(parseRecords(log404))];
+  const n = harness({
+    backend: (call) => seq2[call] ?? seq2.at(-1),
+    managed: true,
+    stepRetryDelaysMs: [0],
+  });
+  await openedSession(n.proxy);
+  await n.proxy.fromClient(structuredTurn(52));
+  await n.proxy.fromAgent(agentText("not json", "m-bad"));
+  await n.proxy.fromAgent({ jsonrpc: "2.0", id: 52, result: { stopReason: "end_turn" } });
+  const corr = n.agent.find((m) => String(m.id).startsWith("cowboy-correction-"));
+  assert.ok(corr, "invalid JSON triggers schema correction");
+  await n.proxy.fromAgent({ jsonrpc: "2.0", id: corr.id, result: { stopReason: "end_turn" } });
+  assert.equal(
+    n.agent.filter((m) => String(m.id).startsWith("cowboy-step-retry-")).length,
+    0,
+    "nonce-bound correction attempt must not auto-continue",
+  );
+  const corrReply = n.client.find((m) => m.id === 52);
+  assert.equal(corrReply?.error?.message, `${STEP_FAILED_PREFIX}not_found_404`);
+});
+
+test("/compact turns never auto-continue on 404 step failure", async () => {
+  const log404 =
+    "E1202 05:17:44.577644 43281 errorreport.go:282] agent executor error: generating and executing: transport error (NotFound, HTTP 404): Requested entity was not found.";
+  const { proxy, agent, client } = harness({
+    backend: classify(parseRecords(log404)),
+    stepRetryDelaysMs: [0, 0],
+  });
+  await proxy.fromClient(
+    request(61, "session/prompt", { sessionId: "s", prompt: [{ type: "text", text: "/compact" }] }),
+  );
+  await proxy.fromAgent({ jsonrpc: "2.0", id: 61, result: { stopReason: "end_turn" } });
+  assert.equal(
+    agent.filter((m) => String(m.id).startsWith("cowboy-step-retry-")).length,
+    0,
+    "/compact must not auto-continue with a recovery text prompt",
+  );
+  const reply = client.find((m) => m.id === 61);
+  assert.equal(reply?.error?.message, `${STEP_FAILED_PREFIX}not_found_404`);
 });
 
 test("cancelled turn or parent with subagent-only step failure does not misreport antigravity_step_failed", async () => {
@@ -3778,4 +4055,85 @@ test("bare 401/403 terminal step failure fails the turn as non-recoverable antig
   );
   assert.equal(reply?.error?.data?.cowboy?.antigravity_backend?.class, "ok");
   assert.equal(reply?.error?.data?.cowboy?.antigravity_step_failure, undefined);
+});
+
+test("unknown model key catalog miss fails as non-recoverable provider_model_not_found without retrying in the stale worker", async () => {
+  const logModelMissing = [
+    "E1202 05:50:17.047414 44330 errorreport.go:282] agent executor error: generating and executing: unknown model key MODEL_PLACEHOLDER_M532: model not found",
+    "E1202 05:50:17.051552 44330 errorreport.go:282] generating and executing: unknown model key MODEL_PLACEHOLDER_M532: model not found",
+  ].join("\n");
+  const { proxy, agent, client } = harness({
+    stepRetryDelaysMs: [0, 0],
+    backend: classify(parseRecords(logModelMissing)),
+  });
+  await openedSession(proxy);
+  await proxy.fromClient(
+    request(25, "session/prompt", { sessionId: "s", prompt: [{ type: "text", text: "go" }] }),
+  );
+  await proxy.fromAgent({ jsonrpc: "2.0", id: 25, result: { stopReason: "end_turn" } });
+  const prompts = agent.filter((message) => message.method === "session/prompt");
+  assert.equal(
+    prompts.length,
+    1,
+    "stale model catalog must never auto-retry in the same agy worker",
+  );
+  const reply = client.find((message) => message.id === 25);
+  assert.equal(reply?.error?.code, -32603);
+  assert.equal(reply?.error?.message, "antigravity_turn_error");
+  assert.equal(reply?.error?.data?.errorKind, "provider_model_not_found");
+  assert.equal(
+    reply?.error?.data?.message,
+    "Antigravity lost the selected model from its local catalog (MODEL_NOT_FOUND). Send a message to restart and continue.",
+  );
+  assert.equal(reply?.error?.data?.cowboy?.antigravity_backend?.class, "ok");
+  assert.equal(reply?.error?.data?.cowboy?.antigravity_step_failure, undefined);
+
+  // Attempt 1 hits 404 (auto-continues once), attempt 2 hits MODEL_NOT_FOUND -> fails immediately
+  // without retrying attempt 2, preserving attempt 1 backend counts.
+  const log404 = [
+    "I1202 05:17:44.000000 100 http_helpers.go:787] URL: https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse Trace: 0x1 ResponseID: R1",
+    "E1202 05:17:44.577702 100 errorreport.go:282] agent executor error: generating and executing: transport error (NotFound, HTTP 404): Requested entity was not found.",
+  ].join("\n");
+  const queue = [classify(parseRecords(log404)), classify(parseRecords(logModelMissing))];
+  const mixed = harness({
+    stepRetryDelaysMs: [0, 0],
+    backend: () => queue.shift(),
+  });
+  await openedSession(mixed.proxy);
+  await mixed.proxy.fromClient(
+    request(26, "session/prompt", { sessionId: "s", prompt: [{ type: "text", text: "go" }] }),
+  );
+  await mixed.proxy.fromAgent({ jsonrpc: "2.0", id: 26, result: { stopReason: "end_turn" } });
+  const retryPrompt = mixed.agent.filter((message) => message.method === "session/prompt").at(-1);
+  assert.notEqual(retryPrompt?.id, 26);
+  await mixed.proxy.fromAgent({
+    jsonrpc: "2.0",
+    id: retryPrompt.id,
+    result: { stopReason: "end_turn" },
+  });
+  const mixedPrompts = mixed.agent.filter((message) => message.method === "session/prompt");
+  assert.equal(mixedPrompts.length, 2, "must not retry after attempt 2 hits MODEL_NOT_FOUND");
+  const mixedReply = mixed.client.find((message) => message.id === 26);
+  assert.equal(mixedReply?.error?.message, "antigravity_turn_error");
+  assert.equal(mixedReply?.error?.data?.errorKind, "provider_model_not_found");
+  assert.equal(mixedReply?.error?.data?.cowboy?.antigravity_backend?.successes, 1);
+
+  // Cancelled turn with MODEL_NOT_FOUND respects cancellation rather than failing as turn error.
+  const cancelled = harness({
+    stepRetryDelaysMs: [0, 0],
+    backend: classify(parseRecords(logModelMissing)),
+  });
+  await openedSession(cancelled.proxy);
+  await cancelled.proxy.fromClient(
+    request(27, "session/prompt", { sessionId: "s", prompt: [{ type: "text", text: "go" }] }),
+  );
+  await cancelled.proxy.fromClient({
+    jsonrpc: "2.0",
+    method: "session/cancel",
+    params: { sessionId: "s" },
+  });
+  await cancelled.proxy.fromAgent({ jsonrpc: "2.0", id: 27, result: { stopReason: "end_turn" } });
+  const cancelledReply = cancelled.client.find((message) => message.id === 27);
+  assert.equal(cancelledReply?.error, undefined);
+  assert.equal(cancelledReply?.result?.stopReason, "cancelled");
 });

@@ -126,9 +126,21 @@ const RETRY = new RegExp(`${PREFIX}run\\.go:\\d+\\] Run: attempt \\d+ failed \\(
 const TRANSIENT_CODES = new Set([500, 502, 503, 504]);
 const transient = (record) => record.kind === "retry" && TRANSIENT_CODES.has(record.code);
 
+// Local `agy` model-catalog miss: a transient `fetchAvailableModels` snapshot
+// dropped the active model key from `agy`'s in-process cache (~5-6 min TTL).
+// Strictly anchored to `errorreport.go`'s `generating and executing:` line so
+// free-form model prose can never match.
+const UNKNOWN_MODEL_KEY_STEP = /^unknown model key [A-Za-z0-9_.-]{1,128}: model not found$/;
+
 function parseStepFailureLine(line) {
   const match = STEP_FAILURE.exec(line);
-  return match ? parseBackendErrorHead(match[1]) : undefined;
+  if (!match) return undefined;
+  const backend = parseBackendErrorHead(match[1]);
+  if (backend) return backend;
+  if (UNKNOWN_MODEL_KEY_STEP.test(match[1])) {
+    return { status: "MODEL_NOT_FOUND", code: undefined };
+  }
+  return undefined;
 }
 
 function parseRetryLine(line) {
@@ -376,13 +388,18 @@ export function refusalClass({ status, code, reasons = [], suspendedMessage = fa
 }
 
 // Cancellations are not backend step failures. Account-level auth/permission
-// failures (401/403 without proven refusal reasons) are terminal step failures
-// that must fail the turn, but they are NOT recoverable (never keep the worker
-// alive or offer one-tap Continue).
+// failures (401/403 without proven refusal reasons) and stale local model
+// catalog misses (`MODEL_NOT_FOUND`) are terminal step failures that must fail
+// the turn, but they are NOT live-worker recoverable (never keep the worker
+// alive, auto-continue in the same process, or offer one-tap Continue).
 const CANCELLED_STEP_STATUSES = new Set(["CANCELLED"]);
 const CANCELLED_STEP_CODES = new Set([499]);
-const AUTH_STEP_STATUSES = new Set(["PERMISSION_DENIED", "UNAUTHENTICATED"]);
-const AUTH_STEP_CODES = new Set([401, 403]);
+const NON_RECOVERABLE_STEP_STATUSES = new Set([
+  "PERMISSION_DENIED",
+  "UNAUTHENTICATED",
+  "MODEL_NOT_FOUND",
+]);
+const NON_RECOVERABLE_STEP_CODES = new Set([401, 403]);
 
 function classifyTerminalStepFailure(record) {
   if (record.status === undefined && record.code === undefined) return undefined;
@@ -393,8 +410,8 @@ function classifyTerminalStepFailure(record) {
     return undefined;
   }
   const recoverable =
-    !(record.status !== undefined && AUTH_STEP_STATUSES.has(record.status)) &&
-    !(record.code !== undefined && AUTH_STEP_CODES.has(record.code));
+    !(record.status !== undefined && NON_RECOVERABLE_STEP_STATUSES.has(record.status)) &&
+    !(record.code !== undefined && NON_RECOVERABLE_STEP_CODES.has(record.code));
   return {
     status: record.status ?? null,
     code: record.code ?? null,
@@ -429,6 +446,7 @@ export function classify(records, { prior = [] } = {}) {
     }
     if (transient(record)) continue;
     if (record.kind === "step_failure" || record.kind === "retry") {
+      if (record.status === "MODEL_NOT_FOUND") continue;
       // Match strictly against the MOST RECENT preceding request_failure on
       // whichever status/code fields the step line provides (requiring at least
       // one field present so `undefined === undefined` never matches) — never
@@ -542,8 +560,43 @@ export function stepFailureCode(failure) {
   return "unknown";
 }
 
-/** Content-free human summary for a terminal non-refusal step failure. */
-export function stepFailureText(failure) {
+const AUTO_CONTINUE_5XX_CODES = new Set([500, 502, 503, 504]);
+const AUTO_CONTINUE_5XX_STATUSES = new Set(["INTERNAL", "UNAVAILABLE", "DEADLINE_EXCEEDED"]);
+
+/**
+ * Whether a terminal non-refusal step failure is safe for bounded in-turn
+ * automatic continuation: strictly proven transient upstream errors that `agy`
+ * does not recover on its own (`NOT_FOUND` / HTTP 404 on `daily-cloudcode-pa`,
+ * or terminal 5xx / `INTERNAL` / `UNAVAILABLE` / `DEADLINE_EXCEEDED`).
+ *
+ * Explicitly excludes client/payload errors (`INVALID_ARGUMENT` / 400),
+ * auth/permission failures (401 / 403), quota/refusal codes (429), and
+ * cancellations (499 / `CANCELLED`), and rejects mismatched status/code pairs.
+ */
+export function isAutoContinuableStepFailure(failure) {
+  if (!failure || typeof failure !== "object" || failure.recoverable !== true) {
+    return false;
+  }
+  const status = typeof failure.status === "string" ? failure.status : null;
+  const code = Number.isInteger(failure.code) ? failure.code : null;
+  if (status === null && code === null) return false;
+  if (status === "NOT_FOUND") {
+    return code === null || code === 404;
+  }
+  if (code === 404) {
+    return status === null || status === "NOT_FOUND" || status === "UNKNOWN";
+  }
+  if (code !== null && AUTO_CONTINUE_5XX_CODES.has(code)) {
+    return status === null || AUTO_CONTINUE_5XX_STATUSES.has(status) || status === "UNKNOWN";
+  }
+  if (code === null && status !== null && AUTO_CONTINUE_5XX_STATUSES.has(status)) {
+    return true;
+  }
+  return false;
+}
+
+/** Content-free label (`NOT_FOUND, HTTP 404`, `HTTP 502`, `UNAVAILABLE`) for a step failure. */
+export function stepFailureLabel(failure) {
   const status =
     typeof failure?.status === "string" && /^[A-Z][A-Z_]{1,63}$/.test(failure.status)
       ? failure.status
@@ -552,12 +605,21 @@ export function stepFailureText(failure) {
     Number.isInteger(failure?.code) && failure.code >= 100 && failure.code <= 599
       ? failure.code
       : undefined;
-  if (status && code !== undefined) {
-    return `Antigravity backend error (${status}, HTTP ${code}).`;
+  if (status && code !== undefined) return `${status}, HTTP ${code}`;
+  if (status) return status;
+  if (code !== undefined) return `HTTP ${code}`;
+  return undefined;
+}
+
+/** Content-free human summary for a terminal non-refusal step failure. */
+export function stepFailureText(failure) {
+  if (failure?.status === "MODEL_NOT_FOUND") {
+    return "Antigravity lost the selected model from its local catalog (MODEL_NOT_FOUND).";
   }
-  if (status) return `Antigravity backend error (${status}).`;
-  if (code !== undefined) return `Antigravity backend error (HTTP ${code}).`;
-  return "Antigravity ended the turn after a backend error.";
+  const label = stepFailureLabel(failure);
+  return label !== undefined
+    ? `Antigravity backend error (${label}).`
+    : "Antigravity ended the turn after a backend error.";
 }
 
 /** Mark a classified backend observation as incomplete (missing cursor, unreadable, or truncated). */
@@ -643,7 +705,9 @@ export class AgyLog {
       const records = parseRecords(windowText);
       const needsPrior = records.some(
         (record) =>
-          (record.kind === "step_failure" || record.kind === "retry") && !transient(record),
+          (record.kind === "step_failure" || record.kind === "retry") &&
+          !transient(record) &&
+          record.status !== "MODEL_NOT_FOUND",
       );
       const prior = needsPrior
         ? parseRecords(await this.read(Math.max(0, cursor - MAX_WINDOW), cursor))

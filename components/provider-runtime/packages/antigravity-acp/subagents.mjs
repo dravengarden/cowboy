@@ -17,7 +17,13 @@
 // same way. Every stop fails closed: a child `agy` does not confirm stopped
 // ends the unit's `agy` process, so no native work can go on unseen.
 import { randomUUID } from "node:crypto";
-import { stepFailureText, terminalStepFailureFor } from "./evidence.mjs";
+import {
+  isAutoContinuableStepFailure,
+  stepFailureCode,
+  stepFailureLabel,
+  stepFailureText,
+  terminalStepFailureFor,
+} from "./evidence.mjs";
 import { LIMITS, ToolError } from "./facade-tools.mjs";
 import { isUnrestrictedMode } from "./plan-gate.mjs";
 import { agyNotice, isRetryAgyNotice } from "./presentation.mjs";
@@ -220,6 +226,17 @@ export class Subagents {
     proxy,
     {
       refusalText = (klass) => `Antigravity refused the request (${klass}).`,
+      stepRecoveryBlock = (failure) => ({
+        type: "text",
+        text: [
+          "<cowboy_step_recovery>",
+          `The previous inference step was interrupted by a transient backend error (${stepFailureText(failure)})`,
+          "The session and completed tool outputs are intact. Continue from where you stopped:",
+          "do not redo work that already completed, and before re-running any command with side",
+          "effects, verify whether it already took effect.",
+          "</cowboy_step_recovery>",
+        ].join("\n"),
+      }),
       settleMs = SETTLE_TIMEOUT_MS,
       requestMs = REQUEST_TIMEOUT_MS,
       evidenceMs = EVIDENCE_WAIT_MS,
@@ -228,6 +245,7 @@ export class Subagents {
   ) {
     this.proxy = proxy;
     this.refusalText = refusalText;
+    this.stepRecoveryBlock = stepRecoveryBlock;
     this.settleMs = settleMs;
     this.requestMs = requestMs;
     this.evidenceMs = evidenceMs;
@@ -764,6 +782,7 @@ export class Subagents {
       cursor: undefined,
       killTimer: undefined,
       facadeCleanup: undefined,
+      stepAutoRetries: 0,
       turnCount: 1,
       lastUsedAt: Date.now(),
       settled: undefined,
@@ -920,39 +939,7 @@ export class Subagents {
       // The worker knows the child now: what `agy` sent while it opened.
       this.release(nativeId, publish);
       // A prompt has no timeout of its own: it ends when the turn does.
-      this.request(
-        "session/prompt",
-        { sessionId: nativeId, prompt: [{ type: "text", text: prompt }] },
-        null,
-        // Synchronously: agy answered, so the child closes its turn, fences its
-        // facade immediately, retires pending permissions and UI bindings, and
-        // disarms the stop watchdog.
-        () => {
-          child.replied = true;
-          clearTimeout(child.killTimer);
-          const childTurn = proxy.turns.get(nativeId);
-          if (childTurn) {
-            childTurn.closed = true;
-            proxy.retirePermissions?.({
-              sessionId: nativeId,
-              turn: childTurn,
-              reason: "The subagent finished.",
-            });
-            proxy.planGate?.clearTurn(nativeId, childTurn);
-            proxy.clearResults?.(nativeId, childTurn);
-          }
-          child.facadeCleanup ??= Promise.resolve(
-            (proxy.facade ?? runtime.facade)?.endTurn(nativeId),
-          ).catch(() => {});
-        },
-      )
-        .then((message) => this.settle(child, message))
-        .catch((error) =>
-          this.finishChild(child, "failed", {
-            stopReason: "error",
-            error: String(error?.message ?? error).slice(0, 200),
-          }),
-        );
+      this.dispatchPrompt(child, runtime, [{ type: "text", text: prompt }]);
       return nativeId;
     } catch (error) {
       abandon();
@@ -1053,6 +1040,124 @@ export class Subagents {
     }
   }
 
+  /** Dispatch one native `session/prompt` on `child` with synchronous end-of-attempt fencing. */
+  dispatchPrompt(child, runtime, promptBlocks) {
+    const { proxy } = this;
+    const nativeId = child.id;
+    this.request(
+      "session/prompt",
+      { sessionId: nativeId, prompt: promptBlocks },
+      null,
+      // Synchronously: agy answered, so the child closes its turn, fences its
+      // facade immediately, retires pending permissions and UI bindings, and
+      // disarms the stop watchdog.
+      () => {
+        child.replied = true;
+        clearTimeout(child.killTimer);
+        child.killTimer = undefined;
+        const childTurn = proxy.turns.get(nativeId);
+        if (childTurn) {
+          childTurn.closed = true;
+          proxy.retirePermissions?.({
+            sessionId: nativeId,
+            turn: childTurn,
+            reason: "The subagent finished.",
+          });
+          proxy.planGate?.clearTurn(nativeId, childTurn);
+          proxy.clearResults?.(nativeId, childTurn);
+        }
+        child.facadeCleanup ??= Promise.resolve(
+          (proxy.facade ?? runtime.facade)?.endTurn(nativeId),
+        ).catch(() => {});
+      },
+    )
+      .then((message) => this.settle(child, message))
+      .catch((error) => {
+        const failedTurn = proxy.turns.get(nativeId);
+        if (failedTurn) {
+          proxy.clearStaleReplayTools?.(nativeId, failedTurn);
+          proxy.turns.delete(nativeId);
+        }
+        this.finishChild(child, "failed", {
+          stopReason: "error",
+          error: String(error?.message ?? error).slice(0, 200),
+        });
+      });
+  }
+
+  /**
+   * Automatically continue a child subagent inside its current turn after a
+   * proven transient non-refusal model step failure (HTTP 404 / 5xx), bounded
+   * by the proxy's retry budget and fenced against parent/child cancellation.
+   */
+  async autoContinueStepFailure(child, turn, stepFailure, runtime) {
+    const { proxy } = this;
+    if (!isAutoContinuableStepFailure(stepFailure)) return false;
+    const delays = Array.isArray(proxy.stepRetryDelaysMs) ? proxy.stepRetryDelaysMs : [];
+    const maxRetries = delays.length;
+    if ((child.stepAutoRetries ?? 0) >= maxRetries) return false;
+    const stopped = () =>
+      !RUNNING.has(child.state) ||
+      child.cancelled ||
+      turn?.cancelled === true ||
+      turn?.violation !== undefined ||
+      turn?.uncertain !== undefined ||
+      proxy.closing === true ||
+      proxy.killed !== undefined ||
+      proxy.turns.get(child.parent) !== child.parentTurn ||
+      child.parentTurn?.cancelled === true ||
+      child.parentTurn?.closed === true ||
+      child.parentTurn?.violation !== undefined ||
+      child.parentTurn?.uncertain !== undefined ||
+      runtime.facade?.hasOpenCommands?.(child.id) === true;
+    if (stopped()) return false;
+
+    const attemptNumber = (child.stepAutoRetries ?? 0) + 1;
+    const delayMs = delays[child.stepAutoRetries ?? 0] ?? 0;
+    const label = stepFailureLabel(stepFailure) ?? "backend error";
+    if (proxy.notices) {
+      proxy.client({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          sessionId: child.id,
+          update: {
+            sessionUpdate: "notice",
+            severity: "info",
+            title: `Antigravity: retrying automatically after ${label} (${attemptNumber}/${maxRetries})`,
+          },
+        },
+      });
+    }
+    proxy.log?.(
+      `auto-continuing subagent ${child.id} after ${stepFailureCode(stepFailure)} (attempt ${attemptNumber}/${maxRetries}, delay=${delayMs}ms)`,
+    );
+
+    const shouldProceed =
+      typeof proxy.waitForStepRetry === "function"
+        ? await proxy.waitForStepRetry(child.id, delayMs, stopped)
+        : !stopped();
+    if (!shouldProceed || stopped()) return false;
+
+    const cursor = await Promise.resolve(runtime.evidence.mark()).catch(() => undefined);
+    if (cursor === undefined || stopped()) return false;
+
+    clearTimeout(child.killTimer);
+    child.killTimer = undefined;
+    child.cursor = cursor;
+    child.replied = false;
+    child.facadeCleanup = undefined;
+    child.terminalNotice = undefined;
+    child.stepAutoRetries = attemptNumber;
+    const reopenedTurn = turn ?? this.childTurn(child.id, child.prompt);
+    reopenedTurn.closed = false;
+    reopenedTurn.attempt = Symbol("attempt");
+    proxy.turns.set(child.id, reopenedTurn);
+    runtime.facade.beginTurn(child.id);
+    this.dispatchPrompt(child, runtime, [this.stepRecoveryBlock(stepFailure)]);
+    return true;
+  }
+
   /** The child's prompt ended: classify it and settle its row and waiters. */
   async settle(child, message) {
     const { proxy } = this;
@@ -1074,21 +1179,28 @@ export class Subagents {
         transient: 0,
         refusals: [],
       }));
-    if (proxy.turns.get(child.id) === turn) {
-      proxy.clearStaleReplayTools?.(child.id, turn);
-      proxy.turns.delete(child.id);
+    const clearTurn = () => {
+      if (proxy.turns.get(child.id) === turn) {
+        proxy.clearStaleReplayTools?.(child.id, turn);
+        proxy.turns.delete(child.id);
+      }
+    };
+    if (!RUNNING.has(child.state)) {
+      clearTurn();
+      return;
     }
-    if (!RUNNING.has(child.state)) return;
     const violation = turn?.violation;
     // The parent's reply carries the worst of what its children settled to.
     if (settled.class !== "ok") (child.parentTurn.childBackends ??= []).push(settled);
     if (violation !== undefined) {
+      clearTurn();
       return this.finishChild(child, "failed", {
         stopReason: "error",
         error: "a built-in Antigravity tool ran despite Cowboy's gate",
       });
     }
     if (settled.class !== "ok") {
+      clearTurn();
       this.finishChild(child, "failed", {
         stopReason: "error",
         error: this.refusalText(settled.class),
@@ -1097,12 +1209,14 @@ export class Subagents {
       return this.endParent(child.parent);
     }
     if (message.error !== undefined) {
+      clearTurn();
       const text = String(
         message.error?.message ?? "Antigravity ended the subagent with an error",
       ).slice(0, 300);
       return this.finishChild(child, "failed", { stopReason: "error", error: text });
     }
     if (child.cancelled || turn?.cancelled || message.result?.stopReason === "cancelled") {
+      clearTurn();
       return this.finishChild(child, "cancelled", { stopReason: "cancelled" });
     }
     const stepFailure = terminalStepFailureFor(settled);
@@ -1111,11 +1225,20 @@ export class Subagents {
       (message.result?.stopReason ?? "end_turn") === "end_turn" &&
       child.terminalNotice !== undefined
     ) {
+      if (await this.autoContinueStepFailure(child, turn, stepFailure, runtime)) {
+        return;
+      }
+      clearTurn();
+      if (!RUNNING.has(child.state)) return;
+      if (child.cancelled || turn?.cancelled) {
+        return this.finishChild(child, "cancelled", { stopReason: "cancelled" });
+      }
       return this.finishChild(child, "failed", {
         stopReason: "error",
         error: stepFailureText(stepFailure),
       });
     }
+    clearTurn();
     return this.finishChild(child, "completed", {
       stopReason: message.result?.stopReason ?? "end_turn",
     });
@@ -1352,6 +1475,7 @@ export class Subagents {
     child.error = undefined;
     child.stopReason = undefined;
     child.facadeCleanup = undefined;
+    child.stepAutoRetries = 0;
     child.cursor = cursor;
     child.turnCount = (child.turnCount ?? 1) + 1;
     child.lastUsedAt = Date.now();
@@ -1381,36 +1505,7 @@ export class Subagents {
     });
     proxy.turns.set(child.id, this.childTurn(child.id, message));
     runtime.facade.beginTurn(child.id);
-    this.request(
-      "session/prompt",
-      { sessionId: child.id, prompt: [{ type: "text", text: message }] },
-      null,
-      () => {
-        child.replied = true;
-        clearTimeout(child.killTimer);
-        const childTurn = proxy.turns.get(child.id);
-        if (childTurn) {
-          childTurn.closed = true;
-          proxy.retirePermissions?.({
-            sessionId: child.id,
-            turn: childTurn,
-            reason: "The subagent finished.",
-          });
-          proxy.planGate?.clearTurn(child.id, childTurn);
-          proxy.clearResults?.(child.id, childTurn);
-        }
-        child.facadeCleanup ??= Promise.resolve(
-          (proxy.facade ?? runtime.facade)?.endTurn(child.id),
-        ).catch(() => {});
-      },
-    )
-      .then((reply) => this.settle(child, reply))
-      .catch((error) =>
-        this.finishChild(child, "failed", {
-          stopReason: "error",
-          error: String(error?.message ?? error).slice(0, 200),
-        }),
-      );
+    this.dispatchPrompt(child, runtime, [{ type: "text", text: message }]);
     return child.id;
   }
 
@@ -1526,7 +1621,10 @@ export class Subagents {
   /** The owner (or the worker) stopped a child's session: it admits nothing more. */
   cancelled(sessionId) {
     const child = this.children.get(sessionId);
-    if (child) child.cancelled = true;
+    if (child) {
+      child.cancelled = true;
+      this.proxy.abortStepRetryWaiters?.(child.id);
+    }
   }
 
   /** The worker's cancel of a child was forwarded to `agy`: the watchdog starts. */
@@ -1568,6 +1666,7 @@ export class Subagents {
       turn.cancelled = true;
       turn.closed = true;
     }
+    this.proxy.abortStepRetryWaiters?.(child.id);
     this.proxy.retirePermissions?.({ sessionId: child.id, reason: "The subagent was cancelled." });
     this.proxy.planGate?.clearTurn(child.id, turn);
     const fence = this.proxy.facade?.endTurn(child.id, { cancelled: true });
