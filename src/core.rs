@@ -1211,6 +1211,12 @@ pub enum Outbound {
         #[serde(default)]
         approval: Option<serde_json::Value>,
     },
+    /// Lightweight invalidation telling viewers of a Swarm Coordinator session
+    /// that roster, board messages, tasks, or Swarm state changed.
+    SwarmUpdated {
+        session_id: String,
+        swarm_id: String,
+    },
     /// An error to surface to the user (bad command, unknown session, ...).
     /// Broadcast to every connected client — cowboy's "one shared progress"
     /// design means any window watching the same session should see why a
@@ -1974,6 +1980,14 @@ impl Hub {
         self.fanout(Outbound::CallApproval {
             session_id: session_id.to_owned(),
             approval,
+        });
+    }
+
+    /// Notify viewers of `coordinator_session_id` that its Swarm state changed.
+    pub fn broadcast_swarm_updated(&self, coordinator_session_id: &str, swarm_id: &str) {
+        self.fanout(Outbound::SwarmUpdated {
+            session_id: coordinator_session_id.to_owned(),
+            swarm_id: swarm_id.to_owned(),
         });
     }
 

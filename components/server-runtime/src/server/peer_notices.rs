@@ -78,7 +78,7 @@ pub fn admit(
     }
     let empty = input["text"].as_str().is_none_or(|t| t.trim().is_empty())
         && input["content"].as_array().is_none_or(Vec::is_empty);
-    if empty || hub.is_managed_child(&target) || hub.is_subagent_child(&target) {
+    if empty || hub.is_managed_child(&target) || hub.is_orchestrated_child(&target) {
         return Err(rejected(
             "notify_unavailable",
             "This prompt cannot run as its own turn of that session.",

@@ -245,14 +245,18 @@ pub(super) fn is_swarm_worker_allowed_call(
         return match (policy.depth, action) {
             (
                 1,
-                "swarm.post"
+                "swarm.read"
+                | "swarm.post"
                 | "swarm.claim"
                 | "swarm.complete_task"
                 | "swarm.add"
                 | "swarm.kill"
                 | "swarm.model",
             ) => true,
-            (2, "swarm.post" | "swarm.claim" | "swarm.complete_task" | "swarm.model") => true,
+            (
+                2,
+                "swarm.read" | "swarm.post" | "swarm.claim" | "swarm.complete_task" | "swarm.model",
+            ) => true,
             _ => false,
         };
     }

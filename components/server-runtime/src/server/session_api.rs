@@ -368,11 +368,11 @@ pub async fn api_session_cache_protection_disable(
 }
 
 fn reject_prompt_target(state: &AppState, session_id: &str) -> Option<Response> {
-    if state.hub.is_subagent_child(session_id) {
+    if state.hub.is_orchestrated_child(session_id) {
         return Some(
             (
                 StatusCode::CONFLICT,
-                "subagent child sessions reject external prompts",
+                "orchestrated child sessions reject external prompts",
             )
                 .into_response(),
         );

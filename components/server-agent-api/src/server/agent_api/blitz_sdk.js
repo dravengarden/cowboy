@@ -187,6 +187,11 @@ export default function createSdk(rawCall) {
         list: query,
         read: keyed("subagent_id", ["id"]),
       }),
+      swarm: namespace("swarm", {
+        status: none,
+        models: none,
+        read: query,
+      }),
       code: namespace("code", {
         search: (text, q) =>
           typeof text === "string" ? { ...q, query: text } : (text ?? {}),

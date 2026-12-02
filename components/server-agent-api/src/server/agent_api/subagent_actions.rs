@@ -30,7 +30,7 @@ fn refused(err: SubagentError) -> Value {
 pub(super) fn subagents_enabled(state: &AppState, meta: &SessionMeta) -> bool {
     !meta.system
         && !meta.closing
-        && meta.subagent_parent_id.is_none()
+        && !meta.is_orchestrated_child()
         && !state.hub.is_managed_child(&meta.id)
 }
 

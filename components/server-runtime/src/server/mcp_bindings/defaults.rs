@@ -93,13 +93,18 @@ fn execution_machine(hub: &Hub, session: &str) -> Result<String, String> {
     if meta.system || hub.is_managed_child(session) {
         return Err("managed and system sessions cannot use MCP bindings".into());
     }
-    if meta.subagent_parent_id.is_some()
-        && !meta
+    if meta.is_orchestrated_child() {
+        let allow_mcp = meta
             .subagent_policy
             .as_ref()
             .is_some_and(|policy| policy.enable_mcp_tools)
-    {
-        return Err("non-MCP subagent sessions cannot use MCP bindings".into());
+            || meta
+                .swarm_policy
+                .as_ref()
+                .is_some_and(|policy| policy.enable_mcp_tools);
+        if !allow_mcp {
+            return Err("non-MCP orchestrated child sessions cannot use MCP bindings".into());
+        }
     }
     meta.execution_binding
         .as_ref()

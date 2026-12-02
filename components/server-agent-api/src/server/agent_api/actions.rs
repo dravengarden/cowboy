@@ -697,8 +697,14 @@ async fn execute(
             super::code_reads::post_edit(state, meta, &args).await?,
         ));
     }
-    if meta.subagent_parent_id.is_some() {
-        return Err("subagent_mutation_forbidden");
+    if meta.is_orchestrated_child() {
+        if !(meta.swarm_member_id.is_some() && action.starts_with("swarm.")) {
+            return Err(if meta.swarm_member_id.is_some() {
+                "swarm_worker_mutation_forbidden"
+            } else {
+                "subagent_mutation_forbidden"
+            });
+        }
     }
     if action == "commands.read" {
         return super::command_actions::execute_read(state, meta, args).await;
@@ -708,6 +714,15 @@ async fn execute(
     }
     if action == "subagents.define" {
         return super::subagent_actions::execute_define(state, meta, args).await;
+    }
+    if action == "swarm.read" {
+        return super::swarm_actions::execute_read(state, meta, args).await;
+    }
+    if action == "swarm.claim" {
+        return super::swarm_actions::execute_claim(state, meta, args).await;
+    }
+    if action == "swarm.complete_task" {
+        return super::swarm_actions::execute_complete_task(state, meta, args).await;
     }
     let operation = operation
         .filter(|id| super::manifest::validate_operation_id(id))
@@ -731,6 +746,15 @@ async fn execute(
         }
         "subagents.stop" => super::subagent_actions::execute_stop(state, meta, args).await,
         "subagents.kill" => super::subagent_actions::execute_kill(state, meta, args).await,
+        "swarm.add" => super::swarm_actions::execute_add(state, meta, args, operation).await,
+        "swarm.post" => super::swarm_actions::execute_post(state, meta, args, operation).await,
+        "swarm.model" => super::swarm_actions::execute_model(state, meta, args).await,
+        "swarm.kill" => super::swarm_actions::execute_kill(state, meta, args).await,
+        "swarm.stop" => super::swarm_actions::execute_stop(state, meta, args).await,
+        "swarm.resume" => super::swarm_actions::execute_resume(state, meta, args).await,
+        "swarm.title" => super::swarm_actions::execute_title(state, meta, args).await,
+        "swarm.plan" => super::swarm_actions::execute_plan(state, meta, args).await,
+        "swarm.close" => super::swarm_actions::execute_close(state, meta).await,
         "superagent.follow_up" | "superagent.propose" => Ok(success(
             super::super::superagent::execute(state, meta, action, args, operation).await?,
         )),

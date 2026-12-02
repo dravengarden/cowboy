@@ -462,4 +462,5 @@ fn session_tool_routes(state: &AppState) -> Router<Arc<AppState>> {
                 .with_state(Arc::clone(&state.accounts)),
         )
         .merge(mcp_bindings::routes())
+        .merge(swarms::http::routes())
 }

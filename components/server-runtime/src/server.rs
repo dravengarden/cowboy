@@ -125,6 +125,7 @@ pub use cowboy_server_accounts::server::{
     provider_inventory_contract_matches, resolve_scheduling_auth_generation,
 };
 pub mod superagent;
+pub mod swarms;
 pub use plugin_install::api_machine_plugin_install;
 pub mod plugin_history;
 pub use cowboy_server_plugins::server::plugin_uninstall;

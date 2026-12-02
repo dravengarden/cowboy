@@ -488,6 +488,16 @@ impl PendingEventBatch {
     }
 
     async fn flush(&mut self, store: &Store, reducer: &mut EventReducer) -> BatchFlushOutcome {
+        let turn_ends: Vec<(String, String)> = self
+            .events
+            .values()
+            .filter_map(|env| match &env.event {
+                crate::agent_model::Event::TurnEnd { stop_reason, .. } => {
+                    Some((env.session_id.clone(), stop_reason.clone()))
+                }
+                _ => None,
+            })
+            .collect();
         let outcome = flush_event_batch_classified(
             store,
             reducer,
@@ -497,6 +507,9 @@ impl PendingEventBatch {
             &mut self.occurrences,
         )
         .await;
+        if outcome == BatchFlushOutcome::Committed && !turn_ends.is_empty() {
+            super::super::swarms::reconcile::notify_turn_ends_committed(turn_ends);
+        }
         if self.events.is_empty() {
             self.event_bytes.clear();
             self.bytes = 0;

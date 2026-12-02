@@ -77,6 +77,9 @@ pub const READ_OPERATIONS: &[&str] = &[
     "commands.read",
     "subagents.list",
     "subagents.read",
+    "swarm.status",
+    "swarm.models",
+    "swarm.read",
     "preferences.schema",
     "preferences.get",
     "superagent.catalog",
@@ -119,6 +122,18 @@ pub const INVOKE_OPERATIONS: &[&str] = &[
     "subagents.read",
     "subagents.stop",
     "subagents.kill",
+    "swarm.read",
+    "swarm.add",
+    "swarm.post",
+    "swarm.claim",
+    "swarm.complete_task",
+    "swarm.model",
+    "swarm.kill",
+    "swarm.stop",
+    "swarm.resume",
+    "swarm.title",
+    "swarm.plan",
+    "swarm.close",
     "preferences.update",
     "superagent.follow_up",
     "superagent.propose",
@@ -403,12 +418,16 @@ pub fn help(topic: &str) -> Option<serde_json::Value> {
         "subagents" => Some(
             json!({"api":API_VERSION,"types":([SDK_HEADER,SUBAGENTS_SDK,SUBAGENTS_TYPES].concat())}),
         ),
+        "swarm" => Some(
+            json!({"api":API_VERSION,"types":([SDK_HEADER,SWARM_SDK,SWARM_TYPES].concat())}),
+        ),
         "actions" | "review" | "receipts" => Some(
             // Account and preference actions live in their own topics; embedding
             // them here more than tripled the most common review discovery.
             json!({"api":API_VERSION,"types":ACTION_SDK,
                 "commands":"help(\"commands\")",
                 "subagents":"help(\"subagents\")",
+                "swarm":"help(\"swarm\")",
                 "preferences":"preferences.update: cowboy_read({help:\"preferences\"})",
                 "accounts":"accounts.* actions and logins: cowboy_read({help:\"accounts\"})"}),
         ),
@@ -638,6 +657,8 @@ COMMANDS_SDK: r#"export interface Cowboy{commands: {list(q?:object):unknown;read
 "#,
 SUBAGENTS_SDK: r#"export interface Cowboy{subagents: {list():unknown;read(id:string):unknown}}//help("subagents")
 "#,
+SWARM_SDK: r#"export interface Cowboy{swarm: {status():unknown;models():unknown;read(q?:object):unknown}}//help("swarm")
+"#,
 CODE_SDK: r#"type CodeP=Promise<unknown>;export interface Cowboy{code: {search(q:string,o?:object):CodeP;outline(p:string):CodeP;symbols(q:string,o?:object):CodeP;diagnostics(p:string[]):CodeP;hover(l:object):CodeP;summary():CodeP;checks():CodeP}}//help("code")
 "#,
 PREFERENCES_READ_SDK: r#"export interface Cowboy{preferences: {schema():CodeP;get(s:"code"|"about"|"superagent"):CodeP}}//help("preferences")
@@ -669,6 +690,21 @@ export type DurableSubagent = {subagent_id:string;child_session_id:string;type_n
   active_turn_seq:number;report:string|null;error:string|null;created_at_ms:number;updated_at_ms:number};
 // Read-only: cowboy.subagents.list() -> {subagents:DurableSubagent[]}; cowboy.subagents.read(subagent_id) -> DurableSubagent.
 // Actions via cowboy_execute: subagents.{define,start,send,read,stop,kill}.
+"#;
+
+/// Complete `swarm` declarations and action signatures; discovered on demand.
+const SWARM_TYPES: &str = r#"
+// Read-only (side-effect-free): cowboy.swarm.status(), cowboy.swarm.models(), cowboy.swarm.read({channel?,since?,limit?}).
+// Actions via cowboy_execute:
+// - swarm.read (no operation): {channel?,since?,limit?,peek?} -> advances read cursors contiguously unless peek:true.
+// - swarm.add (operation): {name,brief,workspace?:"inherit"|"share"|"branch",n?,tasks?,model?,fork?,channel?,enable_write_tools?,enable_mcp_tools?}.
+// - swarm.post (operation): {channel?,body,mentions?,screenshot?}.
+// - swarm.claim (no operation): {channel?}.
+// - swarm.complete_task (no operation): {task_id,summary?}.
+// - swarm.model (operation): {name?,model}.
+// - swarm.kill (operation): {name}.
+// - swarm.stop / swarm.resume (operation, coordinator only): {name}.
+// - swarm.title / swarm.plan / swarm.close (operation, coordinator only).
 "#;
 
 /// Detailed preference results are discovered only by callers using this domain.

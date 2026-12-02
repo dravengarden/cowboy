@@ -129,6 +129,11 @@ impl SwarmMemberState {
     }
 
     #[must_use]
+    pub const fn is_terminal(self) -> bool {
+        matches!(self, Self::Failed | Self::Killed)
+    }
+
+    #[must_use]
     pub const fn is_terminal_or_stopping(self) -> bool {
         matches!(self, Self::Stopping | Self::Failed | Self::Killed)
     }

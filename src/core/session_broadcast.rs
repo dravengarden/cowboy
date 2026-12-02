@@ -57,7 +57,7 @@ fn build_session_list(
         .iter()
         .filter_map(|id| {
             sessions.get(id).and_then(|s| {
-                if for_client && s.meta.subagent_parent_id.is_some() {
+                if for_client && s.meta.is_orchestrated_child() {
                     return None;
                 }
                 keep(s.meta.owner_user_id.as_deref()).then(|| {

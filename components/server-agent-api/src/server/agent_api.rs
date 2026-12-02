@@ -44,6 +44,7 @@ mod manifest;
 mod observations;
 mod result_window;
 mod subagent_actions;
+mod swarm_actions;
 use result_window::result_window;
 mod review_defaults;
 mod session_reads;
@@ -84,6 +85,9 @@ pub(super) fn status(state: &Arc<AppState>, meta: &SessionMeta, grant: &Grant) -
     value["subagents"] = json!({
         "enabled": subagent_actions::subagents_enabled(state, meta),
         "worktrees": subagent_actions::subagents_worktrees(state, meta),
+    });
+    value["swarm"] = json!({
+        "enabled": swarm_actions::swarm_enabled(state, meta),
     });
     value["orchestrator_accepted"] =
         json!(super::session_configuration::antigravity_orchestrator_accepted(state, meta));
@@ -337,6 +341,14 @@ impl Host for SessionHost<'_> {
         if let Some(value) = self.discovery(op, &args).await? {
             return Ok(value);
         }
+        if self.meta.swarm_member_id.is_some()
+            && !matches!(
+                op,
+                "swarm.status" | "swarm.models" | "swarm.read" | "session.info" | "api.help"
+            )
+        {
+            return Err("swarm_worker_read_forbidden".to_owned());
+        }
         match op {
             op if op.starts_with("code.") => self.code(op, &args).await,
             "session.event" | "sessions.event" | "session.search" | "sessions.search"
@@ -546,6 +558,9 @@ impl Host for SessionHost<'_> {
             "commands.read" => command_actions::read_one(self.state, self.meta, &args).await,
             "subagents.list" => subagent_actions::read_list(self.state, self.meta, &args).await,
             "subagents.read" => subagent_actions::read_one(self.state, self.meta, &args).await,
+            "swarm.status" => swarm_actions::read_status(self.state, self.meta, &args).await,
+            "swarm.models" => swarm_actions::read_models(self.state, self.meta, &args).await,
+            "swarm.read" => swarm_actions::read_board_peek(self.state, self.meta, &args).await,
             "sessions.list" => {
                 session_reads::list(&self.state.hub, self.meta.owner_user_id.as_deref(), &args)
             }
