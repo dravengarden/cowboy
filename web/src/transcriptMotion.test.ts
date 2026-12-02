@@ -10,11 +10,10 @@ import { readTranscriptSource } from "./appSource.test.ts";
 
 const transcriptSource = await readTranscriptSource();
 const providerTranscriptSource = await readFile(
-  new URL("./ProviderTranscript.tsx", import.meta.url), "utf8",
+  new URL("./ProviderTranscript.tsx", import.meta.url),
+  "utf8",
 );
-const markdownSource = await readFile(
-  new URL("./MarkdownImpl.tsx", import.meta.url), "utf8",
-);
+const markdownSource = await readFile(new URL("./MarkdownImpl.tsx", import.meta.url), "utf8");
 
 test("thinking activity renders the exact Provider loading surface", () => {
   const component = transcriptSource.match(
@@ -29,11 +28,7 @@ test("thinking activity renders the exact Provider loading surface", () => {
   assert(component.includes("waitingActivityLabel"));
   assert(component.includes("data-agent-waiting-label"));
   assert(transcriptSource.includes('data-transcript-tail-row="activity"'));
-  assert(
-    /data-transcript-tail-row="activity"\s+sx=\{\{\s*py: 0\.25/.test(
-      transcriptSource,
-    ),
-  );
+  assert(/data-transcript-tail-row="activity"\s+sx=\{\{\s*py: 0\.25/.test(transcriptSource));
 });
 
 test("thinking activity has no Provider identity branches", () => {
@@ -60,16 +55,14 @@ test("live-tail bookkeeping never synchronously measures a long Markdown row", (
     ),
   );
   assertEquals(
-    transcriptSource.includes(
-      "rowHeightsRef.current.set(key, node.offsetHeight)",
-    ),
+    transcriptSource.includes("rowHeightsRef.current.set(key, node.offsetHeight)"),
     false,
   );
 });
 
 test("repeated Markdown copy controls do not create backdrop blur layers", () => {
   const codeBlock = markdownSource.match(
-    /function CodeBlock[\s\S]*?(?=\nclass MarkdownCodeBoundary)/,
+    /function CodeBlock[\s\S]*?(?=\n(?:class MarkdownCodeBoundary|function headingText))/,
   )?.[0];
   assert(codeBlock);
   assert(codeBlock.includes('className="cowboy-copy-btn"'));
@@ -84,11 +77,7 @@ test("a streamed code block keeps one copy control until its fence closes", () =
   assert(markdownSource.includes("<MarkdownCodeBoundary code={text} dark={dark}>"));
   assert(markdownSource.includes("fencedCodeIsOpen(renderedTextRef.current.slice(start, end))"));
   assert(markdownSource.includes("disabled={pending && !copied}"));
-  assert(
-    transcriptSource.includes(
-      "streaming={!!streaming && i === lastChunkIdx}",
-    ),
-  );
+  assert(transcriptSource.includes("streaming={!!streaming && i === lastChunkIdx}"));
 });
 
 test("drawer swipe does not React-render on transcript finger-down", () => {
@@ -98,20 +87,10 @@ test("drawer swipe does not React-render on transcript finger-down", () => {
       "Do not unfollow on finger-down. A Sessions/Review swipe starts as a",
     ),
   );
-  assert(
-    transcriptSource.includes(
-      "if (readerOwned && fromBottom > 1 && stick.current) detach()",
-    ),
-  );
+  assert(transcriptSource.includes("if (readerOwned && fromBottom > 1 && stick.current) detach()"));
   const touchStart = transcriptSource.indexOf("const onTouchStart = (): void => {");
-  const detachInTouchStart = transcriptSource.indexOf(
-    "detach();",
-    touchStart,
-  );
-  const touchStartEnd = transcriptSource.indexOf(
-    "const onTouchEnd = (): void => {",
-    touchStart,
-  );
+  const detachInTouchStart = transcriptSource.indexOf("detach();", touchStart);
+  const touchStartEnd = transcriptSource.indexOf("const onTouchEnd = (): void => {", touchStart);
   assert(touchStart >= 0 && touchStartEnd > touchStart);
   assert(detachInTouchStart === -1 || detachInTouchStart > touchStartEnd);
 });
@@ -129,28 +108,17 @@ test("the growing row stays in the scroller paint flow", () => {
   assertEquals(transcriptRowContainment(false, false, true), "layout");
   assertEquals(transcriptRowContainment(false, true, true), "layout");
   assert(
-    /contain:\s*transcriptRowContainment\(\s*item\.key === streamingRowKey \|\| isRunningTool\(item\),\s*item\.kind === "message" &&\s*item\.chunks\.some\(\(chunk\) => chunk\.type === "image"\),\s*desktopNavigation,\s*\)/
-      .test(
-        transcriptSource,
-      ),
+    /contain:\s*transcriptRowContainment\(\s*item\.key === streamingRowKey \|\| isRunningTool\(item\),\s*item\.kind === "message" &&\s*item\.chunks\.some\(\(chunk\) => chunk\.type === "image"\),\s*desktopNavigation,\s*\)/.test(
+      transcriptSource,
+    ),
   );
 });
 
 test("restored visible scrollback resumes for each advanced cursor", () => {
-  assert(
-    transcriptSource.includes("shouldPrefetchVisibleScrollbackBoundary({"),
-  );
-  assert(
-    transcriptSource.includes("scrollbackBoundaryRequestKey({"),
-  );
-  assert(
-    /paging\?\.reachedStart,\s*scrollbackLoading,\s*sessionId,/.test(
-      transcriptSource,
-    ),
-  );
-  assert(
-    transcriptSource.includes("VISIBLE_SCROLLBACK_SETTLE_FRAME_LIMIT = 120"),
-  );
+  assert(transcriptSource.includes("shouldPrefetchVisibleScrollbackBoundary({"));
+  assert(transcriptSource.includes("scrollbackBoundaryRequestKey({"));
+  assert(/paging\?\.reachedStart,\s*scrollbackLoading,\s*sessionId,/.test(transcriptSource));
+  assert(transcriptSource.includes("VISIBLE_SCROLLBACK_SETTLE_FRAME_LIMIT = 120"));
   assert(
     transcriptSource.includes(
       "visibleScrollbackBoundaryRafRef.current = requestAnimationFrame(measure)",
@@ -172,11 +140,7 @@ test("desktop transcript scroller contains every direct child at layout level wi
   assertEquals(transcriptScrollerChildSx(false), {
     flex: "0 0 auto",
   });
-  assert(
-    transcriptSource.includes(
-      '"& > *": transcriptScrollerChildSx(desktopNavigation),',
-    ),
-  );
+  assert(transcriptSource.includes('"& > *": transcriptScrollerChildSx(desktopNavigation),'));
 });
 
 test("transcript items do not allocate backdrop blur layers inside the scroller", async () => {
@@ -189,10 +153,7 @@ test("transcript items do not allocate backdrop blur layers inside the scroller"
 });
 
 test("desktop sessions list contains direct children at layout level", async () => {
-  const sessionListSource = await readFile(
-    new URL("./SessionList.tsx", import.meta.url),
-    "utf8",
-  );
+  const sessionListSource = await readFile(new URL("./SessionList.tsx", import.meta.url), "utf8");
   assert(
     /\.\.\.\(desktop && \{\s*(?:\/\/[^\n]*\n\s*)*"& > \*": \{ contain: "layout" \},/.test(
       sessionListSource,
@@ -203,16 +164,10 @@ test("desktop sessions list contains direct children at layout level", async () 
 test("desktop transcript outer frame isolates stacking context without changing mobile", () => {
   assertEquals(transcriptFrameIsolationSx(true), { isolation: "isolate" });
   assertEquals(transcriptFrameIsolationSx(false), {});
-  assert(
-    transcriptSource.includes(
-      "...transcriptFrameIsolationSx(desktopNavigation),",
-    ),
-  );
+  assert(transcriptSource.includes("...transcriptFrameIsolationSx(desktopNavigation),"));
   // Isolation belongs on the outer overflow:hidden frame, never on the
   // column-reverse scroller itself.
-  const frameIdx = transcriptSource.indexOf(
-    "...transcriptFrameIsolationSx(desktopNavigation),",
-  );
+  const frameIdx = transcriptSource.indexOf("...transcriptFrameIsolationSx(desktopNavigation),");
   const scrollerIdx = transcriptSource.indexOf(
     "data-desktop-transcript-scroller={desktopNavigation",
   );
@@ -233,13 +188,20 @@ test("visible scrollback and viewport backfill never lose hydration to a stale r
     ),
   );
 
-  const backfillBlock = transcriptSource.match(
+  const backfillCaller = transcriptSource.match(
     /requestViewportBackfillRef\.current = \(fromResize: boolean\): void => \{[\s\S]*?\n  \};/,
   )?.[0];
+  const backfillEval = transcriptSource.match(
+    /function triggerViewportBackfillLoad\([\s\S]*?export function evaluateViewportBackfillFrame\([\s\S]*?\n\}/,
+  )?.[0];
+  const backfillBlock =
+    backfillCaller && backfillEval ? `${backfillCaller}\n${backfillEval}` : undefined;
   assert(backfillBlock);
   assert(backfillBlock.includes("const currentPaging = pagingRef.current;"));
   assert(backfillBlock.includes("const currentSessionId = sessionIdRef.current;"));
-  assert(backfillBlock.includes("if (!fromResize) viewportBackfillRafRef.current.fromResize = false;"));
+  assert(
+    backfillBlock.includes("if (!fromResize) viewportBackfillRafRef.current.fromResize = false;"),
+  );
   assert(backfillBlock.includes("loadOlder(currentSessionId)"));
   assert(backfillBlock.includes("loadPreviousQuestionPage(currentSessionId)"));
   assert(!backfillBlock.includes("loadOlder(sessionId)"));

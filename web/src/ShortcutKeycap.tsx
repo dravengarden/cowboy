@@ -40,12 +40,15 @@ export function ShortcutKeycap({
   keyLabel,
   variant = "default",
   accent = false,
+  onPrimary = false,
   availability = "available",
   sx,
 }: {
   keyLabel: string;
   variant?: ShortcutKeycapVariant;
   accent?: boolean;
+  /** High-contrast inverted styling when embedded inside a solid contained primary button. */
+  onPrimary?: boolean;
   availability?: ShortcutKeycapAvailability;
   sx?: SxProps<Theme>;
 }): React.JSX.Element {
@@ -71,6 +74,9 @@ export function ShortcutKeycap({
           borderRadius: "0.4rem",
           border: 1,
           borderColor: (theme) => {
+            if (onPrimary) {
+              return alpha(theme.palette.primary.contrastText, inactive ? 0.2 : active ? 0.72 : 0.36);
+            }
             if (inactive) {
               return alpha(theme.palette.text.disabled, 0.18);
             }
@@ -90,6 +96,9 @@ export function ShortcutKeycap({
             return alpha(theme.palette.divider, quiet ? 0.52 : 0.78);
           },
           bgcolor: (theme) => {
+            if (onPrimary) {
+              return alpha(theme.palette.primary.contrastText, inactive ? 0.08 : active ? 0.24 : 0.14);
+            }
             if (inactive) {
               return alpha(theme.palette.action.disabledBackground, 0.12);
             }
@@ -108,14 +117,16 @@ export function ShortcutKeycap({
             }
             return alpha(theme.palette.background.paper, quiet ? 0.24 : 0.88);
           },
-          color: inactive
+          color: onPrimary
+            ? "primary.contrastText"
+            : inactive
             ? "text.disabled"
             : active
             ? "primary.main"
             : variant === "context" || accent
             ? "primary.main"
             : (quiet ? "text.disabled" : "text.secondary"),
-          boxShadow: inactive
+          boxShadow: onPrimary || inactive
             ? "none"
             : active
             ? (theme) =>
@@ -133,7 +144,8 @@ export function ShortcutKeycap({
           userSelect: "none",
           fontFamily:
             "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
-          fontSize: variant === "context" ? "0.5625rem" : "0.625rem",
+          // Protect keycap typography even when placed in MUI Button endIcon/startIcon slots.
+          fontSize: variant === "context" ? "0.5625rem !important" : "0.625rem !important",
           fontWeight: active ? 820 : 750,
           lineHeight: 1,
           whiteSpace: "nowrap",

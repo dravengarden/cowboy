@@ -47,20 +47,17 @@ export async function postCreateSession({
   idempotencyKey: string;
   payload: CreateSessionRequestPayload;
 }): Promise<CreateSessionResponse> {
-  const response = await fetch(
-    separate ? "/api/execution-sessions" : "/api/sessions",
-    {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        "idempotency-key": idempotencyKey,
-      },
-      body: JSON.stringify({
-        ...payload,
-        origin: "web",
-      }),
+  const response = await fetch(separate ? "/api/execution-sessions" : "/api/sessions", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "idempotency-key": idempotencyKey,
     },
-  );
+    body: JSON.stringify({
+      ...payload,
+      origin: "web",
+    }),
+  });
   if (!response.ok) {
     const detail = (await response.text()).trim();
     throw new Error(detail || `Session creation failed (${response.status})`);

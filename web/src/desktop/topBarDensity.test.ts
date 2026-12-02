@@ -1,3 +1,4 @@
+import { readDesktopTopBarSource } from "../appSource.test.ts";
 import { readFile } from "node:fs/promises";
 import { test } from "bun:test";
 import { assert, assertEquals } from "../../../tools/test-assert.ts";
@@ -56,10 +57,7 @@ test("density collapses the words before anything leaves the viewport", () => {
   // Re-expanding must clear the threshold by the hysteresis margin, or a
   // splitter parked on the boundary flickers between densities.
   assertEquals(topBarDensity(full, WIDTHS, "compact"), "compact");
-  assertEquals(
-    topBarDensity(full + TOPBAR_DENSITY_HYSTERESIS_PX, WIDTHS, "compact"),
-    "full",
-  );
+  assertEquals(topBarDensity(full + TOPBAR_DENSITY_HYSTERESIS_PX, WIDTHS, "compact"), "full");
   // An unmeasured strip keeps what it has instead of flashing.
   assertEquals(topBarDensity(0, WIDTHS, "full"), "full");
   assertEquals(topBarDensity(Number.NaN, WIDTHS, "compact"), "compact");
@@ -73,17 +71,12 @@ test("the countdown is what buys the narrower quota segment", () => {
 
 test("a second account window costs a column, not a segment", () => {
   assertEquals(usagePercentSegmentWidth(1), USAGE_SEGMENT_WIDTH_PX);
-  assertEquals(
-    usagePercentSegmentWidth(2),
-    USAGE_SEGMENT_WIDTH_PX + USAGE_WINDOW_WIDTH_PX,
-  );
+  assertEquals(usagePercentSegmentWidth(2), USAGE_SEGMENT_WIDTH_PX + USAGE_WINDOW_WIDTH_PX);
   assert(USAGE_WINDOW_WIDTH_PX < USAGE_SEGMENT_WIDTH_PX);
   assertEquals(usagePercentSegmentWidth(0), USAGE_SEGMENT_WIDTH_PX);
 });
 
-const topBar = await readFile(
-  new URL("./DesktopTopBarControls.tsx", import.meta.url), "utf8",
-);
+const topBar = await readDesktopTopBarSource();
 const app = await readAppSource();
 
 test("the quota strip spends its width on the countdown, not a stamp", () => {
@@ -105,11 +98,7 @@ test("density is measured against the room, not the strip's wishes", () => {
   // App.tsx owns the scroller; the strip itself is `max-content` and would
   // measure what it wants rather than what it has.
   assert(app.includes("data-desktop-topbar-scroller"));
-  assert(
-    topBar.includes(
-      'closest<HTMLElement>(\n      "[data-desktop-topbar-scroller]",\n    )',
-    ),
-  );
+  assert(/closest<HTMLElement>\(\s*"\[data-desktop-topbar-scroller\]"/u.test(topBar));
   assert(topBar.includes("new ResizeObserver(measure)"));
   assert(topBar.includes("observer.disconnect()"));
   // The previous tier feeds back in so the hysteresis can damp a boundary pane.
@@ -117,9 +106,5 @@ test("density is measured against the room, not the strip's wishes", () => {
   assert(topBar.includes("data-desktop-topbar-density={density}"));
   // The strip's own minimum follows the chosen tier, or collapsing the words
   // would not actually buy any room.
-  assert(
-    topBar.includes(
-      '(density === "full" ? sessionActionsMinWidth : compactActionsMinWidth)',
-    ),
-  );
+  assert(topBar.includes('(density === "full" ? sessionActionsMinWidth : compactActionsMinWidth)'));
 });

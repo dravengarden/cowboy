@@ -1,3 +1,6 @@
+import { TextareaCompletionPopup, useTextareaCompletionPicker } from "./composer/TextareaCompletionPopup";
+import { buildTextareaEditorHandle } from "./composer/textareaEditorHandle";
+import { computeTrigger, type PickerOption } from "./composer/textareaPickerHelpers";
 import {
   forwardRef,
   useEffect,
@@ -6,19 +9,17 @@ import {
   useRef,
   useState,
 } from "react";
-import { Box, Paper, Typography } from "@mui/material";
+import { Box } from "@mui/material";
 import type {
   ComposerEditorHandle,
   ComposerEditorSelection,
 } from "./ComposerEditor";
-import { type Attachment, clipboardFiles } from "./attachments";
+import { clipboardFiles } from "./attachments";
 import { readWebClipboard } from "./composer/webClipboard";
 import { hasNativeClipboardBridge } from "./composer/clipboardPort";
 import {
-  normalizeClipboardText,
   pastedTextBeatsFiles,
 } from "./composer/clipboardPastePolicy";
-import { insertNativeInlineImages } from "./composer/mobileCompactEditorPolicy";
 import { attachComposerInputDebug } from "./composer/composerInputDebug";
 import { reportMobileNativePasteEvent } from "./composer/mobileNativePasteTelemetry";
 import { textareaImeTelemetry } from "./composer/textareaImeTelemetry";
@@ -32,146 +33,19 @@ import { withoutNativeComposition } from "./composer/nativeComposition";
 import { isAppleTouchDevice } from "./keyboardGeometry";
 import type { AvailableCommand } from "./protocol";
 import { useSurfaceProfile } from "./surface/SurfaceProfile";
-import { mapOffset, textChanges } from "./documents/textMerge";
 import {
   mapNativeSelectionThroughValueChange,
   nativeTextareaFittedHeight,
   nativeTextareaNeedsScroll,
   type NativeTextEdit,
-  replaceNativeSelection,
-  wrapNativeSelection,
 } from "./composer/nativeTextareaEditing";
-import {
-  applyMarkdownEdit,
-  cycleHeading,
-  indentLines,
-  insertCodeBlock,
-  insertMarkdownLink,
-  outdentLines,
-  setHeading,
-  toggleChecklist,
-} from "./composer/markdownEditing";
-import {
-  inlineFormatCommand,
-  linePrefixCommand,
-  type MarkdownEditCommand,
-  NATIVE_INDENT_UNIT,
-} from "./composer/markdownEditingCommands";
+import { applyMarkdownEdit } from "./composer/markdownEditing";
+import type { MarkdownEditCommand } from "./composer/markdownEditingCommands";
 // Compatibility hook for composer call sites. Platform classification is owned
 // centrally by SurfaceProvider so every part of the app agrees on the active
 // interaction model (especially iPad + trackpad and hybrid devices).
 export function useTouchComposer(): boolean {
   return useSurfaceProfile().kind !== "desktop";
-}
-
-interface PickerOption {
-  /** Text to splice in (replaces the trigger token); includes a trailing space. */
-  apply: string;
-  primary: string;
-  secondary?: string;
-  slashCommand?: string;
-}
-
-// The active `@`/`/` trigger token at the caret, if any.
-interface Trigger {
-  type: "@" | "/";
-  from: number;
-  query: string;
-}
-
-// Find an active trigger token immediately before the caret — mirrors the desktop
-// CodeMirror rules (composerCompletions.ts): `/` only at the very start of the
-// input; `@` at the start or after whitespace. Returns null when neither applies
-// (caret moved / a space ended the token / the trigger was deleted), which
-// dismisses the popup.
-function computeTrigger(value: string, caret: number): Trigger | null {
-  const before = value.slice(0, caret);
-  // A second `/` makes it a path, not a command (Obsidian's slash rule).
-  const slash = /^\/([^\s/]*)$/u.exec(before);
-  if (slash) return { type: "/", from: 0, query: slash[1] ?? "" };
-  const at = /(?:^|\s)@(\S*)$/u.exec(before);
-  if (at) {
-    const q = at[1] ?? "";
-    return { type: "@", from: caret - q.length - 1, query: q };
-  }
-  return null;
-}
-
-// Caret line top inside a textarea (relative to its border box, after its own
-// scroll), measured with an off-screen mirror. Read-only: it never touches the
-// textarea's value, selection, or focus.
-function nativeTextareaCaretTop(
-  ta: HTMLTextAreaElement,
-): { top: number; lineHeight: number } | null {
-  const doc = ta.ownerDocument;
-  const view = doc.defaultView;
-  if (!view) return null;
-  const style = view.getComputedStyle(ta);
-  const mirror = doc.createElement("div");
-  for (const property of [
-    "boxSizing", "width", "paddingTop", "paddingRight", "paddingBottom",
-    "paddingLeft", "borderTopWidth", "borderRightWidth", "borderBottomWidth",
-    "borderLeftWidth", "borderStyle", "fontFamily", "fontSize", "fontWeight",
-    "fontStyle", "letterSpacing", "lineHeight", "textTransform", "wordSpacing",
-    "tabSize",
-  ] as const) {
-    mirror.style[property] = style[property];
-  }
-  mirror.style.position = "absolute";
-  mirror.style.visibility = "hidden";
-  mirror.style.top = "0";
-  mirror.style.left = "-9999px";
-  mirror.style.whiteSpace = "pre-wrap";
-  mirror.style.overflowWrap = "break-word";
-  mirror.textContent = ta.value.slice(0, ta.selectionStart ?? ta.value.length);
-  const marker = doc.createElement("span");
-  marker.textContent = "\u200b";
-  mirror.appendChild(marker);
-  doc.body.appendChild(mirror);
-  const top = marker.offsetTop - ta.scrollTop;
-  const lineHeight = marker.offsetHeight ||
-    Number.parseFloat(style.lineHeight) || 24;
-  mirror.remove();
-  return { top, lineHeight };
-}
-
-async function fetchFileOptions(
-  sessionId: string,
-  query: string,
-): Promise<PickerOption[]> {
-  const url = `/api/sessions/${encodeURIComponent(sessionId)}/files?q=${
-    encodeURIComponent(query)
-  }&limit=20`;
-  try {
-    const r = await fetch(url);
-    if (!r.ok) return [];
-    const d = (await r.json()) as { files?: string[] };
-    return (d.files ?? []).map((path) => {
-      const slash = path.lastIndexOf("/");
-      return {
-        apply: `@${path} `,
-        primary: slash >= 0 ? path.slice(slash + 1) : path,
-        ...(slash >= 0 ? { secondary: path.slice(0, slash) } : {}),
-      };
-    });
-  } catch {
-    return [];
-  }
-}
-
-function slashOptions(
-  commands: AvailableCommand[],
-  query: string,
-): PickerOption[] {
-  const q = query.toLowerCase();
-  return commands
-    .filter((c) => c.name.toLowerCase().includes(q))
-    .map((c) => ({
-      apply: `/${c.name} `,
-      primary: `/${c.name}`,
-      secondary: c.description,
-      slashCommand: c.name,
-    }));
 }
 
 // Native-<textarea> composer for TOUCH devices, exposing the same
@@ -294,69 +168,18 @@ export const ComposerTextarea = forwardRef<
     );
   };
   const selectedSlashCommandRef = useRef<string | null>(null);
-  const [trigger, setTrigger] = useState<Trigger | null>(null);
-  const [options, setOptions] = useState<PickerOption[]>([]);
-  // Keyboard-highlighted picker row, as in Obsidian's suggestion list and the
-  // CM6 completion list this textarea hands off to.
-  const [selectedOption, setSelectedOption] = useState(0);
-  // A fitted MUI textarea commonly reports scrollHeight one CSS pixel taller
-  // than clientHeight due to line-height rounding. Promoting that residue to an
-  // iOS scroll container makes UIKit keep a stale caret rect after Return. Only
-  // enable native scrolling for meaningful overflow; this state changes at the
-  // fit/overflow boundary, not on every keystroke.
   const [nativeScrollable, setNativeScrollable] = useState(false);
-  // Top edge (viewport px) of the input the picker is anchored to. The picker
-  // opens UPWARD (bottom:100%), so the space above the input is its ceiling —
-  // and that space SHRINKS when the keyboard is up. We cap the popup to it (see
-  // the maxHeight calc) so its top can never overflow off-screen, clipping the
-  // first options with no way to reach them (the reported bug). Remeasured while
-  // the picker is open: on each keystroke (a multiline textarea grows, moving
-  // its top) and on visualViewport resize (keyboard open/close, rotation).
-  const [anchorTop, setAnchorTop] = useState(0);
-  // Expanded (fullscreen) canvases fill the screen, so "above the input" is
-  // under the status bar. There the list follows the caret line like
-  // Obsidian's suggest: below it when the lower half has room, else above.
-  const [caretPlacement, setCaretPlacement] = useState<
-    { side: "below" | "above"; offset: number; room: number } | null
-  >(null);
-  const pickerOpen = Boolean(trigger) && options.length > 0;
-  useEffect(() => {
-    setSelectedOption(0);
-  }, [options]);
-  useLayoutEffect(() => {
-    if (!pickerOpen) return undefined;
-    const measure = (): void => {
-      const ta = inputRef.current;
-      const r = ta?.getBoundingClientRect();
-      if (r) setAnchorTop(r.top);
-      if (!ta || !r || !expanded) {
-        setCaretPlacement(null);
-        return;
-      }
-      const caret = nativeTextareaCaretTop(ta);
-      if (caret === null) {
-        setCaretPlacement(null);
-        return;
-      }
-      const lineBottom = caret.top + caret.lineHeight;
-      const roomBelow = r.height - lineBottom;
-      setCaretPlacement(
-        roomBelow >= Math.min(200, r.height / 2)
-          ? { side: "below", offset: lineBottom, room: roomBelow }
-          : { side: "above", offset: r.height - caret.top, room: caret.top },
-      );
-    };
-    measure();
-    const vv = globalThis.visualViewport;
-    vv?.addEventListener("resize", measure);
-    vv?.addEventListener("scroll", measure);
-    return () => {
-      vv?.removeEventListener("resize", measure);
-      vv?.removeEventListener("scroll", measure);
-    };
-  }, [pickerOpen, value, expanded, trigger]);
-  const commandsRef = useRef(commands);
-  commandsRef.current = commands;
+  const {
+    trigger,
+    setTrigger,
+    options,
+    selectedOption,
+    setSelectedOption,
+    anchorTop,
+    caretPlacement,
+    pickerOpen,
+    sync,
+  } = useTextareaCompletionPicker({ inputRef, value, expanded, sessionId, commands });
 
   const fitNativeTextareaExactly = (ta: HTMLTextAreaElement): void => {
     // Read the natural content height only after releasing the previous inline
@@ -618,31 +441,6 @@ export const ComposerTextarea = forwardRef<
       }, { afterComposition: true });
     });
 
-  const sync = (v: string, caret: number): void =>
-    setTrigger(computeTrigger(v, caret));
-
-  useEffect(() => {
-    if (!trigger) {
-      setOptions([]);
-      return undefined;
-    }
-    if (trigger.type === "/") {
-      setOptions(slashOptions(commandsRef.current(), trigger.query));
-      return undefined;
-    }
-    if (!sessionId) { setOptions([]); return undefined; }
-    let cancelled = false;
-    const t = setTimeout(() => {
-      void fetchFileOptions(sessionId, trigger.query).then((opts) => {
-        if (!cancelled) setOptions(opts);
-      });
-    }, 150);
-    return () => {
-      cancelled = true;
-      clearTimeout(t);
-    };
-  }, [trigger?.type, trigger?.query, sessionId]);
-
   // Splice the chosen token in. The option row's mousedown preventDefault keeps
   // the textarea focused, so move the live native caret synchronously and do not
   // schedule a post-render selection write.
@@ -662,336 +460,39 @@ export const ComposerTextarea = forwardRef<
     if (ta) publishSelection(ta);
   };
 
-  useImperativeHandle(ref, () => ({
-    focus: (): void => inputRef.current?.focus(),
-    hasFocus: (): boolean => {
-      const ta = inputRef.current;
-      return ta !== null && ta.ownerDocument.activeElement === ta;
-    },
-    // The browser owns selection reveal for the native textarea. Keep this a
-    // no-op so a viewport resize never rewrites UIKit selection or IME state.
-    revealSelection: (): void => undefined,
-    getValue: (): string => inputRef.current?.value ?? value, isComposing: (): boolean => nativeImeOwns(),
-    // Never write while the iOS IME owns marked text (pitfalls #83/#84); the
-    // caller retries after composition. The caret follows the remote edits.
-    applyRemoteText: (next: string): boolean => {
-      const ta = inputRef.current;
-      if (!ta) return false;
-      if (nativeImeOwns()) return false;
-      if (ta.value === next) return true;
-      const changes = textChanges(ta.value, next);
-      const focused = ta.ownerDocument.activeElement === ta;
-      const selection = focused ? rememberSelection(ta) : rememberedSelection(ta);
-      const anchor = mapOffset(selection.anchor, changes);
-      const head = mapOffset(selection.head, changes);
-      ta.value = next;
-      lastNativeValueRef.current = next;
-      if (focused) {
-        ta.setSelectionRange(
-          Math.min(anchor, head),
-          Math.max(anchor, head),
-          anchor > head ? "backward" : "forward",
-        );
-      }
-      lastSelectionRef.current = { anchor, head };
-      return true;
-    },
-    getSelection: (): ComposerEditorSelection => {
-      const ta = inputRef.current;
-      if (!ta) return lastSelectionRef.current;
-      return ta.ownerDocument.activeElement === ta
-        ? rememberSelection(ta)
-        : rememberedSelection(ta);
-    },
-    focusSelection: (selection: ComposerEditorSelection): void => {
-      const ta = inputRef.current;
-      if (!ta) return;
-      const clamp = (position: number): number =>
-        Math.max(0, Math.min(position, ta.value.length));
-      const anchor = clamp(selection.anchor);
-      const head = clamp(selection.head);
-      ta.focus();
-      ta.setSelectionRange(
-        Math.min(anchor, head),
-        Math.max(anchor, head),
-        anchor > head ? "backward" : "forward",
-      );
-      lastSelectionRef.current = { anchor, head };
-      publishSelection(ta);
-    },
-    // The native touch textarea has no Vim state; Escape belongs to its host.
-    // No Vim here; only a visible `@`/`/` picker keeps Escape local.
-    escapeBelongsToApp: (): boolean => !pickerOpen,
-    focusEnd: (): void => {
-      const ta = inputRef.current;
-      if (!ta) return;
-      ta.focus();
-      const end = ta.value.length;
-      ta.setSelectionRange(end, end);
-      rememberSelection(ta);
-    },
-    insertTrigger: (ch: string): void => {
-      const ta = inputRef.current;
-      const current = currentTextSelection();
-      const at = current.from;
-      const next = current.value.slice(0, at) + ch +
-        current.value.slice(current.to);
-      const pos = at + ch.length;
-      ta?.focus(); // synchronous, inside the toolbar-button tap gesture — safe
-      if (ta) writeNativeEdit(ta, { value: next, from: pos, to: pos });
-      onChange(next);
-      sync(next, pos);
-      if (ta) publishSelection(ta);
-    },
-    insertText: (
-      text: string,
-      capturedSelection?: ComposerEditorSelection,
-    ): void => {
-      const insert = normalizeClipboardText(text);
-      if (insert.length === 0) return;
-      const ta = inputRef.current;
-      const paste = (): void => {
-        const current = ta?.value ?? value;
-        const anchor = capturedSelection?.anchor ??
-          ta?.selectionStart ?? current.length;
-        const head = capturedSelection?.head ??
-          ta?.selectionEnd ?? anchor;
-        applyTextEdit(
-          replaceNativeSelection(current, anchor, head, insert),
-          { afterComposition: true },
-        );
-      };
-      // Dock Paste is explicit: commit live marked text, then insert.
-      runOutsideNativeIme(paste);
-    },
-    // Clearing runs after an asynchronous delivery acknowledgement, when the
-    // Mobile keyboard has already been released on purpose. Do not refocus.
-    // Send and Clear all are explicit actions that may arrive while pinyin is
-    // still marked. Assigning `value` then wipes WebKit's composition node
-    // behind the IME's back and every later key is swallowed (iOS 26
-    // Simulator). Commit the composition first (composer/nativeComposition.ts)
-    // and clear through the editing command so Undo still works.
-    clear: (): void => {
-      selectedSlashCommandRef.current = null;
-      const ta = inputRef.current;
-      const doClear = (): void => {
-        // Write regardless of the post-compositionend hold: a deliberate
-        // commit has no leftover marked text (#110).
-        if (ta && ta.value !== "") {
-          writeUndoableNativeEdit(ta, { value: "", from: 0, to: 0 });
-        }
-        onChange("");
-        setTrigger(null);
-        if (ta) publishSelection(ta);
-      };
-      runOutsideNativeIme(doClear);
-    },
-    consumeSelectedSlashCommand: (): string | null => {
-      const command = selectedSlashCommandRef.current;
-      selectedSlashCommandRef.current = null;
-      return command;
-    },
-    // Preserve the placement token even though a native textarea cannot render
-    // the widget itself. PlatformComposerEditor sees the controlled value gain
-    // the token and immediately promotes this same document to CM6, where the
-    // registered attachment renders inline at this exact position.
-    insertImage: (attachment: Attachment): void => {
-      const ta = inputRef.current;
-      const current = ta?.value ?? value;
-      const at = ta?.selectionStart ?? current.length;
-      const to = ta?.selectionEnd ?? at;
-      const edit = insertNativeInlineImages(current, at, to, [attachment]);
-      // Record before onChange schedules the render that replaces this textarea.
-      onInlineImageInsertion?.(edit.caret, attachment.pending === true);
-      if (ta) {
-        writeUndoableNativeEdit(ta, {
-          value: edit.value,
-          from: edit.caret,
-          to: edit.caret,
-        });
-      }
-      onChange(edit.value);
-    },
-    insertImages: (
-      attachments: Attachment[],
-      capturedSelection?: ComposerEditorSelection,
-    ): void => {
-      if (attachments.length === 0) return;
-      const ta = inputRef.current;
-      // Read the live DOM value: image conversion is asynchronous and React's
-      // render-time `value` may lag text entered while the clipboard was read.
-      const current = ta?.value ?? value;
-      const anchor = capturedSelection?.anchor ??
-        ta?.selectionStart ?? current.length;
-      const head = capturedSelection?.head ?? ta?.selectionEnd ?? anchor;
-      const at = Math.min(anchor, head);
-      const to = Math.max(anchor, head);
-      const edit = insertNativeInlineImages(current, at, to, attachments);
-      // CM6's initial EditorState consumes this exact selection in the same
-      // promotion commit. Defaulting to 0 strands the caret before the image.
-      onInlineImageInsertion?.(
-        edit.caret,
-        attachments.some((attachment) => attachment.pending === true),
-      );
-      if (ta) {
-        // The accessory button prevents pointer-down focus transfer, but iOS may
-        // briefly project BODY while showing its native paste affordance. Restore
-        // the same textarea before the promotion render so the replacement CM6
-        // inherits the still-open keyboard rather than needing delayed refocus.
-        ta.focus();
-        // The editing command, not a value write: a paste can land while
-        // pinyin is still marked, and a value write kills the keyboard.
-        writeUndoableNativeEdit(ta, {
-          value: edit.value,
-          from: edit.caret,
-          to: edit.caret,
-        });
-      }
-      onChange(edit.value);
-    },
-    refreshImages: (): void => undefined,
-    deleteImage: (): void => undefined,
-    // The fullscreen touch editor deliberately remains a native textarea while
-    // it has no inline-image widget. Apply the same literal Markdown operations
-    // as CM6 without replacing the native first responder.
-    wrap: (before: string, after: string): void => {
-      const current = currentTextSelection();
-      applyTextEdit(
-        wrapNativeSelection(
-          current.value,
-          current.from,
-          current.to,
-          before,
-          after,
-        ),
-      );
-    },
-    // Same Obsidian command implementations as the CM6 engine
-    // (composer/markdownEditing.ts), applied as one undoable native edit.
-    toggleWrap: (marker: string): void => {
-      const command = inlineFormatCommand(marker);
-      if (command) applyMarkdownCommand(command);
-    },
-    indent: (): void =>
-      applyMarkdownCommand((doc, selection) =>
-        indentLines(doc, selection, NATIVE_INDENT_UNIT)
-      ),
-    outdent: (): void =>
-      applyMarkdownCommand((doc, selection) =>
-        outdentLines(doc, selection, NATIVE_INDENT_UNIT, 4)
-      ),
-    toggleLinePrefix: (prefix: string): void => {
-      const command = linePrefixCommand(prefix);
-      if (command) applyMarkdownCommand(command);
-    },
-    cycleHeading: (): void => applyMarkdownCommand(cycleHeading),
-    setHeading: (level: number): void =>
-      applyMarkdownCommand((doc, selection) => setHeading(doc, selection, level)),
-    toggleCheckbox: (): void => applyMarkdownCommand(toggleChecklist),
-    insertLink: (): void => applyMarkdownCommand(insertMarkdownLink),
-    insertCodeBlock: (): void => applyMarkdownCommand(insertCodeBlock),
-    undo: (): void => {
-      const ta = inputRef.current;
-      if (!ta) return;
-      ta.focus();
-      document.execCommand("undo");
-      lastNativeValueRef.current = ta.value;
-      onChange(ta.value);
-      publishSelection(ta);
-    },
-    redo: (): void => {
-      const ta = inputRef.current;
-      if (!ta) return;
-      ta.focus();
-      document.execCommand("redo");
-      lastNativeValueRef.current = ta.value;
-      onChange(ta.value);
-      publishSelection(ta);
-    },
-  }));
+  useImperativeHandle(ref, () =>
+    buildTextareaEditorHandle({
+      value,
+      pickerOpen,
+      inputRef,
+      lastNativeValueRef,
+      lastSelectionRef,
+      selectedSlashCommandRef,
+      nativeImeOwns,
+      runOutsideNativeIme,
+      rememberSelection,
+      rememberedSelection,
+      publishSelection,
+      currentTextSelection,
+      writeNativeEdit,
+      writeUndoableNativeEdit,
+      applyTextEdit,
+      applyMarkdownCommand,
+      sync,
+      onChange,
+      setTrigger,
+      onInlineImageInsertion,
+    }),
+  );
 
   const popup = trigger && options.length > 0 && (
-    <Paper
-      elevation={6}
-      sx={{
-        position: "absolute",
-        left: 0,
-        right: 0,
-        ...(caretPlacement
-          ? {
-            ...(caretPlacement.side === "below"
-              ? { top: `${String(caretPlacement.offset + 4)}px` }
-              : { bottom: `${String(caretPlacement.offset + 4)}px` }),
-            maxHeight: `${String(Math.max(96, Math.min(caretPlacement.room - 8, 320)))}px`,
-          }
-          : { bottom: "100%", mb: 0.5 }),
-        // Cap to the space ABOVE the input so the popup never overflows the top
-        // of the screen and clips its first rows. `anchorTop` is the input's
-        // distance from the (visual) viewport top; minus the safe-area inset +
-        // a gap is exactly the room available. clamp keeps a usable floor and
-        // never exceeds 40vh on a tall/keyboard-less screen. overflowY:auto then
-        // makes every option reachable by scrolling within that bound.
-        ...(!caretPlacement && {
-          maxHeight: anchorTop > 0
-            ? `clamp(120px, calc(${
-              String(anchorTop)
-            }px - var(--cowboy-system-top-clearance) - 12px), 40vh)`
-            : "40vh",
-        }),
-        overflowY: "auto",
-        borderRadius: 1.5,
-        zIndex: 4,
-        py: 0.5,
-      }}
-    >
-      {options.map((o, index) => (
-        <Box
-          key={o.apply}
-          role="option"
-          aria-selected={index === selectedOption}
-          // preventDefault on mousedown keeps the textarea focused (the keyboard
-          // never drops); a plain Box isn't focusable so it can't steal focus.
-          // Select on click so the list can still be scrolled by dragging.
-          onMouseDown={(e): void => e.preventDefault()}
-          onClick={(): void => applyOption(o)}
-          sx={{
-            px: 1.5,
-            py: 0.625,
-            cursor: "pointer",
-            minWidth: 0,
-            // Single line: bold-ish name + muted, ellipsized description on the
-            // SAME row, so ~twice as many options fit in the cramped space above
-            // the keyboard (command-palette density). Baseline-aligned so the
-            // smaller description sits on the name's text baseline.
-            display: "flex",
-            alignItems: "baseline",
-            gap: 1,
-            // Return accepts this row, as in the CM6 list and Obsidian.
-            ...(index === selectedOption && { bgcolor: "action.selected" }),
-            "&:active": { bgcolor: "action.selected" },
-            "@media (hover: hover)": { "&:hover": { bgcolor: "action.hover" } },
-          }}
-        >
-          <Typography
-            variant="body2"
-            noWrap
-            sx={{ fontWeight: 500, flexShrink: 0, maxWidth: "60%" }}
-          >
-            {o.primary}
-          </Typography>
-          {o.secondary != null && o.secondary !== "" && (
-            <Typography
-              variant="caption"
-              color="text.secondary"
-              noWrap
-              sx={{ flex: 1, minWidth: 0 }}
-            >
-              {o.secondary}
-            </Typography>
-          )}
-        </Box>
-      ))}
-    </Paper>
+    <TextareaCompletionPopup
+      options={options}
+      selectedOption={selectedOption}
+      anchorTop={anchorTop}
+      caretPlacement={caretPlacement}
+      onSelect={applyOption}
+    />
   );
 
   return (

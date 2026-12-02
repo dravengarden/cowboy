@@ -1,8 +1,6 @@
+import { useMachineSetupController } from "./useMachineSetupController";
 import { desktopSize } from "../surface/desktopSize";
-import {
-  ArrowBackRounded,
-  Settings as SettingsIcon,
-} from "@mui/icons-material";
+import { ArrowBackRounded, Settings as SettingsIcon } from "@mui/icons-material";
 import {
   Alert,
   Box,
@@ -13,20 +11,12 @@ import {
   TextField,
   Typography,
 } from "@mui/material";
-import { useEffect, useState } from "react";
-import { useProductAuth } from "../auth/ProductAuthGate";
-import { useStoreSelector } from "../store";
-import { needsMachineSetup } from "./machineReady";
 
 // Fill these when the public guide and installable skill are published.
 const MACHINE_SETUP_DOCS_URL = "";
 const MACHINE_SETUP_SKILL_URL = "";
 
-import {
-  CopyBlock,
-  SetupReference,
-  SetupSettings,
-} from "./MachineSetupPrimitives";
+import { CopyBlock, SetupReference, SetupSettings } from "./MachineSetupPrimitives";
 export {
   Choice,
   CopyBlock,
@@ -35,127 +25,29 @@ export {
 } from "./MachineSetupPrimitives";
 
 export function MachineSetupPage(): React.JSX.Element {
-  const { me } = useProductAuth();
-  const machines = useStoreSelector((snapshot) => snapshot.machines);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [displayName, setDisplayName] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [waiting, setWaiting] = useState(false);
-  const [nowMs, setNowMs] = useState(() => Date.now());
-  const [issued, setIssued] = useState<
-    {
-      token: string;
-      machine_id: string;
-      display_name: string;
-      expires_in_seconds: number;
-      expires_at_ms: number;
-      origin: string;
-    } | null
-  >(null);
-
-  useEffect(() => {
-    if (!issued) return;
-    if (!needsMachineSetup(machines)) setWaiting(false);
-  }, [issued, machines]);
-
-  useEffect(() => {
-    if (!issued) return;
-    setNowMs(Date.now());
-    const timer = globalThis.setInterval(() => setNowMs(Date.now()), 1000);
-    return () => globalThis.clearInterval(timer);
-  }, [issued]);
-
-  const create = (): void => {
-    if (busy) return;
-    setBusy(true);
-    setError(null);
-    const name = displayName.trim();
-    void fetch("/api/machines/enrollment", {
-      method: "POST",
-      cache: "no-store",
-      credentials: "same-origin",
-      headers: {
-        accept: "application/json",
-        "content-type": "application/json",
-      },
-      body: JSON.stringify(name ? { display_name: name } : {}),
-    })
-      .then(async (response) => {
-        const text = await response.text();
-        if (!response.ok) throw new Error(text || response.statusText);
-        return text
-          ? JSON.parse(text) as {
-            token: string;
-            machine_id: string;
-            display_name: string;
-            expires_in_seconds: number;
-          }
-          : null;
-      })
-      .then((body) => {
-        if (!body?.token) throw new Error("Enrollment token missing");
-        setIssued({
-          token: body.token,
-          machine_id: body.machine_id,
-          display_name: body.display_name,
-          expires_in_seconds: body.expires_in_seconds,
-          expires_at_ms: Date.now() + body.expires_in_seconds * 1000,
-          origin: globalThis.location.origin,
-        });
-        setWaiting(true);
-      })
-      .catch((err: unknown) => {
-        setError(
-          err instanceof Error ? err.message : "Could not create machine",
-        );
-      })
-      .finally(() => setBusy(false));
-  };
-
-  const abandon = (): void => {
-    if (busy || !issued) return;
-    const token = issued.token;
-    setBusy(true);
-    setError(null);
-    void fetch("/api/machines/enrollment", {
-      method: "DELETE",
-      cache: "no-store",
-      credentials: "same-origin",
-      headers: {
-        accept: "application/json",
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({ token }),
-    })
-      .then(async (response) => {
-        if (response.ok) return;
-        const text = await response.text();
-        throw new Error(text || response.statusText);
-      })
-      .then(() => {
-        setIssued(null);
-        setWaiting(false);
-      })
-      .catch((err: unknown) => {
-        setError(
-          err instanceof Error
-            ? err.message
-            : "Could not discard enrollment code",
-        );
-      })
-      .finally(() => setBusy(false));
-  };
-
-  const command = issued ? `cowboy register ${issued.origin}` : "";
-  const backgroundCommand = issued ? `${command} --background` : "";
+  const {
+    me,
+    settingsOpen,
+    setSettingsOpen,
+    displayName,
+    setDisplayName,
+    busy,
+    error,
+    waiting,
+    nowMs,
+    issued,
+    command,
+    backgroundCommand,
+    create,
+    abandon,
+  } = useMachineSetupController();
   const remainingSeconds = issued
     ? Math.max(0, Math.ceil((issued.expires_at_ms - nowMs) / 1000))
     : 0;
   const expired = issued !== null && remainingSeconds === 0;
-  const expiryLabel = `${Math.floor(remainingSeconds / 60)}:${
-    String(remainingSeconds % 60).padStart(2, "0")
-  }`;
+  const expiryLabel = `${Math.floor(remainingSeconds / 60)}:${String(
+    remainingSeconds % 60,
+  ).padStart(2, "0")}`;
 
   return (
     <Box
@@ -180,10 +72,7 @@ export function MachineSetupPage(): React.JSX.Element {
       >
         <SettingsIcon />
       </IconButton>
-      <SetupSettings
-        open={settingsOpen}
-        onClose={(): void => setSettingsOpen(false)}
-      />
+      <SetupSettings open={settingsOpen} onClose={(): void => setSettingsOpen(false)} />
       <Stack spacing={3} sx={{ width: "100%", maxWidth: 420 }}>
         <Box>
           <Typography
@@ -200,139 +89,115 @@ export function MachineSetupPage(): React.JSX.Element {
             Connect a computer
           </Typography>
           <Typography color="text.secondary" sx={{ mt: 0.75 }}>
-            Cowboy runs agents on a machine you register, not in this browser.
-            Create a one-time code, then run the command on that computer.
+            Cowboy runs agents on a machine you register, not in this browser. Create a one-time
+            code, then run the command on that computer.
           </Typography>
         </Box>
         {error ? <Alert severity="error">{error}</Alert> : null}
-        {issued
-          ? (
-            <>
-              <CopyBlock
-                label="On that computer, run"
-                value={command}
-                hint="Runs in this terminal. Keep it open while you want this computer online."
-              />
-              <CopyBlock
-                label="Or keep it online in the background"
-                value={backgroundCommand}
-                hint="Installs and starts a per-user background service. Choose one command, then paste the token."
-              />
-              <CopyBlock
-                label="Then paste this token"
-                value={issued.token}
-                hint={expired
+        {issued ? (
+          <>
+            <CopyBlock
+              label="On that computer, run"
+              value={command}
+              hint="Runs in this terminal. Keep it open while you want this computer online."
+            />
+            <CopyBlock
+              label="Or keep it online in the background"
+              value={backgroundCommand}
+              hint="Installs and starts a per-user background service. Choose one command, then paste the token."
+            />
+            <CopyBlock
+              label="Then paste this token"
+              value={issued.token}
+              hint={
+                expired
                   ? "This one-time token has expired."
-                  : `Shown once. Expires in ${expiryLabel}.`}
-                secret
-              />
-              {expired
-                ? (
-                  <Alert
-                    severity="warning"
-                    action={
-                      <Button color="warning" disabled={busy} onClick={create}>
-                        {busy ? "Creating…" : "Create a new code"}
-                      </Button>
-                    }
-                  >
-                    Enrollment code expired. Generate a fresh code before
-                    registering this computer.
-                  </Alert>
-                )
-                : waiting
-                ? (
-                  <Stack direction="row" spacing={1.25} alignItems="center">
-                    <CircularProgress size={desktopSize(18)} />
-                    <Typography color="text.secondary">
-                      Waiting for {issued.display_name} to come online…
-                    </Typography>
-                  </Stack>
-                )
-                : (
-                  <Alert severity="success">
-                    Computer connected. Opening Cowboy…
-                  </Alert>
-                )}
-              {waiting || expired
-                ? (
-                  <Stack
-                    direction="row"
-                    spacing={1}
-                    alignItems="center"
-                    flexWrap="wrap"
-                  >
-                    <Button
-                      variant="text"
-                      color="inherit"
-                      disabled={busy}
-                      startIcon={<ArrowBackRounded />}
-                      onClick={abandon}
-                    >
-                      {busy ? "Discarding…" : "Back"}
-                    </Button>
-                    <Typography color="text.secondary" sx={{ fontSize: desktopSize(13) }}>
-                      Discard this code and edit the computer name.
-                    </Typography>
-                  </Stack>
-                )
-                : null}
-            </>
-          )
-          : (
-            <>
-              <TextField
-                label="Name this computer"
-                value={displayName}
-                autoFocus
-                placeholder="MacBook, studio PC…"
-                helperText="Optional. Cowboy assigns the machine id."
-                onChange={(event) => setDisplayName(event.target.value)}
-                fullWidth
-              />
-              <Button
-                variant="contained"
-                size="large"
-                disabled={busy}
-                onClick={create}
+                  : `Shown once. Expires in ${expiryLabel}.`
+              }
+              secret
+            />
+            {expired ? (
+              <Alert
+                severity="warning"
+                action={
+                  <Button color="warning" disabled={busy} onClick={create}>
+                    {busy ? "Creating…" : "Create a new code"}
+                  </Button>
+                }
               >
-                {busy ? "Creating…" : "Create code"}
-              </Button>
-              <Typography color="text.secondary" sx={{ fontSize: desktopSize(13) }}>
-                You will get{" "}
-                <Box
-                  component="span"
-                  sx={{
-                    fontFamily:
-                      "ui-monospace, SFMono-Regular, Menlo, monospace",
-                    fontSize: desktopSize(13),
-                  }}
+                Enrollment code expired. Generate a fresh code before registering this computer.
+              </Alert>
+            ) : waiting ? (
+              <Stack direction="row" spacing={1.25} alignItems="center">
+                <CircularProgress size={desktopSize(18)} />
+                <Typography color="text.secondary">
+                  Waiting for {issued.display_name} to come online…
+                </Typography>
+              </Stack>
+            ) : (
+              <Alert severity="success">Computer connected. Opening Cowboy…</Alert>
+            )}
+            {waiting || expired ? (
+              <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap">
+                <Button
+                  variant="text"
+                  color="inherit"
+                  disabled={busy}
+                  startIcon={<ArrowBackRounded />}
+                  onClick={abandon}
                 >
-                  cowboy register {globalThis.location.origin}
-                </Box>{" "}
-                and a one-time token to paste.
-              </Typography>
-              <Typography color="text.secondary" sx={{ fontSize: desktopSize(13) }}>
-                The default command runs in the current terminal. Add{" "}
-                <Box
-                  component="span"
-                  sx={{
-                    fontFamily:
-                      "ui-monospace, SFMono-Regular, Menlo, monospace",
-                  }}
-                >
-                  --background
-                </Box>{" "}
-                to install and start a background service instead.
-              </Typography>
-              <Typography
-                color="text.secondary"
-                sx={{ fontSize: desktopSize(13), opacity: 0.8 }}
+                  {busy ? "Discarding…" : "Back"}
+                </Button>
+                <Typography color="text.secondary" sx={{ fontSize: desktopSize(13) }}>
+                  Discard this code and edit the computer name.
+                </Typography>
+              </Stack>
+            ) : null}
+          </>
+        ) : (
+          <>
+            <TextField
+              label="Name this computer"
+              value={displayName}
+              autoFocus
+              placeholder="MacBook, studio PC…"
+              helperText="Optional. Cowboy assigns the machine id."
+              onChange={(event) => setDisplayName(event.target.value)}
+              fullWidth
+            />
+            <Button variant="contained" size="large" disabled={busy} onClick={create}>
+              {busy ? "Creating…" : "Create code"}
+            </Button>
+            <Typography color="text.secondary" sx={{ fontSize: desktopSize(13) }}>
+              You will get{" "}
+              <Box
+                component="span"
+                sx={{
+                  fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+                  fontSize: desktopSize(13),
+                }}
               >
-                Signed in as {me.account}
-              </Typography>
-            </>
-          )}
+                cowboy register {globalThis.location.origin}
+              </Box>{" "}
+              and a one-time token to paste.
+            </Typography>
+            <Typography color="text.secondary" sx={{ fontSize: desktopSize(13) }}>
+              The default command runs in the current terminal. Add{" "}
+              <Box
+                component="span"
+                sx={{
+                  fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+                }}
+              >
+                --background
+              </Box>{" "}
+              to install and start a background service instead.
+            </Typography>
+            <Typography color="text.secondary" sx={{ fontSize: desktopSize(13), opacity: 0.8 }}>
+              Signed in as {me.account}
+            </Typography>
+          </>
+        )}
         <Stack direction="row" spacing={1} flexWrap="wrap">
           <SetupReference href={MACHINE_SETUP_DOCS_URL} label="Setup guide" />
           <SetupReference href={MACHINE_SETUP_SKILL_URL} label="Setup skill" />

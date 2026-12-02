@@ -1,31 +1,11 @@
 import { useEffect, useState } from "react";
+import { type ServiceMetrics, useServiceMetricsController } from "./useServiceMetricsController";
+export type { ServiceMetrics };
 import { Alert, Box, Button, Divider, Stack, Typography } from "@mui/material";
-import {
-  CapacityMeter,
-  MetricDistribution,
-  MetricFacts,
-} from "./InfoMetricVisuals";
-import {
-  type ClientRuntimeMetrics,
-  readClientRuntimeMetrics,
-} from "./clientRuntimeMetrics";
-import { expectHttpOk } from "./httpResponse";
+import { CapacityMeter, MetricDistribution, MetricFacts } from "./InfoMetricVisuals";
+import { type ClientRuntimeMetrics, readClientRuntimeMetrics } from "./clientRuntimeMetrics";
 import { formatBytes } from "./machineResources";
 import { desktopSize } from "./surface/desktopSize";
-
-export interface ServiceMetrics {
-  db_bytes: number;
-  events_rows: number;
-  sessions_live: number;
-  sessions_deleted: number;
-  daemon_rss_bytes: number;
-  observability_pending: number;
-  observability_accepted_batches: number;
-  observability_dropped_batches: number;
-  observability_failed_log_batches: number;
-  observability_failed_metric_batches: number;
-  observability_failed_trace_batches?: number;
-}
 
 const summarySx = {
   border: 1,
@@ -54,19 +34,11 @@ export function ServiceMetricsSummary({
         }}
       >
         {[
-          [
-            "Database",
-            formatBytes(m.db_bytes),
-            `${m.events_rows.toLocaleString()} event rows`,
-          ],
+          ["Database", formatBytes(m.db_bytes), `${m.events_rows.toLocaleString()} event rows`],
           ["Daemon memory", formatBytes(m.daemon_rss_bytes), "Current process"],
         ].map(([label, value, detail]) => (
           <Box key={label} sx={{ minWidth: 0 }}>
-            <Typography
-              variant="caption"
-              color="text.secondary"
-              display="block"
-            >
+            <Typography variant="caption" color="text.secondary" display="block">
               {label}
             </Typography>
             <Typography
@@ -96,12 +68,7 @@ export function ServiceMetricsSummary({
         Live includes sleeping · Deleted purge: ≤3d
       </Typography>
       <Divider />
-      <Stack
-        direction="row"
-        alignItems="baseline"
-        justifyContent="space-between"
-        gap={1}
-      >
+      <Stack direction="row" alignItems="baseline" justifyContent="space-between" gap={1}>
         <Typography variant="body2" fontWeight={600}>
           Telemetry batches
         </Typography>
@@ -119,9 +86,7 @@ export function ServiceMetricsSummary({
           {
             label: "Dropped",
             value: m.observability_dropped_batches.toLocaleString(),
-            ...(m.observability_dropped_batches > 0
-              ? { tone: "warning" as const }
-              : {}),
+            ...(m.observability_dropped_batches > 0 ? { tone: "warning" as const } : {}),
           },
           {
             label: "Export failures",
@@ -138,51 +103,13 @@ export function ServiceMetricsSummary({
 }
 
 export function ServiceStorageInfoSection(): React.JSX.Element {
-  const [metrics, setMetrics] = useState<ServiceMetrics | null>(null);
-  const [error, setError] = useState<string>();
-  const [attempt, setAttempt] = useState(0);
-  useEffect(() => {
-    const ctrl = new AbortController();
-    setError(undefined);
-    void (async () => {
-      try {
-        const response = await fetch("/api/metrics", { signal: ctrl.signal });
-        await expectHttpOk(response, "Could not load Service metrics");
-        const next = (await response.json()) as ServiceMetrics;
-        const required = [
-          "db_bytes",
-          "events_rows",
-          "sessions_live",
-          "sessions_deleted",
-          "daemon_rss_bytes",
-          "observability_pending",
-          "observability_accepted_batches",
-          "observability_dropped_batches",
-          "observability_failed_log_batches",
-          "observability_failed_metric_batches",
-        ] as const;
-        if (
-          !next ||
-          required.some((key) => !Number.isFinite(next[key]) || next[key] < 0)
-        )
-          throw new Error("Service metrics are unavailable in this response.");
-        if (!ctrl.signal.aborted) setMetrics(next);
-      } catch (cause) {
-        if (!ctrl.signal.aborted)
-          setError(cause instanceof Error ? cause.message : String(cause));
-      }
-    })();
-    return () => ctrl.abort();
-  }, [attempt]);
-  if (error)
+  const { metrics, error, retry } = useServiceMetricsController();
+  if (error) {
     return (
       <Alert
         severity="warning"
         action={
-          <Button
-            color="inherit"
-            onClick={() => setAttempt((value) => value + 1)}
-          >
+          <Button color="inherit" onClick={retry}>
             Retry
           </Button>
         }
@@ -190,12 +117,14 @@ export function ServiceStorageInfoSection(): React.JSX.Element {
         {error}
       </Alert>
     );
-  if (!metrics)
+  }
+  if (!metrics) {
     return (
       <Typography role="status" variant="body2" color="text.secondary">
         Loading Service metrics…
       </Typography>
     );
+  }
   return <ServiceMetricsSummary metrics={metrics} />;
 }
 
@@ -245,9 +174,7 @@ export function ClientMetricsSummary({
           {
             label: "Service worker",
             value:
-              metrics.serviceWorker === "Unsupported"
-                ? "Not available"
-                : metrics.serviceWorker,
+              metrics.serviceWorker === "Unsupported" ? "Not available" : metrics.serviceWorker,
           },
         ]}
       />

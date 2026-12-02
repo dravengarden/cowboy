@@ -1,9 +1,20 @@
+import { readStoreSource } from "../appSource.test.ts";
 import { readFile } from "node:fs/promises";
 import { test } from "bun:test";
 import { assert, assertEquals } from "../../../tools/test-assert.ts";
 
 const authDir = new URL(".", import.meta.url);
 const webSrc = new URL("../", import.meta.url);
+
+async function readPasskeysPanelSources(): Promise<string> {
+  const parts = await Promise.all([
+    readFile(new URL("ProductPasskeysPanel.tsx", authDir), "utf8"),
+    readFile(new URL("ProductPasskeysView.tsx", authDir), "utf8"),
+    readFile(new URL("useProductPasskeysController.ts", authDir), "utf8"),
+    readFile(new URL("SessionPolicySummary.tsx", authDir), "utf8"),
+  ]);
+  return parts.join("\n");
+}
 
 async function readAuthSources(): Promise<string> {
   const names = [
@@ -12,6 +23,8 @@ async function readAuthSources(): Promise<string> {
     "ProductAuthGate.tsx",
     "ProductLoginPage.tsx",
     "ProductPasskeysPanel.tsx",
+    "ProductPasskeysView.tsx",
+    "useProductPasskeysController.ts",
     "ProductAccountSecurity.tsx",
     "ProductAccountMenu.tsx",
     "ProductDevicesPanel.tsx",
@@ -35,9 +48,7 @@ async function readAuthSources(): Promise<string> {
     "idleLock.ts",
     "useIdlePasskeyLock.ts",
   ];
-  const chunks = await Promise.all(
-    names.map((name) => readFile(new URL(name, authDir), "utf8")),
-  );
+  const chunks = await Promise.all(names.map((name) => readFile(new URL(name, authDir), "utf8")));
   return chunks.join("\n");
 }
 
@@ -49,10 +60,7 @@ test("auth package never imports store.ts or opens the product WebSocket", async
   assertEquals(source.includes('from "../store.ts"'), false);
   assert(source.includes("nativeOidcEventsPath"));
   assert(source.includes("new WebSocket"));
-  assertEquals(
-    source.includes("new WebSocket(`${proto}//${globalThis.location.host}/ws"),
-    false,
-  );
+  assertEquals(source.includes("new WebSocket(`${proto}//${globalThis.location.host}/ws"), false);
   assertEquals(source.includes('"/ws"'), false);
 });
 
@@ -71,36 +79,20 @@ test("ProductAuthGate wraps DesktopApp and MobileApp in main.tsx", async () => {
 });
 
 test("system Safari Passkey page is isolated from the cached app shell", async () => {
-  const page = await readFile(
-    new URL("../../passkey.html", import.meta.url), "utf8",
-  );
-  const externalPage = await readFile(
-    new URL("passkeyExternalPage.ts", authDir), "utf8",
-  );
-  const worker = await readFile(
-    new URL("../../public/sw.js", import.meta.url), "utf8",
-  );
+  const page = await readFile(new URL("../../passkey.html", import.meta.url), "utf8");
+  const externalPage = await readFile(new URL("passkeyExternalPage.ts", authDir), "utf8");
+  const worker = await readFile(new URL("../../public/sw.js", import.meta.url), "utf8");
   assert(page.includes('name="referrer" content="no-referrer"'));
   assert(page.includes("default-src 'none'"));
   assert(page.includes('src="/src/auth/passkeyExternalPage.ts"'));
   assert(page.includes('id="continue"'));
   assert(page.includes('id="cancel"'));
   assert(
-    externalPage.includes(
-      'continueButton?.addEventListener("click", () => void performPasskey())',
-    ),
+    externalPage.includes('continueButton?.addEventListener("click", () => void performPasskey())'),
   );
-  assert(
-    externalPage.includes(
-      'if (nativeCallback && options.action === "assert")',
-    ),
-  );
+  assert(externalPage.includes('if (nativeCallback && options.action === "assert")'));
   assertEquals(externalPage.match(/performPasskey\(\)/g)?.length, 3);
-  assert(
-    externalPage.includes(
-      'if (nativeCallback && ceremony.action === "assert")',
-    ),
-  );
+  assert(externalPage.includes('if (nativeCallback && ceremony.action === "assert")'));
   assert(externalPage.includes("history.replaceState"));
   assert(externalPage.includes("externalPasskeyApi.complete(transactionId"));
   const cancelHandler = externalPage.slice(
@@ -117,45 +109,32 @@ test("system Safari Passkey page is isolated from the cached app shell", async (
 test("official Apple shells isolate their WebAuthn association", async () => {
   const association = JSON.parse(
     await readFile(
-      new URL(
-        "../../public/.well-known/apple-app-site-association",
-        import.meta.url,
-      ), "utf8",
+      new URL("../../public/.well-known/apple-app-site-association", import.meta.url),
+      "utf8",
     ),
   ) as { webcredentials?: { apps?: unknown } };
   const defaultMacConfig = JSON.parse(
     await readFile(
-      new URL(
-        "../../../apps/native-shell/tauri/tauri.macos.conf.json",
-        import.meta.url,
-      ), "utf8",
+      new URL("../../../apps/native-shell/tauri/tauri.macos.conf.json", import.meta.url),
+      "utf8",
     ),
   ) as { bundle?: { macOS?: Record<string, unknown> } };
   const passkeyMacConfig = JSON.parse(
     await readFile(
-      new URL(
-        "../../../apps/native-shell/tauri/tauri.macos.passkeys.conf.json",
-        import.meta.url,
-      ), "utf8",
+      new URL("../../../apps/native-shell/tauri/tauri.macos.passkeys.conf.json", import.meta.url),
+      "utf8",
     ),
   ) as { bundle?: { macOS?: Record<string, unknown> } };
 
-  assertEquals(association.webcredentials?.apps, [
-    "6SFGHFY924.top.thundersparrow.cowboy",
-  ]);
+  assertEquals(association.webcredentials?.apps, ["6SFGHFY924.top.thundersparrow.cowboy"]);
   assertEquals(defaultMacConfig.bundle?.macOS?.signingIdentity, "-");
   assertEquals(defaultMacConfig.bundle?.macOS?.entitlements, undefined);
-  assertEquals(
-    passkeyMacConfig.bundle?.macOS?.entitlements,
-    "./Entitlements.plist",
-  );
+  assertEquals(passkeyMacConfig.bundle?.macOS?.entitlements, "./Entitlements.plist");
   assertEquals(passkeyMacConfig.bundle?.macOS?.signingIdentity, undefined);
 });
 
 test("login page is product chrome and hides register unless accepted", async () => {
-  const login = await readFile(
-    new URL("ProductLoginPage.tsx", authDir), "utf8",
-  );
+  const login = await readFile(new URL("ProductLoginPage.tsx", authDir), "utf8");
   const gate = await readFile(new URL("ProductAuthGate.tsx", authDir), "utf8");
   assert(login.includes("cowboy"));
   assertEquals(login.includes("Cowboy Admin"), false);
@@ -163,11 +142,7 @@ test("login page is product chrome and hides register unless accepted", async ()
   assert(login.includes("passwordLoginFields"));
   assert(login.includes("fieldLabels.setup"));
   assert(login.includes("Create the only user"));
-  assert(
-    login.includes(
-      'severity={passwordScore.acceptable ? "success" : "warning"}',
-    ),
-  );
+  assert(login.includes('severity={passwordScore.acceptable ? "success" : "warning"}'));
   assert(login.includes("Good. This password is strong enough"));
   assertEquals(login.includes("Invite token"), false);
   assert(gate.includes("Controller too old or activating"));
@@ -206,11 +181,7 @@ test("the unreachable page keeps retrying and acknowledges a tap", async () => {
   // A repeated `retry`/`activating` decision re-sets the same view, so the
   // poll effect must re-arm on a value that changes after every settled probe.
   assert(gate.includes("setProbeSeq((seq) => seq + 1)"));
-  assert(
-    gate.includes(
-      "}, [view, cachedIdentity, probing, probeSeq, loadStatus]);",
-    ),
-  );
+  assert(gate.includes("}, [view, cachedIdentity, probing, probeSeq, loadStatus]);"));
   // The tap has to change the screen, or a retry that did fire reads as dead.
   assert(gate.includes("setProbing(true)"));
   assert(gate.includes('{probing ? "Retrying…" : label}'));
@@ -233,17 +204,11 @@ test("logged-out gate never mounts product children or /ws", async () => {
 });
 
 test("desktop can manage devices and sign out without importing store", async () => {
-  const desktop = await readFile(
-    new URL("desktop/DesktopApp.tsx", webSrc), "utf8",
-  );
-  const clients = await readFile(
-    new URL("ProductDevicesPanel.tsx", authDir), "utf8",
-  );
-  const capacity = await readFile(
-    new URL("ProductSessionCapacityPanel.tsx", authDir), "utf8",
-  );
+  const desktop = await readFile(new URL("desktop/DesktopApp.tsx", webSrc), "utf8");
+  const clients = await readFile(new URL("ProductDevicesPanel.tsx", authDir), "utf8");
+  const capacity = await readFile(new URL("ProductSessionCapacityPanel.tsx", authDir), "utf8");
   const gate = await readFile(new URL("ProductAuthGate.tsx", authDir), "utf8");
-  const store = await readFile(new URL("store.ts", webSrc), "utf8");
+  const store = await readStoreSource();
   assert(desktop.includes("useProductAuth"));
   assert(desktop.includes("account.signOut"));
   assert(desktop.includes("account.devices"));
@@ -253,11 +218,7 @@ test("desktop can manage devices and sign out without importing store", async ()
   assert(capacity.includes('["Authorized clients", inventory'));
   assert(capacity.includes("capacity.authorized_clients_per_user"));
   assert(capacity.includes("Effective server policy"));
-  assert(
-    capacity.includes(
-      "Automation credentials and their separate client pool are disabled",
-    ),
-  );
+  assert(capacity.includes("Automation credentials and their separate client pool are disabled"));
   assert(desktop.includes("CLI & ACP access"));
   assert(clients.includes("Browser cookie sessions and Passkeys"));
   assert(clients.includes("hideWhenEmpty"));
@@ -291,10 +252,7 @@ test("service worker does not cache /api/auth and bumped VERSION", async () => {
   const version = /const VERSION = "cowboy-v([1-9]\d*)"/.exec(sw);
   assert(version && Number(version[1]) >= 1683);
   const authStart = sw.indexOf('url.pathname.startsWith("/api/auth/")');
-  const authBranch = sw.slice(
-    authStart,
-    sw.indexOf("return;", authStart) + "return;".length,
-  );
+  const authBranch = sw.slice(authStart, sw.indexOf("return;", authStart) + "return;".length);
   assert(authBranch.includes("event.respondWith(fetch(request))"));
   assertEquals(authBranch.includes("caches."), false);
   assertEquals(authBranch.includes("caches.match"), false);
@@ -302,10 +260,8 @@ test("service worker does not cache /api/auth and bumped VERSION", async () => {
 
 test("Passkey changes recover from an expired recent-auth window", async () => {
   const gate = await readFile(new URL("ProductAuthGate.tsx", authDir), "utf8");
-  const panel = (await readFile(new URL("ProductPasskeysPanel.tsx", authDir), "utf8")) + "\n" + (await readFile(new URL("SessionPolicySummary.tsx", authDir), "utf8"));
-  const sheet = await readFile(
-    new URL("ProductRecentAuthSheet.tsx", authDir), "utf8",
-  );
+  const panel = await readPasskeysPanelSources();
+  const sheet = await readFile(new URL("ProductRecentAuthSheet.tsx", authDir), "utf8");
   const retry = await readFile(new URL("recentAuth.ts", authDir), "utf8");
   assert(gate.includes("options?: RecentProductAuthOptions"));
   assert(gate.includes("<ProductRecentAuthSheet"));
@@ -329,18 +285,16 @@ test("Passkey changes recover from an expired recent-auth window", async () => {
   assert(sheet.includes("runNativeOidc"));
   assert(sheet.includes("runBrowserOidc"));
   assert(sheet.includes("useProviderHandoff"));
-  assert(
-    sheet.includes("Identity verified. Your pending change is still here."),
-  );
+  assert(sheet.includes("Identity verified. Your pending change is still here."));
   assert(sheet.includes("selectedProvider.button_label"));
   assert(sheet.includes("orderedLoginMethodIds"));
   const addHandler = panel.slice(
-    panel.indexOf("const add ="),
-    panel.indexOf("const revoke ="),
+    panel.indexOf("function createAddPasskeyAction"),
+    panel.indexOf("function createRevokePasskeyAction"),
   );
   const revokeHandler = panel.slice(
-    panel.indexOf("const revoke ="),
-    panel.indexOf("const toggle ="),
+    panel.indexOf("function createRevokePasskeyAction"),
+    panel.indexOf("function createToggleReauthAction"),
   );
   assert(addHandler.includes("registerPasskey"));
   assert(panel.includes('resumeLabel: "Continue to Passkey"'));
@@ -349,23 +303,15 @@ test("Passkey changes recover from an expired recent-auth window", async () => {
 
 test("Passkey names are explicit and the product lock is event-driven", async () => {
   const gate = await readFile(new URL("ProductAuthGate.tsx", authDir), "utf8");
-  const panel = (await readFile(new URL("ProductPasskeysPanel.tsx", authDir), "utf8")) + "\n" + (await readFile(new URL("SessionPolicySummary.tsx", authDir), "utf8"));
-  const lock = await readFile(
-    new URL("PasskeyReauthLock.tsx", authDir), "utf8",
-  );
-  const admin = await readFile(
-    new URL("admin/AdminPasskeys.tsx", webSrc), "utf8",
-  );
-  const idleLock = await readFile(
-    new URL("useIdlePasskeyLock.ts", authDir), "utf8",
-  );
+  const panel = await readPasskeysPanelSources();
+  const lock = await readFile(new URL("PasskeyReauthLock.tsx", authDir), "utf8");
+  const admin = await readFile(new URL("admin/AdminPasskeys.tsx", webSrc), "utf8");
+  const idleLock = await readFile(new URL("useIdlePasskeyLock.ts", authDir), "utf8");
   assertEquals(`${gate}\n${panel}\n${admin}`.includes('"This device"'), false);
   assert(gate.includes('const [nickname, setNickname] = useState("")'));
   assert(panel.includes('useState("")'));
   assert(panel.includes("PASSKEY_REAUTH_INTERVALS"));
-  const intervals = await readFile(
-    new URL("passkeyIntervals.ts", authDir), "utf8",
-  );
+  const intervals = await readFile(new URL("passkeyIntervals.ts", authDir), "utf8");
   assert(intervals.includes("Every day · Default"));
   assert(intervals.includes("Every hour"));
   assert(intervals.includes("Every 4 hours"));
@@ -381,13 +327,9 @@ test("Passkey names are explicit and the product lock is event-driven", async ()
 });
 
 test("Passkey settings use a progressive, visible mobile account hierarchy", async () => {
-  const panel = (await readFile(new URL("ProductPasskeysPanel.tsx", authDir), "utf8")) + "\n" + (await readFile(new URL("SessionPolicySummary.tsx", authDir), "utf8"));
-  const account = await readFile(
-    new URL("ProductAccountMenu.tsx", authDir), "utf8",
-  );
-  const externalPage = await readFile(
-    new URL("passkeyExternalPage.ts", authDir), "utf8",
-  );
+  const panel = await readPasskeysPanelSources();
+  const account = await readFile(new URL("ProductAccountMenu.tsx", authDir), "utf8");
+  const externalPage = await readFile(new URL("passkeyExternalPage.ts", authDir), "utf8");
   assert(panel.includes("Add your first Passkey"));
   assert(panel.includes("Registered Passkeys"));
   assert(panel.includes("Periodic verification"));
@@ -399,9 +341,7 @@ test("Passkey settings use a progressive, visible mobile account hierarchy", asy
   assert(account.includes("Running agents keep"));
   assert(account.includes("retryWithRecentProductAuth"));
   assert(account.includes("reauthenticate"));
-  const gate = await readFile(
-    new URL("ProductAuthGate.tsx", authDir), "utf8",
-  );
+  const gate = await readFile(new URL("ProductAuthGate.tsx", authDir), "utf8");
   assert(gate.includes("isRecentProductAuthRequired(reason)"));
   assert(externalPage.includes("Tap Done to return to Cowboy"));
   assert(externalPage.includes("cowboy-passkey://complete"));
@@ -409,24 +349,16 @@ test("Passkey settings use a progressive, visible mobile account hierarchy", asy
 });
 
 test("session reauthentication is pushed and stays compact until required", async () => {
-  const guard = await readFile(
-    new URL("ProductSessionGuard.tsx", authDir), "utf8",
-  );
-  const sheet = await readFile(
-    new URL("ProductRecentAuthSheet.tsx", authDir), "utf8",
-  );
-  const panel = (await readFile(new URL("ProductPasskeysPanel.tsx", authDir), "utf8")) + "\n" + (await readFile(new URL("SessionPolicySummary.tsx", authDir), "utf8"));
-  const store = await readFile(new URL("store.ts", webSrc), "utf8");
-  const events = await readFile(
-    new URL("productAuthEvents.ts", webSrc), "utf8",
-  );
+  const guard = await readFile(new URL("ProductSessionGuard.tsx", authDir), "utf8");
+  const sheet = await readFile(new URL("ProductRecentAuthSheet.tsx", authDir), "utf8");
+  const panel = await readPasskeysPanelSources();
+  const store = await readStoreSource();
+  const events = await readFile(new URL("productAuthEvents.ts", webSrc), "utf8");
 
   assert(guard.includes("useSurfaceProfile"));
   assert(guard.includes("safe-area-inset-top"));
   assert(guard.includes('mobile ? { "&&": { minHeight: 44 } }'));
-  assert(
-    guard.includes('maxWidth: mobile ? "min(17rem, calc(100vw - 24px))"'),
-  );
+  assert(guard.includes('maxWidth: mobile ? "min(17rem, calc(100vw - 24px))"'));
   assert(guard.includes("right: 12"));
   assert(guard.includes("data-product-session-alert-button"));
   assert(guard.includes("createPortal(reminder, desktopHost)"));
@@ -477,9 +409,7 @@ test("session reauthentication is pushed and stays compact until required", asyn
   assert(store.includes("pauseProductSocketForAuth()"));
   assert(store.includes("resumeProductSocketAfterAuthCookieChange"));
   assertEquals(
-    store.includes(
-      "event.code === WS_AUTH_REQUIRED_CLOSE_CODE) {\n      logoutProductSession();",
-    ),
+    store.includes("event.code === WS_AUTH_REQUIRED_CLOSE_CODE) {\n      logoutProductSession();"),
     false,
   );
   assert(events.includes("cowboy:product-auth-session"));

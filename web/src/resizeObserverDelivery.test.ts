@@ -1,10 +1,9 @@
+import { readComposerTextareaSource } from "./appSource.test.ts";
 import { readFile } from "node:fs/promises";
 import { test } from "bun:test";
 import { assert, assertEquals } from "../../tools/test-assert.ts";
 
-const composerSource = await readFile(
-  new URL("./ComposerTextarea.tsx", import.meta.url), "utf8",
-);
+const composerSource = await readComposerTextareaSource();
 const geometrySource = await readFile(
   new URL("./floatingComposerGeometry.ts", import.meta.url), "utf8",
 );

@@ -12,7 +12,7 @@ import { useMemo, useState } from "react";
 import { setActiveSessionId } from "../controlPlane";
 import { useDesktopCommand } from "../desktop/commands/DesktopCommandProvider";
 import { buildSessionTree, displayedSessionOrder } from "../sessionTree";
-import { useStoreSelector } from "../store";
+import { useWorkspaceDraftFolders, useWorkspaceDraftSessions } from "./useWorkspaceDraftStore";
 import type { DraftFlush } from "./DraftEditor";
 import { DRAFT_DRAG_TYPE } from "./model";
 import { leaveDrafts } from "./navigation";
@@ -55,8 +55,8 @@ export function SessionDropTargets(
     onError: (message: string) => void;
   },
 ): React.JSX.Element {
-  const sessions = useStoreSelector((snapshot) => snapshot.sessions);
-  const folders = useStoreSelector((snapshot) => snapshot.sessionFolders);
+  const sessions = useWorkspaceDraftSessions();
+  const folders = useWorkspaceDraftFolders();
   const [expanded, setExpanded] = useState(false);
   const [dragged, setDragged] = useState<string | null>(null);
   const [pending, setPending] = useState(false);

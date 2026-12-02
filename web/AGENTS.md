@@ -257,6 +257,66 @@ prefetch does:
 Telemetry upload is deliberately not deferred: losing a crash report costs
 more than its bytes.
 
+## 4-Layer UI & Business Logic Separation (mechanically enforced)
+
+Keep Cowboy's frontend cleanly separated across four layers so views can be
+redesigned, unit-tested, and rendered directly in Storybook 11 without live
+backend sockets or global store singletons:
+
+1. **Layer 0 — Pure TypeScript Engine, HTTP API & Store (`src/api/*`, `src/store/*`, domain models)**
+   - All HTTP transport belongs in `src/api/*` (via `src/api/httpClient.ts`) or
+     dedicated auth/service API modules — **zero `fetch()` calls** in production
+     UI `.tsx` files.
+   - `src/api/*` must remain React-free and MUI-free (zero `react`, `react-dom`,
+     `@mui/*`, or runtime `store` imports).
+   - `src/store.ts` is a thin barrel over acyclic modules under `src/store/*`;
+     pure state/model derivations live in plain `.ts` files, not inside React
+     effects.
+2. **Layer 1 — Services DI Ports (`src/services/`)**
+   - Inject cross-cutting browser/shell capabilities (`Clock`, `ClipboardService`,
+     `HapticsService`, `NotificationService`) as **plain object ports** through
+     `ServicesProvider` / `useServices()`.
+   - **Never put React hooks inside Context** and never import runtime `store`
+     or `api/*` inside `src/services/`. Use `createNoopServices()` in tests and
+     Storybook scenes.
+3. **Layer 2 — Thin Controller Hooks (`use*Controller.ts`) & Headless Primitives**
+   - Controller hooks bridge `store`, `api/*`, and `useServices()` into plain
+     props and callbacks for Layer 3 views (see `src/pending/usePendingPanelController.ts`
+     and `src/auth/useProductPasskeysController.ts`).
+   - Avoid "Fat Hooks": push pure business rules, formatting, validation, and
+     state transitions down to Layer 0 `.ts` functions instead of stacking
+     `useEffect` chains.
+4. **Layer 3 — Pure Views (`*View.tsx` & `src/components/index.ts`)**
+   - Pure views take typed props and callbacks only. Every module re-exported by
+     `src/components/index.ts` must have **zero** runtime `store`/`store/*`
+     imports (type-only `import type` from `src/store/types` is allowed),
+     **zero** `api/*` imports, and **zero** `fetch()` calls.
+
+**Mechanical enforcement (`just structure-check` / `just check-compact`):**
+- `bun tools/check-ui-boundaries.ts` enforces all **six** hard 0-tolerance
+  invariants (`no-ui-fetch`, `no-tsx-api`, `no-tsx-store`,
+  `pure-components-barrel`, `pure-api-layer`, `pure-services-layer`) with zero
+  legacy baseline (`tsxStoreImports`: **133 → 0**, `tsxApiImports`: **23 → 0**,
+  `uiFetchCalls`: **0**, `impureComponentExports`: **0/99**). No production
+  `.tsx` file may call `fetch()`, import runtime `src/api/*`, or import runtime
+  `src/store` / `src/store/*` directly; route orchestration through Layer 2
+  `.ts` controller hooks and pure Layer 3 views.
+- `bun tools/check-structure.ts` enforces the 800-line file limit, 150-line
+  function limit, and 40-hook component limit (`web/` currently sits at **0**
+  file-size offenders and **0** hook-count offenders).
+- `bun tools/check-module-layers.ts` prevents new circular dependencies.
+- **Lazy module-boundary seams & Storybook 11 Live Full App (`storybook/`)**:
+  - Never capture late-bound tables or replaceable globals eagerly at module
+    load (e.g. use `() => rt.ops.commitSessions()` in `store/replica.ts` and
+    dynamic `globalThis.CowboyDeviceProof` lookup in `browserDevice.ts`).
+  - Keep pure TypeScript hooks without JSX in `.ts` files (never `.tsx`).
+  - `storybook/src/stories/App/CowboyLiveApp.stories.tsx` mounts the **real**
+    `<DesktopApp />` and `<MobileApp />` against the stateful in-browser
+    `MockCowboyServer` (`storybook/src/runtime/mockCowboyServer.ts`) with
+    per-boot isolated IndexedDB datasets so reviewers can exercise CM6
+    composer, streaming turns, approvals, Code Review, Trash, and Settings
+    freely without a live daemon.
+
 ## Boot is cache-first (do not reintroduce a network wait)
 
 The installed PWA must open from this device on a weak connection, which is

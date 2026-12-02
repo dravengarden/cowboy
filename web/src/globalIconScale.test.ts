@@ -1,19 +1,15 @@
+import { readProviderSurfaceSource, readProviderManagementSource } from "./appSource.test.ts";
 import { readFile } from "node:fs/promises";
 import { test } from "bun:test";
 import { assertEquals } from "../../tools/test-assert.ts";
 
-const themeSource = await readFile(
-  new URL("./theme.ts", import.meta.url), "utf8",
-);
+const themeSource = await readFile(new URL("./theme.ts", import.meta.url), "utf8");
 const frontendDesign = await readFile(
-  new URL("../../docs/architecture/09-frontend.md", import.meta.url), "utf8",
+  new URL("../../docs/architecture/09-frontend.md", import.meta.url),
+  "utf8",
 );
-const providerSurfaceSource = await readFile(
-  new URL("./ProviderSurface.tsx", import.meta.url), "utf8",
-);
-const providerManagementSource = await readFile(
-  new URL("./ProviderManagement.tsx", import.meta.url), "utf8",
-);
+const providerSurfaceSource = await readProviderSurfaceSource();
+const providerManagementSource = await readProviderManagementSource();
 
 test("functional Button icons follow Cowboy's global font scale", () => {
   assertEquals(
@@ -25,43 +21,21 @@ test("functional Button icons follow Cowboy's global font scale", () => {
   assertEquals(themeSource.includes('fontSize: "1.25rem"'), true);
   assertEquals(themeSource.includes('fontSize: "1.125rem"'), true);
   assertEquals(frontendDesign.includes("This is a core visual invariant:"), true);
-  assertEquals(
-    frontendDesign.includes("Do not introduce a fixed-pixel glyph"),
-    true,
-  );
+  assertEquals(frontendDesign.includes("Do not introduce a fixed-pixel glyph"), true);
 });
 
 test("Provider management marks and labels follow Cowboy's global font scale", () => {
   assertEquals(
-    providerSurfaceSource.includes(
-      "? `calc(${size}px * var(--cowboy-font-scale, 1))`",
-    ),
+    providerSurfaceSource.includes("? `calc(${size}px * var(--cowboy-font-scale, 1))`"),
     true,
   );
+  assertEquals(providerSurfaceSource.includes("scaleWithFont={false}"), true);
+  assertEquals(providerSurfaceSource.includes("width: scaledSize"), true);
+  assertEquals(providerSurfaceSource.includes("height: scaledSize"), true);
+  assertEquals(providerManagementSource.includes('fontSize: "0.8125rem"'), true);
+  assertEquals(providerSurfaceSource.includes("data-provider-mark-stack"), true);
   assertEquals(
-    providerSurfaceSource.includes("scaleWithFont={false}"),
-    true,
-  );
-  assertEquals(
-    providerSurfaceSource.includes("width: scaledSize"),
-    true,
-  );
-  assertEquals(
-    providerSurfaceSource.includes("height: scaledSize"),
-    true,
-  );
-  assertEquals(
-    providerManagementSource.includes('fontSize: "0.8125rem"'),
-    true,
-  );
-  assertEquals(
-    providerSurfaceSource.includes("data-provider-mark-stack"),
-    true,
-  );
-  assertEquals(
-    providerSurfaceSource.includes(
-      "? `calc(${size}px * var(--cowboy-font-scale, 1))`",
-    ),
+    providerSurfaceSource.includes("? `calc(${size}px * var(--cowboy-font-scale, 1))`"),
     true,
   );
 });
@@ -72,10 +46,12 @@ test("icons outside Desktop-only chrome follow the global font size on Mobile to
   // Transcript activity marks keep authored pixels by design.
   const { readdir } = await import("node:fs/promises");
   const root = new URL("./", import.meta.url);
-  const files = (await readdir(root, { recursive: true })).filter((file) =>
-    file.endsWith(".tsx") && !file.startsWith("desktop/") &&
-    !/(test|conformance|BrowserChecks|fixture)/i.test(file) &&
-    file !== "ProviderTranscript.tsx"
+  const files = (await readdir(root, { recursive: true })).filter(
+    (file) =>
+      file.endsWith(".tsx") &&
+      !file.startsWith("desktop/") &&
+      !/(test|conformance|BrowserChecks|fixture)/i.test(file) &&
+      file !== "ProviderTranscript.tsx",
   );
   const offenders: string[] = [];
   for (const file of files) {
@@ -102,8 +78,11 @@ test("icons outside Desktop-only chrome follow the global font size on Mobile to
         offenders.push(`${file}: ${opening.replace(/\s+/g, " ").slice(0, 80)}`);
       }
     }
-    for (const match of source.matchAll(/"& (?:\.MuiSvgIcon-root|svg|\.MuiButton-(?:start|end)Icon[^"]*)":\s*\{[^}]*\}/g)) {
-      if (/desktopSize\(|fontSize:\s*\d/.test(match[0])) offenders.push(`${file}: ${match[0].slice(0, 80)}`);
+    for (const match of source.matchAll(
+      /"& (?:\.MuiSvgIcon-root|svg|\.MuiButton-(?:start|end)Icon[^"]*)":\s*\{[^}]*\}/g,
+    )) {
+      if (/desktopSize\(|fontSize:\s*\d/.test(match[0]))
+        offenders.push(`${file}: ${match[0].slice(0, 80)}`);
     }
   }
   assertEquals(offenders, []);

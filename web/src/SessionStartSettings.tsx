@@ -27,9 +27,8 @@ import {
   runConfigPresetChanges,
   runConfigPresets,
 } from "./runConfigPresets";
-import { setSessionConfigOptions, useStoreSelector } from "./store";
+import { setSessionConfigOptions, useSessionStartStore } from "./useSessionStartController";
 
-const EMPTY_OPTIONS: readonly ConfigOption[] = [];
 
 // Provider categories are portable; ids cover older declarations without a category.
 function isCoreOption(option: ConfigOption): boolean {
@@ -72,13 +71,7 @@ export function SessionStartSettings(
   const [showOptions, setShowOptions] = useState(false);
   const [showTools, setShowTools] = useState(false);
   useProviderCatalog();
-  const session = useStoreSelector((state) =>
-    state.sessions.find((item) => item.id === sessionId)
-  );
-  const rawOptions = useStoreSelector((state) =>
-    state.configOptions.get(sessionId) ?? EMPTY_OPTIONS
-  );
-  const connected = useStoreSelector((state) => state.connected);
+  const { session, rawOptions, connected } = useSessionStartStore(sessionId);
   const action = useNetworkActionState();
   if (isManagedChild(session)) return null;
   const presentations = providerConfigOptionPresentations(

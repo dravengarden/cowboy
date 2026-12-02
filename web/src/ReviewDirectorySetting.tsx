@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Alert, Button, ListItemButton, ListItemText, Stack, Typography } from "@mui/material";
 import { ArrowBack, ChevronRight, FolderOpenOutlined } from "@mui/icons-material";
 import { useActiveWorkspaceBinding } from "./controlPlane";
-import { mutateMobileReview, useMobileReviewState, useStoreSelector } from "./store";
+import { mutateMobileReview, useMobileReviewState, useReviewDirectorySlice } from "./useFolderAndDraftStore";
 import {
   inheritedReviewDirectory,
   resolveReviewDirectory,
@@ -20,9 +20,7 @@ export function ReviewDirectorySetting({
   onEditingChange?: (editing: boolean) => void;
 } = {}): React.JSX.Element | null {
   const bound = useActiveWorkspaceBinding();
-  const sessions = useStoreSelector((s) => s.sessions);
-  const machines = useStoreSelector((s) => s.machines);
-  const tree = useStoreSelector((s) => s.sessionFolders);
+  const { sessions, machines, tree } = useReviewDirectorySlice();
   const own = useMobileReviewState(bound?.sessionId).directory;
   const [editing, setEditing] = useState(false);
   const session = sessions.find((s) => s.id === bound?.sessionId);

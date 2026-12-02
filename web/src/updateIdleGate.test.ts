@@ -1,3 +1,4 @@
+import { readStoreSource } from "./appSource.test.ts";
 import { readFile } from "node:fs/promises";
 import { test } from "bun:test";
 import { assert, assertEquals } from "../../tools/test-assert.ts";
@@ -53,7 +54,7 @@ test("an open IME composition holds an update however long it has been idle", ()
 });
 
 test("the store's update gate asks the editor engagement policy", async () => {
-  const store = await readFile(new URL("./store.ts", import.meta.url), "utf8");
+  const store = await readStoreSource();
   const gate = store.slice(store.indexOf("export function canApplyUpdateNow()"));
   assert(gate.slice(0, 1_400).includes("editorHoldsUpdate({"));
 });

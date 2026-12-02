@@ -1,0 +1,495 @@
+import { Check as CheckIcon, ExpandLess, ExpandMore } from "@mui/icons-material";
+import {
+  Box,
+  MenuItem,
+  Select,
+  Stack,
+  Switch,
+  Typography,
+  type SxProps,
+  type Theme,
+} from "@mui/material";
+import type { RefObject } from "react";
+import { AgentToolsSettings } from "../AgentToolsPanel";
+import { AppIconSettings } from "../AppIconSettings";
+import { ClientUpdateSettings } from "../ClientUpdateSettings";
+import { InfoContent } from "../InfoSheet";
+import { UsageLogs } from "../UsageLogs";
+import { ProductAccountMenu } from "../auth/ProductAccountMenu";
+import { ProductAccountSecurity } from "../auth/ProductAccountSecurity";
+import { ProductDevicesPanel } from "../auth/ProductDevicesPanel";
+import { ProductSessionCapacityPanel } from "../auth/ProductSessionCapacityPanel";
+import { setComposerDebugSetting } from "../composerDebugSetting";
+import { FONT_PRESETS, type FontPreset } from "../fonts";
+import { ReviewSettingsContent } from "../mobile/review/ReviewSettings";
+import { NotificationSettingsContent } from "../NotificationSettings";
+import { reportComposerDebugModeChanged } from "../composer/composerInputDebug";
+import {
+  FONT_SCALE_PRESETS,
+  LINE_HEIGHT_PRESETS,
+  nearestPreset,
+  PADDING_PRESETS,
+  setFontScale,
+  setFontVariant,
+  setLineHeight,
+  setPadding,
+  type ReadingSettings,
+} from "../readingSettings";
+import type { ProviderSettingsIntent } from "../SettingsShell";
+import type { Mode as ThemeMode } from "../theme";
+import {
+  MobileSettingsRoute,
+  type MobileSettingsSection,
+} from "./DesktopSettingsPrimitives";
+import { MachinesContent, ProvidersContent } from "./SettingsMachinesPanel";
+
+function MobileAppearanceRouteContent({
+  themeMode,
+  onSetThemeMode,
+  reading,
+  selectedFont,
+  fontOpen,
+  setFontOpen,
+  fontCardSx,
+}: {
+  themeMode: ThemeMode;
+  onSetThemeMode: (mode: ThemeMode) => void;
+  reading: ReadingSettings;
+  selectedFont: FontPreset;
+  fontOpen: boolean;
+  setFontOpen: (open: boolean) => void;
+  fontCardSx: (active: boolean) => SxProps<Theme>;
+}): React.JSX.Element {
+  return (
+    <Stack spacing={2}>
+      <AppIconSettings />
+      <ClientUpdateSettings />
+      <Stack
+        direction="row"
+        alignItems="center"
+        justifyContent="space-between"
+        spacing={2}
+      >
+        <Stack>
+          <Typography variant="body2">Theme</Typography>
+          <Typography variant="caption" color="text.secondary">
+            Follow the system or pin a palette
+          </Typography>
+        </Stack>
+        <Select
+          size="small"
+          value={themeMode}
+          onChange={(event): void =>
+            onSetThemeMode(event.target.value as ThemeMode)}
+          sx={{ minWidth: 104 }}
+        >
+          {(["system", "light", "dark"] as const).map((mode) => (
+            <MenuItem key={mode} value={mode}>
+              {mode.charAt(0).toUpperCase() + mode.slice(1)}
+            </MenuItem>
+          ))}
+        </Select>
+      </Stack>
+
+      {/* Reading comfort — scales only the transcript message content
+          and its side gutter (chrome stays put). Dropdowns, not a
+          slider: they tap cleanly on touch (see readingSettings). */}
+      {/* Font family — collapsible. Collapsed shows the current
+          face previewed in itself (so the selection is always
+          visible without the 7-card list filling the screen);
+          expanding drops the full picker, and choosing a face
+          auto-collapses. Each card previews its own @fontsource
+          woff2 (loaded lazily once selected). */}
+      {fontOpen ? (
+        <Stack spacing={0.75}>
+          {/* Collapse header */}
+          <Box
+            onClick={(): void => setFontOpen(false)}
+            sx={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              cursor: "pointer",
+              px: 0.5,
+            }}
+          >
+            <Typography variant="body2">
+              Reading font
+            </Typography>
+            <ExpandLess sx={{ color: "text.secondary" }} />
+          </Box>
+          {FONT_PRESETS.map((preset) => {
+            const selected = reading.fontVariant === preset.id;
+            return (
+              <Box
+                key={preset.id}
+                onClick={(): void => {
+                  setFontVariant(preset.id);
+                  setFontOpen(false);
+                }}
+                sx={fontCardSx(selected)}
+              >
+                <Box sx={{ minWidth: 0 }}>
+                  <Typography
+                    sx={{
+                      fontFamily: preset.stack,
+                      fontSize: "1.05rem",
+                      lineHeight: 1.3,
+                    }}
+                    noWrap
+                  >
+                    {preset.label} · 阅读 Aa
+                  </Typography>
+                  <Typography
+                    variant="caption"
+                    color="text.secondary"
+                    noWrap
+                  >
+                    {preset.note}
+                  </Typography>
+                </Box>
+                {selected && (
+                  <CheckIcon
+                    fontSize="medium"
+                    color="primary"
+                  />
+                )}
+              </Box>
+            );
+          })}
+        </Stack>
+      ) : (
+        // Collapsed summary — the current face, tap to change.
+        <Box
+          onClick={(): void => setFontOpen(true)}
+          aria-label="Change reading font"
+          sx={fontCardSx(false)}
+        >
+          <Box sx={{ minWidth: 0 }}>
+            <Typography
+              variant="caption"
+              color="text.secondary"
+            >
+              Reading font
+            </Typography>
+            <Typography
+              sx={{
+                fontFamily: selectedFont.stack,
+                fontSize: "1.05rem",
+                lineHeight: 1.3,
+              }}
+              noWrap
+            >
+              {selectedFont.label} · 阅读 Aa
+            </Typography>
+          </Box>
+          <ExpandMore sx={{ color: "text.secondary" }} />
+        </Box>
+      )}
+    </Stack>
+  );
+}
+
+function MobileReadingRouteContent({
+  reading,
+}: {
+  reading: ReadingSettings;
+}): React.JSX.Element {
+  return (
+    <Stack spacing={2}>
+      <Stack
+        direction="row"
+        alignItems="center"
+        justifyContent="space-between"
+        spacing={2}
+      >
+        <Stack>
+          <Typography variant="body2">Font size</Typography>
+          <Typography variant="caption" color="text.secondary">
+            Scales all app text
+          </Typography>
+        </Stack>
+        <Select
+          size="small"
+          value={nearestPreset(reading.fontScale, FONT_SCALE_PRESETS)}
+          onChange={(e): void => setFontScale(Number(e.target.value))}
+          sx={{ minWidth: 104 }}
+        >
+          {FONT_SCALE_PRESETS.map((v) => (
+            <MenuItem key={v} value={v}>
+              {Math.round(v * 100)}%
+            </MenuItem>
+          ))}
+        </Select>
+      </Stack>
+      <Stack
+        direction="row"
+        alignItems="center"
+        justifyContent="space-between"
+        spacing={2}
+      >
+        <Stack>
+          <Typography variant="body2">Padding</Typography>
+          <Typography variant="caption" color="text.secondary">
+            Side gutter of the transcript + composer
+          </Typography>
+        </Stack>
+        <Select
+          size="small"
+          value={nearestPreset(reading.padding, PADDING_PRESETS)}
+          onChange={(e): void => setPadding(Number(e.target.value))}
+          sx={{ minWidth: 104 }}
+        >
+          {PADDING_PRESETS.map((v) => (
+            <MenuItem key={v} value={v}>
+              {`${v}px`}
+            </MenuItem>
+          ))}
+        </Select>
+      </Stack>
+      <Stack
+        direction="row"
+        alignItems="center"
+        justifyContent="space-between"
+        spacing={2}
+      >
+        <Stack>
+          <Typography variant="body2">Line height</Typography>
+          <Typography variant="caption" color="text.secondary">
+            Spacing between lines of text
+          </Typography>
+        </Stack>
+        <Select
+          size="small"
+          value={nearestPreset(reading.lineHeight, LINE_HEIGHT_PRESETS)}
+          onChange={(e): void => setLineHeight(Number(e.target.value))}
+          sx={{ minWidth: 104 }}
+        >
+          {LINE_HEIGHT_PRESETS.map((v) => (
+            <MenuItem key={v} value={v}>
+              {v.toFixed(1)}
+            </MenuItem>
+          ))}
+        </Select>
+      </Stack>
+    </Stack>
+  );
+}
+
+function MobileSettingsSecondaryRoutes({
+  mobileSettingsSection,
+  changeMobileSettingsSection,
+  initialProviderIntent,
+}: {
+  mobileSettingsSection: MobileSettingsSection | null;
+  changeMobileSettingsSection: (next: MobileSettingsSection | null) => void;
+  initialProviderIntent?: ProviderSettingsIntent | null | undefined;
+}): React.JSX.Element {
+  return (
+    <>
+      <MobileSettingsRoute
+        id="code"
+        title="Code & diff"
+        description="Code display and review preferences"
+        activeSection={mobileSettingsSection}
+        onChange={changeMobileSettingsSection}
+      >
+        <Box data-settings-section="code" sx={{ scrollMarginTop: 16 }}>
+          <ReviewSettingsContent />
+        </Box>
+      </MobileSettingsRoute>
+
+      <MobileSettingsRoute
+        id="notifications"
+        title="Notifications"
+        description="Apple alerts, privacy, sound, and vibration"
+        activeSection={mobileSettingsSection}
+        onChange={changeMobileSettingsSection}
+      >
+        <NotificationSettingsContent embedded />
+      </MobileSettingsRoute>
+
+      <MobileSettingsRoute
+        id="providers"
+        title="Accounts & sign-in"
+        description="Provider authentication and accounts"
+        activeSection={mobileSettingsSection}
+        onChange={changeMobileSettingsSection}
+      >
+        <ProvidersContent
+          embedded
+          providerIntent={initialProviderIntent ?? undefined}
+        />
+      </MobileSettingsRoute>
+
+      <MobileSettingsRoute
+        id="machines"
+        title="Machines"
+        description="Connected runtimes and component updates"
+        activeSection={mobileSettingsSection}
+        onChange={changeMobileSettingsSection}
+      >
+        <MachinesContent embedded />
+      </MobileSettingsRoute>
+
+      <MobileSettingsRoute
+        id="info"
+        title="About"
+        description="Cowboy information and diagnostics"
+        activeSection={mobileSettingsSection}
+        onChange={changeMobileSettingsSection}
+      >
+        <InfoContent />
+      </MobileSettingsRoute>
+
+      <MobileSettingsRoute
+        id="logs"
+        title="Logs"
+        description="Usage and diagnostic history"
+        activeSection={mobileSettingsSection}
+        onChange={changeMobileSettingsSection}
+      >
+        <UsageLogs dense />
+      </MobileSettingsRoute>
+
+      <MobileSettingsRoute
+        id="account"
+        title="Account"
+        description="Product login, Passkeys, clients, and sign out"
+        activeSection={mobileSettingsSection}
+        onChange={changeMobileSettingsSection}
+      >
+        <Stack data-mobile-account-sections spacing={2}>
+          <ProductSessionCapacityPanel />
+          <ProductAccountSecurity />
+          <ProductDevicesPanel hideWhenEmpty />
+          <ProductAccountMenu />
+        </Stack>
+      </MobileSettingsRoute>
+    </>
+  );
+}
+
+export function MobileSettingsRoutesView({
+  settingsListRef,
+  mobileSettingsSection,
+  changeMobileSettingsSection,
+  themeMode,
+  onSetThemeMode,
+  reading,
+  selectedFont,
+  fontOpen,
+  setFontOpen,
+  fontCardSx,
+  composerDebug,
+  initialProviderIntent,
+}: {
+  settingsListRef: RefObject<HTMLDivElement | null>;
+  mobileSettingsSection: MobileSettingsSection | null;
+  changeMobileSettingsSection: (next: MobileSettingsSection | null) => void;
+  themeMode: ThemeMode;
+  onSetThemeMode: (mode: ThemeMode) => void;
+  reading: ReadingSettings;
+  selectedFont: FontPreset;
+  fontOpen: boolean;
+  setFontOpen: (open: boolean) => void;
+  fontCardSx: (active: boolean) => SxProps<Theme>;
+  composerDebug: boolean;
+  initialProviderIntent?: ProviderSettingsIntent | null | undefined;
+}): React.JSX.Element {
+  return (
+    <Stack
+      key={mobileSettingsSection ?? "index"}
+      ref={settingsListRef}
+      data-settings-list="true"
+      data-mobile-settings-level={mobileSettingsSection === null ? "index" : "detail"}
+      spacing={0}
+      sx={{
+        animation: "mobile-settings-route-enter 140ms cubic-bezier(0.2, 0.8, 0.2, 1) both",
+        willChange: "transform, opacity",
+        "@keyframes mobile-settings-route-enter": {
+          from: {
+            opacity: 0,
+            transform: mobileSettingsSection === null
+              ? "translate3d(-8px, 0, 0)"
+              : "translate3d(8px, 0, 0)",
+          },
+          to: { opacity: 1, transform: "translate3d(0, 0, 0)" },
+        },
+        "@media (prefers-reduced-motion: reduce)": {
+          animation: "none",
+        },
+      }}
+    >
+      <MobileSettingsRoute
+        id="appearance"
+        title="Appearance"
+        description="Theme, app icon, and reading font"
+        activeSection={mobileSettingsSection}
+        onChange={changeMobileSettingsSection}
+      >
+        <MobileAppearanceRouteContent
+          themeMode={themeMode}
+          onSetThemeMode={onSetThemeMode}
+          reading={reading}
+          selectedFont={selectedFont}
+          fontOpen={fontOpen}
+          setFontOpen={setFontOpen}
+          fontCardSx={fontCardSx}
+        />
+      </MobileSettingsRoute>
+
+      <MobileSettingsRoute
+        id="reading"
+        title="Reading layout"
+        description="Text size, padding, and line spacing"
+        activeSection={mobileSettingsSection}
+        onChange={changeMobileSettingsSection}
+      >
+        <MobileReadingRouteContent reading={reading} />
+      </MobileSettingsRoute>
+
+      <MobileSettingsRoute
+        id="agent"
+        title="Agent behavior"
+        description="Agent tools and composer diagnostics"
+        activeSection={mobileSettingsSection}
+        onChange={changeMobileSettingsSection}
+      >
+        <Stack spacing={2}>
+          <AgentToolsSettings />
+          <Stack
+            direction="row"
+            alignItems="center"
+            justifyContent="space-between"
+            spacing={2}
+          >
+            <Stack>
+              <Typography variant="body2">
+                Debug mode
+              </Typography>
+              <Typography variant="caption" color="text.secondary">
+                Send verbose composer input logs so an agent can
+                diagnose caret, IME, and Return on this device
+              </Typography>
+            </Stack>
+            <Switch
+              checked={composerDebug}
+              onChange={(e): void => {
+                setComposerDebugSetting(e.target.checked);
+                reportComposerDebugModeChanged(e.target.checked);
+              }}
+              inputProps={{ "aria-label": "Composer debug mode" }}
+            />
+          </Stack>
+        </Stack>
+      </MobileSettingsRoute>
+
+      <MobileSettingsSecondaryRoutes
+        mobileSettingsSection={mobileSettingsSection}
+        changeMobileSettingsSection={changeMobileSettingsSection}
+        initialProviderIntent={initialProviderIntent}
+      />
+    </Stack>
+  );
+}

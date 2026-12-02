@@ -1,0 +1,199 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { fetchProviderAccountLoginReadinessRaw, providerApiFetch } from "./api/providerApi";
+import { productSessionSignal } from "./productSessionEnd";
+import { productSyncPrincipal } from "./productSyncIdentity";
+import { useStoreSelector } from "./store";
+import {
+  type LoginOptions,
+  type LoginScope,
+  type LoginView,
+  loginFailure,
+  loginOptions,
+  subscriptionLogin,
+} from "./subscriptionLoginController";
+
+export interface LoginFormControllerProps {
+  scope: LoginScope;
+  request?: string;
+  machine?: string;
+  onStarted?: (request: string) => void;
+}
+
+function useSubscriptionLoginPolling(
+  owner: ReturnType<typeof subscriptionLogin>,
+  view: LoginView,
+  requestMismatch: boolean,
+  pollingUntil: React.RefObject<number>,
+  setChecksPaused: (paused: boolean) => void,
+): void {
+  useEffect(() => {
+    if (
+      requestMismatch ||
+      !view.pending ||
+      view.busy ||
+      loginFailure(view) !== undefined ||
+      (!view.error && !["active", "binding_pending"].includes(view.observation?.status ?? ""))
+    ) {
+      return;
+    }
+    const resume = () => {
+      if (document.visibilityState !== "visible") return;
+      pollingUntil.current = Date.now() + 5 * 60_000;
+      setChecksPaused(false);
+      void owner.check();
+    };
+    document.addEventListener("visibilitychange", resume);
+    window.addEventListener("focus", resume);
+    const timer = view.error
+      ? undefined
+      : setTimeout(
+          () => {
+            if (Date.now() >= pollingUntil.current) {
+              setChecksPaused(true);
+              return;
+            }
+            if (document.visibilityState === "visible") void owner.check();
+          },
+          Math.min(2000, Math.max(0, pollingUntil.current - Date.now())),
+        );
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", resume);
+      window.removeEventListener("focus", resume);
+    };
+  }, [owner, view, requestMismatch]);
+}
+
+export function useSubscriptionLoginFormController({
+  scope,
+  request,
+  machine: initialMachine,
+  onStarted,
+}: LoginFormControllerProps) {
+  const machines = useStoreSelector((state) => state.machines);
+  const [view, setView] = useState<LoginView>({ events: [], busy: false, error: "" });
+  const [machine, setMachine] = useState(initialMachine ?? "");
+  const [options, setOptions] = useState<LoginOptions>();
+  const [method, setMethod] = useState("");
+  const [renewing, setRenewing] = useState(false);
+  const [error, setError] = useState("");
+  const [newSignIn, setNewSignIn] = useState(false);
+  const [readinessRevision, setReadinessRevision] = useState(0);
+  const reference = newSignIn ? undefined : request;
+  const knownRequest = view.pending?.request ?? view.observation?.request_id;
+  const requestMismatch = Boolean(
+    reference &&
+      view.pending &&
+      (view.referenceMismatch || (knownRequest && knownRequest !== reference)),
+  );
+  const alive = useRef(false);
+  const pollingUntil = useRef(Date.now() + 5 * 60_000);
+  const [checksPaused, setChecksPaused] = useState(false);
+  const owner = useMemo(
+    () =>
+      subscriptionLogin(scope, {
+        fetch: (path, init) =>
+          providerApiFetch(path, {
+            ...init,
+            signal: AbortSignal.any([productSessionSignal(), AbortSignal.timeout(30_000)]),
+          }),
+        storage: {
+          getItem: (key) => sessionStorage.getItem(key),
+          setItem: (key, value) => sessionStorage.setItem(key, value),
+          removeItem: (key) => sessionStorage.removeItem(key),
+        },
+        current: () =>
+          alive.current &&
+          !productSessionSignal().aborted &&
+          productSyncPrincipal() === scope.owner,
+        changed: setView,
+        operation: () => crypto.randomUUID(),
+      }),
+    [scope.owner, scope.dataset, scope.account, scope.provider],
+  );
+  useEffect(() => {
+    alive.current = true;
+    owner.restore();
+    if (request) void owner.resume(request);
+    else if (owner.snapshot.pending) void owner.check();
+    if (owner.snapshot.pending) setMachine(owner.snapshot.pending.machine);
+    return () => {
+      alive.current = false;
+    };
+  }, [owner, request]);
+  useEffect(() => {
+    setOptions(undefined);
+    setMethod("");
+    setError("");
+    setRenewing(false);
+    if (!machine || reference) return;
+    const abort = new AbortController();
+    void (async () => {
+      try {
+        const response = await fetchProviderAccountLoginReadinessRaw(
+          scope.account,
+          machine,
+          AbortSignal.any([abort.signal, productSessionSignal(), AbortSignal.timeout(30_000)]),
+        );
+        if (!response.ok) throw new Error("Could not load login readiness.");
+        const next = loginOptions(await response.json(), scope, machine);
+        if (abort.signal.aborted || !alive.current || productSyncPrincipal() !== scope.owner)
+          return;
+        setOptions(next);
+        setMethod(next.methods.find((entry) => entry.available)?.id ?? "");
+      } catch {
+        if (!abort.signal.aborted && alive.current) {
+          setError("Could not load login readiness. Check again to retry on this Machine.");
+        }
+      }
+    })();
+    return () => abort.abort();
+  }, [machine, reference, readinessRevision, scope.account, scope.owner, scope.provider]);
+  useEffect(() => {
+    if (newSignIn && view.observation?.request_id) onStarted?.(view.observation.request_id);
+  }, [newSignIn, view.observation?.request_id, onStarted]);
+  const resetChecks = () => {
+    pollingUntil.current = Date.now() + 5 * 60_000;
+    setChecksPaused(false);
+  };
+  const checkStatus = () => {
+    resetChecks();
+    void owner.check();
+  };
+  useSubscriptionLoginPolling(owner, view, requestMismatch, pollingUntil, setChecksPaused);
+  const challenge = view.events.findLast((event) => event.event === "login_challenge");
+  const [clock, setClock] = useState(Date.now);
+  useEffect(() => {
+    if (!challenge || challenge.expires_at_ms <= Date.now()) return;
+    const timer = setTimeout(
+      () => setClock(Date.now()),
+      Math.min(challenge.expires_at_ms - Date.now(), 2_147_483_647),
+    );
+    return () => clearTimeout(timer);
+  }, [challenge]);
+
+  return {
+    machines,
+    view,
+    machine,
+    setMachine,
+    options,
+    setOptions,
+    method,
+    setMethod,
+    renewing,
+    setRenewing,
+    error,
+    setNewSignIn,
+    setReadinessRevision,
+    reference,
+    knownRequest,
+    requestMismatch,
+    checksPaused,
+    owner,
+    resetChecks,
+    checkStatus,
+    challenge,
+    clock,
+  };
+}

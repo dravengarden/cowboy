@@ -8,19 +8,15 @@ import {
   latestBundleRecoveryUrl,
 } from "./moduleRecovery.ts";
 
-const recoveryGuard = await readFile(
-  new URL("../index.html", import.meta.url), "utf8",
-);
+const recoveryGuard = await readFile(new URL("../index.html", import.meta.url), "utf8");
 
 test("recognizes browser module and lazy chunk load failures", () => {
-  for (
-    const message of [
-      "Importing a module script failed.",
-      "Failed to fetch dynamically imported module: /assets/DesktopApp-old.js",
-      "error loading dynamically imported module",
-      "Loading chunk 42 failed",
-    ]
-  ) {
+  for (const message of [
+    "Importing a module script failed.",
+    "Failed to fetch dynamically imported module: /assets/DesktopApp-old.js",
+    "error loading dynamically imported module",
+    "Loading chunk 42 failed",
+  ]) {
     assertEquals(isModuleLoadError(new TypeError(message)), true, message);
   }
 });
@@ -39,10 +35,10 @@ test("mobile recovery probes the deployed entry before cache-busting navigation"
       requests.push({ url, init });
       if (url.includes("cowboy-recover-probe")) {
         return Promise.resolve(
-          new Response(
-            '<script type="module" src="/assets/index-fresh.js"></script>',
-            { status: 200, headers: { "content-type": "text/html" } },
-          ),
+          new Response('<script type="module" src="/assets/index-fresh.js"></script>', {
+            status: 200,
+            headers: { "content-type": "text/html" },
+          }),
         );
       }
       return Promise.resolve(
@@ -56,11 +52,17 @@ test("mobile recovery probes the deployed entry before cache-busting navigation"
   );
 
   assertEquals(recoveryUrl, "https://cowboy.example/?session=one&cowboy-recover=1234");
-  assertEquals(requests.map((request) => request.url), [
-    "https://cowboy.example/?cowboy-recover-probe=1234",
-    "https://cowboy.example/assets/index-fresh.js",
-  ]);
-  assertEquals(requests.every((request) => request.init?.cache === "no-store"), true);
+  assertEquals(
+    requests.map((request) => request.url),
+    [
+      "https://cowboy.example/?cowboy-recover-probe=1234",
+      "https://cowboy.example/assets/index-fresh.js",
+    ],
+  );
+  assertEquals(
+    requests.every((request) => request.init?.cache === "no-store"),
+    true,
+  );
 });
 
 test("mobile recovery stays put when the deployed entry is unavailable", async () => {
@@ -70,10 +72,9 @@ test("mobile recovery stays put when the deployed entry is unavailable", async (
     (input) =>
       Promise.resolve(
         String(input).includes("cowboy-recover-probe")
-          ? new Response(
-            '<script type="module" src="/assets/index-missing.js"></script>',
-            { status: 200 },
-          )
+          ? new Response('<script type="module" src="/assets/index-missing.js"></script>', {
+              status: 200,
+            })
           : new Response("missing", { status: 404 }),
       ),
     () => 5678,
@@ -97,9 +98,10 @@ test("recovery navigation is visible to the module loader", () => {
 });
 
 test("mobile error recovery replaces the URL instead of reloading stale WKWebView HTML", async () => {
-  const boundary = await readFile(
-    new URL("./AppErrorBoundary.tsx", import.meta.url), "utf8",
-  );
+  const boundary =
+    (await readFile(new URL("./AppErrorBoundary.tsx", import.meta.url), "utf8")) +
+    "\n" +
+    (await readFile(new URL("./bundleRecovery.ts", import.meta.url), "utf8"));
   assertEquals(boundary.includes("latestBundleRecoveryUrl("), true);
   assertEquals(boundary.includes("if (force)"), true);
   assertEquals(boundary.includes("forcedBundleRecoveryUrl("), true);

@@ -1,12 +1,10 @@
 import { readFile } from "node:fs/promises";
 import { test } from "bun:test";
 import { assert } from "../../tools/test-assert.ts";
-import { readAppSource } from "./appSource.test.ts";
+import { readAppSource , readStoreSource } from "./appSource.test.ts";
 
 const appSource = await readAppSource();
-const storeSource = await readFile(
-  new URL("./store.ts", import.meta.url), "utf8",
-);
+const storeSource = await readStoreSource();
 
 test("Machines can be deleted only through the current Service API", () => {
   assert(appSource.includes("function MachinesContent"));
@@ -18,9 +16,7 @@ test("Machines can be deleted only through the current Service API", () => {
 });
 
 test("deleting the last Machine waits for the authoritative pushed snapshot", async () => {
-  const gateSource = await readFile(
-    new URL("./setup/MachineSetupGate.tsx", import.meta.url), "utf8",
-  );
+  const gateSource = (await readFile(new URL("./setup/MachineSetupGate.tsx", import.meta.url), "utf8")) + "\n" + (await readFile(new URL("./app/useAppChromeStore.ts", import.meta.url), "utf8"));
   assert(appSource.includes("deletingLastMachine"));
   assert(appSource.includes("This is the last registered computer."));
   assert(!appSource.includes("MACHINE_SETUP_REFRESH_EVENT"));

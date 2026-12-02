@@ -1,14 +1,14 @@
+import { readDesktopTopBarSource, readProviderManagementSource } from "./appSource.test.ts";
 import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { test } from "bun:test";
 import { assert, assertEquals } from "../../tools/test-assert.ts";
 
 const passwordHost = await readFile(
-  new URL("../../examples/authentication/password/host.json", import.meta.url), "utf8",
+  new URL("../../examples/authentication/password/host.json", import.meta.url),
+  "utf8",
 );
-const login = await readFile(
-  new URL("./auth/ProductLoginPage.tsx", import.meta.url), "utf8",
-);
+const login = await readFile(new URL("./auth/ProductLoginPage.tsx", import.meta.url), "utf8");
 
 test("only external login methods mount through an isolated plugin slot", () => {
   assert(login.includes('from "../pluginHost/PluginSlot"'));
@@ -40,9 +40,12 @@ test("only external login methods mount through an isolated plugin slot", () => 
 });
 
 const providerManagement =
-  (await readFile(new URL("./ProviderManagement.tsx", import.meta.url), "utf8")) +
+  (await readProviderManagementSource()) +
   "\n" +
-  (await readFile(new URL("./providerManagement/ProviderManagementCards.tsx", import.meta.url), "utf8"));
+  (await readFile(
+    new URL("./providerManagement/ProviderManagementCards.tsx", import.meta.url),
+    "utf8",
+  ));
 
 test("provider lifecycle surfaces mount through plugin slots", () => {
   assert(/from ["']\.\.?\/pluginHost["']/.test(providerManagement));
@@ -55,28 +58,22 @@ test("provider lifecycle surfaces mount through plugin slots", () => {
   assert(providerManagement.includes("ProviderManagementCard"));
 });
 
-const infoSheet = await readFile(
-  new URL("./InfoSheet.tsx", import.meta.url), "utf8",
-);
+const infoSheet = await readFile(new URL("./InfoSheet.tsx", import.meta.url), "utf8");
 const desktopUsage =
-  (await readFile(new URL("./desktop/DesktopTopBarControls.tsx", import.meta.url), "utf8")) +
+  (await readDesktopTopBarSource()) +
   "\n" +
   (await readFile(new URL("./desktop/DesktopProviderUsage.tsx", import.meta.url), "utf8"));
 const sessionSettings = await readFile(
-  new URL("./sessionSettingsPresentation.ts", import.meta.url), "utf8",
+  new URL("./sessionSettingsPresentation.ts", import.meta.url),
+  "utf8",
 );
-const usageWidget = await readFile(
-  new URL("./usageWidget.ts", import.meta.url), "utf8",
-);
-const usageLimitsSource = await readFile(
-  new URL("./usageLimits.ts", import.meta.url), "utf8",
-);
+const usageWidget = await readFile(new URL("./usageWidget.ts", import.meta.url), "utf8");
+const usageLimitsSource = await readFile(new URL("./usageLimits.ts", import.meta.url), "utf8");
 const claudeCodeHost = await readFile(
-  new URL("../../plugins/claude-code/host.json", import.meta.url), "utf8",
+  new URL("../../plugins/claude-code/host.json", import.meta.url),
+  "utf8",
 );
-const machineState = await readFile(
-  new URL("./machineState.ts", import.meta.url), "utf8",
-);
+const machineState = await readFile(new URL("./machineState.ts", import.meta.url), "utf8");
 
 test("provider usage cards mount through plugin slots", () => {
   assert(infoSheet.includes('slot="provider.usage"'));
@@ -113,20 +110,11 @@ test("provider usage cards mount through plugin slots", () => {
   assert(usageLimitsSource.includes("usageLimitLabel"));
   assertEquals(usageLimitsSource.includes('five_hour: { label: "5h"'), false);
   assertEquals(usageLimitsSource.includes("`claude-${kind}`"), false);
-  assertEquals(
-    usageLimitsSource.includes('if (parser === "xai-credits")'),
-    false,
-  );
-  assertEquals(
-    usageLimitsSource.includes('if (parser === "anthropic-utilization"'),
-    false,
-  );
+  assertEquals(usageLimitsSource.includes('if (parser === "xai-credits")'), false);
+  assertEquals(usageLimitsSource.includes('if (parser === "anthropic-utilization"'), false);
   assertEquals(usageLimitsSource.includes("USAGE_LIMIT_PARSERS"), false);
   assertEquals(usageLimitsSource.includes("USAGE_ERROR_PRESENTERS"), false);
-  assertEquals(
-    usageLimitsSource.includes('if (kind === "openai-auth")'),
-    false,
-  );
+  assertEquals(usageLimitsSource.includes('if (kind === "openai-auth")'), false);
   assertEquals(usageWidget.includes("function deepseekBalanceCny"), false);
   assertEquals(usageWidget.includes("function deepseekSpend24h"), false);
   assert(usageWidget.includes("activityCacheStats"));
@@ -139,38 +127,32 @@ test("provider usage cards mount through plugin slots", () => {
   assert(machineState.includes("providerOccupancySlot"));
   assert(machineState.includes("session.provider_generation_digest"));
   assertEquals(machineState.includes('slot === "claude"'), false);
-  const diagnosticLogs = readFileSync(
-    new URL("./diagnosticLogs.ts", import.meta.url), "utf8",
-  );
+  const diagnosticLogs = readFileSync(new URL("./diagnosticLogs.ts", import.meta.url), "utf8");
   assertEquals(diagnosticLogs.includes('["codex", "claude"]'), false);
-  const usageLogs = readFileSync(
-    new URL("./UsageLogs.tsx", import.meta.url), "utf8",
-  );
+  const usageLogs = readFileSync(new URL("./UsageLogs.tsx", import.meta.url), "utf8");
   assertEquals(usageLogs.includes('id: "codex", label: "Codex"'), false);
   assert(
-    !new RegExp(
-      "<PluginSlot[\\s\\S]*DesktopUsageExtras[\\s\\S]*<\\/PluginSlot>",
-    )
-      .test(desktopUsage),
+    !new RegExp("<PluginSlot[\\s\\S]*DesktopUsageExtras[\\s\\S]*<\\/PluginSlot>").test(
+      desktopUsage,
+    ),
   );
   assert(
-    !infoSheet.includes("<PluginSlot") || !new RegExp(
-      "<PluginSlot[\\s\\S]*ConfirmSheet[\\s\\S]*<\\/PluginSlot>",
-    ).test(infoSheet),
+    !infoSheet.includes("<PluginSlot") ||
+      !new RegExp("<PluginSlot[\\s\\S]*ConfirmSheet[\\s\\S]*<\\/PluginSlot>").test(infoSheet),
   );
 });
 
-const pluginHost = await readFile(
-  new URL("./pluginHost.ts", import.meta.url), "utf8",
-);
+const pluginHost = await readFile(new URL("./pluginHost.ts", import.meta.url), "utf8");
 const pluginApi = await readFile(
-  new URL("../../components/plugin-api/types.ts", import.meta.url), "utf8",
+  new URL("../../components/plugin-api/types.ts", import.meta.url),
+  "utf8",
 );
 const appleNativeBridge = await readFile(
   new URL(
     "../../apps/native-shell/apple/Sources/cowboy-app/CowboyPasskeyBridge.mm",
     import.meta.url,
-  ), "utf8",
+  ),
+  "utf8",
 );
 
 test("host kit exposes only closed Cowboy-owned renderers", () => {
@@ -192,15 +174,11 @@ test("host kit exposes only closed Cowboy-owned renderers", () => {
   assertEquals(pluginApi.includes("import("), false);
   assertEquals(pluginHost.includes("/api/plugins/"), false);
   assert(appleNativeBridge.includes("__COWBOY_NATIVE_PLUGIN_HOST"));
-  assert(
-    appleNativeBridge.includes("capabilities:Object.freeze(['webauthn'])"),
-  );
+  assert(appleNativeBridge.includes("capabilities:Object.freeze(['webauthn'])"));
 });
 
 for (const id of ["grok", "codex", "claude-code"]) {
-  const host = await readFile(
-    new URL(`../../plugins/${id}/host.json`, import.meta.url), "utf8",
-  );
+  const host = await readFile(new URL(`../../plugins/${id}/host.json`, import.meta.url), "utf8");
   test(`${id} selects closed provider renderers with data`, () => {
     assert(host.includes('"provider.usage": "provider-usage-v1"'));
     assert(host.includes('"provider.setup": "provider-surface-v1"'));
@@ -210,20 +188,18 @@ for (const id of ["grok", "codex", "claude-code"]) {
 }
 
 const claudeDeepseekHost = await readFile(
-  new URL("../../plugins/claude-deepseek/host.json", import.meta.url), "utf8",
+  new URL("../../plugins/claude-deepseek/host.json", import.meta.url),
+  "utf8",
 );
 test("activity usage is a closed core renderer selected by host data", () => {
-  assert(
-    claudeDeepseekHost.includes(
-      '"provider.usage": "provider-usage-activity-v1"',
-    ),
-  );
+  assert(claudeDeepseekHost.includes('"provider.usage": "provider-usage-activity-v1"'));
   assert(pluginHost.includes('props.renderer === "provider-usage-activity-v1"'));
   assert(pluginHost.includes("ProviderUsageActivity"));
 });
 
 const passkeyHost = await readFile(
-  new URL("../../examples/authentication/passkey/host.json", import.meta.url), "utf8",
+  new URL("../../examples/authentication/passkey/host.json", import.meta.url),
+  "utf8",
 );
 test("retained passkey packages stay readable without owning core account UI", () => {
   assert(passkeyHost.includes('"account.panel": "account-passkeys-v1"'));
@@ -234,7 +210,8 @@ test("retained passkey packages stay readable without owning core account UI", (
 
 for (const id of ["google", "apple", "better-auth"]) {
   const host = await readFile(
-    new URL(`../../examples/authentication/${id}/host.json`, import.meta.url), "utf8",
+    new URL(`../../examples/authentication/${id}/host.json`, import.meta.url),
+    "utf8",
   );
   test(`${id} login method selects the closed OIDC renderer`, () => {
     assert(host.includes('"login.method": "login-oidc-v1"'));

@@ -1037,27 +1037,11 @@ async fn start(
         }
     }
     // Soft budgets: concurrent admissions may pass them together.
+    let retry = (submitted, preset, &request, deadline);
     let owner_turn =
         match turn_budget::admit(&state.hub, state.store.as_ref(), &meta.id, &policy).await {
             Ok(turn) => turn,
-            Err(refusal) => {
-                // A racing duplicate of this request may have been admitted
-                // since the first look; its receipt, not a refusal, is the answer.
-                return match ledger.observe(&request.request_id).await {
-                    Ok(Some(original)) => {
-                        replay(
-                            state,
-                            ledger,
-                            &original,
-                            (submitted, preset),
-                            &request,
-                            deadline,
-                        )
-                        .await
-                    }
-                    _ => refusal,
-                };
-            }
+            Err(refusal) => return replay::or_refuse(state, ledger, retry, refusal).await,
         };
     let (mut target, generation, account) =
         match first_ready(state, meta, ledger, targets, &request, continued.as_ref()).await {
@@ -1086,12 +1070,12 @@ async fn start(
             &request,
             &runnable,
             &mut target,
-            (&policy.review, &account),
+            (&policy.review, &account, owner_turn),
             preset,
         )
         .await
         {
-            return refused;
+            return replay::or_refuse(state, ledger, retry, refused).await;
         }
     } else {
         super::selection::admit_analysis(&request, &runnable, &mut target, preset);

@@ -18,7 +18,7 @@ import { Search } from "@mui/icons-material";
 import { InAppRoot } from "./SessionFolderUi";
 import { ConfirmSheet } from "./Sheet";
 import { DirectoryWorkbench } from "./DirectoryWorkbench";
-import { notify, trashItems, useStoreSelector } from "./store";
+import { useDirectorySessionsStore } from "./useDirectorySessionsStore";
 import {
   effectiveSessionFolder,
   sessionFolderById,
@@ -36,9 +36,8 @@ import { ENTER_LABEL, MOD_LABEL } from "./platform";
 export function DirectorySessionsSheet(
   { id, onClose }: { id: string; onClose: () => void },
 ): React.JSX.Element {
-  const tree = useStoreSelector((state) => state.sessionFolders);
-  const sessions = useStoreSelector((state) => state.sessions);
-  const deleting = useStoreSelector((state) => state.deletingSessionIds);
+  const { tree, sessions, deleting, removeSession, notifyBackgroundFailure } =
+    useDirectorySessionsStore();
   return (
     <DirectorySessionsView
       id={id}
@@ -46,11 +45,8 @@ export function DirectorySessionsSheet(
       tree={tree}
       sessions={sessions}
       deleting={deleting}
-      removeSession={(sessionId) => trashItems({ sessions: [sessionId] })}
-      onBackgroundFailure={(count) =>
-        notify(
-          `${count} sessions could not move to Trash. Check Sessions and retry.`,
-        )}
+      removeSession={removeSession}
+      onBackgroundFailure={notifyBackgroundFailure}
     />
   );
 }

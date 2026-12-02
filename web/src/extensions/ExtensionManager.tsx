@@ -17,7 +17,7 @@ import {
   validateMachinePluginInventory,
 } from "@cowboy/provider-ui";
 import { ConfirmSheet } from "../Sheet";
-import { useStoreSelector } from "../store";
+import { useExtensionMachines } from "./useExtensionMachines";
 import { createPluginInstallRequest } from "../pluginInstallation";
 import type { PluginRelease, PluginRemovalPlan } from "../admin/adminApi";
 import type { MachineSummary } from "../protocol";
@@ -31,7 +31,7 @@ import {
 export function ExtensionManager(
   { initialMachineId }: { initialMachineId?: string | undefined } = {},
 ): React.JSX.Element {
-  const machines = useStoreSelector((snapshot) => snapshot.machines);
+  const machines = useExtensionMachines();
   return (
     <ExtensionManagerView
       machines={machines}

@@ -5,7 +5,7 @@ import { getCM, Vim } from "@replit/codemirror-vim";
 import { Box, useTheme } from "@mui/material";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { cmTheme } from "../../cmTheme";
-import { notify } from "../../store";
+import { notify } from "./useDesktopReviewStore";
 import { getVimConfigSource } from "../../vimSetting";
 import { loadCodeLanguage } from "../../review/codeLanguage";
 import { reviewHighlightStyle } from "../../review/codeSyntaxTheme";

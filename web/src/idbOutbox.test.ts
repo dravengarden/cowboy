@@ -1,3 +1,4 @@
+import { readStoreSource } from "./appSource.test.ts";
 import { readFile } from "node:fs/promises";
 import { test } from "bun:test";
 import {
@@ -434,9 +435,7 @@ test("replicated client conflict never sends and keeps the original outbox intac
 });
 
 test("product uses mutation-delta persistence for all replicated state, with no blind saves", async () => {
-  const source = await readFile(
-    new URL("./store.ts", import.meta.url), "utf8",
-  );
+  const source = await readStoreSource();
   assertEquals(source.match(/syncDatabase\.outbox</g)?.length, 2);
   assertEquals(source.includes("syncDatabase.persistence"), false);
 });

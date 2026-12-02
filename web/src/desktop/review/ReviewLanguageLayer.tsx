@@ -1,7 +1,7 @@
 import type { EditorView } from "@codemirror/view";
 import { Box, ListItemText, Menu, MenuItem, Popover, Typography } from "@mui/material";
 import { useEffect, useRef, useState } from "react";
-import { notify } from "../../store";
+import { notify } from "./useDesktopReviewStore";
 import type { CodeHover, CodeLocation } from "../../review/codeApi";
 import { revealEditorLine } from "./reviewEditorSelection";
 import type { ReviewDocumentAction } from "./reviewDocumentKeys";

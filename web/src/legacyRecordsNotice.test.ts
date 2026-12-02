@@ -1,3 +1,4 @@
+import { readStoreSource } from "./appSource.test.ts";
 import { readFile } from "node:fs/promises";
 import { test } from "bun:test";
 import { assert, assertEquals, assertFalse } from "../../tools/test-assert.ts";
@@ -92,7 +93,7 @@ test("a device that cannot remember is not nagged", () => {
 });
 
 test("every load reports its decision, warned or not", async () => {
-  const store = await readFile(new URL("./store.ts", import.meta.url), "utf8");
+  const store = await readStoreSource();
   const notice = store.slice(store.indexOf("syncDatabase.legacyRecords()"));
   assert(notice.includes('reportClientLog("info", "legacy_records_notice"'));
   assert(notice.includes("reason: announcement.reason"));
@@ -101,17 +102,17 @@ test("every load reports its decision, warned or not", async () => {
 });
 
 test("inspection waits for an admitted socket and logs its cause", async () => {
-  const store = await readFile(new URL("./store.ts", import.meta.url), "utf8");
+  const store = await readStoreSource();
   // Dataset discovery before admission can fail transiently while an auth
   // cookie refreshes; that must not surface as a local data failure.
   const start = store.indexOf("function connect(): void {");
   const connect = store.slice(start, store.indexOf("\n}\n", start));
   assert(!connect.includes("legacyRecords"));
   const ready = store.slice(
-    store.indexOf("const markSocketReady = (): void => {"),
+    store.indexOf("function handleBoundSocketReady("),
   );
   assert(
-    ready.slice(0, ready.indexOf("\n  };\n")).includes(
+    ready.slice(0, ready.indexOf("\n}\n")).includes(
       "inspectLegacyRecordsOnce();",
     ),
   );

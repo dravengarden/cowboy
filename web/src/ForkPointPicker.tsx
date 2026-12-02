@@ -3,7 +3,7 @@ import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { notifyLineageChanged } from "./ancestorHistory";
 import { derive } from "./derive";
 import type { ForkConfig } from "./ForkConfiguration";
-import type { Envelope, MachineSummary, SessionMeta } from "./protocol";
+import type { MachineSummary, SessionMeta } from "./protocol";
 import { duplicateMode, duplicateSession, forkAvailability, forkSession } from "./sessionFork";
 import { requestPickSession } from "./sessionPickRequest";
 import {
@@ -12,7 +12,7 @@ import {
   SESSION_NEW_FROM_EVENT,
   takeNewFromRequestDetail,
 } from "./sessionSettingsOpen";
-import { useStoreSelector } from "./store";
+import { useForkSessionTimeline } from "./useForkPointsStore";
 import {
   extractCompletedTurnForkPoints,
   formatTurnForkLabel,
@@ -21,7 +21,6 @@ import {
 } from "./turnForkPoints";
 import { newUuid } from "./uuid";
 
-const EMPTY_TIMELINE: Envelope[] = [];
 export const LATEST_FORK_POINT_KEY = "latest";
 
 export type PendingSettingsFork =
@@ -163,7 +162,7 @@ export function useSessionForkPoints(
   selectKey: (key: string) => void;
   selectedTurn: TurnForkPoint | null;
 } {
-  const timeline = useStoreSelector((state) => state.timelines.get(session.id) ?? EMPTY_TIMELINE);
+  const timeline = useForkSessionTimeline(session.id);
   const sourceBusy = session.status === "busy" || session.status === "starting";
   const items = useMemo(() => derive(timeline), [timeline]);
   const turns = useMemo(

@@ -3,7 +3,7 @@ import { Alert, Box, Button, IconButton, List, ListItemButton, ListItemText, Too
 import { useEffect, useMemo, useState } from "react";
 import { desktopSize } from "../../surface/desktopSize";
 import { HintTooltip } from "../../HintTooltip";
-import { mutateMobileReview } from "../../store";
+import { mutateMobileReview } from "./useDesktopReviewStore";
 import { DESKTOP_SURFACE_RADIUS } from "../DesktopEmbeddedControl";
 import { ReviewPathText, REVIEW_TRUNCATED_PATH_SX } from "./ReviewPathText";
 import { extensionRequest, type ExtensionResponse } from "../../extensions/api";

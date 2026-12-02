@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { retrySyncNow, useSyncStatus } from "../store";
+import { retrySyncNow, useSyncStatus } from "./useDesktopStoreControllers";
 import {
   presentedSyncPhase,
   SYNC_PRESENTATION_DEBOUNCE_MS,

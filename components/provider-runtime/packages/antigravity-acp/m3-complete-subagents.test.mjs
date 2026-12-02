@@ -16,6 +16,7 @@ function makeFacade({
   durableSubagents = false,
   subagentWorktrees = false,
   subagentPolicy = undefined,
+  extraTools = [],
   onCall = undefined,
 } = {}) {
   const calls = [];
@@ -67,6 +68,7 @@ function makeFacade({
       },
       { name: "memory_put", server: "matrix", tool: "memory_put", inputSchema: { type: "object" } },
       { name: "docs_query", server: "docs", tool: "query", inputSchema: { type: "object" } },
+      ...extraTools,
     ],
     capabilities: {
       durableSubagents,
@@ -941,4 +943,106 @@ test("Tier A idle retention, multi-turn reopen, plan-mode research, and MAX_IDLE
   assert.equal(proxy.subagents.listLocal("s").length, MAX_IDLE_CHILDREN);
   assert.equal(closedSessions.length, 1);
   assert.equal(closedSessions[0], "child-1");
+});
+
+test("live cowboy_status capability sync upgrades provisional startup capabilities and notifies relays", async () => {
+  const { facade } = makeFacade({
+    durableSubagents: false,
+    subagentWorktrees: false,
+    onCall: async (method, params) => {
+      if (method === "cowboy/extensionCall" && params.name === "cowboy_status") {
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({
+                commands: { enabled: true },
+                orchestrator_accepted: true,
+                subagents: { enabled: true, worktrees: true },
+              }),
+            },
+          ],
+        };
+      }
+      return { content: [{ type: "text", text: "{}" }] };
+    },
+  });
+  const notifications = [];
+  const relayId = facade.registerRelay(() => "sess-1", {
+    send: (msg) => notifications.push(msg),
+    isRoot: true,
+  });
+  try {
+    assert.equal(facade.extensions.supportsDurableSubagents(), false);
+    assert.equal(facade.extensions.supportsBackgroundCommands(), false);
+    assert.equal(facade.extensions.needsCapabilitySync(), true);
+
+    const changed = await facade.syncCapabilities();
+    assert.equal(changed, true);
+    assert.equal(facade.extensions.supportsBackgroundCommands(), true);
+    assert.equal(facade.extensions.supportsOrchestrator(), true);
+    assert.equal(facade.extensions.supportsDurableSubagents(), true);
+    assert.equal(facade.extensions.supportsSubagentWorktrees(), true);
+    assert.equal(facade.extensions.needsCapabilitySync(), false);
+    assert.deepEqual(notifications, [{ method: "notifications/tools/list_changed" }]);
+
+    const sub = facade.tools().find((t) => t.name === "Subagent");
+    assert.deepEqual(sub.inputSchema.properties.workspace.enum, ["inherit", "share", "branch"]);
+    assert.equal(sub.inputSchema.properties.background.type, "boolean");
+    const run = facade.tools().find((t) => t.name === "RunCommand");
+    assert.equal(run.inputSchema.properties.background.type, "boolean");
+  } finally {
+    facade.unregisterRelay(relayId);
+  }
+});
+
+test("applyAgyToolBudget preserves all core, Cowboy, and Matrix tools when user MCP tools exceed agy budget", () => {
+  const bigUserTools = Array.from({ length: 128 }, (_, i) => ({
+    name: `chrome-devtools_tool_${i}`,
+    server: "chrome-devtools",
+    tool: `tool_${i}`,
+    description: `Browser automation tool ${i} `.repeat(10),
+    inputSchema: {
+      type: "object",
+      properties: {
+        selector: { type: "string", description: "Target selector ".repeat(20) },
+        timeout: { type: "integer", description: "Timeout in ms ".repeat(20) },
+      },
+    },
+  }));
+  const { facade } = makeFacade({
+    durableSubagents: true,
+    subagentWorktrees: true,
+    extraTools: bigUserTools,
+  });
+  const listed = facade.tools();
+  const names = new Set(listed.map((t) => t.name));
+  // Every Priority 1 tool (including largest ones ReadFile, Subagent, memory_put) must survive.
+  for (const required of [
+    "ReadFile",
+    "WriteFile",
+    "EditFile",
+    "RunCommand",
+    "Subagent",
+    "SendSubagentMessage",
+    "ManageSubagents",
+    "DefineSubagent",
+    "StopSubagent",
+    "cowboy_status",
+    "cowboy_read",
+    "cowboy_execute",
+    "memory_put",
+  ]) {
+    assert.ok(names.has(required), `expected ${required} to be preserved`);
+  }
+  assert.ok(listed.length <= 90, `expected <= 90 tools, got ${listed.length}`);
+  const totalBytes = listed.reduce((acc, t) => acc + Buffer.byteLength(JSON.stringify(t)), 0);
+  assert.ok(totalBytes <= 52_000, `expected <= 52000 bytes, got ${totalBytes}`);
+
+  // Subagent channels with allowMcp: true also preserve ReadFile under the same budget.
+  const childListed = facade.tools({ isSubagent: true, readOnly: true, allowMcp: true });
+  const childNames = new Set(childListed.map((t) => t.name));
+  assert.ok(childNames.has("ReadFile"));
+  assert.ok(childNames.has("SearchFiles"));
+  assert.ok(childListed.length <= 90);
 });

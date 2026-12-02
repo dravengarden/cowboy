@@ -84,12 +84,14 @@ export function DesktopApprovalCommands({
 export function DesktopApprovalKeycap({
   index,
   available,
+  onPrimary = false,
 }: {
   index: number;
   available: boolean;
+  onPrimary?: boolean;
 }): React.JSX.Element | null {
   const key = desktopApprovalLeaderKey(index);
   return key === null
     ? null
-    : <LeaderKeycap leaderKey={key} scopeAvailable={available} />;
+    : <LeaderKeycap leaderKey={key} scopeAvailable={available} onPrimary={onPrimary} />;
 }

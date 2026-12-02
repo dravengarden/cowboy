@@ -19,13 +19,13 @@ export {
 export {
   DesktopApprovalDockView,
   type DesktopApprovalDockChoice,
-} from "../desktop/DesktopApprovalDock";
+} from "../desktop/DesktopApprovalDockView";
 export {
   DesktopLeaderMenuView,
   type DesktopLeaderMenuEntry,
   type DesktopLeaderMenuGroup,
 } from "../desktop/commands/DesktopLeaderMenu";
-export { DesktopModal } from "../desktop/DesktopModal";
+export { DesktopModal, DesktopModalBody, DesktopModalFooter } from "../desktop/DesktopModal";
 export { DesktopPanel } from "../desktop/DesktopPanel";
 export {
   DesktopPromptBufferBar,
@@ -43,7 +43,7 @@ export {
 export {
   RunConfigurationDialogView,
   type RunConfigurationDialogViewProps,
-} from "../desktop/RunConfigurationDialog";
+} from "../desktop/RunConfigurationDialogView";
 export {
   UsageGroupedSegment,
   usageGroupRows,
@@ -72,12 +72,12 @@ export type { ConfirmSheetAction } from "../Sheet";
 // Sessions & Metadata
 export { SessionActionBadgeView } from "../SessionAttention";
 export { SessionCacheSparkline } from "../SessionCacheSparkline";
-export { SessionCallsBadgeView } from "../SessionCallsBadge";
+export { SessionCallsBadgeView } from "../SessionCallsBadgeView";
 export { SessionMachineBadge } from "../SessionMachineBadge";
 export {
   SessionCacheGlyphView,
   SessionObligationBadgeView,
-} from "../SessionOfflineBadges";
+} from "../SessionOfflineBadgesView";
 export { SessionRowTitleView } from "../SessionRowTitle";
 export { StatusDot, statusColor, statusLabel } from "../SessionStatusDot";
 
@@ -95,7 +95,7 @@ export { MessageBubble, ToolCard } from "../TranscriptItems";
 export type { ContentChunk, RenderItem } from "../derive";
 
 // Provider-Level Data-Driven Surfaces & Widgets
-export { ProviderQuotaStatusRow } from "../ProviderQuotaStatus";
+export { ProviderQuotaStatusRow } from "../ProviderQuotaStatusRow";
 export {
   ProviderMark,
   ProviderMarkStack,
@@ -131,7 +131,7 @@ export {
   DraftDestinationModal,
   DraftDestinationSheet,
   type DraftDestinationData,
-} from "../DraftDestinationPicker";
+} from "../DraftDestinationViews";
 export { QueuedAttachmentChips } from "../QueuedAttachmentChips";
 export {
   SessionDestinationTree,
@@ -167,8 +167,8 @@ export { DetailRow, InfoRow } from "./InfoRow";
 export {
   SessionStatusBarView,
   type SessionStatusBarViewProps,
-} from "../SessionStatusBar";
-export { TrashItemDetails } from "../SessionTrash";
+} from "../SessionStatusBarView";
+export { TrashItemDetails } from "../TrashItemDetails";
 
 // Managed Calls Primitives
 export {
@@ -235,7 +235,7 @@ export {
   MovePickLabel,
   ScheduleBadge,
   ScheduleBadgeIcon,
-} from "../sessions/SessionListChrome";
+} from "../sessions/SessionListBadges";
 export { AttachmentPreviews } from "../pending/AttachmentPreviews";
 export { ComposeBar, type ComposeBarProps } from "../pending/PendingComposeBar";
 
@@ -290,3 +290,67 @@ export {
   type FollowingToolPhase,
   type ToolContextBlock,
 } from "../tools/ToolTranscriptContext";
+
+// Diagnostic Logs & Tool Inspection Pure Views
+export {
+  UsageLogsView,
+  type DiagnosticLogDetailState,
+  type UsageLogsViewProps,
+} from "../usage/UsageLogsView";
+export { ToolDetailsBrowser } from "../ToolDetailsBrowser";
+export {
+  ToolDetailsFormatBody,
+  ToolDetailsHistoryRail,
+} from "../tools/ToolDetailsPanels";
+
+// Transcript Recovery, Empty States & Tail Indicators
+export {
+  ErrorDetails,
+  PermissionCard,
+  TurnFailureRecoveryView as TurnFailureRecovery,
+  TurnFailureRecoveryView,
+} from "../transcript/TranscriptRecoveryPrimitives";
+export {
+  ConversationEmptyView as ConversationEmptyState,
+  ConversationEmptyView,
+  ScrollbackLoadingSkeleton,
+  TranscriptSkeleton,
+  type ConversationEmptyContext,
+  type ConversationEmptyKind,
+} from "../transcript/TranscriptEmptyViews";
+export {
+  ThinkingIndicator,
+  WaitingElapsedCaption,
+} from "../transcript/TranscriptThinkingViews";
+
+// Pending Queue, Drafts & Scheduling Pure Views
+export {
+  PendingPanelDialogs,
+  PendingPanelHeader,
+  type PendingPanelHeaderProps,
+} from "../pending/PendingPanelHeader";
+export {
+  PendingRowReadView,
+  type PendingRowSecondaryAction,
+} from "../pending/PendingRowReadView";
+export {
+  PendingRowEditView,
+  type PendingRowEditViewProps,
+} from "../pending/PendingRowEditView";
+export {
+  OptimisticDraftRowView as OptimisticDraftRow,
+  OptimisticDraftRowView,
+} from "../pending/OptimisticDraftRowView";
+export { ScheduleSheet } from "../ScheduleSheet";
+
+// Provider Management Pure Views
+export {
+  ProviderRowCard,
+  type ProviderManagementRowModel,
+  type ProviderRowCardProps,
+} from "../providerManagement/ProviderRowCard";
+export {
+  ProviderManagementCard,
+  ProviderManagementIdentity,
+  ProviderManagementLifecycleSurface,
+} from "../providerManagement/ProviderManagementCards";

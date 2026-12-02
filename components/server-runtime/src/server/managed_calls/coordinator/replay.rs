@@ -113,6 +113,30 @@ pub async fn replay(
     envelope(&wait_started(state, ledger, original, deadline).await)
 }
 
+/// A racing duplicate of this request may have been admitted since the first
+/// look; replay its receipt rather than returning a budget or round refusal.
+pub async fn or_refuse(
+    state: &Arc<AppState>,
+    ledger: &Ledger,
+    (submitted, preset, request, deadline): (&str, Option<&str>, &Request, tokio::time::Instant),
+    refusal: Value,
+) -> Value {
+    match ledger.observe(&request.request_id).await {
+        Ok(Some(original)) => {
+            replay(
+                state,
+                ledger,
+                &original,
+                (submitted, preset),
+                request,
+                deadline,
+            )
+            .await
+        }
+        _ => refusal,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

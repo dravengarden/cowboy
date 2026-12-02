@@ -1,3 +1,4 @@
+import { type QueuedMessage, useStoreSelector } from "../store";
 import {
   type RefObject,
   useCallback,
@@ -475,4 +476,10 @@ export function useComposerDraftController(
         false,
       ),
   };
+}
+
+const EMPTY_QUEUED_MESSAGES: QueuedMessage[] = [];
+
+export function useComposerQueue(sessionId: string): QueuedMessage[] {
+  return useStoreSelector((snapshot) => snapshot.queues.get(sessionId) ?? EMPTY_QUEUED_MESSAGES);
 }

@@ -336,48 +336,48 @@ storybook/
      manifest serve as the machine-readable Design Artifact alongside this
      Markdown document.
 
-## 5. Pure-View Extraction Status (Zero-Drift Production ↔ Storybook)
+## 5. 4-Layer Decoupling & Pure-View Status (Zero-Drift Production ↔ Storybook)
 
-`web/src/components/index.ts` exports **100+ real production Cowboy views**
-across Tier 0 (`@cowboy/app-shell`), Tier 1A (shared pure primitives), and
-decoupled Tier 1B feature views extracted from the web monoliths:
+Cowboy's frontend now enforces a strict 4-layer boundary mechanically via
+`tools/check-ui-boundaries.ts`, `tools/check-structure.ts`, and
+`tools/check-module-layers.ts` (all wired into `just check-compact`):
 
-- **Shared cross-surface primitives**:
-  `InfoRow` & `DetailRow` (`components/InfoRow.tsx`, deduplicating `SessionOverviewRows`,
-  `InfoSheet`, `ProviderUsageActivityDetails`, and `ManagedCallsDock`),
-  `DesktopSettingsChoice` / `DesktopSettingsRow` / `DesktopSettingsSectionTabs` /
-  `MachineNpmUpdateButton` (`settings/DesktopSettingsPrimitives.tsx`),
-  `AttachmentPreviews` & `ComposeBar` (`pending/`), `FolderActivityBadges` /
-  `MovePickLabel` / `ScheduleBadge` / `LoadingState` (`sessions/SessionListChrome.tsx`).
-- **Decomposed feature modules (monolith slimming + pure-view seams)**:
-  - `ManagedCallsDock.tsx` (1,827 → 640 lines, below 800-line limit) → `managedCalls/{CallBadges,CallListViews,CallDetailViews}.tsx`
-  - `DesktopPaneCollapse.tsx` (800 → 294 lines, below limit) → `desktop/DesktopSessionsRail.tsx` (`DesktopSessionsRailView`)
-  - `DesktopTopBarControls.tsx` (1,602 → 1,235 lines) → `desktop/DesktopProviderUsage.tsx` (`DesktopProviderUsage`, `DesktopUsageExtras`)
-  - `DesktopStatusLine.tsx` (768 → 566 lines) → `desktop/DesktopStatusLineView.tsx` (`DesktopStatusLineView`)
-  - `DesktopTabStrip.tsx` (793 → 622 lines) → `desktop/DesktopTabStripMenus.tsx` (`DesktopTabStripView`)
-  - `SettingsShell.tsx` (2,176 → 1,214 lines) → `settings/{DesktopSettingsPrimitives,SettingsMachinesPanel}.tsx`
-  - `SessionList.tsx` (3,688 → 2,590 lines) → `sessions/{SessionListChrome,CreateSessionDialog,createSessionSubmit}.tsx`
-  - `PendingPanel.tsx` (3,103 → 2,457 lines) → `pending/{AttachmentPreviews,OptimisticDraftRow,PendingComposeBar}.tsx`
-  - `ExploreSurface.tsx` (2,373 → 1,900 lines) → `explore/{ExplorePageTurnFooter,useExplorePages}.tsx`
-  - `LineageBranchSwitcher.tsx` (764 → 346 lines) → `lineage/LineageTreeViews.tsx` (`BranchListBody`, `BranchRow`, `LineageNodeRail`)
-  - `SessionPromptCacheCard.tsx` (767 → 392 lines) → `cache/PromptCacheSections.tsx` (`PromptCacheHeader`, `LiveCacheWindowBox`, `PromptCacheEfficiency`, `RecentTurnsDisclosure`, `PromptCacheControls`)
-  - `ProviderManagement.tsx` (1,727 → 1,606 lines) → `providerManagement/ProviderManagementCards.tsx`
-  - `SessionStatusBar.tsx` → pure `SessionStatusBarView`; `SessionTrash.tsx` → exported `TrashItemDetails`.
-  - `ProductPasskeysPanel.tsx` (837 → 670 lines, below limit) → `auth/SessionPolicySummary.tsx`
-  - `AgentToolsPanel.tsx` (772 → 399 lines) → `agentTools/AgentToolsPrimitives.tsx` (`CallTargetCard`, `PresetChoice`, `ReviewPreferenceRows`)
-  - `UsageLogs.tsx` (762 → 543 lines) → `usage/UsageLogDetail.tsx` (`LogDetail`)
-  - `setup/MachineSetupPage.tsx` (635 → 343 lines) → `setup/MachineSetupPrimitives.tsx` (`CopyBlock`, `SetupReference`, `SetupSettings`)
-  - `desktop/commands/DesktopShortcutsDialog.tsx` (695 → 163 lines) → `shortcutCatalog.ts` & `ShortcutCatalogViews.tsx` (`ShortcutSection`, `ShortcutsFilterBar`, `KeySequence`)
-  - `documents/DraftWorkspace.tsx` (943 → 800 lines, at limit) → `documents/DraftWorkspaceAux.tsx`
-  - `ToolDetailsBrowser.tsx` (1,053 → 855 lines) → `tools/ToolTranscriptContext.tsx` (`ToolTranscriptContext`, `toolIcon`, `toolContextBlocks`)
-- **Real production Storybook 11 CSF 4 suites (`storybook/src/stories/`)**:
+- **All 6 UI boundary invariants enforced at hard 0-tolerance (0 legacy baseline)**:
+  - **0** production UI `.tsx` files calling `fetch()` (`no-ui-fetch` — all HTTP
+    calls live in Layer 0 `web/src/api/*` or dedicated auth/protocol clients).
+  - **0** production UI `.tsx` files importing `web/src/api/*` directly
+    (`no-tsx-api` — driven down from **23 → 0**; all API orchestration lives
+    in Layer 2 `.ts` controller hooks/action modules).
+  - **0** production UI `.tsx` files importing `web/src/store` / `web/src/store/*`
+    directly (`no-tsx-store` — driven down from **133 → 0** and promoted to a
+    hard 0-tolerance invariant; all store selectors and mutations live in
+    Layer 2 `.ts` controller hooks, leaving `tools/ui-boundaries-baseline.json`
+    completely empty: `tsxStoreImports: []`, `tsxApiImports: []`).
+  - **0 / 99** coupled modules exported from `web/src/components/index.ts`
+    (down from 16/99 — every public component export is a pure Layer 3 view
+    with zero runtime `store`, `api/*`, or `fetch()` dependencies).
+  - **0** React / `@mui/*` / runtime `store` imports in `web/src/api/*` (`pure-api-layer`).
+  - **0** runtime `store` / `api/*` imports in `web/src/services/*` (`pure-services-layer`,
+    pure object DI ports: `Clock`, `ClipboardService`, `HapticsService`,
+    `NotificationService`, injectable via `ServicesProvider` / `createNoopServices()`).
+  - **0** `web/src/` production files over 800 lines (all 30 former monoliths,
+    including `web/src/store.ts` 5,737L → 11 acyclic `web/src/store/*` modules,
+    are below the 800-line ceiling) and **0** components over 40 hooks.
+- **Live Storybook 11 CSF 4 workbench (`storybook/`, 44 stories / 88 Dark+Light CDP-verified renders)**:
+  - **`App/Cowboy Live App` (6 real full-app interactive sandboxes)** — mounts
+    the **actual production `<DesktopApp />` and `<MobileApp />`** directly
+    inside Storybook backed by the stateful in-browser `MockCowboyServer`
+    (`MockWebSocket` + `/api/*` REST + streaming Turn/Tool/Approval/Code Review
+    simulator + per-boot isolated IDB dataset):
+    - `Desktop · Live Interactive App`, `Desktop · Live Approval & Review`,
+      `Desktop · Fresh Empty Workspace`
+    - `iPhone · Live Interactive App`, `iPhone · Live Approval & Review`,
+      `iPad · Live Interactive App`
   - `Foundations/Design Tokens`
-  - `Cowboy/Desktop/Shortcuts & Modal`, `Cowboy/Desktop/Run Configuration & Usage`, `Cowboy/Desktop/Tab Strip, Status Line & Sessions Rail`
-  - `Cowboy/Mobile/Sessions Dock & Sheets`
-  - `Cowboy/Review/Desktop Code Review`, `Cowboy/Review/Mobile Code Review`
-  - `Cowboy/Execution/Background Tasks & Approvals`, `Cowboy/Execution/Plan Dock & Widgets`
-  - `Cowboy/Workbench/Sessions, Buffers & Accessories`, `Cowboy/Workbench/Delivery, Move Draft Tree & Machine Browser`, `Cowboy/Workbench/Settings, Status Banners & Shared Rows`, `Cowboy/Workbench/Lineage, Prompt Cache, Calls & Explore`, `Cowboy/Workbench/Agent Tools, Security Policy & Shortcuts`
-  - `Cowboy/Transcript/Primitives`
-  - `Cowboy/Auth/Login & Passkey Lock`
-  - `Cowboy/Provider/Accounts & Release Updates`, `Provider/Pure-Data Provider Surfaces`
-  - `Prototypes/Cowboy Full-Page Surfaces` (`Desktop · 3-Pane Vim Cockpit` & `Mobile Agent`, mounting the real production views above end-to-end)
+  - `Product/Cowboy Desktop` (5 pure-view cockpit presets) &
+    `Product/Cowboy Mobile` (6 pure-view iPhone 18 Pro + iPad Pro 13" presets)
+  - `Cowboy/Desktop/*`, `Cowboy/Mobile/*`, `Cowboy/Review/*`, `Cowboy/Execution/*`,
+    `Cowboy/Workbench/*`, `Cowboy/Transcript/*`, `Cowboy/Auth/Login & Passkey Lock`,
+    `Cowboy/Provider/*`, and `Provider/Pure-Data Provider Surfaces` — mounting the
+    real production Layer 3 views directly with zero copy-paste drift (legacy
+    `Prototypes/CowboySurfaces.stories.tsx` retired).

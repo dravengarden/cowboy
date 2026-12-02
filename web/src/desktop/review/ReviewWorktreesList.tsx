@@ -2,7 +2,7 @@ import { List, ListItemButton, ListItemText, ListSubheader, Typography } from "@
 import { useEffect, useMemo, useState } from "react";
 import { HintTooltip } from "../../HintTooltip";
 import { desktopSize } from "../../surface/desktopSize";
-import { useStoreSelector } from "../../store";
+import { useIsLocalReviewMachine, useReviewSessions } from "./useDesktopReviewStore";
 import { worktreeContextId } from "../../reviewDirectoryDefault";
 import { DESKTOP_SURFACE_RADIUS } from "../DesktopEmbeddedControl";
 import { fetchGitRepository, type GitWorktreeSummary } from "../../review/codeApi";
@@ -38,10 +38,8 @@ export function ReviewWorktreesList({
   onReview: (value: string) => void;
 }): React.JSX.Element {
   const [worktrees, setWorktrees] = useState<readonly GitWorktreeSummary[]>();
-  const sessions = useStoreSelector((snapshot) => snapshot.sessions);
-  const local = useStoreSelector((snapshot) =>
-    snapshot.machines.some((machine) => machine.local && machine.id === target.machineId)
-  );
+  const sessions = useReviewSessions();
+  const local = useIsLocalReviewMachine(target.machineId);
   useEffect(() => {
     const controller = new AbortController();
     setWorktrees(undefined);

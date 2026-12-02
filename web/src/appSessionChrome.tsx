@@ -2,7 +2,7 @@ import { type ComponentProps, memo } from "react";
 import type { SessionMeta } from "./protocol";
 import { sameAppChromeSessions } from "./sessionIdentity";
 import { CreateDialog, SessionList } from "./SessionList";
-import { useStoreSelector } from "./store";
+import { useAppChromeSessions } from "./app/useAppChromeStore";
 
 export { sameAppChromeSessions };
 
@@ -17,7 +17,7 @@ export const StoreSessionList = memo(function StoreSessionList({
 }: Omit<ComponentProps<typeof SessionList>, "sessions"> & {
   pendingCreatedSession: SessionMeta | null;
 }): React.JSX.Element {
-  const sessions = useStoreSelector((snapshot) => snapshot.sessions, sameAppChromeSessions);
+  const sessions = useAppChromeSessions();
   const sessionsForView =
     pendingCreatedSession && !sessions.some((session) => session.id === pendingCreatedSession.id)
       ? [pendingCreatedSession, ...sessions]

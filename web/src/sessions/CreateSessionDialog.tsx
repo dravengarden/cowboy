@@ -55,8 +55,8 @@ import {
   markSessionHydrated,
   renameSession,
   setSessionFolderDefaults,
-  useStoreSelector,
-} from "../store";
+  useCreateSessionStoreState,
+} from "./useCreateSessionStore";
 import { useSurfaceProfile } from "../surface/SurfaceProfile";
 import { useProjectPlacement } from "../useProjectPlacement";
 import { newUuid } from "../uuid";
@@ -96,12 +96,10 @@ export function CreateDialog({
     // One key per opened sheet: a repeated submit of the same Create names the
     // same session to the daemon instead of creating a second one.
     const createKeyRef = useRef("");
-    const machines = useStoreSelector((snapshot) => snapshot.machines);
-    const sessionDirectories = useStoreSelector((snapshot) => snapshot.sessionFolders);
+    const { machines, sessionDirectories, allSessions, sessionCount } = useCreateSessionStoreState(open);
     const [directory, setDirectory] = useState(initialFolder ?? "");
     const directoryDefaults = resolveFolderDefaults(sessionDirectories, directory || null);
     // The sheet stays mounted: a closed one must not re-render on session frames.
-    const allSessions = useStoreSelector((snapshot) => open ? snapshot.sessions : NO_SESSIONS);
     // Fields the directory leaves unset follow its most recent session, so a
     // directory used for one project needs no configuration to stay consistent.
     const sessionHints = useMemo(
@@ -173,7 +171,6 @@ export function CreateDialog({
     const titleFocusTimer = useRef<ReturnType<typeof globalThis.setTimeout> | undefined>(undefined);
     // Session count, captured in a ref so its default name is computed at open
     // time WITHOUT a session arriving mid-edit clobbering what you're typing.
-    const sessionCount = useStoreSelector((snapshot) => snapshot.sessions.length);
     const sessionCountRef = useRef(sessionCount);
     sessionCountRef.current = sessionCount;
     // A fresh Create selects its default title for immediate replacement.

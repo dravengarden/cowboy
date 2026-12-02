@@ -1,3 +1,4 @@
+import { readStoreSource } from "./appSource.test.ts";
 import { readFile } from "node:fs/promises";
 import { test } from "bun:test";
 import { assertEquals } from "../../tools/test-assert.ts";
@@ -122,10 +123,10 @@ test("a created session that no list ever names stops being protected", () => {
 });
 
 test("the store prunes against created sessions and recovers an opened skeleton", async () => {
-  const store = await readFile(new URL("./store.ts", import.meta.url), "utf8");
+  const store = await readStoreSource();
   const listHandler = store.slice(
-    store.indexOf('case "sessions": {'),
-    store.indexOf('case "machines": {'),
+    store.indexOf("function handleSessionsMessage("),
+    store.indexOf("function handleEventMessage("),
   );
   // Every pruner reads the widened set, so none can run on the raw list.
   assertEquals(
@@ -139,7 +140,7 @@ test("the store prunes against created sessions and recovers an opened skeleton"
     true,
   );
   assertEquals(
-    listHandler.includes("void hydrateSession(openedSessionId);"),
+    listHandler.includes("void hydrateSession(rt.openedSessionId);"),
     true,
   );
   const created = store.slice(

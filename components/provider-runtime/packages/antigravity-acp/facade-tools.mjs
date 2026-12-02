@@ -275,7 +275,7 @@ export const TOOLS = [
   },
   {
     name: "Subagent",
-    description: `Delegate a self-contained task to a subagent: another Antigravity session that works in the workspace and shows to the owner as a subagent. Give prompt (everything it needs: it sees nothing of this conversation) and a short description or role to start one; it cannot start subagents itself. Use type_name "self" (default, full workspace tools), "research" (strictly read-only, allowed in plan mode), or a custom type registered via DefineSubagent. Waits up to wait_seconds (default and maximum ${LIMITS.subagentWaitSeconds}; 0 returns at once) and returns the subagent's report. Completed in-turn subagents stay idle for follow-up turns via SendSubagentMessage until closed with ManageSubagents(kill). Running subagents return their subagent_id, which Subagent (with subagent_id and no prompt) keeps waiting for and StopSubagent stops.`,
+    description: `Delegate a self-contained task to another Antigravity session in this workspace (it sees nothing of this conversation and cannot start subagents). Give prompt and description/role to start one; type_name is "self" (default), "research" (read-only, allowed in plan mode), or a DefineSubagent name. Waits up to wait_seconds (default/max ${LIMITS.subagentWaitSeconds}; 0 returns immediately). Completed in-turn subagents stay idle for SendSubagentMessage until ManageSubagents(kill); pass subagent_id without prompt to keep waiting or StopSubagent to stop.`,
     inputSchema: {
       type: "object",
       properties: {
@@ -406,6 +406,40 @@ export const WRITABLE_SUBAGENT_TOOLS = Object.freeze([
   "StopCommand",
   "UpdatePlan",
 ]);
+
+// Antigravity (`agy`) silently evicts the largest MCP tools when a server's
+// combined tool declarations exceed ~64 KiB / ~104 tools (which otherwise drops
+// ReadFile, Subagent, and memory_put when many user MCP tools are present).
+// Reserve full capacity for Priority 1 (core facade + Cowboy + Matrix tools)
+// and admit Priority 2 (folder/user MCP) tools only within this safe budget.
+export const AGY_MCP_TOOL_BUDGET_BYTES = 52_000;
+export const AGY_MCP_MAX_TOOLS = 90;
+const AGY_TOOL_OVERHEAD_BYTES = 64;
+
+export function applyAgyToolBudget(baseTools, extTools, extensions) {
+  const priority1 = [];
+  const priority2 = [];
+  for (const tool of Array.isArray(extTools) ? extTools : []) {
+    if (extensions?.isCoreTool?.(tool?.name)) {
+      priority1.push(tool);
+    } else {
+      priority2.push(tool);
+    }
+  }
+  const out = [...baseTools, ...priority1];
+  let usedBytes = 0;
+  for (const tool of out) {
+    usedBytes += Buffer.byteLength(JSON.stringify(tool), "utf8") + AGY_TOOL_OVERHEAD_BYTES;
+  }
+  for (const tool of priority2) {
+    if (out.length >= AGY_MCP_MAX_TOOLS) break;
+    const size = Buffer.byteLength(JSON.stringify(tool), "utf8") + AGY_TOOL_OVERHEAD_BYTES;
+    if (usedBytes + size > AGY_MCP_TOOL_BUDGET_BYTES) continue;
+    out.push(tool);
+    usedBytes += size;
+  }
+  return out;
+}
 
 /** A tool failure with a message the model may see. */
 export class ToolError extends Error {}

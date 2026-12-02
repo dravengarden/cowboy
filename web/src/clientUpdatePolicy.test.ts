@@ -16,10 +16,12 @@ import {
 } from "../../components/app-shell/update-presentation.ts";
 
 const bannerSource = await readFile(
-  new URL("../../components/app-shell/connection-banner.tsx", import.meta.url), "utf8",
+  new URL("../../components/app-shell/connection-banner.tsx", import.meta.url),
+  "utf8",
 );
 const mobileSource = await readFile(
-  new URL("./mobile/MobileConnectionBanner.tsx", import.meta.url), "utf8",
+  new URL("./mobile/MobileConnectionBanner.tsx", import.meta.url),
+  "utf8",
 );
 
 test("busy work outranks every other reason to update", () => {
@@ -29,28 +31,16 @@ test("busy work outranks every other reason to update", () => {
 });
 
 test("a surface without a dwell applies as soon as the user is idle", () => {
-  assertEquals(
-    updateAllowed({ idle: true, visible: false, visibleForMs: 0 }, 0),
-    true,
-  );
+  assertEquals(updateAllowed({ idle: true, visible: false, visibleForMs: 0 }, 0), true);
 });
 
 test("a dwelling surface waits out its foreground minute", () => {
   const dwell = 60_000;
-  assertEquals(
-    updateAllowed({ idle: true, visible: true, visibleForMs: 59_999 }, dwell),
-    false,
-  );
-  assertEquals(
-    updateAllowed({ idle: true, visible: true, visibleForMs: 60_000 }, dwell),
-    true,
-  );
+  assertEquals(updateAllowed({ idle: true, visible: true, visibleForMs: 59_999 }, dwell), false);
+  assertEquals(updateAllowed({ idle: true, visible: true, visibleForMs: 60_000 }, dwell), true);
   // A backgrounded page cannot bank dwell it did not spend in front of anyone.
   assertEquals(
-    updateAllowed(
-      { idle: true, visible: false, visibleForMs: 10 * 60_000 },
-      dwell,
-    ),
+    updateAllowed({ idle: true, visible: false, visibleForMs: 10 * 60_000 }, dwell),
     false,
   );
 });
@@ -73,10 +63,7 @@ test("the countdown rewinds whole rather than freezing mid-count", () => {
 test("nothing replaces a running build before its replacement is here", () => {
   // Not even the press: the whole point of the control is that taking the
   // update is local and instant, which is only true once the bits are cached.
-  assertEquals(
-    updateReloadsNow({ downloaded: false, requested: true, countedDown: true }),
-    false,
-  );
+  assertEquals(updateReloadsNow({ downloaded: false, requested: true, countedDown: true }), false);
   assertEquals(
     updateReloadsNow({ downloaded: false, requested: false, countedDown: false }),
     false,
@@ -86,19 +73,10 @@ test("nothing replaces a running build before its replacement is here", () => {
 test("a press outranks the idle gate the countdown answers to", () => {
   // The gate protects someone who did not ask. This someone is looking at the
   // control they just pressed, so they do not wait out a countdown as well.
-  assertEquals(
-    updateReloadsNow({ downloaded: true, requested: true, countedDown: false }),
-    true,
-  );
+  assertEquals(updateReloadsNow({ downloaded: true, requested: true, countedDown: false }), true);
   // And the automatic road still arrives for everyone who never presses.
-  assertEquals(
-    updateReloadsNow({ downloaded: true, requested: false, countedDown: true }),
-    true,
-  );
-  assertEquals(
-    updateReloadsNow({ downloaded: true, requested: false, countedDown: false }),
-    false,
-  );
+  assertEquals(updateReloadsNow({ downloaded: true, requested: false, countedDown: true }), true);
+  assertEquals(updateReloadsNow({ downloaded: true, requested: false, countedDown: false }), false);
 });
 
 test("a held countdown keeps re-arming its check", () => {
@@ -117,7 +95,10 @@ test("a crash inside a swap goes backward, never forward", () => {
   // Forward recovery exists for a stale window asking for a chunk a deploy
   // removed. During an unsigned swap the deployed build is the thing that just
   // crashed, so forward lands on it again; backward is the build known to run.
-  const boundary = readFileSync(new URL("./AppErrorBoundary.tsx", import.meta.url), "utf8");
+  const boundary =
+    readFileSync(new URL("./AppErrorBoundary.tsx", import.meta.url), "utf8") +
+    "\n" +
+    readFileSync(new URL("./bundleRecovery.ts", import.meta.url), "utf8");
   assert(boundary.includes("rollbackToPreviousBuild"));
   assert(
     boundary.indexOf("updateSwapInFlight(globalThis.localStorage)") <
@@ -173,14 +154,21 @@ test("all downloads stay a hairline until ready, regardless of update intent", (
 
 test("the hairline is translucent, and it is the same one element", () => {
   const seen: string[] = [];
-  const line = updateHairlineSx((opacity) => {
-    seen.push(String(opacity));
-    return `rgba(2,136,209,${String(opacity)})`;
-  }, 0.5, true);
+  const line = updateHairlineSx(
+    (opacity) => {
+      seen.push(String(opacity));
+      return `rgba(2,136,209,${String(opacity)})`;
+    },
+    0.5,
+    true,
+  );
   // Fill over a much fainter track: present, not chrome.
   assertEquals(seen, ["0.55", "0.14"]);
   assertEquals(line.backgroundSize, "50% 100%");
-  assertEquals(Object.keys(line).some((key) => key.includes("transform")), false);
+  assertEquals(
+    Object.keys(line).some((key) => key.includes("transform")),
+    false,
+  );
 });
 
 test("a rollback notice is whole, not a progress bar that stopped", () => {
@@ -216,7 +204,10 @@ test("the fill is one paint-only background, and it never sweeps a lie", () => {
   assertEquals(updateFillSx("#0288d1", "#01579b", 1, false).transition, "none");
   // No transform, no shadow: the phone's moving chrome forbids both.
   const keys = Object.keys(updateFillSx("#0288d1", "#01579b", 1, false));
-  assertEquals(keys.some((key) => key.includes("transform") || key.includes("Shadow")), false);
+  assertEquals(
+    keys.some((key) => key.includes("transform") || key.includes("Shadow")),
+    false,
+  );
 });
 
 test("the bar shows its press as a control, not as a sentence", () => {

@@ -12,7 +12,7 @@ import {
   Typography,
 } from "@mui/material";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useStoreSelector } from "../store";
+import { usePushedActiveCapacity } from "./useActiveCapacityStore";
 import {
   authApi,
   AuthApiError,
@@ -70,7 +70,7 @@ function compactDuration(milliseconds: number): string {
 
 export function ProductSessionCapacityPanel(): React.JSX.Element {
   const { me, capacity, automation, reauthenticate } = useProductAuth();
-  const pushedCapacity = useStoreSelector((state) => state.activeCapacity);
+  const pushedCapacity = usePushedActiveCapacity();
   const [inventory, setInventory] = useState<ProductSessionInventory | null>(
     null,
   );

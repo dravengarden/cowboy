@@ -1,0 +1,638 @@
+import { useEffect } from "react";
+import { magneticHaptic } from "../haptic";
+import { isImeKeyEvent } from "../imeKey";
+import { getSticky, requestStickToBottom, setSticky, subscribeSticky } from "../stickyStore";
+import {
+  canNestedElementScrollVertically,
+  classifyNonReaderFollowScroll,
+  keyLeavesLatest,
+  keyMovesTranscriptViewport,
+  shouldFollowAtBottomEdge,
+  shouldRestoreDetachedAnchor,
+  transcriptScrollHasReaderIntent,
+  wheelLeavesLatest,
+} from "../transcriptFollowIntent";
+import { markTranscriptScrollActivity } from "../transcriptRenderPacing";
+import {
+  columnReverseAwayDirection,
+  columnReverseDistanceFromLatest,
+  desktopTranscriptScrollSteps,
+  pinTranscriptToLatest,
+  scrollColumnReverseAway,
+  scrollColumnReverseTowardLatest,
+} from "../transcriptScrollAnchor";
+import type { TranscriptScrollTrigger } from "../transcriptScrollTelemetry";
+import { historyPrefetchTransition, magneticHapticTransition } from "../transcriptViewport";
+import { VIEWPORT_BACKFILL_PAGE_LIMIT } from "./TranscriptTailIndicators";
+import {
+  createScrollCoreHelpers,
+  type ScrollCoreHelpers,
+  type ScrollMutableState,
+} from "./transcriptScrollCore";
+import type { TranscriptSharedRefs } from "./useTranscriptSharedRefs";
+
+function createDirectManipulationHandlers(
+  refs: TranscriptSharedRefs,
+  state: ScrollMutableState,
+  core: ScrollCoreHelpers,
+  resetStuckInteraction: () => void,
+) {
+  const {
+    stick,
+    setFollowingLive,
+    freezeRef,
+    nativeScrollActiveRef,
+    viewportRestoreActiveRef,
+    setMaskingViewportRestore,
+    sessionIdRef,
+    renderPausedRef,
+    drawerCatchupActiveRef,
+    startDrawerCatchupRef,
+    cancelHistoryRelease,
+    scheduleHistoryRelease,
+  } = refs;
+  const { clearDirectManipWatchdog, tracker, sCtx, sGeom, captureAnchor, saveViewport } = core;
+  const onDirectManipulationStart = (): void => {
+    viewportRestoreActiveRef.current = false;
+    setMaskingViewportRestore(false);
+    drawerCatchupActiveRef.current = false;
+    cancelHistoryRelease();
+    markTranscriptScrollActivity();
+    if (state.directManipulationCount === 0) {
+      state.directManipulationShouldFollow = stick.current;
+    }
+    state.directManipulationCount += 1;
+    nativeScrollActiveRef.current = true;
+    renderPausedRef.current = true;
+    tracker.onGestureActivity("direct_manip", sGeom(), stick.current, true, sCtx());
+    freezeRef.current.self = false;
+    if (state.nativeScrollSettleTimer !== undefined) {
+      globalThis.clearTimeout(state.nativeScrollSettleTimer);
+      state.nativeScrollSettleTimer = undefined;
+    }
+    clearDirectManipWatchdog();
+    state.directManipWatchdogTimer = globalThis.setTimeout(() => {
+      state.directManipWatchdogTimer = undefined;
+      if (state.directManipulationCount > 0) resetStuckInteraction();
+    }, 10_000);
+  };
+  const onDirectManipulationEnd = (): void => {
+    if (state.directManipulationCount === 0) return;
+    state.directManipulationCount -= 1;
+    if (state.directManipulationCount > 0) return;
+    clearDirectManipWatchdog();
+    if (state.directManipulationShouldFollow) {
+      const was = stick.current;
+      stick.current = true;
+      setFollowingLive(true);
+      setSticky(sessionIdRef.current, true);
+      freezeRef.current.key = null;
+      if (!was) tracker.onFollowChanged(true, "direct_manip", sGeom(), sCtx());
+      saveViewport();
+      scheduleHistoryRelease();
+    } else {
+      captureAnchor();
+      saveViewport();
+    }
+    state.directManipulationShouldFollow = false;
+    nativeScrollActiveRef.current = false;
+    tracker.onGestureSettled(
+      "direct_manip_end",
+      sGeom(),
+      stick.current,
+      freezeRef.current.key !== null,
+      sCtx(),
+    );
+    startDrawerCatchupRef.current();
+  };
+  return { onDirectManipulationStart, onDirectManipulationEnd };
+}
+
+function createInputScrollHandlers(
+  el: HTMLDivElement,
+  refs: TranscriptSharedRefs,
+  state: ScrollMutableState,
+  core: ScrollCoreHelpers,
+) {
+  const {
+    stick,
+    nativeScrollActiveRef,
+    viewportRestoreActiveRef,
+    managesScrollHistoryRef,
+    historyPrefetchArmedRef,
+    requestOlderPageRef,
+    renderPausedRef,
+    drawerCatchupActiveRef,
+  } = refs;
+  const { clearDirectManipWatchdog, detach, resumePresentedTimeline, markNativeScrollActive } =
+    core;
+  const onTouchStart = (): void => {
+    viewportRestoreActiveRef.current = false;
+    // A real transcript scroll supersedes an in-flight drawer catch-up. The
+    // native-scroll settle path will atomically adopt the latest canonical
+    // timeline after the reader's gesture ends.
+    drawerCatchupActiveRef.current = false;
+    state.touching = true;
+    // Each new finger gesture is one explicit request opportunity. A page
+    // landing while the reader remains near the beginning must not recursively
+    // drain the transcript, but the next upward swipe should fetch the next
+    // page without first forcing the reader away from the threshold.
+    historyPrefetchArmedRef.current = true;
+    markNativeScrollActive("touch");
+    // Do not unfollow on finger-down. A Sessions/Review swipe starts as a
+    // transcript touch; detach + setState here is a React render on the
+    // same frames as the first peek translate. Unfollow when scroll
+    // actually leaves the live edge.
+    const fromBottom = columnReverseDistanceFromLatest(el.scrollTop);
+    const prefetch = historyPrefetchTransition({
+      managed: managesScrollHistoryRef.current,
+      detached: !stick.current,
+      armed: historyPrefetchArmedRef.current,
+      fromTop: el.scrollHeight - el.clientHeight - fromBottom,
+      // Begin the bounded skeleton fill before the reader reaches the
+      // retained boundary. Three viewports gives mobile radios and WebKit
+      // enough lead time without draining history.
+      threshold: el.clientHeight * 3,
+    });
+    historyPrefetchArmedRef.current = prefetch.armed;
+    if (prefetch.request) requestOlderPageRef.current();
+  };
+  const onTouchEnd = (): void => {
+    state.touching = false;
+    if (nativeScrollActiveRef.current && state.directManipulationCount === 0) {
+      markNativeScrollActive("touch");
+    }
+  };
+  const resetStuckInteraction = (): void => {
+    clearDirectManipWatchdog();
+    if (state.nativeScrollSettleTimer !== undefined) {
+      globalThis.clearTimeout(state.nativeScrollSettleTimer);
+      state.nativeScrollSettleTimer = undefined;
+    }
+    state.touching = false;
+    state.pointerScrolling = false;
+    state.directManipulationCount = 0;
+    state.directManipulationShouldFollow = false;
+    nativeScrollActiveRef.current = false;
+    if (renderPausedRef.current) resumePresentedTimeline();
+  };
+  const { onDirectManipulationStart, onDirectManipulationEnd } = createDirectManipulationHandlers(
+    refs,
+    state,
+    core,
+    resetStuckInteraction,
+  );
+  const onWheel = (event: WheelEvent): void => {
+    markNativeScrollActive("wheel");
+    if (
+      !canNestedElementScrollVertically(event.target, el, event.deltaY) &&
+      wheelLeavesLatest(event.deltaY, event.deltaX)
+    ) {
+      detach("wheel");
+      const fromTop =
+        el.scrollHeight - el.clientHeight - columnReverseDistanceFromLatest(el.scrollTop);
+      const pg = refs.pagingRef.current;
+      if (
+        managesScrollHistoryRef.current &&
+        fromTop <= el.clientHeight * 3 &&
+        pg &&
+        !pg.reachedStart &&
+        pg.beforeSeq !== null
+      ) {
+        refs.scrollbackRetryCountRef.current = 0;
+        requestOlderPageRef.current();
+      }
+    }
+  };
+  const onPointerDown = (event: PointerEvent): void => {
+    if (event.pointerType !== "mouse" || event.button !== 0) return;
+    const rect = el.getBoundingClientRect();
+    const scrollbarWidth = Math.max(16, el.offsetWidth - el.clientWidth);
+    if (event.clientX < rect.right - scrollbarWidth) return;
+    state.pointerScrolling = true;
+    markNativeScrollActive("pointer_scrollbar");
+  };
+  const onPointerEnd = (): void => {
+    if (!state.pointerScrolling) return;
+    state.pointerScrolling = false;
+    if (nativeScrollActiveRef.current && state.directManipulationCount === 0) {
+      markNativeScrollActive("pointer_scrollbar");
+    }
+  };
+  const onPointerMove = (event: PointerEvent): void => {
+    if (event.pointerType === "mouse")
+      state.lastMousePoint = { x: event.clientX, y: event.clientY };
+    if (state.pointerScrolling && event.buttons === 0) onPointerEnd();
+  };
+  const onKeyDown = (event: KeyboardEvent): void => {
+    if (isImeKeyEvent(event)) return;
+    if (keyMovesTranscriptViewport(event)) markNativeScrollActive("keyboard");
+    if (keyLeavesLatest(event)) detach("keyboard");
+  };
+  const onNestedScroll = (event: Event): void => {
+    if (event.target !== el && (state.touching || nativeScrollActiveRef.current)) {
+      markNativeScrollActive("nested_scroll");
+    }
+  };
+  return {
+    onTouchStart,
+    onTouchEnd,
+    resetStuckInteraction,
+    onDirectManipulationStart,
+    onDirectManipulationEnd,
+    onWheel,
+    onPointerDown,
+    onPointerEnd,
+    onPointerMove,
+    onKeyDown,
+    onNestedScroll,
+  };
+}
+
+function createOnScrollHandler(
+  el: HTMLDivElement,
+  refs: TranscriptSharedRefs,
+  state: ScrollMutableState,
+  core: ScrollCoreHelpers,
+): () => void {
+  const {
+    stick,
+    freezeRef,
+    nativeScrollActiveRef,
+    viewportRestoreActiveRef,
+    workingRef,
+    managesScrollHistoryRef,
+    magneticHapticsRef,
+    historyPrefetchArmedRef,
+    reportScrollableRef,
+    requestOlderPageRef,
+  } = refs;
+  const {
+    magneticThreshold,
+    tracker,
+    sCtx,
+    sGeom,
+    detach,
+    captureAnchor,
+    saveViewport,
+    markNativeScrollActive,
+  } = core;
+  const onScroll = (): void => {
+    const geom = sGeom();
+    if (freezeRef.current.self) {
+      freezeRef.current.self = false;
+      tracker.onScrollSample(
+        geom,
+        {
+          following: stick.current,
+          nativeScrollActive: nativeScrollActiveRef.current,
+          viewportRestoreActive: viewportRestoreActiveRef.current,
+          selfCorrection: true,
+          hadReaderIntent: false,
+        },
+        sCtx(),
+      );
+      return;
+    }
+    if (viewportRestoreActiveRef.current) {
+      tracker.onScrollSample(
+        geom,
+        {
+          following: stick.current,
+          nativeScrollActive: nativeScrollActiveRef.current,
+          viewportRestoreActive: true,
+          selfCorrection: false,
+          hadReaderIntent: false,
+        },
+        sCtx(),
+      );
+      reportScrollableRef.current();
+      return;
+    }
+    const readerOwned = transcriptScrollHasReaderIntent({
+      nativeScrollActive: nativeScrollActiveRef.current,
+      touchActive: state.touching,
+      pointerActive: state.pointerScrolling,
+      directManipulationActive: state.directManipulationCount > 0,
+    });
+    tracker.onScrollSample(
+      geom,
+      {
+        following: stick.current,
+        nativeScrollActive: nativeScrollActiveRef.current,
+        viewportRestoreActive: false,
+        selfCorrection: false,
+        hadReaderIntent: readerOwned,
+      },
+      sCtx(),
+    );
+    const trig: TranscriptScrollTrigger = state.touching
+      ? "touch"
+      : state.pointerScrolling
+        ? "pointer_scrollbar"
+        : "unknown";
+    if (readerOwned) markNativeScrollActive(trig);
+    const fromBottom = columnReverseDistanceFromLatest(geom.scrollTop);
+    if (readerOwned && fromBottom > 1 && stick.current) detach();
+    if (!readerOwned) {
+      const nonReader = classifyNonReaderFollowScroll({
+        el,
+        following: stick.current,
+        readerOwned,
+        fromBottom,
+        lastMousePoint: state.lastMousePoint,
+      });
+      if (nonReader === "scrollbar_drag") {
+        markNativeScrollActive("pointer_scrollbar");
+        detach("pointer_scrollbar");
+      } else {
+        if (nonReader === "recover_drift") {
+          pinTranscriptToLatest(el, freezeRef.current);
+          if (state.driftRepinRaf === 0) {
+            state.driftRepinRaf = requestAnimationFrame(() => {
+              state.driftRepinRaf = 0;
+              if (
+                stick.current &&
+                !nativeScrollActiveRef.current &&
+                !viewportRestoreActiveRef.current &&
+                columnReverseDistanceFromLatest(el.scrollTop) > 1
+              ) {
+                pinTranscriptToLatest(el, freezeRef.current);
+              }
+            });
+          }
+        } else if (!stick.current) {
+          captureAnchor();
+        }
+        saveViewport();
+        reportScrollableRef.current();
+        return;
+      }
+    }
+    const insideMagneticZone =
+      !stick.current &&
+      (managesScrollHistoryRef.current || workingRef.current) &&
+      fromBottom <= magneticThreshold();
+    const magnetic = magneticHapticTransition(state.magneticArmed, fromBottom, magneticThreshold());
+    if (insideMagneticZone && magnetic.fire && magneticHapticsRef.current) magneticHaptic();
+    state.magneticArmed = magnetic.armed;
+    if (!stick.current) captureAnchor();
+    saveViewport();
+    const fromTop = el.scrollHeight - el.clientHeight - fromBottom;
+    const prefetch = historyPrefetchTransition({
+      managed: managesScrollHistoryRef.current,
+      detached: !stick.current,
+      armed: historyPrefetchArmedRef.current,
+      fromTop,
+      threshold: el.clientHeight * 3,
+    });
+    historyPrefetchArmedRef.current = prefetch.armed;
+    if (prefetch.request) requestOlderPageRef.current();
+    reportScrollableRef.current();
+  };
+  return onScroll;
+}
+
+function createNavigationScrollHandlers(
+  el: HTMLDivElement,
+  refs: TranscriptSharedRefs,
+  state: ScrollMutableState,
+  core: ScrollCoreHelpers,
+) {
+  const {
+    stick,
+    setFollowingLive,
+    freezeRef,
+    sessionIdRef,
+    workingRef,
+    managesScrollHistoryRef,
+    scheduleHistoryRelease,
+  } = refs;
+  const { tracker, sCtx, sGeom, detach, captureAnchor, saveViewport, markNativeScrollActive } =
+    core;
+  const onScroll = createOnScrollHandler(el, refs, state, core);
+  const scrollAway = (distance: number): void => {
+    markNativeScrollActive("desktop_nav");
+    detach("desktop_nav");
+    scrollColumnReverseAway(el, distance);
+  };
+  const scrollTowardLatest = (distance: number): void => {
+    markNativeScrollActive("desktop_nav");
+    if (
+      scrollColumnReverseTowardLatest(el, distance, freezeRef.current) &&
+      shouldFollowAtBottomEdge(managesScrollHistoryRef.current, workingRef.current)
+    ) {
+      const was = stick.current;
+      stick.current = true;
+      setFollowingLive(true);
+      setSticky(sessionIdRef.current, true);
+      freezeRef.current.key = null;
+      if (!was) tracker.onFollowChanged(true, "desktop_nav", sGeom(), sCtx());
+      scheduleHistoryRelease();
+    }
+  };
+  const followLatest = (): void => {
+    markNativeScrollActive("desktop_nav");
+    const was = stick.current;
+    stick.current = true;
+    setFollowingLive(true);
+    freezeRef.current.key = null;
+    if (!was) tracker.onFollowChanged(true, "desktop_nav", sGeom(), sCtx());
+    scheduleHistoryRelease();
+    requestStickToBottom(sessionIdRef.current);
+  };
+  const onExploreCurrentPageBottom = (rawEvent: Event): void => {
+    const requestedSessionId = (rawEvent as CustomEvent<{ sessionId?: string }>).detail?.sessionId;
+    if (requestedSessionId !== sessionIdRef.current) return;
+    if (workingRef.current) {
+      if (stick.current) detach("explore_page_bottom");
+      else followLatest();
+      return;
+    }
+    markNativeScrollActive("explore_page_bottom");
+    freezeRef.current.key = null;
+    el.scrollTo({ top: 0, behavior: "smooth" });
+  };
+  const onExplorePageStart = (rawEvent: Event): void => {
+    const requestedSessionId = (rawEvent as CustomEvent<{ sessionId?: string }>).detail?.sessionId;
+    if (requestedSessionId !== sessionIdRef.current) return;
+    detach("explore_page_start");
+    freezeRef.current.key = null;
+  };
+  const onSaveViewport = (): void => {
+    if (!stick.current) captureAnchor();
+    saveViewport();
+  };
+  const onDesktopNavigation = (rawEvent: Event): void => {
+    const action = (rawEvent as CustomEvent<{ action?: string }>).detail?.action;
+    const { line, halfPage, page } = desktopTranscriptScrollSteps(el);
+    if (action === "line-up") scrollAway(line);
+    else if (action === "line-down") scrollTowardLatest(line);
+    else if (action === "half-page-up") scrollAway(halfPage);
+    else if (action === "half-page-down") scrollTowardLatest(halfPage);
+    else if (action === "page-up") scrollAway(page);
+    else if (action === "page-down") scrollTowardLatest(page);
+    else if (action === "oldest") {
+      markNativeScrollActive("desktop_nav");
+      detach("desktop_nav");
+      el.scrollTo({ top: columnReverseAwayDirection(el) * el.scrollHeight, behavior: "auto" });
+    } else if (action === "latest") followLatest();
+    else if (action === "toggle-following") {
+      if (stick.current) detach("desktop_nav");
+      else followLatest();
+    }
+  };
+  return {
+    onScroll,
+    onExploreCurrentPageBottom,
+    onExplorePageStart,
+    onSaveViewport,
+    onDesktopNavigation,
+  };
+}
+
+function bindTranscriptScrollListeners(
+  desktopNavigation: boolean,
+  refs: TranscriptSharedRefs,
+): (() => void) | undefined {
+  const el = refs.parentRef.current;
+  if (!el) return undefined;
+  const state: ScrollMutableState = {
+    touching: false,
+    pointerScrolling: false,
+    magneticArmed: false,
+    directManipulationCount: 0,
+    directManipulationShouldFollow: false,
+    nativeScrollSettleTimer: undefined,
+    directManipWatchdogTimer: undefined,
+    driftRepinRaf: 0,
+    lastMousePoint: null,
+  };
+  const core = createScrollCoreHelpers(el, desktopNavigation, refs, state);
+  const input = createInputScrollHandlers(el, refs, state, core);
+  const nav = createNavigationScrollHandlers(el, refs, state, core);
+  el.addEventListener("wheel", input.onWheel, { passive: true });
+  el.addEventListener("pointerdown", input.onPointerDown, { passive: true });
+  el.addEventListener("touchstart", input.onTouchStart, { passive: true });
+  el.addEventListener("touchend", input.onTouchEnd, { passive: true });
+  el.addEventListener("touchcancel", input.onTouchEnd, { passive: true });
+  el.addEventListener("scroll", nav.onScroll, { passive: true });
+  el.addEventListener("scroll", input.onNestedScroll, { capture: true, passive: true });
+  globalThis.addEventListener("pointermove", input.onPointerMove, { passive: true });
+  globalThis.addEventListener("pointerup", input.onPointerEnd);
+  globalThis.addEventListener("pointercancel", input.onPointerEnd);
+  globalThis.addEventListener("blur", input.onPointerEnd);
+  globalThis.addEventListener("pagehide", input.resetStuckInteraction);
+  const onVisibilityHide = (): void => {
+    if (document.hidden) input.resetStuckInteraction();
+  };
+  document.addEventListener("visibilitychange", onVisibilityHide);
+  const unsubscribeSticky = subscribeSticky(() => {
+    if (!getSticky(refs.sessionIdRef.current) && refs.stick.current) core.detach("sticky_store");
+  });
+  el.addEventListener("cowboy:desktop-transcript-nav", nav.onDesktopNavigation);
+  globalThis.addEventListener("cowboy:explore-current-page-bottom", nav.onExploreCurrentPageBottom);
+  globalThis.addEventListener("cowboy:explore-page-start", nav.onExplorePageStart);
+  globalThis.addEventListener("cowboy:transcript-save-viewport", nav.onSaveViewport);
+  globalThis.addEventListener(
+    "cowboy:transcript-direct-manipulation-start",
+    input.onDirectManipulationStart,
+  );
+  globalThis.addEventListener(
+    "cowboy:transcript-direct-manipulation-end",
+    input.onDirectManipulationEnd,
+  );
+  el.addEventListener("keydown", input.onKeyDown);
+  let roRaf = 0;
+  let roTries = 0;
+  const repin = (): void => {
+    roRaf = 0;
+    if (
+      !refs.stick.current ||
+      state.touching ||
+      state.pointerScrolling ||
+      refs.nativeScrollActiveRef.current
+    ) {
+      return;
+    }
+    pinTranscriptToLatest(el, refs.freezeRef.current);
+    if (++roTries < 5) roRaf = requestAnimationFrame(repin);
+  };
+  const ro = new ResizeObserver(() => {
+    refs.reportScrollableRef.current();
+    const previousHeight = refs.viewportHeightRef.current;
+    const nextHeight = el.clientHeight;
+    refs.viewportHeightRef.current = nextHeight;
+    if (!desktopNavigation && previousHeight !== null && nextHeight > previousHeight + 1) {
+      refs.viewportBackfillAllowanceRef.current = VIEWPORT_BACKFILL_PAGE_LIMIT;
+      refs.setViewportBackfillPaused(false);
+      refs.requestViewportBackfillRef.current(true);
+    }
+    if (!refs.stick.current) {
+      if (shouldRestoreDetachedAnchor(desktopNavigation, refs.nativeScrollActiveRef.current)) {
+        core.restoreAnchor();
+      }
+      return;
+    }
+    roTries = 0;
+    if (roRaf === 0) roRaf = requestAnimationFrame(repin);
+  });
+  ro.observe(el);
+  refs.reportScrollableRef.current();
+  return () => {
+    el.removeEventListener("wheel", input.onWheel);
+    el.removeEventListener("pointerdown", input.onPointerDown);
+    el.removeEventListener("touchstart", input.onTouchStart);
+    el.removeEventListener("touchend", input.onTouchEnd);
+    el.removeEventListener("touchcancel", input.onTouchEnd);
+    el.removeEventListener("scroll", nav.onScroll);
+    el.removeEventListener("scroll", input.onNestedScroll, true);
+    globalThis.removeEventListener("pointermove", input.onPointerMove);
+    globalThis.removeEventListener("pointerup", input.onPointerEnd);
+    globalThis.removeEventListener("pointercancel", input.onPointerEnd);
+    globalThis.removeEventListener("blur", input.onPointerEnd);
+    unsubscribeSticky();
+    el.removeEventListener("cowboy:desktop-transcript-nav", nav.onDesktopNavigation);
+    globalThis.removeEventListener(
+      "cowboy:explore-current-page-bottom",
+      nav.onExploreCurrentPageBottom,
+    );
+    globalThis.removeEventListener("cowboy:explore-page-start", nav.onExplorePageStart);
+    globalThis.removeEventListener("cowboy:transcript-save-viewport", nav.onSaveViewport);
+    globalThis.removeEventListener(
+      "cowboy:transcript-direct-manipulation-start",
+      input.onDirectManipulationStart,
+    );
+    globalThis.removeEventListener(
+      "cowboy:transcript-direct-manipulation-end",
+      input.onDirectManipulationEnd,
+    );
+    el.removeEventListener("keydown", input.onKeyDown);
+    ro.disconnect();
+    globalThis.removeEventListener("pagehide", input.resetStuckInteraction);
+    document.removeEventListener("visibilitychange", onVisibilityHide);
+    core.clearDirectManipWatchdog();
+    if (state.nativeScrollSettleTimer !== undefined) {
+      globalThis.clearTimeout(state.nativeScrollSettleTimer);
+    }
+    refs.cancelHistoryRelease();
+    refs.drawerCatchupActiveRef.current = false;
+    core.tracker.onGestureSettled("unmount", core.sGeom(), refs.stick.current, false, core.sCtx());
+    refs.nativeScrollActiveRef.current = false;
+    refs.renderPausedRef.current = false;
+    refs.setRenderPausedForScroll(false);
+    core.cancelDriftRepin();
+    if (roRaf !== 0) cancelAnimationFrame(roRaf);
+    if (refs.viewportBackfillRafRef.current.id !== 0) {
+      cancelAnimationFrame(refs.viewportBackfillRafRef.current.id);
+      refs.viewportBackfillRafRef.current.id = 0;
+    }
+  };
+}
+
+export function useTranscriptScrollListeners(
+  desktopNavigation: boolean,
+  refs: TranscriptSharedRefs,
+): void {
+  useEffect(() => bindTranscriptScrollListeners(desktopNavigation, refs), []);
+}

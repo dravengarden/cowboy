@@ -1,3 +1,4 @@
+import { readComposerEditorSource } from "../appSource.test.ts";
 import { readFile } from "node:fs/promises";
 import { test } from "bun:test";
 import { EditorState } from "@codemirror/state";
@@ -41,10 +42,7 @@ test("dynamicPlaceholder updates via Compartment without destroying sibling plug
 
   // Bind ViewPlugin manually? Better: verify with real EditorState + plugin factory contract.
   // Check ComposerEditor source contract directly too so regression is impossible.
-  const editorSource = await readFile(
-    new URL("../ComposerEditor.tsx", import.meta.url),
-    "utf8",
-  );
+  const editorSource = await readComposerEditorSource();
   assert(editorSource.includes("createDynamicPlaceholderController"));
   assert(editorSource.includes("placeholderController.extension("));
   assert(editorSource.includes("placeholderController.sync("));

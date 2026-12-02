@@ -1,31 +1,30 @@
+import { readDesktopCommandProviderSource } from "../../appSource.test.ts";
+import { readDesktopTopBarSource } from "../../appSource.test.ts";
 import { readFile } from "node:fs/promises";
 import { test } from "bun:test";
 import { assert, assertEquals } from "../../../../tools/test-assert.ts";
 import { desktopImeOwnsKey, shortcutKey } from "./imeShortcut.ts";
-import { readAppSource, readTranscriptSource } from "../../appSource.test.ts";
+import { readAppSource, readExploreSource, readTranscriptSource } from "../../appSource.test.ts";
 
 const appSource = await readAppSource();
 const paletteSource = await readFile(
-  new URL("./DesktopCommandPalette.tsx", import.meta.url), "utf8",
+  new URL("./DesktopCommandPalette.tsx", import.meta.url),
+  "utf8",
 );
-const providerSource = await readFile(
-  new URL("./DesktopCommandProvider.tsx", import.meta.url), "utf8",
-);
+const providerSource = await readDesktopCommandProviderSource();
 // The Run configuration keymap moved beside its dialog.
-const topBarSource = (await Promise.all([
-  "../DesktopTopBarControls.tsx",
-  "../runConfigNavigation.ts",
-].map((path) => readFile(new URL(path, import.meta.url), "utf8")))).join("\n");
+const topBarSource = (
+  await Promise.all([
+    readDesktopTopBarSource(),
+    readFile(new URL("../runConfigNavigation.ts", import.meta.url), "utf8"),
+  ])
+).join("\n");
 const transcriptSource = [
   await readTranscriptSource(),
   await readFile(new URL("../../toolDetailsKeyboard.ts", import.meta.url), "utf8"),
 ].join("\n");
-const exploreSource = await readFile(
-  new URL("../../explore/ExploreSurface.tsx", import.meta.url), "utf8",
-);
-const modalGuardSource = await readFile(
-  new URL("./modalGuard.ts", import.meta.url), "utf8",
-);
+const exploreSource = await readExploreSource();
+const modalGuardSource = await readFile(new URL("./modalGuard.ts", import.meta.url), "utf8");
 
 class FakeElement {
   constructor(private readonly selectors: readonly string[]) {}
@@ -44,9 +43,7 @@ const BUTTON = new FakeElement(["button"]) as unknown as EventTarget;
 const INPUT = new FakeElement(["input"]) as unknown as EventTarget;
 const VIM_SINK = new FakeElement(["[data-vim-command-sink]"]) as unknown as EventTarget;
 
-function key(
-  overrides: Partial<KeyboardEvent> = {},
-): KeyboardEvent {
+function key(overrides: Partial<KeyboardEvent> = {}): KeyboardEvent {
   return {
     isComposing: false,
     key: "f",
@@ -96,26 +93,26 @@ test("text fields and real compositions keep IME keys", () => {
 });
 
 test("an idle CJK source keeps modified chords", () => {
-  assertEquals(desktopImeOwnsKey(key({ ...IDLE_CJK, code: "KeyK", metaKey: true, target: INPUT })), false);
+  assertEquals(
+    desktopImeOwnsKey(key({ ...IDLE_CJK, code: "KeyK", metaKey: true, target: INPUT })),
+    false,
+  );
 });
 
 test("every Desktop shortcut owner checks the shared IME boundary", () => {
-  for (
-    const [name, source, minimum] of [
-      ["session surfaces", appSource, 3],
-      ["command palette", paletteSource, 1],
-      ["workspace provider", providerSource, 1],
-      ["top bar overlays", topBarSource, 2],
-      ["transcript inspector", transcriptSource, 1],
-      ["question page navigation", exploreSource, 2],
-      ["shared modal guard", modalGuardSource, 1],
-    ] as const
-  ) {
+  for (const [name, source, minimum] of [
+    ["session surfaces", appSource, 3],
+    ["command palette", paletteSource, 1],
+    ["workspace provider", providerSource, 1],
+    ["top bar overlays", topBarSource, 2],
+    ["transcript inspector", transcriptSource, 1],
+    ["question page navigation", exploreSource, 2],
+    ["shared modal guard", modalGuardSource, 1],
+  ] as const) {
     const checks = source.match(/(?:desktopImeOwnsKey|modalHandlerShouldSkip)\(/gu)?.length ?? 0;
     assert(
       checks >= minimum,
-      name + " has " + String(checks) + " IME checks; expected " +
-        String(minimum),
+      name + " has " + String(checks) + " IME checks; expected " + String(minimum),
     );
   }
 });

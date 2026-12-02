@@ -267,7 +267,7 @@ fn call_action_from_input(
     let review = action == "review.start";
     if review && input.child_session_id.is_some() {
         return Err(refuse(
-            "review.start always starts a fresh review; to continue a review child (up to 3 rounds, keeping its preset when the declared risk tier admits it), use calls.start({purpose:\"review\"|\"design_review\",child_session_id,instruction,risk}) without preset, or omit child_session_id on review.start with the same task, base and root to reuse captured input",
+            "review.start always starts a fresh review; routine reviews are 1 round per turn, and to continue a high-risk review child (up to 3 rounds while critical/high findings remain) or an explicit user follow-up, use calls.start({purpose:\"review\"|\"design_review\",child_session_id,instruction,risk}) without preset, or omit child_session_id on review.start with the same task, base and root to reuse captured input",
         ));
     }
     if review

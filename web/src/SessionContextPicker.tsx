@@ -19,7 +19,10 @@ import {
   Search,
 } from "@mui/icons-material";
 import { isManagedChild } from "./managedCalls";
-import { useStoreSelector } from "./store";
+import {
+  useSessionContextPickerSessions,
+  useSessionContextPickerWorkspace,
+} from "./useSessionContextPickerStore";
 import { useSubscriptionAccounts } from "./subscriptionAccounts";
 import { sessionAccountIdentity } from "./accountIdentity";
 import { useSurfaceProfile } from "./surface/SurfaceProfile";
@@ -28,10 +31,7 @@ import { ReliableListItemButton } from "./ReliableListItemButton";
 import { useDialogFocus } from "./useDialogInputFocus";
 import { isImeKeyEvent } from "./imeKey";
 import type { SessionMeta } from "./protocol";
-import {
-  SessionDestinationTree,
-  type SessionDestinationTreeState,
-} from "./SessionDestinationTree";
+import { SessionDestinationTree, type SessionDestinationTreeState } from "./SessionDestinationTree";
 import { DesktopModal } from "./desktop/DesktopModal";
 import { desktopScrollbarSx } from "./desktop/desktopScrollbar";
 
@@ -40,28 +40,31 @@ const CONTEXT_LIMIT = 32;
 
 /** One selectable row per real session. Names are presentation, ids are the
  * references; the Service rechecks ownership on save, send and history reads. */
-export function SessionContextPicker(
-  { value, onChange, disabled = false, exclude, inline = false }: {
-    value: string[];
-    onChange: (value: string[]) => void;
-    disabled?: boolean;
-    exclude?: string | undefined;
-    /** Desktop workbench: the tree sits in the page instead of a modal. */
-    inline?: boolean;
-  },
-): React.JSX.Element {
-  const sessions = useStoreSelector((state) => state.sessions);
+export function SessionContextPicker({
+  value,
+  onChange,
+  disabled = false,
+  exclude,
+  inline = false,
+}: {
+  value: string[];
+  onChange: (value: string[]) => void;
+  disabled?: boolean;
+  exclude?: string | undefined;
+  /** Desktop workbench: the tree sits in the page instead of a modal. */
+  inline?: boolean;
+}): React.JSX.Element {
+  const { sessions, trashed } = useSessionContextPickerSessions();
   const { data: accounts } = useSubscriptionAccounts();
   const desktop = useSurfaceProfile().kind === "desktop";
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
-  const choices = sessions.filter((session) =>
-    !session.system && !session.closing && !isManagedChild(session) &&
-    session.id !== exclude
+  const choices = sessions.filter(
+    (session) =>
+      !session.system && !session.closing && !isManagedChild(session) && session.id !== exclude,
   );
   // A selected session stays named even when it can no longer be chosen,
   // such as an original already moved to Trash.
-  const trashed = useStoreSelector((state) => state.trashedSessions);
   const byId = new Map([...trashed, ...sessions].map((session) => [session.id, session]));
   // Keep rows stationary as the user selects them; only missing selections
   // need extra rows. Selection order remains in value, not the browsing list.
@@ -77,14 +80,12 @@ export function SessionContextPicker(
     const session = byId.get(id);
     return session
       ? `${session.provider} · ${
-        sessionAccountIdentity(accounts, session).short
-      } · ${session.workspace_name || session.machine_id}`
+          sessionAccountIdentity(accounts, session).short
+        } · ${session.workspace_name || session.machine_id}`
       : "No longer available · remove from selection";
   };
   // A missing source must remain removable, even though it cannot be added.
-  const unavailable = (id: string) =>
-    !value.includes(id) &&
-    (!byId.has(id) || value.length >= 32);
+  const unavailable = (id: string) => !value.includes(id) && (!byId.has(id) || value.length >= 32);
   if (!desktop) {
     const close = () => {
       setOpen(false);
@@ -168,16 +169,21 @@ const visuallyHidden = {
 /** One field: the selected sessions sit inside it, like the value of any
  *  input. The whole field opens the picker; only a chip's ✕ does something
  *  else, which is why the trigger lies behind the chips instead of around them. */
-function SelectionField(
-  { trigger, open, disabled, labels, onOpen, onRemove }: {
-    trigger?: React.Ref<HTMLButtonElement>;
-    open: boolean;
-    disabled: boolean;
-    labels: { id: string; label: string }[];
-    onOpen: () => void;
-    onRemove: (id: string) => void;
-  },
-): React.JSX.Element {
+function SelectionField({
+  trigger,
+  open,
+  disabled,
+  labels,
+  onOpen,
+  onRemove,
+}: {
+  trigger?: React.Ref<HTMLButtonElement>;
+  open: boolean;
+  disabled: boolean;
+  labels: { id: string; label: string }[];
+  onOpen: () => void;
+  onRemove: (id: string) => void;
+}): React.JSX.Element {
   return (
     <Box
       sx={{
@@ -253,46 +259,36 @@ function SelectionField(
 /** Desktop: the same folder tree as the Sessions sidebar, as a keyboard-first
  * multi-select modal. The form shows the choices as removable chips; closing
  * keeps them in the form, which alone saves them. */
-function DesktopContextPicker(
-  { value, onChange, disabled, choices, identityLabel, inline }: {
-    value: string[];
-    onChange: (value: string[]) => void;
-    disabled: boolean;
-    choices: readonly SessionMeta[];
-    identityLabel: (id: string) => string;
-    inline: boolean;
-  },
-): React.JSX.Element {
-  const sessions = useStoreSelector((state) => state.sessions);
-  const folders = useStoreSelector((state) => state.sessionFolders);
-  const order = useStoreSelector((state) => state.workspaceOrder);
+function DesktopContextPicker({
+  value,
+  onChange,
+  disabled,
+  choices,
+  identityLabel,
+  inline,
+}: {
+  value: string[];
+  onChange: (value: string[]) => void;
+  disabled: boolean;
+  choices: readonly SessionMeta[];
+  identityLabel: (id: string) => string;
+  inline: boolean;
+}): React.JSX.Element {
+  const { sessions, folders, order } = useSessionContextPickerWorkspace();
   const [open, setOpen] = useState(false);
   const [state, setState] = useState<SessionDestinationTreeState>({
     searchFocused: false,
     prefixArmed: false,
   });
-  const onStateChange = useCallback(
-    (next: SessionDestinationTreeState) => setState(next),
-    [],
-  );
-  const offered = useMemo(
-    () => new Set(choices.map((session) => session.id)),
-    [choices],
-  );
-  const include = useCallback(
-    (session: SessionMeta) => offered.has(session.id),
-    [offered],
-  );
+  const onStateChange = useCallback((next: SessionDestinationTreeState) => setState(next), []);
+  const offered = useMemo(() => new Set(choices.map((session) => session.id)), [choices]);
+  const include = useCallback((session: SessionMeta) => offered.has(session.id), [offered]);
   const selected = useMemo(() => new Set(value), [value]);
   const full = value.length >= CONTEXT_LIMIT;
-  const tree = state.searchFocused || state.prefixArmed
-    ? "inactive"
-    : "available";
+  const tree = state.searchFocused || state.prefixArmed ? "inactive" : "available";
   const pick = (session: SessionMeta): void =>
     onChange(
-      selected.has(session.id)
-        ? value.filter((id) => id !== session.id)
-        : [...value, session.id],
+      selected.has(session.id) ? value.filter((id) => id !== session.id) : [...value, session.id],
     );
   if (inline) {
     // The workbench has the room: browse, search and toggle in place, with
@@ -306,9 +302,7 @@ function DesktopContextPicker(
           sx={{ flexWrap: "wrap", rowGap: 0.75, minHeight: 28 }}
         >
           <Typography variant="caption" color="text.secondary" role="status">
-            {value.length
-              ? `${value.length} of ${CONTEXT_LIMIT}`
-              : "None linked"}
+            {value.length ? `${value.length} of ${CONTEXT_LIMIT}` : "None linked"}
           </Typography>
           {value.map((id) => (
             <Chip
@@ -408,18 +402,8 @@ function DesktopContextPicker(
             },
           ]}
           footer={
-            <Stack
-              direction="row"
-              alignItems="center"
-              spacing={1}
-              sx={{ px: 2.25, py: 1 }}
-            >
-              <Typography
-                variant="caption"
-                color="text.secondary"
-                role="status"
-                sx={{ flex: 1 }}
-              >
+            <Stack direction="row" alignItems="center" spacing={1} sx={{ px: 2.25, py: 1 }}>
+              <Typography variant="caption" color="text.secondary" role="status" sx={{ flex: 1 }}>
                 {value.length
                   ? `${value.length} of ${CONTEXT_LIMIT} selected`
                   : "Optional · choose sessions to read when needed"}
@@ -502,10 +486,10 @@ function MobileSessionChoices({
   useDialogFocus(() => panel.current, false);
   const needle = query.trim().toLocaleLowerCase();
   const matches = ids.filter((id) =>
-    `${label(id)} ${detail(id)}`.toLocaleLowerCase().includes(needle)
+    `${label(id)} ${detail(id)}`.toLocaleLowerCase().includes(needle),
   );
-  const tabStop = matches.find((id) => value.includes(id)) ??
-    matches.find((id) => !unavailable(id));
+  const tabStop =
+    matches.find((id) => value.includes(id)) ?? matches.find((id) => !unavailable(id));
   return (
     <Box
       ref={panel}
@@ -542,9 +526,9 @@ function MobileSessionChoices({
             if (isImeKeyEvent(event.nativeEvent)) return;
             if (event.key === "Enter" || event.key === "ArrowDown") {
               event.preventDefault();
-              list.current?.querySelector<HTMLElement>(
-                '[role="option"]:not([aria-disabled="true"])',
-              )?.focus();
+              list.current
+                ?.querySelector<HTMLElement>('[role="option"]:not([aria-disabled="true"])')
+                ?.focus();
             }
           }}
           slotProps={{
@@ -622,11 +606,7 @@ function MobileSessionChoices({
               }}
               onActivate={() => {
                 if (disabled || unavailable(id)) return;
-                onChange(
-                  selected
-                    ? value.filter((value) => value !== id)
-                    : [...value, id],
-                );
+                onChange(selected ? value.filter((value) => value !== id) : [...value, id]);
               }}
               sx={{
                 minHeight: 56,
@@ -636,9 +616,11 @@ function MobileSessionChoices({
                 my: 0.25,
               }}
             >
-              {selected
-                ? <CheckBoxOutlined color="primary" />
-                : <CheckBoxOutlineBlank color="action" />}
+              {selected ? (
+                <CheckBoxOutlined color="primary" />
+              ) : (
+                <CheckBoxOutlineBlank color="action" />
+              )}
               <Stack sx={{ minWidth: 0, overflowWrap: "anywhere" }}>
                 <Typography variant="body2">{label(id)}</Typography>
                 <Typography variant="caption" color="text.secondary">

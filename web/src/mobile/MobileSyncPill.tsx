@@ -6,7 +6,7 @@ import type { ReactNode } from "react";
 import { controlPlaneConnection, useActiveSessionId } from "../controlPlane";
 import { ObsidianSheet } from "../ObsidianSheet";
 import { requestPickSession } from "../sessionPickRequest";
-import { retrySyncNow, useHeldDeliveries, useStoreSelector, useSyncStatus } from "../store";
+import { retrySyncNow, useHeldDeliveries, useMobileSyncSessions, useSyncStatus } from "./shell/mobileShellStore";
 import { SYNC_SHEET_EVENT } from "../syncSheetRequest";
 import {
   presentedSyncPhase,
@@ -47,7 +47,7 @@ export function MobileSyncPill(): ReactNode {
   const raw = useSyncStatus();
   const held = useHeldDeliveries();
   const activeId = useActiveSessionId();
-  const sessions = useStoreSelector((snapshot) => snapshot.sessions);
+  const sessions = useMobileSyncSessions();
   const drawerOpen = useSessionsDrawerOpen();
   const banner = controlPlaneConnection.useConnectionBanner();
   const [now, setNow] = useState(() => Date.now());

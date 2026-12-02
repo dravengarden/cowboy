@@ -2,7 +2,7 @@ import { desktopSize } from "./surface/desktopSize";
 import { Box, IconButton, Stack, Typography } from "@mui/material";
 import type { PaletteColor, Theme } from "@mui/material";
 import type { Status } from "./protocol";
-import { setPaused } from "./store";
+import { setPaused } from "./useDeliveryAndQueueStore";
 import { frostedPill } from "./frostedGlass";
 import { TURN_STATUS_PILL_MIN_HEIGHT } from "./floatingOverlayPolicy";
 import {

@@ -3,15 +3,15 @@ import { test } from "bun:test";
 import { assert, assertEquals } from "../../tools/test-assert.ts";
 import { readAppSource } from "./appSource.test.ts";
 
-const source = await readFile(
-  new URL("./SessionFolderUi.tsx", import.meta.url), "utf8",
-);
+const source = await readFile(new URL("./SessionFolderUi.tsx", import.meta.url), "utf8");
 const appSource = await readAppSource();
-const trashSource = await readFile(
-  new URL("./SessionTrash.tsx", import.meta.url), "utf8",
-);
+const trashSource =
+  (await readFile(new URL("./SessionTrash.tsx", import.meta.url), "utf8")) +
+  "\n" +
+  (await readFile(new URL("./SessionTrashSheets.tsx", import.meta.url), "utf8"));
 const deleteFolderSource = await readFile(
-  new URL("./DeleteFolderToTrash.tsx", import.meta.url), "utf8",
+  new URL("./DeleteFolderToTrash.tsx", import.meta.url),
+  "utf8",
 );
 
 test("folder sheets mount beside the session shells, not inline and not on body", () => {
@@ -28,10 +28,7 @@ test("folder sheets mount beside the session shells, not inline and not on body"
   for (const [, props] of sheets) {
     assertEquals(/^\s*portal\b/m.test((props ?? "").replace("portal={false}", "")), false);
   }
-  assertEquals(
-    (source.match(/<InAppRoot>/g) ?? []).length,
-    sheets.length,
-  );
+  assertEquals((source.match(/<InAppRoot>/g) ?? []).length, sheets.length);
   assert(source.includes("createPortal(children, host)"));
   assertEquals(source.includes("document.body"), false);
   // Trash confirmations follow the same placement: portalled to the host,
@@ -43,9 +40,7 @@ test("folder sheets mount beside the session shells, not inline and not on body"
     assertEquals((trash.match(/<InAppRoot>/g) ?? []).length, confirms.length);
   }
 
-  const host = appSource.indexOf(
-    '<div {...{ [SESSION_FOLDER_SHEET_HOST]: "" }} />',
-  );
+  const host = appSource.indexOf('<div {...{ [SESSION_FOLDER_SHEET_HOST]: "" }} />');
   const rename = appSource.indexOf("{pendingRename && (", host);
   assert(host >= 0);
   assert(rename > host && rename - host < 200);
@@ -55,16 +50,15 @@ test("folder sheets mount beside the session shells, not inline and not on body"
   const list = appSource.indexOf("function SessionList(");
   const listEnd = appSource.indexOf("type WorkspaceWorkItem", list);
   const body = appSource.slice(list, listEnd);
-  for (
-    const shell of [
-      "<FolderNameShell",
-      "<FolderPickerShell",
-      "<ProjectPickerShell",
-      "<DeleteFolderToTrashShell",
-      "<TrashItemSheet",
-      "<TrashMenuSheet",
-    ]
-  ) assert(body.includes(shell));
+  for (const shell of [
+    "<FolderNameShell",
+    "<FolderPickerShell",
+    "<ProjectPickerShell",
+    "<DeleteFolderToTrashShell",
+    "<TrashItemSheet",
+    "<TrashMenuSheet",
+  ])
+    assert(body.includes(shell));
 });
 
 test("the folder name prompt keeps a two-button action row", () => {
@@ -74,10 +68,7 @@ test("the folder name prompt keeps a two-button action row", () => {
     source.indexOf("export function FolderNameShell("),
     source.indexOf("export function FolderPickerShell("),
   );
-  const actions = shell.slice(
-    shell.indexOf("actions={"),
-    shell.indexOf("<TextField"),
-  );
+  const actions = shell.slice(shell.indexOf("actions={"), shell.indexOf("<TextField"));
   assertEquals(actions.includes("{extra}"), false);
   assertEquals((actions.match(/<Button\b/g) ?? []).length, 2);
   assert(shell.indexOf("{extra}") > shell.indexOf("<TextField"));

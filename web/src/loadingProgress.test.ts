@@ -1,3 +1,4 @@
+import { readProviderSurfaceSource } from "./appSource.test.ts";
 import { readFile } from "node:fs/promises";
 import { test } from "bun:test";
 import { assert, assertEquals } from "../../tools/test-assert.ts";
@@ -5,10 +6,7 @@ import { loadingProgressKeyframes } from "./loadingProgress.ts";
 
 const loadingSource = await readFile(new URL("./loadingProgress.ts", import.meta.url), "utf8");
 const themeSource = await readFile(new URL("./theme.ts", import.meta.url), "utf8");
-const providerSurfaceSource = await readFile(
-  new URL("./ProviderSurface.tsx", import.meta.url),
-  "utf8",
-);
+const providerSurfaceSource = await readProviderSurfaceSource();
 
 test("loading spinner keyframes are hoisted once into MuiCssBaseline instead of per-instance root overrides", () => {
   for (const name of [

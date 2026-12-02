@@ -1,3 +1,4 @@
+import { readAppSource, readDesktopCommandProviderSource } from "../appSource.test.ts";
 import { readFile } from "node:fs/promises";
 import { expect, test } from "bun:test";
 import { createTheme } from "@mui/material";
@@ -32,8 +33,12 @@ test("desktopFocusPrimitives applies one paint-only perimeter frame to every Des
   expect(desktopItemFocusEdgeColor(light)).toContain("50%");
   expect(desktopItemFocusEdgeColor(dark)).toContain("color-mix(in srgb");
   expect(desktopItemFocusEdgeColor(dark)).toContain("56%");
-  expect(desktopItemFocusBoxShadow(light)).toBe(`inset 0 0 0 1px ${desktopItemFocusEdgeColor(light)}`);
-  expect(desktopItemFocusBoxShadow(dark)).toBe(`inset 0 0 0 1px ${desktopItemFocusEdgeColor(dark)}`);
+  expect(desktopItemFocusBoxShadow(light)).toBe(
+    `inset 0 0 0 1px ${desktopItemFocusEdgeColor(light)}`,
+  );
+  expect(desktopItemFocusBoxShadow(dark)).toBe(
+    `inset 0 0 0 1px ${desktopItemFocusEdgeColor(dark)}`,
+  );
   expect(desktopRegionFocusBoxShadow(light)).toContain("inset 0 0 6px 0");
   expect(desktopRegionFocusBoxShadow(dark)).toContain("inset 0 0 6px 0");
   expect(desktopFocusHaloColor(light)).toContain("rgba");
@@ -56,7 +61,9 @@ test("desktopFocusPrimitives applies one paint-only perimeter frame to every Des
   expect(afterRule.border).toBe("1px solid transparent");
   expect(afterRule.pointerEvents).toBe("none");
   expect(afterRule.borderRadius).toBe("inherit");
-  const focusedAfter = root["& [data-desktop-region][data-desktop-focused='true']::after"] as Record<string, unknown>;
+  const focusedAfter = root[
+    "& [data-desktop-region][data-desktop-focused='true']::after"
+  ] as Record<string, unknown>;
   expect(focusedAfter.borderColor).toBe(desktopFocusEdgeColor);
   expect(focusedAfter.boxShadow).toBe(desktopRegionFocusBoxShadow);
 
@@ -108,7 +115,7 @@ test("Desktop focused items never regress to lopsided left-only accent bars", as
 
 test("all Desktop workspaces mount desktopFocusRootSx, avoid duplicate DraftEditor regions, and keep scrollable regions wrapped cleanly", async () => {
   const [appSrc, draftWsSrc, draftEditorSrc, tasksSrc, collapseSrc, wsSrc] = await Promise.all([
-    readFile(new URL("../App.tsx", import.meta.url), "utf8"),
+    readAppSource(),
     readFile(new URL("../documents/DraftWorkspace.tsx", import.meta.url), "utf8"),
     readFile(new URL("../documents/DraftEditor.tsx", import.meta.url), "utf8"),
     readFile(new URL("../tasks/DesktopTasksView.tsx", import.meta.url), "utf8"),
@@ -131,25 +138,36 @@ test("all Desktop workspaces mount desktopFocusRootSx, avoid duplicate DraftEdit
   expect(appSrc).toContain("data-desktop-workspace-root");
   expect(draftWsSrc).toContain("data-desktop-workspace-root");
   // Portaled DesktopModal regions (e.g. Page Index) mount shared focus primitives
-  const [modalSrc, reviewSrc, tabStripSrc, controllerSrc, cmdProviderSrc, workViewSrc] = await Promise.all([
-    readFile(new URL("./DesktopModal.tsx", import.meta.url), "utf8"),
-    readFile(new URL("./review/DesktopReviewView.tsx", import.meta.url), "utf8"),
-    readFile(new URL("./DesktopTabStrip.tsx", import.meta.url), "utf8"),
-    readFile(new URL("./DesktopWorkspaceController.tsx", import.meta.url), "utf8"),
-    readFile(new URL("./commands/DesktopCommandProvider.tsx", import.meta.url), "utf8"),
-    readFile(new URL("./review/useDesktopWorkView.ts", import.meta.url), "utf8"),
-  ]);
+  const [modalSrc, reviewSrc, tabStripSrc, controllerSrc, cmdProviderSrc, workViewSrc] =
+    await Promise.all([
+      readFile(new URL("./DesktopModal.tsx", import.meta.url), "utf8"),
+      readFile(new URL("./review/DesktopReviewView.tsx", import.meta.url), "utf8"),
+      readFile(new URL("./DesktopTabStrip.tsx", import.meta.url), "utf8"),
+      readFile(new URL("./DesktopWorkspaceController.tsx", import.meta.url), "utf8"),
+      readDesktopCommandProviderSource(),
+      readFile(new URL("./review/useDesktopWorkView.ts", import.meta.url), "utf8"),
+    ]);
   expect(modalSrc).toContain("desktopFocusRootSx()");
   // Hidden mounted views carry the native `hidden` attribute so pure-CSS
   // single-region pane promotion accurately ignores hidden siblings.
-  expect(wsSrc).toMatch(/data-desktop-region="conversation\.transcript"[\s\S]*?hidden=\{!conversationShown\}/);
-  expect(reviewSrc).toMatch(/data-desktop-region=\{REVIEW_INSPECTOR_REGION\}[\s\S]*?hidden=\{!panel\.shown\}/);
+  expect(wsSrc).toMatch(
+    /data-desktop-region="conversation\.transcript"[\s\S]*?hidden=\{!conversationShown\}/,
+  );
+  expect(reviewSrc).toMatch(
+    /data-desktop-region=\{REVIEW_INSPECTOR_REGION\}[\s\S]*?hidden=\{!panel\.shown\}/,
+  );
   // Inset Inspector keeps position:absolute via host attribute without losing ::after frame
-  expect(reviewSrc).toContain('data-desktop-region-position={panel.beside ? undefined : "absolute"}');
+  expect(reviewSrc).toContain(
+    'data-desktop-region-position={panel.beside ? undefined : "absolute"}',
+  );
   const root = desktopFocusRootSx();
   const regionRule = root["& [data-desktop-region]"] as Record<string, unknown>;
-  expect(regionRule["&[data-desktop-region-position='absolute']"]).toEqual({ position: "absolute" });
-  const focusedAfter = root["& [data-desktop-region][data-desktop-focused='true']::after"] as Record<string, unknown>;
+  expect(regionRule["&[data-desktop-region-position='absolute']"]).toEqual({
+    position: "absolute",
+  });
+  const focusedAfter = root[
+    "& [data-desktop-region][data-desktop-focused='true']::after"
+  ] as Record<string, unknown>;
   expect(focusedAfter["@media (forced-colors: active)"]).toBeDefined();
   // Row-1 top strip height is shared across App Sessions bar, collapsed rail head, and DesktopTabStrip
   expect(appSrc).toContain("DESKTOP_TOP_STRIP_HEIGHT");
@@ -157,7 +175,9 @@ test("all Desktop workspaces mount desktopFocusRootSx, avoid duplicate DraftEdit
   expect(tabStripSrc).toContain("DESKTOP_TOP_STRIP_HEIGHT");
   // Controller scopes pane chrome to [data-desktop-workspace-root], Top Bar Ctrl+J routes via focusAdjacentRegion(1)
   expect(controllerSrc).toContain("[data-desktop-workspace-root]");
-  expect(cmdProviderSrc).toContain('workspace.focusedRegion === "topbar.controls" && motion === "j"');
+  expect(cmdProviderSrc).toContain(
+    'workspace.focusedRegion === "topbar.controls" && motion === "j"',
+  );
   expect(workViewSrc).toContain("isDesktopRegionVisible");
 });
 
@@ -201,8 +221,16 @@ test("desktopFocusResolution resolves visible sub-regions and remembers last foc
         const walk = (node: StubEl) => {
           for (const child of node.children) {
             if (sel === "[data-desktop-region]" && child.dataset.desktopRegion) out.push(child);
-            else if (sel.startsWith('[data-desktop-pane="') && child.dataset.desktopPane === sel.slice(20, -2)) out.push(child);
-            else if (sel.startsWith('[data-desktop-region="') && child.dataset.desktopRegion === sel.slice(22, -2)) out.push(child);
+            else if (
+              sel.startsWith('[data-desktop-pane="') &&
+              child.dataset.desktopPane === sel.slice(20, -2)
+            )
+              out.push(child);
+            else if (
+              sel.startsWith('[data-desktop-region="') &&
+              child.dataset.desktopRegion === sel.slice(22, -2)
+            )
+              out.push(child);
             walk(child);
           }
         };
@@ -230,7 +258,10 @@ test("desktopFocusResolution resolves visible sub-regions and remembers last foc
     const doc = makeEl({});
     const convPane = makeEl({ desktopPane: "conversation" }, { parent: doc });
     const convHeader = makeEl({}, { parent: convPane });
-    const transcript = makeEl({ desktopRegion: "conversation.transcript" }, { parent: convPane, display: "none" });
+    const transcript = makeEl(
+      { desktopRegion: "conversation.transcript" },
+      { parent: convPane, display: "none" },
+    );
     const reviewWrap = makeEl({}, { parent: convPane });
     const reviewNav = makeEl({ desktopRegion: "review.navigator" }, { parent: reviewWrap });
     const reviewDoc = makeEl({ desktopRegion: "review.document" }, { parent: reviewWrap });
@@ -239,28 +270,43 @@ test("desktopFocusResolution resolves visible sub-regions and remembers last foc
     expect(isDesktopRegionVisible(reviewDoc as unknown as HTMLElement)).toBe(true);
 
     // When Review is open (transcript display:none), entering Conversation picks review.document (not hidden transcript!)
-    expect(resolvePaneEntryRegion("conversation", null, doc as unknown as ParentNode)).toBe("review.document");
+    expect(resolvePaneEntryRegion("conversation", null, doc as unknown as ParentNode)).toBe(
+      "review.document",
+    );
 
     // When last focused sub-region was review.navigator and it's still visible, restore review.navigator
-    expect(resolvePaneEntryRegion("conversation", "review.navigator", doc as unknown as ParentNode)).toBe("review.navigator");
+    expect(
+      resolvePaneEntryRegion("conversation", "review.navigator", doc as unknown as ParentNode),
+    ).toBe("review.navigator");
 
     // If review.navigator becomes hidden, fall back to visible review.document
     reviewNav.display = "none";
     reviewNav.offsetParent = null;
-    expect(resolvePaneEntryRegion("conversation", "review.navigator", doc as unknown as ParentNode)).toBe("review.document");
+    expect(
+      resolvePaneEntryRegion("conversation", "review.navigator", doc as unknown as ParentNode),
+    ).toBe("review.document");
 
     // resolveVisibleRegionElement skips hidden duplicate and picks visible one
-    expect(resolveVisibleRegionElement("review.document", doc as unknown as ParentNode)).toBe(reviewDoc as unknown as HTMLElement);
+    expect(resolveVisibleRegionElement("review.document", doc as unknown as ParentNode)).toBe(
+      reviewDoc as unknown as HTMLElement,
+    );
 
     // Clicking Conversation pane header while Review is open resolves to visible review.document
     class FakeElement {}
     Object.setPrototypeOf(convHeader, FakeElement.prototype);
     Object.defineProperty(globalThis, "Element", { value: FakeElement, configurable: true });
     expect(
-      resolveVisiblePointerRegion(convHeader as unknown as EventTarget, {}, doc as unknown as ParentNode),
+      resolveVisiblePointerRegion(
+        convHeader as unknown as EventTarget,
+        {},
+        doc as unknown as ParentNode,
+      ),
     ).toBe("review.document");
   } finally {
-    Object.defineProperty(globalThis, "getComputedStyle", { value: origGetComputedStyle, configurable: true });
+    Object.defineProperty(globalThis, "getComputedStyle", {
+      value: origGetComputedStyle,
+      configurable: true,
+    });
     Object.defineProperty(globalThis, "Element", { value: origElement, configurable: true });
     Object.defineProperty(globalThis, "CSS", { value: origCSS, configurable: true });
   }

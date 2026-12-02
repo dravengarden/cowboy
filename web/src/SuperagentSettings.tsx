@@ -10,8 +10,10 @@ import {
   TextField,
   Typography,
 } from "@mui/material";
-import { useStoreSelector } from "./store";
-import { productSessionSignal } from "./productSessionEnd";
+import {
+  useSuperagentActivityController,
+  useSuperagentSessions,
+} from "./useSuperagentActivityController";
 import {
   parsePatternBundle,
   sourceProfileId,
@@ -156,7 +158,7 @@ export function SessionSuperagentSettings({ sessionId }: { sessionId: string }):
 
 export function SuperagentSettings(): React.JSX.Element {
   const settings = useSuperagentSettings();
-  const sessions = useStoreSelector((state) => state.sessions);
+  const sessions = useSuperagentSessions();
   const [importError, setImportError] = useState<string>();
   const picker = useRef<HTMLInputElement>(null);
   const config = settings.config;
@@ -257,7 +259,7 @@ function AddProject({
   busy: boolean;
   change: (id: string, value: SuperagentProject) => Promise<void>;
 }): React.JSX.Element {
-  const sessions = useStoreSelector((state) => state.sessions);
+  const sessions = useSuperagentSessions();
   const [id, setId] = useState("");
   const [draft, setDraft] = useState<SuperagentProject>({
     profile: "",
@@ -415,48 +417,8 @@ function ProjectPolicy({
   );
 }
 
-interface Activity {
-  session_id: string;
-  operation: string;
-  created_at_ms: number;
-  result: {
-    kind?: string;
-    status?: string;
-    project?: string;
-    session_id?: string;
-    markdown?: string;
-  } | null;
-}
 function SuperagentActivity(): React.JSX.Element {
-  const [activity, setActivity] = useState<Activity[]>([]);
-  const [next, setNext] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
-  const loadingRef = useRef(false);
-  const [error, setError] = useState<string>();
-  const load = async (more = false) => {
-    if (loadingRef.current) return;
-    loadingRef.current = true;
-    setLoading(true);
-    try {
-      const response = await fetch(
-        "/api/superagent/activity" + (more && next ? `?before=${encodeURIComponent(next)}` : ""),
-        {
-          cache: "no-store",
-          signal: productSessionSignal(),
-        },
-      );
-      if (!response.ok) throw new Error("Could not load supervision activity.");
-      const result = await response.json();
-      setActivity((old) => (more ? [...old, ...result.activity] : result.activity));
-      setNext(result.next ?? null);
-      setError(undefined);
-    } catch (cause) {
-      setError(String(cause));
-    } finally {
-      loadingRef.current = false;
-      setLoading(false);
-    }
-  };
+  const { activity, next, loading, error, load } = useSuperagentActivityController();
   return (
     <Stack spacing={1}>
       <Button disabled={loading} onClick={() => void load()}>

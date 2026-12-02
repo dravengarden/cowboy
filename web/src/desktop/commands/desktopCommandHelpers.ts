@@ -1,0 +1,263 @@
+import type { DesktopPane } from "../DesktopWorkspaceController";
+import { vimSinkAwaitsInput } from "../vim/vimSinkInput";
+import { desktopKeyIntent } from "./keyIntent";
+import { type RegionDirection, regionInDirection } from "./regionNavigation";
+import { desktopLeaderGroupKey, desktopLeaderKey } from "./workspaceShortcuts";
+
+export interface DesktopCommand {
+  id: string;
+  title: string;
+  description?: string;
+  group: string;
+  shortcut?: string;
+  /** Ordered strokes for a prefix command. Sequences are not direct shortcuts. */
+  sequence?: readonly string[];
+  contexts?: DesktopPane[];
+  regions?: string[];
+  /** Global commands skip text editors unless explicitly opted in. */
+  allowInEditor?: boolean | ((target: EventTarget | null) => boolean);
+  when?: () => boolean;
+  disabledReason?: string | (() => string);
+  /** A grouped leader command that runs from any focus (Top bar, an open
+   *  Draft); others keep their own pane/region scope inside the group. */
+  leaderAnywhere?: boolean;
+  /** The surface that owns this key when one letter means different things
+   *  on different pages (`␣H`: Schedule in a Session, History in a Draft).
+   *  Commands of different surfaces never overlap; only one is mounted. */
+  surface?: "session" | "document";
+  /** which-key lists the current item's own actions first, under "Here". */
+  contextual?: boolean;
+  /** The key's resting meaning (`␣1` opens tab 1). Another command may claim
+   *  the same sequence and wins whenever it can run (a pending approval). */
+  fallback?: boolean;
+  /** Reserve a shortcut even while its target is temporarily unavailable. */
+  consumeWhenDisabled?: boolean;
+  run: () => void;
+}
+
+export interface PendingJumpChord {
+  region: string;
+}
+
+/** A which-key group opens only when one of its commands can run now;
+ *  otherwise its key keeps its root meaning (`␣D` focuses Drafts unless a
+ *  Draft document is open). `leaderAnywhere` commands (Top bar, the open
+ *  Draft) run from any focus; the rest (Markup in an editor, Interface in
+ *  Prompt) keep their usual scope. */
+export function desktopLeaderGroupCommands(
+  commands: Iterable<DesktopCommand>,
+  group: string,
+  focusedPane: DesktopPane,
+  focusedRegion: string | null,
+): DesktopCommand[] {
+  return [...commands].filter((command) => {
+    const path = desktopLeaderGroupKey(command);
+    return (
+      path?.group === group &&
+      (!command.contexts || command.contexts.includes(focusedPane)) &&
+      (command.leaderAnywhere === true ||
+        desktopCommandInScope(command, focusedPane, focusedRegion))
+    );
+  });
+}
+
+export function desktopLeaderGroupAvailable(
+  commands: Iterable<DesktopCommand>,
+  group: string,
+  focusedPane: DesktopPane,
+  focusedRegion: string | null,
+): boolean {
+  return desktopLeaderGroupCommands(commands, group, focusedPane, focusedRegion).some(
+    (command) => command.when?.() !== false,
+  );
+}
+
+/** A page's own root command (`␣R` Title on a Draft) takes its key over a
+ *  group of the same letter, if one exists on another page. */
+export function desktopSurfaceCommandOwnsKey(
+  commands: Iterable<DesktopCommand>,
+  key: string,
+): boolean {
+  for (const command of commands) {
+    if (command.surface && desktopLeaderKey(command) === key && command.when?.() !== false) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Run a leader continuation's effect after its key has fully landed.
+ */
+export function afterLeaderKey(event: KeyboardEvent, run: () => void): void {
+  if (event.keyCode !== 229 && event.key !== "Process") {
+    run();
+    return;
+  }
+  let done = false;
+  const finish = (): void => {
+    if (done) return;
+    done = true;
+    globalThis.removeEventListener("keyup", onKeyUp, true);
+    globalThis.clearTimeout(timer);
+    run();
+  };
+  const onKeyUp = (up: KeyboardEvent): void => {
+    if (up.code === event.code) finish();
+  };
+  globalThis.addEventListener("keyup", onKeyUp, true);
+  const timer = globalThis.setTimeout(finish, 250);
+}
+
+export function regionMotionAllowed(target: EventTarget | null): boolean {
+  const element = target instanceof Element ? target : null;
+  if (element?.matches("[data-vim-command-sink]")) {
+    return !vimSinkAwaitsInput(element);
+  }
+  return true;
+}
+
+export function visibleRegions(): HTMLElement[] {
+  return [...document.querySelectorAll<HTMLElement>("[data-desktop-region]")].filter((element) => {
+    const rect = element.getBoundingClientRect();
+    return (
+      rect.width > 0 && rect.height > 0 && element.closest("[aria-hidden='true'], [inert]") === null
+    );
+  });
+}
+
+/** The region nearest the current one in a direction, by on-screen geometry. */
+export function desktopRegionInDirection(
+  focusedRegion: string | null,
+  direction: RegionDirection,
+): string | null {
+  const regions = visibleRegions();
+  const active = document.activeElement;
+  const current =
+    (active instanceof Element ? active.closest<HTMLElement>("[data-desktop-region]") : null) ??
+    regions.find((element) => element.dataset.desktopRegion === focusedRegion) ??
+    null;
+  if (!current) {
+    return (
+      regions.find((element) => element.dataset.desktopRegion === "prompt.composer")?.dataset
+        .desktopRegion ??
+      regions[0]?.dataset.desktopRegion ??
+      null
+    );
+  }
+  const candidates = regions.filter(
+    (element) =>
+      element !== current &&
+      !element.contains(current) &&
+      !current.contains(element) &&
+      element.dataset.desktopRegion !== current.dataset.desktopRegion,
+  );
+  const index = regionInDirection(
+    current.getBoundingClientRect(),
+    candidates.map((element) => element.getBoundingClientRect()),
+    direction,
+  );
+  return index === null ? null : (candidates[index]!.dataset.desktopRegion ?? null);
+}
+
+/** The scope test shared by dispatch, which-key and live keycaps. */
+export function desktopCommandInScope(
+  command: DesktopCommand,
+  focusedPane: DesktopPane,
+  focusedRegion: string | null,
+): boolean {
+  return (
+    (!command.contexts || command.contexts.includes(focusedPane)) &&
+    (!command.regions || (!!focusedRegion && command.regions.includes(focusedRegion)))
+  );
+}
+
+export const SESSIONS_ROW_EVENTS: Readonly<Record<string, string>> = {
+  h: "cowboy:desktop-tree-left",
+  s: "cowboy:desktop-session-settings",
+  m: "cowboy:desktop-session-move",
+  n: "cowboy:desktop-folder-new",
+  i: "cowboy:desktop-rename",
+};
+
+export function visibleRegionItems(region: HTMLElement | null): HTMLElement[] {
+  const horizontal = region?.dataset.desktopAxis === "horizontal";
+  return [...(region?.querySelectorAll<HTMLElement>("[data-desktop-item]") ?? [])]
+    .filter((element) => element.offsetParent !== null)
+    .sort((left, right) => {
+      const a = left.getBoundingClientRect();
+      const b = right.getBoundingClientRect();
+      return horizontal ? a.left - b.left || a.top - b.top : a.top - b.top || a.left - b.left;
+    });
+}
+
+export function conversationWidgets(
+  region: HTMLElement | null,
+  includeActions = false,
+): HTMLElement[] {
+  const selector = includeActions
+    ? "[data-desktop-widget-toggle], [data-desktop-transcript-stop], a[href], button, input:not([type='hidden']), select, textarea, summary, [contenteditable='true'], [tabindex]:not([tabindex='-1'])"
+    : "[data-desktop-widget-toggle]";
+  return [...(region?.querySelectorAll<HTMLElement>(selector) ?? [])]
+    .filter((element) => {
+      if (element.offsetParent === null || element.matches(":disabled, [aria-disabled='true']")) {
+        return false;
+      }
+      if (element.hasAttribute("data-desktop-transcript-scroller")) return false;
+      const marked = element.matches(
+        "[data-desktop-widget-toggle], [data-desktop-transcript-stop]",
+      );
+      if (!marked && element.tabIndex < 0) return false;
+      return !element.closest("[aria-hidden='true'], [inert]");
+    })
+    .sort((left, right) => {
+      const a = left.getBoundingClientRect();
+      const b = right.getBoundingClientRect();
+      return a.top - b.top || a.left - b.left;
+    });
+}
+
+export function nearestConversationWidget(
+  region: HTMLElement,
+  widgets: HTMLElement[],
+  preferMarked = false,
+): HTMLElement | null {
+  if (widgets.length === 0) return null;
+  const scroller = region.querySelector<HTMLElement>("[data-desktop-transcript-scroller]");
+  const bounds = scroller?.getBoundingClientRect() ?? region.getBoundingClientRect();
+  const pool = preferMarked
+    ? widgets.filter((el) => {
+        if (!el.matches("[data-desktop-widget-toggle], [data-desktop-transcript-stop]")) {
+          return false;
+        }
+        const r = el.getBoundingClientRect();
+        return r.bottom > bounds.top && r.top < bounds.bottom;
+      })
+    : [];
+  const candidates = pool.length > 0 ? pool : widgets;
+  const center = bounds.top + bounds.height / 2;
+  return candidates.reduce((nearest, candidate) => {
+    const candidateRect = candidate.getBoundingClientRect();
+    const nearestRect = nearest.getBoundingClientRect();
+    const candidateDistance = Math.abs(candidateRect.top + candidateRect.height / 2 - center);
+    const nearestDistance = Math.abs(nearestRect.top + nearestRect.height / 2 - center);
+    return candidateDistance < nearestDistance ? candidate : nearest;
+  });
+}
+
+export function interceptImeEscape(
+  event: KeyboardEvent,
+  armed: boolean,
+  clearLeader: () => void,
+  clearJump: () => void,
+): boolean {
+  if (event.key !== "Escape" || desktopKeyIntent(event).owner !== "ime") return false;
+  if (!event.isComposing) event.stopPropagation();
+  if (armed) clearLeader();
+  clearJump();
+  return true;
+}
+
+export function isModifierKey(key: string): boolean {
+  return ["Alt", "AltGraph", "CapsLock", "Control", "Fn", "FnLock", "Meta", "Shift"].includes(key);
+}

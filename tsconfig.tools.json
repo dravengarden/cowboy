@@ -46,6 +46,8 @@
     "tools/check-module-layers_test.ts",
     "tools/check-structure.ts",
     "tools/check-structure_test.ts",
+    "tools/check-ui-boundaries.ts",
+    "tools/check-ui-boundaries_test.ts",
     "tools/check-worktree-dependencies.ts",
     "tools/check-worktree-dependencies_test.ts",
     "tools/composition-link-conformance.ts",

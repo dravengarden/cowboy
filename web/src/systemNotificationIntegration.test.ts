@@ -1,9 +1,10 @@
+import { readStoreSource } from "./appSource.test.ts";
 import { readFile } from "node:fs/promises";
 import { test } from "bun:test";
 import { assert, assertEquals } from "../../tools/test-assert.ts";
 
 const serviceWorker = await readFile(new URL("../public/sw.js", import.meta.url), "utf8");
-const store = await readFile(new URL("./store.ts", import.meta.url), "utf8");
+const store = await readStoreSource();
 const settings = await readFile(new URL("./NotificationSettings.tsx", import.meta.url), "utf8");
 const server = await readFile(new URL("../../components/server/src/server.rs", import.meta.url), "utf8");
 const startupTasks = await readFile(

@@ -621,11 +621,17 @@ not the first model token; finish is the controller's terminal observation.
 
 ### Bounded review and exact-input reuse
 
-The workflow should perform one primary review, accept fixes through relevant
-tests and evidence, and request a targeted follow-up only for a concrete
-unresolved risk. Neither minimum rounds nor a model pair per aspect belongs in
-Cowboy. A repeated defect family calls for invariant/root-cause investigation,
-not a fresh full review. Reaching a budget never approves unresolved work.
+The workflow should skip small/mechanical/docs/test-only edits unless the user
+asks, review non-trivial plans at the plan stage (`design: true`), cap routine
+reviews at one round per task (fix valid findings, verify with tests/gates, and
+stop without fix-confirmation loops), and reserve multi-round iteration (up to
+3 rounds per task, enforced per `owner_turn` across both continuations and fresh
+calls) strictly for truly critical work (`risk: "high"` + concrete reason) while
+genuine `critical`/`high` findings remain. Explicit user requests always take
+precedence (a new user message advances `owner_turn` and opens a fresh budget).
+Neither minimum rounds nor a model pair per aspect belongs in Cowboy. A repeated
+defect family calls for invariant/root-cause investigation, not a fresh full
+review. Reaching a budget never approves unresolved work.
 
 `calls.capabilities().review_input_reuse` advertises opt-in automatic reuse.
 Supply `task`, `base` (an immutable commit SHA) and the actual repository `root`

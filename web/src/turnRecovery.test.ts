@@ -47,14 +47,17 @@ test("the failure is counted once per card, and never quotes the detail", () => 
   );
   assert(card.includes('reportClientLog(\n      "warn",\n      "turn_failure_surfaced"'));
   assert(card.includes("reportedTurnFailures.has(itemKey)"));
-  assert(card.includes("submitPrompt(sessionId, TURN_CONTINUATION_PROMPT)"));
+  assert(
+    card.includes("onContinue?.(sessionId, TURN_CONTINUATION_PROMPT)") &&
+      transcript.includes("submitPrompt(sessionId, prompt)"),
+  );
   // The detail reaches telemetry only through turnFailureTelemetry, which
   // returns the classified kind — never the raw text.
   assert(card.includes("turnFailureTelemetry(provider, detail ? rpcErrorKind(detail) : null)"));
 });
 
 test("the card knows which session it is offering to continue", () => {
-  assert(transcript.includes("sessionId={sessionId}\n                      status={status}"));
+  assert(/sessionId=\{sessionId\}\s+status=\{status\}/.test(transcript));
   assert(
     transcript.includes("const continuable = !refusedInput && canContinueFailedTurn(status);"),
   );
@@ -110,7 +113,7 @@ test("refused input asks for a text answer, never offers the continuation", () =
   );
 });
 
-test("proven Antigravity step failure offers Continue in SessionStatusBar when remote worker projects crashed", () => {
+test("proven Antigravity step failure offers Continue in SessionStatusBar when remote worker projects crashed", async () => {
   const stepDetail = (slug: string, payload: unknown): string =>
     `antigravity_step_failed:${slug}: ${JSON.stringify(payload, null, 2)}`;
   const valid404 = stepDetail("not_found_404", {
@@ -205,9 +208,14 @@ test("proven Antigravity step failure offers Continue in SessionStatusBar when r
       'status === "crashed" && recoverableLiveWorker && isRecoverableLiveTurnFailure(crashDetail)',
     ),
   );
-  assert(statusBar.includes("snapshot.connected"));
-  assert(statusBar.includes('snapshot.sessionsSource === "live"'));
-  assert(/\?\.recoverable_live_worker\s*===\s*true/.test(statusBar));
+  const sessionMetaStore = await Bun.file(new URL("./useSessionMetaStore.ts", import.meta.url)).text();
+  assert(statusBar.includes("useRecoverableLiveWorker(sessionId)"));
+  const recoverableHook = sessionMetaStore.slice(
+    sessionMetaStore.indexOf("function useRecoverableLiveWorker("),
+  );
+  assert(recoverableHook.includes("snapshot.connected"));
+  assert(recoverableHook.includes('snapshot.sessionsSource === "live"'));
+  assert(/\?\.recoverable_live_worker\s*===\s*true/.test(recoverableHook));
   assert(statusBar.includes("useContext(ComposerRecovery)"));
   assert(statusBar.includes("submitPrompt(sessionId, TURN_CONTINUATION_PROMPT)"));
 

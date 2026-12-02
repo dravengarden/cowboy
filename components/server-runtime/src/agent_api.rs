@@ -295,7 +295,7 @@ pub const ACTION_SDK: &str = r#"// cowboy_execute({action,arguments,operation});
 // Images: discover calls.capabilities({capability:"image.generate"}); send only task + input paths.
 // calls.result returns verified artifact paths on the execution machine, never image bytes.
 // review.start: {focus?:string,design?:boolean,provider?:"auto"|"codex"|"claude-code"|"antigravity",files?:string[],root?:string,preset?:string,title?:string,reason?:string,task?:string,base?:string,fresh?:boolean,notify?:boolean,risk?:"routine"|"high"}
-// risk:"high" (needs reason) routes by review_routing (Codex auto-switches Astra/Sol by quota; Fable explicit-only); omit preset or self-assess astra-max.
+// design:true reviews plans. Routine: <=1/task (2/turn), no loops; risk:"high"+reason: <=3/task (6/turn) while critical/high remain (see review_selection).
 // notify:true queues one Cowboy notice into this session when the call ends (idle: new turn;
 // busy: next turn). End your turn instead of polling calls.wait; then read calls.result.
 // task (stable id: letters, digits, -_. up to 128, e.g. "f01-awaiting-merge"; prose goes in focus)
@@ -784,11 +784,13 @@ type Id = string; // [A-Za-z0-9_-]{1,64}
 type Tone = "neutral"|"info"|"success"|"warning"|"error"|"running";
 type Ref = {kind:"url";url:string /* https: only */}|{kind:"file";path:string;line?:number};
 type Cell = string|number|boolean|null|{v:string|number|boolean|null;tone?:Tone;to?:Ref};
-// Img: {kind:"event";seq;index?} = the index-th image (default 0) of this session's event seq (for a
-// tool call span from session.events(), either its starting `seq` or completion `to` works; stored as an artifact
-// on write) | {kind:"artifact";url:"/api/artifacts/<sha256>.<ext>"}
-// | {kind:"data";mime:"image/png";base64} (a still PNG ≤ 8 KiB, ≤ 256×256). Never a remote URL.
-type Img = {kind:"event";seq:number;index?:number}|{kind:"artifact";url:string}|{kind:"data";mime:"image/png";base64:string};
+// Img: {kind:"file";path} = a .png/.jpg/.gif/.webp file (≤ 8 MiB) in your worktree, relative or absolute inside
+// it; Cowboy reads it on write (save images there first) | {kind:"event";seq;index?} = the index-th image
+// (default 0) of this session's event seq (for a tool call span from session.events(), either its starting `seq`
+// or completion `to` works) | {kind:"artifact";url:"/api/artifacts/<sha256>.<ext>"} | {kind:"data";mime:"image/png";
+// base64} (≤ 8 KiB, ≤ 256×256, only for bytes you wrote yourself). Never retype base64 from a file or tool output:
+// use file. Never a remote URL. file and event are stored as artifacts on write.
+type Img = {kind:"file";path:string}|{kind:"event";seq:number;index?:number}|{kind:"artifact";url:string}|{kind:"data";mime:"image/png";base64:string};
 type WidgetDocument = {schema:"cowboy.widget/1";title:string;summary?:string;root:Node;
   presentation?:{inline?:boolean;height?:"xs"|"sm"|"md"|"lg"}};
 type Node = {id?:Id;fallback?:string} & (

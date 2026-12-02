@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { alpha, Button, Snackbar, Stack } from "@mui/material";
 import { DraftDestinationPicker } from "./DraftDestinationPicker";
-import { moveDraft, openSession } from "./store";
+import { moveDraft, openSession } from "./useFolderAndDraftStore";
 import { setActiveSessionId } from "./controlPlane";
 import { navigationHaptic } from "./haptic";
 

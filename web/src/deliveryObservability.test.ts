@@ -1,11 +1,10 @@
+import { readStoreSource } from "./appSource.test.ts";
 import { readFile } from "node:fs/promises";
 import { test } from "bun:test";
 import { assert } from "../../tools/test-assert.ts";
 
 test("local delivery failures are reported before callers can swallow them", async () => {
-  const source = await readFile(
-    new URL("./store.ts", import.meta.url), "utf8",
-  );
+  const source = await readStoreSource();
   const start = source.indexOf('"delivery_persist_started"');
   const persist = source.indexOf("await mutateQueueDurably", start);
   const failed = source.indexOf('"delivery_persist_failed"', persist);
@@ -22,7 +21,7 @@ test("local delivery failures are reported before callers can swallow them", asy
   const rollback = source.slice(persist, failed);
   assert(
     rollback.includes(
-      "reconcileOptimistic(state.optimisticMessages, sessionId, new Set([cmid]))",
+      "reconcileOptimistic(rt.state.optimisticMessages, sessionId, new Set([cmid]))",
     ),
   );
   assert(!rollback.includes("clearDraft"));

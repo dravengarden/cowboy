@@ -7,7 +7,7 @@ import {
   hideLiveCrashDuplicate,
   prettifyCrashDetail,
 } from "./crashDetail.ts";
-import { readAppSource, readTranscriptSource } from "./appSource.test.ts";
+import { readAppSource, readTranscriptSource , readStoreSource } from "./appSource.test.ts";
 
 const jsonDump =
   'Internal error: { "message": "You\'ve hit your usage limit. Visit https://chatgpt.com/codex/settings/usage to purchase more credits or try again at 11:45 AM.", "codexErrorInfo": "usageLimitExceeded" }';
@@ -107,9 +107,7 @@ const overlaySource = await readFile(
 );
 const transcriptSource = await readTranscriptSource();
 const appSource = await readAppSource();
-const storeSource = await readFile(
-  new URL("./store.ts", import.meta.url), "utf8",
-);
+const storeSource = await readStoreSource();
 const protocolSource = await readFile(
   new URL("./protocol.ts", import.meta.url), "utf8",
 );

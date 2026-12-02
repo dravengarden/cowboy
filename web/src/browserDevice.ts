@@ -6,16 +6,18 @@ interface BrowserDevice {
   install(): void;
 }
 
-const device = (globalThis as typeof globalThis & { CowboyDeviceProof: BrowserDevice }).CowboyDeviceProof;
+function device(): BrowserDevice {
+  return (globalThis as typeof globalThis & { CowboyDeviceProof: BrowserDevice }).CowboyDeviceProof;
+}
 
 export function installBrowserDevice(): void {
-  device.install();
+  device().install();
 }
 
 export async function browserDeviceProtocol(url: string): Promise<string> {
-  return `cowboy-device.${await device.proof(url)}`;
+  return `cowboy-device.${await device().proof(url)}`;
 }
 
 export function resetBrowserDeviceChallenge(): void {
-  device.resetChallenge();
+  device().resetChallenge();
 }

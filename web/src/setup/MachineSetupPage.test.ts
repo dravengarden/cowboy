@@ -3,7 +3,14 @@ import { test } from "bun:test";
 import { assert, assertEquals } from "../../../tools/test-assert.ts";
 
 test("setup page never asks for a machine id", async () => {
-  const source = (await readFile(new URL("MachineSetupPage.tsx", import.meta.url), "utf8")) + "\n" + (await readFile(new URL("MachineSetupPrimitives.tsx", import.meta.url), "utf8"));
+  const source =
+    (await readFile(new URL("MachineSetupPage.tsx", import.meta.url), "utf8")) +
+    "\n" +
+    (await readFile(new URL("useMachineSetupController.ts", import.meta.url), "utf8")) +
+    "\n" +
+    (await readFile(new URL("MachineSetupPrimitives.tsx", import.meta.url), "utf8")) +
+    "\n" +
+    (await readFile(new URL("../api/machineApi.ts", import.meta.url), "utf8"));
   assertEquals(source.includes("Machine id"), false);
   assertEquals(source.includes("machine_id: id"), false);
   assertEquals(source.includes("slugMachineId"), false);
@@ -14,7 +21,14 @@ test("setup page never asks for a machine id", async () => {
 });
 
 test("setup page explains foreground and background registration", async () => {
-  const source = (await readFile(new URL("MachineSetupPage.tsx", import.meta.url), "utf8")) + "\n" + (await readFile(new URL("MachineSetupPrimitives.tsx", import.meta.url), "utf8"));
+  const source =
+    (await readFile(new URL("MachineSetupPage.tsx", import.meta.url), "utf8")) +
+    "\n" +
+    (await readFile(new URL("useMachineSetupController.ts", import.meta.url), "utf8")) +
+    "\n" +
+    (await readFile(new URL("MachineSetupPrimitives.tsx", import.meta.url), "utf8")) +
+    "\n" +
+    (await readFile(new URL("../api/machineApi.ts", import.meta.url), "utf8"));
   assert(source.includes("Runs in this terminal. Keep it open"));
   assert(source.includes("per-user background service"));
   assert(source.includes("MACHINE_SETUP_DOCS_URL"));
@@ -25,17 +39,25 @@ test("setup page explains foreground and background registration", async () => {
 });
 
 test("setup page centers against the dynamic viewport", async () => {
-  const page = (await readFile(new URL("MachineSetupPage.tsx", import.meta.url), "utf8")) + "\n" + (await readFile(new URL("MachineSetupPrimitives.tsx", import.meta.url), "utf8"));
-  const gate = await readFile(
-    new URL("MachineSetupGate.tsx", import.meta.url), "utf8",
-  );
+  const page =
+    (await readFile(new URL("MachineSetupPage.tsx", import.meta.url), "utf8")) +
+    "\n" +
+    (await readFile(new URL("useMachineSetupController.ts", import.meta.url), "utf8")) +
+    "\n" +
+    (await readFile(new URL("MachineSetupPrimitives.tsx", import.meta.url), "utf8"));
+  const gate = await readFile(new URL("MachineSetupGate.tsx", import.meta.url), "utf8");
   assert(page.includes('minHeight: "100dvh"'));
   assert(page.includes('justifyContent: "center"'));
   assert(gate.includes('minHeight: "100dvh"'));
 });
 
 test("setup settings include theme, typeface, size, passkeys, and sign out", async () => {
-  const source = (await readFile(new URL("MachineSetupPage.tsx", import.meta.url), "utf8")) + "\n" + (await readFile(new URL("MachineSetupPrimitives.tsx", import.meta.url), "utf8"));
+  const source =
+    (await readFile(new URL("MachineSetupPage.tsx", import.meta.url), "utf8")) +
+    "\n" +
+    (await readFile(new URL("useMachineSetupController.ts", import.meta.url), "utf8")) +
+    "\n" +
+    (await readFile(new URL("MachineSetupPrimitives.tsx", import.meta.url), "utf8"));
   assert(source.includes("FONT_PRESETS"));
   assert(source.includes("FONT_SCALE_PRESETS"));
   assert(source.includes("setFontVariant"));
@@ -48,9 +70,7 @@ test("setup settings include theme, typeface, size, passkeys, and sign out", asy
 });
 
 test("product sign out keeps destructive action styling", async () => {
-  const source = await readFile(
-    new URL("../auth/ProductAccountMenu.tsx", import.meta.url), "utf8",
-  );
+  const source = await readFile(new URL("../auth/ProductAccountMenu.tsx", import.meta.url), "utf8");
   assert(source.includes('color="error"'));
   assert(source.includes('variant="outlined"'));
   assert(source.includes("Sign out on this device"));
@@ -58,7 +78,12 @@ test("product sign out keeps destructive action styling", async () => {
 });
 
 test("enrollment expiry is live and offers a fresh code", async () => {
-  const source = (await readFile(new URL("MachineSetupPage.tsx", import.meta.url), "utf8")) + "\n" + (await readFile(new URL("MachineSetupPrimitives.tsx", import.meta.url), "utf8"));
+  const source =
+    (await readFile(new URL("MachineSetupPage.tsx", import.meta.url), "utf8")) +
+    "\n" +
+    (await readFile(new URL("useMachineSetupController.ts", import.meta.url), "utf8")) +
+    "\n" +
+    (await readFile(new URL("MachineSetupPrimitives.tsx", import.meta.url), "utf8"));
   assert(source.includes("expires_at_ms"));
   assert(source.includes("remainingSeconds"));
   assert(source.includes("This one-time token has expired."));
@@ -68,7 +93,14 @@ test("enrollment expiry is live and offers a fresh code", async () => {
 });
 
 test("issued enrollment can be discarded before returning to details", async () => {
-  const source = (await readFile(new URL("MachineSetupPage.tsx", import.meta.url), "utf8")) + "\n" + (await readFile(new URL("MachineSetupPrimitives.tsx", import.meta.url), "utf8"));
+  const source =
+    (await readFile(new URL("MachineSetupPage.tsx", import.meta.url), "utf8")) +
+    "\n" +
+    (await readFile(new URL("useMachineSetupController.ts", import.meta.url), "utf8")) +
+    "\n" +
+    (await readFile(new URL("MachineSetupPrimitives.tsx", import.meta.url), "utf8")) +
+    "\n" +
+    (await readFile(new URL("../api/machineApi.ts", import.meta.url), "utf8"));
   assert(source.includes('method: "DELETE"'));
   assert(source.includes("body: JSON.stringify({ token })"));
   assert(source.includes("setIssued(null)"));
@@ -76,15 +108,21 @@ test("issued enrollment can be discarded before returning to details", async () 
 });
 
 test("enrollment token is masked by default with an explicit reveal control", async () => {
-  const source = (await readFile(new URL("MachineSetupPage.tsx", import.meta.url), "utf8")) + "\n" + (await readFile(new URL("MachineSetupPrimitives.tsx", import.meta.url), "utf8"));
+  const source =
+    (await readFile(new URL("MachineSetupPage.tsx", import.meta.url), "utf8")) +
+    "\n" +
+    (await readFile(new URL("useMachineSetupController.ts", import.meta.url), "utf8")) +
+    "\n" +
+    (await readFile(new URL("MachineSetupPrimitives.tsx", import.meta.url), "utf8"));
   assert(source.includes("maskSecret(value)"));
   assert(source.includes('"*".repeat(value.length - visible)'));
   assert(
-    /aria-label=\{revealed\s*\?\s*"Hide enrollment token"\s*:\s*"Show enrollment token"\}/u
-      .test(source),
+    /aria-label=\{revealed\s*\?\s*"Hide enrollment token"\s*:\s*"Show enrollment token"\}/u.test(
+      source,
+    ),
   );
   assert(source.includes("<VisibilityOutlined"));
   assert(source.includes("<VisibilityOffOutlined"));
   assert(source.includes("navigator.clipboard.writeText(value)"));
-  assert(source.includes("secret\n              />"));
+  assert(/secret\s+\/>/.test(source));
 });

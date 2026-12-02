@@ -967,6 +967,9 @@ structure-check:
     bun x --no-install biome format tools/check-module-layers.ts tools/check-module-layers_test.ts
     bun test ./tools/check-module-layers_test.ts
     bun tools/check-module-layers.ts
+    bun x --no-install biome format tools/check-ui-boundaries.ts tools/check-ui-boundaries_test.ts
+    bun test ./tools/check-ui-boundaries_test.ts
+    bun tools/check-ui-boundaries.ts
 
 # The Machine and code-adapter packages compile hand-listed source closures
 # (machine-src, code-adapter-src in flake.nix), which a full-checkout cargo run
@@ -1081,7 +1084,16 @@ session-deletion-production-conformance OLD NEW READER DEFAULT_READER RECEIPT:
 # seconds. A failed background job stops the gate at the next foreground step
 # instead of after the Rust builds. Each background log prints once it is
 # collected, before the main Rust tests run.
-check: toolchain-check
+check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [[ "$(pwd -P)/" == /srv/storage/fast0/* ]]; then
+      exec just compact check-gate
+    fi
+    exec just check-gate
+
+[private]
+check-gate: toolchain-check
     #!/usr/bin/env bash
     set -euo pipefail
     logs="$(mktemp -d "${TMPDIR:-/tmp}/cowboy-check.XXXXXX")"
@@ -1265,7 +1277,7 @@ test-graph-bin NAME:
 # Concurrent gates' servers share the disk cache; each evicts by its own size
 # accounting, which can cost hits but never yields a wrong artifact. A reused
 # rlib keeps its producer's debug paths; debug a gate build only after rebuilding.
-check-compact: (compact "check")
+check-compact: (compact "check-gate")
 
 # Prepare a fresh worktree while reading the task: install the dependencies and
 # compile every Rust lane of the gate (the shared test graph, Clippy, the
@@ -1273,12 +1285,13 @@ check-compact: (compact "check")
 # adapter and the MCP relay) through the same compiler cache, so the first
 # `check-compact` starts warm instead of spending minutes compiling. A lane
 # that fails only stays cold; the gate reports the failure itself.
-warm: install (compact "warm-lanes")
+warm: (compact "warm-lanes")
 
 [private]
 warm-lanes:
     #!/usr/bin/env bash
     set -uo pipefail
+    just install || exit $?
     js_dir="$(mktemp -d "${TMPDIR:-/tmp}/cowboy-warm-js.XXXXXX")"
     js_fifo="$js_dir/jobserver.fifo"
     mkfifo "$js_fifo"
@@ -1336,6 +1349,25 @@ compact RECIPE:
         sleep 5
       done
     fi
+    # Acquire disk capacity only after the gate slot, and before warm installs.
+    root="$(pwd -P)"
+    if [[ "$root/" == /srv/storage/fast0/* ]]; then
+      admission=()
+      if [[ "{{RECIPE}}" == "warm-lanes" ]]; then admission+=(--speculative); fi
+      columbus-scratch admit "${admission[@]}" -- just compact-run {{RECIPE}} 8>&- && exit 0
+      status=$?
+      if [[ "$status" == 75 && "{{RECIPE}}" == "warm-lanes" ]]; then
+        echo "warm: deferred by PM1735 build admission" >&2
+        exit 0
+      fi
+      exit "$status"
+    fi
+    just compact-run {{RECIPE}} 8>&-
+
+[private]
+compact-run RECIPE:
+    #!/usr/bin/env bash
+    set -euo pipefail
     build_dir() { (cd "$1" && cargo metadata --format-version 1 --no-deps --locked | jq -r '.build_directory // .target_directory') 8>&-; }
     root="$PWD"
     main_build="$(build_dir .)"
@@ -1347,6 +1379,14 @@ compact RECIPE:
     # One server per invocation: a short private socket directory, so a second
     # gate in the same checkout neither stops nor reuses this one.
     unset RUSTC_WRAPPER
+    start_sccache() (
+      # The cache server may outlive the gate. Do not give it the disk slot.
+      if [[ "${COLUMBUS_SCRATCH_ADMISSION_FD:-}" =~ ^[0-9]+$ ]]; then
+        admission_fd="$COLUMBUS_SCRATCH_ADMISSION_FD"
+        exec {admission_fd}>&-
+      fi
+      SCCACHE_SERVER_UDS="$socket_dir/server.sock" sccache --start-server
+    )
     stop() {
       (sccache --show-stats --stats-format json 2>/dev/null | jq -c '{requests: .stats.compile_requests, hits: ([.stats.cache_hits.counts[]?] | add // 0), misses: ([.stats.cache_misses.counts[]?] | add // 0)}' || true) 8>&-
       sccache --stop-server >/dev/null 2>&1 8>&- || true
@@ -1355,7 +1395,7 @@ compact RECIPE:
     # The cache only speeds the gate up: if its server cannot start, run the
     # same gate uncached instead of failing it.
     if socket_dir="$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/cowboy-sccache.XXXXXX" 2>/dev/null)" &&
-      SCCACHE_SERVER_UDS="$socket_dir/server.sock" sccache --start-server >/dev/null 2>&1 8>&-; then
+      start_sccache >/dev/null 2>&1 8>&-; then
       export SCCACHE_SERVER_UDS="$socket_dir/server.sock" RUSTC_WRAPPER=sccache
       trap stop EXIT
     else

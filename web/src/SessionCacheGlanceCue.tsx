@@ -11,7 +11,7 @@ import type { MetricTone } from "./InfoMetricVisuals";
 import { currentProviderEntry, useProviderCatalog } from "./providerCatalog";
 import { deriveCacheGlanceCue } from "./sessionCacheUi";
 import { openSessionSettings } from "./sessionSettingsOpen";
-import { useStoreSelector } from "./store";
+import { useSessionById, useSessionPendingWork } from "./useSessionMetaStore";
 import { useLatestTurnEndSeq } from "./turnEndWatermark";
 
 function glanceDotColor(tone: MetricTone): string {
@@ -31,7 +31,7 @@ export function DesktopCacheGlanceButton({
   const [clockMs, setClockMs] = useState(() => Date.now());
   const liveWatermark = useLatestTurnEndSeq(sessionId);
   const { catalog } = useProviderCatalog();
-  const sessionMeta = useStoreSelector((snapshot) => snapshot.sessionsById.get(sessionId));
+  const sessionMeta = useSessionById(sessionId);
   const supportsKeepalive = useMemo(() => {
     if (!sessionMeta || !catalog) return false;
     const entry = currentProviderEntry(
@@ -80,14 +80,7 @@ export function DesktopCacheGlanceButton({
     return (): void => controller.abort();
   }, [sessionId, liveWatermark, refreshTick, sessionMeta?.status, sessionMeta?.context_used]);
 
-  const livePendingWork = useStoreSelector((snapshot) => {
-    const session = snapshot.sessionsById.get(sessionId);
-    const queueCount = snapshot.queues.get(sessionId)?.length ?? 0;
-    const backgroundTasks = session?.background_tasks ?? 0;
-    const att = session?.attention;
-    const attentionCount = (att?.approvals ?? 0) + (att?.questions ?? 0) + (att?.other ?? 0);
-    return queueCount > 0 || backgroundTasks > 0 || attentionCount > 0;
-  });
+  const livePendingWork = useSessionPendingWork(sessionId);
   const current =
     data && data.session_id === sessionId
       ? { ...data, pending_work: data.pending_work === true || livePendingWork }

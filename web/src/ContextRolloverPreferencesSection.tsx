@@ -34,7 +34,7 @@ import {
   type ProviderSevenDayCacheSummary,
   shareMetricTone,
 } from "./sessionCacheUi";
-import { useStoreSelector } from "./store";
+import { useContextRolloverConnected } from "./useContextRolloverController";
 import { providerDefault, useSubscriptionAccounts } from "./subscriptionAccounts";
 import { usageCacheIntervalLabel } from "./usageHostMap";
 
@@ -295,7 +295,7 @@ function RolloverGlobalControls({
 
 /** Per-Provider prompt-cache renewal policy editor inside Settings -> Agent. */
 export function ContextRolloverPreferencesSection(): React.JSX.Element {
-  const connected = useStoreSelector((state) => state.connected);
+  const connected = useContextRolloverConnected();
   const { data, error, saving, pending, apply, retry, discard } =
     useContextRolloverPreferences(connected);
   const values = data?.preferences.values;

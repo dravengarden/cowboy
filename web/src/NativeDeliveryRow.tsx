@@ -5,7 +5,7 @@ import { NetworkButton } from "./NetworkActionFeedback";
 import { MessagePreview } from "./MessagePreview";
 import { QueuedAttachmentChips } from "./QueuedAttachmentChips";
 import { attachmentTrayForSurface } from "./composer/attachmentPresentation";
-import { discardQueued, type QueuedMessage, retryQueued } from "./store";
+import { discardQueued, type QueuedMessage, retryQueued } from "./useDeliveryAndQueueStore";
 
 /** Pending native input is receipt-owned, never an editable/replayable queue row. */
 export function NativeDeliveryRow(

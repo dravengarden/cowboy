@@ -18,7 +18,6 @@ import { alpha, type SxProps, type Theme } from "@mui/material/styles";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AccountBadge } from "./AccountBadge";
 import { sessionAccountIdentity } from "./accountIdentity";
-import { documentNotice } from "./documents/DocumentNotifications";
 import type { SessionMeta } from "./protocol";
 import { ReliableListItemButton } from "./ReliableListItemButton";
 import { SessionActionBadge } from "./SessionAttention";
@@ -28,8 +27,7 @@ import { SessionMachineBadge } from "./SessionMachineBadge";
 import { SessionRowTitle } from "./SessionRowTitle";
 import { ConfirmSheet } from "./Sheet";
 import { sessionListProjectLabel } from "./sessionProject";
-import { displayedSessionOrder } from "./sessionTree";
-import { placeSessions, reorderSessions, trashItems } from "./store";
+import { useTriggerSessionsActions } from "./useTriggerSessionsActions";
 import type { SubscriptionSnapshot } from "./subscriptionAccounts";
 import { desktopSize } from "./surface/desktopSize";
 import { formatTrashRemaining } from "./trashModel";
@@ -534,20 +532,29 @@ export function TriggerSessionsSection({
   const [open, setOpen] = useState<boolean>(readExpanded);
   const [menuOpen, setMenuOpen] = useState(false);
   const [selectedRow, setSelectedRow] = useState<SessionMeta | null>(null);
-  const [cleaning, setCleaning] = useState(false);
   const summary = useMemo(() => summarizeTriggers(sessions), [sessions]);
   const triggerById = useMemo(
     () => new Map(summary.sessions.map((session) => [session.id, session])),
     [summary.sessions],
   );
-  const triggerIds = useMemo(() => summary.sessions.map((session) => session.id), [summary.sessions]);
-  const onReorderTriggers = useCallback(
-    (nextIds: string[]): void => {
-      const merged = mergeReorderedTriggers(sessions, nextIds);
-      reorderSessions(displayedSessionOrder(merged));
-    },
-    [sessions],
+  const triggerIds = useMemo(
+    () => summary.sessions.map((session) => session.id),
+    [summary.sessions],
   );
+  const closeMenu = useCallback((): void => setMenuOpen(false), []);
+  const clearSelectedRow = useCallback((): void => setSelectedRow(null), []);
+  const titleForTrigger = useCallback(
+    (session: SessionMeta): string => triggerDisplayMeta(session).title,
+    [],
+  );
+  const { cleaning, onReorderTriggers, trashSettled, takeOver } = useTriggerSessionsActions({
+    sessions,
+    settledIds: summary.settledIds,
+    mergeReordered: mergeReorderedTriggers,
+    titleForSession: titleForTrigger,
+    onAfterClean: closeMenu,
+    onAfterTakeOver: clearSelectedRow,
+  });
   // Scoped strictly to rows inside Triggers: rows reorder within Triggers only
   // and cannot be dragged out into Global/folders, nor can the Triggers header
   // itself be dragged.
@@ -567,22 +574,6 @@ export function TriggerSessionsSection({
 
   const toggle = useCallback((): void => setOpen((prev) => !prev), []);
 
-  const trashSettled = useCallback(async (): Promise<void> => {
-    if (summary.settledIds.length === 0 || cleaning) return;
-    setCleaning(true);
-    try {
-      await trashItems({ sessions: [...summary.settledIds], folders: [] });
-      documentNotice(`Moved ${String(summary.settledIds.length)} settled trigger run(s) to Trash.`);
-      setMenuOpen(false);
-    } catch (error) {
-      documentNotice(
-        error instanceof Error ? error.message : "Could not move settled runs to Trash.",
-      );
-    } finally {
-      setCleaning(false);
-    }
-  }, [cleaning, summary.settledIds]);
-
   const inspectRow = useCallback(
     (session: SessionMeta): void => {
       setSelectedRow(null);
@@ -590,12 +581,6 @@ export function TriggerSessionsSection({
     },
     [onRequestInfo],
   );
-
-  const takeOver = useCallback((session: SessionMeta): void => {
-    placeSessions([session.id], null);
-    setSelectedRow(null);
-    documentNotice(`Promoted “${triggerDisplayMeta(session).title}” to your workspace.`);
-  }, []);
 
   const trashRow = useCallback(
     (session: SessionMeta): void => {

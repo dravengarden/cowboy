@@ -31,7 +31,7 @@ const card = await readFile(
 );
 const filterSheets = await Promise.all(
   [
-    "./UsageLogs.tsx",
+    "./usage/UsageLogsView.tsx",
     "./ProviderUsageActivityDetails.tsx",
     "./ObservabilityFilters.tsx",
   ].map((file) => readFile(new URL(file, import.meta.url), "utf8")),

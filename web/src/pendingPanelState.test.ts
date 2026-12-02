@@ -5,12 +5,10 @@ import {
   pendingRowMatchesArrival,
   pendingRowRevealDelta,
 } from "./pendingPanelState.ts";
-import { readComposerSource } from "./appSource.test.ts";
+import { readComposerSource , readStoreSource } from "./appSource.test.ts";
 
 const composerSource = await readComposerSource();
-const storeSource = await readFile(
-  new URL("./store.ts", import.meta.url), "utf8",
-);
+const storeSource = await readStoreSource();
 
 test("a just-staged optimistic row still matches after the server id arrives", () => {
   assertEquals(

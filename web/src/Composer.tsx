@@ -1,345 +1,58 @@
-import { notifyLineageChanged } from "./ancestorHistory";
-import { desktopSize, glyphSize } from "./surface/desktopSize";
-import { DeliveryPicker } from "./DeliveryPicker";
-import { deliverySourceMatches, guardDeliveryChoice } from "./deliverySource.ts";
-import { type ScheduleTarget, useComposerSurfaces } from "./composerSurfaces.ts";
-import { prefetchDeliveryOptions } from "./deliveryPolicy";
-import { SendDeliveryIcon } from "./SendDeliveryIcon";
-
-import type { DeliveryTarget } from "./currentTurnDelivery";
-
-import { DraftMoveSurfaces } from "./DraftMoveSurfaces";
-
-import { lazy, type PointerEvent as ReactPointerEvent, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { alpha, Badge, Box, Button, Chip, CircularProgress, DialogContentText, IconButton, Paper, Stack, Tooltip, useMediaQuery, useTheme } from "@mui/material";
-import { AlternateEmail, AttachFile, CleaningServices, CloseFullscreen, Compress, EditNoteOutlined, KeyboardHide, OpenInFull, Schedule, Stop, Tune, VerticalAlignBottom } from "@mui/icons-material";
-import {
-  type ComposerEditorHandle,
-  type ComposerEditorSelection,
-  PlatformComposerEditor,
-} from "./composer/PlatformComposerEditor";
-
-import { useComposerDraftController } from "./composer/useComposerDraftController";
-import { useComposerFileDrop } from "./composer/composerFileDrop";
-
-import { didMobileSoftwareKeyboardClose, dismissMobileSoftwareKeyboard, beginMobileEditorFocusTransfer, isMobileEditorFocusTransferPending, releaseMobileComposerFocus, shouldPresentMobileKeyboardSurface, noteMobileKeyboardDismissed, clearMobileKeyboardDismissed } from "./composer/mobileComposerFocus";
-import { useKeyboardOpen } from "./keyboardInset";
-import { answerKeyboardStackSx } from "./answerKeyboardFocus";
-import { attachmentTrayForSurface } from "./composer/attachmentPresentation";
-
-import type { ComposerWorkspaceProps } from "./composer/contracts";
-import { resolveSessionAction, type SessionAction } from "./agentCommands";
-
-import { providerName } from "./providerPresentation";
-
-import { sessionProviderUpdate } from "./providerUpdateOffer";
-import { createPortal, flushSync } from "react-dom";
-import { FullscreenComposer } from "./FullscreenComposer";
-import { ComposerToolbarSettings } from "./ComposerToolbarSettings";
-import { useComposerToolbar } from "./composerToolbarConfig";
-import { MobileComposerFormatActions } from "./MobileComposerFormatActions";
-import { MobileComposerAccessoryButton, MobileComposerEditingBar, MobileComposerFixedActionSlot } from "./MobileComposerAccessoryDock";
-
-import { dismissPromptSuggestion, usePromptSuggestion } from "./promptSuggestions";
-import { useTouchComposer } from "./ComposerTextarea";
-import { shouldExpandInlineComposer } from "./composer/mobileCompactEditorPolicy";
-
-import { Kbd, useConfirmEnter } from "./Kbd";
-import { ENTER_LABEL, MOD_LABEL } from "./platform";
-
-import { PlanDock } from "./PlanDock";
-import { ManagedCallsDock } from "./ManagedCallsDock";
-import { MobileSessionActivityButton } from "./tasks/MobileSessionActivityButton";
+import { useComposerStoreSlices } from "./composer/useComposerStoreSlices";
+import { Box } from "@mui/material";
+import type React from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useCallsDockLegacy } from "./backgroundTasks";
-
-import { mobileComposerFocusMotion, mobileComposerIdleEditorMinHeight, mobileComposerKeyboardGap, mobileComposerPanelFrameSx, mobileComposerStackGap } from "./mobileComposerPrimitives";
-import { mobileComposerHairlineColor, mobileFocusedComposerFill, mobileFocusedComposerSurfaceSx } from "./mobileComposerSurface";
-import { TurnStatusOverlay } from "./TurnStatusOverlay";
-import { ProviderQuotaStatus } from "./ProviderQuotaStatus";
+import { ComposerDesktopWorkbench } from "./composer/ComposerDesktopWorkbench";
+import { ComposerMobileCard } from "./composer/ComposerMobileCard";
+import { ComposerOverlays } from "./composer/ComposerOverlays";
 import {
-  SessionContextCue,
-  SessionHandedOffDock,
-  useAnnouncedSessionContext,
-} from "./SessionContextCue";
-import { useHandedOff } from "./sessionHistory";
-import { PermissionOverlay } from "./PermissionOverlay";
-import { useApprovalDockOwns } from "./approvalDockStore";
-import { CallApprovalOverlay } from "./CallApprovalOverlay";
-import { useCallApproval } from "./callApproval";
+  AutoScrollAndStop,
+  CompactIcon,
+  SessionControls,
+  StopConfirmDialog,
+} from "./composer/ComposerSessionControls";
+import { buildComposerWorkspaceSx, ComposerLeadingSlots } from "./composer/ComposerWorkspaceStack";
+import { useComposerFileDrop } from "./composer/composerFileDrop";
+import type { ComposerWorkspaceProps } from "./composer/contracts";
 import {
-  composerTimelineSlice,
-  sameComposerTimelineSlice,
-} from "./composerTimelineSlice";
+  clearMobileKeyboardDismissed,
+  dismissMobileSoftwareKeyboard,
+  noteMobileKeyboardDismissed,
+  releaseMobileComposerFocus,
+  shouldPresentMobileKeyboardSurface,
+} from "./composer/mobileComposerFocus";
+import type {
+  ComposerEditorHandle,
+  ComposerEditorSelection,
+} from "./composer/PlatformComposerEditor";
 import {
-  composerServerReading,
-  composerSessionSlice,
-  sameComposerSessionSlice,
-  sameComposerSheetSession,
-} from "./composerSessionSlice";
+  useComposerDraftController,
+  useComposerQueue,
+} from "./composer/useComposerDraftController";
 import {
-  setComposerExpanded,
-  setComposerHeight,
-  toggleComposerExpanded,
-  useComposerExpanded,
-  useComposerHeight,
-} from "./composerExpand";
-import { setVimMode } from "./vimModeStore";
-import { requestStickToBottom, setSticky, useSticky } from "./stickyStore";
-import { useVimSetting } from "./vimSetting";
-import { useCompactionContext } from "./useCompactionContext";
-import {
-  type TranscriptProjection,
-  useExploreAtTail,
-} from "./explore/exploreStore";
-import { DESKTOP_FOCUS_CALLS_SHORTCUT, DESKTOP_FOCUS_PLAN_SHORTCUT } from "./desktop/commands/workspaceShortcuts";
-import { type Attachment } from "./attachments";
-
-import { cancelTurn, type QueuedMessage, resetSession, scheduleDraft, send, setSessionConfigOptions, pauseQueueConfirmed, submitPrompt, unscheduleDraft, useConnected, useStoreSelector } from "./store";
-import { ScheduleSheet } from "./ScheduleSheet";
-
-import { haptic, importantHaptic } from "./haptic";
-
-import { useNavbarAtBottom } from "./navbarSettings";
-import { useReadingSettings } from "./readingSettings";
-import {
-  useReliableTouchTap,
-  useRetargetedTouchClickGuard,
-} from "./useReliableTouchTap";
+  useComposerContextActions,
+  useComposerKeyboardAndDeliveryActions,
+  useComposerResizeAndMobileLayout,
+} from "./composer/useComposerSessionActions";
+import { useInlineImageSelection } from "./composerImageSelection";
+import { useComposerSurfaces } from "./composerSurfaces";
+import { useTouchComposer } from "./ComposerTextarea";
+import type { DeliveryTarget } from "./currentTurnDelivery";
+import { prefetchDeliveryOptions } from "./deliveryPolicy";
+import { deliverySourceMatches, guardDeliveryChoice } from "./deliverySource";
+import { flushSync } from "react-dom";
+import type { Attachment } from "./attachments";
+import { useKeyboardOpen } from "./keyboardInset";
 import { useNetworkActionState } from "./NetworkActionFeedback";
-
-import { providerConfigOptionOrder, providerConfigOptionPresentations, providerConfigOptions } from "./providerConfigOptions";
-
-import type { AvailableCommand, ConfigOption, Delivery, Status } from "./protocol";
-
-import { ConfirmSheet } from "./Sheet";
-
-import {
-  CLOSE_SESSION_SETTINGS_EVENT,
-  COMPOSER_FOCUS_EVENT,
-  OPEN_SESSION_SETTINGS_EVENT,
-  pendingSessionSettings,
-  type SessionSettingsFocus,
-  sessionSettingsFocusFromEvent,
-  sessionSettingsEventMatches,
-} from "./sessionSettingsOpen";
 import { isCurrentContextReady, pendingAgentSwitch } from "./sessionContext";
+import { useAnnouncedSessionContext } from "./SessionContextCue";
+import { COMPOSER_FOCUS_EVENT, sessionSettingsEventMatches } from "./sessionSettingsOpen";
+import { useReliableTouchTap, useRetargetedTouchClickGuard } from "./useReliableTouchTap";
 
-import { PendingPanel, DesktopRegionShortcut, TOOLBAR_ICON_BTN, AttachmentPreviews } from "./PendingPanel";
-import { ComposerSheet, SessionActionConfirmDialog } from "./ComposerSheet";
-import { InlineImageActions, useInlineImageSelection } from "./composerImageSelection";
-import { compactTooltip } from "./contextUsageRecord";
 export { SessionProviderSection } from "./ComposerSheet";
 export { PendingPanel } from "./PendingPanel";
-
-const DesktopPromptWorkbench = lazy(async () => {
-  const module = await import("./desktop/DesktopPromptWorkbench");
-  return { default: module.DesktopPromptWorkbench };
-});
-
-const DesktopApprovalCommands = lazy(async () => {
-  const module = await import("./desktop/DesktopApprovalCommands");
-  return { default: module.DesktopApprovalCommands };
-});
-const DesktopApprovalKeycap = lazy(async () => {
-  const module = await import("./desktop/DesktopApprovalCommands");
-  return { default: module.DesktopApprovalKeycap };
-});
-/** The numbered `␣1`…`␣9` slots an approval overlay draws on Desktop. */
-const DESKTOP_APPROVAL_SLOTS = {
-  commands: (
-    choices: { label: string; run: () => void }[],
-    available: boolean,
-  ): React.JSX.Element => (
-    <Suspense fallback={null}>
-      <DesktopApprovalCommands choices={choices} available={available} />
-    </Suspense>
-  ),
-  keycap: (index: number, available: boolean): React.JSX.Element => (
-    <Suspense fallback={null}>
-      <DesktopApprovalKeycap index={index} available={available} />
-    </Suspense>
-  ),
-};
-
-const EMPTY_CONFIG_OPTIONS: ConfigOption[] = [];
-const EMPTY_QUEUED_MESSAGES: QueuedMessage[] = [];
-
-// Unfilled Send with a font-scaled glyph and a stable minimum touch target.
-const MOBILE_SEND_BTN = {
-  ...TOOLBAR_ICON_BTN,
-  width: "2.5rem",
-  height: "2.5rem",
-  minWidth: 40,
-  minHeight: 40,
-  position: "relative",
-  p: 0,
-  "& .MuiSvgIcon-root": { fontSize: "1.5rem" },
-} as const;
-// Why an agent-backed toolbar action is greyed out while the session boots. The
-// button keeps its slot (no reflow on the ready edge); this explains the state
-// instead of leaving a silently dead control.
-const AGENT_BOOTING_HINT = "Available once the agent is ready";
-const TOOLBAR_MIN_H = {
-  minHeight: 34,
-  "@media (pointer: coarse)": { minHeight: 40 },
-} as const;
-
-// MUI's Button start-icon selector assigns a fixed px size with more
-// specificity than an SvgIcon's own sx prop. Own the glyph size at the button
-// primitive so both image actions follow the root rem scale truthfully.
-// Keep the reading optically balanced for one, two, and three digits. The text
-// lives in the same 26-unit SVG coordinate space as the gauge, so it scales
-// proportionally if the toolbar icon size changes instead of relying on a
-// viewport/root-font-dependent CSS size.
-function CompactReading(
-  { value, muted = false }: { value: number | "—"; muted?: boolean },
-): React.JSX.Element {
-  const fontSize = value === "—" || value < 10 ? 10.5 : value < 100 ? 9.5 : 8.25;
-  return (
-    <Box
-      component="svg"
-      viewBox="0 0 26 26"
-      aria-hidden="true"
-      sx={{
-        width: "100%",
-        height: "100%",
-        color: muted ? "text.disabled" : "text.secondary",
-      }}
-    >
-      <text
-        x="13"
-        y="13.25"
-        textAnchor="middle"
-        dominantBaseline="central"
-        fill="currentColor"
-        fontFamily="system-ui, -apple-system, BlinkMacSystemFont, sans-serif"
-        fontSize={fontSize}
-        fontWeight="600"
-        letterSpacing={value === 100 ? -0.2 : 0}
-        style={{ fontVariantNumeric: "tabular-nums" }}
-      >
-        {value}
-      </text>
-    </Box>
-  );
-}
-
-// A thin ring has less visual mass than a filled toolbar glyph, so give it a
-// small optical-size correction while keeping it rem-based. It still follows
-// the same global font/icon scaling as its neighbours.
-const COMPACT_GAUGE_SIZE = "min(1.75rem, 32px)";
-
-// Context-window fullness (agent-reported over ACP `usage_update`, used/size
-// tokens) drawn as a Zed-style ring around an integer 0–100 reading — so ONE
-// button both shows exactly how full the window is and compacts it. Colour still
-// warns at a glance (amber ≥70%, red ≥90% — the auto-compaction zone), while the
-// token counts live in the Compact tooltip. Before the agent reports a size it's
-// just the bare Compress icon.
-export function CompactIcon(
-  { used, size, active, stale = false }: {
-    used: number;
-    size: number;
-    active: boolean;
-    /** A completed compaction left the reading as history: draw the empty
-     *  ring around a dimmed "—" instead of the old percentage. */
-    stale?: boolean;
-  },
-): React.JSX.Element {
-  const hasSize = size > 0 && !stale;
-  const pct = hasSize
-    ? (used > 0
-      ? Math.max(1, Math.round(Math.min(100, (used / size) * 100)))
-      : 0)
-    : 0;
-  // Compaction running right now → an indeterminate terracotta (Claude accent,
-  // matching the transcript's CompactingWidget) spinner around a dimmed reading, in
-  // the same icon footprint so the toolbar doesn't shift. The button is disabled
-  // in this state, so the ring reads as "working", not an affordance.
-  if (active) {
-    return (
-      <Box
-        sx={{
-          position: "relative",
-          width: COMPACT_GAUGE_SIZE,
-          height: COMPACT_GAUGE_SIZE,
-          flexShrink: 0,
-          display: "inline-flex",
-          alignItems: "center",
-          justifyContent: "center",
-        }}
-      >
-        <CircularProgress
-          size={COMPACT_GAUGE_SIZE}
-          thickness={3}
-          sx={{ color: "#D97757", position: "absolute", top: 0, left: 0 }}
-        />
-        {hasSize
-          ? <CompactReading value={pct} muted />
-          : <Compress sx={{ fontSize: "1.05rem", color: "text.disabled" }} />}
-      </Box>
-    );
-  }
-  if (!hasSize && !stale) return <Compress fontSize="small" />;
-  const color = pct >= 90
-    ? "error.main"
-    : pct >= 70
-    ? "warning.main"
-    : "success.main";
-  return (
-    <Box
-      sx={{
-        position: "relative",
-        width: COMPACT_GAUGE_SIZE,
-        height: COMPACT_GAUGE_SIZE,
-        flexShrink: 0,
-        display: "inline-flex",
-        alignItems: "center",
-        justifyContent: "center",
-      }}
-    >
-      <Box
-        component="svg"
-        viewBox="0 0 26 26"
-        aria-hidden="true"
-        sx={(theme) => ({
-          position: "absolute",
-          inset: 0,
-          width: "100%",
-          height: "100%",
-          color,
-          overflow: "visible",
-          "& .compact-gauge-track": {
-            stroke: alpha(theme.palette.text.secondary, 0.38),
-          },
-        })}
-      >
-        <circle
-          className="compact-gauge-track"
-          cx="13"
-          cy="13"
-          r="11"
-          fill="none"
-          strokeWidth="2"
-        />
-        {pct > 0 && (
-          <circle
-            cx="13"
-            cy="13"
-            r="11"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap={pct < 100 ? "round" : undefined}
-            pathLength="100"
-            strokeDasharray={pct < 100 ? `${pct} ${100 - pct}` : undefined}
-            transform="rotate(-90 13 13)"
-          />
-        )}
-      </Box>
-      <CompactReading value={stale ? "—" : pct} muted={stale} />
-    </Box>
-  );
-}
+export { AutoScrollAndStop, CompactIcon, SessionControls, StopConfirmDialog };
 
 export function ComposerWorkspace({
   sessionId,
@@ -377,11 +90,10 @@ export function ComposerWorkspace({
   // The context cue strip hides while the mobile keyboard owns the screen, so
   // the placeholder repeats that the next message starts a new agent.
   const sessionContext = useAnnouncedSessionContext(sessionId);
-  const nextAgentContext = pendingAgentSwitch(sessionContext), currentContextReady = isCurrentContextReady(sessionContext);
+  const nextAgentContext = pendingAgentSwitch(sessionContext),
+    currentContextReady = isCurrentContextReady(sessionContext);
   const messagePlaceholder = nextAgentContext ? "Message the new agent…" : "Message the agent…";
-  const queue = useStoreSelector((snapshot) =>
-    snapshot.queues.get(sessionId) ?? EMPTY_QUEUED_MESSAGES
-  );
+  const queue = useComposerQueue(sessionId);
   const editorRef = useRef<ComposerEditorHandle>(null);
   useEffect(() => {
     const focus = (event: Event): void => {
@@ -415,20 +127,17 @@ export function ComposerWorkspace({
     // touch-native editors still require the live React value.
     mirrorTextInReact: surface !== "desktop",
   });
-  const fileDrop = useComposerFileDrop(
-    !touchInput,
-    (files): void => addFiles(files, { preserveFocus: true }),
+  const fileDrop = useComposerFileDrop(!touchInput, (files): void =>
+    addFiles(files, { preserveFocus: true }),
   );
   const surfaces = useComposerSurfaces();
   const deliveryAnchor = surfaces.modal.kind === "delivery" ? surfaces.modal.anchor : null;
-  const deliverySource = useRef<
-    {
-      session: string;
-      text: string;
-      attachments: Attachment[];
-      selection: ComposerEditorSelection | undefined;
-    } | null
-  >(null);
+  const deliverySource = useRef<{
+    session: string;
+    text: string;
+    attachments: Attachment[];
+    selection: ComposerEditorSelection | undefined;
+  } | null>(null);
   const openDeliveryPicker = useCallback((): boolean => {
     if (!sendable) return false;
     const anchor = queueBtnRef.current ?? document.activeElement;
@@ -460,11 +169,14 @@ export function ComposerWorkspace({
       text: editorRef.current?.getValue() ?? text,
     });
   const deliveryChoice = <A extends unknown[]>(run: (...args: A) => void) =>
-    guardDeliveryChoice({
-      isCurrent: deliverySourceCurrent,
-      closeStale: closeDeliveryPicker,
-      dismiss: () => surfaces.close("delivery"),
-    }, run);
+    guardDeliveryChoice(
+      {
+        isCurrent: deliverySourceCurrent,
+        closeStale: closeDeliveryPicker,
+        dismiss: () => surfaces.close("delivery"),
+      },
+      run,
+    );
   useEffect(() => {
     surfaces.close("delivery");
     deliverySource.current = null;
@@ -516,122 +228,78 @@ export function ComposerWorkspace({
     clearMobileKeyboardDismissed();
     setMobileKeyboardDismissed(false);
   }, []);
-  const submitWithFeedback = useCallback((onSucceeded?: () => void): void => {
-    void (async () => {
-      let submitted = false;
-      const succeeded = await submitFeedback.run(() => {
-        const confirmation = submitTracked();
-        if (confirmation === null) return Promise.resolve();
-        submitted = true;
-        return confirmation;
-      });
-      if (submitted && succeeded) {
-        dismissAfterMobileDelivery();
-        // Explore/Page conditionally mounts this Composer. Keep it mounted
-        // through the authoritative acknowledgement so the first tap does not
-        // combine delivery with a Page Dock layout teardown.
-        onSubmitted?.();
-        onSucceeded?.();
-      }
-    })();
-  }, [
-    dismissAfterMobileDelivery,
-    onSubmitted,
-    submitFeedback,
-    submitTracked,
-  ]);
+  const submitWithFeedback = useCallback(
+    (onSucceeded?: () => void): void => {
+      void (async () => {
+        let submitted = false;
+        const succeeded = await submitFeedback.run(() => {
+          const confirmation = submitTracked();
+          if (confirmation === null) return Promise.resolve();
+          submitted = true;
+          return confirmation;
+        });
+        if (submitted && succeeded) {
+          dismissAfterMobileDelivery();
+          // Explore/Page conditionally mounts this Composer. Keep it mounted
+          // through the authoritative acknowledgement so the first tap does not
+          // combine delivery with a Page Dock layout teardown.
+          onSubmitted?.();
+          onSucceeded?.();
+        }
+      })();
+    },
+    [dismissAfterMobileDelivery, onSubmitted, submitFeedback, submitTracked],
+  );
   const mobileActionClickGuard = useRetargetedTouchClickGuard<HTMLDivElement>();
   const sendTap = useReliableTouchTap<HTMLButtonElement>(
     () => requestDelivery(),
     mobileActionClickGuard.arm,
   );
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const draftList = useStoreSelector((snapshot) =>
-    snapshot.drafts.get(sessionId) ?? EMPTY_QUEUED_MESSAGES
-  );
-  const sessionState = useStoreSelector(
-    (snapshot) => composerSessionSlice(snapshot.sessions, sessionId),
-    sameComposerSessionSlice,
-  );
-  const supportsCurrentTurn = useStoreSelector((snapshot) =>
-    snapshot.sessions.find((session) => session.id === sessionId)
-      ?.supports_current_turn === true
-  );
+  const {
+    draftList,
+    sessionState,
+    supportsCurrentTurn,
+    timelineState,
+    plan,
+    pendingPermission,
+    callApproval,
+    approvalDocked,
+    dismissPlan,
+    showPlan,
+    compact,
+    mobileToolbarIds,
+    setMobileQueuedEditing,
+    setMobileDraftEditing,
+    mobilePendingEditing,
+    handedOff,
+    navbarAtBottom,
+    padding,
+    predictedPrompt,
+    serverConnected,
+  } = useComposerStoreSlices(sessionId);
   const runTrackedDelivery = (start: () => Promise<void> | null): void => {
     let submitted = false;
-    void submitFeedback.run(() => {
-      const confirmation = start();
-      if (confirmation === null) return Promise.resolve();
-      submitted = true;
-      return confirmation;
-    }).then((succeeded) => {
-      if (submitted && succeeded) {
-        dismissAfterMobileDelivery();
-        surfaces.setFullscreen(false);
-        onSubmitted?.();
-      }
-    });
+    void submitFeedback
+      .run(() => {
+        const confirmation = start();
+        if (confirmation === null) return Promise.resolve();
+        submitted = true;
+        return confirmation;
+      })
+      .then((succeeded) => {
+        if (submitted && succeeded) {
+          dismissAfterMobileDelivery();
+          surfaces.setFullscreen(false);
+          onSubmitted?.();
+        }
+      });
   };
-  const addToCurrentTurn = (target?: DeliveryTarget, nextCheckpoint = false): void => runTrackedDelivery(() => currentTurnTracked(target, nextCheckpoint));
-  const addWrapUpPrompt = (target?: DeliveryTarget): void => runTrackedDelivery(() => wrapUpTracked(target));
-  const timelineState = useStoreSelector(
-    (snapshot) => composerTimelineSlice(snapshot.timelines.get(sessionId)),
-    sameComposerTimelineSlice,
-  );
-  // `queues`/`drafts` already merge the server rows with this device's optimistic
-  // (sending/failed) rows via the queue sync client (commitQueue) — server rows
-  // first, optimistic rebased after, reconciled out the instant their cmid lands.
-  // The agent's current plan, pinned above the queue as a collapsible dock so
-  // task progress stays in view without scrolling the transcript. null = no plan.
-  const plan = timelineState.plan;
-  // The latest unresolved tool-permission request (cheap single pass). When set,
-  // the sticky PermissionOverlay takes the floating slot INSTEAD of the
-  // turn-status pill — the two share the slot + material but never show at once.
-  const pendingPermission = timelineState.pendingPermission;
-  // Agent calls the session's policy refused, waiting for this person's
-  // answer. It ranks below a tool permission and above the turn status.
-  const callApproval = useCallApproval(sessionId);
-  // Desktop answers both in the Conversation pane's dock; this stack keeps
-  // them only where no dock is on screen (Mobile, a folded Conversation).
-  const approvalDocked = useApprovalDockOwns(sessionId);
-  // Manual dismiss: keyed on the plan's step list so it stays gone as the agent
-  // updates statuses, but a genuinely new plan (different steps) reappears.
-  const [dismissedPlanKey, setDismissedPlanKey] = useState<string | null>(null);
-  const planKey = plan?.key ?? null;
-  const dismissPlan = useCallback((): void => {
-    if (planKey !== null) setDismissedPlanKey(planKey);
-  }, [planKey]);
-  // Show the plan unless (a) the user dismissed this exact plan, or (b) it's
-  // fully complete AND the user has already moved on to a new turn — ACP never
-  // signals "plan done", so a finished plan would otherwise linger forever.
-  const showPlan = plan !== null &&
-    plan.key !== dismissedPlanKey &&
-    !(plan.supersededByUserTurn &&
-      plan.entries.every((e) => e.status === "completed"));
-  // The active session's metadata, surfaced read-only inside the options
-  // sheet (mobile's "session settings" popup). Desktop shows the same facts
-  // in the always-visible sidebar, so the sheet — and this lookup — only
-  // matters on the compact tier.
-  const theme = useTheme();
-  // Touch tier collapses the agent config into a single Tune button — tapping
-  // it opens a BottomSheet with the session info + every config option in one
-  // place. Inspired by ChatGPT / DeepSeek / Gemini: chips wrap awkwardly on
-  // iPad portrait (820px) and are completely unreadable on a 390px iPhone, so
-  // the sheet pattern wins on every sub-desktop viewport. Desktop keeps the
-  // inline chip row — there's room.
-  const compact = useMediaQuery(theme.breakpoints.down("lg"));
-  const mobileToolbarIds = useComposerToolbar();
-  const mobileToolbarSettingsOpen = surfaces.modal.kind === "toolbarSettings";
-  // A Queue/Draft edit is itself a complete composer. Mobile must expose one
-  // writing focus at a time: leaving the new-message composer underneath the
-  // active row editor creates two large, nearly identical cards above the
-  // keyboard and makes the lower one look actionable even though focus belongs
-  // to the row. Keep each panel's local edit ownership, but project it here so
-  // the ordinary composer can yield its visual slot until editing completes.
-  const [mobileQueuedEditing, setMobileQueuedEditing] = useState(false);
-  const [mobileDraftEditing, setMobileDraftEditing] = useState(false);
-  const mobilePendingEditing = mobileQueuedEditing || mobileDraftEditing;
-  const handedOff = useHandedOff(sessionId);
+  const addToCurrentTurn = (target?: DeliveryTarget, nextCheckpoint = false): void =>
+    runTrackedDelivery(() => currentTurnTracked(target, nextCheckpoint));
+  const addWrapUpPrompt = (target?: DeliveryTarget): void =>
+    runTrackedDelivery(() => wrapUpTracked(target));
+  const mobileToolbarSettingsOpen = surfaces.modal?.kind === "toolbarSettings";
   const onMobileQueuedEditingChange = useCallback((editing: boolean): void => {
     setMobileQueuedEditing(editing);
   }, []);
@@ -640,11 +308,11 @@ export function ComposerWorkspace({
   }, []);
   const { imgSel, setImgSel, closeImgSel, imagePreviewTap, imageDeleteTap } =
     useInlineImageSelection({
-    attachments,
-    setAttachments,
-    editorRef,
-    setMobileKeyboardDismissed,
-  });
+      attachments,
+      setAttachments,
+      editorRef,
+      setMobileKeyboardDismissed,
+    });
   // The expand tap transfers focus synchronously below. Never refocus from an
   // effect: a later programmatic focus replaces iOS's user-armed text
   // interaction and suppresses long-press Paste/Select.
@@ -653,19 +321,9 @@ export function ComposerWorkspace({
   // than cancelling on a single stray click/keypress.
   const cancelOpen = surfaces.modal.kind === "stop";
   // Long-press and ordinary busy Send share the same picker.
-  const [holding, setHolding] = useState(false);
   // Send owns the picker anchor for pointer and keyboard activation alike.
   const queueBtnRef = useRef<HTMLButtonElement | null>(null);
   const mobileActionsRef = useRef<HTMLDivElement | null>(null);
-  const [mobileActionEdges, setMobileActionEdges] = useState({
-    left: false,
-    right: false,
-  });
-  const lpTimer = useRef<number | undefined>(undefined);
-  // Set when the hold crosses the threshold, so the trailing click (pointerup
-  // fires onClick) is suppressed instead of also queuing the message.
-  const lpFired = useRef(false);
-  const lpStart = useRef<{ x: number; y: number } | null>(null);
   // "Move draft to another session" (the parked-in-the-wrong-session fix). Owned
   // HERE, not in the drafts panel, so the undo snackbar survives the panel
   // unmounting when the LAST draft leaves this session. `moveSrcId` = the draft
@@ -676,24 +334,19 @@ export function ComposerWorkspace({
   // When the navbar sits at the bottom it owns the home-indicator safe area and
   // renders BELOW the composer, so the composer must drop its own bottom inset
   // (otherwise a double gap opens above the bar).
-  const navbarAtBottom = useNavbarAtBottom();
   // The composer's horizontal gutter follows the reading `padding` so it lines
   // up with the transcript content above it (which uses the same value). Floored
   // at the safe-area inset so a small padding can't tuck the action-row buttons
   // under the landscape notch / rounded corner.
-  const { padding } = useReadingSettings();
 
   const busy = status === "busy";
   // The agent's predicted next prompt. Offered only while nothing runs and the
   // composer is empty; taking it fills the composer and never sends.
-  const predictedPrompt = usePromptSuggestion(sessionId);
-  const offeredPrompt = predictedPrompt !== null && !busy && !preparing &&
-      attachments.length === 0
-    ? predictedPrompt
-    : null;
-  const mobilePromptSuggestion = !desktop && !composeFs && text === ""
-    ? offeredPrompt
-    : null;
+  const offeredPrompt =
+    predictedPrompt !== null && !busy && !preparing && attachments.length === 0
+      ? predictedPrompt
+      : null;
+  const mobilePromptSuggestion = !desktop && !composeFs && text === "" ? offeredPrompt : null;
   function requestDelivery(onSucceeded?: () => void): void {
     if (status === "busy" || queue.length > 0) openDeliveryPicker();
     else submitWithFeedback(onSucceeded);
@@ -701,9 +354,14 @@ export function ComposerWorkspace({
   const starting = status === "starting";
   // Without a live server a send is queued until Cowboy is reachable, so the
   // button names that outcome instead of promising an immediate send.
-  const serverConnected = useConnected();
   const currentTurnAvailable = serverConnected && status === "busy" && supportsCurrentTurn;
-  const wrapUpAvailable = serverConnected && status === "busy" && !supportsCurrentTurn && sessionState.wrapUpSteering && !sessionState.paused && currentContextReady;
+  const wrapUpAvailable =
+    serverConnected &&
+    status === "busy" &&
+    !supportsCurrentTurn &&
+    sessionState.wrapUpSteering &&
+    !sessionState.paused &&
+    currentContextReady;
   useEffect(() => {
     if (currentTurnAvailable || wrapUpAvailable) prefetchDeliveryOptions(sessionId);
   }, [currentTurnAvailable, wrapUpAvailable, sessionId]);
@@ -716,8 +374,7 @@ export function ComposerWorkspace({
   const paused = sessionState.paused;
   // Interrupted is a dead/resumable state too (a turn cut off by a daemon
   // restart) — the composer treats it like exited/crashed: "send to resume".
-  const dead = status === "exited" || status === "crashed" ||
-    status === "interrupted";
+  const dead = status === "exited" || status === "crashed" || status === "interrupted";
   // Session startup is a SESSION-level state, so it is presented on session-level
   // surfaces (the navbar StatusDot, the composer's top-edge progress line, the
   // transcript empty state) — NOT by restructuring this toolbar. Every action
@@ -761,2151 +418,294 @@ export function ComposerWorkspace({
   // confirm dialog first (Clear drops history — not undoable); confirming sends
   // the slash-command down the SAME prompt path as a typed message, so it queues
   // if the agent is mid-turn, exactly like sending "/compact" by hand.
-  const provider = sessionState.provider;
-  const providerVersion = sessionState.providerVersion;
-  const providerDigest = sessionState.providerDigest;
-  const compactAction = useMemo(
-    () =>
-      resolveSessionAction(
-        "compact",
-        provider,
-        availableCommands,
-        providerVersion,
-        providerDigest,
-      ),
-    [provider, providerVersion, providerDigest, availableCommands],
-  );
-  const clearAction = useMemo(
-    () =>
-      resolveSessionAction(
-        "clear",
-        provider,
-        availableCommands,
-        providerVersion,
-        providerDigest,
-      ),
-    [provider, providerVersion, providerDigest, availableCommands],
-  );
-  const cmdConfirm = surfaces.modal.kind === "context" ? surfaces.modal.action : null;
-  const contextClearedRef = useRef({
-    sessionId,
-    seq: timelineState.contextClearedSeq,
-  });
-  useEffect(() => {
-    const previous = contextClearedRef.current;
-    contextClearedRef.current = {
-      sessionId,
-      seq: timelineState.contextClearedSeq,
-    };
-    if (previous.sessionId !== sessionId) {
-      setMobileInputResetBlocked(false);
-      return;
-    }
-    if (timelineState.contextClearedSeq <= previous.seq) return;
-    if (touchInput) {
-      setMobileInputResetBlocked(true);
-      dismissMobileSoftwareKeyboard();
-      releaseMobileComposerFocus();
-    }
-  }, [sessionId, timelineState.contextClearedSeq, touchInput]);
-  const compactContext = useCompactionContext({
+  const {
+    provider,
+    providerVersion,
+    providerDigest,
+    compactAction,
+    clearAction,
+    cmdConfirm,
+    compactContext,
+    confirmSessionAction,
+  } = useComposerContextActions({
     sessionId,
     status,
-    ...composerServerReading(sessionState),
-    completionSeq: timelineState.completionSeq,
-  });
-  function runSessionAction(a: SessionAction): Promise<void> {
-    haptic();
-    if (a.kind === "reset") {
-      // Clear: a cowboy session reset (fresh agent context), not a prompt.
-      return resetSession(sessionId).then(() => { notifyLineageChanged(sessionId); });
-    } else if (a.command !== undefined) {
-      // Compact: send the agent's slash-command down the normal prompt path.
-      compactContext.beginRefresh();
-      return submitPrompt(sessionId, a.command, []).catch((error: unknown) => {
-        compactContext.cancelRefresh();
-        throw error;
-      });
-    }
-    return Promise.resolve();
-  }
-  async function confirmSessionAction(): Promise<void> {
-    if (cmdConfirm === null) return;
-    const action = cmdConfirm;
-    // A context reset is a hard end to the current input interaction. Close the
-    // Dialog before the request, then clear both the current focus owner and the
-    // focus MUI may restore while the closing transition commits. Without the
-    // post-close pass WebKit can resurrect a stale textarea first responder and
-    // combine it with a lagging visualViewport keyboard measurement, leaving a
-    // tall floating composer over a keyboard-free transcript.
-    surfaces.close("context");
-    if (touchInput && action.kind === "reset") {
-      setMobileInputResetBlocked(true);
-      surfaces.contextReset();
-      setImgSel(null);
-      dismissMobileSoftwareKeyboard();
-      releaseMobileComposerFocus();
-      globalThis.requestAnimationFrame(() => releaseMobileComposerFocus());
-    }
-    await runSessionAction(action);
-  }
-  useConfirmEnter(cmdConfirm !== null, () => {
-    void confirmSessionAction();
+    touchInput,
+    availableCommands,
+    sessionState,
+    timelineState,
+    surfaces,
+    setMobileInputResetBlocked,
+    setImgSel,
   });
 
-  // Vim is opt-in and desktop-only — ComposerEditor gates the actual
-  // `@replit/codemirror-vim` load on a precise-pointer device, so touch never
-  // pays for it. The reactive setting is flipped by the Settings toggle.
-  const vim = useVimSetting();
-  // Expand toggle (desktop only — gated where rendered). Persisted per device.
-  const expanded = useComposerExpanded();
-  // That preference can be shared by PWA storage across iPad/Desktop surface
-  // classifications. Mobile owns a separate fullscreen sheet, so its ordinary
-  // composer must never inherit Desktop's 48vh inline canvas.
-  const inlineExpanded = shouldExpandInlineComposer(
-    desktop ? "desktop" : "mobile",
+  const {
+    vim,
     expanded,
-  );
-  const composerHeight = useComposerHeight();
-  // Drag-to-resize the editor (desktop), VSCode-terminal style: a top-edge handle
-  // grows/shrinks the editor; dragging below RESIZE_MIN auto-collapses to the
-  // compact auto-grow editor, dragging back up auto-expands. `editorAreaRef`
-  // measures the live editor height to seed the drag from the compact state.
-  const editorAreaRef = useRef<HTMLDivElement>(null);
-  const RESIZE_MIN = 96;
-  const onResizeStart = useCallback((e: ReactPointerEvent): void => {
-    if (e.button !== 0) return;
-    e.preventDefault();
-    const startY = e.clientY;
-    const startH = expanded
-      ? (composerHeight > 0
-        ? composerHeight
-        : Math.round(globalThis.innerHeight * 0.48))
-      : (editorAreaRef.current?.clientHeight ?? RESIZE_MIN);
-    const maxH = Math.round(globalThis.innerHeight * 0.82);
-    const doc = globalThis.document;
-    const move = (ev: PointerEvent): void => {
-      const next = startH + (startY - ev.clientY); // drag up → taller
-      if (next < RESIZE_MIN) {
-        setComposerExpanded(false); // snap to the compact auto-grow editor
-      } else {
-        setComposerExpanded(true);
-        setComposerHeight(Math.min(next, maxH));
-      }
-    };
-    const end = (): void => {
-      globalThis.removeEventListener("pointermove", move);
-      globalThis.removeEventListener("pointerup", end);
-      doc.body.style.cursor = "";
-      doc.body.style.userSelect = "";
-    };
-    globalThis.addEventListener("pointermove", move);
-    globalThis.addEventListener("pointerup", end);
-    doc.body.style.cursor = "ns-resize";
-    doc.body.style.userSelect = "none";
-  }, [expanded, composerHeight]);
-  // Touch and Desktop share CM6 document semantics. Touch keeps Vim disabled,
-  // while preserving inline image tokens across compact/fullscreen handoff.
-  useLayoutEffect(() => {
-    if (!touchInput) return undefined;
-    const track = mobileActionsRef.current;
-    if (!track) return undefined;
-    const measure = (): void => {
-      const maxScroll = Math.max(0, track.scrollWidth - track.clientWidth);
-      const next = {
-        left: track.scrollLeft > 2,
-        right: track.scrollLeft < maxScroll - 2,
-      };
-      setMobileActionEdges((current) =>
-        current.left === next.left && current.right === next.right
-          ? current
-          : next
-      );
-    };
-    measure();
-    track.addEventListener("scroll", measure, { passive: true });
-    const resizeObserver = new ResizeObserver(measure);
-    resizeObserver.observe(track);
-    const mutationObserver = new MutationObserver(measure);
-    mutationObserver.observe(track, { childList: true, subtree: true });
-    return (): void => {
-      track.removeEventListener("scroll", measure);
-      resizeObserver.disconnect();
-      mutationObserver.disconnect();
-    };
-  }, [touchInput]);
-  // Editing ownership and visual expansion are deliberately separate. Queue or
-  // Draft may still own the buffer while WebKit is dismissing (or declined to
-  // open) the keyboard; that must not grant a mobile surface fill-height.
-  const mobileComposerKeyboardWasOpenRef = useRef(false);
-  useLayoutEffect(() => {
-    if (!touchInput) {
-      mobileComposerKeyboardWasOpenRef.current = false;
-      return undefined;
-    }
-    if (keyboardOpen) {
-      const opening = !mobileComposerKeyboardWasOpenRef.current;
-      mobileComposerKeyboardWasOpenRef.current = true;
-      if (!opening) return undefined;
-      const reveal = (): void => {
-        if (editorRef.current?.hasFocus()) {
-          editorRef.current.revealSelection();
-        }
-      };
-      // Keyboard height, composer max-height, and inline-image layout all
-      // settle after the first frame. One rAF under-scrolls the caret behind
-      // the keyboard when a tall image is still measuring.
-      let laterFrame = 0;
-      const frame = globalThis.requestAnimationFrame(() => {
-        reveal();
-        laterFrame = globalThis.requestAnimationFrame(reveal);
-      });
-      const timer = globalThis.setTimeout(reveal, 260);
-      return (): void => {
-        globalThis.cancelAnimationFrame(frame);
-        if (laterFrame !== 0) globalThis.cancelAnimationFrame(laterFrame);
-        globalThis.clearTimeout(timer);
-      };
-    }
-    if (
-      !didMobileSoftwareKeyboardClose(
-        mobileComposerKeyboardWasOpenRef.current,
-        keyboardOpen,
-      )
-    ) return undefined;
+    inlineExpanded,
+    composerHeight,
+    editorAreaRef,
+    onResizeStart,
+    mobileActionEdges,
+  } = useComposerResizeAndMobileLayout({
+    desktop,
+    touchInput,
+    mobileActionsRef,
+  });
 
-    if (isMobileEditorFocusTransferPending()) {
-      // Expand → collapse remounts the editor. visualViewport can report
-      // closed while the software keyboard is still up; do not treat that
-      // flicker as a user dismiss or we latch the compact chrome over it.
-      return undefined;
-    }
-
-    mobileComposerKeyboardWasOpenRef.current = false;
-    // iOS and third-party keyboards can hide without blurring their surviving
-    // textarea/contenteditable. Collapse the compact card's keyboard fill and
-    // end that stale session at the visualViewport open→closed boundary.
-    noteMobileKeyboardDismissed();
-    setMobileKeyboardDismissed(true);
-    releaseMobileComposerFocus();
-    return undefined;
-  }, [keyboardOpen, touchInput]);
-  const compactTrayAttachments = attachmentTrayForSurface(
-    attachments,
+  const {
+    holding,
+    compactTrayAttachments,
+    fullscreenTrayAttachments,
+    clearLongPress,
+    onForcePointerDown,
+    onForcePointerMove,
+    onQueueClick,
+    jumpToFront,
+    saveDraft,
+    scheduleTarget,
+    setScheduleTarget,
+    commitSchedule,
+  } = useComposerKeyboardAndDeliveryActions({
+    sessionId,
+    touchInput,
+    keyboardOpen,
+    sendable,
+    forceable,
     text,
-  );
-  const fullscreenTrayAttachments = attachmentTrayForSurface(
     attachments,
-    text,
-  );
-
-  // --- Long-press → delivery picker -------------------------------------------
-  const LP_MS = 450;
-  function clearLongPress(): void {
-    if (lpTimer.current !== undefined) {
-      globalThis.clearTimeout(lpTimer.current);
-      lpTimer.current = undefined;
-    }
-    lpStart.current = null;
-    setHolding(false);
-  }
-  function onForcePointerDown(e: ReactPointerEvent<HTMLButtonElement>): void {
-    // Keep the native textarea as iOS's first responder until the tap/hold is
-    // resolved. Blurring it here starts keyboard dismissal and can delay or
-    // swallow the trailing click after the Composer reflows.
-    e.preventDefault();
-    if (!sendable) return;
-    // Startup has no active turn; its hold falls through to ordinary enqueue.
-    if (!forceable) return;
-    lpFired.current = false;
-    lpStart.current = { x: e.clientX, y: e.clientY };
-    setHolding(true);
-    lpTimer.current = globalThis.setTimeout(() => {
-      lpTimer.current = undefined;
-      lpFired.current = true;
-      setHolding(false);
-      haptic();
-      openDeliveryPicker();
-    }, LP_MS);
-  }
-  function onForcePointerMove(e: ReactPointerEvent<HTMLButtonElement>): void {
-    const s = lpStart.current;
-    // A finger that drifts is a scroll/drag, not a press — cancel the hold.
-    if (s !== null && Math.hypot(e.clientX - s.x, e.clientY - s.y) > 10) {
-      clearLongPress();
-    }
-  }
-  function onQueueClick(): void {
-    // A completed long-press already opened the confirm; swallow the trailing
-    // click so it doesn't ALSO queue the message.
-    if (lpFired.current) {
-      lpFired.current = false;
-      return;
-    }
-    requestDelivery();
-  }
-  // "Jump to front of queue" (no interrupt): send the composed prompt to the
-  // FRONT of the queue so it runs next after the current turn, ahead of the rest
-  // of the queue. Only meaningful when there's already a queue to jump ahead of.
-  function jumpToFront(): void {
-    const confirmation = jumpCurrentPromptToFrontTracked(queue.length);
-    if (confirmation === null) return;
-    void confirmation.then(() => {
-      dismissAfterMobileDelivery();
-      surfaces.setFullscreen(false);
-    }).catch(() => undefined);
-  }
-  useEffect(() => (): void => {
-    if (lpTimer.current !== undefined) globalThis.clearTimeout(lpTimer.current);
-  }, []);
-
-  // Park the composer's content as a draft (the Draft button) and clear the
-  // input. Drafts persist and are activated later from the Drafts panel.
-  function saveDraft(): void {
-    const confirmation = saveAsDraftTracked();
-    if (confirmation === null) return;
-    void confirmation.then(dismissAfterMobileDelivery).catch(() => undefined);
-  }
-
-  // The schedule picker: `null` = closed; `{id}` present = editing an existing
-  // scheduled draft (reschedule/cancel); `{id: undefined}` = scheduling the
-  // composer's CURRENT content into a fresh draft.
-  const scheduleTarget = surfaces.modal.kind === "schedule" ? surfaces.modal.target : null;
-  const setScheduleTarget = (target: ScheduleTarget | null): void =>
-    target === null ? surfaces.close("schedule") : surfaces.open({ kind: "schedule", target });
-  function commitSchedule(fireAtMs: number, delivery: Delivery): void {
-    if (scheduleTarget?.id !== undefined) {
-      void scheduleDraft(sessionId, {
-        id: scheduleTarget.id,
-        fireAtMs,
-        delivery,
-      }).catch(() => undefined);
-      return;
-    }
-    // Fresh: schedule the composer's content, then clear the input like saveDraft.
-    if (scheduleNew(fireAtMs, delivery)) dismissAfterMobileDelivery();
-  }
-
+    queue,
+    editorRef,
+    surfaces,
+    setMobileKeyboardDismissed,
+    openDeliveryPicker,
+    requestDelivery,
+    dismissAfterMobileDelivery,
+    jumpCurrentPromptToFrontTracked,
+    saveAsDraftTracked,
+    scheduleNew,
+  });
   return (
     <Box
       data-mobile-composer-workspace={!desktop ? "true" : undefined}
       onPointerDownCapture={(event): void => {
         if (!touchInput || !mobileInputResetBlocked) return;
-        const target = event.target instanceof HTMLElement
-          ? event.target
-          : null;
+        const target = event.target instanceof HTMLElement ? event.target : null;
         if (
           target?.closest(
             "[data-mobile-editor-area], [data-pending-edit-target], [data-mobile-pending-editor]",
           )
-        ) setMobileInputResetBlocked(false);
+        )
+          setMobileInputResetBlocked(false);
       }}
-      sx={{
-        // Side gutter = the reading `padding` (so the composer lines up with the
-        // transcript content above), but floored at the device safe-area inset:
-        // in landscape the non-zero left/right insets push the action row's
-        // far-edge buttons (slash / send) clear of the notch + rounded corner.
-        // Bottom: reserve the FULL home-indicator inset so the action row's
-        // far-edge buttons (slash / send) sit ABOVE the indicator and stay easy to
-        // tap — an earlier `inset − 20px` let them reach into the indicator /
-        // rounded-corner zone, which read as "hard to tap" on iPad. Floored to 10px
-        // off-device.
-        // Mobile owns vertical rhythm across the whole composer stack. Keep the
-        // same small gap below the transcript hairline as between mounted Plan,
-        // Pending, and Composer children so the first surface never fuses with
-        // the transcript boundary.
-        "--mobile-composer-stack-gap": `${mobileComposerStackGap}px`,
-        "--mobile-composer-boundary-gap": `${mobileComposerStackGap}px`,
-        pt: desktop ? 0 : "var(--mobile-composer-boundary-gap)",
-        display: "flex",
-        flexDirection: "column",
-        alignItems: "stretch",
-        rowGap: desktop ? 0 : "var(--mobile-composer-stack-gap)",
-        width: "100%",
-        minWidth: 0,
-        boxSizing: "border-box",
-        // Bottom inset only when the composer is the bottom-most element. With
-        // the navbar at the bottom it sits below us and owns the home-indicator
-        // inset, so we drop to a plain (tight) gap.
-        pb: desktop && column
-          ? 0
-          : navbarAtBottom
-          ? `${mobileComposerKeyboardGap}px`
-          : { xs: "max(env(safe-area-inset-bottom), 10px)", sm: 1.5 },
-        pl: desktop && column ? 0 : `max(env(safe-area-inset-left), ${padding}px)`,
-        pr: desktop && column ? 0 : `max(env(safe-area-inset-right), ${padding}px)`,
-        borderColor: "divider",
-        // TRANSPARENT in BOTH modes. The composer floats over ONE frosted slab
-        // rendered behind it in App.tsx (the bottom slab); it therefore adds no own
-        // tint / backdrop-filter / up-shadow / top border — doing so would double the
-        // blur. The transcript is the full-height background and scrolls UNDER it.
-        // (Top mode used to self-frost back when it sat in normal flow with nothing
-        // scrolling under it; the overlay layout now puts the transcript behind it,
-        // so the slab owns the glass — same as mobile.)
-        bgcolor: "transparent",
-        borderTop: 0,
-        position: "relative", // anchor for Popper portal placement
-        ...(!desktop && {
-          minHeight: 0,
-          maxHeight: "100%",
-          // Every visible slot shares one horizontal contract. Explicitly zero
-          // the flex minimum so a long pending row, CodeMirror canvas, or
-          // container-query child cannot shrink or widen the whole bottom stack.
-          "& > *": {
-            width: "100%",
-            minWidth: 0,
-            maxWidth: "100%",
-            boxSizing: "border-box",
-          },
-          "&:has(> [data-mobile-primary-composer='true'][data-mobile-keyboard-open='true'] [data-mobile-editor-area]:focus-within)":
-            {
-              flex: "0 1 auto",
-              overflow: "hidden",
-            },
-          // Keyboard Focus Mode is a single floating writing surface. Keep the
-          // auxiliary state mounted so Plan/Queue/Draft disclosure and edit
-          // ownership survive, but remove it from presentation while the main
-          // Composer owns the visible software keyboard.
-          "&:has(> [data-mobile-primary-composer='true'][data-mobile-keyboard-open='true'] [data-mobile-editor-area]:focus-within) > [data-composer-stack-slot]:not([data-composer-stack-slot='primary'])":
-            {
-              display: "none",
-            },
-          // A Queue/Draft edit follows the same focus model. Its containing
-          // scrollport must stay mounted because it owns the transaction, so
-          // hide Plan and the inactive sibling panel instead of the scrollport.
-          "&:has([data-mobile-pending-editor='true'][data-mobile-keyboard-open='true']:focus-within) > [data-composer-stack-slot]:not([data-composer-stack-slot='pending'])":
-            {
-              display: "none",
-            },
-          "&:has([data-mobile-pending-editor='true'][data-mobile-keyboard-open='true']:focus-within) [data-mobile-pending-panel]:not([data-mobile-floating-edit='true'])":
-            {
-              display: "none",
-            },
-          // A question's text answer on the keyboard owns the stack too.
-          ...answerKeyboardStackSx,
-        }),
-        // Column mode: a fill-height flex column (queued/drafts on top, the editor
-        // card flex:1 below) instead of a bottom-floating stack. No safe-area
-        // bottom inset (the AppStatusBar footer owns the column's bottom edge) and
-        // overflow hidden so each region scrolls internally, never the column.
-        ...(desktop && column && {
-          height: "100%",
-          minHeight: 0,
-          display: "flex",
-          flexDirection: "column",
-          overflow: "hidden",
-          p: 0,
-        }),
-        ...(desktop && {
-          // Desktop is a focus-driven workspace, not the Mobile stacked touch
-          // scroller. Keep auxiliary headers visible, but release inactive list
-          // height while any Prompt workspace owns focus. Composer therefore
-          // opens as a real writing canvas; Plan/Queue/Drafts expand on demand.
-          "&:has([data-desktop-region='prompt.plan'][data-desktop-focused='true'], [data-desktop-region='prompt.queued'][data-desktop-focused='true'], [data-desktop-region='prompt.draft'][data-desktop-focused='true'], [data-desktop-region='prompt.composer'][data-desktop-focused='true']) [data-desktop-aux-list]":
-            {
-              maxHeight: 0,
-              paddingTop: 0,
-              paddingBottom: 0,
-            },
-          "& [data-desktop-region][data-desktop-focused='true'] [data-desktop-aux-list]":
-            {
-              maxHeight: "min(52vh, 640px)",
-            },
-          "& [data-desktop-region='prompt.plan'][data-desktop-focused='true'] [data-desktop-aux-list]":
-            {
-              maxHeight: "min(46vh, 560px)",
-              paddingBottom: "4px",
-            },
-          "& [data-desktop-region='prompt.queued'][data-desktop-focused='true'] [data-desktop-aux-list], & [data-desktop-region='prompt.draft'][data-desktop-focused='true'] [data-desktop-aux-list]":
-            {
-              paddingBottom: "4px",
-            },
-        }),
-      }}
+      sx={buildComposerWorkspaceSx({ desktop, column, navbarAtBottom, padding })}
     >
-      {
-        /* Account quota is independent of ACP turn completion. Claude can keep
-          a prompt open while its native retry loop waits for a reset, so surface
-          the known exhausted window even though no transcript error exists. */
-      }
-      <ProviderQuotaStatus
+      <ComposerLeadingSlots
         sessionId={sessionId}
-        provider={provider}
-        {...(providerVersion === undefined ? {} : { providerVersion })}
-        {...(providerDigest === undefined ? {} : { providerDigest })}
-        status={status}
         desktop={desktop}
-      />
-      {
-        /* Turn status remains an ordinary stack slot, not a second absolute
-          layer. A pending tool-permission outranks the turn-status pill (a
-          blocking decision beats a status), and the two remain mutually
-          exclusive. */
-      }
-      {pendingPermission && !approvalDocked
-        ? (
-          <PermissionOverlay
-            item={pendingPermission}
-            waiting={timelineState.pendingPermissionCount}
-            sessionId={sessionId}
-            {...(desktop ? { desktop: DESKTOP_APPROVAL_SLOTS } : {})}
-          />
-        )
-        : callApproval && !approvalDocked
-        ? (
-          <CallApprovalOverlay
-            approval={callApproval}
-            sessionId={sessionId}
-            {...(desktop ? { desktop: DESKTOP_APPROVAL_SLOTS } : {})}
-          />
-        )
-        : !column
-        ? (
-          <TurnStatusOverlay
-            sessionId={sessionId}
-            status={status}
-            working={turnWorking}
-            paused={sessionState.paused}
-            onFocusComposer={(): void => editorRef.current?.focus()}
-          />
-        )
-        : (
-          null
-        )}
-      {
-        /* Agent plan: a pinned, collapsible progress summary above Pending and
-          Composer. Hidden when there is no plan, when dismissed, or when a
-          finished plan has been superseded by a new turn (see showPlan). */
-      }
-      {
-        /* Managed calls this session delegated to other Providers. Hidden
-          until the parent has at least one call. */
-      }
-      <Box
-        data-composer-stack-slot="calls"
-        data-mobile-input-context={!desktop ? "calls" : undefined}
-        {...(desktop
-          ? {
-            "data-desktop-region": "prompt.calls",
-            tabIndex: -1,
-          }
-          : {})}
-        sx={{ "&:empty": { display: "none" } }}
-      >
-        {callsDockLegacy && (
-          <ManagedCallsDock
-            sessionId={sessionId}
-            desktop={desktop}
-            shortcut={desktop
-              ? (
-                <Suspense fallback={null}>
-                  <DesktopRegionShortcut
-                    shortcut={DESKTOP_FOCUS_CALLS_SHORTCUT}
-                    title="Focus Calls"
-                    singleKeycap={DESKTOP_FOCUS_CALLS_SHORTCUT}
-                  />
-                </Suspense>
-              )
-              : undefined}
-          />
-        )}
-      </Box>
-      {showPlan && plan && !desktop && (
-        <Box data-composer-stack-slot="plan" data-mobile-input-context="plan">
-          <PlanDock entries={plan.entries} onDismiss={dismissPlan} desktop={false} />
-        </Box>
-      )}
-      {scheduleTarget !== null && <ScheduleSheet
-        open
-        onClose={(): void => setScheduleTarget(null)}
-        initial={scheduleTarget.initial}
-        editing={scheduleTarget.id !== undefined}
-        onCommit={commitSchedule}
-        onUnschedule={(): void => {
-          if (scheduleTarget.id !== undefined) {
-            void unscheduleDraft(
-              sessionId,
-              scheduleTarget.id,
-            ).catch(() => undefined);
-          }
-        }}
-      />}
-      {
-        /* Queue and drafts stay a stacked pair of headers. Exclusive
-          disclosure means only one body is open, so each panel can own its
-          own inner scroller instead of a shared outer scrollbar. */
-      }
-      {(queue.length > 0 || draftList.length > 0) && !desktop && (
-        <Box
-          data-composer-stack-slot="pending"
-          data-mobile-input-context="pending"
-          sx={{
-            minHeight: 0,
-            flexShrink: 0,
-            display: "block",
-            "& > * + *": {
-              mt: "var(--mobile-composer-stack-gap)",
-            },
-            m: 0,
-            p: 0,
-          }}
-        >
-          {
-            /* Queued prompts: while the agent is busy, messages stack here and
-              drain one per turn-end. */
-          }
-          {queue.length > 0 && (
-            <PendingPanel
-              desktop={false}
-              keyboardOpen={mobileKeyboardPresentationOpen}
-              kind="queued"
-              sessionId={sessionId}
-              items={queue}
-              status={status}
-              nextAgentContext={nextAgentContext}
-              commands={(): AvailableCommand[] => availableCommands}
-              onEditingChange={onMobileQueuedEditingChange}
-              onResumeKeyboardSurface={resumeMobileKeyboardSurface}
-            />
-          )}
-          {/* Drafts: parked messages the user holds + activates on demand. */}
-          {draftList.length > 0 && (
-            <PendingPanel
-              desktop={false}
-              keyboardOpen={mobileKeyboardPresentationOpen}
-              kind="draft"
-              sessionId={sessionId}
-              items={draftList}
-              status={status}
-              commands={(): AvailableCommand[] => availableCommands}
-              onEditingChange={onMobileDraftEditingChange}
-              onResumeKeyboardSurface={resumeMobileKeyboardSurface}
-              // Only offer "move" when there's somewhere to move to.
-              onMoveDraft={otherSessions.length > 0
-                ? (id: string): void => surfaces.open({ kind: "move", sourceId: id })
-                : undefined}
-              onScheduleDraft={(id: string): void =>
-                setScheduleTarget({
-                  id,
-                  initial: draftList.find((d) => d.id === id)?.schedule ?? null,
-                })}
-            />
-          )}
-        </Box>
-      )}
-      {desktop && (
-        <Suspense fallback={<Box sx={{ flex: 1 }} />}>
-          <DesktopPromptWorkbench
-            sessionId={sessionId}
-            planSlot={showPlan && plan ? (
-              <Box data-composer-stack-slot="plan" data-desktop-region="prompt.plan" tabIndex={-1}>
-                <PlanDock
-                  entries={plan.entries}
-                  onDismiss={dismissPlan}
-                  desktop
-                  shortcut={(
-                    <Suspense fallback={null}>
-                      <DesktopRegionShortcut shortcut={DESKTOP_FOCUS_PLAN_SHORTCUT} title="Focus Plan" singleKeycap={DESKTOP_FOCUS_PLAN_SHORTCUT} />
-                    </Suspense>
-                  )}
-                />
-              </Box>
-            ) : undefined}
-            status={status}
-            paused={paused}
-            serverConnected={serverConnected}
-            currentTurnAvailable={currentTurnAvailable}
-            wrapUpAvailable={wrapUpAvailable}
-            contextReady={currentContextReady}
-            disallowSteer={!supportsCurrentTurn}
-            queue={queue}
-            drafts={draftList}
-            nextAgentContext={nextAgentContext}
-            commands={(): AvailableCommand[] => availableCommands}
-            handedOff={handedOff}
-            overlayOpen={deliveryAnchor !== null || scheduleTarget !== null}
-            newPromptEditorRef={editorRef}
-            sendButtonRef={queueBtnRef}
-            onMoveDraft={otherSessions.length > 0
-              ? (id: string): void => surfaces.open({ kind: "move", sourceId: id })
-              : undefined}
-            onScheduleDraft={(id: string): void =>
-              setScheduleTarget({
-                id,
-                initial: draftList.find((d) => d.id === id)?.schedule ?? null,
-              })}
-            onOpenStop={(): void => surfaces.open({ kind: "stop" })}
-            beforeCanvas={
-              <>
-                <SessionContextCue sessionId={sessionId} desktop={desktop} />
-                {handedOff && <SessionHandedOffDock sessionId={sessionId} desktop={desktop} />}
-              </>
-            }
-            newPrompt={{
-              sendable,
-              canInsert: !dead,
-              canJumpFront: queue.length > 0,
-              canForce: forceable,
-              canCurrentTurn: currentTurnAvailable,
-              pending: submitFeedback.pending,
-              progress: submitFeedback.progress,
-              sendLabel: busy || queue.length > 0
-                ? "Send…"
-                : nextAgentContext
-                ? "Send & switch"
-                : starting || paused || !serverConnected
-                ? "Enqueue"
-                : "Send",
-              sendDescription: !serverConnected
-                ? "Queue until Cowboy is reachable"
-                : busy || queue.length > 0
-                ? "Choose delivery timing and queue position"
-                : nextAgentContext
-                ? "Send message and switch to the selected agent"
-                : paused
-                ? "Queue until the paused queue is resumed"
-                : starting
-                ? "Run after the current work finishes"
-                : dead ? "Send to resume this session" : "Send message",
-              unavailableReason: attachments.some((attachment) => attachment.pending)
-                ? "Wait for attachments to finish preparing"
-                : "Write a message or attach a file first",
-              onAttach: (): void => fileInputRef.current?.click(),
-              onSaveDraft: saveDraft,
-              onSchedule: (): void => setScheduleTarget({ id: undefined, initial: null }),
-              onJumpFront: jumpToFront,
-              onForce: (): void => { openDeliveryPicker(); },
-              onCurrentTurn: (): void => { openDeliveryPicker(); },
-              onSubmit: (): void => { requestDelivery(); },
-              getText: (): string => editorRef.current?.getValue() ?? text,
-            }}
-            newPromptCanvas={
-              <Box
-                {...fileDrop.handlers}
-                sx={{
-                  position: "relative",
-                  flex: 1,
-                  minHeight: 0,
-                  display: "flex",
-                  flexDirection: "column",
-                }}
-              >
-                {compactTrayAttachments.length > 0 && (
-                  <AttachmentPreviews
-                    attachments={compactTrayAttachments}
-                    onRemove={removeAttachment}
-                  />
-                )}
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  multiple
-                  hidden
-                  onChange={(e): void => {
-                    addFiles(Array.from(e.target.files ?? []));
-                    e.target.value = "";
-                  }}
-                />
-                {fileDrop.active && (
-                  <Box
-                    data-composer-file-drop="true"
-                    aria-hidden
-                    sx={{
-                      position: "absolute",
-                      inset: 0,
-                      zIndex: 5,
-                      display: "grid",
-                      placeItems: "center",
-                      border: 2,
-                      borderStyle: "dashed",
-                      borderColor: "primary.main",
-                      bgcolor: (t) => alpha(t.palette.primary.main, 0.08),
-                      color: "primary.main",
-                      typography: "body2",
-                      fontWeight: 600,
-                      pointerEvents: "none",
-                    }}
-                  >
-                    Drop files to attach
-                  </Box>
-                )}
-                <Box
-                  ref={editorAreaRef}
-                  sx={{ display: "flex", flexDirection: "column", minHeight: 0, flex: 1 }}
-                >
-                  <PlatformComposerEditor
-                    ref={editorRef}
-                    autoFocus={autoFocus}
-                    value={initialDraftText.current}
-                    onChange={setText}
-                    borderless
-                    fill={desktop && column}
-                    flushRightScrollbar={desktop && column}
-                    endInset={0}
-                    holdToForce={false}
-                    onForceHold={(): void => {
-                      if (!sendable || queueBtnRef.current === null) return;
-                      haptic();
-                      openDeliveryPicker();
-                    }}
-                    sessionId={sessionId}
-                    commands={(): AvailableCommand[] => availableCommands}
-                    placeholder={preparing
-                      ? "You can start typing while this session prepares…"
-                      : messagePlaceholder}
-                    vim={vim}
-                    onVimMode={setVimMode}
-                    onPasteFiles={(files): void =>
-                      addFiles(files, { preserveFocus: true })}
-                    promptSuggestion={offeredPrompt}
-                    onPromptSuggestionDismiss={(): void =>
-                      dismissPromptSuggestion(sessionId)}
-                  />
-                </Box>
-              </Box>
-            }
-          />
-        </Suspense>
-      )}
-      {!desktop && !mobilePendingEditing && compactTrayAttachments.length > 0 && (
-        <AttachmentPreviews
-          attachments={compactTrayAttachments}
-          onRemove={removeAttachment}
-        />
-      )}
-      {!desktop && (
-        <input
-          ref={fileInputRef}
-          type="file"
-          multiple
-          hidden
-          onChange={(e): void => {
-            addFiles(Array.from(e.target.files ?? []));
-            // Reset so picking the same file twice in a row still fires change.
-            e.target.value = "";
-            // NB: do NOT refocus the composer here — on iOS it leaves a phantom
-            // keyboard-viewport shrink (dead gap below the UI). The picker drops the
-            // keyboard regardless (platform limit); the user taps to resume.
-          }}
-        />
-      )}
-      {!desktop && <SessionContextCue sessionId={sessionId} desktop={false} />}
-      {!desktop && handedOff && <SessionHandedOffDock sessionId={sessionId} desktop={false} />}
-      {!desktop && <Paper
-        data-composer-stack-slot="primary"
-        data-mobile-focus-composer={touchInput ? "true" : undefined}
-        data-mobile-primary-composer={touchInput ? "true" : undefined}
-        data-mobile-keyboard-open={touchInput && mobileKeyboardPresentationOpen
-          ? "true"
-          : undefined}
-        variant="outlined"
-        elevation={0}
-        {...fileDrop.handlers}
-        sx={{
-          position: "relative",
-          display: mobilePendingEditing ? "none" : "flex",
-          flexDirection: "column",
-          ...(handedOff && { display: "none" }),
-          bgcolor: column
-            ? (t) =>
-              alpha(
-                t.palette.background.paper,
-                t.palette.mode === "dark" ? 0.18 : 0.34,
-              )
-            : "transparent",
-          ...(touchInput && {
-            borderRadius: mobileComposerPanelFrameSx.borderRadius,
-            transition:
-              `border-color ${mobileComposerFocusMotion.duration} ${mobileComposerFocusMotion.easing}, background-color ${mobileComposerFocusMotion.duration} ${mobileComposerFocusMotion.easing}, box-shadow ${mobileComposerFocusMotion.duration} ${mobileComposerFocusMotion.easing}`,
-            // visualViewport is the keyboard authority on iOS. WebKit can move
-            // DOM focus to <body> while its keyboard and caret remain visible
-            // (notably after an attachment/IME transition), so :focus-within
-            // alone made this card transparent and let the transcript paint
-            // legibly through the writing canvas. Keep the material whenever
-            // the measured keyboard presentation is active; the more specific
-            // editor-focus rule below still owns expansion geometry.
-            "&[data-mobile-keyboard-open='true']": {
-              ...mobileFocusedComposerSurfaceSx,
-              backgroundImage: "none",
-            },
-            // Do not gate this fill on :focus-within. iOS can move DOM focus to
-            // body while the keyboard stays up; the CM6 scroller would then
-            // become a transparent hole over the transcript.
-            "&[data-mobile-keyboard-open='true'] [data-mobile-editor-area], &[data-mobile-keyboard-open='true'] [data-mobile-action-row], &[data-mobile-keyboard-open='true'] [data-mobile-focus-format-row]":
-              {
-                bgcolor: mobileFocusedComposerFill,
-                backgroundImage: "none",
-              },
-            "&[data-mobile-keyboard-open='true'] [data-mobile-editor-area] .cm-theme-none, &[data-mobile-keyboard-open='true'] [data-mobile-editor-area] .cm-editor, &[data-mobile-keyboard-open='true'] [data-mobile-editor-area] .cm-scroller, &[data-mobile-keyboard-open='true'] [data-mobile-editor-area] .cm-content":
-              {
-                bgcolor: mobileFocusedComposerFill,
-                backgroundImage: "none",
-                WebkitOverflowScrolling: "auto",
-              },
-            // Only the editor is allowed to promote the compact card. Utility
-            // buttons also live inside this Paper, so plain :focus-within can
-            // leave a tall, inert canvas after Settings or another action takes
-            // focus while the native textarea has already blurred.
-            "&[data-mobile-keyboard-open='true']:has([data-mobile-editor-area]:focus-within)":
-              {
-                flex: "0 1 auto",
-                minHeight: 0,
-                maxHeight: "100%",
-                // Focus changes hierarchy inside the same card. Keep the outer
-                // edge fixed so opening the keyboard does not look like a second
-                // component replacing the compact composer.
-                // Clip the filtered sample to the same rounded card. Without this,
-                // WebKit leaves a sharp readable fringe around the glass edge.
-                ...mobileFocusedComposerSurfaceSx,
-              },
-            "&[data-mobile-keyboard-open='true']:has([data-mobile-editor-area]:focus-within) [data-mobile-editor-area]":
-              {
-                flex: "0 1 auto",
-                maxHeight: "min(42dvh, 22rem)",
-                overflow: "hidden",
-              },
-            // Keep the compact native field content-tight. Filling leftover
-            // viewport with height 100% left a blank band under short text
-            // (and the Force-push row) whenever the transcript did not occupy
-            // the rest of the screen.
-            "&[data-mobile-keyboard-open='true']:has([data-mobile-editor-area]:focus-within) [data-mobile-native-editor]":
-              {
-                flex: "0 1 auto",
-                minHeight: 0,
-                height: "auto",
-                maxHeight: "100%",
-                overflow: "hidden",
-                display: "flex",
-                flexDirection: "column",
-              },
-            "&[data-mobile-keyboard-open='true']:has([data-mobile-editor-area]:focus-within) [data-mobile-native-editor] [data-mobile-native-textarea='true']":
-              {
-                height: "auto",
-                minHeight: 48,
-                maxHeight: "100%",
-              },
-            // An inline image promotes the compact native textarea to CM6.
-            // Size that editor to its thumbnail + text, the same way the
-            // native field hugs its lines. Stretching CM6 to the leftover
-            // viewport left a tall empty canvas around an 80px image.
-            "&[data-mobile-keyboard-open='true']:has([data-mobile-editor-area]:focus-within) [data-mobile-editor-area] .cm-theme-none, &[data-mobile-keyboard-open='true']:has([data-mobile-editor-area]:focus-within) [data-mobile-editor-area] .cm-editor":
-              {
-                flex: "0 1 auto",
-                minHeight: 0,
-                height: "auto",
-                overflow: "hidden",
-              },
-            "&[data-mobile-keyboard-open='true']:has([data-mobile-editor-area]:focus-within) [data-mobile-editor-area] .cm-scroller":
-              {
-                flex: "0 1 auto",
-                minHeight: 0,
-                height: "auto",
-                maxHeight: "min(42dvh, 22rem)",
-                overflowX: "hidden",
-                overflowY: "auto",
-                scrollPaddingBlock: "12px",
-                overscrollBehavior: "contain",
-                // Ancestor drawer/pager listeners are non-passive. Without
-                // pan-y, iOS waits on them and the overflow-y:auto scroller
-                // never starts. Do not use -webkit-overflow-scrolling:touch
-                // here: that compositor tile hides the native caret (#2).
-                touchAction: "pan-y pinch-zoom",
-              },
-            "&[data-mobile-keyboard-open='true']:has([data-mobile-editor-area]:focus-within) [data-mobile-editor-area] .cm-content":
-              {
-                minHeight: 0,
-              },
-            // Two-track chrome is keyboard presentation, not DOM focus.
-            // WKWebView can move activeElement to body during IME / 123-pad
-            // while the caret stays; requiring :focus-within collapses this
-            // row and parks the action rail under the iOS ∧∨✓ accessory.
-            "&[data-mobile-keyboard-open='true'] [data-mobile-focus-format-row]":
-              {
-                maxHeight: 48,
-                opacity: 1,
-                transform: "translateY(0)",
-                pointerEvents: "auto",
-                borderTopColor: mobileComposerHairlineColor,
-                transition:
-                  `max-height ${mobileComposerFocusMotion.duration} ${mobileComposerFocusMotion.easing}, opacity 110ms ease 55ms, transform ${mobileComposerFocusMotion.duration} ${mobileComposerFocusMotion.easing}, border-color 120ms ease`,
-              },
-            "@media (prefers-reduced-motion: reduce)": {
-              transition: "none",
-            },
-          }),
-        }}
-      >
-        {fileDrop.active && (
-          <Box
-            data-composer-file-drop="true"
-            aria-hidden
-            sx={{
-              position: "absolute",
-              inset: 0,
-              zIndex: 5,
-              display: "grid",
-              placeItems: "center",
-              borderRadius: "inherit",
-              border: 2,
-              borderStyle: "dashed",
-              borderColor: "primary.main",
-              bgcolor: (t) => alpha(t.palette.primary.main, 0.08),
-              color: "primary.main",
-              typography: "body2",
-              fontWeight: 600,
-              // Hit-testing must keep reaching the editor so a drop over text
-              // still lands at its exact position.
-              pointerEvents: "none",
-            }}
-          >
-            Drop files to attach
-          </Box>
-        )}
-        {
-          /* Top-edge resize handle: drag to grow/shrink the editor; dragging past the
-          bottom threshold auto-collapses to the compact auto-grow editor, dragging
-          up auto-expands (VSCode-terminal feel). A bigger hit area + an always-
-          visible grab-pill so it's findable. Shown unless this is the fullscreen
-          sheet (composeFs). Desktop only — the resizable ComposerEditor is the
-          !touchInput branch; touch uses the compact editor + the fullscreen ↗.
-          Dropped in column mode — the column height IS the editor size. */
-        }
-        {!touchInput && !composeFs && !column && (
-          <Box
-            onPointerDown={onResizeStart}
-            role="separator"
-            aria-orientation="horizontal"
-            aria-label="Resize editor"
-            sx={{
-              position: "absolute",
-              top: -9,
-              left: 0,
-              right: 0,
-              height: 18,
-              cursor: "ns-resize",
-              touchAction: "none",
-              zIndex: 6,
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              // An always-faintly-visible grab-pill (brightens on hover) so it reads
-              // as draggable instead of an invisible hot-zone.
-              "&::after": {
-                content: '""',
-                width: 44,
-                height: 4,
-                borderRadius: 2,
-                bgcolor: "text.disabled",
-                opacity: 0.45,
-                transition: "opacity .15s, background-color .15s, width .15s",
-              },
-              "&:hover::after": {
-                opacity: 0.95,
-                bgcolor: "text.secondary",
-                width: 56,
-              },
-            }}
-          />
-        )}
-        {mobilePromptSuggestion !== null && (
-          <Box sx={{ px: 1, pt: 0.75, minWidth: 0 }}>
-            <Chip
-              size="small"
-              variant="outlined"
-              data-prompt-suggestion="chip"
-              aria-label={`Use suggested prompt: ${mobilePromptSuggestion}`}
-              label={mobilePromptSuggestion}
-              // Keep a focused textarea the first responder (no keyboard
-              // bounce); the tap itself focuses an unfocused one.
-              onMouseDown={(event): void => event.preventDefault()}
-              onClick={(): void => {
-                editorRef.current?.insertText(mobilePromptSuggestion);
-                dismissPromptSuggestion(sessionId);
-              }}
-              sx={{ maxWidth: "100%", color: "text.secondary" }}
-            />
-          </Box>
-        )}
-        {!composeFs && (
-          // PlatformComposerEditor owns the compact-touch hybrid: native textarea
-          // for UIKit long-press editing while there is no inline image token,
-          // CM6 as soon as a token needs its widget. The fullscreen touch surface
-          // follows the same rule so its distant blank canvas remains a reliable
-          // native Paste-menu target.
-          <Box
-            ref={editorAreaRef}
-            data-mobile-editor-area={touchInput ? "true" : undefined}
-            onPointerDown={touchInput
-              ? (): void => {
-                if (!mobileKeyboardDismissed) return;
-                setMobileKeyboardDismissed(false);
-                clearMobileKeyboardDismissed();
-              }
-              : undefined}
-            sx={{
-              display: "flex",
-              flexDirection: "column",
-              minHeight: 0,
-              ...(touchInput && {
-                minHeight: mobileComposerIdleEditorMinHeight,
-                transition:
-                  `min-height ${mobileComposerFocusMotion.duration} ${mobileComposerFocusMotion.easing}`,
-                "@media (prefers-reduced-motion: reduce)": {
-                  transition: "none",
-                },
-              }),
-            }}
-          >
-            <PlatformComposerEditor
-              ref={editorRef}
-              autoFocus={autoFocus}
-              value={initialDraftText.current}
-              {...(touchInput ? { nativeValue: text } : {})}
-              onChange={setText}
-              onSubmit={submitAndNotify}
-              onSaveDraft={saveDraft}
-              borderless
-              expanded={inlineExpanded}
-              heightPx={inlineExpanded ? composerHeight : 0}
-              fill={false}
-              flushRightScrollbar={false}
-              endInset={36}
-              holdToForce={false}
-              onForceHold={(): void => {
-                if (!sendable || queueBtnRef.current === null) return;
-                haptic();
-                openDeliveryPicker();
-              }}
-              sessionId={sessionId}
-              commands={(): AvailableCommand[] => availableCommands}
-              placeholder={preparing
-                ? "You can start typing while this session prepares…"
-                : messagePlaceholder}
-              vim={touchInput ? false : vim}
-              onVimMode={setVimMode}
-              onPasteFiles={(files): void =>
-                addFiles(files, { preserveFocus: true })}
-              promptSuggestion={null}
-              onPromptSuggestionDismiss={(): void =>
-                dismissPromptSuggestion(sessionId)}
-            />
-          </Box>
-        )}
-        {
-          /* Expand toggle, top-right INSIDE the card. DESKTOP: Zed-style inline
-            expand — toggles a taller editor in place (flows through the
-            floating-stack ResizeObserver). MOBILE: space is tight inline, so ↗ goes
-            straight to the FULLSCREEN compose sheet (the first-class long-form /
-            future-markdown editor). The editor reserves a right gutter (endInset)
-            so text never runs under it. Glyph sized at the BUTTON level so it
-            beats the global MuiIconButton `& .MuiSvgIcon-root: 1.5rem` override
-            (a per-icon sx loses that specificity); rem so it tracks the font scale.
-            Dropped in column mode — the editor already fills the column. */
-        }
-        {!column && (touchInput
-          ? (
-            <MobileComposerFixedActionSlot region="primary" overlay>
-              <Tooltip title="Fullscreen editor">
-                <IconButton
-                  size="small"
-                  aria-label="fullscreen editor"
-                  sx={{
-                    ...TOOLBAR_ICON_BTN,
-                    color: "text.secondary",
-                    "& .MuiSvgIcon-root": { fontSize: "1.25rem" },
-                  }}
-                  onPointerDown={(event): void => event.preventDefault()}
-                  onMouseDown={(event): void => event.preventDefault()}
-                  onClick={(): void => {
-                    // Snapshot the logical selection before replacing the compact
-                    // editor. Pointer-down keeps the old editor focused, then the
-                    // same tap mounts and focuses fullscreen exactly once so UIKit
-                    // retains both its keyboard transaction and caret/range.
-                    const selection = editorRef.current?.getSelection();
-                    beginMobileEditorFocusTransfer();
-                    flushSync(() => surfaces.setFullscreen(true));
-                    if (selection) {
-                      editorRef.current?.focusSelection(selection);
-                    } else editorRef.current?.focusEnd();
-                  }}
-                >
-                  <OpenInFull />
-                </IconButton>
-              </Tooltip>
-            </MobileComposerFixedActionSlot>
-          )
-          : (
-            <Tooltip title={expanded ? "Collapse editor" : "Expand editor"}>
-              <IconButton
-                data-desktop-item-action="default"
-                size="small"
-                aria-label={expanded ? "collapse editor" : "expand editor"}
-                onClick={toggleComposerExpanded}
-                sx={{
-                  position: "absolute",
-                  top: 2,
-                  right: 2,
-                  zIndex: 1,
-                  color: "text.secondary",
-                  "& .MuiSvgIcon-root": { fontSize: "1.25rem" },
-                }}
-              >
-                {expanded ? <CloseFullscreen /> : <OpenInFull />}
-              </IconButton>
-            </Tooltip>
-          ))}
-        {
-          /* Mobile retains its keyboard-aware input-card controls; Desktop
-            owns its unified workbench above. */
-        }
-        {(
-            <>
-              {touchInput && (
-                <Box
-                  data-mobile-focus-format-row
-                  sx={{
-                    order: 2,
-                    flexShrink: 0,
-                    maxHeight: 0,
-                    minHeight: 0,
-                    opacity: 0,
-                    overflow: "hidden",
-                    pointerEvents: "none",
-                    transform: "translateY(8px)",
-                    borderTop: 1,
-                    borderTopColor: "transparent",
-                    transition:
-                      `max-height ${mobileComposerFocusMotion.duration} ${mobileComposerFocusMotion.easing}, opacity 90ms ease, transform ${mobileComposerFocusMotion.duration} ${mobileComposerFocusMotion.easing}, border-color 120ms ease`,
-                    "@media (prefers-reduced-motion: reduce)": {
-                      transition: "none",
-                      transform: "none",
-                    },
-                  }}
-                >
-                  <MobileComposerEditingBar
-                    actions={
-                      <MobileComposerFormatActions
-                        commandIds={mobileToolbarIds}
-                        editorRef={editorRef}
-                        onAttach={(): void => fileInputRef.current?.click()}
-                        onPasteImages={pasteClipboardImages}
-                        onCustomize={(): void => {
-                          releaseMobileComposerFocus();
-                          surfaces.open({ kind: "toolbarSettings" });
-                        }}
-                      />
-                    }
-                    fixedAction={
-                      <MobileComposerAccessoryButton
-                        title="Hide keyboard"
-                        preserveEditorFocus={false}
-                        onClick={(): void => {
-                          noteMobileKeyboardDismissed();
-                          setMobileKeyboardDismissed(true);
-                          dismissMobileSoftwareKeyboard();
-                          releaseMobileComposerFocus();
-                        }}
-                      >
-                        <KeyboardHide />
-                      </MobileComposerAccessoryButton>
-                    }
-                  />
-                </Box>
-              )}
-              <Box
-                data-mobile-action-row={touchInput ? "true" : undefined}
-                onPointerDownCapture={mobileActionClickGuard.onPointerDownCapture}
-                onClickCapture={mobileActionClickGuard.onClickCapture}
-                sx={{
-                  order: touchInput ? 1 : undefined,
-                  display: "flex",
-                  alignItems: "center",
-                  flexShrink: 0,
-                  minWidth: 0,
-                  pb: 0.5,
-                  ...TOOLBAR_MIN_H,
-                }}
-              >
-                <Stack
-                  ref={mobileActionsRef}
-                  data-mobile-scrollable-actions={touchInput
-                    ? "true"
-                    : undefined}
-                  direction="row"
-                  alignItems="center"
-                  spacing={compact ? 0 : 0.5}
-                  sx={{
-                    flex: 1,
-                    minWidth: 0,
-                    px: 0.5,
-                    ...(compact && {
-                      justifyContent: "flex-start",
-                      columnGap: "clamp(2px, 1vw, 5px)",
-                      flexWrap: "nowrap",
-                      overflowX: "auto",
-                      overflowY: "hidden",
-                      overscrollBehaviorX: "contain",
-                      scrollbarWidth: "none",
-                      WebkitMaskImage:
-                        mobileActionEdges.left && mobileActionEdges.right
-                          ? "linear-gradient(to right, transparent 0, black 16px, black calc(100% - 16px), transparent 100%)"
-                          : mobileActionEdges.left
-                          ? "linear-gradient(to right, transparent 0, black 16px)"
-                          : mobileActionEdges.right
-                          ? "linear-gradient(to right, black calc(100% - 16px), transparent 100%)"
-                          : "none",
-                      maskImage:
-                        mobileActionEdges.left && mobileActionEdges.right
-                          ? "linear-gradient(to right, transparent 0, black 16px, black calc(100% - 16px), transparent 100%)"
-                          : mobileActionEdges.left
-                          ? "linear-gradient(to right, transparent 0, black 16px)"
-                          : mobileActionEdges.right
-                          ? "linear-gradient(to right, black calc(100% - 16px), transparent 100%)"
-                          : "none",
-                      "&::-webkit-scrollbar": { display: "none" },
-                      "@media (min-width: 700px)": {
-                        justifyContent: "flex-start",
-                        columnGap: 0.5,
-                      },
-                    }),
-                  }}
-                >
-                  {
-                    /* (Vim mode moved OUT of the toolbar into a Zed-style bottom status bar
-            below — see the StatusBar at the card's bottom edge.) */
-                  }
-                  {
-                    /* Mobile starts with the useful, state-bearing Compact action instead of
-            a one-tap `/` insertion that is easy to hit accidentally. Slash
-            completion remains available by typing `/` in the editor. Desktop
-            keeps its dedicated slash affordance in the separate toolbar above. */
-                  }
-                  {!desktop && compactAction && (
-                    <Tooltip
-                      title={preparing
-                        ? AGENT_BOOTING_HINT
-                        : compacting
-                        ? "Compacting…"
-                        : compactContext.refreshing
-                        ? "Refreshing context usage…"
-                        : compactTooltip(compactContext, sessionState.contextRecordedAtMs)}
-                    >
-                      <span>
-                        <IconButton
-                          aria-label="compact conversation"
-                          disabled={agentActionsDisabled || compacting}
-                          sx={{ ...TOOLBAR_ICON_BTN, p: 0.75 }}
-                          onClick={(): void => surfaces.open({ kind: "context", action: compactAction })}
-                        >
-                          <CompactIcon
-                            used={compactContext.used}
-                            size={compactContext.size}
-                            stale={compactContext.stale}
-                            active={compacting}
-                          />
-                        </IconButton>
-                      </span>
-                    </Tooltip>
-                  )}
-                  {
-                    /* @ folds out on compact (mobile) — the row is too tight, and typing
-            "@" raises the same file picker. Desktop keeps the dedicated button. */
-                  }
-                  {!compact && (
-                    <Tooltip
-                      title={preparing
-                        ? AGENT_BOOTING_HINT
-                        : "Reference a file (@)"}
-                    >
-                      <span>
-                        <IconButton
-                          aria-label="reference a file"
-                          disabled={agentActionsDisabled}
-                          sx={TOOLBAR_ICON_BTN}
-                          onClick={(): void =>
-                            editorRef.current?.insertTrigger("@")}
-                        >
-                          <AlternateEmail />
-                        </IconButton>
-                      </span>
-                    </Tooltip>
-                  )}
-                  <Tooltip title="Attach image or file">
-                    <span>
-                      <IconButton
-                        aria-label="attach image or file"
-                        disabled={dead}
-                        sx={TOOLBAR_ICON_BTN}
-                        onClick={(): void => fileInputRef.current?.click()}
-                      >
-                        <AttachFile />
-                      </IconButton>
-                    </span>
-                  </Tooltip>
-                  {
-                    /* Session-lifecycle Clear action. Compact is mobile's first button above;
-            both actions still require confirmation before they run. */
-                  }
-                  {clearAction && (
-                    <Tooltip
-                      title={preparing
-                        ? AGENT_BOOTING_HINT
-                        : "Clear conversation"}
-                    >
-                      <span>
-                        <IconButton
-                          aria-label="clear conversation"
-                          disabled={agentActionsDisabled}
-                          sx={TOOLBAR_ICON_BTN}
-                          onClick={(): void => surfaces.open({ kind: "context", action: clearAction })}
-                        >
-                          <CleaningServices fontSize="small" />
-                        </IconButton>
-                      </span>
-                    </Tooltip>
-                  )}
-                  {
-                    /* Spacer (desktop only) → pins the send/queue cluster to the right edge
-            while the left group (slash / @ / attach) stays left. On compact the row
-            is space-evenly instead, so the spacer would defeat the even spread.
-            (Stop + config + auto-scroll moved to the navbar — see SessionControls.) */
-                  }
-                  {!compact && <Box sx={{ flex: 1 }} />}
-                  {
-                    /* Send opens delivery choices while busy; startup sends enqueue.
-            Long-press opens the same picker and never interrupts directly. */
-                  }
-                  {busy || starting
-                    ? (
-                      <Box
-                        component="span"
-                        sx={{
-                          position: "relative",
-                          display: "inline-flex",
-                          flexShrink: 0,
-                        }}
-                      >
-                        <IconButton
-                          ref={queueBtnRef}
-                          color="primary"
-                          aria-label={busy || queue.length > 0
-                            ? "Choose delivery"
-                            : "Enqueue message"}
-                          aria-haspopup={busy || queue.length > 0 ? "menu" : undefined}
-                          aria-expanded={busy || queue.length > 0 ? deliveryAnchor !== null : undefined}
-                          disabled={!sendable || submitFeedback.pending}
-                          aria-busy={submitFeedback.pending || undefined}
-                          sx={{
-                            ...MOBILE_SEND_BTN,
-                            transition: "transform .12s",
-                            ...(holding && { transform: "scale(1.12)" }),
-                          }}
-                          onClick={onQueueClick}
-                          onPointerDown={onForcePointerDown}
-                          onPointerMove={onForcePointerMove}
-                          onPointerUp={clearLongPress}
-                          onPointerLeave={clearLongPress}
-                          onPointerCancel={clearLongPress}
-                        >
-                          {submitFeedback.progress
-                            ? <CircularProgress size="1.125rem" color="inherit" />
-                            : <SendDeliveryIcon />}
-                        </IconButton>
-                        {holding && (
-                          <Box
-                            component="svg"
-                            aria-hidden
-                            viewBox="0 0 40 40"
-                            sx={{
-                              position: "absolute",
-                              inset: 0,
-                              width: "100%",
-                              height: "100%",
-                              pointerEvents: "none",
-                              transform: "rotate(-90deg)",
-                            }}
-                          >
-                            <Box
-                              component="circle"
-                              cx="20"
-                              cy="20"
-                              r="18"
-                              fill="none"
-                              strokeLinecap="round"
-                              sx={{
-                                stroke: "primary.main",
-                                strokeWidth: 2.5,
-                                strokeDasharray: 113,
-                                strokeDashoffset: 113,
-                                animation: "lpfill 450ms linear forwards",
-                                "@keyframes lpfill": {
-                                  to: { strokeDashoffset: 0 },
-                                },
-                              }}
-                            />
-                          </Box>
-                        )}
-                      </Box>
-                    )
-                    : (
-                      <Tooltip title={`${queue.length > 0 ? "Choose delivery" : "Send"} (${MOD_LABEL}${ENTER_LABEL})`}>
-                        <span>
-                          <IconButton
-                            ref={queueBtnRef}
-                            color="primary"
-                            aria-label="send"
-                            aria-haspopup={queue.length > 0 ? "menu" : undefined}
-                            aria-expanded={queue.length > 0 ? deliveryAnchor !== null : undefined}
-                            disabled={!sendable || submitFeedback.pending}
-                            aria-busy={submitFeedback.pending || undefined}
-                            sx={MOBILE_SEND_BTN}
-                            // Keep the native textarea as UIKit's first responder, and
-                            // commit stationary touch on pointerup when iOS omits the
-                            // trailing synthetic click after stopping scroll momentum.
-                            onPointerDown={(event): void => {
-                              event.preventDefault();
-                              sendTap.onPointerDown(event);
-                            }}
-                            onPointerMove={sendTap.onPointerMove}
-                            onPointerUp={sendTap.onPointerUp}
-                            onPointerCancel={sendTap.onPointerCancel}
-                            onClick={sendTap.onClick}
-                          >
-                            {submitFeedback.progress
-                              ? <CircularProgress size="1.125rem" color="inherit" />
-                              : <SendDeliveryIcon />}
-                          </IconButton>
-                        </span>
-                      </Tooltip>
-                    )}
-                  {
-                    /* Secondary actions: Draft, Schedule and Branches. Delivery
-            timing and queue position share the send picker. The narrow-phone ⋮ fold
-            is gone — moving the session-level controls (config / auto-scroll / Stop)
-            out to the navbar freed the room that fold used to reclaim.
-            These stay MOUNTED while the session starts — a booting agent greys
-            out the controls it owns, it never removes the row's slots. */
-                  }
-                  <Tooltip title="Save as draft">
-                    <span>
-                      <IconButton
-                        aria-label="save as draft"
-                        disabled={!sendable}
-                        sx={TOOLBAR_ICON_BTN}
-                        onClick={saveDraft}
-                      >
-                        <EditNoteOutlined fontSize="small" />
-                      </IconButton>
-                    </span>
-                  </Tooltip>
-                  {
-                    /* Schedule the current content: park it as a draft that the SERVER
-        auto-sends at a future time (fires even with every client offline). */
-                  }
-                  <Tooltip title="Schedule send">
-                    <span>
-                      <IconButton
-                        aria-label="schedule send"
-                        disabled={!sendable}
-                        sx={TOOLBAR_ICON_BTN}
-                        onClick={(): void =>
-                          setScheduleTarget({
-                            id: undefined,
-                            initial: null,
-                          })}
-                      >
-                        <Schedule fontSize="small" />
-                      </IconButton>
-                    </span>
-                  </Tooltip>
-                  {!desktop && (
-                    <MobileSessionActivityButton
-                      sessionId={sessionId}
-                      showTasks={touchInput && !callsDockLegacy}
-                      onBeforeOpen={(): void => {
-                        if (!keyboardOpen) return;
-                        noteMobileKeyboardDismissed();
-                        setMobileKeyboardDismissed(true);
-                        dismissMobileSoftwareKeyboard();
-                        releaseMobileComposerFocus();
-                      }}
-                    />
-                  )}
-                </Stack>
-              </Box>
-              {touchInput && (
-                <ComposerToolbarSettings
-                  open={mobileToolbarSettingsOpen}
-                  onClose={(): void => surfaces.close("toolbarSettings")}
-                />
-              )}
-            </>
-          )}
-        {
-          /* (Vim status moved to the app-wide bottom status bar — see App's
-            StatusBar at the very bottom of the window, Zed/VSCode style.) */
-        }
-      </Paper>}
-      {
-        /* One-shot delivery actions share the same picker. */
-      }
-      <DeliveryPicker
-        sessionId={sessionId}
-        anchor={deliveryAnchor}
-        busy={busy}
-        steerReady={currentTurnAvailable} wrapUpReady={wrapUpAvailable} contextReady={currentContextReady}
-        disallowSteer={!supportsCurrentTurn}
+        column={column}
+        status={status}
         paused={paused}
-        queueCount={queue.length}
-        onClose={closeDeliveryPicker}
-        onNextTurn={deliveryChoice(() => submitWithFeedback(() => surfaces.setFullscreen(false)))}
-        onQueueFront={deliveryChoice(jumpToFront)}
-        onSteer={deliveryChoice(addToCurrentTurn)}
-        onWrapUp={deliveryChoice(addWrapUpPrompt)}
-        onSendAndPause={deliveryChoice(() => {
-          void submitFeedback.run(async () => {
-            await pauseQueueConfirmed(sessionId);
-            // The editor may change while the pause is acknowledged.
-            if (!deliverySourceCurrent()) return;
-            const confirmation = submitTracked();
-            if (confirmation === null) return;
-            await confirmation;
-            dismissAfterMobileDelivery();
-            surfaces.setFullscreen(false);
-            onSubmitted?.();
-          });
-        })}
-        onStop={(): void => {
-          // Replaces the picker in the slot.
-          surfaces.open({ kind: "stop" });
-        }}
+        turnWorking={turnWorking}
+        callsDockLegacy={callsDockLegacy}
+        provider={provider}
+        providerVersion={providerVersion}
+        providerDigest={providerDigest}
+        pendingPermission={pendingPermission}
+        pendingPermissionCount={timelineState.pendingPermissionCount}
+        callApproval={callApproval}
+        approvalDocked={approvalDocked}
+        showPlan={showPlan}
+        plan={plan}
+        dismissPlan={dismissPlan}
+        scheduleTarget={scheduleTarget}
+        setScheduleTarget={setScheduleTarget}
+        commitSchedule={commitSchedule}
+        queue={queue}
+        draftList={draftList}
+        mobileKeyboardPresentationOpen={mobileKeyboardPresentationOpen}
+        nextAgentContext={nextAgentContext}
+        availableCommands={availableCommands}
+        onMobileQueuedEditingChange={onMobileQueuedEditingChange}
+        onMobileDraftEditingChange={onMobileDraftEditingChange}
+        resumeMobileKeyboardSurface={resumeMobileKeyboardSurface}
+        otherSessions={otherSessions}
+        surfaces={surfaces}
+        editorRef={editorRef}
       />
-      {
-        /* Inline-image actions are deliberately non-modal. MUI Popover is built on
-          Modal/FocusTrap, which steals CM6 focus and closes the iOS keyboard as
-          soon as the image is tapped. Popper keeps the active editor and native
-          selection alive while still positioning this toolbar by the image. */
-      }
-      <InlineImageActions
+      <ComposerDesktopWorkbench
+        sessionId={sessionId}
+        desktop={desktop}
+        column={column}
+        status={status}
+        paused={paused}
+        busy={busy}
+        starting={starting}
+        preparing={preparing}
+        dead={dead}
+        serverConnected={serverConnected}
+        currentTurnAvailable={currentTurnAvailable}
+        wrapUpAvailable={wrapUpAvailable}
+        currentContextReady={currentContextReady}
+        supportsCurrentTurn={supportsCurrentTurn}
+        queue={queue}
+        draftList={draftList}
+        nextAgentContext={nextAgentContext}
+        availableCommands={availableCommands}
+        handedOff={handedOff}
+        showPlan={showPlan}
+        plan={plan}
+        dismissPlan={dismissPlan}
+        deliveryAnchor={deliveryAnchor}
+        scheduleTarget={scheduleTarget}
+        setScheduleTarget={setScheduleTarget}
+        editorRef={editorRef}
+        editorAreaRef={editorAreaRef}
+        queueBtnRef={queueBtnRef}
+        fileInputRef={fileInputRef}
+        otherSessions={otherSessions}
+        surfaces={surfaces}
+        sendable={sendable}
+        forceable={forceable}
+        submitFeedback={submitFeedback}
+        attachments={attachments}
+        compactTrayAttachments={compactTrayAttachments}
+        removeAttachment={removeAttachment}
+        saveDraft={saveDraft}
+        jumpToFront={jumpToFront}
+        openDeliveryPicker={openDeliveryPicker}
+        requestDelivery={requestDelivery}
+        text={text}
+        setText={setText}
+        initialDraftText={initialDraftText}
+        autoFocus={autoFocus}
+        vim={vim}
+        addFiles={addFiles}
+        fileDrop={fileDrop}
+        offeredPrompt={offeredPrompt}
+        messagePlaceholder={messagePlaceholder}
+      />
+      <ComposerMobileCard
+        sessionId={sessionId}
+        desktop={desktop}
+        column={column}
+        compact={compact}
+        touchInput={touchInput}
+        keyboardOpen={keyboardOpen}
+        callsDockLegacy={callsDockLegacy}
+        mobileKeyboardDismissed={mobileKeyboardDismissed}
+        mobileKeyboardPresentationOpen={mobileKeyboardPresentationOpen}
+        setMobileKeyboardDismissed={setMobileKeyboardDismissed}
+        mobilePendingEditing={mobilePendingEditing}
+        handedOff={handedOff}
+        composeFs={composeFs}
+        inlineExpanded={inlineExpanded}
+        expanded={expanded}
+        composerHeight={composerHeight}
+        vim={vim}
+        preparing={preparing}
+        busy={busy}
+        starting={starting}
+        dead={dead}
+        compacting={compacting}
+        agentActionsDisabled={agentActionsDisabled}
+        sendable={sendable}
+        holding={holding}
+        text={text}
+        setText={setText}
+        initialDraftText={initialDraftText}
+        autoFocus={autoFocus}
+        messagePlaceholder={messagePlaceholder}
+        mobilePromptSuggestion={mobilePromptSuggestion}
+        availableCommands={availableCommands}
+        queue={queue}
+        compactTrayAttachments={compactTrayAttachments}
+        removeAttachment={removeAttachment}
+        addFiles={addFiles}
+        pasteClipboardImages={pasteClipboardImages}
+        fileDrop={fileDrop}
+        fileInputRef={fileInputRef}
+        editorRef={editorRef}
+        editorAreaRef={editorAreaRef}
+        queueBtnRef={queueBtnRef}
+        mobileActionsRef={mobileActionsRef}
+        mobileActionEdges={mobileActionEdges}
+        mobileToolbarIds={mobileToolbarIds}
+        mobileToolbarSettingsOpen={mobileToolbarSettingsOpen}
+        mobileActionClickGuard={mobileActionClickGuard}
+        sendTap={sendTap}
+        submitFeedback={submitFeedback}
+        surfaces={surfaces}
+        deliveryAnchor={deliveryAnchor}
+        compactAction={compactAction}
+        clearAction={clearAction}
+        compactContext={compactContext}
+        contextRecordedAtMs={sessionState.contextRecordedAtMs}
+        submitAndNotify={submitAndNotify}
+        saveDraft={saveDraft}
+        openDeliveryPicker={openDeliveryPicker}
+        resumeMobileKeyboardSurface={resumeMobileKeyboardSurface}
+        onResizeStart={onResizeStart}
+        onQueueClick={onQueueClick}
+        onForcePointerDown={onForcePointerDown}
+        onForcePointerMove={onForcePointerMove}
+        clearLongPress={clearLongPress}
+        setScheduleTarget={setScheduleTarget}
+      />
+      <ComposerOverlays
+        sessionId={sessionId}
+        touchInput={touchInput}
+        busy={busy}
+        starting={starting}
+        paused={paused}
+        sendable={sendable}
+        currentTurnAvailable={currentTurnAvailable}
+        wrapUpAvailable={wrapUpAvailable}
+        currentContextReady={currentContextReady}
+        supportsCurrentTurn={supportsCurrentTurn}
+        queue={queue}
+        nextAgentContext={nextAgentContext}
+        availableCommands={availableCommands}
+        provider={provider}
+        providerVersion={providerVersion}
+        providerDigest={providerDigest}
+        text={text}
+        setText={setText}
+        initialDraftText={initialDraftText}
+        messagePlaceholder={messagePlaceholder}
+        fullscreenTrayAttachments={fullscreenTrayAttachments}
+        removeAttachment={removeAttachment}
+        addFiles={addFiles}
+        pasteClipboardImages={pasteClipboardImages}
+        editorRef={editorRef}
+        queueBtnRef={queueBtnRef}
+        fileInputRef={fileInputRef}
+        surfaces={surfaces}
+        deliveryAnchor={deliveryAnchor}
+        closeDeliveryPicker={closeDeliveryPicker}
+        deliveryChoice={deliveryChoice}
+        deliverySourceCurrent={deliverySourceCurrent}
+        submitWithFeedback={submitWithFeedback}
+        submitFeedback={submitFeedback}
+        submitTracked={submitTracked}
+        dismissAfterMobileDelivery={dismissAfterMobileDelivery}
+        onSubmitted={onSubmitted}
+        jumpToFront={jumpToFront}
+        addToCurrentTurn={addToCurrentTurn}
+        addWrapUpPrompt={addWrapUpPrompt}
+        requestDelivery={requestDelivery}
+        saveDraft={saveDraft}
+        setScheduleTarget={setScheduleTarget}
         imgSel={imgSel}
         closeImgSel={closeImgSel}
         imagePreviewTap={imagePreviewTap}
         imageDeleteTap={imageDeleteTap}
-      />
-      {
-        /* Confirm for the session-lifecycle actions. Compact sends the agent's
-          slash-command; Clear is a cowboy session RESET (fresh agent context).
-          Both meaningfully change context, so neither fires on a bare tap; Clear
-          is styled destructive (it discards the agent's memory of the chat). */
-      }
-      {cmdConfirm !== null && <SessionActionConfirmDialog
-        action={cmdConfirm}
-        sessionId={sessionId}
-        provider={providerName(provider, providerVersion, providerDigest)}
-        activeTurn={busy || starting}
-        disableRestoreFocus={touchInput && cmdConfirm.kind === "reset"}
-        onClose={(): void => surfaces.close("context")}
-        onConfirm={confirmSessionAction}
-      />}
-      {
-        /* Mobile fullscreen compose (the ↗ on touch). A near-full-screen sheet for
-          comfortable long-form writing — the first-class editor + future home of a
-          markdown / rich-text toolbar + preview. Shares the composer's `text` +
-          attachments; the inline editor is hidden while this is open (xor), so the
-          shared editorRef points at the one mounted here. */
-      }
-      {composeFs && (
-        <FullscreenComposer
-          // SHARE the composer's editor handle so addFiles/submit/clear hit the
-          // fullscreen editor while it's mounted (the inline one is unmounted) —
-          // otherwise a pasted image attaches but inserts no inline thumbnail.
-          editorRef={editorRef}
-          // The expand tap already focused this editor in-gesture (flushSync), which
-          // is what ARMS the iOS long-press menu — so skip the programmatic timer
-          // focus (it would re-focus over it and could disarm the menu).
-          autoFocus={false}
-          // Mounts fresh on open, seeding from the CURRENT in-progress text (like
-          // the edit overlay) so inline text carries in; markdown stays literal.
-          value={text}
-          onChange={setText}
-          onSubmit={(): void => requestDelivery(() => surfaces.setFullscreen(false))}
-          sendButtonRef={queueBtnRef}
-          onSaveDraft={(): void => {
-            saveDraft();
-            surfaces.setFullscreen(false);
-          }}
-          onSchedule={(): void =>
-            setScheduleTarget({ id: undefined, initial: null })}
-          submitLabel={busy || queue.length > 0 ? "Send…" : nextAgentContext ? "Send & switch" : starting || paused ? "Enqueue" : "Send"}
-          onCollapse={(): void => {
-            // Carry fullscreen edits back to the inline editor. The inline editor
-            // REMOUNTS on close (it only renders while !composeFs) and seeds from
-            // initialDraftText (its uncontrolled seed) — so refresh that ref to the
-            // current text first, else closing reverts to the pre-expand text
-            // ("展开/收缩 state 不同步"). Can't feed `text` as the inline value: it'd
-            // re-apply on every keystroke and bounce the iOS caret (see line ~500).
-            initialDraftText.current = text;
-            // The fullscreen editor is the current focus owner. Replace it with
-            // the compact editor synchronously inside this same user gesture,
-            // then restore its exact selection before UIKit ends the keyboard
-            // transaction. A delayed effect or focusEnd() loses the user's caret.
-            const selection = editorRef.current?.getSelection();
-            beginMobileEditorFocusTransfer();
-            flushSync(() => surfaces.setFullscreen(false));
-            if (selection) editorRef.current?.focusSelection(selection);
-            else editorRef.current?.focusEnd();
-          }}
-          onAttach={(): void => fileInputRef.current?.click()}
-          onPasteFiles={(files, selection): void =>
-            addFiles(
-              files,
-              selection === undefined
-                ? { preserveFocus: true }
-                : { preserveFocus: true, selection },
-            )}
-          onPasteClipboardImages={pasteClipboardImages}
-          sessionId={sessionId}
-          commands={(): AvailableCommand[] => availableCommands}
-          placeholder={messagePlaceholder}
-          sendable={sendable}
-          attachmentsSlot={fullscreenTrayAttachments.length > 0
-            ? (
-              <AttachmentPreviews
-                attachments={fullscreenTrayAttachments}
-                onRemove={removeAttachment}
-              />
-            )
-            : undefined}
-        />
-      )}
-      {
-        /* Stop-confirm for the editor's Esc-to-stop (only fires while busy). The
-          navbar's Stop button keeps its own copy in SessionControls; both reuse
-          StopConfirmDialog and only one is ever open at a time. */
-      }
-      {cancelOpen && <StopConfirmDialog
-        open
-        onClose={(): void => surfaces.close("stop")}
-        onConfirm={(): void => {
-          importantHaptic();
-          cancelTurn(sessionId);
-          surfaces.close("stop");
-        }}
-      />}
-      {
-        /* Owned here (not in the drafts panel) so the undo snackbar survives
-          when moving the LAST draft unmounts that panel. */
-      }
-      <DraftMoveSurfaces
-        sessionId={sessionId}
+        cmdConfirm={cmdConfirm}
+        confirmSessionAction={confirmSessionAction}
+        composeFs={composeFs}
+        cancelOpen={cancelOpen}
         moveSrcId={moveSrcId}
-        closeMove={(): void => surfaces.close("move")}
       />
     </Box>
   );
 }
-
-// Confirm before stopping a running turn — the in-flight turn ends, so a single
-// click/Esc must not trigger it. Shared by the navbar's Stop button (SessionControls)
-// and the composer editor's Esc-to-stop; each owns its own `open` state, the markup
-// is one component. Command/Ctrl+Enter confirms; Esc dismisses (Dialog default).
-export function StopConfirmDialog({
-  open,
-  onClose,
-  onConfirm,
-}: {
-  open: boolean;
-  onClose: () => void;
-  onConfirm: () => void;
-}): React.JSX.Element {
-  useConfirmEnter(open, onConfirm);
-  return (
-    <ConfirmSheet
-      open={open}
-      onClose={onClose}
-      title="Stop the running turn?"
-      actions={
-        <>
-          <Button
-            color="inherit"
-            onClick={onClose}
-            sx={{ textTransform: "none" }}
-          >
-            Keep running
-            <Kbd keys="Esc" />
-          </Button>
-          <Button
-            color="error"
-            variant="contained"
-            onClick={onConfirm}
-            sx={{ textTransform: "none" }}
-          >
-            Stop
-            <Kbd keys={`${MOD_LABEL}${ENTER_LABEL}`} />
-          </Button>
-        </>
-      }
-    >
-      <DialogContentText>
-        The agent is still working. Stopping ends the current turn; whatever
-        it produced so far stays in the transcript.
-      </DialogContentText>
-    </ConfirmSheet>
-  );
-}
-
-// Mobile keeps the combined auto-scroll + Stop controls. Desktop moves Following
-// into the Conversation header and Stop into the Prompt's delivery row.
-export function AutoScrollAndStop({
-  sessionId,
-  status,
-  projection = "history",
-  dense = false,
-}: {
-  sessionId: string;
-  status: Status;
-  projection?: TranscriptProjection | undefined;
-  dense?: boolean;
-}): React.JSX.Element {
-  const sticky = useSticky(sessionId);
-  const exploreAtTail = useExploreAtTail(sessionId);
-  const [cancelOpen, setCancelOpen] = useState(false);
-  const busy = status === "busy";
-  const following = projection === "history"
-    ? sticky
-    : sticky && exploreAtTail && busy;
-  const size = dense ? "small" : "medium";
-  return (
-    <>
-      {
-        /* Auto-scroll / follow toggle. Default ON (primary = following the latest);
-          tap while inactive → scroll to bottom + follow again; tap while active →
-          stop following. Hover-only tooltip so a tap doesn't pop the bubble. */
-      }
-      <Tooltip
-        title={following
-          ? "Auto-scroll: on"
-          : projection === "explore"
-          ? "Scroll to page bottom"
-          : "Auto-scroll: off — tap to follow"}
-        disableFocusListener
-        disableTouchListener
-      >
-        <IconButton
-          size={size}
-          aria-label={following
-            ? "auto-scroll on"
-            : projection === "explore"
-            ? "scroll to page bottom"
-            : "auto-scroll off"}
-          color={following ? "primary" : "default"}
-          onClick={(): void => {
-            haptic();
-            if (projection === "explore") {
-              globalThis.dispatchEvent(
-                new CustomEvent("cowboy:explore-current-page-bottom", {
-                  detail: { sessionId },
-                }),
-              );
-              return;
-            }
-            if (sticky) setSticky(sessionId, false);
-            else requestStickToBottom(sessionId);
-          }}
-          sx={dense
-            ? {
-              width: desktopSize(32),
-              height: desktopSize(32),
-              "& .MuiSvgIcon-root": { fontSize: glyphSize(18) },
-            }
-            : undefined}
-        >
-          <VerticalAlignBottom fontSize={size} />
-        </IconButton>
-      </Tooltip>
-      {
-        /* Stop is ALWAYS shown so the row doesn't reflow when a turn starts/ends —
-          just disabled (greyed) when there's no running turn. <span> lets the
-          Tooltip attach over the disabled button. */
-      }
-      <Tooltip title="Stop">
-        <span>
-          <IconButton
-            size={size}
-            color="error"
-            aria-label="cancel"
-            disabled={!busy}
-            onClick={(): void => setCancelOpen(true)}
-            sx={dense
-              ? {
-                width: desktopSize(32),
-                height: desktopSize(32),
-                "& .MuiSvgIcon-root": { fontSize: glyphSize(18) },
-              }
-              : undefined}
-          >
-            <Stop fontSize={size} />
-          </IconButton>
-        </span>
-      </Tooltip>
-      <StopConfirmDialog
-        open={cancelOpen}
-        onClose={(): void => setCancelOpen(false)}
-        onConfirm={(): void => {
-          importantHaptic();
-          cancelTurn(sessionId);
-          setCancelOpen(false);
-        }}
-      />
-    </>
-  );
-}
-
-// The SESSION-level controls in the navbar: the agent-config ⊟ (options sheet),
-// plus — ON MOBILE — the auto-scroll + Stop pair. On desktop those two live in the
-// bottom status bar instead (AppStatusBar), so here they're gated to touch.
-// Store-driven, so the navbar renders it from just the active session's id + status.
-export function SessionControls({
-  sessionId,
-  status,
-  projection,
-  onProjectionChange,
-}: {
-  sessionId: string;
-  status: Status;
-  projection?: TranscriptProjection | undefined;
-  onProjectionChange?: ((projection: TranscriptProjection) => void) | undefined;
-}): React.JSX.Element {
-  const configOptions = useStoreSelector((snapshot) =>
-    snapshot.configOptions.get(sessionId) ?? EMPTY_CONFIG_OPTIONS
-  );
-  const session = useStoreSelector(
-    (snapshot) =>
-      snapshot.sessions.find((candidate) => candidate.id === sessionId),
-    sameComposerSheetSession,
-  );
-  const timelineState = useStoreSelector(
-    (snapshot) => composerTimelineSlice(snapshot.timelines.get(sessionId)),
-    sameComposerTimelineSlice,
-  );
-  const touchInput = useTouchComposer();
-  const [sheetOpen, setSheetOpen] = useState(false);
-  const [sheetFocus, setSheetFocus] = useState<SessionSettingsFocus>(
-    "session",
-  );
-  useEffect(() => {
-    const onOpen = (event: Event): void => {
-      if (!sessionSettingsEventMatches(event, sessionId)) return;
-      if (touchInput) releaseMobileComposerFocus();
-      setSheetFocus(sessionSettingsFocusFromEvent(event));
-      setSheetOpen(true);
-    };
-    const onClose = (event: Event): void => {
-      if (sessionSettingsEventMatches(event, sessionId)) setSheetOpen(false);
-    };
-    // A request made from another session's menu arrives before this mounts.
-    const pending = pendingSessionSettings(sessionId);
-    if (pending) {
-      setSheetFocus(pending);
-      setSheetOpen(true);
-    }
-    document.addEventListener(OPEN_SESSION_SETTINGS_EVENT, onOpen);
-    document.addEventListener(CLOSE_SESSION_SETTINGS_EVENT, onClose);
-    return () => {
-      document.removeEventListener(OPEN_SESSION_SETTINGS_EVENT, onOpen);
-      document.removeEventListener(CLOSE_SESSION_SETTINGS_EVENT, onClose);
-    };
-  }, [touchInput, sessionId]);
-  const dead = status === "exited" || status === "crashed" ||
-    status === "interrupted";
-  const providerUpdate = sessionProviderUpdate(session);
-  const optionPresentations = useMemo(
-    () =>
-      providerConfigOptionPresentations(
-        session?.provider,
-        session?.provider_version,
-        session?.provider_generation_digest,
-      ),
-    [
-      session?.provider,
-      session?.provider_generation_digest,
-      session?.provider_version,
-    ],
-  );
-  // Same fixed display order as the old inline chip row, so the sheet's selectors
-  // never reshuffle between config_option_update notifications.
-  const options = useMemo(() => {
-    return providerConfigOptions(session?.provider, configOptions).sort(
-      (a, b) => {
-        const ai = providerConfigOptionOrder(a, optionPresentations.get(a.id));
-        const bi = providerConfigOptionOrder(b, optionPresentations.get(b.id));
-        if (ai === bi) return a.id.localeCompare(b.id);
-        return ai - bi;
-      },
-    );
-  }, [configOptions, optionPresentations, session?.provider]);
-  const showSkeleton = !dead && options.length === 0 &&
-    (status === "starting" || status === "running");
-  const compactAction = useMemo(
-    () =>
-      resolveSessionAction(
-        "compact",
-        session?.provider ?? "",
-        timelineState.availableCommands,
-        session?.provider_version,
-        session?.provider_generation_digest,
-      ),
-    [
-      session?.provider,
-      session?.provider_version,
-      session?.provider_generation_digest,
-      timelineState.availableCommands,
-    ],
-  );
-  const clearAction = useMemo(
-    () =>
-      resolveSessionAction(
-        "clear",
-        session?.provider ?? "",
-        timelineState.availableCommands,
-        session?.provider_version,
-        session?.provider_generation_digest,
-      ),
-    [
-      session?.provider,
-      session?.provider_version,
-      session?.provider_generation_digest,
-      timelineState.availableCommands,
-    ],
-  );
-  const runSessionAction = (action: SessionAction): Promise<void> => {
-    haptic();
-    if (action.kind === "reset") return resetSession(sessionId).then(() => { notifyLineageChanged(sessionId); });
-    if (action.command !== undefined) {
-      return submitPrompt(sessionId, action.command, []);
-    }
-    return Promise.resolve();
-  };
-  return (
-    <>
-      {session && (
-        <Tooltip
-          title={providerUpdate
-            ? `Options · ${providerUpdate.version} update available`
-            : "Options"}
-        >
-          <IconButton
-            aria-label={providerUpdate
-              ? "options, Provider update available"
-              : "options"}
-            onPointerDown={(event): void => {
-              // Session settings lives in the navbar, outside the Composer's
-              // focus region. Release the active Mobile editor while the
-              // pointer gesture still owns it; by click time WebKit may have
-              // focused this button and hidden the keyboard without clearing
-              // the Composer's :focus-within geometry.
-              if (event.pointerType === "touch") {
-                event.currentTarget.dataset.touchActivated = "true";
-              } else if (event.pointerType === "mouse") {
-                delete event.currentTarget.dataset.touchActivated;
-              }
-              if (touchInput) releaseMobileComposerFocus();
-            }}
-            onPointerEnter={(event): void => {
-              if (event.pointerType === "mouse") {
-                delete event.currentTarget.dataset.touchActivated;
-              }
-            }}
-            onKeyDown={(event): void => {
-              delete event.currentTarget.dataset.touchActivated;
-            }}
-            onClick={(event): void => {
-              // Keyboard navigation does not emit pointerdown. Keep the same
-              // transition boundary for accessibility and hardware keyboards.
-              if (touchInput) releaseMobileComposerFocus();
-              setSheetFocus("session");
-              setSheetOpen(true);
-              // The sheet's footer dismiss mounts under this tap. Blur so
-              // WebKit cannot leave :hover/:focus paint on the trigger or
-              // retarget it onto the new close control at the bottom.
-              if (touchInput) event.currentTarget.blur();
-            }}
-            sx={{
-              // Same latch as the hamburger / Code buttons: iOS synthesizes
-              // :hover after a finger tap and leaves this navbar control
-              // looking selected, which then reads as a highlighted bottom
-              // chrome once the session sheet covers it.
-              "&[data-touch-activated='true']:hover, &[data-touch-activated='true'].Mui-focusVisible":
-                {
-                  bgcolor: "transparent",
-                },
-              "&[data-touch-activated='true']:active": {
-                bgcolor: "action.selected",
-              },
-            }}
-          >
-            <Badge
-              variant="dot"
-              color="info"
-              overlap="circular"
-              invisible={providerUpdate === null}
-              data-provider-update-badge={providerUpdate !== null || undefined}
-            >
-              <Tune />
-            </Badge>
-          </IconButton>
-        </Tooltip>
-      )}
-      {
-        /* Auto-scroll + Stop ride the navbar on MOBILE; desktop puts them in the
-          bottom status bar instead (see AppStatusBar), so gate them to touch here. */
-      }
-      {touchInput && (
-        <AutoScrollAndStop
-          sessionId={sessionId}
-          status={status}
-          projection={projection}
-        />
-      )}
-      {
-        /* Portal to <body>: SessionControls lives inside the navbar (a low z-index
-          stacking context), but the mobile config sheet is a NON-portaled DetentSheet
-          (position:fixed + zIndex.modal, rendered inline). Mounted in the navbar it
-          would be trapped BELOW the floating composer (its own higher stacking
-          context), which then bleeds through the open sheet. Portaling lifts it to the
-          top stacking context so it covers everything, like every other app sheet. */
-      }
-      {createPortal(
-        <ComposerSheet
-          open={sheetOpen}
-          focus={sheetFocus}
-          onClose={(): void => {
-            setSheetOpen(false);
-            setSheetFocus("session");
-          }}
-          session={session}
-          options={options}
-          loading={showSkeleton}
-          status={status}
-          compacting={status === "busy" && timelineState.compactingTail}
-          compactAction={compactAction}
-          clearAction={clearAction}
-          onSessionAction={runSessionAction}
-          projection={projection}
-          onProjectionChange={onProjectionChange}
-          onApplyPreset={(changes): Promise<void> =>
-            setSessionConfigOptions(sessionId, changes)}
-          onSelectOption={(configId, value): boolean =>
-            send({
-              type: "set_config_option",
-              session_id: sessionId,
-              config_id: configId,
-              value,
-            })}
-        />,
-        document.body,
-      )}
-    </>
-  );
-}
-
