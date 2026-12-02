@@ -160,13 +160,14 @@ export async function fetchSwarmStatus(
 
 export async function fetchSwarmMessages(
   sessionId: string,
-  options: { channel?: string; since?: number; limit?: number } = {},
+  options: { channel?: string; since?: number; limit?: number; tail?: boolean } = {},
   signal?: AbortSignal,
 ): Promise<SwarmMessagesResponse> {
   const params = new URLSearchParams();
   if (options.channel) params.set("channel", options.channel);
   if (options.since !== undefined) params.set("since", String(options.since));
   if (options.limit !== undefined) params.set("limit", String(options.limit));
+  if (options.tail) params.set("tail", "true");
   const qs = params.toString();
   const url = `${swarmBase(sessionId)}/messages${qs ? `?${qs}` : ""}`;
   const res = await apiFetch(url, {

@@ -7,9 +7,9 @@ use std::sync::Arc;
 use serde::Deserialize;
 
 use crate::store::swarms::{
-    BOARD_BODY_MAX_BYTES, COORDINATOR_PARTICIPANT_ID, PostSwarmMessage, PostSwarmMessageOutcome,
-    ReadSwarmMessagesOutcome, SwarmMemberRecord, SwarmMessageRecord, SwarmSenderKind,
-    SwarmTaskRecord,
+    BOARD_BODY_MAX_BYTES, COORDINATOR_PARTICIPANT_ID, ClaimSwarmTaskOutcome,
+    CompleteSwarmTaskOutcome, PostSwarmMessage, PostSwarmMessageOutcome, ReadSwarmMessagesOutcome,
+    SwarmMemberRecord, SwarmMessageRecord, SwarmSenderKind, SwarmTaskRecord,
 };
 
 use super::super::AppState;
@@ -377,9 +377,10 @@ pub async fn swarm_read(
                 .await
                 .map_err(|e| SwarmError::new("storage_error", e.to_string()))?
                 .ok_or_else(|| SwarmError::new("swarm_not_found", "no swarm for session"))?;
-            let now = now_ms();
             // Empty visible_channels signals Coordinator (all channels in swarm).
-            let out = store
+            // Multi-channel coordinator notice withdrawal runs atomically inside
+            // read_swarm_messages only when EVERY covered channel cursor is caught up.
+            store
                 .read_swarm_messages(
                     &swarm.swarm_id,
                     COORDINATOR_PARTICIPANT_ID,
@@ -388,20 +389,10 @@ pub async fn swarm_read(
                     req.since,
                     limit,
                     !req.peek,
-                    now,
+                    now_ms(),
                 )
                 .await
-                .map_err(|e| SwarmError::new("storage_error", e.to_string()))?;
-            if !req.peek && out.cursors_advanced {
-                let _ = store
-                    .withdraw_covered_coordinator_notice(
-                        &swarm.swarm_id,
-                        out.highest_returned_seq,
-                        now,
-                    )
-                    .await;
-            }
-            Ok(out)
+                .map_err(|e| SwarmError::new("storage_error", e.to_string()))
         }
         SwarmActor::Worker { member, swarm, .. } => {
             if let Some(ch) = ch_filter
@@ -429,13 +420,40 @@ pub async fn swarm_read(
     }
 }
 
-/// Claim the next pending task from the Swarm task queue (Coordinator or Worker).
+/// Read the latest `limit` board messages in chronological order for the Owner
+/// Tasks Pane UI (`tail: true`, never advances Coordinator cursors).
+pub async fn owner_read_messages_tail(
+    state: &AppState,
+    coordinator_session_id: &str,
+    channel: Option<&str>,
+    limit: Option<i64>,
+) -> Result<ReadSwarmMessagesOutcome, SwarmError> {
+    let store = state
+        .store
+        .as_ref()
+        .ok_or_else(|| SwarmError::new("storage_unavailable", "durable storage unavailable"))?;
+    let swarm = store
+        .latest_swarm_for_coordinator(coordinator_session_id)
+        .await
+        .map_err(|e| SwarmError::new("storage_error", e.to_string()))?
+        .ok_or_else(|| SwarmError::new("swarm_not_found", "no swarm for session"))?;
+    let ch_filter = channel.map(str::trim).filter(|s| !s.is_empty());
+    let bounded = limit.unwrap_or(100).clamp(1, 100);
+    store
+        .read_swarm_messages_tail(&swarm.swarm_id, ch_filter, bounded)
+        .await
+        .map_err(|e| SwarmError::new("storage_error", e.to_string()))
+}
+
+/// Claim the next pending task from the Swarm task queue (Coordinator or Worker)
+/// atomically with `swarm_operations` idempotency.
 /// Workers may only claim tasks in their subscribed channels.
 pub async fn swarm_claim(
     state: &Arc<AppState>,
     caller_session_id: &str,
     channel: Option<&str>,
-) -> Result<Option<SwarmTaskRecord>, SwarmError> {
+    op: Option<(&str, &str)>,
+) -> Result<(Option<SwarmTaskRecord>, bool), SwarmError> {
     let store = state
         .store
         .as_ref()
@@ -477,30 +495,42 @@ pub async fn swarm_claim(
                 )
             }
         };
-    let claimed = store
+    let store_op = op.map(|(op_id, args_hash)| (caller_session_id, op_id, args_hash));
+    match store
         .claim_next_swarm_task(
             &swarm_id,
             &actor_id,
             &actor_name,
             &visible_channels,
             ch_filter,
+            store_op,
             now_ms(),
         )
         .await
-        .map_err(|e| SwarmError::new("storage_error", e.to_string()))?;
-    if claimed.is_some() {
-        state.hub.broadcast_swarm_updated(&coord_id, &swarm_id);
+        .map_err(|e| SwarmError::new("storage_error", e.to_string()))?
+    {
+        ClaimSwarmTaskOutcome::Claimed(task) => {
+            state.hub.broadcast_swarm_updated(&coord_id, &swarm_id);
+            Ok((Some(task), false))
+        }
+        ClaimSwarmTaskOutcome::Replayed(task) => Ok((task, true)),
+        ClaimSwarmTaskOutcome::NoTask => Ok((None, false)),
+        ClaimSwarmTaskOutcome::Conflict => Err(SwarmError::new(
+            "operation_conflict",
+            "operation id used with different action or arguments",
+        )),
     }
-    Ok(claimed)
 }
 
-/// Mark a claimed task completed and post a system completion note waking coordinator.
+/// Mark a claimed task completed atomically with `swarm_operations` idempotency
+/// and post a system completion note waking coordinator.
 pub async fn swarm_complete_task(
     state: &Arc<AppState>,
     caller_session_id: &str,
     task_id: &str,
     summary: &str,
-) -> Result<(SwarmTaskRecord, SwarmMessageRecord), SwarmError> {
+    op: Option<(&str, &str)>,
+) -> Result<(SwarmTaskRecord, SwarmMessageRecord, bool), SwarmError> {
     let store = state
         .store
         .as_ref()
@@ -528,30 +558,39 @@ pub async fn swarm_complete_task(
             member.name,
         ),
     };
-    let result = store
+    let store_op = op.map(|(op_id, args_hash)| (caller_session_id, op_id, args_hash));
+    match store
         .complete_swarm_task(
             &swarm_id,
             task_id.trim(),
             &actor_id,
             &actor_name,
             summary,
+            store_op,
             now_ms(),
         )
         .await
         .map_err(|e| SwarmError::new("storage_error", e.to_string()))?
-        .ok_or_else(|| {
-            SwarmError::new(
-                "task_not_completable",
-                "task not found, not in_progress, or not claimed by caller",
-            )
-        })?;
-    state.hub.broadcast_swarm_updated(&coord_id, &swarm_id);
-    if actor_id != COORDINATOR_PARTICIPANT_ID {
-        let st = Arc::clone(state);
-        let sw_id = swarm_id;
-        tokio::spawn(async move {
-            try_wake_coordinator(&st, &sw_id).await;
-        });
+    {
+        CompleteSwarmTaskOutcome::Completed { task, message } => {
+            state.hub.broadcast_swarm_updated(&coord_id, &swarm_id);
+            if actor_id != COORDINATOR_PARTICIPANT_ID {
+                let st = Arc::clone(state);
+                let sw_id = swarm_id;
+                tokio::spawn(async move {
+                    try_wake_coordinator(&st, &sw_id).await;
+                });
+            }
+            Ok((task, message, false))
+        }
+        CompleteSwarmTaskOutcome::Replayed { task, message } => Ok((task, message, true)),
+        CompleteSwarmTaskOutcome::Conflict => Err(SwarmError::new(
+            "operation_conflict",
+            "operation id used with different action or arguments",
+        )),
+        CompleteSwarmTaskOutcome::NotCompletable => Err(SwarmError::new(
+            "task_not_completable",
+            "task not found, not in_progress, or not claimed by caller",
+        )),
     }
-    Ok(result)
 }

@@ -296,7 +296,7 @@ pub struct SwarmMemberRecord {
     pub fork_mode: Option<String>,
     pub channels: Vec<String>,
     pub assignment_channel: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing)]
     pub initial_prompt: Option<String>,
     pub state: SwarmMemberState,
     pub cleanup_state: SwarmCleanupState,
@@ -480,6 +480,28 @@ pub enum SwarmOperationLookup {
     Missing,
     Found(SwarmOperationRecord),
     Conflict,
+}
+
+#[derive(Debug, Clone)]
+pub enum ClaimSwarmTaskOutcome {
+    Claimed(SwarmTaskRecord),
+    Replayed(Option<SwarmTaskRecord>),
+    Conflict,
+    NoTask,
+}
+
+#[derive(Debug, Clone)]
+pub enum CompleteSwarmTaskOutcome {
+    Completed {
+        task: SwarmTaskRecord,
+        message: SwarmMessageRecord,
+    },
+    Replayed {
+        task: SwarmTaskRecord,
+        message: SwarmMessageRecord,
+    },
+    Conflict,
+    NotCompletable,
 }
 
 #[derive(Debug, Clone)]

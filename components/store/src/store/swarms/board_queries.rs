@@ -26,6 +26,25 @@ use super::queries::{
     NoticeRow, SWARM_COLS, SwarmRow, build_contiguous_digest,
 };
 
+fn format_member_wake_notice_text(
+    member: &super::types::SwarmMemberRecord,
+    digest_text: String,
+) -> String {
+    // If this worker was parked at start (turn_count == 0), deliver its full
+    // persisted Turn-1 spec (<cowboy_swarm_member>, fork snapshot, untruncated
+    // brief) ahead of the board digest.
+    if member.turn_count == 0
+        && let Some(spec) = member
+            .initial_prompt
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+    {
+        format!("{spec}\n\n{digest_text}")
+    } else {
+        digest_text
+    }
+}
+
 macro_rules! swarm_board_impl {
     (
         $backend:ty,
@@ -401,12 +420,124 @@ macro_rules! swarm_board_impl {
                 } else {
                     false
                 };
+                if cursors_advanced && participant_id == COORDINATOR_PARTICIPANT_ID {
+                    Self::withdraw_fully_covered_coordinator_notice_tx(&mut tx, swarm_id, now_ms)
+                        .await?;
+                }
                 tx.commit().await?;
                 Ok(ReadSwarmMessagesOutcome {
                     messages,
                     effective_since,
                     highest_returned_seq,
                     cursors_advanced,
+                })
+            }
+
+            /// Withdraw an unstamped `enqueued` Coordinator notice ONLY when EVERY
+            /// channel entry in `covered_cursors_json` is covered by the Coordinator's
+            /// updated `last_read_seq` inside the same transaction.
+            async fn withdraw_fully_covered_coordinator_notice_tx(
+                tx: &mut sqlx::Transaction<'_, $db>,
+                swarm_id: &str,
+                now_ms: i64,
+            ) -> Result<bool> {
+                let notice_row: Option<(String, String)> = sqlx::query_as(
+                    "SELECT completion_id, covered_cursors_json FROM swarm_notices \
+                     WHERE swarm_id = $1 AND target_participant_id = $2 \
+                       AND state = 'enqueued' AND dispatch_started_at_ms IS NULL \
+                     LIMIT 1",
+                )
+                .bind(swarm_id)
+                .bind(COORDINATOR_PARTICIPANT_ID)
+                .fetch_optional(&mut **tx)
+                .await?;
+                let Some((completion_id, covered_json)) = notice_row else {
+                    return Ok(false);
+                };
+                let covered: BTreeMap<String, i64> =
+                    serde_json::from_str(&covered_json).unwrap_or_default();
+                if covered.is_empty() {
+                    return Ok(false);
+                }
+                let updated_rows: Vec<(String, i64)> = sqlx::query_as(
+                    "SELECT channel, last_read_seq FROM swarm_read_cursors \
+                     WHERE swarm_id = $1 AND participant_id = $2",
+                )
+                .bind(swarm_id)
+                .bind(COORDINATOR_PARTICIPANT_ID)
+                .fetch_all(&mut **tx)
+                .await?;
+                let updated_map: BTreeMap<String, i64> = updated_rows.into_iter().collect();
+                let all_covered = covered
+                    .iter()
+                    .all(|(ch, &cov_seq)| updated_map.get(ch).copied().unwrap_or(0) >= cov_seq);
+                if !all_covered {
+                    return Ok(false);
+                }
+                let sql = format!(
+                    "UPDATE swarm_notices \
+                     SET state = 'consumed', reason = 'already_read', \
+                         updated_at_ms = {}(updated_at_ms + 1, $3) \
+                     WHERE swarm_id = $1 AND completion_id = $2 \
+                       AND state = 'enqueued' AND dispatch_started_at_ms IS NULL",
+                    $max_fn
+                );
+                let res = sqlx::query(&sql)
+                    .bind(swarm_id)
+                    .bind(&completion_id)
+                    .bind(now_ms)
+                    .execute(&mut **tx)
+                    .await?;
+                Ok(res.rows_affected() > 0)
+            }
+
+            /// Read the latest `limit` board messages in chronological order
+            /// (read-only tail view for the Owner Tasks Pane UI; never advances cursors).
+            pub(super) async fn read_swarm_messages_tail(
+                &self,
+                swarm_id: &str,
+                channel_filter: Option<&str>,
+                limit: i64,
+            ) -> Result<ReadSwarmMessagesOutcome> {
+                let bounded_limit = limit.clamp(1, 100);
+                let mut rows: Vec<SwarmMessageRecord> = if let Some(ch) = channel_filter {
+                    let sql = format!(
+                        "SELECT {MESSAGE_COLS} FROM swarm_messages \
+                         WHERE swarm_id = $1 AND channel = $2 \
+                         ORDER BY seq DESC LIMIT $3"
+                    );
+                    sqlx::query_as::<_, MessageRow>(&sql)
+                        .bind(swarm_id)
+                        .bind(ch)
+                        .bind(bounded_limit)
+                        .fetch_all(&self.pool)
+                        .await?
+                        .into_iter()
+                        .map(MessageRow::decode)
+                        .collect::<Result<Vec<_>>>()?
+                } else {
+                    let sql = format!(
+                        "SELECT {MESSAGE_COLS} FROM swarm_messages \
+                         WHERE swarm_id = $1 \
+                         ORDER BY seq DESC LIMIT $2"
+                    );
+                    sqlx::query_as::<_, MessageRow>(&sql)
+                        .bind(swarm_id)
+                        .bind(bounded_limit)
+                        .fetch_all(&self.pool)
+                        .await?
+                        .into_iter()
+                        .map(MessageRow::decode)
+                        .collect::<Result<Vec<_>>>()?
+                };
+                rows.reverse();
+                let effective_since = rows.first().map_or(0, |m| m.seq.saturating_sub(1));
+                let highest_returned_seq = rows.last().map_or(0, |m| m.seq);
+                Ok(ReadSwarmMessagesOutcome {
+                    messages: rows,
+                    effective_since,
+                    highest_returned_seq,
+                    cursors_advanced: false,
                 })
             }
 
@@ -712,12 +843,13 @@ macro_rules! swarm_board_impl {
                     Some(&member.channels),
                 )
                 .await?;
-                let Some((notice_text, target_seq, covered)) =
+                let Some((digest_text, target_seq, covered)) =
                     build_contiguous_digest(swarm_id, &format!("@{}", member.name), &candidates)
                 else {
                     tx.rollback().await?;
                     return Ok(AdmitSwarmWakeOutcome::NothingUndelivered);
                 };
+                let notice_text = format_member_wake_notice_text(&member, digest_text);
                 if member
                     .last_wake_dispatched_at_ms
                     .is_some_and(|prev| now_ms.saturating_sub(prev) < WAKE_COOLDOWN_MS)
@@ -1094,36 +1226,6 @@ macro_rules! swarm_board_impl {
                     }
                 }
                 Ok(all.into_iter().collect())
-            }
-
-            /// Withdraw an unstamped `enqueued` Coordinator notice whose covered
-            /// `target_seq` has already been read manually (`max_read_seq`).
-            /// Never advances `delivered_seq`.
-            pub(super) async fn withdraw_covered_coordinator_notice(
-                &self,
-                swarm_id: &str,
-                max_read_seq: i64,
-                now_ms: i64,
-            ) -> Result<bool> {
-                let sql = format!(
-                    "UPDATE swarm_notices \
-                     SET state = 'consumed', reason = 'already_read', \
-                         updated_at_ms = {}(updated_at_ms + 1, $4) \
-                     WHERE swarm_id = $1 \
-                       AND target_participant_id = $2 \
-                       AND state = 'enqueued' \
-                       AND dispatch_started_at_ms IS NULL \
-                       AND target_seq <= $3",
-                    $max_fn
-                );
-                let res = sqlx::query(&sql)
-                    .bind(swarm_id)
-                    .bind(COORDINATOR_PARTICIPANT_ID)
-                    .bind(max_read_seq)
-                    .bind(now_ms)
-                    .execute(&self.pool)
-                    .await?;
-                Ok(res.rows_affected() > 0)
             }
 
             /// Release a stuck/absent `enqueued` or `accepted` Swarm notice by

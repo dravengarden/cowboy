@@ -135,8 +135,8 @@ export function useSwarm(
         setStatus(nextStatus);
         if (nextStatus?.swarm) {
           const msgOpts = channelFilter
-            ? { channel: channelFilter, since: 0, limit: 100 }
-            : { since: 0, limit: 100 };
+            ? { channel: channelFilter, tail: true, limit: 100 }
+            : { tail: true, limit: 100 };
           const msgResp = await fetchSwarmMessages(sessionId, msgOpts, controller.signal);
           if (cancelled) return;
           setMessages(msgResp.messages);

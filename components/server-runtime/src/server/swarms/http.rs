@@ -19,7 +19,8 @@ use serde_json::json;
 use super::super::AppState;
 use super::{
     PostMessageRequest, ReadBoardRequest, SwarmError, close_swarm, kill_swarm_member_by_id,
-    owner_post_message, resume_swarm_member, stop_swarm_member, swarm_read, swarm_status,
+    owner_post_message, owner_read_messages_tail, resume_swarm_member, stop_swarm_member,
+    swarm_read, swarm_status,
 };
 
 fn reject_orchestrated_child(state: &AppState, session_id: &str) -> Option<Response> {
@@ -72,11 +73,13 @@ struct MessagesQuery {
     since: Option<i64>,
     #[serde(default)]
     limit: Option<i64>,
+    #[serde(default)]
+    tail: bool,
 }
 
-/// `GET /api/sessions/{id}/swarm/messages` — read-only board messages (`peek: true`
-/// and explicit default `since = 0` so Owner viewing the Tasks Pane is independent
-/// of Coordinator's `last_read_seq` and never advances cursors).
+/// `GET /api/sessions/{id}/swarm/messages` — read-only board messages (`peek: true`).
+/// When `tail=true` or `since` is omitted, returns the newest `limit` messages in
+/// chronological order so long-lived Swarms (>100 posts) stay current in the Owner UI.
 async fn api_get_messages(
     State(state): State<Arc<AppState>>,
     Path(session_id): Path<String>,
@@ -85,13 +88,18 @@ async fn api_get_messages(
     if let Some(resp) = reject_orchestrated_child(&state, &session_id) {
         return resp;
     }
-    let req = ReadBoardRequest {
-        channel: query.channel,
-        since: Some(query.since.unwrap_or(0)),
-        limit: query.limit,
-        peek: true,
+    let result = if query.tail || query.since.is_none() {
+        owner_read_messages_tail(&state, &session_id, query.channel.as_deref(), query.limit).await
+    } else {
+        let req = ReadBoardRequest {
+            channel: query.channel,
+            since: query.since,
+            limit: query.limit,
+            peek: true,
+        };
+        swarm_read(&state, &session_id, req).await
     };
-    match swarm_read(&state, &session_id, req).await {
+    match result {
         Ok(out) => Json(json!({
             "messages": out.messages,
             "effective_since": out.effective_since,

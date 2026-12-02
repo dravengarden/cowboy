@@ -16,18 +16,18 @@ use anyhow::Result;
 use super::{StorageBackend, Store};
 pub use types::{
     ALL_MENTION_COOLDOWN_MS, AdmitCoordinatorWakeOutcome, AdmitSwarmAdd, AdmitSwarmAddOutcome,
-    AdmitSwarmWakeOutcome, BOARD_BODY_MAX_BYTES, COORDINATOR_PARTICIPANT_ID,
-    DEFAULT_MAX_TOTAL_WAKEUPS, DEFAULT_MAX_TURNS_PER_MEMBER, DIGEST_MAX_BYTES, DIGEST_MAX_MESSAGES,
-    DeferredWakeCandidate, ERROR_MAX_BYTES, EnsureSwarmRequest, MAX_ACTIVE_WORKERS_PER_SWARM,
-    MAX_CHANNELS_PER_SWARM, MAX_SHARDS_PER_ADD, MAX_SWARM_DEPTH, MAX_TOTAL_MEMBERS_PER_SWARM,
-    MAX_TOTAL_WAKEUPS_CEILING, MAX_TURNS_PER_MEMBER_CEILING, OWNER_PARTICIPANT_ID,
-    PLAN_JSON_MAX_BYTES, PostSwarmMessage, PostSwarmMessageOutcome, ReadSwarmMessagesOutcome,
-    SWARM_TITLE_MAX_BYTES, SYSTEM_PARTICIPANT_ID, StartSwarmMemberOutcome, SwarmCleanupState,
-    SwarmMemberRecord, SwarmMemberState, SwarmMessageRecord, SwarmNoticeRecord,
-    SwarmOperationLookup, SwarmOperationRecord, SwarmReadCursorRecord, SwarmRecord,
-    SwarmSenderKind, SwarmShardSpec, SwarmState, SwarmTaskRecord, SwarmTaskStatus,
-    SwarmWorkspaceMode, TASK_BODY_MAX_BYTES, TASK_SUMMARY_MAX_BYTES, TASK_TITLE_MAX_BYTES,
-    WAKE_COOLDOWN_MS, completion_id_for_swarm_wake,
+    AdmitSwarmWakeOutcome, BOARD_BODY_MAX_BYTES, COORDINATOR_PARTICIPANT_ID, ClaimSwarmTaskOutcome,
+    CompleteSwarmTaskOutcome, DEFAULT_MAX_TOTAL_WAKEUPS, DEFAULT_MAX_TURNS_PER_MEMBER,
+    DIGEST_MAX_BYTES, DIGEST_MAX_MESSAGES, DeferredWakeCandidate, ERROR_MAX_BYTES,
+    EnsureSwarmRequest, MAX_ACTIVE_WORKERS_PER_SWARM, MAX_CHANNELS_PER_SWARM, MAX_SHARDS_PER_ADD,
+    MAX_SWARM_DEPTH, MAX_TOTAL_MEMBERS_PER_SWARM, MAX_TOTAL_WAKEUPS_CEILING,
+    MAX_TURNS_PER_MEMBER_CEILING, OWNER_PARTICIPANT_ID, PLAN_JSON_MAX_BYTES, PostSwarmMessage,
+    PostSwarmMessageOutcome, ReadSwarmMessagesOutcome, SWARM_TITLE_MAX_BYTES,
+    SYSTEM_PARTICIPANT_ID, StartSwarmMemberOutcome, SwarmCleanupState, SwarmMemberRecord,
+    SwarmMemberState, SwarmMessageRecord, SwarmNoticeRecord, SwarmOperationLookup,
+    SwarmOperationRecord, SwarmReadCursorRecord, SwarmRecord, SwarmSenderKind, SwarmShardSpec,
+    SwarmState, SwarmTaskRecord, SwarmTaskStatus, SwarmWorkspaceMode, TASK_BODY_MAX_BYTES,
+    TASK_SUMMARY_MAX_BYTES, TASK_TITLE_MAX_BYTES, WAKE_COOLDOWN_MS, completion_id_for_swarm_wake,
 };
 
 /// Advance `swarm_read_cursors.delivered_seq` strictly when a `swarm_notices`
@@ -473,8 +473,9 @@ impl Store {
         member_name: &str,
         visible_channels: &[String],
         channel_filter: Option<&str>,
+        op: Option<(&str, &str, &str)>,
         now_ms: i64,
-    ) -> Result<Option<SwarmTaskRecord>> {
+    ) -> Result<ClaimSwarmTaskOutcome> {
         dispatch!(
             self,
             claim_next_swarm_task(
@@ -483,11 +484,13 @@ impl Store {
                 member_name,
                 visible_channels,
                 channel_filter,
+                op,
                 now_ms
             )
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn complete_swarm_task(
         &self,
         swarm_id: &str,
@@ -495,8 +498,9 @@ impl Store {
         actor_participant_id: &str,
         actor_name: &str,
         summary: &str,
+        op: Option<(&str, &str, &str)>,
         now_ms: i64,
-    ) -> Result<Option<(SwarmTaskRecord, SwarmMessageRecord)>> {
+    ) -> Result<CompleteSwarmTaskOutcome> {
         dispatch!(
             self,
             complete_swarm_task(
@@ -505,6 +509,7 @@ impl Store {
                 actor_participant_id,
                 actor_name,
                 summary,
+                op,
                 now_ms
             )
         )
@@ -673,15 +678,15 @@ impl Store {
         dispatch!(self, list_swarm_channels(swarm_id))
     }
 
-    pub async fn withdraw_covered_coordinator_notice(
+    pub async fn read_swarm_messages_tail(
         &self,
         swarm_id: &str,
-        max_read_seq: i64,
-        now_ms: i64,
-    ) -> Result<bool> {
+        channel_filter: Option<&str>,
+        limit: i64,
+    ) -> Result<ReadSwarmMessagesOutcome> {
         dispatch!(
             self,
-            withdraw_covered_coordinator_notice(swarm_id, max_read_seq, now_ms)
+            read_swarm_messages_tail(swarm_id, channel_filter, limit)
         )
     }
 

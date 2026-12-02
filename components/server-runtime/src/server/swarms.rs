@@ -34,8 +34,8 @@ use super::AppState;
 use super::subagents::confirmed_session_mode;
 
 pub use board::{
-    PostMessageRequest, ReadBoardRequest, owner_post_message, swarm_claim, swarm_complete_task,
-    swarm_post, swarm_read,
+    PostMessageRequest, ReadBoardRequest, owner_post_message, owner_read_messages_tail,
+    swarm_claim, swarm_complete_task, swarm_post, swarm_read,
 };
 pub use spawn::{AddWorkerRequest, kill_swarm_member_by_id, swarm_add, swarm_kill, swarm_model};
 
@@ -254,7 +254,10 @@ pub async fn swarm_status(
             let members = store
                 .list_swarm_members(&swarm.swarm_id)
                 .await
-                .map_err(|e| SwarmError::new("storage_error", e.to_string()))?;
+                .map_err(|e| SwarmError::new("storage_error", e.to_string()))?
+                .into_iter()
+                .map(|m| redact_member_for_worker(&member, &visible, m))
+                .collect();
             let tasks = store
                 .list_swarm_tasks(&swarm.swarm_id)
                 .await
@@ -279,6 +282,35 @@ pub async fn swarm_status(
             })
         }
     }
+}
+
+/// Redact peer member records before returning `swarm.status` to a worker so
+/// private briefs (`initial_prompt`), coordinator fork snapshots, peer session/
+/// account/workspace paths, error strings, and unsubscribed channels never leak.
+pub(crate) fn redact_member_for_worker(
+    caller: &SwarmMemberRecord,
+    visible_channels: &BTreeSet<&str>,
+    mut m: SwarmMemberRecord,
+) -> SwarmMemberRecord {
+    // Internal Turn-1 prompt/fork snapshot is NEVER exposed in worker status views.
+    m.initial_prompt = None;
+    let is_self_or_own_helper =
+        m.member_id == caller.member_id || m.spawned_by_id == caller.member_id;
+    if !is_self_or_own_helper {
+        m.session_id.clear();
+        m.owner_user_id.clear();
+        m.provider_account_id.clear();
+        m.workspace_path.clear();
+        m.branch_name = None;
+        m.forked_from_session_id = None;
+        m.last_error = None;
+        m.channels
+            .retain(|ch| visible_channels.contains(ch.as_str()));
+        if !visible_channels.contains(m.assignment_channel.as_str()) {
+            m.assignment_channel.clear();
+        }
+    }
+    m
 }
 
 fn redact_plan_json_for_channels(plan_json: &str, visible: &BTreeSet<&str>) -> String {
@@ -871,4 +903,73 @@ pub fn is_external_child_command_blocked(cmd: &crate::core::Inbound) -> bool {
 #[allow(dead_code)]
 fn _swarm_state_is_active(state: SwarmState) -> bool {
     state == SwarmState::Active
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::swarms::{SwarmCleanupState, SwarmWorkspaceMode};
+
+    fn sample_member(id: &str, name: &str, spawned_by: &str, ch: &str) -> SwarmMemberRecord {
+        SwarmMemberRecord {
+            member_id: id.to_owned(),
+            swarm_id: "swm-1".to_owned(),
+            name: name.to_owned(),
+            session_id: format!("sess-{id}"),
+            owner_user_id: "owner-secret".to_owned(),
+            provider_account_id: "acct-secret".to_owned(),
+            runtime_machine_id: "hawk".to_owned(),
+            target_machine_id: "hawk".to_owned(),
+            operation_id: "op-1".to_owned(),
+            shard_index: 0,
+            args_hash: "h".to_owned(),
+            spawned_by_id: spawned_by.to_owned(),
+            spawned_by_name: spawned_by.to_owned(),
+            depth: 1,
+            workspace_mode: SwarmWorkspaceMode::Share,
+            workspace_path: format!("/private/wt/{id}"),
+            branch_name: Some(format!("branch-{id}")),
+            model: None,
+            enable_write_tools: true,
+            enable_mcp_tools: false,
+            forked_from_participant_id: Some("coordinator".to_owned()),
+            forked_from_session_id: Some("coord-sess".to_owned()),
+            forked_before_seq: Some(42),
+            fork_mode: Some("transcript_snapshot".to_owned()),
+            channels: vec!["main".to_owned(), ch.to_owned()],
+            assignment_channel: ch.to_owned(),
+            initial_prompt: Some("SECRET COORDINATOR FORK SNAPSHOT".to_owned()),
+            state: SwarmMemberState::Working,
+            cleanup_state: SwarmCleanupState::Unconfirmed,
+            held: false,
+            turn_count: 1,
+            active_turn_seq: 1,
+            turn_start_post_seq: 0,
+            wake_generation: 0,
+            last_post_seq: 0,
+            last_post_at_ms: None,
+            last_wake_dispatched_at_ms: None,
+            budget_notified_at_ms: None,
+            clear_generation: 0,
+            last_error: Some("secret stderr".to_owned()),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+            killed_at_ms: None,
+        }
+    }
+
+    #[test]
+    fn worker_status_redacts_peer_initial_prompt_and_private_fields() {
+        let caller = sample_member("mem-1", "alpha", "coordinator", "main");
+        let peer = sample_member("mem-2", "beta", "coordinator", "secret-ch");
+        let visible: BTreeSet<&str> = caller.channels.iter().map(String::as_str).collect();
+        let redacted = redact_member_for_worker(&caller, &visible, peer);
+        let serialized = serde_json::to_string(&redacted).unwrap();
+        assert!(!serialized.contains("SECRET COORDINATOR FORK SNAPSHOT"));
+        assert!(!serialized.contains("sess-mem-2"));
+        assert!(!serialized.contains("/private/wt/mem-2"));
+        assert!(!serialized.contains("acct-secret"));
+        assert!(!serialized.contains("secret-ch"));
+        assert!(!serialized.contains("secret stderr"));
+    }
 }

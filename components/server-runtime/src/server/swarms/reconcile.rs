@@ -378,27 +378,80 @@ async fn reconcile_working_member(state: &Arc<AppState>, rec: &SwarmMemberRecord
     let Some(store) = state.store.as_ref() else {
         return;
     };
-    let session_gone = state.hub.session_info(&rec.session_id).is_none();
+    let session_info = state.hub.session_info(&rec.session_id);
+    let session_gone = session_info.is_none();
     let live = state.supervisor.has_live_worker(&rec.session_id);
-    let status = state
-        .hub
-        .session_info(&rec.session_id)
-        .map(|i| i.meta.status);
+    let status = session_info.as_ref().map(|i| i.meta.status);
     let stuck_no_worker =
         !live && now.saturating_sub(rec.updated_at_ms) >= STALE_WORKING_NO_WORKER_MS;
+
+    // Reboot/lost-hook convergence: if the current turn's durable notice
+    // (wake_generation == 0 for Turn 1, or N for wake N) is already durably
+    // settled (`consumed` or `unknown`), or its echoed TurnEnd is already
+    // committed, or the worker is idle (not Busy) with no active notice in flight,
+    // settle `working -> waiting` idempotently so members never wedge after a
+    // Controller restart or dropped post-commit hook!
+    let turn_cid = crate::store::swarms::completion_id_for_swarm_wake(
+        &rec.swarm_id,
+        &rec.member_id,
+        rec.wake_generation,
+    );
+    let notice_settled = match store.swarm_notice(&rec.session_id, &turn_cid).await {
+        Ok(Some(n)) => matches!(
+            n.state,
+            NoticeDeliveryState::Consumed | NoticeDeliveryState::Unknown
+        ),
+        _ => false,
+    };
+    let echo_finished = if !notice_settled {
+        matches!(
+            store
+                .call_notice_echo_outcome(&rec.session_id, &turn_cid)
+                .await,
+            Ok(crate::store::NoticeEchoEvidence::Echoed {
+                turn_completed: Some(_),
+                ..
+            })
+        )
+    } else {
+        false
+    };
+    let idle_without_active_notice = status != Some(Status::Busy)
+        && store
+            .active_swarm_notice_for_participant(&rec.swarm_id, &rec.member_id)
+            .await
+            .ok()
+            .flatten()
+            .is_none();
+
     if session_gone
-        || matches!(status, Some(Status::Crashed | Status::Exited)) && !live
+        || (matches!(status, Some(Status::Crashed | Status::Exited)) && !live)
         || stuck_no_worker
+        || notice_settled
+        || echo_finished
+        || idle_without_active_notice
     {
         let preview = extract_last_assistant_preview(state, &rec.session_id).await;
-        if let Ok(Some((settled, _))) = store
+        if let Ok(Some((settled, silent_note))) = store
             .settle_swarm_member_turn(&rec.member_id, rec.active_turn_seq, preview.as_deref(), now)
             .await
-            && let Ok(Some(sw)) = store.swarm_by_id(&settled.swarm_id).await
         {
-            state
-                .hub
-                .broadcast_swarm_updated(&sw.coordinator_session_id, &sw.swarm_id);
+            if let Ok(Some(sw)) = store.swarm_by_id(&settled.swarm_id).await {
+                state
+                    .hub
+                    .broadcast_swarm_updated(&sw.coordinator_session_id, &sw.swarm_id);
+            }
+            if let Some(_note) = silent_note {
+                let mut targets = vec![COORDINATOR_PARTICIPANT_ID.to_owned()];
+                if !settled.spawned_by_id.is_empty()
+                    && settled.spawned_by_id != COORDINATOR_PARTICIPANT_ID
+                {
+                    targets.insert(0, settled.spawned_by_id.clone());
+                }
+                try_wake_targets(state, &settled.swarm_id, &targets).await;
+            }
+            drain_deferred_swarm_wakes(state, &settled.runtime_machine_id).await;
+            try_wake_member(state, &settled.swarm_id, &settled.member_id).await;
         }
     }
 }

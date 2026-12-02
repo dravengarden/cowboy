@@ -220,28 +220,16 @@ pub(super) async fn execute_claim(
     operation: &str,
 ) -> Result<Value, &'static str> {
     let args_hash = crate::managed_calls::canonical_digest(&args);
-    if let Some(replayed) =
-        check_op_replay(state, &meta.id, operation, "swarm.claim", &args_hash).await?
-    {
-        return Ok(replayed);
-    }
     let req: ClaimArgs = serde_json::from_value(args).map_err(|_| "invalid_argument")?;
-    match swarm_claim(state, &meta.id, req.channel.as_deref()).await {
-        Ok(task) => {
-            let target_id = task.as_ref().map(|t| t.task_id.clone());
-            let val = json!({"task": task});
-            save_op_result(
-                state,
-                &meta.id,
-                operation,
-                "swarm.claim",
-                &args_hash,
-                target_id,
-                &val,
-            )
-            .await;
-            Ok(success(val))
-        }
+    match swarm_claim(
+        state,
+        &meta.id,
+        req.channel.as_deref(),
+        Some((operation, &args_hash)),
+    )
+    .await
+    {
+        Ok((task, replayed)) => Ok(success(json!({"task": task, "replayed": replayed}))),
         Err(err) => Ok(refused(err)),
     }
 }
@@ -260,34 +248,19 @@ pub(super) async fn execute_complete_task(
     operation: &str,
 ) -> Result<Value, &'static str> {
     let args_hash = crate::managed_calls::canonical_digest(&args);
-    if let Some(replayed) = check_op_replay(
+    let req: CompleteTaskArgs = serde_json::from_value(args).map_err(|_| "invalid_argument")?;
+    match swarm_complete_task(
         state,
         &meta.id,
-        operation,
-        "swarm.complete_task",
-        &args_hash,
+        &req.task_id,
+        &req.summary,
+        Some((operation, &args_hash)),
     )
-    .await?
+    .await
     {
-        return Ok(replayed);
-    }
-    let req: CompleteTaskArgs = serde_json::from_value(args).map_err(|_| "invalid_argument")?;
-    match swarm_complete_task(state, &meta.id, &req.task_id, &req.summary).await {
-        Ok((task, message)) => {
-            let target_id = Some(task.task_id.clone());
-            let val = json!({"task": task, "message": message});
-            save_op_result(
-                state,
-                &meta.id,
-                operation,
-                "swarm.complete_task",
-                &args_hash,
-                target_id,
-                &val,
-            )
-            .await;
-            Ok(success(val))
-        }
+        Ok((task, message, replayed)) => Ok(success(
+            json!({"task": task, "message": message, "replayed": replayed}),
+        )),
         Err(err) => Ok(refused(err)),
     }
 }

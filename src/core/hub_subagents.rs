@@ -165,7 +165,7 @@ impl Hub {
             format!("{SESSION_SWARM_POLICY_PREFIX}{session_id}"),
             serde_json::to_value(&policy).unwrap_or(serde_json::Value::Null),
         );
-        let updated = {
+        let owner = {
             let mut sessions = self.inner.sessions.lock();
             sessions.get_mut(session_id).map(|s| {
                 s.meta.swarm_id = Some(ident.swarm_id);
@@ -173,10 +173,20 @@ impl Hub {
                 s.meta.swarm_member_id = Some(ident.member_id);
                 s.meta.swarm_member_name = Some(ident.member_name);
                 s.meta.swarm_policy = Some(policy);
+                s.meta.owner_user_id.clone()
             })
         };
-        if updated.is_some() {
-            self.broadcast_session(session_id);
+        if let Some(owner_user_id) = owner {
+            // Remove any temporary root sidebar entry that was projected during
+            // session registration before the swarm worker identity attached.
+            let seq = self.next_session_fanout_seq();
+            self.publish_session_frame(
+                super::Outbound::SessionRemoved {
+                    session_id: session_id.to_owned(),
+                },
+                seq,
+                Some(owner_user_id),
+            );
         }
     }
 
@@ -228,7 +238,11 @@ impl Hub {
                 session.meta.swarm_member_name = Some(policy.member_name.clone());
                 session.meta.swarm_policy = Some(policy.clone());
             } else if session.meta.swarm_member_id.is_some() {
+                // Fail closed: strip swarm_policy AND mark closing so BOTH
+                // require_runtime_launch (supervisor/execution) and Agent API
+                // refuse to run or authorize an orphaned worker session.
                 session.meta.swarm_policy = None;
+                session.meta.closing = true;
             }
         }
     }
@@ -249,15 +263,23 @@ impl Hub {
             format!("{SESSION_SUBAGENT_POLICY_PREFIX}{session_id}"),
             serde_json::to_value(&policy).unwrap_or(serde_json::Value::Null),
         );
-        let updated = {
+        let owner = {
             let mut sessions = self.inner.sessions.lock();
             sessions.get_mut(session_id).map(|s| {
                 s.meta.subagent_parent_id = Some(parent_session_id);
                 s.meta.subagent_policy = Some(policy);
+                s.meta.owner_user_id.clone()
             })
         };
-        if updated.is_some() {
-            self.broadcast_session(session_id);
+        if let Some(owner_user_id) = owner {
+            let seq = self.next_session_fanout_seq();
+            self.publish_session_frame(
+                super::Outbound::SessionRemoved {
+                    session_id: session_id.to_owned(),
+                },
+                seq,
+                Some(owner_user_id),
+            );
         }
     }
 
@@ -384,6 +406,67 @@ mod tests {
             violations.is_empty(),
             "Found raw subagent-only gate checks outside allowlist; use `is_orchestrated_child` instead:\n{}",
             violations.join("\n")
+        );
+    }
+
+    #[test]
+    fn reconcile_swarm_identities_fails_closed_on_missing_durable_member_and_set_identity_removes_ghost()
+     {
+        use crate::core::{Hub, Outbound, SessionOrigin, SessionRegistration};
+        use crate::runtime_wire::SwarmLaunchPolicy;
+        let hub = Hub::new();
+        hub.create_session(SessionRegistration {
+            id: "sess-ghost".into(),
+            provider: "antigravity".into(),
+            provider_version: "1.0.0".into(),
+            provider_generation_digest: "sha256:test".into(),
+            provider_account_id: crate::provider_account::ProviderAccountId::default(),
+            provider_auth_generation: None,
+            provider_behavior: None,
+            machine_id: "hawk".into(),
+            workspace_id: None,
+            workspace_name: None,
+            workspace_source_path: None,
+            execution_binding: None,
+            cwd: "/tmp".into(),
+            title: "ghost".into(),
+            origin: SessionOrigin::Api,
+            system: false,
+            owner_user_id: Some("u1".into()),
+            owner_username: Some("u1".into()),
+        });
+        let mut rx = hub.subscribe();
+        let policy = SwarmLaunchPolicy {
+            swarm_id: "swm-1".into(),
+            coordinator_session_id: "coord-1".into(),
+            member_id: "mem-1".into(),
+            member_name: "alpha".into(),
+            depth: 1,
+            enable_write_tools: false,
+            enable_mcp_tools: false,
+        };
+        hub.set_swarm_identity("sess-ghost", policy);
+        let mut saw_removed = false;
+        while let Ok(frame) = rx.try_recv() {
+            if matches!(frame.outbound(), Outbound::SessionRemoved { session_id } if session_id == "sess-ghost")
+            {
+                saw_removed = true;
+            }
+        }
+        assert!(
+            saw_removed,
+            "set_swarm_identity must emit SessionRemoved so temporary root sidebar entry disappears"
+        );
+
+        // Reconciling against empty durable swarm_members must strip swarm_policy,
+        // mark closing=true, and cause require_runtime_launch() to fail closed!
+        hub.reconcile_swarm_identities(&[]);
+        let info = hub.session_info("sess-ghost").expect("session present");
+        assert!(info.meta.closing);
+        assert!(info.meta.swarm_policy.is_none());
+        assert!(
+            info.meta.require_runtime_launch().is_err(),
+            "orphaned swarm worker missing durable policy must be refused at launch"
         );
     }
 }

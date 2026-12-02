@@ -218,13 +218,36 @@ async fn run_notice_kind_and_add_tests(store: &Store, suffix: &str) {
         panic!("expected ParkedWaiting under write_fence");
     };
     assert_eq!(member.state, SwarmMemberState::Waiting);
-    assert!(brief_message.body.contains("Initial brief for worker-1"));
+    assert_eq!(member.turn_count, 0);
+    assert!(brief_message.body.contains("parked in waiting"));
+    // Verify SwarmMemberRecord JSON NEVER leaks internal initial_prompt!
+    let member_json = serde_json::to_value(&member).unwrap();
+    assert!(
+        member_json.get("initial_prompt").is_none(),
+        "initial_prompt must never serialize into API JSON"
+    );
 
-    // Clear write_fence -> member 2 transitions normally to Working with a Turn-1 notice.
+    // Clear write_fence -> parked worker 1's first wake MUST deliver its full initial_prompt!
     store
         .set_swarm_write_fence(&coord, false, 1_000_400)
         .await
         .unwrap();
+    let AdmitSwarmWakeOutcome::Admitted {
+        notice: parked_wake,
+        ..
+    } = store
+        .admit_swarm_wake(&swarm_id, &members[0].member_id, 1_000_450)
+        .await
+        .unwrap()
+    else {
+        panic!("expected parked worker-1 wake Admitted after unfence");
+    };
+    assert!(
+        parked_wake.notice_text.contains("Initial prompt 1"),
+        "parked worker's first wake must deliver its full persisted Turn-1 initial_prompt"
+    );
+
+    // Member 2 transitions normally to Working with a Turn-1 notice.
     let started = store
         .mark_swarm_member_started(
             &members[1].member_id,
@@ -644,6 +667,129 @@ async fn run_board_digest_and_delivery_tests(store: &Store, suffix: &str) {
         .find(|c| c.channel == "main")
         .unwrap();
     assert_eq!(main_c.last_read_seq, first_seq + 15);
+
+    // Tail read returns the NEWEST `limit` messages in chronological order without advancing cursors.
+    let tail_out = store
+        .read_swarm_messages_tail(&swarm_id, Some("main"), 5)
+        .await
+        .unwrap();
+    assert!(!tail_out.cursors_advanced);
+    assert_eq!(tail_out.messages.len(), 5);
+    assert_eq!(tail_out.messages.last().unwrap().seq, first_seq + 15);
+    assert!(tail_out.messages.windows(2).all(|w| w[0].seq < w[1].seq));
+
+    // Multi-channel coordinator notice withdrawal: catch coordinator up on prior
+    // #main history first so the admitted coordinator notice genuinely covers BOTH
+    // #main and #design in a single 10-message digest window.
+    store
+        .read_swarm_messages(
+            &swarm_id,
+            COORDINATOR_PARTICIPANT_ID,
+            &[],
+            None,
+            None,
+            50,
+            true,
+            1_016_500,
+        )
+        .await
+        .unwrap();
+    store
+        .post_swarm_message(PostSwarmMessage {
+            swarm_id: swarm_id.clone(),
+            channel: "main".to_owned(),
+            sender_participant_id: mem_id.clone(),
+            sender_name: "alpha".to_owned(),
+            sender_kind: SwarmSenderKind::Worker,
+            body: "@coordinator update on main".to_owned(),
+            mentions: vec![COORDINATOR_PARTICIPANT_ID.to_owned()],
+            target_participant_ids: vec![COORDINATOR_PARTICIPANT_ID.to_owned()],
+            screenshot_json: None,
+            operation_id: Some("post-coord-main".to_owned()),
+            is_non_coordinator_all_mention: false,
+            clear_held_target_ids: Vec::new(),
+            now_ms: 1_017_000,
+        })
+        .await
+        .unwrap();
+    store
+        .post_swarm_message(PostSwarmMessage {
+            swarm_id: swarm_id.clone(),
+            channel: "design".to_owned(),
+            sender_participant_id: mem_id.clone(),
+            sender_name: "alpha".to_owned(),
+            sender_kind: SwarmSenderKind::Worker,
+            body: "@coordinator update on design".to_owned(),
+            mentions: vec![COORDINATOR_PARTICIPANT_ID.to_owned()],
+            target_participant_ids: vec![COORDINATOR_PARTICIPANT_ID.to_owned()],
+            screenshot_json: None,
+            operation_id: Some("post-coord-design".to_owned()),
+            is_non_coordinator_all_mention: false,
+            clear_held_target_ids: Vec::new(),
+            now_ms: 1_017_100,
+        })
+        .await
+        .unwrap();
+    let AdmitCoordinatorWakeOutcome::Admitted {
+        notice: coord_notice,
+    } = store
+        .admit_coordinator_wake(&swarm_id, 1_020_000)
+        .await
+        .unwrap()
+    else {
+        panic!("expected coordinator wake Admitted across main + design");
+    };
+    assert!(
+        coord_notice.covered_cursors.contains_key("main")
+            && coord_notice.covered_cursors.contains_key("design"),
+        "expected coordinator notice to cover both main and design, got {:?}",
+        coord_notice.covered_cursors
+    );
+    // Read ONLY #main: notice covers #design too, so it must stay `enqueued`!
+    store
+        .read_swarm_messages(
+            &swarm_id,
+            COORDINATOR_PARTICIPANT_ID,
+            &[],
+            Some("main"),
+            None,
+            50,
+            true,
+            1_020_100,
+        )
+        .await
+        .unwrap();
+    let still_enqueued = store
+        .swarm_notice(&coord, &coord_notice.completion_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        still_enqueued.state,
+        NoticeDeliveryState::Enqueued,
+        "partial single-channel read must NOT withdraw multi-channel coordinator notice"
+    );
+    // Now read #design too -> ALL covered channels are read -> notice is withdrawn!
+    store
+        .read_swarm_messages(
+            &swarm_id,
+            COORDINATOR_PARTICIPANT_ID,
+            &[],
+            Some("design"),
+            None,
+            50,
+            true,
+            1_020_200,
+        )
+        .await
+        .unwrap();
+    let withdrawn = store
+        .swarm_notice(&coord, &coord_notice.completion_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(withdrawn.state, NoticeDeliveryState::Consumed);
+    assert_eq!(withdrawn.reason.as_deref(), Some("already_read"));
 }
 
 async fn run_tasks_caps_retention_and_clear_tests(store: &Store, suffix: &str) {
@@ -804,7 +950,7 @@ async fn run_tasks_caps_retention_and_clear_tests(store: &Store, suffix: &str) {
         .await
         .unwrap()
         .expect("set_swarm_plan should succeed");
-    assert!(
+    assert!(matches!(
         store
             .claim_next_swarm_task(
                 &swarm_id,
@@ -812,31 +958,66 @@ async fn run_tasks_caps_retention_and_clear_tests(store: &Store, suffix: &str) {
                 &members[0].name,
                 &["main".to_owned()],
                 Some("secret-ch"),
+                None,
                 2_000_950,
             )
             .await
-            .unwrap()
-            .is_none(),
-        "worker must not claim task on an unsubscribed private channel"
-    );
-    let claimed = store
+            .unwrap(),
+        ClaimSwarmTaskOutcome::NoTask
+    ));
+    let ClaimSwarmTaskOutcome::Claimed(claimed) = store
         .claim_next_swarm_task(
             &swarm_id,
             &members[0].member_id,
             &members[0].name,
             &["main".to_owned()],
             None,
+            Some((&members[0].session_id, "op-claim-1", "h-claim-1")),
             2_001_000,
         )
         .await
         .unwrap()
-        .expect("should claim pending task in visible channel");
+    else {
+        panic!("should claim pending task in visible channel");
+    };
     assert_eq!(claimed.task_id, pending_task_id);
     assert_eq!(claimed.status, SwarmTaskStatus::InProgress);
     assert_eq!(
         claimed.claimed_by_id.as_deref(),
         Some(members[0].member_id.as_str())
     );
+    // Atomic replay with same operation_id + args_hash returns the exact same task!
+    let ClaimSwarmTaskOutcome::Replayed(Some(replayed_claim)) = store
+        .claim_next_swarm_task(
+            &swarm_id,
+            &members[0].member_id,
+            &members[0].name,
+            &["main".to_owned()],
+            None,
+            Some((&members[0].session_id, "op-claim-1", "h-claim-1")),
+            2_001_010,
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("replaying claim with same operation_id must return Replayed");
+    };
+    assert_eq!(replayed_claim.task_id, pending_task_id);
+    assert!(matches!(
+        store
+            .claim_next_swarm_task(
+                &swarm_id,
+                &members[0].member_id,
+                &members[0].name,
+                &["main".to_owned()],
+                None,
+                Some((&members[0].session_id, "op-claim-1", "h-claim-other")),
+                2_001_020,
+            )
+            .await
+            .unwrap(),
+        ClaimSwarmTaskOutcome::Conflict
+    ));
     store
         .mark_swarm_member_stopping(&swarm_id, &members[0].member_id, None, 2_001_100)
         .await

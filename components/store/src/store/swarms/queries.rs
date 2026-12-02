@@ -1182,7 +1182,7 @@ macro_rules! swarms_impl {
                 member: &SwarmMemberRecord,
                 workspace_path: &str,
                 branch_name: Option<&str>,
-                brief_for_park: &str,
+                _brief_for_park: &str,
                 now_ms: i64,
             ) -> Result<(SwarmMemberRecord, SwarmMessageRecord)> {
                 let park_sql = format!(
@@ -1207,13 +1207,16 @@ macro_rules! swarms_impl {
                 } else {
                     member.assignment_channel.as_str()
                 };
+                // Bump pending_wake_seq with a concise park note; full initial_prompt
+                // (including <cowboy_swarm_member>, fork snapshot, and full brief) is
+                // prepended automatically on the member's first admitted wake (turn_count == 0).
                 let brief_msg = Self::append_system_message_tx(
                     tx,
                     &member.swarm_id,
                     park_channel,
                     &format!(
-                        "Deferred initial brief for @{}: {}",
-                        member.name, brief_for_park
+                        "Worker @{} parked in waiting while fenced/held; initial assignment will be delivered on resume.",
+                        member.name
                     ),
                     std::slice::from_ref(&member.member_id),
                     std::slice::from_ref(&member.name),

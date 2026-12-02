@@ -8,10 +8,11 @@ use super::queries::{
     TASK_COLS, TaskRow,
 };
 use super::types::{
-    COORDINATOR_PARTICIPANT_ID, ERROR_MAX_BYTES, PLAN_JSON_MAX_BYTES, SWARM_TITLE_MAX_BYTES,
-    SwarmMemberRecord, SwarmMemberState, SwarmMessageRecord, SwarmNoticeRecord,
-    SwarmOperationLookup, SwarmOperationRecord, SwarmReadCursorRecord, SwarmRecord, SwarmState,
-    SwarmTaskRecord, TASK_BODY_MAX_BYTES, TASK_SUMMARY_MAX_BYTES, TASK_TITLE_MAX_BYTES,
+    COORDINATOR_PARTICIPANT_ID, ClaimSwarmTaskOutcome, CompleteSwarmTaskOutcome, ERROR_MAX_BYTES,
+    PLAN_JSON_MAX_BYTES, SWARM_TITLE_MAX_BYTES, SwarmMemberRecord, SwarmMemberState,
+    SwarmMessageRecord, SwarmNoticeRecord, SwarmOperationLookup, SwarmOperationRecord,
+    SwarmReadCursorRecord, SwarmRecord, SwarmState, SwarmTaskRecord, TASK_BODY_MAX_BYTES,
+    TASK_SUMMARY_MAX_BYTES, TASK_TITLE_MAX_BYTES,
 };
 use crate::store::PostgresStorage;
 use crate::store::background_commands::sanitize_store_text;
@@ -335,7 +336,78 @@ macro_rules! swarm_lifecycle_impl {
                 row.map(MemberRow::decode).transpose()
             }
 
+            async fn check_swarm_op_tx(
+                tx: &mut sqlx::Transaction<'_, $db>,
+                caller_session_id: &str,
+                operation_id: &str,
+                action: &str,
+                args_hash: &str,
+            ) -> Result<SwarmOperationLookup> {
+                #[derive(sqlx::FromRow)]
+                struct OpRow {
+                    action: String,
+                    args_hash: String,
+                    resolved_target_id: Option<String>,
+                    result_json: String,
+                    created_at_ms: i64,
+                }
+                let sql = format!(
+                    "SELECT action, args_hash, resolved_target_id, result_json, created_at_ms \
+                     FROM swarm_operations \
+                     WHERE caller_session_id = $1 AND operation_id = $2{}",
+                    $for_update
+                );
+                let row: Option<OpRow> = sqlx::query_as(&sql)
+                    .bind(caller_session_id)
+                    .bind(operation_id)
+                    .fetch_optional(&mut **tx)
+                    .await?;
+                let Some(row) = row else {
+                    return Ok(SwarmOperationLookup::Missing);
+                };
+                if row.action != action || row.args_hash != args_hash {
+                    return Ok(SwarmOperationLookup::Conflict);
+                }
+                Ok(SwarmOperationLookup::Found(SwarmOperationRecord {
+                    caller_session_id: caller_session_id.to_owned(),
+                    operation_id: operation_id.to_owned(),
+                    action: row.action,
+                    args_hash: row.args_hash,
+                    resolved_target_id: row.resolved_target_id,
+                    result_json: row.result_json,
+                    created_at_ms: row.created_at_ms,
+                }))
+            }
+
             #[allow(clippy::too_many_arguments)]
+            async fn insert_swarm_op_tx(
+                tx: &mut sqlx::Transaction<'_, $db>,
+                caller_session_id: &str,
+                operation_id: &str,
+                action: &str,
+                args_hash: &str,
+                resolved_target_id: Option<&str>,
+                result_json: &str,
+                now_ms: i64,
+            ) -> Result<()> {
+                sqlx::query(
+                    "INSERT INTO swarm_operations \
+                     (caller_session_id, operation_id, action, args_hash, resolved_target_id, result_json, created_at_ms) \
+                     VALUES ($1, $2, $3, $4, $5, $6, $7)",
+                )
+                .bind(caller_session_id)
+                .bind(operation_id)
+                .bind(action)
+                .bind(args_hash)
+                .bind(resolved_target_id)
+                .bind(result_json)
+                .bind(now_ms)
+                .execute(&mut **tx)
+                .await?;
+                Ok(())
+            }
+
+            #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
             pub(super) async fn claim_next_swarm_task(
                 &self,
                 swarm_id: &str,
@@ -343,13 +415,14 @@ macro_rules! swarm_lifecycle_impl {
                 member_name: &str,
                 visible_channels: &[String],
                 channel_filter: Option<&str>,
+                op: Option<(&str, &str, &str)>,
                 now_ms: i64,
-            ) -> Result<Option<SwarmTaskRecord>> {
+            ) -> Result<ClaimSwarmTaskOutcome> {
                 if let Some(ch) = channel_filter
                     && !visible_channels.is_empty()
                     && !visible_channels.iter().any(|v| v == ch)
                 {
-                    return Ok(None);
+                    return Ok(ClaimSwarmTaskOutcome::NoTask);
                 }
                 let mut tx = self.pool.begin_with($begin).await?;
                 let sw_sql = format!(
@@ -362,11 +435,36 @@ macro_rules! swarm_lifecycle_impl {
                     .await?
                 else {
                     tx.rollback().await?;
-                    return Ok(None);
+                    return Ok(ClaimSwarmTaskOutcome::NoTask);
                 };
                 if sw_row.decode()?.state != SwarmState::Active {
                     tx.rollback().await?;
-                    return Ok(None);
+                    return Ok(ClaimSwarmTaskOutcome::NoTask);
+                }
+                if let Some((caller_sid, op_id, args_hash)) = op {
+                    match Self::check_swarm_op_tx(
+                        &mut tx,
+                        caller_sid,
+                        op_id,
+                        "swarm.claim",
+                        args_hash,
+                    )
+                    .await?
+                    {
+                        SwarmOperationLookup::Conflict => {
+                            tx.rollback().await?;
+                            return Ok(ClaimSwarmTaskOutcome::Conflict);
+                        }
+                        SwarmOperationLookup::Found(rec) => {
+                            let val: serde_json::Value = serde_json::from_str(&rec.result_json)
+                                .unwrap_or_else(|_| serde_json::json!({}));
+                            let task: Option<SwarmTaskRecord> =
+                                serde_json::from_value(val["task"].clone()).ok().flatten();
+                            tx.commit().await?;
+                            return Ok(ClaimSwarmTaskOutcome::Replayed(task));
+                        }
+                        SwarmOperationLookup::Missing => {}
+                    }
                 }
                 if member_id != COORDINATOR_PARTICIPANT_ID {
                     let m_sql = format!(
@@ -381,12 +479,12 @@ macro_rules! swarm_lifecycle_impl {
                         .await?
                     else {
                         tx.rollback().await?;
-                        return Ok(None);
+                        return Ok(ClaimSwarmTaskOutcome::NoTask);
                     };
                     let member = m_row.decode()?;
                     if member.state.is_terminal_or_stopping() || member.held {
                         tx.rollback().await?;
-                        return Ok(None);
+                        return Ok(ClaimSwarmTaskOutcome::NoTask);
                     }
                 }
                 let mut qb = sqlx::QueryBuilder::<$db>::new(
@@ -409,30 +507,52 @@ macro_rules! swarm_lifecycle_impl {
                     .build_query_scalar::<String>()
                     .fetch_optional(&mut *tx)
                     .await?;
-                let Some(task_id) = next_task_id else {
-                    tx.rollback().await?;
-                    return Ok(None);
+                let claimed = if let Some(task_id) = next_task_id {
+                    let upd = format!(
+                        "UPDATE swarm_tasks \
+                         SET status = 'in_progress', claimed_by_id = $3, claimed_by_name = $4, \
+                             updated_at_ms = {}(updated_at_ms + 1, $5) \
+                         WHERE swarm_id = $1 AND task_id = $2 AND status = 'pending' \
+                         RETURNING {TASK_COLS}",
+                        $max_fn
+                    );
+                    sqlx::query_as::<_, TaskRow>(&upd)
+                        .bind(swarm_id)
+                        .bind(&task_id)
+                        .bind(member_id)
+                        .bind(member_name)
+                        .bind(now_ms)
+                        .fetch_optional(&mut *tx)
+                        .await?
+                        .map(TaskRow::decode)
+                        .transpose()?
+                } else {
+                    None
                 };
-                let upd = format!(
-                    "UPDATE swarm_tasks \
-                     SET status = 'in_progress', claimed_by_id = $3, claimed_by_name = $4, \
-                         updated_at_ms = {}(updated_at_ms + 1, $5) \
-                     WHERE swarm_id = $1 AND task_id = $2 AND status = 'pending' \
-                     RETURNING {TASK_COLS}",
-                    $max_fn
-                );
-                let row = sqlx::query_as::<_, TaskRow>(&upd)
-                    .bind(swarm_id)
-                    .bind(&task_id)
-                    .bind(member_id)
-                    .bind(member_name)
-                    .bind(now_ms)
-                    .fetch_optional(&mut *tx)
+                if let Some((caller_sid, op_id, args_hash)) = op {
+                    let result_json = serde_json::to_string(&serde_json::json!({
+                        "task": &claimed,
+                    }))?;
+                    Self::insert_swarm_op_tx(
+                        &mut tx,
+                        caller_sid,
+                        op_id,
+                        "swarm.claim",
+                        args_hash,
+                        claimed.as_ref().map(|t| t.task_id.as_str()),
+                        &result_json,
+                        now_ms,
+                    )
                     .await?;
+                }
                 tx.commit().await?;
-                row.map(TaskRow::decode).transpose()
+                Ok(match claimed {
+                    Some(task) => ClaimSwarmTaskOutcome::Claimed(task),
+                    None => ClaimSwarmTaskOutcome::NoTask,
+                })
             }
 
+            #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
             pub(super) async fn complete_swarm_task(
                 &self,
                 swarm_id: &str,
@@ -440,8 +560,9 @@ macro_rules! swarm_lifecycle_impl {
                 actor_participant_id: &str,
                 actor_name: &str,
                 summary: &str,
+                op: Option<(&str, &str, &str)>,
                 now_ms: i64,
-            ) -> Result<Option<(SwarmTaskRecord, SwarmMessageRecord)>> {
+            ) -> Result<CompleteSwarmTaskOutcome> {
                 let mut tx = self.pool.begin_with($begin).await?;
                 // Global lock order: lock swarms row BEFORE swarm_tasks.
                 let sw_sql = format!(
@@ -454,11 +575,43 @@ macro_rules! swarm_lifecycle_impl {
                     .await?
                 else {
                     tx.rollback().await?;
-                    return Ok(None);
+                    return Ok(CompleteSwarmTaskOutcome::NotCompletable);
                 };
                 if sw_row.decode()?.state != SwarmState::Active {
                     tx.rollback().await?;
-                    return Ok(None);
+                    return Ok(CompleteSwarmTaskOutcome::NotCompletable);
+                }
+                if let Some((caller_sid, op_id, args_hash)) = op {
+                    match Self::check_swarm_op_tx(
+                        &mut tx,
+                        caller_sid,
+                        op_id,
+                        "swarm.complete_task",
+                        args_hash,
+                    )
+                    .await?
+                    {
+                        SwarmOperationLookup::Conflict => {
+                            tx.rollback().await?;
+                            return Ok(CompleteSwarmTaskOutcome::Conflict);
+                        }
+                        SwarmOperationLookup::Found(rec) => {
+                            let val: serde_json::Value = serde_json::from_str(&rec.result_json)
+                                .unwrap_or_else(|_| serde_json::json!({}));
+                            if let (Ok(task), Ok(message)) = (
+                                serde_json::from_value::<SwarmTaskRecord>(val["task"].clone()),
+                                serde_json::from_value::<SwarmMessageRecord>(
+                                    val["message"].clone(),
+                                ),
+                            ) {
+                                tx.commit().await?;
+                                return Ok(CompleteSwarmTaskOutcome::Replayed { task, message });
+                            }
+                            tx.rollback().await?;
+                            return Ok(CompleteSwarmTaskOutcome::NotCompletable);
+                        }
+                        SwarmOperationLookup::Missing => {}
+                    }
                 }
                 let safe_summary = sanitize_store_text(summary, TASK_SUMMARY_MAX_BYTES);
                 let is_coord = actor_participant_id == COORDINATOR_PARTICIPANT_ID;
@@ -483,14 +636,14 @@ macro_rules! swarm_lifecycle_impl {
                     .await?
                 else {
                     tx.rollback().await?;
-                    return Ok(None);
+                    return Ok(CompleteSwarmTaskOutcome::NotCompletable);
                 };
                 let task = row.decode()?;
                 let body = format!(
                     "Task `{}` ({}) completed by @{}: {}",
                     task.task_id, task.title, actor_name, safe_summary
                 );
-                let msg = Self::append_system_message_tx(
+                let message = Self::append_system_message_tx(
                     &mut tx,
                     swarm_id,
                     &task.channel,
@@ -500,8 +653,25 @@ macro_rules! swarm_lifecycle_impl {
                     now_ms,
                 )
                 .await?;
+                if let Some((caller_sid, op_id, args_hash)) = op {
+                    let result_json = serde_json::to_string(&serde_json::json!({
+                        "task": &task,
+                        "message": &message,
+                    }))?;
+                    Self::insert_swarm_op_tx(
+                        &mut tx,
+                        caller_sid,
+                        op_id,
+                        "swarm.complete_task",
+                        args_hash,
+                        Some(task.task_id.as_str()),
+                        &result_json,
+                        now_ms,
+                    )
+                    .await?;
+                }
                 tx.commit().await?;
-                Ok(Some((task, msg)))
+                Ok(CompleteSwarmTaskOutcome::Completed { task, message })
             }
 
             /// Mark one member `stopping` (destructive teardown) and requeue any
