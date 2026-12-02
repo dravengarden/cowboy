@@ -30,7 +30,7 @@ test("the open session owns selected material in rail and collapsed layouts", ()
   );
   assertEquals(appSource.includes("data-desktop-active-session"), true);
   assertEquals(
-    /surface === "desktop" && sessionsInDrawer &&\s*!drawerOpen &&/u.test(appSource),
+    /surface === "desktop" &&\s*sessionsInDrawer &&\s*!drawerOpen &&/u.test(appSource),
     true,
   );
 });

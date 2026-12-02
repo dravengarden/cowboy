@@ -147,7 +147,7 @@ test("focused mobile composer owns a real frosted material", () => {
   );
   assertEquals(composerSurfaceSource.includes("backdropFilter"), false);
   assertEquals(composerSurfaceSource.includes("WebkitBackdropFilter"), false);
-  assertEquals(composerSource.match(/mobileFocusedComposerSurfaceSx/g)?.length, 4);
+  assertEquals(composerSource.match(/\.\.\.mobileFocusedComposerSurfaceSx/g)?.length, 3);
   assertEquals(composerSource.includes("mobileFocusedComposerFill"), true);
 });
 

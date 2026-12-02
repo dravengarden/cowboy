@@ -1,0 +1,163 @@
+import { useRef, useState } from "react";
+import type { Envelope } from "../protocol";
+import { releaseFollowedHistory } from "../store";
+import {
+  columnReverseDistanceFromLatest,
+  createFreezeAnchor,
+  type FreezeAnchor,
+} from "../transcriptScrollAnchor";
+import { VIEWPORT_BACKFILL_PAGE_LIMIT } from "./TranscriptTailIndicators";
+
+export interface TranscriptSharedRefsInput {
+  sessionId: string;
+  pageId: string | undefined;
+  timeline: Envelope[];
+  managesScrollHistory: boolean;
+  magneticHaptics: boolean;
+  restoreAnchorKey: string | null | undefined;
+  onScrollableChange: ((scrollable: boolean) => void) | undefined;
+}
+
+function useTranscriptCoreRefs(input: TranscriptSharedRefsInput) {
+  const {
+    sessionId,
+    pageId,
+    timeline,
+    managesScrollHistory,
+    magneticHaptics,
+    restoreAnchorKey,
+    onScrollableChange,
+  } = input;
+  const parentRef = useRef<HTMLDivElement>(null);
+  const stick = useRef(true);
+  const [followingLive, setFollowingLive] = useState(true);
+  const [transcriptOverflowing, setTranscriptOverflowing] = useState(false);
+  const freezeRef = useRef<FreezeAnchor>(createFreezeAnchor());
+  const nativeScrollActiveRef = useRef(false);
+  const viewportRestoreActiveRef = useRef(false);
+  const [maskingViewportRestore, setMaskingViewportRestore] = useState(false);
+  const sessionIdRef = useRef(sessionId);
+  sessionIdRef.current = sessionId;
+  const pageIdRef = useRef(pageId);
+  pageIdRef.current = pageId;
+  const workingRef = useRef(false);
+  const managesScrollHistoryRef = useRef(managesScrollHistory);
+  managesScrollHistoryRef.current = managesScrollHistory;
+  const magneticHapticsRef = useRef(magneticHaptics);
+  magneticHapticsRef.current = magneticHaptics;
+  const restoringProjectionMountRef = useRef(Boolean(restoreAnchorKey));
+  const onScrollableChangeRef = useRef(onScrollableChange);
+  onScrollableChangeRef.current = onScrollableChange;
+  const lastScrollableRef = useRef<boolean | null>(null);
+  const reportScrollableRef = useRef<() => void>(() => undefined);
+  reportScrollableRef.current = (): void => {
+    const el = parentRef.current;
+    if (!el) return;
+    const v = el.scrollHeight > el.clientHeight + 1;
+    setTranscriptOverflowing((current) => (current === v ? current : v));
+    if (v === lastScrollableRef.current) return;
+    lastScrollableRef.current = v;
+    onScrollableChangeRef.current?.(v);
+  };
+  const presentedTimelineRef = useRef(timeline);
+  const latestTimelineRef = useRef(timeline);
+  latestTimelineRef.current = timeline;
+  return {
+    parentRef,
+    stick,
+    followingLive,
+    setFollowingLive,
+    transcriptOverflowing,
+    setTranscriptOverflowing,
+    freezeRef,
+    nativeScrollActiveRef,
+    viewportRestoreActiveRef,
+    maskingViewportRestore,
+    setMaskingViewportRestore,
+    sessionIdRef,
+    pageIdRef,
+    workingRef,
+    managesScrollHistoryRef,
+    magneticHapticsRef,
+    restoringProjectionMountRef,
+    onScrollableChangeRef,
+    lastScrollableRef,
+    reportScrollableRef,
+    presentedTimelineRef,
+    latestTimelineRef,
+  };
+}
+
+function useTranscriptPagingAndRenderRefs() {
+  const [renderPausedForScroll, setRenderPausedForScroll] = useState(false);
+  const renderPausedRef = useRef(false);
+  const drawerCatchupActiveRef = useRef(false);
+  const [drawerCatchupStep, setDrawerCatchupStep] = useState(0);
+  const startDrawerCatchupRef = useRef<() => void>(() => undefined);
+  const rowHeightsRef = useRef<Map<string, number>>(new Map());
+  const historyPrefetchArmedRef = useRef(true);
+  const viewportHeightRef = useRef<number | null>(null);
+  const viewportBackfillRafRef = useRef(0);
+  const viewportBackfillAllowanceRef = useRef(VIEWPORT_BACKFILL_PAGE_LIMIT);
+  const [viewportBackfillPaused, setViewportBackfillPaused] = useState(false);
+  const requestOlderPageRef = useRef<() => void>(() => undefined);
+  const requestVisibleScrollbackBoundaryRef = useRef<() => void>(() => undefined);
+  const requestViewportBackfillRef = useRef<(fromResize: boolean) => void>(() => undefined);
+  const historyReleaseTimerRef = useRef<number | undefined>(undefined);
+  return {
+    renderPausedForScroll,
+    setRenderPausedForScroll,
+    renderPausedRef,
+    drawerCatchupActiveRef,
+    drawerCatchupStep,
+    setDrawerCatchupStep,
+    startDrawerCatchupRef,
+    rowHeightsRef,
+    historyPrefetchArmedRef,
+    viewportHeightRef,
+    viewportBackfillRafRef,
+    viewportBackfillAllowanceRef,
+    viewportBackfillPaused,
+    setViewportBackfillPaused,
+    requestOlderPageRef,
+    requestVisibleScrollbackBoundaryRef,
+    requestViewportBackfillRef,
+    historyReleaseTimerRef,
+  };
+}
+
+export function useTranscriptSharedRefs(input: TranscriptSharedRefsInput) {
+  const core = useTranscriptCoreRefs(input);
+  const extra = useTranscriptPagingAndRenderRefs();
+  const cancelHistoryRelease = (): void => {
+    if (extra.historyReleaseTimerRef.current === undefined) return;
+    globalThis.clearTimeout(extra.historyReleaseTimerRef.current);
+    extra.historyReleaseTimerRef.current = undefined;
+  };
+  const scheduleHistoryRelease = (): void => {
+    cancelHistoryRelease();
+    if (!core.managesScrollHistoryRef.current) return;
+    extra.historyReleaseTimerRef.current = globalThis.setTimeout(() => {
+      extra.historyReleaseTimerRef.current = undefined;
+      const el = core.parentRef.current;
+      if (
+        !core.stick.current ||
+        core.nativeScrollActiveRef.current ||
+        !el ||
+        columnReverseDistanceFromLatest(el.scrollTop) > 1 ||
+        el.scrollHeight <= el.clientHeight + 1
+      ) {
+        return;
+      }
+      releaseFollowedHistory(core.sessionIdRef.current);
+    }, 750);
+  };
+  return {
+    ...core,
+    ...extra,
+    cancelHistoryRelease,
+    scheduleHistoryRelease,
+  };
+}
+
+export type TranscriptSharedRefs = ReturnType<typeof useTranscriptSharedRefs>;

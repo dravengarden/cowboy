@@ -1,3 +1,4 @@
+import { readComposerSource } from "./appSource.test.ts";
 import { expect, test } from "bun:test";
 import {
   conversationEmptyPresentation,
@@ -299,7 +300,7 @@ test("MessageWithFork keeps Mobile transcript free of inline fork chrome and Des
 
 test("Composer integrates Branches and Background tasks into one unpinned MobileSessionActivityButton inside the scrollable track", async () => {
   const fs = await import("node:fs/promises");
-  const composerSrc = await fs.readFile(new URL("./Composer.tsx", import.meta.url), "utf8");
+  const composerSrc = await readComposerSource();
   const switcherSrc = await fs.readFile(new URL("./LineageBranchSwitcher.tsx", import.meta.url), "utf8");
   const activitySrc = await fs.readFile(new URL("./tasks/MobileSessionActivityButton.tsx", import.meta.url), "utf8");
   const scheduleIdx = composerSrc.indexOf('aria-label="schedule send"');

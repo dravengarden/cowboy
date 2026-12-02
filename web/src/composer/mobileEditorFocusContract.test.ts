@@ -74,8 +74,8 @@ test("mobile composer promotion requires a visible keyboard and real editor focu
 
 test("mobile keyboard keeps the writing material opaque across transient WebKit focus loss", () => {
   assertEquals(
-    composerSource.includes(
-      "\"&[data-mobile-keyboard-open='true']\": {\n              ...mobileFocusedComposerSurfaceSx",
+    /"&\[data-mobile-keyboard-open='true'\]":\s*\{\s*\.\.\.mobileFocusedComposerSurfaceSx/.test(
+      composerSource,
     ),
     true,
   );
@@ -208,7 +208,7 @@ test("mobile recommended presets survive a swallowed Safari click", () => {
 });
 
 test("mobile column and pending ownership cannot fill the viewport without a keyboard", () => {
-  assertEquals(composerSource.includes("...(desktop && column && {"), true);
+  assertEquals(/\.\.\.\(desktop &&\s*column && \{/.test(composerSource), true);
   assertEquals(composerSource.includes("...(column && { flex: 1 })"), false);
   assertEquals(composerSource.includes("fill={desktop && column}"), true);
   assertEquals(
@@ -224,7 +224,7 @@ test("mobile column and pending ownership cannot fill the viewport without a key
 });
 
 test("Plan plus Queue or Draft editing cannot promote mobile geometry after keyboard dismissal", () => {
-  assertEquals(composerSource.includes("...(desktop && column && {"), true);
+  assertEquals(/\.\.\.\(desktop &&\s*column && \{/.test(composerSource), true);
   assertEquals(composerSource.includes('mobilePendingEditing ? "56vh" : "40vh"'), false);
   assertEquals(composerSource.includes('mobilePendingKeyboardEditing ? "none" : "40vh"'), false);
 });
@@ -256,7 +256,7 @@ test("mobile pending edit stays mounted when the keyboard never reports an open 
     false,
   );
   assertEquals(
-    composerSource.includes("{!desktop && <Paper") &&
+    /\{!desktop && \(?\s*<Paper/.test(composerSource) &&
       composerSource.includes('display: mobilePendingEditing ? "none" : "flex"'),
     true,
   );
@@ -293,8 +293,8 @@ test("fullscreen pending edit distinguishes collapse from keyboard dismissal", (
 
 test("mobile compact and fullscreen handoffs preserve selection with one focus transfer", () => {
   assertEquals(
-    composerSource.includes(
-      "const selection = editorRef.current?.getSelection();\n                    beginMobileEditorFocusTransfer();\n                    flushSync(() => surfaces.setFullscreen(true));",
+    /const selection = editorRef\.current\?\.getSelection\(\);\s*beginMobileEditorFocusTransfer\(\);\s*flushSync\(\(\) => surfaces\.setFullscreen\(true\)\);/.test(
+      composerSource,
     ),
     true,
   );
@@ -565,10 +565,7 @@ test("mobile composer keeps one boundary gap across focus transitions", () => {
   );
   assertEquals(composerSource.includes('paddingTop: "4px"'), false);
   assertEquals(composerSource.includes('alignItems: "stretch"'), true);
-  assertEquals(
-    composerSource.includes('"& > *": {\n            width: "100%",\n            minWidth: 0,'),
-    true,
-  );
+  assertEquals(/"& > \*": \{\s*width: "100%",\s*minWidth: 0,/.test(composerSource), true);
 });
 
 test("long touch prompts scroll inside the editor without hiding chrome", () => {
@@ -673,7 +670,7 @@ test("mobile keyboard focus presents one floating composer surface", () => {
     ),
     true,
   );
-  assertEquals(composerSource.match(/mobileFocusedComposerSurfaceSx/g)?.length, 4);
+  assertEquals(composerSource.match(/\.\.\.mobileFocusedComposerSurfaceSx/g)?.length, 3);
 });
 
 test("mobile pending editing keeps expansion and context delivery actions in the first dock", () => {
@@ -810,7 +807,7 @@ test("Page delivery closes only after the authoritative acknowledgement", () => 
   assertEquals(actionStart >= 0 && actionEnd > actionStart, true);
   assertEquals(submit.slice(actionStart, actionEnd).includes("onSubmitted?.()"), false);
   assertEquals(
-    submit.slice(actionEnd).includes("dismissAfterMobileDelivery();\n        // Explore/Page"),
+    /dismissAfterMobileDelivery\(\);\s*\/\/ Explore\/Page/.test(submit.slice(actionEnd)),
     true,
   );
   assertEquals(submit.slice(actionEnd).includes("onSubmitted?.();"), true);
@@ -860,8 +857,8 @@ test("successful mobile delivery latches the compact surface closed until a new 
     false,
   );
   assertEquals(
-    composerSource.includes(
-      "if (!mobileKeyboardDismissed) return;\n                setMobileKeyboardDismissed(false);\n                clearMobileKeyboardDismissed();",
+    /if \(!mobileKeyboardDismissed\) return;\s*setMobileKeyboardDismissed\(false\);\s*clearMobileKeyboardDismissed\(\);/.test(
+      composerSource,
     ),
     true,
   );

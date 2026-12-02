@@ -1,0 +1,677 @@
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { isHumanPrompt, type RenderItem } from "../derive";
+import type { Envelope } from "../protocol";
+import { lastRowBefore, SESSION_REVEAL_EVENT, takeSessionReveal } from "../sessionReveal";
+import { resetSticky, setSticky, useScrollNonce, useTopNonce } from "../stickyStore";
+import { loadOlder, type QueuedMessage } from "../store";
+import { shouldRestoreDetachedAnchor } from "../transcriptFollowIntent";
+import {
+  hasNewerLiveUserItem,
+  hasNewOptimisticDelivery,
+  newestTranscriptSeq,
+  shouldInterruptTranscriptViewportRestore,
+} from "../transcriptRestorePolicy";
+import {
+  captureFreezeAnchor,
+  columnReverseAwayDirection,
+  pinTranscriptToLatest,
+  restoreFreezeAnchor,
+  revealLocatedTranscriptRow,
+  shouldTriggerSessionNonce,
+} from "../transcriptScrollAnchor";
+import { trackAnchorRestore, transcriptScrollTracker } from "../transcriptScrollTelemetry";
+import { watchTranscriptScroll } from "../transcriptScrollWatch";
+import {
+  restoredTranscriptFollowing,
+  shouldContinueTranscriptViewportRestore,
+  shouldMaskRestoringTranscript,
+  transcriptRestoreTargetOffset,
+  transcriptViewportRestoreTimedOut,
+} from "../transcriptViewport";
+import {
+  canRestoreTranscriptViewport,
+  getTranscriptViewport,
+  saveTranscriptViewport,
+} from "../transcriptViewportStore";
+import type { TranscriptSharedRefs } from "./useTranscriptSharedRefs";
+
+export function useTranscriptLocateAndReveal(args: {
+  sessionId: string;
+  desktopNavigation: boolean;
+  managesScrollHistory: boolean;
+  items: RenderItem[];
+  timelineLength: number;
+  selectedToolKey: string | null;
+  setSelectedToolKey: React.Dispatch<React.SetStateAction<string | null>>;
+  setLocatedToolKey: React.Dispatch<React.SetStateAction<string | null>>;
+  locateTimerRef: React.MutableRefObject<number | null>;
+  pagingRef: React.RefObject<{ reachedStart: boolean } | undefined>;
+  refs: TranscriptSharedRefs;
+}) {
+  const {
+    sessionId,
+    desktopNavigation,
+    managesScrollHistory,
+    items,
+    timelineLength,
+    selectedToolKey,
+    setSelectedToolKey,
+    setLocatedToolKey,
+    locateTimerRef,
+    pagingRef,
+    refs,
+  } = args;
+  const {
+    parentRef,
+    stick,
+    setFollowingLive,
+    freezeRef,
+    sessionIdRef,
+    historyReleaseTimerRef,
+    cancelHistoryRelease,
+    scheduleHistoryRelease,
+  } = refs;
+  useEffect(() => {
+    const scroller = parentRef.current;
+    if (!scroller || desktopNavigation) return;
+    return watchTranscriptScroll(scroller, sessionId);
+  }, [desktopNavigation, sessionId]);
+  const locateTask = useCallback((key: string): void => {
+    stick.current = false;
+    setFollowingLive(false);
+    setSticky(sessionIdRef.current, false);
+    freezeRef.current.key = null;
+    if (historyReleaseTimerRef.current !== undefined) {
+      globalThis.clearTimeout(historyReleaseTimerRef.current);
+      historyReleaseTimerRef.current = undefined;
+    }
+    globalThis.setTimeout(() => {
+      const sel = `[data-task-row="${CSS.escape(key)}"]`;
+      const row =
+        parentRef.current?.querySelector<HTMLElement>(sel) ??
+        document.querySelector<HTMLElement>(sel);
+      revealLocatedTranscriptRow(parentRef.current, row, freezeRef.current, "[data-task-open]");
+    }, 40);
+  }, []);
+  const locateTool = useCallback((key: string): void => {
+    setSelectedToolKey(null);
+    stick.current = false;
+    setFollowingLive(false);
+    setSticky(sessionIdRef.current, false);
+    freezeRef.current.key = null;
+    setLocatedToolKey(key);
+    if (locateTimerRef.current !== null) {
+      globalThis.clearTimeout(locateTimerRef.current);
+    }
+    // Let the cover sheet unmount before scrolling the transcript beneath it.
+    globalThis.setTimeout(() => {
+      const row =
+        parentRef.current?.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`) ?? null;
+      revealLocatedTranscriptRow(parentRef.current, row, freezeRef.current);
+      locateTimerRef.current = globalThis.setTimeout(() => {
+        setLocatedToolKey((current) => (current === key ? null : current));
+        locateTimerRef.current = null;
+      }, 1400);
+    }, 40);
+  }, []);
+  // A followed link lands on the moment it was made, paging history back in
+  // until that row exists. Gives up quietly: the session is open either way.
+  const revealKeysRef = useRef<string[]>([]);
+  revealKeysRef.current = items.map((item) => item.key);
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let attempts = 0;
+    const seek = (before: number): void => {
+      const key = lastRowBefore(revealKeysRef.current, before);
+      const mounted =
+        key !== undefined && parentRef.current?.querySelector(`[data-key="${CSS.escape(key)}"]`);
+      if (key !== undefined && mounted) {
+        locateTool(key);
+        return;
+      }
+      if (attempts++ >= 80) return;
+      if (key === undefined && !pagingRef.current?.reachedStart) {
+        void loadOlder(sessionId);
+      }
+      timer = setTimeout(() => seek(before), 100);
+    };
+    const reveal = (): void => {
+      const before = takeSessionReveal(sessionId);
+      if (before === undefined) return;
+      attempts = 0;
+      globalThis.clearTimeout(timer);
+      seek(before);
+    };
+    reveal();
+    globalThis.addEventListener(SESSION_REVEAL_EVENT, reveal);
+    return () => {
+      globalThis.removeEventListener(SESSION_REVEAL_EVENT, reveal);
+      globalThis.clearTimeout(timer);
+    };
+  }, [locateTool, sessionId]);
+  useEffect(() => {
+    if (
+      managesScrollHistory &&
+      selectedToolKey === null &&
+      stick.current &&
+      parentRef.current !== null &&
+      timelineLength > 0
+    ) {
+      scheduleHistoryRelease();
+    }
+    return cancelHistoryRelease;
+  }, [managesScrollHistory, selectedToolKey, sessionId, timelineLength]);
+  return { locateTask, locateTool };
+}
+
+function startViewportRestoreLoop(args: {
+  sessionId: string;
+  mode: "history" | "page";
+  saved: ReturnType<typeof getTranscriptViewport>;
+  canRestore: boolean;
+  restoreDetached: boolean;
+  restoreOffset: boolean;
+  refs: TranscriptSharedRefs;
+  scrollbackFillRunRef: React.MutableRefObject<number>;
+  scrollbackFillActiveRef: React.MutableRefObject<boolean>;
+  scrollbackBoundaryBootstrapRequestedRef: React.MutableRefObject<boolean>;
+  setScrollbackLoading: React.Dispatch<React.SetStateAction<boolean>>;
+}): () => void {
+  const {
+    sessionId,
+    mode,
+    saved,
+    canRestore,
+    restoreDetached,
+    restoreOffset,
+    refs,
+    scrollbackFillRunRef,
+    scrollbackFillActiveRef,
+    scrollbackBoundaryBootstrapRequestedRef,
+    setScrollbackLoading,
+  } = args;
+  const {
+    parentRef,
+    stick,
+    setFollowingLive,
+    freezeRef,
+    viewportRestoreActiveRef,
+    setMaskingViewportRestore,
+    requestVisibleScrollbackBoundaryRef,
+  } = refs;
+  let raf = 0,
+    tries = 0,
+    stableFrames = 0,
+    previousHeight = -1,
+    anchorFound = false;
+  const restoreLiveEdge = mode === "history" && stick.current && !restoreOffset;
+  const restoreStartedAt = performance.now();
+  const position = (): void => {
+    if (!viewportRestoreActiveRef.current) return;
+    const el = parentRef.current;
+    if (el) {
+      const anchorAttr = saved?.anchorAttr ?? "data-key";
+      const anchorRow =
+        restoreDetached && saved!.anchorKey !== null
+          ? el.querySelector<HTMLElement>(`[${anchorAttr}="${CSS.escape(saved!.anchorKey)}"]`)
+          : null;
+      if (anchorRow !== null) anchorFound = true;
+      const expected =
+        restoreOffset && saved !== null
+          ? transcriptRestoreTargetOffset({
+              savedOffset: saved!.scrollOffset,
+              currentOffset: el.scrollTop,
+              anchorTop: anchorRow
+                ? anchorRow.getBoundingClientRect().top - el.getBoundingClientRect().top
+                : null,
+              savedAnchorTop: saved!.anchorOffset,
+            })
+          : stick.current
+            ? 0
+            : columnReverseAwayDirection(el) * Math.max(0, el.scrollHeight - el.clientHeight);
+      const offsetTol = expected === 0 ? 1 : 0.5;
+      if (Math.abs(el.scrollTop - expected) > offsetTol) {
+        el.scrollTop = expected;
+      }
+      if (restoreDetached && saved !== null) {
+        freezeRef.current = {
+          attr: anchorAttr,
+          key: saved!.anchorKey,
+          top: saved!.anchorOffset,
+          self: false,
+        };
+      }
+      const stable =
+        Math.abs(el.scrollHeight - previousHeight) < 0.5 &&
+        Math.abs(el.scrollTop - expected) <= offsetTol;
+      stableFrames = stable ? stableFrames + 1 : 0;
+      previousHeight = el.scrollHeight;
+    }
+    tries += 1;
+    // Lazy Markdown, fonts, images and deeper pages can commit after the
+    // first frames. Keep the restore skeleton until the offset stabilizes
+    // or the bounded restore window runs out. Reader input cancels it.
+    if (
+      shouldContinueTranscriptViewportRestore({ tries, stableFrames, liveEdge: restoreLiveEdge })
+    ) {
+      raf = requestAnimationFrame(position);
+    } else {
+      const timedOut =
+        mode === "history" &&
+        transcriptViewportRestoreTimedOut({ tries, stableFrames, liveEdge: restoreLiveEdge });
+      if (timedOut) {
+        // A stale/deep anchor must not expose an endless sequence of
+        // intermediate pages after the bounded restore skeleton. Fall back
+        // atomically to the live edge and retire this invalid local anchor.
+        scrollbackFillRunRef.current += 1;
+        scrollbackFillActiveRef.current = false;
+        scrollbackBoundaryBootstrapRequestedRef.current = true;
+        setScrollbackLoading(false);
+        stick.current = true;
+        setFollowingLive(true);
+        resetSticky(sessionId);
+        freezeRef.current.key = null;
+        if (el) pinTranscriptToLatest(el);
+        saveTranscriptViewport({
+          sessionId,
+          mode: "history",
+          pageId: null,
+          anchorKey: null,
+          anchorOffset: 0,
+          scrollOffset: 0,
+          following: true,
+        });
+      }
+      if (el)
+        transcriptScrollTracker(el).onViewportRestore(sessionId, {
+          mode,
+          savedFound: canRestore,
+          savedFollowing: saved?.following ?? false,
+          savedOffset: canRestore ? saved!.scrollOffset : null,
+          actualScrollTop: el.scrollTop,
+          anchorFound,
+          tries,
+          timedOut,
+          durationMs: performance.now() - restoreStartedAt,
+        });
+      viewportRestoreActiveRef.current = false;
+      setMaskingViewportRestore(false);
+      requestVisibleScrollbackBoundaryRef.current();
+    }
+  };
+  raf = requestAnimationFrame(position);
+  return () => {
+    cancelAnimationFrame(raf);
+    viewportRestoreActiveRef.current = false;
+    setMaskingViewportRestore(false);
+  };
+}
+
+export function useTranscriptViewportRestore(args: {
+  sessionId: string;
+  pageId: string | undefined;
+  managesScrollHistory: boolean;
+  desktopNavigation: boolean;
+  items: RenderItem[];
+  restoreAnchorKey: string | null | undefined;
+  onAnchorRestored: (() => void) | undefined;
+  scrollbackFillRunRef: React.MutableRefObject<number>;
+  scrollbackFillActiveRef: React.MutableRefObject<boolean>;
+  scrollbackBoundaryBootstrapRequestedRef: React.MutableRefObject<boolean>;
+  setScrollbackLoading: React.Dispatch<React.SetStateAction<boolean>>;
+  refs: TranscriptSharedRefs;
+}): void {
+  const {
+    sessionId,
+    pageId,
+    managesScrollHistory,
+    desktopNavigation,
+    items,
+    restoreAnchorKey,
+    onAnchorRestored,
+    scrollbackFillRunRef,
+    scrollbackFillActiveRef,
+    scrollbackBoundaryBootstrapRequestedRef,
+    setScrollbackLoading,
+    refs,
+  } = args;
+  const {
+    parentRef,
+    stick,
+    setFollowingLive,
+    viewportRestoreActiveRef,
+    setMaskingViewportRestore,
+    restoringProjectionMountRef,
+    requestVisibleScrollbackBoundaryRef,
+  } = refs;
+  useLayoutEffect(() => {
+    if (!restoreAnchorKey) return;
+    const row = parentRef.current?.querySelector<HTMLElement>(
+      `[data-key="${CSS.escape(restoreAnchorKey)}"]`,
+    );
+    if (!row) return;
+    stick.current = false;
+    setFollowingLive(false);
+    setSticky(sessionId, false);
+    row.scrollIntoView({ block: "center", behavior: "auto" });
+    onAnchorRestored?.();
+  }, [items, onAnchorRestored, restoreAnchorKey, sessionId]);
+  useLayoutEffect(() => {
+    viewportRestoreActiveRef.current = true;
+    if (restoringProjectionMountRef.current) {
+      stick.current = false;
+      setFollowingLive(false);
+      setMaskingViewportRestore(false);
+      setSticky(sessionId, false);
+      viewportRestoreActiveRef.current = false;
+      requestVisibleScrollbackBoundaryRef.current();
+      return undefined;
+    }
+    const mode = managesScrollHistory ? "history" : "page";
+    const saved = getTranscriptViewport(sessionId, mode);
+    const canRestore = canRestoreTranscriptViewport(saved, mode, pageId ?? null);
+    const restoreDetached = canRestore && !saved.following && saved.anchorKey !== null;
+    const restoreOffset = canRestore && !saved.following;
+    setMaskingViewportRestore(
+      shouldMaskRestoringTranscript({
+        desktop: desktopNavigation,
+        canRestore,
+        savedFollowing: saved?.following ?? false,
+      }),
+    );
+    stick.current = restoredTranscriptFollowing({
+      canRestore,
+      savedFollowing: saved?.following ?? false,
+      mode,
+    });
+    setFollowingLive(stick.current);
+    if (stick.current) resetSticky(sessionId);
+    else setSticky(sessionId, false);
+    if (desktopNavigation && managesScrollHistory && stick.current) {
+      // A fresh live edge has no historical offset to converge on. Let the
+      // column-reverse layout anchor the new rows, then correct any drift.
+      viewportRestoreActiveRef.current = false;
+      const frame = requestAnimationFrame(() => {
+        const scroller = parentRef.current;
+        if (scroller && stick.current) pinTranscriptToLatest(scroller);
+        requestVisibleScrollbackBoundaryRef.current();
+      });
+      return () => cancelAnimationFrame(frame);
+    }
+    return startViewportRestoreLoop({
+      sessionId,
+      mode,
+      saved,
+      canRestore,
+      restoreDetached,
+      restoreOffset,
+      refs,
+      scrollbackFillRunRef,
+      scrollbackFillActiveRef,
+      scrollbackBoundaryBootstrapRequestedRef,
+      setScrollbackLoading,
+    });
+  }, [desktopNavigation, managesScrollHistory, pageId, sessionId]);
+}
+
+export function useTranscriptLiveFollowEffects(args: {
+  sessionId: string;
+  pageId: string | undefined;
+  managesScrollHistory: boolean;
+  working: boolean;
+  items: RenderItem[];
+  optimisticMsgs: readonly QueuedMessage[];
+  refs: TranscriptSharedRefs;
+}): void {
+  const { sessionId, pageId, managesScrollHistory, working, items, optimisticMsgs, refs } = args;
+  const {
+    parentRef,
+    stick,
+    setFollowingLive,
+    freezeRef,
+    viewportRestoreActiveRef,
+    setMaskingViewportRestore,
+    renderPausedRef,
+    presentedTimelineRef,
+    latestTimelineRef,
+    drawerCatchupActiveRef,
+    setRenderPausedForScroll,
+  } = refs;
+  const pageWorkingRef = useRef({
+    key: `${sessionId}:${pageId ?? ""}`,
+    working,
+  });
+  const optimisticDeliveryIds = optimisticMsgs.map((message) => message.cmid ?? message.id);
+  const optimisticDeliverySignature = optimisticDeliveryIds.join("\u001f");
+  const liveUserItemKeys = useMemo(
+    () =>
+      items.flatMap((item) =>
+        item.kind === "message" && item.role === "user" && isHumanPrompt(item.origin)
+          ? [item.key]
+          : [],
+      ),
+    [items],
+  );
+  const liveUserItemSignature = liveUserItemKeys.join("\u001f");
+  const newestItemSeq = useMemo(() => newestTranscriptSeq(items.map((item) => item.key)), [items]);
+  const previousOptimisticDeliveriesRef = useRef({
+    sessionId,
+    pageId: pageId ?? "",
+    ids: optimisticDeliveryIds,
+    newestItemSeq,
+  });
+
+  // A fresh local prompt is an explicit request to see the new delivery. Pin it
+  // immediately even if the reader had detached from the live edge; do not wait
+  // for the first server planning/timeline event to make it visible. Re-pin for
+  // two frames so an attachment preview can establish its intrinsic geometry.
+  // Also pin when the overlay was reconciled before paint and only the
+  // confirmed human row remains — otherwise the bubble sits under the composer
+  // until a later stream event happens to follow.
+  useLayoutEffect(() => {
+    const previous = previousOptimisticDeliveriesRef.current;
+    const pageKey = pageId ?? "";
+    const arrived =
+      previous.sessionId === sessionId &&
+      previous.pageId === pageKey &&
+      (hasNewOptimisticDelivery(previous.ids, optimisticDeliveryIds) ||
+        hasNewerLiveUserItem(previous.newestItemSeq, liveUserItemKeys));
+    previousOptimisticDeliveriesRef.current = {
+      sessionId,
+      pageId: pageKey,
+      ids: optimisticDeliveryIds,
+      newestItemSeq,
+    };
+    if (!arrived) return undefined;
+    if (renderPausedRef.current || drawerCatchupActiveRef.current) {
+      renderPausedRef.current = false;
+      drawerCatchupActiveRef.current = false;
+      presentedTimelineRef.current = latestTimelineRef.current;
+      setRenderPausedForScroll(false);
+    }
+    if (
+      shouldInterruptTranscriptViewportRestore(
+        viewportRestoreActiveRef.current,
+        optimisticMsgs.length,
+      )
+    ) {
+      viewportRestoreActiveRef.current = false;
+      setMaskingViewportRestore(false);
+    }
+    stick.current = true;
+    setFollowingLive(true);
+    resetSticky(sessionId);
+    freezeRef.current.key = null;
+    let frame = 0;
+    let attempts = 0;
+    const pin = (): void => {
+      const el = parentRef.current;
+      if (el) pinTranscriptToLatest(el);
+      if (++attempts < 3) frame = requestAnimationFrame(pin);
+    };
+    pin();
+    return () => cancelAnimationFrame(frame);
+  }, [liveUserItemSignature, optimisticDeliverySignature, pageId, sessionId]);
+
+  // A live Page is allowed to follow only for the duration of its active turn.
+  // As soon as that turn settles, freeze it as an ordinary reading page at its
+  // current position. This also clears the shared highlight state so returning
+  // to History cannot inherit a stale Page-only follow intent.
+  useLayoutEffect(() => {
+    const key = `${sessionId}:${pageId ?? ""}`;
+    const previous = pageWorkingRef.current;
+    pageWorkingRef.current = { key, working };
+    if (managesScrollHistory || previous.key !== key || !previous.working || working)
+      return undefined;
+
+    stick.current = false;
+    setFollowingLive(false);
+    setSticky(sessionId, false);
+    let raf = 0;
+    let tries = 0;
+    const freezeSettledPage = (): void => {
+      const el = parentRef.current;
+      if (el) {
+        captureFreezeAnchor(el, freezeRef.current);
+        saveTranscriptViewport({
+          sessionId,
+          mode: "page",
+          pageId: pageId ?? null,
+          anchorAttr: freezeRef.current.attr,
+          anchorKey: freezeRef.current.key,
+          anchorOffset: freezeRef.current.top,
+          scrollOffset: el.scrollTop,
+          following: false,
+        });
+      }
+      if (++tries < 5) raf = requestAnimationFrame(freezeSettledPage);
+    };
+    raf = requestAnimationFrame(freezeSettledPage);
+    return () => cancelAnimationFrame(raf);
+  }, [managesScrollHistory, pageId, sessionId, working]);
+}
+
+export function useTranscriptDetachedAndNonceEffects(args: {
+  sessionId: string;
+  managesScrollHistory: boolean;
+  desktopNavigation: boolean;
+  itemsLength: number;
+  presentedTimeline: Envelope[];
+  windowLive: boolean;
+  refs: TranscriptSharedRefs;
+}): void {
+  const {
+    sessionId,
+    managesScrollHistory,
+    desktopNavigation,
+    itemsLength,
+    presentedTimeline,
+    windowLive,
+    refs,
+  } = args;
+  const {
+    parentRef,
+    stick,
+    setFollowingLive,
+    freezeRef,
+    nativeScrollActiveRef,
+    viewportRestoreActiveRef,
+    sessionIdRef,
+    workingRef,
+    managesScrollHistoryRef,
+    renderPausedRef,
+    presentedTimelineRef,
+    latestTimelineRef,
+    drawerCatchupActiveRef,
+    setRenderPausedForScroll,
+    reportScrollableRef,
+    cancelHistoryRelease,
+    scheduleHistoryRelease,
+  } = refs;
+  useLayoutEffect(() => {
+    const el = parentRef.current;
+    if (!el) return;
+    if (stick.current) {
+      if (!desktopNavigation || !managesScrollHistory) pinTranscriptToLatest(el);
+      // Stuck → no live anchor; clear so the next detach captures fresh (never
+      // restores to a stale, pre-re-stick position → a jump).
+      freezeRef.current.key = null;
+    } else if (
+      shouldRestoreDetachedAnchor(desktopNavigation, nativeScrollActiveRef.current) &&
+      freezeRef.current.key === null
+    ) {
+      // Detached without a scroll gesture to capture one (e.g. the composer's
+      // sticky toggle) → seed the anchor at the current view this first chunk.
+      captureFreezeAnchor(el, freezeRef.current);
+    } else if (shouldRestoreDetachedAnchor(desktopNavigation, nativeScrollActiveRef.current)) {
+      const top0 = el.scrollTop,
+        hadKey = freezeRef.current.key !== null;
+      restoreFreezeAnchor(el, freezeRef.current);
+      trackAnchorRestore(el, "timeline_update", hadKey, top0, {
+        sessionId: sessionIdRef.current,
+        mode: managesScrollHistoryRef.current ? "history" : "page",
+        working: workingRef.current,
+        windowLive,
+        itemsCount: itemsLength,
+      });
+    }
+    // Content grew/shrank → overflow may have flipped, and neither the RO (the
+    // viewport didn't resize) nor `scroll` fires. Re-measure AFTER paint: the
+    // newly visible contained rows lay out over the next frame, so
+    // `scrollHeight` is briefly stale this layout pass.
+    const sRaf = requestAnimationFrame(() => {
+      if (
+        desktopNavigation &&
+        managesScrollHistory &&
+        stick.current &&
+        !viewportRestoreActiveRef.current
+      ) {
+        pinTranscriptToLatest(el);
+      }
+      reportScrollableRef.current();
+    });
+    return () => cancelAnimationFrame(sRaf);
+  }, [presentedTimeline]);
+  const scrollNonce = useScrollNonce(sessionId);
+  const topNonce = useTopNonce(sessionId);
+  const lastNonceRef = useRef({ sessionId, nonce: scrollNonce });
+  useEffect(() => {
+    if (!shouldTriggerSessionNonce(lastNonceRef.current, sessionId, scrollNonce)) return undefined;
+    nativeScrollActiveRef.current = false;
+    if (renderPausedRef.current || drawerCatchupActiveRef.current) {
+      renderPausedRef.current = false;
+      drawerCatchupActiveRef.current = false;
+      presentedTimelineRef.current = latestTimelineRef.current;
+      setRenderPausedForScroll(false);
+    }
+    stick.current = true;
+    setFollowingLive(true);
+    freezeRef.current.key = null;
+    scheduleHistoryRelease();
+    let raf = 0;
+    let tries = 0;
+    const pin = (): void => {
+      if (!stick.current) return;
+      const el = parentRef.current;
+      if (el) pinTranscriptToLatest(el, freezeRef.current);
+      if (++tries < 5) raf = requestAnimationFrame(pin);
+    };
+    pin();
+    return () => cancelAnimationFrame(raf);
+  }, [scrollNonce, sessionId]);
+
+  // A "to the start" request: stop following, un-window recycled rows, and
+  // scroll to the oldest loaded row using the engine's column-reverse sign.
+  const lastTopNonceRef = useRef({ sessionId, nonce: topNonce });
+  useEffect(() => {
+    if (!shouldTriggerSessionNonce(lastTopNonceRef.current, sessionId, topNonce)) return;
+    stick.current = false;
+    setFollowingLive(false);
+    setSticky(sessionId, false);
+    freezeRef.current.key = null;
+    cancelHistoryRelease();
+    const el = parentRef.current;
+    if (el)
+      el.scrollTo({ top: columnReverseAwayDirection(el) * el.scrollHeight, behavior: "smooth" });
+  }, [sessionId, topNonce]);
+}

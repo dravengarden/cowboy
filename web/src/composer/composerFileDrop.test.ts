@@ -2,24 +2,21 @@ import { readFile } from "node:fs/promises";
 import { test } from "bun:test";
 import { assert, assertEquals } from "../../../tools/test-assert.ts";
 import { dataTransferCarriesFiles } from "./composerFileDrop.ts";
-import { readComposerSource , readComposerEditorSource } from "../appSource.test.ts";
+import { readComposerSource, readComposerEditorSource } from "../appSource.test.ts";
 
 const composer = await readComposerSource();
 const editor = await readComposerEditorSource();
 
 test("only an OS file drag is a composer attachment drop", () => {
   assertEquals(dataTransferCarriesFiles({ types: ["Files"] }), true);
-  assertEquals(
-    dataTransferCarriesFiles({ types: ["text/uri-list", "Files"] }),
-    true,
-  );
+  assertEquals(dataTransferCarriesFiles({ types: ["text/uri-list", "Files"] }), true);
   // Dragging selected text or a link keeps CodeMirror's native text drop.
   assertEquals(dataTransferCarriesFiles({ types: ["text/plain"] }), false);
   assertEquals(dataTransferCarriesFiles(null), false);
 });
 
 test("desktop composer card and editor both attach dropped files", () => {
-  assert(composer.includes("useComposerFileDrop(\n    !touchInput,"));
+  assert(/useComposerFileDrop\(\s*!touchInput,/.test(composer));
   assert(composer.includes("addFiles(files, { preserveFocus: true })"));
   assert(composer.includes("{...fileDrop.handlers}"));
   assert(composer.includes('data-composer-file-drop="true"'));

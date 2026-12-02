@@ -30,9 +30,6 @@
     "src/remote_runtime.rs": 2996,
     "src/usage.rs": 1545,
     "tools/cdp-keyboard-acceptance.ts": 914,
-    "web/src/App.tsx": 2625,
-    "web/src/Composer.tsx": 2911,
-    "web/src/Transcript.tsx": 2990,
     "web/src/auth/authApi.ts": 979,
     "web/src/backgroundTasks.ts": 1052,
     "web/src/composer/markdownEditing.ts": 1066,
@@ -143,13 +140,12 @@
     "tools/execution_environment_lifetime_probe.ts::main": 209,
     "tools/plugin-component-closure.ts::validateReleaseHistory": 191,
     "web/src/AgentToolsPanel.tsx::AgentToolsEditor": 189,
-    "web/src/App.tsx::App": 2070,
+    "web/src/App.tsx::App": 389,
     "web/src/AppIconSettings.tsx::AppIconSettings": 259,
     "web/src/CallApprovalOverlay.tsx::CallApprovalOverlay": 234,
     "web/src/CodeBufferCleanupPanel.tsx::CleanupPanel": 187,
     "web/src/CodeBufferSynchronizationPanel.tsx::SynchronizationPanel": 214,
-    "web/src/Composer.tsx::ComposerWorkspace": 2163,
-    "web/src/Composer.tsx::SessionControls": 243,
+    "web/src/Composer.tsx::ComposerWorkspace": 707,
     "web/src/ComposerEditor.tsx::ComposerEditor": 608,
     "web/src/ComposerSheet.tsx::ComposerSheet": 448,
     "web/src/ComposerTextarea.tsx::ComposerTextarea": 637,
@@ -198,7 +194,7 @@
     "web/src/TelemetryMutationPanel.tsx::TelemetryMutationPanel": 335,
     "web/src/TelemetryRecoveryPanel.tsx::TelemetryRecoveryPanel": 257,
     "web/src/ToolDetailsBrowser.tsx::ToolDetailsBrowser": 643,
-    "web/src/Transcript.tsx::Transcript": 2613,
+    "web/src/Transcript.tsx::Transcript": 317,
     "web/src/TranscriptItems.tsx::ItemView": 259,
     "web/src/TranscriptPlaceholders.tsx::ConversationEmptyState": 243,
     "web/src/UsageLogs.tsx::UsageLogs": 483,
@@ -284,11 +280,7 @@
     "web/src/useSortable.ts::useSortable": 471
   },
   "hooks": {
-    "web/src/App.tsx": 111,
-    "web/src/Composer.tsx": 81,
-    "web/src/mobile/review/DocumentView.tsx": 47,
-    "web/src/Transcript.tsx": 114
-  },
-  "files": {},
-  "functions": {}
+    "web/src/Composer.tsx": 49,
+    "web/src/mobile/review/DocumentView.tsx": 47
+  }
 }

@@ -1,0 +1,499 @@
+import {
+  Close as CloseIcon,
+  Code as CodeIcon,
+  Menu as MenuIcon,
+  MoreVert,
+} from "@mui/icons-material";
+import { alpha, AppBar, Box, IconButton, Stack, Toolbar, Tooltip, Typography } from "@mui/material";
+import type React from "react";
+import { Suspense } from "react";
+import { flushSync } from "react-dom";
+import { SessionControls } from "../Composer";
+import { releaseMobileComposerFocus } from "../composer/mobileComposerFocus";
+import { DESKTOP_SHORTCUTS } from "../desktop/commands/workspaceShortcuts";
+import type { DesktopTabItem } from "../desktop/DesktopTabStrip";
+import type { useDraftLibrary } from "../documents/store";
+import type { WorkspaceDraftAction } from "../documents/WorkspaceDraft";
+import type { useExploreSessionState } from "../explore/exploreStore";
+import { HintTooltip } from "../HintTooltip";
+import { BOTTOM_NAV_PADDING } from "../mobile/bottomNavigation";
+import { mobileComposerFocusMotion } from "../mobileComposerPrimitives";
+import type { SessionMeta } from "../protocol";
+import { ProviderIcon } from "../ProviderIcon";
+import { StatusDot } from "../SessionStatusDot";
+import { desktopSize } from "../surface/desktopSize";
+import type { useReliableTouchTap } from "../useReliableTouchTap";
+import {
+  DesktopRegionShortcut,
+  DesktopTabStrip,
+  DesktopTopBarControls,
+} from "./AppWorkspacePrimitives";
+
+export interface AppTopBarProps {
+  surface: "desktop" | "touch";
+  mobile: boolean;
+  splitActive: boolean;
+  navbarAtBottom: boolean;
+  sessionsInDrawer: boolean;
+  sessionsCollapsed: boolean;
+  drawerOpen: boolean;
+  setDrawerOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  settleMobileDrawerRef: React.MutableRefObject<
+    ((open: boolean, initialVelocityPxPerMs?: number) => void) | null
+  >;
+  attachAppBar: (element: HTMLElement | null) => void;
+  active: SessionMeta | null;
+  draftRoute: { active: boolean; id: string | null };
+  draftLibrary: ReturnType<typeof useDraftLibrary>;
+  setDraftAction: React.Dispatch<React.SetStateAction<WorkspaceDraftAction | null>>;
+  workspaceItemKey: string | null;
+  desktopTabItems: DesktopTabItem[];
+  desktopVisitKeys: string[];
+  sessions: SessionMeta[];
+  workspaceItemExists: (key: string) => boolean;
+  setPendingRename: React.Dispatch<React.SetStateAction<SessionMeta | null>>;
+  tabOpenedFrom: React.MutableRefObject<string | null>;
+  pick: (id: string) => void;
+  exploreState: ReturnType<typeof useExploreSessionState>;
+  changeTranscriptProjection: (sessionId: string, projection: "history" | "explore") => void;
+  openCodeTap: ReturnType<typeof useReliableTouchTap<HTMLButtonElement>>;
+}
+
+function AppTopBarSessionIdentity(props: AppTopBarProps): React.JSX.Element {
+  const {
+    surface,
+    mobile,
+    sessionsInDrawer,
+    drawerOpen,
+    setDrawerOpen,
+    settleMobileDrawerRef,
+    active,
+  } = props;
+  return (
+    <>
+      {/* Whenever the Sessions rail is hidden, its drawer toggle
+                            leads the bar. This does not change the product surface. */}
+      {sessionsInDrawer && (
+        // No `edge="start"`: its negative left margin pulled the
+        // hamburger tight to the screen edge, while Code (no
+        // edge="end") sits at the Toolbar's normal gutter — so the
+        // bar read lopsided. Dropping it gives the hamburger the
+        // same gutter, symmetric with the Code control on the right.
+        <IconButton
+          aria-label={drawerOpen ? "Close sessions" : "Open sessions"}
+          onClick={(): void => {
+            if (mobile) settleMobileDrawerRef.current?.(!drawerOpen);
+            else setDrawerOpen(true);
+          }}
+          onPointerDown={(event): void => {
+            if (event.pointerType === "touch") {
+              event.currentTarget.dataset.touchActivated = "true";
+            }
+          }}
+          onPointerEnter={(event): void => {
+            if (event.pointerType === "mouse") {
+              delete event.currentTarget.dataset.touchActivated;
+            }
+          }}
+          // Unified 44px box + fixed 24px glyph (global
+          // MuiIconButton) keeps the hamburger aligned with
+          // the slash button below it at any font scale.
+          sx={{
+            mr: 1,
+            // iPad can advertise hover because a trackpad is
+            // connected, then leave :hover latched after a
+            // finger tap. Remember touch activation until a
+            // real mouse enters, so ordinary content taps do
+            // not leave this button looking selected.
+            "&[data-touch-activated='true']:hover, &[data-touch-activated='true'].Mui-focusVisible":
+              {
+                bgcolor: "transparent",
+              },
+            "&[data-touch-activated='true']:active": {
+              bgcolor: "action.selected",
+            },
+          }}
+        >
+          {drawerOpen ? <CloseIcon /> : <MenuIcon />}
+        </IconButton>
+      )}
+      {active ? (
+        // Status is a leading dot (color = state); the
+        // ProviderIcon already names the agent, so the title
+        // drops the redundant "provider · " prefix the
+        // daemon stores and shows just the cwd (or the
+        // user's custom rename). Full string in the tooltip.
+        <Stack
+          data-desktop-active-session={surface === "desktop" ? "true" : undefined}
+          direction="row"
+          alignItems="center"
+          spacing={0.75}
+          sx={{
+            minWidth: 0,
+            // A long title must end in an ellipsis inside
+            // this cap, never run under the controls.
+            overflow: "hidden",
+            // Desktop gives the title only the width its
+            // text needs (up to the cap). The old 280px
+            // flex basis left a large dead zone after a
+            // short title while squeezing the controls.
+            flex: surface === "desktop" ? "0 1 auto" : 1,
+            maxWidth: surface === "desktop" ? 320 : "none",
+            ...(surface === "desktop" &&
+              sessionsInDrawer &&
+              !drawerOpen && {
+                // When the Sessions rail is collapsed,
+                // this is the only visible session tab.
+                // Transfer the selected material here;
+                // the drawer row owns it again when open.
+                minHeight: 34,
+                px: 0.75,
+                border: 1,
+                borderColor: (t) => alpha(t.palette.primary.main, 0.38),
+                borderRadius: 1.5,
+                bgcolor: (t) => alpha(t.palette.primary.main, 0.13),
+                boxShadow: (t) => `inset 0 0 0 1px ${alpha(t.palette.primary.main, 0.08)}`,
+              }),
+          }}
+        >
+          <StatusDot
+            status={active.status}
+            backgroundTasks={active.background_tasks}
+            providerUpdate={active.provider_update}
+            resourceWait={active.resource_wait}
+          />
+          <ProviderIcon
+            provider={active.provider}
+            providerVersion={active.provider_version}
+            providerDigest={active.provider_generation_digest}
+            fontSize="small"
+            sx={{ flexShrink: 0 }}
+          />
+          <Tooltip title={active.title} enterDelay={400}>
+            <Typography variant="subtitle1" noWrap sx={{ minWidth: 0, flex: "0 1 auto" }}>
+              {active.title.startsWith(`${active.provider} · `)
+                ? active.title.slice(active.provider.length + 3)
+                : active.title}
+            </Typography>
+          </Tooltip>
+        </Stack>
+      ) : null}
+    </>
+  );
+}
+
+function AppTopBarTrailingActions(props: AppTopBarProps): React.JSX.Element {
+  const {
+    surface,
+    active,
+    draftRoute,
+    draftLibrary,
+    setDraftAction,
+    exploreState,
+    changeTranscriptProjection,
+    openCodeTap,
+  } = props;
+  return (
+    <>
+      {surface === "desktop" ? (
+        // Session controls may fill leftover width; an empty
+        // toolbar does not reserve space without a session.
+        <Box
+          // The width the top-bar strip must fit inside.
+          // DesktopTopBarControls observes this element to
+          // pick its density; scrolling is now only the
+          // last resort, not the first answer to a narrow
+          // pane (desktop/topBarDensity.ts).
+          data-desktop-topbar-scroller
+          sx={{
+            flex: active ? 1 : "0 0 auto",
+            ml: "auto",
+            minWidth: 0,
+            overflowX: active ? "auto" : "visible",
+            overflowY: "hidden",
+            scrollbarWidth: "thin",
+            "&::-webkit-scrollbar": { height: 4 },
+            "&::-webkit-scrollbar-thumb": {
+              bgcolor: "action.disabled",
+              borderRadius: 99,
+            },
+          }}
+        >
+          <Stack
+            direction="row"
+            alignItems="center"
+            sx={{
+              width: "max-content",
+              minWidth: active ? "100%" : "auto",
+            }}
+          >
+            {active && (
+              <Suspense fallback={null}>
+                <DesktopTopBarControls sessionId={active.id} status={active.status} />
+              </Suspense>
+            )}
+            {active && (
+              <Suspense fallback={null}>
+                <DesktopRegionShortcut
+                  shortcut={DESKTOP_SHORTCUTS.focusTopbar}
+                  title="Focus Top Bar"
+                  singleKeycap={DESKTOP_SHORTCUTS.focusTopbar}
+                  sx={{ mx: 0.5 }}
+                />
+              </Suspense>
+            )}
+          </Stack>
+        </Box>
+      ) : (
+        <>
+          {active && (
+            <SessionControls
+              sessionId={active.id}
+              status={active.status}
+              projection={exploreState.projection}
+              onProjectionChange={(projection): void =>
+                changeTranscriptProjection(active.id, projection)
+              }
+            />
+          )}
+          {draftRoute.id && (
+            <IconButton
+              aria-label="Draft actions"
+              onClick={() => {
+                const draft = draftLibrary.entries.find((entry) => entry.id === draftRoute.id);
+                if (draft) flushSync(() => setDraftAction({ draft, action: "menu" }));
+              }}
+            >
+              <MoreVert />
+            </IconButton>
+          )}
+          {!draftRoute.active && (
+            <HintTooltip title="Code">
+              <IconButton
+                data-mobile-open-code="true"
+                onPointerDown={(event): void => {
+                  if (event.pointerType === "touch") {
+                    event.currentTarget.dataset.touchActivated = "true";
+                  } else if (event.pointerType === "mouse") {
+                    delete event.currentTarget.dataset.touchActivated;
+                  }
+                  // By click time iOS may already have moved
+                  // document.activeElement to this navbar
+                  // button. Release the Composer while the
+                  // originating gesture still owns it so
+                  // its :focus-within height cannot outlive
+                  // the software keyboard.
+                  releaseMobileComposerFocus();
+                  openCodeTap.onPointerDown(event);
+                }}
+                onPointerEnter={(event): void => {
+                  if (event.pointerType === "mouse") {
+                    delete event.currentTarget.dataset.touchActivated;
+                  }
+                }}
+                onKeyDown={(event): void => {
+                  delete event.currentTarget.dataset.touchActivated;
+                }}
+                onPointerMove={openCodeTap.onPointerMove}
+                onPointerUp={openCodeTap.onPointerUp}
+                onPointerCancel={openCodeTap.onPointerCancel}
+                onClick={openCodeTap.onClick}
+                aria-label="Open code"
+                sx={{
+                  // iOS WebKit latches the synthetic hover
+                  // generated by a finger tap. Keep the
+                  // pressed frame, then return the control
+                  // to its neutral material after release.
+                  "&[data-touch-activated='true']:hover, &[data-touch-activated='true'].Mui-focusVisible":
+                    {
+                      bgcolor: "transparent",
+                    },
+                  "&[data-touch-activated='true']:active": {
+                    bgcolor: "action.selected",
+                  },
+                }}
+              >
+                <CodeIcon />
+              </IconButton>
+            </HintTooltip>
+          )}
+        </>
+      )}
+    </>
+  );
+}
+
+function AppDesktopTabBar(props: AppTopBarProps): React.JSX.Element {
+  const {
+    surface,
+    sessionsInDrawer,
+    sessionsCollapsed,
+    desktopTabItems,
+    workspaceItemKey,
+    desktopVisitKeys,
+    workspaceItemExists,
+    pick,
+    sessions,
+    setPendingRename,
+  } = props;
+  return (
+    <>
+      {surface === "desktop" && (
+        <Suspense fallback={null}>
+          <DesktopTabStrip
+            items={desktopTabItems}
+            currentKey={workspaceItemKey}
+            visits={desktopVisitKeys}
+            exists={workspaceItemExists}
+            onOpen={pick}
+            onRename={(key): void => {
+              const session = sessions.find((candidate) => candidate.id === key);
+              if (session) setPendingRename(session);
+            }}
+            sx={{
+              ...(sessionsInDrawer && {
+                "@media (display-mode: window-controls-overlay)": {
+                  pl: "calc(env(titlebar-area-x, 0px) + 12px)",
+                },
+              }),
+              ...(sessionsCollapsed && {
+                "@media (display-mode: window-controls-overlay)": {
+                  pl: "calc(max(0px, env(titlebar-area-x, 0px) - 56px) + 12px)",
+                },
+              }),
+            }}
+          />
+        </Suspense>
+      )}
+    </>
+  );
+}
+
+export function AppTopBar(props: AppTopBarProps): React.JSX.Element {
+  const {
+    surface,
+    mobile,
+    splitActive,
+    navbarAtBottom,
+    sessionsInDrawer,
+    sessionsCollapsed,
+    attachAppBar,
+    draftRoute,
+  } = props;
+  return (
+    <>
+      <AppDesktopTabBar {...props} />
+      <AppBar
+        data-mobile-session-nav={navbarAtBottom ? "true" : undefined}
+        data-mobile-drawer-follow={mobile && navbarAtBottom ? "true" : undefined}
+        data-detent-sheet-chrome="true"
+        ref={attachAppBar}
+        position="static"
+        // `color="transparent"` + an explicit theme surface, NOT
+        // `color="default"`: MUI's "default" AppBar resolves to a
+        // hardcoded grey (grey[100]/grey[900]) that ignores cowboy's
+        // lavender palette — the bar read grey while the iOS status
+        // bar (applyThemeColor → theme-color meta) and the app body
+        // (background.default) were both lavender. Pin it to
+        // `background.default` so status bar → navbar → transcript are
+        // one continuous themed surface in light AND dark.
+        color="transparent"
+        elevation={0}
+        sx={{
+          // Bottom mode: TRANSPARENT — the single frosted slab behind it
+          // (above) provides the glass, so the navbar + composer share ONE
+          // blur context with no seam. Just lift the content above the slab
+          // (zIndex 2 > slab's 1 > transcript's 0). Top mode keeps the solid
+          // themed surface (leading edge, nothing scrolls behind it).
+          // BOTH modes now: transparent + lifted above the transcript
+          // (zIndex 2 > the frosted slab's 1 > transcript's 0), so the
+          // slab behind provides the glass and content scrolls under the
+          // bar. (Was a solid `background.default` in top mode.)
+          bgcolor: "transparent",
+          position: "relative",
+          pointerEvents: mobile ? "auto" : undefined,
+          flexShrink: mobile && navbarAtBottom ? 0 : undefined,
+          zIndex: mobile ? 3 : 2,
+          // DetentSheet is intentionally inline, so this AppBar's
+          // stacking context can otherwise sit above a sheet's
+          // bottom action island and receive the tap instead.
+          color: "text.primary",
+          maxHeight: navbarAtBottom ? 96 : undefined,
+          // Do not transition `transform` here. The Sessions
+          // drawer writes translate3d onto this bar every
+          // touchmove; a 240ms transform transition makes the
+          // bottom chrome trail the peek by a half-beat.
+          transition: `max-height ${mobileComposerFocusMotion.duration} ${mobileComposerFocusMotion.easing}, min-height ${mobileComposerFocusMotion.duration} ${mobileComposerFocusMotion.easing}, opacity 110ms ease 70ms, padding ${mobileComposerFocusMotion.duration} ${mobileComposerFocusMotion.easing}`,
+          "@media (prefers-reduced-motion: reduce)": {
+            transition: "none",
+          },
+          // Split mode: the frosted slab that drew the bar's bottom
+          // hairline is dropped, so the bar owns its own divider here
+          // (it's a solid top bar above the two columns, not a float).
+          ...(splitActive && { borderBottom: 1, borderColor: "divider" }),
+          // Bottom mode (mobile, navbar-pos=bottom): flex `order` puts
+          // the bar at the VERY bottom — below the transcript (0) AND
+          // the composer (1) — for a mobile-browser bottom-bar feel.
+          // Top mode: order 0, first child.
+          order: navbarAtBottom ? 2 : 0,
+          // Agent and Review share the established bottom navigation
+          // baseline. Landscape side insets clear the rounded corners.
+          pt: navbarAtBottom ? 0 : "var(--cowboy-system-top-clearance)",
+          pb: navbarAtBottom ? BOTTOM_NAV_PADDING : 0,
+          pl: navbarAtBottom ? "env(safe-area-inset-left, 0px)" : 0,
+          pr: navbarAtBottom ? "env(safe-area-inset-right, 0px)" : 0,
+          ...(mobile && draftRoute.id && { display: "none" }),
+        }}
+      >
+        <Toolbar
+          {...(surface === "desktop"
+            ? {
+                "data-desktop-region": "topbar.controls",
+                "data-desktop-axis": "horizontal",
+                tabIndex: -1,
+              }
+            : {})}
+          variant="dense"
+          sx={{
+            // No border in either mode — the frosted slab behind the bar
+            // (top slab in desktop mode, bottom slab in mobile) owns the
+            // edge hairline + shadow, so a divider here would just be a
+            // double line / seam.
+            borderBottom: 0,
+            borderTop: 0,
+            borderColor: "divider",
+            // Hug the 44px icon row: the dense Toolbar's 48px min-height
+            // floated the icons with ~2px above, widening the gap to the
+            // composer's action row. Let the icons drive the height.
+            minHeight: desktopSize(44),
+            "@media (min-width: 600px)": { minHeight: desktopSize(44) },
+            // Narrow installed PWA: the sidebar has collapsed to a
+            // drawer, so this bar is full-width and the macOS window
+            // controls now overlay ITS left (the hamburger). Inset
+            // past them only in that mode — when the sidebar is
+            // visible the controls sit over it instead (see
+            // sidebarHeader), and this bar must stay flush.
+            // (On Desktop the tab bar above is that top row.)
+            ...(sessionsInDrawer &&
+              surface !== "desktop" && {
+                "@media (display-mode: window-controls-overlay)": {
+                  pl: "calc(env(titlebar-area-x, 0px) + 12px)",
+                },
+              }),
+            // The collapsed Sessions rail is narrower than the
+            // window controls, so they overhang this bar too.
+            ...(sessionsCollapsed &&
+              surface !== "desktop" && {
+                "@media (display-mode: window-controls-overlay)": {
+                  pl: "calc(max(0px, env(titlebar-area-x, 0px) - 56px) + 12px)",
+                },
+              }),
+          }}
+        >
+          <AppTopBarSessionIdentity {...props} />
+          <AppTopBarTrailingActions {...props} />
+        </Toolbar>
+      </AppBar>
+    </>
+  );
+}

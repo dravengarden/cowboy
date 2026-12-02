@@ -3,7 +3,12 @@ import { assertEquals } from "../../tools/test-assert.ts";
 import { defaultNewSessionWorkspace } from "./newSessionWorkspace.ts";
 import { continuationOf, resolveActiveSession } from "./sessionSelection.ts";
 import type { SessionMeta } from "./protocol.ts";
-import { declarationSource, readAppSource, readComposerSource, readTranscriptSource } from "./appSource.test.ts";
+import {
+  declarationSource,
+  readAppSource,
+  readComposerSource,
+  readTranscriptSource,
+} from "./appSource.test.ts";
 
 const appSource = await readAppSource();
 const transcriptSource = await readTranscriptSource();
@@ -30,39 +35,29 @@ test("mobile new session actions stay in the non-overlay sheet footer", () => {
 test("new session navigation precedes Machine preparation completion", () => {
   const created = appSource.indexOf("onCreated={(session): void => {");
   const active = appSource.indexOf("setActiveId(session.id);", created);
-  const settle = appSource.indexOf(
-    "settleMobileDrawerRef.current(false, 0);",
-    created,
-  );
+  const settle = appSource.indexOf("settleMobileDrawerRef.current(false, 0);", created);
   assertEquals(created >= 0 && active > created && settle > active, true);
   assertEquals(
-    /emptyPresentation\?\.kind === "preparing" \|\| emptyPresentation\?\.kind === "blocked"\s+\? \(\s+<ConversationEmptyState\s+sessionId=\{sessionId\}\s+kind=\{emptyPresentation\.kind\}/u
-      .test(transcriptSource),
+    /emptyPresentation\?\.kind === "preparing" \|\| emptyPresentation\?\.kind === "blocked"\s+\? \(\s+<ConversationEmptyState\s+sessionId=\{sessionId\}\s+kind=\{emptyPresentation\.kind\}/u.test(
+      transcriptSource,
+    ),
     true,
   );
   assertEquals(transcriptSource.includes("Preparing session"), true);
+  assertEquals(transcriptSource.includes("Creating an isolated workspace"), true);
   assertEquals(
-    transcriptSource.includes("Creating an isolated workspace"),
-    true,
-  );
-  assertEquals(
-    /placeholder=\{preparing\s*\?\s*"You can start typing while this session prepares…"/
-      .test(composerSource),
+    /placeholder=\{\s*preparing\s*\?\s*"You can start typing while this session prepares…"/.test(
+      composerSource,
+    ),
     true,
   );
   // Startup is presented on session-level surfaces (StatusDot and the
   // transcript empty state) — never by replacing the composer's primary action
   // with a spinner, never by unmounting toolbar actions (the row would reflow
   // on the ready edge), and not by a second progress mark on the composer card.
-  assertEquals(
-    composerSource.includes('aria-label="preparing session"'),
-    false,
-  );
+  assertEquals(composerSource.includes('aria-label="preparing session"'), false);
   assertEquals(composerSource.includes("SessionPreparingLine"), false);
-  assertEquals(
-    composerSource.includes("{!preparing && !desktop && compactAction"),
-    false,
-  );
+  assertEquals(composerSource.includes("{!preparing && !desktop && compactAction"), false);
   assertEquals(composerSource.includes("{!preparing && !compact &&"), false);
   assertEquals(composerSource.includes("{!preparing && clearAction"), false);
   // Writing during startup must reach the daemon queue: the session is not
@@ -75,21 +70,16 @@ test("new session navigation precedes Machine preparation completion", () => {
     appSource.indexOf("const [pendingCreatedSession"),
   );
   assertEquals(opener.includes("if (mobile) claimKeyboard();"), true);
+  assertEquals(appSource.includes("const openNewSession = (): void => {"), true);
   assertEquals(
-    appSource.includes("const openNewSession = (): void => {"),
-    true,
-  );
-  assertEquals(
-    /titleRef\.current\?\.focus\(\{ preventScroll: true \}\);\s*titleRef\.current\?\.select\(\);\s*\}, 120\);/u
-      .test(appSource),
+    /titleRef\.current\?\.focus\(\{ preventScroll: true \}\);\s*titleRef\.current\?\.select\(\);\s*\}, 120\);/u.test(
+      appSource,
+    ),
     true,
   );
   assertEquals(appSource.includes("initial_prompt: selectedWorkItem"), true);
   assertEquals(appSource.includes("/prompt`, {"), false);
-  assertEquals(
-    appSource.includes("snapshot.configOptions.get(sessionId) ?? []"),
-    false,
-  );
+  assertEquals(appSource.includes("snapshot.configOptions.get(sessionId) ?? []"), false);
 });
 
 test("new session stays selected before the sessions broadcast arrives", () => {
@@ -109,10 +99,7 @@ test("new session stays selected before the sessions broadcast arrives", () => {
   };
 
   assertEquals(resolveActiveSession([existing], pending.id, pending), pending);
-  assertEquals(
-    resolveActiveSession([pending, existing], pending.id, pending),
-    pending,
-  );
+  assertEquals(resolveActiveSession([pending, existing], pending.id, pending), pending);
 });
 
 test("a replaced session reopens its continuation, not the first session", () => {
