@@ -564,7 +564,7 @@ impl RemoteRuntime {
             if shared.shutdown.load(Ordering::Acquire) {
                 return;
             }
-            connection_manager(
+            Box::pin(connection_manager(
                 shared,
                 notify_rx,
                 Some((
@@ -573,7 +573,7 @@ impl RemoteRuntime {
                     bootstrap.buffered,
                     bootstrap.protocol,
                 )),
-            )
+            ))
             .await;
         });
         let runtime = Arc::downgrade(self);
