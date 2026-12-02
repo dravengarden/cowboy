@@ -39,6 +39,7 @@ mod command_actions;
 mod control;
 mod event_reads;
 mod json_reads;
+mod manifest;
 mod observations;
 mod result_window;
 use result_window::result_window;
@@ -102,6 +103,7 @@ fn status_view(info: &SessionInfo, calls_enabled: bool, grant: &Grant) -> Value 
         "state": "ok",
         "api": API_VERSION,
         "revision": crate::agent_api::revision(),
+        "blitz_manifest_revision": manifest::revision(),
         // The authenticated grant describes the execution Machine. The
         // session's runtime Machine can have a different protocol version.
         "actions": grant.agent_actions,
@@ -290,6 +292,9 @@ fn help(args: &Value) -> Result<Value, String> {
     // Model evidence ships with the Controller, not the shared SDK crate.
     if topic == "models" || topic.starts_with("models.") {
         return Ok(super::model_catalog::help());
+    }
+    if matches!(topic, "blitz" | "manifest") {
+        return Ok(manifest::blitz_help());
     }
     let mut value = crate::agent_api::help(topic).ok_or("invalid_help")?;
     if topic == "index"

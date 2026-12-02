@@ -20,7 +20,7 @@
 
   # Pinned Blitz MCP sandbox runtime (workerd + esbuild + static blitz-supervisor).
   inputs.blitz-mcp = {
-    url = "github:dravengarden/blitz-mcp/622fd6c4f25103b3c164d3b0ed7092e0b4a8a87d";
+    url = "github:dravengarden/blitz-mcp/393a8d0acea7a865b2d2771277d3f4e36acbc302";
     inputs.nixpkgs.follows = "nixpkgs";
   };
 
