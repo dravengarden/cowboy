@@ -545,6 +545,16 @@ export function handle(msg: Outbound): void {
     case "command_result":
       applyCommandResult(msg);
       break;
+    case "swarm_updated": {
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(
+          new CustomEvent("cowboy:swarm-updated", {
+            detail: { sessionId: msg.session_id, swarmId: msg.swarm_id },
+          }),
+        );
+      }
+      break;
+    }
     case "error": {
       rt.errorSeq += 1;
       // exactOptionalPropertyTypes: only include sessionId if non-undefined.
