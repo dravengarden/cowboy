@@ -2,11 +2,12 @@
 //!
 //! An action arrives through the managed-call gateway after the coordinator
 //! authorized the parent, so every operation here acts for exactly that
-//! session and its owner. A read program runs in a fresh contained runtime
-//! (Bubblewrap namespaces without network, a read-only system view, resource
-//! limits and a wall-clock deadline); it reaches Cowboy only through the
-//! line-delimited broker below, which validates every operation and bounds
-//! every reply. There is no unsandboxed fallback.
+//! session and its owner. A read program runs exclusively in `blitz-sandbox`
+//! (`workerd` + `esbuild` + pinned Bubblewrap namespaces without network +
+//! `blitz-supervisor` with seccomp-BPF, delegated cgroup v2, and an independent
+//! wall-clock deadline); it reaches Cowboy only through the Unix-socket broker
+//! below, which validates every operation and bounds every reply. There is no
+//! Bun or unsandboxed fallback.
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
@@ -39,6 +40,7 @@ mod command_actions;
 mod control;
 mod event_reads;
 mod json_reads;
+mod manifest;
 mod observations;
 mod result_window;
 mod subagent_actions;
@@ -107,6 +109,7 @@ fn status_view(info: &SessionInfo, calls_enabled: bool, grant: &Grant) -> Value 
         "state": "ok",
         "api": API_VERSION,
         "revision": crate::agent_api::revision(),
+        "blitz_manifest_revision": manifest::revision(),
         // The authenticated grant describes the execution Machine. The
         // session's runtime Machine can have a different protocol version.
         "actions": grant.agent_actions,
@@ -295,6 +298,9 @@ fn help(args: &Value) -> Result<Value, String> {
     // Model evidence ships with the Controller, not the shared SDK crate.
     if topic == "models" || topic.starts_with("models.") {
         return Ok(super::model_catalog::help());
+    }
+    if matches!(topic, "blitz" | "manifest") {
+        return Ok(manifest::blitz_help());
     }
     let mut value = crate::agent_api::help(topic).ok_or("invalid_help")?;
     if topic == "index"

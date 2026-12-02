@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { test } from "bun:test";
 import { assertEquals } from "../../tools/test-assert.ts";
 import {
@@ -187,4 +188,19 @@ test("columnReverseDistanceFromLatest clamps bottom rubber-band overscroll to 0"
   // Explicit legacy positive-away engine still computes distance positively.
   assertEquals(columnReverseDistanceFromLatest(48, 1), 48);
   assertEquals(columnReverseDistanceFromLatest(-5, 1), 0);
+});
+
+test("loadOlder coalesces concurrent calls and desktop wheel-up triggers scrollback when near top", async () => {
+  const [storeSrc, transcriptSrc] = await Promise.all([
+    readFile(new URL("./store.ts", import.meta.url), "utf8"),
+    readFile(new URL("./Transcript.tsx", import.meta.url), "utf8"),
+  ]);
+  assertEquals(storeSrc.includes("inFlightLoadOlder"), true);
+  assertEquals(storeSrc.includes("if (existing && existing.epoch === epoch) return existing.promise"), true);
+  assertEquals(transcriptSrc.includes("viewportBackfillCursorRef.current !== null || currentPaging.loadingOlder"), true);
+  const wheelStart = transcriptSrc.indexOf("const onWheel = (event: WheelEvent): void => {");
+  const wheelEnd = transcriptSrc.indexOf("const onPointerDown = (event: PointerEvent): void => {", wheelStart);
+  assertEquals(wheelStart > 0 && wheelEnd > wheelStart, true);
+  const wheelBody = transcriptSrc.slice(wheelStart, wheelEnd);
+  assertEquals(wheelBody.includes("requestOlderPageRef.current()"), true);
 });

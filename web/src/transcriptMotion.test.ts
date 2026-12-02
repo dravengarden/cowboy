@@ -218,3 +218,30 @@ test("desktop transcript outer frame isolates stacking context without changing 
   );
   assert(frameIdx > 0 && frameIdx < scrollerIdx);
 });
+
+test("visible scrollback and viewport backfill never lose hydration to a stale rAF", () => {
+  const visibleBlock = transcriptSource.match(
+    /requestVisibleScrollbackBoundaryRef\.current = \(\): void => \{[\s\S]*?\n  \};/,
+  )?.[0];
+  assert(visibleBlock);
+  assert(visibleBlock.includes("scrollbackBoundaryRef.current.rafKey === requestedKey"));
+  assert(visibleBlock.includes("cancelAnimationFrame(visibleScrollbackBoundaryRafRef.current)"));
+  assert(visibleBlock.includes("isVisibleScrollbackBoundaryTerminal({"));
+  assert(
+    /if \(requestedKey !== scrollbackBoundaryRef\.current\.key\) \{\s*requestVisibleScrollbackBoundaryRef\.current\(\);\s*return;\s*\}/.test(
+      visibleBlock,
+    ),
+  );
+
+  const backfillBlock = transcriptSource.match(
+    /requestViewportBackfillRef\.current = \(fromResize: boolean\): void => \{[\s\S]*?\n  \};/,
+  )?.[0];
+  assert(backfillBlock);
+  assert(backfillBlock.includes("const currentPaging = pagingRef.current;"));
+  assert(backfillBlock.includes("const currentSessionId = sessionIdRef.current;"));
+  assert(backfillBlock.includes("if (!fromResize) viewportBackfillRafRef.current.fromResize = false;"));
+  assert(backfillBlock.includes("loadOlder(currentSessionId)"));
+  assert(backfillBlock.includes("loadPreviousQuestionPage(currentSessionId)"));
+  assert(!backfillBlock.includes("loadOlder(sessionId)"));
+  assert(!backfillBlock.includes("loadPreviousQuestionPage(sessionId)"));
+});

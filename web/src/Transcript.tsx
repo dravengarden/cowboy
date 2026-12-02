@@ -67,6 +67,7 @@ import {
 } from "./stickyStore";
 import {
   canNestedElementScrollVertically,
+  classifyNonReaderFollowScroll,
   keyLeavesLatest,
   keyMovesTranscriptViewport,
   shouldFollowAtBottomEdge,
@@ -82,6 +83,7 @@ import {
   createFreezeAnchor,
   desktopTranscriptScrollSteps,
   type FreezeAnchor,
+  pinTranscriptStoppingMomentum,
   pinTranscriptToLatest,
   restoreFreezeAnchor,
   revealLocatedTranscriptRow,
@@ -107,6 +109,7 @@ import {
   columnReverseVisualFirstRowIndex,
   conversationEmptyPresentation, countVisibleTranscriptItems,
   historyPrefetchTransition,
+  isVisibleScrollbackBoundaryTerminal,
   magneticHapticTransition,
   scrollbackBoundaryRequestKey,
   scrollbackFillRemaining,
@@ -734,7 +737,7 @@ export function Transcript({
   onScrollableChangeRef.current = onScrollableChange;
   const lastScrollableRef = useRef<boolean | null>(null);
   const reportScrollableRef = useRef<() => void>(() => undefined);
-  const viewportBackfillRafRef = useRef(0);
+  const viewportBackfillRafRef = useRef({ id: 0, fromResize: false });
   const viewportBackfillSettleTimerRef = useRef<number | null>(null);
   const viewportBackfillSettlingRef = useRef(false);
   const viewportBackfillCursorRef = useRef<number | null>(null);
@@ -747,8 +750,7 @@ export function Transcript({
   const scrollbackRetryTimerRef = useRef<number | null>(null);
   const scrollbackFillActiveRef = useRef(false);
   const scrollbackFillRunRef = useRef(0);
-  const scrollbackBoundaryBootstrapKeyRef = useRef("");
-  const scrollbackBoundaryBootstrapRequestedRef = useRef(false);
+  const scrollbackBoundaryRef = useRef({ key: "", requested: false, rafKey: "" });
   const visibleScrollbackBoundaryRafRef = useRef(0);
   const requestOlderPageRef = useRef<() => void>(() => undefined);
   const requestVisibleScrollbackBoundaryRef = useRef<() => void>(() =>
@@ -789,10 +791,10 @@ export function Transcript({
     beforeSeq: paging?.beforeSeq ?? null,
   });
   if (
-    scrollbackBoundaryBootstrapKeyRef.current !== scrollbackBoundaryBootstrapKey
+    scrollbackBoundaryRef.current.key !== scrollbackBoundaryBootstrapKey
   ) {
-    scrollbackBoundaryBootstrapKeyRef.current = scrollbackBoundaryBootstrapKey;
-    scrollbackBoundaryBootstrapRequestedRef.current = false;
+    scrollbackBoundaryRef.current.key = scrollbackBoundaryBootstrapKey;
+    scrollbackBoundaryRef.current.requested = false;
   }
   const visibleItemCount = countVisibleTranscriptItems(items, shouldPaintTranscriptLifecycle);
   const renderableItemCountRef = useRef(visibleItemCount); renderableItemCountRef.current = visibleItemCount;
@@ -844,7 +846,7 @@ export function Transcript({
       !managesScrollHistoryRef.current || !el ||
       scrollbackFillActiveRef.current
     ) return;
-    scrollbackBoundaryBootstrapRequestedRef.current = true;
+    scrollbackBoundaryRef.current.requested = true;
     const run = ++scrollbackFillRunRef.current;
     scrollbackFillActiveRef.current = true;
     setScrollbackFailed(false);
@@ -1028,10 +1030,15 @@ export function Transcript({
         viewportBackfillSettleTimerRef.current = null;
       }
       viewportBackfillSettlingRef.current = false;
-      if (viewportBackfillRafRef.current !== 0) {
-        cancelAnimationFrame(viewportBackfillRafRef.current);
-        viewportBackfillRafRef.current = 0;
+      if (viewportBackfillRafRef.current.id !== 0) {
+        cancelAnimationFrame(viewportBackfillRafRef.current.id);
+        viewportBackfillRafRef.current.id = 0;
       }
+      if (visibleScrollbackBoundaryRafRef.current !== 0) {
+        cancelAnimationFrame(visibleScrollbackBoundaryRafRef.current);
+        visibleScrollbackBoundaryRafRef.current = 0;
+      }
+      scrollbackBoundaryRef.current.rafKey = "";
     };
   }, [sessionId]);
 
@@ -1045,11 +1052,18 @@ export function Transcript({
       setBackfillingViewport(false);
       return;
     }
-    if (viewportBackfillRafRef.current !== 0) return;
-    viewportBackfillRafRef.current = requestAnimationFrame(() => {
-      viewportBackfillRafRef.current = 0;
+    if (viewportBackfillRafRef.current.id !== 0) {
+      if (!fromResize) viewportBackfillRafRef.current.fromResize = false;
+      return;
+    }
+    viewportBackfillRafRef.current.fromResize = fromResize;
+    viewportBackfillRafRef.current.id = requestAnimationFrame(() => {
+      viewportBackfillRafRef.current.id = 0;
       const el = parentRef.current;
-      if (!el || !paging) {
+      const currentPaging = pagingRef.current;
+      const currentSessionId = sessionIdRef.current;
+      const isFromResize = viewportBackfillRafRef.current.fromResize;
+      if (!el || !currentPaging) {
         setBackfillingViewport(false);
         return;
       }
@@ -1064,21 +1078,21 @@ export function Transcript({
           managed: managesScrollHistoryRef.current,
           itemCount: renderableItemCountRef.current,
           timelineEventCount: timelineEventCountRef.current,
-          reachedStart: paging.reachedStart,
-          loadingOlder: paging.loadingOlder,
-          beforeSeq: paging.beforeSeq,
+          reachedStart: currentPaging.reachedStart,
+          loadingOlder: currentPaging.loadingOlder,
+          beforeSeq: currentPaging.beforeSeq,
         })
       ) {
-        const cursor = paging.beforeSeq;
+        const cursor = currentPaging.beforeSeq;
         if (semanticRecoveryCursorRef.current === cursor) {
           setBackfillingViewport(false);
           return;
         }
         semanticRecoveryCursorRef.current = cursor;
         setBackfillingViewport(true);
-        void loadPreviousQuestionPage(sessionId)
+        void loadPreviousQuestionPage(currentSessionId)
           .then((progressed) => {
-            if (!progressed) setScrollbackFailed(true);
+            if (!progressed && sessionIdRef.current === currentSessionId) setScrollbackFailed(true);
           })
           .finally(() => {
             requestViewportBackfillRef.current(false);
@@ -1086,92 +1100,53 @@ export function Transcript({
         return;
       }
       const automaticBackfillAllowed = shouldAllowTranscriptViewportBackfill({ following: stick.current, restoring: viewportRestoreActiveRef.current });
-      if (!automaticBackfillAllowed || paging.reachedStart || paging.beforeSeq === null || (desktopNavigation && fromResize)) {
+      if (!automaticBackfillAllowed || currentPaging.reachedStart || currentPaging.beforeSeq === null || (desktopNavigation && isFromResize)) {
         setBackfillingViewport(false);
         setViewportBackfillPaused(false);
         return;
       }
-      if (viewportHeightRef.current === null) {
-        viewportHeightRef.current = el.clientHeight;
-      }
-      const loadingFill = el.querySelector<HTMLElement>(
-        "[data-transcript-loading-fill]",
-      );
-      const loadingFillHeight = loadingFill?.getBoundingClientRect().height ??
-        null;
+      if (viewportHeightRef.current === null) viewportHeightRef.current = el.clientHeight;
+      const loadingFillHeight = el.querySelector<HTMLElement>("[data-transcript-loading-fill]")?.getBoundingClientRect().height ?? null;
       const contentRows = el.querySelectorAll<HTMLElement>("[data-key]");
-      const visualFirstRowIndex = columnReverseVisualFirstRowIndex(
-        contentRows.length,
-      );
-      const firstContent = visualFirstRowIndex === null
-        ? null
-        : contentRows.item(visualFirstRowIndex);
+      const visualFirstRowIndex = columnReverseVisualFirstRowIndex(contentRows.length);
+      const firstContent = visualFirstRowIndex === null ? null : contentRows.item(visualFirstRowIndex);
       const visibleTopGap = visibleTranscriptTopGap({
         viewportTop: el.getBoundingClientRect().top,
-        paddingTop:
-          Number.parseFloat(globalThis.getComputedStyle(el).paddingTop) || 0,
+        paddingTop: Number.parseFloat(globalThis.getComputedStyle(el).paddingTop) || 0,
         firstContentTop: firstContent?.getBoundingClientRect().top ?? null,
       });
-      const hasVisibleGap = shouldBackfillTranscriptViewport({
-        managed: managesScrollHistoryRef.current,
-        allowed: automaticBackfillAllowed,
-        desktop: desktopNavigation,
-        fromResize,
-        reachedStart: paging.reachedStart,
-        loadingOlder: false,
-        beforeSeq: paging.beforeSeq,
-        scrollHeight: el.scrollHeight,
-        clientHeight: el.clientHeight,
-        loadingFillHeight,
-        visibleTopGap,
-      });
+      const backfillBase = {
+        managed: managesScrollHistoryRef.current, desktop: desktopNavigation, fromResize: isFromResize,
+        reachedStart: currentPaging.reachedStart, beforeSeq: currentPaging.beforeSeq,
+        scrollHeight: el.scrollHeight, clientHeight: el.clientHeight, loadingFillHeight, visibleTopGap,
+      };
+      const hasVisibleGap = shouldBackfillTranscriptViewport({ ...backfillBase, allowed: automaticBackfillAllowed, loadingOlder: false });
       const needsOlderPage = shouldBackfillTranscriptViewport({
-        managed: managesScrollHistoryRef.current,
-        allowed: automaticBackfillAllowed &&
-          viewportBackfillAllowanceRef.current > 0 &&
-          !viewportBackfillSettlingRef.current,
-        desktop: desktopNavigation,
-        fromResize,
-        reachedStart: paging.reachedStart,
-        loadingOlder: paging.loadingOlder,
-        beforeSeq: paging.beforeSeq,
-        scrollHeight: el.scrollHeight,
-        clientHeight: el.clientHeight,
-        loadingFillHeight,
-        visibleTopGap,
+        ...backfillBase,
+        allowed: automaticBackfillAllowed && viewportBackfillAllowanceRef.current > 0 && !viewportBackfillSettlingRef.current,
+        loadingOlder: currentPaging.loadingOlder,
       });
       const requestOwned = viewportBackfillCursorRef.current !== null ||
-        paging.loadingOlder || viewportBackfillSettlingRef.current;
+        currentPaging.loadingOlder || viewportBackfillSettlingRef.current;
       setBackfillingViewport(hasVisibleGap);
-      setViewportBackfillPaused(
-        hasVisibleGap && !requestOwned &&
-          viewportBackfillAllowanceRef.current <= 0,
-      );
-      if (
-        needsOlderPage &&
-        paging.beforeSeq !== viewportBackfillCursorRef.current
-      ) {
-        const requestedCursor = paging.beforeSeq;
+      setViewportBackfillPaused(hasVisibleGap && !requestOwned && viewportBackfillAllowanceRef.current <= 0);
+      if (needsOlderPage && currentPaging.beforeSeq !== viewportBackfillCursorRef.current) {
+        const requestedCursor = currentPaging.beforeSeq;
         viewportBackfillAllowanceRef.current -= 1;
         viewportBackfillSettlingRef.current = true;
         viewportBackfillCursorRef.current = requestedCursor;
-        void loadOlder(sessionId).finally(() => {
-          if (viewportBackfillCursorRef.current === requestedCursor) {
+        void loadOlder(currentSessionId).finally(() => {
+          if (sessionIdRef.current === currentSessionId && viewportBackfillCursorRef.current === requestedCursor) {
             viewportBackfillCursorRef.current = null;
             // Let the new rows, images and Markdown establish real geometry
             // before spending another page. Later image decode/fallback changes
             // are covered by the row ResizeObserver below.
-            if (viewportBackfillSettleTimerRef.current !== null) {
-              globalThis.clearTimeout(viewportBackfillSettleTimerRef.current);
-            }
-            viewportBackfillSettleTimerRef.current = globalThis.setTimeout(
-              () => {
-                viewportBackfillSettleTimerRef.current = null;
-                viewportBackfillSettlingRef.current = false;
-                requestViewportBackfillRef.current(false);
-              },
-              VIEWPORT_BACKFILL_SETTLE_MS,
-            );
+            if (viewportBackfillSettleTimerRef.current !== null) globalThis.clearTimeout(viewportBackfillSettleTimerRef.current);
+            viewportBackfillSettleTimerRef.current = globalThis.setTimeout(() => {
+              viewportBackfillSettleTimerRef.current = null;
+              viewportBackfillSettlingRef.current = false;
+              requestViewportBackfillRef.current(false);
+            }, VIEWPORT_BACKFILL_SETTLE_MS);
           }
         });
       }
@@ -1389,48 +1364,48 @@ export function Transcript({
   const viewportRestoreActiveRef = useRef(false);
   const [maskingViewportRestore, setMaskingViewportRestore] = useState(false);
   requestVisibleScrollbackBoundaryRef.current = (): void => {
-    if (visibleScrollbackBoundaryRafRef.current !== 0) return;
-    const requestedKey = scrollbackBoundaryBootstrapKeyRef.current;
+    const requestedKey = scrollbackBoundaryRef.current.key;
+    if (visibleScrollbackBoundaryRafRef.current !== 0) {
+      if (scrollbackBoundaryRef.current.rafKey === requestedKey) return;
+      cancelAnimationFrame(visibleScrollbackBoundaryRafRef.current);
+      visibleScrollbackBoundaryRafRef.current = 0;
+    }
+    scrollbackBoundaryRef.current.rafKey = requestedKey;
     let attempts = 0;
     const measure = (): void => {
       visibleScrollbackBoundaryRafRef.current = 0;
-      if (requestedKey !== scrollbackBoundaryBootstrapKeyRef.current) return;
+      if (requestedKey !== scrollbackBoundaryRef.current.key) {
+        requestVisibleScrollbackBoundaryRef.current();
+        return;
+      }
       const el = parentRef.current;
       const currentPaging = pagingRef.current;
-      const boundary = el?.querySelector<HTMLElement>(
-        "[data-transcript-scrollback-fill]",
-      );
+      const boundary = el?.querySelector<HTMLElement>("[data-transcript-scrollback-fill]");
       if (el && currentPaging && boundary) {
+        if (stick.current && el.scrollHeight > el.clientHeight + 1 && columnReverseDistanceFromLatest(el.scrollTop) > 1) { pinTranscriptToLatest(el, freezeRef.current); return; }
         const viewportRect = el.getBoundingClientRect();
         const boundaryRect = boundary.getBoundingClientRect();
-        if (
-          shouldPrefetchVisibleScrollbackBoundary({
-            managed: managesScrollHistoryRef.current,
-            restoring: viewportRestoreActiveRef.current,
-            requested: scrollbackBoundaryBootstrapRequestedRef.current,
-            busy: scrollbackFillActiveRef.current || currentPaging.loadingOlder,
-            reachedStart: currentPaging.reachedStart,
-            beforeSeq: currentPaging.beforeSeq,
-            viewportTop: viewportRect.top,
-            viewportBottom: viewportRect.bottom,
-            boundaryTop: boundaryRect.top,
-            boundaryBottom: boundaryRect.bottom,
-          })
-        ) {
-          scrollbackBoundaryBootstrapRequestedRef.current = true;
+        if (shouldPrefetchVisibleScrollbackBoundary({
+          managed: managesScrollHistoryRef.current, restoring: viewportRestoreActiveRef.current,
+          requested: scrollbackBoundaryRef.current.requested,
+          busy: scrollbackFillActiveRef.current || viewportBackfillCursorRef.current !== null || currentPaging.loadingOlder,
+          reachedStart: currentPaging.reachedStart, beforeSeq: currentPaging.beforeSeq,
+          viewportTop: viewportRect.top, viewportBottom: viewportRect.bottom,
+          boundaryTop: boundaryRect.top, boundaryBottom: boundaryRect.bottom,
+        })) {
+          scrollbackBoundaryRef.current.requested = true;
           requestOlderPageRef.current();
           return;
         }
       }
-      const terminal = !managesScrollHistoryRef.current ||
-        scrollbackBoundaryBootstrapRequestedRef.current ||
-        scrollbackFillActiveRef.current || currentPaging?.loadingOlder ||
-        currentPaging?.reachedStart || currentPaging?.beforeSeq === null;
+      const terminal = isVisibleScrollbackBoundaryTerminal({
+        managed: managesScrollHistoryRef.current, requested: scrollbackBoundaryRef.current.requested,
+        fillActive: scrollbackFillActiveRef.current, loadingOlder: currentPaging?.loadingOlder,
+        reachedStart: currentPaging?.reachedStart, beforeSeq: currentPaging?.beforeSeq,
+      });
       attempts += 1;
       if (!terminal && attempts < VISIBLE_SCROLLBACK_SETTLE_FRAME_LIMIT) {
-        visibleScrollbackBoundaryRafRef.current = requestAnimationFrame(
-          measure,
-        );
+        visibleScrollbackBoundaryRafRef.current = requestAnimationFrame(measure);
       }
     };
     visibleScrollbackBoundaryRafRef.current = requestAnimationFrame(measure);
@@ -1583,19 +1558,11 @@ export function Transcript({
   useEffect(() => {
     const el = parentRef.current;
     if (!el) return undefined;
-    let touching = false;
-    let pointerScrolling = false;
-    let magneticArmed = false;
-    let directManipulationCount = 0;
-    let directManipulationShouldFollow = false;
-    let nativeScrollSettleTimer: number | undefined;
-    let directManipWatchdogTimer: number | undefined;
-    const clearDirectManipWatchdog = (): void => {
-      if (directManipWatchdogTimer !== undefined) {
-        globalThis.clearTimeout(directManipWatchdogTimer);
-        directManipWatchdogTimer = undefined;
-      }
-    };
+    let touching = false, pointerScrolling = false, magneticArmed = false, directManipulationCount = 0, directManipulationShouldFollow = false, driftRepinRaf = 0;
+    let lastMousePoint: { x: number; y: number } | null = null;
+    let nativeScrollSettleTimer: number | undefined, directManipWatchdogTimer: number | undefined;
+    const cancelDriftRepin = (): void => { if (driftRepinRaf !== 0) { cancelAnimationFrame(driftRepinRaf); driftRepinRaf = 0; } };
+    const clearDirectManipWatchdog = (): void => { if (directManipWatchdogTimer !== undefined) { globalThis.clearTimeout(directManipWatchdogTimer); directManipWatchdogTimer = undefined; } };
     const magneticThreshold = (): number => {
       const lineHeight =
         Number.parseFloat(globalThis.getComputedStyle(el).lineHeight) || 24;
@@ -1653,6 +1620,7 @@ export function Transcript({
       });
     };
     const markNativeScrollActive = (trigger: TranscriptScrollTrigger = "unknown"): void => {
+      cancelDriftRepin();
       viewportRestoreActiveRef.current = false;
       setMaskingViewportRestore(false);
       cancelHistoryRelease();
@@ -1752,17 +1720,9 @@ export function Transcript({
     };
     const resetStuckInteraction = (): void => {
       if (!touching && !pointerScrolling && directManipulationCount === 0 && !nativeScrollActiveRef.current && !renderPausedRef.current) return;
-      touching = false;
-      pointerScrolling = false;
-      directManipulationCount = 0;
-      directManipulationShouldFollow = false;
-      clearDirectManipWatchdog();
-      if (nativeScrollSettleTimer !== undefined) {
-        globalThis.clearTimeout(nativeScrollSettleTimer);
-        nativeScrollSettleTimer = undefined;
-      }
-      nativeScrollActiveRef.current = false;
-      resumePresentedTimeline();
+      touching = false; pointerScrolling = false; directManipulationCount = 0; directManipulationShouldFollow = false; clearDirectManipWatchdog();
+      if (nativeScrollSettleTimer !== undefined) { globalThis.clearTimeout(nativeScrollSettleTimer); nativeScrollSettleTimer = undefined; }
+      nativeScrollActiveRef.current = false; resumePresentedTimeline();
       tracker.onGestureSettled("direct_manip_end", sGeom(), stick.current, freezeRef.current.key !== null, sCtx());
     };
     const onDirectManipulationStart = (): void => {
@@ -1817,10 +1777,15 @@ export function Transcript({
       startDrawerCatchupRef.current();
     };
     const onWheel = (event: WheelEvent): void => {
-      // Always keep native scroll ownership armed: an outer-latched trackpad
-      // gesture can pass over a nested scrollable block mid-inertia.
       markNativeScrollActive("wheel");
-      if (!canNestedElementScrollVertically(event.target, el, event.deltaY) && wheelLeavesLatest(event.deltaY, event.deltaX)) detach("wheel");
+      if (!canNestedElementScrollVertically(event.target, el, event.deltaY) && wheelLeavesLatest(event.deltaY, event.deltaX)) {
+        detach("wheel");
+        const fromTop = el.scrollHeight - el.clientHeight - columnReverseDistanceFromLatest(el.scrollTop);
+        const pg = pagingRef.current;
+        if (managesScrollHistoryRef.current && fromTop <= el.clientHeight * 3 && pg && !pg.reachedStart && pg.beforeSeq !== null) {
+          scrollbackRetryCountRef.current = 0; requestOlderPageRef.current();
+        }
+      }
     };
     const onPointerDown = (event: PointerEvent): void => {
       if (event.pointerType !== "mouse" || event.button !== 0) return;
@@ -1839,6 +1804,7 @@ export function Transcript({
       if (nativeScrollActiveRef.current && directManipulationCount === 0) markNativeScrollActive("pointer_scrollbar");
     };
     const onPointerMove = (event: PointerEvent): void => {
+      if (event.pointerType === "mouse") lastMousePoint = { x: event.clientX, y: event.clientY };
       if (pointerScrolling && event.buttons === 0) onPointerEnd();
     };
     const onKeyDown = (event: KeyboardEvent): void => {
@@ -1883,10 +1849,15 @@ export function Transcript({
       const fromBottom = columnReverseDistanceFromLatest(geom.scrollTop);
       if (readerOwned && fromBottom > 1 && stick.current) detach();
       if (!readerOwned) {
-        if (!stick.current) captureAnchor();
-        saveViewport();
-        reportScrollableRef.current();
-        return;
+        const nonReader = classifyNonReaderFollowScroll({ el, following: stick.current, readerOwned, fromBottom, lastMousePoint });
+        if (nonReader === "scrollbar_drag") { markNativeScrollActive("pointer_scrollbar"); detach("pointer_scrollbar"); }
+        else {
+          if (nonReader === "recover_drift") {
+            pinTranscriptToLatest(el, freezeRef.current);
+            if (driftRepinRaf === 0) driftRepinRaf = requestAnimationFrame(() => { driftRepinRaf = 0; if (stick.current && !nativeScrollActiveRef.current && !viewportRestoreActiveRef.current && columnReverseDistanceFromLatest(el.scrollTop) > 1) pinTranscriptToLatest(el, freezeRef.current); });
+          } else if (!stick.current) captureAnchor();
+          saveViewport(); reportScrollableRef.current(); return;
+        }
       }
       const insideMagneticZone = !stick.current &&
         (managesScrollHistoryRef.current || workingRef.current) &&
@@ -2136,10 +2107,11 @@ export function Transcript({
       nativeScrollActiveRef.current = false;
       renderPausedRef.current = false;
       setRenderPausedForScroll(false);
+      cancelDriftRepin();
       if (roRaf !== 0) cancelAnimationFrame(roRaf);
-      if (viewportBackfillRafRef.current !== 0) {
-        cancelAnimationFrame(viewportBackfillRafRef.current);
-        viewportBackfillRafRef.current = 0;
+      if (viewportBackfillRafRef.current.id !== 0) {
+        cancelAnimationFrame(viewportBackfillRafRef.current.id);
+        viewportBackfillRafRef.current.id = 0;
       }
     };
   }, []);
@@ -2188,7 +2160,7 @@ export function Transcript({
       viewportRestoreActiveRef.current = false;
       const frame = requestAnimationFrame(() => {
         const scroller = parentRef.current;
-        if (scroller && stick.current) pinTranscriptToLatest(scroller);
+        if (scroller && stick.current) pinTranscriptToLatest(scroller, freezeRef.current);
         requestVisibleScrollbackBoundaryRef.current();
       });
       return () => cancelAnimationFrame(frame);
@@ -2252,13 +2224,13 @@ export function Transcript({
           // atomically to the live edge and retire this invalid local anchor.
           scrollbackFillRunRef.current += 1;
           scrollbackFillActiveRef.current = false;
-          scrollbackBoundaryBootstrapRequestedRef.current = true;
+          scrollbackBoundaryRef.current.requested = true;
           setScrollbackLoading(false);
           stick.current = true;
           setFollowingLive(true);
           resetSticky(sessionId);
           freezeRef.current.key = null;
-          if (el) pinTranscriptToLatest(el);
+          if (el) pinTranscriptToLatest(el, freezeRef.current);
           saveTranscriptViewport({
             sessionId,
             mode: "history",
@@ -2319,52 +2291,41 @@ export function Transcript({
   useLayoutEffect(() => {
     const previous = previousOptimisticDeliveriesRef.current;
     const pageKey = pageId ?? "";
-    const arrived = previous.sessionId === sessionId &&
-      previous.pageId === pageKey && (
-        hasNewOptimisticDelivery(previous.ids, optimisticDeliveryIds) ||
-        hasNewerLiveUserItem(previous.newestItemSeq, liveUserItemKeys)
-      );
+    const samePage = previous.sessionId === sessionId && previous.pageId === pageKey;
+    const initialHydration = previous.newestItemSeq === 0 && viewportRestoreActiveRef.current;
+    const arrived = samePage && (
+      hasNewOptimisticDelivery(previous.ids, optimisticDeliveryIds) ||
+      (!initialHydration && hasNewerLiveUserItem(previous.newestItemSeq, liveUserItemKeys))
+    );
     previousOptimisticDeliveriesRef.current = {
       sessionId,
       pageId: pageKey,
       ids: optimisticDeliveryIds,
-      newestItemSeq,
+      newestItemSeq: samePage ? Math.max(previous.newestItemSeq, newestItemSeq) : newestItemSeq,
     };
     if (!arrived) return undefined;
     if (renderPausedRef.current || drawerCatchupActiveRef.current) {
-      renderPausedRef.current = false;
-      drawerCatchupActiveRef.current = false;
-      presentedTimelineRef.current = latestTimelineRef.current;
-      setRenderPausedForScroll(false);
+      renderPausedRef.current = false; drawerCatchupActiveRef.current = false;
+      presentedTimelineRef.current = latestTimelineRef.current; setRenderPausedForScroll(false);
     }
-    if (
-      shouldInterruptTranscriptViewportRestore(
-        viewportRestoreActiveRef.current,
-        optimisticMsgs.length,
-      )
-    ) {
-      viewportRestoreActiveRef.current = false;
-      setMaskingViewportRestore(false);
+    if (shouldInterruptTranscriptViewportRestore(viewportRestoreActiveRef.current, optimisticMsgs.length)) {
+      viewportRestoreActiveRef.current = false; setMaskingViewportRestore(false);
     }
-    stick.current = true;
-    setFollowingLive(true);
-    resetSticky(sessionId);
-    freezeRef.current.key = null;
-    let frame = 0;
-    let attempts = 0;
+    const wasFollowing = stick.current;
+    stick.current = true; setFollowingLive(true); resetSticky(sessionId); freezeRef.current.key = null;
+    if (!wasFollowing && parentRef.current) {
+      const sc = parentRef.current;
+      transcriptScrollTracker(sc).onFollowChanged(true, "optimistic_send", { scrollTop: sc.scrollTop, scrollHeight: sc.scrollHeight, clientHeight: sc.clientHeight }, { sessionId, mode: managesScrollHistoryRef.current ? "history" : "page", working: workingRef.current, windowLive: false, itemsCount: items.length });
+    }
+    let frame = 0, attempts = 0;
     const pin = (): void => {
       const el = parentRef.current;
-      if (el) pinTranscriptToLatest(el);
+      if (el) pinTranscriptToLatest(el, freezeRef.current);
       if (++attempts < 3) frame = requestAnimationFrame(pin);
     };
     pin();
     return () => cancelAnimationFrame(frame);
-  }, [
-    liveUserItemSignature,
-    optimisticDeliverySignature,
-    pageId,
-    sessionId,
-  ]);
+  }, [liveUserItemSignature, newestItemSeq, optimisticDeliverySignature, pageId, sessionId]);
 
   // A live Page is allowed to follow only for the duration of its active turn.
   // As soon as that turn settles, freeze it as an ordinary reading page at its
@@ -2412,7 +2373,7 @@ export function Transcript({
     const el = parentRef.current;
     if (!el) return;
     if (stick.current) {
-      if (!desktopNavigation || !managesScrollHistory) pinTranscriptToLatest(el);
+      if (!desktopNavigation || !managesScrollHistory) pinTranscriptToLatest(el, freezeRef.current);
       // Stuck → no live anchor; clear so the next detach captures fresh (never
       // restores to a stale, pre-re-stick position → a jump).
       freezeRef.current.key = null;
@@ -2436,7 +2397,7 @@ export function Transcript({
     // `scrollHeight` is briefly stale this layout pass.
     const sRaf = requestAnimationFrame(() => {
       if (desktopNavigation && managesScrollHistory && stick.current && !viewportRestoreActiveRef.current) {
-        pinTranscriptToLatest(el);
+        pinTranscriptToLatest(el, freezeRef.current);
       }
       reportScrollableRef.current();
     });
@@ -2456,16 +2417,18 @@ export function Transcript({
       presentedTimelineRef.current = latestTimelineRef.current;
       setRenderPausedForScroll(false);
     }
-    stick.current = true;
-    setFollowingLive(true);
-    freezeRef.current.key = null;
-    scheduleHistoryRelease();
+    const wasFollowing = stick.current;
+    stick.current = true; setFollowingLive(true); freezeRef.current.key = null; scheduleHistoryRelease();
+    if (!wasFollowing && parentRef.current) {
+      const sc = parentRef.current;
+      transcriptScrollTracker(sc).onFollowChanged(true, "catch_up_tap", { scrollTop: sc.scrollTop, scrollHeight: sc.scrollHeight, clientHeight: sc.clientHeight }, { sessionId, mode: managesScrollHistoryRef.current ? "history" : "page", working: workingRef.current, windowLive: false, itemsCount: items.length });
+    }
     let raf = 0;
     let tries = 0;
     const pin = (): void => {
       if (!stick.current) return;
       const el = parentRef.current;
-      if (el) pinTranscriptToLatest(el, freezeRef.current);
+      if (el) (tries === 0 ? pinTranscriptStoppingMomentum : pinTranscriptToLatest)(el, freezeRef.current);
       if (++tries < 5) raf = requestAnimationFrame(pin);
     };
     pin();
@@ -2596,6 +2559,7 @@ export function Transcript({
           // Hide focus ring; we keep tabIndex for keyboard scroll capture.
           outline: "none",
           overscrollBehavior: "contain",
+          overflowAnchor: "none",
           ...(desktopNavigation ? desktopScrollbarSx : {}),
           // This is a scrolling FLEX column, not a height-constrained toolbar.
           // Flex items default to `flex-shrink: 1`; while a streamed message is

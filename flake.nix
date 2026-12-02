@@ -20,7 +20,7 @@
 
   # Pinned Blitz MCP sandbox runtime (workerd + esbuild + static blitz-supervisor).
   inputs.blitz-mcp = {
-    url = "github:dravengarden/blitz-mcp/622fd6c4f25103b3c164d3b0ed7092e0b4a8a87d";
+    url = "github:dravengarden/blitz-mcp/393a8d0acea7a865b2d2771277d3f4e36acbc302";
     inputs.nixpkgs.follows = "nixpkgs";
   };
 
@@ -620,7 +620,7 @@
         pname = "cowboy";
         version = "0.1.0";
         src = cowboy-src;
-        hash = "sha256-HfTdcLgPg5y7Zp7Q+GagaBLeIrvwgbU47jB/8t5d2dM=";
+        hash = "sha256-BrifO4/sllvXqrozVFt2L74SXNsP+O3k14i7MhiszoQ=";
         preBuild = staticCratesVendorPatch + ''
           export PATH="${cardeaVendorGit}/bin:$PATH"
         '';
@@ -675,14 +675,13 @@
         buildInputs = [ pkgs.openssl ];
       };
       # The Agent API's contained program runtime (src/server/agent_api.rs).
-      # Pinned at build time; the Controller has no unsandboxed fallback.
+      # Pinned at build time; the Controller runs exclusively on blitz-sandbox
+      # with no Bun or unsandboxed fallback.
       cowboy-agent-sandbox = {
         COWBOY_AGENT_SANDBOX_BWRAP = "${blitzRuntime}/bin/bwrap";
         COWBOY_AGENT_SANDBOX_WORKERD = "${blitzRuntime}/bin/workerd";
         COWBOY_AGENT_SANDBOX_ESBUILD = "${blitzRuntime}/bin/esbuild";
         COWBOY_AGENT_SANDBOX_SUPERVISOR = "${blitzRuntime}/bin/blitz-supervisor";
-        COWBOY_AGENT_SANDBOX_PRLIMIT = "${pkgs.util-linux}/bin/prlimit";
-        COWBOY_AGENT_SANDBOX_BUN = "${bun}/bin/bun";
       };
       # This derived digest must never become a stale worker-generation pin.
       # Enforce it inside the immutable worker build as well as the root gate.
@@ -1375,7 +1374,7 @@
         '';
       };
 
-      default = pkgs.mkShell {
+      default = pkgs.mkShell (cowboy-agent-sandbox // {
         # See the controller package note above. This only affects C build
         # scripts; rustc keeps the profile selected by Cargo.
         CFLAGS = "-O1";
@@ -1420,14 +1419,14 @@
           # Ephemeral, socket-only database for the PostgreSQL contract gate.
           # This is a developer/test dependency, not a Controller runtime input.
           (lib.getBin postgresql)
-        ] ++ [ bun cowboy-nodejs ];
+        ] ++ [ bun cowboy-nodejs blitzRuntime ];
 
         shellHook = ''
-          echo "cowboy dev shell — rust + optional sccache + bun"
+          echo "cowboy dev shell — rust + optional sccache + bun + blitz-runtime"
           sccache --version >/dev/null 2>&1 && echo "sccache: $(sccache --version)"
           echo "bun $(bun --version 2>/dev/null)"
         '';
-      };
+      });
       };
     };
 }

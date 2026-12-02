@@ -107,3 +107,68 @@ export function keyLeavesLatest(event: Pick<KeyboardEvent, "key" | "shiftKey">):
     event.key === "Home" ||
     (event.key === " " && event.shiftKey);
 }
+
+/** True when the last known mouse pointer sits over the scroller's right-edge
+ *  scrollbar strip. On macOS WebKit, clicking or dragging a custom
+ *  `::-webkit-scrollbar` can emit `scroll` without dispatching `pointerdown`
+ *  to the container; checking the pointer position on the rare non-reader
+ *  follow-drift path preserves scrollbar dragging while still rejecting
+ *  spontaneous WebKit `column-reverse` scroll-to-top resets. */
+export function isPointerOverScrollbarEdge(
+  pointer: { readonly x: number; readonly y: number } | null,
+  rect: Pick<DOMRect, "top" | "bottom" | "right">,
+  scrollbarWidth: number,
+): boolean {
+  if (pointer === null) return false;
+  const hitWidth = Math.max(24, scrollbarWidth);
+  return pointer.x >= rect.right - hitWidth &&
+    pointer.x <= rect.right + 4 &&
+    pointer.y >= rect.top &&
+    pointer.y <= rect.bottom;
+}
+
+/** A followed transcript (`stick.current === true`) that moves away from the
+ *  live edge without any reader input (no wheel, touch, keyboard, desktop nav,
+ *  or scrollbar pointer) has suffered a spontaneous browser/WebKit scroll reset
+ *  (for example WebKit resetting a `column-reverse` scroller to its minimum
+ *  offset). Re-pin immediately rather than stranding the reader at the top. */
+export function shouldRecoverUnexpectedFollowDrift({
+  following,
+  readerOwned,
+  fromBottom,
+  pointerOverScrollbar,
+}: {
+  following: boolean;
+  readerOwned: boolean;
+  fromBottom: number;
+  pointerOverScrollbar: boolean;
+}): boolean {
+  return following && !readerOwned && fromBottom > 1 && !pointerOverScrollbar;
+}
+
+
+export function classifyNonReaderFollowScroll({
+  el,
+  following,
+  readerOwned,
+  fromBottom,
+  lastMousePoint,
+}: {
+  el: Pick<HTMLElement, "getBoundingClientRect" | "offsetWidth" | "clientWidth">;
+  following: boolean;
+  readerOwned: boolean;
+  fromBottom: number;
+  lastMousePoint: { readonly x: number; readonly y: number } | null;
+}): "none" | "scrollbar_drag" | "recover_drift" {
+  if (!following || readerOwned || fromBottom <= 1) return "none";
+  const scrollbarWidth = Math.max(16, el.offsetWidth - el.clientWidth);
+  const pointerOverScrollbar = isPointerOverScrollbarEdge(
+    lastMousePoint,
+    el.getBoundingClientRect(),
+    scrollbarWidth,
+  );
+  if (pointerOverScrollbar) return "scrollbar_drag";
+  return shouldRecoverUnexpectedFollowDrift({ following, readerOwned, fromBottom, pointerOverScrollbar })
+    ? "recover_drift"
+    : "none";
+}
