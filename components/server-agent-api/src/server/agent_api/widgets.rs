@@ -59,6 +59,29 @@ fn outcome(code: &str, extra: Value) -> Value {
     value
 }
 
+/// An argument refusal that names the field and the rule, in fixed text
+/// (the input is never echoed).
+fn bad_argument(path: &str, message: &str) -> Value {
+    outcome("invalid_argument", json!({"path":path,"message":message}))
+}
+
+const ID_RULE: &str = "expected an id of 1–64 characters [A-Za-z0-9_-]";
+
+/// The first argument key outside `allowed`, as a refusal.
+fn unknown_key(args: &Value, allowed: &[&str]) -> Option<Value> {
+    let Value::Object(map) = args else {
+        return Some(bad_argument("arguments", "expected an object"));
+    };
+    map.keys()
+        .any(|key| !allowed.contains(&key.as_str()))
+        .then(|| {
+            bad_argument(
+                "arguments",
+                &format!("unknown key; accepted keys are {}", allowed.join(", ")),
+            )
+        })
+}
+
 fn generated_id(operation: &str) -> String {
     use sha2::{Digest as _, Sha256};
     format!(
@@ -106,11 +129,18 @@ async fn publish(
     admitted: &Admitted,
 ) -> Result<Value, &'static str> {
     let store = state.store.as_ref().ok_or("unavailable")?;
-    only_keys(args, &["widget_id", "document"]).map_err(|_| "invalid_argument")?;
+    if let Some(refusal) = unknown_key(args, &["widget_id", "document"]) {
+        return Ok(refusal);
+    }
     let widget_id = match args.get("widget_id") {
         None => generated_id(operation),
         Some(Value::String(id)) if widgets::valid_id(id) => id.clone(),
-        Some(_) => return Err("invalid_argument"),
+        Some(_) => {
+            return Ok(bad_argument(
+                "widget_id",
+                &format!("{ID_RULE}, or omit it to generate one"),
+            ));
+        }
     };
     let mut document = args.get("document").cloned().unwrap_or(Value::Null);
     if let Err(error) = widgets::validate(&document) {
@@ -174,12 +204,12 @@ fn changed_document(current: Option<&Value>, change: &Map<String, Value>) -> Res
             let ops = change
                 .get("ops")
                 .and_then(Value::as_array)
-                .ok_or_else(|| outcome("invalid_argument", json!({})))?;
+                .ok_or_else(|| bad_argument("change.ops", "expected an array of patch ops"))?;
             widgets::apply_patch(current, ops).map_err(|error| invalid(&error))
         }
-        _ => Err(outcome(
-            "invalid_argument",
-            json!({"message":"change.type is replace, patch or close"}),
+        _ => Err(bad_argument(
+            "change.type",
+            "expected replace, patch or close",
         )),
     }
 }
@@ -192,7 +222,7 @@ fn close_write(
     let summary = match change.get("summary") {
         None => None,
         Some(Value::String(summary)) => Some(summary.clone()),
-        Some(_) => return Err("invalid_argument"),
+        Some(_) => return Ok(Err(bad_argument("change.summary", "expected text"))),
     };
     if let (Some(summary), Some(current)) = (&summary, current) {
         let mut probe = current.document.clone();
@@ -213,21 +243,28 @@ async fn update(
     admitted: &Admitted,
 ) -> Result<Value, &'static str> {
     let store = state.store.as_ref().ok_or("unavailable")?;
-    only_keys(args, &["widget_id", "expected_revision", "change"])
-        .map_err(|_| "invalid_argument")?;
-    let widget_id = args
+    if let Some(refusal) = unknown_key(args, &["widget_id", "expected_revision", "change"]) {
+        return Ok(refusal);
+    }
+    let Some(widget_id) = args
         .get("widget_id")
         .and_then(Value::as_str)
         .filter(|id| widgets::valid_id(id))
-        .ok_or("invalid_argument")?;
-    let expected = args
-        .get("expected_revision")
-        .and_then(Value::as_i64)
-        .ok_or("invalid_argument")?;
-    let change = args
-        .get("change")
-        .and_then(Value::as_object)
-        .ok_or("invalid_argument")?;
+    else {
+        return Ok(bad_argument("widget_id", ID_RULE));
+    };
+    let Some(expected) = args.get("expected_revision").and_then(Value::as_i64) else {
+        return Ok(bad_argument(
+            "expected_revision",
+            "expected the integer revision last read or committed",
+        ));
+    };
+    let Some(change) = args.get("change").and_then(Value::as_object) else {
+        return Ok(bad_argument(
+            "change",
+            "expected {type:\"replace\",document} | {type:\"patch\",ops} | {type:\"close\",summary?}",
+        ));
+    };
     let closing = change.get("type").and_then(Value::as_str) == Some("close");
     let write = store.order_widget_write(&admitted.generation).await;
     if let Some(refusal) = still_admitted(state, meta, admitted) {

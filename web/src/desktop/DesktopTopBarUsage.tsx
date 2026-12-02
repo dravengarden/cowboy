@@ -182,7 +182,15 @@ export function UsageProviderSummary({
       {name}
     </Typography>
   );
-  const spinner = refreshing ? <CircularProgress size={10} aria-label="Refreshing usage" /> : null;
+  // The column rows stretch their items, so a bare 10px spinner would ride
+  // at the top of the caption line; center it on the text instead.
+  const spinner = refreshing ? (
+    <CircularProgress
+      size={10}
+      aria-label="Refreshing usage"
+      sx={{ alignSelf: "center", flexShrink: 0 }}
+    />
+  ) : null;
   const segmentSx = {
     // Every segment hugs its own text. The density decision still reserves
     // each kind's budget, so a segment may use less but never more; past

@@ -351,7 +351,151 @@ pub(super) async fn resolve(
     meta: &SessionMeta,
     document: &mut Value,
 ) -> Result<Result<ImageInstalls, Value>, &'static str> {
-    resolve_in(&state.hub, state.store.as_ref(), meta, document).await
+    let files = match read_file_sources(state, meta, document).await? {
+        Ok(files) => files,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
+    resolve_in(&state.hub, state.store.as_ref(), meta, document, &files).await
+}
+
+/// Bytes and MIME type of each `file` source's path, read from the session
+/// worktree before resolution.
+type FileImages = std::collections::HashMap<String, (Vec<u8>, String)>;
+
+/// The worktree-relative form of a `file` source path: relative paths stay,
+/// absolute paths must lie inside the worktree `root`.
+fn worktree_relative(path: &str, root: &str) -> Option<String> {
+    if !path.starts_with('/') {
+        return Some(path.to_owned());
+    }
+    let root = root.trim_end_matches('/');
+    path.strip_prefix(root)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .filter(|rest| !rest.is_empty())
+        .map(str::to_owned)
+}
+
+/// The image MIME type `bytes` carry by signature, when it is one a widget
+/// shows.
+fn sniffed_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+/// Read every `file` source of `document` from the calling session's current
+/// worktree, through the same Machine file read the Code viewer uses: the
+/// path must stay inside the worktree, and the answer is discarded when the
+/// session was retargeted meanwhile. The model names a path; the bytes go
+/// Machine → Controller and never through it.
+async fn read_file_sources(
+    state: &AppState,
+    meta: &SessionMeta,
+    document: &Value,
+) -> Result<Result<FileImages, Value>, &'static str> {
+    let wanted: Vec<(String, String)> = rules::image_sources(document)
+        .into_iter()
+        .filter(|at| at.source["kind"].as_str() == Some("file"))
+        .map(|at| {
+            (
+                format!("{}.path", at.path),
+                at.source["path"].as_str().unwrap_or_default().to_owned(),
+            )
+        })
+        .collect();
+    let mut files = FileImages::new();
+    if wanted.is_empty() {
+        return Ok(Ok(files));
+    }
+    let Some(scope) = super::super::code_reads::session::resolve(
+        &state.hub,
+        &state.machine_control,
+        &state.service_id,
+        &meta.id,
+    ) else {
+        return Ok(Err(refusal(
+            &wanted[0].0,
+            "this session has no worktree to read files from",
+        )));
+    };
+    let super::super::CodeReadScope::Session(observed) = &scope else {
+        return Err("unavailable");
+    };
+    let cwd = observed.session().cwd().to_owned();
+    let mut total = 0_usize;
+    for (at, path) in wanted {
+        if files.contains_key(&path) {
+            continue;
+        }
+        let Some(relative) = worktree_relative(&path, &cwd) else {
+            return Ok(Err(refusal(
+                &at,
+                "outside the session worktree; save the image inside the worktree and name that path",
+            )));
+        };
+        let read = match super::super::remote_code_request(
+            &state.code,
+            &scope,
+            crate::code_adapter::CodeOperation::FileRaw {
+                path: relative.clone(),
+            },
+        )
+        .await
+        {
+            Ok(Some(crate::code_adapter::CodeAdapterResponse::FileRaw(file))) => Ok(file),
+            Ok(Some(_)) | Err(_) => return Err("unavailable"),
+            Ok(None) => {
+                let root = cwd.clone();
+                tokio::task::spawn_blocking(move || {
+                    crate::code_review::LocalCodeProvider::new(std::path::Path::new(&root))
+                        .file_raw(&relative)
+                })
+                .await
+                .map_err(|_| "unavailable")?
+            }
+        };
+        let file = match read {
+            Ok(file) => file,
+            Err(_) => {
+                return Ok(Err(refusal(
+                    &at,
+                    "cannot read this image: it must be an existing .png, .jpg, .gif or .webp file inside the session worktree",
+                )));
+            }
+        };
+        if file.bytes.len() > crate::managed_calls::media::MAX_IMAGE_BYTES {
+            return Ok(Err(refusal(&at, "image file larger than 8 MiB")));
+        }
+        let Some(mime) = sniffed_mime(&file.bytes) else {
+            return Ok(Err(refusal(
+                &at,
+                "not a PNG, JPEG, GIF or WebP image by content",
+            )));
+        };
+        total = total.saturating_add(file.bytes.len());
+        if total > PREPARED_IMAGE_BYTES {
+            return Ok(Err(refusal(
+                &at,
+                "the widget's images decode to more than 32 MiB together",
+            )));
+        }
+        files.insert(path, (file.bytes, mime.to_owned()));
+    }
+    if !super::super::code_reads::session::current(&state.hub, &state.machine_control, observed) {
+        return Ok(Err(refusal(
+            "document",
+            "the session's worktree changed while reading image files; retry",
+        )));
+    }
+    Ok(Ok(files))
 }
 
 async fn resolve_in(
@@ -359,8 +503,9 @@ async fn resolve_in(
     durable: Option<&crate::store::Store>,
     meta: &SessionMeta,
     document: &mut Value,
+    files: &FileImages,
 ) -> Result<Result<ImageInstalls, Value>, &'static str> {
-    let installs = match resolve_sources(hub, durable, meta, document).await? {
+    let installs = match resolve_sources(hub, durable, meta, document, files).await? {
         Ok(installs) => installs,
         Err(refusal) => return Ok(Err(refusal)),
     };
@@ -377,6 +522,7 @@ async fn resolve_sources(
     durable: Option<&crate::store::Store>,
     meta: &SessionMeta,
     document: &mut Value,
+    files: &FileImages,
 ) -> Result<Result<ImageInstalls, Value>, &'static str> {
     let store = durable.ok_or("unavailable")?.artifacts();
     let mut installs = ImageInstalls::new(store.clone());
@@ -422,6 +568,16 @@ async fn resolve_sources(
                     )));
                 };
                 image
+            }
+            Some("file") => {
+                let file = source["path"].as_str().unwrap_or_default();
+                let Some((bytes, mime)) = files.get(file) else {
+                    return Ok(Err(refusal(&format!("{path}.path"), "unavailable")));
+                };
+                ResolvedImage {
+                    url: cowboy::artifacts::ArtifactStore::url_for(bytes, mime),
+                    bytes: Some((bytes.clone(), mime.clone())),
+                }
             }
             _ => {
                 if app {
@@ -646,7 +802,7 @@ mod tests {
         }
         let mut near = document(filler);
         assert!(crate::widgets::validate(&near).is_ok());
-        let Err(refusal) = resolve_in(&hub, Some(&store), &meta, &mut near)
+        let Err(refusal) = resolve_in(&hub, Some(&store), &meta, &mut near, &FileImages::new())
             .await
             .unwrap()
         else {
@@ -655,7 +811,7 @@ mod tests {
         assert_eq!(refusal["error"]["code"], "invalid_widget");
         let mut small = document(0);
         assert!(
-            resolve_in(&hub, Some(&store), &meta, &mut small)
+            resolve_in(&hub, Some(&store), &meta, &mut small, &FileImages::new())
                 .await
                 .unwrap()
                 .is_ok()
@@ -664,5 +820,97 @@ mod tests {
             small["root"]["children"][0]["images"][0]["src"]["kind"],
             "artifact"
         );
+    }
+
+    #[test]
+    fn file_paths_stay_inside_the_worktree() {
+        let root = "/work/tree/";
+        assert_eq!(
+            worktree_relative("out/a.png", root).as_deref(),
+            Some("out/a.png")
+        );
+        assert_eq!(
+            worktree_relative("/work/tree/out/a.png", root).as_deref(),
+            Some("out/a.png")
+        );
+        assert_eq!(worktree_relative("/work/treehouse/a.png", root), None);
+        assert_eq!(worktree_relative("/tmp/a.png", root), None);
+        assert_eq!(worktree_relative("/work/tree", root), None);
+        assert_eq!(sniffed_mime(b"\x89PNG\r\n\x1a\nrest"), Some("image/png"));
+        assert_eq!(sniffed_mime(&[0xFF, 0xD8, 0xFF, 0xE0]), Some("image/jpeg"));
+        assert_eq!(sniffed_mime(b"RIFF\0\0\0\0WEBPVP8 "), Some("image/webp"));
+        assert_eq!(sniffed_mime(b"<svg/>"), None);
+    }
+
+    #[tokio::test]
+    async fn file_sources_resolve_to_installed_artifacts() {
+        use crate::core::{Hub, SessionOrigin, SessionRegistration};
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::connect("sqlite::memory:", dir.path().to_owned())
+            .await
+            .unwrap();
+        store.migrate().await.unwrap();
+        let hub = Hub::new();
+        hub.create_session(SessionRegistration {
+            id: "s-file".into(),
+            provider: "antigravity".into(),
+            provider_version: String::new(),
+            provider_generation_digest: String::new(),
+            provider_account_id: crate::provider_account::ProviderAccountId::default(),
+            provider_auth_generation: None,
+            provider_behavior: None,
+            machine_id: "hawk".into(),
+            workspace_id: None,
+            workspace_name: None,
+            workspace_source_path: None,
+            execution_binding: None,
+            cwd: "/tmp".into(),
+            title: "t".into(),
+            origin: SessionOrigin::Web,
+            system: false,
+            owner_user_id: None,
+            owner_username: None,
+        });
+        let meta = hub.session_info("s-file").unwrap().meta;
+        let mut png = Vec::new();
+        {
+            let mut encoder = cowboy::png::Encoder::new(&mut png, 4, 4);
+            encoder.set_color(cowboy::png::ColorType::Grayscale);
+            let mut writer = encoder.write_header().unwrap();
+            writer.write_image_data(&[0; 16]).unwrap();
+        }
+        let mut files = FileImages::new();
+        files.insert("logo.png".into(), (png.clone(), "image/png".into()));
+        let document = |path: &str| {
+            json!({"schema":"cowboy.widget/1","title":"Logos","root":{"type":"gallery","images":[
+                {"alt":"a","src":{"kind":"file","path":path}},
+                {"alt":"b","src":{"kind":"file","path":path}}]}})
+        };
+        let mut found = document("logo.png");
+        crate::widgets::validate(&found).unwrap();
+        let installs = resolve_in(&hub, Some(&store), &meta, &mut found, &files)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            installs.pending(),
+            1,
+            "one file, named twice, installs once"
+        );
+        let url = cowboy::artifacts::ArtifactStore::url_for(&png, "image/png");
+        for index in 0..2 {
+            assert_eq!(
+                found["root"]["images"][index]["src"],
+                json!({"kind":"artifact","url":url})
+            );
+        }
+        let mut missing = document("other.png");
+        let Err(refusal) = resolve_in(&hub, Some(&store), &meta, &mut missing, &files)
+            .await
+            .unwrap()
+        else {
+            panic!("an unread file cannot resolve")
+        };
+        assert_eq!(refusal["error"]["path"], "root.images[0].src.path");
     }
 }

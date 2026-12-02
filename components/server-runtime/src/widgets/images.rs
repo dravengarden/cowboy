@@ -1,7 +1,9 @@
 //! Image sources of a widget document (docs/widgets.md §5.4). Validation is
 //! offline: an `artifact` URL must name a well-formed artifact, an `event`
-//! source a non-negative sequence, and a `data` image must decode completely as
-//! a small still PNG. Whether an artifact exists, and which artifact an event
+//! source a non-negative sequence, a `file` source a bounded path, and a
+//! `data` image must decode completely as a small still PNG. A `file` source
+//! is read from the session worktree by the Controller's write path, so image
+//! bytes never pass through the model. Whether an artifact exists, and which artifact an event
 //! source names, is decided by the Controller's write path, which rewrites
 //! every `event` source to an `artifact` before storing.
 use super::{Checked, Invalid, object};
@@ -20,6 +22,8 @@ pub const APP_IMAGE_BYTES: usize = 1024 * 1024;
 pub const APP_IMAGE_PIXELS: u32 = 2048;
 /// Decoded pixels across every image of one app.
 pub const APP_PIXELS: u64 = 16 * 1024 * 1024;
+/// Longest `file` source path; the file itself is read on the write path.
+pub const FILE_PATH_BYTES: usize = 1024;
 /// Image blocks an `event` source may index into.
 const EVENT_IMAGES: u64 = 64;
 
@@ -61,6 +65,22 @@ pub(super) fn image_source(value: Option<&Value>, path: &str) -> Checked {
             }
             Ok(())
         }
+        Some("file") => {
+            let at = field("path");
+            match map.get("path").and_then(Value::as_str) {
+                Some(path)
+                    if !path.is_empty()
+                        && path.len() <= FILE_PATH_BYTES
+                        && !path.chars().any(char::is_control) =>
+                {
+                    Ok(())
+                }
+                _ => Err(Invalid::at(
+                    &at,
+                    "expected a path relative to the session worktree (or absolute inside it)",
+                )),
+            }
+        }
         Some("data") => {
             if map.get("mime").and_then(Value::as_str) != Some("image/png") {
                 return Err(Invalid::at(
@@ -72,22 +92,59 @@ pub(super) fn image_source(value: Option<&Value>, path: &str) -> Checked {
             let encoded = map
                 .get("base64")
                 .and_then(Value::as_str)
-                .ok_or_else(|| Invalid::at(&at, "expected base64 text"))?;
+                .ok_or_else(|| Invalid::at(&at, "required: standard base64 text"))?;
             if encoded.len() > INLINE_IMAGE_BYTES.div_ceil(3) * 4 {
                 return Err(Invalid::at(&at, "larger than 8 KiB"));
             }
             let bytes = base64::engine::general_purpose::STANDARD
                 .decode(encoded)
-                .map_err(|_| Invalid::at(&at, "expected base64 text"))?;
+                .map_err(|error| Invalid::at(&at, &base64_refusal(&error)))?;
             still_png(&bytes, INLINE_IMAGE_BYTES, INLINE_IMAGE_PIXELS)
                 .map(|_| ())
-                .map_err(|message| Invalid::at(&at, message))
+                .map_err(|message| {
+                    let message = if message == "not a valid PNG" {
+                        CORRUPT_DATA_IMAGE
+                    } else {
+                        message
+                    };
+                    Invalid::at(&at, message)
+                })
         }
         _ => Err(Invalid::at(
             &field("kind"),
-            "expected one of artifact, event, data",
+            "expected one of file, event, artifact, data",
         )),
     }
+}
+
+/// Retyping an image's base64 is how a `data` image goes wrong: say so, and
+/// point at the sources that never pass bytes through the model.
+const COPY_HINT: &str = "never retype base64 from a file or tool output; \
+    use {kind:\"file\",path} for a local image, or an event/artifact source";
+const CORRUPT_DATA_IMAGE: &str = "decodes as base64 but is not a valid PNG \
+    (corrupted while copying?); never retype base64 from a file or tool output; \
+    use {kind:\"file\",path} for a local image, or an event/artifact source";
+
+/// Where and why standard base64 failed to decode, without echoing it.
+fn base64_refusal(error: &base64::DecodeError) -> String {
+    let what = match error {
+        base64::DecodeError::InvalidByte(offset, byte) if byte.is_ascii_whitespace() => {
+            format!("whitespace at offset {offset}")
+        }
+        base64::DecodeError::InvalidByte(offset, _) => {
+            format!("invalid character at offset {offset}")
+        }
+        base64::DecodeError::InvalidLength(length) => {
+            format!("length {length} is not whole (a character is missing or extra)")
+        }
+        base64::DecodeError::InvalidLastSymbol(offset, _) => {
+            format!("invalid final character at offset {offset}")
+        }
+        base64::DecodeError::InvalidPadding => {
+            "invalid padding (a character is missing or extra)".to_owned()
+        }
+    };
+    format!("not standard base64: {what}; {COPY_HINT}")
 }
 
 /// An image an app draws: a still PNG of at most 1 MiB and 2048 × 2048,
@@ -261,6 +318,17 @@ mod tests {
             "src.url"
         );
         image_source(Some(&json!({"kind":"event","seq":12,"index":1})), "src").unwrap();
+        image_source(Some(&json!({"kind":"file","path":"out/logo.png"})), "src").unwrap();
+        for bad in [
+            json!({"kind":"file"}),
+            json!({"kind":"file","path":""}),
+            json!({"kind":"file","path":"a\nb.png"}),
+        ] {
+            assert_eq!(
+                image_source(Some(&bad), "src").unwrap_err().path,
+                "src.path"
+            );
+        }
         let negative = json!({"kind":"event","seq":-1});
         assert_eq!(
             image_source(Some(&negative), "src").unwrap_err().path,
@@ -281,7 +349,32 @@ mod tests {
         let junk = json!({"kind":"data","mime":"image/png","base64":"aGVsbG8="});
         assert_eq!(
             image_source(Some(&junk), "src").unwrap_err().message,
-            "not a valid PNG"
+            CORRUPT_DATA_IMAGE
+        );
+        // A retyping slip is located, not just rejected.
+        let mut spaced = png(16, 16);
+        spaced.insert(8, ' ');
+        let message = image_source(
+            Some(&json!({"kind":"data","mime":"image/png","base64":spaced})),
+            "src",
+        )
+        .unwrap_err()
+        .message;
+        assert!(
+            message.starts_with("not standard base64: whitespace at offset 8;"),
+            "{message}"
+        );
+        let mut short = png(16, 16);
+        short.remove(10);
+        let message = image_source(
+            Some(&json!({"kind":"data","mime":"image/png","base64":short})),
+            "src",
+        )
+        .unwrap_err()
+        .message;
+        assert!(
+            message.contains("a character is missing or extra"),
+            "{message}"
         );
     }
 
