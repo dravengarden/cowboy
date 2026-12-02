@@ -82,8 +82,8 @@ export function routingHead({ urlFetchConfined = false } = {}) {
  */
 export const ROOT_DELEGATION = [
   "To delegate a self-contained task, or where you would have used swarm or run-workflow, use",
-  "mcp_cowboy_Subagent (mcp_cowboy_StopSubagent stops one): it runs in this turn with the same",
-  "tools and returns its report, so wait for it before you end the turn.",
+  "mcp_cowboy_Subagent (with mcp_cowboy_SendSubagentMessage for follow-up turns, mcp_cowboy_DefineSubagent",
+  "for custom types, mcp_cowboy_ManageSubagents to list/kill, and mcp_cowboy_StopSubagent to stop one).",
 ].join("\n");
 
 const ROUTING_TAIL = [

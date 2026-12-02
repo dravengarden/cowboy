@@ -79,6 +79,11 @@ pub fn trash(
         {
             tracing::info!(session = %session_id, %reason, "trashed session kept its idle worker");
         }
+        let st = Arc::clone(state);
+        let sid = session_id.clone();
+        tokio::spawn(async move {
+            super::subagents::mark_stopping_for_parent_delete(&st, &sid).await;
+        });
     }
     tracing::info!(
         sessions = trashed.sessions.len(),

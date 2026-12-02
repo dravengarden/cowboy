@@ -1,0 +1,944 @@
+import assert from "node:assert/strict";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Duplex } from "node:stream";
+import test from "node:test";
+import { Extensions } from "./extensions.mjs";
+import { Facade, serveMcp } from "./facade.mjs";
+import { readDescriptor } from "./launch.mjs";
+import { AcpProxy } from "./proxy.mjs";
+import { MAX_DEFINED_TYPES, SubagentDefinitions } from "./subagent-definitions.mjs";
+import { startDurableSubagent } from "./subagent-durable.mjs";
+import { MAX_IDLE_CHILDREN } from "./subagents.mjs";
+
+function makeFacade({
+  durableSubagents = false,
+  subagentWorktrees = false,
+  subagentPolicy = undefined,
+  onCall = undefined,
+} = {}) {
+  const calls = [];
+  const connection = {
+    descriptor: { binding: { workspace: { cwd: "/workspace/repo" } } },
+    info: { shell: { path: "/bin/bash" } },
+    async call(method, params) {
+      calls.push({ method, params });
+      if (onCall) return await onCall(method, params);
+      return { content: [{ type: "text", text: JSON.stringify({ ok: true, result: {} }) }] };
+    },
+  };
+  const facade = new Facade(connection, {
+    root: "/workspace/repo",
+    shell: "/bin/bash",
+    subagentPolicy,
+  });
+  facade.extensions = new Extensions({
+    tools: [
+      {
+        name: "cowboy_status",
+        server: "cowboy",
+        tool: "cowboy_status",
+        inputSchema: { type: "object" },
+      },
+      {
+        name: "cowboy_read",
+        server: "cowboy",
+        tool: "cowboy_read",
+        inputSchema: { type: "object" },
+      },
+      {
+        name: "cowboy_execute",
+        server: "cowboy",
+        tool: "cowboy_execute",
+        inputSchema: { type: "object" },
+      },
+      {
+        name: "cowboy_receipt",
+        server: "cowboy",
+        tool: "cowboy_receipt",
+        inputSchema: { type: "object" },
+      },
+      {
+        name: "memory_search",
+        server: "matrix",
+        tool: "memory_search",
+        inputSchema: { type: "object" },
+      },
+      { name: "memory_put", server: "matrix", tool: "memory_put", inputSchema: { type: "object" } },
+      { name: "docs_query", server: "docs", tool: "query", inputSchema: { type: "object" } },
+    ],
+    capabilities: {
+      durableSubagents,
+      subagentWorktrees,
+      experimental: {
+        cowboySubagents: { enabled: durableSubagents, worktrees: subagentWorktrees },
+      },
+    },
+  });
+  facade.beginTurn("sess-1");
+  return { facade, calls };
+}
+
+test("SubagentDefinitions validates custom types, protects built-ins, and enforces MAX_DEFINED_TYPES", () => {
+  const defs = new SubagentDefinitions();
+  assert.equal(defs.resolve().name, "self");
+  assert.equal(defs.resolve("research").enableWriteTools, false);
+  assert.equal(defs.resolve("research").enableMcpTools, false);
+  assert.equal(defs.isStrictlyReadOnly("research"), true);
+  assert.equal(defs.isStrictlyReadOnly("self"), false);
+
+  assert.throws(
+    () => defs.define({ name: "self", description: "x", system_prompt: "y" }),
+    /built-in/,
+  );
+  assert.throws(
+    () => defs.define({ name: "research", description: "x", system_prompt: "y" }),
+    /built-in/,
+  );
+  assert.throws(
+    () => defs.define({ name: "BadName", description: "x", system_prompt: "y" }),
+    /match/,
+  );
+
+  const custom = defs.define({
+    name: "auditor",
+    description: "Read-only security auditor",
+    system_prompt: "Audit changes carefully.",
+  });
+  assert.equal(custom.enableWriteTools, false);
+  assert.equal(custom.enableMcpTools, false);
+  assert.equal(defs.isStrictlyReadOnly("auditor"), true);
+
+  for (let i = 1; i < MAX_DEFINED_TYPES; i += 1) {
+    defs.define({
+      name: `worker_${i}`,
+      description: `Worker ${i}`,
+      system_prompt: `Prompt ${i}`,
+    });
+  }
+  assert.throws(
+    () =>
+      defs.define({
+        name: "overflow_type",
+        description: "Too many",
+        system_prompt: "Nope",
+      }),
+    /more than 32/,
+  );
+  // Updating an existing type does not exceed the cap.
+  const updated = defs.define({
+    name: "auditor",
+    description: "Updated",
+    system_prompt: "Updated prompt",
+    enable_mcp_tools: true,
+  });
+  assert.equal(updated.enableMcpTools, true);
+  assert.equal(defs.isStrictlyReadOnly("auditor"), false);
+});
+
+test("Facade enforces per-channel readOnly, allowMcp, and depth-1 child allowlist at list and call", async () => {
+  const { facade, calls } = makeFacade();
+
+  // Tier A read-only research channel: 4 read-only built-ins, zero MCP tools.
+  const researchPolicy = { isSubagent: true, readOnly: true, allowMcp: false };
+  assert.deepEqual(
+    facade.tools(researchPolicy).map((t) => t.name),
+    ["ReadFile", "ListDirectory", "SearchFiles", "UpdatePlan"],
+  );
+
+  // Tier A writable + MCP child: 8 built-ins (no subagent tools) + only child-allowed MCP tools.
+  const writablePolicy = { isSubagent: true, readOnly: false, allowMcp: true };
+  assert.deepEqual(
+    facade.tools(writablePolicy).map((t) => t.name),
+    [
+      "ReadFile",
+      "ListDirectory",
+      "SearchFiles",
+      "WriteFile",
+      "EditFile",
+      "RunCommand",
+      "StopCommand",
+      "UpdatePlan",
+      "cowboy_status",
+      "cowboy_read",
+      "cowboy_receipt",
+      "memory_search",
+      "docs_query",
+    ],
+  );
+
+  // Call-time enforcement on research child.
+  facade.link("child-ro", "sess-1", researchPolicy);
+  facade.beginTurn("child-ro");
+  const writeRefused = await facade.answerOnce(
+    { sessionId: "child-ro", name: "WriteFile", args: { path: "a.txt", content: "x" } },
+    { channelPolicy: researchPolicy },
+  );
+  assert.equal(writeRefused.isError, true);
+  assert.match(writeRefused.content[0].text, /read-only/);
+
+  const mcpRefused = await facade.answerOnce(
+    { sessionId: "child-ro", name: "docs_query", args: {} },
+    { channelPolicy: researchPolicy },
+  );
+  assert.equal(mcpRefused.isError, true);
+  assert.match(mcpRefused.content[0].text, /not permitted to use MCP/);
+
+  const subRefused = await facade.answerOnce(
+    { sessionId: "child-ro", name: "Subagent", args: { prompt: "nest" } },
+    { channelPolicy: researchPolicy },
+  );
+  assert.equal(subRefused.isError, true);
+  assert.match(subRefused.content[0].text, /Subagents cannot/);
+
+  // Call-time enforcement on writable+MCP child: cowboy_execute & memory_put blocked; docs_query forwards channelKind="subagent".
+  facade.link("child-rw", "sess-1", writablePolicy);
+  facade.beginTurn("child-rw");
+  const execRefused = await facade.answerOnce(
+    {
+      sessionId: "child-rw",
+      name: "cowboy_execute",
+      args: { action: "x", arguments: {}, operation: "op" },
+    },
+    { channelPolicy: writablePolicy },
+  );
+  assert.equal(execRefused.isError, true);
+  const memRefused = await facade.answerOnce(
+    { sessionId: "child-rw", name: "memory_put", args: {} },
+    { channelPolicy: writablePolicy },
+  );
+  assert.equal(memRefused.isError, true);
+
+  const okExt = await facade.answerOnce(
+    { sessionId: "child-rw", name: "docs_query", args: { q: "test" } },
+    { channelPolicy: writablePolicy },
+  );
+  assert.notEqual(okExt.isError, true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].method, "cowboy/extensionCall");
+  assert.equal(calls[0].params.channelKind, "subagent");
+});
+
+test("Tier B worker subagent_policy restricts Facade tools and readDescriptor rejects malformed policy", async () => {
+  const { facade: roFacade } = makeFacade({
+    subagentPolicy: { parent_session_id: "sess-parent", read_only: true, allow_mcp: false },
+  });
+  assert.deepEqual(
+    roFacade.tools().map((t) => t.name),
+    ["ReadFile", "ListDirectory", "SearchFiles", "UpdatePlan"],
+  );
+
+  const { facade: rwFacade } = makeFacade({
+    subagentPolicy: { parent_session_id: "sess-parent", read_only: false, allow_mcp: true },
+  });
+  assert.deepEqual(
+    rwFacade.tools().map((t) => t.name),
+    [
+      "ReadFile",
+      "ListDirectory",
+      "SearchFiles",
+      "WriteFile",
+      "EditFile",
+      "RunCommand",
+      "StopCommand",
+      "UpdatePlan",
+      "cowboy_status",
+      "cowboy_read",
+      "cowboy_receipt",
+      "memory_search",
+      "docs_query",
+    ],
+  );
+
+  // readDescriptor strictly validates subagent_policy.
+  const dir = mkdtempSync(join(tmpdir(), "cowboy-m3-desc-"));
+  try {
+    const base = {
+      schema: 1,
+      binding: {
+        schema: 1,
+        environment: { id: "env-1" },
+        workspace: { cwd: "/workspace/repo" },
+      },
+      endpoint: "ws://127.0.0.1:44444",
+      bearer_token: "a".repeat(64),
+    };
+    const badPath = join(dir, "bad.json");
+    writeFileSync(
+      badPath,
+      JSON.stringify({
+        ...base,
+        subagent_policy: { parent_session_id: "", read_only: "yes", allow_mcp: false },
+      }),
+    );
+    chmodSync(badPath, 0o600);
+    await assert.rejects(() => readDescriptor(undefined, badPath), /subagent_policy/);
+
+    const okPath = join(dir, "ok.json");
+    writeFileSync(
+      okPath,
+      JSON.stringify({
+        ...base,
+        subagent_policy: { parent_session_id: "sess-p", read_only: true, allow_mcp: false },
+      }),
+    );
+    chmodSync(okPath, 0o600);
+    const parsed = await readDescriptor(undefined, okPath);
+    assert.deepEqual(parsed.subagent_policy, {
+      parent_session_id: "sess-p",
+      read_only: true,
+      allow_mcp: false,
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Tier B durable bridge advertises capability-gated schemas and routes start/send/list/stop/kill", async () => {
+  const durableId = `sub-${"a".repeat(32)}`;
+  const { facade: noCap } = makeFacade({ durableSubagents: false, subagentWorktrees: false });
+  const subNoCap = noCap.tools().find((t) => t.name === "Subagent");
+  assert.equal(subNoCap.inputSchema.properties.workspace, undefined);
+  assert.equal(subNoCap.inputSchema.properties.background, undefined);
+
+  const actions = [];
+  const durableView = (overrides = {}) => ({
+    subagent_id: durableId,
+    type_name: "custom_worker",
+    role: "Builder",
+    state: "idle",
+    workspace: "share",
+    workspace_path: "/worktrees/share-1",
+    branch: "cowboy/subagent/test",
+    turns: 1,
+    active_turn_seq: 1,
+    report: "Durable done",
+    error: null,
+    ...overrides,
+  });
+  const { facade } = makeFacade({
+    durableSubagents: true,
+    subagentWorktrees: true,
+    onCall: async (method, params) => {
+      if (method === "cowboy/extensionCall" && params.name === "cowboy_execute") {
+        actions.push({
+          tool: "execute",
+          action: params.arguments.action,
+          args: params.arguments.arguments,
+          operation: params.arguments.operation,
+        });
+        if (params.arguments.action === "subagents.start") {
+          return {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  subagent: durableView({ state: "starting", report: null }),
+                  replayed: false,
+                }),
+              },
+            ],
+          };
+        }
+        if (params.arguments.action === "subagents.send") {
+          const waited = Number(params.arguments.arguments.wait_seconds ?? 0) > 0;
+          return {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  subagent: durableView({
+                    state: waited ? "idle" : "running",
+                    turns: 2,
+                    active_turn_seq: 2,
+                    report: waited ? "Durable done" : null,
+                  }),
+                  replayed: false,
+                }),
+              },
+            ],
+          };
+        }
+        if (params.arguments.action === "subagents.read") {
+          return {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  subagent: durableView({
+                    state: "idle",
+                    turns: 2,
+                    active_turn_seq: 2,
+                    report: "Durable done",
+                  }),
+                  replayed: false,
+                }),
+              },
+            ],
+          };
+        }
+        if (params.arguments.action === "subagents.stop") {
+          return {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  subagent: durableView({ state: "idle", report: "partial" }),
+                }),
+              },
+            ],
+          };
+        }
+        if (params.arguments.action === "subagents.kill") {
+          return {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  subagents: [durableView({ state: "stopping" })],
+                }),
+              },
+            ],
+          };
+        }
+        return {
+          content: [{ type: "text", text: JSON.stringify({ ok: true }) }],
+        };
+      }
+      if (method === "cowboy/extensionCall" && params.name === "cowboy_read") {
+        actions.push({ tool: "read", code: params.arguments.code });
+        if (params.arguments.code.includes("cowboy.subagents.list()")) {
+          return {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  subagents: [durableView()],
+                }),
+              },
+            ],
+          };
+        }
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(
+                durableView({
+                  state: "idle",
+                  turns: 2,
+                  active_turn_seq: 2,
+                  report: "Durable done",
+                }),
+              ),
+            },
+          ],
+        };
+      }
+      return { content: [{ type: "text", text: "{}" }] };
+    },
+  });
+
+  // Attach a minimal Subagents host for definitions + local listing.
+  const definitions = new SubagentDefinitions();
+  facade.subagents = {
+    definitions,
+    defineType: (spec) => definitions.define(spec),
+    listLocal: () => [],
+    statusLocal: () => undefined,
+    killAll: async () => [],
+  };
+
+  const subWithCap = facade.tools().find((t) => t.name === "Subagent");
+  assert.deepEqual(subWithCap.inputSchema.properties.workspace.enum, [
+    "inherit",
+    "share",
+    "branch",
+  ]);
+  assert.equal(subWithCap.inputSchema.properties.background.type, "boolean");
+
+  // background:true with inherit is refused.
+  const badBg = await facade.answerOnce({
+    sessionId: "sess-1",
+    name: "Subagent",
+    args: { prompt: "hi", background: true },
+  });
+  assert.equal(badBg.isError, true);
+  assert.match(badBg.content[0].text, /isolated worktree/);
+
+  // Define custom type -> syncs to subagents.define.
+  const defRes = await facade.answerOnce({
+    sessionId: "sess-1",
+    name: "DefineSubagent",
+    args: {
+      name: "custom_worker",
+      description: "Builds code",
+      system_prompt: "Build cleanly.",
+      enable_write_tools: true,
+      enable_mcp_tools: false,
+    },
+  });
+  assert.notEqual(defRes.isError, true);
+  assert.equal(actions[0].action, "subagents.define");
+
+  // Start durable background subagent on share worktree (replaying identical invocation yields identical op ID).
+  const startCall = {
+    sessionId: "sess-1",
+    name: "Subagent",
+    callId: "req-start-1",
+    args: {
+      type_name: "custom_worker",
+      role: "Builder",
+      prompt: "Run tests",
+      workspace: "share",
+      background: true,
+    },
+  };
+  const startRes = await facade.answerOnce(startCall);
+  assert.notEqual(startRes.isError, true);
+  assert.match(
+    startRes.content[0].text,
+    new RegExp(
+      `Durable subagent ${durableId} is running in the background \\(/worktrees/share-1\\)`,
+    ),
+  );
+  const startResReplay = await facade.answerOnce(startCall);
+  assert.notEqual(startResReplay.isError, true);
+  const startResDistinct = await facade.answerOnce({ ...startCall, callId: "req-start-2" });
+  assert.notEqual(startResDistinct.isError, true);
+  const startActions = actions.filter((a) => a.action === "subagents.start");
+  assert.equal(startActions.length, 3);
+  assert.match(startActions[0].operation, /^subagent-start-[0-9a-f]{24}$/);
+  assert.equal(startActions[0].operation, startActions[1].operation);
+  assert.notEqual(startActions[0].operation, startActions[2].operation);
+
+  // Fail closed when turnNonce or callId is missing.
+  await assert.rejects(
+    () =>
+      startDurableSubagent(facade, {
+        sessionId: "sess-1",
+        turnNonce: "nonce-1",
+        typeName: "custom_worker",
+        role: "Builder",
+        prompt: "Run tests",
+        workspace: "share",
+        background: true,
+      }),
+    /deterministic subagent operation ID/,
+  );
+
+  // Send follow-up message to durable subagent (subagents.send returns running -> sliced subagents.read waits and settles).
+  const sendRes = await facade.answerOnce({
+    sessionId: "sess-1",
+    name: "SendSubagentMessage",
+    callId: "req-send-1",
+    args: { subagent_id: durableId, message: "Check lint too" },
+  });
+  assert.notEqual(sendRes.isError, true);
+  assert.match(sendRes.content[0].text, /Durable done/);
+  // Replaying the same SendSubagentMessage invocation yields the exact same operation ID.
+  await facade.answerOnce({
+    sessionId: "sess-1",
+    name: "SendSubagentMessage",
+    callId: "req-send-1",
+    args: { subagent_id: durableId, message: "Check lint too" },
+  });
+  const sendActions = actions.filter((a) => a.action === "subagents.send");
+  assert.equal(sendActions.length, 2);
+  assert.equal(sendActions[0].operation, sendActions[1].operation);
+
+  // Waiting on a durable subagent via Subagent(subagent_id) invokes subagents.read (notice withdrawal).
+  const waitRes = await facade.answerOnce({
+    sessionId: "sess-1",
+    name: "Subagent",
+    args: { subagent_id: durableId, wait_seconds: 10 },
+  });
+  assert.notEqual(waitRes.isError, true);
+  assert.match(waitRes.content[0].text, /Durable done/);
+  const readActions = actions.filter(
+    (a) => a.action === "subagents.read" && a.args.subagent_id === durableId,
+  );
+  assert.ok(readActions.length >= 1);
+  assert.ok(readActions.every((a) => a.args.wait_seconds <= 5));
+
+  // ManageSubagents(list) merges durable subagents with normalized fields.
+  const listRes = await facade.answerOnce({
+    sessionId: "sess-1",
+    name: "ManageSubagents",
+    args: { action: "list" },
+  });
+  assert.notEqual(listRes.isError, true);
+  const parsedList = JSON.parse(listRes.content[0].text);
+  assert.equal(parsedList.subagents.length, 1);
+  assert.equal(parsedList.subagents[0].subagent_id, durableId);
+  assert.equal(parsedList.subagents[0].workspace, "share");
+  assert.equal(parsedList.subagents[0].workspace_path, "/worktrees/share-1");
+  assert.equal(parsedList.subagents[0].turns, 1);
+  assert.equal(parsedList.subagents[0].tier, "durable");
+
+  // ManageSubagents(status) reads durable subagent via subagents.read.
+  const statusRes = await facade.answerOnce({
+    sessionId: "sess-1",
+    name: "ManageSubagents",
+    args: { action: "status", subagent_id: durableId },
+  });
+  assert.notEqual(statusRes.isError, true);
+  const parsedStatus = JSON.parse(statusRes.content[0].text);
+  assert.equal(parsedStatus.subagent.subagent_id, durableId);
+  assert.equal(parsedStatus.subagent.report, "Durable done");
+
+  // StopSubagent routes to subagents.stop.
+  const stopRes = await facade.answerOnce({
+    sessionId: "sess-1",
+    name: "StopSubagent",
+    args: { subagent_id: durableId },
+  });
+  assert.notEqual(stopRes.isError, true);
+  assert.match(stopRes.content[0].text, /partial/);
+
+  // ManageSubagents(kill) routes to subagents.kill with { subagent_ids }.
+  const killRes = await facade.answerOnce({
+    sessionId: "sess-1",
+    name: "ManageSubagents",
+    args: { action: "kill", subagent_ids: [durableId] },
+  });
+  assert.notEqual(killRes.isError, true);
+  const killAction = actions.find(
+    (a) => a.action === "subagents.kill" && Array.isArray(a.args.subagent_ids),
+  );
+  assert.deepEqual(killAction?.args, { subagent_ids: [durableId] });
+
+  // ManageSubagents(kill_all) routes to subagents.kill with { all: true }.
+  const killAllRes = await facade.answerOnce({
+    sessionId: "sess-1",
+    name: "ManageSubagents",
+    args: { action: "kill_all" },
+  });
+  assert.notEqual(killAllRes.isError, true);
+  assert.ok(actions.some((a) => a.action === "subagents.kill" && a.args.all === true));
+});
+
+test("Durable sync wait aborts immediately when the parent turn cancels", async () => {
+  const durableId = `sub-${"b".repeat(32)}`;
+  const { facade } = makeFacade({
+    durableSubagents: true,
+    subagentWorktrees: true,
+    onCall: async (method, params) => {
+      if (
+        method === "cowboy/extensionCall" &&
+        params.name === "cowboy_execute" &&
+        params.arguments.action === "subagents.read"
+      ) {
+        // Simulate a slow Controller long-poll that would otherwise block for seconds.
+        return await new Promise(() => {});
+      }
+      return { content: [{ type: "text", text: "{}" }] };
+    },
+  });
+  facade.subagents = {
+    definitions: new SubagentDefinitions(),
+    listLocal: () => [],
+    statusLocal: () => undefined,
+    killAll: async () => [],
+  };
+
+  const startedAt = Date.now();
+  const waitPromise = facade.answerOnce({
+    sessionId: "sess-1",
+    name: "Subagent",
+    args: { subagent_id: durableId, wait_seconds: 30 },
+  });
+  setTimeout(() => {
+    facade.session("sess-1").turn.abort.abort();
+  }, 20);
+  const res = await waitPromise;
+  const elapsedMs = Date.now() - startedAt;
+  assert.notEqual(res.isError, true);
+  assert.match(res.content[0].text, /still running/);
+  assert.ok(elapsedMs < 1000, `expected immediate abort, took ${elapsedMs}ms`);
+});
+
+test("serveMcp assigns distinct operation IDs to two identical calls on one stream and stable ID across reconnected stream", async () => {
+  const durableId = `sub-${"c".repeat(32)}`;
+  const sendOps = [];
+  const { facade } = makeFacade({
+    durableSubagents: true,
+    subagentWorktrees: true,
+    onCall: async (method, params) => {
+      if (method === "cowboy/extensionCall" && params.name === "cowboy_execute") {
+        if (params.arguments.action === "subagents.send") {
+          sendOps.push(params.arguments.operation);
+          return {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  subagent: {
+                    subagent_id: durableId,
+                    type_name: "self",
+                    role: "Worker",
+                    state: "idle",
+                    workspace: "share",
+                    workspace_path: "/worktrees/share-c",
+                    turns: 2,
+                    active_turn_seq: 2,
+                    report: "ok",
+                  },
+                  replayed: false,
+                }),
+              },
+            ],
+          };
+        }
+      }
+      return { content: [{ type: "text", text: "{}" }] };
+    },
+  });
+  facade.subagents = {
+    definitions: new SubagentDefinitions(),
+    listLocal: () => [],
+    statusLocal: () => undefined,
+    killAll: async () => [],
+  };
+
+  function openStream() {
+    const replies = [];
+    const waiters = [];
+    const stream = new Duplex({
+      read() {},
+      write(chunk, _enc, cb) {
+        for (const line of String(chunk).split("\n").filter(Boolean)) {
+          const msg = JSON.parse(line);
+          if (waiters.length > 0) waiters.shift()(msg);
+          else replies.push(msg);
+        }
+        cb();
+      },
+    });
+    serveMcp(stream, facade, () => "sess-1");
+    const callTool = (id, name, args) =>
+      new Promise((resolve) => {
+        if (replies.length > 0) resolve(replies.shift());
+        else waiters.push(resolve);
+        stream.push(
+          `${JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } })}\n`,
+        );
+      });
+    return { stream, callTool };
+  }
+
+  const s1 = openStream();
+  const r1 = await s1.callTool(10, "SendSubagentMessage", {
+    subagent_id: durableId,
+    message: "continue",
+  });
+  const r2 = await s1.callTool(11, "SendSubagentMessage", {
+    subagent_id: durableId,
+    message: "continue",
+  });
+  assert.notEqual(r1.result?.isError, true);
+  assert.notEqual(r2.result?.isError, true);
+  s1.stream.end();
+
+  // Reconnected second serveMcp stream (new relayId) replaying MCP request id 10 in the same turn.
+  const s2 = openStream();
+  const r1Replay = await s2.callTool(10, "SendSubagentMessage", {
+    subagent_id: durableId,
+    message: "continue",
+  });
+  assert.notEqual(r1Replay.result?.isError, true);
+  s2.stream.end();
+
+  assert.equal(sendOps.length, 3);
+  assert.notEqual(
+    sendOps[0],
+    sendOps[1],
+    "two distinct tools/call requests on the same relay stream must get distinct operation IDs",
+  );
+  assert.equal(
+    sendOps[0],
+    sendOps[2],
+    "replaying the same MCP request id across a reconnected relay stream must reuse the exact operation ID",
+  );
+});
+
+test("Tier A idle retention, multi-turn reopen, plan-mode research, and MAX_IDLE_CHILDREN LRU eviction", async () => {
+  const agentFrames = [];
+  const clientFrames = [];
+  let nextChild = 0;
+  let nextChannel = 0;
+  const relinked = [];
+  const closedSessions = [];
+  const channelPolicies = [];
+  const runtime = {
+    managed: false,
+    facade: {
+      root: "/workspace/repo",
+      sessions: new Map([["s", { turn: { id: "t1", closed: false, cancelled: false } }]]),
+      beginTurn() {},
+      endTurn: async () => {},
+      link(childId, parentId, policy) {
+        relinked.push(["link", childId, parentId, policy]);
+      },
+      relinkParentTurn(childId, parentId, turn) {
+        relinked.push(["relink", childId, parentId, turn?.id]);
+      },
+      forgetSession() {},
+      setAuthorizer() {},
+      setAdmitter() {},
+    },
+    evidence: {
+      mark: async () => 1,
+      settle: async () => ({
+        class: "ok",
+        successes: 1,
+        barrier: false,
+        prompts: 1,
+        dispatches: 1,
+        transient: 0,
+        refusals: [],
+      }),
+    },
+    newChannel(policy) {
+      nextChannel += 1;
+      channelPolicies.push(policy);
+      return `ch-${nextChannel}`;
+    },
+    bindChannel() {},
+    unbindChannel() {},
+    mcpServer: (ch) => ({ name: "cowboy", command: "node", args: [ch], env: [] }),
+  };
+
+  let proxy;
+  proxy = new AcpProxy({
+    agent: (msg) => {
+      agentFrames.push(msg);
+      if (msg.method === "session/new") {
+        nextChild += 1;
+        queueMicrotask(() =>
+          proxy.fromAgent({
+            jsonrpc: "2.0",
+            id: msg.id,
+            result: { sessionId: `child-${nextChild}` },
+          }),
+        );
+      } else if (msg.method === "session/close") {
+        closedSessions.push(msg.params.sessionId);
+        queueMicrotask(() => proxy.fromAgent({ jsonrpc: "2.0", id: msg.id, result: {} }));
+      }
+    },
+    client: (msg) => clientFrames.push(msg),
+    runtime: Promise.resolve(runtime),
+  });
+  await Promise.resolve();
+  proxy.subagents.initialize({ clientCapabilities: { subagents: {} } });
+  proxy.subagents.opened("s", { cwd: "/workspace/repo", projection: "proj" });
+  proxy.modes.set("s", "plan");
+  proxy.turns.set("s", { id: "s", attempt: Symbol("t1"), cancelled: false, closed: false });
+
+  // Plan mode authorizes strictly read-only `research` subagent and refuses `self`.
+  const selfAuth = proxy.authorizeFacadeCall(
+    { sessionId: "s", name: "Subagent" },
+    { args: { prompt: "edit", type_name: "self" } },
+  );
+  assert.equal(selfAuth.allowed, false);
+  const researchAuth = proxy.authorizeFacadeCall(
+    { sessionId: "s", name: "Subagent" },
+    { args: { prompt: "inspect", type_name: "research" } },
+  );
+  assert.equal(researchAuth.allowed, true);
+
+  // Start `research` child in plan mode -> channel gets readOnly=true, allowMcp=false.
+  const id = await proxy.subagents.start(
+    "s",
+    { prompt: "find foo", typeName: "research", role: "Code Researcher" },
+    { parentFacadeTurn: runtime.facade.sessions.get("s").turn },
+  );
+  assert.equal(id, "child-1");
+  assert.deepEqual(channelPolicies[0], { isSubagent: true, readOnly: true, allowMcp: false });
+
+  // Complete turn 1 -> child transitions to `idle` (NOT closed!).
+  const p1 = agentFrames.find((f) => f.method === "session/prompt" && f.params.sessionId === id);
+  await proxy.fromAgent({
+    jsonrpc: "2.0",
+    method: "session/update",
+    params: {
+      sessionId: id,
+      update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Report 1" } },
+    },
+  });
+  await proxy.fromAgent({ jsonrpc: "2.0", id: p1.id, result: { stopReason: "end_turn" } });
+  assert.equal((await proxy.subagents.wait("s", id, 2000)).report, "Report 1");
+  assert.equal(closedSessions.length, 0);
+  assert.equal(proxy.subagents.listLocal("s")[0].state, "idle");
+
+  // Parent turn ends -> `finish("s")` leaves idle child alive across parent turns!
+  await proxy.subagents.finish("s");
+  assert.equal(closedSessions.length, 0);
+  assert.equal(proxy.subagents.listLocal("s").length, 1);
+
+  // Parent starts turn 2 (still in plan mode!) and sends follow-up via `reopen()`.
+  const turn2 = { id: "t2", closed: false, cancelled: false };
+  runtime.facade.sessions.get("s").turn = turn2;
+  proxy.turns.set("s", { id: "s", attempt: Symbol("t2"), cancelled: false, closed: false });
+  const sendAuth = proxy.authorizeFacadeCall(
+    { sessionId: "s", name: "SendSubagentMessage" },
+    { args: { subagent_id: id, message: "follow up" } },
+  );
+  assert.equal(sendAuth.allowed, true);
+
+  await proxy.subagents.reopen("s", id, "follow up", { parentFacadeTurn: turn2 });
+  assert.deepEqual(relinked.at(-1), ["relink", id, "s", "t2"]);
+  const p2 = agentFrames
+    .filter((f) => f.method === "session/prompt" && f.params.sessionId === id)
+    .at(-1);
+  await proxy.fromAgent({
+    jsonrpc: "2.0",
+    method: "session/update",
+    params: {
+      sessionId: id,
+      update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Report 2" } },
+    },
+  });
+  await proxy.fromAgent({ jsonrpc: "2.0", id: p2.id, result: { stopReason: "end_turn" } });
+  assert.equal((await proxy.subagents.wait("s", id, 2000)).report, "Report 2");
+  assert.equal(proxy.subagents.listLocal("s")[0].turns, 2);
+  assert.equal(proxy.subagents.statusLocal("s", id)?.turns, 2);
+
+  // StopSubagent cancels an active turn while keeping the Tier A child idle for follow-up reopen().
+  await proxy.subagents.reopen("s", id, "long task", { parentFacadeTurn: turn2 });
+  const p3 = agentFrames
+    .filter((f) => f.method === "session/prompt" && f.params.sessionId === id)
+    .at(-1);
+  const stopping = proxy.subagents.stop("s", id);
+  await Promise.resolve();
+  await proxy.fromAgent({ jsonrpc: "2.0", id: p3.id, result: { stopReason: "cancelled" } });
+  assert.equal((await stopping).state, "cancelled");
+  assert.equal(proxy.subagents.statusLocal("s", id)?.state, "idle");
+  assert.equal(closedSessions.length, 0);
+  await proxy.subagents.reopen("s", id, "after stop", { parentFacadeTurn: turn2 });
+  const p4 = agentFrames
+    .filter((f) => f.method === "session/prompt" && f.params.sessionId === id)
+    .at(-1);
+  await proxy.fromAgent({ jsonrpc: "2.0", id: p4.id, result: { stopReason: "end_turn" } });
+  assert.equal((await proxy.subagents.wait("s", id, 2000)).state, "completed");
+  assert.equal(proxy.subagents.statusLocal("s", id)?.turns, 4);
+
+  // LRU eviction caps idle children at MAX_IDLE_CHILDREN (16).
+  for (let i = 0; i < MAX_IDLE_CHILDREN; i += 1) {
+    const cid = await proxy.subagents.start(
+      "s",
+      { prompt: `extra-${i}`, typeName: "research" },
+      { parentFacadeTurn: turn2 },
+    );
+    const pr = agentFrames
+      .filter((f) => f.method === "session/prompt" && f.params.sessionId === cid)
+      .at(-1);
+    await proxy.fromAgent({ jsonrpc: "2.0", id: pr.id, result: { stopReason: "end_turn" } });
+    await proxy.subagents.wait("s", cid, 2000);
+  }
+  assert.equal(proxy.subagents.listLocal("s").length, MAX_IDLE_CHILDREN);
+  assert.equal(closedSessions.length, 1);
+  assert.equal(closedSessions[0], "child-1");
+});

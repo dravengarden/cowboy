@@ -275,7 +275,7 @@ export const TOOLS = [
   },
   {
     name: "Subagent",
-    description: `Delegate a self-contained task to a subagent: another Antigravity session that works in the same workspace with the same tools and shows to the owner as a subagent. Give prompt (everything it needs: it sees nothing of this conversation) and a short description to start one; it cannot start subagents itself. Waits up to wait_seconds (default and maximum ${LIMITS.subagentWaitSeconds}; 0 returns at once) and returns the subagent's final report. One still running returns its subagent_id, which Subagent (with subagent_id and no prompt) keeps waiting for and StopSubagent stops. Wait for every subagent you start: they are stopped when your turn ends.`,
+    description: `Delegate a self-contained task to a subagent: another Antigravity session that works in the workspace and shows to the owner as a subagent. Give prompt (everything it needs: it sees nothing of this conversation) and a short description or role to start one; it cannot start subagents itself. Use type_name "self" (default, full workspace tools), "research" (strictly read-only, allowed in plan mode), or a custom type registered via DefineSubagent. Waits up to wait_seconds (default and maximum ${LIMITS.subagentWaitSeconds}; 0 returns at once) and returns the subagent's report. Completed in-turn subagents stay idle for follow-up turns via SendSubagentMessage until closed with ManageSubagents(kill). Running subagents return their subagent_id, which Subagent (with subagent_id and no prompt) keeps waiting for and StopSubagent stops.`,
     inputSchema: {
       type: "object",
       properties: {
@@ -283,6 +283,16 @@ export const TOOLS = [
         description: {
           type: "string",
           description: "A title of a few words shown to the owner",
+        },
+        role: {
+          type: "string",
+          description:
+            "Optional 2-5 word role label shown to the owner (e.g. 'Codebase Researcher')",
+        },
+        type_name: {
+          type: "string",
+          description:
+            'Subagent type: "self" (default), "research" (strictly read-only), or a custom type from DefineSubagent',
         },
         subagent_id: { type: "string", description: "Keep waiting for a running subagent" },
         wait_seconds: { type: "integer", minimum: 0, maximum: LIMITS.subagentWaitSeconds },
@@ -292,6 +302,72 @@ export const TOOLS = [
             "Optional model ID override from this session's confirmed models within the same quota group as the parent session (omit to inherit the parent's model)",
         },
       },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "SendSubagentMessage",
+    description:
+      "Send a follow-up message to an existing idle subagent (keeping its conversation context) and wait for its next report.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        subagent_id: { type: "string", description: "The subagent_id returned by Subagent" },
+        message: { type: "string", description: "Follow-up task or guidance for the subagent" },
+        wait_seconds: { type: "integer", minimum: 0, maximum: LIMITS.subagentWaitSeconds },
+      },
+      required: ["subagent_id", "message"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "ManageSubagents",
+    description:
+      "Inspect or permanently terminate subagents of this session: action 'list' reports live and idle subagents; 'status' inspects one subagent_id; 'kill' terminates the specified subagent_ids; 'kill_all' terminates all subagents of this session.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["list", "status", "kill", "kill_all"] },
+        subagent_id: {
+          type: "string",
+          description: "Required for action 'status'",
+        },
+        subagent_ids: {
+          type: "array",
+          items: { type: "string" },
+          description: "Required for action 'kill'",
+        },
+      },
+      required: ["action"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "DefineSubagent",
+    description:
+      "Define a custom reusable subagent type for this session (cannot redefine built-in 'self' or 'research').",
+    inputSchema: {
+      type: "object",
+      properties: {
+        name: {
+          type: "string",
+          description: "Unique lowercase identifier matching ^[a-z][a-z0-9_-]{0,47}$",
+        },
+        description: { type: "string", description: "What this subagent type does" },
+        system_prompt: {
+          type: "string",
+          description: "Custom system instructions appended for subagents of this type",
+        },
+        enable_write_tools: {
+          type: "boolean",
+          description: "Grant WriteFile, EditFile, RunCommand, and StopCommand (default false)",
+        },
+        enable_mcp_tools: {
+          type: "boolean",
+          description: "Grant child-allowed MCP tools (default false)",
+        },
+      },
+      required: ["name", "description", "system_prompt"],
       additionalProperties: false,
     },
   },
@@ -307,6 +383,29 @@ export const TOOLS = [
   },
 ];
 export const TOOL_NAMES = Object.freeze(TOOLS.map((tool) => tool.name));
+export const SUBAGENT_TOOL_NAMES = Object.freeze([
+  "Subagent",
+  "SendSubagentMessage",
+  "ManageSubagents",
+  "DefineSubagent",
+  "StopSubagent",
+]);
+export const READ_ONLY_SUBAGENT_TOOLS = Object.freeze([
+  "ReadFile",
+  "ListDirectory",
+  "SearchFiles",
+  "UpdatePlan",
+]);
+export const WRITABLE_SUBAGENT_TOOLS = Object.freeze([
+  "ReadFile",
+  "ListDirectory",
+  "SearchFiles",
+  "WriteFile",
+  "EditFile",
+  "RunCommand",
+  "StopCommand",
+  "UpdatePlan",
+]);
 
 /** A tool failure with a message the model may see. */
 export class ToolError extends Error {}

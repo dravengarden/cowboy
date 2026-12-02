@@ -97,7 +97,13 @@ function useTranscriptPagingAndRenderRefs() {
   const rowHeightsRef = useRef<Map<string, number>>(new Map());
   const historyPrefetchArmedRef = useRef(true);
   const viewportHeightRef = useRef<number | null>(null);
-  const viewportBackfillRafRef = useRef(0);
+  const viewportBackfillRafRef = useRef({ id: 0, fromResize: false });
+  const visibleScrollbackBoundaryRafRef = useRef(0);
+  const scrollbackBoundaryRef = useRef({ key: "", requested: false, rafKey: "" });
+  const scrollbackRetryCountRef = useRef(0);
+  const pagingRef = useRef<
+    { beforeSeq: number | null; reachedStart: boolean; loadingOlder: boolean } | undefined
+  >(undefined);
   const viewportBackfillAllowanceRef = useRef(VIEWPORT_BACKFILL_PAGE_LIMIT);
   const [viewportBackfillPaused, setViewportBackfillPaused] = useState(false);
   const requestOlderPageRef = useRef<() => void>(() => undefined);
@@ -116,6 +122,10 @@ function useTranscriptPagingAndRenderRefs() {
     historyPrefetchArmedRef,
     viewportHeightRef,
     viewportBackfillRafRef,
+    visibleScrollbackBoundaryRafRef,
+    scrollbackBoundaryRef,
+    scrollbackRetryCountRef,
+    pagingRef,
     viewportBackfillAllowanceRef,
     viewportBackfillPaused,
     setViewportBackfillPaused,

@@ -65,6 +65,19 @@ export function pinTranscriptToLatest(
  *  history (`awayDirection = -1`); positive `scrollTop` is rubber-band
  *  overscroll past the live bottom edge and must clamp to `0` so bouncing at
  *  the bottom never detaches Follow or triggers history scrollback. */
+/** Stop active iOS momentum before pinning to the live edge on an explicit
+ *  catch-up action so momentum frames cannot bounce scrollTop back up. */
+export function pinTranscriptStoppingMomentum(
+  el: HTMLElement,
+  anchor?: FreezeAnchor,
+): void {
+  if (typeof el.scrollTo === "function" && Math.abs(el.scrollTop) > 1) {
+    if (anchor) anchor.self = true;
+    el.scrollTo({ top: 0, behavior: "auto" });
+  }
+  pinTranscriptToLatest(el, anchor);
+}
+
 export function columnReverseDistanceFromLatest(
   scrollTop: number,
   awayDirection: 1 | -1 = -1,

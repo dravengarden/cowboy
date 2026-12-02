@@ -7,17 +7,17 @@
         ]
       },
       "locked": {
-        "lastModified": 1796137034,
-        "narHash": "sha256-t7X7g4FUEeateHVhu6jPOSrcZN0+kj8/ap4VUl7LfSY=",
+        "lastModified": 1796175192,
+        "narHash": "sha256-d8qIKGkIP8anX4Dxs6Gl52vVsl+sMqxdC0MPa89nKrs=",
         "owner": "dravengarden",
         "repo": "blitz-mcp",
-        "rev": "622fd6c4f25103b3c164d3b0ed7092e0b4a8a87d",
+        "rev": "393a8d0acea7a865b2d2771277d3f4e36acbc302",
         "type": "github"
       },
       "original": {
         "owner": "dravengarden",
         "repo": "blitz-mcp",
-        "rev": "622fd6c4f25103b3c164d3b0ed7092e0b4a8a87d",
+        "rev": "393a8d0acea7a865b2d2771277d3f4e36acbc302",
         "type": "github"
       }
     },

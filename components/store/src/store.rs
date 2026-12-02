@@ -50,6 +50,7 @@ pub mod draft_documents;
 mod managed_calls;
 mod passkey_step_up;
 pub mod prompt_dispatches;
+pub mod subagents;
 pub use managed_calls::{
     CallNoticeDelivery, DispatchClaim, LegacyAdoptionOutcome, NoticeClaimRelease,
     NoticeDeliveryState, NoticeEchoEvidence, NoticeReconciliation, completion_id_for_call,

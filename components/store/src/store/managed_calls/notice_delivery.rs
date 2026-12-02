@@ -8,7 +8,7 @@
 //! session rollover.
 
 use super::{PostgresStorage, Result, SqliteStorage, StorageBackend, Store};
-use crate::agent_model::{BG_COMMAND_NOTICE_PREFIX, CALL_NOTICE_PREFIX, is_tracked_notice_cmid};
+use crate::agent_model::{CALL_NOTICE_PREFIX, NoticeKind, is_tracked_notice_cmid};
 use crate::model::QueuedMessage;
 use anyhow::{Context as _, ensure};
 use serde::{Deserialize, Serialize};
@@ -199,35 +199,44 @@ const BG_SELECT_COLS: &str = "completion_id, command_id AS call_id, parent_sessi
     dispatch_started_at_ms, dispatch_command_id, dispatch_worker_epoch, \
     echo_seq, reason, last_undelivered_key, created_at_ms, updated_at_ms";
 
+const SUBAGENT_SELECT_COLS: &str = "completion_id, subagent_id AS call_id, parent_session_id, state, \
+    dispatch_started_at_ms, dispatch_command_id, dispatch_worker_epoch, \
+    echo_seq, reason, last_undelivered_key, created_at_ms, updated_at_ms";
+
+fn notice_kind_or_call(completion_id: &str) -> NoticeKind {
+    NoticeKind::from_cmid(completion_id).unwrap_or(NoticeKind::Call)
+}
+
 fn notice_table(completion_id: &str) -> &'static str {
-    if completion_id.starts_with(BG_COMMAND_NOTICE_PREFIX) {
-        "background_command_notices"
-    } else {
-        "managed_call_notices"
+    match notice_kind_or_call(completion_id) {
+        NoticeKind::Call => "managed_call_notices",
+        NoticeKind::BackgroundCommand => "background_command_notices",
+        NoticeKind::Subagent => "subagent_notices",
     }
 }
 
 fn notice_select_cols(completion_id: &str) -> &'static str {
-    if completion_id.starts_with(BG_COMMAND_NOTICE_PREFIX) {
-        BG_SELECT_COLS
-    } else {
-        SELECT_COLS
+    match notice_kind_or_call(completion_id) {
+        NoticeKind::Call => SELECT_COLS,
+        NoticeKind::BackgroundCommand => BG_SELECT_COLS,
+        NoticeKind::Subagent => SUBAGENT_SELECT_COLS,
     }
 }
 
 fn notice_echo_like(completion_id: &str) -> &'static str {
-    if completion_id.starts_with(BG_COMMAND_NOTICE_PREFIX) {
-        "bg-command-notice:%"
-    } else {
-        "call-notice:%"
-    }
+    notice_kind_or_call(completion_id).echo_like()
 }
 
-fn notice_echo_table<'a>(completion_id: &str, call_tbl: &'a str, bg_tbl: &'a str) -> &'a str {
-    if completion_id.starts_with(BG_COMMAND_NOTICE_PREFIX) {
-        bg_tbl
-    } else {
-        call_tbl
+fn notice_echo_table<'a>(
+    completion_id: &str,
+    call_tbl: &'a str,
+    bg_tbl: &'a str,
+    subagent_tbl: &'a str,
+) -> &'a str {
+    match notice_kind_or_call(completion_id) {
+        NoticeKind::Call => call_tbl,
+        NoticeKind::BackgroundCommand => bg_tbl,
+        NoticeKind::Subagent => subagent_tbl,
     }
 }
 
@@ -571,6 +580,7 @@ macro_rules! notice_impl {
         $stop_reason:literal,
         $echo_table:literal,
         $echo_table_bg:literal,
+        $echo_table_subagent:literal,
         $null_eq:literal,
         $max_fn:literal,
         $update_session_pending_sql:literal,
@@ -1104,11 +1114,12 @@ macro_rules! notice_impl {
                 parent: &str,
                 completion_id: &str,
             ) -> Result<NoticeEchoEvidence> {
-                let echo_table = if completion_id.starts_with(BG_COMMAND_NOTICE_PREFIX) {
-                    $echo_table_bg
-                } else {
-                    $echo_table
-                };
+                let echo_table = notice_echo_table(
+                    completion_id,
+                    $echo_table,
+                    $echo_table_bg,
+                    $echo_table_subagent,
+                );
                 let like = notice_echo_like(completion_id);
                 let echo_sql = format!(
                     "SELECT MIN(e.seq) FROM {echo_table} \
@@ -1204,8 +1215,7 @@ macro_rules! notice_impl {
                 let mut released_any = false;
                 for release in released_claims {
                     let table = notice_table(&release.completion_id);
-                    let echo_table =
-                        notice_echo_table(&release.completion_id, $echo_table, $echo_table_bg);
+                    let echo_table = notice_echo_table(&release.completion_id, $echo_table, $echo_table_bg, $echo_table_subagent);
                     let like = notice_echo_like(&release.completion_id);
                     if release.reconcile_only {
                         let reconcile_sql = format!(
@@ -1350,6 +1360,7 @@ notice_impl!(
     "(e.payload ->> 'stop_reason')",
     "events AS e",
     "events AS e",
+    "events AS e",
     "IS NOT DISTINCT FROM",
     "GREATEST",
     "UPDATE sessions SET queue = $1, drafts = $2, updated_at = now() WHERE id = $3",
@@ -1373,6 +1384,7 @@ notice_impl!(
     "json_extract(e.payload, '$.stop_reason')",
     "events AS e INDEXED BY events_call_notice_echo_idx",
     "events AS e INDEXED BY events_bg_command_notice_echo_idx",
+    "events AS e INDEXED BY events_subagent_notice_echo_idx",
     "IS",
     "MAX",
     "UPDATE sessions SET queue = ?1, drafts = ?2, updated_at_ms = ?3 WHERE id = ?4",

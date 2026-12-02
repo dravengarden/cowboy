@@ -25,6 +25,8 @@ export interface ScrollMutableState {
   directManipulationShouldFollow: boolean;
   nativeScrollSettleTimer: number | undefined;
   directManipWatchdogTimer: number | undefined;
+  driftRepinRaf: number;
+  lastMousePoint: { x: number; y: number } | null;
 }
 
 function scheduleNativeScrollSettle(args: {
@@ -149,6 +151,12 @@ export function createScrollCoreHelpers(
     setDrawerCatchupStep,
     cancelHistoryRelease,
   } = refs;
+  const cancelDriftRepin = (): void => {
+    if (state.driftRepinRaf !== 0) {
+      cancelAnimationFrame(state.driftRepinRaf);
+      state.driftRepinRaf = 0;
+    }
+  };
   const clearDirectManipWatchdog = (): void => {
     if (state.directManipWatchdogTimer !== undefined) {
       globalThis.clearTimeout(state.directManipWatchdogTimer);
@@ -208,6 +216,7 @@ export function createScrollCoreHelpers(
     });
   };
   const markNativeScrollActive = (trigger: TranscriptScrollTrigger = "unknown"): void => {
+    cancelDriftRepin();
     viewportRestoreActiveRef.current = false;
     setMaskingViewportRestore(false);
     cancelHistoryRelease();
@@ -235,6 +244,7 @@ export function createScrollCoreHelpers(
   };
   return {
     desktopNavigation,
+    cancelDriftRepin,
     clearDirectManipWatchdog,
     magneticThreshold,
     tracker,

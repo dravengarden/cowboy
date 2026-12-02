@@ -1220,43 +1220,37 @@ function dropClearedPrefix(sessionId: string, boundarySeq: number): void {
   setState({ ...state, timelines, pagination });
 }
 
-export async function loadOlder(sessionId: string): Promise<boolean> {
-  const pg = state.pagination.get(sessionId);
-  if (!pg || pg.reachedStart || pg.loadingOlder || pg.beforeSeq === null) return false;
+const inFlightLoadOlder = new Map<string, { epoch: number; promise: Promise<boolean> }>();
+
+export function loadOlder(sessionId: string): Promise<boolean> {
   const epoch = transcriptEpoch.get(sessionId) ?? 0;
+  const existing = inFlightLoadOlder.get(sessionId);
+  if (existing && existing.epoch === epoch) return existing.promise;
+  const pg = state.pagination.get(sessionId);
+  if (!pg || pg.reachedStart || pg.loadingOlder || pg.beforeSeq === null) return Promise.resolve(false);
   const beforeSeq = pg.beforeSeq;
   const controller = new AbortController();
-  const timeout = globalThis.setTimeout(
-    () => controller.abort("history request timed out"),
-    HISTORY_FETCH_TIMEOUT_MS,
-  );
+  const timeout = globalThis.setTimeout(() => controller.abort("history request timed out"), HISTORY_FETCH_TIMEOUT_MS);
   setPagination(sessionId, { ...pg, loadingOlder: true });
-  try {
-    const data = await fetchHistoryPage(sessionId, beforeSeq, controller.signal);
-    if ((transcriptEpoch.get(sessionId) ?? 0) !== epoch) return false;
-    if (!data) {
-      setPagination(sessionId, { ...pg, loadingOlder: false });
+  const promise = (async (): Promise<boolean> => {
+    try {
+      const data = await fetchHistoryPage(sessionId, beforeSeq, controller.signal);
+      if ((transcriptEpoch.get(sessionId) ?? 0) !== epoch) return false;
+      if (!data) { setPagination(sessionId, { ...pg, loadingOlder: false }); return false; }
+      setState({ ...state, timelines: mergeEvents(state.timelines, sessionId, data.events) });
+      setPagination(sessionId, { reachedStart: data.reached_start, loadingOlder: false, beforeSeq: data.next_before_seq });
+      return data.reached_start || data.next_before_seq !== beforeSeq || data.events.length > 0;
+    } catch {
+      if ((transcriptEpoch.get(sessionId) ?? 0) === epoch) setPagination(sessionId, { ...pg, loadingOlder: false });
       return false;
+    } finally {
+      globalThis.clearTimeout(timeout);
     }
-    setState({ ...state, timelines: mergeEvents(state.timelines, sessionId, data.events) });
-    // Always step to the next OLDER page (don't recompute from the oldest seq —
-    // a gap at a boundary would re-request the same page forever). Page 0 was
-    // the last → reached start.
-    setPagination(sessionId, {
-      reachedStart: data.reached_start,
-      loadingOlder: false,
-      beforeSeq: data.next_before_seq,
-    });
-    return data.reached_start || data.next_before_seq !== beforeSeq ||
-      data.events.length > 0;
-  } catch {
-    if ((transcriptEpoch.get(sessionId) ?? 0) === epoch) {
-      setPagination(sessionId, { ...pg, loadingOlder: false });
-    }
-    return false;
-  } finally {
-    globalThis.clearTimeout(timeout);
-  }
+  })();
+  const entry = { epoch, promise };
+  inFlightLoadOlder.set(sessionId, entry);
+  void promise.finally(() => { if (inFlightLoadOlder.get(sessionId) === entry) inFlightLoadOlder.delete(sessionId); });
+  return promise;
 }
 
 export async function loadPreviousQuestionPage(sessionId: string): Promise<boolean> {

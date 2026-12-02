@@ -41,10 +41,9 @@ export function PermissionCard({
         sx={{ alignSelf: "stretch", minWidth: 0, color: "text.secondary", px: 0.5 }}
       >
         <Typography variant="caption" noWrap sx={{ fontStyle: "italic", minWidth: 0 }}>
-          {question
-            ? rejected ? "Declined" : "Answered"
-            : rejected ? "Rejected" : "Allowed"}
-          {!question && item.chosen ? `: ${item.chosen}` : ""} · {item.subagent ? `${item.subagent}: ` : ""}
+          {question ? (rejected ? "Declined" : "Answered") : rejected ? "Rejected" : "Allowed"}
+          {!question && item.chosen ? `: ${item.chosen}` : ""} ·{" "}
+          {item.subagent ? `${item.subagent}: ` : ""}
           {item.title}
         </Typography>
       </Stack>
@@ -62,9 +61,11 @@ export function PermissionCard({
         px: 0.5,
       }}
     >
-      {question
-        ? <HelpOutlineRounded sx={{ fontSize: glyphSize(18), flexShrink: 0 }} />
-        : <WarningAmberRounded sx={{ fontSize: glyphSize(18), flexShrink: 0 }} />}
+      {question ? (
+        <HelpOutlineRounded sx={{ fontSize: glyphSize(18), flexShrink: 0 }} />
+      ) : (
+        <WarningAmberRounded sx={{ fontSize: glyphSize(18), flexShrink: 0 }} />
+      )}
       <Typography variant="caption" noWrap sx={{ fontWeight: 600, minWidth: 0 }}>
         {item.subagent ? `${item.subagent}: ` : ""}
         {question ? "Waiting for your answer" : `Permission requested · ${item.title}`}
@@ -108,18 +109,13 @@ export function TurnFailureRecovery({
     );
   }, [detail, itemKey, provider]);
   return (
-    <Stack
-      direction="row"
-      alignItems="center"
-      spacing={0.75}
-      sx={{ mt: 0.25, flexWrap: "wrap" }}
-    >
+    <Stack direction="row" alignItems="center" spacing={0.75} sx={{ mt: 0.25, flexWrap: "wrap" }}>
       <Typography variant="caption" sx={{ color: "text.secondary" }}>
         {refusedInput
           ? REFUSED_INPUT_HINT
           : continuable
-          ? "The session is still open where it stopped."
-          : "Send a message to continue."}
+            ? "The session is still open where it stopped."
+            : "Send a message to continue."}
       </Typography>
       {continuable && (
         <Button
@@ -145,15 +141,26 @@ export function TurnFailureRecovery({
 // scroll threshold and the count would be meaningless.
 export const reportedTurnFailures = new Set<string>();
 
-
 export function ErrorDetails({ detail }: { detail: string }): React.JSX.Element {
   return (
     <Box component="details" sx={{ mt: 0.5, color: "text.secondary", fontSize: "0.75rem" }}>
-      <Box component="summary" sx={{ cursor: "pointer" }}>Details</Box>
-      <Box component="pre" sx={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", m: 0, mt: 0.5, maxHeight: "20vh", overflow: "auto" }}>
+      <Box component="summary" sx={{ cursor: "pointer" }}>
+        Details
+      </Box>
+      <Box
+        component="pre"
+        sx={{
+          whiteSpace: "pre-wrap",
+          overflowWrap: "anywhere",
+          m: 0,
+          mt: 0.5,
+          maxHeight: "20vh",
+          overflow: "auto",
+        }}
+      >
         {detail}
-      <ScrollEdges /></Box>
+        <ScrollEdges />
+      </Box>
     </Box>
   );
 }
-

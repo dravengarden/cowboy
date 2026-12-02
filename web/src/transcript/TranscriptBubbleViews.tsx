@@ -1,19 +1,58 @@
-import { Close, CloudUpload, ExpandLess, ExpandMore, Refresh, Undo, UnfoldLess } from "@mui/icons-material";
-import { Box, Button, CircularProgress, IconButton, keyframes, Paper, Stack, Tooltip, Typography, useTheme } from "@mui/material";
+import {
+  Close,
+  CloudUpload,
+  ExpandLess,
+  ExpandMore,
+  Refresh,
+  Undo,
+  UnfoldLess,
+} from "@mui/icons-material";
+import {
+  Box,
+  Button,
+  CircularProgress,
+  IconButton,
+  keyframes,
+  Paper,
+  Stack,
+  Tooltip,
+  Typography,
+  useTheme,
+} from "@mui/material";
 import { useLayoutEffect, useRef, useState } from "react";
 import { attachmentDisplayParts, isLoadablePreviewUrl } from "../attachments";
-import { COMPACTING_NOTICE, type ContentChunk, isCompactionCommandText, isCompactionCompletionText } from "../derive";
+import {
+  COMPACTING_NOTICE,
+  type ContentChunk,
+  isCompactionCommandText,
+  isCompactionCompletionText,
+} from "../derive";
 import { homeForOrigin, pendingSyncAppearance, returnLabelForHome } from "../localFirstDelivery";
 import { Markdown } from "../Markdown";
-import { MESSAGE_PREVIEW_MAX_WIDTH_PX, messageBubbleLayoutSx, messageBubbleSurfaceSx, userBubbleFadeColor } from "../messageBubble";
+import {
+  MESSAGE_PREVIEW_MAX_WIDTH_PX,
+  messageBubbleLayoutSx,
+  messageBubbleSurfaceSx,
+  userBubbleFadeColor,
+} from "../messageBubble";
 import { ProtectedImage } from "../ProtectedImage";
 import { ProtectedImageLightbox as ImageLightbox } from "../ProtectedImageLightbox";
-import { discardMessage, type QueuedMessage, retryMessage, returnFailedMessage, useConnected } from "../store";
+import {
+  discardMessage,
+  type QueuedMessage,
+  retryMessage,
+  returnFailedMessage,
+  useConnected,
+} from "../store";
 import { desktopSize, glyphSize } from "../surface/desktopSize";
 import { bottomEdgeLoadingSx, compactingCardSurfaceSx } from "../thoughtSurface";
 import { providerVisual } from "../providerVisual";
 import { TranscriptFileChip } from "../TranscriptFileChip";
-import { USER_BUBBLE_COLLAPSE_BUFFER_PX, USER_BUBBLE_COLLAPSE_PX, userBubbleShouldClamp } from "../userBubbleCollapse";
+import {
+  USER_BUBBLE_COLLAPSE_BUFFER_PX,
+  USER_BUBBLE_COLLAPSE_PX,
+  userBubbleShouldClamp,
+} from "../userBubbleCollapse";
 import { useReliableTouchTap } from "../useReliableTouchTap";
 
 const RELATIVE_STYLE: React.CSSProperties = { position: "relative" };
@@ -21,7 +60,10 @@ export const shimmer = keyframes`
   from { background-position: 100% 0; }
   to { background-position: 0% 0; }
 `;
-const USER_BODY_CLAMPED_STYLE: React.CSSProperties = { maxHeight: USER_BUBBLE_COLLAPSE_PX, overflow: "hidden" };
+const USER_BODY_CLAMPED_STYLE: React.CSSProperties = {
+  maxHeight: USER_BUBBLE_COLLAPSE_PX,
+  overflow: "hidden",
+};
 const USER_BODY_OPEN_STYLE: React.CSSProperties = { maxHeight: "none", overflow: "hidden" };
 
 export function isCompactingMessage(chunks: ContentChunk[]): boolean {
@@ -38,8 +80,10 @@ export function isCompactionCommand(chunks: ContentChunk[]): boolean {
   if (chunks.length === 0 || chunks.some((chunk) => chunk.type !== "text")) {
     return false;
   }
-  const command = chunks.map((chunk) => chunk.type === "text" ? chunk.text : "")
-    .join("").trim();
+  const command = chunks
+    .map((chunk) => (chunk.type === "text" ? chunk.text : ""))
+    .join("")
+    .trim();
   return isCompactionCommandText(command);
 }
 
@@ -47,8 +91,7 @@ export function isCompactionCompletion(chunks: ContentChunk[]): boolean {
   if (chunks.length === 0 || chunks.some((chunk) => chunk.type !== "text")) {
     return false;
   }
-  const text = chunks.map((chunk) => chunk.type === "text" ? chunk.text : "")
-    .join("");
+  const text = chunks.map((chunk) => (chunk.type === "text" ? chunk.text : "")).join("");
   return isCompactionCompletionText(text);
 }
 
@@ -87,56 +130,58 @@ export function CompactingWidget({
       alignItems="center"
       sx={compactingCardSurfaceSx(active, accent, theme, desktop)}
     >
-      {active
-        ? <CircularProgress size={16} color="inherit" aria-label="Compacting" sx={{ position: "relative", zIndex: 1, color: accent }} />
-        : <UnfoldLess aria-hidden sx={{ position: "relative", zIndex: 1, fontSize: glyphSize(16), color: muted }} />}
-      {active
-        ? (
-          <Typography
-            variant="caption"
-            sx={{
-              fontWeight: 500,
-              letterSpacing: 0.2,
-              backgroundImage:
-                `linear-gradient(100deg, ${muted} 0%, ${muted} 40%, ${accent} 50%, ${muted} 60%, ${muted} 100%)`,
-              backgroundSize: "340% 100%",
-              backgroundRepeat: "no-repeat",
-              WebkitBackgroundClip: "text",
-              backgroundClip: "text",
-              color: "transparent",
-              animation: `${shimmer} 2.6s linear infinite`,
-              "@media (prefers-reduced-motion: reduce)": {
-                animation: "none",
-                background: "none",
-                color: muted,
-                WebkitTextFillColor: muted,
-              },
-            }}
-          >
-            Compacting context…
-          </Typography>
-        )
-        : (
-          <Typography variant="caption" sx={{ color: muted, fontWeight: 500 }}>
-            Context compacted
-          </Typography>
-        )}
+      {active ? (
+        <CircularProgress
+          size={16}
+          color="inherit"
+          aria-label="Compacting"
+          sx={{ position: "relative", zIndex: 1, color: accent }}
+        />
+      ) : (
+        <UnfoldLess
+          aria-hidden
+          sx={{ position: "relative", zIndex: 1, fontSize: glyphSize(16), color: muted }}
+        />
+      )}
+      {active ? (
+        <Typography
+          variant="caption"
+          sx={{
+            fontWeight: 500,
+            letterSpacing: 0.2,
+            backgroundImage: `linear-gradient(100deg, ${muted} 0%, ${muted} 40%, ${accent} 50%, ${muted} 60%, ${muted} 100%)`,
+            backgroundSize: "340% 100%",
+            backgroundRepeat: "no-repeat",
+            WebkitBackgroundClip: "text",
+            backgroundClip: "text",
+            color: "transparent",
+            animation: `${shimmer} 2.6s linear infinite`,
+            "@media (prefers-reduced-motion: reduce)": {
+              animation: "none",
+              background: "none",
+              color: muted,
+              WebkitTextFillColor: muted,
+            },
+          }}
+        >
+          Compacting context…
+        </Typography>
+      ) : (
+        <Typography variant="caption" sx={{ color: muted, fontWeight: 500 }}>
+          Context compacted
+        </Typography>
+      )}
     </Stack>
   );
 }
 
-
-export function TranscriptImage(
-  { src, alt }: { src: string; alt: string },
-): React.JSX.Element {
+export function TranscriptImage({ src, alt }: { src: string; alt: string }): React.JSX.Element {
   const [open, setOpen] = useState(false);
   const openTap = useReliableTouchTap<HTMLImageElement>(() => setOpen(true));
   return (
     <>
-      {
-        /* The pixel cap sits on this frame so the fit-content user bubble
-          honours it; the image only shrinks to the frame. */
-      }
+      {/* The pixel cap sits on this frame so the fit-content user bubble
+          honours it; the image only shrinks to the frame. */}
       <Box
         data-transcript-image-frame="true"
         sx={{ maxWidth: MESSAGE_PREVIEW_MAX_WIDTH_PX, my: 0.5, mx: "auto" }}
@@ -145,9 +190,7 @@ export function TranscriptImage(
           component={ProtectedImage}
           src={src}
           alt={alt}
-          loading={src.startsWith("data:") || src.startsWith("blob:")
-            ? undefined
-            : "lazy"}
+          loading={src.startsWith("data:") || src.startsWith("blob:") ? undefined : "lazy"}
           {...openTap}
           sx={{
             maxWidth: "100%",
@@ -195,13 +238,7 @@ export function ChunkView({
     return <TranscriptImage src={chunk.src} alt={chunk.alt ?? ""} />;
   }
   if (chunk.type === "file") {
-    return (
-      <TranscriptFileChip
-        name={chunk.name}
-        mimeType={chunk.mimeType}
-        invert={invert}
-      />
-    );
+    return <TranscriptFileChip name={chunk.name} mimeType={chunk.mimeType} invert={invert} />;
   }
   // Conversation prose keeps wide code and tables intact: a box diagram or a
   // many-column table wrapped to a phone column is unreadable. Each block
@@ -256,8 +293,8 @@ export function CollapsibleUserBody({
     expanded,
     containsImage,
   });
-  const overflowing = measured &&
-    naturalHeight > USER_BUBBLE_COLLAPSE_PX + USER_BUBBLE_COLLAPSE_BUFFER_PX;
+  const overflowing =
+    measured && naturalHeight > USER_BUBBLE_COLLAPSE_PX + USER_BUBBLE_COLLAPSE_BUFFER_PX;
   return (
     <>
       <div style={RELATIVE_STYLE}>
@@ -285,11 +322,10 @@ export function CollapsibleUserBody({
           <Button
             size="small"
             disableRipple
-            onClick={(): void =>
-              setExpanded((e) => !e)}
+            onClick={(): void => setExpanded((e) => !e)}
             endIcon={expanded ? <ExpandLess /> : <ExpandMore />}
             sx={{
-              color: (t) => t.palette.mode === "dark" ? "text.primary" : "primary.contrastText",
+              color: (t) => (t.palette.mode === "dark" ? "text.primary" : "primary.contrastText"),
               textTransform: "none",
               minWidth: 0,
               py: 0,
@@ -332,11 +368,7 @@ export function OptimisticUserBubble({
   const content = attachmentDisplayParts(message.text, message.attachments);
   const returnHome = homeForOrigin(message.origin ?? "composer");
   return (
-    <Stack
-      alignItems="flex-end"
-      spacing={0.25}
-      sx={{ alignSelf: "stretch", maxWidth: "100%" }}
-    >
+    <Stack alignItems="flex-end" spacing={0.25} sx={{ alignSelf: "stretch", maxWidth: "100%" }}>
       <Paper
         elevation={0}
         data-optimistic-user-bubble={inFlight ? "in-flight" : failed ? "failed" : "settled"}
@@ -357,28 +389,28 @@ export function OptimisticUserBubble({
           }),
         })}
       >
-        {content.length === 0
-          ? <Markdown text="📎 attachment" invert />
-          : content.map((part, index) =>
-            part.type === "text"
-              ? <Markdown key={`text-${index}`} text={part.text} invert />
-              : part.attachment.isImage && isLoadablePreviewUrl(part.attachment.previewUrl)
-              ? (
-                <TranscriptImage
-                  key={`attachment-${index}-${part.attachment.id}`}
-                  src={part.attachment.previewUrl as string}
-                  alt={part.attachment.name}
-                />
-              )
-              : (
-                <TranscriptFileChip
-                  key={`attachment-${index}-${part.attachment.id}`}
-                  name={part.attachment.name}
-                  mimeType={part.attachment.mimeType}
-                  invert
-                />
-              )
-          )}
+        {content.length === 0 ? (
+          <Markdown text="📎 attachment" invert />
+        ) : (
+          content.map((part, index) =>
+            part.type === "text" ? (
+              <Markdown key={`text-${index}`} text={part.text} invert />
+            ) : part.attachment.isImage && isLoadablePreviewUrl(part.attachment.previewUrl) ? (
+              <TranscriptImage
+                key={`attachment-${index}-${part.attachment.id}`}
+                src={part.attachment.previewUrl as string}
+                alt={part.attachment.name}
+              />
+            ) : (
+              <TranscriptFileChip
+                key={`attachment-${index}-${part.attachment.id}`}
+                name={part.attachment.name}
+                mimeType={part.attachment.mimeType}
+                invert
+              />
+            ),
+          )
+        )}
       </Paper>
       {(saving || sending) && (
         <Stack
@@ -389,11 +421,7 @@ export function OptimisticUserBubble({
           alignItems="center"
           sx={{ pr: 0.25 }}
         >
-          <CircularProgress
-            size={desktopSize(11)}
-            thickness={5}
-            sx={{ color: "text.secondary" }}
-          />
+          <CircularProgress size={desktopSize(11)} thickness={5} sx={{ color: "text.secondary" }} />
           <Typography variant="caption" sx={{ color: "text.secondary" }}>
             {saving ? "Saving…" : "Sending…"}
           </Typography>

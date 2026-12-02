@@ -325,6 +325,12 @@ pub fn submit_command(
     wrap_up_target: Option<crate::send_delivery::DeliveryTarget>,
 ) -> ControlFlow<bool, Result<(), String>> {
     ControlFlow::Continue({
+        if state.hub.is_subagent_child(&session_id) {
+            return ControlFlow::Continue(Err(
+                "durable subagent child sessions only accept prompts via subagents.start/send"
+                    .to_owned(),
+            ));
+        }
         // Only an authorized, exact session can create runtime correlation
         // authority. The ephemeral key never enters durable queue rows.
         if let (Some(trace), Some(cmid), Some(info)) = (
@@ -1404,7 +1410,11 @@ pub(crate) fn refuse_move_draft_target_in(
             "not allowed to mutate destination session",
         );
     }
-    if info.meta.closing || info.meta.system || hub.is_managed_child(to_session) {
+    if info.meta.closing
+        || info.meta.system
+        || hub.is_managed_child(to_session)
+        || hub.is_subagent_child(to_session)
+    {
         return reject(
             CommandOutcome::Rejected,
             "cannot move drafts into this destination session",

@@ -36,6 +36,8 @@ impl SqliteSessionRow {
             origin: origin_from_str(&self.origin),
             agent_session_id: self.agent_session_id,
             system: self.system,
+            subagent_parent_id: None,
+            subagent_policy: None,
             paused: false,
             closing: false,
             // Restored last-reported usage (see the PostgreSQL row).
@@ -146,6 +148,8 @@ impl SqliteStorage {
                 &mut tx, session_id, now,
             )
             .await?;
+            crate::store::subagents::clear_on_transcript_clear_sqlite(&mut tx, session_id, now)
+                .await?;
         }
         if fence.is_some() {
             sqlx::query(

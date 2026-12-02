@@ -157,7 +157,6 @@ export function Transcript({
     onAnchorRestored,
     scrollbackFillRunRef: hist.scrollbackFillRunRef,
     scrollbackFillActiveRef: hist.scrollbackFillActiveRef,
-    scrollbackBoundaryBootstrapRequestedRef: hist.scrollbackBoundaryBootstrapRequestedRef,
     setScrollbackLoading: hist.setScrollbackLoading,
     refs,
   });
@@ -266,6 +265,7 @@ export function Transcript({
           fontFamily: "var(--cowboy-reading-font, inherit)",
           outline: "none",
           overscrollBehavior: "contain",
+          overflowAnchor: "none",
           ...(desktopNavigation ? desktopScrollbarSx : {}),
           "& > *": transcriptScrollerChildSx(desktopNavigation),
           "& > [data-transcript-loading-fill]": {
@@ -316,7 +316,7 @@ export function Transcript({
           showHistoryLoadingFill={hist.showHistoryLoadingFill}
           viewportBackfillPaused={hist.viewportBackfillPaused}
           onRetryScrollback={(): void => {
-            hist.scrollbackRetryCountRef.current = 0;
+            refs.scrollbackRetryCountRef.current = 0;
             hist.setScrollbackFailed(false);
             refs.requestOlderPageRef.current();
           }}

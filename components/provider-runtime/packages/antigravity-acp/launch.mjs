@@ -33,6 +33,7 @@ import { Connection } from "../../execution-connection.mjs";
 import { AgyLog } from "./evidence.mjs";
 import { DiagnosticsClient } from "../../diagnostics-client.mjs";
 import { Extensions } from "./extensions.mjs";
+import { READ_ONLY_SUBAGENT_TOOLS, WRITABLE_SUBAGENT_TOOLS } from "./facade-tools.mjs";
 import { Facade, serveMcp } from "./facade.mjs";
 import { URL_FETCH_CONFINED_ENV } from "./hook.mjs";
 import {
@@ -46,6 +47,7 @@ import {
 import { callGuidance, openMemory } from "./memory.mjs";
 import {
   buildProjection,
+  childProjection,
   probeReadiness,
   STARTUP_PROBE_TTL_MS,
   withUnavailableSkills,
@@ -71,6 +73,9 @@ const EXPECTED_TOOLS = [
   "StopCommand",
   "UpdatePlan",
   "Subagent",
+  "SendSubagentMessage",
+  "ManageSubagents",
+  "DefineSubagent",
   "StopSubagent",
 ];
 const MAX_FRAME = 32 * 1024 * 1024;
@@ -184,6 +189,22 @@ export async function readDescriptor(credentials, descriptorPath) {
       /[\x00-\x1f\x7f]/.test(descriptor.managed_session_id)
     ) {
       throw new Error("unsupported execution descriptor managed_session_id");
+    }
+  }
+  if (descriptor.subagent_policy !== undefined) {
+    const policy = descriptor.subagent_policy;
+    if (
+      !policy ||
+      typeof policy !== "object" ||
+      Array.isArray(policy) ||
+      typeof policy.parent_session_id !== "string" ||
+      policy.parent_session_id.length === 0 ||
+      policy.parent_session_id.length > 128 ||
+      /[\x00-\x1f\x7f]/.test(policy.parent_session_id) ||
+      typeof policy.read_only !== "boolean" ||
+      typeof policy.allow_mcp !== "boolean"
+    ) {
+      throw new Error("unsupported execution descriptor subagent_policy");
     }
   }
   return descriptor;
@@ -563,7 +584,12 @@ async function listen(facade, temporary) {
         }
       });
       socket.unshift(buffered.subarray(newline + 1));
-      serveMcp(socket, facade, () => channels.get(channel) ?? undefined);
+      serveMcp(
+        socket,
+        facade,
+        () => channels.get(channel)?.sessionId,
+        () => channels.get(channel)?.policy,
+      );
       socket.resume();
     };
     socket.on("data", first);
@@ -652,6 +678,10 @@ async function connectedRuntime({
   if (!managed && descriptor.managed_session_id !== undefined) {
     throw new Error("An ordinary Antigravity session cannot carry a managed_session_id");
   }
+  const subagentPolicy = descriptor.subagent_policy ?? undefined;
+  if (managed && subagentPolicy !== undefined) {
+    throw new Error("A managed Antigravity session cannot carry a subagent_policy");
+  }
   const managedResumeSessionId = managed ? (descriptor.managed_session_id ?? undefined) : undefined;
   const diagnostics =
     !managed && DiagnosticsClient.isSupported(descriptor)
@@ -670,24 +700,33 @@ async function connectedRuntime({
         ? proxy.authorizeFacadeCall(call, meta)
         : { allowed: false, reason: "Antigravity proxy is not ready." },
     managed,
+    subagentPolicy,
     diagnostics,
     postEditInlineWaitMs: 350,
     canaryTrace: Boolean(canaryTraceFile),
   });
+  const expectedTools = managed
+    ? MANAGED_FACADE_TOOLS
+    : subagentPolicy
+      ? subagentPolicy.read_only
+        ? READ_ONLY_SUBAGENT_TOOLS
+        : WRITABLE_SUBAGENT_TOOLS
+      : EXPECTED_TOOLS;
   const listed = facade.tools().map((tool) => tool.name);
-  if (JSON.stringify(listed) !== JSON.stringify(managed ? MANAGED_FACADE_TOOLS : EXPECTED_TOOLS)) {
+  if (JSON.stringify(listed) !== JSON.stringify(expectedTools)) {
     throw new Error("facade tool set differs");
   }
   // Memory's client is local; the worker's extension servers start on
   // their own and the first session waits for them, not `initialize`. A
-  // managed child has neither: no memory, Cowboy MCP or folder server.
-  const memory = managed
+  // managed child or a Tier B subagent with allow_mcp=false has neither.
+  const disableExtensions = managed || subagentPolicy?.allow_mcp === false;
+  const memory = disableExtensions
     ? null
     : await openMemory(connection, descriptor.extensions, {
         home,
         cwd: facade.root,
       });
-  const extensions = managed
+  const extensions = disableExtensions
     ? Promise.resolve(undefined)
     : Extensions.open(connection).then((ready) => {
         facade.extensions = ready;
@@ -715,6 +754,7 @@ async function connectedRuntime({
     facade,
     connection,
     managed,
+    subagentPolicy,
     urlFetchConfined,
     managedResumeSessionId,
     server,
@@ -749,28 +789,30 @@ async function connectedRuntime({
         probe = startupProbe.probe;
       }
       startupProbe = undefined;
-      return [
-        await buildProjection(facade, cwd, {
-          ...projecting,
-          probe,
-          onSkills: (skills) => {
-            runtime.skills = skills;
-          },
-        }),
-        extensionGuidance(await extensions),
-      ]
+      const built = await buildProjection(facade, cwd, {
+        ...projecting,
+        probe,
+        onSkills: (skills) => {
+          runtime.skills = skills;
+        },
+      });
+      return [subagentPolicy ? childProjection(built) : built, extensionGuidance(await extensions)]
         .filter(Boolean)
         .join("\n\n");
     },
     /** The repository skills the latest projection listed. */
     skills: [],
     memory,
-    newChannel: () => {
+    newChannel: (policy = undefined) => {
       const channel = randomUUID();
-      channels.set(channel, undefined);
+      channels.set(channel, { sessionId: undefined, policy });
       return channel;
     },
-    bindChannel: (channel, sessionId) => channels.set(channel, sessionId),
+    bindChannel: (channel, sessionId) => {
+      const entry = channels.get(channel);
+      if (entry) entry.sessionId = sessionId;
+      else channels.set(channel, { sessionId, policy: undefined });
+    },
     // A settled or failed session's channel: refuse future relays and close any open socket.
     unbindChannel: (channel) => {
       channels.delete(channel);

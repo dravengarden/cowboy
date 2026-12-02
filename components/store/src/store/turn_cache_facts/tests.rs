@@ -44,6 +44,8 @@ fn sample_meta(id: &str, owner: &str, provider: &str, account: &str) -> SessionM
         origin: SessionOrigin::Web,
         agent_session_id: None,
         system: false,
+        subagent_parent_id: None,
+        subagent_policy: None,
         paused: false,
         closing: false,
         context_used: 0,

@@ -2041,6 +2041,18 @@ fn command_supported(shared: &Shared, command: &CoreCommand) -> bool {
     if forking && !shared.native_fork_protocol {
         return false;
     }
+    let has_subagent_policy = match command {
+        CoreCommand::EnsureSession { session } => session.subagent_policy.is_some(),
+        CoreCommand::RecoverExecutionSession { session, .. }
+        | CoreCommand::ReadmitAccountSession { session, .. } => session.subagent_policy.is_some(),
+        _ => false,
+    };
+    if has_subagent_policy
+        && shared.machine_protocol
+            < crate::machine_protocol::SUBAGENT_LAUNCH_POLICY_PROTOCOL_VERSION
+    {
+        return false;
+    }
     if matches!(command, CoreCommand::CancelSubagent { .. }) && !subagent_cancel_supported(shared) {
         return false;
     }
@@ -2120,6 +2132,7 @@ fn snapshot_satisfies_ensure(worker: &WorkerSnapshot, session: &StartSession) ->
     if launch.cwd != session.cwd
         || launch.execution_binding != session.execution_binding
         || launch.mcp_plan != session.mcp_plan
+        || launch.subagent_policy != session.subagent_policy
         || launch.provider != session.provider
         || launch.provider_account_id != session.provider_account_id
         || launch.provider_version != session.provider_version
@@ -3963,6 +3976,7 @@ mod tests {
                 extensions: None,
                 mcp_plan: None,
                 native_fork: None,
+                subagent_policy: None,
             }),
             state: WorkerState::Busy,
             agent_session_id: Some("agent-1".to_owned()),
@@ -7501,6 +7515,7 @@ mod tests {
                 extensions: None,
                 mcp_plan: None,
                 native_fork: None,
+                subagent_policy: None,
             }),
             state: WorkerState::Running,
             agent_session_id: Some("ag-1".to_owned()),

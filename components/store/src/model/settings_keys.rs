@@ -119,6 +119,10 @@ pub const SESSION_TRIGGER_PREFIX: &str = "session_trigger:";
 /// Deferred `call-notice:` undelivered receipts awaiting durable
 /// `dispatch_worker_epoch` proof so receipts survive worker exit and restart.
 pub const SESSION_PENDING_UNDELIVERED_NOTICES_PREFIX: &str = "session_pending_undelivered_notices:";
+/// Parent session ID of a durable Tier B subagent child; the child id follows.
+pub const SESSION_SUBAGENT_PARENT_PREFIX: &str = "session_subagent_parent:";
+/// Trusted launch policy JSON of a durable Tier B subagent child; the child id follows.
+pub const SESSION_SUBAGENT_POLICY_PREFIX: &str = "session_subagent_policy:";
 
 /// If `key` is a per-session Hub setting (`session_<kind>:<session_id>`),
 /// return the owning session id.
@@ -165,6 +169,8 @@ pub const SESSION_STATE_PREFIXES: &[&str] = &[
     SESSION_TURN_BUDGET_PREFIX,
     SESSION_TRIGGER_PREFIX,
     SESSION_PENDING_UNDELIVERED_NOTICES_PREFIX,
+    SESSION_SUBAGENT_PARENT_PREFIX,
+    SESSION_SUBAGENT_POLICY_PREFIX,
 ];
 
 #[must_use]
@@ -210,6 +216,8 @@ pub fn is_persisted_setting_key(key: &str) -> bool {
             SESSION_CONFIG_REVERT_PREFIX,
             SESSION_TRIGGER_PREFIX,
             SESSION_PENDING_UNDELIVERED_NOTICES_PREFIX,
+            SESSION_SUBAGENT_PARENT_PREFIX,
+            SESSION_SUBAGENT_POLICY_PREFIX,
         ]
         .into_iter()
         .any(|prefix| {
@@ -262,6 +270,8 @@ pub fn examples() -> Vec<String> {
         format!("{SESSION_CONFIG_REVERT_PREFIX}sess-1"),
         format!("{SESSION_TRIGGER_PREFIX}sess-1"),
         format!("{SESSION_PENDING_UNDELIVERED_NOTICES_PREFIX}sess-1"),
+        format!("{SESSION_SUBAGENT_PARENT_PREFIX}sess-1"),
+        format!("{SESSION_SUBAGENT_POLICY_PREFIX}sess-1"),
     ]
 }
 

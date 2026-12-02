@@ -34,6 +34,7 @@ pub mod session_maintenance;
 pub mod session_provider_updates;
 pub mod session_reclaim;
 pub mod session_trash;
+pub mod subagents;
 pub mod web_roots;
 pub mod workspace_preparation;
 

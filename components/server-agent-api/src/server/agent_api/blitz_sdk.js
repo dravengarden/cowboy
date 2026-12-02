@@ -1,9 +1,11 @@
-// Cowboy Agent API SDK module for the blitz-sandbox workerd isolate.
-// Mirrors runner.js's cowboy-ts-v1 surface (listLike proxies, keyed positional
-// and object aliases, strict unknown-operation hints) without Node/Bun globals.
+// Canonical Cowboy Agent API SDK module (`cowboy-ts-v1`) for the
+// `blitz-sandbox` workerd isolate (listLike proxies, keyed positional and
+// object aliases, strict unknown-operation hints) without Node/Bun globals.
 
 const LIST_KEYS = {
   "calls.list": ["calls"],
+  "commands.list": ["commands"],
+  "subagents.list": ["subagents"],
   "machines.list": ["machines"],
   "sessions.list": ["sessions"],
   "usage.list": ["accounts"],
@@ -176,6 +178,14 @@ export default function createSdk(rawCall) {
       widgets: namespace("widgets", {
         list: query,
         read: keyed("widget_id", ["id"]),
+      }),
+      commands: namespace("commands", {
+        list: query,
+        read: keyed("command_id", ["id"]),
+      }),
+      subagents: namespace("subagents", {
+        list: query,
+        read: keyed("subagent_id", ["id"]),
       }),
       code: namespace("code", {
         search: (text, q) =>

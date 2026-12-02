@@ -596,6 +596,35 @@ pub struct StartSession {
     /// `NATIVE_FORK_PROTOCOL_VERSION` or later receive it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_fork: Option<Box<NativeFork>>,
+    /// Trusted Tier B durable-subagent launch policy (Machine protocol 58+).
+    /// Delivered through worker CLI args -> 0600 execution descriptor, never
+    /// optional Cowboy MCP, so read-only and MCP restrictions fail closed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_policy: Option<SubagentLaunchPolicy>,
+}
+
+/// Trusted per-child launch policy for a Tier B durable subagent session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SubagentLaunchPolicy {
+    pub parent_session_id: String,
+    pub enable_write_tools: bool,
+    pub enable_mcp_tools: bool,
+}
+
+impl SubagentLaunchPolicy {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.parent_session_id.is_empty()
+            || self.parent_session_id.len() > 128
+            || !self
+                .parent_session_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        {
+            return Err("invalid subagent launch policy parent_session_id");
+        }
+        Ok(())
+    }
 }
 
 /// Source of a native fork. Both identities belong to the same account and

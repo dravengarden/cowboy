@@ -539,8 +539,8 @@ async fn transition_status_program_preserves_historical_evidence_boundary() {
 }
 
 async fn run(code: &str, typescript: bool, timeout_ms: u64) -> Option<Value> {
-    let Ok(sandbox) = Sandbox::resolve_bun() else {
-        eprintln!("skipping: prlimit, bwrap or bun unavailable");
+    let Ok(sandbox) = Sandbox::resolve(Duration::from_secs(10)).await else {
+        eprintln!("skipping: blitz-sandbox unavailable in this environment");
         return None;
     };
     let program = Program {
@@ -654,7 +654,7 @@ async fn the_runtime_has_no_network_files_or_unbounded_time() {
         catch { out.net = "closed"; }
         try { require("fs").readFileSync("/etc/passwd"); out.files = "open"; }
         catch { out.files = "closed"; }
-        out.env = Object.keys(process.env).filter((k) => !["HOME", "PWD"].includes(k) && !k.startsWith("BUN_")).length;
+        out.env = typeof process === "undefined" ? 0 : Object.keys(process.env).length;
         return out;
         "#,
         false,
@@ -730,20 +730,15 @@ async fn budgets_and_failures_are_explicit() {
     .unwrap();
     assert_eq!(value["error"]["code"], "program_error");
     assert!(value.to_string().len() < 4096);
-    // Scratch space is bounded host memory, not an unlimited tmpfs.
+    // The workerd isolate exposes no filesystem API at all.
     let value = run(
-        r#"const fs = require("fs"); const out = {};
-        for (const dir of ["/tmp", "/dev"]) {
-          try { for (let i = 0; i < 4; i++) fs.writeFileSync(`${dir}/f${i}`, Buffer.alloc(600000)); out[dir] = "unbounded"; }
-          catch (e) { out[dir] = e.code; }
-        }
-        return out;"#,
+        r#"try { require("fs").writeFileSync("/tmp/x", "y"); return "open"; } catch { return "closed"; }"#,
         false,
         10_000,
     )
     .await
     .unwrap();
-    assert_eq!(value["value"], json!({"/tmp":"ENOSPC","/dev":"EROFS"}));
+    assert_eq!(value["value"], json!("closed"));
 }
 
 #[tokio::test]
@@ -926,9 +921,10 @@ fn renewal_read_evidence_keeps_request_shape_without_query_text() {
 fn blitz_selection_fails_closed_on_partial_or_broken_config() {
     use sandbox::{BlitzSelection, select_blitz_tools};
 
+    // Unconfigured Blitz tools must fail closed — never downgrade to Bun.
     assert!(matches!(
         select_blitz_tools(None, None, None, None),
-        BlitzSelection::Unconfigured
+        BlitzSelection::Broken(_)
     ));
 
     let dir = tempfile::tempdir().expect("tempdir");
@@ -1064,7 +1060,7 @@ async fn blitz_sandbox_preserves_cowboy_sdk_proxies_aliases_and_budgets() {
     };
     let pool = cowboy_codeact_runtime::blitz::BlitzPool::start(cfg, 2)
         .expect("Production BlitzPool starts");
-    let sandbox = Sandbox::Blitz(std::sync::Arc::new(pool));
+    let sandbox = Sandbox::from_pool(std::sync::Arc::new(pool));
     let host = FakeHost;
 
     // 1. Positional + object aliases + listLike array proxy + strict proxy hint + UTF-8 logs

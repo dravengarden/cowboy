@@ -45,6 +45,8 @@ struct Args {
     execution_binding: Option<String>,
     #[arg(long)]
     mcp_plan: Option<String>,
+    #[arg(long)]
+    subagent_policy: Option<String>,
 }
 
 /// Ask this exact worker build whether it can read a Provider package. The
@@ -105,6 +107,17 @@ async fn main() -> anyhow::Result<()> {
             mcp_plan: args
                 .mcp_plan
                 .map(|value| serde_json::from_str(&value))
+                .transpose()?,
+            subagent_policy: args
+                .subagent_policy
+                .map(
+                    |value| -> anyhow::Result<cowboy::runtime_wire::SubagentLaunchPolicy> {
+                        let policy: cowboy::runtime_wire::SubagentLaunchPolicy =
+                            serde_json::from_str(&value)?;
+                        policy.validate().map_err(anyhow::Error::msg)?;
+                        Ok(policy)
+                    },
+                )
                 .transpose()?,
             socket: args.socket,
             session_id: args.session_id,

@@ -37,6 +37,8 @@ impl SessionRow {
             // Restored from the durable baseline — a system session stays
             // view-only across a daemon restart.
             system: self.system,
+            subagent_parent_id: None,
+            subagent_policy: None,
             // Transient — the manual pause is in-memory only (not persisted), so a
             // restored session always comes back un-paused.
             paused: false,
@@ -270,6 +272,7 @@ impl PostgresStorage {
             managed_calls::clear_calls_on_transcript_clear_pg(&mut tx, session_id, calls_before_ms)
                 .await?;
             background_commands::clear_on_transcript_clear_pg(&mut tx, session_id, now_ms).await?;
+            subagents::clear_on_transcript_clear_pg(&mut tx, session_id, now_ms).await?;
         }
         for (key, value) in fence.into_iter().chain(also.iter().copied()) {
             sqlx::query(

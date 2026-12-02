@@ -644,8 +644,10 @@ export class AcpProxy {
           this.managed && typeof ready?.managedResumeSessionId === "string"
             ? ready.managedResumeSessionId
             : undefined;
-        // A managed child delegates nothing: its facade has no subagent host.
-        if (ready?.facade && !this.managed) ready.facade.subagents = this.subagents;
+        // A managed child or a Tier B subagent delegates nothing: its facade has no subagent host.
+        if (ready?.facade && !this.managed && !ready?.subagentPolicy) {
+          ready.facade.subagents = this.subagents;
+        }
         ready?.facade?.setAuthorizer?.((call, meta) => this.authorizeFacadeCall(call, meta));
         ready?.facade?.setAdmitter?.((call) => this.admitFacadeCall(call));
       },
@@ -1012,6 +1014,26 @@ export class AcpProxy {
       };
     }
     if (policy === "refuse") {
+      if (mode === "plan" && (name === "Subagent" || name === "SendSubagentMessage")) {
+        const execArgs = meta?.args ?? (call?.args === undefined ? {} : call.args);
+        const allowReadOnlySubagent =
+          name === "Subagent"
+            ? execArgs?.subagent_id !== undefined ||
+              ((execArgs?.workspace === undefined || execArgs?.workspace === "inherit") &&
+                execArgs?.background !== true &&
+                this.subagents.isStrictlyReadOnlyType(execArgs?.type_name))
+            : execArgs?.background !== true &&
+              this.subagents.isStrictlyReadOnlyChild(sessionId, execArgs?.subagent_id);
+        if (allowReadOnlySubagent) {
+          return {
+            allowed: true,
+            confirm: () =>
+              !this.closing &&
+              (this.effectiveMode(sessionId) === "plan" ||
+                !isPlanEffectiveMode(this.effectiveMode(sessionId))),
+          };
+        }
+      }
       const reason =
         mode === "plan"
           ? `${name} is not available in plan mode.`
@@ -2071,6 +2093,9 @@ export class AcpProxy {
     const record = { method, runtime, mode: requested, modeOp, params: forwarded.params };
     if (method === "session/cancel") {
       return await this.cancel(forwarded);
+    }
+    if (method === "session/close" && typeof forwarded.params?.sessionId === "string") {
+      await this.subagents.killAll(forwarded.params.sessionId).catch(() => {});
     }
     if (method === "initialize") {
       this.compaction.initialize(forwarded.params);
@@ -3138,6 +3163,9 @@ export class AcpProxy {
           projection: record.projection,
           result: message.result,
         });
+        if (record.method === "session/new" && typeof openedSessionId === "string") {
+          this.subagents.retireOtherParents(openedSessionId);
+        }
       }
       if (record.channel && typeof openedSessionId === "string") {
         runtime.bindChannel(record.channel, openedSessionId);

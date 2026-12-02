@@ -59,6 +59,9 @@ pub(super) async fn prepare(
         binding.clone(),
         notify_tx.clone(),
     );
+    if let Some(policy) = args.subagent_policy.clone() {
+        client.set_subagent_policy(policy);
+    }
     let mut managed_round = None;
     if let Some(profile) = binding_profile {
         let (ready, receiver) = tokio::sync::watch::channel(None);
@@ -83,28 +86,41 @@ pub(super) async fn prepare(
             .map(std::path::PathBuf::from)
             .filter(|path| path.is_absolute());
         client.set_ledger(Ledger::open(&args.session_id, path)?);
-        // One read of the verified extension descriptor serves both what the
-        // worker runs and what the proxy learns.
-        // The frozen copy exists only when the launch carried an MCP plan.
-        let frozen = args
-            .mcp_plan
-            .as_ref()
-            .and_then(|_| spec.env.get("COWBOY_SESSION_EXTENSIONS").cloned());
-        let descriptor = super::sandbox_extensions::load(frozen.as_deref());
-        let extensions = super::sandbox_extensions::derive(
-            descriptor.as_ref(),
-            frozen.is_some(),
-            &args.session_id,
-        );
-        if let Some(memory) = &extensions.memory {
-            client.set_memory(memory.clone());
-        }
-        client.set_extensions(crate::worker_execution::ExtensionBroker::start(
-            &client,
-            extensions.plan,
-            extensions.memory,
-        ));
-        let summary = Some(extensions.summary);
+        let summary = if client.subagent_allow_mcp() {
+            // One read of the verified extension descriptor serves both what the
+            // worker runs and what the proxy learns.
+            // The frozen copy exists only when the launch carried an MCP plan.
+            let frozen = args
+                .mcp_plan
+                .as_ref()
+                .and_then(|_| spec.env.get("COWBOY_SESSION_EXTENSIONS").cloned());
+            let descriptor = super::sandbox_extensions::load(frozen.as_deref());
+            let extensions = super::sandbox_extensions::derive(
+                descriptor.as_ref(),
+                frozen.is_some(),
+                &args.session_id,
+            );
+            if let Some(memory) = &extensions.memory {
+                client.set_memory(memory.clone());
+            }
+            client.set_extensions(crate::worker_execution::ExtensionBroker::start(
+                &client,
+                extensions.plan,
+                extensions.memory,
+            ));
+            Some(extensions.summary)
+        } else {
+            client.set_extensions(crate::worker_execution::ExtensionBroker::start(
+                &client,
+                crate::worker_execution::ExtensionPlan::default(),
+                None,
+            ));
+            Some(serde_json::json!({
+                "schema": 2,
+                "session": args.session_id,
+                "memory": null,
+            }))
+        };
         let managed_resume = binding_profile.and_then(|_| {
             args.resume
                 .as_deref()

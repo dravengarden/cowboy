@@ -4,6 +4,7 @@ import { isImeKeyEvent } from "../imeKey";
 import { getSticky, requestStickToBottom, setSticky, subscribeSticky } from "../stickyStore";
 import {
   canNestedElementScrollVertically,
+  classifyNonReaderFollowScroll,
   keyLeavesLatest,
   keyMovesTranscriptViewport,
   shouldFollowAtBottomEdge,
@@ -188,6 +189,19 @@ function createInputScrollHandlers(
       wheelLeavesLatest(event.deltaY, event.deltaX)
     ) {
       detach("wheel");
+      const fromTop =
+        el.scrollHeight - el.clientHeight - columnReverseDistanceFromLatest(el.scrollTop);
+      const pg = refs.pagingRef.current;
+      if (
+        managesScrollHistoryRef.current &&
+        fromTop <= el.clientHeight * 3 &&
+        pg &&
+        !pg.reachedStart &&
+        pg.beforeSeq !== null
+      ) {
+        refs.scrollbackRetryCountRef.current = 0;
+        requestOlderPageRef.current();
+      }
     }
   };
   const onPointerDown = (event: PointerEvent): void => {
@@ -206,6 +220,8 @@ function createInputScrollHandlers(
     }
   };
   const onPointerMove = (event: PointerEvent): void => {
+    if (event.pointerType === "mouse")
+      state.lastMousePoint = { x: event.clientX, y: event.clientY };
     if (state.pointerScrolling && event.buttons === 0) onPointerEnd();
   };
   const onKeyDown = (event: KeyboardEvent): void => {
@@ -319,10 +335,39 @@ function createOnScrollHandler(
     const fromBottom = columnReverseDistanceFromLatest(geom.scrollTop);
     if (readerOwned && fromBottom > 1 && stick.current) detach();
     if (!readerOwned) {
-      if (!stick.current) captureAnchor();
-      saveViewport();
-      reportScrollableRef.current();
-      return;
+      const nonReader = classifyNonReaderFollowScroll({
+        el,
+        following: stick.current,
+        readerOwned,
+        fromBottom,
+        lastMousePoint: state.lastMousePoint,
+      });
+      if (nonReader === "scrollbar_drag") {
+        markNativeScrollActive("pointer_scrollbar");
+        detach("pointer_scrollbar");
+      } else {
+        if (nonReader === "recover_drift") {
+          pinTranscriptToLatest(el, freezeRef.current);
+          if (state.driftRepinRaf === 0) {
+            state.driftRepinRaf = requestAnimationFrame(() => {
+              state.driftRepinRaf = 0;
+              if (
+                stick.current &&
+                !nativeScrollActiveRef.current &&
+                !viewportRestoreActiveRef.current &&
+                columnReverseDistanceFromLatest(el.scrollTop) > 1
+              ) {
+                pinTranscriptToLatest(el, freezeRef.current);
+              }
+            });
+          }
+        } else if (!stick.current) {
+          captureAnchor();
+        }
+        saveViewport();
+        reportScrollableRef.current();
+        return;
+      }
     }
     const insideMagneticZone =
       !stick.current &&
@@ -460,6 +505,8 @@ function bindTranscriptScrollListeners(
     directManipulationShouldFollow: false,
     nativeScrollSettleTimer: undefined,
     directManipWatchdogTimer: undefined,
+    driftRepinRaf: 0,
+    lastMousePoint: null,
   };
   const core = createScrollCoreHelpers(el, desktopNavigation, refs, state);
   const input = createInputScrollHandlers(el, refs, state, core);
@@ -574,10 +621,11 @@ function bindTranscriptScrollListeners(
     refs.nativeScrollActiveRef.current = false;
     refs.renderPausedRef.current = false;
     refs.setRenderPausedForScroll(false);
+    core.cancelDriftRepin();
     if (roRaf !== 0) cancelAnimationFrame(roRaf);
-    if (refs.viewportBackfillRafRef.current !== 0) {
-      cancelAnimationFrame(refs.viewportBackfillRafRef.current);
-      refs.viewportBackfillRafRef.current = 0;
+    if (refs.viewportBackfillRafRef.current.id !== 0) {
+      cancelAnimationFrame(refs.viewportBackfillRafRef.current.id);
+      refs.viewportBackfillRafRef.current.id = 0;
     }
   };
 }

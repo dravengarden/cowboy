@@ -4,10 +4,11 @@ import type { RenderItem } from "../derive";
 import type { Envelope } from "../protocol";
 import { useStoreSelector } from "../store";
 import { shouldPaintTranscriptLifecycle } from "../transcriptLoadingPresentation";
-import { columnReverseDistanceFromLatest } from "../transcriptScrollAnchor";
+import { columnReverseDistanceFromLatest, pinTranscriptToLatest } from "../transcriptScrollAnchor";
 import { transcriptScrollTracker } from "../transcriptScrollTelemetry";
 import {
   countVisibleTranscriptItems,
+  isVisibleScrollbackBoundaryTerminal,
   scrollbackBoundaryRequestKey,
   shouldPrefetchVisibleScrollbackBoundary,
 } from "../transcriptViewport";
@@ -32,51 +33,70 @@ function useVisibleScrollbackBoundary(args: {
   sessionId: string;
   itemsLength: number;
   paging: SessionPaging;
-  pagingRef: React.RefObject<SessionPaging>;
   scrollbackLoading: boolean;
-  refs: TranscriptSharedRefs;
-  scrollbackBoundaryBootstrapKeyRef: React.MutableRefObject<string>;
-  scrollbackBoundaryBootstrapRequestedRef: React.MutableRefObject<boolean>;
+  viewportBackfillCursorRef: React.MutableRefObject<number | null>;
   scrollbackFillActiveRef: React.MutableRefObject<boolean>;
+  refs: TranscriptSharedRefs;
 }): void {
   const {
     sessionId,
     itemsLength,
     paging,
-    pagingRef,
     scrollbackLoading,
-    refs,
-    scrollbackBoundaryBootstrapKeyRef,
-    scrollbackBoundaryBootstrapRequestedRef,
+    viewportBackfillCursorRef,
     scrollbackFillActiveRef,
+    refs,
   } = args;
   const {
     parentRef,
+    stick,
+    freezeRef,
+    pagingRef,
     managesScrollHistoryRef,
     viewportRestoreActiveRef,
+    visibleScrollbackBoundaryRafRef,
+    scrollbackBoundaryRef,
     requestOlderPageRef,
     requestVisibleScrollbackBoundaryRef,
   } = refs;
-  const visibleScrollbackBoundaryRafRef = useRef(0);
   requestVisibleScrollbackBoundaryRef.current = (): void => {
-    if (visibleScrollbackBoundaryRafRef.current !== 0) return;
-    const requestedKey = scrollbackBoundaryBootstrapKeyRef.current;
+    const requestedKey = scrollbackBoundaryRef.current.key;
+    if (visibleScrollbackBoundaryRafRef.current !== 0) {
+      if (scrollbackBoundaryRef.current.rafKey === requestedKey) return;
+      cancelAnimationFrame(visibleScrollbackBoundaryRafRef.current);
+      visibleScrollbackBoundaryRafRef.current = 0;
+    }
+    scrollbackBoundaryRef.current.rafKey = requestedKey;
     let attempts = 0;
     const measure = (): void => {
       visibleScrollbackBoundaryRafRef.current = 0;
-      if (requestedKey !== scrollbackBoundaryBootstrapKeyRef.current) return;
+      if (requestedKey !== scrollbackBoundaryRef.current.key) {
+        requestVisibleScrollbackBoundaryRef.current();
+        return;
+      }
       const el = parentRef.current;
       const currentPaging = pagingRef.current;
       const boundary = el?.querySelector<HTMLElement>("[data-transcript-scrollback-fill]");
       if (el && currentPaging && boundary) {
+        if (
+          stick.current &&
+          el.scrollHeight > el.clientHeight + 1 &&
+          columnReverseDistanceFromLatest(el.scrollTop) > 1
+        ) {
+          pinTranscriptToLatest(el, freezeRef.current);
+          return;
+        }
         const viewportRect = el.getBoundingClientRect();
         const boundaryRect = boundary.getBoundingClientRect();
         if (
           shouldPrefetchVisibleScrollbackBoundary({
             managed: managesScrollHistoryRef.current,
             restoring: viewportRestoreActiveRef.current,
-            requested: scrollbackBoundaryBootstrapRequestedRef.current,
-            busy: scrollbackFillActiveRef.current || currentPaging.loadingOlder,
+            requested: scrollbackBoundaryRef.current.requested,
+            busy:
+              scrollbackFillActiveRef.current ||
+              viewportBackfillCursorRef.current !== null ||
+              currentPaging.loadingOlder,
             reachedStart: currentPaging.reachedStart,
             beforeSeq: currentPaging.beforeSeq,
             viewportTop: viewportRect.top,
@@ -85,18 +105,19 @@ function useVisibleScrollbackBoundary(args: {
             boundaryBottom: boundaryRect.bottom,
           })
         ) {
-          scrollbackBoundaryBootstrapRequestedRef.current = true;
+          scrollbackBoundaryRef.current.requested = true;
           requestOlderPageRef.current();
           return;
         }
       }
-      const terminal =
-        !managesScrollHistoryRef.current ||
-        scrollbackBoundaryBootstrapRequestedRef.current ||
-        scrollbackFillActiveRef.current ||
-        currentPaging?.loadingOlder ||
-        currentPaging?.reachedStart ||
-        currentPaging?.beforeSeq === null;
+      const terminal = isVisibleScrollbackBoundaryTerminal({
+        managed: managesScrollHistoryRef.current,
+        requested: scrollbackBoundaryRef.current.requested,
+        fillActive: scrollbackFillActiveRef.current,
+        loadingOlder: currentPaging?.loadingOlder,
+        reachedStart: currentPaging?.reachedStart,
+        beforeSeq: currentPaging?.beforeSeq,
+      });
       attempts += 1;
       if (!terminal && attempts < VISIBLE_SCROLLBACK_SETTLE_FRAME_LIMIT) {
         visibleScrollbackBoundaryRafRef.current = requestAnimationFrame(measure);
@@ -105,10 +126,6 @@ function useVisibleScrollbackBoundary(args: {
     visibleScrollbackBoundaryRafRef.current = requestAnimationFrame(measure);
   };
   useLayoutEffect(() => {
-    // Bootstrap can receive pagination after the viewport restoration effect
-    // has already settled. Re-measure on either side of that race. The request
-    // guard is cursor-scoped: once a page advances beforeSeq, a newly visible
-    // boundary may continue converging without waiting for a touch gesture.
     requestVisibleScrollbackBoundaryRef.current();
   }, [
     itemsLength,
@@ -128,22 +145,11 @@ function useVisibleScrollbackBoundary(args: {
   }, []);
 }
 
-export interface UseTranscriptHistoryPagingInput {
-  sessionId: string;
-  pageId: string | undefined;
-  managesScrollHistory: boolean;
-  desktopNavigation: boolean;
-  items: RenderItem[];
-  timeline: Envelope[];
-  refs: TranscriptSharedRefs;
-}
-
 function createOlderPageRequester(args: {
   refs: TranscriptSharedRefs;
   pagingRef: React.RefObject<SessionPaging>;
   scrollbackFillRunRef: React.MutableRefObject<number>;
   scrollbackFillActiveRef: React.MutableRefObject<boolean>;
-  scrollbackBoundaryBootstrapRequestedRef: React.MutableRefObject<boolean>;
   scrollbackRetryCountRef: React.MutableRefObject<number>;
   scrollbackRetryTimerRef: React.MutableRefObject<number | null>;
   setScrollbackFailed: React.Dispatch<React.SetStateAction<boolean>>;
@@ -155,7 +161,6 @@ function createOlderPageRequester(args: {
     pagingRef,
     scrollbackFillRunRef,
     scrollbackFillActiveRef,
-    scrollbackBoundaryBootstrapRequestedRef,
     scrollbackRetryCountRef,
     scrollbackRetryTimerRef,
     setScrollbackFailed,
@@ -166,7 +171,7 @@ function createOlderPageRequester(args: {
   return () => {
     const el = parentRef.current;
     if (!managesScrollHistoryRef.current || !el || scrollbackFillActiveRef.current) return;
-    scrollbackBoundaryBootstrapRequestedRef.current = true;
+    refs.scrollbackBoundaryRef.current.requested = true;
     const run = ++scrollbackFillRunRef.current;
     scrollbackFillActiveRef.current = true;
     setScrollbackFailed(false);
@@ -242,6 +247,8 @@ function useHistoryPagingSessionReset(args: {
     viewportHeightRef,
     historyPrefetchArmedRef,
     viewportBackfillRafRef,
+    visibleScrollbackBoundaryRafRef,
+    scrollbackBoundaryRef,
     viewportBackfillAllowanceRef,
     setViewportBackfillPaused,
     requestViewportBackfillRef,
@@ -276,10 +283,15 @@ function useHistoryPagingSessionReset(args: {
         viewportBackfillSettleTimerRef.current = null;
       }
       viewportBackfillSettlingRef.current = false;
-      if (viewportBackfillRafRef.current !== 0) {
-        cancelAnimationFrame(viewportBackfillRafRef.current);
-        viewportBackfillRafRef.current = 0;
+      if (viewportBackfillRafRef.current.id !== 0) {
+        cancelAnimationFrame(viewportBackfillRafRef.current.id);
+        viewportBackfillRafRef.current.id = 0;
       }
+      if (visibleScrollbackBoundaryRafRef.current !== 0) {
+        cancelAnimationFrame(visibleScrollbackBoundaryRafRef.current);
+        visibleScrollbackBoundaryRafRef.current = 0;
+      }
+      scrollbackBoundaryRef.current.rafKey = "";
     };
   }, [sessionId]);
 }
@@ -319,6 +331,16 @@ function useViewportBackfillObservers(args: {
   }, [itemsLength, needsViewportBackfillObserver, sessionId]);
 }
 
+export interface UseTranscriptHistoryPagingInput {
+  sessionId: string;
+  pageId: string | undefined;
+  managesScrollHistory: boolean;
+  desktopNavigation: boolean;
+  items: RenderItem[];
+  timeline: Envelope[];
+  refs: TranscriptSharedRefs;
+}
+
 export function useTranscriptHistoryPaging(input: UseTranscriptHistoryPagingInput) {
   const { sessionId, pageId, managesScrollHistory, desktopNavigation, items, timeline, refs } =
     input;
@@ -332,24 +354,20 @@ export function useTranscriptHistoryPaging(input: UseTranscriptHistoryPagingInpu
   const viewportBackfillSettleTimerRef = useRef<number | null>(null);
   const viewportBackfillSettlingRef = useRef(false);
   const viewportBackfillCursorRef = useRef<number | null>(null);
-  const scrollbackRetryCountRef = useRef(0);
   const scrollbackRetryTimerRef = useRef<number | null>(null);
   const scrollbackFillActiveRef = useRef(false);
   const scrollbackFillRunRef = useRef(0);
-  const scrollbackBoundaryBootstrapKeyRef = useRef("");
-  const scrollbackBoundaryBootstrapRequestedRef = useRef(false);
   const paging = useSessionPaging(sessionId);
-  const pagingRef = useRef(paging);
-  pagingRef.current = paging;
+  refs.pagingRef.current = paging;
   const scrollbackBoundaryBootstrapKey = scrollbackBoundaryRequestKey({
     sessionId,
     managed: managesScrollHistory,
     pageId: pageId ?? null,
     beforeSeq: paging?.beforeSeq ?? null,
   });
-  if (scrollbackBoundaryBootstrapKeyRef.current !== scrollbackBoundaryBootstrapKey) {
-    scrollbackBoundaryBootstrapKeyRef.current = scrollbackBoundaryBootstrapKey;
-    scrollbackBoundaryBootstrapRequestedRef.current = false;
+  if (refs.scrollbackBoundaryRef.current.key !== scrollbackBoundaryBootstrapKey) {
+    refs.scrollbackBoundaryRef.current.key = scrollbackBoundaryBootstrapKey;
+    refs.scrollbackBoundaryRef.current.requested = false;
   }
   const visibleItemCount = countVisibleTranscriptItems(items, shouldPaintTranscriptLifecycle);
   const renderableItemCountRef = useRef(visibleItemCount);
@@ -367,11 +385,10 @@ export function useTranscriptHistoryPaging(input: UseTranscriptHistoryPagingInpu
   }, [backfillingViewport]);
   requestOlderPageRef.current = createOlderPageRequester({
     refs,
-    pagingRef,
+    pagingRef: refs.pagingRef,
     scrollbackFillRunRef,
     scrollbackFillActiveRef,
-    scrollbackBoundaryBootstrapRequestedRef,
-    scrollbackRetryCountRef,
+    scrollbackRetryCountRef: refs.scrollbackRetryCountRef,
     scrollbackRetryTimerRef,
     setScrollbackFailed,
     setScrollbackLoading,
@@ -384,7 +401,7 @@ export function useTranscriptHistoryPaging(input: UseTranscriptHistoryPagingInpu
     viewportBackfillSettlingRef,
     viewportBackfillSettleTimerRef,
     semanticRecoveryCursorRef,
-    scrollbackRetryCountRef,
+    scrollbackRetryCountRef: refs.scrollbackRetryCountRef,
     scrollbackRetryTimerRef,
     scrollbackFillRunRef,
     scrollbackFillActiveRef,
@@ -399,14 +416,16 @@ export function useTranscriptHistoryPaging(input: UseTranscriptHistoryPagingInpu
       setBackfillingViewport(false);
       return;
     }
-    if (viewportBackfillRafRef.current !== 0) return;
-    viewportBackfillRafRef.current = requestAnimationFrame(() => {
-      viewportBackfillRafRef.current = 0;
+    if (viewportBackfillRafRef.current.id !== 0) {
+      if (!fromResize) viewportBackfillRafRef.current.fromResize = false;
+      return;
+    }
+    viewportBackfillRafRef.current.fromResize = fromResize;
+    viewportBackfillRafRef.current.id = requestAnimationFrame(() => {
+      viewportBackfillRafRef.current.id = 0;
       evaluateViewportBackfillFrame({
-        sessionId,
         desktopNavigation,
-        fromResize,
-        paging,
+        fromResize: viewportBackfillRafRef.current.fromResize,
         refs,
         renderableItemCountRef,
         timelineEventCountRef,
@@ -430,16 +449,14 @@ export function useTranscriptHistoryPaging(input: UseTranscriptHistoryPagingInpu
     sessionId,
     itemsLength: items.length,
     paging,
-    pagingRef,
     scrollbackLoading,
-    refs,
-    scrollbackBoundaryBootstrapKeyRef,
-    scrollbackBoundaryBootstrapRequestedRef,
+    viewportBackfillCursorRef,
     scrollbackFillActiveRef,
+    refs,
   });
   return {
     paging,
-    pagingRef,
+    pagingRef: refs.pagingRef,
     visibleItemCount,
     backfillingViewport,
     viewportBackfillPaused,
@@ -449,10 +466,9 @@ export function useTranscriptHistoryPaging(input: UseTranscriptHistoryPagingInpu
     setScrollbackFailed,
     scrollbackFillHeight,
     showHistoryLoadingFill,
-    scrollbackRetryCountRef,
+    scrollbackRetryCountRef: refs.scrollbackRetryCountRef,
     scrollbackFillRunRef,
     scrollbackFillActiveRef,
-    scrollbackBoundaryBootstrapRequestedRef,
     setScrollbackLoading,
   };
 }

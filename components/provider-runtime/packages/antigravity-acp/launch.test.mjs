@@ -194,6 +194,9 @@ test("the proxy relays ACP through the facade over one execution connection", as
     "StopCommand",
     "UpdatePlan",
     "Subagent",
+    "SendSubagentMessage",
+    "ManageSubagents",
+    "DefineSubagent",
     "StopSubagent",
   ]);
   const server = created.result.seen.params.mcpServers;

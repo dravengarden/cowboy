@@ -38,6 +38,7 @@ pub use session_fork::{FORK_ORIGIN_UPDATE, ForkPoint, ForkRecord, ForkState};
 pub use session_lineage::{AuthParentEntry, AuthParentStatus, LineageCaptureGuard};
 mod hub_config;
 mod hub_dispatch_origin;
+mod hub_subagents;
 mod hub_wrap_up;
 use hub_config::{ConfigPreviews, add_config_choices};
 pub use hub_wrap_up::{
@@ -1608,6 +1609,7 @@ struct HubInner {
     draft_announcements: Mutex<HashMap<String, serde_json::Map<String, serde_json::Value>>>,
     purging_draft_folders: Mutex<HashMap<String, usize>>,
     folder_tx_in_flight: Mutex<bool>,
+    subagent_start_leases: Mutex<HashMap<String, usize>>,
     folder_tx_lock: Arc<tokio::sync::Mutex<()>>,
     draft_transfer_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     preference_announcements: Mutex<HashMap<String, serde_json::Map<String, serde_json::Value>>>,
@@ -1862,6 +1864,7 @@ impl Hub {
                 draft_announcements: Mutex::new(HashMap::new()),
                 purging_draft_folders: Mutex::new(HashMap::new()),
                 folder_tx_in_flight: Mutex::new(false),
+                subagent_start_leases: Mutex::new(HashMap::new()),
                 folder_tx_lock: Arc::new(tokio::sync::Mutex::new(())),
                 draft_transfer_locks: Mutex::new(HashMap::new()),
                 preference_announcements: Mutex::new(HashMap::new()),
@@ -3059,6 +3062,8 @@ impl Hub {
             paused: false,
             closing: false,
             system,
+            subagent_parent_id: None,
+            subagent_policy: None,
             context_used: 0,
             context_size: 0,
             usage: None,

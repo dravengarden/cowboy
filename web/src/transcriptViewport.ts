@@ -256,6 +256,25 @@ export function scrollbackBoundaryRequestKey(input: {
     : `${input.sessionId}:page:${input.pageId ?? ""}`;
 }
 
+/** True once visible-boundary polling has no reason to keep spinning on the
+ *  current cursor: unmanaged view, already requested, active fetch, reached
+ *  start, or pagination has not arrived yet (`undefined` / `null` cursor). */
+export function isVisibleScrollbackBoundaryTerminal(input: {
+  managed: boolean;
+  requested: boolean;
+  fillActive: boolean;
+  loadingOlder: boolean | undefined;
+  reachedStart: boolean | undefined;
+  beforeSeq: number | null | undefined;
+}): boolean {
+  return !input.managed ||
+    input.requested ||
+    input.fillActive ||
+    input.loadingOlder === true ||
+    input.reachedStart === true ||
+    input.beforeSeq == null;
+}
+
 export function shouldPrefetchVisibleScrollbackBoundary(
   input: VisibleScrollbackBoundaryPrefetchInput,
 ): boolean {

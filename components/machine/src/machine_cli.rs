@@ -4698,6 +4698,7 @@ mod tests {
                     extensions: None,
                     mcp_plan: None,
                     native_fork: None,
+                    subagent_policy: None,
                 },
             },
         };

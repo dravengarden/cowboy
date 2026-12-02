@@ -59,6 +59,7 @@ pub struct WorkerArgs {
     pub worker_epoch: Option<String>,
     pub fallback_for: Option<String>,
     pub execution_binding: Option<crate::execution_environment::ExecutionBinding>,
+    pub subagent_policy: Option<crate::runtime_wire::SubagentLaunchPolicy>,
 }
 
 pub struct Shared {
@@ -579,6 +580,7 @@ async fn prepare_worker_launch(args: &WorkerArgs) -> Result<PreparedWorkerLaunch
         extensions: None,
         mcp_plan: args.mcp_plan.clone(),
         native_fork: args.native_fork.clone().map(Box::new),
+        subagent_policy: args.subagent_policy.clone(),
     };
     Ok(PreparedWorkerLaunch {
         prepared,
@@ -2957,6 +2959,7 @@ mod tests {
             extensions: None,
             mcp_plan: None,
             native_fork: None,
+            subagent_policy: None,
         });
         let sink = RemoteSink {
             shared: Arc::clone(&shared),

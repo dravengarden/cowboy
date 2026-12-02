@@ -14,6 +14,7 @@ import {
 import {
   captureFreezeAnchor,
   columnReverseAwayDirection,
+  pinTranscriptStoppingMomentum,
   pinTranscriptToLatest,
   restoreFreezeAnchor,
   revealLocatedTranscriptRow,
@@ -174,7 +175,6 @@ function startViewportRestoreLoop(args: {
   refs: TranscriptSharedRefs;
   scrollbackFillRunRef: React.MutableRefObject<number>;
   scrollbackFillActiveRef: React.MutableRefObject<boolean>;
-  scrollbackBoundaryBootstrapRequestedRef: React.MutableRefObject<boolean>;
   setScrollbackLoading: React.Dispatch<React.SetStateAction<boolean>>;
 }): () => void {
   const {
@@ -187,7 +187,6 @@ function startViewportRestoreLoop(args: {
     refs,
     scrollbackFillRunRef,
     scrollbackFillActiveRef,
-    scrollbackBoundaryBootstrapRequestedRef,
     setScrollbackLoading,
   } = args;
   const {
@@ -265,13 +264,13 @@ function startViewportRestoreLoop(args: {
         // atomically to the live edge and retire this invalid local anchor.
         scrollbackFillRunRef.current += 1;
         scrollbackFillActiveRef.current = false;
-        scrollbackBoundaryBootstrapRequestedRef.current = true;
+        refs.scrollbackBoundaryRef.current.requested = true;
         setScrollbackLoading(false);
         stick.current = true;
         setFollowingLive(true);
         resetSticky(sessionId);
         freezeRef.current.key = null;
-        if (el) pinTranscriptToLatest(el);
+        if (el) pinTranscriptToLatest(el, freezeRef.current);
         saveTranscriptViewport({
           sessionId,
           mode: "history",
@@ -317,7 +316,6 @@ export function useTranscriptViewportRestore(args: {
   onAnchorRestored: (() => void) | undefined;
   scrollbackFillRunRef: React.MutableRefObject<number>;
   scrollbackFillActiveRef: React.MutableRefObject<boolean>;
-  scrollbackBoundaryBootstrapRequestedRef: React.MutableRefObject<boolean>;
   setScrollbackLoading: React.Dispatch<React.SetStateAction<boolean>>;
   refs: TranscriptSharedRefs;
 }): void {
@@ -331,7 +329,6 @@ export function useTranscriptViewportRestore(args: {
     onAnchorRestored,
     scrollbackFillRunRef,
     scrollbackFillActiveRef,
-    scrollbackBoundaryBootstrapRequestedRef,
     setScrollbackLoading,
     refs,
   } = args;
@@ -393,7 +390,7 @@ export function useTranscriptViewportRestore(args: {
       viewportRestoreActiveRef.current = false;
       const frame = requestAnimationFrame(() => {
         const scroller = parentRef.current;
-        if (scroller && stick.current) pinTranscriptToLatest(scroller);
+        if (scroller && stick.current) pinTranscriptToLatest(scroller, refs.freezeRef.current);
         requestVisibleScrollbackBoundaryRef.current();
       });
       return () => cancelAnimationFrame(frame);
@@ -408,10 +405,46 @@ export function useTranscriptViewportRestore(args: {
       refs,
       scrollbackFillRunRef,
       scrollbackFillActiveRef,
-      scrollbackBoundaryBootstrapRequestedRef,
       setScrollbackLoading,
     });
   }, [desktopNavigation, managesScrollHistory, pageId, sessionId]);
+}
+
+function pinOptimisticArrival(
+  sessionId: string,
+  itemsLength: number,
+  refs: TranscriptSharedRefs,
+): () => void {
+  const { parentRef, stick, setFollowingLive, freezeRef } = refs;
+  const wasFollowing = stick.current;
+  stick.current = true;
+  setFollowingLive(true);
+  resetSticky(sessionId);
+  freezeRef.current.key = null;
+  if (!wasFollowing && parentRef.current) {
+    const sc = parentRef.current;
+    transcriptScrollTracker(sc).onFollowChanged(
+      true,
+      "optimistic_send",
+      { scrollTop: sc.scrollTop, scrollHeight: sc.scrollHeight, clientHeight: sc.clientHeight },
+      {
+        sessionId,
+        mode: refs.managesScrollHistoryRef.current ? "history" : "page",
+        working: refs.workingRef.current,
+        windowLive: false,
+        itemsCount: itemsLength,
+      },
+    );
+  }
+  let frame = 0;
+  let attempts = 0;
+  const pin = (): void => {
+    const el = parentRef.current;
+    if (el) pinTranscriptToLatest(el, freezeRef.current);
+    if (++attempts < 3) frame = requestAnimationFrame(pin);
+  };
+  pin();
+  return () => cancelAnimationFrame(frame);
 }
 
 export function useTranscriptLiveFollowEffects(args: {
@@ -471,16 +504,17 @@ export function useTranscriptLiveFollowEffects(args: {
   useLayoutEffect(() => {
     const previous = previousOptimisticDeliveriesRef.current;
     const pageKey = pageId ?? "";
+    const samePage = previous.sessionId === sessionId && previous.pageId === pageKey;
+    const initialHydration = previous.newestItemSeq === 0 && viewportRestoreActiveRef.current;
     const arrived =
-      previous.sessionId === sessionId &&
-      previous.pageId === pageKey &&
+      samePage &&
       (hasNewOptimisticDelivery(previous.ids, optimisticDeliveryIds) ||
-        hasNewerLiveUserItem(previous.newestItemSeq, liveUserItemKeys));
+        (!initialHydration && hasNewerLiveUserItem(previous.newestItemSeq, liveUserItemKeys)));
     previousOptimisticDeliveriesRef.current = {
       sessionId,
       pageId: pageKey,
       ids: optimisticDeliveryIds,
-      newestItemSeq,
+      newestItemSeq: samePage ? Math.max(previous.newestItemSeq, newestItemSeq) : newestItemSeq,
     };
     if (!arrived) return undefined;
     if (renderPausedRef.current || drawerCatchupActiveRef.current) {
@@ -498,20 +532,8 @@ export function useTranscriptLiveFollowEffects(args: {
       viewportRestoreActiveRef.current = false;
       setMaskingViewportRestore(false);
     }
-    stick.current = true;
-    setFollowingLive(true);
-    resetSticky(sessionId);
-    freezeRef.current.key = null;
-    let frame = 0;
-    let attempts = 0;
-    const pin = (): void => {
-      const el = parentRef.current;
-      if (el) pinTranscriptToLatest(el);
-      if (++attempts < 3) frame = requestAnimationFrame(pin);
-    };
-    pin();
-    return () => cancelAnimationFrame(frame);
-  }, [liveUserItemSignature, optimisticDeliverySignature, pageId, sessionId]);
+    return pinOptimisticArrival(sessionId, items.length, refs);
+  }, [liveUserItemSignature, newestItemSeq, optimisticDeliverySignature, pageId, sessionId]);
 
   // A live Page is allowed to follow only for the duration of its active turn.
   // As soon as that turn settles, freeze it as an ordinary reading page at its
@@ -592,7 +614,7 @@ export function useTranscriptDetachedAndNonceEffects(args: {
     const el = parentRef.current;
     if (!el) return;
     if (stick.current) {
-      if (!desktopNavigation || !managesScrollHistory) pinTranscriptToLatest(el);
+      if (!desktopNavigation || !managesScrollHistory) pinTranscriptToLatest(el, freezeRef.current);
       // Stuck → no live anchor; clear so the next detach captures fresh (never
       // restores to a stale, pre-re-stick position → a jump).
       freezeRef.current.key = null;
@@ -644,16 +666,36 @@ export function useTranscriptDetachedAndNonceEffects(args: {
       presentedTimelineRef.current = latestTimelineRef.current;
       setRenderPausedForScroll(false);
     }
+    const wasFollowing = stick.current;
     stick.current = true;
     setFollowingLive(true);
     freezeRef.current.key = null;
     scheduleHistoryRelease();
+    if (!wasFollowing && parentRef.current) {
+      const sc = parentRef.current;
+      transcriptScrollTracker(sc).onFollowChanged(
+        true,
+        "catch_up_tap",
+        { scrollTop: sc.scrollTop, scrollHeight: sc.scrollHeight, clientHeight: sc.clientHeight },
+        {
+          sessionId,
+          mode: managesScrollHistoryRef.current ? "history" : "page",
+          working: workingRef.current,
+          windowLive: false,
+          itemsCount: itemsLength,
+        },
+      );
+    }
     let raf = 0;
     let tries = 0;
     const pin = (): void => {
       if (!stick.current) return;
       const el = parentRef.current;
-      if (el) pinTranscriptToLatest(el, freezeRef.current);
+      if (el)
+        (tries === 0 ? pinTranscriptStoppingMomentum : pinTranscriptToLatest)(
+          el,
+          freezeRef.current,
+        );
       if (++tries < 5) raf = requestAnimationFrame(pin);
     };
     pin();

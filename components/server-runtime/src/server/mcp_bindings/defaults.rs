@@ -93,6 +93,14 @@ fn execution_machine(hub: &Hub, session: &str) -> Result<String, String> {
     if meta.system || hub.is_managed_child(session) {
         return Err("managed and system sessions cannot use MCP bindings".into());
     }
+    if meta.subagent_parent_id.is_some()
+        && !meta
+            .subagent_policy
+            .as_ref()
+            .is_some_and(|policy| policy.enable_mcp_tools)
+    {
+        return Err("non-MCP subagent sessions cannot use MCP bindings".into());
+    }
     meta.execution_binding
         .as_ref()
         .and_then(ExecutionBinding::preparation)

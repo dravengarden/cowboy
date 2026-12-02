@@ -69,3 +69,20 @@ test("newest transcript seq ignores non-seq row keys", () => {
   assertEquals(newestTranscriptSeq(["12", "local-cmid", "7"]), 12);
   assertEquals(newestTranscriptSeq([]), 0);
 });
+
+test("Transcript updates newestItemSeq watermark even when a hydrated tail has no user prompts", async () => {
+  const transcript = await readTranscriptSource();
+  // `newestItemSeq` MUST be in the useLayoutEffect dependency list; omitting it
+  // left previous.newestItemSeq stuck at 0 after empty-mount -> prompt-free tail
+  // hydration, so scrolling up into an older prompt yanked the reader to bottom.
+  assert(
+    transcript.includes(
+      "[liveUserItemSignature, newestItemSeq, optimisticDeliverySignature, pageId, sessionId]",
+    ),
+  );
+  assert(
+    transcript.includes(
+      "newestItemSeq: samePage ? Math.max(previous.newestItemSeq, newestItemSeq) : newestItemSeq",
+    ),
+  );
+});

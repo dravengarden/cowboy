@@ -256,8 +256,14 @@ const childUpdate = (sessionId, update) => ({
   params: { sessionId, update },
 });
 
-test("the facade offers Subagent and StopSubagent to ordinary sessions only", () => {
-  assert.deepEqual(TOOL_NAMES.slice(-2), ["Subagent", "StopSubagent"]);
+test("the facade offers unified 5 subagent tools to ordinary sessions only", () => {
+  assert.deepEqual(TOOL_NAMES.slice(-5), [
+    "Subagent",
+    "SendSubagentMessage",
+    "ManageSubagents",
+    "DefineSubagent",
+    "StopSubagent",
+  ]);
   assert.equal(MANAGED_FACADE_TOOLS.includes("Subagent"), false);
   assert.equal(allowedTool("mcp_cowboy_Subagent"), true);
   assert.equal(allowedTool("invoke_subagent"), false);
@@ -428,10 +434,13 @@ test("the report is the child's last message and waiting returns it", async () =
   const last = updates(client, "s", "subagent_update").at(-1).params.update;
   assert.deepEqual(last.state, { state: "idle", stopReason: "end_turn" });
   assert.deepEqual(last.capabilities, { cancel: null });
-  assert.equal(sent(agent, "session/close").length, 1);
+  // M3: cleanly completed Tier A child stays idle for follow-up turns until explicitly killed.
+  assert.equal(sent(agent, "session/close").length, 0);
   // A later wait still reads the settled report.
   assert.equal((await proxy.subagents.wait("s", id, 0)).state, "completed");
   assert.equal(renderSubagent(id, outcome), `Subagent ${id} finished.\n\nFound it in a.rs`);
+  await proxy.subagents.kill("s", id);
+  assert.equal(sent(agent, "session/close").length, 1);
 });
 
 test("a wait that times out leaves the child running and says how to keep waiting", async () => {
@@ -1373,11 +1382,15 @@ test("a missing log cursor does not block starting a subagent", async () => {
   assert.equal((await proxy.subagents.wait("s", id, 0)).state, "completed");
 });
 
-test("a settled child's channel and facade session are revoked", async () => {
+test("a completed child stays idle until killed, then its channel and facade session are revoked", async () => {
   const made = await parent();
   const id = await startChild(made);
   assert.deepEqual(made.links, [[id, "s"]]);
   await endPrompt(made, id);
+  assert.deepEqual(made.unbound, []);
+  assert.deepEqual(made.forgotten, []);
+  await made.proxy.subagents.kill("s", id);
+  await flush();
   assert.deepEqual(made.unbound, ["channel-1"]);
   assert.deepEqual(made.forgotten, [id]);
 });

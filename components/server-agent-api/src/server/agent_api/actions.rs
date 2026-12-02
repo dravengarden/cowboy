@@ -697,20 +697,40 @@ async fn execute(
             super::code_reads::post_edit(state, meta, &args).await?,
         ));
     }
+    if meta.subagent_parent_id.is_some() {
+        return Err("subagent_mutation_forbidden");
+    }
     if action == "commands.read" {
         return super::command_actions::execute_read(state, meta, args).await;
     }
+    if action == "subagents.read" {
+        return super::subagent_actions::execute_read(state, meta, args).await;
+    }
+    if action == "subagents.define" {
+        return super::subagent_actions::execute_define(state, meta, args).await;
+    }
     let operation = operation
-        .filter(|id| crate::managed_calls::valid_id(id))
+        .filter(|id| super::manifest::validate_operation_id(id))
         .ok_or("invalid_operation")?;
     if operation.starts_with("sa-") {
         return Err("reserved_operation_prefix");
+    }
+    if !super::manifest::is_declared_action(action) {
+        return Err("unknown_operation");
     }
     match action {
         "commands.start" => {
             super::command_actions::execute_start(state, meta, args, operation, invocation).await
         }
         "commands.stop" => super::command_actions::execute_stop(state, meta, args).await,
+        "subagents.start" => {
+            super::subagent_actions::execute_start(state, meta, args, operation).await
+        }
+        "subagents.send" => {
+            super::subagent_actions::execute_send(state, meta, args, operation).await
+        }
+        "subagents.stop" => super::subagent_actions::execute_stop(state, meta, args).await,
+        "subagents.kill" => super::subagent_actions::execute_kill(state, meta, args).await,
         "superagent.follow_up" | "superagent.propose" => Ok(success(
             super::super::superagent::execute(state, meta, action, args, operation).await?,
         )),
@@ -970,7 +990,9 @@ async fn receipt(
         return Err("invalid_argument");
     }
     let input: ReceiptInput = serde_json::from_value(args).map_err(|_| "invalid_argument")?;
-    if !crate::managed_calls::valid_id(&input.operation) {
+    if !super::manifest::validate_operation_id(&input.operation)
+        || !super::manifest::validate_receipt_domain(&input.domain)
+    {
         return Err("invalid_argument");
     }
     match input.domain.as_str() {

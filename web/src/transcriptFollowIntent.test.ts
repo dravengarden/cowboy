@@ -1,12 +1,15 @@
+import { readTranscriptSource } from "./appSource.test.ts";
 import { test } from "bun:test";
 import { assertEquals } from "../../tools/test-assert.ts";
 import {
+  canNestedElementScrollVertically,
+  isPointerOverScrollbarEdge,
   keyLeavesLatest,
   keyMovesTranscriptViewport,
+  shouldFollowAtBottomEdge,
+  shouldRecoverUnexpectedFollowDrift,
   shouldRestoreDetachedAnchor,
   transcriptScrollHasReaderIntent,
-  canNestedElementScrollVertically,
-  shouldFollowAtBottomEdge,
   wheelLeavesLatest,
 } from "./transcriptFollowIntent.ts";
 
@@ -31,15 +34,7 @@ test("keyboard follow intent preserves following for bottom-bound commands", () 
 });
 
 test("keyboard viewport motion is armed in both directions", () => {
-  for (const key of [
-    "ArrowUp",
-    "ArrowDown",
-    "PageUp",
-    "PageDown",
-    "Home",
-    "End",
-    " ",
-  ]) {
+  for (const key of ["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]) {
     assertEquals(keyMovesTranscriptViewport({ key }), true, key);
   }
   for (const key of ["Tab", "Enter", "Escape", "a"]) {
@@ -54,10 +49,7 @@ test("layout-compensating scroll does not claim reader ownership", () => {
     pointerActive: false,
     directManipulationActive: false,
   };
-  assertEquals(
-    transcriptScrollHasReaderIntent(layoutCompensation),
-    false,
-  );
+  assertEquals(transcriptScrollHasReaderIntent(layoutCompensation), false);
   for (const owner of [
     "nativeScrollActive",
     "touchActive",
@@ -128,20 +120,127 @@ test("nested vertical scroller claims wheel only while it can still scroll in th
 
     // At top of nested scroller: wheel up cannot scroll nested, wheel down can.
     nested.scrollTop = 0;
-    assertEquals(canNestedElementScrollVertically(leaf as unknown as EventTarget, boundary as unknown as HTMLElement, -20), false);
-    assertEquals(canNestedElementScrollVertically(leaf as unknown as EventTarget, boundary as unknown as HTMLElement, 20), true);
+    assertEquals(
+      canNestedElementScrollVertically(
+        leaf as unknown as EventTarget,
+        boundary as unknown as HTMLElement,
+        -20,
+      ),
+      false,
+    );
+    assertEquals(
+      canNestedElementScrollVertically(
+        leaf as unknown as EventTarget,
+        boundary as unknown as HTMLElement,
+        20,
+      ),
+      true,
+    );
 
     // Mid-scroll inside nested scroller: both directions stay owned by nested.
     nested.scrollTop = 80;
-    assertEquals(canNestedElementScrollVertically(leaf as unknown as EventTarget, boundary as unknown as HTMLElement, -20), true);
-    assertEquals(canNestedElementScrollVertically(leaf as unknown as EventTarget, boundary as unknown as HTMLElement, 20), true);
+    assertEquals(
+      canNestedElementScrollVertically(
+        leaf as unknown as EventTarget,
+        boundary as unknown as HTMLElement,
+        -20,
+      ),
+      true,
+    );
+    assertEquals(
+      canNestedElementScrollVertically(
+        leaf as unknown as EventTarget,
+        boundary as unknown as HTMLElement,
+        20,
+      ),
+      true,
+    );
 
     // At bottom of nested scroller: wheel down passes out, wheel up stays owned.
     nested.scrollTop = 300;
-    assertEquals(canNestedElementScrollVertically(leaf as unknown as EventTarget, boundary as unknown as HTMLElement, 20), false);
-    assertEquals(canNestedElementScrollVertically(leaf as unknown as EventTarget, boundary as unknown as HTMLElement, -20), true);
+    assertEquals(
+      canNestedElementScrollVertically(
+        leaf as unknown as EventTarget,
+        boundary as unknown as HTMLElement,
+        20,
+      ),
+      false,
+    );
+    assertEquals(
+      canNestedElementScrollVertically(
+        leaf as unknown as EventTarget,
+        boundary as unknown as HTMLElement,
+        -20,
+      ),
+      true,
+    );
   } finally {
     (globalThis as unknown as { Element: unknown }).Element = prevElement;
     (globalThis as unknown as { HTMLElement: unknown }).HTMLElement = prevHtml;
   }
+});
+
+test("isPointerOverScrollbarEdge detects mouse clicks over the right scrollbar strip only", () => {
+  const rect = { top: 40, bottom: 1359, right: 1200 };
+  assertEquals(isPointerOverScrollbarEdge(null, rect, 16), false);
+  assertEquals(isPointerOverScrollbarEdge({ x: 320, y: 900 }, rect, 16), false);
+  assertEquals(isPointerOverScrollbarEdge({ x: 1100, y: 500 }, rect, 16), false);
+  assertEquals(isPointerOverScrollbarEdge({ x: 1192, y: 500 }, rect, 16), true);
+  assertEquals(isPointerOverScrollbarEdge({ x: 1176, y: 500 }, rect, 16), true);
+  assertEquals(isPointerOverScrollbarEdge({ x: 1192, y: 20 }, rect, 16), false);
+  assertEquals(isPointerOverScrollbarEdge({ x: 1192, y: 1400 }, rect, 16), false);
+});
+
+test("shouldRecoverUnexpectedFollowDrift re-pins spontaneous jumps while preserving scrollbar drags", () => {
+  assertEquals(
+    shouldRecoverUnexpectedFollowDrift({
+      following: true,
+      readerOwned: false,
+      fromBottom: 5450,
+      pointerOverScrollbar: false,
+    }),
+    true,
+  );
+  assertEquals(
+    shouldRecoverUnexpectedFollowDrift({
+      following: true,
+      readerOwned: false,
+      fromBottom: 5450,
+      pointerOverScrollbar: true,
+    }),
+    false,
+  );
+  assertEquals(
+    shouldRecoverUnexpectedFollowDrift({
+      following: true,
+      readerOwned: true,
+      fromBottom: 5450,
+      pointerOverScrollbar: false,
+    }),
+    false,
+  );
+  assertEquals(
+    shouldRecoverUnexpectedFollowDrift({
+      following: false,
+      readerOwned: false,
+      fromBottom: 5450,
+      pointerOverScrollbar: false,
+    }),
+    false,
+  );
+  assertEquals(
+    shouldRecoverUnexpectedFollowDrift({
+      following: true,
+      readerOwned: false,
+      fromBottom: 1,
+      pointerOverScrollbar: false,
+    }),
+    false,
+  );
+});
+
+test("Transcript self-heals non-reader follow drift and disables native overflow-anchor", async () => {
+  const src = await readTranscriptSource();
+  assertEquals(src.includes("classifyNonReaderFollowScroll("), true);
+  assertEquals(src.includes('overflowAnchor: "none"'), true);
 });

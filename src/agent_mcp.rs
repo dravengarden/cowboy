@@ -96,6 +96,8 @@ struct Surface {
     actions: bool,
     commands: bool,
     orchestrator_accepted: bool,
+    subagents_enabled: bool,
+    subagents_worktrees: bool,
 }
 
 impl From<bool> for Surface {
@@ -105,6 +107,8 @@ impl From<bool> for Surface {
             actions: enabled,
             commands: false,
             orchestrator_accepted: false,
+            subagents_enabled: false,
+            subagents_worktrees: false,
         }
     }
 }
@@ -138,6 +142,8 @@ fn startup_surface(reply: &Value) -> Surface {
             actions: reply["actions"] == true,
             commands: reply["commands"]["enabled"] == true,
             orchestrator_accepted: reply["orchestrator_accepted"] == true,
+            subagents_enabled: reply["subagents"]["enabled"] == true,
+            subagents_worktrees: reply["subagents"]["worktrees"] == true,
         }
     } else if matches!(
         reply["error"]["code"].as_str(),
@@ -300,6 +306,8 @@ async fn handle(
         actions,
         commands,
         orchestrator_accepted,
+        subagents_enabled,
+        subagents_worktrees,
     } = surface.into();
     match method {
         "initialize" => {
@@ -314,7 +322,11 @@ async fn handle(
                     "resources": {},
                     "experimental": {
                         "cowboyCommands": {"enabled": commands},
-                        "cowboyOrchestrator": {"accepted": orchestrator_accepted}
+                        "cowboyOrchestrator": {"accepted": orchestrator_accepted},
+                        "cowboySubagents": {
+                            "enabled": subagents_enabled,
+                            "worktrees": subagents_worktrees
+                        }
                     }
                 },
                 "serverInfo": {"name": "cowboy", "version": env!("CARGO_PKG_VERSION")},
@@ -790,6 +802,8 @@ mod tests {
             actions: false,
             commands: false,
             orchestrator_accepted: false,
+            subagents_enabled: false,
+            subagents_worktrees: false,
         };
         let init_old = handle("initialize", &json!({}), old).await.unwrap();
         assert_eq!(
@@ -800,14 +814,25 @@ mod tests {
             init_old["capabilities"]["experimental"]["cowboyOrchestrator"]["accepted"],
             false
         );
+        assert_eq!(
+            init_old["capabilities"]["experimental"]["cowboySubagents"]["enabled"],
+            false
+        );
+        assert_eq!(
+            init_old["capabilities"]["experimental"]["cowboySubagents"]["worktrees"],
+            false
+        );
         let with_cmd = startup_surface(&json!({
             "state": "ok",
             "actions": true,
             "commands": {"enabled": true},
-            "orchestrator_accepted": true
+            "orchestrator_accepted": true,
+            "subagents": {"enabled": true, "worktrees": true}
         }));
         assert!(with_cmd.commands);
         assert!(with_cmd.orchestrator_accepted);
+        assert!(with_cmd.subagents_enabled);
+        assert!(with_cmd.subagents_worktrees);
         let init_cmd = handle("initialize", &json!({}), with_cmd).await.unwrap();
         assert_eq!(
             init_cmd["capabilities"]["experimental"]["cowboyCommands"]["enabled"],
@@ -815,6 +840,14 @@ mod tests {
         );
         assert_eq!(
             init_cmd["capabilities"]["experimental"]["cowboyOrchestrator"]["accepted"],
+            true
+        );
+        assert_eq!(
+            init_cmd["capabilities"]["experimental"]["cowboySubagents"]["enabled"],
+            true
+        );
+        assert_eq!(
+            init_cmd["capabilities"]["experimental"]["cowboySubagents"]["worktrees"],
             true
         );
         let list = handle("tools/list", &Value::Null, old).await.unwrap();

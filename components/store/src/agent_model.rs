@@ -90,18 +90,65 @@ pub const CALL_NOTICE_PREFIX: &str = "call-notice:";
 /// background commands terminated. Shares the exact durable delivery state
 /// machine and deduplication semantics as [`CALL_NOTICE_PREFIX`].
 pub const BG_COMMAND_NOTICE_PREFIX: &str = "bg-command-notice:";
+/// A Controller notice telling a parent session that one of its durable
+/// Tier B subagents settled a turn (`subagent-notice:<subagent_id>:<turn_seq>`).
+/// Shares the exact durable delivery state machine and deduplication semantics
+/// as [`CALL_NOTICE_PREFIX`].
+pub const SUBAGENT_NOTICE_PREFIX: &str = "subagent-notice:";
+
+/// Exhaustive classification of Controller-tracked durable completion notices.
+/// Using an enum ensures every notice-routing, recovery, and origin site
+/// handles all notice tables without missed prefix branches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NoticeKind {
+    Call,
+    BackgroundCommand,
+    Subagent,
+}
+
+impl NoticeKind {
+    #[must_use]
+    pub fn from_cmid(cmid: &str) -> Option<Self> {
+        if cmid.starts_with(CALL_NOTICE_PREFIX) {
+            Some(Self::Call)
+        } else if cmid.starts_with(BG_COMMAND_NOTICE_PREFIX) {
+            Some(Self::BackgroundCommand)
+        } else if cmid.starts_with(SUBAGENT_NOTICE_PREFIX) {
+            Some(Self::Subagent)
+        } else {
+            None
+        }
+    }
+
+    #[must_use]
+    pub const fn prefix(self) -> &'static str {
+        match self {
+            Self::Call => CALL_NOTICE_PREFIX,
+            Self::BackgroundCommand => BG_COMMAND_NOTICE_PREFIX,
+            Self::Subagent => SUBAGENT_NOTICE_PREFIX,
+        }
+    }
+
+    #[must_use]
+    pub const fn echo_like(self) -> &'static str {
+        match self {
+            Self::Call => "call-notice:%",
+            Self::BackgroundCommand => "bg-command-notice:%",
+            Self::Subagent => "subagent-notice:%",
+        }
+    }
+}
 
 /// Returns true when `cmid` is a Controller-tracked durable completion notice
-/// (`call-notice:` or `bg-command-notice:`).
+/// (`call-notice:`, `bg-command-notice:`, or `subagent-notice:`).
 #[must_use]
 pub fn is_tracked_notice_cmid(cmid: &str) -> bool {
-    cmid.starts_with(CALL_NOTICE_PREFIX) || cmid.starts_with(BG_COMMAND_NOTICE_PREFIX)
+    NoticeKind::from_cmid(cmid).is_some()
 }
 
 /// Returns true when a client-authored message or operation ID uses a
 /// reserved completion-notice namespace or embeds a NUL byte that persistence
-/// would strip (which could otherwise forge `call-notice:` or
-/// `bg-command-notice:` after storage).
+/// would strip (which could otherwise forge a tracked notice after storage).
 #[must_use]
 pub fn is_reserved_call_notice_cmid(raw: &str) -> bool {
     raw.contains('\0') || is_tracked_notice_cmid(raw)

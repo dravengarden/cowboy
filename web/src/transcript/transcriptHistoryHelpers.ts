@@ -236,10 +236,8 @@ export async function runScrollbackFillLoop(args: ScrollbackRunArgs): Promise<vo
 }
 
 export interface ViewportBackfillFrameArgs {
-  sessionId: string;
   desktopNavigation: boolean;
   fromResize: boolean;
-  paging: SessionPaging;
   refs: TranscriptSharedRefs;
   renderableItemCountRef: React.RefObject<number>;
   timelineEventCountRef: React.RefObject<number>;
@@ -251,24 +249,56 @@ export interface ViewportBackfillFrameArgs {
   setScrollbackFailed: React.Dispatch<React.SetStateAction<boolean>>;
 }
 
+function triggerViewportBackfillLoad(
+  args: ViewportBackfillFrameArgs,
+  currentSessionId: string,
+  requestedCursor: number | null,
+): void {
+  const {
+    refs,
+    viewportBackfillCursorRef,
+    viewportBackfillSettlingRef,
+    viewportBackfillSettleTimerRef,
+  } = args;
+  const { sessionIdRef, viewportBackfillAllowanceRef, requestViewportBackfillRef } = refs;
+  viewportBackfillAllowanceRef.current -= 1;
+  viewportBackfillSettlingRef.current = true;
+  viewportBackfillCursorRef.current = requestedCursor;
+  void loadOlder(currentSessionId).finally(() => {
+    if (
+      sessionIdRef.current === currentSessionId &&
+      viewportBackfillCursorRef.current === requestedCursor
+    ) {
+      viewportBackfillCursorRef.current = null;
+      if (viewportBackfillSettleTimerRef.current !== null) {
+        globalThis.clearTimeout(viewportBackfillSettleTimerRef.current);
+      }
+      viewportBackfillSettleTimerRef.current = globalThis.setTimeout(() => {
+        viewportBackfillSettleTimerRef.current = null;
+        viewportBackfillSettlingRef.current = false;
+        requestViewportBackfillRef.current(false);
+      }, VIEWPORT_BACKFILL_SETTLE_MS);
+    }
+  });
+}
+
 export function evaluateViewportBackfillFrame(args: ViewportBackfillFrameArgs): void {
   const {
-    sessionId,
     desktopNavigation,
     fromResize,
-    paging,
     refs,
     renderableItemCountRef,
     timelineEventCountRef,
     semanticRecoveryCursorRef,
     viewportBackfillCursorRef,
     viewportBackfillSettlingRef,
-    viewportBackfillSettleTimerRef,
     setBackfillingViewport,
     setScrollbackFailed,
   } = args;
   const {
     parentRef,
+    sessionIdRef,
+    pagingRef,
     managesScrollHistoryRef,
     stick,
     viewportRestoreActiveRef,
@@ -278,7 +308,9 @@ export function evaluateViewportBackfillFrame(args: ViewportBackfillFrameArgs): 
     requestViewportBackfillRef,
   } = refs;
   const el = parentRef.current;
-  if (!el || !paging) {
+  const currentPaging = pagingRef.current;
+  const currentSessionId = sessionIdRef.current;
+  if (!el || !currentPaging) {
     setBackfillingViewport(false);
     return;
   }
@@ -293,21 +325,21 @@ export function evaluateViewportBackfillFrame(args: ViewportBackfillFrameArgs): 
       managed: managesScrollHistoryRef.current,
       itemCount: renderableItemCountRef.current,
       timelineEventCount: timelineEventCountRef.current,
-      reachedStart: paging.reachedStart,
-      loadingOlder: paging.loadingOlder,
-      beforeSeq: paging.beforeSeq,
+      reachedStart: currentPaging.reachedStart,
+      loadingOlder: currentPaging.loadingOlder,
+      beforeSeq: currentPaging.beforeSeq,
     })
   ) {
-    const cursor = paging.beforeSeq;
+    const cursor = currentPaging.beforeSeq;
     if (semanticRecoveryCursorRef.current === cursor) {
       setBackfillingViewport(false);
       return;
     }
     semanticRecoveryCursorRef.current = cursor;
     setBackfillingViewport(true);
-    void loadPreviousQuestionPage(sessionId)
+    void loadPreviousQuestionPage(currentSessionId)
       .then((progressed) => {
-        if (!progressed) setScrollbackFailed(true);
+        if (!progressed && sessionIdRef.current === currentSessionId) setScrollbackFailed(true);
       })
       .finally(() => {
         requestViewportBackfillRef.current(false);
@@ -320,8 +352,8 @@ export function evaluateViewportBackfillFrame(args: ViewportBackfillFrameArgs): 
   });
   if (
     !automaticBackfillAllowed ||
-    paging.reachedStart ||
-    paging.beforeSeq === null ||
+    currentPaging.reachedStart ||
+    currentPaging.beforeSeq === null ||
     (desktopNavigation && fromResize)
   ) {
     setBackfillingViewport(false);
@@ -346,9 +378,9 @@ export function evaluateViewportBackfillFrame(args: ViewportBackfillFrameArgs): 
     allowed: automaticBackfillAllowed,
     desktop: desktopNavigation,
     fromResize,
-    reachedStart: paging.reachedStart,
+    reachedStart: currentPaging.reachedStart,
     loadingOlder: false,
-    beforeSeq: paging.beforeSeq,
+    beforeSeq: currentPaging.beforeSeq,
     scrollHeight: el.scrollHeight,
     clientHeight: el.clientHeight,
     loadingFillHeight,
@@ -362,9 +394,9 @@ export function evaluateViewportBackfillFrame(args: ViewportBackfillFrameArgs): 
       !viewportBackfillSettlingRef.current,
     desktop: desktopNavigation,
     fromResize,
-    reachedStart: paging.reachedStart,
-    loadingOlder: paging.loadingOlder,
-    beforeSeq: paging.beforeSeq,
+    reachedStart: currentPaging.reachedStart,
+    loadingOlder: currentPaging.loadingOlder,
+    beforeSeq: currentPaging.beforeSeq,
     scrollHeight: el.scrollHeight,
     clientHeight: el.clientHeight,
     loadingFillHeight,
@@ -372,32 +404,13 @@ export function evaluateViewportBackfillFrame(args: ViewportBackfillFrameArgs): 
   });
   const requestOwned =
     viewportBackfillCursorRef.current !== null ||
-    paging.loadingOlder ||
+    currentPaging.loadingOlder ||
     viewportBackfillSettlingRef.current;
   setBackfillingViewport(hasVisibleGap);
   setViewportBackfillPaused(
     hasVisibleGap && !requestOwned && viewportBackfillAllowanceRef.current <= 0,
   );
-  if (needsOlderPage && paging.beforeSeq !== viewportBackfillCursorRef.current) {
-    const requestedCursor = paging.beforeSeq;
-    viewportBackfillAllowanceRef.current -= 1;
-    viewportBackfillSettlingRef.current = true;
-    viewportBackfillCursorRef.current = requestedCursor;
-    void loadOlder(sessionId).finally(() => {
-      if (viewportBackfillCursorRef.current === requestedCursor) {
-        viewportBackfillCursorRef.current = null;
-        // Let the new rows, images and Markdown establish real geometry
-        // before spending another page. Later image decode/fallback changes
-        // are covered by the row ResizeObserver below.
-        if (viewportBackfillSettleTimerRef.current !== null) {
-          globalThis.clearTimeout(viewportBackfillSettleTimerRef.current);
-        }
-        viewportBackfillSettleTimerRef.current = globalThis.setTimeout(() => {
-          viewportBackfillSettleTimerRef.current = null;
-          viewportBackfillSettlingRef.current = false;
-          requestViewportBackfillRef.current(false);
-        }, VIEWPORT_BACKFILL_SETTLE_MS);
-      }
-    });
+  if (needsOlderPage && currentPaging.beforeSeq !== viewportBackfillCursorRef.current) {
+    triggerViewportBackfillLoad(args, currentSessionId, currentPaging.beforeSeq);
   }
 }

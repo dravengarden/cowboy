@@ -22,6 +22,7 @@ import { LIMITS, ToolError } from "./facade-tools.mjs";
 import { isUnrestrictedMode } from "./plan-gate.mjs";
 import { agyNotice, isRetryAgyNotice } from "./presentation.mjs";
 import { childProjection } from "./projection.mjs";
+import { SubagentDefinitions } from "./subagent-definitions.mjs";
 
 /** What a child is told beside the projection its parent got. */
 export const SUBAGENT_GUIDANCE = [
@@ -42,6 +43,8 @@ const SETTLE_TIMEOUT_MS = 10_000;
 const EVIDENCE_WAIT_MS = 15_000;
 /** Settled children kept for a later wait or stop, per proxy. */
 const MAX_KEPT = 64;
+/** Idle reusable Tier A children kept alive per parent across turns (LRU). */
+export const MAX_IDLE_CHILDREN = 16;
 /** The most configuration replays a child gets from its parent. */
 const MAX_CONFIG = 16;
 /** Frames of a child held until the worker knows it (bounded). */
@@ -259,6 +262,32 @@ export class Subagents {
      * `children`, which prunes settled children while the worker keeps their row.
      */
     this.configFence = new Set();
+    /** Built-in (`self`, `research`) and custom (`DefineSubagent`) types. */
+    this.definitions = new SubagentDefinitions();
+  }
+
+  /** Register a custom subagent type for this session. */
+  defineType(spec) {
+    return this.definitions.define(spec);
+  }
+
+  /** List built-in and custom subagent types. */
+  listTypes() {
+    return this.definitions.list();
+  }
+
+  /** Whether `typeName` resolves to a strictly read-only, no-MCP subagent type. */
+  isStrictlyReadOnlyType(typeName) {
+    return this.definitions.isStrictlyReadOnly(typeName);
+  }
+
+  /** Whether an existing child of `parentId` is strictly read-only and no-MCP. */
+  isStrictlyReadOnlyChild(parentId, id) {
+    const child = this.children.get(id);
+    if (!child || child.parent !== parentId) return false;
+    return Boolean(
+      child.definition && !child.definition.enableWriteTools && !child.definition.enableMcpTools,
+    );
   }
 
   /** The worker's `initialize` request. */
@@ -643,12 +672,14 @@ export class Subagents {
    */
   async start(
     parentId,
-    { prompt, description, model },
+    { prompt, description, model, typeName, role },
     { parentFacadeTurn = undefined, decision = undefined, signal = undefined } = {},
   ) {
     const { proxy } = this;
     if (!this.supported) throw new ToolError("This Cowboy client does not support subagents.");
     if (this.owns(parentId)) throw new ToolError("A subagent cannot start subagents.");
+    const def = this.definitions.resolve(typeName);
+    const strictlyReadOnly = !def.enableWriteTools && !def.enableMcpTools;
     const setup = this.setups.get(parentId);
     const parentTurn = proxy.turns.get(parentId);
     const facadeTurn = parentFacadeTurn ?? proxy.facade?.sessions?.get(parentId)?.turn;
@@ -667,8 +698,15 @@ export class Subagents {
     }
     const mode = proxy.effectiveMode(parentId);
     if (!isUnrestrictedMode(mode)) {
-      if (mode === "plan") throw new ToolError("Subagents are not available in plan mode.");
-      throw new ToolError("The session's mode is not known yet.");
+      if (mode === "plan" && strictlyReadOnly) {
+        // Strictly read-only, no-MCP subagent types (e.g. `research`) are permitted in plan mode.
+      } else if (mode === "plan") {
+        throw new ToolError(
+          "Only strictly read-only subagent types (such as 'research') are available in plan mode.",
+        );
+      } else {
+        throw new ToolError("The session's mode is not known yet.");
+      }
     }
     // Validate optional same-quota-group model override and Orchestrator acceptance
     // grant before opening any native session.
@@ -691,13 +729,23 @@ export class Subagents {
     // Latched whatever the child settles to: its traffic shares the log.
     parentTurn.subagents = true;
     const epoch = group.epoch;
-    const title = titleOf(description, prompt);
+    const trimmedRole =
+      typeof role === "string" && role.trim() ? role.trim().slice(0, 80) : undefined;
+    const title = titleOf(trimmedRole || description, prompt);
+    const childPolicy = Object.freeze({
+      isSubagent: true,
+      readOnly: !def.enableWriteTools,
+      allowMcp: def.enableMcpTools,
+    });
     const child = {
       id: undefined,
       parent: parentId,
       parentTurn,
       epoch,
       title,
+      role: trimmedRole,
+      definition: def,
+      policy: childPolicy,
       prompt,
       state: "starting",
       announced: false,
@@ -707,14 +755,17 @@ export class Subagents {
       error: undefined,
       stopReason: undefined,
       cancelled: false,
+      keepIdleOnCancel: false,
+      lastOutcomeState: undefined,
       replied: false,
       closed: false,
-      // The parent's settings were replayed onto it: its model is then known
-      // only from the last replay's answer (see `configUpdateIgnored`).
       replayed: false,
       channel: undefined,
       cursor: undefined,
       killTimer: undefined,
+      facadeCleanup: undefined,
+      turnCount: 1,
+      lastUsedAt: Date.now(),
       settled: undefined,
       done: undefined,
     };
@@ -742,7 +793,7 @@ export class Subagents {
         throw new ToolError(MODE_CHANGED);
       }
       const now = proxy.effectiveMode(parentId);
-      if (!isUnrestrictedMode(now)) {
+      if (!isUnrestrictedMode(now) && !(now === "plan" && strictlyReadOnly)) {
         throw new ToolError(MODE_CHANGED);
       }
     };
@@ -758,14 +809,16 @@ export class Subagents {
     try {
       runtime = await proxy.runtime;
       check();
-      child.channel = runtime.newChannel();
+      child.channel = runtime.newChannel(childPolicy);
       const created = await this.request("session/new", {
         cwd: setup.cwd,
         mcpServers: [runtime.mcpServer(child.channel)],
         _meta: {
           antigravity: {
             systemPrompt: {
-              append: [childProjection(setup.projection), SUBAGENT_GUIDANCE].join("\n\n"),
+              append: [childProjection(setup.projection), SUBAGENT_GUIDANCE, def.systemPrompt]
+                .filter(Boolean)
+                .join("\n\n"),
             },
           },
         },
@@ -784,7 +837,7 @@ export class Subagents {
       group.ids.add(nativeId);
       this.children.set(nativeId, child);
       runtime.bindChannel(child.channel, nativeId);
-      runtime.facade.link?.(nativeId, parentId);
+      runtime.facade.link?.(nativeId, parentId, childPolicy);
       // The child's model as agy itself confirmed it: the new session's
       // configuration, then the full configuration the last replay answered
       // with. A replay whose answer lists no model leaves it unknown.
@@ -1068,7 +1121,7 @@ export class Subagents {
     });
   }
 
-  /** End `child` for good: its row, its waiters and its native session. */
+  /** End `child` for good, or park it `idle` when a Tier A turn finishes cleanly. */
   finishChild(child, state, { stopReason, error } = {}) {
     if (child.id !== undefined) {
       this.proxy.retirePermissions?.({ sessionId: child.id, reason: "The subagent ended." });
@@ -1078,10 +1131,34 @@ export class Subagents {
     }
     if (!RUNNING.has(child.state)) return;
     clearTimeout(child.killTimer);
-    child.state = state;
+    child.killTimer = undefined;
     child.stopReason = stopReason;
     child.error = error;
     child.report = bounded(child.text.trim(), LIMITS.subagentReportChars);
+    if (
+      (state === "completed" || (state === "cancelled" && child.keepIdleOnCancel)) &&
+      child.id !== undefined &&
+      !child.closed
+    ) {
+      child.keepIdleOnCancel = false;
+      child.lastOutcomeState = state;
+      child.state = "idle";
+      child.lastUsedAt = Date.now();
+      if (child.announced) {
+        const idle = {
+          state: "idle",
+          stopReason: stopReason ?? (state === "cancelled" ? "cancelled" : "end_turn"),
+        };
+        this.announce(child, { capabilities: { cancel: null }, state: idle });
+      }
+      child.settled();
+      this.evictIdle(child.parent);
+      this.prune();
+      return;
+    }
+    child.keepIdleOnCancel = false;
+    child.lastOutcomeState = state;
+    child.state = state;
     if (child.id !== undefined) {
       if (child.announced) {
         const idle = { state: "idle", stopReason: stopReason ?? "end_turn" };
@@ -1093,6 +1170,22 @@ export class Subagents {
     }
     child.settled();
     this.prune();
+  }
+
+  /** Evict oldest idle Tier A children of `parentId` beyond `MAX_IDLE_CHILDREN`. */
+  evictIdle(parentId) {
+    const group = this.groups.get(parentId);
+    if (!group) return;
+    const idles = [...group.ids]
+      .map((id) => this.children.get(id))
+      .filter((child) => child?.state === "idle")
+      .sort((a, b) => (a.lastUsedAt ?? 0) - (b.lastUsedAt ?? 0));
+    const excess = idles.length - MAX_IDLE_CHILDREN;
+    for (const evicted of idles.slice(0, Math.max(0, excess))) {
+      evicted.state = "completed";
+      this.closeNative(evicted);
+      this.retire(evicted);
+    }
   }
 
   /**
@@ -1144,14 +1237,20 @@ export class Subagents {
    * until that turn finishes, then `finish()` prunes them down to `MAX_KEPT`.
    */
   prune() {
+    let idleCount = 0;
     const settled = [...this.children].filter(([, child]) => {
       if (RUNNING.has(child.state)) return false;
+      if (child.state === "idle") {
+        idleCount += 1;
+        return false;
+      }
       const group = this.groups.get(child.parent);
       const activeInCurrentTurn =
         group !== undefined && child.epoch === group.epoch && this.proxy.turns.has(child.parent);
       return !activeInCurrentTurn;
     });
-    for (const [id, child] of settled.slice(0, Math.max(0, settled.length - MAX_KEPT))) {
+    const keepTerminal = Math.max(0, MAX_KEPT - idleCount);
+    for (const [id, child] of settled.slice(0, Math.max(0, settled.length - keepTerminal))) {
       this.children.delete(id);
       this.groups.get(child.parent)?.ids.delete(id);
     }
@@ -1160,7 +1259,242 @@ export class Subagents {
   /** `child` as the model sees it. */
   outcome(child) {
     if (RUNNING.has(child.state)) return { state: "running" };
+    if (child.state === "idle") {
+      return {
+        state: child.lastOutcomeState ?? "completed",
+        report: child.report,
+        error: undefined,
+      };
+    }
     return { state: child.state, report: child.report, error: child.error };
+  }
+
+  /** Send a follow-up turn to an `idle` Tier A child, keeping its conversation context. */
+  async reopen(
+    parentId,
+    id,
+    message,
+    { parentFacadeTurn = undefined, decision = undefined, signal = undefined } = {},
+  ) {
+    const { proxy } = this;
+    const child = this.owned(parentId, id);
+    if (RUNNING.has(child.state)) {
+      throw new ToolError(
+        `Subagent ${id} is currently running; wait for it or stop it before sending another message.`,
+      );
+    }
+    if (child.state !== "idle" || child.closed) {
+      throw new ToolError(`Subagent ${id} is closed and cannot receive follow-up messages.`);
+    }
+    const parentTurn = proxy.turns.get(parentId);
+    const facadeTurn = parentFacadeTurn ?? proxy.facade?.sessions?.get(parentId)?.turn;
+    if (
+      !parentTurn ||
+      parentTurn.cancelled ||
+      parentTurn.closed ||
+      parentTurn.uncertain !== undefined ||
+      facadeTurn?.cancelled ||
+      facadeTurn?.ended ||
+      facadeTurn?.uncertain !== undefined ||
+      signal?.aborted
+    ) {
+      throw new ToolError("Subagents can only receive messages inside a running turn.");
+    }
+    const strictlyReadOnly = Boolean(
+      child.definition && !child.definition.enableWriteTools && !child.definition.enableMcpTools,
+    );
+    const mode = proxy.effectiveMode(parentId);
+    if (!isUnrestrictedMode(mode) && !(mode === "plan" && strictlyReadOnly)) {
+      if (mode === "plan") {
+        throw new ToolError(
+          "Only strictly read-only subagents can receive follow-up messages in plan mode.",
+        );
+      }
+      throw new ToolError("The session's mode is not known yet.");
+    }
+    if (typeof decision?.confirm === "function" && !decision.confirm()) {
+      throw new ToolError(MODE_CHANGED);
+    }
+    const group = this.group(parentId);
+    const runtime = await proxy.runtime;
+    if (
+      proxy.turns.get(parentId) !== parentTurn ||
+      parentTurn.cancelled ||
+      parentTurn.closed ||
+      signal?.aborted
+    ) {
+      throw new ToolError(TURN_ENDED);
+    }
+    const cursor = await runtime.evidence.mark();
+    if (
+      proxy.turns.get(parentId) !== parentTurn ||
+      parentTurn.cancelled ||
+      parentTurn.closed ||
+      signal?.aborted
+    ) {
+      throw new ToolError(TURN_ENDED);
+    }
+    // Complete Tier A reopen reset (§4.3).
+    clearTimeout(child.killTimer);
+    child.killTimer = undefined;
+    child.parentTurn = parentTurn;
+    child.epoch = group.epoch;
+    parentTurn.subagents = true;
+    child.state = "running";
+    child.cancelled = false;
+    child.keepIdleOnCancel = false;
+    child.lastOutcomeState = undefined;
+    child.replied = false;
+    child.text = "";
+    child.messageId = undefined;
+    child.terminalNotice = undefined;
+    child.report = "";
+    child.error = undefined;
+    child.stopReason = undefined;
+    child.facadeCleanup = undefined;
+    child.cursor = cursor;
+    child.turnCount = (child.turnCount ?? 1) + 1;
+    child.lastUsedAt = Date.now();
+    child.done = new Promise((done) => {
+      child.settled = done;
+    });
+    runtime.facade.relinkParentTurn?.(child.id, parentId, facadeTurn);
+    this.announce(child, {
+      capabilities: { cancel: {} },
+      state: { state: "running" },
+    });
+    const messageId = `cowboy-subagent-${child.id}-t${child.turnCount}`;
+    proxy.client({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: parentId,
+        update: {
+          sessionUpdate: "session_message",
+          messageId,
+          senderSessionId: parentId,
+          recipientSessionId: child.id,
+          recipientMessageId: messageId,
+          content: [{ type: "text", text: message }],
+        },
+      },
+    });
+    proxy.turns.set(child.id, this.childTurn(child.id, message));
+    runtime.facade.beginTurn(child.id);
+    this.request(
+      "session/prompt",
+      { sessionId: child.id, prompt: [{ type: "text", text: message }] },
+      null,
+      () => {
+        child.replied = true;
+        clearTimeout(child.killTimer);
+        const childTurn = proxy.turns.get(child.id);
+        if (childTurn) {
+          childTurn.closed = true;
+          proxy.retirePermissions?.({
+            sessionId: child.id,
+            turn: childTurn,
+            reason: "The subagent finished.",
+          });
+          proxy.planGate?.clearTurn(child.id, childTurn);
+          proxy.clearResults?.(child.id, childTurn);
+        }
+        child.facadeCleanup ??= Promise.resolve(
+          (proxy.facade ?? runtime.facade)?.endTurn(child.id),
+        ).catch(() => {});
+      },
+    )
+      .then((reply) => this.settle(child, reply))
+      .catch((error) =>
+        this.finishChild(child, "failed", {
+          stopReason: "error",
+          error: String(error?.message ?? error).slice(0, 200),
+        }),
+      );
+    return child.id;
+  }
+
+  /** List live (`starting`/`running`) and reusable (`idle`) Tier A children of `parentId`. */
+  listLocal(parentId) {
+    const group = this.groups.get(parentId);
+    if (!group) return [];
+    const items = [];
+    for (const id of group.ids) {
+      const child = this.children.get(id);
+      if (!child || child.id === undefined) continue;
+      if (!RUNNING.has(child.state) && child.state !== "idle") continue;
+      items.push({
+        subagent_id: child.id,
+        type_name: child.definition?.name ?? "self",
+        role: child.role ?? child.title,
+        state: child.state,
+        workspace: "inherit",
+        tier: "in-turn",
+        turns: child.turnCount ?? 1,
+      });
+    }
+    return items;
+  }
+
+  /** Inspect one Tier A child owned by `parentId`. */
+  statusLocal(parentId, id) {
+    const child = this.children.get(id);
+    if (!child || child.parent !== parentId || child.id === undefined) return undefined;
+    return {
+      subagent_id: child.id,
+      type_name: child.definition?.name ?? "self",
+      role: child.role ?? child.title,
+      state: child.state,
+      workspace: "inherit",
+      tier: "in-turn",
+      turns: child.turnCount ?? 1,
+      report: child.report || undefined,
+      error: child.error,
+    };
+  }
+
+  /** Permanently terminate one Tier A child (running or idle). */
+  async kill(parentId, id) {
+    const child = this.owned(parentId, id);
+    child.keepIdleOnCancel = false;
+    if (RUNNING.has(child.state)) {
+      await this.cancelChild(child);
+      await Promise.race([child.done, pause(this.settleMs + 1000)]);
+    }
+    if (child.state === "idle" || !child.closed) {
+      child.state = "cancelled";
+      this.closeNative(child);
+      this.retire(child);
+    }
+    return id;
+  }
+
+  /** Permanently terminate all running and idle Tier A children of `parentId`. */
+  async killAll(parentId) {
+    const group = this.groups.get(parentId);
+    if (!group) return [];
+    const targets = [...group.ids]
+      .map((id) => this.children.get(id))
+      .filter((child) => child && (RUNNING.has(child.state) || child.state === "idle"));
+    const killed = [];
+    for (const child of targets) {
+      if (child.id !== undefined) {
+        await this.kill(parentId, child.id);
+        killed.push(child.id);
+      } else {
+        child.cancelled = true;
+      }
+    }
+    return killed;
+  }
+
+  /** Permanently terminate all Tier A children belonging to superseded parent sessions. */
+  async retireOtherParents(activeParentId) {
+    const otherParents = [...this.groups.keys()].filter((pid) => pid !== activeParentId);
+    for (const pid of otherParents) {
+      await this.killAll(pid);
+      this.groups.delete(pid);
+    }
   }
 
   owned(parentId, id) {
@@ -1178,10 +1512,11 @@ export class Subagents {
     return this.outcome(child);
   }
 
-  /** The `StopSubagent` tool. */
+  /** The `StopSubagent` tool: cancels the active turn while keeping the child idle for follow-up. */
   async stop(parentId, id) {
     const child = this.owned(parentId, id);
     if (RUNNING.has(child.state)) {
+      child.keepIdleOnCancel = true;
       await this.cancelChild(child);
       await Promise.race([child.done, pause(this.settleMs + 1000)]);
     }
@@ -1322,9 +1657,15 @@ export class Subagents {
     this.prune();
   }
 
-  /** `agy` is gone: every row still running ends as failed, before the parent's reply. */
+  /** `agy` is gone: every row still running ends as failed, and idle children are retired. */
   exited() {
     for (const child of [...this.children.values()]) {
+      if (child.state === "idle") {
+        child.state = "completed";
+        child.closed = true;
+        this.retire(child);
+        continue;
+      }
       if (!RUNNING.has(child.state)) continue;
       this.proxy.clearStaleReplayTools?.(child.id);
       this.proxy.turns.delete(child.id);

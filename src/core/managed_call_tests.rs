@@ -72,6 +72,7 @@ fn a_bound_session_settles_on_its_surviving_workers_release_before_acceptance() 
         extensions: None,
         mcp_plan: None,
         native_fork: None,
+        subagent_policy: None,
     });
     // An owner on another placement is neither adopted nor reconciled.
     hub.reconcile_provider_release(&worker);
@@ -145,6 +146,7 @@ fn an_exited_worker_never_undoes_a_dormant_re_pin() {
         extensions: None,
         mcp_plan: None,
         native_fork: None,
+        subagent_policy: None,
     });
 
     hub.reconcile_provider_release(&worker);

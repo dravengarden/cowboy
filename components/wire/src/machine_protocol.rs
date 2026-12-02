@@ -56,7 +56,12 @@ pub const NATIVE_CONVERSATION_PURGE_PROTOCOL_VERSION: u16 = 56;
 /// `MachineEvent::BackgroundCommandResponse`, `BackgroundCommandTerminal`, and
 /// `BackgroundCommandCapability` (`docs/antigravity-d3-background-commands.md`).
 pub const BACKGROUND_COMMANDS_PROTOCOL_VERSION: u16 = 57;
-pub const MACHINE_PROTOCOL_VERSION: u16 = 57;
+/// Machines speaking Machine 58+ accept `StartSession::subagent_policy`, verify
+/// the selected worker binary supports `--subagent-policy`, and pass the trusted
+/// Tier B subagent policy down into the worker and execution descriptor
+/// (`docs/antigravity-m3-complete-subagents.md` §5.2).
+pub const SUBAGENT_LAUNCH_POLICY_PROTOCOL_VERSION: u16 = 58;
+pub const MACHINE_PROTOCOL_VERSION: u16 = 58;
 pub use crate::wrap_up::WRAP_UP_STEERING_PROTOCOL_VERSION;
 /// The conservative reading of a `PluginHostResponse` that omits `started`.
 const fn started_unless_proven() -> bool {

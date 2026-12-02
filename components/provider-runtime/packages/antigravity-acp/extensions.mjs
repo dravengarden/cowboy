@@ -56,6 +56,17 @@ export class Extensions {
     this.backgroundCommands =
       capabilities?.backgroundCommands === true && this.routes.has("cowboy_execute");
     this.orchestratorAccepted = capabilities?.orchestratorAccepted === true;
+    this.durableSubagents =
+      capabilities?.durableSubagents === true &&
+      this.routes.has("cowboy_execute") &&
+      this.routes.has("cowboy_read");
+    this.subagentWorktrees = this.durableSubagents && capabilities?.subagentWorktrees === true;
+    this.experimental =
+      capabilities?.experimental &&
+      typeof capabilities.experimental === "object" &&
+      !Array.isArray(capabilities.experimental)
+        ? structuredClone(capabilities.experimental)
+        : undefined;
   }
 
   /** Whether Controller and Target Machine 57 advertised background commands. */
@@ -66,6 +77,51 @@ export class Extensions {
   /** Whether Controller advertised an explicit `(account_id, agy_build)` Orchestrator grant. */
   supportsOrchestrator() {
     return this.orchestratorAccepted;
+  }
+
+  /** Whether Controller and Machine 58 advertised durable Tier B subagents. */
+  supportsDurableSubagents() {
+    return this.durableSubagents;
+  }
+
+  /** Whether Controller advertised isolated worktree (`share`/`branch`) subagents. */
+  supportsSubagentWorktrees() {
+    return this.subagentWorktrees;
+  }
+
+  /** Bounded experimental capabilities forwarded from Cowboy MCP initialize. */
+  experimentalCapabilities() {
+    return this.experimental ? structuredClone(this.experimental) : undefined;
+  }
+
+  /**
+   * Strict depth-1 child allowlist matching Rust `read_only_gate::is_child_allowed_extension_tool`:
+   * children may call read-only Cowboy/Matrix tools and non-Cowboy/non-Matrix folder/user MCP tools,
+   * never `cowboy_execute` or `memory_put`/`memory_forget`/`memory_execute`.
+   */
+  isChildAllowedTool(name) {
+    const route = this.routes.get(name);
+    if (!route) return false;
+    if (route.server === "matrix" || route.tool.startsWith("memory_")) {
+      return (
+        route.tool === "memory_search" ||
+        route.tool === "memory_get" ||
+        route.tool === "memory_read"
+      );
+    }
+    if (route.server === "cowboy") {
+      return (
+        route.tool === "cowboy_status" ||
+        route.tool === "cowboy_read" ||
+        route.tool === "cowboy_receipt"
+      );
+    }
+    return true;
+  }
+
+  /** Extension tools safe to advertise to a depth-1 subagent with MCP enabled. */
+  childTools() {
+    return structuredClone(this.listed.filter((tool) => this.isChildAllowedTool(tool.name)));
   }
 
   /**
@@ -105,17 +161,24 @@ export class Extensions {
    */
   async call(connection, name, args, options) {
     const params = { name, arguments: args, ackProtocol: ACK_PROTOCOL_VERSION };
+    if (options?.channelKind === "subagent") {
+      params.channelKind = "subagent";
+    }
+    const callOptions =
+      options && Object.hasOwn(options, "channelKind")
+        ? (({ channelKind: _ck, ...rest }) => rest)(options)
+        : options;
     try {
       if (typeof connection.callWithMeta === "function") {
         const { result, cowboyAck } = await connection.callWithMeta(
           "cowboy/extensionCall",
           params,
-          options,
+          callOptions,
         );
         await acknowledgeCall(connection, cowboyAck);
         return result;
       }
-      return await connection.call("cowboy/extensionCall", params, options);
+      return await connection.call("cowboy/extensionCall", params, callOptions);
     } catch (error) {
       if (error instanceof UncertainEffect) {
         throw error;

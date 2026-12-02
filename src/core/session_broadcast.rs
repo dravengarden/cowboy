@@ -57,6 +57,9 @@ fn build_session_list(
         .iter()
         .filter_map(|id| {
             sessions.get(id).and_then(|s| {
+                if for_client && s.meta.subagent_parent_id.is_some() {
+                    return None;
+                }
                 keep(s.meta.owner_user_id.as_deref()).then(|| {
                     let meta = derive_session_meta(s, offers, now);
                     if for_client { meta.for_client() } else { meta }

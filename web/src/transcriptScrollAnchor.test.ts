@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { test } from "bun:test";
 import { assertEquals } from "../../tools/test-assert.ts";
 import {
@@ -19,14 +20,8 @@ import {
 import { readTranscriptSource } from "./appSource.test.ts";
 
 test("unobscuredReadingMidY centers inside top and bottom insets", () => {
-  assertEquals(
-    unobscuredReadingMidY({ top: 0, bottom: 844, height: 844 }, 64, 240),
-    334,
-  );
-  assertEquals(
-    unobscuredReadingMidY({ top: 100, bottom: 200, height: 100 }, 60, 60),
-    150,
-  );
+  assertEquals(unobscuredReadingMidY({ top: 0, bottom: 844, height: 844 }, 64, 240), 334);
+  assertEquals(unobscuredReadingMidY({ top: 100, bottom: 200, height: 100 }, 60, 60), 150);
 });
 
 test("shouldTriggerSessionNonce ignores session switches and fires only on same-session increment", () => {
@@ -49,8 +44,13 @@ test("pinTranscriptToLatest only writes when drifted and flags anchor.self", () 
   let writes = 0;
   let value = 0;
   const el = {
-    get scrollTop() { return value; },
-    set scrollTop(v: number) { writes += 1; value = v; },
+    get scrollTop() {
+      return value;
+    },
+    set scrollTop(v: number) {
+      writes += 1;
+      value = v;
+    },
   } as unknown as HTMLElement;
 
   pinTranscriptToLatest(el, anchor);
@@ -67,8 +67,12 @@ test("pinTranscriptToLatest only writes when drifted and flags anchor.self", () 
 test("columnReverseAwayDirection probes cleanly without leaving scrollTop shifted", () => {
   let scrollTop = 0;
   const negEngine = {
-    get scrollTop() { return scrollTop; },
-    set scrollTop(v: number) { scrollTop = v; },
+    get scrollTop() {
+      return scrollTop;
+    },
+    set scrollTop(v: number) {
+      scrollTop = v;
+    },
     scrollHeight: 1200,
     clientHeight: 600,
     scrollBy({ top }: { top: number }) {
@@ -80,8 +84,12 @@ test("columnReverseAwayDirection probes cleanly without leaving scrollTop shifte
 
   scrollTop = 0;
   const posEngine = {
-    get scrollTop() { return scrollTop; },
-    set scrollTop(v: number) { scrollTop = v; },
+    get scrollTop() {
+      return scrollTop;
+    },
+    set scrollTop(v: number) {
+      scrollTop = v;
+    },
     scrollHeight: 1200,
     clientHeight: 600,
     scrollBy({ top }: { top: number }) {
@@ -96,8 +104,12 @@ test("applyScrollbackReplacement does not leak anchor.self when target equals cu
   const anchor = createFreezeAnchor();
   let scrollTop = -468;
   const el = {
-    get scrollTop() { return scrollTop; },
-    set scrollTop(v: number) { scrollTop = v; },
+    get scrollTop() {
+      return scrollTop;
+    },
+    set scrollTop(v: number) {
+      scrollTop = v;
+    },
     scrollHeight: 1200,
     clientHeight: 600,
     querySelector: () => ({ getBoundingClientRect: () => ({ height: 132 }) }),
@@ -110,23 +122,31 @@ test("applyScrollbackReplacement does not leak anchor.self when target equals cu
 
 test("binarySearchRowNearY locates matching row in O(log n) for both column-reverse and top-down orders", () => {
   let reads = 0;
-  const makeRow = (top: number, height: number, id: string) => ({
-    id,
-    getBoundingClientRect: () => {
-      reads += 1;
-      return { top, bottom: top + height, height };
-    },
-  }) as unknown as HTMLElement;
+  const makeRow = (top: number, height: number, id: string) =>
+    ({
+      id,
+      getBoundingClientRect: () => {
+        reads += 1;
+        return { top, bottom: top + height, height };
+      },
+    }) as unknown as HTMLElement;
 
   // 200 column-reverse rows: index 0 is bottom-most (largest top), index 199 is top-most.
   const revRows = Array.from({ length: 200 }, (_, i) => makeRow(10000 - i * 60, 50, `k${i}`));
-  const foundRev = binarySearchRowNearY(revRows, { top: 0, bottom: 800 }, 400, true) as unknown as { id: string } | null;
+  const foundRev = binarySearchRowNearY(revRows, { top: 0, bottom: 800 }, 400, true) as unknown as {
+    id: string;
+  } | null;
   assertEquals(foundRev?.id, "k160"); // 10000 - 160*60 = 400..450
   assertEquals(reads <= 12, true);
 
   reads = 0;
   const fwdRows = Array.from({ length: 200 }, (_, i) => makeRow(-5000 + i * 60, 50, `a${i}`));
-  const foundFwd = binarySearchRowNearY(fwdRows, { top: 0, bottom: 800 }, 400, false) as unknown as { id: string } | null;
+  const foundFwd = binarySearchRowNearY(
+    fwdRows,
+    { top: 0, bottom: 800 },
+    400,
+    false,
+  ) as unknown as { id: string } | null;
   assertEquals(foundFwd?.id, "a90"); // -5000 + 90*60 = 400..450
   assertEquals(reads <= 12, true);
 });
@@ -153,7 +173,9 @@ test("subscribeSticky notifies listeners on external auto-scroll pause", () => {
   const id = "sess-sticky-sync-test";
   resetSticky(id);
   let seen = 0;
-  const unsub = subscribeSticky(() => { seen += 1; });
+  const unsub = subscribeSticky(() => {
+    seen += 1;
+  });
   try {
     assertEquals(getSticky(id), true);
     setSticky(id, false);
@@ -174,8 +196,14 @@ test("Transcript scroll invariants protect Mobile and Desktop from scroll regres
   assertEquals(src.includes("detached: !stick.current,"), true);
   assertEquals(src.includes('scrollPaddingBottom: bottomInset ?? "12px"'), true);
   assertEquals(src.includes("rowHeightsRef.current.clear();"), true);
-  assertEquals(src.includes("shouldTriggerSessionNonce(lastNonceRef.current, sessionId, scrollNonce)"), true);
-  assertEquals(src.includes("shouldTriggerSessionNonce(lastTopNonceRef.current, sessionId, topNonce)"), true);
+  assertEquals(
+    src.includes("shouldTriggerSessionNonce(lastNonceRef.current, sessionId, scrollNonce)"),
+    true,
+  );
+  assertEquals(
+    src.includes("shouldTriggerSessionNonce(lastTopNonceRef.current, sessionId, topNonce)"),
+    true,
+  );
 });
 
 test("columnReverseDistanceFromLatest clamps bottom rubber-band overscroll to 0", () => {
@@ -187,4 +215,30 @@ test("columnReverseDistanceFromLatest clamps bottom rubber-band overscroll to 0"
   // Explicit legacy positive-away engine still computes distance positively.
   assertEquals(columnReverseDistanceFromLatest(48, 1), 48);
   assertEquals(columnReverseDistanceFromLatest(-5, 1), 0);
+});
+
+test("loadOlder coalesces concurrent calls and desktop wheel-up triggers scrollback when near top", async () => {
+  const [storeSrc, transcriptSrc] = await Promise.all([
+    readFile(new URL("./store.ts", import.meta.url), "utf8"),
+    readTranscriptSource(),
+  ]);
+  assertEquals(storeSrc.includes("inFlightLoadOlder"), true);
+  assertEquals(
+    storeSrc.includes("if (existing && existing.epoch === epoch) return existing.promise"),
+    true,
+  );
+  assertEquals(
+    /viewportBackfillCursorRef\.current !== null \|\|\s*currentPaging\.loadingOlder/.test(
+      transcriptSrc,
+    ),
+    true,
+  );
+  const wheelStart = transcriptSrc.indexOf("const onWheel = (event: WheelEvent): void => {");
+  const wheelEnd = transcriptSrc.indexOf(
+    "const onPointerDown = (event: PointerEvent): void => {",
+    wheelStart,
+  );
+  assertEquals(wheelStart > 0 && wheelEnd > wheelStart, true);
+  const wheelBody = transcriptSrc.slice(wheelStart, wheelEnd);
+  assertEquals(wheelBody.includes("requestOlderPageRef.current()"), true);
 });
