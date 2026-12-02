@@ -16,16 +16,8 @@ pub(super) fn check_read_only_unit_request(
         return Ok(());
     }
     match method {
-        "fs/readFile"
-        | "fs/readDirectory"
-        | "fs/listDirectory"
-        | "fs/getMetadata"
-        | "fs/stat"
-        | "fs/realpath"
-        | "fs/canonicalize"
-        | "fs/open"
-        | "fs/readBlock"
-        | "fs/close" => Ok(()),
+        "fs/readFile" | "fs/readDirectory" | "fs/listDirectory" | "fs/getMetadata" | "fs/stat"
+        | "fs/realpath" | "fs/canonicalize" | "fs/open" | "fs/readBlock" | "fs/close" => Ok(()),
         "process/read" | "process/terminate" | "process/kill" | "process/signal"
         | "process/wait" => Ok(()),
         "process/start" => check_read_only_process_start(params, workspace_cwd),
@@ -120,12 +112,22 @@ fn is_safe_search_rg(argv: &[&str]) -> bool {
 /// Strict depth-1 child allowlist for extension tool calls (`channelKind == "subagent"`
 /// on Tier A OR any worker launched with `subagent_policy.is_some()` on Tier B).
 #[must_use]
-pub(super) fn is_child_allowed_extension_tool(server: &str, original_tool: &str, is_memory: bool) -> bool {
+pub(super) fn is_child_allowed_extension_tool(
+    server: &str,
+    original_tool: &str,
+    is_memory: bool,
+) -> bool {
     if is_memory || server == "matrix" {
-        return matches!(original_tool, "memory_search" | "memory_get" | "memory_read");
+        return matches!(
+            original_tool,
+            "memory_search" | "memory_get" | "memory_read"
+        );
     }
     if server == "cowboy" {
-        return matches!(original_tool, "cowboy_status" | "cowboy_read" | "cowboy_receipt");
+        return matches!(
+            original_tool,
+            "cowboy_status" | "cowboy_read" | "cowboy_receipt"
+        );
     }
     true
 }
@@ -190,16 +192,60 @@ mod tests {
 
     #[test]
     fn child_extension_allowlist_blocks_cowboy_execute_and_memory_mutations() {
-        assert!(is_child_allowed_extension_tool("cowboy", "cowboy_status", false));
-        assert!(is_child_allowed_extension_tool("cowboy", "cowboy_read", false));
-        assert!(is_child_allowed_extension_tool("cowboy", "cowboy_receipt", false));
-        assert!(!is_child_allowed_extension_tool("cowboy", "cowboy_execute", false));
-        assert!(is_child_allowed_extension_tool("matrix", "memory_search", true));
-        assert!(is_child_allowed_extension_tool("matrix", "memory_get", true));
-        assert!(is_child_allowed_extension_tool("matrix", "memory_read", true));
-        assert!(!is_child_allowed_extension_tool("matrix", "memory_put", true));
-        assert!(!is_child_allowed_extension_tool("matrix", "memory_forget", true));
-        assert!(!is_child_allowed_extension_tool("matrix", "memory_execute", true));
-        assert!(is_child_allowed_extension_tool("custom_mcp", "query_docs", false));
+        assert!(is_child_allowed_extension_tool(
+            "cowboy",
+            "cowboy_status",
+            false
+        ));
+        assert!(is_child_allowed_extension_tool(
+            "cowboy",
+            "cowboy_read",
+            false
+        ));
+        assert!(is_child_allowed_extension_tool(
+            "cowboy",
+            "cowboy_receipt",
+            false
+        ));
+        assert!(!is_child_allowed_extension_tool(
+            "cowboy",
+            "cowboy_execute",
+            false
+        ));
+        assert!(is_child_allowed_extension_tool(
+            "matrix",
+            "memory_search",
+            true
+        ));
+        assert!(is_child_allowed_extension_tool(
+            "matrix",
+            "memory_get",
+            true
+        ));
+        assert!(is_child_allowed_extension_tool(
+            "matrix",
+            "memory_read",
+            true
+        ));
+        assert!(!is_child_allowed_extension_tool(
+            "matrix",
+            "memory_put",
+            true
+        ));
+        assert!(!is_child_allowed_extension_tool(
+            "matrix",
+            "memory_forget",
+            true
+        ));
+        assert!(!is_child_allowed_extension_tool(
+            "matrix",
+            "memory_execute",
+            true
+        ));
+        assert!(is_child_allowed_extension_tool(
+            "custom_mcp",
+            "query_docs",
+            false
+        ));
     }
 }

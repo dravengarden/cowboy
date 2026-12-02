@@ -255,7 +255,8 @@ impl WorkspaceLocation {
         if src == "/" {
             return false;
         }
-        !cwd.strip_prefix(src).is_some_and(|rest| rest.starts_with('/'))
+        !cwd.strip_prefix(src)
+            .is_some_and(|rest| rest.starts_with('/'))
     }
 }
 

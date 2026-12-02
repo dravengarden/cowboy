@@ -26,9 +26,9 @@ use crate::runtime_wire::SubagentLaunchPolicy;
 use crate::store::NoticeDeliveryState;
 use crate::store::subagents::{
     AdmitSubagentStart, AdmitSubagentStartOutcome, AdmitSubagentTurn, AdmitSubagentTurnOutcome,
-    SubagentDefinitionRecord, SubagentSessionRecord, SubagentState,
-    SubagentTurnState, SubagentWorkspaceMode, UpsertSubagentDefinition,
-    UpsertSubagentDefinitionOutcome, completion_id_for_subagent_turn,
+    SubagentDefinitionRecord, SubagentSessionRecord, SubagentState, SubagentTurnState,
+    SubagentWorkspaceMode, UpsertSubagentDefinition, UpsertSubagentDefinitionOutcome,
+    completion_id_for_subagent_turn,
 };
 use crate::supervisor::SessionOwner;
 pub const SUBAGENT_UPDATE: &str = "cowboy_subagent";
@@ -265,7 +265,10 @@ pub async fn define_subagent(
         ));
     }
     let Some(store) = state.store.as_ref() else {
-        return Err(SubagentError::new("storage_unavailable", "durable storage unavailable"));
+        return Err(SubagentError::new(
+            "storage_unavailable",
+            "durable storage unavailable",
+        ));
     };
     match store
         .upsert_subagent_definition(UpsertSubagentDefinition {
@@ -442,21 +445,35 @@ fn map_start_outcome(
     }
 }
 
-/// Start a durable Tier B subagent (`workspace: "share" | "branch"`).
-pub async fn start_subagent(
-    state: &Arc<AppState>,
+fn validate_start_request(
+    state: &AppState,
     parent_session_id: &str,
-    operation_id: &str,
-    req: StartSubagentRequest,
-) -> Result<(SubagentView, bool), SubagentError> {
+    req: &StartSubagentRequest,
+) -> Result<
+    (
+        SubagentWorkspaceMode,
+        SessionMeta,
+        cowboy::execution_environment::BindingV1,
+    ),
+    SubagentError,
+> {
     if req.prompt.trim().is_empty() || req.prompt.len() > MAX_SUBAGENT_PROMPT_BYTES {
-        return Err(SubagentError::new("invalid_argument", "prompt must be 1..65536 bytes"));
+        return Err(SubagentError::new(
+            "invalid_argument",
+            "prompt must be 1..65536 bytes",
+        ));
     }
     let workspace_mode = SubagentWorkspaceMode::parse(&req.workspace).map_err(|_| {
-        SubagentError::new("invalid_workspace", "durable subagents require workspace \"share\" or \"branch\"")
+        SubagentError::new(
+            "invalid_workspace",
+            "durable subagents require workspace \"share\" or \"branch\"",
+        )
     })?;
     if req.background && req.wait_seconds.unwrap_or(0) > 0 {
-        return Err(SubagentError::new("invalid_argument", "background: true cannot be combined with wait_seconds > 0"));
+        return Err(SubagentError::new(
+            "invalid_argument",
+            "background: true cannot be combined with wait_seconds > 0",
+        ));
     }
     if !parent_supports_subagent_worktrees(state, parent_session_id) {
         return Err(SubagentError::new(
@@ -478,6 +495,28 @@ pub async fn start_subagent(
             "durable subagents require an unrestricted confirmed parent mode (not plan mode)",
         ));
     }
+    let parent_binding = parent_meta
+        .execution_binding
+        .as_ref()
+        .and_then(|b| b.decode().ok())
+        .ok_or_else(|| {
+            SubagentError::new(
+                "subagent_worktrees_unavailable",
+                "missing execution binding",
+            )
+        })?;
+    Ok((workspace_mode, parent_meta, parent_binding))
+}
+
+/// Start a durable Tier B subagent (`workspace: "share" | "branch"`).
+pub async fn start_subagent(
+    state: &Arc<AppState>,
+    parent_session_id: &str,
+    operation_id: &str,
+    req: StartSubagentRequest,
+) -> Result<(SubagentView, bool), SubagentError> {
+    let (workspace_mode, parent_meta, parent_binding) =
+        validate_start_request(state, parent_session_id, &req)?;
     let resolved = resolve_type(state, parent_session_id, req.type_name.as_deref()).await?;
     let role: String = req
         .role
@@ -488,16 +527,14 @@ pub async fn start_subagent(
         .chars()
         .take(MAX_ROLE_BYTES)
         .collect();
-    let parent_binding = parent_meta
-        .execution_binding
-        .as_ref()
-        .and_then(|b| b.decode().ok())
-        .ok_or_else(|| SubagentError::new("subagent_worktrees_unavailable", "missing execution binding"))?;
     let store = state
         .store
         .as_ref()
         .ok_or_else(|| SubagentError::new("storage_unavailable", "durable storage unavailable"))?;
-    let clear_gen = store.session_widget_generation(parent_session_id).await.unwrap_or(0);
+    let clear_gen = store
+        .session_widget_generation(parent_session_id)
+        .await
+        .unwrap_or(0);
     let args_hash = crate::managed_calls::canonical_digest(&json!({
         "prompt": req.prompt, "type_name": resolved.name, "role": role,
         "workspace": workspace_mode.as_str(), "model": req.model, "background": req.background,
@@ -509,7 +546,10 @@ pub async fn start_subagent(
             child_session_id: state.supervisor.reserve_session_id(),
             operation_id: operation_id.to_owned(),
             args_hash,
-            owner_user_id: parent_meta.owner_user_id.clone().unwrap_or_else(|| "system".to_owned()),
+            owner_user_id: parent_meta
+                .owner_user_id
+                .clone()
+                .unwrap_or_else(|| "system".to_owned()),
             provider_account_id: parent_meta.provider_account_id.as_str().to_owned(),
             runtime_machine_id: parent_meta.machine_id.clone(),
             target_machine_id: parent_binding.environment.machine_id.clone(),
@@ -531,20 +571,20 @@ pub async fn start_subagent(
     };
 
     // Prepare child runtime & PreparationV1, letting execution::sessions be the sole Action::Prepare driver.
-    let prepared_binding = match prepare_child_session(
-        state,
-        &parent_meta,
-        &parent_binding,
-        &admitted,
-    )
-    .await
-    {
-        Ok(binding) => binding,
-        Err(err) => {
-            reconcile::cleanup_failed_start(state, &admitted.subagent_id, &admitted.child_session_id, &err.message).await;
-            return Err(err);
-        }
-    };
+    let prepared_binding =
+        match prepare_child_session(state, &parent_meta, &parent_binding, &admitted).await {
+            Ok(binding) => binding,
+            Err(err) => {
+                reconcile::cleanup_failed_start(
+                    state,
+                    &admitted.subagent_id,
+                    &admitted.child_session_id,
+                    &err.message,
+                )
+                .await;
+                return Err(err);
+            }
+        };
 
     let running = store
         .mark_subagent_running(
@@ -578,13 +618,40 @@ pub async fn start_subagent(
     let wait_secs = if req.background {
         0
     } else {
-        req.wait_seconds.unwrap_or(0).min(MAX_SUBAGENT_READ_WAIT_SECS)
+        req.wait_seconds
+            .unwrap_or(0)
+            .min(MAX_SUBAGENT_READ_WAIT_SECS)
     };
     if wait_secs > 0 {
-        let latest = wait_for_turn_settle(state, parent_session_id, &running.subagent_id, 1, wait_secs).await?;
+        let latest =
+            wait_for_turn_settle(state, parent_session_id, &running.subagent_id, 1, wait_secs)
+                .await?;
         return Ok((SubagentView::from_record(&latest), false));
     }
     Ok((SubagentView::from_record(&running), false))
+}
+
+fn persist_child_context(
+    state: &AppState,
+    parent_id: &str,
+    child_session_id: &str,
+    mode: SubagentWorkspaceMode,
+) {
+    let ctx = crate::session_context::Context {
+        workspace_base: Some(parent_id.to_owned()),
+        workspace_include_uncommitted: Some(mode == SubagentWorkspaceMode::Branch),
+        ..Default::default()
+    };
+    if let Ok(val) = serde_json::to_value(&ctx) {
+        state.hub.set_setting(
+            format!(
+                "{}{}",
+                cowboy::core::settings_keys::SESSION_CONTEXT_PREFIX,
+                child_session_id
+            ),
+            val,
+        );
+    }
 }
 
 async fn prepare_child_session(
@@ -633,19 +700,12 @@ async fn prepare_child_session(
 
     // Persist workspace_base + workspace_include_uncommitted BEFORE registering child
     // so execution::sessions::prepare() is the sole driver of Action::Prepare.
-    let mut ctx = crate::session_context::Context::default();
-    ctx.workspace_base = Some(parent_meta.id.clone());
-    ctx.workspace_include_uncommitted = Some(admitted.workspace_mode == SubagentWorkspaceMode::Branch);
-    if let Ok(val) = serde_json::to_value(&ctx) {
-        state.hub.set_setting(
-            format!(
-                "{}{}",
-                cowboy::core::settings_keys::SESSION_CONTEXT_PREFIX,
-                admitted.child_session_id
-            ),
-            val,
-        );
-    }
+    persist_child_context(
+        state,
+        &parent_meta.id,
+        &admitted.child_session_id,
+        admitted.workspace_mode,
+    );
 
     let ws_ref = MachineWorkspace {
         id: parent_binding.workspace.id.clone(),
@@ -744,7 +804,10 @@ pub async fn send_subagent_message(
     req: SendSubagentRequest,
 ) -> Result<(SubagentView, bool), SubagentError> {
     if req.message.trim().is_empty() || req.message.len() > MAX_SUBAGENT_PROMPT_BYTES {
-        return Err(SubagentError::new("invalid_argument", "message must be 1..65536 bytes"));
+        return Err(SubagentError::new(
+            "invalid_argument",
+            "message must be 1..65536 bytes",
+        ));
     }
     if req.background && req.wait_seconds.unwrap_or(0) > 0 {
         return Err(SubagentError::new(
@@ -789,28 +852,52 @@ pub async fn send_subagent_message(
             return Ok((SubagentView::from_record(&session), true));
         }
         AdmitSubagentTurnOutcome::OperationConflict => {
-            return Err(SubagentError::new("operation_conflict", "operation id used with different arguments"));
+            return Err(SubagentError::new(
+                "operation_conflict",
+                "operation id used with different arguments",
+            ));
         }
         AdmitSubagentTurnOutcome::NotFound => {
-            return Err(SubagentError::new("subagent_not_found", "durable subagent not found"));
+            return Err(SubagentError::new(
+                "subagent_not_found",
+                "durable subagent not found",
+            ));
         }
         AdmitSubagentTurnOutcome::Busy => {
-            return Err(SubagentError::new("subagent_busy", "subagent is currently running a turn"));
+            return Err(SubagentError::new(
+                "subagent_busy",
+                "subagent is currently running a turn",
+            ));
         }
         AdmitSubagentTurnOutcome::Killed => {
-            return Err(SubagentError::new("subagent_killed", "subagent has been killed"));
+            return Err(SubagentError::new(
+                "subagent_killed",
+                "subagent has been killed",
+            ));
         }
         AdmitSubagentTurnOutcome::NotReusable => {
-            return Err(SubagentError::new("subagent_failed", "failed subagent cannot accept follow-up messages"));
+            return Err(SubagentError::new(
+                "subagent_failed",
+                "failed subagent cannot accept follow-up messages",
+            ));
         }
         AdmitSubagentTurnOutcome::AccountUnavailable => {
-            return Err(SubagentError::new("account_unavailable", "provider account unavailable"));
+            return Err(SubagentError::new(
+                "account_unavailable",
+                "provider account unavailable",
+            ));
         }
         AdmitSubagentTurnOutcome::ParentActiveLimit => {
-            return Err(SubagentError::new("parent_active_limit", "maximum 4 active durable subagents per parent reached"));
+            return Err(SubagentError::new(
+                "parent_active_limit",
+                "maximum 4 active durable subagents per parent reached",
+            ));
         }
         AdmitSubagentTurnOutcome::MachineActiveLimit => {
-            return Err(SubagentError::new("machine_active_limit", "maximum 8 active durable subagents on runtime Machine reached"));
+            return Err(SubagentError::new(
+                "machine_active_limit",
+                "maximum 8 active durable subagents on runtime Machine reached",
+            ));
         }
     };
 
@@ -825,7 +912,9 @@ pub async fn send_subagent_message(
     let wait_secs = if req.background {
         0
     } else {
-        req.wait_seconds.unwrap_or(0).min(MAX_SUBAGENT_READ_WAIT_SECS)
+        req.wait_seconds
+            .unwrap_or(0)
+            .min(MAX_SUBAGENT_READ_WAIT_SECS)
     };
     if wait_secs > 0 {
         let latest = wait_for_turn_settle(
@@ -852,17 +941,27 @@ async fn wait_for_turn_settle(
         .store
         .as_ref()
         .ok_or_else(|| SubagentError::new("storage_unavailable", "durable storage unavailable"))?;
-    let deadline = Instant::now() + Duration::from_secs(wait_seconds.min(MAX_SUBAGENT_READ_WAIT_SECS));
+    let deadline =
+        Instant::now() + Duration::from_secs(wait_seconds.min(MAX_SUBAGENT_READ_WAIT_SECS));
     loop {
         let Some(rec) = store
             .subagent_session(parent_session_id, subagent_id)
             .await
             .map_err(|e| SubagentError::new("storage_error", e.to_string()))?
         else {
-            return Err(SubagentError::new("subagent_not_found", "durable subagent not found"));
+            return Err(SubagentError::new(
+                "subagent_not_found",
+                "durable subagent not found",
+            ));
         };
         if !rec.state.is_active() || rec.active_turn_seq > expected_turn_seq {
-            withdraw_notices_for_result_read(state, parent_session_id, subagent_id, rec.active_turn_seq).await;
+            withdraw_notices_for_result_read(
+                state,
+                parent_session_id,
+                subagent_id,
+                rec.active_turn_seq,
+            )
+            .await;
             return Ok(rec);
         }
         if Instant::now() >= deadline {
@@ -892,10 +991,19 @@ pub async fn read_subagent(
             .await
             .map_err(|e| SubagentError::new("storage_error", e.to_string()))?
         else {
-            return Err(SubagentError::new("subagent_not_found", "durable subagent not found"));
+            return Err(SubagentError::new(
+                "subagent_not_found",
+                "durable subagent not found",
+            ));
         };
         if !rec.state.is_active() {
-            withdraw_notices_for_result_read(state, parent_session_id, subagent_id, rec.active_turn_seq).await;
+            withdraw_notices_for_result_read(
+                state,
+                parent_session_id,
+                subagent_id,
+                rec.active_turn_seq,
+            )
+            .await;
             return Ok(SubagentView::from_record(&rec));
         }
         if Instant::now() >= deadline {
@@ -921,7 +1029,10 @@ pub async fn stop_subagent(
         .await
         .map_err(|e| SubagentError::new("storage_error", e.to_string()))?
     else {
-        return Err(SubagentError::new("subagent_not_found", "durable subagent not found"));
+        return Err(SubagentError::new(
+            "subagent_not_found",
+            "durable subagent not found",
+        ));
     };
     if rec.state.is_active() {
         let _ = state

@@ -258,10 +258,7 @@ impl Store {
         dispatch!(self, list_subagent_sessions(parent_session_id))
     }
 
-    pub async fn list_subagent_turns(
-        &self,
-        subagent_id: &str,
-    ) -> Result<Vec<SubagentTurnRecord>> {
+    pub async fn list_subagent_turns(&self, subagent_id: &str) -> Result<Vec<SubagentTurnRecord>> {
         dispatch!(self, list_subagent_turns(subagent_id))
     }
 
@@ -314,6 +311,9 @@ impl Store {
         &self,
         account_id: &str,
     ) -> Result<Vec<SubagentSessionRecord>> {
-        dispatch!(self, active_or_unconfirmed_subagents_for_account(account_id))
+        dispatch!(
+            self,
+            active_or_unconfirmed_subagents_for_account(account_id)
+        )
     }
 }

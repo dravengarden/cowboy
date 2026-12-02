@@ -110,12 +110,14 @@ async fn main() -> anyhow::Result<()> {
                 .transpose()?,
             subagent_policy: args
                 .subagent_policy
-                .map(|value| -> anyhow::Result<cowboy::runtime_wire::SubagentLaunchPolicy> {
-                    let policy: cowboy::runtime_wire::SubagentLaunchPolicy =
-                        serde_json::from_str(&value)?;
-                    policy.validate().map_err(anyhow::Error::msg)?;
-                    Ok(policy)
-                })
+                .map(
+                    |value| -> anyhow::Result<cowboy::runtime_wire::SubagentLaunchPolicy> {
+                        let policy: cowboy::runtime_wire::SubagentLaunchPolicy =
+                            serde_json::from_str(&value)?;
+                        policy.validate().map_err(anyhow::Error::msg)?;
+                        Ok(policy)
+                    },
+                )
                 .transpose()?,
             socket: args.socket,
             session_id: args.session_id,

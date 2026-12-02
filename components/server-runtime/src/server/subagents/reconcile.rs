@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use tokio::sync::watch;
 
-use crate::agent_model::{Event, Status};
 use crate::acp::AgentCommand;
+use crate::agent_model::{Event, Status};
 use crate::core::Outbound;
 use crate::store::NoticeDeliveryState;
 use crate::store::subagents::{
@@ -60,16 +60,18 @@ pub async fn run_reconciler(state: Arc<AppState>, mut shutdown: watch::Receiver<
                                     });
                                 }
                             }
-                            Outbound::ConfigOptions { session_id, .. } => {
-                                if super::confirmed_session_mode(&watcher_state.hub, session_id)
-                                    .is_some_and(|m| m.eq_ignore_ascii_case("plan"))
-                                {
-                                    let st = Arc::clone(&watcher_state);
-                                    let pid = session_id.clone();
-                                    tokio::spawn(async move {
-                                        super::stop_write_subagents_on_plan_mode(&st, &pid).await;
-                                    });
-                                }
+                            Outbound::ConfigOptions { session_id, .. }
+                                if super::confirmed_session_mode(
+                                    &watcher_state.hub,
+                                    session_id,
+                                )
+                                .is_some_and(|m| m.eq_ignore_ascii_case("plan")) =>
+                            {
+                                let st = Arc::clone(&watcher_state);
+                                let pid = session_id.clone();
+                                tokio::spawn(async move {
+                                    super::stop_write_subagents_on_plan_mode(&st, &pid).await;
+                                });
                             }
                             _ => {}
                         },
@@ -130,7 +132,10 @@ async fn reconcile_once(state: &Arc<AppState>) {
                     .map(|info| info.meta.status);
                 match child_status {
                     Some(Status::Running) => {
-                        if !state.hub.session_has_in_flight_prompt(&rec.child_session_id) {
+                        if !state
+                            .hub
+                            .session_has_in_flight_prompt(&rec.child_session_id)
+                        {
                             on_child_turn_end(state, &rec.child_session_id, "end_turn", None).await;
                         }
                     }
@@ -215,7 +220,11 @@ pub async fn on_child_turn_end(
 }
 
 fn extract_latest_assistant_reply(state: &AppState, child_session_id: &str) -> Option<String> {
-    let history = state.hub.history_page(child_session_id, u64::MAX).map(|(evs, _, _)| evs).unwrap_or_default();
+    let history = state
+        .hub
+        .history_page(child_session_id, u64::MAX)
+        .map(|(evs, _, _)| evs)
+        .unwrap_or_default();
     let mut chunks = Vec::new();
     for env in history.into_iter().rev() {
         match env.event {
@@ -233,10 +242,8 @@ fn extract_latest_assistant_reply(state: &AppState, child_session_id: &str) -> O
                     chunks.push(text.to_owned());
                 }
             }
-            Event::TurnEnd { .. } => {
-                if !chunks.is_empty() {
-                    break;
-                }
+            Event::TurnEnd { .. } if !chunks.is_empty() => {
+                break;
             }
             _ => {}
         }
@@ -291,13 +298,12 @@ pub async fn cleanup_failed_start(
     let Some(store) = state.store.as_ref() else {
         return;
     };
-    if confirmed {
-        if let Ok(Some(failed)) = store
+    if confirmed
+        && let Ok(Some(failed)) = store
             .mark_subagent_failed_confirmed(subagent_id, error, now_ms())
             .await
-        {
-            emit_parent_subagent_update(state, &failed, None);
-        }
+    {
+        emit_parent_subagent_update(state, &failed, None);
     }
 }
 

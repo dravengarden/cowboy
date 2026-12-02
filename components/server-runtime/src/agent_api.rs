@@ -400,11 +400,15 @@ pub fn help(topic: &str) -> Option<serde_json::Value> {
         "commands" => Some(
             json!({"api":API_VERSION,"types":([SDK_HEADER,COMMANDS_SDK,COMMANDS_TYPES].concat())}),
         ),
+        "subagents" => Some(
+            json!({"api":API_VERSION,"types":([SDK_HEADER,SUBAGENTS_SDK,SUBAGENTS_TYPES].concat())}),
+        ),
         "actions" | "review" | "receipts" => Some(
             // Account and preference actions live in their own topics; embedding
             // them here more than tripled the most common review discovery.
             json!({"api":API_VERSION,"types":ACTION_SDK,
                 "commands":"help(\"commands\")",
+                "subagents":"help(\"subagents\")",
                 "preferences":"preferences.update: cowboy_read({help:\"preferences\"})",
                 "accounts":"accounts.* actions and logins: cowboy_read({help:\"accounts\"})"}),
         ),
@@ -428,6 +432,7 @@ pub fn revision() -> &'static str {
             SUPERAGENT_SDK,
             WIDGETS_TYPES,
             COMMANDS_TYPES,
+            SUBAGENTS_TYPES,
             ACCOUNTS_SDK,
         ] {
             hash.update(source.as_bytes());
@@ -627,20 +632,17 @@ export interface Cowboy {
 // Text pages carry body_revision: restart if it changes between reads.
 // page_required: pass {limit:50}; an unpaged list above 50 fails instead of truncating.
 "#,
-WIDGETS_SDK: r#"
-export interface Cowboy{widgets: {list(q?:object):unknown;read(id:string,q?:TextWindow):unknown}}//help("widgets")
+WIDGETS_SDK: r#"export interface Cowboy{widgets: {list(q?:object):unknown;read(id:string,q?:TextWindow):unknown}}//help("widgets")
 "#,
-COMMANDS_SDK: r#"
-export interface Cowboy{commands: {list(q?:object):unknown;read(id:string,q?:object):unknown}}//help("commands")
+COMMANDS_SDK: r#"export interface Cowboy{commands: {list(q?:object):unknown;read(id:string,q?:object):unknown}}//help("commands")
 "#,
-CODE_SDK: r#"
-type CodeP=Promise<unknown>;export interface Cowboy{code: {search(q:string,o?:object):CodeP;outline(path:string):CodeP;symbols(q:string,o?:object):CodeP;diagnostics(paths:string[]):CodeP;hover(locator:object):CodeP;summary():CodeP;checks():CodeP}}//help("code")
+SUBAGENTS_SDK: r#"export interface Cowboy{subagents: {list():unknown;read(id:string):unknown}}//help("subagents")
 "#,
-PREFERENCES_READ_SDK: r#"
-export interface Cowboy{preferences: {schema():Promise<unknown>;get(scope:"code"|"about"|"superagent"):Promise<unknown>}}//help("preferences")
+CODE_SDK: r#"type CodeP=Promise<unknown>;export interface Cowboy{code: {search(q:string,o?:object):CodeP;outline(p:string):CodeP;symbols(q:string,o?:object):CodeP;diagnostics(p:string[]):CodeP;hover(l:object):CodeP;summary():CodeP;checks():CodeP}}//help("code")
 "#,
-SUPERAGENT_READ_SDK: r#"
-export interface Cowboy{superagent: {catalog():Promise<unknown>;document(id:string,o?:{offset?:number;chars?:number}):Promise<unknown>;context(session_id:string,o?:{offset?:number;chars?:number}):Promise<unknown>}}//help("superagent")
+PREFERENCES_READ_SDK: r#"export interface Cowboy{preferences: {schema():CodeP;get(s:"code"|"about"|"superagent"):CodeP}}//help("preferences")
+"#,
+SUPERAGENT_READ_SDK: r#"export interface Cowboy{superagent: {catalog():CodeP;document(id:string,o?:object):CodeP;context(id:string,o?:object):CodeP}}//help("superagent")
 "#,
 }
 
@@ -657,6 +659,16 @@ export type BgRead = {command_id:string;status:BgCommand["status"];cleanup_state
 //   Completion delivers a [Cowboy] notice into the session automatically; on outcome_unknown, check cowboy_receipt({domain:"commands",operation}).
 // - commands.read (no operation): {command_id:string,offset?:number,max_bytes?:number,wait_seconds?:number,wait_ms?:number} -> BgRead (long-polls up to 30s; withdraws pending terminal notice).
 // - commands.stop (requires operation): {command_id:string,reason?:string} -> BgCommand.
+"#;
+
+/// Complete `subagents` declarations and action signatures; discovered on demand.
+const SUBAGENTS_TYPES: &str = r#"
+export type DurableSubagent = {subagent_id:string;child_session_id:string;type_name:string;role:string;tier:"durable";
+  state:"starting"|"running"|"idle"|"stopping"|"failed"|"killed";workspace:"share"|"branch";workspace_path:string|null;
+  branch:string|null;model:string|null;enable_write_tools:boolean;enable_mcp_tools:boolean;turns:number;
+  active_turn_seq:number;report:string|null;error:string|null;created_at_ms:number;updated_at_ms:number};
+// Read-only: cowboy.subagents.list() -> {subagents:DurableSubagent[]}; cowboy.subagents.read(subagent_id) -> DurableSubagent.
+// Actions via cowboy_execute: subagents.{define,start,send,read,stop,kill}.
 "#;
 
 /// Detailed preference results are discovered only by callers using this domain.

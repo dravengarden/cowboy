@@ -923,7 +923,10 @@ pub(crate) async fn close_and_delete_confirmed(state: &Arc<AppState>, session_id
                 action,
             };
             let closed = matches!(
-                state.machine_control.execution_request(&machine, request).await,
+                state
+                    .machine_control
+                    .execution_request(&machine, request)
+                    .await,
                 Ok(Response::Closed)
             );
             if !closed {

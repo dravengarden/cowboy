@@ -79,7 +79,7 @@ pub(super) async fn read_one(
         .await
         .map_err(|_| "unavailable".to_owned())?
         .ok_or_else(|| "not_found".to_owned())?;
-    Ok(serde_json::to_value(SubagentView::from_record(&rec)).map_err(|_| "unavailable".to_owned())?)
+    serde_json::to_value(SubagentView::from_record(&rec)).map_err(|_| "unavailable".to_owned())
 }
 
 pub(super) async fn execute_define(
@@ -87,7 +87,8 @@ pub(super) async fn execute_define(
     meta: &SessionMeta,
     args: Value,
 ) -> Result<Value, &'static str> {
-    let req: DefineSubagentRequest = serde_json::from_value(args).map_err(|_| "invalid_argument")?;
+    let req: DefineSubagentRequest =
+        serde_json::from_value(args).map_err(|_| "invalid_argument")?;
     match define_subagent(state, &meta.id, req).await {
         Ok(def) => Ok(success(json!({"definition": def}))),
         Err(err) => Ok(refused(err)),
@@ -136,7 +137,10 @@ pub(super) async fn execute_read(
     args: Value,
 ) -> Result<Value, &'static str> {
     let req: ReadActionArgs = serde_json::from_value(args).map_err(|_| "invalid_argument")?;
-    let wait_secs = req.wait_seconds.unwrap_or(0).min(MAX_SUBAGENT_READ_WAIT_SECS);
+    let wait_secs = req
+        .wait_seconds
+        .unwrap_or(0)
+        .min(MAX_SUBAGENT_READ_WAIT_SECS);
     match read_subagent(state, &meta.id, &req.subagent_id, wait_secs).await {
         Ok(view) => Ok(success(json!({"subagent": view}))),
         Err(err) => Ok(refused(err)),

@@ -517,6 +517,76 @@ macro_rules! subagent_queries_impl {
                 row.decode()
             }
 
+            async fn check_turn_active_limits_tx(
+                tx: &mut sqlx::Transaction<'_, $db>,
+                parent_session_id: &str,
+                runtime_machine_id: &str,
+            ) -> Result<Option<AdmitSubagentTurnOutcome>> {
+                let parent_active: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM subagent_sessions \
+                     WHERE parent_session_id = $1 AND state IN ('starting', 'running')",
+                )
+                .bind(parent_session_id)
+                .fetch_one(&mut **tx)
+                .await?;
+                if parent_active >= MAX_ACTIVE_TIER_B_PER_PARENT {
+                    return Ok(Some(AdmitSubagentTurnOutcome::ParentActiveLimit));
+                }
+                let machine_active: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM subagent_sessions \
+                     WHERE runtime_machine_id = $1 AND state IN ('starting', 'running')",
+                )
+                .bind(runtime_machine_id)
+                .fetch_one(&mut **tx)
+                .await?;
+                if machine_active >= MAX_ACTIVE_TIER_B_PER_MACHINE {
+                    return Ok(Some(AdmitSubagentTurnOutcome::MachineActiveLimit));
+                }
+                Ok(None)
+            }
+
+            async fn insert_subagent_turn_tx(
+                tx: &mut sqlx::Transaction<'_, $db>,
+                req: &AdmitSubagentTurn,
+                next_seq: i64,
+            ) -> Result<(SubagentSessionRecord, SubagentTurnRecord)> {
+                let prompt_preview =
+                    sanitize_store_text(&req.prompt_preview, PROMPT_PREVIEW_MAX_BYTES);
+                let upd_sql = format!(
+                    "UPDATE subagent_sessions \
+                     SET state = 'running', turn_count = turn_count + 1, active_turn_seq = $2, \
+                         snapshot_revision = snapshot_revision + 1, last_error = NULL, \
+                         updated_at_ms = {}(updated_at_ms + 1, $3) \
+                     WHERE subagent_id = $1 AND state = 'idle' \
+                     RETURNING {SESSION_COLS}",
+                    $max_fn
+                );
+                let updated = sqlx::query_as::<_, SessionRow>(&upd_sql)
+                    .bind(&req.subagent_id)
+                    .bind(next_seq)
+                    .bind(req.now_ms)
+                    .fetch_one(&mut **tx)
+                    .await?
+                    .decode()?;
+                let ins_turn_sql = format!(
+                    "INSERT INTO subagent_turns \
+                     (subagent_id, turn_seq, operation_id, args_hash, prompt_preview, state, created_at_ms) \
+                     VALUES ($1, $2, $3, $4, $5, 'running', $6) \
+                     RETURNING {TURN_COLS}"
+                );
+                let turn = sqlx::query_as::<_, TurnRow>(&ins_turn_sql)
+                    .bind(&req.subagent_id)
+                    .bind(next_seq)
+                    .bind(&req.operation_id)
+                    .bind(&req.args_hash)
+                    .bind(&prompt_preview)
+                    .bind(req.now_ms)
+                    .fetch_one(&mut **tx)
+                    .await?
+                    .decode()?;
+                Ok((updated, turn))
+            }
+
             pub(super) async fn admit_subagent_turn(
                 &self,
                 req: AdmitSubagentTurn,
@@ -558,20 +628,19 @@ macro_rules! subagent_queries_impl {
                         AdmitSubagentTurnOutcome::OperationConflict
                     });
                 }
-                match current.state {
-                    SubagentState::Idle => {}
+                let state_refusal = match current.state {
+                    SubagentState::Idle => None,
                     SubagentState::Starting | SubagentState::Running => {
-                        tx.rollback().await?;
-                        return Ok(AdmitSubagentTurnOutcome::Busy);
+                        Some(AdmitSubagentTurnOutcome::Busy)
                     }
                     SubagentState::Killed | SubagentState::Stopping => {
-                        tx.rollback().await?;
-                        return Ok(AdmitSubagentTurnOutcome::Killed);
+                        Some(AdmitSubagentTurnOutcome::Killed)
                     }
-                    SubagentState::Failed => {
-                        tx.rollback().await?;
-                        return Ok(AdmitSubagentTurnOutcome::NotReusable);
-                    }
+                    SubagentState::Failed => Some(AdmitSubagentTurnOutcome::NotReusable),
+                };
+                if let Some(refusal) = state_refusal {
+                    tx.rollback().await?;
+                    return Ok(refusal);
                 }
                 if !Self::check_subagent_account_tx(
                     &mut tx,
@@ -583,63 +652,19 @@ macro_rules! subagent_queries_impl {
                     tx.rollback().await?;
                     return Ok(AdmitSubagentTurnOutcome::AccountUnavailable);
                 }
-                let parent_active: i64 = sqlx::query_scalar(
-                    "SELECT COUNT(*) FROM subagent_sessions \
-                     WHERE parent_session_id = $1 AND state IN ('starting', 'running')",
+                if let Some(limit) = Self::check_turn_active_limits_tx(
+                    &mut tx,
+                    &req.parent_session_id,
+                    &current.runtime_machine_id,
                 )
-                .bind(&req.parent_session_id)
-                .fetch_one(&mut *tx)
-                .await?;
-                if parent_active >= MAX_ACTIVE_TIER_B_PER_PARENT {
+                .await?
+                {
                     tx.rollback().await?;
-                    return Ok(AdmitSubagentTurnOutcome::ParentActiveLimit);
+                    return Ok(limit);
                 }
-                let machine_active: i64 = sqlx::query_scalar(
-                    "SELECT COUNT(*) FROM subagent_sessions \
-                     WHERE runtime_machine_id = $1 AND state IN ('starting', 'running')",
-                )
-                .bind(&current.runtime_machine_id)
-                .fetch_one(&mut *tx)
-                .await?;
-                if machine_active >= MAX_ACTIVE_TIER_B_PER_MACHINE {
-                    tx.rollback().await?;
-                    return Ok(AdmitSubagentTurnOutcome::MachineActiveLimit);
-                }
-                let next_seq = current.active_turn_seq + 1;
-                let prompt_preview =
-                    sanitize_store_text(&req.prompt_preview, PROMPT_PREVIEW_MAX_BYTES);
-                let upd_sql = format!(
-                    "UPDATE subagent_sessions \
-                     SET state = 'running', turn_count = turn_count + 1, active_turn_seq = $2, \
-                         snapshot_revision = snapshot_revision + 1, last_error = NULL, \
-                         updated_at_ms = {}(updated_at_ms + 1, $3) \
-                     WHERE subagent_id = $1 AND state = 'idle' \
-                     RETURNING {SESSION_COLS}",
-                    $max_fn
-                );
-                let updated = sqlx::query_as::<_, SessionRow>(&upd_sql)
-                    .bind(&req.subagent_id)
-                    .bind(next_seq)
-                    .bind(req.now_ms)
-                    .fetch_one(&mut *tx)
-                    .await?
-                    .decode()?;
-                let ins_turn_sql = format!(
-                    "INSERT INTO subagent_turns \
-                     (subagent_id, turn_seq, operation_id, args_hash, prompt_preview, state, created_at_ms) \
-                     VALUES ($1, $2, $3, $4, $5, 'running', $6) \
-                     RETURNING {TURN_COLS}"
-                );
-                let turn = sqlx::query_as::<_, TurnRow>(&ins_turn_sql)
-                    .bind(&req.subagent_id)
-                    .bind(next_seq)
-                    .bind(&req.operation_id)
-                    .bind(&req.args_hash)
-                    .bind(&prompt_preview)
-                    .bind(req.now_ms)
-                    .fetch_one(&mut *tx)
-                    .await?
-                    .decode()?;
+                let (updated, turn) =
+                    Self::insert_subagent_turn_tx(&mut tx, &req, current.active_turn_seq + 1)
+                        .await?;
                 tx.commit().await?;
                 Ok(AdmitSubagentTurnOutcome::Admitted {
                     session: Box::new(updated),

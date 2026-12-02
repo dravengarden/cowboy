@@ -41,7 +41,6 @@ pub mod account_reset_schedules;
 pub use account_reset_schedules::AccountResetSchedule;
 pub mod agent_api_operations;
 pub mod background_commands;
-pub mod subagents;
 mod browser_devices;
 mod cardea_operations;
 mod context_start;
@@ -51,6 +50,7 @@ pub mod draft_documents;
 mod managed_calls;
 mod passkey_step_up;
 pub mod prompt_dispatches;
+pub mod subagents;
 pub use managed_calls::{
     CallNoticeDelivery, DispatchClaim, LegacyAdoptionOutcome, NoticeClaimRelease,
     NoticeDeliveryState, NoticeEchoEvidence, NoticeReconciliation, completion_id_for_call,

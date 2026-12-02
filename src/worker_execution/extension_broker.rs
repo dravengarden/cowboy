@@ -561,9 +561,7 @@ impl Broker {
             "durableSubagents": !is_tier_b_child && found.durable_subagents,
             "subagentWorktrees": !is_tier_b_child && found.subagent_worktrees,
         });
-        if !is_tier_b_child
-            && let Some(experimental) = &found.experimental
-        {
+        if !is_tier_b_child && let Some(experimental) = &found.experimental {
             capabilities["experimental"] = Value::Object(experimental.clone());
         }
         json!({"result": {
@@ -1286,7 +1284,8 @@ not json
         for i in 0..24 {
             map.insert(format!("k{i:02}"), json!({"enabled": true}));
         }
-        let bounded = bounded_experimental(&json!({"capabilities": {"experimental": map}})).unwrap();
+        let bounded =
+            bounded_experimental(&json!({"capabilities": {"experimental": map}})).unwrap();
         assert_eq!(bounded.len(), MAX_EXPERIMENTAL_ENTRIES);
 
         let oversized = json!({

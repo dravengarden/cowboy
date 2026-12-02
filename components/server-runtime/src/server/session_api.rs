@@ -367,6 +367,28 @@ pub async fn api_session_cache_protection_disable(
     api_session_cache_protection(State(state), Path(session_id)).await
 }
 
+fn reject_prompt_target(state: &AppState, session_id: &str) -> Option<Response> {
+    if state.hub.is_subagent_child(session_id) {
+        return Some(
+            (
+                StatusCode::CONFLICT,
+                "subagent child sessions reject external prompts",
+            )
+                .into_response(),
+        );
+    }
+    if crate::session_context::pending(&state.hub, session_id) {
+        return Some(
+            (
+                StatusCode::CONFLICT,
+                "Context changes are pending; use sessions.context_send with its revision",
+            )
+                .into_response(),
+        );
+    }
+    None
+}
+
 /// Inject a prompt into a session FROM THE BACKEND (machine-driven). The
 /// This bypasses the WS user-input gate precisely because it is the backend,
 /// not an interactive client. Works on any session, including `system` ones.
@@ -377,15 +399,8 @@ pub async fn api_session_prompt(
     Json(req): Json<SessionPromptRequest>,
 ) -> Response {
     let caller = authenticated.caller;
-    if state.hub.is_subagent_child(&session_id) {
-        return (StatusCode::CONFLICT, "subagent child sessions reject external prompts").into_response();
-    }
-    if crate::session_context::pending(&state.hub, &session_id) {
-        return (
-            StatusCode::CONFLICT,
-            "Context changes are pending; use sessions.context_send with its revision",
-        )
-            .into_response();
+    if let Some(rejection) = reject_prompt_target(&state, &session_id) {
+        return rejection;
     }
     use crate::send_delivery::SendDelivery;
     let delivery = match SendDelivery::resolve(req.delivery, req.force, req.front) {

@@ -113,7 +113,11 @@ async fn run_definitions_and_clear_tests(store: &Store, suffix: &str) {
         .unwrap();
     assert_eq!(overflow, UpsertSubagentDefinitionOutcome::CapacityExceeded);
     assert_eq!(
-        store.list_subagent_definitions(&parent).await.unwrap().len(),
+        store
+            .list_subagent_definitions(&parent)
+            .await
+            .unwrap()
+            .len(),
         usize::try_from(MAX_DEFINED_TYPES_PER_PARENT).unwrap()
     );
 
@@ -129,11 +133,22 @@ async fn run_definitions_and_clear_tests(store: &Store, suffix: &str) {
         .clear_conversation(&parent, 1_020_000, None, None, None)
         .await
         .unwrap();
-    assert!(store.list_subagent_definitions(&parent).await.unwrap().is_empty());
-    let after_clear = store.subagent_session(&parent, &sub_id).await.unwrap().unwrap();
+    assert!(
+        store
+            .list_subagent_definitions(&parent)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let after_clear = store
+        .subagent_session(&parent, &sub_id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(after_clear.state, SubagentState::Stopping);
 }
 
+#[allow(clippy::too_many_lines)]
 async fn run_lifecycle_and_notice_tests(store: &Store, suffix: &str) {
     let parent = format!("parent-life-{suffix}");
     let child = format!("child-life-{suffix}");
@@ -166,7 +181,13 @@ async fn run_lifecycle_and_notice_tests(store: &Store, suffix: &str) {
     );
 
     let running = store
-        .mark_subagent_running(&sub_id, 1, Some("/work/tree-1"), Some("cowboy/sub-1"), 1_000_100)
+        .mark_subagent_running(
+            &sub_id,
+            1,
+            Some("/work/tree-1"),
+            Some("cowboy/sub-1"),
+            1_000_100,
+        )
         .await
         .unwrap()
         .expect("mark running");
@@ -216,7 +237,11 @@ async fn run_lifecycle_and_notice_tests(store: &Store, suffix: &str) {
     assert!(is_reserved_call_notice_cmid(&cid1));
     assert_eq!(origin_from_cmid(Some(&cid1)).source, "subagent");
 
-    let notice = store.subagent_notice(&parent, &cid1).await.unwrap().unwrap();
+    let notice = store
+        .subagent_notice(&parent, &cid1)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(notice.state, NoticeDeliveryState::Enqueued);
 
     let DispatchClaim::Claimed(_) = store
@@ -259,7 +284,10 @@ async fn run_lifecycle_and_notice_tests(store: &Store, suffix: &str) {
     assert_eq!(after_end.state, NoticeDeliveryState::Consumed);
     assert_eq!(after_end.echo_seq, Some(10));
     assert_eq!(
-        store.call_notice_echo_outcome(&parent, &cid1).await.unwrap(),
+        store
+            .call_notice_echo_outcome(&parent, &cid1)
+            .await
+            .unwrap(),
         NoticeEchoEvidence::Echoed {
             echo_seq: 10,
             turn_completed: Some(true),
@@ -327,7 +355,12 @@ async fn run_lifecycle_and_notice_tests(store: &Store, suffix: &str) {
         0
     );
     assert_eq!(
-        store.subagent_notice(&parent, &cid2).await.unwrap().unwrap().state,
+        store
+            .subagent_notice(&parent, &cid2)
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
         NoticeDeliveryState::Enqueued
     );
     assert_eq!(
@@ -337,7 +370,11 @@ async fn run_lifecycle_and_notice_tests(store: &Store, suffix: &str) {
             .unwrap(),
         1
     );
-    let withdrawn = store.subagent_notice(&parent, &cid2).await.unwrap().unwrap();
+    let withdrawn = store
+        .subagent_notice(&parent, &cid2)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(withdrawn.state, NoticeDeliveryState::Consumed);
     assert_eq!(withdrawn.reason.as_deref(), Some("result_read"));
 }
@@ -387,15 +424,30 @@ async fn run_hard_delete_and_caps_tests(store: &Store, suffix: &str) {
     store.delete_session(&parent).await.unwrap();
     store.delete_session(child0).await.unwrap();
     let _ = store.purge_deleted(-1).await.unwrap();
-    assert!(store.subagent_session(&parent, &sub_ids[0]).await.unwrap().is_some());
+    assert!(
+        store
+            .subagent_session(&parent, &sub_ids[0])
+            .await
+            .unwrap()
+            .is_some()
+    );
 
     // Confirm kill for all 4 children -> now both parent and child0 purge cleanly.
     for sid in &sub_ids {
         store.confirm_subagent_killed(sid, 2_000_000).await.unwrap();
     }
     let purged = store.purge_deleted(-1).await.unwrap();
-    assert!(purged >= 2, "expected parent and child0 purged, got {purged}");
-    assert!(store.subagent_session(&parent, &sub_ids[0]).await.unwrap().is_none());
+    assert!(
+        purged >= 2,
+        "expected parent and child0 purged, got {purged}"
+    );
+    assert!(
+        store
+            .subagent_session(&parent, &sub_ids[0])
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
 
 async fn run_conformance(url: &str) {
