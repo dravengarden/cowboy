@@ -105,17 +105,39 @@ pub(super) async fn route_review(
     request: &Request,
     runnable: &Value,
     target: &mut agent_tools::CallTarget,
-    (preference, account): (&agent_tools::ReviewPreferences, &ProviderAccountId),
+    (preference, account, owner_turn): (&agent_tools::ReviewPreferences, &ProviderAccountId, i64),
     preset: Option<&str>,
 ) -> Result<(), Value> {
     let caller = caller_model(state, meta, &target.agent);
     if let Conversation::Continue { child_session_id } = &request.conversation {
-        let child_preset = match ledger.child(child_session_id).await {
-            Ok(Some(previous)) => previous.preset,
+        let previous = match ledger.child(child_session_id).await {
+            Ok(Some(previous)) => previous,
             Ok(None) => return Err(error("conversation_unavailable", "not_submitted")),
             Err(_) => return Err(error("capacity", "not_submitted")),
         };
-        let Ok(rounds) = ledger.child_rounds(child_session_id).await else {
+        let origin_task = match ledger.child_origin(child_session_id).await {
+            Ok(origin) => origin.and_then(|first| {
+                first
+                    .labels
+                    .get(crate::managed_calls::review::TASK)
+                    .cloned()
+            }),
+            Err(_) => return Err(error("capacity", "not_submitted")),
+        };
+        let req_task = request
+            .labels
+            .get(crate::managed_calls::review::TASK)
+            .map(String::as_str);
+        if let (Some(req_t), Some(orig_t)) = (req_task, origin_task.as_deref())
+            && req_t != orig_t
+        {
+            return Err(error("invalid_contract", "not_submitted"));
+        }
+        let task = req_task.or(origin_task.as_deref());
+        let Ok(counts) = ledger
+            .review_round_counts(owner_turn, request.purpose, task, Some(child_session_id))
+            .await
+        else {
             return Err(error("capacity", "not_submitted"));
         };
         return selection::admit_continuation(
@@ -123,10 +145,21 @@ pub(super) async fn route_review(
             runnable,
             &target.agent,
             preference,
-            (child_preset.as_deref(), rounds),
+            (previous.preset.as_deref(), task.is_some(), counts),
             caller.0,
         );
     }
+    let task = request
+        .labels
+        .get(crate::managed_calls::review::TASK)
+        .map(String::as_str);
+    let Ok(counts) = ledger
+        .review_round_counts(owner_turn, request.purpose, task, None)
+        .await
+    else {
+        return Err(error("capacity", "not_submitted"));
+    };
+    selection::check_fresh_rounds(request, &target.agent, caller.0, preset, counts)?;
     let q_snap = account_quota(state, meta, account).await;
     let q_ref = q_snap.as_ref().map(|(q, now)| (q, *now));
     target.preset = Some(selection::admit(

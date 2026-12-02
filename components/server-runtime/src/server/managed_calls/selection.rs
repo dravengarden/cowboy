@@ -3,11 +3,13 @@
 //! switch Codex priority between Astra Max and Sol Max by fresh quota headroom
 //! relative to reset time, and agents may self-assess important changes to name
 //! Astra Max with risk:'high' and a concrete reason.
+use crate::managed_calls::service::ReviewRoundCounts;
 use serde_json::{Value, json};
 
+mod rounds;
 mod routing;
 
-pub const GUIDANCE: &str = "Controller picks Review/Design Review preset from providers[].review_routing by declared risk and live quota; cost matters. Routine changes (UI, copy, docs, tests, mechanical tweaks, ordinary refactors, fix confirmations) use risk:'routine' (Sol Max / Claude Opus; stronger presets fail preset_outside_tier). High-risk changes (data loss/corruption, auth/permissions/isolation, billing/limits, routing/deployment/protocol/concurrency, or review root AGENTS.md Review risk areas) use risk:'high' + concrete reason. On Codex risk:'high', automatic priority switches between Astra Max (ample fresh quota) and Sol Max (conserve); check review_routing.high and quota_mode. You may explicitly name preset:'astra-max' with risk:'high' + reason when warranted (Fable is explicit-only with risk:'high' + reason). Prefer another vendor (Auto tries others first); own vendor is allowed, never own model (same_model). Fix confirmations are routine: continue a routine child, or for Astra Max start a fresh routine review with same task+base+root (reuses input); max 3 rounds (review_rounds_exhausted). Audits are analysis, not reviews. Tokens != quota; usedPercent is USED, resetsAt is epoch s. Large quota: cowboy.usage.read. Diagnose failures before retrying.";
+pub const GUIDANCE: &str = "Controller routes Review/Design Review presets from providers[].review_routing by declared risk and live quota and enforces tier-aware round budgets per owner turn. Skip small, mechanical, UI/copy, docs, test-only or exploratory changes unless the user asks. Plan/design stage (review.start design:true): review non-trivial plans before coding (max 1 round for routine plans; up to 3 for truly critical plans while critical/high flaws remain). Implementation stage: routine changes (UI, copy, docs, tests, ordinary refactors/bugfixes) take 0 or at most 1 round (Sol Max / Claude Opus; stronger presets fail preset_outside_tier) — fix valid findings, verify with tests/gates, and stop; never run fix-confirmation loops (Cowboy enforces max 1 routine round per task and 2 per owner turn). Only truly critical work (data loss/corruption, auth/permissions/isolation, billing/limits, routing/deployment/protocol/concurrency, or review root AGENTS.md high-risk areas) may use risk:'high' + concrete reason and iterate up to 3 rounds (max 6 per owner turn) while genuine critical/high findings remain; stop as soon as verdict is approve or no critical/high findings remain. Always honor explicit user requests for a review or extra round (a new user message starts a fresh turn budget). On Codex risk:'high', automatic priority switches between Astra Max (ample fresh quota) and Sol Max (conserve); check review_routing.high and quota_mode. You may explicitly name preset:'astra-max' with risk:'high' + reason when warranted (Fable is explicit-only with risk:'high' + reason). Prefer another vendor (Auto tries others first); own vendor is allowed, never own model (same_model). Audits are analysis, not reviews. Tokens != quota; usedPercent is USED, resetsAt is epoch s. Large quota: cowboy.usage.read. Diagnose failures before retrying.";
 
 pub fn family(model: &str) -> Option<&'static str> {
     // Signed presets may carry a context suffix such as `opus[1m]`.
@@ -356,17 +358,54 @@ pub fn admit(
     }
 }
 
-/// A continued review keeps its child's preset, but the round still has a
-/// tier: the risk it declares now (an undeclared confirmation round is
-/// routine). A known reviewer stronger than that tier is refused so the
-/// caller starts a fresh review on the tier's choice, which reuses the
-/// captured input; an unrouted or custom preset keeps running.
+/// Enforce tier-aware and owner-turn review round budgets for a fresh review.
+pub fn check_fresh_rounds(
+    request: &crate::managed_calls::Request,
+    provider: &str,
+    same_vendor: bool,
+    explicit: Option<&str>,
+    counts: ReviewRoundCounts,
+) -> Result<(), Value> {
+    let risk = request
+        .labels
+        .get(crate::managed_calls::review::RISK)
+        .map_or("undeclared", String::as_str);
+    let high_risk = risk == "high";
+    let has_task = request
+        .labels
+        .contains_key(crate::managed_calls::review::TASK);
+    let Err(hint) = rounds::check_rounds(request.purpose, high_risk, has_task, false, counts)
+    else {
+        return Ok(());
+    };
+    let rounds = rounds::logged_rounds(has_task, false, counts);
+    tracing::info!(
+        event_name = "cowboy.review.routed",
+        request_id = %request.request_id,
+        purpose = ?request.purpose,
+        provider,
+        same_vendor,
+        risk,
+        explicit_preset = explicit.unwrap_or(""),
+        preset = "",
+        rounds,
+        outcome = "review_rounds_exhausted",
+        "review routed"
+    );
+    let mut refused = super::coordinator::error("review_rounds_exhausted", "not_submitted");
+    refused["error"]["hint"] = json!(hint);
+    Err(refused)
+}
+
+/// A continued review keeps its child's preset, subject to tier-aware round
+/// budgets (routine: 1 round per turn; high-risk: up to 3 rounds while
+/// critical/high findings remain) and tier strength checks.
 pub fn admit_continuation(
     request: &crate::managed_calls::Request,
     presets: &Value,
     provider: &str,
     preference: &super::super::agent_tools::ReviewPreferences,
-    (child_preset, rounds): (Option<&str>, u64),
+    (child_preset, has_task, counts): (Option<&str>, bool, ReviewRoundCounts),
     same_vendor: bool,
 ) -> Result<(), Value> {
     let risk = request
@@ -374,6 +413,7 @@ pub fn admit_continuation(
         .get(crate::managed_calls::review::RISK)
         .map_or("undeclared", String::as_str);
     let high_risk = risk == "high";
+    let rounds = rounds::logged_rounds(has_task, true, counts);
     let decided = |outcome: &str| {
         tracing::info!(
             event_name = "cowboy.review.routed",
@@ -395,13 +435,8 @@ pub fn admit_continuation(
         refused["error"]["hint"] = json!(hint);
         refused
     };
-    if rounds >= MAX_REVIEW_ROUNDS {
-        return Err(refuse(
-            "review_rounds_exhausted",
-            format!(
-                "this review child already completed {rounds} rounds; stop and redesign the mechanism its findings keep hitting instead of another round, then start a fresh routine review of the redesigned change"
-            ),
-        ));
+    if let Err(hint) = rounds::check_rounds(request.purpose, high_risk, has_task, true, counts) {
+        return Err(refuse("review_rounds_exhausted", hint));
     }
     if high_risk && missing_reason(request) {
         return Err(refuse(
@@ -427,7 +462,7 @@ pub fn admit_continuation(
         return Err(refuse(
             "preset_outside_tier",
             format!(
-                "this review child runs {id}, stronger than a routine confirmation round needs; start a fresh review on {} (the same task and base reuse the captured input), or continue with risk:'high' and a reason when the fixes changed a high-risk area",
+                "this review child runs {id}, stronger than a routine review needs; start a fresh review on {} if the user requested another routine pass, or continue with risk:'high' and a concrete reason while critical/high findings remain",
                 tier.first()
                     .and_then(|choice| choice["id"].as_str())
                     .unwrap_or("the routine tier")
@@ -437,11 +472,6 @@ pub fn admit_continuation(
     decided("continued");
     Ok(())
 }
-
-/// Completed rounds one review child may run before a further continuation
-/// is refused: findings that survive three rounds point at a design to
-/// rework, not another confirmation pass.
-const MAX_REVIEW_ROUNDS: u64 = 3;
 
 /// A high tier needs a reason the caller wrote; the CLI fills an omitted
 /// reason with its own default, which is no reason.
@@ -904,11 +934,42 @@ mod tests {
             "conversation":{"mode":"continue","child_session_id":"sess-child"}
         }))
         .unwrap();
-        let admit = |request: &crate::managed_calls::Request, preset: Option<&str>| {
-            admit_continuation(request, &gpt, "codex", &preference, (preset, 1), false)
+        // Same owner turn: a routine continuation after 1 completed round is refused.
+        let same_turn_one = ReviewRoundCounts {
+            child_total: 1,
+            child_in_turn: 1,
+            routine_in_turn: 1,
+            total_in_turn: 1,
+            ..Default::default()
         };
-        // An undeclared confirmation round is routine: an Astra Max child is
-        // refused and pointed at a fresh routine review.
+        assert_eq!(
+            admit_continuation(
+                &round,
+                &gpt,
+                "codex",
+                &preference,
+                (Some("sol-6-2-max"), false, same_turn_one),
+                false,
+            )
+            .unwrap_err()["error"]["code"],
+            "review_rounds_exhausted"
+        );
+        // A new owner turn (e.g. explicit user follow-up) resets in-turn counts;
+        // tier strength checks still apply to an Astra Max child.
+        let new_turn_one = ReviewRoundCounts {
+            child_total: 1,
+            ..Default::default()
+        };
+        let admit = |request: &crate::managed_calls::Request, preset: Option<&str>| {
+            admit_continuation(
+                request,
+                &gpt,
+                "codex",
+                &preference,
+                (preset, false, new_turn_one),
+                false,
+            )
+        };
         let refused = admit(&round, Some("astra-max")).unwrap_err();
         assert_eq!(refused["error"]["code"], "preset_outside_tier");
         assert!(
@@ -922,20 +983,43 @@ mod tests {
         // A custom or unrouted preset keeps running.
         assert!(admit(&round, Some("custom:model=x")).is_ok());
         assert!(admit(&round, None).is_ok());
-        // High keeps the strong child, but only with a reason.
+        // High keeps the strong child across same-turn rounds, but only with a reason.
         let mut high = round.clone();
         high.labels.insert("review_risk".into(), "high".into());
         assert_eq!(
-            admit(&high, Some("astra-max")).unwrap_err()["error"]["code"],
+            admit_continuation(
+                &high,
+                &gpt,
+                "codex",
+                &preference,
+                (Some("astra-max"), false, same_turn_one),
+                false,
+            )
+            .unwrap_err()["error"]["code"],
             "risk_reason_required"
         );
         high.labels.insert(
             "selection_reason".into(),
             "the fixes rewrote the ledger CAS".into(),
         );
-        assert!(admit(&high, Some("astra-max")).is_ok());
-        // A child that already completed three rounds takes no fourth, at
-        // any tier.
+        assert!(
+            admit_continuation(
+                &high,
+                &gpt,
+                "codex",
+                &preference,
+                (Some("astra-max"), false, same_turn_one),
+                false,
+            )
+            .is_ok()
+        );
+        // A child that already completed three rounds takes no fourth, at any tier.
+        let exhausted = ReviewRoundCounts {
+            child_total: rounds::MAX_HIGH_REVIEW_ROUNDS,
+            child_in_turn: rounds::MAX_HIGH_REVIEW_ROUNDS,
+            total_in_turn: rounds::MAX_HIGH_REVIEW_ROUNDS,
+            ..Default::default()
+        };
         for request in [&round, &high] {
             assert_eq!(
                 admit_continuation(
@@ -943,23 +1027,45 @@ mod tests {
                     &gpt,
                     "codex",
                     &preference,
-                    (Some("sol-6-2-max"), MAX_REVIEW_ROUNDS),
+                    (Some("sol-6-2-max"), false, exhausted),
                     false
                 )
                 .unwrap_err()["error"]["code"],
                 "review_rounds_exhausted"
             );
         }
-        assert!(
-            admit_continuation(
-                &round,
-                &gpt,
-                "codex",
-                &preference,
-                (Some("sol-6-2-max"), MAX_REVIEW_ROUNDS - 1),
-                false
-            )
-            .is_ok()
+        // Fresh task-bound reviews also enforce tier-aware round limits.
+        let mut fresh_routine: crate::managed_calls::Request = serde_json::from_value(json!({
+            "schema":1,"request_id":"r-fresh","purpose":"review","instruction":"Review",
+            "context":{"scope":"current-worktree"},"access":"read-only",
+            "conversation":{"mode":"fresh"},
+            "labels":{"review_task":"t1","review_risk":"routine"}
+        }))
+        .unwrap();
+        let one_task = ReviewRoundCounts {
+            task_in_turn: 1,
+            routine_in_turn: 1,
+            total_in_turn: 1,
+            ..Default::default()
+        };
+        assert_eq!(
+            check_fresh_rounds(&fresh_routine, "codex", false, None, one_task).unwrap_err()["error"]
+                ["code"],
+            "review_rounds_exhausted"
+        );
+        fresh_routine
+            .labels
+            .insert("review_risk".into(), "high".into());
+        assert!(check_fresh_rounds(&fresh_routine, "codex", false, None, one_task).is_ok());
+        let three_task = ReviewRoundCounts {
+            task_in_turn: rounds::MAX_HIGH_REVIEW_ROUNDS,
+            total_in_turn: rounds::MAX_HIGH_REVIEW_ROUNDS,
+            ..Default::default()
+        };
+        assert_eq!(
+            check_fresh_rounds(&fresh_routine, "codex", false, None, three_task).unwrap_err()["error"]
+                ["code"],
+            "review_rounds_exhausted"
         );
     }
 

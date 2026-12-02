@@ -295,7 +295,7 @@ pub const ACTION_SDK: &str = r#"// cowboy_execute({action,arguments,operation});
 // Images: discover calls.capabilities({capability:"image.generate"}); send only task + input paths.
 // calls.result returns verified artifact paths on the execution machine, never image bytes.
 // review.start: {focus?:string,design?:boolean,provider?:"auto"|"codex"|"claude-code"|"antigravity",files?:string[],root?:string,preset?:string,title?:string,reason?:string,task?:string,base?:string,fresh?:boolean,notify?:boolean,risk?:"routine"|"high"}
-// risk:"high" (needs reason) routes by review_routing (Codex auto-switches Astra/Sol by quota; Fable explicit-only); omit preset or self-assess astra-max.
+// design:true reviews plans. Routine: <=1/task (2/turn), no loops; risk:"high"+reason: <=3/task (6/turn) while critical/high remain (see review_selection).
 // notify:true queues one Cowboy notice into this session when the call ends (idle: new turn;
 // busy: next turn). End your turn instead of polling calls.wait; then read calls.result.
 // task (stable id: letters, digits, -_. up to 128, e.g. "f01-awaiting-merge"; prose goes in focus)

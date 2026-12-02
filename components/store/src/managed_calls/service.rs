@@ -1,13 +1,78 @@
 //! Controller-owned call ledger. Admission records intent; only a successful
 //! claim owns dispatch, and neither a timeout nor reconnect grants a new claim.
 
+use std::collections::HashMap;
+
 use anyhow::{Result, ensure};
 
 use super::{
-    Conversation, Request,
+    Conversation, Purpose, Request,
     lifecycle::{Placement, Record, State},
 };
 use crate::{model::SessionMeta, store::Store};
+
+/// Active and completed review counts used for tier-aware and owner-turn round budgets.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReviewRoundCounts {
+    /// Total completed rounds on the continued child across all owner turns.
+    pub child_total: u64,
+    /// Active or completed non-reused rounds on the continued child for `purpose` in this turn.
+    pub child_in_turn: u64,
+    /// Active or completed non-reused rounds for `(purpose, review_task)` in this owner turn
+    /// (including continuations whose original child call carried that task).
+    pub task_in_turn: u64,
+    /// Active or completed non-reused routine/undeclared rounds for `purpose` in this owner turn.
+    pub routine_in_turn: u64,
+    /// Active or completed non-reused rounds (any risk) for `purpose` in this owner turn.
+    pub total_in_turn: u64,
+    /// True when the latest completed review for this task/child in this turn returned a
+    /// complete structured result with zero `critical` or `high` findings.
+    pub last_structured_clean: bool,
+}
+
+/// Whether a completed standard review has a complete structured result with no
+/// blocking (`critical` or `high`) findings, derived from finding severities
+/// rather than trusting a model's `verdict` string alone. Text-only or
+/// `incomplete` results return `false`.
+fn is_clean_structured_review(record: &Record) -> bool {
+    if record.state != State::Completed {
+        return false;
+    }
+    let Some(structured) = record
+        .result
+        .as_ref()
+        .and_then(|result| result.get("structured"))
+        .and_then(serde_json::Value::as_object)
+    else {
+        return false;
+    };
+    if structured.get("review_complete") != Some(&serde_json::Value::Bool(true)) {
+        return false;
+    }
+    let Some(verdict) = structured
+        .get("verdict")
+        .and_then(serde_json::Value::as_str)
+    else {
+        return false;
+    };
+    if !matches!(verdict, "approve" | "needs-attention") {
+        return false;
+    }
+    let Some(findings) = structured
+        .get("findings")
+        .and_then(serde_json::Value::as_array)
+    else {
+        return false;
+    };
+    !findings.iter().any(|finding| {
+        finding
+            .get("severity")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|severity| {
+                severity.eq_ignore_ascii_case("critical") || severity.eq_ignore_ascii_case("high")
+            })
+    })
+}
 
 /// The parent's policy decision recorded with an admitted call.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -84,11 +149,89 @@ impl Ledger {
             .await
     }
 
+    /// The original (first admitted) call on one of this parent's children.
+    pub async fn child_origin(&self, child: &str) -> Result<Option<Record>> {
+        self.store
+            .managed_child_first(&self.placement.parent_session_id, child)
+            .await
+    }
+
     /// How many rounds one of this parent's children has completed.
     pub async fn child_rounds(&self, child: &str) -> Result<u64> {
         self.store
             .managed_child_rounds(&self.placement.parent_session_id, child)
             .await
+    }
+
+    /// Active and completed review round counts for tier-aware and owner-turn budgets.
+    /// Separates `design_review` from `review` by `purpose`, ignores failed/cancelled
+    /// calls and zero-cost exact-input reuse, resolves task attribution across turns
+    /// from each child's original call, and records whether the latest completed
+    /// structured result for the task/child had zero `critical`/`high` findings.
+    pub async fn review_round_counts(
+        &self,
+        owner_turn: i64,
+        purpose: Purpose,
+        task: Option<&str>,
+        child: Option<&str>,
+    ) -> Result<ReviewRoundCounts> {
+        let records = self
+            .store
+            .managed_turn_reviews(&self.placement.parent_session_id, owner_turn)
+            .await?;
+        let child_total = match child {
+            Some(child) => self.child_rounds(child).await?,
+            None => 0,
+        };
+        let mut origin_tasks: HashMap<String, Option<String>> = HashMap::new();
+        let mut counts = ReviewRoundCounts {
+            child_total,
+            ..ReviewRoundCounts::default()
+        };
+        for record in &records {
+            if record.purpose != purpose {
+                continue;
+            }
+            let same_child = child.is_some_and(|id| record.child_session_id == id);
+            if same_child {
+                counts.child_in_turn += 1;
+            }
+            counts.total_in_turn += 1;
+            let is_high = record
+                .labels
+                .get(super::review::RISK)
+                .is_some_and(|risk| risk == "high");
+            if !is_high {
+                counts.routine_in_turn += 1;
+            }
+            let same_task = if let Some(target_task) = task {
+                let record_task = match record.labels.get(super::review::TASK) {
+                    Some(value) => Some(value.as_str()),
+                    None => {
+                        if !origin_tasks.contains_key(&record.child_session_id) {
+                            let origin = self
+                                .child_origin(&record.child_session_id)
+                                .await?
+                                .and_then(|first| first.labels.get(super::review::TASK).cloned());
+                            origin_tasks.insert(record.child_session_id.clone(), origin);
+                        }
+                        origin_tasks
+                            .get(&record.child_session_id)
+                            .and_then(Option::as_deref)
+                    }
+                };
+                record_task == Some(target_task)
+            } else {
+                false
+            };
+            if same_task {
+                counts.task_in_turn += 1;
+            }
+            if record.state == State::Completed && (same_task || same_child) {
+                counts.last_structured_clean = is_clean_structured_review(record);
+            }
+        }
+        Ok(counts)
     }
 
     pub async fn list(&self, before: Option<&str>) -> Result<Vec<Record>> {
@@ -542,6 +685,290 @@ mod tests {
             ledger.observe("review-2").await.unwrap().unwrap().preset,
             continued.preset
         );
+        drop(ledger);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn review_round_counts_separates_purposes_ignores_reuse_and_links_continuations() {
+        let root = std::env::temp_dir().join(format!(
+            "cowboy-review-rounds-{}",
+            chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        let store = Store::connect("sqlite::memory:", root.join("artifacts"))
+            .await
+            .unwrap();
+        store.migrate().await.unwrap();
+        let parent: SessionMeta = serde_json::from_value(serde_json::json!({
+            "id":"parent-1","provider":"codex","machine_id":"hawk",
+            "workspace_id":"project","cwd":"/workspace","title":"Parent","origin":"api","status":"running"
+        }))
+        .unwrap();
+        store.insert_session(&parent).await.unwrap();
+        let ledger = Ledger::for_parent(store, "svc-1", &parent).unwrap();
+        let base = "a".repeat(40);
+        let turn_choice = |turn: i64| Choice {
+            preset: Some("sol-6-2-max".into()),
+            selection: "auto",
+            generation: None,
+            owner_turn: Some(turn),
+        };
+        async fn complete(ledger: &Ledger, record: Record, reused: bool) {
+            let (starting, _) = ledger
+                .claim(&record.call_id, "hawk", "1.0.0", "gen")
+                .await
+                .unwrap()
+                .unwrap();
+            let mut running = starting.clone();
+            running.state = State::Running;
+            running.revision += 1;
+            running.updated_at_ms += 1;
+            running.started_at_ms = Some(running.updated_at_ms);
+            assert!(ledger.advance(&starting, &running).await.unwrap());
+            let mut done = running.clone();
+            done.state = State::Completed;
+            done.revision += 1;
+            done.updated_at_ms += 1;
+            done.finished_at_ms = Some(done.updated_at_ms);
+            done.input_revision = Some(format!("sha256:{}", "b".repeat(64)));
+            done.result = Some(if reused {
+                serde_json::json!({"text":"cached","reused_from":{"call_id":"call-1"}})
+            } else {
+                serde_json::json!({"text":"ok"})
+            });
+            assert!(ledger.advance(&running, &done).await.unwrap());
+        }
+        // Round 1: high-risk code review on task "t1" in turn 10.
+        let r1 = Request::parse(
+            serde_json::json!({
+                "schema":1,"request_id":"r1","purpose":"review","instruction":"review",
+                "context":{"scope":"current-worktree","root":"/workspace"},"access":"read-only",
+                "conversation":{"mode":"fresh"},
+                "output":{"format":"json_schema","schema":super::super::review::output_schema()},
+                "labels":{"review_task":"t1","review_base":base,"review_reuse":"true","review_risk":"high"}
+            })
+            .to_string()
+            .as_bytes(),
+        )
+        .unwrap();
+        let rec1 = ledger
+            .admit("codex", &r1, "call-1", "child-1", &turn_choice(10))
+            .await
+            .unwrap();
+        complete(&ledger, rec1, false).await;
+        // Round 2: continuation of child-1 (no review_task label on continuation).
+        let r2 = Request::parse(
+            serde_json::json!({
+                "schema":1,"request_id":"r2","purpose":"review","instruction":"round 2",
+                "context":{"scope":"current-worktree"},"access":"read-only",
+                "conversation":{"mode":"continue","child_session_id":"child-1"},
+                "labels":{"review_risk":"high"}
+            })
+            .to_string()
+            .as_bytes(),
+        )
+        .unwrap();
+        let rec2 = ledger
+            .admit("codex", &r2, "call-2", "unused", &turn_choice(10))
+            .await
+            .unwrap();
+        complete(&ledger, rec2, false).await;
+        // Zero-cost reused call on task "t1" must NOT add to round counts.
+        let r_reused = Request::parse(
+            serde_json::json!({
+                "schema":1,"request_id":"r-reused","purpose":"review","instruction":"review",
+                "context":{"scope":"current-worktree","root":"/workspace"},"access":"read-only",
+                "conversation":{"mode":"fresh"},
+                "output":{"format":"json_schema","schema":super::super::review::output_schema()},
+                "labels":{"review_task":"t1","review_base":base,"review_reuse":"true","review_risk":"routine"}
+            })
+            .to_string()
+            .as_bytes(),
+        )
+        .unwrap();
+        let rec_reused = ledger
+            .admit(
+                "codex",
+                &r_reused,
+                "call-reused",
+                "child-reused",
+                &turn_choice(10),
+            )
+            .await
+            .unwrap();
+        complete(&ledger, rec_reused, true).await;
+        // Design review on the same task "t1" in turn 10 counts separately by purpose.
+        let r_design = Request::parse(
+            serde_json::json!({
+                "schema":1,"request_id":"r-design","purpose":"design_review","instruction":"plan",
+                "context":{"scope":"current-worktree","root":"/workspace"},"access":"read-only",
+                "conversation":{"mode":"fresh"},
+                "output":{"format":"json_schema","schema":super::super::review::output_schema()},
+                "labels":{"review_task":"t1","review_base":base,"review_reuse":"true","review_risk":"routine"}
+            })
+            .to_string()
+            .as_bytes(),
+        )
+        .unwrap();
+        let rec_design = ledger
+            .admit(
+                "codex",
+                &r_design,
+                "call-design",
+                "child-design",
+                &turn_choice(10),
+            )
+            .await
+            .unwrap();
+        complete(&ledger, rec_design, false).await;
+
+        let code_counts = ledger
+            .review_round_counts(10, Purpose::Review, Some("t1"), Some("child-1"))
+            .await
+            .unwrap();
+        assert_eq!(
+            code_counts,
+            ReviewRoundCounts {
+                child_total: 2,
+                child_in_turn: 2,
+                task_in_turn: 2,
+                routine_in_turn: 0,
+                total_in_turn: 2,
+                last_structured_clean: false,
+            }
+        );
+        // Purpose-separated child_in_turn: design_review on child-1 in turn 10 starts at 0.
+        let child_design_counts = ledger
+            .review_round_counts(10, Purpose::DesignReview, Some("t1"), Some("child-1"))
+            .await
+            .unwrap();
+        assert_eq!(
+            child_design_counts,
+            ReviewRoundCounts {
+                child_total: 2,
+                child_in_turn: 0,
+                task_in_turn: 1,
+                routine_in_turn: 1,
+                total_in_turn: 1,
+                last_structured_clean: false,
+            }
+        );
+        // An active (in-flight queued) review counts immediately against the turn budget.
+        let r_inflight = Request::parse(
+            serde_json::json!({
+                "schema":1,"request_id":"r-inflight","purpose":"design_review","instruction":"plan",
+                "context":{"scope":"current-worktree","root":"/workspace"},"access":"read-only",
+                "conversation":{"mode":"fresh"},
+                "output":{"format":"json_schema","schema":super::super::review::output_schema()},
+                "labels":{"review_task":"t1","review_base":base,"review_reuse":"true","review_risk":"high"}
+            })
+            .to_string()
+            .as_bytes(),
+        )
+        .unwrap();
+        let _rec_inflight = ledger
+            .admit(
+                "codex",
+                &r_inflight,
+                "call-inflight",
+                "child-inflight",
+                &turn_choice(10),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            ledger
+                .review_round_counts(10, Purpose::DesignReview, Some("t1"), None)
+                .await
+                .unwrap()
+                .task_in_turn,
+            2
+        );
+        // A new owner turn resets in-turn counts while preserving child_total;
+        // an unlabeled continuation in turn 20 still attributes back to task "t1" via child_origin.
+        let next_turn = ledger
+            .review_round_counts(20, Purpose::Review, Some("t1"), Some("child-1"))
+            .await
+            .unwrap();
+        assert_eq!(
+            next_turn,
+            ReviewRoundCounts {
+                child_total: 2,
+                child_in_turn: 0,
+                task_in_turn: 0,
+                routine_in_turn: 0,
+                total_in_turn: 0,
+                last_structured_clean: false,
+            }
+        );
+        let r3 = Request::parse(
+            serde_json::json!({
+                "schema":1,"request_id":"r3","purpose":"review","instruction":"turn 20 cont",
+                "context":{"scope":"current-worktree"},"access":"read-only",
+                "conversation":{"mode":"continue","child_session_id":"child-1"},
+                "labels":{"review_risk":"high"}
+            })
+            .to_string()
+            .as_bytes(),
+        )
+        .unwrap();
+        let rec3 = ledger
+            .admit("codex", &r3, "call-3", "unused", &turn_choice(20))
+            .await
+            .unwrap();
+        // Complete with structured medium-only findings (even if verdict=needs-attention) => clean.
+        let (s3, _) = ledger
+            .claim(&rec3.call_id, "hawk", "1.0.0", "gen")
+            .await
+            .unwrap()
+            .unwrap();
+        let mut run3 = s3.clone();
+        run3.state = State::Running;
+        run3.revision += 1;
+        run3.updated_at_ms += 1;
+        run3.started_at_ms = Some(run3.updated_at_ms);
+        assert!(ledger.advance(&s3, &run3).await.unwrap());
+        let mut done3 = run3.clone();
+        done3.state = State::Completed;
+        done3.revision += 1;
+        done3.updated_at_ms += 1;
+        done3.finished_at_ms = Some(done3.updated_at_ms);
+        done3.input_revision = Some(format!("sha256:{}", "c".repeat(64)));
+        done3.result = Some(serde_json::json!({
+            "text": "{}",
+            "structured": {
+                "review_complete": true,
+                "verdict": "needs-attention",
+                "summary": "minor nit only",
+                "findings": [{"severity":"medium","title":"nit","body":"b","file":"a.rs","line_start":1,"line_end":1}]
+            }
+        }));
+        assert!(ledger.advance(&run3, &done3).await.unwrap());
+        let turn20 = ledger
+            .review_round_counts(20, Purpose::Review, Some("t1"), None)
+            .await
+            .unwrap();
+        assert_eq!(turn20.task_in_turn, 1);
+        assert!(turn20.last_structured_clean);
+        // Contradictory verdict=approve with a high finding is NOT clean.
+        let mut fake_clean = done3.clone();
+        fake_clean.result = Some(serde_json::json!({
+            "text": "{}",
+            "structured": {
+                "review_complete": true,
+                "verdict": "approve",
+                "summary": "oops",
+                "findings": [{"severity":"high","title":"bug","body":"b","file":"a.rs","line_start":1,"line_end":1}]
+            }
+        }));
+        assert!(!is_clean_structured_review(&fake_clean));
+        // Incomplete structured result is NOT clean.
+        let mut incomplete = done3.clone();
+        incomplete.result = Some(serde_json::json!({
+            "text": "{}",
+            "structured": {"review_complete": false, "verdict": "incomplete", "summary": "", "findings": []}
+        }));
+        assert!(!is_clean_structured_review(&incomplete));
         drop(ledger);
         let _ = std::fs::remove_dir_all(root);
     }
