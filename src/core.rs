@@ -350,39 +350,6 @@ pub struct NamedReleaseCarry {
     pub digest: String,
 }
 
-/// The release-transition guard needs the Hub-owned [`NamedReleaseCarry`],
-/// so it stays beside the Hub rather than on the session record in `model`.
-pub(crate) trait ProviderReleaseTransition {
-    fn require_provider_release_transition(
-        &self,
-        version: &str,
-        digest: &str,
-        carry: Option<&NamedReleaseCarry>,
-    ) -> Result<(), String>;
-}
-
-impl ProviderReleaseTransition for SessionMeta {
-    fn require_provider_release_transition(
-        &self,
-        version: &str,
-        digest: &str,
-        carry: Option<&NamedReleaseCarry>,
-    ) -> Result<(), String> {
-        if !self.provider_account_id.is_default()
-            && (self.provider_version != version || self.provider_generation_digest != digest)
-            && !carry.is_some_and(|carry| {
-                carry.session_id == self.id
-                    && self.provider_auth_generation == Some(carry.auth_generation)
-                    && carry.version == version
-                    && carry.digest == digest
-            })
-        {
-            return Err("named account release change requires a verified login transition".into());
-        }
-        Ok(())
-    }
-}
-
 fn configuration_behavior(
     provider: &str,
     behavior: Option<&cowboy_provider_sdk::ProviderBehaviorContract>,
@@ -1572,6 +1539,10 @@ struct HubInner {
     /// Newer installed Provider releases sessions may adopt, republished by
     /// the Provider update pass. Lock after `sessions`.
     provider_update_offers: Mutex<HashMap<String, ProviderUpdateOffer>>,
+    /// Pre-reload release bindings captured by `begin_provider_reload` so a
+    /// reset cancelled before its stop leaves can restore the surviving worker's
+    /// exact release. Lock after `sessions`.
+    provider_reload_rollbacks: Mutex<HashMap<String, hub_provider_pins::ProviderReloadRollback>>,
     /// When an unattended Provider update last left a session crashed, by
     /// (Machine, Provider, generation digest). Never held with `sessions`.
     /// When an unattended Provider update last left each session crashed.
@@ -1847,6 +1818,7 @@ impl Hub {
                 restart_interrupted: Mutex::new(HashSet::new()),
                 config_in_flight: Mutex::new(HashMap::new()),
                 provider_update_offers: Mutex::new(HashMap::new()),
+                provider_reload_rollbacks: Mutex::new(HashMap::new()),
                 automatic_update_failed_sessions: Mutex::new(HashMap::new()),
                 lost_execution: Mutex::new(HashMap::new()),
                 history_reducer: Mutex::new(EventReducer::default()),
@@ -3220,6 +3192,10 @@ impl Hub {
         };
         if let Some(owner_user_id) = removed_owner {
             self.inner.background.lock().remove(session_id);
+            self.inner
+                .provider_reload_rollbacks
+                .lock()
+                .remove(session_id);
             // The per-session sync states die with the session. Their dedupe
             // sets must not keep growing for ids no client can replay any more.
             {
@@ -3834,7 +3810,13 @@ impl Hub {
                 s.meta.background_tasks = 0;
             }
             let settled_update = (status != Status::Starting)
-                .then(|| s.meta.provider_update.take())
+                .then(|| {
+                    self.inner
+                        .provider_reload_rollbacks
+                        .lock()
+                        .remove(session_id);
+                    s.meta.provider_update.take()
+                })
                 .flatten()
                 .map(|update| {
                     (

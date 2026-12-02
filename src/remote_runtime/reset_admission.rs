@@ -214,12 +214,42 @@ fn cancel(shared: &Shared, session_id: &str) -> bool {
             worker.agent_session_id.as_deref(),
         )
     });
+    // If a cross-release Provider reload was cancelled before its stop left,
+    // restore Hub and persisted release pin to the surviving worker's exact
+    // pre-reload binding instead of leaving Controller and Machine split-brained.
+    shared.hub.cancel_provider_reload(
+        session_id,
+        kept.as_ref().and_then(|worker| worker.launch.as_ref()),
+        cleared,
+    );
+    let binding_matches = kept
+        .as_ref()
+        .is_some_and(|worker| shared.hub.matches_runtime_snapshot_binding(worker));
     let (status, detail) = if cleared {
+        shared.declarations.lock().remove(session_id);
+        shared.config_startups.lock().remove(session_id);
         (Status::Crashed, Some(CLEARED_CANCEL_DETAIL.to_owned()))
+    } else if binding_matches && let Some(worker) = kept.as_ref() {
+        if worker.launch.is_some() {
+            let _ = super::declarations::update_declaration(shared, worker);
+        } else {
+            shared.declarations.lock().remove(session_id);
+        }
+        shared
+            .rejected_worker_epochs
+            .lock()
+            .remove(&(session_id.to_owned(), worker.worker_epoch.clone()));
+        shared.config_startups.lock().remove(session_id);
+        let _ = shared.notify.send(());
+        (super::worker_status(worker.state), None)
     } else {
+        shared.declarations.lock().remove(session_id);
+        shared.config_startups.lock().remove(session_id);
         (
-            kept.map_or(Status::Crashed, |worker| super::worker_status(worker.state)),
-            None,
+            Status::Crashed,
+            kept.is_some().then(|| {
+                "Worker launch admission denied; the reload was cancelled and the surviving worker no longer matches the session release".to_owned()
+            }),
         )
     };
     tracing::warn!(session = %session_id, ?status, "reset declaration denied; reset cancelled");
@@ -526,6 +556,233 @@ mod tests {
                 .and_then(|d| d.mcp_plan.as_ref())
                 .map(|p| p.command.as_str()),
             Some("/bin/newer-plan")
+        );
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn a_denied_named_cross_release_reload_rolls_back_pin_declarations_and_config_startup() {
+        let (sink, mut store_rx) = crate::core::StoreSink::channel(
+            32,
+            std::sync::Arc::new(crate::core::PersistenceHealth::default()),
+        );
+        let hub = Hub::with_store(Some(sink));
+        let account: crate::provider_account::ProviderAccountId =
+            "354e04a2-2a48-8d7c-b153-a5d18aa6725c".parse().unwrap();
+        let old_behavior = crate::provider::legacy_behavior("codex");
+        let new_behavior = crate::provider::legacy_behavior("claude-code");
+        let initial_meta: crate::model::SessionMeta = serde_json::from_value(serde_json::json!({
+            "id": "named-reload",
+            "provider": "codex",
+            "machine_id": "hawk",
+            "workspace_id": "project",
+            "cwd": "/tmp",
+            "title": "named-reload",
+            "status": "running",
+            "owner_user_id": "owner-1",
+            "provider_account_id": account,
+            "provider_auth_generation": 2,
+            "provider_version": "3.6.56",
+            "provider_generation_digest": "sha256:old",
+            "agent_session_id": "native-thread-1"
+        }))
+        .unwrap();
+        let mut initial_meta = initial_meta;
+        initial_meta.provider_behavior = Some(old_behavior.clone());
+        hub.project_persisted_session(initial_meta.clone());
+        hub.push(
+            "named-reload",
+            crate::core::Event::Update {
+                update: serde_json::json!({
+                    "sessionUpdate": "user_message_chunk",
+                    "content": {"text": "hello"}
+                }),
+            },
+        );
+        let before = hub.session_info("named-reload").unwrap().meta;
+
+        let mut worker = super::super::tests::snapshot("named-reload");
+        worker.state = super::super::WorkerState::Running;
+        worker.agent_session_id = Some("native-thread-1".into());
+        let kept_launch = worker.launch.as_mut().unwrap();
+        kept_launch.provider = "codex".into();
+        kept_launch.provider_account_id = account.clone();
+        kept_launch.provider_auth_generation = Some(2);
+        kept_launch.provider_version = "3.6.56".into();
+        kept_launch.provider_generation_digest = "sha256:old".into();
+        kept_launch.provider_behavior = Some(old_behavior.clone());
+        kept_launch.cwd = "/tmp".into();
+
+        let runtime = RemoteRuntime::for_test(hub.clone(), vec![worker.clone()]);
+        runtime.connect_for_test();
+
+        let carry = crate::core::NamedReleaseCarry {
+            session_id: "named-reload".into(),
+            auth_generation: 2,
+            version: "3.6.58".into(),
+            digest: "sha256:new".into(),
+        };
+        hub.begin_provider_reload(
+            &before,
+            "3.6.58",
+            "sha256:new",
+            &new_behavior,
+            true,
+            Some(&carry),
+        )
+        .unwrap();
+        let mut update_launch = worker.launch.clone().unwrap();
+        update_launch.provider_version = "3.6.58".into();
+        update_launch.provider_generation_digest = "sha256:new".into();
+        update_launch.provider_behavior = Some(new_behavior);
+        runtime.reset(update_launch);
+
+        // Simulate a stale rejected epoch recorded during the 3.6.58 mismatch window.
+        runtime
+            .shared
+            .rejected_worker_epochs
+            .lock()
+            .insert(("named-reload".into(), worker.worker_epoch.clone()));
+
+        // No native_store is configured on this test runtime, so admission denies
+        // the named-account reset declaration before its stop leaves.
+        let commands = wire(&runtime).await;
+        assert!(!commands.iter().any(reset_stop), "{commands:?}");
+        assert!(!runtime.pending_for_test().iter().any(reset_stop));
+
+        let after = hub.session_info("named-reload").unwrap().meta;
+        assert_eq!(after.status, Status::Running);
+        assert_eq!(after.provider_version, "3.6.56");
+        assert_eq!(after.provider_generation_digest, "sha256:old");
+        assert_eq!(after.provider_behavior, Some(old_behavior));
+        assert!(after.provider_update.is_none());
+        assert!(hub.automatic_update_failed_within(
+            "hawk",
+            "codex",
+            "sha256:new",
+            Duration::from_secs(60),
+        ));
+        assert_eq!(
+            runtime
+                .shared
+                .declarations
+                .lock()
+                .get("named-reload")
+                .map(|d| (
+                    d.provider_version.as_str(),
+                    d.provider_generation_digest.as_str()
+                )),
+            Some(("3.6.56", "sha256:old"))
+        );
+        assert!(
+            !runtime
+                .shared
+                .config_startups
+                .lock()
+                .contains("named-reload")
+        );
+        assert!(
+            !runtime
+                .shared
+                .rejected_worker_epochs
+                .lock()
+                .contains(&("named-reload".into(), worker.worker_epoch))
+        );
+
+        let mut reload_versions = Vec::new();
+        while let Ok(write) = store_rx.try_recv() {
+            if let crate::core::StoreWrite::ReloadProvider(meta) = write {
+                reload_versions.push(meta.provider_version);
+            }
+        }
+        assert_eq!(reload_versions, vec!["3.6.58", "3.6.56"]);
+    }
+
+    #[tokio::test]
+    async fn a_denied_cross_release_reload_without_matching_worker_fails_closed() {
+        let hub = Hub::new();
+        let account: crate::provider_account::ProviderAccountId =
+            "354e04a2-2a48-8d7c-b153-a5d18aa6725c".parse().unwrap();
+        let behavior = crate::provider::legacy_behavior("codex");
+        let mut initial_meta: crate::model::SessionMeta =
+            serde_json::from_value(serde_json::json!({
+                "id": "named-mismatch",
+                "provider": "codex",
+                "machine_id": "hawk",
+                "workspace_id": "project",
+                "cwd": "/tmp",
+                "title": "named-mismatch",
+                "status": "running",
+                "owner_user_id": "owner-1",
+                "provider_account_id": account,
+                "provider_auth_generation": 2,
+                "provider_version": "3.6.56",
+                "provider_generation_digest": "sha256:old",
+                "agent_session_id": "native-thread-2"
+            }))
+            .unwrap();
+        initial_meta.provider_behavior = Some(behavior.clone());
+        hub.project_persisted_session(initial_meta);
+        hub.push(
+            "named-mismatch",
+            crate::core::Event::Update {
+                update: serde_json::json!({
+                    "sessionUpdate": "user_message_chunk",
+                    "content": {"text": "hello"}
+                }),
+            },
+        );
+        let before = hub.session_info("named-mismatch").unwrap().meta;
+
+        // Cached worker has an unexpected older release that does NOT match rollback.
+        let mut worker = super::super::tests::snapshot("named-mismatch");
+        worker.state = super::super::WorkerState::Running;
+        let kept_launch = worker.launch.as_mut().unwrap();
+        kept_launch.provider = "codex".into();
+        kept_launch.provider_account_id = account.clone();
+        kept_launch.provider_auth_generation = Some(2);
+        kept_launch.provider_version = "3.6.55".into();
+        kept_launch.provider_generation_digest = "sha256:other".into();
+        kept_launch.cwd = "/tmp".into();
+        let mut update_launch = kept_launch.clone();
+        update_launch.provider_version = "3.6.58".into();
+        update_launch.provider_generation_digest = "sha256:new".into();
+
+        let runtime = RemoteRuntime::for_test(hub.clone(), vec![worker]);
+        runtime.connect_for_test();
+        let carry = crate::core::NamedReleaseCarry {
+            session_id: "named-mismatch".into(),
+            auth_generation: 2,
+            version: "3.6.58".into(),
+            digest: "sha256:new".into(),
+        };
+        hub.begin_provider_reload(
+            &before,
+            "3.6.58",
+            "sha256:new",
+            &behavior,
+            false,
+            Some(&carry),
+        )
+        .unwrap();
+        runtime.reset(update_launch);
+
+        let commands = wire(&runtime).await;
+        assert!(!commands.iter().any(reset_stop), "{commands:?}");
+        assert_eq!(hub.status("named-mismatch"), Some(Status::Crashed));
+        assert!(
+            !runtime
+                .shared
+                .declarations
+                .lock()
+                .contains_key("named-mismatch")
+        );
+        assert!(
+            !runtime
+                .shared
+                .config_startups
+                .lock()
+                .contains("named-mismatch")
         );
     }
 }

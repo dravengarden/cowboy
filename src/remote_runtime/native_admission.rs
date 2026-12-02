@@ -812,25 +812,59 @@ async fn send_portable<W: tokio::io::AsyncWrite + Unpin + Send>(
     if matches!(command, CoreCommand::ReadmitAccountSession { .. }) {
         return Ok(SendOutcome::Denied);
     }
-    let started = AtomicBool::new(false);
-    let skipped = AtomicBool::new(false);
-    let result = with_portable(shared, store, owner, meta, || async {
-        validate_delivery(shared, meta, &command)?;
-        if !reserve_for_write(shared, expected, &command) {
-            skipped.store(true, Ordering::Release);
-            anyhow::bail!("send_skipped");
+    // A Provider reload persists the session's new release through the
+    // asynchronous store writer, and its launch can reach admission first:
+    // the stored binding then still names the previous release. Wait briefly
+    // for the FIFO writer to catch up (same bounded window as native admission)
+    // instead of denying the launch in ~2ms and cancelling the reload.
+    for attempt in 1..=BINDING_ATTEMPTS {
+        let started = AtomicBool::new(false);
+        let skipped = AtomicBool::new(false);
+        let command = command.clone();
+        let result = with_portable(shared, store, owner, meta, || async {
+            validate_delivery(shared, meta, &command)?;
+            if !reserve_for_write(shared, expected, &command) {
+                skipped.store(true, Ordering::Release);
+                anyhow::bail!("send_skipped");
+            }
+            started.store(true, Ordering::Release);
+            write_broker_frame(writer, &Frame::CoreCommand { command }).await
+        })
+        .await;
+        match result {
+            Ok(()) => return Ok(SendOutcome::Sent),
+            Err(_) if skipped.load(Ordering::Acquire) => return Ok(SendOutcome::Skipped),
+            // Any failure after starting a write closes the transport.
+            Err(error) if started.load(Ordering::Acquire) => return Err(error),
+            Err(error)
+                if attempt < BINDING_ATTEMPTS
+                    && error
+                        .chain()
+                        .any(|cause| cause.to_string() == "portable_session_binding_changed") =>
+            {
+                if shared.shutdown.load(Ordering::Acquire) {
+                    return Ok(SendOutcome::Skipped);
+                }
+                if let Some((key, version)) = expected {
+                    let pending_current = shared.pending.lock().version(key) == Some(version);
+                    let fenced = shared.fenced_commands.lock().contains(key);
+                    if !pending_current || fenced {
+                        return Ok(SendOutcome::Skipped);
+                    }
+                }
+                let hub_matches = shared
+                    .hub
+                    .session_info(&meta.id)
+                    .is_some_and(|info| !info.meta.closing && unchanged(meta, &info.meta));
+                if !hub_matches {
+                    return Ok(SendOutcome::Denied);
+                }
+                tokio::time::sleep(BINDING_RETRY).await;
+            }
+            Err(_) => return Ok(SendOutcome::Denied),
         }
-        started.store(true, Ordering::Release);
-        write_broker_frame(writer, &Frame::CoreCommand { command }).await
-    })
-    .await;
-    match result {
-        Ok(()) => Ok(SendOutcome::Sent),
-        Err(_) if skipped.load(Ordering::Acquire) => Ok(SendOutcome::Skipped),
-        // Any failure after starting a write closes the transport.
-        Err(error) if started.load(Ordering::Acquire) => Err(error),
-        Err(_) => Ok(SendOutcome::Denied),
     }
+    Ok(SendOutcome::Denied)
 }
 
 /// How long admission waits for a just-reloaded session's stored binding.
@@ -1483,5 +1517,132 @@ mod tests {
                 "cycle {cycle}: highwater must never advance during transient outage"
             );
         }
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn send_portable_waits_for_async_reload_persistence_and_fails_fast_on_hub_drift() {
+        use crate::store::provider_accounts::{Change, Mutation, MutationResult};
+        let root = tempfile::tempdir().unwrap();
+        let store = fixture_store(root.path()).await;
+        let MutationResult::Applied(created) = store
+            .mutate_provider_accounts(
+                OWNER,
+                "create-portable-reload-lag",
+                &Mutation {
+                    expected_revision: 0,
+                    change: Change::Create {
+                        provider_id: "codex-deepseek".into(),
+                        label: "DeepSeek".into(),
+                    },
+                },
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("create portable account");
+        };
+        let account = created.account_id;
+        let auth = Arc::new(
+            crate::provider_service::ProviderAuthService::open(&root.path().join("auth")).unwrap(),
+        );
+        let packages = deepseek_packages();
+        let bundle = crate::machine_protocol::PortableCredentialBundle {
+            portable_schema: "deepseek-api-key-v1".into(),
+            method_id: "api-key".into(),
+            values: std::collections::BTreeMap::from([("api_key".into(), "c2stbmFtZWQ=".into())]),
+        };
+        auth.account(&account)
+            .unwrap()
+            .commit_shared(&packages, &bundle, None, "codex-deepseek", Some(0))
+            .unwrap();
+        let behavior = packages[1].manifest.runtime.behavior.clone();
+        let mut initial = meta("codex-deepseek", &account, 1);
+        initial.provider_behavior = Some(behavior.clone());
+        persist(&store, &initial).await.unwrap();
+
+        let mut reloaded = initial.clone();
+        reloaded.provider_version = "2.0.0".into();
+        reloaded.provider_generation_digest = "sha256:v2".into();
+
+        let hub = crate::core::Hub::new();
+        hub.project_persisted_session(reloaded.clone());
+        let mut runtime = RemoteRuntime::for_test(hub.clone(), Vec::new());
+        {
+            let shared_mut = Arc::get_mut(&mut Arc::get_mut(&mut runtime).unwrap().shared).unwrap();
+            shared_mut.provider_auth = Some(Arc::clone(&auth));
+        }
+        *runtime.shared.native_store.lock() = Some(("hawk".into(), store.clone()));
+
+        let mut launch = super::super::tests::snapshot(&reloaded.id).launch.unwrap();
+        launch.provider = reloaded.provider.clone();
+        launch.provider_account_id = reloaded.provider_account_id.clone();
+        launch.provider_version = reloaded.provider_version.clone();
+        launch.provider_generation_digest = reloaded.provider_generation_digest.clone();
+        launch.provider_auth_generation = reloaded.provider_auth_generation;
+        launch.provider_behavior = reloaded.provider_behavior.clone();
+        launch.cwd = reloaded.cwd.clone();
+        launch.adopt_only = true;
+
+        // Simulate async store_writer flushing StoreWrite::ReloadProvider 120ms later.
+        let store_bg = store.clone();
+        let reloaded_bg = reloaded.clone();
+        let writer_task = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+            store_bg.reload_provider(&reloaded_bg).await.unwrap();
+        });
+        let mut wire = Vec::new();
+        let outcome = send(
+            &runtime.shared,
+            &mut wire,
+            None,
+            CoreCommand::EnsureSession {
+                session: launch.clone(),
+            },
+        )
+        .await
+        .unwrap();
+        writer_task.await.unwrap();
+        assert_eq!(
+            outcome,
+            SendOutcome::Sent,
+            "send_portable must wait for async StoreWrite::ReloadProvider instead of denying immediately"
+        );
+        assert!(!wire.is_empty());
+
+        // When Hub itself drifts away while store still holds 2.0.0, send_portable
+        // must fail fast instead of burning the full 2s retry window.
+        let mut stale_meta = reloaded.clone();
+        stale_meta.provider_version = "3.0.0".into();
+        stale_meta.provider_generation_digest = "sha256:v3".into();
+        let mut drifted_meta = reloaded.clone();
+        drifted_meta.provider_version = "4.0.0".into();
+        drifted_meta.provider_generation_digest = "sha256:v4".into();
+        hub.project_persisted_session(drifted_meta);
+
+        let mut stale_launch = launch;
+        stale_launch.provider_version = stale_meta.provider_version.clone();
+        stale_launch.provider_generation_digest = stale_meta.provider_generation_digest.clone();
+        let started = std::time::Instant::now();
+        let mut wire_drift = Vec::new();
+        let outcome = send_portable(
+            &runtime.shared,
+            &mut wire_drift,
+            &store,
+            OWNER,
+            &stale_meta,
+            None,
+            CoreCommand::EnsureSession {
+                session: stale_launch,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome, SendOutcome::Denied);
+        assert!(wire_drift.is_empty());
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(500),
+            "drifted Hub metadata must fail fast without waiting full retry budget"
+        );
     }
 }

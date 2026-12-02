@@ -2,6 +2,51 @@
 
 use super::*;
 
+/// Pre-reload release state captured by [`Hub::begin_provider_reload`] so a
+/// reset cancelled before its stop leaves can restore the surviving worker's
+/// exact binding.
+#[derive(Debug, Clone)]
+pub(super) struct ProviderReloadRollback {
+    version: String,
+    digest: String,
+    behavior: Option<cowboy_provider_sdk::ProviderBehaviorContract>,
+    target_version: String,
+    target_digest: String,
+}
+
+/// The release-transition guard needs the Hub-owned [`NamedReleaseCarry`],
+/// so it stays beside the Hub rather than on the session record in `model`.
+pub(crate) trait ProviderReleaseTransition {
+    fn require_provider_release_transition(
+        &self,
+        version: &str,
+        digest: &str,
+        carry: Option<&NamedReleaseCarry>,
+    ) -> Result<(), String>;
+}
+
+impl ProviderReleaseTransition for SessionMeta {
+    fn require_provider_release_transition(
+        &self,
+        version: &str,
+        digest: &str,
+        carry: Option<&NamedReleaseCarry>,
+    ) -> Result<(), String> {
+        if !self.provider_account_id.is_default()
+            && (self.provider_version != version || self.provider_generation_digest != digest)
+            && !carry.is_some_and(|carry| {
+                carry.session_id == self.id
+                    && self.provider_auth_generation == Some(carry.auth_generation)
+                    && carry.version == version
+                    && carry.digest == digest
+            })
+        {
+            return Err("named account release change requires a verified login transition".into());
+        }
+        Ok(())
+    }
+}
+
 fn update_failure_key(machine_id: &str, provider: &str, digest: &str) -> String {
     format!(
         "{}{machine_id}:{provider}:{digest}",
@@ -281,6 +326,10 @@ impl Hub {
             session.config_previews.initial = None;
             session.provider_generation_missing = false;
             session.lifecycle_epoch = session.lifecycle_epoch.wrapping_add(1);
+            self.inner
+                .provider_reload_rollbacks
+                .lock()
+                .remove(&expected.id);
         }
         self.broadcast_session(&expected.id);
         Ok(())
@@ -355,6 +404,10 @@ impl Hub {
             session.provider_generation_missing = false;
             session.config_previews.initial = None;
             session.lifecycle_epoch = session.lifecycle_epoch.wrapping_add(1);
+            self.inner
+                .provider_reload_rollbacks
+                .lock()
+                .remove(&expected.id);
             session.meta.clone()
         };
         if let Some(tx) = self.inner.store_tx.as_ref() {
@@ -436,6 +489,13 @@ impl Hub {
                 candidate.provider_behavior = Some(behavior.clone());
                 candidate.require_runtime_launch()?;
             }
+            let rollback = ProviderReloadRollback {
+                version: session.meta.provider_version.clone(),
+                digest: session.meta.provider_generation_digest.clone(),
+                behavior: session.meta.provider_behavior.clone(),
+                target_version: version.to_owned(),
+                target_digest: digest.to_owned(),
+            };
             session.meta.provider_update = Some(ProviderUpdate {
                 from: session.meta.provider_version.clone(),
                 to: version.to_owned(),
@@ -450,6 +510,10 @@ impl Hub {
             // with the active installation's credential generation here.
             session.meta.status = Status::Starting;
             session.lifecycle_epoch = session.lifecycle_epoch.wrapping_add(1);
+            self.inner
+                .provider_reload_rollbacks
+                .lock()
+                .insert(expected.id.clone(), rollback);
             (
                 session.meta.clone(),
                 current_context_has_user_message(session),
@@ -563,6 +627,10 @@ impl Hub {
                 .meta
                 .provider_behavior
                 .clone_from(&launch.provider_behavior);
+            self.inner
+                .provider_reload_rollbacks
+                .lock()
+                .remove(&worker.session_id);
             session.meta.clone()
         };
         tracing::warn!(session = %worker.session_id, version = %reconciled.provider_version,
@@ -572,5 +640,103 @@ impl Hub {
             let _ = tx.send(StoreWrite::ReloadProvider(Box::new(reconciled)));
         }
         self.broadcast_session(&worker.session_id);
+    }
+
+    /// Cancel an in-progress Provider reload whose reset declaration was denied
+    /// before its stop reached the Machine. When the surviving worker still
+    /// holds the exact pre-reload binding recorded by [`Self::begin_provider_reload`],
+    /// restores Hub and schedules a FIFO `ReloadProvider` write back to that
+    /// release so Controller and Machine stay aligned.
+    pub fn cancel_provider_reload(
+        &self,
+        session_id: &str,
+        kept_launch: Option<&crate::runtime_wire::StartSession>,
+        cleared: bool,
+    ) -> bool {
+        let outcome = {
+            let mut sessions = self.inner.sessions.lock();
+            let rollback = self
+                .inner
+                .provider_reload_rollbacks
+                .lock()
+                .remove(session_id);
+            let Some(session) = sessions.get_mut(session_id) else {
+                return false;
+            };
+            let cancelled_update = session.meta.provider_update.take();
+            let machine = session.meta.machine_id.clone();
+            let provider = session.meta.provider.clone();
+            let failed_digest = rollback.as_ref().map_or_else(
+                || session.meta.provider_generation_digest.clone(),
+                |r| r.target_digest.clone(),
+            );
+            let rolled_back = if !cleared
+                && let (Some(rollback), Some(launch)) = (rollback.as_ref(), kept_launch)
+                && launch.session_id == session.meta.id
+                && launch.provider == session.meta.provider
+                && launch.provider_account_id == session.meta.provider_account_id
+                && launch.provider_auth_generation == session.meta.provider_auth_generation
+                && launch.cwd == session.meta.cwd
+                && launch.execution_binding == session.meta.execution_binding
+                && launch.provider_version == rollback.version
+                && launch.provider_generation_digest == rollback.digest
+                && session.meta.provider_version == rollback.target_version
+                && session.meta.provider_generation_digest == rollback.target_digest
+            {
+                session.meta.provider_version.clone_from(&rollback.version);
+                session
+                    .meta
+                    .provider_generation_digest
+                    .clone_from(&rollback.digest);
+                session
+                    .meta
+                    .provider_behavior
+                    .clone_from(&rollback.behavior);
+                session.config_previews.initial = None;
+                session.lifecycle_epoch = session.lifecycle_epoch.wrapping_add(1);
+                Some(session.meta.clone())
+            } else {
+                None
+            };
+            (
+                cancelled_update,
+                machine,
+                provider,
+                failed_digest,
+                rolled_back,
+            )
+        };
+        let (cancelled_update, machine, provider, failed_digest, rolled_back) = outcome;
+        let did_rollback = rolled_back.is_some();
+        if let Some(meta) = rolled_back
+            && let Some(tx) = self.inner.store_tx.as_ref()
+        {
+            let _ = tx.send(StoreWrite::ReloadProvider(Box::new(meta)));
+        }
+        if let Some(update) = cancelled_update {
+            let elapsed_ms = now_ms().saturating_sub(update.started_at_ms);
+            tracing::warn!(
+                session = %session_id,
+                %machine,
+                from = %update.from,
+                to = %update.to,
+                automatic = update.automatic,
+                elapsed_ms,
+                rolled_back = did_rollback,
+                "Provider update cancelled; keeping surviving worker"
+            );
+            if update.automatic {
+                self.record_automatic_update_failure(
+                    session_id,
+                    &machine,
+                    &provider,
+                    &failed_digest,
+                );
+            }
+            self.broadcast_session(session_id);
+        } else if did_rollback {
+            self.broadcast_session(session_id);
+        }
+        did_rollback
     }
 }
