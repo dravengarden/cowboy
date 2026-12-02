@@ -1,6 +1,6 @@
 # Stage 3: Cowboy-Hosted Swarm — Durable Multi-Agent Board, Owner-Paced Wakeup, Worktree Roster & Trusted Launch Policy
 
-**Status**: Design Revision 3 (closes all 12 findings — 5 High, 5 Medium, 2 Low — from Rev 2 high-risk design review `call-62588e2aab73521c2b5d19ca`; ready for fix-confirmation review)  
+**Status**: Design Revision 4 (closes all 9 findings — 1 High, 6 Medium, 2 Low — from Rev 3 fix-confirmation review `call-b4676434d7e5171307eaa238` and all 12 findings from Rev 2 review `call-62588e2aab73521c2b5d19ca`)  
 **Scope**: Stage 3 (`feat/stage3-cowboy-swarm`) following Stage 1 (`docs/antigravity-d3-background-commands.md`, Machine protocol 57) and Stage 2 (`docs/antigravity-m3-complete-subagents.md`, Machine protocol 58, live-accepted on `antigravity 0.2.56`).  
 **Out of scope**: Stage 4 (Target-hosted `run_workflow`) and native ACP `session/fork` support in `agy` upstream (handled cleanly via bounded transcript-snapshot handoff today, with forward-compatible hook for future native fork).
 
@@ -18,9 +18,9 @@ Native Antigravity (`agy`) exposes a built-in Swarm surface (`swarm`, `post_mess
 **Goals of Stage 3**:
 - Deliver **Cowboy-Hosted Swarm** as a Controller-owned, durable multi-agent orchestration layer over Cowboy's existing execution, worktree (`Action::Prepare`), and durable notice-delivery primitives.
 - **Zero `cowboy-execution-host` or `executorDigest` changes**: Reuse existing Target Machine `Action::Prepare` (protocol 54 `base_session_id` + `include_uncommitted`) and `Action::Close`. Add one additive trusted worker launch gate (`SWARM_LAUNCH_POLICY_PROTOCOL_VERSION = 59` on `MACHINE_PROTOCOL_VERSION`) so Swarm worker permissions, read-only enforcement, depth limits, and extension allowlists travel through trusted launch input (`StartSession.swarm_policy` -> `--swarm-policy` -> 0600 execution `descriptor`), never optional Cowboy MCP.
-- **Eliminate blocking `swarm_wait` turns and LLM monitor crons**: Replace blocking waits with **Owner-Paced Async Wakeup** (immutable `NoticeKind::Swarm` notices admitted through the active capacity gate when idle or on `TurnEnd`), and replace the native 3-minute `swarm_monitor` LLM worker with a **zero-token deterministic Controller Stall Watchdog**.
+- **Eliminate blocking `swarm_wait` turns and LLM monitor crons**: Replace blocking waits with **Owner-Paced Async Wakeup** (capacity-gated `NoticeKind::Swarm` notices tracked by per-channel `delivered_seq` so digests are never re-delivered), and replace the native 3-minute `swarm_monitor` LLM worker with a **zero-token deterministic Controller Stall Watchdog**.
 - **Fit cleanly inside `agy`'s 64 KiB MCP tool budget**: Expose a tight **2-tool MCP facade** (`Swarm` + `SwarmBoard`, ~2.2 KiB total schema) gated dynamically via `cowboy_status` / `capabilities.experimental.cowboySwarm`.
-- **Full SQLite + PostgreSQL parity**, crash-safe single-driver `PreparationV1`, non-circular confirmed cleanup, unified machine-wide child capacity caps (shared atomically with Stage 2 Tier B subagents via one common store helper), and first-class Web/Desktop Swarm Pane UI (Overview + Roster + Live Board + Owner steering).
+- **Full SQLite + PostgreSQL parity**, crash-safe single-driver `PreparationV1`, non-circular confirmed cleanup, unified machine-wide child capacity caps (shared atomically with Stage 2 Tier B subagents under one global lock order), and first-class Web/Desktop Swarm Pane UI (Overview + Roster + Live Board + Owner steering).
 
 ---
 
@@ -33,21 +33,21 @@ Stage 2 (`subagents`) and Stage 3 (`swarms`) are complementary orchestration lay
 | Dimension | Stage 2 — Durable Subagents (`M3`) | Stage 3 — Cowboy-Hosted Swarm |
 |---|---|---|
 | **Topology** | Strictly star-shaped depth-1 (Parent <-> Child) | Coordinator (`depth=0`) + named workers (`depth=1`) + helpers (`depth=2`) over a shared durable Message Board |
-| **Communication** | Direct `SendSubagentMessage` + 1:1 completion notice to parent | Append-only `#seq` Message Board with channels, per-channel read cursors (`swarm_read_cursors`), `@mention` / `@all` routing, task queue (`claim_next`), and capacity-gated multi-member async wakeups |
+| **Communication** | Direct `SendSubagentMessage` + 1:1 completion notice to parent | Append-only `#seq` Message Board with channels, per-channel `(last_read_seq, delivered_seq, pending_wake_seq)` cursors (`swarm_read_cursors`), `@mention` / `@all` routing, task queue (`claim_next`), and capacity-gated multi-member async wakeups |
 | **Worker capabilities** | Leaf-only (`cowboy_execute` completely blocked on worker) | Scoped `swarm.*` board/roster actions allowed in worker `extension_broker.rs` + Controller `agent_api` (`depth=1` may spawn/manage own helpers; `depth=2` board-only) |
 | **Workspace modes** | Tier A `inherit` (in-turn proxy); Tier B `share` / `branch` | Durable `inherit` (read-only snapshot worktree), `share` (clean HEAD worktree), `branch` (dirty working-tree worktree) |
-| **Runtime identity** | `SessionMeta.subagent_parent_id` + `StartSession.subagent_policy` (protocol 58) | `SessionMeta.swarm_coordinator_id` + `SessionMeta.swarm_id` + `SessionMeta.swarm_member_id` + `SessionMeta.swarm_member_name` + `StartSession.swarm_policy` (protocol 59) |
-| **Shared child guard** | Unified `Hub::is_orchestrated_child` / `SessionMeta::is_orchestrated_child` predicate covering subagents, swarm workers, and managed children across every external prompt & lifecycle gate | Same unified predicate (zero drift between Stage 2 and Stage 3 gate coverage) |
-| **Machine capacity pool** | Shared `store::child_capacity::check_machine_child_caps_tx` helper (`MAX_ACTIVE_DURABLE_CHILDREN_PER_MACHINE = 8`, `MAX_TOTAL = 32`) serialized per `runtime_machine_id` across BOTH `subagent_sessions` and `swarm_members` | Same shared helper used on `swarm.add` AND `admit_swarm_wake_tx` (`waiting -> working`) |
+| **Runtime identity (worker-only)** | `SessionMeta.subagent_parent_id` + `SessionMeta.subagent_policy` + `StartSession.subagent_policy` (protocol 58) | **Workers only** carry `SessionMeta.{swarm_id, swarm_coordinator_id, swarm_member_id, swarm_member_name, swarm_policy}` + `StartSession.swarm_policy` (protocol 59). **Coordinators NEVER carry these `SessionMeta` fields** (looked up via `swarms.coordinator_session_id`). |
+| **Shared child guard** | Unified `Hub::is_orchestrated_child` / `SessionMeta::is_orchestrated_child` predicate (`subagent_parent_id.is_some() || swarm_member_id.is_some()`, plus `is_managed_child` where applicable) enforced by a grep-ratchet test | Same unified predicate (zero drift between Stage 2 and Stage 3 gate coverage) |
+| **Machine capacity pool** | Shared `store::child_capacity::check_machine_child_caps_tx` helper (`MAX_ACTIVE_DURABLE_CHILDREN_PER_MACHINE = 8`, `MAX_TOTAL = 32`) with one global lock order across BOTH `subagent_sessions` and `swarm_members` | Same shared helper used on `swarm.add` AND `admit_swarm_wake_tx` (`waiting -> working`) |
 | **Stall recovery** | 30 s reconciler settles stuck turns | 30 s reconciler settles stuck turns + drains deferred cap-blocked wakeups + recovers missed coordinator/worker wakeups + deterministic 180 s Stall Watchdog notice to coordinator (including hibernated coordinators) |
 
 ### 2.2 Component Boundaries
 
 1. **Controller (`components/server-runtime/src/server/swarms.rs` + `swarms/reconcile.rs`)**:
-   - Single source of truth for Swarm lifecycle, roster, message board, channels, per-channel read cursors, task queue, Overview plan, capacity-gated wakeups, turn/wakeup budgets, model switches, context-snapshot forks, and stall detection.
+   - Single source of truth for Swarm lifecycle, roster, message board, channels, per-channel read/delivery cursors, task queue, Overview plan, capacity-gated wakeups, turn/wakeup budgets, model switches, context-snapshot forks, and stall detection.
    - Reuses `execution::sessions::schedule` as the **sole driver** of `Action::Prepare` (same crash-safe `PreparationV1` contract as Stage 2 §5.3).
-   - Integrates into `NoticeKind::Swarm` (`swarm-notice:<swarm_id>:<participant_id>:<wake_generation>`) in `managed_calls/notice_delivery.rs` with strictly immutable notice rows.
-2. **Store (`components/store/src/store/child_capacity.rs`, `swarms.rs`, `migrations/0106_swarms.sql`, `migrations/sqlite/0081_swarms.sql`, plus Stage 2 `subagents/queries.rs` cap unification)**:
+   - Integrates into `NoticeKind::Swarm` (`swarm-notice:<swarm_id>:<participant_id>:<wake_generation>`) in `managed_calls/notice_delivery.rs` reusing the exact shared `parent_session_id` / `completion_id` CAS columns.
+2. **Store (`components/store/src/store/child_capacity.rs`, `swarms.rs`, `migrations/0106_swarms.sql`, `migrations/sqlite/0081_swarms.sql`, plus Stage 2 `subagents/queries.rs` cap & lock-order unification)**:
    - Additive tables (`swarms`, `swarm_members`, `swarm_messages`, `swarm_read_cursors`, `swarm_tasks`, `swarm_notices`), shared unified machine-cap helper (`child_capacity.rs`) wired into BOTH `subagents/queries.rs` and `swarms.rs`, `copy.rs` export/import, and both-sides retention hard-delete protection.
 3. **Agent API (`components/server-agent-api/src/server/agent_api/swarm_actions.rs`)**:
    - Read-only `cowboy_read` helpers (`cowboy.swarm.status()`, `cowboy.swarm.board(...)`, `cowboy.swarm.models()`).
@@ -55,7 +55,7 @@ Stage 2 (`subagents`) and Stage 3 (`swarms`) are complementary orchestration lay
    - Advertises `"swarm": { "enabled", "worktrees", "max_workers", "max_depth" }` in `agent_api::status` and `capabilities.experimental.cowboySwarm` in `cowboy mcp initialize`.
 4. **Wire & Machine (`components/wire`, `components/machine`, `src/worker_execution/`, `src/remote_runtime.rs`)**:
    - Additive `StartSession.swarm_policy: Option<SwarmLaunchPolicy>` gated by `SWARM_LAUNCH_POLICY_PROTOCOL_VERSION = 59` (`MACHINE_PROTOCOL_VERSION = 59`).
-   - Exhaustive `remote_runtime.rs` gate covering `EnsureSession`, `StartSession`, `RecoverExecutionSession`, and `ReadmitAccountSession`.
+   - Exhaustive `remote_runtime.rs` gate covering `CoreCommand::EnsureSession`, `CoreCommand::RecoverExecutionSession`, and `CoreCommand::ReadmitAccountSession`.
    - Machine broker verifies worker binary supports `--swarm-policy` (`ensure_worker_accepts_swarm_policy`) and passes it at spawn.
    - `cowboy-acp-worker` writes `descriptor.swarm_policy`, enforces `read_only_gate` when `!enable_write_tools`, and enforces the strict Swarm Worker extension allowlist in `extension_broker.rs`.
 5. **Antigravity ACP Proxy (`components/provider-runtime/packages/antigravity-acp/`)**:
@@ -63,8 +63,8 @@ Stage 2 (`subagents`) and Stage 3 (`swarms`) are complementary orchestration lay
    - `launch.mjs` parses `descriptor.swarm_policy` fail-closed before `initialize` (mutually exclusive with `descriptor.subagent_policy`).
    - `projection.mjs` & `hook.mjs` route `/swarm` and denied native swarm built-ins to `mcp_cowboy_Swarm` / `mcp_cowboy_SwarmBoard`, and remove the "swarm is unavailable" note when `swarm.enabled === true`.
 6. **Web & Desktop UI (`web/src/`)**:
-   - Filters `swarm_coordinator_id != null` sessions out of the top-level sidebar.
-   - Surfaces a **Swarm** section inside Desktop/Mobile Tasks View (Overview Plan + Screenshot Timeline, Member Roster with Transcript / non-destructive Stop / destructive Kill controls, and Live Channel Board with Owner Compose Box).
+   - Server-side `session_broadcast.rs` + Web/iOS sidebar filter hide `swarm_member_id != null` / `is_orchestrated_child` sessions from top-level session lists.
+   - Surfaces a **Swarm** section inside Desktop/Mobile Tasks View (Overview Plan + Screenshot Timeline, Member Roster with Transcript / non-destructive Stop & Resume / destructive Kill controls keyed on immutable `member_id`, and Live Channel Board with Owner Compose Box).
 
 ---
 
@@ -83,16 +83,16 @@ Stage 2 (`subagents`) and Stage 3 (`swarms`) are complementary orchestration lay
 ### 3.2 Roster Names, Immutable Participant IDs, Sharding & Depth-2 Hierarchy
 
 - **Immutable Participant Identity vs Reusable Display Name**:
-  - Every non-coordinator member receives an immutable `member_id = "swm-m-" + 32 hex`. The coordinator's immutable participant ID is `"coordinator"` (and UI owner posts use `"owner"`, system notes use `"system"`).
-  - **ALL authority, ownership, claim, cursor, notice, and post-idempotency keys store immutable `participant_id` (`member_id` or `"coordinator"`), NEVER the reusable `name`!** Display names (`name`, `spawned_by_name`, `claimed_by_name`, `sender_name`) are stored purely for rendering and resolved to the current active `member_id` at call time.
+  - Every non-coordinator member receives an immutable `member_id = "swm-m-" + 32 hex`. The coordinator's immutable participant ID is `"coordinator"` (UI owner posts use `"owner"`, system notes use `"system"`).
+  - **ALL authority, ownership, claim, cursor, notice, system-mention targeting, REST member routes, and post-idempotency keys store immutable `participant_id` (`member_id` or `"coordinator"`), NEVER the reusable `name`!** Display names (`name`, `spawned_by_name`, `claimed_by_name`, `sender_name`) are stored purely for rendering and resolved to the current active `member_id` only at interactive tool-call time (`Swarm` / `SwarmBoard` user-facing `@handle` resolution).
 - **Member Name Grammar**: `^[a-z0-9][a-z0-9_-]{0,23}$`, explicitly forbidding `"all"`, `"coordinator"`, `"owner"`, `"system"`, and `"coordinator-*"`.
-- **Reusing Killed Names**: Active/unconfirmed member names are unique per swarm via partial unique index `WHERE NOT (state IN ('killed', 'failed') AND cleanup_state = 'confirmed')`. Once a member reaches `killed` (or `failed`) with `cleanup_state = 'confirmed'`, the name may be reused for a fresh worker with a new `member_id` and new conversation — and because all ownership/tasks/notices key on immutable `member_id`, the new worker **cannot** inherit the dead predecessor's helpers, claimed tasks, or stale notice slots!
+- **Reusing Killed Names**: Active/unconfirmed member names are unique per swarm via partial unique index `WHERE NOT (state IN ('killed', 'failed') AND cleanup_state = 'confirmed')`. Once a member reaches `killed` (or `failed`) with `cleanup_state = 'confirmed'`, the name may be reused for a fresh worker with a new `member_id` and new conversation — and because all ownership, tasks, notices, system targets, and REST routes key on immutable `member_id`, the new worker **cannot** inherit the dead predecessor's helpers, claimed tasks, stale notice slots, or stray Stop/Kill requests!
 - **Sharded Spawning (`n` or `tasks`)**:
   - Single worker: `add(name: "backend", brief: "...")` -> spawns `"backend"`.
   - Homogeneous copies: `add(name: "auditor", n: 3, brief: "...")` (`2 <= n <= 6`) -> spawns `"auditor-1"`, `"auditor-2"`, `"auditor-3"` (each validated `<= 24` chars).
   - Sharded targets: `add(name: "fix", tasks: ["pkg/a", "pkg/b"], brief: "...")` (`1 <= tasks.len() <= 6`) -> spawns `"fix-1"`, `"fix-2"`, combining each slice target with the shared `brief` and optionally creating linked `swarm_tasks` entries.
   - `n` and `tasks` are mutually exclusive.
-  - All shards in one `add` call are admitted atomically in a single SQL transaction (all-or-nothing against capacity caps and name collisions) keyed by `(swarm_id, operation_id, shard_index)`.
+  - All shards in one `add` call are admitted atomically in a single SQL transaction (all-or-nothing against capacity caps, `write_fence`, and name collisions) keyed by `(swarm_id, operation_id, shard_index)`.
 - **Hierarchy & Ownership Matrix**:
 
 | Action | Coordinator (`depth=0`) | Worker (`depth=1`) | Helper (`depth=2`) |
@@ -129,8 +129,8 @@ Therefore, Stage 3 maps all three native `workspace` modes cleanly onto existing
   1. **Switching another member** (Coordinator switching any member, or `depth=1` worker switching an owned helper with `spawned_by_id == self.member_id`):
      - Target member MUST be in `state == 'waiting'` (refuses `starting`, `working`, `stopping`, `failed`, `killed` with `member_not_waiting`).
      - Persists `swarm_members.model = Some(model)`, calls `hub.set_config_preference(&target_session_id, "model", Value::String(model))`, and if live dispatches `AgentCommand::SetConfigOption` (if hibernated, applies on next wake).
-     - Appends a `system` board message (`Switched @<name> model to <model>` + optional `reason`).
-     - If `resume != false`, marks `swarm_read_cursors.pending_wake_seq` for `"main"` and runs capacity-gated `admit_swarm_wake_tx` to wake the target on the new model.
+     - Appends a `system` board message targeting `target.member_id` (`Switched @<name> model to <model>` + optional `reason`).
+     - If `resume != false` and `!target.held`, runs capacity-gated `admit_swarm_wake_tx` to wake the target on the new model.
   2. **Switching self** (Coordinator with `name` omitted/`"coordinator"`, or `depth=1` worker with `name` omitted/`<self>`):
      - Permitted **mid-turn** with explicit **"apply for next turn"** semantics (no `'waiting'` precondition, since the caller is mid-turn!).
      - Persists `swarm_members.model` (for workers) and `hub.set_config_preference(&self_session_id, "model", Value::String(model))`, dispatches `AgentCommand::SetConfigOption` when supported, appends a `system` board note, and does **not** self-wake.
@@ -153,17 +153,21 @@ Therefore, Stage 3 maps all three native `workspace` modes cleanly onto existing
 
 ## 4. Message Board, Per-Channel Cursors, Tasks & Owner-Paced Wakeup Engine
 
-### 4.1 Durable Append-Only Board, Channels & Per-Channel Read Cursors
+### 4.1 Durable Append-Only Board, Channels & Per-Channel Read/Delivery Cursors
 
 - **Per-Channel Watermarks (`swarm_read_cursors`)**:
-  - Every participant (`participant_id = "coordinator"` OR immutable `member_id`) has one row per channel it has participated in or been mentioned on: `(swarm_id, participant_id, channel) -> (last_read_seq, pending_wake_seq)`.
-  - **Posting NEVER advances `last_read_seq`!** A board post updates ONLY the sender's `last_post_seq`, `last_post_at_ms`, and `swarms.last_activity_at_ms` — never marking earlier unread messages or mid-turn mentions as read.
-  - **Channel-filtered and paginated reads advance cursors safely**:
-    - `SwarmBoard(action: "read", channel: Some(c), since, limit)` returns up to `limit` (default 50, max 100) messages in channel `c` with `seq > since`, and advances `swarm_read_cursors(swarm_id, participant_id, c).last_read_seq = MAX(last_read_seq, highest_returned_seq_in_c)` — touching ONLY channel `c` and NEVER advancing past unread later pages!
-    - `SwarmBoard(action: "read", channel: None, since, limit)` queries all channels visible to `participant_id` contiguously in `seq ASC` order (`seq > since LIMIT limit`), and advances `last_read_seq = MAX(last_read_seq, highest_returned_seq)` across all visible channels in `swarm_read_cursors` (guaranteed contiguous up to `highest_returned_seq` with zero gaps!).
-    - A participant `P` has unread mentions iff `EXISTS (SELECT 1 FROM swarm_read_cursors WHERE swarm_id = $1 AND participant_id = $2 AND last_read_seq < pending_wake_seq)`.
+  - Every participant (`participant_id = "coordinator"` OR immutable `member_id`) has one row per channel it has participated in or been mentioned on: `(swarm_id, participant_id, channel) -> (last_read_seq, delivered_seq, pending_wake_seq)`.
+  - **`last_read_seq`** tracks explicit `SwarmBoard(action: "read")` coverage; **`delivered_seq`** tracks messages already delivered to the participant in an accepted/consumed `[Swarm]` wakeup digest (or explicitly read).
+  - **Wake eligibility**: A participant `P` has **undelivered mentions** requiring a wakeup iff:
+    `EXISTS (SELECT 1 FROM swarm_read_cursors WHERE swarm_id = $1 AND participant_id = $2 AND pending_wake_seq > MAX(last_read_seq, delivered_seq))` (written `GREATEST(last_read_seq, delivered_seq)` in Postgres / `MAX(last_read_seq, delivered_seq)` in SQLite).
+  - **Posting NEVER advances `last_read_seq` or `delivered_seq`!** A board post updates ONLY the sender's `last_post_seq`, `last_post_at_ms`, and `swarms.last_activity_at_ms`.
+  - **Contiguous-only read advancement (caller `since` cannot skip unread mentions)**:
+    - In `SwarmBoard(action: "read", since?, channel?, limit?)`, `since` defaults to `MIN(last_read_seq)` across the queried visible channels (0 if no cursor row exists yet).
+    - `channel: Some(c)`: returns up to `limit` (default 50, max 100) messages in channel `c` with `seq > effective_since`. Advances `c.last_read_seq = MAX(c.last_read_seq, highest_returned_seq_in_c)` and `c.delivered_seq = MAX(c.delivered_seq, c.last_read_seq)` **ONLY IF `effective_since <= c.last_read_seq`**! If a caller passes `since > c.last_read_seq` (a jump/peek ahead), rows are returned read-only WITHOUT moving `c.last_read_seq` or `c.delivered_seq`.
+    - `channel: None`: queries all channels visible to `participant_id` contiguously (`seq > effective_since ORDER BY seq ASC LIMIT limit`). For each visible channel `c`, advances `c.last_read_seq` and `c.delivered_seq` to `highest_returned_seq` **ONLY IF `effective_since <= c.last_read_seq`**!
 - **Atomic Post Transaction**:
-  - Executes inside one SQL transaction: verifies idempotency on `(swarm_id, sender_participant_id, operation_id)`, increments `swarms.next_message_seq`, updates `swarms.last_activity_at_ms = now`, inserts `swarm_messages`, updates sender's `last_post_seq`/`last_post_at_ms`, adds sender and explicitly mentioned targets to `channels_json` for non-`"main"` channels, and upserts `swarm_read_cursors(swarm_id, target_participant_id, channel).pending_wake_seq = MAX(pending_wake_seq, seq)` for each resolved mention target!
+  - Executes inside one SQL transaction: verifies idempotency on `(swarm_id, sender_participant_id, operation_id)`, increments `swarms.next_message_seq`, updates `swarms.last_activity_at_ms = now`, inserts `swarm_messages`, updates sender's `last_post_seq`/`last_post_at_ms`, adds sender and explicitly targeted members to `channels_json` for non-`"main"` channels, and upserts `swarm_read_cursors(swarm_id, target_participant_id, channel).pending_wake_seq = MAX(pending_wake_seq, seq)` for each resolved target!
+  - If an **Owner** board post (`sender_kind = 'owner'`) explicitly mentions a `held == true` worker, the same transaction clears `swarm_members.held = false` so the Owner's mention immediately resumes that worker.
 - **Bounds & Mentions**:
   - `body`: `1..=16_384` bytes; `channel`: `^[a-z0-9][a-z0-9_-]{0,31}$` (default `"main"`, max 32 channels/swarm); `screenshot`: optional `{ path (<= 512 B), caption (<= 256 B) }`.
   - Controller strips fenced code blocks and inline backticks before parsing `@handle`, unioned with optional explicit `mentions: string[]`.
@@ -181,52 +185,64 @@ Therefore, Stage 3 maps all three native `workspace` modes cleanly onto existing
   - **Orphaned Task Recovery**: Whenever a member enters `stopping`, `failed`, or `killed`, the transition transaction atomically resets all `swarm_tasks WHERE swarm_id = $1 AND claimed_by_id = $2 AND status = 'in_progress'` back to `status = 'pending', claimed_by_id = NULL, claimed_by_name = NULL` and appends a `system` board note (`Requeued N tasks from @<name>`).
 - **Swarm Overview Plan (`swarms.plan_json`)**: Bounded (`<= 32 KiB`), schema-validated JSON `{ goal: { title, line }, threads?: [...], tasks?: { ... } }` owned by Coordinator (replacing `.system_generated/swarm/plan.json`).
 
-### 4.3 Capacity-Gated Owner-Paced Async Wakeup & Immutable Notice Protocol
+### 4.3 Capacity-Gated Owner-Paced Async Wakeup & Shared `notice_delivery` Contract
 
-Swarm workers and Coordinator **never** block inside an open ACP turn waiting for board activity, and **`swarm_notices` rows are strictly immutable once created** so they compose 100% cleanly with `managed_calls/notice_delivery.rs`'s claim & `dispatch_started_at_ms` fencing protocol:
+Swarm workers and Coordinator **never** block inside an open ACP turn waiting for board activity. `swarm_notices` reuses `components/store/src/store/managed_calls/notice_delivery.rs` directly:
+- **Payload/identity immutability vs shared delivery-state CAS**: Identity and payload columns (`completion_id`, `swarm_id`, `parent_session_id`, `target_participant_id`, `target_seq`, `covered_cursors_json`, `notice_text`) are **immutable after insert**; ONLY the shared delivery-lifecycle columns (`state`, `dispatch_started_at_ms`, `dispatch_command_id`, `dispatch_worker_epoch`, `echo_seq`, `reason`, `last_undelivered_key`, `updated_at_ms`) transition exclusively via `notice_delivery.rs`'s `WHERE parent_session_id = $1 AND completion_id = $2` CAS!
+- **Delivered-Digest Acknowledgment (`delivered_seq`)**: Each `swarm_notices` row stores `covered_cursors_json` (`{ "<channel>": <max_seq_in_digest> }`). Whenever `notice_delivery.rs` transitions a `swarm_notices` row to `accepted` or `consumed`, the same store transaction advances `swarm_read_cursors.delivered_seq = MAX(delivered_seq, covered_seq)` for every channel in `covered_cursors_json`! Thus an agent that acts directly on its `[Swarm]` digest without calling `SwarmBoard(action: "read")` will **NEVER** self-wake in an infinite loop on `TurnEnd`!
 
 ```mermaid
 flowchart LR
     Post["Board Post #seq (@target in ch)"] --> Cursor["Atomic Tx: insert swarm_messages + set swarm_read_cursors.pending_wake_seq = #seq"]
-    Cursor --> Busy{"Target working or notice in-flight?"}
-    Busy -->|"yes"| WaitTurn["Coalesce in swarm_read_cursors only (never mutate in-flight notice)"]
+    Cursor --> Busy{"Target busy or active notice in-flight?"}
+    Busy -->|"yes"| WaitTurn["Coalesce in swarm_read_cursors only (never mutate notice payload)"]
     WaitTurn --> Settled["On TurnEnd (worker OR coordinator) or notice consumed"]
-    Busy -->|"no (idle / waiting)"| Admit["Worker: admit_swarm_wake_tx (shared caps + budgets + plan-mode + account); Coordinator: create next notice"]
+    Busy -->|"no (idle / waiting)"| Admit["Worker: admit_swarm_wake_tx (lock order + caps + budgets + write_fence + held + account)<br/>Coordinator: admit_coordinator_wake_tx (budget + 2s cooldown)"]
     Settled --> Admit
-    Admit -->|"cap full / plan-mode"| Defer["Leave pending_wake_seq > last_read_seq; drain on next slot free"]
-    Admit -->|"admitted"| Notice["Insert immutable swarm_notices (new wake_generation) + submit_automatic"]
-    Notice --> Wake["NoticeKind::Swarm delivery -> fresh ACP turn with bounded digest"]
+    Admit -->|"cap / write_fence / held / cooldown"| Defer["Leave pending_wake_seq > MAX(last_read_seq, delivered_seq); drain on next slot free"]
+    Admit -->|"admitted"| Notice["Insert swarm_notices (new wake_generation, covered_cursors_json) + submit_automatic"]
+    Notice --> Deliver["notice_delivery CAS -> accepted/consumed advances delivered_seq = MAX(delivered_seq, covered)"]
 ```
 
-1. **Coalescing Before Notice Creation (Zero Mutation of In-Flight Notices)**:
-   - While a target has an active turn (`working`, or Coordinator busy) OR has an unsettled `swarm_notices` row (`state IN ('enqueued', 'accepted')`), incoming posts ONLY advance `swarm_read_cursors.pending_wake_seq`. The existing `swarm_notices` row is **never** mutated in place!
-   - Each target has at most ONE active (`state IN ('enqueued', 'accepted')`) notice at a time (`CREATE UNIQUE INDEX swarm_notices_one_active_idx ON swarm_notices (swarm_id, target_participant_id) WHERE state IN ('enqueued', 'accepted')`).
-   - When the target becomes eligible for its next wakeup, Controller allocates a fresh monotonic `wake_generation` (`member.wake_generation += 1` or `swarms.coordinator_wake_generation += 1`), builds an immutable digest of all unread messages (`seq > cursor.last_read_seq` across channels with `last_read_seq < pending_wake_seq`, up to 12 messages / 8 KiB), inserts `swarm_notices(completion_id = "swarm-notice:<swarm_id>:<participant_id>:<wake_generation>", target_seq = max_pending_seq, state = 'enqueued')`, and hands that exact immutable `notice_text` to `hub.submit_automatic(...)`!
+1. **Coalescing Before Notice Creation**:
+   - While a target has an active turn (`working`, or Coordinator busy) OR has an active `swarm_notices` row (`state IN ('enqueued', 'accepted')`), incoming posts ONLY advance `swarm_read_cursors.pending_wake_seq`.
+   - Each target has at most ONE active (`enqueued` or `accepted`) notice at a time (`CREATE UNIQUE INDEX swarm_notices_one_active_idx ON swarm_notices (swarm_id, target_participant_id) WHERE state IN ('enqueued', 'accepted')`).
+   - When admitted, Controller allocates a fresh monotonic `wake_generation`, builds a bounded digest of all undelivered messages (`seq > MAX(last_read_seq, delivered_seq)` across channels with `pending_wake_seq > MAX(last_read_seq, delivered_seq)`, up to 12 messages / 8 KiB) along with its exact `covered_cursors_json`, inserts `swarm_notices(completion_id = "swarm-notice:<swarm_id>:<participant_id>:<wake_generation>", parent_session_id = <target_session_id>, state = 'enqueued')`, and calls `hub.submit_automatic(...)`.
 2. **Capacity-Gated Worker Wake Admission (`admit_swarm_wake_tx`)**:
-   - Every `waiting -> working` transition for a Swarm worker MUST pass **`admit_swarm_wake_tx`**, which runs inside the **same serialized transaction** as `store::child_capacity::check_machine_child_caps_tx` (§4.4):
-     - Verifies `swarms.state == 'active'`, provider account is active, and (if `member.enable_write_tools`) Coordinator's confirmed mode is unrestricted (not `plan` mode!).
-     - Verifies `member.state == 'waiting'`, no active `swarm_notices` row for this `member_id`, and `EXISTS (swarm_read_cursors WHERE last_read_seq < pending_wake_seq)`.
+   - Runs inside the global lock order of `store::child_capacity` (§4.4):
+     - Verifies `swarms.state == 'active'`, provider account is active, `!member.held`, and (if `member.enable_write_tools`) **`!swarms.write_fence`** (transactional DB check, zero Hub-memory TOCTOU!).
+     - Verifies `member.state == 'waiting'`, no active `swarm_notices` row for `member_id`, and `EXISTS (swarm_read_cursors WHERE pending_wake_seq > MAX(last_read_seq, delivered_seq))`.
      - Enforces `member.turn_count < swarms.max_turns_per_member` (default 30, max 100) and `swarms.total_wakeups < swarms.max_total_wakeups` (default 200, max 500).
      - Enforces `active_workers < MAX_ACTIVE_WORKERS_PER_SWARM (6)` AND unified `active_durable_children < MAX_ACTIVE_DURABLE_CHILDREN_PER_MACHINE (8)`.
      - Enforces `now - member.last_wake_dispatched_at_ms >= 2_000` cooldown.
-     - **On admission**: CASes `member.state = 'working'`, increments `member.turn_count += 1`, `member.active_turn_seq += 1`, `member.wake_generation += 1`, sets `member.turn_start_post_seq = member.last_post_seq`, `member.last_wake_dispatched_at_ms = now`, increments `swarms.total_wakeups += 1`, and inserts the immutable `swarm_notices` row.
-     - **On cap hit / cooldown / plan-mode fence**: leaves `member.state = 'waiting'` and `swarm_read_cursors.pending_wake_seq > last_read_seq` intact. Whenever ANY Swarm worker or Tier B subagent settles (`TurnEnd` / kill) or on the 30 s reconciler tick, Controller calls **`drain_deferred_swarm_wakes(runtime_machine_id)`** ordered by oldest unread `pending_wake_seq ASC` so deferred workers wake promptly as soon as a slot opens!
-     - **On budget hit**: leaves `member.state = 'waiting'` and dispatches at most ONE `[Swarm Budget]` notice to Coordinator (which does not consume the worker cap).
-     - **On durable dispatch failure** (e.g. account revoked / notice marked `unknown` terminal before reaching worker): reconciler rolls `member.state` back `working -> waiting` cleanly so no active slot is ever leaked.
-3. **Claim-Safe Withdrawal on `board_read`**:
-   - When participant `P` reads the board and reduces unread mentions so that zero channels have `last_read_seq < MIN(pending_wake_seq, notice.target_seq)`, Controller withdraws an un-dispatched `enqueued` `swarm_notices` row ONLY via the exact `notice_delivery.rs` withdrawal path (`hub.begin_notice_withdrawal` + `pending_commit_lock` + Hub queued-prompt removal + SQL CAS `WHERE state = 'enqueued' AND dispatch_started_at_ms IS NULL`). A row with `dispatch_started_at_ms IS NOT NULL` is NEVER mutated or withdrawn in SQL!
-4. **TurnEnd Watcher (BOTH Workers AND Coordinator)**:
-   - `swarms/reconcile.rs` subscribes to Hub `Event::TurnEnd` for **BOTH** `hub.is_swarm_worker(&session_id)` AND `hub.is_swarm_coordinator(&session_id)`:
-     - **Worker `TurnEnd`**: Atomically settles `member.state: 'working' -> 'waiting'` (CAS on `active_turn_seq`), checks whether the worker posted during its turn (`last_post_seq <= turn_start_post_seq`) and if not appends a compact `system` board note mentioning `@<spawned_by_name>`/`@coordinator` with the worker's last reply preview, then checks `swarm_read_cursors` for deferred unread mentions (triggering `admit_swarm_wake_tx` if present) AND calls `drain_deferred_swarm_wakes(runtime_machine_id)` to wake any cap-deferred sibling!
-     - **Coordinator `TurnEnd`**: Checks `swarm_read_cursors` for `participant_id = "coordinator"`; if `EXISTS (last_read_seq < pending_wake_seq)` and no active notice is in flight, immediately enqueues & dispatches ONE immutable `swarm-notice:<swarm_id>:coordinator:<coordinator_wake_generation>`!
+     - **On admission**: CASes `member.state = 'working'`, increments `member.turn_count += 1`, `member.active_turn_seq += 1`, `member.wake_generation += 1`, sets `member.turn_start_post_seq = member.last_post_seq`, `member.last_wake_dispatched_at_ms = now`, increments `swarms.total_wakeups += 1`, and inserts `swarm_notices`.
+     - **On cap hit / cooldown / `write_fence` / `held`**: leaves `member.state = 'waiting'` and `swarm_read_cursors` intact. Whenever ANY Swarm worker or Tier B subagent settles (`TurnEnd` / kill), when `write_fence` clears, when Owner clicks Resume, or on the 30 s reconciler tick, Controller runs **`drain_deferred_swarm_wakes(runtime_machine_id)`** in FIFO order (`MIN(pending_wake_seq) ASC`), **skipping** any candidate refused for budget, `held`, cooldown, or `write_fence` and continuing to the next eligible candidate!
+     - **On budget hit (persisted dedupe, zero notice-index collision)**: If `member.budget_notified_at_ms IS NULL` (for per-member cap) or `swarms.budget_notified_at_ms IS NULL` (for swarm cap), atomically sets `budget_notified_at_ms = now` and appends ONE `system` board message (`[Swarm Budget] ...`, targeting `"coordinator"` via `swarm_read_cursors`) — NEVER inserting a competing `swarm_notices` row! (Coordinator's budget notice is admitted even if `total_wakeups == max_total_wakeups` via a single `budget_alert_allowed` override so Coordinator always learns the swarm paused.)
+     - **On durable dispatch failure** (e.g. account revoked / notice terminal `unknown` before reaching worker): reconciler rolls `member.state` back `working -> waiting` cleanly so no active slot is ever leaked.
+3. **Coordinator Wake Admission (`admit_coordinator_wake_tx`)**:
+   - Enforces `now - swarms.coordinator_last_wake_dispatched_at_ms >= 2_000` cooldown AND counts Coordinator wakeups against `swarms.total_wakeups < swarms.max_total_wakeups` (except the single persisted-deduped `[Swarm Budget]` alert). Coordinator wakes do not consume the worker active cap.
+4. **Claim-Safe Withdrawal (Real `notice_delivery.rs` Path)**:
+   - Used by `board_read` (when zero channels remain with `pending_wake_seq > MAX(last_read_seq, delivered_seq)` below `notice.target_seq`), Owner Stop, and the Plan-Mode sweep (matching `components/server-runtime/src/server/subagents.rs:1224-1247`):
+     1. Acquire `hub.pending_commit_lock(target_session_id)`.
+     2. Run store unstamped withdrawal (`WHERE parent_session_id = $1 AND completion_id = $2 AND state = 'enqueued' AND dispatch_started_at_ms IS NULL`).
+     3. If withdrawn, call `hub.clear_all_notice_claims(target_session_id, completion_id)` and `hub.withdraw_queued_by_cmid(target_session_id, completion_id)` (and for Owner Stop / Plan-Mode sweep on a not-yet-dispatched worker wake, CAS `member.state: 'working' -> 'waiting'` cleanly).
+     4. If `dispatch_started_at_ms IS NOT NULL`, withdrawal safely no-ops (and Owner Stop / Plan-Mode falls through to `AgentCommand::Cancel`).
+5. **TurnEnd Watcher (BOTH Workers AND Coordinator)**:
+   - `swarms/reconcile.rs` subscribes to Hub `Event::TurnEnd` for BOTH `hub.is_swarm_worker(&session_id)` and `hub.is_swarm_coordinator(&session_id)`:
+     - **Worker `TurnEnd`**: Atomically settles `member.state: 'working' -> 'waiting'` (CAS on `active_turn_seq`), checks whether the worker posted during its turn (`last_post_seq <= turn_start_post_seq`) and if not appends a compact `system` board note targeting **`member.spawned_by_id` directly by immutable `participant_id`** (falling back to `"coordinator"` if `spawned_by_id` is no longer active — NEVER resolving reusable `spawned_by_name`!), then triggers `admit_swarm_wake_tx` if new undelivered mentions exist (`pending_wake_seq > MAX(last_read_seq, delivered_seq)`) AND calls `drain_deferred_swarm_wakes(runtime_machine_id)`.
+     - **Coordinator `TurnEnd`**: Checks `swarm_read_cursors` for `participant_id = "coordinator"` where `pending_wake_seq > MAX(last_read_seq, delivered_seq)`; if true and no active notice is in flight, calls `admit_coordinator_wake_tx`.
 
-### 4.4 Shared Unified Machine Capacity Helper (`store::child_capacity`)
+### 4.4 Shared Unified Machine Capacity Helper (`store::child_capacity`) & Global Lock Order
 
-To prevent concurrent Stage 2 Tier B starts and Stage 3 Swarm adds/wakes from racing past OVH's `MemoryMax=8G` envelope, Stage 3 extracts ONE shared store helper **`components/store/src/store/child_capacity.rs`** used by BOTH `components/store/src/store/subagents/queries.rs` (`admit_subagent_start`, `admit_subagent_turn`) AND `components/store/src/store/swarms.rs` (`admit_swarm_add`, `admit_swarm_wake_tx`):
+Stage 3 extracts ONE shared store module **`components/store/src/store/child_capacity.rs`** used by BOTH `components/store/src/store/subagents/queries.rs` (`admit_subagent_start`, `admit_subagent_turn`) AND `components/store/src/store/swarms.rs` (`admit_swarm_add`, `admit_swarm_wake_tx`):
 
-- **Serialization Lock**:
-  - **PostgreSQL**: Acquires `SELECT pg_advisory_xact_lock(hashtext('cowboy_machine_child_cap:' || $1))` scoped to `runtime_machine_id` inside the admission transaction (in addition to the per-owner `provider_account_registries` row lock), serializing concurrent admissions across BOTH features AND across different accounts sharing the same runtime Machine!
-  - **SQLite**: Runs inside a `BEGIN IMMEDIATE` write transaction.
+- **Strict Global Lock Order (Zero PostgreSQL Deadlocks)**:
+  Every admission transaction in **both** `subagents/queries.rs` and `swarms.rs` MUST acquire locks in this exact order:
+  1. **Machine cap advisory lock** (PostgreSQL): `SELECT pg_advisory_xact_lock(hashtext('cowboy_machine_child_cap:' || $1))` for `runtime_machine_id` (SQLite uses `BEGIN IMMEDIATE`).
+  2. **Account registry row lock**: `provider_account_registries` `FOR UPDATE` (reusing `check_subagent_account_tx` / shared `check_account_active_tx`).
+  3. **Parent/Swarm/Member row locks**: `sessions` / `swarms` / `swarm_members` `FOR UPDATE`.
+  4. **Cap count & state mutation**.
+  Stage 3 explicitly reorders Stage 2's `components/store/src/store/subagents/queries.rs` (`:361-367`, `:231`) to follow this exact global lock order and adds a concurrent PostgreSQL test mixing Tier B starts with Swarm adds/wakes!
 - **Unified Constants & Identical Predicates**:
   - `MAX_ACTIVE_DURABLE_CHILDREN_PER_MACHINE = 8`:
     - `COUNT(*) FROM subagent_sessions WHERE runtime_machine_id = $1 AND state IN ('starting', 'running')`
@@ -234,27 +250,26 @@ To prevent concurrent Stage 2 Tier B starts and Stage 3 Swarm adds/wakes from ra
   - `MAX_TOTAL_DURABLE_CHILDREN_PER_MACHINE = 32`:
     - `COUNT(*) FROM subagent_sessions WHERE runtime_machine_id = $1 AND NOT (state IN ('killed', 'failed') AND cleanup_state = 'confirmed')`
     - `+ COUNT(*) FROM swarm_members WHERE runtime_machine_id = $1 AND NOT (state IN ('killed', 'failed') AND cleanup_state = 'confirmed')`
-  - Per-Swarm bounds: `MAX_ACTIVE_WORKERS_PER_SWARM = 6`, `MAX_TOTAL_MEMBERS_PER_SWARM = 16` (using the exact same `NOT (state IN ('killed', 'failed') AND cleanup_state = 'confirmed')` total predicate!).
-- **Stage 2 Scope Alignment**: Stage 3 explicitly updates `components/store/src/store/subagents/queries.rs` & `types.rs` to delegate machine-cap checks to `child_capacity.rs` (replacing the subagent-only `MAX_ACTIVE_TIER_B_PER_MACHINE` / `MAX_TOTAL_TIER_B_PER_MACHINE` counts) and adds cross-feature concurrent admission tests.
+  - Per-Swarm bounds: `MAX_ACTIVE_WORKERS_PER_SWARM = 6`, `MAX_TOTAL_MEMBERS_PER_SWARM = 16` (using the same `NOT (state IN ('killed', 'failed') AND cleanup_state = 'confirmed')` predicate).
 
 ### 4.5 Deterministic Controller Stall Watchdog (Replaces `swarm_monitor`)
 
 Every 30 seconds, `swarms/reconcile.rs` runs three deterministic passes over every `active` swarm (zero LLM tokens, zero `schedule` cron):
 
 1. **Missed-Wakeup & Deferred-Cap Recovery (Workers AND Coordinator)**:
-   - Drains cap-deferred worker wakes via `admit_swarm_wake_tx` whenever machine/swarm active slots are available.
-   - Recovers missed coordinator wakeups: if Coordinator has no active turn/queue (`!hub.session_has_pending_prompt_or_queue(coord_id)` and `status` is NOT `Busy`/`Starting` — **including hibernated/exited coordinators!**) AND has `swarm_read_cursors` with `last_read_seq < pending_wake_seq` for `>= 60 s` AND no active `swarm_notices` row, enqueues & dispatches one immutable coordinator notice (reviving Coordinator if hibernated).
+   - Calls `drain_deferred_swarm_wakes(runtime_machine_id)` to admit eligible waiting workers (skipping `held`, budget-exhausted, cooldown, or `write_fence` members).
+   - Recovers missed coordinator wakeups: if Coordinator has no active turn/queue (`!hub.session_has_pending_prompt_or_queue(coord_id)` and `status != Busy && status != Starting` — **including hibernated/exited coordinators**) AND has `swarm_read_cursors` with `pending_wake_seq > MAX(last_read_seq, delivered_seq)` for `>= 60 s` AND no active `swarm_notices` row, calls `admit_coordinator_wake_tx` (reviving Coordinator if hibernated).
 2. **Stuck-Turn Reconciliation**:
-   - Any member in `starting >= 90 s` (without an active `hub.has_swarm_start_in_flight(&session_id)` lease) fails cleanly with cleanup; any member in `working` with no Hub live/pending turn and no progress `>= 10 min` is reconciled via durable `events` history (same pattern as `subagents/reconcile.rs`).
+   - Any member in `starting >= 90 s` (without an active `hub.has_swarm_start_in_flight(&session_id)` lease) fails cleanly with cleanup; any member in `working` with no Hub live/pending turn and no active unstamped `swarm_notices` row and no progress `>= 10 min` is reconciled via durable `events` history (same pattern as `subagents/reconcile.rs`).
 3. **Global Quiescence Stall Notice** (`STALL_THRESHOLD_MS = 180_000` — 3 minutes):
    - Triggers iff:
      - All non-killed/non-failed workers are `waiting` (none `starting`/`working`/`stopping`), AND
-     - Coordinator is idle (**`status` is `Running`, `Exited`/hibernated, or dormant — i.e., `status != Busy && status != Starting` — and `!hub.session_has_pending_prompt_or_queue(coord_id)`**), AND
-     - No unsettled `swarm_notices` row is in flight for this swarm, AND
+     - Coordinator is idle (`status != Busy && status != Starting` — including hibernated/exited — and `!hub.session_has_pending_prompt_or_queue(coord_id)`), AND
+     - No active `swarm_notices` row is in flight for this swarm, AND
      - At least one actionable condition holds: (`pending` or `in_progress` rows exist in `swarm_tasks`) OR (the latest board message was sent by a non-coordinator participant and `coordinator_last_post_seq < latest_message_seq`), AND
      - `now - swarms.last_activity_at_ms >= 180_000`, AND
      - **`swarms.last_stall_notified_seq < latest_message_seq`** (strictly once per board watermark — never loops or spams!).
-   - Action: Atomically bumps `swarms.last_stall_notified_seq = latest_message_seq` and `swarms.coordinator_wake_generation += 1`, and dispatches ONE immutable `[Swarm Stall]` notice to Coordinator (reviving it if hibernated) summarizing every member's `state`, `last_post_seq`, unread cursors, `turn_count`, and open `swarm_tasks`.
+   - Action: Atomically bumps `swarms.last_stall_notified_seq = latest_message_seq` and appends a `system` board message (`[Swarm Stall] ...`, targeting `"coordinator"` via `swarm_read_cursors`), then invokes `admit_coordinator_wake_tx` (reviving Coordinator if hibernated) so the stall report flows cleanly through the single-active-notice pipeline!
 
 ---
 
@@ -283,9 +298,9 @@ Never rely on optional Cowboy MCP to tell a Swarm worker its role or restriction
    - `SwarmLaunchPolicy::validate()` enforces strict ASCII identifier grammar on `swarm_id`, `coordinator_session_id`, `member_id`, `member_name` and `depth == 1 || depth == 2`.
 2. **Controller Launch Gate, Restart Restoration & Exhaustive Runtime Protocol-59 Fence**:
    - Persists `session_swarm_identity:<member_session_id>` containing the full `SwarmLaunchPolicy` BEFORE registering the member session.
-   - `startup_restore.rs` invokes `hub.restore_swarm_identities()` alongside `hub.restore_subagent_identities()` on boot so every Swarm worker's identity and `SwarmLaunchPolicy` are restored into `Hub` before any launch, prompt gate, reclaim pass, or `TurnEnd` event runs.
-   - **Fail-closed missing-policy check**: `supervisor.rs` (both initial launch and resume/recovery) checks persisted `session_swarm_identity:<sid>` / `meta.swarm_coordinator_id.is_some()`: if a Swarm worker session lacks a valid `SwarmLaunchPolicy`, Controller **refuses launch** (never launches with `swarm_policy: None`).
-   - **Exhaustive `src/remote_runtime.rs` protocol-59 gate**: Extract an exhaustive helper `command_start_session(command: &CoreCommand) -> Option<&StartSession>` matching ALL variants carrying `StartSession` — **`EnsureSession`, `StartSession`, `RecoverExecutionSession`, and `ReadmitAccountSession`** (no silent wildcard bypass for launch variants!) — and refuse any launch where `session.swarm_policy.is_some() && machine_protocol < SWARM_LAUNCH_POLICY_PROTOCOL_VERSION (59)`. Because `StartSession` is forward-compatible without `deny_unknown_fields`, this Controller gate guarantees a protocol-58 Machine NEVER receives (and silently drops) `swarm_policy` on start, reconnect, or recovery!
+   - `startup_restore.rs` invokes `hub.restore_swarm_identities()` alongside `hub.restore_subagent_identities()` on boot, restoring `SessionMeta.{swarm_id, swarm_coordinator_id, swarm_member_id, swarm_member_name, swarm_policy}` **strictly on worker sessions** (Coordinators NEVER carry these fields in `SessionMeta`).
+   - **Fail-closed missing-policy check**: `supervisor.rs` (initial launch, resume, and recovery) checks persisted `session_swarm_identity:<sid>` / `meta.swarm_member_id.is_some()`: if a Swarm worker session lacks a valid `SwarmLaunchPolicy`, Controller **refuses launch** (never launches with `swarm_policy: None`).
+   - **Exhaustive `src/remote_runtime.rs` protocol-59 gate**: Extract an exhaustive helper `command_start_session(command: &CoreCommand) -> Option<&StartSession>` matching ALL `CoreCommand` variants carrying `StartSession` — **`CoreCommand::EnsureSession`, `CoreCommand::RecoverExecutionSession`, and `CoreCommand::ReadmitAccountSession`** (matching `src/remote_runtime.rs:2044-2048` with no wildcard bypass on launch variants!) — and refuse any launch where `session.swarm_policy.is_some() && machine_protocol < SWARM_LAUNCH_POLICY_PROTOCOL_VERSION (59)`. Because `StartSession` is forward-compatible without `deny_unknown_fields`, this Controller gate guarantees a protocol-58 Machine NEVER receives (and silently drops) `swarm_policy` on start, reconnect, or recovery!
    - Include `launch.swarm_policy != session.swarm_policy` in `remote_runtime.rs` retained-worker drift comparison so a worker with stale/missing policy is never reused.
 3. **Machine Broker & Worker (`components/machine/`, `src/worker_execution/`)**:
    - `worker_launch.rs` verifies `ensure_worker_accepts_swarm_policy(&worker)` before spawning and passes `--swarm-policy <json>` to `cowboy-acp-worker`.
@@ -293,46 +308,51 @@ Never rely on optional Cowboy MCP to tell a Swarm worker its role or restriction
    - **Read-only Rust Gate**: When `swarm_policy.enable_write_tools == false`, `src/worker_execution.rs` enforces the exact same `read_only_gate::check_read_only_unit_request` as Stage 2 (refusing all mutating `fs/*`, `process/write`, and arbitrary `process/start`, while permitting `SearchFiles` `rg` and the exact readiness probe).
    - **Extension Broker Allowlist (`src/worker_execution/extension_broker.rs` + `read_only_gate.rs`)**:
      - Always connects the `cowboy` MCP server for Swarm workers (required for board communication even when `enable_mcp_tools == false`; `agent_mcp.rs` `resources/list` / `resources/read` serves only the static `cowboy://sdk/v1` SDK doc with zero cross-session state), while skipping folder/user MCP bindings and Matrix memory when `enable_mcp_tools == false`.
-     - On Controller, `mcp_bindings/defaults.rs` (`defaults::apply` and `defaults::execution_machine`) skips folder MCP defaults whenever `meta.swarm_id.is_some() && !meta.swarm_policy.map(|p| p.enable_mcp_tools).unwrap_or(false)` (fail-closed if policy missing).
+     - On Controller, `mcp_bindings/defaults.rs` (`defaults::apply` and `defaults::execution_machine`) AND `execution/sessions.rs:495` (`skip_mcp_defaults`) skip folder MCP defaults whenever **`meta.swarm_member_id.is_some()`** AND `!meta.swarm_policy.as_ref().map(|p| p.enable_mcp_tools).unwrap_or(false)` (fail-closed if policy missing; never affects Coordinators!).
      - Enforces `is_swarm_worker_allowed_extension_tool(depth, server, original_tool, arguments, is_memory)` on BOTH `list()` and `call_guarded()`:
        - `server == "cowboy"`: allows ONLY `cowboy_status`, `cowboy_read`, `cowboy_receipt`, and `cowboy_execute` **iff** `arguments["action"]` is a string in the static allowlist:
          - `depth == 1`: `swarm.post`, `swarm.read`, `swarm.status`, `swarm.models`, `swarm.add`, `swarm.kill`, `swarm.model`, `swarm.claim`, `swarm.complete_task`
          - `depth == 2`: `swarm.post`, `swarm.read`, `swarm.status`, `swarm.models`, `swarm.claim`, `swarm.complete_task`
        - `server == "matrix"` / memory: read-only (`memory_search`, `memory_get`, `memory_read`) only when `enable_mcp_tools == true`.
        - User/folder MCP servers: allowed only when `enable_mcp_tools == true`.
-       - Strips `backgroundCommands`, `orchestratorAccepted`, `durableSubagents`, `subagentWorktrees`, and `experimental` flags from `list()` capabilities on Swarm workers (Swarm workers know their role solely from trusted `descriptor.swarm_policy`).
+       - Strips `backgroundCommands`, `orchestratorAccepted`, `durableSubagents`, `subagentWorktrees`, and `experimental` flags from `list()` capabilities on Swarm workers.
 
 ### 5.2 Controller-Side Authoritative Gates (`server-agent-api`, `server-auth`, `server-accounts` & `server-runtime`)
 
 Defense in depth: even if a worker process were compromised, Controller enforces every boundary independently:
 
-- **`agent_api/actions.rs`**:
-  - Sessions with `meta.swarm_id.is_some()` are **strictly limited** to the exact depth-scoped `swarm.*` action allowlist above + `receipts.get` (for `domain == "swarm"`) + read-only `code.post_edit` (only when `enable_write_tools == true`). All other actions (`subagents.*`, `commands.*`, `calls.*`, `review.*`, `control.apply`, `sessions.*`, `accounts.*`, `superagent.*`) return `swarm_worker_action_forbidden`.
+- **`agent_api/actions.rs` (worker-only predicate = `meta.swarm_member_id.is_some()`)**:
+  - Sessions with `meta.swarm_member_id.is_some()` are **strictly limited** to the exact depth-scoped `swarm.*` action allowlist above + `receipts.get` (for `domain == "swarm"`) + read-only `code.post_edit` (only when `enable_write_tools == true`). All other actions (`subagents.*`, `commands.*`, `calls.*`, `review.*`, `control.apply`, `sessions.*`, `accounts.*`, `superagent.*`) return `swarm_worker_action_forbidden`.
   - Every `swarm.*` action resolves `swarm_id`, `member_id`, and `actor_name` authoritatively from `meta` (never from caller-supplied arguments!).
 - **`cowboy_read` Scope**:
-  - For Swarm worker sessions, `cowboy_read` permits ONLY `cowboy.swarm.*` and `cowboy.status` — refusing `sessions.*`, `drafts.*`, `calls.*`, `subagents.*`, `commands.*`, and cross-session inspection.
-- **Unified Orchestrated-Child External Prompt & Lifecycle Gate**:
-  - Introduce **one canonical predicate**: `Hub::is_orchestrated_child(&self, session_id)` / `SessionMeta::is_orchestrated_child(&self)` (`subagent_parent_id.is_some() || swarm_coordinator_id.is_some()` — plus `is_managed_child` where applicable) and replace EVERY existing child-isolation gate site with it:
-    1. `components/server-runtime/src/server/client_commands.rs` (`Send`, `RetryTurn`, `MoveDraft`, `ActivateDraft`, `Steer`, `Drain`, `Requeue`, `ClearConversation`, `SetConfigOption`)
+  - For sessions with `meta.swarm_member_id.is_some()`, `cowboy_read` permits ONLY `cowboy.swarm.*` and `cowboy.status` — refusing `sessions.*`, `drafts.*`, `calls.*`, `subagents.*`, `commands.*`, and cross-session inspection.
+- **Unified Orchestrated-Child External Prompt, Lifecycle & Broadcast Gate**:
+  - Introduce **one canonical predicate**: `Hub::is_orchestrated_child(&self, session_id)` / `SessionMeta::is_orchestrated_child(&self)` (`subagent_parent_id.is_some() || swarm_member_id.is_some()`, plus `is_managed_child` where applicable) and enforce it across EVERY existing child gate site PLUS new sites:
+    1. `components/server-runtime/src/server/client_commands.rs` (`Send`, `RetryTurn`, `MoveDraft`, `ActivateDraft`, `Steer`, `Drain`, `Requeue`, `ClearConversation`, `SetConfigOption`, scheduled-draft delivery)
     2. `components/server-runtime/src/server/send_delivery.rs` (`:450`, `:581` HTTP prompt & `current_turn` delivery)
     3. `components/server-runtime/src/server/session_api.rs` (`reject_prompt_target`, prompt/fork/duplicate)
-    4. `components/server-runtime/src/server/external_intake.rs` (webhooks / triggers)
-    5. `components/server-runtime/src/server/peer_notices.rs`
-    6. `components/server-runtime/src/server/scheduled_prompts`
-    7. `src/supervisor.rs` (`:553` wrap-up steering)
-    8. `src/core/session_trash.rs` (`:78`, `:150` single and bulk Trash)
-    9. `src/core/hub_wrap_up.rs` (`:451` automatic wrap-up / continuation)
-    10. `components/server-agent-api/src/server/agent_api/control.rs` (`:739` another session's `control.apply` targeting a child)
-    11. `components/server-agent-api/src/server/agent_api/command_actions.rs`
+    4. `components/server-runtime/src/server/execution/sessions.rs:799` (`delete` refuses orchestrated children, blocking `session_trash.rs:256 delete_now` from closing a worker's worktree outside swarm control)
+    5. `components/server-runtime/src/server/execution/sessions.rs:495` (`skip_mcp_defaults` caller)
+    6. `src/core/session_broadcast.rs:60` (server-side `for_client` list filter hiding orchestrated children from client and API session lists)
+    7. `components/server-runtime/src/server/subagents.rs:235` (Tier B parent eligibility refuses orchestrated children)
+    8. `components/server-runtime/src/server/peer_notices.rs`
+    9. `src/supervisor.rs:553` (wrap-up steering)
+    10. `src/core/session_trash.rs:78,150` (single and bulk Trash)
+    11. `src/core/hub_wrap_up.rs:168,213,325,451,529` (ALL wrap-up and front-submit gates)
+    12. `components/server-agent-api/src/server/agent_api/control.rs:739` (another session's `control.apply` targeting an orchestrated child)
+    13. `components/server-agent-api/src/server/agent_api/command_actions.rs`
+    14. *(New gate)* `components/server-runtime/src/server/external_intake.rs` (webhooks / external triggers refuse orchestrated children)
+  - Add a **grep-based ratchet test** forbidding raw `subagent_parent_id` or `is_subagent_child` checks outside `is_orchestrated_child` and Stage 2 `subagents*` modules so future child gates can never drift!
   - Prompts enter a Swarm worker ONLY via Controller's internal Swarm Turn-1 bootstrap or `NoticeKind::Swarm` wakeup dispatcher. Humans steer a Swarm via Coordinator chat OR `POST /api/sessions/:coordinator_id/swarm/messages` (`sender_kind = 'owner'`).
 - **HTTP Route Authorization (`components/server-auth/src/server/http_policy.rs`)**:
   - `authorize_session_route` enforces `principal.can_see(owner)` on `GET /api/sessions/:id/swarm*` and `principal.can_mutate(owner)` on `POST /api/sessions/:id/swarm*`, and rejects Swarm REST routes when `:id` is an orchestrated child rather than a coordinator session (except read-only observed transcript inspection).
-- **Non-Destructive Stop vs Destructive Teardown, Plan Mode & Account Revocation**:
-  - **Non-destructive Stop** (Coordinator entering `plan` mode, OR Owner UI `POST /api/sessions/:id/swarm/members/:name/stop`): sends `AgentCommand::Cancel` to cancel the worker's active turn (exact Stage 2 `subagents.rs:1294-1307` pattern) while keeping the worker's worktree, uncommitted edits, and `cowboy/<member>` branch intact; worker settles to `waiting` on `TurnEnd`. While Coordinator is in `plan` mode, `admit_swarm_wake_tx` **refuses** waking writable (`enable_write_tools == true`) workers (deferring unread mentions until unrestricted mode returns) and `swarm.add` is refused.
-  - **Destructive Teardown (`state = 'stopping'`)**: triggered ONLY by explicit `Swarm(action: "kill")`, Owner UI `POST .../members/:name/kill`, `Swarm(action: "close")`, Coordinator Clear, Coordinator Delete/Trash, or Provider Account Revocation.
+- **Non-Destructive Stop/Plan-Mode (`write_fence` + `held`) vs Destructive Teardown & Account Revocation**:
+  - **Plan Mode (`swarms.write_fence`)**: When `ConfigOptions` watcher observes Coordinator entering a restricted/plan mode, it **first commits `swarms.write_fence = true` in DB**, then sweeps all writable (`enable_write_tools == true`) workers: withdraws any unstamped enqueued `swarm_notices` (`dispatch_started_at_ms IS NULL` -> CAS `working -> waiting`) AND sends `AgentCommand::Cancel` to any live working worker (keeping worktree/branch intact). When Coordinator confirms unrestricted mode, the watcher sets `swarms.write_fence = false` and calls `drain_deferred_swarm_wakes`.
+  - **Owner Non-Destructive Stop & Resume (`swarm_members.held`)**: `POST /api/sessions/:id/swarm/members/:member_id/stop` sets `swarm_members.held = true` in DB, withdraws any unstamped enqueued `swarm_notices` (`working -> waiting`), and sends `AgentCommand::Cancel` if live (preserving worktree/branch). Because `held == true`, `TurnEnd` and `drain_deferred_swarm_wakes` will NOT re-wake the worker until Owner clicks Resume (`POST .../members/:member_id/resume`) OR posts an Owner board message explicitly mentioning that member!
+  - **Destructive Teardown (`state = 'stopping'`)**: Triggered ONLY by explicit `Swarm(action: "kill")`, Owner UI `POST .../members/:member_id/kill`, `Swarm(action: "close")`, Coordinator Clear, Coordinator Delete/Trash (`execution::sessions::delete` at `sessions.rs:871-878` + `session_trash.rs:85`), or Provider Account Revocation.
   - **Account Revocation Serialization (`components/server-accounts/src/server/provider_accounts/revocation/pass.rs` & `revocation.rs`)**: adds a `stop_account_swarms` barrier alongside `stop_account_subagents` (`swarms_stopped` gate on revocation completion), querying `active_or_unconfirmed_swarm_members_for_account(account_id)` (backed by `swarm_members_account_active_idx`) so account revocation NEVER finishes while any Swarm member is active or unconfirmed; admission rejects new `add`/`wake` under disabled, suspended, or revoking accounts.
 - **Memory & Capacity Reclaim (`session_reclaim.rs` & `memory_reclaim.rs`)**:
-  - `session_reclaim::candidates_in` sets `candidate.subagent = meta.subagent_parent_id.is_some() || meta.swarm_coordinator_id.is_some()`, so BOTH capacity reclaim and cgroup memory pressure reclaim prioritize hibernating idle Swarm workers ahead of ordinary user sessions.
+  - `session_reclaim::candidates_in` sets `candidate.subagent = meta.is_orchestrated_child()`, so BOTH capacity reclaim and cgroup memory pressure reclaim prioritize hibernating idle Swarm workers ahead of ordinary user sessions.
 
 ---
 
@@ -340,7 +360,7 @@ Defense in depth: even if a worker process were compromised, Controller enforces
 
 ### 6.1 Migrations (`0106_swarms.sql` & `sqlite/0081_swarms.sql`)
 
-All foreign keys to `sessions(id)` use `ON DELETE CASCADE` for rollback compatibility (`set_ignore_missing(true)`), while **retention hard-delete safety** is enforced in purge SQL (same proven invariant as Stage 2 §5.1). Soft-delete checks use backend-specific columns (`sessions.deleted_at` on PostgreSQL, `sessions.deleted_at_ms` on SQLite, matching `subagents/queries.rs:1141,1149`).
+All foreign keys to `sessions(id)` use `ON DELETE CASCADE` for rollback compatibility (`set_ignore_missing(true)`), while **retention hard-delete safety** is enforced in purge SQL. Soft-delete checks use backend-specific columns (`sessions.deleted_at` on PostgreSQL, `sessions.deleted_at_ms` on SQLite, matching `subagents/queries.rs:1141,1149`).
 
 1. **`swarms`**:
    - `swarm_id TEXT PRIMARY KEY`
@@ -348,13 +368,16 @@ All foreign keys to `sessions(id)` use `ON DELETE CASCADE` for rollback compatib
    - `owner_user_id TEXT NOT NULL`, `provider_account_id TEXT NOT NULL`, `runtime_machine_id TEXT NOT NULL`, `target_machine_id TEXT NOT NULL`
    - `title TEXT NOT NULL DEFAULT ''`
    - `state TEXT NOT NULL CHECK (state IN ('active', 'closing', 'closed'))`
+   - `write_fence BOOLEAN NOT NULL DEFAULT FALSE`
    - `plan_json TEXT NOT NULL DEFAULT '{}'`
    - `next_message_seq BIGINT NOT NULL DEFAULT 0`
    - `coordinator_last_post_seq BIGINT NOT NULL DEFAULT 0`
    - `coordinator_wake_generation BIGINT NOT NULL DEFAULT 0`
+   - `coordinator_last_wake_dispatched_at_ms BIGINT`
    - `total_wakeups BIGINT NOT NULL DEFAULT 0`
    - `max_total_wakeups BIGINT NOT NULL DEFAULT 200`
    - `max_turns_per_member BIGINT NOT NULL DEFAULT 30`
+   - `budget_notified_at_ms BIGINT`
    - `last_all_mention_at_ms BIGINT`
    - `last_activity_at_ms BIGINT NOT NULL`
    - `last_stall_notified_seq BIGINT NOT NULL DEFAULT 0`
@@ -376,8 +399,9 @@ All foreign keys to `sessions(id)` use `ON DELETE CASCADE` for rollback compatib
    - `channels_json TEXT NOT NULL DEFAULT '["main"]'`
    - `state TEXT NOT NULL CHECK (state IN ('starting', 'working', 'waiting', 'stopping', 'failed', 'killed'))`
    - `cleanup_state TEXT NOT NULL CHECK (cleanup_state IN ('unconfirmed', 'confirmed'))`
+   - `held BOOLEAN NOT NULL DEFAULT FALSE`
    - `turn_count BIGINT NOT NULL DEFAULT 1`, `active_turn_seq BIGINT NOT NULL DEFAULT 1`, `turn_start_post_seq BIGINT NOT NULL DEFAULT 0`, `wake_generation BIGINT NOT NULL DEFAULT 0`
-   - `last_post_seq BIGINT NOT NULL DEFAULT 0`, `last_post_at_ms BIGINT`, `last_wake_dispatched_at_ms BIGINT`
+   - `last_post_seq BIGINT NOT NULL DEFAULT 0`, `last_post_at_ms BIGINT`, `last_wake_dispatched_at_ms BIGINT`, `budget_notified_at_ms BIGINT`
    - `clear_generation BIGINT NOT NULL DEFAULT 0`
    - `last_error TEXT`
    - `created_at_ms BIGINT NOT NULL`, `updated_at_ms BIGINT NOT NULL`, `killed_at_ms BIGINT`
@@ -390,10 +414,11 @@ All foreign keys to `sessions(id)` use `ON DELETE CASCADE` for rollback compatib
    - `participant_id TEXT NOT NULL` (`"coordinator"` or immutable `member_id`)
    - `channel TEXT NOT NULL`
    - `last_read_seq BIGINT NOT NULL DEFAULT 0`
+   - `delivered_seq BIGINT NOT NULL DEFAULT 0`
    - `pending_wake_seq BIGINT NOT NULL DEFAULT 0`
    - `updated_at_ms BIGINT NOT NULL`
    - `PRIMARY KEY (swarm_id, participant_id, channel)`
-   - Unread scan index: `CREATE INDEX swarm_read_cursors_unread_idx ON swarm_read_cursors (swarm_id, participant_id) WHERE last_read_seq < pending_wake_seq;`
+   - Undelivered scan index: `CREATE INDEX swarm_read_cursors_undelivered_idx ON swarm_read_cursors (swarm_id, participant_id) WHERE pending_wake_seq > last_read_seq AND pending_wake_seq > delivered_seq;`
 4. **`swarm_messages`**:
    - `swarm_id TEXT NOT NULL REFERENCES swarms(swarm_id) ON DELETE CASCADE`
    - `seq BIGINT NOT NULL`
@@ -420,17 +445,28 @@ All foreign keys to `sessions(id)` use `ON DELETE CASCADE` for rollback compatib
    - Claim index: `CREATE INDEX swarm_tasks_pending_idx ON swarm_tasks (swarm_id, status, created_at_ms ASC, task_id ASC) WHERE status = 'pending';`
    - Active-claim recovery index: `CREATE INDEX swarm_tasks_claimed_idx ON swarm_tasks (swarm_id, claimed_by_id) WHERE status = 'in_progress';`
 6. **`swarm_notices`**:
-   - Exact structural parity with `subagent_notices` (`0105_subagents.sql` / `0080_subagents.sql`), strictly immutable once inserted, keyed by `completion_id TEXT PRIMARY KEY` (`swarm-notice:<swarm_id>:<target_participant_id>:<wake_generation>`):
-     `swarm_id`, `target_session_id REFERENCES sessions(id) ON DELETE CASCADE`, `target_participant_id`, `target_seq BIGINT`, `clear_generation BIGINT`, `state CHECK ('enqueued','accepted','consumed','unknown')`, `dispatch_started_at_ms`, `dispatch_command_id`, `dispatch_worker_epoch`, `echo_seq`, `reason`, `last_undelivered_key`, `notice_text`, `created_at_ms`, `updated_at_ms`.
+   - **Exact shared `notice_delivery.rs` column contract** (`components/store/src/store/managed_calls/notice_delivery.rs:209-215,807-995`):
+     - `completion_id TEXT PRIMARY KEY` (`swarm-notice:<swarm_id>:<target_participant_id>:<wake_generation>`)
+     - `swarm_id TEXT NOT NULL REFERENCES swarms(swarm_id) ON DELETE CASCADE`
+     - `parent_session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE` *(holds the woken session ID — coordinator or worker — so every shared `WHERE parent_session_id = $1 AND completion_id = $2` CAS works verbatim)*
+     - `target_participant_id TEXT NOT NULL` *(aliased `AS call_id` in `notice_select_cols`)*
+     - `target_seq BIGINT NOT NULL`
+     - `covered_cursors_json TEXT NOT NULL DEFAULT '{}'` *(immutable per-channel max seq covered by `notice_text`; advancing `swarm_read_cursors.delivered_seq` on `accepted`/`consumed`)*
+     - `clear_generation BIGINT NOT NULL`
+     - `state TEXT NOT NULL CHECK (state IN ('enqueued', 'accepted', 'consumed', 'unknown'))`
+     - `dispatch_started_at_ms BIGINT`, `dispatch_command_id TEXT`, `dispatch_worker_epoch TEXT`, `echo_seq BIGINT`, `reason TEXT`, `last_undelivered_key TEXT`
+     - `notice_text TEXT NOT NULL`
+     - `created_at_ms BIGINT NOT NULL`, `updated_at_ms BIGINT NOT NULL`
    - At most one active (`enqueued` or `accepted`) notice per immutable participant: `CREATE UNIQUE INDEX swarm_notices_one_active_idx ON swarm_notices (swarm_id, target_participant_id) WHERE state IN ('enqueued', 'accepted');`
+   - Unsettled recovery index matching `subagent_notices_unsettled_idx` (`0105_subagents.sql:106-109`).
    - Echo index on `events` (`payload ->> 'cmid' LIKE 'swarm-notice:%'`).
 
 ### 6.2 Clear, Delete, Retention Purge & Non-Circular Cleanup
 
 - **Coordinator Clear (`order_session_clear`)**:
   - Performs **DB-only CAS** inside the Clear transaction: transitions active `swarms.state -> 'closing'`, bumps `swarms.clear_generation`, marks all non-killed `swarm_members.state -> 'stopping'`, requeues any `in_progress` tasks, and withdraws all unstamped `enqueued` `swarm_notices` (`consumed`, `reason = 'session_cleared'`). **Zero remote RPCs** inside the Clear lock!
-- **Coordinator Delete / Trash**:
-  - Marks active `swarms.state -> 'closing'` and all non-killed `swarm_members.state -> 'stopping'`; reconciler drives cleanup.
+- **Coordinator Delete / Trash (`execution::sessions::delete` at `sessions.rs:871-878` & `session_trash.rs:85`)**:
+  - Calls `mark_swarm_closing_for_coordinator(&state, &session_id)` directly alongside `mark_all_subagents_stopping_for_parent`, marking active `swarms.state -> 'closing'` and all non-killed `swarm_members.state -> 'stopping'`; reconciler drives cleanup.
 - **Non-Circular Confirmed Cleanup**:
   - Reconciler (`swarms/reconcile.rs`) processes `stopping`, `failed`, and unconfirmed `killed` members identically to Stage 2:
     1. Stop active worker process on runtime Machine (if live).
@@ -467,7 +503,7 @@ To preserve ample headroom inside `AGY_MCP_TOOL_BUDGET_BYTES = 52_000` (`applyAg
    - Deterministic `operation_id`: derived from `(turnNonce, callId, action, canonicalArgs)` (same Stage 2 `requireInvocationKey` contract so retries replay safely).
 2. **`SwarmBoard`** (exposed to Coordinator, `depth == 1` workers, and `depth == 2` helpers):
    - `action`: `"read" | "post" | "claim_next" | "complete_task" | "status"`
-   - Optional fields: `since` (`>= 0`), `limit` (`1..100`), `channel`, `message`, `mentions`, `task_id`, `summary`, `screenshot` (`{ path, caption }`).
+   - Optional fields: `since` (`>= 0`, defaults to cursor), `limit` (`1..100`), `channel`, `message`, `mentions`, `task_id`, `summary`, `screenshot` (`{ path, caption }`).
    - Explicitly instructs: *"Do not poll or wait in a loop; after posting, end your turn and Cowboy will wake you automatically when mentioned."*
 
 ### 7.2 Routing Projection & Hook Updates (`projection.mjs`, `hook.mjs`, `launch.mjs`)
@@ -484,18 +520,19 @@ To preserve ample headroom inside `AGY_MCP_TOOL_BUDGET_BYTES = 52_000` (`applyAg
 
 Stage 3 extends Cowboy's existing Tasks pane (`DesktopTasksView` / `MobileTasksSheet`) and session sidebar cleanly:
 
-- **Sidebar Filtering**: `SessionMeta::for_client()` adds `swarm_id`, `swarm_coordinator_id`, `swarm_member_id`, and `swarm_member_name`. Web/iOS top-level sidebar filters out `swarm_coordinator_id != null` (just as it filters `subagent_parent_id != null`).
-- **REST & Live Update Contract** (all authorized via `http_policy.rs::authorize_session_route`):
+- **Sidebar & Session-List Filtering**: `SessionMeta::for_client()` adds worker-only `swarm_id`, `swarm_coordinator_id`, `swarm_member_id`, and `swarm_member_name` (never set on Coordinator). Server-side `session_broadcast.rs:60` and Web/iOS sidebar filter out `is_orchestrated_child` (`subagent_parent_id != null || swarm_member_id != null`).
+- **REST & Live Update Contract** (all authorized via `http_policy.rs::authorize_session_route`, member mutations keyed strictly on immutable `member_id`):
   - `GET /api/sessions/:id/swarm` -> `{ swarm, members, tasks, recent_messages }` (authoritative snapshot on open/reconnect).
   - `GET /api/sessions/:id/swarm/messages?since=<seq>&channel=<ch>&limit=<n>` -> paginated board log.
-  - `POST /api/sessions/:id/swarm/messages` -> Owner board post (`sender_kind = 'owner'`, `sender_participant_id = 'owner'`), triggering standard `@mention` wakeup.
-  - `POST /api/sessions/:id/swarm/members/:name/stop` -> **non-destructive** `AgentCommand::Cancel` (keeps worktree & branch intact).
-  - `POST /api/sessions/:id/swarm/members/:name/kill` -> **destructive** teardown (`stopping` -> `Action::Close` -> `killed`/`confirmed`).
+  - `POST /api/sessions/:id/swarm/messages` -> Owner board post (`sender_kind = 'owner'`, `sender_participant_id = 'owner'`; clears `held` on explicitly mentioned members), triggering standard `@mention` wakeup.
+  - `POST /api/sessions/:id/swarm/members/:member_id/stop` -> **non-destructive** hold (`held = true`) + unstamped notice withdrawal + `AgentCommand::Cancel` (keeps worktree & branch intact).
+  - `POST /api/sessions/:id/swarm/members/:member_id/resume` -> clears `held = false` and triggers `drain_deferred_swarm_wakes`.
+  - `POST /api/sessions/:id/swarm/members/:member_id/kill` -> **destructive** teardown (`stopping` -> `Action::Close` -> `killed`/`confirmed`).
   - `POST /api/sessions/:id/swarm/close` -> Owner Swarm close (tears down all members cleanly).
   - Lightweight WS broadcast event (`Outbound::SwarmUpdated { session_id, swarm_id, latest_seq, revision }`) triggers debounced UI refresh without bloating the main conversation event stream.
 - **Swarm View inside Tasks Pane**:
-  - **Overview header**: Swarm title, state chip (`active`/`closing`/`closed`), goal + threads from `plan_json`, wakeup/turn budget indicator, and screenshot timeline cards (loaded through existing authenticated session-file read endpoint scoped to the member's worktree).
-  - **Roster list**: Member cards showing `name`, `depth`/`spawned_by`, `model`, `workspace` mode & branch, `state` dot, turn count, plus **View Transcript** (reusing `SubagentDetail`), **Stop** (non-destructive), and **Kill** (destructive with confirm).
+  - **Overview header**: Swarm title, state chip (`active`/`closing`/`closed`), `write_fence` / budget indicators, goal + threads from `plan_json`, and screenshot timeline cards (loaded through existing authenticated session-file read endpoint scoped to the member's worktree).
+  - **Roster list**: Member cards showing `name`, `depth`/`spawned_by`, `model`, `workspace` mode & branch, `state`/`held` chip, turn count, plus **View Transcript** (reusing `SubagentDetail`), **Stop/Resume** (non-destructive, by `member_id`), and **Kill** (destructive with confirm, by `member_id`).
   - **Board tab**: Channel filter pills (`All`, `main`, custom channels), chronological `#seq` messages with highlighted `@mentions`, and an **Owner Compose** input to steer `@coordinator` or any `@member`.
 
 ---
@@ -505,7 +542,7 @@ Stage 3 extends Cowboy's existing Tasks pane (`DesktopTasksView` / `MobileTasksS
 ### 9.1 Staged Zero-Downtime Rollout
 
 1. **Step 1 — Plugin (`antigravity-acp`)**: Ship backward-compatible `Swarm` / `SwarmBoard` facade (hidden until `capabilities.experimental.cowboySwarm.enabled` / `cowboy_status.swarm.enabled` is true) + `descriptor.swarm_policy` reader. Older Controllers/Machines see zero behavior change.
-2. **Step 2 — Controller (`cowboy-server`)**: Deploy additive migrations `0106_swarms.sql` / `0081_swarms.sql`, shared `child_capacity.rs` helper, Swarm coordinator/reconciler/watchdog, `NoticeKind::Swarm`, `swarm.*` Agent API, REST/WS endpoints, and Web UI. `agent_api::status.swarm.enabled` stays `false` until runtime Machine reaches protocol 59!
+2. **Step 2 — Controller (`cowboy-server`)**: Deploy additive migrations `0106_swarms.sql` / `0081_swarms.sql`, shared `child_capacity.rs` helper (with unified global lock order), Swarm coordinator/reconciler/watchdog, `NoticeKind::Swarm`, `swarm.*` Agent API, REST/WS endpoints, and Web UI. `agent_api::status.swarm.enabled` stays `false` until runtime Machine reaches protocol 59!
 3. **Step 3 — `cowboy-workers` Pin Promotion & Machine Rollout (Protocol 59)**:
    - Verify `executorDigest` mechanical equality gate (`old_pin` vs `new_pin`) and `just execution-keeper-conformance` (12/12) — `cowboy-execution-host` is untouched.
    - Advance `inputs.cowboy-workers`, deploy Hawk (`cowboy-machine-writer-host-release`) and OVH (`tools/ovh-machine-host-release.sh --workers`) so runtime Machine reaches protocol 59 and workers support `--swarm-policy` + Swarm extension allowlist.
@@ -516,9 +553,9 @@ Stage 3 extends Cowboy's existing Tasks pane (`DesktopTasksView` / `MobileTasksS
 
 | Layer | Automated & Live Verification Required |
 |---|---|
-| **Store, Migrations & Shared Machine Cap (`0106`/`0081`, `child_capacity.rs`, `copy.rs`)** | `just test-postgres` + SQLite contract tests: `0106`/`0081` schema parity (including `runtime_machine_id`/`provider_account_id`/`clear_generation` on `swarm_members`, `swarm_read_cursors`, `swarms` coordinator watermarks, and PG `deleted_at` vs SQLite `deleted_at_ms`), `copy.rs` round-trip, killed-name reuse without inheriting `spawned_by_id`/`claimed_by_id`/notice slots, `(swarm_id, operation_id, shard_index)` idempotency, concurrent Tier B + Swarm admission serialized by `pg_advisory_xact_lock` enforcing unified 8-active / 32-total cap, `admit_swarm_wake_tx` cap enforcement & FIFO deferred-wake drain, immutable `swarm_notices` + claim-safe withdrawal, `claim_next` race-free single-winner concurrency test, task requeue on kill/fail, both-sides retention hard-delete guard. |
-| **Trusted Launch Policy, Protocol 59 & Worker Security** | Rust tests proving: `StartSession` rejects dual `subagent_policy` + `swarm_policy`; `remote_runtime.rs` gates `EnsureSession`, `StartSession`, `RecoverExecutionSession`, and `ReadmitAccountSession` on protocol `>= 59` (never fail-open on protocol 58); persisted swarm identity never launches with `swarm_policy: None`; `ensure_worker_accepts_swarm_policy` rejects older worker binaries; `read_only_gate` blocks `fs/writeFile` and arbitrary `process/start` for `inherit`/`read_only` swarm workers; `extension_broker.rs` allows ONLY depth-scoped `swarm.*` `cowboy_execute` actions on workers and blocks `calls.*`/`subagents.*`/`commands.*`/`control.apply`/`memory_put`. |
-| **Controller Coordinator, Wakeup, Budgets, Watchdog & All Gate Sites** | Integration tests proving: posting NEVER advances `last_read_seq` and channel-filtered/paginated reads never swallow unread mentions in other channels/pages; busy Coordinator deferred wakeup on `TurnEnd` + 60 s missed-wakeup recovery + 180 s Stall Watchdog firing even when Coordinator is hibernated; depth-1 helper spawn + depth-2 refusal + no write/MCP escalation + worker kill preserves helpers; non-destructive Owner Stop & Plan Mode cancel preserve worktrees/branches while Plan Mode fences writable worker wakeups; self model-switch applies next-turn while peer model-switch requires `waiting`; `transcript_snapshot` fork enforces authority scope and redacts MCP/private-channel content; `is_orchestrated_child` blocks all 11 external prompt/lifecycle gate sites (`send_delivery`, `supervisor` steering, single/bulk `session_trash`, `hub_wrap_up`, `control.apply`, `client_commands`, `external_intake`, `peer_notices`, `scheduled_prompts`, `session_api`, `command_actions`); `revocation/pass.rs` `stop_account_swarms` blocks revocation completion until all swarm members are confirmed cleaned up; DB-only Clear CAS + non-circular `Action::Close` cleanup confirmation. |
+| **Store, Migrations & Shared Machine Cap (`0106`/`0081`, `child_capacity.rs`, `copy.rs`)** | `just test-postgres` + SQLite contract tests: `0106`/`0081` schema parity (`swarm_read_cursors` with `delivered_seq`, `swarm_notices.parent_session_id` + `covered_cursors_json`, `swarms.write_fence`/`budget_notified_at_ms`, `swarm_members.held`/`budget_notified_at_ms`, PG `deleted_at` vs SQLite `deleted_at_ms`), `copy.rs` round-trip, killed-name reuse without inheriting `spawned_by_id`/`claimed_by_id`/notice slots, `(swarm_id, operation_id, shard_index)` idempotency, concurrent PG Tier B + Swarm admission proving global lock order (`pg_advisory_xact_lock -> registry -> rows`) never deadlocks and enforces unified 8-active / 32-total cap, `admit_swarm_wake_tx` cap/budget/`write_fence`/`held` enforcement & FIFO drain skipping blocked candidates, `notice_delivery.rs` `accepted`/`consumed` advancing `delivered_seq` + real claim-safe withdrawal (`pending_commit_lock` + `clear_all_notice_claims` + `withdraw_queued_by_cmid`), `claim_next` single-winner concurrency, task requeue on kill/fail, both-sides retention hard-delete guard. |
+| **Trusted Launch Policy, Protocol 59 & Worker Security** | Rust tests proving: `StartSession` rejects dual `subagent_policy` + `swarm_policy`; `remote_runtime.rs` gates `EnsureSession`, `RecoverExecutionSession`, and `ReadmitAccountSession` on protocol `>= 59` (never fail-open on protocol 58); persisted swarm identity never launches with `swarm_policy: None`; Coordinator `SessionMeta` never carries `swarm_id`/`swarm_member_id`/`swarm_policy`; `ensure_worker_accepts_swarm_policy` rejects older worker binaries; `read_only_gate` blocks `fs/writeFile` and arbitrary `process/start` for `inherit`/`read_only` swarm workers; `extension_broker.rs` allows ONLY depth-scoped `swarm.*` `cowboy_execute` actions on workers and blocks `calls.*`/`subagents.*`/`commands.*`/`control.apply`/`memory_put`. |
+| **Controller Coordinator, Wakeup, Budgets, Watchdog & All Gate Sites** | Integration tests proving: delivered digest advances `delivered_seq` so Coordinator/worker never self-wakes in a loop even without calling `SwarmBoard(read)`; Coordinator wakeups obey 2 s cooldown & `total_wakeups` budget; `read(since > cursor)` leaves `last_read_seq`/`delivered_seq` unchanged while posting never advances either; `TurnEnd` silent-turn note targets `spawned_by_id` directly (falling back to coordinator if killed); transactional `write_fence` + unstamped notice withdrawal prevent writable wakeups under plan mode; Owner Stop (`member_id`) sets `held`, withdraws unstamped notices, cancels live turn without deleting worktree, and stays held until Resume or Owner mention; budget exhaustion emits one board note with zero `swarm_notices_one_active_idx` collision; `is_orchestrated_child` blocks all 14 gate sites (including `execution/sessions.rs:799` `delete_now`, `session_broadcast.rs:60`, `subagents.rs:235`, `hub_wrap_up.rs:168,213,325,451,529`, `external_intake.rs`) + grep-ratchet test; `execution::sessions::delete` closes active swarms; `revocation/pass.rs` `stop_account_swarms` blocks revocation completion until all swarm members are confirmed cleaned up; DB-only Clear CAS + non-circular `Action::Close` cleanup confirmation. |
 | **Antigravity ACP Proxy & Tool Budget** | Node tests proving: `Swarm`/`SwarmBoard` hidden until `swarm.enabled === true`; `applyAgyToolBudget` keeps Priority-1 tools well under 52 KiB even with 128 user MCP tools; `descriptor.swarm_policy` fails closed on malformed input and hides `Subagent*` on workers; `hook.mjs` denies native `swarm`/`post_message`/`read_board`/`swarm_wait`/`claim_next` with updated guidance; `projection.mjs` switches cleanly between coordinator and worker projections. |
-| **Web UI** | Web typecheck, lint, and unit/component tests proving: `swarm_coordinator_id != null` hidden from sidebar; Swarm Overview/Roster/Board rendering, channel filtering, Owner compose, non-destructive Stop vs destructive Kill actions. |
-| **Live Production Acceptance (OVH + Hawk)** | Real Antigravity session creating a 2-worker Swarm (1 `share` writer + 1 `inherit` read-only reader) + 1 `depth=2` helper: verify isolated worktree write, read-only enforcement on `inherit`, peer `@mention` board handoff waking target across turns, Coordinator idle wakeup on worker completion, `model` switch on idle worker, `fork: "coordinator"` (`transcript_snapshot`), Coordinator `git diff`/merge of worker branch, and `Swarm(action: "close")` confirming `cleanup_state = 'confirmed'`, soft-delete committed, and zero leaked Hawk keepers. |
+| **Web UI** | Web typecheck, lint, and unit/component tests proving: `swarm_member_id != null` hidden from sidebar/session lists; Swarm Overview/Roster/Board rendering, channel filtering, Owner compose, non-destructive Stop/Resume and destructive Kill keyed on `member_id`. |
+| **Live Production Acceptance (OVH + Hawk)** | Real Antigravity session creating a 2-worker Swarm (1 `share` writer + 1 `inherit` read-only reader) + 1 `depth=2` helper: verify isolated worktree write, read-only enforcement on `inherit`, peer `@mention` board handoff waking target across turns without self-wake loop, Coordinator idle wakeup on worker completion, `model` switch on idle worker, `fork: "coordinator"` (`transcript_snapshot`), Coordinator `git diff`/merge of worker branch, and `Swarm(action: "close")` confirming `cleanup_state = 'confirmed'`, soft-delete committed, and zero leaked Hawk keepers. |
