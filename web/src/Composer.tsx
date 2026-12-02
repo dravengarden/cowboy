@@ -26,7 +26,10 @@ import type {
   ComposerEditorHandle,
   ComposerEditorSelection,
 } from "./composer/PlatformComposerEditor";
-import { useComposerDraftController } from "./composer/useComposerDraftController";
+import {
+  useComposerDraftController,
+  useComposerQueue,
+} from "./composer/useComposerDraftController";
 import {
   useComposerContextActions,
   useComposerKeyboardAndDeliveryActions,
@@ -45,14 +48,11 @@ import { useNetworkActionState } from "./NetworkActionFeedback";
 import { isCurrentContextReady, pendingAgentSwitch } from "./sessionContext";
 import { useAnnouncedSessionContext } from "./SessionContextCue";
 import { COMPOSER_FOCUS_EVENT, sessionSettingsEventMatches } from "./sessionSettingsOpen";
-import { type QueuedMessage, useStoreSelector } from "./store";
 import { useReliableTouchTap, useRetargetedTouchClickGuard } from "./useReliableTouchTap";
 
 export { SessionProviderSection } from "./ComposerSheet";
 export { PendingPanel } from "./PendingPanel";
 export { AutoScrollAndStop, CompactIcon, SessionControls, StopConfirmDialog };
-
-const EMPTY_QUEUED_MESSAGES: QueuedMessage[] = [];
 
 export function ComposerWorkspace({
   sessionId,
@@ -93,9 +93,7 @@ export function ComposerWorkspace({
   const nextAgentContext = pendingAgentSwitch(sessionContext),
     currentContextReady = isCurrentContextReady(sessionContext);
   const messagePlaceholder = nextAgentContext ? "Message the new agent…" : "Message the agent…";
-  const queue = useStoreSelector(
-    (snapshot) => snapshot.queues.get(sessionId) ?? EMPTY_QUEUED_MESSAGES,
-  );
+  const queue = useComposerQueue(sessionId);
   const editorRef = useRef<ComposerEditorHandle>(null);
   useEffect(() => {
     const focus = (event: Event): void => {

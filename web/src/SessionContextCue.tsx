@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Alert, Box, Button, ButtonBase, Chip, keyframes, Stack, Typography } from "@mui/material";
 import { alpha } from "@mui/material/styles";
 import { HintTooltip } from "./HintTooltip";
@@ -11,16 +11,11 @@ import { glyphSize } from "./surface/desktopSize";
 import { mobileComposerPanelFrameSx, mobileComposerPanelHeaderMinHeight } from "./mobileComposerPrimitives";
 import { ProviderIcon } from "./ProviderIcon";
 import { NextAgentCue } from "./NextAgentCue";
-import { PREFERENCES_CHANGED } from "./aboutPreferences";
 import {
-  CONTEXT_CHANGED,
-  contextConfigured,
   continueHere,
   openContextDestination,
   saveSessionContext,
   withoutAgentSwitch,
-  type SessionContext,
-  useSessionContext,
 } from "./sessionContext";
 import { requestPickSession } from "./sessionPickRequest";
 import { requestNewFrom } from "./sessionSettingsOpen";
@@ -28,30 +23,13 @@ import { useContinuation } from "./sessionHistory";
 import { useSubscriptionAccounts } from "./subscriptionAccounts";
 import { accountIdentity, sessionAccountIdentity } from "./accountIdentity";
 import { contextCue } from "./contextCue";
-import { trashItems, useStoreSelector } from "./store";
-import { SESSION_LINK_LABEL, sessionLinks, type SessionLinkRow } from "./sessionLinks";
+import { trashSingleSession, useAnnouncedSessionContext, useSessionCueStoreState, useSessionEntry, useSessionLinks, useSessionOrTrashedEntry } from "./useSessionContextCueController";
+import { SESSION_LINK_LABEL, type SessionLinkRow } from "./sessionLinks";
 import { openSessionLink, SessionHandoffSource, useRestoreSession } from "./SessionHandoffSource";
 import { SessionHistoryPeek } from "./SessionHistoryPeek";
 import { hibernateAvailability, hibernateSession } from "./sessionHibernate";
 
-/** Context for one session, read only after the Service announced it. */
-export function useAnnouncedSessionContext(
-  sessionId: string,
-  linked = false,
-): SessionContext | undefined {
-  const [known, setKnown] = useState(() => contextConfigured(sessionId));
-  useEffect(() => {
-    setKnown(contextConfigured(sessionId));
-    const check = () => setKnown(contextConfigured(sessionId));
-    window.addEventListener(CONTEXT_CHANGED, check);
-    window.addEventListener(PREFERENCES_CHANGED, check);
-    return () => {
-      window.removeEventListener(CONTEXT_CHANGED, check);
-      window.removeEventListener(PREFERENCES_CHANGED, check);
-    };
-  }, [sessionId]);
-  return useSessionContext(sessionId, known || linked, false).data;
-}
+export { useAnnouncedSessionContext };
 
 /** Where a context cue renders. A pending choice changes the next send, so
  *  it stays on the Composer. Where the work continued stays in Session
@@ -81,10 +59,7 @@ export function SessionContextCue(
   const { data: accounts } = useSubscriptionAccounts();
   const [busy, setBusy] = useState(false);
   const [hibernateError, setHibernateError] = useState("");
-  const session = useStoreSelector((state) =>
-    state.sessions.find((entry) => entry.id === sessionId)
-  );
-  const machines = useStoreSelector((state) => state.machines);
+  const { session, machines } = useSessionCueStoreState(sessionId);
   const cue = contextCue(
     sessionId,
     context,
@@ -291,20 +266,6 @@ export function SessionNextMessageBadge(
   );
 }
 
-/** Announcements are per tab; after a reload the synced marks say to read. */
-function useSessionLinks(sessionId: string): SessionLinkRow[] {
-  const session = useStoreSelector((state) =>
-    state.sessions.find((entry) => entry.id === sessionId)
-  );
-  const context = useAnnouncedSessionContext(
-    sessionId,
-    session?.continued_from !== undefined || session?.forked_from !== undefined,
-  );
-  const sessions = useStoreSelector((state) => state.sessions);
-  const trashed = useStoreSelector((state) => state.trashedSessions);
-  return sessionLinks(session, context?.links, sessions, trashed);
-}
-
 /** The first thing a continuation or fork shows: one link back to where its
  *  work came from. Live sources open at the handoff point or preview in place;
  *  trashed sources open read-only without forcing Restore. */
@@ -328,9 +289,7 @@ export function SessionContinuedFrom(
 export function SessionHandedOffDock(
   { sessionId, desktop = false }: { sessionId: string; desktop?: boolean },
 ): React.JSX.Element | null {
-  const session = useStoreSelector((state) =>
-    state.sessions.find((entry) => entry.id === sessionId)
-  );
+  const session = useSessionEntry(sessionId);
   const latest = useContinuation(sessionId);
   const context = useAnnouncedSessionContext(sessionId, latest !== undefined);
   // A source kept open and handed off again names its current continuation.
@@ -413,7 +372,7 @@ export function SessionHandedOffDock(
           title="The continuation can read this history until Trash retention ends"
           onClick={() =>
             run("trash", async () => {
-              await trashItems({ sessions: [sessionId] });
+              await trashSingleSession(sessionId);
               openContinuation();
             })}
           sx={{ flexShrink: 0, color: "text.secondary", textTransform: "none" }}
@@ -428,12 +387,7 @@ export function SessionHandedOffDock(
 /** One session this conversation came from or read. Open while it exists;
  *  a source in Trash can come back, a deleted one stays as a named record. */
 function SessionLink({ link }: { link: SessionLinkRow }): React.JSX.Element {
-  const session = useStoreSelector((state) =>
-    state.sessions.find((entry) => entry.id === link.id)
-  );
-  const trashedSession = useStoreSelector((state) =>
-    state.trashedSessions.find((entry) => entry.id === link.id)
-  );
+  const { session, trashedSession } = useSessionOrTrashedEntry(link.id);
   const meta = session ?? trashedSession;
   const { data: accounts } = useSubscriptionAccounts();
   const { busy, failure, restore } = useRestoreSession(link.id);

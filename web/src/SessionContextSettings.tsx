@@ -3,7 +3,7 @@ import { Alert, Box, Button, Stack, type SxProps, type Theme, Typography } from 
 import { ExpandMore, ForkRightOutlined } from "@mui/icons-material";
 import { isManagedChild } from "./managedCalls";
 import type { SessionMeta } from "./protocol";
-import { useStoreSelector } from "./store";
+import { useSessionContextSettingsStore } from "./useSessionContextSettingsStore";
 import { sessionExecution } from "./sessionExecution";
 import { SessionContextPicker } from "./SessionContextPicker";
 import {
@@ -315,8 +315,7 @@ function NewSessionForm({
   const setCopyUncommitted = (v: boolean) => setForkOpts((o) => ({ ...o, uncommitted: v }));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const liveOptions = useStoreSelector((state) => state.configOptions.get(session.id));
-  const machines = useStoreSelector((state) => state.machines);
+  const { liveOptions, machines, queued } = useSessionContextSettingsStore(session.id);
   const execution = sessionExecution(session);
   const defaults = {
     project: snapshot.next_agent?.cwd || session.workspace_id || null,
@@ -364,7 +363,6 @@ function NewSessionForm({
   // A fork stays in this session's project and Machines.
   const samePlacement =
     sameHome && (nextAgent.runtime_machine_id || session.machine_id) === session.machine_id;
-  const queued = useStoreSelector((state) => state.queues.get(session.id)?.length ?? 0);
   const submittedRunning = observed.injection_pending === true && session.status === "busy";
   const replaceWaits = queued > 0 || submittedRunning;
   const { forkPoints, selectedTurn, forkMode, sourceBusy, waitForTurn, forkWaits, executeFork } =

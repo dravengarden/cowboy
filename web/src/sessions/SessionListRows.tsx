@@ -47,7 +47,7 @@ import { sessionListProjectLabel } from "../sessionProject";
 import { SessionRowTitle } from "../SessionRowTitle";
 import type { SessionTreeRow } from "../sessionTree";
 import { SessionUpdateBadge } from "../SessionUpdateBadge";
-import { prefetchSessionTail } from "../store";
+import { prefetchSessionRowTail } from "./sessionListActions";
 import type { SubscriptionSnapshot } from "../subscriptionAccounts";
 import { desktopSize } from "../surface/desktopSize";
 import type { useSortable } from "../useSortable";
@@ -576,7 +576,10 @@ function SessionListSessionRow({
                   if (event.pointerType !== "mouse" || s.id === ctx.rowLive.current.activeId)
                     return;
                   clearTimeout(ctx.hoverPrefetchTimer.current);
-                  ctx.hoverPrefetchTimer.current = setTimeout(() => prefetchSessionTail(s.id), 150);
+                  ctx.hoverPrefetchTimer.current = setTimeout(
+                    () => prefetchSessionRowTail(s.id),
+                    150,
+                  );
                 }
               : undefined
           }

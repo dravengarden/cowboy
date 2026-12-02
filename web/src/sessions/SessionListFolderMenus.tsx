@@ -25,7 +25,7 @@ import { desktopImeOwnsKey } from "../desktop/commands/imeShortcut";
 import { workspaceCommandKey } from "../desktop/commands/workspaceCommandKey";
 import { DesktopModal as DesktopModalShell } from "../desktop/DesktopModal";
 import { Kbd } from "../Kbd";
-import { organizeSessionsByProject } from "../store";
+import { organizeUnboundSessionsByProject } from "./sessionListActions";
 import type { SessionListOverlaysProps } from "./SessionListOverlays";
 
 function handleDesktopFolderModalKeyDown(event: React.KeyboardEvent<HTMLElement>): void {
@@ -185,7 +185,7 @@ export function MobileFolderMenu(props: SessionListOverlaysProps): React.JSX.Ele
       {unboundProjects.length > 0 && (
         <MenuItem
           onClick={(): void => {
-            organizeSessionsByProject();
+            organizeUnboundSessionsByProject();
             setFolderMenu(null);
           }}
         >
@@ -232,7 +232,7 @@ function DesktopFolderTailActions({
           fullWidth
           startIcon={<LabelOutlined />}
           onClick={(): void => {
-            organizeSessionsByProject();
+            organizeUnboundSessionsByProject();
             setFolderMenu(null);
           }}
           sx={{ justifyContent: "flex-start" }}

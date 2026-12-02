@@ -14,7 +14,12 @@ import { alpha, type Theme } from "@mui/material/styles";
 import Check from "@mui/icons-material/Check";
 import Code from "@mui/icons-material/Code";
 import ContentCopy from "@mui/icons-material/ContentCopy";
-import { claimClipboardEpoch, copyRichTextDetailed, copyText, isCurrentClipboardEpoch } from "./clipboard";
+import {
+  claimClipboardEpoch,
+  copyRichTextDetailed,
+  copyText,
+  isCurrentClipboardEpoch,
+} from "./clipboard";
 import { writeVimRegister } from "./desktop/vim/vimRegister";
 import type { RenderItem } from "./derive";
 import { magneticHaptic } from "./haptic";
@@ -30,7 +35,7 @@ import {
   subscribeMobileMessageActions,
 } from "./messageCopyRegistry";
 import { MessageForkButton, MessageWithFork } from "./MessageForkAction";
-import { notify, useStoreSelector } from "./store";
+import { notifyMessageCopyIssue, useMessageForkEligible } from "./useMessageActionsController";
 import { glyphSize } from "./surface/desktopSize";
 import { RELIABLE_TOUCH_TAP_MOVE_SLOP_PX } from "./touchGestures";
 import type { TurnForkPoint } from "./turnForkPoints";
@@ -55,7 +60,10 @@ const INTERACTIVE_PROSE_SELECTOR = [
   ".cowboy-copy-btn",
 ].join(", ");
 
-export function isInteractiveMessageTarget(target: EventTarget | null, wrapper: HTMLElement): boolean {
+export function isInteractiveMessageTarget(
+  target: EventTarget | null,
+  wrapper: HTMLElement,
+): boolean {
   if (!(target instanceof Element)) return false;
   const hit = target.closest(INTERACTIVE_PROSE_SELECTOR);
   return hit !== null && hit !== wrapper;
@@ -88,7 +96,10 @@ export function clampMobilePillPosition(
   return { left, top };
 }
 
-function pillButtonSx(activeSuccess: boolean, mobile: boolean): (theme: Theme) => Record<string, unknown> {
+function pillButtonSx(
+  activeSuccess: boolean,
+  mobile: boolean,
+): (theme: Theme) => Record<string, unknown> {
   return (theme) => {
     const dark = theme.palette.mode === "dark";
     const accent = activeSuccess ? theme.palette.success.main : theme.palette.primary.main;
@@ -103,11 +114,7 @@ function pillButtonSx(activeSuccess: boolean, mobile: boolean): (theme: Theme) =
       fontWeight: mobile ? 500 : 450,
       letterSpacing: mobile ? "-0.01em" : undefined,
       lineHeight: 1.2,
-      color: activeSuccess
-        ? "success.main"
-        : mobile
-        ? "text.primary"
-        : "text.secondary",
+      color: activeSuccess ? "success.main" : mobile ? "text.primary" : "text.secondary",
       bgcolor: "transparent",
       textTransform: "none",
       whiteSpace: "nowrap",
@@ -118,8 +125,8 @@ function pillButtonSx(activeSuccess: boolean, mobile: boolean): (theme: Theme) =
         color: activeSuccess
           ? "success.main"
           : mobile
-          ? alpha(theme.palette.text.primary, dark ? 0.72 : 0.66)
-          : "inherit",
+            ? alpha(theme.palette.text.primary, dark ? 0.72 : 0.66)
+            : "inherit",
       },
       ...(mobile
         ? {
@@ -169,9 +176,10 @@ function HairlineDivider({ mobile = false }: { mobile?: boolean }): React.JSX.El
         height: mobile ? 16 : 12,
         alignSelf: "center",
         borderRadius: "1px",
-        bgcolor: theme.palette.mode === "dark"
-          ? alpha(theme.palette.common.white, 0.14)
-          : alpha(theme.palette.common.black, 0.11),
+        bgcolor:
+          theme.palette.mode === "dark"
+            ? alpha(theme.palette.common.white, 0.14)
+            : alpha(theme.palette.common.black, 0.11),
         flexShrink: 0,
       })}
     />
@@ -195,11 +203,7 @@ function DesktopHoverPill({
   forkPoint?: TurnForkPoint | undefined;
   focusable: boolean;
 }): React.JSX.Element {
-  const forkEligible = useStoreSelector((state) => {
-    if (!originSessionId || !forkPoint) return false;
-    const session = state.sessions.find((entry) => entry.id === originSessionId);
-    return Boolean(session && !session.system && session.workspace_id);
-  });
+  const forkEligible = useMessageForkEligible(originSessionId, forkPoint);
   const keepVisible = copiedKind !== null;
   const copyDone = copiedKind === "rich";
   const mdDone = copiedKind === "markdown";
@@ -222,9 +226,10 @@ function DesktopHoverPill({
         overflow: "hidden",
         bgcolor: theme.palette.background.paper,
         border: `1px solid ${theme.palette.divider}`,
-        boxShadow: theme.palette.mode === "dark"
-          ? `0 2px 8px ${alpha(theme.palette.common.black, 0.36)}`
-          : `0 1px 4px ${alpha(theme.palette.common.black, 0.08)}`,
+        boxShadow:
+          theme.palette.mode === "dark"
+            ? `0 2px 8px ${alpha(theme.palette.common.black, 0.36)}`
+            : `0 1px 4px ${alpha(theme.palette.common.black, 0.08)}`,
         // Primary bottom pill uses opacity (never visibility: hidden) so
         // Desktop Tab traversal can focus its action stops and reveal the bar
         // via :focus-within. Decorative top mirror stays visibility: hidden.
@@ -257,9 +262,11 @@ function DesktopHoverPill({
           data-desktop-transcript-stop={focusable ? "action" : undefined}
           aria-label={copyDone ? "Copied" : "Copy message"}
           startIcon={
-            copyDone
-              ? <Check sx={{ fontSize: glyphSize(13) }} />
-              : <ContentCopy sx={{ fontSize: glyphSize(12) }} />
+            copyDone ? (
+              <Check sx={{ fontSize: glyphSize(13) }} />
+            ) : (
+              <ContentCopy sx={{ fontSize: glyphSize(12) }} />
+            )
           }
           onClick={(): void => onCopy("rich")}
           sx={pillButtonSx(copyDone, false)}
@@ -279,9 +286,11 @@ function DesktopHoverPill({
           data-desktop-transcript-stop={focusable ? "action" : undefined}
           aria-label={mdDone ? "Copied as Markdown" : "Copy message as Markdown"}
           startIcon={
-            mdDone
-              ? <Check sx={{ fontSize: glyphSize(13) }} />
-              : <Code sx={{ fontSize: glyphSize(13) }} />
+            mdDone ? (
+              <Check sx={{ fontSize: glyphSize(13) }} />
+            ) : (
+              <Code sx={{ fontSize: glyphSize(13) }} />
+            )
           }
           onClick={(): void => onCopy("markdown")}
           sx={pillButtonSx(mdDone, false)}
@@ -395,9 +404,11 @@ function MobileFloatingCopyPill({
         data-message-copy="rich"
         aria-label={copyDone ? "Copied" : "Copy message"}
         startIcon={
-          copyDone
-            ? <Check sx={{ fontSize: glyphSize(15) }} />
-            : <ContentCopy sx={{ fontSize: glyphSize(14) }} />
+          copyDone ? (
+            <Check sx={{ fontSize: glyphSize(15) }} />
+          ) : (
+            <ContentCopy sx={{ fontSize: glyphSize(14) }} />
+          )
         }
         {...copyTap}
         sx={pillButtonSx(copyDone, true)}
@@ -412,9 +423,11 @@ function MobileFloatingCopyPill({
         data-message-copy="markdown"
         aria-label={mdDone ? "Copied as Markdown" : "Copy message as Markdown"}
         startIcon={
-          mdDone
-            ? <Check sx={{ fontSize: glyphSize(15) }} />
-            : <Code sx={{ fontSize: glyphSize(15) }} />
+          mdDone ? (
+            <Check sx={{ fontSize: glyphSize(15) }} />
+          ) : (
+            <Code sx={{ fontSize: glyphSize(15) }} />
+          )
         }
         {...mdTap}
         sx={pillButtonSx(mdDone, true)}
@@ -437,52 +450,75 @@ function useMobileMessageTap(
   onContextMenu?: () => void;
 } {
   const tapRef = useRef<{ pointerId: number; x: number; y: number; at: number } | null>(null);
-  const onPointerDown = useCallback((event: ReactPointerEvent<HTMLDivElement>): void => {
-    if (
-      !enabled ||
-      !event.isPrimary ||
-      (event.pointerType !== "touch" && event.button !== 0) ||
-      isInteractiveMessageTarget(event.target, event.currentTarget)
-    ) {
-      tapRef.current = null;
-      return;
-    }
-    if (hasActiveTextSelection()) {
-      tapRef.current = null;
-      return;
-    }
-    tapRef.current = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, at: Date.now() };
-  }, [enabled]);
+  const onPointerDown = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>): void => {
+      if (
+        !enabled ||
+        !event.isPrimary ||
+        (event.pointerType !== "touch" && event.button !== 0) ||
+        isInteractiveMessageTarget(event.target, event.currentTarget)
+      ) {
+        tapRef.current = null;
+        return;
+      }
+      if (hasActiveTextSelection()) {
+        tapRef.current = null;
+        return;
+      }
+      tapRef.current = {
+        pointerId: event.pointerId,
+        x: event.clientX,
+        y: event.clientY,
+        at: Date.now(),
+      };
+    },
+    [enabled],
+  );
 
   const onPointerMove = useCallback((event: ReactPointerEvent<HTMLDivElement>): void => {
     const start = tapRef.current;
     if (!start || start.pointerId !== event.pointerId) return;
-    if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > RELIABLE_TOUCH_TAP_MOVE_SLOP_PX) {
+    if (
+      Math.hypot(event.clientX - start.x, event.clientY - start.y) > RELIABLE_TOUCH_TAP_MOVE_SLOP_PX
+    ) {
       tapRef.current = null;
       closeMobileMessageActions();
     }
   }, []);
 
-  const onPointerUp = useCallback((event: ReactPointerEvent<HTMLDivElement>): void => {
-    const start = tapRef.current;
-    tapRef.current = null;
-    if (!start || start.pointerId !== event.pointerId) return;
-    if (Date.now() - start.at > MOBILE_TAP_MAX_MS) return;
-    if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > RELIABLE_TOUCH_TAP_MOVE_SLOP_PX) return;
-    if (hasActiveTextSelection()) return;
-    if (getMobileMessageActions()?.copyId === copyId) {
-      closeMobileMessageActions(copyId);
-    } else {
-      openMobileMessageActions(copyId, event.clientX, event.clientY);
-    }
-  }, [copyId]);
+  const onPointerUp = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>): void => {
+      const start = tapRef.current;
+      tapRef.current = null;
+      if (!start || start.pointerId !== event.pointerId) return;
+      if (Date.now() - start.at > MOBILE_TAP_MAX_MS) return;
+      if (
+        Math.hypot(event.clientX - start.x, event.clientY - start.y) >
+        RELIABLE_TOUCH_TAP_MOVE_SLOP_PX
+      )
+        return;
+      if (hasActiveTextSelection()) return;
+      if (getMobileMessageActions()?.copyId === copyId) {
+        closeMobileMessageActions(copyId);
+      } else {
+        openMobileMessageActions(copyId, event.clientX, event.clientY);
+      }
+    },
+    [copyId],
+  );
 
   const clearTap = useCallback((): void => {
     tapRef.current = null;
   }, []);
 
   return enabled
-    ? { onPointerDown, onPointerMove, onPointerUp, onPointerCancel: clearTap, onContextMenu: clearTap }
+    ? {
+        onPointerDown,
+        onPointerMove,
+        onPointerUp,
+        onPointerCancel: clearTap,
+        onContextMenu: clearTap,
+      }
     : {};
 }
 
@@ -494,70 +530,83 @@ function useMessageCopyRunner(
 ): { copiedKind: MessageCopyMode | null; runCopy: (mode: MessageCopyMode) => Promise<boolean> } {
   const [copiedKind, setCopiedKind] = useState<MessageCopyMode | null>(null);
   const copiedTimerRef = useRef<ReturnType<typeof globalThis.setTimeout> | undefined>(undefined);
-  const mobileDismissTimerRef = useRef<ReturnType<typeof globalThis.setTimeout> | undefined>(undefined);
+  const mobileDismissTimerRef = useRef<ReturnType<typeof globalThis.setTimeout> | undefined>(
+    undefined,
+  );
   const preferPlainRetryRef = useRef(false);
 
   useEffect(() => {
     preferPlainRetryRef.current = false;
   }, [markdown]);
 
-  const runCopy = useCallback(async (mode: MessageCopyMode): Promise<boolean> => {
-    if (!markdown.trim()) return false;
-    const epoch = claimClipboardEpoch();
-    let ok = false;
-    if (mode === "markdown") {
-      if (desktop) writeVimRegister(markdown, false);
-      ok = await copyText(markdown, epoch);
-    } else {
-      const { html, plain } = formatMessageForCopy(markdown);
-      const plainText = plain.trim() ? plain : markdown;
-      if (desktop) writeVimRegister(plainText, false);
-      if (preferPlainRetryRef.current) {
-        ok = await copyText(plainText, epoch);
-        if (ok && isCurrentClipboardEpoch(epoch)) preferPlainRetryRef.current = false;
+  const runCopy = useCallback(
+    async (mode: MessageCopyMode): Promise<boolean> => {
+      if (!markdown.trim()) return false;
+      const epoch = claimClipboardEpoch();
+      let ok = false;
+      if (mode === "markdown") {
+        if (desktop) writeVimRegister(markdown, false);
+        ok = await copyText(markdown, epoch);
       } else {
-        const res = await copyRichTextDetailed(plainText, html, epoch);
-        if (res.superseded || !isCurrentClipboardEpoch(epoch)) return false;
-        ok = res.ok;
-        if (!ok && res.retryPlainText) {
-          preferPlainRetryRef.current = true;
-          notify("Could not copy formatted text — tap Copy again for plain text", "info");
-          return false;
+        const { html, plain } = formatMessageForCopy(markdown);
+        const plainText = plain.trim() ? plain : markdown;
+        if (desktop) writeVimRegister(plainText, false);
+        if (preferPlainRetryRef.current) {
+          ok = await copyText(plainText, epoch);
+          if (ok && isCurrentClipboardEpoch(epoch)) preferPlainRetryRef.current = false;
+        } else {
+          const res = await copyRichTextDetailed(plainText, html, epoch);
+          if (res.superseded || !isCurrentClipboardEpoch(epoch)) return false;
+          ok = res.ok;
+          if (!ok && res.retryPlainText) {
+            preferPlainRetryRef.current = true;
+            notifyMessageCopyIssue(
+              "Could not copy formatted text — tap Copy again for plain text",
+              "info",
+            );
+            return false;
+          }
         }
       }
-    }
-    if (!isCurrentClipboardEpoch(epoch)) return false;
-    if (!ok) {
-      notify("Could not copy to clipboard", "error");
-      return false;
-    }
-    if (!desktop) magneticHaptic();
-    setCopiedKind(mode);
-    if (copiedTimerRef.current !== undefined) globalThis.clearTimeout(copiedTimerRef.current);
-    copiedTimerRef.current = globalThis.setTimeout(() => {
-      setCopiedKind(null);
-      copiedTimerRef.current = undefined;
-    }, COPIED_FEEDBACK_MS);
-    if (!desktop) {
-      if (mobileDismissTimerRef.current !== undefined) globalThis.clearTimeout(mobileDismissTimerRef.current);
-      mobileDismissTimerRef.current = globalThis.setTimeout(() => {
-        closeMobileMessageActions(copyId);
-        mobileDismissTimerRef.current = undefined;
-      }, MOBILE_DISMISS_AFTER_COPY_MS);
-    }
-    return true;
-  }, [copyId, desktop, markdown]);
+      if (!isCurrentClipboardEpoch(epoch)) return false;
+      if (!ok) {
+        notifyMessageCopyIssue("Could not copy to clipboard", "error");
+        return false;
+      }
+      if (!desktop) magneticHaptic();
+      setCopiedKind(mode);
+      if (copiedTimerRef.current !== undefined) globalThis.clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = globalThis.setTimeout(() => {
+        setCopiedKind(null);
+        copiedTimerRef.current = undefined;
+      }, COPIED_FEEDBACK_MS);
+      if (!desktop) {
+        if (mobileDismissTimerRef.current !== undefined)
+          globalThis.clearTimeout(mobileDismissTimerRef.current);
+        mobileDismissTimerRef.current = globalThis.setTimeout(() => {
+          closeMobileMessageActions(copyId);
+          mobileDismissTimerRef.current = undefined;
+        }, MOBILE_DISMISS_AFTER_COPY_MS);
+      }
+      return true;
+    },
+    [copyId, desktop, markdown],
+  );
 
   useEffect(() => {
     if (!enabled) return undefined;
     return registerMessageCopyHandler(copyId, runCopy);
   }, [copyId, enabled, runCopy]);
 
-  useEffect(() => () => {
-    if (copiedTimerRef.current !== undefined) globalThis.clearTimeout(copiedTimerRef.current);
-    if (mobileDismissTimerRef.current !== undefined) globalThis.clearTimeout(mobileDismissTimerRef.current);
-    closeMobileMessageActions(copyId);
-  }, [copyId]);
+  useEffect(
+    () => () => {
+      if (copiedTimerRef.current !== undefined) globalThis.clearTimeout(copiedTimerRef.current);
+      if (mobileDismissTimerRef.current !== undefined)
+        globalThis.clearTimeout(mobileDismissTimerRef.current);
+      closeMobileMessageActions(copyId);
+    },
+    [copyId],
+  );
 
   return { copiedKind, runCopy };
 }
@@ -619,7 +668,8 @@ export function MessageWithActions({
   }, [desktop, hasCopyable]);
 
   const mobileTap = useMobileMessageTap(copyId, !desktop && copyable !== null);
-  const allowFork = desktop && !readOnly && item.role === "assistant" && !streaming && Boolean(forkPoint);
+  const allowFork =
+    desktop && !readOnly && item.role === "assistant" && !streaming && Boolean(forkPoint);
 
   if (!copyable) {
     if (!allowFork) return children;
@@ -654,14 +704,15 @@ export function MessageWithActions({
         minWidth: 0,
         borderRadius: messageBubbleBorderRadius(copyable.role),
         transition: "background-color 140ms ease, box-shadow 140ms ease",
-        ...(mobileOpen && (isUser
-          ? { boxShadow: `0 0 0 1px ${alpha(theme.palette.primary.main, 0.28)}` }
-          : {
-              bgcolor: alpha(
-                theme.palette.primary.main,
-                theme.palette.mode === "dark" ? 0.06 : 0.035,
-              ),
-            })),
+        ...(mobileOpen &&
+          (isUser
+            ? { boxShadow: `0 0 0 1px ${alpha(theme.palette.primary.main, 0.28)}` }
+            : {
+                bgcolor: alpha(
+                  theme.palette.primary.main,
+                  theme.palette.mode === "dark" ? 0.06 : 0.035,
+                ),
+              })),
       })}
     >
       {children}
@@ -670,7 +721,9 @@ export function MessageWithActions({
           position="bottom"
           alignRightEdge={alignRightEdge}
           copiedKind={copiedKind}
-          onCopy={(mode): void => { void runCopy(mode); }}
+          onCopy={(mode): void => {
+            void runCopy(mode);
+          }}
           originSessionId={allowFork ? sessionId : undefined}
           forkPoint={allowFork ? forkPoint : undefined}
           focusable
@@ -681,7 +734,9 @@ export function MessageWithActions({
           position="top"
           alignRightEdge={alignRightEdge}
           copiedKind={copiedKind}
-          onCopy={(mode): void => { void runCopy(mode); }}
+          onCopy={(mode): void => {
+            void runCopy(mode);
+          }}
           focusable={false}
         />
       )}
@@ -690,7 +745,9 @@ export function MessageWithActions({
           x={mobileActive.x}
           y={mobileActive.y}
           copiedKind={copiedKind}
-          onCopy={(mode): void => { void runCopy(mode); }}
+          onCopy={(mode): void => {
+            void runCopy(mode);
+          }}
         />
       )}
     </Box>
