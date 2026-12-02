@@ -10,7 +10,7 @@ import {
   Typography,
 } from "@mui/material";
 import { ConfirmSheet } from "./Sheet";
-import { setPaused, useStoreSelector } from "./store";
+import { setPaused, useSessionPaused } from "./useDeliveryAndQueueStore";
 import {
   type DeliveryMode,
   releaseDeliveryHold,
@@ -29,9 +29,7 @@ export function QueueDeliverySettings(
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const [releaseOpen, setReleaseOpen] = useState(false);
-  const paused = useStoreSelector((state) =>
-    state.sessions.find((session) => session.id === sessionId)?.paused ?? false
-  );
+  const paused = useSessionPaused(sessionId);
   return (
     <Box sx={{ py: 1 }}>
       {pauseControl && (

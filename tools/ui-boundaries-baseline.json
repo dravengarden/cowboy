@@ -1,25 +1,5 @@
 {
   "version": 1,
-  "tsxStoreImports": [
-    "web/src/CallTranscript.tsx",
-    "web/src/ClearBranchNotice.tsx",
-    "web/src/ContinuityDivider.tsx",
-    "web/src/InlineAncestorTranscript.tsx",
-    "web/src/InlineHandoffStatusStrip.tsx",
-    "web/src/MessageForkAction.tsx",
-    "web/src/NativeDeliveryRow.tsx",
-    "web/src/NetworkActionFeedback.tsx",
-    "web/src/NextAgentCue.tsx",
-    "web/src/PreparingConversation.tsx",
-    "web/src/PriorSendDecisionSheet.tsx",
-    "web/src/QueueDeliverySettings.tsx",
-    "web/src/QueuedDeliveryAction.tsx",
-    "web/src/SubagentTranscript.tsx",
-    "web/src/TranscriptCachedCaption.tsx",
-    "web/src/TranscriptPlaceholders.tsx",
-    "web/src/TurnStatusOverlay.tsx",
-    "web/src/createDefaultsBrowserChecks.tsx",
-    "web/src/folderCreationBrowserChecks.tsx"
-  ],
+  "tsxStoreImports": [],
   "tsxApiImports": []
 }

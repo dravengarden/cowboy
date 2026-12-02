@@ -57,7 +57,7 @@ describe("check-ui-boundaries", () => {
     expect(hasRuntimeFetchCall("window.fetch('/api/foo');")).toBe(true);
   });
 
-  test("enforces all 4 hard invariants and both non-increasing ratchets", () => {
+  test("enforces all 6 hard 0-tolerance invariants and excludes browser checks", () => {
     const dir = makeFixture({
       "web/src/components/index.ts": `
         export { PureCard } from "../PureCard";
@@ -82,20 +82,24 @@ describe("check-ui-boundaries", () => {
         import { send } from "../store";
         export const s = send;
       `,
-      "web/src/AllowedLegacyContainer.tsx": `
+      "web/src/StoreOffender.tsx": `
         import { useStoreSelector } from "./store";
-        export function AllowedLegacyContainer() { return null; }
+        export function StoreOffender() { return null; }
       `,
       "web/src/NewApiOffender.tsx": `
         import { x } from "./api/badApi";
         export function NewApiOffender() { return x; }
+      `,
+      "web/src/demoBrowserChecks.tsx": `
+        import { useStoreSelector } from "./store";
+        export function demoBrowserChecks() { return useStoreSelector; }
       `,
     });
     try {
       const scan = scanUiBoundaries(dir);
       const baseline: UiBoundariesBaseline = {
         version: 1,
-        tsxStoreImports: ["web/src/AllowedLegacyContainer.tsx", "web/src/RemovedContainer.tsx"],
+        tsxStoreImports: ["web/src/RemovedContainer.tsx"],
         tsxApiImports: [],
       };
       const result = evaluateUiBoundaries(scan, baseline);
@@ -116,9 +120,12 @@ describe("check-ui-boundaries", () => {
       ).toBe(true);
       expect(
         result.errors.some((e) =>
-          e.includes(
-            "[tsx-store-ratchet] new direct runtime store import in web/src/ImpureCard.tsx",
-          ),
+          e.includes("[no-tsx-store] web/src/ImpureCard.tsx imports runtime store/* directly"),
+        ),
+      ).toBe(true);
+      expect(
+        result.errors.some((e) =>
+          e.includes("[no-tsx-store] web/src/StoreOffender.tsx imports runtime store/* directly"),
         ),
       ).toBe(true);
       expect(
@@ -126,33 +133,32 @@ describe("check-ui-boundaries", () => {
           e.includes("[no-tsx-api] web/src/NewApiOffender.tsx imports runtime api/* directly"),
         ),
       ).toBe(true);
-      // AllowedLegacyContainer is in baseline, so it must not error.
-      expect(result.errors.some((e) => e.includes("AllowedLegacyContainer"))).toBe(false);
+      expect(result.errors.some((e) => e.includes("demoBrowserChecks"))).toBe(false);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });
 
-  test("tightenBaseline shrinks removed offenders and refuses new ones", () => {
+  test("tightenBaseline accepts zero-offender scans and rejects any store or api offender", () => {
     const existing: UiBoundariesBaseline = {
       version: 1,
-      tsxStoreImports: ["web/src/A.tsx", "web/src/B.tsx"],
+      tsxStoreImports: ["web/src/A.tsx"],
       tsxApiImports: ["web/src/C.tsx"],
     };
-    const shrunk = tightenBaseline(
+    const clean = tightenBaseline(
       {
         uiFetchCalls: [],
         impureComponentExports: [],
         impureApiModules: [],
         impureServiceModules: [],
-        tsxStoreImports: ["web/src/A.tsx"],
+        tsxStoreImports: [],
         tsxApiImports: [],
       },
       existing,
     );
-    expect(shrunk.errors).toEqual([]);
-    expect(shrunk.next.tsxStoreImports).toEqual(["web/src/A.tsx"]);
-    expect(shrunk.next.tsxApiImports).toEqual([]);
+    expect(clean.errors).toEqual([]);
+    expect(clean.next.tsxStoreImports).toEqual([]);
+    expect(clean.next.tsxApiImports).toEqual([]);
 
     const regressed = tightenBaseline(
       {
@@ -160,12 +166,13 @@ describe("check-ui-boundaries", () => {
         impureComponentExports: [],
         impureApiModules: [],
         impureServiceModules: [],
-        tsxStoreImports: ["web/src/A.tsx", "web/src/New.tsx"],
+        tsxStoreImports: ["web/src/New.tsx"],
         tsxApiImports: [],
       },
       existing,
     );
     expect(regressed.errors.length).toBe(1);
+    expect(regressed.errors[0]).toContain("[no-tsx-store]");
     expect(regressed.errors[0]).toContain("web/src/New.tsx");
   });
 });

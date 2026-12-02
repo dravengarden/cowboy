@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Box, Button, Typography } from "@mui/material";
 import { Transcript } from "./Transcript";
-import { useStoreSelector } from "./store";
+import { useSubagentTranscriptSlice } from "./useTranscriptAuxStore";
 import { type Subagent, subagentStatus } from "./subagents";
 import {
   afterCursor,
@@ -196,10 +196,7 @@ export function SubagentConversation({
     () => observedTimeline(timelineId, state.transcript, subagent.prompt),
     [timelineId, state.transcript, subagent.prompt],
   );
-  const parent = useStoreSelector((snapshot) =>
-    snapshot.sessions.find((candidate) => candidate.id === sessionId),
-  );
-  const connected = useStoreSelector((snapshot) => snapshot.connected);
+  const { parent, connected } = useSubagentTranscriptSlice(sessionId);
   const tone = subagentStatus(subagent).tone;
   const { transcript, loadEarlier } = state;
   return (

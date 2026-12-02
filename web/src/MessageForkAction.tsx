@@ -3,7 +3,7 @@ import { alpha } from "@mui/material/styles";
 import CallSplitOutlined from "@mui/icons-material/CallSplitOutlined";
 import type { RenderItem } from "./derive";
 import { requestNewFrom } from "./sessionSettingsOpen";
-import { useStoreSelector } from "./store";
+import { useForkEligible } from "./useTranscriptAuxStore";
 import { glyphSize } from "./surface/desktopSize";
 import type { TurnForkPoint } from "./turnForkPoints";
 
@@ -18,10 +18,7 @@ export function MessageForkButton({
   forkPoint: TurnForkPoint;
   inline?: boolean;
 }): React.JSX.Element | null {
-  const forkEligible = useStoreSelector((state) => {
-    const session = state.sessions.find((entry) => entry.id === originSessionId);
-    return Boolean(session && !session.system && session.workspace_id);
-  });
+  const forkEligible = useForkEligible(originSessionId);
   if (!forkEligible) return null;
 
   return (
@@ -85,10 +82,7 @@ export function MessageForkAction({
   originSessionId: string;
   forkPoint: TurnForkPoint;
 }): React.JSX.Element | null {
-  const forkEligible = useStoreSelector((state) => {
-    const session = state.sessions.find((entry) => entry.id === originSessionId);
-    return Boolean(session && !session.system && session.workspace_id);
-  });
+  const forkEligible = useForkEligible(originSessionId);
   if (!forkEligible) return null;
 
   return (

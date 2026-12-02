@@ -1,6 +1,6 @@
 import { LineageEmptyContinuation } from "./InlineAncestorTranscript";
 import { PreparingConversation } from "./PreparingConversation";
-import { useStoreSelector } from "./store";
+import { useConversationEmptyMode } from "./useTranscriptAuxStore";
 import {
   type ConversationEmptyContext,
   type ConversationEmptyKind,
@@ -23,30 +23,6 @@ export {
   type ConversationEmptyKind,
 };
 
-function selectConversationEmptyMode(
-  state: {
-    sessions: readonly {
-      id: string;
-      forked_from?: string | undefined;
-      continued_from?: string | undefined;
-    }[];
-    queues: ReadonlyMap<string, readonly unknown[]>;
-  },
-  sessionId: string,
-  kind: ConversationEmptyKind,
-): "lineage" | "committed" | "plain" {
-  const entry = state.sessions.find((item) => item.id === sessionId);
-  if (
-    kind !== "cleared" &&
-    (entry?.forked_from !== undefined || entry?.continued_from !== undefined)
-  ) {
-    return "lineage";
-  }
-  return kind === "preparing" && (state.queues.get(sessionId)?.length ?? 0) > 0
-    ? "committed"
-    : "plain";
-}
-
 export function ConversationEmptyState(props: {
   sessionId: string;
   kind: ConversationEmptyKind;
@@ -58,9 +34,7 @@ export function ConversationEmptyState(props: {
 }): React.JSX.Element {
   const { sessionId, kind, sleeping = false, crashDetail = null, context, desktop } = props;
   const location = [context.project, context.machine].filter(Boolean).join(" on ");
-  const emptyMode = useStoreSelector((state) =>
-    selectConversationEmptyMode(state, sessionId, kind),
-  );
+  const emptyMode = useConversationEmptyMode(sessionId, kind);
   if (emptyMode === "lineage" && kind !== "cleared") {
     return (
       <LineageEmptyContinuation

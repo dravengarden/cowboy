@@ -15,10 +15,9 @@ import {
   removeQueued,
   requestSendQueued,
   setQueueEditing,
-  useConnected,
-  useStoreSelector,
+  useQueuedDeliveryActionState,
   wrapUpQueued,
-} from "./store";
+} from "./useDeliveryAndQueueStore";
 import { getQueueEditHoldId } from "./queueEditingHold";
 import { isOwnerAuthoredRow } from "./wrapUpDelivery";
 
@@ -36,28 +35,17 @@ export function QueuedDeliveryAction({
   status: Status;
 }): React.JSX.Element {
   const [deliveryAnchor, setDeliveryAnchor] = useState<HTMLElement | null>(null);
-  const queuedAhead = useStoreSelector((snapshot) =>
-    Math.max(
-      0,
-      (snapshot.queues.get(sessionId) ?? []).findIndex((row) => row.id === message.id),
-    ),
-  );
-  const queuePaused = useStoreSelector(
-    (snapshot) => snapshot.sessions.find((session) => session.id === sessionId)?.paused ?? false,
-  );
-  const queueSteerCapable = useStoreSelector(
-    (snapshot) =>
-      snapshot.sessions.find((candidate) => candidate.id === sessionId)?.supports_current_turn === true,
-  );
+  const {
+    queuedAhead,
+    queuePaused,
+    queueSteerCapable,
+    queueWrapUpCapable,
+    queueConnected,
+  } = useQueuedDeliveryActionState(sessionId, message.id);
   const disallowSteer = !queueSteerCapable;
-  const queueWrapUpCapable = useStoreSelector(
-    (snapshot) =>
-      snapshot.sessions.find((candidate) => candidate.id === sessionId)?.wrap_up_steering === true,
-  );
   const sessionContext = useAnnouncedSessionContext(sessionId);
   const currentContextReady = isCurrentContextReady(sessionContext);
   const ownerAuthored = isOwnerAuthoredRow(message);
-  const queueConnected = useConnected();
   const wrapUpRow = (target: DeliveryTarget | undefined): void => {
     setDeliveryAnchor(null);
     void wrapUpQueued(sessionId, message.id, target)

@@ -1,22 +1,10 @@
 import { Typography } from "@mui/material";
-import { useStoreSelector } from "./store";
+import { useClearBranchState } from "./useTranscriptAuxStore";
 
 /** Discloses how Clear interacts with existing child branches and inherited
  *  ancestor history. Uses only live store metadata (zero extra fetches). */
 export function ClearBranchNotice({ sessionId }: { sessionId: string }): React.JSX.Element | null {
-  const { childCount, isChild } = useStoreSelector((state) => {
-    const self = state.sessions.find((entry) => entry.id === sessionId);
-    let children = 0;
-    for (const entry of state.sessions) {
-      if (entry.forked_from === sessionId || entry.continued_from === sessionId) {
-        children += 1;
-      }
-    }
-    return {
-      childCount: children,
-      isChild: Boolean(self?.forked_from || self?.continued_from),
-    };
-  }, (a, b) => a.childCount === b.childCount && a.isChild === b.isChild);
+  const { childCount, isChild } = useClearBranchState(sessionId);
 
   if (childCount === 0 && !isChild) return null;
   return (

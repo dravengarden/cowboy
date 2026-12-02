@@ -2,24 +2,20 @@
 /**
  * Frontend 4-layer UI boundary guardrail for Cowboy (`web/src/`).
  *
- * Hard 0-tolerance invariants (never baselined):
- *   1. No production UI `.tsx` file under `web/src/` may call `fetch(`.
- *   2. Every module re-exported by `web/src/components/index.ts` must stay pure:
- *      no runtime `store` / `store/*` imports, no runtime `api/*` imports, and
- *      no `fetch(` calls (type-only imports from `store/types` are allowed).
- *   3. Layer 0 HTTP modules under `web/src/api/` must not import React,
- *      `@mui/*`, or runtime `store` / `store/*`.
- *   4. Layer 1 DI ports under `web/src/services/` must not import runtime
- *      `store` / `store/*` or `api/*`.
- *
- * Non-increasing ratchets (`tools/ui-boundaries-baseline.json`):
- *   - `tsxStoreImports`: production `.tsx` files importing runtime `store` / `store/*`.
- *   5. No production `.tsx` file under `web/src/` may import runtime `api/*`
- *      (zero tolerance — HTTP calls belong in Layer 2 `.ts` hooks or store actions).
- *
- * Existing offenders may be removed freely; adding any new `.tsx` offender fails.
- * Run `bun tools/check-ui-boundaries.ts --update` to tighten the baseline after
- * removing offenders.
+ * Hard 0-tolerance invariants (all 6 enforced at zero legacy baseline):
+ *   1. `[no-ui-fetch]`: No production UI `.tsx` file under `web/src/` may call `fetch(`.
+ *   2. `[pure-components-barrel]`: Every module re-exported by `web/src/components/index.ts`
+ *      must stay pure: no runtime `store` / `store/*` imports, no runtime `api/*`
+ *      imports, and no `fetch(` calls (type-only imports from `store/types` are allowed).
+ *   3. `[pure-api-layer]`: Layer 0 HTTP modules under `web/src/api/` must not import
+ *      React, `@mui/*`, or runtime `store` / `store/*`.
+ *   4. `[pure-services-layer]`: Layer 1 DI ports under `web/src/services/` must not
+ *      import runtime `store` / `store/*` or `api/*`.
+ *   5. `[no-tsx-api]`: No production `.tsx` file under `web/src/` may import runtime
+ *      `api/*` directly (HTTP calls belong in Layer 2 `.ts` hooks or store actions).
+ *   6. `[no-tsx-store]`: No production `.tsx` file under `web/src/` may import runtime
+ *      `store` / `store/*` directly (store selectors/actions belong in Layer 2 `.ts`
+ *      controller hooks; UI `.tsx` components receive props or call Layer 2 hooks).
  */
 
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -52,7 +48,7 @@ export interface UiBoundaryCheckResult {
 }
 
 const EXCLUDED_FILE_RE =
-  /(?:\.test\.(?:ts|tsx)|\.stories\.(?:ts|tsx)|BrowserConformance\.tsx|BrowserFixture\.tsx|Fixture\.tsx)$/;
+  /(?:\.test\.(?:ts|tsx)|\.stories\.(?:ts|tsx)|BrowserConformance\.tsx|BrowserChecks\.tsx|BrowserFixture\.tsx|Fixture\.tsx)$/;
 
 export function isProductionWebFile(relPath: string): boolean {
   if (!relPath.startsWith("web/src/")) return false;
@@ -356,13 +352,10 @@ export function evaluateUiBoundaries(
     errors.push(`[pure-services-layer] ${v.file} ${v.reason}`);
   }
 
-  const allowedStore = new Set(baseline.tsxStoreImports);
   for (const file of scan.tsxStoreImports) {
-    if (!allowedStore.has(file)) {
-      errors.push(
-        `[tsx-store-ratchet] new direct runtime store import in ${file}; move store orchestration to a Layer 2 controller hook (.ts) or pass props to a pure *View.tsx`,
-      );
-    }
+    errors.push(
+      `[no-tsx-store] ${file} imports runtime store/* directly; move store orchestration to a Layer 2 controller hook (.ts) or pass props to a pure *View.tsx`,
+    );
   }
 
   for (const file of scan.tsxApiImports) {

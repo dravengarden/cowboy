@@ -3,9 +3,9 @@ import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import {
   retrySessionHydration,
-  useStoreSelector,
   useSyncStatus,
-} from "./store";
+  useTranscriptSource,
+} from "./useTranscriptAuxStore";
 import { relativeAge } from "./syncStatus";
 
 /**
@@ -17,9 +17,7 @@ import { relativeAge } from "./syncStatus";
 export function TranscriptCachedCaption(
   { sessionId }: { readonly sessionId: string },
 ): ReactNode {
-  const source = useStoreSelector((snapshot) =>
-    snapshot.transcriptSources.get(sessionId)
-  );
+  const source = useTranscriptSource(sessionId);
   const sync = useSyncStatus();
   const cached = source?.source === "replica";
   const [now, setNow] = useState(() => Date.now());

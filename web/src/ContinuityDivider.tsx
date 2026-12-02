@@ -10,7 +10,8 @@ import { providerPresentation } from "./providerPresentation";
 import type { SessionLinkRow } from "./sessionLinks";
 import { openSessionLink, SessionHandoffSource, useRestoreSession } from "./SessionHandoffSource";
 import { SessionHistoryPeek } from "./SessionHistoryPeek";
-import { useStoreSelector } from "./store";
+import type { SessionMeta } from "./protocol";
+import { useSessionFromList } from "./useTranscriptAuxStore";
 import { glyphSize } from "./surface/desktopSize";
 
 function toLinkRow(hop: LineageHop): SessionLinkRow {
@@ -66,7 +67,7 @@ function DividerActions({
 }: {
   hop: LineageHop;
   link: SessionLinkRow;
-  session: ReturnType<typeof useStoreSelector<import("./protocol").SessionMeta | undefined>>;
+  session: SessionMeta | undefined;
   busy: boolean;
   compact: boolean;
   onPeek: () => void;
@@ -167,7 +168,7 @@ function MobileContinuityCard({
 }: {
   hop: LineageHop;
   link: SessionLinkRow;
-  session: ReturnType<typeof useStoreSelector<import("./protocol").SessionMeta | undefined>>;
+  session: SessionMeta | undefined;
   busy: boolean;
   transitionLabel: string | null;
   statusLabel: string | null;
@@ -239,7 +240,7 @@ export function ContinuityDivider({
   childSessionId?: string | undefined;
   childProvider?: string | undefined;
 }): React.JSX.Element {
-  const session = useStoreSelector((state) => state.sessions.find((entry) => entry.id === hop.session_id));
+  const session = useSessionFromList(hop.session_id);
   const { busy, failure, restore } = useRestoreSession(hop.session_id);
   const [peekOpen, setPeekOpen] = useState(false);
 
