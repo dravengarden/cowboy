@@ -15,8 +15,12 @@ const startupTasks = await readFile(
 test("service worker owns Apple push display and bounded session navigation", () => {
   assert(serviceWorker.includes('self.addEventListener("push"'));
   assert(serviceWorker.includes("validNotificationMessage(message)"));
+  assert(serviceWorker.includes("isAutomationRunNotification(message)"));
   assert(serviceWorker.includes('self.addEventListener("notificationclick"'));
   assert(serviceWorker.includes("SAFE_SESSION_ID"));
+  assert(serviceWorker.includes("SAFE_AUTOMATION_ID"));
+  assert(serviceWorker.includes("SAFE_RUN_ID"));
+  assert(serviceWorker.includes("automationNotificationUrl("));
   assert(serviceWorker.includes("client.navigate(target)"));
 });
 

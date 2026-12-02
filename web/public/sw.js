@@ -79,12 +79,34 @@ self.addEventListener("activate", (event) => {
   );
 });
 
-const NOTIFICATION_CATEGORIES = new Set(["completed", "input", "permission", "error"]);
+const NOTIFICATION_CATEGORIES = new Set([
+  "completed",
+  "input",
+  "permission",
+  "error",
+  "automation_attention",
+]);
 const SAFE_SESSION_ID = /^[A-Za-z0-9_-]{1,160}$/;
+const SAFE_AUTOMATION_ID = /^[A-Za-z0-9_-]{1,160}$/;
+const SAFE_RUN_ID = /^[A-Za-z0-9_-]{1,160}$/;
 const SAFE_TAG = /^cowboy-[A-Za-z0-9_-]{1,200}$/;
 const SAFE_TASK = /^(subagent|call):[^\s#&]{1,300}$/;
 
+function isAutomationRunNotification(message) {
+  return Boolean(
+    message && typeof message === "object" &&
+    message.version === 2 &&
+    message.destinationKind === "automation_run" &&
+    NOTIFICATION_CATEGORIES.has(message.category) &&
+    SAFE_AUTOMATION_ID.test(message.automationId ?? "") &&
+    SAFE_RUN_ID.test(message.runId ?? "") &&
+    typeof message.title === "string" && message.title.length <= 120 &&
+    typeof message.body === "string" && message.body.length <= 240
+  );
+}
+
 function validNotificationMessage(message) {
+  if (isAutomationRunNotification(message)) return true;
   return Boolean(
     message && typeof message === "object" &&
     message.version === 1 &&
@@ -101,7 +123,31 @@ function notificationUrl(sessionId, task) {
   return `/?session=${encodeURIComponent(sessionId)}${hash}`;
 }
 
+/** `/?automation=…&run=…` for typed v2 Automation run alerts (same-origin only). */
+function automationNotificationUrl(automationId, runId) {
+  return `/?automation=${encodeURIComponent(automationId)}&run=${encodeURIComponent(runId)}`;
+}
+
 function showSessionNotification(message) {
+  if (isAutomationRunNotification(message)) {
+    const url = automationNotificationUrl(message.automationId, message.runId);
+    const tag = SAFE_TAG.test(message.tag ?? "")
+      ? message.tag
+      : `cowboy-auto-${message.automationId}-${message.runId}`;
+    return self.registration.showNotification(message.title, {
+      body: message.body,
+      icon: "/cowboy-app-icon-192-v10.png",
+      badge: "/cowboy-app-icon-192-v10.png",
+      tag,
+      renotify: true,
+      data: {
+        url,
+        destinationKind: "automation_run",
+        automationId: message.automationId,
+        runId: message.runId,
+      },
+    });
+  }
   const url = message.test === true ? "/" : notificationUrl(message.sessionId, message.task);
   const tag = SAFE_TAG.test(message.tag ?? "") ? message.tag : `cowboy-session-${message.sessionId}`;
   return self.registration.showNotification(message.title, {
@@ -337,6 +383,27 @@ self.addEventListener("notificationclick", (event) => {
       const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
       const client = windows.find((candidate) => new URL(candidate.url).origin === self.location.origin);
       if (client) {
+        await client.focus();
+        return;
+      }
+      await self.clients.openWindow(target);
+    })());
+    return;
+  }
+  if (
+    data?.destinationKind === "automation_run" &&
+    SAFE_AUTOMATION_ID.test(data.automationId ?? "") &&
+    SAFE_RUN_ID.test(data.runId ?? "")
+  ) {
+    const target = new URL(
+      automationNotificationUrl(data.automationId, data.runId),
+      self.location.origin,
+    ).href;
+    event.waitUntil((async () => {
+      const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+      const client = windows.find((candidate) => new URL(candidate.url).origin === self.location.origin);
+      if (client) {
+        await client.navigate(target);
         await client.focus();
         return;
       }

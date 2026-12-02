@@ -2,6 +2,18 @@
 use super::*;
 
 impl Hub {
+    /// True when `session_id` carries a parentless `automation_run` binding
+    /// (`docs/automations.md` §4.4). Ordinary ingress paths must fail closed.
+    #[must_use]
+    pub fn is_automation_run(&self, session_id: &str) -> bool {
+        self.inner.sessions.lock().get(session_id).is_some_and(|s| {
+            s.meta
+                .execution_binding
+                .as_ref()
+                .is_some_and(|binding| binding.automation_run().is_some())
+        })
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(in crate::core) fn submit_inner(
         &self,
@@ -19,6 +31,14 @@ impl Hub {
             self.broadcast_error(
                 Some(session_id.to_owned()),
                 "This child conversation is controlled by its parent's managed call".to_owned(),
+            );
+            return;
+        }
+        // One controller owns an Automation run session until explicit human handoff.
+        if !managed && self.is_automation_run(session_id) {
+            self.broadcast_error(
+                Some(session_id.to_owned()),
+                "This session is controlled by a Cowboy Automation run".to_owned(),
             );
             return;
         }

@@ -406,6 +406,7 @@
         ./components/wire/src/runtime_wire.rs
         ./components/wire/src/wrap_up.rs
         ./components/wire/src/execution_environment.rs
+        ./components/wire/src/execution_environment
         ./components/wire/src/execution_protocol.rs
         ./components/wire/src/runtime_trace.rs
         ./src/runtime_trace.rs
