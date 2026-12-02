@@ -1,0 +1,28 @@
+<link rel="icon" href="/cowboy-favicon-v10.ico" sizes="any" />
+<link rel="icon" href="/cowboy-favicon-v10.svg" type="image/svg+xml" sizes="any" />
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    min-height: 100%;
+    -webkit-tap-highlight-color: transparent;
+  }
+  #storybook-root {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    min-height: 100%;
+  }
+  :root {
+    --cowboy-system-top-clearance: env(safe-area-inset-top, 0px);
+    --cowboy-mobile-status-material-height: env(safe-area-inset-top, 0px);
+  }
+  html:has([data-detent-sheet='true']) [data-detent-sheet-chrome='true'] {
+    opacity: 0;
+    pointer-events: none;
+  }
+  [aria-hidden="true"]:not([data-obsidian-sheet-scrim="true"])[style*="opacity: 0;"] {
+    pointer-events: none !important;
+  }
+</style>

@@ -20,6 +20,9 @@ import {
 } from "@cowboy/web/readingSettings";
 import { ServicesProvider } from "@cowboy/web/services";
 import { SurfaceScope, type SurfaceProfile } from "@cowboy/web/surface/SurfaceProfile";
+import { installStorybookRuntime } from "../src/runtime/storybookRuntime";
+
+installStorybookRuntime();
 
 const MOBILE_SURFACE: SurfaceProfile = {
   kind: "mobile",

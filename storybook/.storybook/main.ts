@@ -50,6 +50,7 @@ export default defineMain({
     options: {},
   },
   stories: ["../src/stories/**/*.stories.@(ts|tsx)"],
+  staticDirs: [{ from: path.resolve(repoRoot, "web/public"), to: "/" }],
   addons: [
     "@storybook/addon-docs",
     "@storybook/addon-a11y",
