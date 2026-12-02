@@ -1,3 +1,4 @@
+import { fetchProviderAccountRevocationRaw, postProviderAccountRevocationRaw } from "./api/providerApi";
 import { ScrollEdges } from "@cowboy/app-shell";
 import { Alert, Button, Stack, Typography } from "@mui/material";
 import { useEffect, useRef, useState } from "react";
@@ -58,7 +59,7 @@ export function SubscriptionRevocation({ account, label, revoking, owner, datase
     return () => { alive.current = false; };
   }, [key, dataset]);
   async function read() {
-    const response = await fetch(path, { cache: "no-store", signal: productSessionSignal() });
+    const response = await fetchProviderAccountRevocationRaw(path, productSessionSignal());
     const body: unknown = await response.json();
     if (!response.ok) {
       if (current()) setProgress(undefined);
@@ -81,9 +82,11 @@ export function SubscriptionRevocation({ account, label, revoking, owner, datase
           sessionStorage.setItem(key, JSON.stringify(input));
           setPending(input);
         } else { input = { dataset }; }
-        const response = await fetch(path + (action === "resume" ? "/reconcile" : ""), {
-          method: "POST", headers: { "Content-Type": "application/json" }, signal: productSessionSignal(), body: JSON.stringify(input),
-        });
+        const response = await postProviderAccountRevocationRaw(
+          path + (action === "resume" ? "/reconcile" : ""),
+          JSON.stringify(input),
+          productSessionSignal(),
+        );
         const value = await response.json() as { error?: { code?: string }; account_id?: string; status?: string };
         if (!current()) return;
         if (!response.ok) {

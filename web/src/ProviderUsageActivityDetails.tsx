@@ -1,3 +1,4 @@
+import { fetchProviderUsageActivityRaw } from "./api/providerApi";
 import { useEffect, useState } from "react";
 import { expectHttpOk } from "./httpResponse";
 import {
@@ -84,12 +85,7 @@ export function ProviderUsageActivityDetails(
     const query = new URLSearchParams(range);
     if (modelFilters.length > 0) query.set("model", modelFilters.join(","));
     if (agentFilters.length > 0) query.set("agent", agentFilters.join(","));
-    void fetch(
-      `/api/usage/${
-        encodeURIComponent(usage.provider)
-      }/activity?${query.toString()}`,
-      { signal: controller.signal },
-    ).then(async (response) => {
+    void fetchProviderUsageActivityRaw(usage.provider, query.toString(), controller.signal).then(async (response) => {
       await expectHttpOk(response, "Could not load usage activity");
       const next = record(await response.json());
       if (!next) throw new Error("Invalid activity response");

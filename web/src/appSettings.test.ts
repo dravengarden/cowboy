@@ -58,12 +58,12 @@ test("Machine mutations use correlated Controller receipts instead of polling ev
   );
   assert(
     machines.includes(
-      "await fetch(`/api/machines/${encodeURIComponent(machineId)}/refresh`",
+      "refreshMachineInventoryRaw(machineId)",
     ),
   );
   assert(
     machines.includes(
-      "await fetch(`/api/machines/${encodeURIComponent(machineId)}/components/update-npm`",
+      "updateMachineNpmComponentRaw(",
     ),
   );
   assertEquals(machines.includes("/events"), false);

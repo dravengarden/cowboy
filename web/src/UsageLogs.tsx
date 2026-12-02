@@ -1,3 +1,4 @@
+import { fetchDiagnosticLogDetailRaw, fetchDiagnosticLogsRaw } from "./api/providerApi";
 import { desktopSize, glyphSize } from "./surface/desktopSize";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -96,9 +97,9 @@ export function UsageLogs(
     else setLoading(true);
     try {
       if (!append) rangeAnchorMs.current = Date.now();
-      const response = await fetch(
+      const response = await fetchDiagnosticLogsRaw(
         diagnosticLogUrl(filters, cursor, rangeAnchorMs.current),
-        signal ? { signal } : {},
+        signal,
       );
       if (!response.ok) {
         throw new Error(
@@ -167,7 +168,7 @@ export function UsageLogs(
     }
     setExpandedId(entry.id);
     setDetails((current) => ({ ...current, [entry.id]: { loading: true } }));
-    void fetch(`/api/logs/${encodeURIComponent(entry.id)}`)
+    void fetchDiagnosticLogDetailRaw(entry.id)
       .then(async (response) => {
         if (!response.ok) {
           throw new Error(

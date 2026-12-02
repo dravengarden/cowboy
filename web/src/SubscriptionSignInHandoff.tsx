@@ -1,3 +1,4 @@
+import { fetchProviderAccountsRaw } from "./api/providerApi";
 import { Alert, Button, Stack, Typography } from "@mui/material";
 import { useEffect, useState } from "react";
 import { ConfirmSheet } from "./Sheet";
@@ -25,7 +26,7 @@ export function SubscriptionSignInHandoff({ hash }: { hash: string }): React.JSX
     void (async () => {
       try {
         if (!owner || !accountId) throw new Error("Invalid sign-in reference.");
-        const response = await fetch("/api/provider-accounts", { cache: "no-store", signal: AbortSignal.any([abort.signal, productSessionSignal()]) });
+        const response = await fetchProviderAccountsRaw(AbortSignal.any([abort.signal, productSessionSignal()]));
         if (!response.ok) throw new Error("Could not load this subscription. Check your Cowboy login and retry.");
         const value: unknown = await response.json();
         if (!validSubscriptionSnapshot(value, owner)) throw new Error("Could not verify the subscription owner.");

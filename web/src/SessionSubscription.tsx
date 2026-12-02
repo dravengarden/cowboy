@@ -1,3 +1,4 @@
+import { fetchProviderAccountsRaw } from "./api/providerApi";
 import { Button, MenuItem, Stack, TextField, Typography } from "@mui/material";
 import { useEffect, useState } from "react";
 import { PREFERENCES_CHANGED } from "./aboutPreferences";
@@ -156,7 +157,7 @@ export function useSessionSubscription(active: boolean, provider: string, prefer
     setError(false);
     // Show the page's shared inventory at once; this exact read replaces it.
     setData(peekSubscriptionAccounts() as Accounts | undefined);
-    void fetch("/api/provider-accounts", { cache: "no-store", signal: abort.signal })
+    void fetchProviderAccountsRaw(abort.signal)
       .then(async (response) => {
         if (!response.ok) throw new Error("unavailable");
         const next = await response.json() as Accounts;

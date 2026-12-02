@@ -1,3 +1,4 @@
+import { fetchCardeaPasskeyOptionsRaw, verifyCardeaPasskeyAssertionRaw } from "../api/authExtraApi";
 import FingerprintRounded from "@mui/icons-material/FingerprintRounded";
 import { Alert, Button, CircularProgress } from "@mui/material";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -43,12 +44,10 @@ async function fetchCardeaPasskeyChallenge(
   signal?: AbortSignal,
 ): Promise<{ status: "ready"; challenge: CachedChallenge } | { status: "unavailable" | "retry" }> {
   try {
-    const res = await fetch(cardeaPasskeyOptionsPath(startUrl, providerId), {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { accept: "application/json" },
-      ...(signal === undefined ? {} : { signal }),
-    });
+    const res = await fetchCardeaPasskeyOptionsRaw(
+      cardeaPasskeyOptionsPath(startUrl, providerId),
+      signal,
+    );
     if (res.status === 404 || res.status === 409) return { status: "unavailable" };
     if (!res.ok) return { status: "retry" };
     const data = (await res.json()) as CardeaPasskeyOptionsResponse;
@@ -69,12 +68,10 @@ async function submitCardeaPasskeyAssertion(
   providerId: string,
   credential: PublicKeyCredential,
 ): Promise<{ ok: true; me: ProductMe } | { ok: false; message: string }> {
-  const verifyRes = await fetch(cardeaPasskeyVerifyPath(startUrl, providerId), {
-    method: "POST",
-    credentials: "same-origin",
-    headers: { "content-type": "application/json", accept: "application/json" },
-    body: JSON.stringify({ response: serializeCardeaPasskeyAssertion(credential) }),
-  });
+  const verifyRes = await verifyCardeaPasskeyAssertionRaw(
+    cardeaPasskeyVerifyPath(startUrl, providerId),
+    serializeCardeaPasskeyAssertion(credential),
+  );
   if (!verifyRes.ok) {
     return {
       ok: false,

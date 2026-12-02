@@ -1,0 +1,80 @@
+import { useMediaQuery, useTheme } from "@mui/material";
+import { useCallback, useState } from "react";
+import { useApprovalDockOwns } from "../approvalDockStore";
+import { useCallApproval } from "../callApproval";
+import { composerSessionSlice, sameComposerSessionSlice } from "../composerSessionSlice";
+import { composerTimelineSlice, sameComposerTimelineSlice } from "../composerTimelineSlice";
+import { useComposerToolbar } from "../composerToolbarConfig";
+import { useNavbarAtBottom } from "../navbarSettings";
+import { usePromptSuggestion } from "../promptSuggestions";
+import { useReadingSettings } from "../readingSettings";
+import { useHandedOff } from "../sessionHistory";
+import { type QueuedMessage, useConnected, useStoreSelector } from "../store";
+
+const EMPTY_QUEUED_MESSAGES: QueuedMessage[] = [];
+
+export function useComposerStoreSlices(sessionId: string) {
+  const draftList = useStoreSelector(
+    (snapshot) => snapshot.drafts.get(sessionId) ?? EMPTY_QUEUED_MESSAGES,
+  );
+  const sessionState = useStoreSelector(
+    (snapshot) => composerSessionSlice(snapshot.sessions, sessionId),
+    sameComposerSessionSlice,
+  );
+  const supportsCurrentTurn = useStoreSelector(
+    (snapshot) =>
+      snapshot.sessions.find((session) => session.id === sessionId)?.supports_current_turn === true,
+  );
+  const timelineState = useStoreSelector(
+    (snapshot) => composerTimelineSlice(snapshot.timelines.get(sessionId)),
+    sameComposerTimelineSlice,
+  );
+  const plan = timelineState.plan;
+  const pendingPermission = timelineState.pendingPermission;
+  const callApproval = useCallApproval(sessionId);
+  const approvalDocked = useApprovalDockOwns(sessionId);
+  const [dismissedPlanKey, setDismissedPlanKey] = useState<string | null>(null);
+  const planKey = plan?.key ?? null;
+  const dismissPlan = useCallback((): void => {
+    if (planKey !== null) setDismissedPlanKey(planKey);
+  }, [planKey]);
+  const showPlan =
+    plan !== null &&
+    plan.key !== dismissedPlanKey &&
+    !(plan.supersededByUserTurn && plan.entries.every((e) => e.status === "completed"));
+  const theme = useTheme();
+  const compact = useMediaQuery(theme.breakpoints.down("lg"));
+  const mobileToolbarIds = useComposerToolbar();
+  const [mobileQueuedEditing, setMobileQueuedEditing] = useState(false);
+  const [mobileDraftEditing, setMobileDraftEditing] = useState(false);
+  const mobilePendingEditing = mobileQueuedEditing || mobileDraftEditing;
+  const handedOff = useHandedOff(sessionId);
+  const navbarAtBottom = useNavbarAtBottom();
+  const { padding } = useReadingSettings();
+  const predictedPrompt = usePromptSuggestion(sessionId);
+  const serverConnected = useConnected();
+  return {
+    draftList,
+    sessionState,
+    supportsCurrentTurn,
+    timelineState,
+    plan,
+    pendingPermission,
+    callApproval,
+    approvalDocked,
+    dismissPlan,
+    showPlan,
+    compact,
+    mobileToolbarIds,
+    mobileQueuedEditing,
+    setMobileQueuedEditing,
+    mobileDraftEditing,
+    setMobileDraftEditing,
+    mobilePendingEditing,
+    handedOff,
+    navbarAtBottom,
+    padding,
+    predictedPrompt,
+    serverConnected,
+  };
+}

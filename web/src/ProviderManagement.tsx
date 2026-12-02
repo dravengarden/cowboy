@@ -1,3 +1,4 @@
+import { deleteProviderAuthRaw, installMachinePluginRaw, providerApiFetch } from "./api/providerApi";
 import {
   type EffectCapability,
   type MachineProviderInventory,
@@ -163,7 +164,7 @@ function ProviderManagement({
   );
   const [errors, setErrors] = useState<Record<string, string>>({});
   const { owners, authentication, uninstall } = useProviderManagementDialogs({
-    fetch: (url, init) => fetch(url, init),
+    fetch: (url, init) => providerApiFetch(url, init),
     executor: async (provider, method) =>
       providerAuthenticationExecutorEntry(
         await loadProviderCatalog(true),
@@ -381,18 +382,12 @@ function ProviderManagement({
           if (entry.release_state !== "ready" || !entry.artifact_digest) {
             throw new Error(entry.release_detail ?? "No signed runtime release is published");
           }
-          const response = await fetch(
-            `/api/machines/${encodeURIComponent(machine.id)}/plugins/${encodeURIComponent(
-              entry.provider_id,
-            )}`,
-            {
-              method: "POST",
-              headers: { "content-type": "application/json" },
-              body: JSON.stringify(
-                createPluginInstallRequest(entry.provider_version, entry.artifact_digest),
-              ),
-            },
-          );
+          const response = await installMachinePluginRaw(machine.id, entry.provider_id, {
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(
+              createPluginInstallRequest(entry.provider_version, entry.artifact_digest),
+            ),
+          });
           await expectSuccess(response, "Provider installation failed");
           return;
         }
@@ -409,12 +404,7 @@ function ProviderManagement({
           const copy = authenticationCopy(
             resolveProviderAuthenticationPresentation(entry.manifest.authentication),
           );
-          const response = await fetch(
-            `/api/plugins/${encodeURIComponent(entry.provider_id)}/auth`,
-            {
-              method: "DELETE",
-            },
-          );
+          const response = await deleteProviderAuthRaw(entry.provider_id);
           await expectSuccess(response, copy.clearFailed);
           await refreshCatalog();
           return;

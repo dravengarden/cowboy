@@ -1,3 +1,4 @@
+import { fetchSuperagentActivityRaw } from "./api/sessionApi";
 import { useEffect, useRef, useState } from "react";
 import {
   Alert,
@@ -438,12 +439,9 @@ function SuperagentActivity(): React.JSX.Element {
     loadingRef.current = true;
     setLoading(true);
     try {
-      const response = await fetch(
-        "/api/superagent/activity" + (more && next ? `?before=${encodeURIComponent(next)}` : ""),
-        {
-          cache: "no-store",
-          signal: productSessionSignal(),
-        },
+      const response = await fetchSuperagentActivityRaw(
+        more && next ? next : null,
+        productSessionSignal(),
       );
       if (!response.ok) throw new Error("Could not load supervision activity.");
       const result = await response.json();

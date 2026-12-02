@@ -1,3 +1,4 @@
+import { fetchProviderAccountsRaw, putProviderAccountsRaw } from "./api/providerApi";
 import { Alert, Button, MenuItem, Paper, Stack, TextField, Typography } from "@mui/material";
 import type { ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
@@ -128,7 +129,7 @@ export function SubscriptionManagement({ renderAccounts }: { renderAccounts?: (c
   async function load() {
     const sequence = ++loading.current;
     try {
-      const response = await fetch("/api/provider-accounts", { cache: "no-store", signal: productSessionSignal() });
+      const response = await fetchProviderAccountsRaw(productSessionSignal());
       if (!response.ok) throw new Error("Could not load subscriptions.");
       const value: unknown = await response.json();
       if (!live() || sequence !== loading.current) return;
@@ -180,10 +181,7 @@ export function SubscriptionManagement({ renderAccounts }: { renderAccounts?: (c
       // replace an uncertain create with a second operation.
       sessionStorage.setItem(journalKey, JSON.stringify(input));
       setPending(input);
-      const response = await fetch("/api/provider-accounts", {
-        method: "PUT", headers: { "Content-Type": "application/json" },
-        signal: productSessionSignal(), body: JSON.stringify(input),
-      });
+      const response = await putProviderAccountsRaw(JSON.stringify(input), productSessionSignal());
       const result = await response.json() as { status?: string; error?: { code?: string } };
       if (!live()) return false;
       if (response.ok && result.status === "committed") {

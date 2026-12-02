@@ -1,3 +1,4 @@
+import { fetchSessionMaintenanceRaw, updateMachineMaintenanceRaw } from "./api/sessionApi";
 import { useEffect, useRef, useState } from "react";
 import { orderedItems } from "./aboutPreferences";
 import { Alert, Box, Divider, FormControlLabel, Stack, Switch, Typography } from "@mui/material";
@@ -67,7 +68,7 @@ export function SessionMaintenancePanel({ order = [] }: { order?: string[] } = {
       setNow(Date.now());
       const observed = revision.current;
       try {
-        const response = await fetch("/api/session-maintenance", { signal: controller.signal });
+        const response = await fetchSessionMaintenanceRaw(controller.signal);
         await expectHttpOk(response, "Could not load automatic maintenance");
         const next = await response.json() as MaintenanceMachine[];
         if (!controller.signal.aborted && observed === revision.current) { setRows(next); setLoaded(true); setNow(Date.now()); setError(undefined); }
@@ -84,10 +85,7 @@ export function SessionMaintenancePanel({ order = [] }: { order?: string[] } = {
     setPending(row.machine.id);
     revision.current += 1;
     try {
-      const response = await fetch(`/api/machines/${encodeURIComponent(row.machine.id)}/maintenance`, {
-        method: "PUT", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ [key]: value }),
-      });
+      const response = await updateMachineMaintenanceRaw(row.machine.id, { [key]: value });
       await expectHttpOk(response, "Could not save automatic maintenance");
       const policy = await response.json() as MaintenancePolicy;
       revision.current += 1;

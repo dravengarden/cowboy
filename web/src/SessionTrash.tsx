@@ -1,3 +1,4 @@
+import { fetchTrashPreferencesRaw, savePreferencesRaw } from "./api/sessionApi";
 // Sessions Trash chrome (docs/sessions-folders.md#trash), shared by the Mobile
 // drawer and the Desktop rail. The Trash is one container pinned after the
 // whole Sessions tree. It starts collapsed and only a direct toggle opens it:
@@ -119,7 +120,7 @@ export function useTrashRetention(connected: boolean): {
   const [saving, setSaving] = useState(false);
   const load = useCallback(async (): Promise<void> => {
     try {
-      const response = await fetch("/api/preferences/trash", { cache: "no-store", signal: productSessionSignal() });
+      const response = await fetchTrashPreferencesRaw(productSessionSignal());
       if (!response.ok) return;
       setData(await response.json() as TrashPreferences);
     } catch {
@@ -141,17 +142,16 @@ export function useTrashRetention(connected: boolean): {
     if (!data) throw new Error("Trash settings are still loading. Try again.");
     setSaving(true);
     try {
-      const response = await fetch("/api/preferences", {
-        method: "PUT",
-        signal: productSessionSignal(),
-        headers: { "Content-Type": "application/json", "x-cowboy-dataset": data.dataset.dataset_id },
-        body: JSON.stringify({
+      const response = await savePreferencesRaw(
+        data.dataset.dataset_id,
+        JSON.stringify({
           operation: crypto.randomUUID(),
           scope: "trash",
           expected_revision: data.preferences.revision,
           changes: { retention_days: days },
         }),
-      });
+        productSessionSignal(),
+      );
       if (!response.ok) {
         await load();
         throw new Error(response.status === 409 ? "Trash settings changed elsewhere. Try again." : "Could not save the Trash setting.");

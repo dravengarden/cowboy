@@ -1,3 +1,4 @@
+import { fetchProviderAccountLoginReadinessRaw, providerApiFetch } from "./api/providerApi";
 import { Alert, Button, CircularProgress, MenuItem, Stack, TextField, Typography } from "@mui/material";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ConfirmSheet } from "./Sheet";
@@ -54,7 +55,7 @@ function ScopedSubscriptionLoginForm({ scope, label, onClose, request, machine: 
   const pollingUntil = useRef(Date.now() + 5 * 60_000);
   const [checksPaused, setChecksPaused] = useState(false);
   const owner = useMemo(() => subscriptionLogin(scope, {
-    fetch: (path, init) => fetch(path, { ...init, signal: AbortSignal.any([productSessionSignal(), AbortSignal.timeout(30_000)]) }),
+    fetch: (path, init) => providerApiFetch(path, { ...init, signal: AbortSignal.any([productSessionSignal(), AbortSignal.timeout(30_000)]) }),
     storage: { getItem: (key) => sessionStorage.getItem(key), setItem: (key, value) => sessionStorage.setItem(key, value), removeItem: (key) => sessionStorage.removeItem(key) },
     current: () => alive.current && !productSessionSignal().aborted && productSyncPrincipal() === scope.owner,
     changed: setView, operation: () => crypto.randomUUID(),
@@ -73,9 +74,7 @@ function ScopedSubscriptionLoginForm({ scope, label, onClose, request, machine: 
     const abort = new AbortController();
     void (async () => {
       try {
-        const response = await fetch(`/api/provider-accounts/${scope.account}/login?machine_id=${encodeURIComponent(machine)}`, {
-          cache: "no-store", signal: AbortSignal.any([abort.signal, productSessionSignal(), AbortSignal.timeout(30_000)]),
-        });
+        const response = await fetchProviderAccountLoginReadinessRaw(scope.account, machine, AbortSignal.any([abort.signal, productSessionSignal(), AbortSignal.timeout(30_000)]));
         if (!response.ok) throw new Error("Could not load login readiness.");
         const next = loginOptions(await response.json(), scope, machine);
         if (abort.signal.aborted || !alive.current || productSyncPrincipal() !== scope.owner) return;

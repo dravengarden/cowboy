@@ -1,3 +1,4 @@
+import { fetchSessionInfoRaw } from "../api/sessionApi";
 import { Alert, Button, Snackbar, TextField, Typography } from "@mui/material";
 import type React from "react";
 import {
@@ -229,7 +230,7 @@ export function SessionInfoShell({
     setInfo(null);
     setError(false);
     const ctrl = new AbortController();
-    void fetch(`/api/sessions/${encodeURIComponent(session.id)}/info`, { signal: ctrl.signal })
+    void fetchSessionInfoRaw(session.id, ctrl.signal)
       .then((r) =>
         r.ok ? (r.json() as Promise<SessionInfoPayload>) : Promise.reject(new Error("not found")),
       )

@@ -1,3 +1,4 @@
+import { issueMachineEnrollmentRaw, revokeMachineEnrollmentRaw } from "../api/machineApi";
 import { desktopSize } from "../surface/desktopSize";
 import {
   ArrowBackRounded,
@@ -71,10 +72,7 @@ export function MachineSetupPage(): React.JSX.Element {
     setBusy(true);
     setError(null);
     const name = displayName.trim();
-    void fetch("/api/machines/enrollment", {
-      method: "POST",
-      cache: "no-store",
-      credentials: "same-origin",
+    void issueMachineEnrollmentRaw({
       headers: {
         accept: "application/json",
         "content-type": "application/json",
@@ -118,10 +116,7 @@ export function MachineSetupPage(): React.JSX.Element {
     const token = issued.token;
     setBusy(true);
     setError(null);
-    void fetch("/api/machines/enrollment", {
-      method: "DELETE",
-      cache: "no-store",
-      credentials: "same-origin",
+    void revokeMachineEnrollmentRaw({
       headers: {
         accept: "application/json",
         "content-type": "application/json",

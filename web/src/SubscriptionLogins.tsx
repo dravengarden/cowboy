@@ -1,3 +1,4 @@
+import { fetchProviderAccountLoginsPageRaw } from "./api/providerApi";
 import { Alert, Button, Stack, Typography } from "@mui/material";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { productSessionSignal } from "./productSessionEnd";
@@ -54,7 +55,7 @@ export function SubscriptionLogins({ scope, label, disabled, expanded, vault, on
     const current = ++sequence.current;
     setBusy(true); setError("");
     try {
-      const response = await fetch(`/api/provider-accounts/${scope.account}/logins?limit=20&after_machine=${encodeURIComponent(after)}`, { cache: "no-store", signal: productSessionSignal() });
+      const response = await fetchProviderAccountLoginsPageRaw(scope.account, after, productSessionSignal());
       if (!response.ok) throw new Error("Could not load sign-ins.");
       const next = subscriptionLoginsPage(await response.json(), scope, after);
       if (sequence.current === current && productSyncPrincipal() === scope.owner && !productSessionSignal().aborted) {

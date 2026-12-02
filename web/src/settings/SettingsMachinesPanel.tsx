@@ -1,3 +1,4 @@
+import { reconcileMachineComponentRaw, refreshMachineInventoryRaw, revokeMachineRaw, updateMachineNpmComponentRaw } from "../api/machineApi";
 import {
   DeleteOutline,
   ExpandLess,
@@ -105,7 +106,7 @@ export function MachinesContent({ embedded = false }: { embedded?: boolean } = {
         Object.values(commandFeedbackTimers.current).forEach((timer) => globalThis.clearTimeout(timer));
     }, []);
     const refreshMachine = useCallback(async (machineId: string): Promise<void> => {
-        const response = await fetch(`/api/machines/${encodeURIComponent(machineId)}/refresh`, { method: "POST" });
+        const response = await refreshMachineInventoryRaw(machineId);
         if (!response.ok) throw new Error(await response.text() || "Could not refresh Machine inventory");
         showCommandFeedback(machineId, true);
     }, [showCommandFeedback]);
@@ -115,11 +116,11 @@ export function MachinesContent({ embedded = false }: { embedded?: boolean } = {
         setComponentErrors((current) => ({ ...current, [key]: "" }));
         void (async () => {
             try {
-                const response = await fetch(`/api/machines/${encodeURIComponent(machineId)}/components/reconcile-one`, {
-                    method: "POST",
-                    headers: { "content-type": "application/json" },
-                    body: JSON.stringify({ kind: component.id.kind, slot: component.id.slot ?? "" }),
-                });
+                const response = await reconcileMachineComponentRaw(
+                    machineId,
+                    component.id.kind,
+                    component.id.slot ?? "",
+                );
                 if (!response.ok) throw new Error(await response.text() || "Could not update component");
                 showCommandFeedback(machineId, true);
             } catch (error) {
@@ -139,11 +140,11 @@ export function MachinesContent({ embedded = false }: { embedded?: boolean } = {
         setComponentErrors((current) => ({ ...current, [key]: "" }));
         void (async () => {
             try {
-                const response = await fetch(`/api/machines/${encodeURIComponent(machineId)}/components/update-npm`, {
-                    method: "POST",
-                    headers: { "content-type": "application/json" },
-                    body: JSON.stringify({ kind: component.id.kind, slot: component.id.slot ?? "" }),
-                });
+                const response = await updateMachineNpmComponentRaw(
+                    machineId,
+                    component.id.kind,
+                    component.id.slot ?? "",
+                );
                 if (!response.ok) throw new Error(await response.text() || "Could not start update");
                 showCommandFeedback(machineId, true);
             } catch (error) {
@@ -184,10 +185,7 @@ export function MachinesContent({ embedded = false }: { embedded?: boolean } = {
         const machineId = deleteTarget.id;
         setDeleting(true);
         setDeleteError("");
-        void fetch(`/api/machines/${encodeURIComponent(machineId)}/revoke`, {
-            method: "POST",
-            credentials: "same-origin",
-        }).then(async (response) => {
+        void revokeMachineRaw(machineId).then(async (response) => {
             if (!response.ok) throw new Error(await response.text() || "Could not delete Machine");
             setDeleteTarget(null);
         }).catch((error: unknown) => {

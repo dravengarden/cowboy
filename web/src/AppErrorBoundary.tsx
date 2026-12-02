@@ -16,6 +16,7 @@
 
 import { Box, Button, Typography } from "@mui/material";
 import { Component, type ErrorInfo, type ReactNode } from "react";
+import { fetchWithRecoveryTimeout } from "./api/authExtraApi";
 import {
   forcedBundleRecoveryUrl,
   isModuleLoadError,
@@ -42,17 +43,11 @@ interface State {
 const MODULE_RECOVERY_KEY = "cowboy.module-recovery-at";
 const MODULE_RECOVERY_COOLDOWN_MS = 30_000;
 
-async function boundedRecoveryFetch(
+function boundedRecoveryFetch(
   input: RequestInfo | URL,
   init?: RequestInit,
 ): Promise<Response> {
-  const controller = new AbortController();
-  const timeout = globalThis.setTimeout(() => controller.abort(), 4_000);
-  try {
-    return await globalThis.fetch(input, { ...init, signal: controller.signal });
-  } finally {
-    globalThis.clearTimeout(timeout);
-  }
+  return fetchWithRecoveryTimeout(input, init, 4_000);
 }
 
 async function recoverLatestBundle(force = false): Promise<boolean> {

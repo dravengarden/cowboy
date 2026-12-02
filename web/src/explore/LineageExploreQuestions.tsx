@@ -1,3 +1,4 @@
+import { fetchLineageExploreQuestionsRaw, fetchLineageHopQuestionsRaw } from "../api/sessionApi";
 import {
   Box,
   Button,
@@ -190,9 +191,9 @@ async function fetchHopQuestions(
   signal?: AbortSignal,
 ): Promise<QuestionPagesResponse | null> {
   try {
-    const res = await fetch(
+    const res = await fetchLineageHopQuestionsRaw(
       hopQuestionsUrl(sessionId, hopId, beforeSeq),
-      { credentials: "same-origin", signal: signal ?? null },
+      signal,
     );
     return res.ok ? ((await res.json()) as QuestionPagesResponse) : null;
   } catch {
@@ -222,10 +223,7 @@ async function fetchQuestionPageDetail(
 ): Promise<{ events: Envelope[]; next_after_seq?: number | null } | null> {
   try {
     const suffix = afterSeq !== undefined ? `?after_seq=${String(afterSeq)}` : "";
-    const res = await fetch(
-      `/api/sessions/${encodeURIComponent(sessionId)}/lineage/${encodeURIComponent(hopId)}/question-pages/${String(pageId)}${suffix}`,
-      { credentials: "same-origin" },
-    );
+    const res = await fetchLineageExploreQuestionsRaw(sessionId, hopId, pageId, suffix);
     return res.ok ? ((await res.json()) as { events: Envelope[]; next_after_seq?: number | null }) : null;
   } catch {
     return null;

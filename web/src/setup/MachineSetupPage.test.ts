@@ -3,7 +3,7 @@ import { test } from "bun:test";
 import { assert, assertEquals } from "../../../tools/test-assert.ts";
 
 test("setup page never asks for a machine id", async () => {
-  const source = (await readFile(new URL("MachineSetupPage.tsx", import.meta.url), "utf8")) + "\n" + (await readFile(new URL("MachineSetupPrimitives.tsx", import.meta.url), "utf8"));
+  const source = (await readFile(new URL("MachineSetupPage.tsx", import.meta.url), "utf8")) + "\n" + (await readFile(new URL("MachineSetupPrimitives.tsx", import.meta.url), "utf8")) + "\n" + (await readFile(new URL("../api/machineApi.ts", import.meta.url), "utf8"));
   assertEquals(source.includes("Machine id"), false);
   assertEquals(source.includes("machine_id: id"), false);
   assertEquals(source.includes("slugMachineId"), false);
@@ -14,7 +14,7 @@ test("setup page never asks for a machine id", async () => {
 });
 
 test("setup page explains foreground and background registration", async () => {
-  const source = (await readFile(new URL("MachineSetupPage.tsx", import.meta.url), "utf8")) + "\n" + (await readFile(new URL("MachineSetupPrimitives.tsx", import.meta.url), "utf8"));
+  const source = (await readFile(new URL("MachineSetupPage.tsx", import.meta.url), "utf8")) + "\n" + (await readFile(new URL("MachineSetupPrimitives.tsx", import.meta.url), "utf8")) + "\n" + (await readFile(new URL("../api/machineApi.ts", import.meta.url), "utf8"));
   assert(source.includes("Runs in this terminal. Keep it open"));
   assert(source.includes("per-user background service"));
   assert(source.includes("MACHINE_SETUP_DOCS_URL"));
@@ -68,7 +68,7 @@ test("enrollment expiry is live and offers a fresh code", async () => {
 });
 
 test("issued enrollment can be discarded before returning to details", async () => {
-  const source = (await readFile(new URL("MachineSetupPage.tsx", import.meta.url), "utf8")) + "\n" + (await readFile(new URL("MachineSetupPrimitives.tsx", import.meta.url), "utf8"));
+  const source = (await readFile(new URL("MachineSetupPage.tsx", import.meta.url), "utf8")) + "\n" + (await readFile(new URL("MachineSetupPrimitives.tsx", import.meta.url), "utf8")) + "\n" + (await readFile(new URL("../api/machineApi.ts", import.meta.url), "utf8"));
   assert(source.includes('method: "DELETE"'));
   assert(source.includes("body: JSON.stringify({ token })"));
   assert(source.includes("setIssued(null)"));

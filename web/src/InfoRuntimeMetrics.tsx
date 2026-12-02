@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { fetchServiceMetricsRaw } from "./api/machineApi";
 import { Alert, Box, Button, Divider, Stack, Typography } from "@mui/material";
 import {
   CapacityMeter,
@@ -146,7 +147,7 @@ export function ServiceStorageInfoSection(): React.JSX.Element {
     setError(undefined);
     void (async () => {
       try {
-        const response = await fetch("/api/metrics", { signal: ctrl.signal });
+        const response = await fetchServiceMetricsRaw(ctrl.signal);
         await expectHttpOk(response, "Could not load Service metrics");
         const next = (await response.json()) as ServiceMetrics;
         const required = [

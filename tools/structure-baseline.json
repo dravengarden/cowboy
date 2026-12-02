@@ -37,7 +37,7 @@
     "web/src/derive.ts": 1147,
     "web/src/documents/repository.ts": 888,
     "web/src/mdlive/inline-preview.ts": 946,
-    "web/src/store.ts": 5743
+    "web/src/store.ts": 5737
   },
   "function": {
     "components/app-shell/connection-banner.tsx::createConnectionStore": 174,
@@ -153,7 +153,7 @@
     "web/src/CallApprovalOverlay.tsx::CallApprovalOverlay": 234,
     "web/src/CodeBufferCleanupPanel.tsx::CleanupPanel": 187,
     "web/src/CodeBufferSynchronizationPanel.tsx::SynchronizationPanel": 214,
-    "web/src/Composer.tsx::ComposerWorkspace": 707,
+    "web/src/Composer.tsx::ComposerWorkspace": 657,
     "web/src/ComposerEditor.tsx::ComposerEditor": 608,
     "web/src/ComposerSheet.tsx::ComposerSheet": 448,
     "web/src/ComposerTextarea.tsx::ComposerTextarea": 637,
@@ -180,10 +180,10 @@
     "web/src/PlanDock.tsx::DesktopPlanRail": 162,
     "web/src/PlanDock.tsx::PlanDock": 201,
     "web/src/ProductSyncDataNotice.tsx::ProductSyncDataNotice": 272,
-    "web/src/ProviderManagement.tsx::ProviderManagement": 490,
+    "web/src/ProviderManagement.tsx::ProviderManagement": 479,
     "web/src/ProviderTranscript.tsx::ProviderThoughtSteps": 231,
     "web/src/ProviderUpdateDialog.tsx::ProviderUpdateDialog": 176,
-    "web/src/ProviderUsageActivityDetails.tsx::ProviderUsageActivityDetails": 333,
+    "web/src/ProviderUsageActivityDetails.tsx::ProviderUsageActivityDetails": 328,
     "web/src/ReviewDirectoryPicker.tsx::ReviewDirectoryPicker": 284,
     "web/src/ScheduleSheet.tsx::ScheduleSheet": 159,
     "web/src/SegmentedTabs.tsx::SegmentedTabs": 175,
@@ -197,7 +197,7 @@
     "web/src/SessionReloadDialog.tsx::SessionReloadDialog": 156,
     "web/src/SessionStartSettings.tsx::SessionStartSettings": 284,
     "web/src/SettingsShell.tsx::SettingsShell": 634,
-    "web/src/SubscriptionLogin.tsx::ScopedSubscriptionLoginForm": 187,
+    "web/src/SubscriptionLogin.tsx::ScopedSubscriptionLoginForm": 185,
     "web/src/TelemetryBindingPanel.tsx::TelemetryBindingDetails": 302,
     "web/src/TelemetryMutationPanel.tsx::TelemetryMutationPanel": 335,
     "web/src/TelemetryRecoveryPanel.tsx::TelemetryRecoveryPanel": 257,
@@ -252,7 +252,7 @@
     "web/src/mdlive/inline-preview.ts::buildInlineDecorations": 355,
     "web/src/mobile/MobileSyncPill.tsx::MobileSyncPill": 206,
     "web/src/mobile/review/CodeViewer.tsx::CodeViewer": 659,
-    "web/src/mobile/review/DocumentView.tsx::DocumentView": 713,
+    "web/src/mobile/review/DocumentView.tsx::DocumentView": 609,
     "web/src/mobile/review/RemotePullPicker.tsx::RemotePullPicker": 474,
     "web/src/mobile/review/RemoteReviewApp.tsx::PullRequest": 314,
     "web/src/mobile/review/RemoteReviewApp.tsx::RemoteReviewApp": 193,
@@ -278,7 +278,7 @@
     "web/src/review/ownedReviewBuffer.ts::createReviewBuffer": 182,
     "web/src/review/useOwnedReviewBuffer.ts::useOwnedReviewBuffer": 232,
     "web/src/sendLatencyBrowserFixture.ts::run": 421,
-    "web/src/setup/MachineSetupPage.tsx::MachineSetupPage": 307,
+    "web/src/setup/MachineSetupPage.tsx::MachineSetupPage": 301,
     "web/src/store.ts::handle": 310,
     "web/src/store.ts::openBoundSocket": 237,
     "web/src/subscriptionLoginController.ts::subscriptionLogin": 232,
@@ -287,8 +287,5 @@
     "web/src/useProjectPlacement.ts::useProjectPlacement": 176,
     "web/src/useSortable.ts::useSortable": 471
   },
-  "hooks": {
-    "web/src/Composer.tsx": 49,
-    "web/src/mobile/review/DocumentView.tsx": 47
-  }
+  "hooks": {}
 }

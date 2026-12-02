@@ -1,9 +1,8 @@
-import { Box, useMediaQuery, useTheme } from "@mui/material";
+import { useComposerStoreSlices } from "./composer/useComposerStoreSlices";
+import { Box } from "@mui/material";
 import type React from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useApprovalDockOwns } from "./approvalDockStore";
 import { useCallsDockLegacy } from "./backgroundTasks";
-import { useCallApproval } from "./callApproval";
 import { ComposerDesktopWorkbench } from "./composer/ComposerDesktopWorkbench";
 import { ComposerMobileCard } from "./composer/ComposerMobileCard";
 import { ComposerOverlays } from "./composer/ComposerOverlays";
@@ -34,26 +33,19 @@ import {
   useComposerResizeAndMobileLayout,
 } from "./composer/useComposerSessionActions";
 import { useInlineImageSelection } from "./composerImageSelection";
-import { composerSessionSlice, sameComposerSessionSlice } from "./composerSessionSlice";
 import { useComposerSurfaces } from "./composerSurfaces";
 import { useTouchComposer } from "./ComposerTextarea";
-import { composerTimelineSlice, sameComposerTimelineSlice } from "./composerTimelineSlice";
-import { useComposerToolbar } from "./composerToolbarConfig";
 import type { DeliveryTarget } from "./currentTurnDelivery";
 import { prefetchDeliveryOptions } from "./deliveryPolicy";
 import { deliverySourceMatches, guardDeliveryChoice } from "./deliverySource";
 import { flushSync } from "react-dom";
 import type { Attachment } from "./attachments";
 import { useKeyboardOpen } from "./keyboardInset";
-import { useNavbarAtBottom } from "./navbarSettings";
 import { useNetworkActionState } from "./NetworkActionFeedback";
-import { usePromptSuggestion } from "./promptSuggestions";
-import { useReadingSettings } from "./readingSettings";
 import { isCurrentContextReady, pendingAgentSwitch } from "./sessionContext";
 import { useAnnouncedSessionContext } from "./SessionContextCue";
-import { useHandedOff } from "./sessionHistory";
 import { COMPOSER_FOCUS_EVENT, sessionSettingsEventMatches } from "./sessionSettingsOpen";
-import { type QueuedMessage, useConnected, useStoreSelector } from "./store";
+import { type QueuedMessage, useStoreSelector } from "./store";
 import { useReliableTouchTap, useRetargetedTouchClickGuard } from "./useReliableTouchTap";
 
 export { SessionProviderSection } from "./ComposerSheet";
@@ -266,17 +258,28 @@ export function ComposerWorkspace({
     mobileActionClickGuard.arm,
   );
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const draftList = useStoreSelector(
-    (snapshot) => snapshot.drafts.get(sessionId) ?? EMPTY_QUEUED_MESSAGES,
-  );
-  const sessionState = useStoreSelector(
-    (snapshot) => composerSessionSlice(snapshot.sessions, sessionId),
-    sameComposerSessionSlice,
-  );
-  const supportsCurrentTurn = useStoreSelector(
-    (snapshot) =>
-      snapshot.sessions.find((session) => session.id === sessionId)?.supports_current_turn === true,
-  );
+  const {
+    draftList,
+    sessionState,
+    supportsCurrentTurn,
+    timelineState,
+    plan,
+    pendingPermission,
+    callApproval,
+    approvalDocked,
+    dismissPlan,
+    showPlan,
+    compact,
+    mobileToolbarIds,
+    setMobileQueuedEditing,
+    setMobileDraftEditing,
+    mobilePendingEditing,
+    handedOff,
+    navbarAtBottom,
+    padding,
+    predictedPrompt,
+    serverConnected,
+  } = useComposerStoreSlices(sessionId);
   const runTrackedDelivery = (start: () => Promise<void> | null): void => {
     let submitted = false;
     void submitFeedback
@@ -298,64 +301,7 @@ export function ComposerWorkspace({
     runTrackedDelivery(() => currentTurnTracked(target, nextCheckpoint));
   const addWrapUpPrompt = (target?: DeliveryTarget): void =>
     runTrackedDelivery(() => wrapUpTracked(target));
-  const timelineState = useStoreSelector(
-    (snapshot) => composerTimelineSlice(snapshot.timelines.get(sessionId)),
-    sameComposerTimelineSlice,
-  );
-  // `queues`/`drafts` already merge the server rows with this device's optimistic
-  // (sending/failed) rows via the queue sync client (commitQueue) — server rows
-  // first, optimistic rebased after, reconciled out the instant their cmid lands.
-  // The agent's current plan, pinned above the queue as a collapsible dock so
-  // task progress stays in view without scrolling the transcript. null = no plan.
-  const plan = timelineState.plan;
-  // The latest unresolved tool-permission request (cheap single pass). When set,
-  // the sticky PermissionOverlay takes the floating slot INSTEAD of the
-  // turn-status pill — the two share the slot + material but never show at once.
-  const pendingPermission = timelineState.pendingPermission;
-  // Agent calls the session's policy refused, waiting for this person's
-  // answer. It ranks below a tool permission and above the turn status.
-  const callApproval = useCallApproval(sessionId);
-  // Desktop answers both in the Conversation pane's dock; this stack keeps
-  // them only where no dock is on screen (Mobile, a folded Conversation).
-  const approvalDocked = useApprovalDockOwns(sessionId);
-  // Manual dismiss: keyed on the plan's step list so it stays gone as the agent
-  // updates statuses, but a genuinely new plan (different steps) reappears.
-  const [dismissedPlanKey, setDismissedPlanKey] = useState<string | null>(null);
-  const planKey = plan?.key ?? null;
-  const dismissPlan = useCallback((): void => {
-    if (planKey !== null) setDismissedPlanKey(planKey);
-  }, [planKey]);
-  // Show the plan unless (a) the user dismissed this exact plan, or (b) it's
-  // fully complete AND the user has already moved on to a new turn — ACP never
-  // signals "plan done", so a finished plan would otherwise linger forever.
-  const showPlan =
-    plan !== null &&
-    plan.key !== dismissedPlanKey &&
-    !(plan.supersededByUserTurn && plan.entries.every((e) => e.status === "completed"));
-  // The active session's metadata, surfaced read-only inside the options
-  // sheet (mobile's "session settings" popup). Desktop shows the same facts
-  // in the always-visible sidebar, so the sheet — and this lookup — only
-  // matters on the compact tier.
-  const theme = useTheme();
-  // Touch tier collapses the agent config into a single Tune button — tapping
-  // it opens a BottomSheet with the session info + every config option in one
-  // place. Inspired by ChatGPT / DeepSeek / Gemini: chips wrap awkwardly on
-  // iPad portrait (820px) and are completely unreadable on a 390px iPhone, so
-  // the sheet pattern wins on every sub-desktop viewport. Desktop keeps the
-  // inline chip row — there's room.
-  const compact = useMediaQuery(theme.breakpoints.down("lg"));
-  const mobileToolbarIds = useComposerToolbar();
-  const mobileToolbarSettingsOpen = surfaces.modal.kind === "toolbarSettings";
-  // A Queue/Draft edit is itself a complete composer. Mobile must expose one
-  // writing focus at a time: leaving the new-message composer underneath the
-  // active row editor creates two large, nearly identical cards above the
-  // keyboard and makes the lower one look actionable even though focus belongs
-  // to the row. Keep each panel's local edit ownership, but project it here so
-  // the ordinary composer can yield its visual slot until editing completes.
-  const [mobileQueuedEditing, setMobileQueuedEditing] = useState(false);
-  const [mobileDraftEditing, setMobileDraftEditing] = useState(false);
-  const mobilePendingEditing = mobileQueuedEditing || mobileDraftEditing;
-  const handedOff = useHandedOff(sessionId);
+  const mobileToolbarSettingsOpen = surfaces.modal?.kind === "toolbarSettings";
   const onMobileQueuedEditingChange = useCallback((editing: boolean): void => {
     setMobileQueuedEditing(editing);
   }, []);
@@ -390,17 +336,14 @@ export function ComposerWorkspace({
   // When the navbar sits at the bottom it owns the home-indicator safe area and
   // renders BELOW the composer, so the composer must drop its own bottom inset
   // (otherwise a double gap opens above the bar).
-  const navbarAtBottom = useNavbarAtBottom();
   // The composer's horizontal gutter follows the reading `padding` so it lines
   // up with the transcript content above it (which uses the same value). Floored
   // at the safe-area inset so a small padding can't tuck the action-row buttons
   // under the landscape notch / rounded corner.
-  const { padding } = useReadingSettings();
 
   const busy = status === "busy";
   // The agent's predicted next prompt. Offered only while nothing runs and the
   // composer is empty; taking it fills the composer and never sends.
-  const predictedPrompt = usePromptSuggestion(sessionId);
   const offeredPrompt =
     predictedPrompt !== null && !busy && !preparing && attachments.length === 0
       ? predictedPrompt
@@ -413,7 +356,6 @@ export function ComposerWorkspace({
   const starting = status === "starting";
   // Without a live server a send is queued until Cowboy is reachable, so the
   // button names that outcome instead of promising an immediate send.
-  const serverConnected = useConnected();
   const currentTurnAvailable = serverConnected && status === "busy" && supportsCurrentTurn;
   const wrapUpAvailable =
     serverConnected &&

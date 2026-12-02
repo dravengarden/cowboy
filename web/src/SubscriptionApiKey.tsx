@@ -1,3 +1,4 @@
+import { saveProviderAccountCredentialsRaw } from "./api/providerApi";
 import { Alert, Button, Stack, TextField } from "@mui/material";
 import { useState } from "react";
 import { ProviderAccountStatus } from "./ProviderAccountIdentity";
@@ -41,10 +42,11 @@ export function SubscriptionApiKey({ account, method, credential, disabled, expa
     if (!method || !secret.trim()) return;
     setBusy(true); setError("");
     try {
-      const response = await fetch(`/api/provider-accounts/${encodeURIComponent(account)}/credentials`, {
-        method: "POST", headers: { "Content-Type": "application/json" }, cache: "no-store",
-        signal: productSessionSignal(), body: JSON.stringify({ method: method.id, secret }),
-      });
+      const response = await saveProviderAccountCredentialsRaw(
+        account,
+        JSON.stringify({ method: method.id, secret }),
+        productSessionSignal(),
+      );
       if (response.ok) { setSecret(""); onChange(); return; }
       const body = await response.json().catch(() => undefined) as { error?: { code?: string } } | undefined;
       setError(apiKeyErrorText(body?.error?.code));

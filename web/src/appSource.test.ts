@@ -20,6 +20,7 @@ export const SPLIT_SOURCES = {
     "./app/AppDialogsHost.tsx",
     "./DeleteSessionShell.tsx",
     "./settings/DesktopSettingsPrimitives.tsx",
+    "./api/machineApi.ts",
     "./settings/SettingsMachinesPanel.tsx",
     "./settings/MobileSettingsRoutesView.tsx",
     "./settings/SettingsDesktopShortcutBar.tsx",
@@ -66,6 +67,7 @@ export const SPLIT_SOURCES = {
   ],
   "Composer.tsx": [
     "./Composer.tsx",
+    "./composer/useComposerStoreSlices.ts",
     "./composer/useComposerSessionActions.ts",
     "./composer/ComposerWorkspaceStack.tsx",
     "./composer/ComposerDesktopWorkbench.tsx",
@@ -89,6 +91,7 @@ export const SPLIT_SOURCES = {
     "./composerSheet/SessionProviderSections.tsx",
     "./composerImageSelection.tsx",
     "./DraftMoveSurfaces.tsx",
+    "./api/sessionApi.ts",
     "./ContextRolloverSettings.tsx",
   ],
   "desktop/DesktopTopBarControls.tsx": [
@@ -147,6 +150,7 @@ export const SPLIT_SOURCES = {
     "./mobile/review/ReviewContextButton.tsx",
     "./mobile/review/ReviewProjectCheckoutRow.tsx",
     "./mobile/review/DocumentView.tsx",
+    "./mobile/review/useDocumentScrollRestoration.ts",
     "./mobile/review/documentViewTypes.ts",
     "./mobile/review/DocumentLoadErrorView.tsx",
     "./mobile/review/DocumentBodyContent.tsx",

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { fetchCacheProtectionRaw, fetchContextRolloverRaw, saveContextRolloverRaw, triggerCacheProtectionRaw } from "./api/sessionApi";
 import { Button, Stack, Switch, Typography } from "@mui/material";
 import { PREFERENCES_CHANGED } from "./aboutPreferences";
 import type { DeepseekCacheProtectionStatus } from "./ComposerSheet";
@@ -101,7 +102,7 @@ export function ContextRolloverSettings({
   useEffect(() => {
     const controller = new AbortController();
     const refresh = (): void => {
-      void fetch(contextRolloverUrl(sessionId), { signal: controller.signal })
+      void fetchContextRolloverRaw(contextRolloverUrl(sessionId), controller.signal)
         .then(async (response) => {
           await expectHttpOk(response, "Could not load context renewal");
           setView((await response.json()) as ContextRolloverView);
@@ -127,11 +128,7 @@ export function ContextRolloverSettings({
   const save = useCallback(
     (enabled: boolean | null): void => {
       setSaving(true);
-      void fetch(contextRolloverUrl(sessionId), {
-        method: "PUT",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ enabled }),
-      })
+      void saveContextRolloverRaw(contextRolloverUrl(sessionId), enabled)
         .then(async (response) => {
           await expectHttpOk(response, "Could not save context renewal");
           setView((await response.json()) as ContextRolloverView);
@@ -211,10 +208,7 @@ export function useCacheProtectionStatus(
     }
     const controller = new AbortController();
     const refresh = (): void => {
-      void fetch(`/api/sessions/${encodeURIComponent(sessionId)}/cache-protection`, {
-        cache: "no-store",
-        signal: controller.signal,
-      })
+      void fetchCacheProtectionRaw(sessionId, controller.signal)
         .then(async (response) => {
           await expectHttpOk(response, "Could not load cache protection status");
           const value = (await response.json()) as DeepseekCacheProtectionStatus;
@@ -277,9 +271,7 @@ export function CacheProtectionDisableButton({
           const targetId = sessionId;
           setBusyFor(targetId);
           setErrFor(null);
-          void fetch(`/api/sessions/${encodeURIComponent(targetId)}/cache-protection`, {
-            method: "POST",
-          })
+          void triggerCacheProtectionRaw(targetId)
             .then(async (response) => {
               await expectHttpOk(response, "Could not revoke gateway keepalive");
               onDisabled?.();

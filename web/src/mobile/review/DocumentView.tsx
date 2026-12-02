@@ -1,3 +1,4 @@
+import { useDocumentScrollRestoration } from "./useDocumentScrollRestoration";
 import { Box, CircularProgress, Stack } from "@mui/material";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { mutateMobileReview as mutateReviewState } from "../../store";
@@ -12,13 +13,12 @@ import { ReviewCodeStatus } from "./ReviewCodeStatus";
 import { ReviewDiffCodeStatus } from "./ReviewDiffCodeStatus";
 import { ReviewDocumentFooter } from "./ReviewDocumentFooter";
 import { useOwnedReviewDiff } from "../../review/useOwnedReviewDiff";
-import { captureTextScrollAnchor, DOCUMENT_REFRESH_RESUME_GRACE_MS, restoreTextScrollAnchor, type TextScrollAnchor } from "./documentRefreshModel";
+import { captureTextScrollAnchor, DOCUMENT_REFRESH_RESUME_GRACE_MS, restoreTextScrollAnchor } from "./documentRefreshModel";
 import { isReviewMediaPath, reviewPreviewKind } from "./reviewPreview";
-import { readReviewSettings, subscribeReviewSettings, useReviewSettings } from "../../review/reviewSettings";
+import { useReviewSettings } from "../../review/reviewSettings";
 import { ReviewSelectionBar } from "./ReviewSelectionBar";
 import { nextReviewLineSelection, type ReviewLineSelection, type ReviewQuestion, reviewSelectionMessage } from "../../review/reviewLineSelection";
 import type { CodeLanguage } from "../../review/codeApi";
-import { restoreReviewScrollTop } from "./reviewScrollPosition";
 import { DocumentLoadErrorView, DocumentPendingUpdateBanner } from "./DocumentLoadErrorView";
 import { DocumentBodyContent } from "./DocumentBodyContent";
 import { DocumentSymbolInspector } from "./DocumentSymbolInspector";
@@ -176,8 +176,6 @@ export function DocumentView({
     key: "",
     count: 0,
   });
-  const positionTimer = useRef<number | undefined>(undefined);
-  const pendingPosition = useRef<number | undefined>(undefined);
   const hunks = target.kind === "diff" ? diffHunkLines(text) : [];
   const tabKey = target.kind === "source"
     ? `source:${target.path}`
@@ -185,28 +183,31 @@ export function DocumentView({
   const scrollKey = `${sessionId}:${tabKey}`;
   const outerScrollKey = `${scrollKey}:page`;
   const editorScrollKey = `${scrollKey}:editor`;
-  const outerScrollRef = useRef<HTMLDivElement>(null);
-  const outerRestoreFrame = useRef(0);
-  const appliedOuterRestore = useRef<string | undefined>(undefined);
-  const outerScrollable = markdownPreview || previewKind === "mermaid" ||
-    mediaPreview || settings.softWrap;
-  const outerAnchor = useRef<TextScrollAnchor | undefined>(undefined);
-  // Toggling Markdown wrap reflows every code block and table. The store
-  // notifies synchronously, before React replaces the old layout, so the
-  // reading anchor is captured here and restored after the reflow below.
-  const markdownPreviewRef = useRef(markdownPreview);
-  markdownPreviewRef.current = markdownPreview;
-  useEffect(() => {
-    let wrap = readReviewSettings().markdownSoftWrap;
-    return subscribeReviewSettings(() => {
-      const next = readReviewSettings().markdownSoftWrap;
-      if (next === wrap) return;
-      wrap = next;
-      const scroller = outerScrollRef.current;
-      if (!markdownPreviewRef.current || !scroller) return;
-      outerAnchor.current = captureTextScrollAnchor(scroller);
-    });
-  }, []);
+  const {
+    outerScrollRef,
+    appliedOuterRestore,
+    outerScrollable,
+    outerAnchor,
+    persistVisibleLine,
+  } = useDocumentScrollRestoration({
+    sessionId,
+    target,
+    revision,
+    loadedPath,
+    loading,
+    error,
+    text,
+    markdownPreview,
+    previewKind,
+    mediaPreview,
+    softWrap: settings.softWrap,
+    outerScrollKey,
+    previewAnchor,
+    readScrollPosition,
+    rememberScrollPosition,
+    onVisibleSourceLine,
+    mutateMobileReview,
+  });
   const documentState = useRef({
     loading,
     error,
@@ -221,111 +222,6 @@ export function DocumentView({
   );
   const pendingRef = useRef(pendingUpdate);
   pendingRef.current = pendingUpdate;
-  // A `#heading` may arrive before the file it belongs to has loaded (a
-  // cross-file `other.md#section`), so the scroll waits for THIS document to be
-  // the one asked for and for its text to be on screen. Consumed by id, so the
-  // same anchor tapped twice still scrolls.
-  const appliedAnchor = useRef(0);
-  useLayoutEffect(() => {
-    if (
-      !previewAnchor || !markdownPreview ||
-      previewAnchor.path !== target.path ||
-      loadedPath !== target.path || appliedAnchor.current === previewAnchor.id
-    ) return undefined;
-    const frame = globalThis.requestAnimationFrame(() => {
-      const scroller = outerScrollRef.current;
-      const heading = scroller?.querySelector<HTMLElement>(
-        `[id="${CSS.escape(previewAnchor.hash)}"]`,
-      );
-      if (!scroller || !heading) return;
-      appliedAnchor.current = previewAnchor.id;
-      // Position by measurement rather than scrollIntoView: the preview lives
-      // inside the peek compositor, and scrollIntoView on iOS may scroll an
-      // ancestor instead, dragging the whole workspace sideways.
-      const top = scroller.scrollTop +
-        heading.getBoundingClientRect().top -
-        scroller.getBoundingClientRect().top - 12;
-      scroller.scrollTop = Math.max(0, top);
-      rememberScrollPosition(outerScrollKey, scroller.scrollTop);
-    });
-    return () => globalThis.cancelAnimationFrame(frame);
-  }, [
-    loadedPath,
-    markdownPreview,
-    outerScrollKey,
-    previewAnchor,
-    rememberScrollPosition,
-    target.path,
-    text,
-  ]);
-
-  useLayoutEffect(() => {
-    if (
-      !outerScrollable || loading || error || loadedPath !== target.path ||
-      appliedOuterRestore.current === outerScrollKey
-    ) return undefined;
-    globalThis.cancelAnimationFrame(outerRestoreFrame.current);
-    outerRestoreFrame.current = globalThis.requestAnimationFrame(() => {
-      const element = outerScrollRef.current;
-      if (!element || appliedOuterRestore.current === outerScrollKey) return;
-      appliedOuterRestore.current = outerScrollKey;
-      const restored = restoreReviewScrollTop(
-        element,
-        readScrollPosition(outerScrollKey),
-      );
-      rememberScrollPosition(outerScrollKey, restored);
-    });
-    return () => globalThis.cancelAnimationFrame(outerRestoreFrame.current);
-  }, [
-    error,
-    loadedPath,
-    loading,
-    outerScrollKey,
-    outerScrollable,
-    readScrollPosition,
-    rememberScrollPosition,
-    target.path,
-    text,
-  ]);
-
-  const persistVisibleLine = useCallback((line: number): void => {
-    if (target.kind !== "source") return;
-    onVisibleSourceLine(line);
-    pendingPosition.current = line;
-    if (positionTimer.current !== undefined) {
-      globalThis.clearTimeout(positionTimer.current);
-    }
-    positionTimer.current = globalThis.setTimeout(() => {
-      const pendingLine = pendingPosition.current;
-      positionTimer.current = undefined;
-      pendingPosition.current = undefined;
-      if (pendingLine === undefined) return;
-      mutateMobileReview(sessionId, "setPosition", {
-        path: target.path,
-        line: pendingLine,
-        revision: revision ?? null,
-      });
-    }, 500);
-  }, [onVisibleSourceLine, revision, sessionId, target]);
-
-  useEffect(() => {
-    return () => {
-      if (positionTimer.current !== undefined) {
-        globalThis.clearTimeout(positionTimer.current);
-        positionTimer.current = undefined;
-      }
-      const line = pendingPosition.current;
-      pendingPosition.current = undefined;
-      if (target.kind === "source" && line !== undefined) {
-        mutateMobileReview(sessionId, "setPosition", {
-          path: target.path,
-          line,
-          revision: revision ?? null,
-        });
-      }
-    };
-  }, [revision, sessionId, target]);
-
   const {
     hover,
     hoverOpen,

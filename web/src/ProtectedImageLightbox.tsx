@@ -1,3 +1,4 @@
+import { fetchProtectedImageRaw } from "./api/sessionApi";
 import { useContext, useEffect, useState } from "react";
 import { ImageLightbox, type ImageLightboxProps } from "@cowboy/app-shell";
 import {
@@ -20,7 +21,7 @@ export function ProtectedImageLightbox(props: ImageLightboxProps): React.JSX.Ele
     if (!source) return;
     const abort = new AbortController();
     let display: ImageDisplayUrl | undefined;
-    void fetch(source, { credentials: "same-origin", signal: abort.signal }).then(async (response) => {
+    void fetchProtectedImageRaw(source, abort.signal).then(async (response) => {
       if (!response.ok) throw new Error("Image access failed");
       const blob = await response.blob();
       if (abort.signal.aborted) return;

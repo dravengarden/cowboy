@@ -1,3 +1,4 @@
+import { fetchSessionInfoRaw } from "../api/sessionApi";
 import { Circle, Schedule } from "@mui/icons-material";
 import {
   alpha,
@@ -341,9 +342,7 @@ export function DesktopSessionInfoPanel({
     setInfo(null);
     setError(false);
     const ctrl = new AbortController();
-    void fetch(`/api/sessions/${encodeURIComponent(session.id)}/info`, {
-      signal: ctrl.signal,
-    })
+    void fetchSessionInfoRaw(session.id, ctrl.signal)
       .then((response) =>
         response.ok
           ? (response.json() as Promise<SessionInfoPayload>)
