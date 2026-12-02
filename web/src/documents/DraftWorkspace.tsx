@@ -1,4 +1,5 @@
 import { DraftCommands, SessionDropTargets } from "./DraftWorkspaceAux";
+import { DraftWorkspaceOverlays } from "./DraftWorkspaceOverlays";
 import { desktopSize } from "../surface/desktopSize";
 import { shortcutKey } from "../desktop/commands/imeShortcut";
 import { defaultDraftTitle } from "./defaultDraftTitle";
@@ -14,8 +15,6 @@ import {
   ListItemButton,
   ListItemIcon,
   ListItemText,
-  Menu,
-  MenuItem,
   Stack,
   Tab,
   Tabs,
@@ -46,13 +45,7 @@ import {
 import { DesktopWorkspaceProvider } from "../desktop/DesktopWorkspaceController";
 import { desktopFocusRootSx } from "../desktop/desktopFocusPrimitives";
 import { EditorExtensionsCommand } from "../editorExtensions/EditorExtensionsDialog";
-import {
-  FolderNameShell,
-  FolderPickerShell,
-  SESSION_FOLDER_SHEET_HOST,
-} from "../SessionFolderUi";
-import { DraftTrashConfirmation } from "./DraftTrashConfirmation";
-import { DraftDestinationPicker } from "../DraftDestinationPicker";
+import { SESSION_FOLDER_SHEET_HOST } from "../SessionFolderUi";
 import { useBootReady } from "../useBootReady";
 import { DraftEditor, type DraftFlush } from "./DraftEditor";
 import {
@@ -64,8 +57,6 @@ import {
 } from "./model";
 import { draftRepository, useDraftLibrary } from "./store";
 import { leaveDrafts, openDrafts } from "./navigation";
-import { copyDraftToSession } from "./transfer";
-import { recordUndo } from "../undoActions";
 
 export function DraftWorkspace(
   { id }: { id: string | null },
@@ -676,125 +667,27 @@ function DraftWorkspaceBody(
         </Stack>
       </Box>
       <Box {...{ [SESSION_FOLDER_SHEET_HOST]: "" }} />
-      <Menu
-        anchorEl={menu?.anchor}
-        open={menu !== null}
-        onClose={() => setMenu(null)}
-      >
-        {menu?.entry.deleted
-          ? (
-            <MenuItem
-              onClick={() => {
-                const entry = menu.entry;
-                setMenu(null);
-                attempt(() => change(entry, { type: "restore" }));
-              }}
-            >
-              Restore
-            </MenuItem>
-          )
-          : (
-            <>
-              <MenuItem
-                onClick={() => {
-                  const entry = menu!.entry;
-                  flushSync(() => {
-                    setMenu(null);
-                    setNaming({ kind: "rename", entry });
-                  });
-                }}
-              >
-                Rename…
-              </MenuItem>
-              <MenuItem
-                onClick={() => {
-                  setMoving(menu!.entry);
-                  setMenu(null);
-                }}
-              >
-                Move…
-              </MenuItem>
-              {menu?.entry.kind === "document" && (
-                <MenuItem
-                  onClick={() => {
-                    setDestination(menu.entry.id);
-                    setMenu(null);
-                  }}
-                >
-                  Copy to Session…
-                </MenuItem>
-              )}
-              <MenuItem
-                onClick={() => {
-                  setDeleting(menu!.entry);
-                  setMenu(null);
-                }}
-              >
-                Move to Trash
-              </MenuItem>
-            </>
-          )}
-      </Menu>
-      {naming && (
-        <FolderNameShell
-          title={naming.kind === "folder" ? "New draft folder" : "Rename draft"}
-          initial={naming.entry?.title ?? ""}
-          confirmLabel={naming.kind === "folder" ? "Create" : "Rename"}
-          onClose={() => setNaming(null)}
-          onConfirm={(name) =>
-            attempt(async () => {
-              if (naming.entry) {
-                await change(naming.entry, { type: "rename", title: name });
-              } else await draftRepository().create(name, folder, "folder");
-              setNaming(null);
-            })}
-        />
-      )}
-      {moving && (
-        <FolderPickerShell
-          rootLabel="Drafts · top level"
-          title={`Move ${moving.title}`}
-          value={tree}
-          current={moving.parent_id}
-          exclude={moving.kind === "folder" ? moving.id : null}
-          onClose={() => setMoving(null)}
-          onPick={(parent) => move(moving.id, parent)}
-        />
-      )}
-      {deleting && (
-        <DraftTrashConfirmation
-          busy={busy}
-          title={deleting.title}
-          onClose={() => setDeleting(null)}
-          onConfirm={() =>
-            attempt(async () => {
-              const entry = deleting;
-              await change(entry, { type: "trash" });
-              setDeleting(null);
-              if (id === entry.id) await navigate(null);
-              recordUndo(`"${entry.title || "Draft"}" moved to Trash`, [
-                { kind: "restore_draft", id: entry.id },
-              ]);
-            })}
-        >
-          {deleting.kind === "folder"
-            ? "Move any contents out of this folder first."
-            : "You can restore this draft from Trash."}
-        </DraftTrashConfirmation>
-      )}
-      {destination && (
-        <DraftDestinationPicker
-          title="Add draft to Session"
-          sourceId=""
-          onClose={() => setDestination(null)}
-          onPick={(session) =>
-            attempt(async () => {
-              if (destination === id) await beforeLeave.current();
-              await copyDraftToSession(destination, session.id, session.title);
-              setDestination(null);
-            })}
-        />
-      )}
+      <DraftWorkspaceOverlays
+        id={id}
+        folder={folder}
+        tree={tree}
+        busy={busy}
+        menu={menu}
+        naming={naming}
+        moving={moving}
+        deleting={deleting}
+        destination={destination}
+        beforeLeave={beforeLeave}
+        setMenu={setMenu}
+        setNaming={setNaming}
+        setMoving={setMoving}
+        setDeleting={setDeleting}
+        setDestination={setDestination}
+        attempt={attempt}
+        change={change}
+        move={move}
+        navigate={navigate}
+      />
     </Stack>
   );
 }

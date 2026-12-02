@@ -344,3 +344,35 @@ function DesktopModalGrammarBar(): React.JSX.Element {
     </Box>
   );
 }
+
+/** Canonical padded content wrapper for non-workbench `DesktopModal` forms. */
+export function DesktopModalBody({
+  children,
+}: {
+  children: ReactNode;
+}): React.JSX.Element {
+  return <Box sx={{ px: 2.25, py: 2 }}>{children}</Box>;
+}
+
+/** Canonical padded footer row for `DesktopModal` actions. */
+export function DesktopModalFooter({
+  leading,
+  children,
+}: {
+  leading?: ReactNode;
+  children: ReactNode;
+}): React.JSX.Element {
+  return (
+    <Stack
+      direction="row"
+      alignItems="center"
+      spacing={1}
+      sx={{ px: 2.25, py: 1.25, width: "100%" }}
+    >
+      {leading ? <Box sx={{ minWidth: 0, flex: 1 }}>{leading}</Box> : <Box sx={{ flex: 1 }} />}
+      <Stack direction="row" alignItems="center" spacing={1}>
+        {children}
+      </Stack>
+    </Stack>
+  );
+}

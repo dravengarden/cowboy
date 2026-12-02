@@ -25,7 +25,7 @@ export {
   type DesktopLeaderMenuEntry,
   type DesktopLeaderMenuGroup,
 } from "../desktop/commands/DesktopLeaderMenu";
-export { DesktopModal } from "../desktop/DesktopModal";
+export { DesktopModal, DesktopModalBody, DesktopModalFooter } from "../desktop/DesktopModal";
 export { DesktopPanel } from "../desktop/DesktopPanel";
 export {
   DesktopPromptBufferBar,

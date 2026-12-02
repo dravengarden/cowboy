@@ -162,7 +162,7 @@ function RunConfigurationWorkbenchDemo() {
             size="small"
             variant="contained"
             onClick={() => setOpen(true)}
-            endIcon={<ShortcutKeycap keyLabel="R" variant="modal" accent />}
+            endIcon={<ShortcutKeycap keyLabel="R" variant="modal" onPrimary />}
           >
             Open Run Configuration
           </Button>

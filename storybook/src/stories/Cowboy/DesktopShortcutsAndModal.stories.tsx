@@ -1,14 +1,31 @@
 import React, { useState } from "react";
-import { Box, Button, Paper, Stack, Typography } from "@mui/material";
+import {
+  Box,
+  Button,
+  FormControlLabel,
+  MenuItem,
+  Paper,
+  Stack,
+  Switch,
+  TextField,
+  Typography,
+} from "@mui/material";
+import { TuneRounded } from "@mui/icons-material";
 import preview from "../../../.storybook/preview";
 import {
   DesktopModal,
+  DesktopModalBody,
+  DesktopModalFooter,
   DesktopShortcutBar,
+  InfoRow,
+  ProviderMark,
+  SegmentedTabs,
   ShortcutKeycap,
   type DesktopShortcutGroup,
   type ShortcutKeycapAvailability,
   type ShortcutKeycapVariant,
 } from "@cowboy/web/components";
+import { PROVIDER_MANIFESTS } from "../../fixtures/providers";
 
 const VARIANTS: readonly ShortcutKeycapVariant[] = ["default", "global", "context", "modal"];
 const STATES: readonly ShortcutKeycapAvailability[] = ["inactive", "available", "active"];
@@ -40,8 +57,25 @@ const DEMO_SHORTCUT_GROUPS: readonly DesktopShortcutGroup[] = [
   },
 ];
 
+const MODEL_OPTIONS = [
+  { value: "claude-opus-4-7", label: "Claude Opus 4.7 · Deep reasoning" },
+  { value: "claude-sonnet-4-6", label: "Claude Sonnet 4.6 · Balanced" },
+  { value: "claude-haiku-4-5", label: "Claude Haiku 4.5 · Fast" },
+] as const;
+
+const EFFORT_OPTIONS = [
+  { value: "low", label: "Low" },
+  { value: "medium", label: "Medium" },
+  { value: "high", label: "High" },
+  { value: "xhigh", label: "Max" },
+];
+
 function DesktopShortcutGrammarShowcase() {
   const [modalOpen, setModalOpen] = useState(false);
+  const [model, setModel] = useState<string>("claude-opus-4-7");
+  const [effort, setEffort] = useState<string>("high");
+  const [autoApproveEdits, setAutoApproveEdits] = useState(true);
+  const [appliedSummary, setAppliedSummary] = useState("claude-opus-4-7 · high effort");
 
   return (
     <Box
@@ -58,8 +92,7 @@ function DesktopShortcutGrammarShowcase() {
             Cowboy Desktop Always-Visible Shortcut Grammar
           </Typography>
           <Typography variant="body2" color="text.secondary">
-            Every reachable Desktop control carries a live `ShortcutKeycap` slot reflecting
-            `inactive` / `available` / `active` state (see `web/src/desktop/FOCUS.md`).
+            Shared ShortcutKeycap grammar across global chrome, focused regions, and modal actions.
           </Typography>
         </Box>
 
@@ -110,17 +143,19 @@ function DesktopShortcutGrammarShowcase() {
           <Stack direction="row" alignItems="center" justifyContent="space-between" spacing={2}>
             <Box>
               <Typography variant="subtitle2" fontWeight={600}>
-                Keyboard-Owned DesktopModal
+                Run Configuration Dialog
               </Typography>
               <Typography variant="caption" color="text.secondary">
-                Instant modal transition, IME-safe Escape handling, and explicit Enter/Esc keycaps.
+                Active: {appliedSummary} · {autoApproveEdits ? "auto-approve workspace edits" : "ask before edits"}
               </Typography>
             </Box>
             <Button
               variant="contained"
               size="small"
+              disableElevation
               onClick={() => setModalOpen(true)}
-              endIcon={<ShortcutKeycap keyLabel="R" variant="modal" availability="available" />}
+              endIcon={<ShortcutKeycap keyLabel="R" variant="modal" onPrimary />}
+              sx={{ textTransform: "none", fontWeight: 600 }}
             >
               Open Run Configuration
             </Button>
@@ -132,31 +167,100 @@ function DesktopShortcutGrammarShowcase() {
           onClose={() => setModalOpen(false)}
           title="Run Configuration"
           description="hawk · claude-code · isolated worktree"
+          icon={<TuneRounded fontSize="small" color="primary" />}
           width={560}
           footer={
-            <Stack direction="row" spacing={1} justifyContent="flex-end" sx={{ width: "100%" }}>
+            <DesktopModalFooter
+              leading={
+                <Stack direction="row" spacing={0.75} alignItems="center">
+                  <ProviderMark manifest={PROVIDER_MANIFESTS.claudeCode} size={14} />
+                  <Typography variant="caption" color="text.secondary" noWrap>
+                    Applies cleanly on next turn
+                  </Typography>
+                </Stack>
+              }
+            >
               <Button
                 size="small"
+                color="inherit"
                 onClick={() => setModalOpen(false)}
                 endIcon={<ShortcutKeycap keyLabel="Esc" variant="modal" />}
+                sx={{ textTransform: "none", fontWeight: 600 }}
               >
                 Cancel
               </Button>
               <Button
                 size="small"
                 variant="contained"
-                onClick={() => setModalOpen(false)}
-                endIcon={<ShortcutKeycap keyLabel="Enter" variant="modal" accent />}
+                disableElevation
+                onClick={() => {
+                  setAppliedSummary(`${model} · ${effort} effort`);
+                  setModalOpen(false);
+                }}
+                endIcon={<ShortcutKeycap keyLabel="Enter" variant="modal" onPrimary />}
+                sx={{ textTransform: "none", fontWeight: 600 }}
               >
                 Apply &amp; Reload
               </Button>
-            </Stack>
+            </DesktopModalFooter>
           }
         >
-          <Typography variant="body2" color="text.secondary">
-            DesktopModal preserves focus ownership, blocks premature Esc during CJK IME composition,
-            and returns focus to the triggering control on close.
-          </Typography>
+          <DesktopModalBody>
+            <Stack spacing={2}>
+              <TextField
+                select
+                size="small"
+                label="Model"
+                value={model}
+                onChange={(event) => setModel(event.target.value)}
+                fullWidth
+              >
+                {MODEL_OPTIONS.map((opt) => (
+                  <MenuItem key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </MenuItem>
+                ))}
+              </TextField>
+
+              <Box>
+                <Typography
+                  variant="caption"
+                  color="text.secondary"
+                  sx={{ display: "block", mb: 0.75, fontWeight: 600 }}
+                >
+                  Reasoning effort
+                </Typography>
+                <SegmentedTabs
+                  value={effort}
+                  options={EFFORT_OPTIONS}
+                  onChange={setEffort}
+                  aria-label="Reasoning effort"
+                />
+              </Box>
+
+              <Paper variant="outlined" sx={{ px: 1.5, py: 1, borderRadius: 1.5 }}>
+                <Stack spacing={0.75}>
+                  <InfoRow k="Machine" v="hawk (NixOS · local worktree)" />
+                  <InfoRow k="Workspace" v="/srv/storage/fast0/agent/worktrees/cowboy/storybook-11" />
+                </Stack>
+              </Paper>
+
+              <FormControlLabel
+                control={
+                  <Switch
+                    size="small"
+                    checked={autoApproveEdits}
+                    onChange={(_, checked) => setAutoApproveEdits(checked)}
+                  />
+                }
+                label={
+                  <Typography variant="body2">
+                    Auto-approve workspace file edits inside this worktree
+                  </Typography>
+                }
+              />
+            </Stack>
+          </DesktopModalBody>
         </DesktopModal>
       </Box>
 
@@ -178,7 +282,10 @@ export const Default = meta.story({
   parameters: {
     appleDevice: {
       defaults: {
-        device: "reset",
+        device: "desktop",
+        orientation: "landscape",
+        chrome: false,
+        theme: "dark",
       },
     },
   },

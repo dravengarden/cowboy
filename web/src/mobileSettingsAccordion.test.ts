@@ -54,9 +54,7 @@ test("mobile Settings uses an index and one lightweight detail route", () => {
 });
 
 test("mobile Account keeps its independent cards visibly separated", () => {
-  const routeStart = appSource.indexOf(
-    '<MobileSettingsRoute\n                    id="account"',
-  );
+  const routeStart = appSource.search(/<MobileSettingsRoute\s+id="account"/u);
   const routeEnd = appSource.indexOf("</MobileSettingsRoute>", routeStart);
   assert(routeStart >= 0);
   assert(routeEnd > routeStart);

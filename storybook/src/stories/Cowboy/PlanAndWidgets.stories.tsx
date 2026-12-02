@@ -3,6 +3,9 @@ import { Box, Button, Chip, Paper, Stack, Table, TableBody, TableCell, TableHead
 import preview from "../../../.storybook/preview";
 import {
   DesktopModal,
+  DesktopModalBody,
+  DesktopModalFooter,
+  InfoRow,
   DesktopPanel,
   PlanDock,
   ShortcutKeycap,
@@ -136,12 +139,33 @@ function PlanAndWidgetsDemo() {
         open={widgetOpen}
         onClose={() => setWidgetOpen(false)}
         title="Widget Inspector · #ui-coverage"
-        description="Expanded full-height widget view"
+        description="Interactive coverage breakdown · cowboy web"
         width={720}
+        footer={
+          <DesktopModalFooter>
+            <Button
+              size="small"
+              variant="contained"
+              disableElevation
+              onClick={() => setWidgetOpen(false)}
+              endIcon={<ShortcutKeycap keyLabel="Esc" variant="modal" onPrimary />}
+              sx={{ textTransform: "none", fontWeight: 600 }}
+            >
+              Close
+            </Button>
+          </DesktopModalFooter>
+        }
       >
-        <Typography variant="body2" color="text.secondary">
-          WidgetCard hands off to the inspector modal when opened from a transcript row.
-        </Typography>
+        <DesktopModalBody>
+          <Stack spacing={1.5}>
+            <InfoRow k="Widget ID" v="#ui-coverage · interactive-html" />
+            <InfoRow k="Stories Verified" v="23 / 23 stories passing in dark & light themes" />
+            <InfoRow k="Web Unit Suite" v="3,243 tests passed · 0 structure regressions" />
+            <Typography variant="body2" color="text.secondary">
+              Expanded widgets preserve their DOM state and focus ownership when promoted from a transcript card into the inspector modal.
+            </Typography>
+          </Stack>
+        </DesktopModalBody>
       </DesktopModal>
     </Stack>
   );

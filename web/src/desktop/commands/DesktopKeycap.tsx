@@ -23,11 +23,13 @@ export function LeaderKeycap({
   scopeAvailable,
   availability,
   quiet = true,
+  onPrimary = false,
 }: {
   leaderKey: string;
   scopeAvailable?: boolean;
   availability?: ShortcutKeycapAvailability;
   quiet?: boolean;
+  onPrimary?: boolean;
 }): React.JSX.Element {
   const leader = useDesktopLeaderOptional();
   // A grouped slot (`␣TR`) lights at the root, where its group key is next,
@@ -42,6 +44,7 @@ export function LeaderKeycap({
       keyLabel={desktopLeaderLabel(leaderKey)}
       variant={quiet ? "global" : "default"}
       accent={state === "active"}
+      onPrimary={onPrimary}
       availability={state}
     />
   );

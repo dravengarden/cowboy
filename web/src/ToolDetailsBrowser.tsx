@@ -1,10 +1,9 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Box, Button, ButtonBase, Dialog, DialogContent, IconButton, Skeleton, Stack, Tooltip, Typography } from "@mui/material";
+import { Box, ButtonBase, IconButton, Skeleton, Stack, Tooltip, Typography } from "@mui/material";
 import { alpha } from "@mui/material/styles";
-import { sequentialShortcutAvailability } from "./desktop/commands/shortcutAvailability";
 import { useToolDetailsKeyboard } from "./toolDetailsKeyboard";
-import { Close, KeyboardArrowDown, MyLocation, NavigateBefore, NavigateNext,  } from "@mui/icons-material";
+import { Close, MyLocation, NavigateBefore, NavigateNext } from "@mui/icons-material";
 import { CodeView, Labeled } from "./tools/blocks";
 import { ToolBody, type ToolCtx } from "./tools/registry";
 import { toolCopyText, toolHeading, toolUsesRawOnly, toolVariantLabel } from "./tools/presentation";
@@ -15,8 +14,6 @@ import { type RenderItem } from "./derive";
 import { ToolStatusChip, toolStatusLabel } from "./tools/ToolStatusChip";
 import { ScrollEdges, FloatingActionIsland } from "@cowboy/app-shell";
 import { Sheet } from "./Sheet";
-import { desktopDialogSlotProps, InstantModalTransition, isImeBlockedEscape } from "./desktop/DesktopModal";
-import { DesktopShortcutBar } from "./desktop/DesktopShortcutBar";
 import { scrollableAncestor, useToolDetailReveal } from "./useToolDetailReveal";
 
 export { scrollableAncestor };
@@ -28,6 +25,7 @@ export {
   toolIcon,
   ToolTranscriptContext,
 } from "./tools/ToolTranscriptContext";
+import { ToolDetailsDesktopDialog } from "./tools/ToolDetailsDesktopDialog";
 import {
   toolIcon,
   ToolTranscriptContext,
@@ -642,196 +640,22 @@ export function ToolDetailsBrowser({
   return createPortal(
     desktop
       ? (
-        <Dialog
-          open
-          onClose={(e, r) => { if (!isImeBlockedEscape(e, r)) onClose(); }}
-          maxWidth={false}
-          fullWidth
-          disableScrollLock
-          slots={{ transition: InstantModalTransition }}
-          slotProps={desktopDialogSlotProps({
-            onClose,
-            paperSx: {
-              width: "calc(100vw - 32px)",
-              maxWidth: 1600,
-              height: "calc(100dvh - 32px)",
-              maxHeight: 1100,
-              m: 2,
-              overflow: "hidden",
-            },
-          })}
-        >
-          <Box
-            ref={dialogRootRef}
-            data-desktop-modal-keys="own"
-            sx={{
-              height: "100%",
-              minHeight: 0,
-              display: "grid",
-              gridTemplateRows: "auto minmax(0, 1fr) auto",
-            }}
-          >
-            <Box
-              sx={{
-                px: 2.5,
-                py: 1.25,
-                display: "grid",
-                gridTemplateColumns: "clamp(280px, 24vw, 380px) minmax(0, 1fr)",
-                alignItems: "center",
-                gap: 2.5,
-                borderBottom: 1,
-                borderColor: "divider",
-                userSelect: "none",
-              }}
-            >
-              <Box>
-                <Typography variant="subtitle1" sx={{ fontWeight: 800 }}>
-                  Tool history inspector
-                </Typography>
-                <Typography variant="caption" color="text.secondary">
-                  Review what the agent ran, changed, and observed
-                </Typography>
-              </Box>
-              <Stack
-                direction="row"
-                alignItems="center"
-                spacing={1.25}
-                sx={{ minWidth: 0 }}
-              >
-                <Box sx={{ minWidth: 0, flex: 1 }}>
-                  <Typography variant="body2" noWrap sx={{ fontWeight: 750 }}>
-                    {heading}
-                  </Typography>
-                  <Typography
-                    variant="caption"
-                    color="text.secondary"
-                    sx={{ fontVariantNumeric: "tabular-nums" }}
-                  >
-                    Run {runIndex + 1} of {runs.length}
-                    {historyComplete ? "" : "+"}
-                    {runTitle ? ` · ${runTitle}` : ""}
-                  </Typography>
-                </Box>
-                <Button
-                  disabled={runIndex === 0}
-                  onClick={(): void => select(runs[runIndex - 1]?.tools.at(-1))}
-                  startIcon={<NavigateBefore />}
-                  sx={{ textTransform: "none", flexShrink: 0 }}
-                >
-                  Previous
-                </Button>
-                <Button
-                  disabled={runIndex >= runs.length - 1}
-                  onClick={(): void => select(runs[runIndex + 1]?.tools[0])}
-                  endIcon={<NavigateNext />}
-                  sx={{ textTransform: "none", flexShrink: 0 }}
-                >
-                  Next
-                </Button>
-                <Tooltip title="Locate in transcript">
-                  <IconButton
-                    aria-label="Locate tool in transcript"
-                    onClick={(): void => onLocate(item.key)}
-                  >
-                    <MyLocation fontSize="small" />
-                  </IconButton>
-                </Tooltip>
-                <Button
-                  onClick={onClose}
-                  endIcon={<KeyboardArrowDown />}
-                  sx={{ textTransform: "none", flexShrink: 0 }}
-                >
-                  Close
-                </Button>
-              </Stack>
-            </Box>
-            <Box
-              sx={{
-                minHeight: 0,
-                display: "grid",
-                gridTemplateColumns: "clamp(280px, 24vw, 380px) minmax(0, 1fr)",
-              }}
-            >
-              {desktopHistory}
-              <DialogContent
-                sx={{
-                  minHeight: 0,
-                  overflowY: "auto",
-                  px: { md: 3, xl: 4 },
-                  py: 2.5,
-                }}
-              >
-                {details}
-              <ScrollEdges /></DialogContent>
-            </Box>
-            <DesktopShortcutBar
-              groups={[
-                {
-                  label: "Navigate",
-                  slots: [
-                    {
-                      shortcut: "J/K",
-                      label: "Run",
-                      availability: navigationPrefixArmed
-                        ? "inactive"
-                        : "available",
-                    },
-                    {
-                      shortcut: "H/L",
-                      label: "View",
-                      availability: rawOnly || navigationPrefixArmed
-                        ? "inactive"
-                        : "available",
-                    },
-                    {
-                      shortcut: "Enter",
-                      label: "Locate",
-                      availability: navigationPrefixArmed
-                        ? "inactive"
-                        : "available",
-                    },
-                  ],
-                },
-                {
-                  label: "Go",
-                  slots: [
-                    {
-                      shortcut: "G",
-                      label: "Prefix",
-                      availability: sequentialShortcutAvailability({
-                        scopeAvailable: true,
-                        armed: navigationPrefixArmed,
-                        prefix: true,
-                      }),
-                    },
-                    {
-                      shortcut: "G",
-                      label: "Oldest",
-                      availability: sequentialShortcutAvailability({
-                        scopeAvailable: true,
-                        armed: navigationPrefixArmed,
-                        prefix: false,
-                      }),
-                    },
-                    {
-                      shortcut: "Shift+G",
-                      label: "Latest",
-                      availability: navigationPrefixArmed
-                        ? "inactive"
-                        : "available",
-                    },
-                  ],
-                },
-                {
-                  slots: [{
-                    shortcut: "Esc",
-                    label: navigationPrefixArmed ? "Cancel prefix" : "Close",
-                  }],
-                },
-              ]}
-            />
-          </Box>
-        </Dialog>
+        <ToolDetailsDesktopDialog
+          dialogRootRef={dialogRootRef}
+          heading={heading}
+          runIndex={runIndex}
+          runsLength={runs.length}
+          historyComplete={historyComplete}
+          runTitle={runTitle}
+          rawOnly={rawOnly}
+          navigationPrefixArmed={navigationPrefixArmed}
+          desktopHistory={desktopHistory}
+          details={details}
+          onPreviousRun={(): void => select(runs[runIndex - 1]?.tools.at(-1))}
+          onNextRun={(): void => select(runs[runIndex + 1]?.tools[0])}
+          onLocate={(): void => onLocate(item.key)}
+          onClose={onClose}
+        />
       )
       : (
         <Sheet

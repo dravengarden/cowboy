@@ -22,6 +22,8 @@ import {
   DesktopApprovalDockView,
   DesktopLeaderMenuView,
   DesktopModal,
+  DesktopModalBody,
+  DesktopModalFooter,
   DesktopPromptBufferBar,
   DesktopShortcutBar,
   DesktopStatusLineView,
@@ -1641,7 +1643,7 @@ function DesktopCockpitPrototype() {
                     <ShortcutKeycap
                       keyLabel="Mod+Enter"
                       variant="modal"
-                      accent
+                      onPrimary
                       availability={activeSession.prompt.trim() ? "available" : "inactive"}
                     />
                   }
@@ -1903,26 +1905,30 @@ function DesktopCockpitPrototype() {
         description={`Live capacity across hawk & macbook-air · updated ${usageUpdatedAt}`}
         width={620}
         footer={
-          <Stack direction="row" spacing={1} justifyContent="flex-end" sx={{ width: "100%" }}>
+          <DesktopModalFooter>
             <Button
               size="small"
               variant="outlined"
               disabled={usageRefreshing}
               onClick={() => void handleRefreshUsage()}
+              sx={{ textTransform: "none", fontWeight: 600 }}
             >
               {usageRefreshing ? "Refreshing..." : "Refresh All"}
             </Button>
             <Button
               size="small"
               variant="contained"
+              disableElevation
               onClick={() => setUsageOpen(false)}
-              endIcon={<ShortcutKeycap keyLabel="Esc" variant="modal" accent />}
+              endIcon={<ShortcutKeycap keyLabel="Esc" variant="modal" onPrimary />}
+              sx={{ textTransform: "none", fontWeight: 600 }}
             >
               Close
             </Button>
-          </Stack>
+          </DesktopModalFooter>
         }
       >
+        <DesktopModalBody>
         <Stack spacing={1.5}>
           <UsageGroupedSegment
             groups={ANTIGRAVITY_USAGE_GROUPS}
@@ -1964,6 +1970,7 @@ function DesktopCockpitPrototype() {
             refresh={handleRefreshUsage}
           />
         </Stack>
+        </DesktopModalBody>
       </DesktopModal>
 
       {/* Tool Output Inspector Modal */}
@@ -1978,19 +1985,22 @@ function DesktopCockpitPrototype() {
         }
         width={680}
         footer={
-          <Stack direction="row" justifyContent="flex-end" sx={{ width: "100%" }}>
+          <DesktopModalFooter>
             <Button
               size="small"
               variant="contained"
+              disableElevation
               onClick={() => setInspectedTool(null)}
-              endIcon={<ShortcutKeycap keyLabel="Esc" variant="modal" accent />}
+              endIcon={<ShortcutKeycap keyLabel="Esc" variant="modal" onPrimary />}
+              sx={{ textTransform: "none", fontWeight: 600 }}
             >
               Close
             </Button>
-          </Stack>
+          </DesktopModalFooter>
         }
       >
         {inspectedTool && (
+          <DesktopModalBody>
           <Stack spacing={1.5}>
             {inspectedTool.rawInput !== undefined && (
               <Box>
@@ -2023,6 +2033,7 @@ function DesktopCockpitPrototype() {
               </Paper>
             </Box>
           </Stack>
+          </DesktopModalBody>
         )}
       </DesktopModal>
 

@@ -396,6 +396,7 @@ export function DesktopApprovalDockView({
             <DesktopApprovalKeycap
               index={index}
               available={!busy && choice.disabled !== true}
+              onPrimary={choice.primary}
             />
           </Button>
         ))}
