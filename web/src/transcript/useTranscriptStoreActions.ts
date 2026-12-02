@@ -6,3 +6,5 @@ export {
   returnFailedMessage,
   useConnected,
 } from "../store";
+
+export { submitPrompt } from "../store";

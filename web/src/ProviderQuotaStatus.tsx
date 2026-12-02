@@ -6,9 +6,9 @@ import type { Status } from "./protocol";
 import { useProviderCatalog } from "./providerCatalog";
 import { providerName } from "./providerPresentation";
 import { AccountParkedStatus } from "./SessionAccountControl";
-import { loadUsageSnapshot, requestUsageRefresh, useStoreSelector } from "./store";
+import { loadUsageSnapshot, requestUsageRefresh, useProviderQuotaSlice } from "./useSessionMetaStore";
 import { useSubscriptionAccounts } from "./subscriptionAccounts";
-import { sameSessionQuotaInputs, sessionAccountQuota } from "./usageAccounts";
+import { sessionAccountQuota } from "./usageAccounts";
 import {
   exhaustedAccountUsageLimits,
   providerUsageAccount,
@@ -48,12 +48,7 @@ export function ProviderQuotaStatus({
 }): React.JSX.Element | null {
   const { catalog } = useProviderCatalog();
   // Shared Controller-owned usage: a refresh from any device updates it.
-  const snapshot = useStoreSelector((state) => state.usage);
-  const sessions = useStoreSelector((state) => state.sessions, sameSessionQuotaInputs);
-  const session = useStoreSelector((state) => {
-    const candidate = state.sessionsById.get(sessionId);
-    return candidate?.provider === provider ? candidate : undefined;
-  });
+  const { snapshot, sessions, session } = useProviderQuotaSlice(sessionId, provider);
   const serviceAccount = Boolean(
     session && (!session.provider_account_id || session.provider_account_id === "default"),
   );

@@ -5,8 +5,8 @@ import CallSplitOutlined from "@mui/icons-material/CallSplitOutlined";
 import ErrorOutline from "@mui/icons-material/ErrorOutline";
 import { prettifyCrashDetail } from "./crashDetail";
 import { reloadSession } from "./sessionReload";
-import { handoffOperation, SessionHandoffCancel } from "./SessionHandoffCancel";
-import { useStoreSelector } from "./store";
+import { SessionHandoffCancel } from "./SessionHandoffCancel";
+import { useHandoffStatusSlice } from "./useTranscriptAuxStore";
 import { glyphSize } from "./surface/desktopSize";
 import { bottomEdgeLoadingSx } from "./thoughtSurface";
 
@@ -87,21 +87,7 @@ export function InlineHandoffStatusStrip({
   sleeping?: boolean | undefined;
   crashDetail?: string | null | undefined;
 }): React.JSX.Element {
-  const { operation, queuedCount } = useStoreSelector((state) => {
-    const continued = state.sessions.some((s) => s.id === sessionId && Boolean(s.continued_from));
-    const queue = state.queues.get(sessionId) ?? [];
-    let op: string | undefined;
-    if (continued) {
-      for (const row of queue) {
-        const found = row.status === undefined ? handoffOperation(row.cmid) : undefined;
-        if (found !== undefined) {
-          op = found;
-          break;
-        }
-      }
-    }
-    return { operation: op, queuedCount: queue.length };
-  }, (a, b) => a.operation === b.operation && a.queuedCount === b.queuedCount);
+  const { operation, queuedCount } = useHandoffStatusSlice(sessionId);
 
   if (kind === "ready") {
     return (

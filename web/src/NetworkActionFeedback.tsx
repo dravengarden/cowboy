@@ -15,7 +15,7 @@ import {
   type IconButtonProps,
 } from "@mui/material";
 import { actionErrorMessage } from "./actionErrorMessage";
-import { notify } from "./store";
+import { notify } from "./useDeliveryAndQueueStore";
 import {
   NETWORK_PRESS_MIN_MS,
   NETWORK_PROGRESS_DELAY_MS,

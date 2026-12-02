@@ -2,7 +2,7 @@ import { useEffect } from "react";
 import { Box } from "@mui/material";
 import { Transcript } from "./Transcript";
 import type { Envelope } from "./protocol";
-import { peekSession, useStoreSelector } from "./store";
+import { peekSession, useCallTranscriptSlice } from "./useTranscriptAuxStore";
 
 const EMPTY: Envelope[] = [];
 
@@ -29,16 +29,7 @@ export function CallTranscript({
 }): React.JSX.Element {
   // Reconcile again on completion, including an in-flight pre-completion tail.
   useEffect(() => peekSession(sessionId), [sessionId, settled]);
-  const timeline = useStoreSelector((snapshot) =>
-    snapshot.timelines.get(sessionId)
-  );
-  const hydrated = useStoreSelector((snapshot) =>
-    snapshot.hydrated.has(sessionId)
-  );
-  const connected = useStoreSelector((snapshot) => snapshot.connected);
-  const session = useStoreSelector((snapshot) =>
-    snapshot.sessions.find((candidate) => candidate.id === sessionId)
-  );
+  const { timeline, hydrated, connected, session } = useCallTranscriptSlice(sessionId);
   return (
     <Box
       data-call-transcript={sessionId}

@@ -109,6 +109,7 @@ function useTranscriptPagingAndRenderRefs() {
   const requestOlderPageRef = useRef<() => void>(() => undefined);
   const requestVisibleScrollbackBoundaryRef = useRef<() => void>(() => undefined);
   const requestViewportBackfillRef = useRef<(fromResize: boolean) => void>(() => undefined);
+  const prepareExplicitFollowRef = useRef<() => void>(() => undefined);
   const historyReleaseTimerRef = useRef<number | undefined>(undefined);
   return {
     renderPausedForScroll,
@@ -132,6 +133,7 @@ function useTranscriptPagingAndRenderRefs() {
     requestOlderPageRef,
     requestVisibleScrollbackBoundaryRef,
     requestViewportBackfillRef,
+    prepareExplicitFollowRef,
     historyReleaseTimerRef,
   };
 }

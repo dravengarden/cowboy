@@ -573,6 +573,86 @@ export function useTranscriptLiveFollowEffects(args: {
   }, [managesScrollHistory, pageId, sessionId, working]);
 }
 
+function commitExplicitScrollToBottom(
+  sessionId: string,
+  itemsLength: number,
+  refs: TranscriptSharedRefs,
+): () => void {
+  const {
+    parentRef,
+    stick,
+    setFollowingLive,
+    freezeRef,
+    nativeScrollActiveRef,
+    managesScrollHistoryRef,
+    workingRef,
+    renderPausedRef,
+    presentedTimelineRef,
+    latestTimelineRef,
+    drawerCatchupActiveRef,
+    setRenderPausedForScroll,
+    scheduleHistoryRelease,
+  } = refs;
+  // An explicit jump-to-bottom supersedes any in-flight detached viewport
+  // restore, settle timer, or direct-manipulation follow snapshot.
+  refs.viewportRestoreActiveRef.current = false;
+  refs.setMaskingViewportRestore(false);
+  refs.prepareExplicitFollowRef.current();
+  nativeScrollActiveRef.current = false;
+  if (renderPausedRef.current || drawerCatchupActiveRef.current) {
+    renderPausedRef.current = false;
+    drawerCatchupActiveRef.current = false;
+    presentedTimelineRef.current = latestTimelineRef.current;
+    setRenderPausedForScroll(false);
+  }
+  const wasFollowing = stick.current;
+  stick.current = true;
+  setFollowingLive(true);
+  freezeRef.current.key = null;
+  const mode = managesScrollHistoryRef.current ? "history" : "page";
+  saveTranscriptViewport({
+    sessionId,
+    mode,
+    pageId: mode === "page" ? (refs.pageIdRef.current ?? null) : null,
+    anchorAttr: "data-key",
+    anchorKey: null,
+    anchorOffset: 0,
+    scrollOffset: 0,
+    following: true,
+  });
+  scheduleHistoryRelease();
+  if (!wasFollowing && parentRef.current) {
+    const sc = parentRef.current;
+    transcriptScrollTracker(sc).onFollowChanged(
+      true,
+      "catch_up_tap",
+      { scrollTop: sc.scrollTop, scrollHeight: sc.scrollHeight, clientHeight: sc.clientHeight },
+      {
+        sessionId,
+        mode,
+        working: workingRef.current,
+        windowLive: false,
+        itemsCount: itemsLength,
+      },
+    );
+  }
+  let raf = 0;
+  let tries = 0;
+  const pin = (): void => {
+    if (!stick.current) return;
+    const el = parentRef.current;
+    if (el) {
+      (tries === 0 ? pinTranscriptStoppingMomentum : pinTranscriptToLatest)(
+        el,
+        freezeRef.current,
+      );
+    }
+    if (++tries < 5) raf = requestAnimationFrame(pin);
+  };
+  pin();
+  return () => cancelAnimationFrame(raf);
+}
+
 export function useTranscriptDetachedAndNonceEffects(args: {
   sessionId: string;
   managesScrollHistory: boolean;
@@ -601,14 +681,8 @@ export function useTranscriptDetachedAndNonceEffects(args: {
     sessionIdRef,
     workingRef,
     managesScrollHistoryRef,
-    renderPausedRef,
-    presentedTimelineRef,
-    latestTimelineRef,
-    drawerCatchupActiveRef,
-    setRenderPausedForScroll,
     reportScrollableRef,
     cancelHistoryRelease,
-    scheduleHistoryRelease,
   } = refs;
   useLayoutEffect(() => {
     const el = parentRef.current;
@@ -659,47 +733,7 @@ export function useTranscriptDetachedAndNonceEffects(args: {
   const lastNonceRef = useRef({ sessionId, nonce: scrollNonce });
   useEffect(() => {
     if (!shouldTriggerSessionNonce(lastNonceRef.current, sessionId, scrollNonce)) return undefined;
-    nativeScrollActiveRef.current = false;
-    if (renderPausedRef.current || drawerCatchupActiveRef.current) {
-      renderPausedRef.current = false;
-      drawerCatchupActiveRef.current = false;
-      presentedTimelineRef.current = latestTimelineRef.current;
-      setRenderPausedForScroll(false);
-    }
-    const wasFollowing = stick.current;
-    stick.current = true;
-    setFollowingLive(true);
-    freezeRef.current.key = null;
-    scheduleHistoryRelease();
-    if (!wasFollowing && parentRef.current) {
-      const sc = parentRef.current;
-      transcriptScrollTracker(sc).onFollowChanged(
-        true,
-        "catch_up_tap",
-        { scrollTop: sc.scrollTop, scrollHeight: sc.scrollHeight, clientHeight: sc.clientHeight },
-        {
-          sessionId,
-          mode: managesScrollHistoryRef.current ? "history" : "page",
-          working: workingRef.current,
-          windowLive: false,
-          itemsCount: itemsLength,
-        },
-      );
-    }
-    let raf = 0;
-    let tries = 0;
-    const pin = (): void => {
-      if (!stick.current) return;
-      const el = parentRef.current;
-      if (el)
-        (tries === 0 ? pinTranscriptStoppingMomentum : pinTranscriptToLatest)(
-          el,
-          freezeRef.current,
-        );
-      if (++tries < 5) raf = requestAnimationFrame(pin);
-    };
-    pin();
-    return () => cancelAnimationFrame(raf);
+    return commitExplicitScrollToBottom(sessionId, itemsLength, refs);
   }, [scrollNonce, sessionId]);
 
   // A "to the start" request: stop following, un-window recycled rows, and

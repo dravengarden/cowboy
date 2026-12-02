@@ -2,11 +2,11 @@ import { Alert, Button, FormControlLabel, Stack, Switch, Typography } from "@mui
 import { useEffect, useRef, useState } from "react";
 import {
   type AccountControl, accountPlanLabel, accountStateBadge, accountUsageSummary, type ControlAction, controlActions, controlReasonText, controlRequiresAdmission, logoutStatus,
-  postAccountControl, sessionPlanKey, signInObservation,
+  postAccountControl, signInObservation,
 } from "./accountControls";
 import { ProviderAccountStatus } from "./ProviderAccountIdentity";
 import { ConfirmSheet } from "./Sheet";
-import { useStoreSelector } from "./store";
+import { useAccountReportedPlanKey } from "./useSessionMetaStore";
 
 const CONFIRM: Partial<Record<ControlAction, { title: string; body: string; button: string }>> = {
   block: {
@@ -44,7 +44,7 @@ export function AccountControlsPanel({ control, observation, disabled, onChange 
   const plan = accountPlanLabel(control);
   // A session broadcast reporting another plan for this account refreshes
   // the account's controls (debounced), so the card never keeps a stale plan.
-  const reported = useStoreSelector((state) => sessionPlanKey(state.sessions, control.account_id));
+  const reported = useAccountReportedPlanKey(control.account_id);
   const seen = useRef(reported);
   const refresh = useRef(onChange);
   refresh.current = onChange;

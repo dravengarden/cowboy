@@ -5,7 +5,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { ProductSessionCapacityPanel } from "../auth/ProductSessionCapacityPanel";
 import { ConfirmSheet } from "../Sheet";
-import { useStoreSelector } from "../store";
+import { useActiveCapacityState } from "../app/useAppChromeStore";
 import { useSurfaceProfile } from "../surface/SurfaceProfile";
 import {
   productCapacityAlertHost,
@@ -50,7 +50,7 @@ function capacityMessage(
 }
 
 export function ProductActiveCapacityGuard(): React.JSX.Element | null {
-  const capacity = useStoreSelector((state) => state.activeCapacity);
+  const capacity = useActiveCapacityState();
   const surface = useSurfaceProfile();
   const mobile = surface.kind !== "desktop";
   const desktopHost = useSyncExternalStore(

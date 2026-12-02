@@ -14,6 +14,7 @@ import { MobileConnectionBanner } from "../MobileConnectionBanner";
 import { MobileSyncPill } from "../MobileSyncPill";
 import { setSessionsDrawerOpen } from "../sessionsDrawerPresence";
 import {
+  isInteractiveTapTarget,
   OBSIDIAN_DRAWER_FLICK_PX_PER_MS,
   obsidianDrawerAbandonsToScroll,
   obsidianDrawerClaimsSwipe,
@@ -341,11 +342,11 @@ export function MobileProductShell(
         lastAt: now,
         velocity: 0,
         locked: false,
-        // A real vertical scroller needs enough axis evidence before JS calls
-        // preventDefault(). Otherwise a 2 px horizontal tremor at the start of
-        // an iOS vertical pan permanently cancels native scrolling.
+        // Interactive buttons keep a tap-sized slop so a 2px thumb tremor
+        // cannot claim a horizontal pager swipe and swallow the tap. Real
+        // vertical scrollers keep full scroll slop.
         lockPx: obsidianDrawerLockPx(
-          false,
+          isInteractiveTapTarget(event.target),
           scrollable,
         ),
         dominance: obsidianDrawerDominance(scrollable),

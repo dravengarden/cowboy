@@ -9,7 +9,7 @@ import { glyphSize, desktopSize } from "./surface/desktopSize";
 import { mobileComposerPanelHeaderMinHeight } from "./mobileComposerPrimitives";
 import type { SessionMeta } from "./protocol";
 import { ConfirmSheet } from "./Sheet";
-import { useStoreSelector } from "./store";
+import { useSessionByIdFromList, useSessionModelOption } from "./useSessionMetaStore";
 import { useSubscriptionAccounts } from "./subscriptionAccounts";
 import { sessionAccountIdentity } from "./accountIdentity";
 import { useNativeAccountUsage } from "./nativeAccountUsage";
@@ -23,10 +23,7 @@ export function useSessionAccountControl(session: SessionMeta | undefined): {
   const scoped = session && data?.dataset.user_id === session.owner_user_id ? data : undefined;
   const control = session ? accountControl(scoped, session.provider_account_id) : undefined;
   const wait = session?.resource_wait;
-  const model = useStoreSelector((state) => {
-    const value = session ? state.configOptions.get(session.id)?.find((option) => option.id === "model")?.currentValue : undefined;
-    return typeof value === "string" ? value : undefined;
-  });
+  const model = useSessionModelOption(session?.id);
   // The queue's wait is pushed with the session; the controls are not.
   useEffect(() => { if (control && wait !== undefined) void refresh(); }, [wait, control !== undefined, refresh]);
   // Only a queued prompt is parked; an uncertain effect parks the session
@@ -97,7 +94,7 @@ export function SessionAccountState({ session }: { session: SessionMeta }): Reac
 /** The composer's register line for a parked governed session; paint-only
  * like the quota line it sits beside. */
 export function AccountParkedStatus({ sessionId, desktop }: { sessionId: string; desktop: boolean }): React.JSX.Element | null {
-  const session = useStoreSelector((state) => state.sessions.find((item) => item.id === sessionId));
+  const session = useSessionByIdFromList(sessionId);
   const { parked, title, refresh } = useSessionAccountControl(session);
   if (!session || !parked) return null;
   return <Stack data-account-parked-status data-composer-stack-slot="quota" role="status" aria-live="polite"

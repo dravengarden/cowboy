@@ -19,7 +19,7 @@ import { FolderNameShell, FolderPickerShell } from "../SessionFolderUi";
 import { useSurfaceProfile } from "../surface/SurfaceProfile";
 import { Sheet } from "../Sheet";
 import { DraftTrashConfirmation } from "./DraftTrashConfirmation";
-import { useStoreSelector } from "../store";
+import { draftRepository, useDraftLibrary, useWorkspaceDraftFolders, useWorkspaceDraftOrder, useWorkspaceDraftSessions } from "./useWorkspaceDraftStore";
 import {
   DraftDestinationModal,
   DraftDestinationSheet,
@@ -32,7 +32,6 @@ import {
   type DraftMobileChrome,
 } from "./DraftEditor";
 import { DRAFT_DRAG_TYPE, type DraftChange, type DraftMetadata } from "./model";
-import { draftRepository, useDraftLibrary } from "./store";
 import { documentNotice } from "./DocumentNotifications";
 import { recordUndo } from "../undoActions";
 import { copyDraftToSession, moveDraftToSession } from "./transfer";
@@ -167,11 +166,11 @@ export function WorkspaceDraftActions(
     onRemoved: () => void;
   },
 ): React.JSX.Element {
-  const folders = useStoreSelector((snapshot) => snapshot.sessionFolders);
-  const sessions = useStoreSelector((snapshot) => snapshot.sessions);
+  const folders = useWorkspaceDraftFolders();
+  const sessions = useWorkspaceDraftSessions();
   const [action, setAction] = useState(request.action);
   const [busy, setBusy] = useState(false);
-  const order = useStoreSelector((snapshot) => snapshot.workspaceOrder);
+  const order = useWorkspaceDraftOrder();
   const desktop = useSurfaceProfile().kind === "desktop";
   const run = (operation: () => Promise<void>): void => {
     if (busy) return;

@@ -3,7 +3,7 @@ import { useEffect } from "react";
 import { expandComposerStackPanel } from "./composerStackAccordion";
 import { useNetworkActionState } from "./NetworkActionFeedback";
 import { loadStagedQueuePrompt } from "./stagedQueuePrompt";
-import { confirmedPending, reconcileStagedQueue, useStoreSelector } from "./store";
+import { reconcileStagedQueue, useNextAgentQueueState } from "./useDeliveryAndQueueStore";
 
 const buttonSx = { flexShrink: 0, minWidth: 0, textTransform: "none" };
 
@@ -12,8 +12,7 @@ export function NextAgentCue(
 ): React.JSX.Element {
   // A previous Send now could have put an optimistic bubble over the queued
   // row. The Controller's queue still owns it until the move is confirmed.
-  const queue = useStoreSelector(() => confirmedPending(sessionId)?.queue);
-  const visibleCount = useStoreSelector((state) => state.queues.get(sessionId)?.length ?? 0);
+  const { queue, visibleCount } = useNextAgentQueueState(sessionId);
   const move = useNetworkActionState();
   const count = Math.max(queue?.length ?? 0, visibleCount);
   const message = count === 1 ? queue?.[0] : undefined;

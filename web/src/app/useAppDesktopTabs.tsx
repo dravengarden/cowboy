@@ -17,7 +17,7 @@ import { NO_COLLAPSED_FOLDERS } from "../SessionList";
 import { resolveActiveSession } from "../sessionSelection";
 import { StatusDot } from "../SessionStatusDot";
 import { buildSessionTree, displayedSessionOrder } from "../sessionTree";
-import { useStoreSelector } from "../store";
+import { useAppRailFolderSlice } from "./useAppChromeStore";
 import { liveDrafts } from "../trashModel";
 
 function buildDesktopTabItems(
@@ -102,9 +102,7 @@ export function useAppDesktopTabsAndVisits(args: {
       : sessions;
   // The collapsed Sessions rail shows the folder structure (fully expanded,
   // independent of this device's folds).
-  const railFolders = useStoreSelector((snapshot) => snapshot.sessionFolders);
-  const railTrashFolders = useStoreSelector((snapshot) => snapshot.trashFolders);
-  const workspaceOrder = useStoreSelector((snapshot) => snapshot.workspaceOrder);
+  const { railFolders, railTrashFolders, workspaceOrder } = useAppRailFolderSlice();
   const collapsedRail = useMemo(() => {
     if (!sessionsCollapsed) return { groups: [] };
     const ordered = displayedSessionOrder(sessionsForView);

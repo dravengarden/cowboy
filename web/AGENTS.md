@@ -293,14 +293,14 @@ backend sockets or global store singletons:
      **zero** `api/*` imports, and **zero** `fetch()` calls.
 
 **Mechanical enforcement (`just structure-check` / `just check-compact`):**
-- `bun tools/check-ui-boundaries.ts` enforces five hard 0-tolerance invariants
-  (`no-ui-fetch`, `no-tsx-api`, `pure-components-barrel`, `pure-api-layer`,
-  `pure-services-layer`) — zero production `.tsx` files may call `fetch()` or
-  import `src/api/*` directly — plus a strict non-increasing ratchet in
-  `tools/ui-boundaries-baseline.json` for remaining thin/medium `.tsx` direct
-  `store` imports (`tsxStoreImports`: 66, down from 133, with **zero** `.tsx`
-  files over 350 lines remaining — including `App.tsx`). After removing legacy offenders,
-  tighten the baseline with `bun tools/check-ui-boundaries.ts --update`.
+- `bun tools/check-ui-boundaries.ts` enforces all **six** hard 0-tolerance
+  invariants (`no-ui-fetch`, `no-tsx-api`, `no-tsx-store`,
+  `pure-components-barrel`, `pure-api-layer`, `pure-services-layer`) with zero
+  legacy baseline (`tsxStoreImports`: **133 → 0**, `tsxApiImports`: **23 → 0**,
+  `uiFetchCalls`: **0**, `impureComponentExports`: **0/99**). No production
+  `.tsx` file may call `fetch()`, import runtime `src/api/*`, or import runtime
+  `src/store` / `src/store/*` directly; route orchestration through Layer 2
+  `.ts` controller hooks and pure Layer 3 views.
 - `bun tools/check-structure.ts` enforces the 800-line file limit, 150-line
   function limit, and 40-hook component limit (`web/` currently sits at **0**
   file-size offenders and **0** hook-count offenders).

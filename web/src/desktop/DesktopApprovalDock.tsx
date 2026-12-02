@@ -14,7 +14,6 @@ import {
   useCallApproval,
   useCallApprovalAnswer,
 } from "../callApproval";
-import { composerTimelineSlice, sameComposerTimelineSlice } from "../composerTimelineSlice";
 import type { PendingPermission } from "../derive";
 import {
   elicitationChoiceOf,
@@ -23,7 +22,7 @@ import {
   useElicitationForm,
 } from "../ElicitationFields";
 import { usePermissionResponse } from "../permissionResponse";
-import { useStoreSelector } from "../store";
+import { useDesktopApprovalTimeline } from "./useDesktopStoreControllers";
 import { desktopSize } from "../surface/desktopSize";
 
 const MONOSPACE = "ui-monospace, SFMono-Regular, Menlo, monospace";
@@ -44,10 +43,7 @@ export function DesktopApprovalDock({
   sessionId: string;
 }): React.JSX.Element | null {
   useLayoutEffect(() => claimApprovalDock(sessionId), [sessionId]);
-  const timeline = useStoreSelector(
-    (snapshot) => composerTimelineSlice(snapshot.timelines.get(sessionId)),
-    sameComposerTimelineSlice,
-  );
+  const timeline = useDesktopApprovalTimeline(sessionId);
   const callApproval = useCallApproval(sessionId);
   // A tool permission outranks an agent call, as in the Composer.
   if (timeline.pendingPermission) {

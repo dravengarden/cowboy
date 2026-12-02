@@ -5,8 +5,8 @@ import { ErrorOutline } from "@mui/icons-material";
 import { SessionContinuedFrom } from "./SessionContextCue";
 import { prettifyCrashDetail } from "./crashDetail";
 import { reloadSession } from "./sessionReload";
-import { handoffOperation, SessionHandoffCancel } from "./SessionHandoffCancel";
-import { useStoreSelector } from "./store";
+import { SessionHandoffCancel } from "./SessionHandoffCancel";
+import { usePreparingHandoffOperation } from "./useTranscriptAuxStore";
 
 /** Startup status for a session whose first message is already on its way.
  *  The queued messages themselves live only in the Composer's Queue panel,
@@ -20,16 +20,7 @@ export function PreparingConversation({ sessionId, location, blocked }: {
   location: string;
   blocked?: { detail: string | null } | undefined;
 }): React.JSX.Element {
-  const operation = useStoreSelector((state) => {
-    const continued = state.sessions.some((session) => session.id === sessionId && Boolean(session.continued_from));
-    if (!continued) return undefined;
-    // Only the continuation's own first message can still take the switch back.
-    for (const row of state.queues.get(sessionId) ?? []) {
-      const found = row.status === undefined ? handoffOperation(row.cmid) : undefined;
-      if (found !== undefined) return found;
-    }
-    return undefined;
-  });
+  const operation = usePreparingHandoffOperation(sessionId);
   return (
     <Stack
       data-conversation-empty-state={blocked ? "blocked" : "preparing"}

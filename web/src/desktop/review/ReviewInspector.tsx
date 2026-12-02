@@ -2,7 +2,7 @@ import { ErrorOutline, InfoOutlined, PlayArrowOutlined, WarningAmber } from "@mu
 import { Alert, Box, Button, List, ListItemButton, ListItemText, ListSubheader, Typography } from "@mui/material";
 import { useEffect, useRef, useState } from "react";
 import { desktopSize } from "../../surface/desktopSize";
-import { notify } from "../../store";
+import { notify } from "./useDesktopReviewStore";
 import { DESKTOP_SURFACE_RADIUS } from "../DesktopEmbeddedControl";
 import { LeaderKeycap } from "../commands/DesktopKeycap";
 import { sendCheckRequest } from "../../review/checkRequest";

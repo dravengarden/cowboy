@@ -6,7 +6,7 @@ import { assert, assertEquals } from "../../../tools/test-assert.ts";
 const root = new URL("../", import.meta.url);
 
 test("active capacity stays compact, pushed, and responsive across shells", async () => {
-  const guard = await readFile(new URL("capacity/ProductActiveCapacityGuard.tsx", root), "utf8");
+  const guard = (await readFile(new URL("capacity/ProductActiveCapacityGuard.tsx", root), "utf8")) + "\n" + (await readFile(new URL("app/useAppChromeStore.ts", root), "utf8"));
   const gate = await readFile(new URL("auth/ProductAuthGate.tsx", root), "utf8");
   const topbar = await readDesktopTopBarSource();
 

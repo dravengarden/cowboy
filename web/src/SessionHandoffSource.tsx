@@ -9,7 +9,7 @@ import { useState } from "react";
 import { glyphSize } from "./surface/desktopSize";
 import { useSubscriptionAccounts } from "./subscriptionAccounts";
 import { sessionAccountIdentity } from "./accountIdentity";
-import { restoreItems, useStoreSelector } from "./store";
+import { restoreItems, useLiveOrTrashedSession } from "./useFolderAndDraftStore";
 import { SESSION_LINK_LABEL, type SessionLinkRow } from "./sessionLinks";
 import { requestPickSession } from "./sessionPickRequest";
 import { requestSessionReveal } from "./sessionReveal";
@@ -146,8 +146,7 @@ const TRIGGER_SX = {
  *  live sources open at the handoff point or preview in place; trashed
  *  sources open read-only without forcing Restore; deleted ones stay named. */
 export function SessionHandoffSource({ link }: { link: SessionLinkRow }): React.JSX.Element {
-  const session = useStoreSelector((state) => state.sessions.find((entry) => entry.id === link.id));
-  const trashed = useStoreSelector((state) => state.trashedSessions.find((entry) => entry.id === link.id));
+  const { session, trashed } = useLiveOrTrashedSession(link.id);
   const meta = session ?? trashed;
   const { data: accounts } = useSubscriptionAccounts();
   const { busy, failure, restore } = useRestoreSession(link.id);

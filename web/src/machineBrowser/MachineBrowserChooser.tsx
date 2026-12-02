@@ -5,7 +5,7 @@
  * docs/machine-browser.md, "Viewer (core web)". */
 import { Button, MenuItem, Stack, TextField, Typography } from "@mui/material";
 import { useState } from "react";
-import { useStoreSelector } from "../store";
+import { useStoreMachines } from "../app/useAppChromeStore";
 import type { BrowserRead } from "./api";
 import { machineChoices } from "./entryRules";
 
@@ -18,7 +18,7 @@ export function MachineBrowserChooser({
   busy: boolean;
   onOpen: (machine: string) => void;
 }): React.JSX.Element {
-  const machines = useStoreSelector((state) => state.machines);
+  const machines = useStoreMachines();
   const choices = machineChoices(read, machines);
   const [picked, setPicked] = useState("");
   // A choice that is no longer offered is never opened.

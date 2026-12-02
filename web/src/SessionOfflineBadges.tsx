@@ -1,7 +1,7 @@
 import CloudOffOutlined from "@mui/icons-material/CloudOffOutlined";
 import { ButtonBase, CircularProgress, Typography } from "@mui/material";
 import { useEffect, useState } from "react";
-import { useCachedTailSessions, useSessionObligations, useSyncStatus } from "./store";
+import { useCachedTailSessions, useSessionObligations, useSyncStatus } from "./useSessionMetaStore";
 import { desktopSize, glyphSize } from "./surface/desktopSize";
 import { requestSyncSheet } from "./syncSheetRequest";
 import {

@@ -1,7 +1,7 @@
 import { useContext, useState } from "react";
 import type { Status } from "./protocol";
 import { ComposerRecovery, PutBackButton } from "./PutBackButton";
-import { submitPrompt, useStoreSelector } from "./store";
+import { submitPrompt, useRecoverableLiveWorker } from "./useSessionMetaStore";
 import { TURN_CONTINUATION_PROMPT } from "./turnRecovery";
 
 export function SessionStatusBar({
@@ -17,13 +17,7 @@ export function SessionStatusBar({
   crashKey: string | null;
 }): React.JSX.Element | null {
   const recoveryEnabled = useContext(ComposerRecovery);
-  const recoverableLiveWorker = useStoreSelector(
-    (snapshot) =>
-      snapshot.connected &&
-      snapshot.sessionsSource === "live" &&
-      snapshot.sessions.find((candidate) => candidate.id === sessionId)?.recoverable_live_worker ===
-        true,
-  );
+  const recoverableLiveWorker = useRecoverableLiveWorker(sessionId);
   const [continuing, setContinuing] = useState(false);
 
   return (

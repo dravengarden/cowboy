@@ -24,7 +24,7 @@ import {
   type useTrashTree,
 } from "../SessionTrash";
 import type { SessionTreeRow } from "../sessionTree";
-import { bindSessionFolderProject, renameSessionFolder } from "../store";
+import { bindSessionFolderProject, renameSessionFolder } from "./useCreateSessionStore";
 import type { FolderDeletePlan, TrashRow } from "../trashModel";
 import { CreateDialog } from "./CreateSessionDialog";
 import { DesktopFolderMenu, MobileFolderMenu } from "./SessionListFolderMenus";

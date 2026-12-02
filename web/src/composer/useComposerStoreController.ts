@@ -29,3 +29,5 @@ export function useComposerSessionStoreSlice(sessionId: string) {
 }
 
 export { cancelTurn, resetSession, send, setSessionConfigOptions, submitPrompt, unscheduleDraft };
+
+export { pauseQueueConfirmed } from "../store";

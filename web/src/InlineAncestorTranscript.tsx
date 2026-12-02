@@ -8,7 +8,7 @@ import { providerPresentation } from "./providerPresentation";
 import { ReadOnlyAncestorItemView } from "./ReadOnlyAncestorItemView";
 import { SessionContinuedFrom } from "./SessionContextCue";
 import { setSticky } from "./stickyStore";
-import { useStoreSelector } from "./store";
+import { useSessionFromList } from "./useTranscriptAuxStore";
 import { ToolDetailsBrowser } from "./ToolDetailsBrowser";
 import { toolRuns } from "./tools/runs";
 import { shouldPaintTranscriptLifecycle } from "./transcriptLoadingPresentation";
@@ -106,9 +106,7 @@ export function InlineAncestorTranscript({
   sessionId: string;
   desktop: boolean;
 }): React.JSX.Element | null {
-  const session = useStoreSelector((state) =>
-    state.sessions.find((entry) => entry.id === sessionId),
-  );
+  const session = useSessionFromList(sessionId);
   const hasLineage = Boolean(session?.forked_from || session?.continued_from);
   const { lineage, segments, loadingLineage, hasEarlier, loadingEarlier, loadEarlier } =
     useSessionLineage(sessionId, hasLineage);

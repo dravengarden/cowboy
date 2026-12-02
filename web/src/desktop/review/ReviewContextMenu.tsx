@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { HintTooltip } from "../../HintTooltip";
 import { useActiveSessionId } from "../../controlPlane";
 import { useAnnouncedSessionContext } from "../../SessionContextCue";
-import { useStoreSelector } from "../../store";
+import { useReviewMachines, useReviewSessions } from "./useDesktopReviewStore";
 import { reviewLinkedSessions } from "../../review/reviewContextModel";
 import { LeaderKeycap } from "../commands/DesktopKeycap";
 import { REVIEW_CONTEXT_GROUPS, reviewContextOptions } from "./reviewContextOptions";
@@ -33,8 +33,8 @@ export function ReviewContextMenu({
     setOpen(true);
   }, [openRequest]);
   const agentId = useActiveSessionId();
-  const sessions = useStoreSelector((snapshot) => snapshot.sessions);
-  const machines = useStoreSelector((snapshot) => snapshot.machines);
+  const sessions = useReviewSessions();
+  const machines = useReviewMachines();
   const session = sessions.find((item) => item.id === agentId);
   const linkedContext = useAnnouncedSessionContext(
     session?.id ?? "",

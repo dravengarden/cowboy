@@ -445,8 +445,11 @@ function createNavigationScrollHandlers(
     const requestedSessionId = (rawEvent as CustomEvent<{ sessionId?: string }>).detail?.sessionId;
     if (requestedSessionId !== sessionIdRef.current) return;
     if (workingRef.current) {
-      if (stick.current) detach("explore_page_bottom");
-      else followLatest();
+      if (stick.current && columnReverseDistanceFromLatest(el.scrollTop) <= 1) {
+        detach("explore_page_bottom");
+      } else {
+        followLatest();
+      }
       return;
     }
     markNativeScrollActive("explore_page_bottom");
@@ -478,8 +481,11 @@ function createNavigationScrollHandlers(
       el.scrollTo({ top: columnReverseAwayDirection(el) * el.scrollHeight, behavior: "auto" });
     } else if (action === "latest") followLatest();
     else if (action === "toggle-following") {
-      if (stick.current) detach("desktop_nav");
-      else followLatest();
+      if (stick.current && columnReverseDistanceFromLatest(el.scrollTop) <= 1) {
+        detach("desktop_nav");
+      } else {
+        followLatest();
+      }
     }
   };
   return {
@@ -511,6 +517,17 @@ function bindTranscriptScrollListeners(
   const core = createScrollCoreHelpers(el, desktopNavigation, refs, state);
   const input = createInputScrollHandlers(el, refs, state, core);
   const nav = createNavigationScrollHandlers(el, refs, state, core);
+  refs.prepareExplicitFollowRef.current = (): void => {
+    core.cancelDriftRepin();
+    if (state.nativeScrollSettleTimer !== undefined) {
+      globalThis.clearTimeout(state.nativeScrollSettleTimer);
+      state.nativeScrollSettleTimer = undefined;
+    }
+    state.touching = false;
+    state.pointerScrolling = false;
+    state.directManipulationShouldFollow = true;
+    refs.nativeScrollActiveRef.current = false;
+  };
   el.addEventListener("wheel", input.onWheel, { passive: true });
   el.addEventListener("pointerdown", input.onPointerDown, { passive: true });
   el.addEventListener("touchstart", input.onTouchStart, { passive: true });
@@ -611,6 +628,7 @@ function bindTranscriptScrollListeners(
     ro.disconnect();
     globalThis.removeEventListener("pagehide", input.resetStuckInteraction);
     document.removeEventListener("visibilitychange", onVisibilityHide);
+    refs.prepareExplicitFollowRef.current = () => undefined;
     core.clearDirectManipWatchdog();
     if (state.nativeScrollSettleTimer !== undefined) {
       globalThis.clearTimeout(state.nativeScrollSettleTimer);

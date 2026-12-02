@@ -3,6 +3,7 @@ import { assertEquals } from "../../tools/test-assert.ts";
 import { RELIABLE_TOUCH_TAP_MOVE_SLOP_PX } from "./touchGestures.ts";
 import {
   iosRubberBand,
+  isInteractiveTapTarget,
   OBSIDIAN_DRAWER_COMMIT_PROGRESS,
   OBSIDIAN_DRAWER_FLICK_PX_PER_MS,
   OBSIDIAN_DRAWER_RAIL_SLOP_PX,
@@ -44,6 +45,29 @@ test("rail slop stays above a session-row tap", () => {
     true,
   );
   assertEquals(obsidianDrawerLockPx(true), OBSIDIAN_DRAWER_RAIL_SLOP_PX);
+  assertEquals(
+    obsidianDrawerShouldPrepare(
+      RELIABLE_TOUCH_TAP_MOVE_SLOP_PX,
+      0,
+      true,
+      OBSIDIAN_DRAWER_RAIL_SLOP_PX,
+    ),
+    false,
+  );
+  assertEquals(
+    obsidianDrawerShouldPrepare(
+      OBSIDIAN_DRAWER_RAIL_SLOP_PX,
+      0,
+      true,
+      OBSIDIAN_DRAWER_RAIL_SLOP_PX,
+    ),
+    true,
+  );
+  assertEquals(isInteractiveTapTarget(null), false);
+  const button = { closest: (sel: string) => (sel.includes("button") ? {} : null) } as unknown as EventTarget;
+  const plain = { closest: () => null } as unknown as EventTarget;
+  assertEquals(isInteractiveTapTarget(button), true);
+  assertEquals(isInteractiveTapTarget(plain), false);
   assertEquals(
     obsidianDrawerClaimsSwipe(
       RELIABLE_TOUCH_TAP_MOVE_SLOP_PX,

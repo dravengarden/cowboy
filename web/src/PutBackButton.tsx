@@ -1,7 +1,7 @@
 import { Button } from "@mui/material";
 import { createContext, useContext, useState } from "react";
 import { putSentMessageBack } from "./refusedMessage";
-import { useStoreSelector } from "./store";
+import { usePaginationCoveredFrom } from "./useFolderAndDraftStore";
 
 /** Whether this transcript's session has a reachable Composer. Off by
  *  default: call, subagent and view-only transcripts never offer recovery;
@@ -23,10 +23,7 @@ export function PutBackButton({
 }): React.JSX.Element | null {
   const enabled = useContext(ComposerRecovery);
   // The loaded history's dense start: older events are retained markers only.
-  const coveredFrom = useStoreSelector((snapshot) => {
-    const pagination = snapshot.pagination.get(sessionId);
-    return pagination && !pagination.reachedStart ? pagination.beforeSeq : null;
-  });
+  const coveredFrom = usePaginationCoveredFrom(sessionId);
   const [busy, setBusy] = useState(false);
   if (!enabled) return null;
   return (

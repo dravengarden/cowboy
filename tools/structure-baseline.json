@@ -219,7 +219,7 @@
     "web/src/desktop/commands/DesktopCommandHost.tsx::DesktopCommandHost": 509,
     "web/src/desktop/commands/DesktopCommandProvider.tsx::DesktopCommandProvider": 189,
     "web/src/desktop/keyboardAcceptanceFixture.tsx::mountRunConfigKeyboardAcceptance": 257,
-    "web/src/desktop/useDesktopSessionActions.tsx::useDesktopSessionActions": 201,
+    "web/src/desktop/useDesktopSessionActions.tsx::useDesktopSessionActions": 196,
     "web/src/desktop/vim/inputVim.ts::escape": 217,
     "web/src/desktop/vim/inputVim.ts::handleInputVimKey": 204,
     "web/src/desktopPerfBrowserFixture.tsx::runDesktopPerfFixture": 327,

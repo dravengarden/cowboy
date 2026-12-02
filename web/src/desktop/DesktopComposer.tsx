@@ -1,8 +1,7 @@
 import { ComposerWorkspace } from "../Composer";
 import type { ComposerWorkspaceProps } from "../composer/contracts";
 import { ManagedChildNotice } from "../ManagedCallsDock";
-import { managedChildParent } from "../managedCalls";
-import { useStoreSelector } from "../store";
+import { useDesktopManagedChildParent } from "./useDesktopStoreControllers";
 
 export function DesktopComposer({
   sessionId,
@@ -10,9 +9,7 @@ export function DesktopComposer({
   variant = "overlay",
 }: ComposerWorkspaceProps): React.JSX.Element {
   // A managed child is controlled by its parent's call, never this Prompt.
-  const parent = useStoreSelector((snapshot) =>
-    managedChildParent(snapshot.sessionsById.get(sessionId))
-  );
+  const parent = useDesktopManagedChildParent(sessionId);
   if (parent !== null) return <ManagedChildNotice parent={parent} child={sessionId} />;
   return (
     <ComposerWorkspace

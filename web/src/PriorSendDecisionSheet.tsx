@@ -16,7 +16,7 @@ import {
   saveHeldDeliveryAsDraft,
   useHeldDeliveries,
   useSessionObligations,
-} from "./store";
+} from "./useDeliveryAndQueueStore";
 
 export function PriorSendDecisionSheet(): React.JSX.Element | null {
   useEffect(() => () => cancelPriorSendDecisions(), []);

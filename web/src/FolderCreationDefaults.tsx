@@ -23,7 +23,7 @@ import {
 } from "./providerCatalog";
 import type { MachineSummary } from "./protocol";
 import { useSurfaceProfile } from "./surface/SurfaceProfile";
-import { useStoreSelector } from "./store";
+import { useSessionsList } from "./useFolderAndDraftStore";
 
 /** The create draft never enters the shared store until the one create mutation. */
 export function FolderCreationDefaults({
@@ -54,7 +54,7 @@ export function FolderCreationDefaults({
   error?: string;
 }): React.JSX.Element {
   const id = useId();
-  const sessions = useStoreSelector((state) => state.sessions);
+  const sessions = useSessionsList();
   const desktop = useSurfaceProfile().kind === "desktop";
   const section = useRef<HTMLDivElement>(null);
   const preview: SessionFoldersValue = {

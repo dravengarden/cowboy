@@ -1,11 +1,11 @@
+import type { QueuedMessage } from "../store/types";
 import {
   activateDraft,
   discardQueued,
-  type QueuedMessage,
   retryQueued,
   returnFailedQueued,
   useConnected,
-} from "../store";
+} from "./usePendingRowStore";
 import { OptimisticDraftRowView, uploadPulse } from "./OptimisticDraftRowView";
 
 export { OptimisticDraftRowView, uploadPulse };
