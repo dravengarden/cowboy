@@ -1,6 +1,6 @@
 # Stage 2 (M3): Complete Antigravity Subagents — Cross-Turn Wakeup, Multi-Turn Reuse, Dynamic Definitions & Isolated Target Worktrees
 
-**Status**: Design Revision 3 (addressing all 15 findings from Rev 1 high-risk review `call-90a712939d6264f82a00fc7f` and all 6 findings from Rev 2 confirmation review `call-a8fc40446f91ac51f495ef27`)  
+**Status**: Design Revision 4 (finalized pre-implementation spec; closes all Round 1, Round 2, and Round 3 findings from `call-90a712939d6264f82a00fc7f`, `call-a8fc40446f91ac51f495ef27`, and `call-45232be04d514641fb456b63`)  
 **Scope**: Stage 2 (`feat/m3-complete-subagents`) following Stage 1 (`docs/antigravity-d3-background-commands.md`, release `3.174.0`, Machine protocol 57).  
 **Out of scope**: Stage 3 (Cowboy-hosted Swarm) and Stage 4 (Target-hosted `run_workflow`).
 
@@ -36,7 +36,7 @@ M3 separates subagent execution into two clean, honest tiers behind one unified 
 | **Runtime host** | Native child `agy` session inside parent's OVH `agy` process (`subagents.mjs`) | First-class Cowboy child Session (`system: false`, tagged `subagent_parent_id: Some(parent)`) with its own `cowboy-execution-host` keeper & `Ledger` |
 | **Startup & RAM** | ~1 s, ~10 MB incremental RAM | Normal Antigravity session (~320 MB active on OVH); because `system: false`, **eligible for normal OVH capacity/memory hibernation when idle** (prioritized ahead of ordinary user sessions) |
 | **Target workspace** | Parent's canonical workspace root (`inherit`) | Always an isolated Git worktree prepared by `execution/sessions.rs` via `Action::Prepare { base_session_id: Some(parent_session_id), include_uncommitted: Some(false for share \| true for branch) }`; fails closed unless `WorkspaceLocation::is_isolated_for(child_id)` holds (`worktree_id == child_id && cwd != source_path && !path_is_descendant(cwd, source_path)`) |
-| **Read-only enforcement (`enable_write_tools: false`)** | Facade-enforced at both `tools/list` and `tools/call` (zero shell / write tools exposed on that child channel) | **Trusted-launch-input defense-in-depth** (`StartSession.subagent_policy` -> worker `--subagent-policy` -> 0600 execution `descriptor.subagent_policy`, NEVER optional Cowboy MCP!): (1) trusted Rust `worker_execution` mutation socket refuses mutating `fs/*` and `process/*`; (2) `antigravity-acp` `launch.mjs`/`facade.mjs` fail closed on missing/malformed policy and omit/refuse write/command/subagent tools; (3) isolated `share`/`branch` worktree never touches parent's working tree. **Still distinct from target-keeper enforcement** — for target-keeper-enforced read-only cross-turn analysis over a snapshot, use `cowboy_execute calls.start` (`ManagedChildV1` / `read-only-v1`). |
+| **Read-only enforcement (`enable_write_tools: false`)** | Facade-enforced at both `tools/list` and `tools/call` (zero shell / write tools exposed on that child channel) | **Trusted-launch-input defense-in-depth** (`StartSession.subagent_policy` -> worker `--subagent-policy` -> 0600 execution `descriptor.subagent_policy`, NEVER optional Cowboy MCP!): (1) trusted Rust `worker_execution` mutation socket refuses mutating `fs/*`, `process/write`, and all `process/start` except fixed-shape read-only `SearchFiles` `rg` and startup readiness probe; (2) `antigravity-acp` `launch.mjs`/`facade.mjs` fail closed on missing/malformed policy and omit/refuse write/command/subagent tools; (3) isolated `share`/`branch` worktree never touches parent's working tree. **Still distinct from target-keeper enforcement** — for target-keeper-enforced read-only cross-turn analysis over a snapshot, use `cowboy_execute calls.start` (`ManagedChildV1` / `read-only-v1`). |
 | **Lifetime across parent turns** | **Running** children still stop at parent turn end (parent `Ledger` closes cleanly). **Settled** children stay open in `idle` state (bounded LRU `MAX_IDLE = 16`, zero `agy` work while idle) and reopen via `reopen()` on `SendSubagentMessage` in later parent turns. | Fully cross-turn! Child runs in its own turn & `Ledger` after parent ends its turn, surviving parent hibernation and Controller restarts. |
 | **Completion delivery** | Synchronous return to `Subagent` / `SendSubagentMessage` (up to `wait_seconds` inside parent turn) | Durable `[Cowboy]` completion notice (`subagent-notice:<subagent_id>:<turn_seq>`) stored in `subagent_notices`; explicit post-terminal read withdraws pending notices with `turn_seq <= read_turn_seq` |
 | **UI projection & Stop** | Native ACP `subagent_update` + observed child transcript; Stop routes to parent worker | Controller projects `SUBAGENT_UPDATE` (`incarnation: "durable-subagent-v1"`, monotonic `revision`, `terminalSeq`); UI Stop intercepts Tier B IDs in `cancel_subagent` and routes to `subagents::stop_subagent` even while parent is hibernated |
@@ -104,7 +104,7 @@ Inspects or kills direct subagents across both tiers.
   - `status`: returns full state + latest bounded report/error for one `subagent_id` (explicit tool call withdraws pending Tier B `subagent-notice:` for `turn_seq <= read_turn_seq`).
   - `kill`:
     - Tier A: cancels if running, calls `retire()` + `closeById()`, sets state `killed`, removes from `idleOrder`.
-    - Tier B: calls `subagents.kill` — cancels active turn, stops child session, schedules durable deletion + Target Machine worktree cleanup, transitions `stopping` -> `killed` (`cleanup_state = 'confirmed'`) only once confirmed, and updates parent's `SUBAGENT_UPDATE` anchor.
+    - Tier B: calls `subagents.kill` — cancels active turn, stops child session & keeper (`Close`/`AbandonPreparation`), commits durable child deletion (`deleted_at`), transitions `stopping` -> `killed` (`cleanup_state = 'confirmed'`) once both are confirmed, and updates parent's `SUBAGENT_UPDATE` anchor. (Target worktrees and `cowboy/<child>` branches follow Cowboy's existing host worktree retention/GC policy just like ordinary deleted sessions.)
   - `kill_all`: kills all live/idle Tier A and Tier B direct subagents of the parent.
 
 ### 3.5 `StopSubagent` (existing, preserved)
@@ -209,10 +209,11 @@ Four additive tables, all with `ON DELETE CASCADE` (preserving rollback compatib
    - `notice_text TEXT NOT NULL`
    - `created_at_ms BIGINT NOT NULL`, `updated_at_ms BIGINT NOT NULL`
    - `FOREIGN KEY (subagent_id, turn_seq) REFERENCES subagent_turns(subagent_id, turn_seq) ON DELETE CASCADE`
-   - Indexes (exact parity with `0104`/`0079`):
-     - `subagent_notices_parent_idx ON subagent_notices (parent_session_id, state, created_at_ms)`
-     - `subagent_notices_unsettled_idx ON subagent_notices (state, updated_at_ms) WHERE state IN ('enqueued', 'accepted') OR (state = 'unknown' AND reason IN ('worker_stopped', 'turn_unconfirmed') AND echo_seq IS NOT NULL)`
-     - `events_subagent_notice_echo_idx ON events (session_id, seq) WHERE kind = 'prompt_echo' AND cmid LIKE 'subagent-notice:%'`
+   - Indexes (copied verbatim from `0104_background_commands.sql:72-84` / `0079_background_commands.sql:72-84`, swapping prefix to `'subagent-notice:%'`):
+     - `subagent_notices_parent_idx ON subagent_notices (parent_session_id, updated_at_ms DESC)`
+     - `subagent_notices_unsettled_idx ON subagent_notices (created_at_ms ASC, completion_id ASC) WHERE state IN ('enqueued', 'accepted') OR (state = 'unknown' AND reason IN ('worker_stopped', 'turn_unconfirmed') AND echo_seq IS NOT NULL)`
+     - PostgreSQL (`0105`): `events_subagent_notice_echo_idx ON events (session_id, (payload ->> 'cmid')) WHERE payload ->> 'cmid' LIKE 'subagent-notice:%' AND payload ->> 'kind' = 'update' AND payload #>> '{update,sessionUpdate}' = 'user_message_chunk'`
+     - SQLite (`0080`): `events_subagent_notice_echo_idx ON events (session_id, json_extract(payload, '$.cmid')) WHERE json_extract(payload, '$.cmid') LIKE 'subagent-notice:%' AND json_extract(payload, '$.kind') = 'update' AND json_extract(payload, '$.update.sessionUpdate') = 'user_message_chunk'`
 5. **Copy & Export**: Register all 4 tables in `components/store/src/store/copy.rs` in topological FK order after `sessions`.
 6. **Hard-Delete Guard (`session_lineage/{pg,sqlite}.rs`)**:
    - Retention hard-delete SQL excludes any session `S` where:
@@ -248,7 +249,10 @@ Tier B child sessions are created with **`system: false`** and a dedicated **`su
     - Machine broker (`components/machine/src/machine_broker/worker_launch.rs`) verifies the selected worker binary supports `--subagent-policy` (`ensure_worker_accepts_subagent_policy`, failing closed if absent) and passes `--subagent-policy <json>` to `cowboy worker`.
     - `cowboy worker` (`WorkerArgs.subagent_policy`):
       1. Writes `"subagent_policy": { "parent_session_id", "read_only": !enable_write_tools, "allow_mcp": enable_mcp_tools }` into the 0600 execution `descriptor` (`Endpoint::start_with_options`, `COWBOY_EXECUTION_DESCRIPTOR` / `CREDENTIALS_DIRECTORY/descriptor`).
-      2. When `read_only == true`, refuses mutating `fs/*` (`fs/writeFile`, `fs/editFile`, `fs/mkdir`, `fs/remove`) and `process/*` (`process/start`, `process/write`, `process/signal`) directly on the unit's mutation websocket in Rust (`src/worker_execution.rs`).
+      2. When `read_only == true`, refuses all mutating `fs/*` (`fs/writeFile`, `fs/editFile`, `fs/mkdir`, `fs/remove`, etc.) and `process/write` on the unit's mutation websocket in Rust (`src/worker_execution.rs`). On `process/start`, requires `pipeStdin` absent/false and allows **only** fixed-shape read-only invocations:
+         - `SearchFiles` `rg` (`facade.mjs:2141-2149`): exact `rg --files --color=never ...` or `rg --line-number --no-heading --with-filename --color=never --max-columns=1000 --max-columns-preview ...` with only safe options (`--ignore-case`, `--glob-case-insensitive`, `--glob`, `-e`, `--`), explicitly refusing `--pre`, `--pre-glob`, `-z`, `--search-zip`, or any unrecognized flag.
+         - Startup readiness probe (`projection.mjs:250`): exact `["/bin/sh", "-c", READINESS_PROBE, "sh", <workspace_cwd>]`.
+         - Every other `process/start` is refused! (Read-only `SearchFiles` and readiness probing remain 100% functional while arbitrary shell commands are blocked in Rust.)
       3. When `allow_mcp == false`, skips `cowboy` MCP, folder MCP bindings, memory, and user MCP in `sandbox_extensions::derive` and `ExtensionBroker` (`list()` returns zero tools); when `allow_mcp == true`, enforces the strict child allowlist on `cowboy/extensionCall` for the entire worker!
     - `antigravity-acp` (`launch.mjs`, `facade.mjs`): reads `descriptor.subagent_policy` directly from the trusted 0600 descriptor BEFORE `initialize` (zero reliance on optional Cowboy MCP!). Malformed `descriptor.subagent_policy` fails closed (refuses startup). When present, hides all 5 subagent tools + background command tools on the child root, enforces `rootReadOnly` at `tools/list` and `tools/call` (matching `EXPECTED_TOOLS` for read-only vs read-write subagent root), and skips `Extensions.open` / `openMemory` when `allow_mcp == false`.
 
@@ -309,14 +313,14 @@ Every Tier B `subagents.start` follows Cowboy's single-driver preparation archit
      - Marks all non-killed children `state = 'stopping'` and drives async stop + durable child deletion/worktree cleanup; parent retention hard-delete stays fenced until every child reaches `state = 'killed' AND cleanup_state = 'confirmed'`.
    - **Non-circular `cleanup_state = 'confirmed'` proof**:
      - `cleanup_state = 'confirmed'` is defined strictly and non-circularly as:
-       **(a)** Machine-confirmed `Close` / `AbandonPreparation` / worktree-removal receipt (OR store verification that `child_session_id` was never persisted with `PreparationV1` / dispatched to any Machine), **AND**
-       **(b)** child session soft-delete committed (`trashed_at_ms IS NOT NULL`, `closing = true`, runtime worker stopped/reaped).
+       **(a)** Machine-confirmed `Close` / `AbandonPreparation` receipt (which writes the target fence marker and stops the target execution keeper; target worktrees and `cowboy/<child>` branches follow Cowboy's existing host worktree retention/GC policy just like ordinary deleted sessions — no new Machine worktree-deletion action is introduced), **AND**
+       **(b)** child session durable deletion committed (`deleted_at IS NOT NULL` AND `closing = true` — NOT `trashed_at_ms`, so retention purge selects it and it can never be restored from Trash, and its runtime worker is stopped/reaped).
      - `cleanup_state = 'confirmed'` **never** waits for retention hard-delete/purge (which itself waits for `state = 'killed' AND cleanup_state = 'confirmed'`), preventing any circular wait!
    - **Startup & Periodic Reconciler (`subagents/reconcile.rs`)**:
      - On boot and every 30 s for non-terminal/stopping rows:
-       - `starting`: if child session exists with `PreparationV1` or binding -> drive `AbandonPreparation` / `Close` + child session soft-delete; mark `failed` (or `killed` on explicit kill) and set `cleanup_state = 'confirmed'` ONLY once both **(a)** and **(b)** above are confirmed.
+       - `starting`: if child session exists with `PreparationV1` or binding -> drive `AbandonPreparation` / `Close` + durable child session deletion (`deleted_at`); mark `failed` (or `killed` on explicit kill) and set `cleanup_state = 'confirmed'` ONLY once both **(a)** and **(b)** above are confirmed.
        - `running`: if child session is now `idle`/`exited`/`missing` -> run CAS turn settlement from child's persisted transcript/status and enqueue `subagent-notice:`.
-       - `stopping`: cancel active turn if still running, drive Machine `Close`/`AbandonPreparation` worktree removal and child session soft-delete, and transition to `state = 'killed', cleanup_state = 'confirmed'` ONLY once both **(a)** Machine receipt and **(b)** soft-delete commit are confirmed!
+       - `stopping`: cancel active turn if still running, drive Machine `Close`/`AbandonPreparation` and durable child session deletion (`deleted_at`), and transition to `state = 'killed', cleanup_state = 'confirmed'` ONLY once both **(a)** Machine receipt and **(b)** durable deletion commit are confirmed!
 
 ---
 
@@ -343,7 +347,7 @@ Every Tier B `subagents.start` follows Cowboy's single-driver preparation archit
 
 - **Trusted launch-policy channel (Machine protocol 58)**:
   - `StartSession.subagent_policy: Option<SubagentLaunchPolicy>` validated by Machine broker (`ensure_worker_accepts_subagent_policy`) and passed via `--subagent-policy` -> `WorkerArgs.subagent_policy`.
-  - Written into the 0600 execution `descriptor.subagent_policy`, enforced in Rust `worker_execution` (refusing mutating `fs/*` and `process/*` when `read_only == true`), and enforced in `sandbox_extensions::derive` + `ExtensionBroker` (`allow_mcp == false` yields zero tools; `allow_mcp == true` applies the strict child allowlist).
+  - Written into the 0600 execution `descriptor.subagent_policy`, enforced in Rust `worker_execution` (refusing mutating `fs/*`, `process/write`, and non-allowlisted `process/start` while permitting fixed-shape read-only `SearchFiles` `rg` and startup readiness probe when `read_only == true`), and enforced in `sandbox_extensions::derive` + `ExtensionBroker` (`allow_mcp == false` yields zero tools; `allow_mcp == true` applies the strict child allowlist).
 - **Parent capability forwarding (`extension_broker.rs`)**:
   - Extract `cowboySubagents/enabled`, `cowboySubagents/worktrees` (plus pass through bounded `experimental` capability map so Stage 3/4 need zero future worker-pin bumps for capability flags!).
   - Enforce `channelKind == "subagent"` restriction on `cowboy/extensionCall` (§4.1).
@@ -366,7 +370,7 @@ Every Tier B `subagents.start` follows Cowboy's single-driver preparation archit
    - Verify `executorDigest` mechanical equality gate (`old_pin` vs `new_pin`) and `execution-keeper-conformance` (12/12) — `cowboy-execution-host` is unchanged.
    - Advance `inputs.cowboy-workers` to the pushed `origin/main` commit, build & activate **`cowboy-machine-writer-host-release`** on Hawk (and OVH Machine maintenance so OVH broker reaches protocol 58, passes `--subagent-policy`, and OVH workers forward `durableSubagents`/`subagentWorktrees` and enforce `channelKind: "subagent"`).
    - Note: `extension_broker.rs` also forwards the bounded `experimental` capability map, eliminating worker-pin dependency for Stage 3/4 capability flags!
-4. **Step 4 — Live Production Acceptance**: Verify Tier A (`DefineSubagent` + `research` read-only + multi-turn `SendSubagentMessage` across parent turns) and Tier B (`workspace: "share"` + `background: true` -> parent idle -> `[Cowboy]` durable wakeup notice -> `ManageSubagents(kill)` verified worktree cleanup).
+4. **Step 4 — Live Production Acceptance**: Verify Tier A (`DefineSubagent` + `research` read-only including `SearchFiles` + multi-turn `SendSubagentMessage` across parent turns) and Tier B (`workspace: "share"` + `background: true` -> parent idle -> `[Cowboy]` durable wakeup notice -> `ManageSubagents(kill)` verified target keeper stopped & child `deleted_at` committed, plus read-only Tier B `research` proving `SearchFiles` succeeds while `RunCommand`/`WriteFile` fail closed).
 
 ---
 
