@@ -12,7 +12,7 @@ import { SessionToolsSection } from "./AgentToolsPanel";
 import { SessionContextSettings } from "./SessionContextSettings";
 import { isManagedChild } from "./managedCalls";
 import { type TranscriptProjection } from "./explore/exploreStore";
-import { renameSession } from "./store";
+import { renameSession } from "./composerSheet/useComposerSheetStore";
 import { haptic } from "./haptic";
 import { useNetworkActionState } from "./NetworkActionFeedback";
 import type { ConfigOptionChange } from "./configOptionMutation";

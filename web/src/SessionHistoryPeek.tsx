@@ -29,7 +29,7 @@ import { derive } from "./derive";
 import { fetchHistoryPage } from "./historyFetch";
 import type { Envelope, SessionMeta } from "./protocol";
 import { SESSION_LINK_LABEL, type SessionLinkRow } from "./sessionLinks";
-import { conn, useStoreSelector } from "./store";
+import { currentHistoryConnVersion, useTrashedSessionEntry } from "./useSessionHistoryPeekController";
 import { SurfaceContext } from "./surface/SurfaceProfile";
 import { Sheet } from "./Sheet";
 import { ReadOnlyAncestorItemView } from "./ReadOnlyAncestorItemView";
@@ -98,7 +98,7 @@ function useAncestorHistoryPeek(
             lineage.hopId,
             cursor,
             edgeRef.current.edgeVersion,
-            conn.version() ?? "0",
+            currentHistoryConnVersion(),
             controller.signal,
           );
           if (controller.signal.aborted) return;
@@ -148,7 +148,7 @@ function useAncestorHistoryPeek(
           }
           return;
         }
-        const page = await fetchHistoryPage(sessionId, cursor, conn.version() ?? "0", controller.signal);
+        const page = await fetchHistoryPage(sessionId, cursor, currentHistoryConnVersion(), controller.signal);
         if (controller.signal.aborted) return;
         if (!page) {
           setError("Could not load this conversation's history.");
@@ -449,9 +449,7 @@ export function SessionHistoryPeek({
   restoring?: boolean | undefined;
 }): React.JSX.Element | null {
   const desktop = useContext(SurfaceContext)?.kind === "desktop";
-  const trashedSession = useStoreSelector((state) =>
-    state.trashedSessions.find((entry) => entry.id === link.id),
-  );
+  const trashedSession = useTrashedSessionEntry(link.id);
   const peek = useAncestorHistoryPeek(open, link.id, link.before, lineage);
   if (!open) return null;
 

@@ -37,13 +37,13 @@ import {
 } from "../messageBubble";
 import { ProtectedImage } from "../ProtectedImage";
 import { ProtectedImageLightbox as ImageLightbox } from "../ProtectedImageLightbox";
+import type { QueuedMessage } from "../store/types";
 import {
   discardMessage,
-  type QueuedMessage,
   retryMessage,
   returnFailedMessage,
   useConnected,
-} from "../store";
+} from "./useTranscriptStoreActions";
 import { desktopSize, glyphSize } from "../surface/desktopSize";
 import { bottomEdgeLoadingSx, compactingCardSurfaceSx } from "../thoughtSurface";
 import { providerVisual } from "../providerVisual";

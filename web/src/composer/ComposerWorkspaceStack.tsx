@@ -15,7 +15,8 @@ import type { AvailableCommand, Delivery, PlanEntry, Status } from "../protocol"
 import { ProviderQuotaStatus } from "../ProviderQuotaStatus";
 import { ScheduleSheet } from "../ScheduleSheet";
 import type { SessionContext } from "../sessionContext";
-import { type QueuedMessage, unscheduleDraft } from "../store";
+import type { QueuedMessage } from "../store/types";
+import { unscheduleDraft } from "./useComposerStoreController";
 import { TurnStatusOverlay } from "../TurnStatusOverlay";
 import type { ComposerEditorHandle } from "./PlatformComposerEditor";
 

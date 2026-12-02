@@ -24,7 +24,7 @@ import { requestPickSession } from "./sessionPickRequest";
 import { requestNewFrom } from "./sessionSettingsOpen";
 import { SessionHistoryPeek } from "./SessionHistoryPeek";
 import { Sheet } from "./Sheet";
-import { useStoreSelector } from "./store";
+import { useBranchRelationCount, useLineageBranchSessions } from "./lineage/useLineageBranchStore";
 import type { LineageHop } from "./ancestorHistory";
 import { useSessionLineage } from "./useSessionLineage";
 
@@ -43,17 +43,7 @@ export {
   type SwitcherEntry,
 } from "./lineage/LineageTreeViews";
 
-export function useBranchRelationCount(sessionId: string): number {
-  return useStoreSelector((state) => {
-    const self = state.sessions.find((entry) => entry.id === sessionId);
-    if (!self || self.system) return 0;
-    let count = self.forked_from || self.continued_from ? 1 : 0;
-    for (const entry of state.sessions) {
-      if (entry.forked_from === sessionId || entry.continued_from === sessionId) count += 1;
-    }
-    return count;
-  });
-}
+export { useBranchRelationCount };
 
 function useBranchModalKeys({
   active,
@@ -111,8 +101,7 @@ export function MobileBranchListSection({
   onClose: () => void;
   onSwitchSession?: ((id: string) => void) | undefined;
 }): React.JSX.Element {
-  const session = useStoreSelector((state) => state.sessions.find((entry) => entry.id === sessionId));
-  const sessions = useStoreSelector((state) => state.sessions);
+  const { session, sessions } = useLineageBranchSessions(sessionId);
   const { lineage, loadingLineage } = useSessionLineage(sessionId, open);
   const [activeIndex, setActiveIndex] = useState(0);
   const [peekHop, setPeekHop] = useState<LineageHop | null>(null);
@@ -174,8 +163,7 @@ export function BranchSwitcherModal({
   desktop: boolean;
   onClose: () => void;
 }): React.JSX.Element {
-  const session = useStoreSelector((state) => state.sessions.find((entry) => entry.id === sessionId));
-  const sessions = useStoreSelector((state) => state.sessions);
+  const { session, sessions } = useLineageBranchSessions(sessionId);
   const { lineage, loadingLineage } = useSessionLineage(sessionId, open);
   const [activeIndex, setActiveIndex] = useState(0);
   const [peekHop, setPeekHop] = useState<LineageHop | null>(null);

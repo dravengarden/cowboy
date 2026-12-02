@@ -29,7 +29,7 @@ import { QueueDeliverySettings } from "../QueueDeliverySettings";
 import { type RunConfigPreset } from "../runConfigPresets";
 import { workspaceOptionsSummary } from "../sessionSettingsPresentation";
 import { ConfirmSheet } from "../Sheet";
-import { setPaused } from "../store";
+import { setPaused } from "./useComposerSheetStore";
 import { desktopSize, glyphSize } from "../surface/desktopSize";
 import type { ConfigOption, SessionMeta } from "../protocol";
 

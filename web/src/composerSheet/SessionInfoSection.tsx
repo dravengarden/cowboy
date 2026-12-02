@@ -26,7 +26,7 @@ import { keepaliveScheduleSuffix } from "../sessionCacheUi";
 import { sessionExecution } from "../sessionExecution";
 import { sessionProjectLabel } from "../sessionProject";
 import { SessionPromptCacheCard } from "../SessionPromptCacheCard";
-import { useStoreSelector } from "../store";
+import { useComposerSheetMachines } from "./useComposerSheetStore";
 import { usageCacheIntervalLabel, usageCacheMinHitTokens, usageCacheOptionName } from "../usageHostMap";
 import { SheetDetailRow } from "./ComposerSheetControls";
 
@@ -410,7 +410,7 @@ export function SessionInfoSection({
   // mobile replaces the footer Close action with an explicit Save action while
   // this field is being edited. Plain Enter is intentionally not a commit path.
   const project = sessionProjectLabel(session) ?? "Not recorded";
-  const machines = useStoreSelector((snapshot) => snapshot.machines);
+  const machines = useComposerSheetMachines();
   const execution = sessionExecution(session);
   const machineName = (id: string | undefined): string =>
     machines.find((machine) => machine.id === id)?.display_name ?? id ?? "Local";

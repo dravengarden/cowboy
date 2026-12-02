@@ -209,3 +209,10 @@ export async function emptyTrashTree(
   const folders = rootFolders.map((id) => confirmedFolderPlan(id, tree, trashFolders));
   await purgeTrashPlanOnController({ folders, sessions, drafts });
 }
+
+export function useTrashStoreInputs() {
+  const sessions = useStoreSelector((state) => state.trashedSessions);
+  const liveSessions = useStoreSelector((state) => state.sessions);
+  const folders = useStoreSelector((state) => state.trashFolders);
+  return { sessions, liveSessions, folders };
+}

@@ -34,7 +34,7 @@ import {
   mobilePresentationMovingRootSx,
   mobileSheetPresentationSx,
 } from "../../mobilePresentationMotion";
-import { holdStorePresentation } from "../../store";
+import { holdStorePresentation } from "./mobileShellStore";
 import { AgentApp } from "../agent/AgentApp";
 import {
   drawerProgressOwnsPagerGesture,

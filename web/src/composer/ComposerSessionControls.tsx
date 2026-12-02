@@ -15,14 +15,12 @@ import { createPortal } from "react-dom";
 import { resolveSessionAction, type SessionAction } from "../agentCommands";
 import { notifyLineageChanged } from "../ancestorHistory";
 import { ComposerSheet } from "../ComposerSheet";
-import { sameComposerSheetSession } from "../composerSessionSlice";
 import { useTouchComposer } from "../ComposerTextarea";
-import { composerTimelineSlice, sameComposerTimelineSlice } from "../composerTimelineSlice";
 import { type TranscriptProjection, useExploreAtTail } from "../explore/exploreStore";
 import { haptic, importantHaptic } from "../haptic";
 import { Kbd, useConfirmEnter } from "../Kbd";
 import { ENTER_LABEL, MOD_LABEL } from "../platform";
-import type { ConfigOption, Status } from "../protocol";
+import type { Status } from "../protocol";
 import {
   providerConfigOptionOrder,
   providerConfigOptionPresentations,
@@ -45,12 +43,11 @@ import {
   send,
   setSessionConfigOptions,
   submitPrompt,
-  useStoreSelector,
-} from "../store";
+  useComposerSessionStoreSlice,
+} from "./useComposerStoreController";
 import { desktopSize, glyphSize } from "../surface/desktopSize";
 import { releaseMobileComposerFocus } from "./mobileComposerFocus";
 
-const EMPTY_CONFIG_OPTIONS: ConfigOption[] = [];
 
 function CompactReading({
   value,
@@ -366,17 +363,7 @@ export function AutoScrollAndStop({
 // bottom status bar instead (AppStatusBar), so here they're gated to touch.
 // Store-driven, so the navbar renders it from just the active session's id + status.
 function useSessionControlsModel({ sessionId, status }: { sessionId: string; status: Status }) {
-  const configOptions = useStoreSelector(
-    (snapshot) => snapshot.configOptions.get(sessionId) ?? EMPTY_CONFIG_OPTIONS,
-  );
-  const session = useStoreSelector(
-    (snapshot) => snapshot.sessions.find((candidate) => candidate.id === sessionId),
-    sameComposerSheetSession,
-  );
-  const timelineState = useStoreSelector(
-    (snapshot) => composerTimelineSlice(snapshot.timelines.get(sessionId)),
-    sameComposerTimelineSlice,
-  );
+  const { configOptions, session, timelineState } = useComposerSessionStoreSlice(sessionId);
   const touchInput = useTouchComposer();
   const [sheetOpen, setSheetOpen] = useState(false);
   const [sheetFocus, setSheetFocus] = useState<SessionSettingsFocus>("session");

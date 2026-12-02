@@ -1,3 +1,4 @@
+import { useStoreSelector } from "./store";
 import { useCallback, useEffect, useState } from "react";
 import { PREFERENCES_CHANGED } from "./aboutPreferences";
 import {
@@ -215,4 +216,8 @@ export function useCacheProtectionDisable(sessionId: string, onDisabled?: () => 
       });
   };
   return { disabling, error, revoke };
+}
+
+export function useContextRolloverConnected(): boolean {
+  return useStoreSelector((state) => state.connected);
 }

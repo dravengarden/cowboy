@@ -19,7 +19,7 @@ import { Box, IconButton, ListItemText, Stack, Typography } from "@mui/material"
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { DraftMetadata } from "./documents/model";
 import { ReliableListItemButton } from "./ReliableListItemButton";
-import { useStoreSelector } from "./store";
+import { useTrashStoreInputs } from "./useSessionTrashController";
 import { desktopSize } from "./surface/desktopSize";
 import {
   buildTrashTree,
@@ -87,9 +87,7 @@ export function useTrashTree(
   expanded: ReadonlySet<string>,
   retentionDays: number,
 ): TrashTree {
-  const sessions = useStoreSelector((state) => state.trashedSessions);
-  const liveSessions = useStoreSelector((state) => state.sessions);
-  const folders = useStoreSelector((state) => state.trashFolders);
+  const { sessions, liveSessions, folders } = useTrashStoreInputs();
   const sessionTitles = useMemo(() => {
     const map = new Map<string, string>();
     for (const s of liveSessions) map.set(s.id, s.title || "Session");

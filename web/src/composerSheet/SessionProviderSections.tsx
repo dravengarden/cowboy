@@ -26,7 +26,7 @@ import {
   sessionProviderUsageEmptyMessage,
   sessionProviderUsageRows,
 } from "../sessionSettingsPresentation";
-import { loadUsageSnapshot, requestUsageRefresh, useStoreSelector } from "../store";
+import { loadUsageSnapshot, requestUsageRefresh, useComposerSheetUsageSnapshot } from "./useComposerSheetStore";
 import { providerUsage, providerUsageAccount, usageRefreshing } from "../usageLimits";
 import { SheetDetailRow } from "./ComposerSheetControls";
 
@@ -284,7 +284,7 @@ export function SessionProviderUsage({
   providerDigest?: string;
 }): React.JSX.Element {
   // Controller-owned usage shared by every surface and device.
-  const snapshot = useStoreSelector((state) => state.usage);
+  const snapshot = useComposerSheetUsageSnapshot();
   const [error, setError] = useState<string | null>(null);
   const [clock, setClock] = useState(() => Date.now());
   useEffect(() => {

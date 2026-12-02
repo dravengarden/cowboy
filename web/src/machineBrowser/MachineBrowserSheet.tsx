@@ -8,7 +8,7 @@
 import { Box } from "@mui/material";
 import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
 import { Sheet } from "../Sheet";
-import { useStoreSelector } from "../store";
+import { useMachineBrowserMachines } from "./useMachineBrowserMachines";
 import { useSurfaceProfile } from "../surface/SurfaceProfile";
 import {
   type BrowserViewport,
@@ -454,7 +454,7 @@ function MachineBrowserPanel(props: MachineBrowserPanelProps): React.JSX.Element
   const desktop = surface.kind === "desktop";
   // Input follows neko's touch rule; the layout follows the surface.
   const touch = useTouchInput(!desktop);
-  const machines = useStoreSelector((state) => state.machines);
+  const machines = useMachineBrowserMachines();
   const browser = useMachineBrowser({
     account: account.id,
     dataset,

@@ -41,16 +41,16 @@ import type { AvailableCommand, Status } from "../protocol";
 import { QueuedDeliveryAction } from "../QueuedDeliveryAction";
 import { type SessionContext, stagedNextAgent } from "../sessionContext";
 import { isOnlyConfirmedQueuedMessage, loadStagedQueuePrompt } from "../stagedQueuePrompt";
+import type { QueuedMessage } from "../store/types";
 import {
   activateDraft,
   editDraft,
   editQueued,
   notify,
-  type QueuedMessage,
   queuedToDraft,
   removeQueued,
-  useStoreSelector,
-} from "../store";
+  useCanLoadForNextAgent,
+} from "./usePendingRowStore";
 import { useReliableTouchTap } from "../useReliableTouchTap";
 import { useVimSetting } from "../vimSetting";
 import { DesktopContextShortcut } from "./PendingComposeBar";
@@ -433,11 +433,7 @@ export function PendingRow(props: PendingRowProps): React.JSX.Element {
   const [hasEditSelection, setHasEditSelection] = useState(false);
   const vim = useVimSetting();
   const mobileToolbarIds = useComposerToolbar();
-  const canLoadForNextAgent = useStoreSelector(() =>
-    Boolean(
-      nextAgentContext && onlyQueuedMessage && isOnlyConfirmedQueuedMessage(sessionId, message),
-    ),
-  );
+  const canLoadForNextAgent = useCanLoadForNextAgent(nextAgentContext, onlyQueuedMessage, () => isOnlyConfirmedQueuedMessage(sessionId, message));
   const doRemove = (): void => {
     importantHaptic();
     const removal =
