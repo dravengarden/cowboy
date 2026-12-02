@@ -80,6 +80,13 @@ pub struct Outcome {
 /// installed release instead of failing every later open the same way.
 pub const NOT_INSTALLED_MARKER: &str = "is not installed on this Machine";
 
+/// Structured Machine refusal reason prefix proving a `reset-` stop was refused
+/// before touching any running worker or scheduling a replacement launch. Kept
+/// outside `components/wire/` so retained workers do not need a wire rebuild.
+pub const RESET_REFUSED_BEFORE_EFFECT_PREFIX: &str = "reset_refused_before_effect:";
+pub const RESET_REFUSED_BEFORE_EFFECT_REASON: &str =
+    "reset_refused_before_effect: declaration was not accepted for this reset";
+
 /// Rejection detail for a session pinned to a generation this Machine lacks.
 #[must_use]
 pub fn not_installed_detail(plugin_id: &str, digest: &str) -> String {

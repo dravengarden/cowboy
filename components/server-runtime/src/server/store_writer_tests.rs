@@ -1557,12 +1557,12 @@ async fn store_writer_reload_provider_with_rollback_commits_pin_and_setting_atom
         rollback_value: rollback_val.clone(),
         ack_id: Some(ack_bad),
     }));
-    assert!(
+    assert_eq!(
         tokio::time::timeout(std::time::Duration::from_secs(5), rx_bad)
             .await
             .unwrap()
-            .unwrap()
-            .is_err()
+            .unwrap(),
+        Ok(false)
     );
     assert_eq!(
         store
@@ -1615,6 +1615,146 @@ async fn store_writer_reload_provider_with_rollback_commits_pin_and_setting_atom
             .map(|(_, v)| v),
         Some(rollback_val)
     );
+
+    let _ = shutdown_tx.send(true);
+    drop(tx);
+    writer.await.unwrap();
+}
+
+#[tokio::test]
+async fn store_writer_mark_reload_stop_attempted_enforces_cas_on_operation_id_and_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("store.sqlite");
+    let store = Store::connect(
+        &format!("sqlite://{}?mode=rwc", db.display()),
+        dir.path().join("artifacts"),
+    )
+    .await
+    .unwrap();
+    store.migrate().await.unwrap();
+    let mut initial = test_session_meta("sess-cas-stop");
+    initial.provider = "codex".to_owned();
+    initial.provider_version = "3.6.56".to_owned();
+    initial.provider_generation_digest = "sha256:old".to_owned();
+    initial.provider_auth_generation = Some(2);
+    store.insert_session(&initial).await.unwrap();
+
+    let health = std::sync::Arc::new(PersistenceHealth::default());
+    let (tx, rx) = StoreSink::channel(32, std::sync::Arc::clone(&health));
+    let acks = crate::core::StoreAckSink::default();
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let writer = tokio::spawn(run_store_writer_with_acks(
+        store.clone(),
+        rx,
+        std::sync::Arc::clone(&health),
+        shutdown_rx,
+        Some(acks.clone()),
+    ));
+
+    let rollback_key = format!(
+        "{}sess-cas-stop",
+        crate::core::settings_keys::SESSION_PROVIDER_RELOAD_ROLLBACK_PREFIX
+    );
+    let initial_val = serde_json::json!({
+        "operation_id": "op-123",
+        "version": "3.6.56",
+        "digest": "sha256:old",
+        "target_version": "3.6.58",
+        "target_digest": "sha256:new",
+        "phase": "before_stop_attempt"
+    });
+    let mut target_meta = initial.clone();
+    target_meta.provider_version = "3.6.58".to_owned();
+    target_meta.provider_generation_digest = "sha256:new".to_owned();
+    let (ack_commit, rx_commit) = acks.allocate();
+    assert!(tx.send(StoreWrite::ReloadProviderWithRollback {
+        meta: Box::new(target_meta),
+        rollback_key: rollback_key.clone(),
+        rollback_value: initial_val,
+        ack_id: Some(ack_commit),
+    }));
+    assert_eq!(
+        tokio::time::timeout(std::time::Duration::from_secs(5), rx_commit)
+            .await
+            .unwrap()
+            .unwrap(),
+        Ok(true)
+    );
+
+    let stop_val = serde_json::json!({
+        "operation_id": "op-123",
+        "version": "3.6.56",
+        "digest": "sha256:old",
+        "target_version": "3.6.58",
+        "target_digest": "sha256:new",
+        "phase": "stop_attempted",
+        "stop_command_id": "reset-77"
+    });
+
+    // Wrong operation_id MUST fail closed with Ok(false).
+    let (ack_wrong_op, rx_wrong_op) = acks.allocate();
+    assert!(tx.send(StoreWrite::MarkReloadStopAttempted {
+        session_id: "sess-cas-stop".to_owned(),
+        rollback_key: rollback_key.clone(),
+        expected_operation_id: "op-stale".to_owned(),
+        expected_target_version: "3.6.58".to_owned(),
+        expected_target_digest: "sha256:new".to_owned(),
+        rollback_value: stop_val.clone(),
+        ack_id: Some(ack_wrong_op),
+    }));
+    assert_eq!(
+        tokio::time::timeout(std::time::Duration::from_secs(5), rx_wrong_op)
+            .await
+            .unwrap()
+            .unwrap(),
+        Ok(false)
+    );
+
+    // Wrong target pin MUST fail closed with Ok(false).
+    let (ack_wrong_pin, rx_wrong_pin) = acks.allocate();
+    assert!(tx.send(StoreWrite::MarkReloadStopAttempted {
+        session_id: "sess-cas-stop".to_owned(),
+        rollback_key: rollback_key.clone(),
+        expected_operation_id: "op-123".to_owned(),
+        expected_target_version: "3.6.99".to_owned(),
+        expected_target_digest: "sha256:other".to_owned(),
+        rollback_value: stop_val.clone(),
+        ack_id: Some(ack_wrong_pin),
+    }));
+    assert_eq!(
+        tokio::time::timeout(std::time::Duration::from_secs(5), rx_wrong_pin)
+            .await
+            .unwrap()
+            .unwrap(),
+        Ok(false)
+    );
+
+    // Exact match commits atomically and returns Ok(true).
+    let (ack_ok, rx_ok) = acks.allocate();
+    assert!(tx.send(StoreWrite::MarkReloadStopAttempted {
+        session_id: "sess-cas-stop".to_owned(),
+        rollback_key: rollback_key.clone(),
+        expected_operation_id: "op-123".to_owned(),
+        expected_target_version: "3.6.58".to_owned(),
+        expected_target_digest: "sha256:new".to_owned(),
+        rollback_value: stop_val.clone(),
+        ack_id: Some(ack_ok),
+    }));
+    assert_eq!(
+        tokio::time::timeout(std::time::Duration::from_secs(5), rx_ok)
+            .await
+            .unwrap()
+            .unwrap(),
+        Ok(true)
+    );
+    let stored = store
+        .load_settings()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|(k, _)| k == &rollback_key)
+        .map(|(_, v)| v);
+    assert_eq!(stored, Some(stop_val));
 
     let _ = shutdown_tx.send(true);
     drop(tx);

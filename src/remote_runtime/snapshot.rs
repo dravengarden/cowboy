@@ -1420,37 +1420,6 @@ pub(super) fn queue_permission(
     let _ = shared.notify.send(());
 }
 
-pub(super) fn begin_reset(shared: &Shared, session_id: &str) {
-    let replaced = shared
-        .workers
-        .lock()
-        .get(session_id)
-        .map(|worker| worker.worker_epoch.clone())
-        .unwrap_or_default();
-    let placeholder = format!(
-        "pending-reset:{}",
-        shared.command_counter.fetch_add(1, Ordering::Relaxed) + 1
-    );
-    let generation = shared.reset_generation.fetch_add(1, Ordering::AcqRel) + 1;
-    shared.resetting.lock().insert(session_id.to_owned());
-    shared
-        .active_reset_commands
-        .lock()
-        .insert(session_id.to_owned(), placeholder);
-    shared
-        .active_reset_ensure_versions
-        .lock()
-        .remove(session_id);
-    shared
-        .active_reset_owners
-        .lock()
-        .insert(session_id.to_owned(), generation);
-    shared
-        .reset_replacements
-        .lock()
-        .insert(session_id.to_owned(), (replaced, None));
-}
-
 #[cfg(test)]
 mod crashed_drain_tests {
     use super::*;

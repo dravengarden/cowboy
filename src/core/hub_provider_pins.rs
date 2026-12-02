@@ -5,8 +5,8 @@ mod reload_rollback;
 use super::*;
 pub(super) use reload_rollback::ProviderReloadRollbackSlot;
 pub(crate) use reload_rollback::{
-    PrepareProviderReloadRollback, PreparedProviderReloadRollback, ReloadCommitOutcome,
-    StopAttemptOutcome, UncertainRollbackReconcile,
+    CommitReconcile, PrepareProviderReloadRollback, PreparedProviderReloadRollback,
+    ReloadCommitOutcome, StopAttemptOutcome, UncertainRollbackReconcile,
 };
 use reload_rollback::{ProviderReloadRollback, ReloadDispatchPhase, rollback_setting_key};
 
@@ -428,6 +428,7 @@ impl Hub {
                 session, expected, version, digest, behavior, automatic, carry,
             )?;
             let rollback = ProviderReloadRollback {
+                operation_id: uuid::Uuid::new_v4().to_string(),
                 version: session.meta.provider_version.clone(),
                 digest: session.meta.provider_generation_digest.clone(),
                 behavior: session.meta.provider_behavior.clone(),
@@ -481,12 +482,17 @@ impl Hub {
                 expected.id.clone(),
                 ProviderReloadRollbackSlot {
                     rollback,
+                    restored: false,
                     in_flight: false,
                     uncertain: false,
                     commit_ack,
                     commit_confirmed,
                     commit_failed: None,
+                    commit_unknown: None,
+                    commit_wake_spawned: false,
+                    stop_attempt_ack: None,
                     stop_attempt_confirmed: None,
+                    stop_attempt_wake_spawned: false,
                 },
             );
             (
@@ -532,7 +538,10 @@ impl Hub {
     /// the session's bound execution/provider tuple.
     pub fn matches_runtime_snapshot_binding(&self, worker: &WorkerSnapshot) -> bool {
         !self.session_info(&worker.session_id).is_some_and(|info| {
-            (info.meta.execution_binding.is_some() || !info.meta.provider_account_id.is_default())
+            let enforce_binding = info.meta.execution_binding.is_some()
+                || !info.meta.provider_account_id.is_default()
+                || self.is_provider_reload_pin_fenced_for_reconcile(&worker.session_id, &info.meta);
+            enforce_binding
                 && !worker.launch.as_ref().is_some_and(|launch| {
                     launch.execution_binding == info.meta.execution_binding
                         && launch.provider == info.meta.provider
@@ -572,6 +581,13 @@ impl Hub {
             let Some(session) = sessions.get_mut(&worker.session_id) else {
                 return;
             };
+            // R3-H5: apply the durable StopAttempted / uncertain rollback phase
+            // fence to default-account reconciliation as well so a still-live
+            // old worker never rewrites the pin while Machine may already be
+            // processing the reset.
+            if self.is_provider_reload_pin_fenced_for_reconcile(&worker.session_id, &session.meta) {
+                return;
+            }
             if session.meta.provider != launch.provider
                 || session.meta.provider_account_id != launch.provider_account_id
                 || session

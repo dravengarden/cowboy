@@ -2,6 +2,93 @@
 //! replaces it, and the fence a reset leaves when that stop is unconfirmed.
 
 use super::*;
+use std::collections::VecDeque;
+
+const MAX_COMPLETED_RESET_OUTCOMES: usize = 256;
+
+/// Replacement declaration staged by an `adopt_only` `EnsureSession` ahead of
+/// its correlated `StopSession("reset-...")`. Kept strictly separate from live
+/// `Broker::sessions` so neither a rollout cutover nor a default-account worker
+/// snapshot can observe or overwrite the staged target before the reset stop
+/// executes (R3-H6).
+#[derive(Clone, Debug)]
+pub(super) struct StagedResetDeclaration {
+    pub(super) session: StartSession,
+    pub(super) seq: u64,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct RecordedResetOutcome {
+    pub(super) incumbent_epoch: Option<String>,
+    pub(super) accepted: bool,
+    pub(super) took_effect: bool,
+    pub(super) reason: Option<String>,
+}
+
+#[derive(Default)]
+pub(super) struct CompletedResetOutcomes {
+    entries: HashMap<(String, String), RecordedResetOutcome>,
+    order: VecDeque<(String, String)>,
+}
+
+impl CompletedResetOutcomes {
+    pub(super) fn get(&self, session_id: &str, command_id: &str) -> Option<&RecordedResetOutcome> {
+        self.entries
+            .get(&(session_id.to_owned(), command_id.to_owned()))
+    }
+
+    pub(super) fn record(
+        &mut self,
+        session_id: String,
+        command_id: String,
+        outcome: RecordedResetOutcome,
+    ) {
+        let key = (session_id, command_id);
+        if let std::collections::hash_map::Entry::Occupied(mut entry) =
+            self.entries.entry(key.clone())
+        {
+            entry.insert(outcome);
+            return;
+        }
+        if self.order.len() >= MAX_COMPLETED_RESET_OUTCOMES
+            && let Some(oldest) = self.order.pop_front()
+        {
+            self.entries.remove(&oldest);
+        }
+        self.order.push_back(key.clone());
+        self.entries.insert(key, outcome);
+    }
+}
+
+fn live_worker_matches_adopt(live: &StartSession, incoming: &StartSession) -> bool {
+    live.provider == incoming.provider
+        && live.provider_version == incoming.provider_version
+        && live.provider_generation_digest == incoming.provider_generation_digest
+        && live.provider_account_id == incoming.provider_account_id
+        && live.provider_auth_generation == incoming.provider_auth_generation
+        && live.cwd == incoming.cwd
+        && live.execution_binding == incoming.execution_binding
+        && live.mcp_plan == incoming.mcp_plan
+        && live.system == incoming.system
+        && live.cache_protection == incoming.cache_protection
+        && live.agent_session_id == incoming.agent_session_id
+}
+
+fn adopt_completes_live_worker(
+    existing_declared: Option<&StartSession>,
+    worker: &WorkerSnapshot,
+    incoming: &StartSession,
+) -> bool {
+    let needs_completion = match existing_declared {
+        None => true,
+        Some(declared) => !mcp_launch::relaunchable(declared) && mcp_launch::relaunchable(incoming),
+    };
+    needs_completion
+        && worker
+            .launch
+            .as_ref()
+            .is_none_or(|live| live_worker_matches_adopt(live, incoming))
+}
 
 impl Broker {
     pub(super) async fn force_recycle_failed_start(&self, session_id: &str) -> bool {
@@ -128,12 +215,19 @@ impl Broker {
     /// Record that an adopt-only replacement declaration at `seq` was rejected
     /// (or refused on core queue overflow). Completely separate from
     /// `reset_fenced_sessions` so unrelated worker-generation rollouts are
-    /// never stranded (R2-H5, R2-M5).
+    /// never stranded (R2-H5, R2-M5). Also discards any older staged reset
+    /// declaration so a rejected declaration can never fall back to an earlier
+    /// staged target.
     pub(super) fn fence_rejected_adopt_declaration(&self, session_id: &str, seq: u64) {
         let mut rejected = self.rejected_adopt_declarations.lock();
         let entry = rejected.entry(session_id.to_owned()).or_insert(seq);
         if *entry < seq {
             *entry = seq;
+        }
+        drop(rejected);
+        let mut staged = self.staged_reset_declarations.lock();
+        if staged.get(session_id).is_some_and(|prev| prev.seq <= seq) {
+            staged.remove(session_id);
         }
     }
 
@@ -215,27 +309,18 @@ impl Broker {
 
     /// Drop the session's lifecycle tombstone and any failed-reset fence: the
     /// operation that set them has confirmed its stop or been superseded.
+    /// Deliberately preserves `rejected_adopt_declarations` so an older
+    /// Hibernate or readmission cannot erase a newer overflow/rejection fence
+    /// without comparing ingress sequence (R3-M16).
     pub(super) fn release_tombstone(&self, session_id: &str) {
         self.cancelled_sessions.lock().remove(session_id);
         self.reset_fenced_sessions.lock().remove(session_id);
-        self.rejected_adopt_declarations.lock().remove(session_id);
     }
 
     pub(super) fn permanently_deleted(&self, session_id: &str) -> bool {
         self.permanently_deleted_sessions
             .lock()
             .contains(session_id)
-    }
-
-    /// Refuse a reset of a permanently deleted session. A reader-only journal
-    /// lacks the in-memory deletion, so a delayed reset must never revive it.
-    pub(super) fn refuse_deleted_reset(&self, session_id: &str, command_id: &str) -> bool {
-        let deleted = self.permanently_deleted(session_id);
-        if deleted {
-            let reason = "session was deleted; reset was not admitted".to_owned();
-            self.command_rejected(session_id, command_id.to_owned(), reason);
-        }
-        deleted
     }
 
     /// Store `session` as the declaration of a session that a failed reset
@@ -264,11 +349,33 @@ impl Broker {
         }
         let mut declared = session.clone();
         declared.adopt_only = false;
-        mcp_launch::declare(&mut self.sessions.lock(), &mut declared, true);
+        let seq = ensure_seq.unwrap_or_else(|| self.next_ensure_seq());
+        {
+            let mut sessions = self.sessions.lock();
+            mcp_launch::declare(&mut sessions, &mut declared, true);
+        }
+        {
+            let mut staged = self.staged_reset_declarations.lock();
+            if staged.get(id).is_none_or(|prev| prev.seq <= seq) {
+                staged.insert(
+                    id.clone(),
+                    StagedResetDeclaration {
+                        session: declared.clone(),
+                        seq,
+                    },
+                );
+            }
+        }
         if let Some(redeclared) = self.reset_fenced_sessions.lock().get_mut(id) {
             *redeclared = true;
         }
-        self.clear_rejected_adopt_declaration(id, ensure_seq);
+        self.clear_rejected_adopt_declaration(id, Some(seq));
+        self.send_controller(Frame::CommandAck {
+            session_id: id.clone(),
+            command_id: format!("ensure:{id}"),
+            accepted: true,
+            reason: None,
+        });
         tracing::info!(
             session = %id,
             provider_version = %declared.provider_version,
@@ -322,6 +429,7 @@ impl Broker {
 
     pub(super) fn clear_deleted_session_state(&self, session_id: &str) {
         self.sessions.lock().remove(session_id);
+        self.staged_reset_declarations.lock().remove(session_id);
         self.rejected_adopt_declarations.lock().remove(session_id);
         self.awaiting_reconnect.lock().remove(session_id);
         self.session_states.lock().remove(session_id);
@@ -330,44 +438,590 @@ impl Broker {
         self.unpin_fallback(session_id);
     }
 
-    /// Resolve the session declaration for an incoming `StopSession("reset-...")`.
-    /// Rejects deleted sessions, failed-reset fences, and rejected adopt-only
-    /// declarations (emitting `RESET_REFUSED_BEFORE_EFFECT_REASON` when the
-    /// incumbent worker was untouched so Controller can perform a guarded
-    /// rollback; R2-H5, R2-M4).
-    pub(super) fn declared_session_for_reset(
+    pub(super) fn clear_staged_reset_declaration(&self, session_id: &str, ensure_seq: Option<u64>) {
+        let mut staged = self.staged_reset_declarations.lock();
+        match ensure_seq {
+            Some(seq) => {
+                if staged.get(session_id).is_some_and(|prev| prev.seq <= seq) {
+                    staged.remove(session_id);
+                }
+            }
+            None => {
+                staged.remove(session_id);
+            }
+        }
+    }
+
+    /// Admit an `adopt_only: true` `EnsureSession` declaration inside
+    /// `session_lifecycle_gate`. Keeps replacement declarations strictly
+    /// separate from live `self.sessions` so neither a rollout `maybe_cutover`
+    /// nor a default-account worker snapshot can consume or overwrite the
+    /// staged target before the correlated `StopSession("reset-...")` runs
+    /// (R3-H6), and emits an explicit correlated `ensure:<sid>` acceptance ACK
+    /// so Controller never pipelines a reset into an unfenced older broker
+    /// (R3-M17).
+    pub(super) async fn admit_adopt_only_ensure(
+        self: &Arc<Self>,
+        mut session: StartSession,
+        ensure_seq: Option<u64>,
+    ) {
+        let session_id = session.session_id.clone();
+        let seq = ensure_seq.unwrap_or_else(|| self.next_ensure_seq());
+        let (existing_worker, trigger_cutover) = {
+            let mut sessions = self.sessions.lock();
+            if let Err(error) = self
+                .args
+                .provider_store
+                .ensure_no_native_purge_active(&session.provider_account_id)
+            {
+                drop(sessions);
+                self.reject_ensure(&session_id, true, Some(seq), error.to_string());
+                return;
+            }
+            let existing_declared = sessions.get(&session_id).cloned();
+            if session.extensions.is_none() {
+                session.extensions = existing_declared
+                    .as_ref()
+                    .and_then(|declared| declared.extensions);
+            }
+            let existing_worker = self
+                .workers
+                .lock()
+                .get(&session_id)
+                .map(|worker| worker.snapshot.clone());
+            let mut trigger_cutover = false;
+            match (&existing_declared, &existing_worker) {
+                (None, None) => {
+                    sessions.insert(session_id.clone(), session.clone());
+                }
+                (_, Some(worker))
+                    if adopt_completes_live_worker(
+                        existing_declared.as_ref(),
+                        worker,
+                        &session,
+                    ) =>
+                {
+                    sessions.insert(session_id.clone(), session.clone());
+                    trigger_cutover = true;
+                }
+                _ => {}
+            }
+            let mut staged = self.staged_reset_declarations.lock();
+            if staged.get(&session_id).is_none_or(|prev| prev.seq <= seq) {
+                staged.insert(
+                    session_id.clone(),
+                    StagedResetDeclaration {
+                        session: session.clone(),
+                        seq,
+                    },
+                );
+            }
+            (existing_worker, trigger_cutover)
+        };
+        self.reset_fenced_sessions.lock().remove(&session_id);
+        self.clear_rejected_adopt_declaration(&session_id, Some(seq));
+        if let Some(worker) = existing_worker {
+            self.send_controller(Frame::Snapshot {
+                worker: Box::new(worker),
+            });
+            if trigger_cutover {
+                self.maybe_cutover(&session_id);
+            }
+        } else {
+            tracing::debug!(
+                session = %session_id,
+                "adopted launch registry; waiting for worker reconnect"
+            );
+            self.arm_reconnect_timeout(session_id.clone());
+        }
+        self.send_controller(Frame::CommandAck {
+            session_id: session_id.clone(),
+            command_id: format!("ensure:{session_id}"),
+            accepted: true,
+            reason: None,
+        });
+    }
+
+    pub(super) fn current_worker_epoch(&self, session_id: &str) -> Option<String> {
+        self.workers
+            .lock()
+            .get(session_id)
+            .map(|worker| worker.epoch.clone())
+    }
+
+    /// Record the terminal outcome of a `reset-` stop command ID bound to its
+    /// incumbent worker epoch and emit the corresponding `CommandAck` (R3-H7).
+    pub(super) fn record_and_ack_reset_outcome(
+        &self,
+        session_id: &str,
+        command_id: String,
+        incumbent_epoch: Option<String>,
+        accepted: bool,
+        took_effect: bool,
+        reason: Option<String>,
+    ) {
+        self.completed_reset_outcomes.lock().record(
+            session_id.to_owned(),
+            command_id.clone(),
+            RecordedResetOutcome {
+                incumbent_epoch,
+                accepted,
+                took_effect,
+                reason: reason.clone(),
+            },
+        );
+        self.send_controller(Frame::CommandAck {
+            session_id: session_id.to_owned(),
+            command_id,
+            accepted,
+            reason,
+        });
+    }
+
+    /// Replay a previously recorded `reset-` stop outcome if a reconnect
+    /// redelivers the same `command_id` (R3-H7). Never repeats an effected
+    /// reset and never fabricates a pre-effect refusal after effect or epoch
+    /// drift.
+    pub(super) fn replay_recorded_reset_outcome(&self, session_id: &str, command_id: &str) -> bool {
+        let Some(recorded) = self
+            .completed_reset_outcomes
+            .lock()
+            .get(session_id, command_id)
+            .cloned()
+        else {
+            return false;
+        };
+        let reason = if recorded.accepted {
+            None
+        } else if !recorded.took_effect
+            && recorded.reason.as_deref().is_some_and(|r| {
+                r.starts_with(crate::generation_retention::RESET_REFUSED_BEFORE_EFFECT_PREFIX)
+            })
+        {
+            if self.current_worker_epoch(session_id) == recorded.incumbent_epoch {
+                recorded.reason
+            } else {
+                Some(
+                    "reset was previously refused before effect; worker epoch changed since"
+                        .to_owned(),
+                )
+            }
+        } else {
+            recorded.reason
+        };
+        self.send_controller(Frame::CommandAck {
+            session_id: session_id.to_owned(),
+            command_id: command_id.to_owned(),
+            accepted: recorded.accepted,
+            reason,
+        });
+        true
+    }
+
+    /// Peek the session declaration for an incoming `StopSession("reset-...")`
+    /// without consuming `staged_reset_declarations` before acquiring the
+    /// session lifecycle gate. Replays already-recorded outcomes first so a
+    /// retried stop ID never re-executes or falsely certifies no effect
+    /// (R3-H6, R3-H7).
+    pub(super) fn peek_declared_session_for_reset(
         &self,
         session_id: &str,
         command_id: &str,
-    ) -> Option<StartSession> {
-        if self.refuse_deleted_reset(session_id, command_id) {
+    ) -> Option<(StartSession, Option<u64>)> {
+        if self.replay_recorded_reset_outcome(session_id, command_id) {
             return None;
         }
-        let declared = self.sessions.lock().get(session_id).cloned();
-        if self.reset_awaits_declaration(session_id) {
-            self.command_rejected(
+        if self
+            .resetting_sessions
+            .lock()
+            .get(session_id)
+            .is_some_and(|active| active == command_id)
+        {
+            return None;
+        }
+        let incumbent_epoch = self.current_worker_epoch(session_id);
+        if self.permanently_deleted(session_id) {
+            self.record_and_ack_reset_outcome(
                 session_id,
                 command_id.to_owned(),
-                "reset session metadata was not declared".to_owned(),
+                incumbent_epoch,
+                false,
+                false,
+                Some("session was deleted; reset was not admitted".to_owned()),
+            );
+            return None;
+        }
+        if self.reset_awaits_declaration(session_id) {
+            self.record_and_ack_reset_outcome(
+                session_id,
+                command_id.to_owned(),
+                incumbent_epoch,
+                false,
+                false,
+                Some("reset session metadata was not declared".to_owned()),
             );
             return None;
         }
         if self.is_adopt_declaration_rejected(session_id) {
-            self.command_rejected(
+            self.record_and_ack_reset_outcome(
                 session_id,
                 command_id.to_owned(),
-                crate::runtime_wire::RESET_REFUSED_BEFORE_EFFECT_REASON.to_owned(),
+                incumbent_epoch,
+                false,
+                false,
+                Some(crate::generation_retention::RESET_REFUSED_BEFORE_EFFECT_REASON.to_owned()),
             );
             return None;
         }
-        let Some(session) = declared else {
-            self.command_rejected(
+        if let Some(staged) = self
+            .staged_reset_declarations
+            .lock()
+            .get(session_id)
+            .cloned()
+        {
+            return Some((staged.session, Some(staged.seq)));
+        }
+        let Some(session) = self.sessions.lock().get(session_id).cloned() else {
+            self.record_and_ack_reset_outcome(
                 session_id,
                 command_id.to_owned(),
-                "reset session metadata was not declared".to_owned(),
+                incumbent_epoch,
+                false,
+                false,
+                Some("reset session metadata was not declared".to_owned()),
             );
             return None;
         };
-        Some(session)
+        Some((session, None))
+    }
+
+    /// Re-validate and consume the exact staged declaration under
+    /// `session_lifecycle_gate` immediately before executing `reset_session`.
+    pub(super) fn resolve_reset_session_locked(
+        &self,
+        session_id: &str,
+        command_id: &str,
+        peeked_seq: Option<u64>,
+        fallback: StartSession,
+    ) -> Option<(StartSession, Option<String>)> {
+        if self.replay_recorded_reset_outcome(session_id, command_id) {
+            return None;
+        }
+        let incumbent_epoch = self.current_worker_epoch(session_id);
+        if self.permanently_deleted(session_id) {
+            self.record_and_ack_reset_outcome(
+                session_id,
+                command_id.to_owned(),
+                incumbent_epoch,
+                false,
+                false,
+                Some("session was deleted; reset was not admitted".to_owned()),
+            );
+            return None;
+        }
+        if self.reset_awaits_declaration(session_id) {
+            self.record_and_ack_reset_outcome(
+                session_id,
+                command_id.to_owned(),
+                incumbent_epoch,
+                false,
+                false,
+                Some("reset session metadata was not declared".to_owned()),
+            );
+            return None;
+        }
+        if self.is_adopt_declaration_rejected(session_id) {
+            self.record_and_ack_reset_outcome(
+                session_id,
+                command_id.to_owned(),
+                incumbent_epoch,
+                false,
+                false,
+                Some(crate::generation_retention::RESET_REFUSED_BEFORE_EFFECT_REASON.to_owned()),
+            );
+            return None;
+        }
+        let session = {
+            let mut staged = self.staged_reset_declarations.lock();
+            if let Some(entry) = staged.remove(session_id) {
+                entry.session
+            } else if peeked_seq.is_some() {
+                drop(staged);
+                self.record_and_ack_reset_outcome(
+                    session_id,
+                    command_id.to_owned(),
+                    incumbent_epoch,
+                    false,
+                    false,
+                    Some(
+                        crate::generation_retention::RESET_REFUSED_BEFORE_EFFECT_REASON.to_owned(),
+                    ),
+                );
+                return None;
+            } else {
+                fallback
+            }
+        };
+        Some((session, incumbent_epoch))
+    }
+
+    async fn admit_reset_preconditions(
+        self: &Arc<Self>,
+        session_id: &str,
+        command_id: &str,
+        incumbent_epoch: Option<String>,
+        session: &StartSession,
+    ) -> bool {
+        if !self.account_binding_matches(session, true).await {
+            self.record_and_ack_reset_outcome(
+                session_id,
+                command_id.to_owned(),
+                incumbent_epoch,
+                false,
+                false,
+                Some("session subscription cannot change through reset".into()),
+            );
+            return false;
+        }
+        if !lease_active(self) {
+            return false;
+        }
+        if self.account_session_stopped(session_id) {
+            self.record_and_ack_reset_outcome(
+                session_id,
+                command_id.to_owned(),
+                incumbent_epoch,
+                false,
+                false,
+                Some("account session is quiesced; explicit account admission is required".into()),
+            );
+            return false;
+        }
+        if let Err(error) = self
+            .args
+            .provider_store
+            .ensure_no_native_purge_active(&session.provider_account_id)
+        {
+            self.record_and_ack_reset_outcome(
+                session_id,
+                command_id.to_owned(),
+                incumbent_epoch,
+                false,
+                false,
+                Some(error.to_string()),
+            );
+            return false;
+        }
+        if let Err(error) = self.admit_reset_deletion_journal(session_id) {
+            self.record_and_ack_reset_outcome(
+                session_id,
+                command_id.to_owned(),
+                incumbent_epoch,
+                false,
+                false,
+                Some(error.to_string()),
+            );
+            return false;
+        }
+        // The new lineage is durable before the reset's first effect; if it
+        // cannot be confirmed the old lineage stays current and nothing changes.
+        if let Err(error) = self.rotate_incarnation(session_id).await {
+            self.record_and_ack_reset_outcome(
+                session_id,
+                command_id.to_owned(),
+                incumbent_epoch,
+                false,
+                false,
+                Some(format!(
+                    "durable Session incarnation was not confirmed: {error}"
+                )),
+            );
+            return false;
+        }
+        true
+    }
+
+    fn resolve_reset_target_locked(
+        &self,
+        session_id: &str,
+        command_id: &str,
+        peeked_staged_seq: Option<u64>,
+        session: StartSession,
+        use_staged: bool,
+    ) -> Option<(StartSession, Option<String>)> {
+        if use_staged {
+            let (mut resolved, epoch) = self.resolve_reset_session_locked(
+                session_id,
+                command_id,
+                peeked_staged_seq,
+                session,
+            )?;
+            resolved.adopt_only = false;
+            return Some((resolved, epoch));
+        }
+        if self.replay_recorded_reset_outcome(session_id, command_id) {
+            return None;
+        }
+        let epoch = self.current_worker_epoch(session_id);
+        if self.permanently_deleted(session_id) {
+            self.record_and_ack_reset_outcome(
+                session_id,
+                command_id.to_owned(),
+                epoch,
+                false,
+                false,
+                Some("session was deleted; reset was not admitted".to_owned()),
+            );
+            return None;
+        }
+        Some((session, epoch))
+    }
+
+    pub(super) async fn reset_session_inner(
+        self: &Arc<Self>,
+        mut session: StartSession,
+        peeked_staged_seq: Option<u64>,
+        command_id: String,
+        use_staged: bool,
+    ) {
+        let session_id = session.session_id.clone();
+        session.adopt_only = false;
+        let _account_gate = self
+            .lock_optional_account_fence(&session.provider_account_id)
+            .await;
+        let cleanup_gate = self.session_lifecycle_gate(&session_id);
+        let _cleanup_guard = match self
+            .wait_for_crashed_drain_before_reset(
+                &session_id,
+                &cleanup_gate,
+                cleanup_gate.lock().await,
+            )
+            .await
+        {
+            Ok(guard) => guard,
+            Err(reason) => {
+                let incumbent_epoch = self.current_worker_epoch(&session_id);
+                self.record_and_ack_reset_outcome(
+                    &session_id,
+                    command_id,
+                    incumbent_epoch,
+                    false,
+                    false,
+                    Some(reason),
+                );
+                return;
+            }
+        };
+        if !lease_active(self) {
+            return;
+        }
+        let Some((resolved, incumbent_epoch)) = self.resolve_reset_target_locked(
+            &session_id,
+            &command_id,
+            peeked_staged_seq,
+            session,
+            use_staged,
+        ) else {
+            return;
+        };
+        session = resolved;
+        if !self
+            .admit_reset_preconditions(&session_id, &command_id, incumbent_epoch.clone(), &session)
+            .await
+        {
+            return;
+        }
+        self.revoke_cache_protection(&session, &session_id, "session_reset");
+        self.deleted_session_workspaces.lock().remove(&session_id);
+        self.resetting_sessions
+            .lock()
+            .insert(session_id.clone(), command_id.clone());
+
+        // Retain narrowly scoped target-cleanup authority for the departing
+        // epoch until recycle finishes so terminate/read/uncertainty can settle.
+        let mut departing_cleanup = super::wrap_up::capture_departing_cleanup(self, &session_id);
+        // Fence both an attached worker and a launch that has not connected yet.
+        // The tombstone remains set until every old launch task has observed it.
+        self.cancelled_sessions.lock().insert(session_id.clone());
+        self.sessions.lock().remove(&session_id);
+        self.awaiting_reconnect.lock().remove(&session_id);
+        self.session_states.lock().remove(&session_id);
+        self.clear_pending_commands_and_retire_unhanded(&session_id);
+        self.startup_failures.lock().remove(&session_id);
+        self.unpin_fallback(&session_id);
+        if !self.force_recycle_failed_start(&session_id).await {
+            self.resetting_sessions.lock().remove(&session_id);
+            self.sessions.lock().insert(session_id.clone(), session);
+            self.release_departing_cleanup_and_republish(&mut departing_cleanup);
+            self.fence_failed_reset(&session_id, true);
+            self.record_and_ack_reset_outcome(
+                &session_id,
+                command_id,
+                incumbent_epoch,
+                false,
+                true,
+                Some("previous worker stop was not confirmed before reset".into()),
+            );
+            return;
+        }
+
+        let deadline = tokio::time::Instant::now() + self.args.worker_ready_timeout;
+        while self.launching.lock().contains(&session_id) && tokio::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+
+        let still_current = self
+            .resetting_sessions
+            .lock()
+            .get(&session_id)
+            .is_some_and(|current| current == &command_id);
+        if !still_current {
+            return;
+        }
+        if self.launching.lock().contains(&session_id) {
+            self.resetting_sessions.lock().remove(&session_id);
+            // Keep fencing the stale launch, but restore the declaration so a
+            // later reset can still replace it instead of finding no metadata.
+            self.sessions.lock().insert(session_id.clone(), session);
+            self.release_departing_cleanup_and_republish(&mut departing_cleanup);
+            self.fence_failed_reset(&session_id, false);
+            self.record_and_ack_reset_outcome(
+                &session_id,
+                command_id,
+                incumbent_epoch,
+                false,
+                true,
+                Some("previous worker launch did not stop before reset".to_owned()),
+            );
+            return;
+        }
+
+        // `force_recycle_failed_start` queues Stop when no worker was attached;
+        // do not let that stale command reach the fresh replacement.
+        self.clear_crashed_drain(
+            &session_id,
+            "session reset superseded crashed worker drain",
+            false,
+        );
+        self.clear_pending_commands_and_retire_unhanded(&session_id);
+        if !self.insert_reset_session_if_unpurged(
+            &session,
+            command_id.clone(),
+            incumbent_epoch.clone(),
+        ) {
+            return;
+        }
+        self.resetting_sessions.lock().remove(&session_id);
+        self.ensure_session_in_lifecycle(session, &_cleanup_guard, false, None)
+            .await;
+        self.record_and_ack_reset_outcome(
+            &session_id,
+            command_id,
+            incumbent_epoch,
+            true,
+            true,
+            None,
+        );
     }
 }

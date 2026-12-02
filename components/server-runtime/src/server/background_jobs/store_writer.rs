@@ -45,6 +45,7 @@ fn store_write_session_id(write: &StoreWrite) -> Option<&str> {
         | StoreWrite::DeleteSession(session_id)
         | StoreWrite::FreezeLineagePrefix { session_id, .. }
         | StoreWrite::UpdatePending { session_id, .. }
+        | StoreWrite::MarkReloadStopAttempted { session_id, .. }
         | StoreWrite::UpdateMobileReviewState { session_id, .. }
         | StoreWrite::UpsertWakeup { session_id, .. }
         | StoreWrite::DeleteWakeup { session_id } => Some(session_id),
@@ -59,17 +60,21 @@ fn store_write_session_id(write: &StoreWrite) -> Option<&str> {
     }
 }
 
-fn fail_write_ack(write: &StoreWrite, acks: Option<&crate::core::StoreAckSink>, reason: &str) {
-    let ack_id = match write {
+fn store_write_ack_id(write: &StoreWrite) -> Option<u64> {
+    match write {
         StoreWrite::Barrier { ack_id }
         | StoreWrite::ClearEvents { ack_id, .. }
         | StoreWrite::FreezeLineagePrefix { ack_id, .. }
         | StoreWrite::UpdatePending { ack_id, .. }
         | StoreWrite::ReloadProviderWithRollback { ack_id, .. }
+        | StoreWrite::MarkReloadStopAttempted { ack_id, .. }
         | StoreWrite::RollbackProvider { ack_id, .. } => *ack_id,
         _ => None,
-    };
-    if let (Some(id), Some(acks)) = (ack_id, acks) {
+    }
+}
+
+fn fail_write_ack(write: &StoreWrite, acks: Option<&crate::core::StoreAckSink>, reason: &str) {
+    if let (Some(id), Some(acks)) = (store_write_ack_id(write), acks) {
         acks.complete(id, Err(reason.to_owned()));
     }
 }
@@ -1457,32 +1462,21 @@ async fn apply_store_batch_with_acks(
             StoreWrite::ClearEvents { .. } => {
                 ok &= apply_clear_events(store, reducer, queue, &write, acks).await;
             }
-            StoreWrite::ReloadProviderWithRollback {
-                ref meta,
-                ack_id: Some(id),
-                ..
-            }
-            | StoreWrite::RollbackProvider {
-                ref meta,
-                ack_id: Some(id),
-                ..
-            } => {
-                ok &=
-                    drain_and_apply_acked_write(store, reducer, queue, &meta.id, id, &write, acks)
-                        .await;
-            }
-            StoreWrite::UpdatePending {
-                ref session_id,
-                ack_id: Some(id),
-                ..
-            } => {
-                ok &= drain_and_apply_acked_write(
-                    store, reducer, queue, session_id, id, &write, acks,
-                )
-                .await;
-            }
             other => {
-                queue.push_other(other);
+                if let (Some(session_id), Some(id)) =
+                    (store_write_session_id(&other), store_write_ack_id(&other))
+                    && !matches!(
+                        other,
+                        StoreWrite::Barrier { .. } | StoreWrite::FreezeLineagePrefix { .. }
+                    )
+                {
+                    ok &= drain_and_apply_acked_write(
+                        store, reducer, queue, session_id, id, &other, acks,
+                    )
+                    .await;
+                } else {
+                    queue.push_other(other);
+                }
             }
         }
     }

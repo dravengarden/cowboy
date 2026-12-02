@@ -4,12 +4,17 @@
 mod clear_settlement;
 pub use clear_settlement::CLEAR_OUTCOME_UNKNOWN;
 mod dispatch;
+mod provider_reload_writes;
 mod store_writer;
 
 use super::*;
 #[cfg(test)]
 pub use dispatch::retain_failed_dispatch;
 pub use dispatch::{dispatch_preflight, run_dispatcher};
+use provider_reload_writes::{
+    retry_mark_reload_stop_attempted_write, retry_reload_provider_with_rollback_write,
+    retry_rollback_provider_write,
+};
 #[cfg(test)]
 pub use store_writer::{apply_store_batch, run_store_writer};
 pub use store_writer::{run_store_writer_with_acks, run_store_writer_with_floors};
@@ -495,6 +500,36 @@ async fn apply_non_event_write(
             NonEventWriteOutcome::RetryableFailure
         };
     }
+    if let StoreWrite::MarkReloadStopAttempted {
+        session_id,
+        rollback_key,
+        expected_operation_id,
+        expected_target_version,
+        expected_target_digest,
+        rollback_value,
+        ack_id,
+    } = write
+    {
+        let outcome = retry_mark_reload_stop_attempted_write(
+            store,
+            session_id,
+            rollback_key,
+            expected_operation_id,
+            expected_target_version,
+            expected_target_digest,
+            rollback_value,
+        )
+        .await;
+        let ok = outcome.is_ok();
+        if let (Some(id), Some(acks)) = (ack_id, acks) {
+            acks.complete(*id, outcome);
+        }
+        return if ok {
+            NonEventWriteOutcome::Committed
+        } else {
+            NonEventWriteOutcome::RetryableFailure
+        };
+    }
     if let StoreWrite::RollbackProvider {
         meta,
         expected_target_version,
@@ -564,58 +599,6 @@ async fn apply_non_event_write(
         );
     }
     outcome
-}
-
-async fn retry_reload_provider_with_rollback_write(
-    store: &Store,
-    meta: &crate::core::SessionMeta,
-    rollback_key: &str,
-    rollback_value: &serde_json::Value,
-) -> Result<bool, String> {
-    let mut last_error = None;
-    for attempt in 0..4 {
-        match store
-            .reload_provider_with_rollback(meta, Some((rollback_key, rollback_value)))
-            .await
-        {
-            Ok(()) => return Ok(true),
-            Err(error) => {
-                last_error = Some(error);
-                tokio::time::sleep(std::time::Duration::from_millis(50 * (1 << attempt))).await;
-            }
-        }
-    }
-    let error = last_error
-        .map(|error| error.to_string())
-        .unwrap_or_else(|| "durable Provider reload write failed".to_owned());
-    tracing::error!(%error, session_id = %meta.id, "Provider reload write exhausted retries");
-    Err(error)
-}
-
-async fn retry_rollback_provider_write(
-    store: &Store,
-    meta: &crate::core::SessionMeta,
-    expected_target_version: &str,
-    expected_target_digest: &str,
-) -> Result<bool, String> {
-    let mut last_error = None;
-    for attempt in 0..4 {
-        match store
-            .rollback_provider_reload(meta, expected_target_version, expected_target_digest)
-            .await
-        {
-            Ok(applied) => return Ok(applied),
-            Err(error) => {
-                last_error = Some(error);
-                tokio::time::sleep(std::time::Duration::from_millis(50 * (1 << attempt))).await;
-            }
-        }
-    }
-    let error = last_error
-        .map(|error| error.to_string())
-        .unwrap_or_else(|| "durable Provider reload rollback write failed".to_owned());
-    tracing::error!(%error, session_id = %meta.id, "Provider reload rollback write exhausted retries");
-    Err(error)
 }
 
 async fn retry_conditional_pending_write(
@@ -696,10 +679,35 @@ async fn apply_provider_reload_write(store: &Store, write: &StoreWrite) -> anyho
             rollback_value,
             ..
         } => {
-            store
+            let applied = store
                 .reload_provider_with_rollback(meta, Some((rollback_key, rollback_value)))
-                .await
+                .await?;
+            anyhow::ensure!(
+                applied,
+                "session {} login changed; Provider release not persisted",
+                meta.id
+            );
+            Ok(())
         }
+        StoreWrite::MarkReloadStopAttempted {
+            session_id,
+            rollback_key,
+            expected_operation_id,
+            expected_target_version,
+            expected_target_digest,
+            rollback_value,
+            ..
+        } => store
+            .mark_reload_stop_attempted(
+                session_id,
+                rollback_key,
+                expected_operation_id,
+                expected_target_version,
+                expected_target_digest,
+                rollback_value,
+            )
+            .await
+            .map(|_| ()),
         StoreWrite::RollbackProvider {
             meta,
             expected_target_version,
@@ -772,6 +780,7 @@ pub async fn apply_store_write(store: &Store, write: &StoreWrite) -> anyhow::Res
         } => store.update_cwd(session_id, cwd, title.as_deref()).await,
         StoreWrite::ReloadProvider(_)
         | StoreWrite::ReloadProviderWithRollback { .. }
+        | StoreWrite::MarkReloadStopAttempted { .. }
         | StoreWrite::RollbackProvider { .. } => apply_provider_reload_write(store, write).await,
         StoreWrite::SetAgentSessionId {
             session_id,

@@ -9,18 +9,26 @@ use super::{
 
 impl Store {
     pub async fn reload_provider(&self, meta: &SessionMeta) -> Result<()> {
-        self.reload_provider_with_rollback(meta, None).await
+        let applied = self.reload_provider_with_rollback(meta, None).await?;
+        anyhow::ensure!(
+            applied,
+            "session {} login changed; Provider release not persisted",
+            meta.id
+        );
+        Ok(())
     }
 
     /// Atomically persist `meta`'s target Provider release pin together with an
     /// optional durable pre-reload rollback setting in a single database
     /// transaction so the target release can never commit without its recovery
-    /// intent (R2-H7).
+    /// intent (R2-H7). Returns `Ok(true)` when committed, `Ok(false)` when
+    /// definitively refused by a login-generation CAS mismatch (nothing
+    /// written), and `Err(_)` on an ambiguous/transport database error (R3-H8).
     pub async fn reload_provider_with_rollback(
         &self,
         meta: &SessionMeta,
         rollback_setting: Option<(&str, &serde_json::Value)>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         match &self.backend {
             StorageBackend::Postgres(db) => {
                 db.reload_provider_with_rollback(meta, rollback_setting)
@@ -29,6 +37,45 @@ impl Store {
             StorageBackend::Sqlite(db) => {
                 db.reload_provider_with_rollback(meta, rollback_setting)
                     .await
+            }
+        }
+    }
+
+    /// Compare-and-set the durable reload rollback setting to `StopAttempted`
+    /// inside one database transaction, verifying both the live `sessions` row
+    /// release pin and the durable setting's `operation_id` / phase before
+    /// updating (R3-H10).
+    pub async fn mark_reload_stop_attempted(
+        &self,
+        session_id: &str,
+        rollback_key: &str,
+        expected_operation_id: &str,
+        expected_target_version: &str,
+        expected_target_digest: &str,
+        rollback_value: &serde_json::Value,
+    ) -> Result<bool> {
+        match &self.backend {
+            StorageBackend::Postgres(db) => {
+                db.mark_reload_stop_attempted(
+                    session_id,
+                    rollback_key,
+                    expected_operation_id,
+                    expected_target_version,
+                    expected_target_digest,
+                    rollback_value,
+                )
+                .await
+            }
+            StorageBackend::Sqlite(db) => {
+                db.mark_reload_stop_attempted(
+                    session_id,
+                    rollback_key,
+                    expected_operation_id,
+                    expected_target_version,
+                    expected_target_digest,
+                    rollback_value,
+                )
+                .await
             }
         }
     }
@@ -64,6 +111,78 @@ impl Store {
             StorageBackend::Sqlite(db) => db.session_provider_release(session_id).await,
         }
     }
+
+    /// Read the session's durable release pin together with its rollback
+    /// setting value in one database transaction so ambiguous commit or
+    /// rollback errors can be reconciled by durable `operation_id` (R3-H8).
+    pub async fn session_provider_reload_state(
+        &self,
+        session_id: &str,
+        rollback_key: &str,
+    ) -> Result<Option<(String, String, Option<u64>, Option<serde_json::Value>)>> {
+        match &self.backend {
+            StorageBackend::Postgres(db) => {
+                db.session_provider_reload_state(session_id, rollback_key)
+                    .await
+            }
+            StorageBackend::Sqlite(db) => {
+                db.session_provider_reload_state(session_id, rollback_key)
+                    .await
+            }
+        }
+    }
+}
+
+fn rollback_setting_key_for_session(session_id: &str) -> String {
+    format!(
+        "{}{session_id}",
+        crate::model::settings_keys::SESSION_PROVIDER_RELOAD_ROLLBACK_PREFIX
+    )
+}
+
+fn can_advance_stop_attempted_setting(
+    existing: &serde_json::Value,
+    expected_operation_id: &str,
+    expected_target_version: &str,
+    expected_target_digest: &str,
+    next_value: &serde_json::Value,
+) -> bool {
+    let Some(obj) = existing.as_object() else {
+        return false;
+    };
+    if obj
+        .get("target_version")
+        .and_then(serde_json::Value::as_str)
+        != Some(expected_target_version)
+        || obj.get("target_digest").and_then(serde_json::Value::as_str)
+            != Some(expected_target_digest)
+    {
+        return false;
+    }
+    let existing_op = obj
+        .get("operation_id")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    if !expected_operation_id.is_empty()
+        && !existing_op.is_empty()
+        && existing_op != expected_operation_id
+    {
+        return false;
+    }
+    let next_stop = next_value
+        .get("stop_command_id")
+        .and_then(serde_json::Value::as_str);
+    match obj.get("phase").and_then(serde_json::Value::as_str) {
+        None | Some("before_stop_attempt") => true,
+        Some("stop_attempted") => {
+            next_stop.is_some()
+                && obj
+                    .get("stop_command_id")
+                    .and_then(serde_json::Value::as_str)
+                    == next_stop
+        }
+        Some(_) => false,
+    }
 }
 
 impl PostgresStorage {
@@ -71,7 +190,7 @@ impl PostgresStorage {
         &self,
         meta: &SessionMeta,
         rollback_setting: Option<(&str, &serde_json::Value)>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let prepared_setting = if let Some((key, value)) = rollback_setting {
             if !crate::model::settings_keys::is_persisted_setting_key(key) {
                 return Err(anyhow::Error::new(UnsupportedSettingKeyError(
@@ -101,11 +220,10 @@ impl PostgresStorage {
         .bind(meta.provider_account_id.is_default())
         .execute(&mut *tx)
         .await?;
-        anyhow::ensure!(
-            result.rows_affected() == 1 || meta.provider_account_id.is_default(),
-            "session {} login changed; Provider release not persisted",
-            meta.id
-        );
+        if result.rows_affected() != 1 && !meta.provider_account_id.is_default() {
+            let _ = tx.rollback().await;
+            return Ok(false);
+        }
         if let Some((key, value)) = prepared_setting {
             sqlx::query(
                 "INSERT INTO settings(key, value, updated_at) VALUES ($1, $2, now()) \
@@ -118,7 +236,71 @@ impl PostgresStorage {
             .with_context(|| format!("UPSERT Hub setting {key}"))?;
         }
         tx.commit().await?;
-        Ok(())
+        Ok(true)
+    }
+
+    pub(super) async fn mark_reload_stop_attempted(
+        &self,
+        session_id: &str,
+        rollback_key: &str,
+        expected_operation_id: &str,
+        expected_target_version: &str,
+        expected_target_digest: &str,
+        rollback_value: &serde_json::Value,
+    ) -> Result<bool> {
+        if !crate::model::settings_keys::is_persisted_setting_key(rollback_key) {
+            return Err(anyhow::Error::new(UnsupportedSettingKeyError(
+                rollback_key.to_owned(),
+            )));
+        }
+        let mut next_value = rollback_value.clone();
+        strip_nul(&mut next_value);
+        let mut tx = self.pool.begin().await?;
+        let session_row: Option<(String, String)> = sqlx::query_as(
+            "SELECT COALESCE(provider_version, ''), COALESCE(provider_generation_digest, '') \
+             FROM sessions WHERE id = $1 FOR UPDATE",
+        )
+        .bind(session_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if session_row.as_ref().is_none_or(|(ver, dig)| {
+            ver != expected_target_version || dig != expected_target_digest
+        }) {
+            let _ = tx.rollback().await;
+            return Ok(false);
+        }
+        let existing: Option<serde_json::Value> =
+            sqlx::query_scalar("SELECT value FROM settings WHERE key = $1 FOR UPDATE")
+                .bind(rollback_key)
+                .fetch_optional(&mut *tx)
+                .await?;
+        let Some(existing) = existing else {
+            let _ = tx.rollback().await;
+            return Ok(false);
+        };
+        if !can_advance_stop_attempted_setting(
+            &existing,
+            expected_operation_id,
+            expected_target_version,
+            expected_target_digest,
+            &next_value,
+        ) {
+            let _ = tx.rollback().await;
+            return Ok(false);
+        }
+        let updated =
+            sqlx::query("UPDATE settings SET value = $2, updated_at = now() WHERE key = $1")
+                .bind(rollback_key)
+                .bind(&next_value)
+                .execute(&mut *tx)
+                .await
+                .with_context(|| format!("CAS UPDATE Hub setting {rollback_key}"))?;
+        if updated.rows_affected() != 1 {
+            let _ = tx.rollback().await;
+            return Ok(false);
+        }
+        tx.commit().await?;
+        Ok(true)
     }
 
     pub(super) async fn session_provider_release(
@@ -141,15 +323,48 @@ impl PostgresStorage {
         }))
     }
 
+    pub(super) async fn session_provider_reload_state(
+        &self,
+        session_id: &str,
+        rollback_key: &str,
+    ) -> Result<Option<(String, String, Option<u64>, Option<serde_json::Value>)>> {
+        let mut tx = self.pool.begin().await?;
+        let row: Option<(String, String, Option<i64>)> = sqlx::query_as(
+            "SELECT COALESCE(provider_version, ''), COALESCE(provider_generation_digest, ''), \
+             provider_auth_generation FROM sessions WHERE id = $1",
+        )
+        .bind(session_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some((version, digest, auth_gen)) = row else {
+            tx.commit().await?;
+            return Ok(None);
+        };
+        let setting: Option<serde_json::Value> =
+            sqlx::query_scalar("SELECT value FROM settings WHERE key = $1")
+                .bind(rollback_key)
+                .fetch_optional(&mut *tx)
+                .await?;
+        tx.commit().await?;
+        Ok(Some((
+            version,
+            digest,
+            auth_gen.and_then(|g| u64::try_from(g).ok()),
+            setting,
+        )))
+    }
+
     pub(super) async fn rollback_provider_reload(
         &self,
         meta: &SessionMeta,
         expected_target_version: &str,
         expected_target_digest: &str,
     ) -> Result<bool> {
-        // Restore the pre-reload release pin only when the row still belongs
+        // Restore the pre-reload release pin and clear the durable rollback
+        // setting atomically in one transaction only when the row still belongs
         // to the same Provider/account/login generation AND still holds either
         // the attempted target release or (idempotently) the pre-reload release.
+        let mut tx = self.pool.begin().await?;
         let result = sqlx::query(
             "UPDATE sessions SET provider_version = $1, provider_generation_digest = $2, provider_behavior = $3, updated_at = now() \
              WHERE id = $4 AND provider = $5 AND provider_account_id = $6 \
@@ -167,9 +382,18 @@ impl PostgresStorage {
         .bind(meta.provider_auth_generation.map(i64::try_from).transpose()?)
         .bind(expected_target_version)
         .bind(expected_target_digest)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
-        Ok(result.rows_affected() == 1)
+        let applied = result.rows_affected() == 1;
+        if applied {
+            let key = rollback_setting_key_for_session(&meta.id);
+            sqlx::query("DELETE FROM settings WHERE key = $1")
+                .bind(&key)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(applied)
     }
 }
 
@@ -178,7 +402,7 @@ impl SqliteStorage {
         &self,
         meta: &SessionMeta,
         rollback_setting: Option<(&str, &serde_json::Value)>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let prepared_setting = if let Some((key, value)) = rollback_setting {
             if !crate::model::settings_keys::is_persisted_setting_key(key) {
                 return Err(anyhow::Error::new(UnsupportedSettingKeyError(
@@ -210,11 +434,10 @@ impl SqliteStorage {
         .bind(meta.provider_account_id.is_default())
         .execute(&mut *tx)
         .await?;
-        anyhow::ensure!(
-            result.rows_affected() == 1 || meta.provider_account_id.is_default(),
-            "session {} login changed; Provider release not persisted",
-            meta.id
-        );
+        if result.rows_affected() != 1 && !meta.provider_account_id.is_default() {
+            let _ = tx.rollback().await;
+            return Ok(false);
+        }
         if let Some((key, value)) = prepared_setting {
             sqlx::query(
                 "INSERT INTO settings(key, value, updated_at_ms) VALUES (?1, ?2, ?3) \
@@ -229,7 +452,73 @@ impl SqliteStorage {
             .with_context(|| format!("UPSERT SQLite Hub setting {key}"))?;
         }
         tx.commit().await?;
-        Ok(())
+        Ok(true)
+    }
+
+    pub(super) async fn mark_reload_stop_attempted(
+        &self,
+        session_id: &str,
+        rollback_key: &str,
+        expected_operation_id: &str,
+        expected_target_version: &str,
+        expected_target_digest: &str,
+        rollback_value: &serde_json::Value,
+    ) -> Result<bool> {
+        if !crate::model::settings_keys::is_persisted_setting_key(rollback_key) {
+            return Err(anyhow::Error::new(UnsupportedSettingKeyError(
+                rollback_key.to_owned(),
+            )));
+        }
+        let mut next_value = rollback_value.clone();
+        strip_nul(&mut next_value);
+        let now_ms = Utc::now().timestamp_millis();
+        let mut tx = self.pool.begin().await?;
+        let session_row: Option<(String, String)> = sqlx::query_as(
+            "SELECT COALESCE(provider_version, ''), COALESCE(provider_generation_digest, '') \
+             FROM sessions WHERE id = ?1",
+        )
+        .bind(session_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if session_row.as_ref().is_none_or(|(ver, dig)| {
+            ver != expected_target_version || dig != expected_target_digest
+        }) {
+            let _ = tx.rollback().await;
+            return Ok(false);
+        }
+        let existing: Option<serde_json::Value> =
+            sqlx::query_scalar("SELECT value FROM settings WHERE key = ?1")
+                .bind(rollback_key)
+                .fetch_optional(&mut *tx)
+                .await?;
+        let Some(existing) = existing else {
+            let _ = tx.rollback().await;
+            return Ok(false);
+        };
+        if !can_advance_stop_attempted_setting(
+            &existing,
+            expected_operation_id,
+            expected_target_version,
+            expected_target_digest,
+            &next_value,
+        ) {
+            let _ = tx.rollback().await;
+            return Ok(false);
+        }
+        let updated =
+            sqlx::query("UPDATE settings SET value = ?2, updated_at_ms = ?3 WHERE key = ?1")
+                .bind(rollback_key)
+                .bind(&next_value)
+                .bind(now_ms)
+                .execute(&mut *tx)
+                .await
+                .with_context(|| format!("CAS UPDATE SQLite Hub setting {rollback_key}"))?;
+        if updated.rows_affected() != 1 {
+            let _ = tx.rollback().await;
+            return Ok(false);
+        }
+        tx.commit().await?;
+        Ok(true)
     }
 
     pub(super) async fn session_provider_release(
@@ -252,12 +541,44 @@ impl SqliteStorage {
         }))
     }
 
+    pub(super) async fn session_provider_reload_state(
+        &self,
+        session_id: &str,
+        rollback_key: &str,
+    ) -> Result<Option<(String, String, Option<u64>, Option<serde_json::Value>)>> {
+        let mut tx = self.pool.begin().await?;
+        let row: Option<(String, String, Option<i64>)> = sqlx::query_as(
+            "SELECT COALESCE(provider_version, ''), COALESCE(provider_generation_digest, ''), \
+             provider_auth_generation FROM sessions WHERE id = ?1",
+        )
+        .bind(session_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some((version, digest, auth_gen)) = row else {
+            tx.commit().await?;
+            return Ok(None);
+        };
+        let setting: Option<serde_json::Value> =
+            sqlx::query_scalar("SELECT value FROM settings WHERE key = ?1")
+                .bind(rollback_key)
+                .fetch_optional(&mut *tx)
+                .await?;
+        tx.commit().await?;
+        Ok(Some((
+            version,
+            digest,
+            auth_gen.and_then(|g| u64::try_from(g).ok()),
+            setting,
+        )))
+    }
+
     pub(super) async fn rollback_provider_reload(
         &self,
         meta: &SessionMeta,
         expected_target_version: &str,
         expected_target_digest: &str,
     ) -> Result<bool> {
+        let mut tx = self.pool.begin().await?;
         let result = sqlx::query(
             "UPDATE sessions SET provider_version = ?1, provider_generation_digest = ?2, provider_behavior = ?3, updated_at_ms = ?4 \
              WHERE id = ?5 AND provider = ?6 AND provider_account_id = ?7 \
@@ -276,8 +597,17 @@ impl SqliteStorage {
         .bind(meta.provider_auth_generation.map(i64::try_from).transpose()?)
         .bind(expected_target_version)
         .bind(expected_target_digest)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
-        Ok(result.rows_affected() == 1)
+        let applied = result.rows_affected() == 1;
+        if applied {
+            let key = rollback_setting_key_for_session(&meta.id);
+            sqlx::query("DELETE FROM settings WHERE key = ?1")
+                .bind(&key)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(applied)
     }
 }

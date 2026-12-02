@@ -61,8 +61,8 @@ mod hub_peer_notice;
 pub use hub_peer_notice::PromptProgress;
 mod hub_provider_pins;
 pub(crate) use hub_provider_pins::{
-    PrepareProviderReloadRollback, PreparedProviderReloadRollback, ReloadCommitOutcome,
-    StopAttemptOutcome, UncertainRollbackReconcile,
+    CommitReconcile, PrepareProviderReloadRollback, PreparedProviderReloadRollback,
+    ReloadCommitOutcome, StopAttemptOutcome, UncertainRollbackReconcile,
 };
 mod hub_queue;
 pub use context_rollover::KeepaliveInactiveProof;
@@ -1265,6 +1265,19 @@ pub enum StoreWrite {
     ReloadProviderWithRollback {
         meta: Box<SessionMeta>,
         rollback_key: String,
+        rollback_value: serde_json::Value,
+        ack_id: Option<u64>,
+    },
+    /// Acknowledged compare-and-set transition of the durable Provider reload
+    /// rollback setting from `BeforeStopAttempt` to `StopAttempted` for the
+    /// exact reload `operation_id`, target release, and `stop_command_id`
+    /// (R3-H10).
+    MarkReloadStopAttempted {
+        session_id: String,
+        rollback_key: String,
+        expected_operation_id: String,
+        expected_target_version: String,
+        expected_target_digest: String,
         rollback_value: serde_json::Value,
         ack_id: Option<u64>,
     },
