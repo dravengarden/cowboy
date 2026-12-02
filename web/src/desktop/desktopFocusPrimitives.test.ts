@@ -1,3 +1,4 @@
+import { readDesktopCommandProviderSource } from "../appSource.test.ts";
 import { readFile } from "node:fs/promises";
 import { expect, test } from "bun:test";
 import { createTheme } from "@mui/material";
@@ -136,7 +137,7 @@ test("all Desktop workspaces mount desktopFocusRootSx, avoid duplicate DraftEdit
     readFile(new URL("./review/DesktopReviewView.tsx", import.meta.url), "utf8"),
     readFile(new URL("./DesktopTabStrip.tsx", import.meta.url), "utf8"),
     readFile(new URL("./DesktopWorkspaceController.tsx", import.meta.url), "utf8"),
-    readFile(new URL("./commands/DesktopCommandProvider.tsx", import.meta.url), "utf8"),
+    readDesktopCommandProviderSource(),
     readFile(new URL("./review/useDesktopWorkView.ts", import.meta.url), "utf8"),
   ]);
   expect(modalSrc).toContain("desktopFocusRootSx()");

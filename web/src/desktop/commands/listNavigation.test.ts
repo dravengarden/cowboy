@@ -1,3 +1,4 @@
+import { readDesktopCommandProviderSource } from "../../appSource.test.ts";
 import { readFile } from "node:fs/promises";
 import { test } from "bun:test";
 import { strict as assert } from "node:assert";
@@ -15,9 +16,7 @@ test("pending rows expose stable item-scoped action keys", () => {
 });
 
 test("lists jump through transient labels, never per-row numbers", async () => {
-  const provider = await readFile(
-    new URL("./DesktopCommandProvider.tsx", import.meta.url), "utf8",
-  );
+  const provider = await readDesktopCommandProviderSource();
   assert.equal(provider.includes("/^[0-9]$/.test(key)"), false);
   assert.equal(provider.includes("/^[1-9]$/.test(key)"), false);
   assert.equal(provider.includes(`if (key === "'" && !reordering && !pinned)`), true);

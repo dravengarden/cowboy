@@ -1,3 +1,4 @@
+import { readDesktopCommandProviderSource } from "../../appSource.test.ts";
 import { test } from "bun:test";
 import { assertEquals } from "../../../../tools/test-assert.ts";
 import { desktopOverlayOwnsShortcuts } from "./desktopShortcutScope.ts";
@@ -21,7 +22,7 @@ test("the remote Machine browser viewer owns every key while focused", async () 
   // The global router stands aside first: before input Vim, the workspace
   // prefix, Space and the modal leader can claim the key.
   const { readFile } = await import("node:fs/promises");
-  const router = await readFile(new URL("./DesktopCommandProvider.tsx", import.meta.url), "utf8");
+  const router = await readDesktopCommandProviderSource();
   const start = router.indexOf("const onKeyDown = (event: KeyboardEvent): void => {");
   const bypass = router.indexOf("if (remoteViewerOwnsKey(event)) return;", start);
   assertEquals(start >= 0 && bypass > start, true);

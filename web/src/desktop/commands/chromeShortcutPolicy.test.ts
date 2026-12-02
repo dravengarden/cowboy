@@ -1,3 +1,4 @@
+import { readDesktopCommandProviderSource } from "../../appSource.test.ts";
 import { readFile } from "node:fs/promises";
 import { test } from "bun:test";
 import { assert, assertEquals, assertThrows } from "../../../../tools/test-assert.ts";
@@ -12,9 +13,7 @@ import {
   desktopWorkspacePrefix,
 } from "./workspaceShortcuts.ts";
 
-const providerSource = await readFile(
-  new URL("./DesktopCommandProvider.tsx", import.meta.url), "utf8",
-);
+const providerSource = await readDesktopCommandProviderSource();
 
 test("Chrome tab, window, address, and numbered-tab chords are rejected", () => {
   for (

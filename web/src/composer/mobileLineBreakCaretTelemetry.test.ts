@@ -1,3 +1,4 @@
+import { readComposerEditorSource } from "../appSource.test.ts";
 import { readFile } from "node:fs/promises";
 import { test } from "bun:test";
 import { assertEquals } from "../../../tools/test-assert.ts";
@@ -6,9 +7,7 @@ import {
   isMobileLineBreakInput,
 } from "./mobileLineBreakCaretTelemetry";
 
-const editorSource = await readFile(
-  new URL("../ComposerEditor.tsx", import.meta.url), "utf8",
-);
+const editorSource = await readComposerEditorSource();
 const imageSource = await readFile(
   new URL("../inlineImages.ts", import.meta.url), "utf8",
 );

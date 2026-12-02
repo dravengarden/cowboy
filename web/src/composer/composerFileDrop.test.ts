@@ -2,12 +2,10 @@ import { readFile } from "node:fs/promises";
 import { test } from "bun:test";
 import { assert, assertEquals } from "../../../tools/test-assert.ts";
 import { dataTransferCarriesFiles } from "./composerFileDrop.ts";
-import { readComposerSource } from "../appSource.test.ts";
+import { readComposerSource , readComposerEditorSource } from "../appSource.test.ts";
 
 const composer = await readComposerSource();
-const editor = await readFile(
-  new URL("../ComposerEditor.tsx", import.meta.url), "utf8",
-);
+const editor = await readComposerEditorSource();
 
 test("only an OS file drag is a composer attachment drop", () => {
   assertEquals(dataTransferCarriesFiles({ types: ["Files"] }), true);

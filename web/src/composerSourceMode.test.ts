@@ -1,3 +1,4 @@
+import { readComposerEditorSource } from "./appSource.test.ts";
 import { readFile } from "node:fs/promises";
 import { test } from "bun:test";
 import { assert, assertEquals } from "../../tools/test-assert.ts";
@@ -23,9 +24,7 @@ import { readAppSource } from "./appSource.test.ts";
 const extensions = await readFile(
   new URL("./composerExtensions.ts", import.meta.url), "utf8",
 );
-const editor = await readFile(
-  new URL("./ComposerEditor.tsx", import.meta.url), "utf8",
-);
+const editor = await readComposerEditorSource();
 const commands = await readFile(
   new URL("./composerCommands.tsx", import.meta.url), "utf8",
 );

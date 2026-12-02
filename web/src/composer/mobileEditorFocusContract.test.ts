@@ -9,10 +9,16 @@ import {
   shouldPresentMobileKeyboardSurface,
 } from "./mobileComposerFocus.ts";
 import { mobileComposerStackGap } from "../mobileComposerPrimitives.ts";
-import { readAppSource, readComposerSource } from "../appSource.test.ts";
+import {
+  readAppSource,
+  readComposerSource,
+  readComposerTextareaSource,
+  readTranscriptSource,
+  readComposerEditorSource,
+} from "../appSource.test.ts";
 
 const composerSource = await readComposerSource();
-const textareaSource = await readFile(new URL("../ComposerTextarea.tsx", import.meta.url), "utf8");
+const textareaSource = await readComposerTextareaSource();
 const appSource = await readAppSource();
 const fullscreenComposerSource = await readFile(
   new URL("../FullscreenComposer.tsx", import.meta.url),
@@ -30,7 +36,7 @@ const formatActionsSource = await readFile(
   new URL("../MobileComposerFormatActions.tsx", import.meta.url),
   "utf8",
 );
-const editorSource = await readFile(new URL("../ComposerEditor.tsx", import.meta.url), "utf8");
+const editorSource = await readComposerEditorSource();
 const composerFocusSource = await readFile(
   new URL("./mobileComposerFocus.ts", import.meta.url),
   "utf8",

@@ -1,11 +1,10 @@
+import { readDesktopCommandProviderSource } from "../../appSource.test.ts";
 import { readFile } from "node:fs/promises";
 import { test } from "bun:test";
 import { assert, assertEquals } from "../../../../tools/test-assert.ts";
 import { readComposerSource } from "../../appSource.test.ts";
 
-const provider = await readFile(
-  new URL("./DesktopCommandProvider.tsx", import.meta.url), "utf8",
-);
+const provider = await readDesktopCommandProviderSource();
 // The host registers `␣C` through the Conversation/Review view command.
 const host = await readFile(
   new URL("./DesktopCommandHost.tsx", import.meta.url), "utf8",

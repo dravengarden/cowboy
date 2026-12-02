@@ -1,3 +1,4 @@
+import { readDesktopCommandProviderSource } from "../appSource.test.ts";
 import { readFile } from "node:fs/promises";
 import { test } from "bun:test";
 import { assertEquals } from "../../../tools/test-assert.ts";
@@ -63,9 +64,7 @@ test("a Vim sink owns keys only while its containing region is focused", () => {
 });
 
 test("workspace capture blocks a stale Prompt sink after Conversation is highlighted", async () => {
-  const provider = await readFile(
-    new URL("./commands/DesktopCommandProvider.tsx", import.meta.url), "utf8",
-  );
+  const provider = await readDesktopCommandProviderSource();
   const controller = await readFile(
     new URL("./DesktopWorkspaceController.tsx", import.meta.url), "utf8",
   );

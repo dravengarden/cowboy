@@ -72,6 +72,23 @@ export const SPLIT_SOURCES = {
     "desktop/DesktopTopBarSessionActions.tsx",
     "desktop/DesktopTopBarControls.tsx",
   ],
+  "desktop/commands/DesktopCommandProvider.tsx": [
+    "./desktop/commands/desktopCommandHelpers.ts",
+    "./desktop/commands/DesktopCommandProvider.tsx",
+    "./desktop/commands/desktopLeaderKeydown.ts",
+    "./desktop/commands/desktopSurfaceKeydown.ts",
+  ],
+  "ComposerEditor.tsx": [
+    "./composer/composerEditorHelpers.ts",
+    "./ComposerEditor.tsx",
+    "./composer/composerEditorHandle.ts",
+  ],
+  "ComposerTextarea.tsx": [
+    "./composer/textareaPickerHelpers.ts",
+    "./ComposerTextarea.tsx",
+    "./composer/textareaEditorHandle.ts",
+    "./composer/TextareaCompletionPopup.tsx",
+  ],
   "ProviderManagement.tsx": [
     "ProviderManagement.tsx",
     "providerManagement/ProviderManagementCards.tsx",
@@ -183,4 +200,16 @@ export function readDesktopTopBarSource(): Promise<string> {
 
 export function readProviderManagementSource(): Promise<string> {
   return readSplitSource("ProviderManagement.tsx");
+}
+
+export function readDesktopCommandProviderSource(): Promise<string> {
+  return readSplitSource("desktop/commands/DesktopCommandProvider.tsx");
+}
+
+export function readComposerTextareaSource(): Promise<string> {
+  return readSplitSource("ComposerTextarea.tsx");
+}
+
+export function readComposerEditorSource(): Promise<string> {
+  return readSplitSource("ComposerEditor.tsx");
 }

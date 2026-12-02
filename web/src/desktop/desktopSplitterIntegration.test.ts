@@ -1,3 +1,4 @@
+import { readDesktopCommandProviderSource } from "../appSource.test.ts";
 import { readFile } from "node:fs/promises";
 import { test } from "bun:test";
 import { assert, assertEquals } from "../../../tools/test-assert.ts";
@@ -7,9 +8,7 @@ const appSource = await readAppSource();
 const workspaceSource = await readFile(
   new URL("./DesktopWorkspace.tsx", import.meta.url), "utf8",
 );
-const commandsSource = await readFile(
-  new URL("./commands/DesktopCommandProvider.tsx", import.meta.url), "utf8",
-);
+const commandsSource = await readDesktopCommandProviderSource();
 const statusSource = await readFile(
   new URL("./DesktopStatusLine.tsx", import.meta.url), "utf8",
 );

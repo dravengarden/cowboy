@@ -1,3 +1,4 @@
+import { readDesktopCommandProviderSource } from "../../appSource.test.ts";
 import { readDesktopTopBarSource } from "../../appSource.test.ts";
 import { readFile } from "node:fs/promises";
 import { test } from "bun:test";
@@ -10,10 +11,7 @@ const paletteSource = await readFile(
   new URL("./DesktopCommandPalette.tsx", import.meta.url),
   "utf8",
 );
-const providerSource = await readFile(
-  new URL("./DesktopCommandProvider.tsx", import.meta.url),
-  "utf8",
-);
+const providerSource = await readDesktopCommandProviderSource();
 // The Run configuration keymap moved beside its dialog.
 const topBarSource = (
   await Promise.all([

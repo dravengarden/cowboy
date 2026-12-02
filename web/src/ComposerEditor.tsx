@@ -9,59 +9,38 @@ import {
 import { Box, useTheme } from "@mui/material";
 import CodeMirror, { type ReactCodeMirrorRef } from "@uiw/react-codemirror";
 import { EditorView, keymap } from "@codemirror/view";
-import { type Extension, Prec, Transaction } from "@codemirror/state";
-import { textChanges } from "./documents/textMerge";
+import { type Extension, Prec } from "@codemirror/state";
 import {
   acceptCompletion,
-  autocompletion,
   closeCompletion,
-  completionKeymap,
   completionStatus,
+  autocompletion,
+  completionKeymap,
   moveCompletionSelection,
-  startCompletion,
 } from "@codemirror/autocomplete";
-import {
-  history,
-  historyKeymap,
-  redo,
-  undo,
-} from "@codemirror/commands";
+import { history, historyKeymap } from "@codemirror/commands";
 import { composerDefaultKeymap } from "./composer/composerKeymap";
-import { indentUnit } from "@codemirror/language";
 import { cmTheme } from "./cmTheme";
 import { livePreviewExtensions } from "./composerExtensions";
 import { useComposerSourceMode } from "./composerSourceMode";
 import { hasDraftMod, hasSendMod } from "./platform";
 import {
-  deleteEmptyCodeFenceBackward,
-  deleteTokenBackward,
   tokenChipPlugin,
 } from "./fileTokenWidget";
 import {
-  deleteImageTokenBackward,
   ensureTrailingImageLine,
   inlineImageField,
   inlineImageTheme,
   inlineImageTrailingLine,
-  insertImageToken,
-  registerInlineAttachment,
-  refreshInlineImages,
-  removeImageTokenById,
 } from "./inlineImages";
 import { vimImageMode, vimImageModeSync } from "./inlineImageSourceReveal";
-import { clipboardFiles, type Attachment } from "./attachments";
+import { clipboardFiles } from "./attachments";
 import { dataTransferCarriesFiles } from "./composer/composerFileDrop";
 import {
   fileCompletionSource,
   slashCompletionSource,
 } from "./composerCompletions";
 import type { AvailableCommand } from "./protocol";
-import { createLoadedDesktopVimRuntime } from "./desktop/vim/runtimeLoader";
-import {
-  type VimEscapeState,
-  vimEscapeBelongsToApp,
-} from "./desktop/vim/vimEscapeOwnership";
-import { inlineImagePasteInsertion } from "./inlineImageSelection";
 import { moveCaretOffImageLine } from "./composer/inlineImageCaretPolicy";
 import { mobileEmptyLineCaretRepair } from "./composer/mobileEmptyLineCaret";
 import { mobileLineBreakCaretTelemetry } from "./composer/mobileLineBreakCaretTelemetry";
@@ -72,13 +51,10 @@ import { reportMobileNativePasteEvent } from "./composer/mobileNativePasteTeleme
 import { pastedTextBeatsFiles } from "./composer/clipboardPastePolicy";
 import {
   reportRichTextCommand,
-  reportRichTextPaste,
-  reportRichTextRemoteSync,
   reportRichTextVimMode,
   richtextTelemetryExtension,
 } from "./composer/richtextTelemetry";
 import { sanitizeUiTraceId } from "./uiTelemetry";
-import { normalizeClipboardText } from "./composer/clipboardPastePolicy";
 import { iosLineStartDashRepair } from "./composer/obsidianAutoPair";
 import { isAppleTouchDevice } from "./keyboardGeometry";
 import { withoutNativeComposition } from "./composer/nativeComposition";
@@ -87,207 +63,25 @@ import {
   promptSuggestionExtension,
   setPromptSuggestion,
 } from "./composer/promptSuggestionExtension";
+import { type MarkdownEditCommand, runMarkdownEdit } from "./composer/markdownEditingCommands";
+
+import { vimEscapeBelongsToApp } from "./desktop/vim/vimEscapeOwnership";
+import { buildComposerEditorHandle } from "./composer/composerEditorHandle";
 import {
-  cycleHeading,
-  indentLines,
-  insertCodeBlock,
-  insertMarkdownLink,
-  outdentLines,
-  setHeading,
-  toggleChecklist,
-} from "./composer/markdownEditing";
-import {
-  inlineFormatCommand,
-  linePrefixCommand,
-  type MarkdownEditCommand,
-  runMarkdownEdit,
-} from "./composer/markdownEditingCommands";
+  backspaceChain,
+  buildComposerEditorBoxSx,
+  buildComposerNotchSx,
+  COMPLETION_ACCEPT_DELAY_MS,
+  type ComposerEditorHandle,
+  type ComposerEditorSelection,
+  completionListVisible,
+  revealFocusedSelection,
+  useVimExtension,
+  type VimApi,
+  type VimModeEvent,
+} from "./composer/composerEditorHelpers";
 
-export interface ComposerEditorSelection {
-  anchor: number;
-  head: number;
-}
-
-export interface ComposerEditorHandle {
-  focus: () => void;
-  /** Whether this exact editor currently owns browser/native input focus. */
-  hasFocus: () => boolean;
-  /** Reveal the current selection after a visual-viewport resize without
-   * changing focus, selection, IME composition, or native input ownership. */
-  revealSelection: () => void;
-  /** Live document text, including keystrokes that have not reached React yet. */
-  getValue: () => string;
-  /** Adopt text merged from another device: minimal edits that keep the
-   * caret where it was and stay out of local Undo. False (nothing written)
-   * while an IME composition owns the editor; the caller retries later. */
-  applyRemoteText: (next: string) => boolean; isComposing?: () => boolean;
-  /** Read the logical selection before replacing one editor surface with another. */
-  getSelection: () => ComposerEditorSelection;
-  /** Focus this editor and restore a selection captured from the replaced surface. */
-  focusSelection: (selection: ComposerEditorSelection) => void;
-  /** Whether Escape may go to Cowboy chrome: no visible picker, and (with Vim)
-   * plain Normal mode. */
-  escapeBelongsToApp: () => boolean;
-  // Focus AND place the caret at the very end of the document — used when
-  // opening an existing draft/queued message for editing, so you continue from
-  // where the text left off instead of with the caret stranded at the start.
-  focusEnd: () => void;
-  // Insert a trigger char (`/` or `@`) at the caret + open the picker — used by
-  // the action-row buttons. Mirrors the old `appendToken` + focus behavior.
-  insertTrigger: (ch: string) => void;
-  // Replace the current or captured logical range with literal clipboard text.
-  insertText: (text: string, selection?: ComposerEditorSelection) => void;
-  // Insert an image at the caret as an inline `![](cowboy-att:id)` token (the host
-  // adds the bytes to `attachments[]`; this renders it as an inline thumbnail).
-  insertImage: (a: Attachment) => void;
-  // Batch paste is one document transaction. Inserting files one-by-one can
-  // reuse a stale native-textarea value during the touch → CM6 promotion.
-  insertImages: (
-    attachments: Attachment[],
-    selection?: ComposerEditorSelection,
-  ) => void;
-  // Rebuild image widgets after an asynchronously encoded paste replaces its
-  // same-id object-URL placeholder with durable data.
-  refreshImages: () => void;
-  // Remove a specific inline image (by id) from the doc — the selection popover's
-  // Delete action.
-  deleteImage: (id: string) => void;
-  // Clear the document imperatively. Submit can't rely on the controlled
-  // `value=""` prop to empty the editor: @uiw/react-codemirror (≥4.24) holds a
-  // 200ms "typing latch" and DEFERS external value-prop changes while you're
-  // still within 200ms of your last keystroke (an IME-echo guard). Hitting
-  // Cmd-Enter right after typing lands inside that window, so the prop-driven
-  // clear gets parked until the latch expires — the text lingers after the
-  // message already sent. Dispatching straight to the view bypasses the latch
-  // and clears now.
-  clear: () => void;
-  // Returns one command only when its slash completion was explicitly selected.
-  // Typed `/`, `/dir`, and paths deliberately have no command intent.
-  consumeSelectedSlashCommand: () => string | null;
-  // Markdown toolbar actions (the fullscreen keyboard toolbar). Both editor
-  // engines apply the same Obsidian command implementations
-  // (composer/markdownEditing.ts): CM6 dispatches one transaction, while the
-  // native touch textarea applies one undoable edit and keeps UIKit selection.
-  /// Wrap the selection (or insert the marker pair at the caret) — bold `**`,
-  /// italic `*`, inline code `` ` ``.
-  wrap: (before: string, after: string) => void;
-  /// Obsidian's formatting toggle for the marker's format — bold `**`, italic
-  /// `*`, strikethrough `~~`, highlight `==`, code `` ` ``, math `$`, comment
-  /// `%%`: wraps the word at a caret, removes an enclosing span, or steps over
-  /// the closing marker.
-  toggleWrap: (marker: string) => void;
-  /// Obsidian's quote-aware indent / outdent of every selected line.
-  indent: () => void;
-  outdent: () => void;
-  /// Obsidian's list/quote toggle for `- `, `1. `, `- [ ] ` or `> ` on every
-  /// selected line (converting between list kinds).
-  toggleLinePrefix: (prefix: string) => void;
-  /// Cycle the heading level of the selected lines: none → 1 → 2 → 3 → none.
-  cycleHeading: () => void;
-  /// Set the selected lines' heading to an exact level (1–6); `0` removes it.
-  setHeading: (level: number) => void;
-  /// Obsidian's checklist status cycle: plain/list → `[ ]` → `[x]` → `[ ]`.
-  toggleCheckbox: () => void;
-  /// Obsidian's link insert: `[|]()`, or `[selection](|)`.
-  insertLink: () => void;
-  /// Wrap the selected lines in a fenced ``` code block.
-  insertCodeBlock: () => void;
-  /// Undo / redo (the toolbar's history buttons).
-  undo: () => void;
-  redo: () => void;
-}
-
-// Just above @codemirror/autocomplete's default 75ms interactionDelay.
-const COMPLETION_ACCEPT_DELAY_MS = 90;
-
-function completionListVisible(view: EditorView): boolean {
-  return view.dom.querySelector(".cm-tooltip-autocomplete") !== null;
-}
-
-function revealFocusedSelection(view: EditorView): void {
-  if (!view.hasFocus || !view.dom.isConnected) return;
-  view.dispatch({
-    effects: EditorView.scrollIntoView(view.state.selection.main.head, {
-      y: "nearest",
-      yMargin: 12,
-    }),
-  });
-}
-
-// Reads the actual Vim state from the loaded module's CM5-compat handle. Escape
-// stays with Vim through Insert, Visual, and operator/key-prefix states; only
-// plain Normal delegates to Cowboy chrome. The same handle also drives the
-// NORMAL/INSERT hint surfaced in the composer card.
-type VimModeEvent = { mode?: string; subMode?: string };
-type CmVimHandle = {
-  state?: { vim?: VimEscapeState };
-  on?: (event: "vim-mode-change", handler: (e: VimModeEvent) => void) => void;
-  off?: (event: "vim-mode-change", handler: (e: VimModeEvent) => void) => void;
-};
-type VimApi = {
-  getCM: (view: EditorView) => CmVimHandle | null;
-};
-
-// Backspace on an EMPTY symmetric markdown marker pair deletes BOTH sides at
-// once — Obsidian's "delete the front and the back goes too", extended to the
-// MULTI-char markers (`**`, `~~`, `==`). cowboy's closeBrackets only knows the
-// single-char pairs (`*`, `_`, `` ` ``), so an empty `~~|~~` / `**|**` / `==|==`
-// (what the toggle toolbar inserts) otherwise needs two presses and deletes
-// asymmetrically. Longest marker first so `**|**` clears the full `**`, not one
-// `*`. No-op (false) → the normal Backspace chain runs.
-const EMPTY_PAIR_MARKERS = ["**", "~~", "==", "`", "*", "_"];
-function deleteEmptyMarkerPairBackward(view: EditorView): boolean {
-  const { state } = view;
-  const r = state.selection.main;
-  if (!r.empty) return false;
-  const pos = r.head;
-  for (const m of EMPTY_PAIR_MARKERS) {
-    const k = m.length;
-    if (pos - k < 0 || pos + k > state.doc.length) continue;
-    if (state.sliceDoc(pos - k, pos) === m && state.sliceDoc(pos, pos + k) === m) {
-      view.dispatch({
-        changes: { from: pos - k, to: pos + k },
-        selection: { anchor: pos - k },
-        userEvent: "delete.backward",
-      });
-      return true;
-    }
-  }
-  return false;
-}
-
-// The custom Backspace chain, by SPECIFICITY: empty marker pair → inline-image
-// token → empty code fence → @/​/ token. Each no-ops (false) when it doesn't
-// apply, so order is safe; returns true once one consumes the delete. Bound
-// once, as a keymap: CM6 replays soft-keyboard Backspace into keymaps itself
-// (iOS `pendingIOSKey`, Android `delayAndroidKey`), see PITFALLS #12.
-// Inline-image sits after the @-token deliberately: its token contains spaces,
-// so the @-token regex can't match it.
-function backspaceChain(view: EditorView): boolean {
-  return deleteEmptyMarkerPairBackward(view) ||
-    deleteImageTokenBackward(view) ||
-    deleteEmptyCodeFenceBackward(view) ||
-    deleteTokenBackward(view);
-}
-
-// Desktop-only Vim. PlatformComposerEditor preloads the composition-aware
-// runtime before mounting an interactive editor. Creating it synchronously here
-// is intentional: adding Vim to an already-editable CM6 instance dispatches an
-// extension reconfiguration that can invalidate macOS native marked text.
-function useVimExtension(
-  enabled: boolean,
-  apiRef: { current: VimApi | null },
-): Extension | null {
-  const runtime = useMemo(() => {
-    const desktop = typeof window !== "undefined" &&
-      window.matchMedia("(pointer: fine) and (hover: hover)").matches;
-    return enabled && desktop ? createLoadedDesktopVimRuntime() : null;
-  }, [enabled]);
-  apiRef.current = runtime
-    ? { getCM: runtime.getCM as VimApi["getCM"] }
-    : null;
-  return runtime?.extension ?? null;
-}
+export type { ComposerEditorHandle, ComposerEditorSelection };
 
 // CodeMirror-6 composer input, styled as a MUI outlined field. Replaces the
 // `<textarea>` (which forced the iOS keyboard Form Assistant bar) and folds the
@@ -560,245 +354,18 @@ export const ComposerEditor = forwardRef<
     });
   };
 
-  useImperativeHandle(ref, () => ({
-    focus: (): void => cmRef.current?.view?.focus(),
-    hasFocus: (): boolean => cmRef.current?.view?.hasFocus ?? false,
-    revealSelection: (): void => {
-      const view = cmRef.current?.view;
-      if (view) revealFocusedSelection(view);
-    },
-    getValue: (): string => cmRef.current?.view?.state.doc.toString() ?? "", isComposing: (): boolean => Boolean(cmRef.current?.view?.composing || cmRef.current?.view?.compositionStarted),
-    applyRemoteText: (next: string): boolean => {
-      const view = cmRef.current?.view;
-      if (!view) return false;
-      const len0 = view.state.doc.length, head0 = view.state.selection.main.head;
-      const traceId = sanitizeUiTraceId("ed", sessionId);
-      const surface = touchInput ? "mobile" : "desktop";
-      if (view.composing || view.compositionStarted) {
-        reportRichTextRemoteSync({ traceId, surface, outcome: "deferred_ime", docLenBefore: len0, docLenAfter: len0, headBefore: head0, headAfter: head0 });
-        return false;
-      }
-      const changes = textChanges(view.state.doc.toString(), next);
-      if (changes.length) {
-        view.dispatch({ changes, annotations: [Transaction.addToHistory.of(false), Transaction.remote.of(true)] });
-        reportRichTextRemoteSync({ traceId, surface, outcome: "applied", docLenBefore: len0, docLenAfter: view.state.doc.length, headBefore: head0, headAfter: view.state.selection.main.head });
-      }
-      return true;
-    },
-    getSelection: (): ComposerEditorSelection => {
-      const selection = cmRef.current?.view?.state.selection.main;
-      return selection
-        ? { anchor: selection.anchor, head: selection.head }
-        : { anchor: 0, head: 0 };
-    },
-    focusSelection: (selection: ComposerEditorSelection): void => {
-      const view = cmRef.current?.view;
-      if (!view) return;
-      const clamp = (position: number): number =>
-        Math.max(0, Math.min(position, view.state.doc.length));
-      view.dispatch({
-        selection: {
-          anchor: clamp(selection.anchor),
-          head: clamp(selection.head),
-        },
-        scrollIntoView: true,
-      });
-      view.focus();
-    },
-    escapeBelongsToApp: (): boolean => {
-      const view = cmRef.current?.view;
-      // A visible completion list owns Escape first, as Obsidian's suggest
-      // does; a surrounding capture must not open its discard dialog.
-      if (view && completionListVisible(view)) return false;
-      // A pending or fully filtered query has nothing on screen. The app is
-      // about to own this Escape, so end the query now; otherwise it could
-      // open its list over the app's dialog.
-      if (view && completionStatus(view.state) !== null) closeCompletion(view);
-      const state = view
-        ? vimApiRef.current?.getCM(view)?.state?.vim
-        : undefined;
-      return vimEscapeBelongsToApp(vim ?? false, state);
-    },
-    focusEnd: (): void => {
-      const view = cmRef.current?.view;
-      if (!view) return;
-      const end = view.state.doc.length;
-      view.dispatch({ selection: { anchor: end } });
-      view.focus();
-    },
-    insertTrigger: (ch: string): void => {
-      const view = cmRef.current?.view;
-      if (!view) return;
-      const pos = view.state.selection.main.head;
-      view.dispatch({
-        changes: { from: pos, insert: ch },
-        selection: { anchor: pos + ch.length },
-      });
-      view.focus();
-      startCompletion(view);
-    },
-    insertText: (
-      text: string,
-      capturedSelection?: ComposerEditorSelection,
-    ): void => {
-      const view = cmRef.current?.view;
-      // CM6 splits "\r\n" into one line break, so a raw CRLF length would put
-      // the caret past the inserted text (or past the document end, throwing).
-      const insert = normalizeClipboardText(text);
-      if (!view || insert.length === 0) return;
-      afterTouchComposition(view, (deferred) => {
-        // A committed composition (and any autocorrection committed with it)
-        // can change the document, so a range captured before the wait is
-        // stale; the refocused editor's own selection is the caret then.
-        const selection = deferred
-          ? view.state.selection.main
-          : capturedSelection ?? view.state.selection.main;
-        const clamp = (position: number): number =>
-          Math.max(0, Math.min(position, view.state.doc.length));
-        const from = Math.min(clamp(selection.anchor), clamp(selection.head));
-        const to = Math.max(clamp(selection.anchor), clamp(selection.head));
-        const caret = from + insert.length;
-        const head0 = view.state.selection.main.head;
-        view.dispatch({ changes: { from, to, insert }, selection: { anchor: caret }, scrollIntoView: true, userEvent: "input.paste" });
-        reportRichTextPaste({ traceId: sanitizeUiTraceId("ed", sessionId), surface: touchInput ? "mobile" : "desktop", kind: deferred ? "native_deferred" : "text", insertedLen: insert.length, deferredByIme: deferred, headBefore: head0, headAfter: view.state.selection.main.head, docLenAfter: view.state.doc.length });
-        view.focus();
-      });
-    },
-    insertImage: (a: Attachment): void => {
-      const view = cmRef.current?.view;
-      if (!view) return;
-      insertImageToken(view, a);
-    },
-    insertImages: (
-      attachments: Attachment[],
-      capturedSelection?: ComposerEditorSelection,
-    ): void => {
-      const view = cmRef.current?.view;
-      if (!view || attachments.length === 0) return;
-      attachments.forEach(registerInlineAttachment);
-      afterTouchComposition(view, (deferred) => {
-        const selection = deferred
-          ? view.state.selection.main
-          : capturedSelection ?? view.state.selection.main;
-        const edit = inlineImagePasteInsertion(
-          view.state.doc.toString(),
-          selection.anchor,
-          selection.head,
-          attachments,
-        );
-        view.dispatch({
-          changes: { from: edit.from, to: edit.to, insert: edit.insert },
-          selection: { anchor: edit.caret },
-          scrollIntoView: true,
-          userEvent: "input.paste",
-        });
-        view.focus();
-      });
-    },
-    refreshImages: (): void => {
-      cmRef.current?.view?.dispatch({ effects: refreshInlineImages.of(null) });
-    },
-    deleteImage: (id: string): void => {
-      const view = cmRef.current?.view;
-      if (!view) return;
-      afterTouchComposition(view, () => removeImageTokenById(view, id));
-    },
-    clear: (): void => {
-      selectedSlashCommandRef.current = null;
-      const view = cmRef.current?.view;
-      if (!view) return;
-      afterTouchComposition(view, () => {
-        view.dispatch({
-          changes: { from: 0, to: view.state.doc.length, insert: "" },
-        });
-        // iOS repaint nudge. A keystroke makes WebKit repaint the
-        // contenteditable, but this PROGRAMMATIC empty doesn't — so after Send
-        // the just-sent text lingers on screen even though the doc is now
-        // empty (the .cm-content compositing layer isn't re-rasterized).
-        // Toggling opacity for one frame forces a repaint of the (now empty)
-        // content. Focus-preserving and layout-neutral, so the keyboard stays
-        // up and nothing reflows. No-op cost on desktop.
-        const content = view.contentDOM;
-        content.style.opacity = "0.999";
-        requestAnimationFrame(() => {
-          content.style.opacity = "";
-        });
-      });
-    },
-    consumeSelectedSlashCommand: (): string | null => {
-      const command = selectedSlashCommandRef.current;
-      selectedSlashCommandRef.current = null;
-      return command;
-    },
-    wrap: (before: string, after: string): void => {
-      const view = cmRef.current?.view;
-      if (!view) return;
-      const { from, to } = view.state.selection.main;
-      const sel = view.state.sliceDoc(from, to);
-      view.dispatch({
-        changes: { from, to, insert: before + sel + after },
-        // Empty selection → caret between the markers (start typing inside).
-        // Non-empty → re-select the wrapped text so a second tap can toggle.
-        selection: from === to
-          ? { anchor: from + before.length }
-          : {
-            anchor: from + before.length,
-            head: from + before.length + sel.length,
-          },
-      });
-      view.focus();
-    },
-    // Toolbar Markdown commands share Obsidian's pure implementations with
-    // the native touch textarea (composer/markdownEditing.ts), so both engines
-    // produce the same document for the same tap.
-    toggleWrap: (marker: string): void => {
-      const command = inlineFormatCommand(marker);
-      if (command) runViewCommand(command);
-    },
-    indent: (): void => {
-      const view = cmRef.current?.view;
-      if (!view) return;
-      runViewCommand((doc, selection) =>
-        indentLines(doc, selection, view.state.facet(indentUnit))
-      , "input.indent");
-    },
-    outdent: (): void => {
-      const view = cmRef.current?.view;
-      if (!view) return;
-      runViewCommand((doc, selection) =>
-        outdentLines(
-          doc,
-          selection,
-          view.state.facet(indentUnit),
-          view.state.tabSize,
-        )
-      , "delete.dedent");
-    },
-    toggleLinePrefix: (prefix: string): void => {
-      const command = linePrefixCommand(prefix);
-      if (command) runViewCommand(command);
-    },
-    cycleHeading: (): void => runViewCommand(cycleHeading),
-    setHeading: (level: number): void =>
-      runViewCommand((doc, selection) => setHeading(doc, selection, level)),
-    toggleCheckbox: (): void => runViewCommand(toggleChecklist),
-    insertLink: (): void => runViewCommand(insertMarkdownLink),
-    insertCodeBlock: (): void => runViewCommand(insertCodeBlock),
-    undo: (): void => {
-      const view = cmRef.current?.view;
-      if (view) {
-        undo(view);
-        view.focus();
-      }
-    },
-    redo: (): void => {
-      const view = cmRef.current?.view;
-      if (view) {
-        redo(view);
-        view.focus();
-      }
-    },
-  }));
+  useImperativeHandle(ref, () =>
+    buildComposerEditorHandle({
+      cmRef,
+      vimApiRef,
+      selectedSlashCommandRef,
+      vim,
+      sessionId,
+      touchInput,
+      afterTouchComposition,
+      runViewCommand,
+    }),
+  );
 
   const extensions = useMemo<Extension[]>(
     () => [
@@ -1133,89 +700,31 @@ export const ComposerEditor = forwardRef<
   // positioned `<fieldset>` (MUI's "notched outline" technique) using MUI's own
   // tokens — rest rgba(…,.23), hover text.primary, focus primary.main at 2px —
   // so the 1px→2px focus transition costs no reflow, identical to MUI.
-  const restBorder = theme.palette.mode === "light"
-    ? "rgba(0, 0, 0, 0.23)"
-    : "rgba(255, 255, 255, 0.23)";
   return (
     <Box
       data-mobile-pager-ignore
       data-mobile-drawer-ignore
       onMouseDown={(e): void => {
-        // Click anywhere in the padding focuses the editor, like a real input.
         if (e.target === e.currentTarget) {
           e.preventDefault();
           cmRef.current?.view?.focus();
         }
       }}
-      sx={{
-        position: "relative",
-        borderRadius: `${theme.shape.borderRadius}px`,
-        // Transparent like a real MUI OutlinedInput — inherits the composer
-        // bar's surface so there's never a background mismatch.
-        bgcolor: "transparent",
-        // Fill mode (column layout): stretch to the flex parent's height and let
-        // the inner CodeMirror own the scroll. `minHeight: 0` lets it shrink
-        // below content inside the flex column so the scroller, not the page, grows.
-        ...(fill && {
-          flex: 1,
-          minHeight: 0,
-          display: "flex",
-          flexDirection: "column",
-          "& > *, & .cm-theme-none, & .cm-editor, & .cm-scroller": {
-            flex: 1,
-            minHeight: 0,
-            height: "100%",
-          },
-        }),
-        // Put the visual input padding ON the editable element. Keeping it on
-        // this non-editable wrapper made the compact composer look like one
-        // large text field while iOS could only long-press the 14px-high glyph
-        // line; a hold in the surrounding blank area was treated as an outside
-        // touch, dismissing the keyboard without showing Paste. With content
-        // padding, the entire visible writing surface is a native selection
-        // target and WebKit owns the long-press menu end to end.
-        "& .cm-content": {
-          boxSizing: "border-box",
-          minHeight: fill ? "100%" : "24px",
-          paddingTop: "8.5px",
-          paddingBottom: "8.5px",
-          paddingLeft: "14px",
-          // Clear the overlaid expand/action controls at the right edge.
-          paddingRight: `${String(14 + endInset)}px`,
-        },
-        // In the split Desktop composer the scrollbar remains flush-right;
-        // padding belongs to content, so no wrapper compensation is needed.
-        ...(flushRightScrollbar && { pr: 0 }),
-        cursor: "text",
-        "&:hover .composer-notch": disabled || borderless
-          ? {}
-          : { borderColor: "text.primary" },
-        "&:focus-within .composer-notch": borderless ? {} : {
-          borderColor: "primary.main",
-          borderWidth: "2px",
-        },
-      }}
+      sx={buildComposerEditorBoxSx({
+        theme,
+        fill,
+        endInset,
+        flushRightScrollbar,
+        disabled: Boolean(disabled),
+        borderless,
+      })}
     >
       {!borderless && (
         <Box
           component="fieldset"
           aria-hidden="true"
           className="composer-notch"
-          sx={{
-            position: "absolute",
-            inset: 0,
-            m: 0,
-            p: 0,
-            pointerEvents: "none",
-            borderRadius: "inherit",
-            borderStyle: "solid",
-            borderWidth: "1px",
-            borderColor: disabled ? "action.disabled" : restBorder,
-            transition: theme.transitions.create(
-              ["border-color", "border-width"],
-              { duration: theme.transitions.duration.shorter },
-            ),
-          }}
+          sx={buildComposerNotchSx(theme, Boolean(disabled))}
         />
       )}
       <CodeMirror
