@@ -36,6 +36,7 @@ mod code_reads;
 pub use code_reads::maintain_holdings;
 pub use code_reads::post_edit_inspect::api_machine_post_edit_inspect;
 mod command_actions;
+mod subagent_actions;
 mod control;
 mod event_reads;
 mod json_reads;
@@ -78,6 +79,10 @@ pub(super) fn status(state: &Arc<AppState>, meta: &SessionMeta, grant: &Grant) -
     );
     value["control"] = json!({"writes": control_supported(state,meta),"minimum_execution_protocol":crate::machine_protocol::AGENT_CONTROL_PROTOCOL_VERSION});
     value["commands"] = json!({"enabled": command_actions::commands_enabled(state, meta)});
+    value["subagents"] = json!({
+        "enabled": subagent_actions::subagents_enabled(state, meta),
+        "worktrees": subagent_actions::subagents_worktrees(state, meta),
+    });
     value["orchestrator_accepted"] =
         json!(super::session_configuration::antigravity_orchestrator_accepted(state, meta));
     value
@@ -533,6 +538,8 @@ impl Host for SessionHost<'_> {
             }
             "commands.list" => command_actions::read_list(self.state, self.meta, &args).await,
             "commands.read" => command_actions::read_one(self.state, self.meta, &args).await,
+            "subagents.list" => subagent_actions::read_list(self.state, self.meta, &args).await,
+            "subagents.read" => subagent_actions::read_one(self.state, self.meta, &args).await,
             "sessions.list" => {
                 session_reads::list(&self.state.hub, self.meta.owner_user_id.as_deref(), &args)
             }

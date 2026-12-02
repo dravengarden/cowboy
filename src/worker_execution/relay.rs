@@ -147,6 +147,27 @@ impl Relays {
             self.sender.clone(),
             self.connection_id,
         );
+        if client.subagent_read_only()
+            && let Err(reason) = super::read_only_gate::check_read_only_unit_request(
+                &method,
+                &params,
+                &client.binding.workspace.cwd,
+            )
+        {
+            self.pending += 1;
+            let done = Done {
+                id,
+                method,
+                carries_result: false,
+                reply: json!({"error": {"code": -32000, "message": reason}}),
+                ack: AckState::None,
+                _in_flight: in_flight,
+                _ledger_guard: None,
+                _ingress_guard: ingress_guard,
+            };
+            let _ = sender.send(done);
+            return;
+        }
         self.pending += 1;
         tokio::spawn(async move {
             let carries_result = client.carries_result(&method, &params);

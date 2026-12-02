@@ -67,6 +67,7 @@ for (const name of ["log", "info", "warn", "error", "debug"]) {
 const LIST_KEYS = {
   "calls.list": ["calls"],
   "commands.list": ["commands"],
+  "subagents.list": ["subagents"],
   "machines.list": ["machines"],
   "sessions.list": ["sessions"],
   "usage.list": ["accounts"],
@@ -250,6 +251,10 @@ const cowboy = strict(Object.freeze({
   commands: namespace("commands", {
     list: query,
     read: keyed("command_id", ["id"]),
+  }),
+  subagents: namespace("subagents", {
+    list: query,
+    read: keyed("subagent_id", ["id"]),
   }),
   code: namespace("code", {
     search: (text, q) =>

@@ -9,6 +9,7 @@ mod ledger;
 mod memory_bridge;
 mod post_edit;
 mod pre_auth;
+mod read_only_gate;
 mod relay;
 pub use extension_broker::{
     Broker as ExtensionBroker, Plan as ExtensionPlan, ServerPlan, USER_MCP_INITIALIZATION_KEY,
@@ -78,6 +79,8 @@ pub struct Client {
     memory: OnceLock<MemoryBridge>,
     /// The session's extension servers, run by the worker for the unit.
     extensions: OnceLock<Arc<ExtensionBroker>>,
+    /// Trusted subagent launch policy for durable Tier B subagent workers.
+    subagent_policy: OnceLock<crate::runtime_wire::SubagentLaunchPolicy>,
     /// Relays whose reply the unit is still owed (design L1c).
     relays: Arc<crate::execution_relay::RelayQuiet>,
     /// Unsequenced Antigravity post-edit diagnostic pull state (R4).
@@ -88,6 +91,29 @@ pub struct Client {
 const SLOW_CALL: Duration = Duration::from_secs(5);
 
 impl Client {
+    pub fn set_subagent_policy(&self, policy: crate::runtime_wire::SubagentLaunchPolicy) {
+        let _ = self.subagent_policy.set(policy);
+    }
+
+    #[must_use]
+    pub fn subagent_policy(&self) -> Option<&crate::runtime_wire::SubagentLaunchPolicy> {
+        self.subagent_policy.get()
+    }
+
+    #[must_use]
+    pub fn subagent_read_only(&self) -> bool {
+        self.subagent_policy
+            .get()
+            .is_some_and(|policy| !policy.enable_write_tools)
+    }
+
+    #[must_use]
+    pub fn subagent_allow_mcp(&self) -> bool {
+        self.subagent_policy
+            .get()
+            .is_none_or(|policy| policy.enable_mcp_tools)
+    }
+
     pub(crate) fn relays(&self) -> &Arc<crate::execution_relay::RelayQuiet> {
         &self.relays
     }
@@ -108,6 +134,7 @@ impl Client {
             ledger: OnceLock::new(),
             memory: OnceLock::new(),
             extensions: OnceLock::new(),
+            subagent_policy: OnceLock::new(),
             relays: Arc::default(),
             post_edit: post_edit::State::default(),
         })
@@ -720,6 +747,13 @@ impl Endpoint {
         }
         if let Some(extensions) = extensions {
             descriptor_value["extensions"] = extensions;
+        }
+        if let Some(policy) = client.subagent_policy() {
+            descriptor_value["subagent_policy"] = json!({
+                "parent_session_id": policy.parent_session_id,
+                "read_only": !policy.enable_write_tools,
+                "allow_mcp": policy.enable_mcp_tools,
+            });
         }
         // The Machine's file-buffer settings; absent on older Machines.
         if let Some(policy) = std::env::var_os(crate::config::file_buffers::POLICY_ENV)

@@ -110,8 +110,42 @@ struct Discovery {
     background_commands: bool,
     /// True when the `cowboy` MCP server advertised an accepted Antigravity Orchestrator grant.
     orchestrator_accepted: bool,
+    /// True when the `cowboy` MCP server advertised durable subagent support.
+    durable_subagents: bool,
+    /// True when the `cowboy` MCP server advertised worktree-capable durable subagents.
+    subagent_worktrees: bool,
+    /// Bounded copy of `cowboy` MCP `capabilities.experimental` (<= 16 entries, <= 4 KiB).
+    experimental: Option<serde_json::Map<String, Value>>,
     /// Set when a required server failed: the session must not start.
     failed: Option<String>,
+}
+
+struct ServerInit {
+    instructions: String,
+    tools: Vec<Value>,
+    background_commands: bool,
+    orchestrator_accepted: bool,
+    durable_subagents: bool,
+    subagent_worktrees: bool,
+    experimental: Option<serde_json::Map<String, Value>>,
+}
+
+const MAX_EXPERIMENTAL_ENTRIES: usize = 16;
+const MAX_EXPERIMENTAL_BYTES: usize = 4096;
+
+fn bounded_experimental(ready: &Value) -> Option<serde_json::Map<String, Value>> {
+    let raw = ready
+        .pointer("/capabilities/experimental")
+        .and_then(Value::as_object)?;
+    let mut bounded = serde_json::Map::new();
+    for (key, value) in raw.iter().take(MAX_EXPERIMENTAL_ENTRIES) {
+        let mut candidate = bounded.clone();
+        candidate.insert(key.clone(), value.clone());
+        if serde_json::to_vec(&candidate).is_ok_and(|bytes| bytes.len() <= MAX_EXPERIMENTAL_BYTES) {
+            bounded = candidate;
+        }
+    }
+    (!bounded.is_empty()).then_some(bounded)
 }
 
 /// One stdio MCP server on the target, spoken to through the executor. One
@@ -241,6 +275,13 @@ impl Broker {
             #[cfg(test)]
             phase2_timeout_override,
         });
+        if !client.subagent_allow_mcp() {
+            let _ = sender.send(Some(Discovery::default()));
+            *broker.keeper_support.lock() = KeeperSupport::Unsupported;
+            broker.sweep_clean.store(true, Ordering::Release);
+            let _ = sweep_tx.send(SweepState::Clean);
+            return broker;
+        }
         let client_p1 = Arc::clone(client);
         let discovering = Arc::clone(&broker);
         tokio::spawn(async move {
@@ -363,26 +404,35 @@ impl Broker {
             FACADE_TOOLS.iter().map(|name| (*name).to_owned()).collect();
         for (index, (result, plan)) in servers.into_iter().zip(&plan.servers).enumerate() {
             match result {
-                Ok((instructions, tools, background_commands, orchestrator_accepted)) => {
+                Ok(init) => {
                     if plan.name == "cowboy" {
-                        if background_commands {
+                        if init.background_commands {
                             discovery.background_commands = true;
                         }
-                        if orchestrator_accepted {
+                        if init.orchestrator_accepted {
                             discovery.orchestrator_accepted = true;
                         }
+                        if init.durable_subagents {
+                            discovery.durable_subagents = true;
+                        }
+                        if init.subagent_worktrees {
+                            discovery.subagent_worktrees = true;
+                        }
+                        if init.experimental.is_some() {
+                            discovery.experimental = init.experimental;
+                        }
                     }
-                    if !instructions.is_empty() {
+                    if !init.instructions.is_empty() {
                         discovery
                             .instructions
-                            .push(format!("{}: {instructions}", plan.name));
+                            .push(format!("{}: {}", plan.name, init.instructions));
                     }
                     add_tools(
                         &mut discovery,
                         &mut taken,
                         &plan.name,
                         Route::Server(index),
-                        tools,
+                        init.tools,
                     );
                 }
                 Err(failure) => {
@@ -450,6 +500,19 @@ impl Broker {
     /// The tools, instructions and call guidance. Phase 1 publishes
     /// independently; Phase 2 runs only when `ackProtocol >= 1` is advertised.
     pub async fn list(&self, client: &Arc<Client>, params: &Value) -> Value {
+        if !client.subagent_allow_mcp() {
+            return json!({"result": {
+                "tools": [],
+                "instructions": "",
+                "guidance": [],
+                "capabilities": {
+                    "backgroundCommands": false,
+                    "orchestratorAccepted": false,
+                    "durableSubagents": false,
+                    "subagentWorktrees": false,
+                },
+            }});
+        }
         let found = match self.discovered().await {
             Ok(found) => found,
             Err(reason) => return refused(&reason),
@@ -463,10 +526,19 @@ impl Broker {
         } else {
             UserDiscovery::default()
         };
+        let is_tier_b_child = client.subagent_policy().is_some();
         let tools: Vec<Value> = found
             .tools
             .iter()
             .chain(user_found.tools.iter())
+            .filter(|tool| {
+                !is_tier_b_child
+                    || super::read_only_gate::is_child_allowed_extension_tool(
+                        &tool.server,
+                        &tool.original,
+                        matches!(tool.route, Route::Memory),
+                    )
+            })
             .map(|tool| {
                 json!({
                     "name": tool.name,
@@ -483,14 +555,22 @@ impl Broker {
             .chain(user_found.instructions.iter())
             .map(String::as_str)
             .collect();
+        let mut capabilities = json!({
+            "backgroundCommands": !is_tier_b_child && found.background_commands,
+            "orchestratorAccepted": !is_tier_b_child && found.orchestrator_accepted,
+            "durableSubagents": !is_tier_b_child && found.durable_subagents,
+            "subagentWorktrees": !is_tier_b_child && found.subagent_worktrees,
+        });
+        if !is_tier_b_child
+            && let Some(experimental) = &found.experimental
+        {
+            capabilities["experimental"] = Value::Object(experimental.clone());
+        }
         json!({"result": {
             "tools": tools,
             "instructions": instructions.join("\n\n"),
-            "guidance": self.guidance,
-            "capabilities": {
-                "backgroundCommands": found.background_commands,
-                "orchestratorAccepted": found.orchestrator_accepted,
-            },
+            "guidance": if is_tier_b_child { Vec::<String>::new() } else { self.guidance.clone() },
+            "capabilities": capabilities,
         }})
     }
 
@@ -508,6 +588,13 @@ impl Broker {
         params: &Value,
         connection_id: u64,
     ) -> (Value, Option<SettlementGuard>, AckState) {
+        if !client.subagent_allow_mcp() {
+            return (
+                refused("subagent policy disables MCP tools"),
+                None,
+                AckState::None,
+            );
+        }
         let Some(ledger) = client.ledger().cloned() else {
             return (refused("no execution ledger"), None, AckState::None);
         };
@@ -545,6 +632,21 @@ impl Broker {
         let Some(tool) = tool else {
             return (refused("unknown extension tool"), None, AckState::None);
         };
+        let is_child_channel = client.subagent_policy().is_some()
+            || params.get("channelKind").and_then(Value::as_str) == Some("subagent");
+        if is_child_channel
+            && !super::read_only_gate::is_child_allowed_extension_tool(
+                &tool.server,
+                &tool.original,
+                matches!(tool.route, Route::Memory),
+            )
+        {
+            return (
+                refused("subagent channel is not permitted to call this extension tool"),
+                None,
+                AckState::None,
+            );
+        }
         let arguments = params
             .get("arguments")
             .filter(|value| value.is_object())
@@ -726,7 +828,7 @@ impl Server {
         &self,
         client: &Arc<Client>,
         plan: &ServerPlan,
-    ) -> Result<(String, Vec<Value>, bool, bool), String> {
+    ) -> Result<ServerInit, String> {
         let ledger = client.ledger().cloned().ok_or("no execution ledger")?;
         let cwd = workspace_url(client)?;
         if plan.required {
@@ -770,17 +872,29 @@ impl Server {
             .pointer("/capabilities/experimental/cowboyOrchestrator/accepted")
             .and_then(Value::as_bool)
             == Some(true);
+        let durable_subagents = ready
+            .pointer("/capabilities/experimental/cowboySubagents/enabled")
+            .and_then(Value::as_bool)
+            == Some(true);
+        let subagent_worktrees = ready
+            .pointer("/capabilities/experimental/cowboySubagents/worktrees")
+            .and_then(Value::as_bool)
+            == Some(true);
+        let experimental = bounded_experimental(&ready);
         let tools = listed
             .get("tools")
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        Ok((
+        Ok(ServerInit {
             instructions,
             tools,
             background_commands,
             orchestrator_accepted,
-        ))
+            durable_subagents,
+            subagent_worktrees,
+            experimental,
+        })
     }
 
     async fn write(&self, client: &Arc<Client>, message: &Value) -> Result<(), Failure> {
@@ -1164,5 +1278,27 @@ not json
             user_mcp::user_tool_alias(&mut taken, "my.server", "run").as_deref(),
             Some("my_server_run")
         );
+    }
+
+    #[test]
+    fn bounded_experimental_caps_entry_count_and_serialized_bytes() {
+        let mut map = serde_json::Map::new();
+        for i in 0..24 {
+            map.insert(format!("k{i:02}"), json!({"enabled": true}));
+        }
+        let bounded = bounded_experimental(&json!({"capabilities": {"experimental": map}})).unwrap();
+        assert_eq!(bounded.len(), MAX_EXPERIMENTAL_ENTRIES);
+
+        let oversized = json!({
+            "capabilities": {
+                "experimental": {
+                    "ok": {"enabled": true},
+                    "huge": "x".repeat(MAX_EXPERIMENTAL_BYTES + 100)
+                }
+            }
+        });
+        let bounded = bounded_experimental(&oversized).unwrap();
+        assert!(bounded.contains_key("ok"));
+        assert!(!bounded.contains_key("huge"));
     }
 }

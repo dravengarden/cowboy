@@ -2132,6 +2132,7 @@ fn snapshot_satisfies_ensure(worker: &WorkerSnapshot, session: &StartSession) ->
     if launch.cwd != session.cwd
         || launch.execution_binding != session.execution_binding
         || launch.mcp_plan != session.mcp_plan
+        || launch.subagent_policy != session.subagent_policy
         || launch.provider != session.provider
         || launch.provider_account_id != session.provider_account_id
         || launch.provider_version != session.provider_version

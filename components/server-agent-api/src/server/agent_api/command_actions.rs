@@ -37,7 +37,7 @@ fn refused(code: &str, message: &str) -> Value {
 }
 
 fn target_context(meta: &SessionMeta) -> Result<TargetContext, &'static str> {
-    if meta.system || meta.closing {
+    if meta.system || meta.closing || meta.subagent_parent_id.is_some() {
         return Err("permission_denied");
     }
     if let Some(binding) = meta.execution_binding.as_ref() {
