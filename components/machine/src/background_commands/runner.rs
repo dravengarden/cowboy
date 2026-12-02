@@ -358,7 +358,14 @@ pub fn execute_spec(spec: &RunnerSpecV1, spec_path: &Path) -> Result<RunnerResul
     }
 
     let out_w_dup = out_w.try_clone().context("cloning merged output pipe")?;
-    cmd.stdin(Stdio::null())
+    // Release binaries compile in jemalloc `background_thread:true`, which
+    // spawns an allocator thread before `main()`. Linux rejects
+    // `unshare(CLONE_NEWUSER)` with EINVAL when `/proc/self/status` has >1
+    // thread, so force single-threaded startup for `__bg-init`. PID-2 execve
+    // uses an explicit `envp` from `spec.environment`, so this never leaks.
+    cmd.env("_RJEM_MALLOC_CONF", "background_thread:false")
+        .env("MALLOC_CONF", "background_thread:false")
+        .stdin(Stdio::null())
         .stdout(Stdio::from(out_w))
         .stderr(Stdio::from(out_w_dup));
 
@@ -372,7 +379,18 @@ pub fn execute_spec(spec: &RunnerSpecV1, spec_path: &Path) -> Result<RunnerResul
     drop(status_w);
 
     // Read PID 1's host PID and wait for `"R"` readiness signal.
-    let pid1_host = read_pid_and_ready(pid_r, ready_r)?;
+    let pid1_host = match read_pid_and_ready(pid_r, ready_r) {
+        Ok(pid) => pid,
+        Err(err) => {
+            drop(go_w);
+            let _ = cleanup_child(task_cgroup.as_ref(), 0, &mut helper, Duration::ZERO);
+            let detail = drain_handshake_stderr(out_r);
+            if detail.is_empty() {
+                return Err(err);
+            }
+            return Err(err.context(format!("__bg-init stderr: {detail}")));
+        }
+    };
 
     // Build expected allowed FDs in PID 1 during verification (stdio + ready/go/status).
     let mut allowed_fds = BTreeSet::from([0, 1, 2]);
@@ -600,6 +618,14 @@ fn read_pid_and_ready(pid_r: OwnedFd, ready_r: OwnedFd) -> Result<i32> {
     });
     rx.recv_timeout(PRE_EXEC_HANDSHAKE_TIMEOUT)
         .map_err(|_| anyhow::anyhow!("timed out waiting for __bg-init pre-exec handshake"))?
+}
+
+#[cfg(target_os = "linux")]
+fn drain_handshake_stderr(out_r: OwnedFd) -> String {
+    let mut reader = File::from(out_r).take(4096);
+    let mut buf = Vec::new();
+    let _ = reader.read_to_end(&mut buf);
+    String::from_utf8_lossy(&buf).trim().to_owned()
 }
 
 #[cfg(target_os = "linux")]
