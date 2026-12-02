@@ -26,6 +26,7 @@ const nowMs = () => performance.now();
 import { fileURLToPath } from "node:url";
 import {
   APPLY,
+  applyAgyToolBudget,
   CwdMarkerFilter,
   decodeText,
   ENV_POLICY,
@@ -265,6 +266,8 @@ export class Facade {
     this.rootCleanupDeadlines = new Set();
     /** Open MCP relay streams (`relayId -> sessionOf`). */
     this.relays = new Map();
+    /** Open root (non-subagent) MCP relay notifiers (`relayId -> send`). */
+    this.rootRelayNotifiers = new Map();
     this.nextRelayId = 1;
     /** The session's extension tools (`extensions.mjs`), once started. */
     this.extensions = undefined;
@@ -338,7 +341,7 @@ export class Facade {
       const allowed = policy.readOnly ? READ_ONLY_SUBAGENT_TOOLS : WRITABLE_SUBAGENT_TOOLS;
       const base = structuredClone(TOOLS).filter((tool) => allowed.includes(tool.name));
       const extTools = policy.allowMcp ? (this.extensions?.childTools() ?? []) : [];
-      return [...base, ...extTools];
+      return applyAgyToolBudget(base, extTools, this.extensions);
     }
     const base = structuredClone(TOOLS);
     if (this.extensions?.supportsBackgroundCommands?.() === true) {
@@ -382,7 +385,7 @@ export class Facade {
         };
       }
     }
-    return [...base, ...(this.extensions?.tools() ?? [])];
+    return applyAgyToolBudget(base, this.extensions?.tools() ?? [], this.extensions);
   }
 
   session(sessionId) {
@@ -443,17 +446,42 @@ export class Facade {
     }
   }
 
-  registerRelay(sessionOf) {
+  registerRelay(sessionOf, { send, isRoot = false } = {}) {
     const relayId = this.nextRelayId++;
     this.relays.set(relayId, sessionOf);
+    if (isRoot && typeof send === "function") {
+      this.rootRelayNotifiers.set(relayId, send);
+    }
     return relayId;
   }
 
   unregisterRelay(relayId) {
     this.relays.delete(relayId);
+    this.rootRelayNotifiers.delete(relayId);
     for (const session of this.sessions.values()) {
       session.ambiguousRelays.delete(relayId);
     }
+  }
+
+  /** Notify open root MCP relays that `tools/list` capabilities changed. */
+  notifyToolsChanged() {
+    for (const send of this.rootRelayNotifiers.values()) {
+      Promise.resolve(send({ method: "notifications/tools/list_changed" })).catch(() => {});
+    }
+  }
+
+  /**
+   * Sync startup capabilities from live `cowboy_status` once the session's call
+   * gateway is active, notifying open root MCP relays if tool schemas changed.
+   */
+  async syncCapabilities() {
+    if (this.managed || this.subagentPolicy) return false;
+    const changed = await this.extensions?.syncCapabilities?.(this.connection);
+    if (changed) {
+      this.notifyToolsChanged();
+      return true;
+    }
+    return false;
   }
 
   markAmbiguousRelays(sessionId) {
@@ -3589,6 +3617,9 @@ ${WRAP_UP_NOTE}`,
       return output ? `${header}\n${output}` : header;
     }
     if (this.extensions?.supportsBackgroundCommands?.() !== true) {
+      await this.syncCapabilities();
+    }
+    if (this.extensions?.supportsBackgroundCommands?.() !== true) {
       throw new ToolError("Background commands are not enabled on this Machine or Controller.");
     }
     if (typeof command !== "string" || !command.trim() || command.length > 65536) {
@@ -3752,6 +3783,9 @@ ${WRAP_UP_NOTE}`,
         builtIn: true,
       };
       if (wsMode === "share" || wsMode === "branch" || isBackground) {
+        if (this.extensions?.needsCapabilitySync?.()) {
+          await this.syncCapabilities();
+        }
         if (!def.builtIn) {
           await syncDurableDefinition(this, def, { beforeSend });
         }
@@ -3821,6 +3855,9 @@ ${WRAP_UP_NOTE}`,
     const beforeSend = () =>
       this.assertAuthorizedBeforeEffect(this.session(sessionId), turn, decision, signal);
     if (isDurableSubagentId(id)) {
+      if (this.extensions?.needsCapabilitySync?.()) {
+        await this.syncCapabilities();
+      }
       const waitSignal =
         turn.abort?.signal && signal
           ? AbortSignal.any([turn.abort.signal, signal])
@@ -3860,6 +3897,9 @@ ${WRAP_UP_NOTE}`,
     const beforeSend = () =>
       this.assertAuthorizedBeforeEffect(this.session(sessionId), turn, decision, signal);
     if (action === "list") {
+      if (this.extensions?.needsCapabilitySync?.()) {
+        await this.syncCapabilities();
+      }
       const local = host.listLocal?.(sessionId) ?? [];
       const durable =
         this.extensions?.supportsDurableSubagents?.() === true
@@ -3919,6 +3959,9 @@ ${WRAP_UP_NOTE}`,
       return JSON.stringify({ killed }, null, 2);
     }
     if (action === "kill_all") {
+      if (this.extensions?.needsCapabilitySync?.()) {
+        await this.syncCapabilities();
+      }
       const killed = [...(await host.killAll(sessionId))];
       if (this.extensions?.supportsDurableSubagents?.() === true) {
         const views = await killAllDurableSubagents(this, { beforeSend });
@@ -3935,6 +3978,9 @@ ${WRAP_UP_NOTE}`,
     const host = this.subagents;
     if (host === undefined) throw new ToolError("Subagents are not available in this session.");
     const def = host.defineType(args);
+    if (this.extensions?.needsCapabilitySync?.()) {
+      await this.syncCapabilities();
+    }
     if (this.extensions?.supportsDurableSubagents?.() === true) {
       const beforeSend = () =>
         this.assertAuthorizedBeforeEffect(this.session(sessionId), turn, decision, signal);
@@ -3986,7 +4032,6 @@ export function renderSubagent(id, outcome) {
 const RELAY_WRITE_TIMEOUT_MS = 10_000;
 
 export function serveMcp(stream, facade, sessionOf, policyOf = () => undefined) {
-  const relayId = facade.registerRelay(sessionOf);
   const activeCalls = new Map();
   let streamEnded = false;
   const abortAllCalls = () => {
@@ -3995,19 +4040,6 @@ export function serveMcp(stream, facade, sessionOf, policyOf = () => undefined) 
       entry.controller.abort();
     }
   };
-  stream.once("end", () => {
-    streamEnded = true;
-    abortAllCalls();
-  });
-  stream.once("close", () => {
-    streamEnded = true;
-    abortAllCalls();
-    facade.unregisterRelay(relayId);
-  });
-  stream.on("error", () => {
-    streamEnded = true;
-    abortAllCalls();
-  });
   let buffered = "";
   stream.setEncoding("utf8");
   const send = (message) =>
@@ -4043,6 +4075,23 @@ export function serveMcp(stream, facade, sessionOf, policyOf = () => undefined) 
         done(false);
       }
     });
+  const relayId = facade.registerRelay(sessionOf, {
+    send,
+    isRoot: !policyOf()?.isSubagent,
+  });
+  stream.once("end", () => {
+    streamEnded = true;
+    abortAllCalls();
+  });
+  stream.once("close", () => {
+    streamEnded = true;
+    abortAllCalls();
+    facade.unregisterRelay(relayId);
+  });
+  stream.on("error", () => {
+    streamEnded = true;
+    abortAllCalls();
+  });
 
   // R3-H7 & R2-H14: Every ID-bearing reply (including initialize, ping, tools/list,
   // tools/call, duplicate -32600, -32601, and -32603) flows through one per-callKey
@@ -4111,7 +4160,7 @@ export function serveMcp(stream, facade, sessionOf, policyOf = () => undefined) 
           result: {
             protocolVersion:
               typeof params?.protocolVersion === "string" ? params.protocolVersion : "2024-11-05",
-            capabilities: { tools: {} },
+            capabilities: { tools: { listChanged: true } },
             serverInfo: { name: "cowboy", version: "1.0.0" },
           },
         }));
