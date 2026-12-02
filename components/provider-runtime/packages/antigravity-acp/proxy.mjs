@@ -2094,6 +2094,9 @@ export class AcpProxy {
     if (method === "session/cancel") {
       return await this.cancel(forwarded);
     }
+    if (method === "session/close" && typeof forwarded.params?.sessionId === "string") {
+      await this.subagents.killAll(forwarded.params.sessionId).catch(() => {});
+    }
     if (method === "initialize") {
       this.compaction.initialize(forwarded.params);
       this.subagents.initialize(forwarded.params);
@@ -3160,6 +3163,9 @@ export class AcpProxy {
           projection: record.projection,
           result: message.result,
         });
+        if (record.method === "session/new" && typeof openedSessionId === "string") {
+          this.subagents.retireOtherParents(openedSessionId);
+        }
       }
       if (record.channel && typeof openedSessionId === "string") {
         runtime.bindChannel(record.channel, openedSessionId);

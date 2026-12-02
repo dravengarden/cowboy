@@ -59,8 +59,10 @@ import {
 } from "./facade-tools.mjs";
 import {
   isDurableSubagentId,
-  killDurableSubagent,
+  killAllDurableSubagents,
+  killDurableSubagents,
   listDurableSubagents,
+  readDurableSubagent,
   sendDurableSubagentMessage,
   startDurableSubagent,
   stopDurableSubagent,
@@ -3731,16 +3733,17 @@ ${WRAP_UP_NOTE}`,
         const { subagentId, outcome } = await startDurableSubagent(
           this,
           {
+            sessionId,
+            turnId: turn?.id,
             typeName: def.name,
             role: (role ?? description ?? def.name).trim().slice(0, 80),
             prompt,
-            description,
             workspace: wsMode,
             background: isBackground,
             ...(model !== undefined ? { model: model.trim() } : {}),
             waitSeconds: wait,
           },
-          { signal: turn.abort?.signal, beforeSend },
+          { beforeSend },
         );
         return renderSubagent(subagentId, outcome);
       }
@@ -3790,8 +3793,15 @@ ${WRAP_UP_NOTE}`,
     if (isDurableSubagentId(id)) {
       const outcome = await sendDurableSubagentMessage(
         this,
-        { subagentId: id, message, waitSeconds: wait, background: background === true },
-        { signal: turn.abort?.signal, beforeSend },
+        {
+          sessionId,
+          turnId: turn?.id,
+          subagentId: id,
+          message,
+          waitSeconds: wait,
+          background: background === true,
+        },
+        { beforeSend },
       );
       return renderSubagent(id, outcome);
     }
@@ -3809,7 +3819,7 @@ ${WRAP_UP_NOTE}`,
   }
 
   async manageSubagents(sessionId, turn, args, { decision, signal } = {}) {
-    const { action, subagent_ids: ids } = args;
+    const { action, subagent_id: singleId, subagent_ids: ids } = args;
     const host = this.subagents;
     if (host === undefined) throw new ToolError("Subagents are not available in this session.");
     const beforeSend = () =>
@@ -3823,13 +3833,33 @@ ${WRAP_UP_NOTE}`,
               type_name: item.type_name,
               role: item.role,
               state: item.state,
-              workspace_mode: item.workspace_mode,
-              workspace_cwd: item.workspace_cwd,
+              workspace: item.workspace,
+              workspace_path: item.workspace_path,
+              branch: item.branch ?? null,
               tier: "durable",
-              turn_count: item.turn_seq ?? 0,
+              turns: item.turns ?? 0,
+              active_turn_seq: item.active_turn_seq ?? 0,
             }))
           : [];
       return JSON.stringify({ subagents: [...local, ...durable] }, null, 2);
+    }
+    if (action === "status") {
+      const targetId =
+        typeof singleId === "string" && singleId
+          ? singleId
+          : Array.isArray(ids) && typeof ids[0] === "string" && ids[0]
+            ? ids[0]
+            : undefined;
+      if (!targetId) {
+        throw new ToolError("ManageSubagents action 'status' requires subagent_id.");
+      }
+      if (isDurableSubagentId(targetId)) {
+        const view = await readDurableSubagent(this, targetId, { beforeSend });
+        return JSON.stringify({ subagent: view }, null, 2);
+      }
+      const localStatus = host.statusLocal?.(sessionId, targetId);
+      if (!localStatus) throw new ToolError(`No subagent ${targetId}`);
+      return JSON.stringify({ subagent: localStatus }, null, 2);
     }
     if (action === "kill") {
       if (!Array.isArray(ids) || ids.length === 0 || ids.some((x) => typeof x !== "string" || !x)) {
@@ -3838,31 +3868,32 @@ ${WRAP_UP_NOTE}`,
         );
       }
       const killed = [];
-      for (const id of ids) {
-        if (isDurableSubagentId(id)) {
-          await killDurableSubagent(this, id, { beforeSend });
-          killed.push(id);
-        } else {
-          await host.kill(sessionId, id);
-          killed.push(id);
+      const durableIds = ids.filter((id) => isDurableSubagentId(id));
+      const localIds = ids.filter((id) => !isDurableSubagentId(id));
+      if (durableIds.length > 0) {
+        const views = await killDurableSubagents(this, durableIds, { beforeSend });
+        for (const v of views) {
+          if (v?.subagent_id) killed.push(v.subagent_id);
         }
+        if (views.length === 0) killed.push(...durableIds);
+      }
+      for (const id of localIds) {
+        await host.kill(sessionId, id);
+        killed.push(id);
       }
       return JSON.stringify({ killed }, null, 2);
     }
     if (action === "kill_all") {
       const killed = [...(await host.killAll(sessionId))];
       if (this.extensions?.supportsDurableSubagents?.() === true) {
-        const durable = await listDurableSubagents(this, { beforeSend });
-        for (const item of durable) {
-          if (item?.subagent_id && item.state !== "killed") {
-            await killDurableSubagent(this, item.subagent_id, { beforeSend });
-            killed.push(item.subagent_id);
-          }
+        const views = await killAllDurableSubagents(this, { beforeSend });
+        for (const v of views) {
+          if (v?.subagent_id) killed.push(v.subagent_id);
         }
       }
       return JSON.stringify({ killed }, null, 2);
     }
-    throw new ToolError("ManageSubagents action must be 'list', 'kill', or 'kill_all'.");
+    throw new ToolError("ManageSubagents action must be 'list', 'status', 'kill', or 'kill_all'.");
   }
 
   async defineSubagent(sessionId, turn, args, { decision, signal } = {}) {

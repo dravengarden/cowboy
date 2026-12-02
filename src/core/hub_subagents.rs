@@ -1,10 +1,50 @@
 //! Durable Tier B subagent child identity & trusted launch policy on `Hub`.
 
-use super::Hub;
+use super::{Hub, HubInner};
 use crate::model::settings_keys::{SESSION_SUBAGENT_PARENT_PREFIX, SESSION_SUBAGENT_POLICY_PREFIX};
 use crate::runtime_wire::SubagentLaunchPolicy;
+use std::sync::{Arc, Weak};
+
+/// RAII lease held across an in-flight Tier B `start_subagent` so cleanup,
+/// kill, Clear, revocation, and reconciler sweeps cannot prematurely confirm
+/// cleanup before the start driver finishes or aborts.
+pub struct SubagentStartLease {
+    hub: Weak<HubInner>,
+    child_session_id: String,
+}
+
+impl Drop for SubagentStartLease {
+    fn drop(&mut self) {
+        if let Some(inner) = self.hub.upgrade() {
+            inner
+                .subagent_start_leases
+                .lock()
+                .remove(&self.child_session_id);
+        }
+    }
+}
 
 impl Hub {
+    #[must_use]
+    pub fn acquire_subagent_start_lease(&self, child_session_id: &str) -> SubagentStartLease {
+        self.inner
+            .subagent_start_leases
+            .lock()
+            .insert(child_session_id.to_owned());
+        SubagentStartLease {
+            hub: Arc::downgrade(&self.inner),
+            child_session_id: child_session_id.to_owned(),
+        }
+    }
+
+    #[must_use]
+    pub fn has_subagent_start_in_flight(&self, child_session_id: &str) -> bool {
+        self.inner
+            .subagent_start_leases
+            .lock()
+            .contains(child_session_id)
+    }
+
     #[must_use]
     pub fn is_subagent_child(&self, session_id: &str) -> bool {
         self.inner

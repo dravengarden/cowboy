@@ -1,15 +1,30 @@
 // Durable Tier B subagent bridge over Cowboy MCP (`cowboy_execute` / `cowboy_read`).
 // Runs cross-turn and isolated-worktree (`share` / `branch`) subagents as real
 // Controller-managed child sessions (`docs/antigravity-m3-complete-subagents.md` §5).
+//
+// Wire contract (`components/server-agent-api/src/server/agent_api/subagent_actions.rs`,
+// unwrapped by `src/agent_mcp.rs::result_text`):
+//   - `subagents.define` -> `{ definition }`
+//   - `subagents.start`  -> `{ subagent: SubagentView, replayed: boolean }`
+//   - `subagents.send`   -> `{ subagent: SubagentView, replayed: boolean }`
+//   - `subagents.read`   -> `{ subagent: SubagentView }` (long-polls <=30s & withdraws notices)
+//   - `subagents.stop`   -> `{ subagent: SubagentView }`
+//   - `subagents.kill`   -> `{ subagents: SubagentView[] }` (args: `{ subagent_ids?: string[], all?: boolean }`)
+//   - `cowboy.subagents.list()` -> `{ subagents: SubagentView[], definitions: [...] }`
+//   - `cowboy.subagents.read(id)` -> `SubagentView` (side-effect-free, never withdraws notices)
 import { createHash, randomUUID } from "node:crypto";
 import { ToolError } from "./facade-tools.mjs";
 
 export const DURABLE_SUBAGENT_ID_RE = /^sub-[0-9a-f]{32}$/;
 export const MAX_DURABLE_SYNC_WAIT_SECONDS = 30;
-const POLL_INTERVAL_MS = 1_000;
 
 export function isDurableSubagentId(id) {
   return typeof id === "string" && DURABLE_SUBAGENT_ID_RE.test(id);
+}
+
+function deterministicOp(prefix, payload) {
+  const digest = createHash("sha256").update(JSON.stringify(payload)).digest("hex").slice(0, 24);
+  return `${prefix}-${digest}`;
 }
 
 function parseMcpJson(reply, label) {
@@ -33,22 +48,6 @@ function parseMcpJson(reply, label) {
   }
 }
 
-function waitOrAbort(ms, signal) {
-  return new Promise((resolve) => {
-    if (signal?.aborted) return resolve();
-    const onAbort = () => {
-      clearTimeout(timer);
-      resolve();
-    };
-    const timer = setTimeout(() => {
-      signal?.removeEventListener("abort", onAbort);
-      resolve();
-    }, ms);
-    timer.unref?.();
-    signal?.addEventListener("abort", onAbort, { once: true });
-  });
-}
-
 async function callCowboyExecute(facade, action, args, operation, beforeSend) {
   if (!facade.extensions?.has("cowboy_execute")) {
     throw new ToolError("Durable subagents require Cowboy MCP (cowboy_execute is unavailable).");
@@ -60,11 +59,11 @@ async function callCowboyExecute(facade, action, args, operation, beforeSend) {
     beforeSend ? { beforeSend } : undefined,
   );
   const parsed = parseMcpJson(reply, action);
-  if (parsed?.ok === false || parsed?.error) {
+  if (parsed?.state === "error" || parsed?.error) {
     const msg = parsed?.error?.message ?? parsed?.message ?? `${action} failed`;
     throw new ToolError(String(msg));
   }
-  return parsed?.result ?? parsed;
+  return parsed?.value ?? parsed;
 }
 
 async function callCowboyRead(facade, code, beforeSend) {
@@ -78,27 +77,22 @@ async function callCowboyRead(facade, code, beforeSend) {
     beforeSend ? { beforeSend } : undefined,
   );
   const parsed = parseMcpJson(reply, "cowboy_read");
-  if (parsed?.ok === false || parsed?.error) {
+  if (parsed?.state === "error" || parsed?.error) {
     const msg = parsed?.error?.message ?? parsed?.message ?? "cowboy_read failed";
     throw new ToolError(String(msg));
   }
-  return parsed?.result ?? parsed;
+  return parsed?.value ?? parsed;
 }
 
 export async function syncDurableDefinition(facade, definition, { beforeSend } = {}) {
   if (facade.extensions?.supportsDurableSubagents?.() !== true) return;
-  const digest = createHash("sha256")
-    .update(
-      JSON.stringify({
-        name: definition.name,
-        description: definition.description,
-        systemPrompt: definition.systemPrompt,
-        enableWriteTools: definition.enableWriteTools,
-        enableMcpTools: definition.enableMcpTools,
-      }),
-    )
-    .digest("hex")
-    .slice(0, 16);
+  const op = deterministicOp("subagent-def", {
+    name: definition.name,
+    description: definition.description,
+    systemPrompt: definition.systemPrompt,
+    enableWriteTools: definition.enableWriteTools,
+    enableMcpTools: definition.enableMcpTools,
+  });
   await callCowboyExecute(
     facade,
     "subagents.define",
@@ -109,11 +103,12 @@ export async function syncDurableDefinition(facade, definition, { beforeSend } =
       enable_write_tools: definition.enableWriteTools,
       enable_mcp_tools: definition.enableMcpTools,
     },
-    `subagent-def-${definition.name}-${digest}`,
+    op,
     beforeSend,
   );
 }
 
+/** Side-effect-free status inspection via `cowboy_read` (never withdraws notices). */
 export async function readDurableSubagent(facade, subagentId, { beforeSend } = {}) {
   return await callCowboyRead(
     facade,
@@ -130,48 +125,50 @@ export async function listDurableSubagents(facade, { beforeSend } = {}) {
   return [];
 }
 
-function normalizeDurableOutcome(record) {
-  const state = record?.state ?? "running";
+export function normalizeDurableOutcome(view, { background = false } = {}) {
+  const state = view?.state ?? "running";
   if (state === "starting" || state === "running" || state === "stopping") {
     return {
       state: "running",
       durable: true,
-      workspaceMode: record?.workspace_mode,
-      workspaceCwd: record?.workspace_cwd,
-      turnSeq: record?.turn_seq,
+      background,
+      workspaceMode: view?.workspace,
+      workspaceCwd: view?.workspace_path,
+      turns: view?.turns,
+      activeTurnSeq: view?.active_turn_seq,
     };
   }
   if (state === "idle") {
     return {
       state: "completed",
       durable: true,
-      report: record?.last_report ?? "",
-      workspaceMode: record?.workspace_mode,
-      workspaceCwd: record?.workspace_cwd,
-      turnSeq: record?.turn_seq,
+      report: view?.report ?? "",
+      workspaceMode: view?.workspace,
+      workspaceCwd: view?.workspace_path,
+      turns: view?.turns,
+      activeTurnSeq: view?.active_turn_seq,
     };
   }
   if (state === "cancelled" || state === "killed") {
     return {
       state: "cancelled",
       durable: true,
-      report: record?.last_report ?? "",
-      error: record?.last_error ?? undefined,
+      report: view?.report ?? "",
+      error: view?.error ?? undefined,
     };
   }
   return {
     state: "failed",
     durable: true,
-    error: record?.last_error ?? `subagent entered state ${state}`,
+    error: view?.error ?? `subagent entered state ${state}`,
   };
 }
 
-export async function waitDurableSubagent(
-  facade,
-  subagentId,
-  waitSeconds,
-  { signal, beforeSend } = {},
-) {
+/**
+ * Long-poll a durable subagent via `cowboy_execute` `subagents.read` (<= 30 s),
+ * which withdraws pending `[Cowboy]` completion notices once settled.
+ */
+export async function waitDurableSubagent(facade, subagentId, waitSeconds, { beforeSend } = {}) {
   const boundedSec = Math.max(
     0,
     Math.min(
@@ -179,25 +176,21 @@ export async function waitDurableSubagent(
       MAX_DURABLE_SYNC_WAIT_SECONDS,
     ),
   );
-  const deadline = Date.now() + boundedSec * 1000;
-  let last = await readDurableSubagent(facade, subagentId, { beforeSend });
-  while (
-    !signal?.aborted &&
-    Date.now() < deadline &&
-    (last?.state === "starting" || last?.state === "running")
-  ) {
-    const remaining = Math.max(50, Math.min(POLL_INTERVAL_MS, deadline - Date.now()));
-    await waitOrAbort(remaining, signal);
-    if (signal?.aborted) break;
-    last = await readDurableSubagent(facade, subagentId, { beforeSend });
-  }
-  return normalizeDurableOutcome(last);
+  const res = await callCowboyExecute(
+    facade,
+    "subagents.read",
+    { subagent_id: subagentId, wait_seconds: boundedSec },
+    `subagent-read-${subagentId}`,
+    beforeSend,
+  );
+  const view = res?.subagent ?? res;
+  return normalizeDurableOutcome(view);
 }
 
 export async function startDurableSubagent(
   facade,
-  { typeName, role, prompt, description, workspace, background, model, waitSeconds },
-  { signal, beforeSend } = {},
+  { sessionId, turnId, typeName, role, prompt, workspace, background, model, waitSeconds },
+  { beforeSend } = {},
 ) {
   if (facade.extensions?.supportsDurableSubagents?.() !== true) {
     throw new ToolError(
@@ -212,65 +205,91 @@ export async function startDurableSubagent(
       "Isolated worktree subagents (workspace: share/branch) are not enabled on this workspace.",
     );
   }
-  const op = `subagent-start-${randomUUID()}`;
-  const started = await callCowboyExecute(
+  const isBackground = Boolean(background);
+  const clampedWait = isBackground
+    ? 0
+    : Math.max(
+        0,
+        Math.min(
+          waitSeconds === undefined ? MAX_DURABLE_SYNC_WAIT_SECONDS : waitSeconds,
+          MAX_DURABLE_SYNC_WAIT_SECONDS,
+        ),
+      );
+  const op = deterministicOp("subagent-start", {
+    sessionId: sessionId ?? "",
+    turnId: turnId ?? randomUUID(),
+    typeName,
+    role,
+    workspace,
+    background: isBackground,
+    model: model ?? null,
+    prompt,
+  });
+  const res = await callCowboyExecute(
     facade,
     "subagents.start",
     {
       type_name: typeName,
       role,
       prompt,
-      ...(description ? { description } : {}),
       workspace,
-      background: Boolean(background),
+      background: isBackground,
       ...(model ? { model } : {}),
+      ...(clampedWait > 0 ? { wait_seconds: clampedWait } : {}),
     },
     op,
     beforeSend,
   );
-  const subagentId = started?.subagent_id ?? started?.id;
+  const view = res?.subagent;
+  const subagentId = view?.subagent_id;
   if (!isDurableSubagentId(subagentId)) {
     throw new ToolError("Controller did not return a valid durable subagent_id.");
   }
-  if (background || waitSeconds === 0) {
-    return {
-      subagentId,
-      outcome: {
-        state: "running",
-        durable: true,
-        background: Boolean(background),
-        workspaceMode: workspace,
-        workspaceCwd: started?.workspace_cwd,
-      },
-    };
-  }
-  const outcome = await waitDurableSubagent(facade, subagentId, waitSeconds, {
-    signal,
-    beforeSend,
-  });
-  return { subagentId, outcome };
+  return {
+    subagentId,
+    outcome: normalizeDurableOutcome(view, { background: isBackground }),
+  };
 }
 
 export async function sendDurableSubagentMessage(
   facade,
-  { subagentId, message, waitSeconds, background },
-  { signal, beforeSend } = {},
+  { sessionId, turnId, subagentId, message, waitSeconds, background },
+  { beforeSend } = {},
 ) {
   if (facade.extensions?.supportsDurableSubagents?.() !== true) {
     throw new ToolError("Durable subagents are not enabled on this Controller/Machine.");
   }
-  const op = `subagent-send-${randomUUID()}`;
-  await callCowboyExecute(
+  const isBackground = Boolean(background);
+  const clampedWait = isBackground
+    ? 0
+    : Math.max(
+        0,
+        Math.min(
+          waitSeconds === undefined ? MAX_DURABLE_SYNC_WAIT_SECONDS : waitSeconds,
+          MAX_DURABLE_SYNC_WAIT_SECONDS,
+        ),
+      );
+  const op = deterministicOp("subagent-send", {
+    sessionId: sessionId ?? "",
+    turnId: turnId ?? randomUUID(),
+    subagentId,
+    background: isBackground,
+    message,
+  });
+  const res = await callCowboyExecute(
     facade,
     "subagents.send",
-    { subagent_id: subagentId, message },
+    {
+      subagent_id: subagentId,
+      message,
+      background: isBackground,
+      ...(clampedWait > 0 ? { wait_seconds: clampedWait } : {}),
+    },
     op,
     beforeSend,
   );
-  if (background || waitSeconds === 0) {
-    return { state: "running", durable: true, background: Boolean(background) };
-  }
-  return await waitDurableSubagent(facade, subagentId, waitSeconds, { signal, beforeSend });
+  const view = res?.subagent ?? res;
+  return normalizeDurableOutcome(view, { background: isBackground });
 }
 
 export async function stopDurableSubagent(facade, subagentId, { beforeSend } = {}) {
@@ -282,17 +301,28 @@ export async function stopDurableSubagent(facade, subagentId, { beforeSend } = {
     op,
     beforeSend,
   );
-  return normalizeDurableOutcome(res);
+  const view = res?.subagent ?? res;
+  // A stop transitions running -> idle (report preserved) or stopping/cancelled.
+  if (view?.state === "idle") {
+    return { state: "cancelled", durable: true, report: view.report ?? "" };
+  }
+  return normalizeDurableOutcome(view);
 }
 
-export async function killDurableSubagent(facade, subagentId, { beforeSend } = {}) {
+export async function killDurableSubagents(facade, subagentIds, { beforeSend } = {}) {
   const op = `subagent-kill-${randomUUID()}`;
   const res = await callCowboyExecute(
     facade,
     "subagents.kill",
-    { subagent_id: subagentId },
+    { subagent_ids: subagentIds },
     op,
     beforeSend,
   );
-  return res;
+  return Array.isArray(res?.subagents) ? res.subagents : [];
+}
+
+export async function killAllDurableSubagents(facade, { beforeSend } = {}) {
+  const op = `subagent-kill-all-${randomUUID()}`;
+  const res = await callCowboyExecute(facade, "subagents.kill", { all: true }, op, beforeSend);
+  return Array.isArray(res?.subagents) ? res.subagents : [];
 }

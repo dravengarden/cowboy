@@ -433,7 +433,8 @@ macro_rules! subagent_queries_impl {
                 }
                 let parent_total: i64 = sqlx::query_scalar(
                     "SELECT COUNT(*) FROM subagent_sessions \
-                     WHERE parent_session_id = $1 AND state <> 'killed'",
+                     WHERE parent_session_id = $1 \
+                       AND NOT (state IN ('killed', 'failed') AND cleanup_state = 'confirmed')",
                 )
                 .bind(parent_session_id)
                 .fetch_one(&mut **tx)
@@ -453,7 +454,8 @@ macro_rules! subagent_queries_impl {
                 }
                 let machine_total: i64 = sqlx::query_scalar(
                     "SELECT COUNT(*) FROM subagent_sessions \
-                     WHERE runtime_machine_id = $1 AND state <> 'killed'",
+                     WHERE runtime_machine_id = $1 \
+                       AND NOT (state IN ('killed', 'failed') AND cleanup_state = 'confirmed')",
                 )
                 .bind(runtime_machine_id)
                 .fetch_one(&mut **tx)
@@ -804,7 +806,8 @@ macro_rules! subagent_queries_impl {
                     "UPDATE subagent_sessions \
                      SET state = 'stopping', snapshot_revision = snapshot_revision + 1, \
                          updated_at_ms = {}(updated_at_ms + 1, $3) \
-                     WHERE parent_session_id = $1 AND subagent_id = $2 AND state <> 'killed' \
+                     WHERE parent_session_id = $1 AND subagent_id = $2 \
+                       AND NOT (state IN ('killed', 'failed') AND cleanup_state = 'confirmed') \
                      RETURNING {SESSION_COLS}",
                     $max_fn
                 );
@@ -826,7 +829,8 @@ macro_rules! subagent_queries_impl {
                     "UPDATE subagent_sessions \
                      SET state = 'stopping', snapshot_revision = snapshot_revision + 1, \
                          updated_at_ms = {}(updated_at_ms + 1, $2) \
-                     WHERE parent_session_id = $1 AND state <> 'killed' \
+                     WHERE parent_session_id = $1 \
+                       AND NOT (state IN ('killed', 'failed') AND cleanup_state = 'confirmed') \
                      RETURNING {SESSION_COLS}",
                     $max_fn
                 );
@@ -1094,7 +1098,7 @@ macro_rules! subagent_queries_impl {
                 let sql = format!(
                     "SELECT {SESSION_COLS} FROM subagent_sessions \
                      WHERE state IN ('starting', 'running', 'stopping') \
-                        OR (state = 'killed' AND cleanup_state <> 'confirmed') \
+                        OR (state IN ('killed', 'failed') AND cleanup_state <> 'confirmed') \
                      ORDER BY created_at_ms ASC, subagent_id ASC"
                 );
                 let rows = sqlx::query_as::<_, SessionRow>(&sql)
@@ -1110,7 +1114,7 @@ macro_rules! subagent_queries_impl {
                 let sql = format!(
                     "SELECT {SESSION_COLS} FROM subagent_sessions \
                      WHERE provider_account_id = $1 \
-                       AND (state <> 'killed' OR cleanup_state <> 'confirmed') \
+                       AND NOT (state IN ('killed', 'failed') AND cleanup_state = 'confirmed') \
                      ORDER BY created_at_ms ASC, subagent_id ASC"
                 );
                 let rows = sqlx::query_as::<_, SessionRow>(&sql)

@@ -31,6 +31,8 @@ pub struct Report {
     sessions: Vec<Target>,
     #[serde(skip)]
     background_commands_stopped: bool,
+    #[serde(skip)]
+    subagents_stopped: bool,
     local_grants: Vec<Target>,
     native_logout: State,
 }
@@ -45,11 +47,17 @@ impl Report {
     pub fn background_commands_stopped(&self) -> bool {
         self.background_commands_stopped
     }
+
+    pub fn subagents_stopped(&self) -> bool {
+        self.subagents_stopped
+    }
 }
 
-/// The caller supplies its owner-authorized login canceller. Each stage still
-/// performs its own admission checks; this initial snapshot is not authority.
-pub async fn run<F, Fut>(
+/// The caller supplies its owner-authorized login canceller and subagent
+/// stopper. Each stage still performs its own admission checks; this initial
+/// snapshot is not authority.
+#[allow(clippy::too_many_arguments)]
+pub async fn run<F, Fut, S, SubFut>(
     store: &Store,
     router: &RuntimeRouter,
     machine_control: &crate::machine_control::MachineControl,
@@ -57,10 +65,13 @@ pub async fn run<F, Fut>(
     owner: &str,
     operation: &str,
     cancel_login: F,
+    stop_subagents: S,
 ) -> Result<Report>
 where
     F: Fn(String) -> Fut,
     Fut: Future<Output = Result<()>>,
+    S: FnOnce(String) -> SubFut,
+    SubFut: Future<Output = bool>,
 {
     let receipt = store
         .provider_account_receipt(owner, operation)
@@ -112,7 +123,7 @@ where
             },
         }
     });
-    let (logins, sessions, bg_stopped) = tokio::join!(
+    let (logins, sessions, bg_stopped, subagents_stopped) = tokio::join!(
         logins,
         batch::stop_sessions(store, router, owner, operation),
         crate::machine_control::background_command::stop_account_background_commands(
@@ -120,7 +131,8 @@ where
             machine_control,
             receipt.account_id.as_str(),
             "account_revoking",
-        )
+        ),
+        stop_subagents(receipt.account_id.as_str().to_owned())
     );
     let sessions: Vec<_> = sessions?
         .into_iter()
@@ -134,9 +146,12 @@ where
             },
         })
         .collect();
-    // Do not erase central grant material while a planned session OR any Target
-    // Machine background command for this account may still be running.
-    let local_grants = if sessions.iter().all(|target| target.state == State::Stopped) && bg_stopped
+    // Do not erase central grant material while a planned session, any Target
+    // Machine background command, or any durable subagent for this account may
+    // still be active or unconfirmed.
+    let local_grants = if sessions.iter().all(|target| target.state == State::Stopped)
+        && bg_stopped
+        && subagents_stopped
     {
         grants::revoke_local_grants(store, vault, owner, operation)
             .await?
@@ -174,6 +189,7 @@ where
         logins,
         sessions,
         background_commands_stopped: bg_stopped,
+        subagents_stopped,
         local_grants,
         native_logout: State::Pending,
     })

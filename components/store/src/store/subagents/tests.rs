@@ -450,12 +450,109 @@ async fn run_hard_delete_and_caps_tests(store: &Store, suffix: &str) {
     );
 }
 
+async fn run_failed_cleanup_tests(store: &Store, suffix: &str) {
+    let parent = format!("parent-fail-{suffix}");
+    let child = format!("child-fail-{suffix}");
+    let sub_id = format!("sub-fail-{suffix}");
+    insert_session(store, &parent).await;
+    insert_session(store, &child).await;
+
+    let req = start_req(
+        &sub_id,
+        &parent,
+        &child,
+        "op-fail-1",
+        &format!("mf-{suffix}"),
+    );
+    let AdmitSubagentStartOutcome::Admitted(_) = store.admit_subagent_start(req).await.unwrap()
+    else {
+        panic!("expected Admitted for failed-cleanup test");
+    };
+    store
+        .mark_subagent_running(&sub_id, 1, Some("/work/fail"), None, 1_100_000)
+        .await
+        .unwrap()
+        .expect("mark running");
+    // Settle turn into Failed (cleanup_state stays unconfirmed).
+    store
+        .settle_subagent_turn(SettleSubagentTurn {
+            subagent_id: sub_id.clone(),
+            expected_turn_seq: 1,
+            next_session_state: SubagentState::Failed,
+            turn_state: SubagentTurnState::Failed,
+            report: None,
+            error: Some("child crashed".to_owned()),
+            notice_text: None,
+            current_parent_clear_generation: 0,
+            now_ms: 1_100_100,
+        })
+        .await
+        .unwrap()
+        .expect("failed turn settled");
+
+    assert!(
+        store
+            .non_terminal_or_unconfirmed_subagents()
+            .await
+            .unwrap()
+            .iter()
+            .any(|r| r.subagent_id == sub_id)
+    );
+    assert!(
+        store
+            .active_or_unconfirmed_subagents_for_account("")
+            .await
+            .unwrap()
+            .iter()
+            .any(|r| r.subagent_id == sub_id)
+    );
+    store.delete_session(&parent).await.unwrap();
+    store.delete_session(&child).await.unwrap();
+    let _ = store.purge_deleted(-1).await.unwrap();
+    assert!(
+        store
+            .subagent_session(&parent, &sub_id)
+            .await
+            .unwrap()
+            .is_some(),
+        "unconfirmed failed subagent must block hard-delete"
+    );
+
+    // Confirm failed cleanup -> excluded from reconciler/revocation and purgeable.
+    store
+        .mark_subagent_failed_confirmed(&sub_id, "child crashed", 1_100_200)
+        .await
+        .unwrap();
+    assert!(
+        !store
+            .non_terminal_or_unconfirmed_subagents()
+            .await
+            .unwrap()
+            .iter()
+            .any(|r| r.subagent_id == sub_id)
+    );
+    assert!(
+        !store
+            .active_or_unconfirmed_subagents_for_account("")
+            .await
+            .unwrap()
+            .iter()
+            .any(|r| r.subagent_id == sub_id)
+    );
+    let purged = store.purge_deleted(-1).await.unwrap();
+    assert!(
+        purged >= 2,
+        "expected confirmed failed sessions purged, got {purged}"
+    );
+}
+
 async fn run_conformance(url: &str) {
     let store = open_store(url).await;
     let suffix = uuid::Uuid::new_v4().simple().to_string();
     run_definitions_and_clear_tests(&store, &suffix).await;
     run_lifecycle_and_notice_tests(&store, &suffix).await;
     run_hard_delete_and_caps_tests(&store, &suffix).await;
+    run_failed_cleanup_tests(&store, &suffix).await;
 }
 
 #[tokio::test]

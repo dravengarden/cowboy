@@ -19,6 +19,138 @@ mod temporary;
 mod worker_trees;
 pub use recovery::run as run_recovery;
 
+/// Stop and confirm cleanup for every active, idle, or unconfirmed durable
+/// subagent row belonging to `account_id` so account revocation can complete.
+async fn stop_account_subagents(state: &Arc<super::super::AppState>, account_id: &str) -> bool {
+    let Some(store) = state.store.as_ref() else {
+        return false;
+    };
+    let Ok(rows) = store
+        .active_or_unconfirmed_subagents_for_account(account_id)
+        .await
+    else {
+        return false;
+    };
+    if rows.is_empty() {
+        return true;
+    }
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64;
+    let mut all_confirmed = true;
+    for rec in rows {
+        if state
+            .hub
+            .has_subagent_start_in_flight(&rec.child_session_id)
+        {
+            let _ = store
+                .mark_subagent_stopping(&rec.parent_session_id, &rec.subagent_id, now_ms)
+                .await;
+            all_confirmed = false;
+            continue;
+        }
+        if !matches!(
+            rec.state,
+            crate::store::subagents::SubagentState::Stopping
+                | crate::store::subagents::SubagentState::Killed
+                | crate::store::subagents::SubagentState::Failed
+        ) {
+            let _ = store
+                .mark_subagent_stopping(&rec.parent_session_id, &rec.subagent_id, now_ms)
+                .await;
+        }
+        let _ = state
+            .supervisor
+            .send(&rec.child_session_id, cowboy::acp::AgentCommand::Cancel);
+        if !close_and_delete_child_confirmed(state, &rec.child_session_id).await {
+            all_confirmed = false;
+            continue;
+        }
+        let confirmed = if rec.state == crate::store::subagents::SubagentState::Failed {
+            store
+                .mark_subagent_failed_confirmed(
+                    &rec.subagent_id,
+                    rec.last_error.as_deref().unwrap_or("account revoking"),
+                    now_ms,
+                )
+                .await
+                .is_ok()
+        } else {
+            store
+                .confirm_subagent_killed(&rec.subagent_id, now_ms)
+                .await
+                .is_ok()
+        };
+        if !confirmed {
+            all_confirmed = false;
+        }
+    }
+    if !all_confirmed {
+        return false;
+    }
+    store
+        .active_or_unconfirmed_subagents_for_account(account_id)
+        .await
+        .is_ok_and(|remaining| remaining.is_empty())
+}
+
+async fn close_and_delete_child_confirmed(
+    state: &Arc<super::super::AppState>,
+    session_id: &str,
+) -> bool {
+    if let Some(info) = state.hub.session_info(session_id) {
+        let maybe_action = info.meta.execution_binding.as_ref().and_then(|record| {
+            if let Some(preparation) = record.preparation() {
+                Some((
+                    preparation.machine_id.clone(),
+                    crate::machine_protocol::execution::Action::AbandonPreparation {
+                        session_id: session_id.to_owned(),
+                        preparation: Box::new(preparation),
+                    },
+                ))
+            } else {
+                record.decode().ok().map(|binding| {
+                    (
+                        binding.environment.machine_id.clone(),
+                        crate::machine_protocol::execution::Action::Close {
+                            session_id: session_id.to_owned(),
+                            binding: Box::new(binding),
+                        },
+                    )
+                })
+            }
+        });
+        state.hub.set_closing(session_id, true);
+        if let Some((machine, action)) = maybe_action {
+            let request = crate::machine_protocol::execution::Request {
+                service_id: state.service_id.clone(),
+                machine_id: machine.clone(),
+                action,
+            };
+            let closed = matches!(
+                state
+                    .machine_control
+                    .execution_request(&machine, request)
+                    .await,
+                Ok(crate::machine_protocol::execution::Response::Closed)
+            );
+            if !closed {
+                state.hub.set_closing(session_id, false);
+                return false;
+            }
+        }
+        state.supervisor.delete_session(session_id);
+        state.hub.delete_session(session_id);
+    }
+    if let Some(store) = state.store.as_ref()
+        && store.delete_session(session_id).await.is_err()
+    {
+        return false;
+    }
+    true
+}
+
 /// Explicit bounded retry of an existing owner-scoped revocation intent.
 pub async fn reconcile(
     state: &Arc<super::super::AppState>,
@@ -50,9 +182,12 @@ pub async fn reconcile(
                 .map(|_| ())
                 .map_err(anyhow::Error::msg)
         },
+        |account_id| async move { stop_account_subagents(state, &account_id).await },
     );
     let report = run.await.map_err(|_| "revocation_reconciliation_failed")?;
-    let ready = report.sessions_stopped() && report.background_commands_stopped();
+    let ready = report.sessions_stopped()
+        && report.background_commands_stopped()
+        && report.subagents_stopped();
     let mut result = serde_json::to_value(report).map_err(|_| "unavailable")?;
     result["worker_trees"] = worker_trees::run(state, owner, operation)
         .await
@@ -437,7 +572,8 @@ mod tests {
                 |operation| async move {
                     assert_eq!(operation, "login");
                     anyhow::bail!("fixture error must not leak into public report")
-                }
+                },
+                |_| async { true },
             ),
             ack_next(&runtime, true)
         );
@@ -456,6 +592,7 @@ mod tests {
             OWNER,
             "revoke",
             |_| std::future::pending::<Result<()>>(),
+            |_| async { true },
         )
         .await
         .unwrap();
@@ -479,7 +616,8 @@ mod tests {
                 &vault,
                 "other-owner",
                 "revoke",
-                |_| async { panic!("wrong owner cannot cancel") }
+                |_| async { panic!("wrong owner cannot cancel") },
+                |_| async { true },
             )
             .await
             .is_err()

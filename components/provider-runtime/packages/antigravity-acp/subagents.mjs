@@ -755,6 +755,8 @@ export class Subagents {
       error: undefined,
       stopReason: undefined,
       cancelled: false,
+      keepIdleOnCancel: false,
+      lastOutcomeState: undefined,
       replied: false,
       closed: false,
       replayed: false,
@@ -1133,11 +1135,20 @@ export class Subagents {
     child.stopReason = stopReason;
     child.error = error;
     child.report = bounded(child.text.trim(), LIMITS.subagentReportChars);
-    if (state === "completed" && child.id !== undefined && !child.closed) {
+    if (
+      (state === "completed" || (state === "cancelled" && child.keepIdleOnCancel)) &&
+      child.id !== undefined &&
+      !child.closed
+    ) {
+      child.keepIdleOnCancel = false;
+      child.lastOutcomeState = state;
       child.state = "idle";
       child.lastUsedAt = Date.now();
       if (child.announced) {
-        const idle = { state: "idle", stopReason: stopReason ?? "end_turn" };
+        const idle = {
+          state: "idle",
+          stopReason: stopReason ?? (state === "cancelled" ? "cancelled" : "end_turn"),
+        };
         this.announce(child, { capabilities: { cancel: null }, state: idle });
       }
       child.settled();
@@ -1145,6 +1156,8 @@ export class Subagents {
       this.prune();
       return;
     }
+    child.keepIdleOnCancel = false;
+    child.lastOutcomeState = state;
     child.state = state;
     if (child.id !== undefined) {
       if (child.announced) {
@@ -1247,7 +1260,11 @@ export class Subagents {
   outcome(child) {
     if (RUNNING.has(child.state)) return { state: "running" };
     if (child.state === "idle") {
-      return { state: "completed", report: child.report, error: undefined };
+      return {
+        state: child.lastOutcomeState ?? "completed",
+        report: child.report,
+        error: undefined,
+      };
     }
     return { state: child.state, report: child.report, error: child.error };
   }
@@ -1325,6 +1342,8 @@ export class Subagents {
     parentTurn.subagents = true;
     child.state = "running";
     child.cancelled = false;
+    child.keepIdleOnCancel = false;
+    child.lastOutcomeState = undefined;
     child.replied = false;
     child.text = "";
     child.messageId = undefined;
@@ -1409,19 +1428,38 @@ export class Subagents {
         type_name: child.definition?.name ?? "self",
         role: child.role ?? child.title,
         state: child.state,
-        workspace_mode: "inherit",
+        workspace: "inherit",
         tier: "in-turn",
-        turn_count: child.turnCount ?? 1,
+        turns: child.turnCount ?? 1,
       });
     }
     return items;
   }
 
+  /** Inspect one Tier A child owned by `parentId`. */
+  statusLocal(parentId, id) {
+    const child = this.children.get(id);
+    if (!child || child.parent !== parentId || child.id === undefined) return undefined;
+    return {
+      subagent_id: child.id,
+      type_name: child.definition?.name ?? "self",
+      role: child.role ?? child.title,
+      state: child.state,
+      workspace: "inherit",
+      tier: "in-turn",
+      turns: child.turnCount ?? 1,
+      report: child.report || undefined,
+      error: child.error,
+    };
+  }
+
   /** Permanently terminate one Tier A child (running or idle). */
   async kill(parentId, id) {
     const child = this.owned(parentId, id);
+    child.keepIdleOnCancel = false;
     if (RUNNING.has(child.state)) {
-      await this.stop(parentId, id);
+      await this.cancelChild(child);
+      await Promise.race([child.done, pause(this.settleMs + 1000)]);
     }
     if (child.state === "idle" || !child.closed) {
       child.state = "cancelled";
@@ -1450,6 +1488,15 @@ export class Subagents {
     return killed;
   }
 
+  /** Permanently terminate all Tier A children belonging to superseded parent sessions. */
+  async retireOtherParents(activeParentId) {
+    const otherParents = [...this.groups.keys()].filter((pid) => pid !== activeParentId);
+    for (const pid of otherParents) {
+      await this.killAll(pid);
+      this.groups.delete(pid);
+    }
+  }
+
   owned(parentId, id) {
     const child = this.children.get(id);
     if (!child || child.parent !== parentId) throw new ToolError(`No subagent ${String(id)}`);
@@ -1465,10 +1512,11 @@ export class Subagents {
     return this.outcome(child);
   }
 
-  /** The `StopSubagent` tool. */
+  /** The `StopSubagent` tool: cancels the active turn while keeping the child idle for follow-up. */
   async stop(parentId, id) {
     const child = this.owned(parentId, id);
     if (RUNNING.has(child.state)) {
+      child.keepIdleOnCancel = true;
       await this.cancelChild(child);
       await Promise.race([child.done, pause(this.settleMs + 1000)]);
     }

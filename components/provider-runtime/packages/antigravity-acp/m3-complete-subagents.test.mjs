@@ -301,6 +301,20 @@ test("Tier B durable bridge advertises capability-gated schemas and routes start
   assert.equal(subNoCap.inputSchema.properties.background, undefined);
 
   const actions = [];
+  const durableView = (overrides = {}) => ({
+    subagent_id: durableId,
+    type_name: "custom_worker",
+    role: "Builder",
+    state: "idle",
+    workspace: "share",
+    workspace_path: "/worktrees/share-1",
+    branch: "cowboy/subagent/test",
+    turns: 1,
+    active_turn_seq: 1,
+    report: "Durable done",
+    error: null,
+    ...overrides,
+  });
   const { facade } = makeFacade({
     durableSubagents: true,
     subagentWorktrees: true,
@@ -310,6 +324,7 @@ test("Tier B durable bridge advertises capability-gated schemas and routes start
           tool: "execute",
           action: params.arguments.action,
           args: params.arguments.arguments,
+          operation: params.arguments.operation,
         });
         if (params.arguments.action === "subagents.start") {
           return {
@@ -317,12 +332,45 @@ test("Tier B durable bridge advertises capability-gated schemas and routes start
               {
                 type: "text",
                 text: JSON.stringify({
-                  ok: true,
-                  result: {
-                    subagent_id: durableId,
-                    state: "starting",
-                    workspace_cwd: "/worktrees/share-1",
-                  },
+                  subagent: durableView({ state: "starting", report: null }),
+                  replayed: false,
+                }),
+              },
+            ],
+          };
+        }
+        if (params.arguments.action === "subagents.send") {
+          const waited = Number(params.arguments.arguments.wait_seconds ?? 0) > 0;
+          return {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  subagent: durableView({
+                    state: waited ? "idle" : "running",
+                    turns: 2,
+                    active_turn_seq: 2,
+                    report: waited ? "Durable done" : null,
+                  }),
+                  replayed: false,
+                }),
+              },
+            ],
+          };
+        }
+        if (params.arguments.action === "subagents.read") {
+          return {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  subagent: durableView({
+                    state: "idle",
+                    turns: 2,
+                    active_turn_seq: 2,
+                    report: "Durable done",
+                  }),
+                  replayed: false,
                 }),
               },
             ],
@@ -334,15 +382,26 @@ test("Tier B durable bridge advertises capability-gated schemas and routes start
               {
                 type: "text",
                 text: JSON.stringify({
-                  ok: true,
-                  result: { state: "cancelled", last_report: "partial" },
+                  subagent: durableView({ state: "idle", report: "partial" }),
+                }),
+              },
+            ],
+          };
+        }
+        if (params.arguments.action === "subagents.kill") {
+          return {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  subagents: [durableView({ state: "stopping" })],
                 }),
               },
             ],
           };
         }
         return {
-          content: [{ type: "text", text: JSON.stringify({ ok: true, result: { ok: true } }) }],
+          content: [{ type: "text", text: JSON.stringify({ ok: true }) }],
         };
       }
       if (method === "cowboy/extensionCall" && params.name === "cowboy_read") {
@@ -353,18 +412,7 @@ test("Tier B durable bridge advertises capability-gated schemas and routes start
               {
                 type: "text",
                 text: JSON.stringify({
-                  ok: true,
-                  result: [
-                    {
-                      subagent_id: durableId,
-                      type_name: "custom_worker",
-                      role: "Builder",
-                      state: "idle",
-                      workspace_mode: "share",
-                      workspace_cwd: "/worktrees/share-1",
-                      turn_seq: 1,
-                    },
-                  ],
+                  subagents: [durableView()],
                 }),
               },
             ],
@@ -374,10 +422,14 @@ test("Tier B durable bridge advertises capability-gated schemas and routes start
           content: [
             {
               type: "text",
-              text: JSON.stringify({
-                ok: true,
-                result: { subagent_id: durableId, state: "idle", last_report: "Durable done" },
-              }),
+              text: JSON.stringify(
+                durableView({
+                  state: "idle",
+                  turns: 2,
+                  active_turn_seq: 2,
+                  report: "Durable done",
+                }),
+              ),
             },
           ],
         };
@@ -392,6 +444,7 @@ test("Tier B durable bridge advertises capability-gated schemas and routes start
     definitions,
     defineType: (spec) => definitions.define(spec),
     listLocal: () => [],
+    statusLocal: () => undefined,
     killAll: async () => [],
   };
 
@@ -442,10 +495,14 @@ test("Tier B durable bridge advertises capability-gated schemas and routes start
   assert.notEqual(startRes.isError, true);
   assert.match(
     startRes.content[0].text,
-    new RegExp(`Durable subagent ${durableId} is running in the background`),
+    new RegExp(
+      `Durable subagent ${durableId} is running in the background \\(/worktrees/share-1\\)`,
+    ),
   );
+  const startAction = actions.find((a) => a.action === "subagents.start");
+  assert.match(startAction.operation, /^subagent-start-[0-9a-f]{24}$/);
 
-  // Send follow-up message to durable subagent.
+  // Send follow-up message to durable subagent (Controller waits up to wait_seconds).
   const sendRes = await facade.answerOnce({
     sessionId: "sess-1",
     name: "SendSubagentMessage",
@@ -454,7 +511,17 @@ test("Tier B durable bridge advertises capability-gated schemas and routes start
   assert.notEqual(sendRes.isError, true);
   assert.match(sendRes.content[0].text, /Durable done/);
 
-  // ManageSubagents(list) merges durable subagents.
+  // Waiting on a durable subagent via Subagent(subagent_id) invokes subagents.read (notice withdrawal).
+  const waitRes = await facade.answerOnce({
+    sessionId: "sess-1",
+    name: "Subagent",
+    args: { subagent_id: durableId, wait_seconds: 10 },
+  });
+  assert.notEqual(waitRes.isError, true);
+  assert.match(waitRes.content[0].text, /Durable done/);
+  assert.ok(actions.some((a) => a.action === "subagents.read" && a.args.subagent_id === durableId));
+
+  // ManageSubagents(list) merges durable subagents with normalized fields.
   const listRes = await facade.answerOnce({
     sessionId: "sess-1",
     name: "ManageSubagents",
@@ -464,7 +531,21 @@ test("Tier B durable bridge advertises capability-gated schemas and routes start
   const parsedList = JSON.parse(listRes.content[0].text);
   assert.equal(parsedList.subagents.length, 1);
   assert.equal(parsedList.subagents[0].subagent_id, durableId);
+  assert.equal(parsedList.subagents[0].workspace, "share");
+  assert.equal(parsedList.subagents[0].workspace_path, "/worktrees/share-1");
+  assert.equal(parsedList.subagents[0].turns, 1);
   assert.equal(parsedList.subagents[0].tier, "durable");
+
+  // ManageSubagents(status) reads durable subagent via subagents.read.
+  const statusRes = await facade.answerOnce({
+    sessionId: "sess-1",
+    name: "ManageSubagents",
+    args: { action: "status", subagent_id: durableId },
+  });
+  assert.notEqual(statusRes.isError, true);
+  const parsedStatus = JSON.parse(statusRes.content[0].text);
+  assert.equal(parsedStatus.subagent.subagent_id, durableId);
+  assert.equal(parsedStatus.subagent.report, "Durable done");
 
   // StopSubagent routes to subagents.stop.
   const stopRes = await facade.answerOnce({
@@ -473,16 +554,28 @@ test("Tier B durable bridge advertises capability-gated schemas and routes start
     args: { subagent_id: durableId },
   });
   assert.notEqual(stopRes.isError, true);
-  assert.match(stopRes.content[0].text, /was stopped/);
+  assert.match(stopRes.content[0].text, /partial/);
 
-  // ManageSubagents(kill) routes to subagents.kill.
+  // ManageSubagents(kill) routes to subagents.kill with { subagent_ids }.
   const killRes = await facade.answerOnce({
     sessionId: "sess-1",
     name: "ManageSubagents",
     args: { action: "kill", subagent_ids: [durableId] },
   });
   assert.notEqual(killRes.isError, true);
-  assert.ok(actions.some((a) => a.action === "subagents.kill"));
+  const killAction = actions.find(
+    (a) => a.action === "subagents.kill" && Array.isArray(a.args.subagent_ids),
+  );
+  assert.deepEqual(killAction?.args, { subagent_ids: [durableId] });
+
+  // ManageSubagents(kill_all) routes to subagents.kill with { all: true }.
+  const killAllRes = await facade.answerOnce({
+    sessionId: "sess-1",
+    name: "ManageSubagents",
+    args: { action: "kill_all" },
+  });
+  assert.notEqual(killAllRes.isError, true);
+  assert.ok(actions.some((a) => a.action === "subagents.kill" && a.args.all === true));
 });
 
 test("Tier A idle retention, multi-turn reopen, plan-mode research, and MAX_IDLE_CHILDREN LRU eviction", async () => {
@@ -625,7 +718,27 @@ test("Tier A idle retention, multi-turn reopen, plan-mode research, and MAX_IDLE
   });
   await proxy.fromAgent({ jsonrpc: "2.0", id: p2.id, result: { stopReason: "end_turn" } });
   assert.equal((await proxy.subagents.wait("s", id, 2000)).report, "Report 2");
-  assert.equal(proxy.subagents.listLocal("s")[0].turn_count, 2);
+  assert.equal(proxy.subagents.listLocal("s")[0].turns, 2);
+  assert.equal(proxy.subagents.statusLocal("s", id)?.turns, 2);
+
+  // StopSubagent cancels an active turn while keeping the Tier A child idle for follow-up reopen().
+  await proxy.subagents.reopen("s", id, "long task", { parentFacadeTurn: turn2 });
+  const p3 = agentFrames
+    .filter((f) => f.method === "session/prompt" && f.params.sessionId === id)
+    .at(-1);
+  const stopping = proxy.subagents.stop("s", id);
+  await Promise.resolve();
+  await proxy.fromAgent({ jsonrpc: "2.0", id: p3.id, result: { stopReason: "cancelled" } });
+  assert.equal((await stopping).state, "cancelled");
+  assert.equal(proxy.subagents.statusLocal("s", id)?.state, "idle");
+  assert.equal(closedSessions.length, 0);
+  await proxy.subagents.reopen("s", id, "after stop", { parentFacadeTurn: turn2 });
+  const p4 = agentFrames
+    .filter((f) => f.method === "session/prompt" && f.params.sessionId === id)
+    .at(-1);
+  await proxy.fromAgent({ jsonrpc: "2.0", id: p4.id, result: { stopReason: "end_turn" } });
+  assert.equal((await proxy.subagents.wait("s", id, 2000)).state, "completed");
+  assert.equal(proxy.subagents.statusLocal("s", id)?.turns, 4);
 
   // LRU eviction caps idle children at MAX_IDLE_CHILDREN (16).
   for (let i = 0; i < MAX_IDLE_CHILDREN; i += 1) {

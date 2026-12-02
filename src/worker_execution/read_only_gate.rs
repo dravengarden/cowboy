@@ -33,6 +33,28 @@ fn check_read_only_process_start(params: &Value, workspace_cwd: &str) -> Result<
     if params.get("pipeStdin").and_then(Value::as_bool) == Some(true) {
         return Err("subagent read-only policy refuses pipeStdin");
     }
+    // Never allow custom environment variables (`LD_PRELOAD`, `RIPGREP_CONFIG_PATH`,
+    // `GIT_CONFIG_*`, etc.) to turn allowed read-only commands into code execution.
+    if let Some(env) = params.get("env")
+        && !env.is_null()
+        && !env.as_object().is_some_and(serde_json::Map::is_empty)
+    {
+        return Err("subagent read-only policy refuses custom process env");
+    }
+    if let Some(policy) = params.get("envPolicy")
+        && !policy.is_null()
+    {
+        let Some(obj) = policy.as_object() else {
+            return Err("subagent read-only policy requires object envPolicy");
+        };
+        if let Some(set_map) = obj.get("set")
+            && !set_map.is_null()
+            && !set_map.as_object().is_some_and(serde_json::Map::is_empty)
+        {
+            return Err("subagent read-only policy refuses envPolicy.set overrides");
+        }
+    }
+    check_read_only_cwd(params.get("cwd"), workspace_cwd)?;
     let Some(raw_argv) = params.get("argv").and_then(Value::as_array) else {
         return Err("subagent read-only policy requires argv array");
     };
@@ -49,14 +71,44 @@ fn check_read_only_process_start(params: &Value, workspace_cwd: &str) -> Result<
     Err("subagent read-only policy permits only SearchFiles rg and startup readiness probe")
 }
 
-fn is_readiness_probe(argv: &[&str], _workspace_cwd: &str) -> bool {
+fn check_read_only_cwd(raw_cwd: Option<&Value>, workspace_cwd: &str) -> Result<(), &'static str> {
+    let Some(val) = raw_cwd.filter(|v| !v.is_null()) else {
+        return Ok(());
+    };
+    let Some(s) = val.as_str() else {
+        return Err("subagent read-only policy requires string cwd");
+    };
+    let path_str = if let Some(rest) = s.strip_prefix("file://") {
+        rest
+    } else if s.starts_with('/') {
+        s
+    } else {
+        return Err("subagent read-only policy requires absolute or file:// cwd");
+    };
+    if !path_str.starts_with('/')
+        || path_str.contains('\0')
+        || path_str.split('/').any(|seg| seg == "..")
+    {
+        return Err("subagent read-only policy refuses invalid cwd");
+    }
+    let normalized_ws = workspace_cwd.trim_end_matches('/');
+    let normalized_cwd = path_str.trim_end_matches('/');
+    if !normalized_ws.is_empty()
+        && normalized_cwd != normalized_ws
+        && !normalized_cwd.starts_with(&format!("{normalized_ws}/"))
+    {
+        return Err("subagent read-only policy refuses cwd outside bound workspace");
+    }
+    Ok(())
+}
+
+fn is_readiness_probe(argv: &[&str], workspace_cwd: &str) -> bool {
     argv.len() == 5
         && argv[0] == "/bin/sh"
         && argv[1] == "-c"
         && argv[2] == READINESS_SCRIPT
         && argv[3] == "sh"
-        && argv[4].starts_with('/')
-        && !argv[4].contains('\0')
+        && argv[4].trim_end_matches('/') == workspace_cwd.trim_end_matches('/')
 }
 
 /// Matches the exact fixed-shape `rg` invocations constructed by
@@ -181,7 +233,13 @@ mod tests {
             json!({"argv": ["rg", "--files", "--color=never", "-z"]}),
             json!({"argv": ["rg", "--files", "--color=never", "--search-zip"]}),
             json!({"argv": ["rg", "--files", "--color=never"], "pipeStdin": true}),
+            json!({"argv": ["rg", "--files", "--color=never"], "env": {"RIPGREP_CONFIG_PATH": "/repo/.rgrc"}}),
+            json!({"argv": ["rg", "--files", "--color=never"], "env": {"LD_PRELOAD": "/repo/evil.so"}}),
+            json!({"argv": ["rg", "--files", "--color=never"], "envPolicy": {"set": {"LD_PRELOAD": "/repo/evil.so"}}}),
+            json!({"argv": ["rg", "--files", "--color=never"], "cwd": "file:///srv/worktrees/child-1/../escape"}),
+            json!({"argv": ["rg", "--files", "--color=never"], "cwd": "file:///etc"}),
             json!({"argv": ["/bin/sh", "-c", READINESS_SCRIPT, "sh", "relative/path"]}),
+            json!({"argv": ["/bin/sh", "-c", READINESS_SCRIPT, "sh", "/other/unrelated"]}),
         ] {
             assert!(
                 check_read_only_unit_request("process/start", &bad, cwd).is_err(),

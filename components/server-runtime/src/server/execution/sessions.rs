@@ -796,6 +796,9 @@ pub fn delete(state: &AppState, session_id: &str) -> Result<(), String> {
         .hub
         .session_info(session_id)
         .ok_or("Session no longer exists")?;
+    if info.meta.subagent_parent_id.is_some() {
+        return Err("subagent child sessions are managed by their parent session".into());
+    }
     let record = info
         .meta
         .execution_binding

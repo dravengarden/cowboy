@@ -60,7 +60,8 @@ pub(in crate::store) async fn clear_on_transcript_clear_pg(
     sqlx::query(
         "UPDATE subagent_sessions \
          SET state = 'stopping', updated_at_ms = GREATEST(updated_at_ms + 1, $2) \
-         WHERE parent_session_id = $1 AND state <> 'killed'",
+         WHERE parent_session_id = $1 \
+           AND NOT (state IN ('killed', 'failed') AND cleanup_state = 'confirmed')",
     )
     .bind(session_id)
     .bind(now_ms)
@@ -104,7 +105,8 @@ pub(in crate::store) async fn clear_on_transcript_clear_sqlite(
     sqlx::query(
         "UPDATE subagent_sessions \
          SET state = 'stopping', updated_at_ms = MAX(updated_at_ms + 1, ?2) \
-         WHERE parent_session_id = ?1 AND state <> 'killed'",
+         WHERE parent_session_id = ?1 \
+           AND NOT (state IN ('killed', 'failed') AND cleanup_state = 'confirmed')",
     )
     .bind(session_id)
     .bind(now_ms)

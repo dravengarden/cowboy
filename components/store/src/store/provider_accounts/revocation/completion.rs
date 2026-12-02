@@ -68,7 +68,7 @@ impl Store {
             let active_subagents: i64 = sqlx::query_scalar(
                 "SELECT COUNT(*) FROM subagent_sessions \
                  WHERE provider_account_id = $1 \
-                   AND (state <> 'killed' OR cleanup_state <> 'confirmed')",
+                   AND NOT (state IN ('killed', 'failed') AND cleanup_state = 'confirmed')",
             )
             .bind(receipt.account_id.as_str())
             .fetch_one(&mut *tx)

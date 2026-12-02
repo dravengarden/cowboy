@@ -570,23 +570,31 @@ pub async fn start_subagent(
         Err(replayed) => return Ok((SubagentView::from_record(&replayed), true)),
     };
 
+    // Hold an in-process start lease across preparation, CAS to `running`, and
+    // Turn-1 submission so concurrent kill/Clear/revocation/reconciler sweeps
+    // cannot prematurely confirm cleanup or settle Turn 1 before prompt enqueue.
+    let start_lease = state
+        .hub
+        .acquire_subagent_start_lease(&admitted.child_session_id);
+
     // Prepare child runtime & PreparationV1, letting execution::sessions be the sole Action::Prepare driver.
     let prepared_binding =
         match prepare_child_session(state, &parent_meta, &parent_binding, &admitted).await {
             Ok(binding) => binding,
             Err(err) => {
-                reconcile::cleanup_failed_start(
+                reconcile::cleanup_aborted_start(
                     state,
                     &admitted.subagent_id,
                     &admitted.child_session_id,
                     &err.message,
                 )
                 .await;
+                drop(start_lease);
                 return Err(err);
             }
         };
 
-    let running = store
+    let Some(running) = store
         .mark_subagent_running(
             &admitted.subagent_id,
             1,
@@ -596,7 +604,20 @@ pub async fn start_subagent(
         )
         .await
         .map_err(|e| SubagentError::new("storage_error", e.to_string()))?
-        .unwrap_or(admitted);
+    else {
+        reconcile::cleanup_aborted_start(
+            state,
+            &admitted.subagent_id,
+            &admitted.child_session_id,
+            "subagent was stopped before launch completed",
+        )
+        .await;
+        drop(start_lease);
+        return Err(SubagentError::new(
+            "subagent_aborted",
+            "subagent was stopped before launch completed",
+        ));
+    };
 
     emit_parent_subagent_update(state, &running, None);
 
@@ -614,6 +635,7 @@ pub async fn start_subagent(
         format!("subagent-turn:{}:1", running.subagent_id),
         "subagent_turn",
     );
+    drop(start_lease);
 
     let wait_secs = if req.background {
         0
@@ -760,12 +782,43 @@ async fn prepare_child_session(
         .hub
         .set_subagent_identity(&admitted.child_session_id, parent_meta.id.clone(), policy);
 
-    super::execution::sessions::schedule(state, &admitted.child_session_id);
+    if let Some(model) = admitted.model.as_deref().filter(|m| !m.trim().is_empty()) {
+        let _ = state.supervisor.set_managed_config_option(
+            &admitted.child_session_id,
+            "model",
+            serde_json::Value::String(model.to_owned()),
+        );
+    }
 
+    // Re-check durable row state AFTER child registration and BEFORE scheduling
+    // Action::Prepare so a concurrent kill/Clear/revocation aborts cleanly.
+    if let Some(store) = state.store.as_ref() {
+        let still_starting = store
+            .subagent_session(&parent_meta.id, &admitted.subagent_id)
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|rec| rec.state == SubagentState::Starting);
+        if !still_starting {
+            return Err(SubagentError::new(
+                "subagent_aborted",
+                "subagent was stopped before workspace preparation",
+            ));
+        }
+    }
+
+    super::execution::sessions::schedule(state, &admitted.child_session_id);
+    observe_child_preparation(state, &admitted.child_session_id).await
+}
+
+async fn observe_child_preparation(
+    state: &Arc<AppState>,
+    child_session_id: &str,
+) -> Result<crate::execution_environment::BindingV1, SubagentError> {
     // Observe execution::sessions finalizing BindingV1 or failing permanently.
     let deadline = Instant::now() + PREPARE_OBSERVE_TIMEOUT;
     loop {
-        if let Some(info) = state.hub.session_info(&admitted.child_session_id) {
+        if let Some(info) = state.hub.session_info(child_session_id) {
             if let Some(binding) = info
                 .meta
                 .execution_binding
@@ -1116,6 +1169,7 @@ pub async fn withdraw_notices_for_result_read(
     }
     for seq in 1..=max_turn_seq.max(0) {
         let cid = completion_id_for_subagent_turn(subagent_id, seq);
+        state.hub.clear_all_notice_claims(parent_session_id, &cid);
         let _ = state.hub.withdraw_queued_by_cmid(parent_session_id, &cid);
     }
 }

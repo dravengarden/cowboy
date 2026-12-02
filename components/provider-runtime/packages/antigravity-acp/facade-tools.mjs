@@ -323,11 +323,15 @@ export const TOOLS = [
   {
     name: "ManageSubagents",
     description:
-      "Inspect or permanently terminate subagents of this session: action 'list' reports live and idle subagents; 'kill' terminates the specified subagent_ids; 'kill_all' terminates all subagents of this session.",
+      "Inspect or permanently terminate subagents of this session: action 'list' reports live and idle subagents; 'status' inspects one subagent_id; 'kill' terminates the specified subagent_ids; 'kill_all' terminates all subagents of this session.",
     inputSchema: {
       type: "object",
       properties: {
-        action: { type: "string", enum: ["list", "kill", "kill_all"] },
+        action: { type: "string", enum: ["list", "status", "kill", "kill_all"] },
+        subagent_id: {
+          type: "string",
+          description: "Required for action 'status'",
+        },
         subagent_ids: {
           type: "array",
           items: { type: "string" },

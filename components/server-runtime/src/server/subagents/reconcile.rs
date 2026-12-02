@@ -113,6 +113,12 @@ async fn reconcile_once(state: &Arc<AppState>) {
     };
     let now = now_ms();
     for rec in rows {
+        if state
+            .hub
+            .has_subagent_start_in_flight(&rec.child_session_id)
+        {
+            continue;
+        }
         match rec.state {
             SubagentState::Starting => {
                 if now.saturating_sub(rec.updated_at_ms) >= STALE_STARTING_AGE_MS {
@@ -139,13 +145,21 @@ async fn reconcile_once(state: &Arc<AppState>) {
                             on_child_turn_end(state, &rec.child_session_id, "end_turn", None).await;
                         }
                     }
+                    Some(Status::Exited) => {
+                        if !state
+                            .hub
+                            .session_has_in_flight_prompt(&rec.child_session_id)
+                        {
+                            on_child_turn_end(state, &rec.child_session_id, "exited", None).await;
+                        }
+                    }
                     Some(Status::Crashed | Status::Interrupted) => {
                         on_child_turn_end(state, &rec.child_session_id, "crashed", None).await;
                     }
                     None => {
                         on_child_turn_end(state, &rec.child_session_id, "missing", None).await;
                     }
-                    Some(Status::Starting | Status::Busy | Status::Exited) => {}
+                    Some(Status::Starting | Status::Busy) => {}
                 }
             }
             SubagentState::Stopping => {
@@ -153,6 +167,15 @@ async fn reconcile_once(state: &Arc<AppState>) {
             }
             SubagentState::Killed if rec.cleanup_state != SubagentCleanupState::Confirmed => {
                 cleanup_stopping_subagent(state, &rec).await;
+            }
+            SubagentState::Failed if rec.cleanup_state != SubagentCleanupState::Confirmed => {
+                cleanup_failed_start(
+                    state,
+                    &rec.subagent_id,
+                    &rec.child_session_id,
+                    rec.last_error.as_deref().unwrap_or("subagent failed"),
+                )
+                .await;
             }
             SubagentState::Idle | SubagentState::Failed | SubagentState::Killed => {}
         }
@@ -217,6 +240,18 @@ pub async fn on_child_turn_end(
     emit_parent_subagent_update(state, &settled, terminal_seq);
     let cid = completion_id_for_subagent_turn(&settled.subagent_id, settled.active_turn_seq);
     submit_subagent_notice_if_enqueued(state, &settled.parent_session_id, &cid).await;
+    if settled.state == SubagentState::Failed {
+        let st = Arc::clone(state);
+        let sub_id = settled.subagent_id.clone();
+        let child_id = settled.child_session_id.clone();
+        let err = settled
+            .last_error
+            .clone()
+            .unwrap_or_else(|| "subagent turn failed".to_owned());
+        tokio::spawn(async move {
+            cleanup_failed_start(&st, &sub_id, &child_id, &err).await;
+        });
+    }
 }
 
 fn extract_latest_assistant_reply(state: &AppState, child_session_id: &str) -> Option<String> {
@@ -265,6 +300,12 @@ fn extract_latest_assistant_reply(state: &AppState, child_session_id: &str) -> O
 /// confirms (a) Machine `Close`/`AbandonPreparation` receipt AND (b) durable
 /// child deletion (`deleted_at`) before marking `killed` + `confirmed`.
 pub async fn cleanup_stopping_subagent(state: &Arc<AppState>, rec: &SubagentSessionRecord) {
+    if state
+        .hub
+        .has_subagent_start_in_flight(&rec.child_session_id)
+    {
+        return;
+    }
     let _ = state
         .supervisor
         .send(&rec.child_session_id, AgentCommand::Cancel);
@@ -285,13 +326,54 @@ pub async fn cleanup_stopping_subagent(state: &Arc<AppState>, rec: &SubagentSess
     }
 }
 
-/// Cleanup after a failed `subagents.start` before Turn 1 ran.
+/// Cleanup invoked by `start_subagent` itself while holding its own start lease
+/// (either preparation failed or a concurrent kill/Clear aborted the start).
+pub async fn cleanup_aborted_start(
+    state: &Arc<AppState>,
+    subagent_id: &str,
+    child_session_id: &str,
+    error: &str,
+) {
+    let _ = state
+        .supervisor
+        .send(child_session_id, AgentCommand::Cancel);
+    let confirmed =
+        super::super::execution::sessions::close_and_delete_confirmed(state, child_session_id)
+            .await;
+    let Some(store) = state.store.as_ref() else {
+        return;
+    };
+    if !confirmed {
+        return;
+    }
+    let is_stopping = store
+        .subagent_session_by_child(child_session_id)
+        .await
+        .ok()
+        .flatten()
+        .is_some_and(|rec| matches!(rec.state, SubagentState::Stopping | SubagentState::Killed));
+    let updated = if is_stopping {
+        store.confirm_subagent_killed(subagent_id, now_ms()).await
+    } else {
+        store
+            .mark_subagent_failed_confirmed(subagent_id, error, now_ms())
+            .await
+    };
+    if let Ok(Some(row)) = updated {
+        emit_parent_subagent_update(state, &row, None);
+    }
+}
+
+/// Cleanup after a failed `subagents.start` or failed turn when no start lease is held.
 pub async fn cleanup_failed_start(
     state: &Arc<AppState>,
     subagent_id: &str,
     child_session_id: &str,
     error: &str,
 ) {
+    if state.hub.has_subagent_start_in_flight(child_session_id) {
+        return;
+    }
     let confirmed =
         super::super::execution::sessions::close_and_delete_confirmed(state, child_session_id)
             .await;
