@@ -25,6 +25,7 @@ pub struct VerifyExpectations<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MountEntry {
     pub mount_id: u32,
+    pub parent_id: u32,
     pub mount_point: String,
     pub mount_options: Vec<String>,
     pub fstype: String,
@@ -55,12 +56,16 @@ pub fn parse_mountinfo(text: &str) -> Vec<MountEntry> {
         let Ok(mount_id) = left_fields[0].parse::<u32>() else {
             continue;
         };
+        let Ok(parent_id) = left_fields[1].parse::<u32>() else {
+            continue;
+        };
         let mount_point = unescape_mountinfo(left_fields[4]);
         let mount_options = left_fields[5].split(',').map(str::to_owned).collect();
         let fstype = right_fields[0].to_owned();
         let super_options = right_fields[2].split(',').map(str::to_owned).collect();
         out.push(MountEntry {
             mount_id,
+            parent_id,
             mount_point,
             mount_options,
             fstype,
@@ -114,7 +119,7 @@ fn effective_mount<'a>(mounts: &'a [MountEntry], path: &str) -> Option<&'a Mount
     best.map(|(_, entry)| entry)
 }
 
-fn check_ro_tmpfs_mask(mounts: &[MountEntry], path: &Path) -> Result<()> {
+fn check_ro_tmpfs_mask<'a>(mounts: &'a [MountEntry], path: &Path) -> Result<&'a MountEntry> {
     let path_str = path.to_string_lossy();
     let Some(entry) = effective_mount(mounts, &path_str) else {
         bail!("no mount entry covering masked path {}", path.display());
@@ -126,6 +131,55 @@ fn check_ro_tmpfs_mask(mounts: &[MountEntry], path: &Path) -> Result<()> {
         entry.fstype,
         entry.is_read_only()
     );
+    Ok(entry)
+}
+
+/// Returns true iff `entry` descends from `ancestor_id` in the mountinfo tree.
+/// Pre-existing host sub-mounts underneath an overmounted ro-tmpfs mask keep
+/// their original underlying `parent_id` and are unreachable inside the
+/// namespace, so they do NOT descend from the overmounting `mask_mount_id`.
+fn is_descendant_of(mounts: &[MountEntry], entry: &MountEntry, ancestor_id: u32) -> bool {
+    let mut cur = entry;
+    for _ in 0..=mounts.len() {
+        if cur.parent_id == ancestor_id {
+            return true;
+        }
+        if cur.parent_id == cur.mount_id {
+            return false;
+        }
+        let Some(parent) = mounts.iter().find(|m| m.mount_id == cur.parent_id) else {
+            return false;
+        };
+        cur = parent;
+    }
+    false
+}
+
+fn validate_state_dir_submounts(
+    child_mounts: &[MountEntry],
+    state_dir: &Path,
+    passthrough_paths: &[PathBuf],
+) -> Result<()> {
+    let state_mask = check_ro_tmpfs_mask(child_mounts, state_dir)?;
+    let state_prefix = state_dir.to_string_lossy();
+    let state_prefix = state_prefix.trim_end_matches('/');
+    for entry in child_mounts {
+        let mp = entry.mount_point.trim_end_matches('/');
+        if mp != state_prefix
+            && mp.starts_with(state_prefix)
+            && mp.as_bytes().get(state_prefix.len()) == Some(&b'/')
+            && is_descendant_of(child_mounts, entry, state_mask.mount_id)
+        {
+            let allowed = passthrough_paths.iter().any(|p| {
+                let p_str = p.to_string_lossy();
+                mp == p_str.trim_end_matches('/')
+            });
+            ensure!(
+                allowed,
+                "unexpected sub-mount {mp} inside masked state_dir {state_prefix}"
+            );
+        }
+    }
     Ok(())
 }
 
@@ -214,26 +268,7 @@ pub fn verify_pre_exec(expect: &VerifyExpectations<'_>) -> Result<()> {
         check_ro_tmpfs_mask(&child_mounts, run_cowboy)?;
     }
     if expect.state_dir.exists() {
-        check_ro_tmpfs_mask(&child_mounts, expect.state_dir)?;
-        // Verify no unauthorized sub-mounts exist under `state_dir`.
-        let state_prefix = expect.state_dir.to_string_lossy();
-        let state_prefix = state_prefix.trim_end_matches('/');
-        for entry in &child_mounts {
-            let mp = entry.mount_point.trim_end_matches('/');
-            if mp != state_prefix
-                && mp.starts_with(state_prefix)
-                && mp.as_bytes().get(state_prefix.len()) == Some(&b'/')
-            {
-                let allowed = expect.passthrough_paths.iter().any(|p| {
-                    let p_str = p.to_string_lossy();
-                    mp == p_str.trim_end_matches('/')
-                });
-                ensure!(
-                    allowed,
-                    "unexpected sub-mount {mp} inside masked state_dir {state_prefix}"
-                );
-            }
-        }
+        validate_state_dir_submounts(&child_mounts, expect.state_dir, expect.passthrough_paths)?;
     }
 
     // External configured sockets outside already-masked directories must be read-only masked.
@@ -284,4 +319,38 @@ pub fn verify_pre_exec(expect: &VerifyExpectations<'_>) -> Result<()> {
 #[cfg(not(target_os = "linux"))]
 pub fn verify_pre_exec(_expect: &VerifyExpectations<'_>) -> Result<()> {
     bail!("background command containment requires Linux")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shadowed_host_submount_under_state_dir_is_ignored_while_visible_submount_is_enforced() {
+        let mountinfo = "\
+303 1 259:9 /home /home rw,noatime - xfs /dev/nvme4n1 rw
+1492 303 259:9 /dev/managed /home/draven/.local/state/cowboy-machine/execution/abc/managed rw,noatime - xfs /dev/nvme4n1 rw
+1497 303 0:110 / /home/draven/.local/state/cowboy-machine ro,relatime - tmpfs none ro,size=4096k,mode=555
+";
+        let mounts = parse_mountinfo(mountinfo);
+        let state_dir = Path::new("/home/draven/.local/state/cowboy-machine");
+        validate_state_dir_submounts(&mounts, state_dir, &[])
+            .expect("shadowed host sub-mount under overmounted ro tmpfs must be accepted");
+
+        // An unauthorized sub-mount mounted ON TOP of the ro-tmpfs mask (parent_id=1497) must fail.
+        let with_unauth = format!(
+            "{mountinfo}1500 1497 259:9 /secret /home/draven/.local/state/cowboy-machine/secret rw - xfs /dev/nvme4n1 rw\n"
+        );
+        let err = validate_state_dir_submounts(&parse_mountinfo(&with_unauth), state_dir, &[])
+            .expect_err("visible unauthorized sub-mount inside masked state_dir must fail");
+        assert!(err.to_string().contains("unexpected sub-mount"));
+
+        // An explicitly allowed passthrough sub-mount mounted on top of the ro-tmpfs mask must pass.
+        let wt = PathBuf::from("/home/draven/.local/state/cowboy-machine/worktrees/sess-1");
+        let with_passthrough = format!(
+            "{mountinfo}1501 1497 259:9 /wt /home/draven/.local/state/cowboy-machine/worktrees/sess-1 rw - xfs /dev/nvme4n1 rw\n"
+        );
+        validate_state_dir_submounts(&parse_mountinfo(&with_passthrough), state_dir, &[wt])
+            .expect("explicitly allowed passthrough sub-mount must pass");
+    }
 }
