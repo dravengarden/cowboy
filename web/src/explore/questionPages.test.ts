@@ -13,43 +13,32 @@ import {
   presentQuestionPageDirectory,
   questionTitle,
 } from "./questionPages";
-import { readAppSource, readComposerSource } from "../appSource.test.ts";
+import { readAppSource, readComposerSource, readExploreSource } from "../appSource.test.ts";
 
-const exploreSurfaceSource = await readFile(
-  new URL("./ExploreSurface.tsx", import.meta.url), "utf8",
-);
+const exploreSurfaceSource = await readExploreSource();
 const composerSource = await readComposerSource();
 const appSource = await readAppSource();
 const desktopWorkspaceSource = await readFile(
-  new URL("../desktop/DesktopWorkspace.tsx", import.meta.url), "utf8",
+  new URL("../desktop/DesktopWorkspace.tsx", import.meta.url),
+  "utf8",
 );
 
 test("mobile page index cover escapes the drawer-follow footer containing block", () => {
   assertEquals(exploreSurfaceSource.includes("function maybePortalToBody("), true);
-  assertEquals(
-    exploreSurfaceSource.includes("createPortal(node, globalThis.document.body)"),
-    true,
-  );
+  assertEquals(exploreSurfaceSource.includes("createPortal(node, globalThis.document.body)"), true);
   const sheetStart = exploreSurfaceSource.indexOf('ariaLabel="Page index"');
   assertEquals(sheetStart > 0, true);
-  assertEquals(
-    exploreSurfaceSource.lastIndexOf("maybePortalToBody(", sheetStart) > 0,
-    true,
-  );
+  assertEquals(exploreSurfaceSource.lastIndexOf("maybePortalToBody(", sheetStart) > 0, true);
 });
 
 test("mobile Page Dock retains disabled previous and next slots", () => {
   assertEquals(exploreSurfaceSource.includes("onlyCompletePage"), false);
   assertEquals(exploreSurfaceSource.includes('aria-label="Next page"'), true);
-  assertEquals(
-    exploreSurfaceSource.includes('? "Load earlier pages"\n                      : "Previous page"'),
-    true,
-  );
+  assertEquals(/\?\s*"Load earlier pages"\s*:\s*"Previous page"/u.test(exploreSurfaceSource), true);
 });
 
 test("Page view terminology is consistent across user-facing surfaces", () => {
-  const surfaces = appSource + composerSource + exploreSurfaceSource +
-    desktopWorkspaceSource;
+  const surfaces = appSource + composerSource + exploreSurfaceSource + desktopWorkspaceSource;
   assertEquals(composerSource.includes("Page view"), true);
   assertEquals(exploreSurfaceSource.includes('title="Page Index"'), true);
   for (const retired of [
@@ -65,10 +54,7 @@ test("Page view terminology is consistent across user-facing surfaces", () => {
 });
 
 test("mobile question pages do not duplicate Page Dock navigation in the transcript", () => {
-  assertEquals(
-    exploreSurfaceSource.includes("pageFooter={current && props.desktop"),
-    true,
-  );
+  assertEquals(/pageFooter=\{\s*current\s*&&\s*props\.desktop/u.test(exploreSurfaceSource), true);
 });
 
 test("question rows use the shared Cowboy list selection language", () => {
@@ -111,7 +97,10 @@ test("desktop question navigator presents newest first without mutating chronolo
     presentQuestionPageDirectory(chronological, true).map((page) => page.id),
     ["3", "2", "1"],
   );
-  assertEquals(chronological.map((page) => page.id), ["1", "2", "3"]);
+  assertEquals(
+    chronological.map((page) => page.id),
+    ["1", "2", "3"],
+  );
 });
 
 test("a partial answer cannot inflate the known page count", () => {
@@ -160,11 +149,22 @@ test("question pages split on human prompts and retain intervening events", () =
     { key: "2", kind: "thought", sections: ["Checking"] },
     assistant("3", "ACP is a protocol."),
     user("4", "How does caching work?"),
-    { key: "5", kind: "tool", id: "t", title: "Search", toolKind: "search", toolName: "", status: "completed" },
+    {
+      key: "5",
+      kind: "tool",
+      id: "t",
+      title: "Search",
+      toolKind: "search",
+      toolName: "",
+      status: "completed",
+    },
     assistant("6", "It reuses an exact prefix."),
   ]);
 
-  assertEquals(pages.map((page) => page.id), ["1", "4"]);
+  assertEquals(
+    pages.map((page) => page.id),
+    ["1", "4"],
+  );
   assertEquals(pages[0]?.itemKeys, ["1", "2", "3"]);
   assertEquals(pages[1]?.itemKeys, ["4", "5", "6"]);
 });
@@ -199,7 +199,10 @@ test("context management commands do not create question pages", () => {
     assistant("6", "The next answer"),
   ]);
 
-  assertEquals(pages.map((page) => page.id), ["1", "5"]);
+  assertEquals(
+    pages.map((page) => page.id),
+    ["1", "5"],
+  );
   assertEquals(pages[0]?.itemKeys, ["1", "2", "3", "4"]);
 });
 
@@ -212,15 +215,15 @@ test("agent runtime prompts do not create question pages", () => {
     user("5", "The next real question"),
   ]);
 
-  assertEquals(pages.map((page) => page.id), ["1", "5"]);
+  assertEquals(
+    pages.map((page) => page.id),
+    ["1", "5"],
+  );
   assertEquals(pages[0]?.itemKeys, ["1", "2", "3", "4"]);
 });
 
 test("a cleared empty transcript is not a provisional question page", () => {
-  assertEquals(
-    deriveQuestionPages([{ key: "9", kind: "cleared", at: 123 }]),
-    [],
-  );
+  assertEquals(deriveQuestionPages([{ key: "9", kind: "cleared", at: 123 }]), []);
 });
 
 test("question title is compact and strips common markdown wrappers", () => {
@@ -244,7 +247,10 @@ test("explicit follow-ups fold into their target page without moving history", (
   ]);
   const pages = groupQuestionPages(base, { "5": "1" });
 
-  assertEquals(pages.map((page) => page.id), ["1", "3"]);
+  assertEquals(
+    pages.map((page) => page.id),
+    ["1", "3"],
+  );
   assertEquals(pages[0]?.questionCount, 2);
   assertEquals(pages[0]?.itemKeys, ["1", "2", "5", "6"]);
 });
@@ -283,19 +289,9 @@ test("a completed provisional tail hydrates from the authoritative question root
     { id: "186012", ordinal: 99 },
   ];
 
-  assertEquals(
-    authoritativeTailPageId(provisional, true, index),
-    "186012",
-  );
+  assertEquals(authoritativeTailPageId(provisional, true, index), "186012");
   assertEquals(authoritativeTailPageId(provisional, false, index), null);
-  assertEquals(
-    authoritativeTailPageId(
-      { id: "186012", questionCount: 1 },
-      true,
-      index,
-    ),
-    null,
-  );
+  assertEquals(authoritativeTailPageId({ id: "186012", questionCount: 1 }, true, index), null);
 });
 
 test("previous navigation waits for the real user question boundary", () => {
@@ -304,10 +300,7 @@ test("previous navigation waits for the real user question boundary", () => {
     user("current-question", "Current"),
     assistant("current-answer", "Current answer"),
   ]);
-  assertEquals(
-    completePageBeforeItem(partial, "current-answer"),
-    undefined,
-  );
+  assertEquals(completePageBeforeItem(partial, "current-answer"), undefined);
 
   const complete = deriveQuestionPages([
     user("previous-question", "Previous"),
@@ -315,10 +308,7 @@ test("previous navigation waits for the real user question boundary", () => {
     user("current-question", "Current"),
     assistant("current-answer", "Current answer"),
   ]);
-  assertEquals(
-    completePageBeforeItem(complete, "current-answer")?.id,
-    "previous-question",
-  );
+  assertEquals(completePageBeforeItem(complete, "current-answer")?.id, "previous-question");
 });
 
 test("authoritative page index survives a sparse loaded content window", () => {

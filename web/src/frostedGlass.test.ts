@@ -6,61 +6,60 @@ import {
   TURN_STATUS_PILL_MIN_HEIGHT,
 } from "./floatingOverlayPolicy";
 import { mobileTranscriptTailGap } from "./mobileComposerPrimitives";
-import { readAppSource, readComposerSource, readTranscriptSource } from "./appSource.test.ts";
+import {
+  readAppSource,
+  readComposerSource,
+  readExploreSource,
+  readTranscriptSource,
+} from "./appSource.test.ts";
 
 const composerSource = await readComposerSource();
 const composerSurfaceSource = await readFile(
-  new URL("./mobileComposerSurface.ts", import.meta.url), "utf8",
+  new URL("./mobileComposerSurface.ts", import.meta.url),
+  "utf8",
 );
 const transcriptSource = await readTranscriptSource();
 const providerTranscriptSource = await readFile(
-  new URL("./ProviderTranscript.tsx", import.meta.url), "utf8",
+  new URL("./ProviderTranscript.tsx", import.meta.url),
+  "utf8",
 );
-const exploreSurfaceSource = await readFile(
-  new URL("./explore/ExploreSurface.tsx", import.meta.url), "utf8",
-);
+const exploreSurfaceSource = await readExploreSource();
 const appSource = await readAppSource();
-const frostedGlassSource = await readFile(
-  new URL("./frostedGlass.ts", import.meta.url), "utf8",
-);
+const frostedGlassSource = await readFile(new URL("./frostedGlass.ts", import.meta.url), "utf8");
 const geometrySource = await readFile(
-  new URL("./floatingComposerGeometry.ts", import.meta.url), "utf8",
+  new URL("./floatingComposerGeometry.ts", import.meta.url),
+  "utf8",
 );
 const turnStatusSource = await readFile(
-  new URL("./TurnStatusOverlay.tsx", import.meta.url), "utf8",
+  new URL("./TurnStatusOverlay.tsx", import.meta.url),
+  "utf8",
 );
 
 const permissionSource = await readFile(
-  new URL("./PermissionOverlay.tsx", import.meta.url), "utf8",
+  new URL("./PermissionOverlay.tsx", import.meta.url),
+  "utf8",
 );
 const approvalStyleSource = await readFile(
-  new URL("./approvalCardStyle.ts", import.meta.url), "utf8",
+  new URL("./approvalCardStyle.ts", import.meta.url),
+  "utf8",
 );
 const approvalChoicesSource = await readFile(
-  new URL("./ApprovalChoiceButtons.tsx", import.meta.url), "utf8",
+  new URL("./ApprovalChoiceButtons.tsx", import.meta.url),
+  "utf8",
 );
 
 test("floating composer stack has one border-box geometry owner", () => {
+  assertEquals(transcriptSource.includes('pb: bottomInset ?? "12px"'), true);
   assertEquals(
-    transcriptSource.includes('pb: bottomInset ?? "12px"'),
-    true,
-  );
-  assertEquals(
-    [transcriptSource, appSource, turnStatusSource, permissionSource].some(
-      (source) => source.includes("--awaiting-h"),
+    [transcriptSource, appSource, turnStatusSource, permissionSource].some((source) =>
+      source.includes("--awaiting-h"),
     ),
     false,
   );
-  assertEquals(
-    geometrySource.includes('observer.observe(element, { box: "border-box" })'),
-    true,
-  );
+  assertEquals(geometrySource.includes('observer.observe(element, { box: "border-box" })'), true);
   assertEquals(geometrySource.includes('"--floating-stack-h"'), true);
   assertEquals(geometrySource.includes('"--transcript-bottom-inset"'), true);
-  assertEquals(
-    appSource.includes('"var(--transcript-bottom-inset, 0px)"'),
-    true,
-  );
+  assertEquals(appSource.includes('"var(--transcript-bottom-inset, 0px)"'), true);
   assertEquals(turnStatusSource.includes('position: "relative"'), true);
   assertEquals(permissionSource.includes('position: "relative"'), true);
 });
@@ -75,27 +74,19 @@ test("permission actions follow the global font scale", () => {
   assertEquals(approvalStyleSource.includes('fontSize: "0.9375rem"'), true);
   assertEquals(/fontSize: \d/.test(approvalStyleSource), false);
   assertEquals(permissionSource.includes('"0.875rem"'), true);
-  assertEquals(
-    permissionSource.includes("fontSize: { xs: 15, sm: 14 }"),
-    false,
-  );
+  assertEquals(permissionSource.includes("fontSize: { xs: 15, sm: 14 }"), false);
 });
 
 test("a context reset becomes a full conversation start until new content", () => {
-  assertEquals(
-    transcriptSource.includes("data-transcript-context-boundary"),
-    true,
-  );
-  assertEquals(
-    transcriptSource.includes("data-conversation-empty-state={kind}"),
-    true,
-  );
+  assertEquals(transcriptSource.includes("data-transcript-context-boundary"), true);
+  assertEquals(transcriptSource.includes("data-conversation-empty-state={kind}"), true);
   // The cleared flavour now arrives through conversationEmptyPresentation, which
   // also carries whether the agent is still booting — a cleared session restarts
   // its agent, so its copy must not claim readiness while status is "starting".
   assertEquals(
-    /<ConversationEmptyState\s+sessionId=\{sessionId\}\s+kind=\{emptyPresentation\.kind\}\s+preparing=\{emptyPresentation\.preparing\}\s+sleeping=\{status === "exited"\}\s+context=\{conversationContext\}\s+desktop=\{desktopNavigation\}\s*\/>/u
-      .test(transcriptSource),
+    /<ConversationEmptyState\s+sessionId=\{sessionId\}\s+kind=\{emptyPresentation\.kind\}\s+preparing=\{emptyPresentation\.preparing\}\s+sleeping=\{status === "exited"\}\s+context=\{conversationContext\}\s+desktop=\{desktopNavigation\}\s*\/>/u.test(
+      transcriptSource,
+    ),
     true,
   );
   assertEquals(transcriptSource.includes("New conversation"), true);
@@ -103,10 +94,7 @@ test("a context reset becomes a full conversation start until new content", () =
 });
 
 test("the Explore page dock yields to the focused mobile composer", () => {
-  assertEquals(
-    exploreSurfaceSource.includes('data-mobile-page-dock="true"'),
-    true,
-  );
+  assertEquals(exploreSurfaceSource.includes('data-mobile-page-dock="true"'), true);
   assertEquals(appSource.includes("data-mobile-page-dock='true'"), true);
   assertEquals(
     appSource.includes(
@@ -114,165 +102,80 @@ test("the Explore page dock yields to the focused mobile composer", () => {
     ),
     true,
   );
-  assertEquals(
-    transcriptSource.includes("data-conversation-empty-settings"),
-    true,
-  );
+  assertEquals(transcriptSource.includes("data-conversation-empty-settings"), true);
 });
 
 test("transport state stays out of the transcript tail and judge UI stays retired", () => {
   assertEquals(TURN_STATUS_PILL_MIN_HEIGHT, 36);
-  assertEquals(
-    turnStatusSource.includes("TURN_STATUS_PILL_MIN_HEIGHT"),
-    true,
-  );
+  assertEquals(turnStatusSource.includes("TURN_STATUS_PILL_MIN_HEIGHT"), true);
   // The Mobile sync pill and the Desktop status line own reconnection
   // (docs/offline-first-sync.md §4); the transcript paints no tail row for it.
-  assertEquals(
-    transcriptSource.includes('data-transcript-tail-row="reconnecting"'),
-    false,
-  );
+  assertEquals(transcriptSource.includes('data-transcript-tail-row="reconnecting"'), false);
   assertEquals(transcriptSource.includes("TranscriptReconnectingActivity"), false);
   assertEquals(transcriptSource.includes("showReconnecting"), false);
   assertEquals(turnStatusSource.includes('label: "Reconnecting…"'), false);
-  assertEquals(
-    transcriptSource.includes('data-transcript-tail-row="judging"'),
-    false,
-  );
+  assertEquals(transcriptSource.includes('data-transcript-tail-row="judging"'), false);
   assertEquals(transcriptSource.includes("showJudging && ("), false);
-  assertEquals(
-    transcriptSource.includes("<TranscriptJudgingActivity />"),
-    false,
-  );
-  assertEquals(
-    transcriptSource.includes("data-transcript-tail-clearance"),
-    true,
-  );
+  assertEquals(transcriptSource.includes("<TranscriptJudgingActivity />"), false);
+  assertEquals(transcriptSource.includes("data-transcript-tail-clearance"), true);
   assertEquals(appSource.includes("judging={judging}"), false);
 });
 
 test("mobile composer chrome restores resting frost without a swipe filter", () => {
   assertEquals(appSource.includes("frostedChrome"), true);
   assertEquals(appSource.includes("mobileFrostFollowRef"), true);
-  assertEquals(
-    appSource.includes("data-mobile-backdrop-chrome=\"true\""),
-    true,
-  );
+  assertEquals(appSource.includes('data-mobile-backdrop-chrome="true"'), true);
 });
 
 test("mobile status chrome stays subtle and adapts its tint to the theme", () => {
   assertEquals(frostedGlassSource.includes("frostedStatusChrome"), true);
+  assertEquals(appSource.includes(": { backgroundColor: t.palette.background.default }"), true);
   assertEquals(
-    appSource.includes(
-      ": { backgroundColor: t.palette.background.default }",
-    ),
+    frostedGlassSource.includes("alpha(t.palette.background.default, dark ? 0.72 : 0.78)"),
     true,
   );
-  assertEquals(
-    frostedGlassSource.includes(
-      "alpha(t.palette.background.default, dark ? 0.72 : 0.78)",
-    ),
-    true,
-  );
-  assertEquals(
-    frostedGlassSource.includes(
-      '"blur(24px) saturate(150%) brightness(1.02)"',
-    ),
-    true,
-  );
+  assertEquals(frostedGlassSource.includes('"blur(24px) saturate(150%) brightness(1.02)"'), true);
 });
 
 test("focused mobile composer owns a real frosted material", () => {
-  assertEquals(
-    composerSurfaceSource.includes(
-      "return theme.palette.background.paper;",
-    ),
-    true,
-  );
+  assertEquals(composerSurfaceSource.includes("return theme.palette.background.paper;"), true);
   assertEquals(
     composerSource.includes(
       "\"&[data-mobile-keyboard-open='true'] [data-mobile-editor-area], &[data-mobile-keyboard-open='true'] [data-mobile-action-row]",
     ),
     true,
   );
-  assertEquals(
-    composerSurfaceSource.includes("backdropFilter"),
-    false,
-  );
-  assertEquals(
-    composerSurfaceSource.includes("WebkitBackdropFilter"),
-    false,
-  );
-  assertEquals(
-    composerSource.match(/mobileFocusedComposerSurfaceSx/g)?.length,
-    4,
-  );
+  assertEquals(composerSurfaceSource.includes("backdropFilter"), false);
+  assertEquals(composerSurfaceSource.includes("WebkitBackdropFilter"), false);
+  assertEquals(composerSource.match(/mobileFocusedComposerSurfaceSx/g)?.length, 4);
   assertEquals(composerSource.includes("mobileFocusedComposerFill"), true);
 });
 
 test("every Mobile transcript tail shares one external boundary gap", () => {
   assertEquals(mobileTranscriptTailGap, 12);
-  assertEquals(
-    transcriptSource.includes(
-      "data-transcript-tail-clearance",
-    ),
-    true,
-  );
-  assertEquals(
-    transcriptSource.includes("height: `${mobileTranscriptTailGap}px`"),
-    true,
-  );
-  assertEquals(
-    transcriptSource.includes("mobileTranscriptActivitySurfaceGap"),
-    false,
-  );
+  assertEquals(transcriptSource.includes("data-transcript-tail-clearance"), true);
+  assertEquals(transcriptSource.includes("height: `${mobileTranscriptTailGap}px`"), true);
+  assertEquals(transcriptSource.includes("mobileTranscriptActivitySurfaceGap"), false);
 });
 
 test("Provider thought shimmer crosses each glyph run once per cycle", () => {
-  assertEquals(
-    providerTranscriptSource.includes(
-      "from { background-position: 100% 0; }",
-    ),
-    true,
-  );
-  assertEquals(
-    providerTranscriptSource.includes("to { background-position: 0% 0; }"),
-    true,
-  );
-  assertEquals(
-    providerTranscriptSource.match(/backgroundRepeat: "no-repeat"/g)?.length,
-    2,
-  );
-  assertEquals(
-    providerTranscriptSource.includes("background-position: -110% 0"),
-    false,
-  );
+  assertEquals(providerTranscriptSource.includes("from { background-position: 100% 0; }"), true);
+  assertEquals(providerTranscriptSource.includes("to { background-position: 0% 0; }"), true);
+  assertEquals(providerTranscriptSource.match(/backgroundRepeat: "no-repeat"/g)?.length, 2);
+  assertEquals(providerTranscriptSource.includes("background-position: -110% 0"), false);
 });
 
 test("thought indicators align to the inherited first-line box", () => {
+  assertEquals(providerTranscriptSource.includes("data-thought-step-indicator-lane"), true);
+  assertEquals(providerTranscriptSource.includes('minHeight: "1lh"'), true);
   assertEquals(
-    providerTranscriptSource.includes("data-thought-step-indicator-lane"),
+    providerTranscriptSource.includes("top: `calc(0.5lh - ${desktopSize(geometry.size / 2)})`,"),
     true,
   );
   assertEquals(
-    providerTranscriptSource.includes('minHeight: "1lh"'),
+    providerTranscriptSource.includes("`${desktopSize(geometry.size)} minmax(0, 1fr)`,"),
     true,
   );
-  assertEquals(
-    providerTranscriptSource.includes(
-      "top: `calc(0.5lh - ${desktopSize(geometry.size / 2)})`,",
-    ),
-    true,
-  );
-  assertEquals(
-    providerTranscriptSource.includes(
-      "`${desktopSize(geometry.size)} minmax(0, 1fr)`,",
-    ),
-    true,
-  );
-  assertEquals(
-    providerTranscriptSource.includes('top: current ? "0.43em"'),
-    false,
-  );
+  assertEquals(providerTranscriptSource.includes('top: current ? "0.43em"'), false);
   assertEquals(providerTranscriptSource.includes('top: "0.62em"'), false);
 });

@@ -52,6 +52,12 @@ export const SPLIT_SOURCES = {
     "./DraftMoveSurfaces.tsx",
     "./ContextRolloverSettings.tsx",
   ],
+  "explore/ExploreSurface.tsx": [
+    "explore/ExploreSurface.tsx",
+    "explore/ExplorePageList.tsx",
+    "explore/pageListVim.ts",
+    "explore/ExploreMobilePageDock.tsx",
+  ],
   "mobile/review/ReviewApp.tsx": [
     "./mobile/review/ReviewApp.tsx",
     "./mobile/review/ReviewModeSwitcher.tsx",
@@ -69,19 +75,15 @@ export const SPLIT_SOURCES = {
   ],
 } as const;
 
-export async function readSplitSource(
-  module: keyof typeof SPLIT_SOURCES,
-): Promise<string> {
+export async function readSplitSource(module: keyof typeof SPLIT_SOURCES): Promise<string> {
   const parts = await Promise.all(
-    SPLIT_SOURCES[module].map((path) =>
-      readFile(new URL(path, import.meta.url), "utf8")
-    ),
+    SPLIT_SOURCES[module].map((path) => readFile(new URL(path, import.meta.url), "utf8")),
   );
   // A split-out module repeats imports the original had once; keep only the
   // original module's imports so counts over the combined source still hold.
-  return parts.map((part, index) =>
-    index === 0 ? part : part.replace(/^import\b[\s\S]*?;\n/gm, "")
-  ).join("\n");
+  return parts
+    .map((part, index) => (index === 0 ? part : part.replace(/^import\b[\s\S]*?;\n/gm, "")))
+    .join("\n");
 }
 
 /** One top-level declaration of a combined source: from `function name(` to
@@ -90,9 +92,7 @@ export function declarationSource(source: string, name: string): string {
   const start = source.indexOf(`function ${name}(`);
   if (start === -1) return "";
   const rest = source.slice(start + 1);
-  const next = rest.search(
-    /\n(?:export )?(?:async )?(?:function|const|let|class|type|interface) /,
-  );
+  const next = rest.search(/\n(?:export )?(?:async )?(?:function|const|let|class|type|interface) /);
   return source.slice(start, next === -1 ? source.length : start + 1 + next);
 }
 
@@ -127,3 +127,7 @@ test("each combined source includes every module split out of it", async () => {
   const review = await readReviewAppSource();
   assert(review.includes("export function DocumentView("));
 });
+
+export function readExploreSource(): Promise<string> {
+  return readSplitSource("explore/ExploreSurface.tsx");
+}
