@@ -1,103 +1,50 @@
-import { ScrollEdges } from "@cowboy/app-shell";
-import { KeyboardArrowDown, KeyboardArrowUp, Refresh } from "@mui/icons-material";
-import { Box, Button, ButtonBase, Chip, CircularProgress, Popover, Stack, Typography } from "@mui/material";
-import { alpha } from "@mui/material/styles";
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { navigationHaptic } from "../../haptic";
-import { Markdown } from "../../Markdown";
-import { Sheet } from "../../Sheet";
+import { Box, CircularProgress, Stack } from "@mui/material";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { mutateMobileReview as mutateReviewState } from "../../store";
 import { useSurfaceProfile } from "../../surface/SurfaceProfile";
-import { CodeApiError, type CodeHover, type CodeLocation, type CodeNavigationKind, fetchCodeDiffPage, fetchCodeFile, fetchCodeFilePage, fetchCodeHover, fetchCodeNavigation, isTransientCodeApiStatus, shouldCloseUnavailableSource } from "../../review/codeApi";
+import { CodeApiError, type CodeLocation, fetchCodeDiffPage, fetchCodeFile, fetchCodeFilePage, isTransientCodeApiStatus, shouldCloseUnavailableSource } from "../../review/codeApi";
 import { loadCodeDiff } from "../../review/diffCache";
 import { diffHunkLines } from "../../review/diffNavigationModel";
-import type { CodeInspectCandidate, CodeRevealRange } from "./CodeViewer";
 import { ReviewOutline } from "./ReviewOutline";
-import { ReviewNavigation } from "./ReviewNavigation";
 import { type ReviewBufferMode } from "../../review/ownedReviewBuffer";
 import { reviewDisplayText, useOwnedReviewBuffer } from "../../review/useOwnedReviewBuffer";
 import { ReviewCodeStatus } from "./ReviewCodeStatus";
-import { markdownPreviewSx } from "./reviewMarkdownPreview";
 import { ReviewDiffCodeStatus } from "./ReviewDiffCodeStatus";
 import { ReviewDocumentFooter } from "./ReviewDocumentFooter";
 import { useOwnedReviewDiff } from "../../review/useOwnedReviewDiff";
-import { captureTextScrollAnchor, DOCUMENT_REFRESH_RESUME_GRACE_MS, documentRefreshDecision, restoreTextScrollAnchor, type TextScrollAnchor } from "./documentRefreshModel";
-import { ReviewMediaPreview } from "./ReviewMediaPreview";
-import { MermaidDiagram } from "./MermaidDiagram";
+import { captureTextScrollAnchor, DOCUMENT_REFRESH_RESUME_GRACE_MS, restoreTextScrollAnchor, type TextScrollAnchor } from "./documentRefreshModel";
 import { isReviewMediaPath, reviewPreviewKind } from "./reviewPreview";
 import { readReviewSettings, subscribeReviewSettings, useReviewSettings } from "../../review/reviewSettings";
 import { ReviewSelectionBar } from "./ReviewSelectionBar";
 import { nextReviewLineSelection, type ReviewLineSelection, type ReviewQuestion, reviewSelectionMessage } from "../../review/reviewLineSelection";
-import { presentHoverBlock } from "./symbolPresentation";
-import type { CodeDiffScope } from "../../review/codeApi";
 import type { CodeLanguage } from "../../review/codeApi";
-import type { GitReviewEntry } from "../../review/gitReviewModel";
 import { restoreReviewScrollTop } from "./reviewScrollPosition";
-import { HintTooltip } from "../../HintTooltip";
-export const SYMBOL_NAVIGATION_KINDS = [
-  "definition",
-  "declaration",
-  "typeDefinition",
-  "implementation",
-  "references",
-] as const satisfies readonly CodeNavigationKind[];
+import { DocumentLoadErrorView, DocumentPendingUpdateBanner } from "./DocumentLoadErrorView";
+import { DocumentBodyContent } from "./DocumentBodyContent";
+import { DocumentSymbolInspector } from "./DocumentSymbolInspector";
+import { useDocumentBackgroundRefresh } from "./useDocumentBackgroundRefresh";
+import { useDocumentSymbolInspect } from "./useDocumentSymbolInspect";
+export {
+  checkingSymbolNavigation,
+  CodeViewer,
+  SYMBOL_NAVIGATION_KINDS,
+  usePageVisible,
+  type LoadedReviewDocument,
+  type PendingDocumentUpdate,
+  type ReviewTarget,
+  type SymbolNavigationAvailability,
+  type SymbolPoint,
+  type SymbolRestoreRequest,
+} from "./documentViewTypes";
+import {
+  usePageVisible,
+  type SymbolRestoreRequest,
+  type LoadedReviewDocument,
+  type PendingDocumentUpdate,
+  type ReviewTarget,
+  type SymbolPoint,
+} from "./documentViewTypes";
 
-export type SymbolNavigationAvailability = Record<
-  CodeNavigationKind,
-  "checking" | "available" | "unavailable"
->;
-
-export function checkingSymbolNavigation(): SymbolNavigationAvailability {
-  return Object.fromEntries(
-    SYMBOL_NAVIGATION_KINDS.map((kind) => [kind, "checking"]),
-  ) as SymbolNavigationAvailability;
-}
-
-export const CodeViewer = lazy(() => import("./CheckedCodeViewer"));
-
-export type ReviewTarget =
-  | { kind: "changes" }
-  | {
-    kind: "diff";
-    path: string;
-    scope: CodeDiffScope;
-    comparison?: string;
-    queue: GitReviewEntry[];
-  }
-  | {
-    kind: "source";
-    path: string;
-    revealLine?: number;
-    revealRange?: CodeRevealRange;
-    revealRequestId?: number;
-  };
-
-export type SymbolPoint = { row: number; column: number };
-
-export type LoadedReviewDocument =
-  | Awaited<ReturnType<typeof fetchCodeFile>>
-  | Awaited<ReturnType<typeof loadCodeDiff>>;
-
-export type PendingDocumentUpdate =
-  | { kind: "content"; result: LoadedReviewDocument }
-  | { kind: "removed" };
-
-export function usePageVisible(): boolean {
-  const [visible, setVisible] = useState(
-    () => document.visibilityState === "visible",
-  );
-  useEffect(() => {
-    const update = (): void =>
-      setVisible(document.visibilityState === "visible");
-    document.addEventListener("visibilitychange", update);
-    return () => document.removeEventListener("visibilitychange", update);
-  }, []);
-  return visible;
-}
-
-export type SymbolRestoreRequest = SymbolPoint & { path: string; id: number };
-
-// Exported for the synthetic-HTTP browser conformance fixture only.
 export function DocumentView({
   sessionId,
   reviewStateId = sessionId,
@@ -199,31 +146,6 @@ export function DocumentView({
   const [loadedPath, setLoadedPath] = useState<string>();
   const [error, setError] = useState<number | "network">();
   const [hunkIndex, setHunkIndex] = useState(0);
-  const [hover, setHover] = useState<CodeHover>();
-  const [hoverOpen, setHoverOpen] = useState(false);
-  const [hoverLoading, setHoverLoading] = useState(false);
-  const [hoverError, setHoverError] = useState(false);
-  const [inspectTarget, setInspectTarget] = useState<
-    { row: number; column: number } | undefined
-  >();
-  const [navigation, setNavigation] = useState<CodeLocation[]>([]);
-  const [navigationAvailability, setNavigationAvailability] = useState(
-    checkingSymbolNavigation,
-  );
-  const [navigationResults, setNavigationResults] = useState<
-    Partial<Record<CodeNavigationKind, CodeLocation[]>>
-  >({});
-  const [inspectCandidates, setInspectCandidates] = useState<
-    CodeInspectCandidate[]
-  >([]);
-  const [inspectCandidatesExpanded, setInspectCandidatesExpanded] = useState(
-    false,
-  );
-  const [inspectAnchor, setInspectAnchor] = useState<
-    { top: number; left: number } | undefined
-  >();
-  const hoverController = useRef<AbortController | undefined>(undefined);
-  const navigationController = useRef<AbortController | undefined>(undefined);
   const usingOwned = bufferMode === "owned";
   const isPatch = target.kind === "diff" && previewKind !== "mermaid";
   const displayText = useMemo(
@@ -404,209 +326,39 @@ export function DocumentView({
     };
   }, [revision, sessionId, target]);
 
-  const inspectPoint = useCallback((
-    point: {
-      row: number;
-      column: number;
-    },
-    candidates: CodeInspectCandidate[] = [],
-    autoFallback = true,
-  ): void => {
-    if (!bufferMode || bufferMode === "unavailable") return;
-    if (
-      target.kind === "diff" &&
-      (usingOwned ? !diff.projection : target.scope !== "unstaged")
-    ) return;
-    setInspectTarget(point);
-    setInspectCandidates(candidates);
-    setNavigation([]);
-    hoverController.current?.abort();
-    const controller = new AbortController();
-    hoverController.current = controller;
-    setHover(undefined);
-    setHoverError(false);
-    setHoverLoading(true);
-    setHoverOpen(true);
-    const ordered = [
-      point,
-      ...(autoFallback
-        ? candidates.filter((candidate) =>
-          candidate.row !== point.row || candidate.column !== point.column
-        )
-        : []),
-    ];
-    void (async () => {
-      for (const [index, candidate] of ordered.entries()) {
-        const value = usingOwned
-          ? await owned.hover(
-            candidate.row,
-            candidate.column,
-            controller.signal,
-          )
-          : await fetchCodeHover(
-            sessionId,
-            target.path,
-            candidate.row,
-            candidate.column,
-            controller.signal,
-          );
-        if (controller.signal.aborted) return;
-        if (value.contents.length > 0 || index === ordered.length - 1) {
-          setInspectTarget(candidate);
-          setHover(value);
-          setHoverError(false);
-          return;
-        }
-      }
-    })().catch(() => {
-      if (!controller.signal.aborted) {
-        setHover({ apiVersion: 1, path: target.path, contents: [] });
-        setHoverError(true);
-        if (!usingOwned) onBufferUnavailable();
-      }
-    }).finally(() => {
-      if (!controller.signal.aborted) setHoverLoading(false);
-    });
-  }, [
-    onBufferUnavailable,
-    sessionId,
-    target,
-    usingOwned,
-    owned.hover,
-    bufferMode,
-    diff.projection,
-  ]);
-
-  useLayoutEffect(() => {
-    // Positional popovers are observations of ONE displayed snapshot.
-    hoverController.current?.abort();
-    navigationController.current?.abort();
-    setHoverOpen(false);
-    setHover(undefined);
-    setNavigation([]);
-  }, [sessionId, target.path, displayText, usingOwned, diff.projection]);
-
-  const inspectCandidatesOrPoint = useCallback((
-    candidates: CodeInspectCandidate[],
-    anchor: { top: number; left: number },
-  ): void => {
-    setInspectAnchor(anchor);
-    navigationHaptic();
-    inspectPoint(candidates[0]!, candidates);
-  }, [inspectPoint]);
-
-  useEffect(() => {
-    onSymbolOpenChange(hoverOpen ? inspectTarget : undefined);
-  }, [hoverOpen, inspectTarget, onSymbolOpenChange]);
-
-  useEffect(() => {
-    if (!hoverOpen) setInspectCandidatesExpanded(false);
-  }, [hoverOpen]);
-
-  useEffect(() => {
-    setHoverOpen(false);
-    setHoverError(false);
-    hoverController.current?.abort();
-  }, [closeSymbolRequest]);
-
-  useEffect(() => {
-    if (
-      !restoreSymbol ||
-      target.path !== restoreSymbol.path ||
-      loadedPath !== restoreSymbol.path
-    ) return;
-    inspectPoint(restoreSymbol);
-    onRestoreSymbolConsumed(restoreSymbol.id);
-  }, [
-    inspectPoint,
-    loadedPath,
-    onRestoreSymbolConsumed,
-    restoreSymbol,
-    target.path,
-  ]);
-
-  useEffect(() => {
-    navigationController.current?.abort();
-    setNavigationResults({});
-    setNavigationAvailability(
-      usingOwned
-        ? {
-          definition: "unavailable",
-          declaration: "unavailable",
-          typeDefinition: "unavailable",
-          implementation: "unavailable",
-          references: "unavailable",
-        }
-        : checkingSymbolNavigation(),
-    );
-    if (
-      usingOwned || !hoverOpen || !inspectTarget ||
-      (target.kind === "diff" && target.scope !== "unstaged")
-    ) return undefined;
-    const controller = new AbortController();
-    navigationController.current = controller;
-    for (const kind of SYMBOL_NAVIGATION_KINDS) {
-      void fetchCodeNavigation(
-        sessionId,
-        target.path,
-        inspectTarget.row,
-        inspectTarget.column,
-        kind,
-        controller.signal,
-      ).then((result) => {
-        if (controller.signal.aborted) return;
-        setNavigationResults((current) => ({
-          ...current,
-          [kind]: result.locations,
-        }));
-        setNavigationAvailability((current) => ({
-          ...current,
-          [kind]: result.locations.length > 0 ? "available" : "unavailable",
-        }));
-      }).catch(() => {
-        if (controller.signal.aborted) return;
-        setNavigationAvailability((current) => ({
-          ...current,
-          [kind]: "unavailable",
-        }));
-      });
-    }
-    return () => controller.abort();
-  }, [
+  const {
+    hover,
     hoverOpen,
-    inspectTarget?.column,
-    inspectTarget?.row,
-    sessionId,
-    target.kind,
-    target.path,
-    target.kind === "diff" ? target.scope : undefined,
-    usingOwned,
-  ]);
-
-  const navigate = useCallback((kind: CodeNavigationKind): void => {
-    if (
-      !inspectTarget ||
-      (target.kind === "diff" && target.scope !== "unstaged") ||
-      navigationAvailability[kind] !== "available"
-    ) return;
-    const locations = navigationResults[kind];
-    if (!locations?.length) return;
-    setNavigation([]);
-    const onlyLocation = locations.length === 1 ? locations[0] : undefined;
-    if (onlyLocation) {
-      setHoverOpen(false);
-      onNavigate(onlyLocation, inspectTarget);
-    } else {
-      setNavigation(locations);
-    }
-  }, [
+    setHoverOpen,
+    hoverLoading,
+    hoverError,
     inspectTarget,
+    navigation,
     navigationAvailability,
-    navigationResults,
-    onNavigate,
+    inspectCandidates,
+    inspectCandidatesExpanded,
+    setInspectCandidatesExpanded,
+    inspectAnchor,
+    inspectPoint,
+    inspectCandidatesOrPoint,
+    navigate,
+    resetHover,
+  } = useDocumentSymbolInspect({
+    sessionId,
     target,
-  ]);
-
+    bufferMode,
+    usingOwned,
+    owned,
+    diff,
+    displayText,
+    loadedPath,
+    closeSymbolRequest,
+    restoreSymbol,
+    onRestoreSymbolConsumed,
+    onSymbolOpenChange,
+    onBufferUnavailable,
+    onNavigate,
+  });
   useEffect(() => {
     const controller = new AbortController();
     const diffTarget = target.kind === "diff" ? target : undefined;
@@ -620,8 +372,7 @@ export function DocumentView({
     setRevision(undefined);
     setLoadedPath(undefined);
     setLoadMoreError(false);
-    setHoverOpen(false);
-    hoverController.current?.abort();
+    resetHover();
     onRevision(undefined);
     if (mediaPreview) {
       setLoadedPath(target.path);
@@ -713,7 +464,7 @@ export function DocumentView({
     return () => {
       controller.abort();
       pageController.current?.abort();
-      hoverController.current?.abort();
+      resetHover();
     };
   }, [
     sessionId,
@@ -771,125 +522,27 @@ export function DocumentView({
     return () => globalThis.cancelAnimationFrame(frame);
   }, [outerScrollKey, rememberScrollPosition, settings.markdownSoftWrap, text]);
 
-  // A worktree revision covers every file. Revalidate THIS document in the
-  // background and only touch the screen when its own revision changed.
-  const handledRefresh = useRef(`${dataRevision}:0`);
-  const refreshRetries = useRef({ dataRevision, count: 0 });
-  useEffect(() => {
-    const key = `${dataRevision}:${refreshRetry}`;
-    if (handledRefresh.current === key) return undefined;
-    handledRefresh.current = key;
-    if (refreshRetries.current.dataRevision !== dataRevision) {
-      refreshRetries.current = { dataRevision, count: 0 };
-    }
-    const current = documentState.current;
-    if (
-      mediaPreview || current.loading || current.error !== undefined ||
-      current.loadedPath !== target.path
-    ) {
-      setReloadKey((value) => value + 1);
-      return undefined;
-    }
-    const controller = new AbortController();
-    const diffTarget = target.kind === "diff" ? target : undefined;
-    const request = diffTarget && previewKind !== "mermaid"
-      ? loadCodeDiff(
-        sessionId,
-        diffTarget.path,
-        settings.contextLines,
-        settings.showWhitespaceChanges,
-        diffTarget.scope,
-        diffTarget.comparison,
-        controller.signal,
-      )
-      : fetchCodeFile(sessionId, target.path, controller.signal);
-    const unseen = (): boolean =>
-      !readingRef.current || performance.now() < autoApplyUntil.current;
-    void request.then((result) => {
-      if (controller.signal.aborted) return;
-      const decision = documentRefreshDecision({
-        currentRevision: documentState.current.revision,
-        nextRevision: result.revision,
-        currentText: documentState.current.text,
-        nextText: result.text,
-        reading: readingRef.current,
-        now: performance.now(),
-        autoApplyUntil: autoApplyUntil.current,
-      });
-      if (decision === "ignore") setPendingUpdate(undefined);
-      else if (decision === "apply") applyInPlace.current(result);
-      else setPendingUpdate({ kind: "content", result });
-    }).catch((reason) => {
-      if (controller.signal.aborted) return;
-      if (reason instanceof DOMException && reason.name === "AbortError") {
-        return;
-      }
-      const status = reason instanceof CodeApiError ? reason.status : undefined;
-      if (shouldCloseUnavailableSource(target.kind, status)) {
-        if (unseen()) {
-          mutateMobileReview(sessionId, "close", { path: target.path });
-        } else {
-          setPendingUpdate({ kind: "removed" });
-        }
-        return;
-      }
-      // Keep the current snapshot on screen. A snapshot race or reconnect
-      // retries briefly; the next worktree change revalidates again.
-      if (
-        isTransientCodeApiStatus(status) && refreshRetries.current.count < 2
-      ) {
-        refreshRetries.current.count += 1;
-        const delay = refreshRetries.current.count === 1 ? 400 : 1_200;
-        globalThis.setTimeout(() => {
-          if (!controller.signal.aborted) {
-            setRefreshRetry((value) => value + 1);
-          }
-        }, delay);
-      }
-    });
-    return () => controller.abort();
-  }, [dataRevision, refreshRetry]);
-
-  useEffect(() => {
-    const wasReading = readingRef.current;
-    readingRef.current = reading;
-    if (reading) {
-      // Returning to Review revalidates at once; that change was never seen.
-      if (!wasReading) {
-        autoApplyUntil.current = performance.now() +
-          DOCUMENT_REFRESH_RESUME_GRACE_MS;
-      }
-      return;
-    }
-    const pending = pendingRef.current;
-    if (!pending) return;
-    if (pending.kind === "removed") {
-      mutateMobileReview(sessionId, "close", { path: target.path });
-    } else {
-      applyInPlace.current(pending.result);
-    }
-  }, [reading]);
-
-  // A remote Machine or its adapter can reconnect after the bounded initial
-  // retries. Recover the preserved tab when the app becomes usable again so a
-  // transient outage never leaves Code Review stuck behind a manual button.
-  useEffect(() => {
-    if (!error) return undefined;
-    const retry = (): void => {
-      if (document.visibilityState !== "visible" || !navigator.onLine) return;
-      fileRetry.current.count = 0;
-      setError(undefined);
-      setReloadKey((value) => value + 1);
-    };
-    globalThis.addEventListener("online", retry);
-    globalThis.addEventListener("pageshow", retry);
-    document.addEventListener("visibilitychange", retry);
-    return () => {
-      globalThis.removeEventListener("online", retry);
-      globalThis.removeEventListener("pageshow", retry);
-      document.removeEventListener("visibilitychange", retry);
-    };
-  }, [error]);
+  useDocumentBackgroundRefresh({
+    sessionId,
+    target,
+    settings,
+    mediaPreview,
+    previewKind,
+    dataRevision,
+    refreshRetry,
+    setRefreshRetry,
+    reading,
+    readingRef,
+    autoApplyUntil,
+    pendingRef,
+    documentState,
+    applyInPlace,
+    fileRetry,
+    error,
+    setError,
+    setPendingUpdate,
+    setReloadKey,
+  });
 
   const loadMore = (): void => {
     if (!nextCursor || loadingMore) return;
@@ -947,482 +600,31 @@ export function DocumentView({
     );
   }
   if (error) {
-    const missing = error === 404;
-    const unsupported = error === 415;
-    const invalid = error === 400;
-    const retryable = !missing && !unsupported && !invalid;
     return (
-      <Box
-        role="alert"
-        sx={{
-          flex: 1,
-          minHeight: 0,
-          display: "grid",
-          placeItems: "center",
-          px: 3,
-          py: 6,
-        }}
-      >
-        <Stack
-          alignItems="center"
-          spacing={1.25}
-          sx={{ width: "min(100%, 420px)", textAlign: "center" }}
-        >
-          <Box
-            sx={{
-              width: 48,
-              height: 48,
-              display: "grid",
-              placeItems: "center",
-              borderRadius: "50%",
-              color: "error.main",
-              bgcolor: (theme) => alpha(theme.palette.error.main, 0.1),
-            }}
-          >
-            <Refresh />
-          </Box>
-          <Typography variant="subtitle1" fontWeight={750}>
-            {missing
-              ? "This file is no longer available"
-              : unsupported
-              ? "This is a binary file"
-              : invalid
-              ? "This file can’t be opened"
-              : target.kind === "diff"
-              ? "Couldn’t load this diff"
-              : "Couldn’t load this file"}
-          </Typography>
-          <Typography variant="body2" color="text.secondary">
-            {missing
-              ? "It may have been moved or deleted in the worktree."
-              : unsupported
-              ? "Cowboy can preview text, images, SVG, and Mermaid files, but not compiled programs or other binary data."
-              : invalid
-              ? "The saved path or file snapshot is no longer valid."
-              : "The connection may have been interrupted. Your tabs and reading position are preserved."}
-          </Typography>
-          {retryable && (
-            <Button
-              variant="contained"
-              startIcon={<Refresh />}
-              onClick={() => {
-                fileRetry.current.count = 0;
-                setError(undefined);
-                setReloadKey((value) => value + 1);
-              }}
-              sx={{ mt: 0.75, textTransform: "none", borderRadius: 2 }}
-            >
-              Try again
-            </Button>
-          )}
-        </Stack>
-      </Box>
-    );
-  }
-  const candidateChip = (
-    candidate: CodeInspectCandidate,
-  ): React.JSX.Element => {
-    const selected = candidate.row === inspectTarget?.row &&
-      candidate.column === inspectTarget.column;
-    return (
-      <Chip
-        key={`${candidate.row}:${candidate.column}:${candidate.label}`}
-        label={candidate.label}
-        size="small"
-        color={selected ? "primary" : "default"}
-        variant={selected ? "filled" : "outlined"}
-        clickable={!selected}
-        onPointerDown={(event) => event.stopPropagation()}
-        onClick={selected ? undefined : () => {
-          navigationHaptic();
-          inspectPoint(candidate, inspectCandidates, false);
-        }}
-        sx={{
-          flex: "0 0 auto",
-          height: 32,
-          borderRadius: 1.75,
-          fontFamily: "var(--cowboy-font-mono)",
-          fontWeight: selected ? 700 : 500,
+      <DocumentLoadErrorView
+        error={error}
+        targetKind={target.kind}
+        onRetry={() => {
+          fileRetry.current.count = 0;
+          setError(undefined);
+          setReloadKey((value) => value + 1);
         }}
       />
     );
-  };
-  const candidateSwitcher = inspectCandidates.length > 1
-    ? (
-      <Stack
-        component="span"
-        data-symbol-candidate-switcher
-        direction="row"
-        useFlexGap
-        gap={0.5}
-        onPointerDown={(event) => event.stopPropagation()}
-        sx={{
-          flex: "1 1 0",
-          minWidth: 0,
-          maxWidth: "100%",
-          overflowX: "auto",
-          // An overflow-x scrollport clips exactly at its content box. Leave
-          // a small block-axis gutter so high-DPI WebKit does not shave the
-          // lower subpixel of outlined chip borders while horizontally
-          // scrolling long symbol names.
-          py: "2px",
-          overscrollBehaviorX: "contain",
-          touchAction: "pan-x",
-          WebkitOverflowScrolling: "touch",
-          scrollbarWidth: "none",
-          "&::-webkit-scrollbar": { display: "none" },
-        }}
-      >
-        {inspectCandidates.map(candidateChip)}
-      </Stack>
-    )
-    : null;
-  const selectedCandidate =
-    inspectCandidates.find((candidate) =>
-      candidate.row === inspectTarget?.row &&
-      candidate.column === inspectTarget.column
-    ) ?? inspectCandidates[0];
-  const alternativeCandidates = selectedCandidate
-    ? inspectCandidates.filter((candidate) => candidate !== selectedCandidate)
-    : inspectCandidates;
-  const mobileCandidateSelector = inspectCandidates.length > 1
-    ? (
-      <Box
-        data-mobile-symbol-candidates
-        sx={{
-          mb: 1.5,
-          pb: 1.5,
-          borderBottom: 1,
-          borderColor: "divider",
-        }}
-      >
-        <ButtonBase
-          data-mobile-symbol-current
-          aria-expanded={inspectCandidatesExpanded}
-          aria-label={inspectCandidatesExpanded
-            ? "Collapse symbol list"
-            : `Show ${alternativeCandidates.length} other symbols`}
-          onClick={() => {
-            navigationHaptic();
-            setInspectCandidatesExpanded((expanded) => !expanded);
-          }}
-          sx={(theme) => ({
-            width: "100%",
-            minHeight: 48,
-            px: 1.25,
-            py: 0.75,
-            gap: 1,
-            justifyContent: "flex-start",
-            borderRadius: 1.75,
-            textAlign: "left",
-            bgcolor: alpha(theme.palette.primary.main, 0.08),
-          })}
-        >
-          <Box
-            aria-hidden="true"
-            sx={{
-              width: 8,
-              height: 8,
-              flex: "0 0 auto",
-              borderRadius: "50%",
-              bgcolor: "primary.main",
-            }}
-          />
-          <Box sx={{ flex: 1, minWidth: 0 }}>
-            <Typography
-              variant="caption"
-              color="text.secondary"
-              sx={{ display: "block", lineHeight: 1.1 }}
-            >
-              Current symbol
-            </Typography>
-            <HintTooltip title={selectedCandidate?.label}>
-              <Typography
-                noWrap
-                sx={{
-                  mt: 0.25,
-                  color: "primary.main",
-                  fontFamily: "var(--cowboy-font-mono)",
-                  fontSize: "0.875rem",
-                  fontWeight: 700,
-                }}
-              >
-                {selectedCandidate?.label}
-              </Typography>
-            </HintTooltip>
-          </Box>
-          <Typography
-            variant="caption"
-            color="primary.main"
-            sx={{ flex: "0 0 auto", fontWeight: 700 }}
-          >
-            +{alternativeCandidates.length}
-          </Typography>
-          {inspectCandidatesExpanded
-            ? <KeyboardArrowUp sx={{ fontSize: "1.25rem" }} />
-            : <KeyboardArrowDown sx={{ fontSize: "1.25rem" }} />}
-        </ButtonBase>
-        {inspectCandidatesExpanded && (
-          <Box
-            data-mobile-symbol-grid
-            sx={{
-              display: "grid",
-              gridTemplateColumns: "repeat(auto-fit, minmax(7rem, 1fr))",
-              gap: 0.75,
-              mt: 1,
-              maxHeight: "min(32dvh, 224px)",
-              overflowY: "auto",
-              overscrollBehaviorY: "contain",
-              touchAction: "pan-y",
-              WebkitOverflowScrolling: "touch",
-            }}
-          >
-            {inspectCandidates.map((candidate) => {
-              const selected = candidate === selectedCandidate;
-              return (
-                <HintTooltip
-                  key={`${candidate.row}:${candidate.column}:${candidate.label}`}
-                  title={candidate.label}
-                >
-                  <ButtonBase
-                    data-mobile-symbol-choice
-                    data-selected={selected ? "true" : undefined}
-                    aria-pressed={selected}
-                    onClick={selected ? undefined : () => {
-                      navigationHaptic();
-                      inspectPoint(candidate, inspectCandidates, false);
-                    }}
-                    sx={(theme) => ({
-                      minWidth: 0,
-                      minHeight: 44,
-                      px: 1.25,
-                      justifyContent: "flex-start",
-                      border: 1,
-                      borderColor: selected ? "primary.main" : "divider",
-                      borderRadius: 1.5,
-                      color: selected ? "primary.main" : "text.primary",
-                      bgcolor: selected
-                        ? alpha(theme.palette.primary.main, 0.12)
-                        : "background.paper",
-                    })}
-                  >
-                    <Typography
-                      noWrap
-                      sx={{
-                        minWidth: 0,
-                        fontFamily: "var(--cowboy-font-mono)",
-                        fontSize: "0.8125rem",
-                        fontWeight: selected ? 700 : 550,
-                      }}
-                    >
-                      {candidate.label}
-                    </Typography>
-                  </ButtonBase>
-                </HintTooltip>
-              );
-            })}
-          <ScrollEdges /></Box>
-        )}
-      </Box>
-    )
-    : null;
-  const navigationButton = (
-    kind: CodeNavigationKind,
-    label: string,
-  ): React.JSX.Element => {
-    const availability = navigationAvailability[kind];
-    return (
-      <Button
-        size="small"
-        disabled={availability !== "available"}
-        data-navigation-kind={kind}
-        data-navigation-status={availability}
-        aria-label={availability === "available"
-          ? label
-          : availability === "checking"
-          ? `${label} checking`
-          : `${label} unavailable`}
-        onClick={() => navigate(kind)}
-      >
-        {label}
-      </Button>
-    );
-  };
-  const symbolContent = (
-    <Stack spacing={1.5} sx={{ pb: 2 }}>
-      {hoverLoading
-        ? (
-          <Stack alignItems="center" sx={{ py: 4 }}>
-            <CircularProgress size={24} />
-          </Stack>
-        )
-        : hoverError
-        ? (
-          <Stack spacing={1.5} alignItems="flex-start" sx={{ py: 2 }}>
-            <Typography color="text.secondary">
-              Symbol information is temporarily unavailable.
-            </Typography>
-            <Button
-              size="small"
-              variant="outlined"
-              onClick={() => {
-                if (inspectTarget) {
-                  inspectPoint(inspectTarget, inspectCandidates, false);
-                }
-              }}
-            >
-              Retry
-            </Button>
-          </Stack>
-        )
-        : hover?.contents.length
-        ? hover.contents.map((rawBlock, index) => {
-          const block = presentHoverBlock(rawBlock);
-          return block.markdown
-            ? (
-              <Box
-                key={index}
-                sx={{
-                  minWidth: 0,
-                  fontSize: "0.9375rem",
-                  lineHeight: 1.65,
-                  "& > :first-child": { mt: 0 },
-                  "& > :last-child": { mb: 0 },
-                  "& p": { my: 1.25 },
-                  "& h1, & h2, & h3, & h4": {
-                    mt: 2.5,
-                    mb: 1,
-                    fontSize: "1rem",
-                    lineHeight: 1.35,
-                    letterSpacing: "-0.01em",
-                  },
-                  "& img": {
-                    maxHeight: 28,
-                    width: "auto",
-                    borderRadius: 1,
-                  },
-                  "& pre": {
-                    border: 1,
-                    borderColor: "divider",
-                    borderRadius: 1,
-                    boxShadow: "inset 0 1px 0 rgba(255,255,255,0.04)",
-                  },
-                  "& .cowboy-copy-btn": {
-                    borderRadius: 1,
-                  },
-                  "& hr": {
-                    border: 0,
-                    borderTop: 1,
-                    borderColor: "divider",
-                    my: 1.5,
-                  },
-                }}
-              >
-                <Markdown text={block.text} touchWrap />
-              </Box>
-            )
-            : (
-              <Box
-                key={index}
-                component="pre"
-                sx={{
-                  m: 0,
-                  p: 1.5,
-                  overflowX: "auto",
-                  borderRadius: 1,
-                  bgcolor: "action.hover",
-                  fontFamily: "var(--cowboy-font-mono)",
-                  whiteSpace: "pre-wrap",
-                }}
-              >
-                {block.text}
-              </Box>
-            );
-        })
-        : (
-          <Typography color="text.secondary" sx={{ py: 3 }}>
-            No symbol information is available at this location.
-          </Typography>
-        )}
-      {usingOwned && hoverOpen && inspectTarget && owned.identity && (
-        <ReviewNavigation
-          key={`${inspectTarget.row}:${inspectTarget.column}`}
-          intelligence={owned}
-          point={inspectTarget}
-        />
-      )}
-      {!usingOwned && !hoverLoading && !hoverError && (
-        <Stack direction="row" useFlexGap flexWrap="wrap" gap={1}>
-          {navigationButton("definition", "Definition")}
-          {navigationButton("declaration", "Declaration")}
-          {navigationButton("typeDefinition", "Type")}
-          {navigationButton("implementation", "Implementations")}
-          {navigationButton("references", "References")}
-        </Stack>
-      )}
-      {navigation.map((location) => (
-        <Button
-          key={`${location.path}:${location.start.row}:${location.start.column}`}
-          variant="outlined"
-          sx={{ justifyContent: "flex-start", textTransform: "none" }}
-          onClick={() => {
-            setHoverOpen(false);
-            if (inspectTarget) onNavigate(location, inspectTarget);
-          }}
-        >
-          {location.path}:{location.start.row + 1}
-        </Button>
-      ))}
-    </Stack>
-  );
+  }
   return (
     <Stack sx={{ flex: 1, minHeight: 0, position: "relative", pl: "env(safe-area-inset-left, 0px)", pr: "env(safe-area-inset-right, 0px)" }}>
       {pendingUpdate && (
-        <Box
-          role="status"
-          sx={{
-            position: "absolute",
-            left: 0,
-            right: 0,
-            bottom: 16,
-            zIndex: 2,
-            mx: "auto",
-            width: "fit-content",
-            maxWidth: "calc(100% - 32px)",
-            display: "flex",
-            alignItems: "center",
-            gap: 1,
-            pl: 1.75,
-            pr: 0.5,
-            py: 0.5,
-            borderRadius: 999,
-            border: 1,
-            borderColor: "divider",
-            bgcolor: "background.paper",
+        <DocumentPendingUpdateBanner
+          kind={pendingUpdate.kind}
+          onAction={() => {
+            if (pendingUpdate.kind === "removed") {
+              mutateMobileReview(sessionId, "close", { path: target.path });
+            } else {
+              applyInPlace.current(pendingUpdate.result);
+            }
           }}
-        >
-          <Typography variant="body2" color="text.secondary" noWrap>
-            {pendingUpdate.kind === "removed"
-              ? "This file was removed"
-              : "This file changed"}
-          </Typography>
-          <Button
-            size="small"
-            startIcon={pendingUpdate.kind === "content"
-              ? <Refresh fontSize="small" />
-              : undefined}
-            onClick={() => {
-              if (pendingUpdate.kind === "removed") {
-                mutateMobileReview(sessionId, "close", { path: target.path });
-              } else {
-                applyInPlace.current(pendingUpdate.result);
-              }
-            }}
-            sx={{ textTransform: "none", borderRadius: 999 }}
-          >
-            {pendingUpdate.kind === "removed" ? "Close" : "Refresh"}
-          </Button>
-        </Box>
+        />
       )}
       {usingOwned && !mediaPreview && !markdownPreview &&
         previewKind !== "mermaid" && (isPatch
@@ -1481,95 +683,31 @@ export function DocumentView({
           }
           : undefined}
       >
-        {mediaPreview && (previewKind === "image" || previewKind === "svg")
-          ? (
-            <ReviewMediaPreview
-              key={`${sessionId}:${target.path}`}
-              sessionId={sessionId}
-              path={target.path}
-              kind={previewKind}
-            />
-          )
-          : previewKind === "mermaid"
-          ? (
-            <MermaidDiagram
-              key={`${sessionId}:${target.path}`}
-              source={displayText}
-            />
-          )
-          : markdownPreview
-          ? (
-            <Box
-              component="article"
-              data-markdown-review-preview
-              sx={markdownPreviewSx(settings.markdownSoftWrap)}
-            >
-              {
-                /* Off by default: code blocks and tables scroll natively.
-                   On fits them to the column, so the peek holds no nested
-                   iOS ScrollViews (docs/mobile-spatial-presentation.md 4.2). */
-              }
-              <Markdown
-                text={displayText}
-                touchWrap={settings.markdownSoftWrap}
-                frontmatter
-                onLinkClick={onMarkdownLink}
-              />
-            </Box>
-          )
-          : (
-            <Suspense
-              fallback={
-                <Box sx={{ display: "grid", placeItems: "center", height: 1 }}>
-                  <CircularProgress size={24} />
-                </Box>
-              }
-            >
-              <CodeViewer
-                sessionId={sessionId}
-                text={displayText}
-                kind={target.kind}
-                path={target.path}
-                softWrap={settings.softWrap}
-                fontSize={settings.codeFontSize}
-                revealLine={target.kind === "diff"
-                  ? hunks[hunkIndex]
-                  : target.revealLine}
-                revealRange={target.kind === "source"
-                  ? target.revealRange
-                  : undefined}
-                revealRequestId={target.kind === "source"
-                  ? target.revealRequestId
-                  : undefined}
-                languageData={target.kind === "source"
-                  ? usingOwned ? owned.language : languageData
-                  : undefined}
-                diagnostics={settings.diagnostics}
-                inlayHints={settings.inlayHints}
-                semanticHighlighting={settings.semanticHighlighting}
-                onInspect={bufferMode && bufferMode !== "unavailable" &&
-                    (target.kind === "source" ||
-                      (target.kind === "diff" && (usingOwned
-                        ? !!diff.projection && !!owned.identity
-                        : target.scope === "unstaged")))
-                  ? inspectCandidatesOrPoint
-                  : undefined}
-                mapDiffPoint={usingOwned ? diff.point : undefined}
-                {...(onSendSelection
-                  ? {
-                    selection: lineSelection,
-                    onToggleLine: toggleSelectedLine,
-                  }
-                  : {})}
-                onVisibleLine={target.kind === "source"
-                  ? persistVisibleLine
-                  : undefined}
-                scrollRestoreKey={editorScrollKey}
-                savedScrollTop={readScrollPosition(editorScrollKey)}
-                onScrollTopChange={rememberScrollPosition}
-              />
-            </Suspense>
-          )}
+        <DocumentBodyContent
+          sessionId={sessionId}
+          target={target}
+          displayText={displayText}
+          mediaPreview={mediaPreview}
+          previewKind={previewKind}
+          markdownPreview={markdownPreview}
+          settings={settings}
+          onMarkdownLink={onMarkdownLink}
+          hunks={hunks}
+          hunkIndex={hunkIndex}
+          usingOwned={usingOwned}
+          owned={owned}
+          diff={diff}
+          languageData={languageData}
+          bufferMode={bufferMode}
+          inspectCandidatesOrPoint={inspectCandidatesOrPoint}
+          onSendSelection={onSendSelection}
+          lineSelection={lineSelection}
+          toggleSelectedLine={toggleSelectedLine}
+          persistVisibleLine={persistVisibleLine}
+          editorScrollKey={editorScrollKey}
+          savedScrollTop={readScrollPosition(editorScrollKey) as number | undefined}
+          rememberScrollPosition={rememberScrollPosition}
+        />
         {lineSelection && onSendSelection && (
           <ReviewSelectionBar
             selection={lineSelection}
@@ -1586,92 +724,27 @@ export function DocumentView({
               : undefined}
           />
         )}
-        {surface.kind === "mobile"
-          ? (
-            <Sheet
-              open={hoverOpen}
-              onClose={() => setHoverOpen(false)}
-              title={inspectCandidates.length > 1
-                ? `Symbols · ${inspectCandidates.length}`
-                : "Symbol"}
-              forceSheet
-              mobileDismiss="footer"
-              portal
-            >
-              {mobileCandidateSelector}
-              {symbolContent}
-            </Sheet>
-          )
-          : (
-            <Popover
-              open={hoverOpen}
-              onClose={() => setHoverOpen(false)}
-              anchorReference="anchorPosition"
-              anchorPosition={inspectAnchor ?? { top: 0, left: 0 }}
-              transformOrigin={{ vertical: "top", horizontal: "left" }}
-              slotProps={{
-                paper: {
-                  sx: {
-                    width: "min(680px, calc(100vw - 40px))",
-                    maxHeight: "min(78vh, 760px)",
-                    p: 0,
-                    overflow: "hidden",
-                    borderRadius: 2,
-                    bgcolor: "background.paper",
-                    backgroundImage: "none",
-                    border: 1,
-                    borderColor: "divider",
-                    boxShadow: 12,
-                  },
-                },
-              }}
-            >
-              <Box
-                sx={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 2,
-                  px: 2.5,
-                  py: 1.75,
-                  borderBottom: 1,
-                  borderColor: "divider",
-                  bgcolor: "background.paper",
-                }}
-              >
-                <Box sx={{ minWidth: 0 }}>
-                  <Typography variant="subtitle1" fontWeight={750}>
-                    Symbol
-                  </Typography>
-                  <Typography
-                    variant="caption"
-                    color="text.secondary"
-                    sx={{
-                      display: "block",
-                      mt: 0.25,
-                      fontFamily: "var(--cowboy-font-mono)",
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
-                      whiteSpace: "nowrap",
-                    }}
-                  >
-                    {target.path}
-                  </Typography>
-                </Box>
-                {candidateSwitcher}
-              </Box>
-              <Box
-                sx={{
-                  px: 2.5,
-                  pt: 2,
-                  overflowY: "auto",
-                  maxHeight: "calc(min(78vh, 760px) - 74px)",
-                }}
-              >
-                {symbolContent}
-              <ScrollEdges /></Box>
-            </Popover>
-          )}
+        <DocumentSymbolInspector
+          isMobile={surface.kind === "mobile"}
+          targetPath={target.path}
+          hover={hover}
+          hoverOpen={hoverOpen}
+          hoverLoading={hoverLoading}
+          hoverError={hoverError}
+          usingOwned={usingOwned}
+          owned={owned}
+          inspectTarget={inspectTarget}
+          inspectCandidates={inspectCandidates}
+          inspectCandidatesExpanded={inspectCandidatesExpanded}
+          setInspectCandidatesExpanded={setInspectCandidatesExpanded}
+          inspectAnchor={inspectAnchor}
+          navigation={navigation}
+          navigationAvailability={navigationAvailability}
+          inspectPoint={inspectPoint}
+          navigate={navigate}
+          onNavigate={onNavigate}
+          onClose={() => setHoverOpen(false)}
+        />
       </Box>
         <ReviewDocumentFooter sessionId={sessionId} path={target.path}
           checks={(target.kind === "source" || target.kind === "diff") && !markdownPreview}

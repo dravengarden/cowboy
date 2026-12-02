@@ -59,6 +59,12 @@ export const SPLIT_SOURCES = {
     "./mobile/review/ReviewContextButton.tsx",
     "./mobile/review/ReviewProjectCheckoutRow.tsx",
     "./mobile/review/DocumentView.tsx",
+    "./mobile/review/documentViewTypes.ts",
+    "./mobile/review/DocumentLoadErrorView.tsx",
+    "./mobile/review/DocumentBodyContent.tsx",
+    "./mobile/review/DocumentSymbolInspector.tsx",
+    "./mobile/review/useDocumentSymbolInspect.ts",
+    "./mobile/review/useDocumentBackgroundRefresh.ts",
     "./mobile/review/reviewMarkdownPreview.ts",
   ],
 } as const;
