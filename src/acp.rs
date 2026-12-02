@@ -3003,50 +3003,53 @@ pub fn run_agent_with_sink(
             )
             .await;
         }
-        result
-    });
-    match &result {
-        Ok(()) => {
-            salvage_session_prompts(
-                &mut cmd_rx,
-                &undispatched_prompts,
-                sink.as_ref(),
-                session_id,
-                "agent exited before accepting prompt",
-            );
-            let recycle_err = recycle_error_detail.lock().clone();
-            if let Some(detail) = recycle_err {
-                sink.set_status(session_id, Status::Crashed, Some(detail));
-            } else if recycle_requested.load(Ordering::Acquire) {
-                sink.set_status(
+        match &result {
+            Ok(()) => {
+                salvage_session_prompts(
+                    &mut cmd_rx,
+                    &undispatched_prompts,
+                    sink.as_ref(),
                     session_id,
-                    Status::Exited,
-                    Some(crate::acp_wrap_up::CLEAN_RECYCLE_EXIT_DETAIL.to_owned()),
-                );
-            } else {
-                sink.set_status(session_id, Status::Exited, None);
+                    "agent exited before accepting prompt",
+                )
+                .await;
+                prompt_finish::await_prior_turn_settlement(sink.as_ref(), session_id).await;
+                let recycle_err = recycle_error_detail.lock().clone();
+                if let Some(detail) = recycle_err {
+                    sink.set_status(session_id, Status::Crashed, Some(detail));
+                } else if recycle_requested.load(Ordering::Acquire) {
+                    sink.set_status(
+                        session_id,
+                        Status::Exited,
+                        Some(crate::acp_wrap_up::CLEAN_RECYCLE_EXIT_DETAIL.to_owned()),
+                    );
+                } else {
+                    sink.set_status(session_id, Status::Exited, None);
+                }
+            }
+            Err(e) => {
+                let raw_error = e.to_string();
+                let behavior = crate::provider::behavior(&spec.id);
+                let detail = crate::provider::user_facing_startup_error(&behavior, &raw_error)
+                    .unwrap_or_else(|| raw_error.clone());
+                tracing::error!(session = session_id, reason = crate::logs::text_reason(&raw_error), error = %raw_error, "agent session ended with error");
+                salvage_session_prompts(
+                    &mut cmd_rx,
+                    &undispatched_prompts,
+                    sink.as_ref(),
+                    session_id,
+                    &format!("agent failed before prompt: {detail}"),
+                )
+                .await;
+                sink.set_status(session_id, Status::Crashed, Some(detail));
             }
         }
-        Err(e) => {
-            let raw_error = e.to_string();
-            let behavior = crate::provider::behavior(&spec.id);
-            let detail = crate::provider::user_facing_startup_error(&behavior, &raw_error)
-                .unwrap_or_else(|| raw_error.clone());
-            tracing::error!(session = session_id, reason = crate::logs::text_reason(&raw_error), error = %raw_error, "agent session ended with error");
-            salvage_session_prompts(
-                &mut cmd_rx,
-                &undispatched_prompts,
-                sink.as_ref(),
-                session_id,
-                &format!("agent failed before prompt: {detail}"),
-            );
-            sink.set_status(session_id, Status::Crashed, Some(detail));
-        }
-    }
+        result
+    });
     result.is_ok()
 }
 
-fn salvage_session_prompts(
+async fn salvage_session_prompts(
     cmd_rx: &mut mpsc::UnboundedReceiver<AgentCommand>,
     undispatched: &crate::acp_wrap_up::UndispatchedPrompts,
     sink: &dyn AgentSink,
@@ -3070,7 +3073,8 @@ fn salvage_session_prompts(
         |t, c, cmid, command_id| {
             sink.requeue_prompt_with_command_id(session_id, t, c, cmid, command_id);
         },
-    );
+    )
+    .await;
 }
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)] // one cohesive spawn + connection + watchdog
@@ -4611,12 +4615,10 @@ async fn run_session(
                         ),
                         _ => unreachable!(),
                     };
-                let undispatched_seq = state.undispatched_prompts.push((
-                    blocks,
-                    cmid,
-                    prompt_command_id.clone(),
-                    completion,
-                ));
+                let undispatched_seq = state.undispatched_prompts.push_with_ack(
+                    (blocks, cmid, prompt_command_id.clone(), completion),
+                    ack_uncertain,
+                );
                 if state.recycle_requested.load(Ordering::Acquire) {
                     break;
                 }
@@ -4638,90 +4640,82 @@ async fn run_session(
                     .collect();
                 cx.clone().spawn(async move {
                     let _prompt_guard = state.prompt_lock.lock().await;
+                    prompt_finish::await_prior_turn_settlement(sink.as_ref(), &sid).await;
                     if state.recycle_requested.load(Ordering::Acquire) {
                         return Ok(());
                     }
-                    let Some((blocks, cmid, prompt_command_id, completion)) =
-                        state.undispatched_prompts.take(undispatched_seq)
+                    let Some((raw_blocks, _peek_cmid, prompt_command_id, capture_completion)) =
+                        state.undispatched_prompts.peek_dispatch_inputs(undispatched_seq)
                     else {
                         return Ok(());
                     };
-                    if let (Some(turn_id), Some(command_id)) =
-                        (prompt_turn_id.as_deref(), prompt_command_id.as_deref())
-                        && let Err(reason) =
-                            sink.begin_turn(&sid, turn_id, command_id, ack_uncertain)
+                    if prompt_turn_id.is_some()
+                        && prompt_command_id.is_some()
+                        && let Err(reason) = sink.check_turn_admission(&sid, ack_uncertain)
                     {
-                        crate::acp_wrap_up::salvage_one_prompt(
-                            blocks,
-                            cmid,
-                            prompt_command_id,
-                            completion,
-                            &reason,
-                            |t, c, id, cid| {
-                                sink.requeue_prompt_with_command_id(&sid, t, c, id, cid);
-                            },
-                        );
+                        prompt_finish::salvage_rejected_batch(&state, sink.as_ref(), &sid, undispatched_seq, &reason);
                         return Ok(());
                     }
-                    state.set_status(Status::Busy, None);
-                    let capture_completion = completion.is_some();
-                    let prompt_compacting = echo_prompt_blocks(&state, &sid, &blocks, cmid.as_deref());
                     if *cancellation.borrow_and_update() != cancellation_generation {
-                        crate::acp_wrap_up::finish_prestart_cancelled(completion, || {
-                            sink.prompt_completed(&sid, cmid.as_deref(), "Cancelled");
-                            sink.end_turn(&sid, prompt_turn_id.as_deref(), None, "Cancelled".to_owned());
-                            state.set_status(Status::Running, None);
-                        });
+                        prompt_finish::cancel_unstarted_prompt(&state, sink.as_ref(), &sid, undispatched_seq, prompt_turn_id.as_deref());
                         return Ok(());
                     }
                     let configured = tokio::select! {
                         result = wait_config_fences(fences) => result,
                         _ = cancellation.changed() => Err("prompt cancelled before configuration completed".to_owned()),
                     };
-                    // A managed child turn carries its Machine-written round
-                    // constraint; without it the prompt must not run at all.
                     let managed_meta = configured.and_then(|()| sink.managed_prompt_meta(&sid));
                     if let Err(detail) = &managed_meta {
-                        let detail = detail.clone();
-                        if let Some(tx) = completion {
-                            let _ = tx.send(Err(detail.clone()));
+                        if state.recycle_requested.load(Ordering::Acquire) {
+                            return Ok(());
                         }
                         let cancelled = *cancellation.borrow_and_update() != cancellation_generation;
-                        if !cancelled {
-                            sink.broadcast_error(Some(sid.clone()), format!("prompt blocked: {detail}"));
-                        }
-                        sink.prompt_completed(&sid, cmid.as_deref(), if cancelled { "Cancelled" } else { "Error" });
-                        sink.end_turn(
-                            &sid,
-                            prompt_turn_id.as_deref(),
-                            None,
-                            if cancelled { "Cancelled" } else { "Error" }.to_owned(),
-                        );
-                        state.set_status(Status::Running, None);
+                        prompt_finish::fail_unstarted_prompt(&state, sink.as_ref(), &sid, undispatched_seq, prompt_turn_id.as_deref(), detail, cancelled);
                         return Ok(());
                     }
-                    // A queued prompt may acquire the lock just after the prior
-                    // turn reported Running. Reassert Busy before its RPC.
-                    state.set_status(Status::Busy, None);
-                    // Bounded, and outside the gate so steering never waits on it.
                     let blocks = match &state.memory {
                         Some(memory) if !managed_meta.as_ref().is_ok_and(Option::is_some) => {
                             tokio::select! {
-                                prepared = memory.prepare(blocks.clone()) => prepared,
-                                _ = cancellation.changed() => blocks,
+                                prepared = memory.prepare(raw_blocks.clone()) => prepared,
+                                _ = cancellation.changed() => raw_blocks,
                             }
                         }
-                        _ => blocks,
+                        _ => raw_blocks,
                     };
+                    if state.recycle_requested.load(Ordering::Acquire) {
+                        return Ok(());
+                    }
                     if *cancellation.borrow_and_update() != cancellation_generation {
-                        crate::acp_wrap_up::finish_prestart_cancelled(completion, || {
-                            sink.prompt_completed(&sid, cmid.as_deref(), "Cancelled");
-                            sink.end_turn(&sid, prompt_turn_id.as_deref(), None, "Cancelled".to_owned());
-                            state.set_status(Status::Running, None);
-                        });
+                        prompt_finish::cancel_unstarted_prompt(&state, sink.as_ref(), &sid, undispatched_seq, prompt_turn_id.as_deref());
                         return Ok(());
                     }
                     let mut steering_gate = Some(state.steering_gate.lock().await);
+                    if state.recycle_requested.load(Ordering::Acquire)
+                        || !state.undispatched_prompts.contains(undispatched_seq)
+                    {
+                        return Ok(());
+                    }
+                    if *cancellation.borrow_and_update() != cancellation_generation {
+                        drop(steering_gate);
+                        prompt_finish::cancel_unstarted_prompt(&state, sink.as_ref(), &sid, undispatched_seq, prompt_turn_id.as_deref());
+                        return Ok(());
+                    }
+                    if let (Some(turn_id), Some(command_id)) =
+                        (prompt_turn_id.as_deref(), prompt_command_id.as_deref())
+                        && let Err(reason) =
+                            sink.begin_turn(&sid, turn_id, command_id, ack_uncertain)
+                    {
+                        drop(steering_gate);
+                        prompt_finish::salvage_rejected_batch(&state, sink.as_ref(), &sid, undispatched_seq, &reason);
+                        return Ok(());
+                    }
+                    let Some((raw_blocks, cmid, _prompt_command_id, completion)) =
+                        state.undispatched_prompts.take(undispatched_seq)
+                    else {
+                        return Ok(());
+                    };
+                    state.set_status(Status::Busy, None);
+                    let prompt_compacting = echo_prompt_blocks(&state, &sid, &raw_blocks, cmid.as_deref());
                     let prompt = Arc::new(ActivePrompt::new(capture_completion, prompt_turn_id.clone(), prompt_compacting));
                     *state.active_prompt.lock() = Some(Arc::clone(&prompt));
                     let mut retries = 0;
@@ -5123,7 +5117,8 @@ async fn run_session(
         state.sink.as_ref(),
         &session_id,
         salvage_reason,
-    );
+    )
+    .await;
     Ok(())
 }
 

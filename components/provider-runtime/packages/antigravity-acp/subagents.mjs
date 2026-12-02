@@ -1137,6 +1137,14 @@ export class Subagents {
         transient: 0,
         refusals: [],
       }));
+    // Any anchored local model-catalog miss observed in the shared `agy` log
+    // indicates the process-wide catalog cache is stale: latch immediately
+    // after settle resolves BEFORE child ownership checks so a timed-out or
+    // retired child never discards process-wide catalog staleness (R4-#18).
+    const observedCatalogMisses = observedCatalogMissesFor(settled);
+    for (const miss of observedCatalogMisses) {
+      proxy.markModelCatalogStale?.(miss.modelKey);
+    }
     const clearTurn = () => {
       if (proxy.turns.get(child.id) === turn) {
         proxy.clearStaleReplayTools?.(child.id, turn);
@@ -1148,13 +1156,6 @@ export class Subagents {
       return;
     }
     const violation = turn?.violation;
-    // Any anchored local model-catalog miss observed in the shared `agy` log
-    // indicates the process-wide catalog cache is stale: latch a process-wide
-    // fence without guessing a single child model ID that might belong to a sibling.
-    const observedCatalogMisses = observedCatalogMissesFor(settled);
-    for (const miss of observedCatalogMisses) {
-      proxy.markModelCatalogStale?.(miss.modelKey);
-    }
     // The parent's reply carries the worst of what its children settled to.
     if (settled.class !== "ok") (child.parentTurn.childBackends ??= []).push(settled);
     if (violation !== undefined) {

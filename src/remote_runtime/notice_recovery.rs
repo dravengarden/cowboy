@@ -281,7 +281,7 @@ pub(super) fn handle_rejected_ack(
     } else {
         requeue_rejected_command(shared, session_id, command, reason);
     }
-    shared.in_flight_prompts.lock().retire_command(command_id);
+    super::prompt_tracking::retire_command(shared, session_id, command_id);
 }
 
 /// Settle a `call-notice:` `UndeliveredPrompt` returned either from an admitted
@@ -459,7 +459,7 @@ pub(super) fn project_worker_outcome(
                 content,
                 error,
             } if is_tracked_notice_cmid(&cid) => {
-                shared.in_flight_prompts.lock().retire_command(&command_id);
+                super::prompt_tracking::retire_command(shared, session_id, &command_id);
                 let text = content
                     .iter()
                     .filter_map(|value| value.get("text").and_then(serde_json::Value::as_str))

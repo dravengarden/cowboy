@@ -381,13 +381,37 @@ export function parseRecords(text, sessionId, nonce) {
     }
     if (REQUEST_FAILURE.test(line)) {
       let block = "{";
+      let closed = false;
+      let oversized = false;
       let end = index + 1;
-      for (; end < lines.length && block.length <= MAX_JSON_BLOCK; end++) {
-        block += `\n${lines[end]}`;
-        if (lines[end] === "}") break;
+      for (; end < lines.length; end++) {
+        const nextLine = lines[end];
+        if (GLOG_TIME.test(nextLine)) {
+          end -= 1;
+          break;
+        }
+        if (!oversized) {
+          if (block.length + 1 + nextLine.length <= MAX_JSON_BLOCK) {
+            block += `\n${nextLine}`;
+          } else {
+            oversized = true;
+          }
+        }
+        if (nextLine === "}") {
+          closed = true;
+          break;
+        }
       }
-      index = end;
-      records.push({ kind: "request_failure", ...structuredError(block) });
+      index = closed ? end : Math.min(end, lines.length - 1);
+      const parsed =
+        oversized || !closed
+          ? { status: undefined, code: undefined, reasons: [] }
+          : structuredError(block);
+      records.push({
+        kind: "request_failure",
+        ...parsed,
+        ...(oversized || !closed ? { unreadable: true } : {}),
+      });
     }
   }
   return records;
@@ -617,6 +641,15 @@ export function classify(records, { prior = [] } = {}) {
       terminalStepFailure = undefined;
     }
   }
+  const hadUnreadableRecord = records.some((record) => record.unreadable === true);
+  const hadExtraBackendActivity =
+    sawCancellation ||
+    records.some(
+      (record) =>
+        record.kind === "request_failure" ||
+        record.kind === "retry" ||
+        record.kind === "step_failure",
+    );
   const evidence = {
     successes,
     barrier,
@@ -632,6 +665,8 @@ export function classify(records, { prior = [] } = {}) {
   if (classes.size > 0) {
     const refused = { class: PRECEDENCE.find((name) => classes.has(name)), ...evidence };
     if (sawCancellation) SAW_CANCELLATIONS.add(refused);
+    if (hadExtraBackendActivity) EXTRA_BACKEND_ACTIVITY.add(refused);
+    if (hadUnreadableRecord) INCOMPLETE_OBSERVATIONS.add(refused);
     if (observedCatalogMisses.size > 0) {
       OBSERVED_CATALOG_MISSES.set(refused, [...observedCatalogMisses.values()]);
     }
@@ -642,6 +677,8 @@ export function classify(records, { prior = [] } = {}) {
   }
   const result = { class: "ok", ...evidence };
   if (sawCancellation) SAW_CANCELLATIONS.add(result);
+  if (hadExtraBackendActivity) EXTRA_BACKEND_ACTIVITY.add(result);
+  if (hadUnreadableRecord) INCOMPLETE_OBSERVATIONS.add(result);
   if (terminalStepFailure !== undefined) {
     TERMINAL_STEP_FAILURES.set(result, terminalStepFailure);
   }
@@ -659,8 +696,29 @@ const TERMINAL_STEP_FAILURES = new WeakMap();
 const OBSERVED_CATALOG_MISSES = new WeakMap();
 const OBSERVED_STEP_FAILURES = new WeakMap();
 const SAW_CANCELLATIONS = new WeakSet();
+const EXTRA_BACKEND_ACTIVITY = new WeakSet();
 const INCOMPLETE_OBSERVATIONS = new WeakSet();
 const SETTLED_END_OFFSETS = new WeakMap();
+
+/** Mark a classified backend observation as having observed non-zero backend activity. */
+export function markBackendActivity(classified) {
+  if (classified && typeof classified === "object") EXTRA_BACKEND_ACTIVITY.add(classified);
+  return classified;
+}
+
+/** Whether a classified window observed any backend activity (dispatch, success, retry, failure, refusal, or cancellation). */
+export function hasBackendActivity(classified) {
+  if (!classified || typeof classified !== "object") return false;
+  return (
+    classified.dispatches > 0 ||
+    classified.successes > 0 ||
+    classified.transient > 0 ||
+    (Array.isArray(classified.refusals) && classified.refusals.length > 0) ||
+    observedStepFailuresFor(classified).length > 0 ||
+    sawCancellationFor(classified) ||
+    EXTRA_BACKEND_ACTIVITY.has(classified)
+  );
+}
 
 /** Whether a classified window observed a native cancellation (`CANCELLED` / HTTP 499). */
 export function sawCancellationFor(classified) {
@@ -851,23 +909,26 @@ export function incompleteTrailingRecordStart(windowText, { childExited = false 
     const lineStart = byteOffset;
     byteOffset += Buffer.byteLength(line, "utf8") + (index + 1 < lines.length ? 1 : 0);
     if (!REQUEST_FAILURE.test(line)) continue;
-    let block = "{";
     let closed = false;
+    let hitNextRecord = false;
     let end = index + 1;
-    for (; end < lines.length && block.length <= MAX_JSON_BLOCK; end++) {
+    for (; end < lines.length; end++) {
       const nextLine = lines[end];
-      block += `\n${nextLine}`;
+      if (GLOG_TIME.test(nextLine)) {
+        hitNextRecord = true;
+        break;
+      }
       byteOffset += Buffer.byteLength(nextLine, "utf8") + (end + 1 < lines.length ? 1 : 0);
       if (nextLine === "}") {
         closed = true;
         break;
       }
     }
-    if (!closed && end >= lines.length && block.length <= MAX_JSON_BLOCK) {
+    if (!closed && !hitNextRecord && end >= lines.length) {
       earliest = earliest === undefined ? lineStart : Math.min(earliest, lineStart);
       break;
     }
-    index = closed ? end : end - 1;
+    index = hitNextRecord ? end - 1 : closed ? end : end - 1;
   }
   return earliest;
 }
@@ -1008,11 +1069,14 @@ export class AgyLog {
         }
         if (exitedBefore || !this.childExited) break;
       }
-      const unfinishedByte =
-        !truncated && !incompleteRead
-          ? incompleteTrailingRecordStart(windowText, { childExited: this.childExited })
-          : undefined;
-      const records = parseRecords(windowText);
+      const unfinishedByte = incompleteTrailingRecordStart(windowText, {
+        childExited: this.childExited,
+      });
+      const completeText =
+        unfinishedByte !== undefined
+          ? Buffer.from(windowText, "utf8").subarray(0, unfinishedByte).toString("utf8")
+          : windowText;
+      const records = parseRecords(completeText);
       const needsPrior = records.some(
         (record) =>
           (record.kind === "step_failure" || record.kind === "retry") &&
@@ -1031,7 +1095,7 @@ export class AgyLog {
         markSettledEndOffset(result, readFrom + unfinishedByte);
       } else {
         markSettledEndOffset(result, endOffset);
-        const timings = parseStepTimings(windowText);
+        const timings = parseStepTimings(completeText);
         if (timings) STEP_TIMINGS.set(result, timings);
       }
       return result;

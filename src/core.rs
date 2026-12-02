@@ -619,8 +619,8 @@ struct Session {
     runtime_epochs: runtime_epoch_fence::EpochFence,
     /// A user Clear is committing: queued prompts wait and Steer is refused.
     clear_pending: bool,
-    hibernated: bool,
-    clean_recycled: bool,
+    exit_flags: hub_queue::ExitFlags,
+    active_turn_id: Option<String>,
     /// Active fork/handoff captures pinning this session against concurrent Clear.
     lineage_pins: usize,
     /// Lowest event seq whose `AppendEvent` was rejected by the store queue
@@ -2347,7 +2347,7 @@ impl Hub {
                     &mut reached_start,
                 );
                 let owner_turn_seq = restored_owner_turn(&log, reached_start);
-                let (hib, rec) = self.restored_exit_flags(&id, meta.status, &log);
+                let exit_flags = self.restored_exit_flags(&id, meta.status, &log);
                 for envelope in &log {
                     let _ = history_reducer.reduce(envelope.clone());
                 }
@@ -2365,8 +2365,8 @@ impl Hub {
                         machine_lineage: None,
                         runtime_epochs: Default::default(),
                         clear_pending: false,
-                        hibernated: hib,
-                        clean_recycled: rec,
+                        exit_flags,
+                        active_turn_id: None,
                         lineage_pins: 0,
                         unpersisted_min_seq: None,
                         cancel_handoff_pending: false,
@@ -3119,8 +3119,8 @@ impl Hub {
                     machine_lineage: None,
                     runtime_epochs: Default::default(),
                     clear_pending: false,
-                    hibernated: false,
-                    clean_recycled: false,
+                    exit_flags: hub_queue::ExitFlags::default(),
+                    active_turn_id: None,
                     lineage_pins: 0,
                     unpersisted_min_seq: None,
                     cancel_handoff_pending: false,
@@ -3447,7 +3447,7 @@ impl Hub {
                     );
                     (
                         true,
-                        (s.hibernated || s.clean_recycled) && s.meta.status == Status::Exited,
+                        s.exit_flags.allows_exited_revive() && s.meta.status == Status::Exited,
                     )
                 }
                 _ => (false, false),
@@ -3812,6 +3812,15 @@ impl Hub {
             if hub_events::idle_sandbox_loss(was, s.in_flight, status, detail.as_deref()) {
                 (status, detail) = (Status::Exited, None);
             }
+            if let Some(changed) =
+                Self::suppress_clean_recycle_under_failure_hold(s, was, status, detail.as_deref())
+            {
+                drop(sessions);
+                if changed {
+                    self.broadcast_session(session_id);
+                }
+                return true;
+            }
             if status == Status::Busy && was != Status::Busy {
                 s.turn_completion_latched = false;
             }
@@ -3821,6 +3830,9 @@ impl Hub {
                 status,
                 Status::Exited | Status::Crashed | Status::Interrupted
             );
+            if terminated || (completed_turn && s.dispatch_pending.is_none()) {
+                s.active_turn_id = None;
+            }
             if (completed_turn || terminated) && s.dispatch_pending.is_none() {
                 s.in_flight = false;
                 s.dispatch_pending = None;

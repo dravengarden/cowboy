@@ -3,9 +3,86 @@
 
 use super::{
     ActivePrompt, AgentSink, Arc, ClientState, Error, Event, Ordering, Result, Status,
-    finish_prompt_state, mpsc, oneshot, projected_auth_error,
+    echo_prompt_blocks, finish_prompt_state, mpsc, oneshot, projected_auth_error,
 };
 use agent_client_protocol::schema::v1::PromptResponse;
+
+/// Wait until any prior turn's async execution-ledger settlement has emitted
+/// `TurnEnded` so the next turn (or clean recycle exit) cannot race ahead (R4-#4).
+pub(super) async fn await_prior_turn_settlement(sink: &dyn AgentSink, session_id: &str) {
+    if let Some(mut prior_settled) = sink.prior_turn_settlement(session_id) {
+        while !*prior_settled.borrow_and_update() {
+            if prior_settled.changed().await.is_err() {
+                break;
+            }
+        }
+    }
+}
+
+/// Drain `seq` plus all subsequent armed prompts that fail `check_turn_admission`
+/// in FIFO order and requeue them in reverse order so `Hub::requeue_prompt`
+/// preserves exact FIFO ordering (R4-#13).
+pub(super) fn salvage_rejected_batch(
+    state: &ClientState,
+    sink: &dyn AgentSink,
+    sid: &str,
+    seq: u64,
+    reason: &str,
+) {
+    let rejected = state
+        .undispatched_prompts
+        .take_rejected_fifo(seq, |ack| sink.check_turn_admission(sid, ack).is_err());
+    crate::acp_wrap_up::salvage_fifo_prompts(rejected, reason, |t, c, id, cid| {
+        sink.requeue_prompt_with_command_id(sid, t, c, id, cid);
+    });
+}
+
+/// Settle an armed prompt that was explicitly cancelled before dispatch.
+pub(super) fn cancel_unstarted_prompt(
+    state: &ClientState,
+    sink: &dyn AgentSink,
+    sid: &str,
+    seq: u64,
+    prompt_turn_id: Option<&str>,
+) {
+    let Some((blocks, cmid, cmd_id, completion)) = state.undispatched_prompts.take(seq) else {
+        return;
+    };
+    let _ = echo_prompt_blocks(state, sid, &blocks, cmid.as_deref());
+    sink.retire_unstarted_prompt(sid, cmd_id.as_deref());
+    crate::acp_wrap_up::finish_prestart_cancelled(completion, || {
+        sink.prompt_completed(sid, cmid.as_deref(), "Cancelled");
+        sink.end_turn(sid, prompt_turn_id, None, "Cancelled".to_owned());
+        state.set_status(Status::Running, None);
+    });
+}
+
+/// Settle an armed prompt whose configuration fence or managed round failed.
+pub(super) fn fail_unstarted_prompt(
+    state: &ClientState,
+    sink: &dyn AgentSink,
+    sid: &str,
+    seq: u64,
+    prompt_turn_id: Option<&str>,
+    detail: &str,
+    cancelled: bool,
+) {
+    let Some((blocks, cmid, cmd_id, completion)) = state.undispatched_prompts.take(seq) else {
+        return;
+    };
+    let _ = echo_prompt_blocks(state, sid, &blocks, cmid.as_deref());
+    sink.retire_unstarted_prompt(sid, cmd_id.as_deref());
+    if let Some(tx) = completion {
+        let _ = tx.send(Err(detail.to_owned()));
+    }
+    if !cancelled {
+        sink.broadcast_error(Some(sid.to_owned()), format!("prompt blocked: {detail}"));
+    }
+    let outcome = if cancelled { "Cancelled" } else { "Error" };
+    sink.prompt_completed(sid, cmid.as_deref(), outcome);
+    sink.end_turn(sid, prompt_turn_id, None, outcome.to_owned());
+    state.set_status(Status::Running, None);
+}
 
 pub(super) struct PromptSettlementContext<'a> {
     pub(super) state: &'a ClientState,
@@ -49,7 +126,7 @@ pub(super) fn settle_prompt_response(
             .as_ref()
             .is_err_and(|e| crate::provider::governed_terminal_error(ctx.provider, e))
     {
-        settle_cancelled_during_retry(&mut ctx, &response);
+        settle_cancelled_during_retry(&mut ctx, response);
         return;
     }
     if ctx.recycled_by_watchdog {
@@ -79,24 +156,40 @@ fn settle_backoff_failure(ctx: &mut PromptSettlementContext<'_>, reason: &str) {
 
 fn settle_cancelled_during_retry(
     ctx: &mut PromptSettlementContext<'_>,
-    response: &Result<PromptResponse, Error>,
+    response: Result<PromptResponse, Error>,
 ) {
-    let (obs_usage, obs_meta) = match response {
-        Ok(r) => (
-            r.usage.as_ref().and_then(|u| {
+    let (obs_usage, obs_meta, failed_recycle_detail) = match response {
+        Ok(r) => {
+            let usage = r.usage.as_ref().and_then(|u| {
                 crate::agent_model::TurnUsage::from_acp_for_provider(ctx.provider, u)
-            }),
-            r.meta.as_ref(),
-        ),
-        Err(e) => (
-            crate::acp_wrap_up::turn_usage_from_error_data(ctx.provider, e.data.as_ref()),
-            e.data.as_ref().and_then(serde_json::Value::as_object),
-        ),
+            });
+            let stop_reason = format!("{:?}", r.stop_reason);
+            let fail = stop_reason
+                .eq_ignore_ascii_case("refusal")
+                .then(|| "model refusal".to_owned());
+            (usage, r.meta, fail)
+        }
+        Err(e) => {
+            let e = projected_auth_error(ctx.provider, ctx.service_auth_projected, false, e);
+            let usage =
+                crate::acp_wrap_up::turn_usage_from_error_data(ctx.provider, e.data.as_ref());
+            let meta = e
+                .data
+                .as_ref()
+                .and_then(serde_json::Value::as_object)
+                .cloned();
+            let detail = e.to_string();
+            (usage, meta, Some(detail))
+        }
     };
-    let recycle = crate::acp_wrap_up::latch_recycle_meta(obs_meta, &ctx.state.recycle_requested);
+    let recycle =
+        crate::acp_wrap_up::latch_recycle_meta(obs_meta.as_ref(), &ctx.state.recycle_requested);
+    if recycle && let Some(detail) = failed_recycle_detail {
+        *ctx.state.recycle_error_detail.lock() = Some(detail);
+    }
     ctx.sink.prompt_completed(ctx.sid, ctx.cmid, "Cancelled");
     ctx.sink
-        .record_prompt_observation(ctx.sid, "Cancelled", obs_usage, obs_meta);
+        .record_prompt_observation(ctx.sid, "Cancelled", obs_usage, obs_meta.as_ref());
     ctx.prompt.pending_empty_stream_update.lock().take();
     if let Some(tx) = ctx.completion.take() {
         let _ = tx.send(Err("prompt cancelled".to_owned()));
@@ -220,5 +313,255 @@ fn settle_error_response(ctx: &mut PromptSettlementContext<'_>, e: Error) {
     );
     if recycle {
         ctx.state.recycle_notify.notify_waiters();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::acp::{GrokPermissionMode, SessionActivity, model_usage, subagents};
+    use crate::agent_model::{SessionUsage, TurnUsage};
+    use agent_client_protocol::schema::v1::StopReason;
+    use parking_lot::Mutex;
+    use std::collections::{HashMap, HashSet};
+    use std::sync::atomic::AtomicBool;
+    use std::time::Instant;
+    use tokio::sync::watch;
+
+    type RecordedTurnEnd = (Option<String>, Option<TurnUsage>, String);
+    type RecordedRequeue = (String, Option<String>, Option<String>);
+
+    #[derive(Default)]
+    struct RecordingSink {
+        ended_turns: Mutex<Vec<RecordedTurnEnd>>,
+        retired_unstarted: Mutex<Vec<String>>,
+        requeued: Mutex<Vec<RecordedRequeue>>,
+        settlement: Mutex<Option<watch::Receiver<bool>>>,
+    }
+
+    impl AgentSink for RecordingSink {
+        fn check_turn_admission(
+            &self,
+            _session_id: &str,
+            acknowledged_uncertain_sequence: Option<u64>,
+        ) -> Result<(), String> {
+            if acknowledged_uncertain_sequence.unwrap_or(0) < 1 {
+                Err("uncertain effect requires acknowledgement".to_owned())
+            } else {
+                Ok(())
+            }
+        }
+        fn prior_turn_settlement(&self, _session_id: &str) -> Option<watch::Receiver<bool>> {
+            self.settlement.lock().clone()
+        }
+        fn retire_unstarted_prompt(&self, _session_id: &str, command_id: Option<&str>) {
+            if let Some(cid) = command_id {
+                self.retired_unstarted.lock().push(cid.to_owned());
+            }
+        }
+        fn end_turn(
+            &self,
+            _session_id: &str,
+            turn_id: Option<&str>,
+            usage: Option<TurnUsage>,
+            stop_reason: String,
+        ) {
+            self.ended_turns
+                .lock()
+                .push((turn_id.map(str::to_owned), usage, stop_reason));
+        }
+        fn set_status(&self, _session_id: &str, _status: Status, _detail: Option<String>) {}
+        fn push(&self, _session_id: &str, _event: Event) {}
+        fn push_tagged(&self, _session_id: &str, _event: Event, _cmid: Option<String>) {}
+        fn set_config_options(&self, _session_id: &str, _options: serde_json::Value) {}
+        fn set_agent_session_id(&self, _session_id: &str, _agent_session_id: String) {}
+        fn set_session_usage(&self, _session_id: &str, _usage: SessionUsage) {}
+        fn schedule_wakeup(&self, _session_id: &str, _delay_seconds: i64, _prompt: String) {}
+        fn session_is_system(&self, _session_id: &str) -> bool {
+            false
+        }
+        fn broadcast_error(&self, _session_id: Option<String>, _message: String) {}
+        fn requeue_prompt(
+            &self,
+            _session_id: &str,
+            text: String,
+            _content: Vec<serde_json::Value>,
+            cmid: Option<String>,
+        ) {
+            self.requeued.lock().push((text, cmid, None));
+        }
+        fn requeue_prompt_with_command_id(
+            &self,
+            _session_id: &str,
+            text: String,
+            _content: Vec<serde_json::Value>,
+            cmid: Option<String>,
+            command_id: Option<String>,
+        ) {
+            self.requeued.lock().push((text, cmid, command_id));
+        }
+    }
+
+    fn test_state(sink: Arc<RecordingSink>) -> ClientState {
+        let (prompt_cancellation, _) = watch::channel(0_u64);
+        ClientState {
+            memory: None,
+            sink,
+            session_id: "sess-test".to_owned(),
+            provider_id: "antigravity".to_owned(),
+            service_auth_projected: false,
+            pending: Mutex::new(HashMap::new()),
+            elicitations: Mutex::new(HashSet::new()),
+            url_elicitations: Mutex::new(HashMap::new()),
+            pending_tools: Mutex::new(HashMap::new()),
+            prompt_lock: tokio::sync::Mutex::new(()),
+            active_prompt: Mutex::new(None),
+            last_prompt_terminal_reply: AtomicBool::new(false),
+            recycle_requested: Arc::new(AtomicBool::new(false)),
+            recycle_error_detail: Arc::new(Mutex::new(None)),
+            undispatched_prompts: Arc::new(crate::acp_wrap_up::UndispatchedPrompts::default()),
+            recycle_notify: tokio::sync::Notify::new(),
+            steering_gate: tokio::sync::Mutex::new(()),
+            activity: Mutex::new(SessionActivity::default()),
+            native_cycle: Mutex::new(None),
+            prompt_cancellation,
+            codex_full_access: AtomicBool::new(false),
+            grok_permission_mode: Arc::new(Mutex::new(GrokPermissionMode::AlwaysApprove)),
+            suppress_updates: AtomicBool::new(false),
+            last_echoed_user_contents: Mutex::new(Vec::new()),
+            last_progress: Mutex::new(Instant::now()),
+            open_tools: Mutex::new(HashSet::new()),
+            recycler: super::super::process::Recycler::Uncontained,
+            backoff: Mutex::new(None),
+            model_label: Mutex::new(None),
+            subagents: Mutex::new(subagents::Subagents::default()),
+            model_usage: Mutex::new(model_usage::ModelUsage::default()),
+        }
+    }
+
+    #[test]
+    fn cancelled_during_retry_latches_recycle_error_on_err_and_refusal_only() {
+        // 1. Err with recycle_worker: true + turn_usage -> latches recycle_error_detail AND preserves usage.
+        let sink = Arc::new(RecordingSink::default());
+        let state = test_state(Arc::clone(&sink));
+        let prompt = Arc::new(ActivePrompt::new(false, Some("turn-1".into()), false));
+        let err = Error::new(-32603, "provider auth failed").data(serde_json::json!({
+            "cowboy": {
+                "recycle_worker": true,
+                "turn_usage": { "inputTokens": 40, "outputTokens": 10, "totalTokens": 50 }
+            }
+        }));
+        settle_prompt_response(
+            PromptSettlementContext {
+                state: &state,
+                prompt: &prompt,
+                sink: sink.as_ref(),
+                sid: "sess-test",
+                provider: "antigravity",
+                service_auth_projected: false,
+                prompt_turn_id: Some("turn-1"),
+                cmid: None,
+                completion: None,
+                retries: 0,
+                cancelled_during_retry: true,
+                recycled_by_watchdog: false,
+                backoff_failure: None,
+                usage_refresh: None,
+            },
+            Err(err),
+        );
+        assert!(state.recycle_requested.load(Ordering::Acquire));
+        assert!(
+            state
+                .recycle_error_detail
+                .lock()
+                .as_deref()
+                .is_some_and(|d| d.contains("provider auth failed")),
+            "Stop+error recycle must latch recycle_error_detail so worker exits Crashed"
+        );
+        let ended = sink.ended_turns.lock();
+        assert_eq!(ended.len(), 1);
+        assert_eq!(ended[0].1.map(|u| u.total_tokens), Some(50));
+
+        // 2. Ok(Refusal) with recycle_worker: true -> latches "model refusal".
+        let sink2 = Arc::new(RecordingSink::default());
+        let state2 = test_state(Arc::clone(&sink2));
+        let prompt2 = Arc::new(ActivePrompt::new(false, Some("turn-2".into()), false));
+        let refusal_meta: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_value(serde_json::json!({ "cowboy": { "recycle_worker": true } }))
+                .unwrap();
+        let refusal = PromptResponse::new(StopReason::Refusal).meta(refusal_meta);
+        settle_prompt_response(
+            PromptSettlementContext {
+                state: &state2,
+                prompt: &prompt2,
+                sink: sink2.as_ref(),
+                sid: "sess-test",
+                provider: "antigravity",
+                service_auth_projected: false,
+                prompt_turn_id: Some("turn-2"),
+                cmid: None,
+                completion: None,
+                retries: 0,
+                cancelled_during_retry: true,
+                recycled_by_watchdog: false,
+                backoff_failure: None,
+                usage_refresh: None,
+            },
+            Ok(refusal),
+        );
+        assert!(state2.recycle_requested.load(Ordering::Acquire));
+        assert_eq!(
+            state2.recycle_error_detail.lock().as_deref(),
+            Some("model refusal")
+        );
+
+        // 3. Ok(Cancelled) with recycle_worker: true -> clean recycle (no recycle_error_detail).
+        let sink3 = Arc::new(RecordingSink::default());
+        let state3 = test_state(Arc::clone(&sink3));
+        let prompt3 = Arc::new(ActivePrompt::new(false, Some("turn-3".into()), false));
+        let clean_meta: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_value(serde_json::json!({ "cowboy": { "recycle_worker": true } }))
+                .unwrap();
+        let cancelled = PromptResponse::new(StopReason::Cancelled).meta(clean_meta);
+        settle_prompt_response(
+            PromptSettlementContext {
+                state: &state3,
+                prompt: &prompt3,
+                sink: sink3.as_ref(),
+                sid: "sess-test",
+                provider: "antigravity",
+                service_auth_projected: false,
+                prompt_turn_id: Some("turn-3"),
+                cmid: None,
+                completion: None,
+                retries: 0,
+                cancelled_during_retry: true,
+                recycled_by_watchdog: false,
+                backoff_failure: None,
+                usage_refresh: None,
+            },
+            Ok(cancelled),
+        );
+        assert!(state3.recycle_requested.load(Ordering::Acquire));
+        assert!(state3.recycle_error_detail.lock().is_none());
+    }
+
+    #[tokio::test]
+    async fn await_prior_turn_settlement_waits_until_settled_flag_flips() {
+        let sink = Arc::new(RecordingSink::default());
+        let (tx, rx) = watch::channel(false);
+        *sink.settlement.lock() = Some(rx);
+        let sink_clone = Arc::clone(&sink);
+        let handle = tokio::spawn(async move {
+            await_prior_turn_settlement(sink_clone.as_ref(), "sess-test").await;
+        });
+        tokio::task::yield_now().await;
+        assert!(!handle.is_finished());
+        tx.send(true).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(2), handle)
+            .await
+            .expect("settlement wait finishes")
+            .unwrap();
     }
 }

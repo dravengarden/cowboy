@@ -123,6 +123,12 @@ pub const SESSION_PENDING_UNDELIVERED_NOTICES_PREFIX: &str = "session_pending_un
 pub const SESSION_SUBAGENT_PARENT_PREFIX: &str = "session_subagent_parent:";
 /// Trusted launch policy JSON of a durable Tier B subagent child; the child id follows.
 pub const SESSION_SUBAGENT_POLICY_PREFIX: &str = "session_subagent_policy:";
+/// Durable failure/refusal hold surviving repeated clean-exit snapshots and
+/// Controller restarts; cleared only when a new attempt starts (`Starting`/`Busy`).
+pub const SESSION_FAILURE_HOLD_PREFIX: &str = "session_failure_hold:";
+/// Controller-owned in-flight prompts awaiting worker confirmation or salvage;
+/// the session id follows.
+pub const SESSION_IN_FLIGHT_PROMPTS_PREFIX: &str = "session_in_flight_prompts:";
 
 /// If `key` is a per-session Hub setting (`session_<kind>:<session_id>`),
 /// return the owning session id.
@@ -171,6 +177,8 @@ pub const SESSION_STATE_PREFIXES: &[&str] = &[
     SESSION_PENDING_UNDELIVERED_NOTICES_PREFIX,
     SESSION_SUBAGENT_PARENT_PREFIX,
     SESSION_SUBAGENT_POLICY_PREFIX,
+    SESSION_FAILURE_HOLD_PREFIX,
+    SESSION_IN_FLIGHT_PROMPTS_PREFIX,
 ];
 
 #[must_use]
@@ -218,6 +226,8 @@ pub fn is_persisted_setting_key(key: &str) -> bool {
             SESSION_PENDING_UNDELIVERED_NOTICES_PREFIX,
             SESSION_SUBAGENT_PARENT_PREFIX,
             SESSION_SUBAGENT_POLICY_PREFIX,
+            SESSION_FAILURE_HOLD_PREFIX,
+            SESSION_IN_FLIGHT_PROMPTS_PREFIX,
         ]
         .into_iter()
         .any(|prefix| {
@@ -272,6 +282,8 @@ pub fn examples() -> Vec<String> {
         format!("{SESSION_PENDING_UNDELIVERED_NOTICES_PREFIX}sess-1"),
         format!("{SESSION_SUBAGENT_PARENT_PREFIX}sess-1"),
         format!("{SESSION_SUBAGENT_POLICY_PREFIX}sess-1"),
+        format!("{SESSION_FAILURE_HOLD_PREFIX}sess-1"),
+        format!("{SESSION_IN_FLIGHT_PROMPTS_PREFIX}sess-1"),
     ]
 }
 
@@ -304,6 +316,8 @@ mod tests {
             SESSION_CONFIG_REVERT_PREFIX,
             SESSION_STEER_RESERVATIONS_PREFIX,
             SESSION_TRIGGER_PREFIX,
+            SESSION_FAILURE_HOLD_PREFIX,
+            SESSION_IN_FLIGHT_PROMPTS_PREFIX,
         ] {
             assert!(!is_persisted_setting_key(key), "{key}");
         }

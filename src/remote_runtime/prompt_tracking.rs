@@ -14,14 +14,17 @@
 
 use std::collections::{HashMap, VecDeque};
 
+use serde::{Deserialize, Serialize};
+
 use crate::prompt_origin::DeliveryOrigin;
 use crate::runtime_wire::RuntimeEvent;
 
 use super::Shared;
 
 const MAX_IN_FLIGHT_PROMPTS: usize = 2048;
+const MAX_PERSISTED_IN_FLIGHT_PER_SESSION: usize = 32;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct InFlightPrompt {
     pub(super) session_id: String,
     pub(super) turn_id: String,
@@ -32,6 +35,12 @@ pub(super) struct InFlightPrompt {
     /// Confirmed effective model captured at prompt dispatch for turn-bound
     /// 429 refusal attribution (`docs/antigravity-d3-background-commands.md` §7.2).
     pub(super) model: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct PersistedInFlightPrompt {
+    command_id: String,
+    prompt: InFlightPrompt,
 }
 
 #[derive(Default)]
@@ -210,6 +219,99 @@ pub(super) fn prepare_sent_prompt(
     }
 }
 
+fn persisted_key(session_id: &str) -> String {
+    format!(
+        "{}{session_id}",
+        crate::core::settings_keys::SESSION_IN_FLIGHT_PROMPTS_PREFIX
+    )
+}
+
+fn load_persisted(hub: &crate::core::Hub, session_id: &str) -> Vec<PersistedInFlightPrompt> {
+    hub.setting(&persisted_key(session_id))
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_default()
+}
+
+fn store_persisted(hub: &crate::core::Hub, session_id: &str, entries: &[PersistedInFlightPrompt]) {
+    let value = if entries.is_empty() {
+        serde_json::Value::Null
+    } else {
+        serde_json::to_value(entries).unwrap_or(serde_json::Value::Null)
+    };
+    hub.set_setting(persisted_key(session_id), value);
+}
+
+/// Durably record a Controller-owned in-flight prompt (including `cmid: None`)
+/// so a post-restart `UndeliveredPrompt` can still authenticate `(command_id,
+/// session_id, cmid)` and restore Controller-owned content and provenance (R4-#8).
+pub(super) fn persist_in_flight_prompt(
+    hub: &crate::core::Hub,
+    session_id: &str,
+    command_id: &str,
+    prompt: &InFlightPrompt,
+) {
+    let mut entries = load_persisted(hub, session_id);
+    entries.retain(|entry| entry.command_id != command_id);
+    while entries.len() >= MAX_PERSISTED_IN_FLIGHT_PER_SESSION {
+        entries.remove(0);
+    }
+    entries.push(PersistedInFlightPrompt {
+        command_id: command_id.to_owned(),
+        prompt: prompt.clone(),
+    });
+    store_persisted(hub, session_id, &entries);
+}
+
+pub(super) fn retire_persisted_command(hub: &crate::core::Hub, session_id: &str, command_id: &str) {
+    let mut entries = load_persisted(hub, session_id);
+    let before = entries.len();
+    entries.retain(|entry| entry.command_id != command_id);
+    if entries.len() != before {
+        store_persisted(hub, session_id, &entries);
+    }
+}
+
+fn retire_persisted_cmid(hub: &crate::core::Hub, session_id: &str, cmid: &str) {
+    let mut entries = load_persisted(hub, session_id);
+    let before = entries.len();
+    entries.retain(|entry| entry.prompt.cmid.as_deref() != Some(cmid));
+    if entries.len() != before {
+        store_persisted(hub, session_id, &entries);
+    }
+}
+
+fn retire_persisted_turn(hub: &crate::core::Hub, session_id: &str, turn_id: &str) {
+    let mut entries = load_persisted(hub, session_id);
+    let before = entries.len();
+    entries.retain(|entry| entry.prompt.turn_id != turn_id);
+    if entries.len() != before {
+        store_persisted(hub, session_id, &entries);
+    }
+}
+
+fn take_persisted_matching(
+    hub: &crate::core::Hub,
+    session_id: &str,
+    command_id: &str,
+    cmid: Option<&str>,
+) -> Option<InFlightPrompt> {
+    let mut entries = load_persisted(hub, session_id);
+    let pos = entries.iter().position(|entry| {
+        entry.command_id == command_id
+            && entry.prompt.session_id == session_id
+            && entry.prompt.cmid.as_deref() == cmid
+    })?;
+    let removed = entries.remove(pos);
+    store_persisted(hub, session_id, &entries);
+    Some(removed.prompt)
+}
+
+/// Retire a tracked prompt from both in-memory and durable Controller state.
+pub(super) fn retire_command(shared: &Shared, session_id: &str, command_id: &str) {
+    shared.in_flight_prompts.lock().retire_command(command_id);
+    retire_persisted_command(&shared.hub, session_id, command_id);
+}
+
 /// Retire tracked in-flight prompts once the worker confirms delivery via a
 /// matching `user_message_chunk` echo or finishes the turn via `TurnEnded`.
 ///
@@ -223,6 +325,7 @@ pub(super) fn observe_worker_event(shared: &Shared, session_id: &str, event: &Ru
                 .in_flight_prompts
                 .lock()
                 .retire_turn(session_id, turn_id);
+            retire_persisted_turn(&shared.hub, session_id, turn_id);
         }
         RuntimeEvent::Update {
             update,
@@ -233,6 +336,7 @@ pub(super) fn observe_worker_event(shared: &Shared, session_id: &str, event: &Ru
             == Some("user_message_chunk") =>
         {
             shared.in_flight_prompts.lock().retire_cmid(session_id, id);
+            retire_persisted_cmid(&shared.hub, session_id, id);
         }
         _ => {}
     }
@@ -246,7 +350,9 @@ pub(super) fn provenance_for_controller_command(
     command_id: &str,
     cmid: Option<&str>,
 ) -> (Option<DeliveryOrigin>, Option<DeliveryOrigin>) {
-    if let Some(tracked) = shared.in_flight_prompts.lock().take_command(command_id)
+    let tracked = shared.in_flight_prompts.lock().take_command(command_id);
+    retire_persisted_command(&shared.hub, session_id, command_id);
+    if let Some(tracked) = tracked
         && tracked.session_id == session_id
     {
         return (tracked.origin, tracked.initiator);
@@ -295,6 +401,35 @@ fn join_content_text(content: &[serde_json::Value]) -> String {
 ///     strip `cmid = None` so worker-supplied text can never mint Owner
 ///     provenance or collide with immutable records.
 /// - Otherwise (already echoed, forged, or replayed), drop without requeuing.
+fn requeue_tracked_undelivered(
+    hub: &crate::core::Hub,
+    session_id: &str,
+    command_id: &str,
+    tracked: InFlightPrompt,
+    error: String,
+) {
+    if tracked.cmid.as_deref().is_some_and(|id| {
+        hub.is_cmid_already_echoed(session_id, id) || hub.is_cmid_parked_or_fenced(session_id, id)
+    }) {
+        tracing::warn!(
+            session = %session_id,
+            %command_id,
+            "dropping UndeliveredPrompt for already-echoed or parked-draft dispatch"
+        );
+        return;
+    }
+    let text = join_content_text(&tracked.content);
+    hub.requeue_prompt(
+        session_id,
+        text,
+        tracked.content,
+        tracked.cmid,
+        tracked.origin,
+        tracked.initiator,
+    );
+    hub.broadcast_error(Some(session_id.to_owned()), error);
+}
+
 pub(super) fn handle_undelivered_prompt(
     shared: &Shared,
     session_id: &str,
@@ -306,37 +441,42 @@ pub(super) fn handle_undelivered_prompt(
     if !shared.hub.accepts_runtime_projection(session_id) {
         return;
     }
-    if let Some(tracked) = shared
+    let tracked = if let Some(tracked) = shared
         .in_flight_prompts
         .lock()
         .take_matching(command_id, session_id, cmid)
     {
-        if tracked.cmid.as_deref().is_some_and(|id| {
-            shared.hub.is_cmid_already_echoed(session_id, id)
-                || shared.hub.is_cmid_parked_or_fenced(session_id, id)
-        }) {
-            tracing::warn!(
-                session = %session_id,
-                %command_id,
-                "dropping UndeliveredPrompt for already-echoed or parked-draft dispatch"
-            );
-            return;
-        }
-        let text = join_content_text(&tracked.content);
-        shared.hub.requeue_prompt(
-            session_id,
-            text,
-            tracked.content,
-            tracked.cmid,
-            tracked.origin,
-            tracked.initiator,
-        );
-        shared
-            .hub
-            .broadcast_error(Some(session_id.to_owned()), error);
+        retire_persisted_command(&shared.hub, session_id, command_id);
+        Some(tracked)
+    } else {
+        take_persisted_matching(&shared.hub, session_id, command_id, cmid)
+    };
+    if let Some(tracked) = tracked {
+        requeue_tracked_undelivered(&shared.hub, session_id, command_id, tracked, error);
         return;
     }
     handle_unverified_undelivered_prompt(&shared.hub, session_id, cmid, content, error);
+}
+
+/// Handle an `UndeliveredPrompt` when only `&Hub` is available (e.g. `apply_event`),
+/// consulting durable `SESSION_IN_FLIGHT_PROMPTS_PREFIX` records before falling
+/// back to the fail-closed unverified handler.
+pub(super) fn handle_undelivered_from_hub_or_unverified(
+    hub: &crate::core::Hub,
+    session_id: &str,
+    command_id: &str,
+    cmid: Option<&str>,
+    content: Vec<serde_json::Value>,
+    error: String,
+) {
+    if !hub.accepts_runtime_projection(session_id) {
+        return;
+    }
+    if let Some(tracked) = take_persisted_matching(hub, session_id, command_id, cmid) {
+        requeue_tracked_undelivered(hub, session_id, command_id, tracked, error);
+        return;
+    }
+    handle_unverified_undelivered_prompt(hub, session_id, cmid, content, error);
 }
 
 /// Fail-closed fallback for an `UndeliveredPrompt` without a matching

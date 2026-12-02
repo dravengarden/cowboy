@@ -12,61 +12,11 @@ pub use drafts::{
 mod explicit_intent;
 mod retry;
 mod submit;
+mod turn_lifecycle;
 
 pub(super) use explicit_intent::ExplicitIntent;
 pub(in crate::core) use explicit_intent::strip_displaced_intents;
-
-impl Hub {
-    /// Restore `(hibernated, clean_recycled)` for a persisted session before `meta` is moved.
-    pub(super) fn restored_exit_flags(
-        &self,
-        id: &str,
-        status: Status,
-        log: &[Envelope],
-    ) -> (bool, bool) {
-        let hibernated = context_rollover::restored_hibernated(self, id, status, log);
-        let clean_recycled = status == Status::Exited
-            && log.iter().rev().find_map(|env| match &env.event {
-                Event::Lifecycle { status, detail } => Some((*status, detail.as_deref())),
-                _ => None,
-            }) == Some((
-                Status::Exited,
-                Some(crate::acp_wrap_up::CLEAN_RECYCLE_EXIT_DETAIL),
-            ));
-        (hibernated, clean_recycled)
-    }
-
-    /// Update `hibernated` and `clean_recycled` flags on a status transition
-    /// and return whether this exit edge is eligible to auto-revive unpaused
-    /// queued work (respecting failure/refusal holds: never reviving out of
-    /// `Status::Crashed`).
-    pub(super) fn update_exit_revive_flags(
-        &self,
-        session_id: &str,
-        s: &mut Session,
-        was: Status,
-        status: Status,
-        detail: Option<&str>,
-    ) -> bool {
-        let next_hibernated = status == Status::Exited && detail == Some("hibernated");
-        if s.hibernated != next_hibernated {
-            s.hibernated = next_hibernated;
-            self.set_setting(
-                format!("{}{session_id}", settings_keys::SESSION_HIBERNATED_PREFIX),
-                if next_hibernated {
-                    serde_json::Value::Bool(true)
-                } else {
-                    serde_json::Value::Null
-                },
-            );
-        }
-        let next_clean_recycled = status == Status::Exited
-            && detail == Some(crate::acp_wrap_up::CLEAN_RECYCLE_EXIT_DETAIL)
-            && was != Status::Crashed;
-        s.clean_recycled = next_clean_recycled;
-        next_hibernated || next_clean_recycled
-    }
-}
+pub(in crate::core) use turn_lifecycle::ExitFlags;
 
 /// The wait of a prompt the full dispatch channel returned.
 const DISPATCH_FULL_WAIT: &str = "the dispatch queue is full";
@@ -397,7 +347,7 @@ impl Hub {
                 return;
             }
             let effective_revive = allow_revive
-                || ((s.hibernated || s.clean_recycled) && s.meta.status == Status::Exited);
+                || (s.exit_flags.allows_exited_revive() && s.meta.status == Status::Exited);
             let decision = Self::drain_decision(s, effective_revive, manual, |cmid| {
                 self.context_allows_dispatch(session_id, cmid)
             });
@@ -545,68 +495,6 @@ impl Hub {
             }
         }
         self.try_drain(session_id);
-    }
-
-    /// Complete one agent turn and release at most one dispatch guard.
-    ///
-    /// Runtime transports publish both `TurnEnded` and a trailing idle status.
-    /// The first completion drains the next prompt; the second must be a no-op
-    /// until that prompt reports its own `Busy` start, otherwise two queued
-    /// prompts can be handed to the same worker at once.
-    pub fn complete_turn(&self, session_id: &str) {
-        let first_completion = {
-            let mut sessions = self.inner.sessions.lock();
-            let Some(s) = sessions.get_mut(session_id) else {
-                return;
-            };
-            if s.turn_completion_latched || s.dispatch_pending.is_some() {
-                false
-            } else {
-                s.in_flight = false;
-                s.dispatch_pending = None;
-                s.turn_completion_latched = true;
-                true
-            }
-        };
-        if first_completion {
-            self.try_drain(session_id);
-        }
-    }
-
-    /// Reconcile an authoritative runtime snapshot that says the worker is idle.
-    ///
-    /// Remote worker lifecycle events can straddle a Machine broker reconnect.
-    /// If Cowboy missed the Busy -> Running edge, the Hub may still retain the
-    /// dispatch guard even though the worker snapshot proves that no turn is
-    /// active. Callers must first prove that no prompt command is still pending
-    /// in the controller; otherwise a Running snapshot can merely predate a
-    /// prompt that is still travelling to the worker.
-    pub fn reconcile_runtime_idle(&self, session_id: &str, expected_epoch: u64) {
-        let released = {
-            let mut sessions = self.inner.sessions.lock();
-            let Some(s) = sessions.get_mut(session_id) else {
-                return;
-            };
-            if s.meta.status != Status::Running
-                || !s.in_flight
-                || s.in_flight_epoch != expected_epoch
-                || s.dispatch_pending.is_some()
-            {
-                false
-            } else {
-                s.in_flight = false;
-                s.dispatch_pending = None;
-                s.turn_completion_latched = true;
-                true
-            }
-        };
-        if released {
-            tracing::warn!(
-                session = %session_id,
-                "authoritative idle runtime snapshot released stale in-flight guard"
-            );
-            self.try_drain(session_id);
-        }
     }
 
     /// Put a dispatched-but-never-run prompt BACK on the queue front.

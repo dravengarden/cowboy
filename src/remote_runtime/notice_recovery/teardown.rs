@@ -304,7 +304,7 @@ pub(in crate::remote_runtime) fn requeue_rejected_command(
         requeue_rejected_ordinary_prompt(shared, session_id, command_id, content, cid, reason);
         return;
     }
-    shared.in_flight_prompts.lock().retire_command(&command_id);
+    super::super::prompt_tracking::retire_command(shared, session_id, &command_id);
     let reason = reason.unwrap_or_else(|| "runtime rejected command".to_owned());
     let fallback_text = content
         .iter()
@@ -438,6 +438,7 @@ pub(in crate::remote_runtime) fn revive_and_try_prompt(
             sent.remove(&ensure_key);
             pending.insert(ensure_key, CoreCommand::EnsureSession { session });
         }
+        let tracked_for_persist = tracked.clone();
         shared
             .in_flight_prompts
             .lock()
@@ -462,6 +463,12 @@ pub(in crate::remote_runtime) fn revive_and_try_prompt(
         drop(pending);
         drop(recovery_fences);
         drop(startups);
+        super::super::prompt_tracking::persist_in_flight_prompt(
+            &shared.hub,
+            &session_id,
+            &command_id,
+            &tracked_for_persist,
+        );
         shared.hub.set_status(&session_id, Status::Starting, None);
     }
     super::super::queue_persisted_config_for_session(shared, &session_id, false);
@@ -545,7 +552,7 @@ pub(in crate::remote_runtime) fn park_ambiguous_prompt_command(
         ..
     } = command
     {
-        shared.in_flight_prompts.lock().retire_command(&command_id);
+        super::super::prompt_tracking::retire_command(shared, session_id, &command_id);
         let is_call_notice = cmid.as_deref().is_some_and(is_tracked_notice_cmid);
         if !is_call_notice {
             let (text, cleaned) =

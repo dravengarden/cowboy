@@ -377,52 +377,94 @@ pub(crate) fn salvage_one_prompt(
 /// `prompt_lock` and started. Every still-armed entry is salvaged on teardown
 /// (clean recycle, crash, or shutdown) ahead of buffered `cmd_rx` prompts, and
 /// requeued in reverse order so front-insertion restores exact original order.
+pub(crate) type PeekedDispatchInputs = (Vec<ContentBlock>, Option<String>, Option<String>, bool);
+
 #[derive(Default)]
 pub(crate) struct UndispatchedPrompts {
     next_seq: AtomicU64,
-    entries: Mutex<Vec<(u64, PendingPromptPayload)>>,
+    entries: Mutex<Vec<(u64, Option<u64>, PendingPromptPayload)>>,
 }
 
 impl UndispatchedPrompts {
+    #[cfg(test)]
     pub(crate) fn push(&self, payload: PendingPromptPayload) -> u64 {
+        self.push_with_ack(payload, None)
+    }
+
+    pub(crate) fn push_with_ack(
+        &self,
+        payload: PendingPromptPayload,
+        ack_uncertain: Option<u64>,
+    ) -> u64 {
         let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
-        self.entries.lock().push((seq, payload));
+        self.entries.lock().push((seq, ack_uncertain, payload));
         seq
+    }
+
+    /// Inspect an armed prompt's dispatch inputs without disarming it, keeping
+    /// the entry salvageable across async config/memory/steering waits (R4-#1).
+    pub(crate) fn peek_dispatch_inputs(&self, seq: u64) -> Option<PeekedDispatchInputs> {
+        let entries = self.entries.lock();
+        let (_, _, (blocks, cmid, command_id, completion)) =
+            entries.iter().find(|(id, _, _)| *id == seq)?;
+        Some((
+            blocks.clone(),
+            cmid.clone(),
+            command_id.clone(),
+            completion.is_some(),
+        ))
+    }
+
+    pub(crate) fn contains(&self, seq: u64) -> bool {
+        self.entries.lock().iter().any(|(id, _, _)| *id == seq)
     }
 
     pub(crate) fn take(&self, seq: u64) -> Option<PendingPromptPayload> {
         let mut entries = self.entries.lock();
-        let pos = entries.iter().position(|(id, _)| *id == seq)?;
-        Some(entries.remove(pos).1)
+        let pos = entries.iter().position(|(id, _, _)| *id == seq)?;
+        Some(entries.remove(pos).2)
+    }
+
+    /// Atomically extract `seq` plus every subsequent armed prompt whose
+    /// admission check fails, in FIFO arrival order, so salvaging them in
+    /// reverse preserves exact queue ordering under `Hub::requeue_prompt` (R4-#13).
+    pub(crate) fn take_rejected_fifo(
+        &self,
+        seq: u64,
+        mut is_rejected: impl FnMut(Option<u64>) -> bool,
+    ) -> Vec<PendingPromptPayload> {
+        let mut entries = self.entries.lock();
+        let Some(pos) = entries.iter().position(|(id, _, _)| *id == seq) else {
+            return Vec::new();
+        };
+        let mut rejected = vec![entries.remove(pos).2];
+        let mut idx = pos;
+        while idx < entries.len() {
+            if is_rejected(entries[idx].1) {
+                rejected.push(entries.remove(idx).2);
+            } else {
+                idx += 1;
+            }
+        }
+        rejected
     }
 
     pub(crate) fn drain_fifo(&self) -> Vec<PendingPromptPayload> {
         let mut entries = self.entries.lock();
         std::mem::take(&mut *entries)
             .into_iter()
-            .map(|(_, payload)| payload)
+            .map(|(_, _, payload)| payload)
             .collect()
     }
 }
 
-/// Close command admission BEFORE draining so racing senders fail with
-/// `SendError`, collect all armed `undispatched` prompts followed by all
-/// buffered `cmd_rx` prompts in FIFO arrival order, and requeue them in reverse
-/// order so `Hub::requeue_prompt`'s front-insertion restores exact FIFO order.
-pub(crate) fn salvage_all_prompts<T>(
-    cmd_rx: &mut tokio::sync::mpsc::UnboundedReceiver<T>,
-    undispatched: &UndispatchedPrompts,
+/// Salvage a FIFO slice of rejected/undispatched prompts in reverse order so
+/// `Hub::requeue_prompt`'s front-insertion restores exact original FIFO order.
+pub(crate) fn salvage_fifo_prompts(
+    fifo: Vec<PendingPromptPayload>,
     reason: &str,
-    mut extract: impl FnMut(T) -> Option<PendingPromptPayload>,
     mut requeue: impl FnMut(String, Vec<Value>, Option<String>, Option<String>),
 ) {
-    cmd_rx.close();
-    let mut fifo = undispatched.drain_fifo();
-    while let Ok(cmd) = cmd_rx.try_recv() {
-        if let Some(payload) = extract(cmd) {
-            fifo.push(payload);
-        }
-    }
     for (blocks, cmid, command_id, completion) in fifo.into_iter().rev() {
         salvage_one_prompt(
             blocks,
@@ -435,6 +477,29 @@ pub(crate) fn salvage_all_prompts<T>(
             },
         );
     }
+}
+
+/// Close command admission BEFORE draining so racing senders fail with
+/// `SendError`, collect all armed `undispatched` prompts followed by all
+/// buffered `cmd_rx` prompts in FIFO arrival order (using `.recv().await` so
+/// concurrent sends that reserved a slot before `close()` cannot be skipped by
+/// `try_recv()` — R4-#2), and requeue them in reverse order so
+/// `Hub::requeue_prompt`'s front-insertion restores exact FIFO order.
+pub(crate) async fn salvage_all_prompts<T>(
+    cmd_rx: &mut tokio::sync::mpsc::UnboundedReceiver<T>,
+    undispatched: &UndispatchedPrompts,
+    reason: &str,
+    mut extract: impl FnMut(T) -> Option<PendingPromptPayload>,
+    requeue: impl FnMut(String, Vec<Value>, Option<String>, Option<String>),
+) {
+    cmd_rx.close();
+    let mut fifo = undispatched.drain_fifo();
+    while let Some(cmd) = cmd_rx.recv().await {
+        if let Some(payload) = extract(cmd) {
+            fifo.push(payload);
+        }
+    }
+    salvage_fifo_prompts(fifo, reason, requeue);
 }
 
 /// Drain the coalesced 1-slot wrap-up hint and forward `cowboy/wrapUpHint` to
@@ -873,8 +938,8 @@ mod tests {
         assert!(err.is_err());
     }
 
-    #[test]
-    fn salvage_all_prompts_closes_rx_salvages_armed_and_preserves_fifo_order() {
+    #[tokio::test]
+    async fn salvage_all_prompts_closes_rx_salvages_armed_and_preserves_fifo_order() {
         let undispatched = UndispatchedPrompts::default();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let block = |s: &str| {
@@ -924,7 +989,8 @@ mod tests {
             |text, _content, cmid, cmd_id| {
                 durable_queue.insert(0, (text, cmid, cmd_id));
             },
-        );
+        )
+        .await;
         // R3-#1: cmd_rx MUST be closed so any racing send fails with SendError.
         assert!(
             tx.send((block("late"), None, Some("cmd-late".into()), None))
@@ -952,6 +1018,66 @@ mod tests {
                     Some("cmid-F".to_owned()),
                     Some("cmd-F".to_owned())
                 ),
+            ]
+        );
+    }
+
+    #[test]
+    fn undispatched_prompts_peek_keeps_entry_armed_and_rejected_batch_preserves_fifo() {
+        let undispatched = UndispatchedPrompts::default();
+        let block = |s: &str| {
+            vec![ContentBlock::Text(
+                agent_client_protocol::schema::v1::TextContent::new(s),
+            )]
+        };
+        let seq_b = undispatched.push_with_ack(
+            (
+                block("B"),
+                Some("cmid-B".into()),
+                Some("cmd-B".into()),
+                None,
+            ),
+            Some(0),
+        );
+        let seq_c =
+            undispatched.push_with_ack((block("C"), None, Some("cmd-C".into()), None), Some(0));
+        let seq_d = undispatched.push_with_ack(
+            (
+                block("D"),
+                Some("cmid-D".into()),
+                Some("cmd-D".into()),
+                None,
+            ),
+            Some(2),
+        );
+
+        // R4-#1: peeking dispatch inputs must leave entry armed for teardown salvage.
+        let (peek_blocks, peek_cmid, peek_cmd, has_comp) =
+            undispatched.peek_dispatch_inputs(seq_b).expect("armed B");
+        assert_eq!(peek_blocks.len(), 1);
+        assert_eq!(peek_cmid.as_deref(), Some("cmid-B"));
+        assert_eq!(peek_cmd.as_deref(), Some("cmd-B"));
+        assert!(!has_comp);
+        assert!(undispatched.contains(seq_b));
+
+        // R4-#13: failing admission at B extracts B and subsequent failing C atomically,
+        // leaving D (ack=2 >= 1) armed, and reverse salvage preserves exact FIFO order.
+        let rejected = undispatched.take_rejected_fifo(seq_b, |ack| ack.unwrap_or(0) < 1);
+        assert_eq!(rejected.len(), 2);
+        assert!(!undispatched.contains(seq_b));
+        assert!(!undispatched.contains(seq_c));
+        assert!(undispatched.contains(seq_d));
+
+        let mut durable_queue = vec![("tail".to_owned(), None, None)];
+        salvage_fifo_prompts(rejected, "uncertain", |text, _content, cmid, cmd_id| {
+            durable_queue.insert(0, (text, cmid, cmd_id));
+        });
+        assert_eq!(
+            durable_queue,
+            vec![
+                ("B".to_owned(), Some("cmid-B".into()), Some("cmd-B".into())),
+                ("C".to_owned(), None, Some("cmd-C".into())),
+                ("tail".to_owned(), None, None),
             ]
         );
     }

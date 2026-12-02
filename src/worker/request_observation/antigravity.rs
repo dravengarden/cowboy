@@ -353,6 +353,21 @@ fn append_proxy_diagnostics(mut fields: Fields, cowboy: &Map<String, Value>) -> 
         fields = fields.string("backend_class", class);
     }
 
+    if let Some(partial) = cowboy
+        .get("partial_turn_usage")
+        .and_then(|raw| {
+            serde_json::from_value::<agent_client_protocol::schema::v1::Usage>(raw.clone()).ok()
+        })
+        .and_then(|usage| TurnUsage::from_acp_for_provider("antigravity", &usage))
+    {
+        fields = fields
+            .integer("partial_input_tokens", Some(partial.input_tokens))
+            .integer("partial_output_tokens", Some(partial.output_tokens))
+            .integer("partial_total_tokens", Some(partial.total_tokens))
+            .integer("partial_cache_read_tokens", partial.cached_input_tokens)
+            .integer("partial_cache_write_tokens", partial.cache_write_tokens);
+    }
+
     let diag = cowboy
         .get("antigravity_cache_diagnostics")
         .and_then(Value::as_object)
@@ -478,6 +493,41 @@ mod tests {
         assert_eq!(ints.get("end_context_used"), Some(&58000));
         assert_eq!(ints.get("context_size"), Some(&1048576));
         assert!(!ints.contains_key("subagent_step_count"));
+    }
+
+    #[test]
+    fn proxy_diagnostics_records_partial_turn_usage_separately_from_whole_turn_tokens() {
+        let partial = serde_json::json!({
+            "antigravity_backend": { "class": "rate_limited", "barrier": true, "dispatches": 1 },
+            "partial_turn_usage": {
+                "inputTokens": 1200,
+                "outputTokens": 340,
+                "totalTokens": 1540,
+                "cachedReadTokens": 800,
+                "cachedWriteTokens": 0
+            }
+        });
+        let fields = append_proxy_diagnostics(Fields::default(), partial.as_object().unwrap());
+        let with_tokens = Tokens::default().fields(fields, "normalized_total");
+        let ints = extract_ints(&with_tokens);
+        assert_eq!(ints.get("partial_input_tokens"), Some(&1200));
+        assert_eq!(ints.get("partial_output_tokens"), Some(&340));
+        assert_eq!(ints.get("partial_total_tokens"), Some(&1540));
+        assert_eq!(ints.get("partial_cache_read_tokens"), Some(&800));
+        // Antigravity does not meter cache writes, so zero cache_write is omitted.
+        assert!(!ints.contains_key("partial_cache_write_tokens"));
+        // Whole-turn token counters remain unset when full turn usage is absent.
+        assert!(!ints.contains_key("input_tokens"));
+        assert!(!ints.contains_key("output_tokens"));
+
+        let malformed = serde_json::json!({
+            "partial_turn_usage": { "inputTokens": "not-a-number" }
+        });
+        let malformed_ints = extract_ints(&append_proxy_diagnostics(
+            Fields::default(),
+            malformed.as_object().unwrap(),
+        ));
+        assert!(!malformed_ints.contains_key("partial_input_tokens"));
     }
 
     #[test]

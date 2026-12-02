@@ -701,10 +701,15 @@ impl Broker {
         tx: &mpsc::UnboundedSender<Frame>,
         mut worker: Box<WorkerSnapshot>,
     ) {
+        let workers = self.workers.lock();
         let pending = self.pending_commands.lock();
         let state = self.crashed_drains.inner.lock();
         let departing = self.departing_cleanup.lock();
-        worker.pending_prompt_count = pending.get(&worker.session_id).map_or(0, |commands| {
+        let worker_pending = workers
+            .get(&worker.session_id)
+            .filter(|peer| peer.epoch == worker.worker_epoch && worker.has_connected_owner())
+            .map_or(0, |peer| peer.snapshot.pending_prompt_count);
+        let broker_pending = pending.get(&worker.session_id).map_or(0, |commands| {
             u64::try_from(
                 commands
                     .iter()
@@ -713,6 +718,7 @@ impl Broker {
             )
             .unwrap_or(u64::MAX)
         });
+        worker.pending_prompt_count = worker_pending.saturating_add(broker_pending);
         worker.crashed_drain_active = worker.has_connected_owner()
             && Self::has_crashed_drain_for_epoch_locked(
                 &state,
@@ -745,6 +751,7 @@ impl Broker {
             || has_drain
             || !snapshot.drain_requested
             || snapshot.current_turn_id.is_some()
+            || snapshot.pending_prompt_count > 0
             || !snapshot.pending_permissions.is_empty()
             || !matches!(snapshot.state, WorkerState::Running | WorkerState::Draining)
             || replacing.contains_key(session_id)

@@ -7,6 +7,7 @@ import {
   AgyLog,
   BARRIER_METHOD,
   classify,
+  hasBackendActivity,
   isAuthStepFailure,
   isAutoContinuableStepFailure,
   isIncompleteObservation,
@@ -838,7 +839,11 @@ test("R3 evidence hardening: bisected lines/JSON rewind cursor and mark incomple
     writeFileSync(file, completeLine + partialLine);
     const log = new AgyLog(dir, 8888);
     const midLine = await log.settle(0, "s", "end_turn");
-    assert.equal(isIncompleteObservation(midLine), true, "live mid-line write must mark incomplete");
+    assert.equal(
+      isIncompleteObservation(midLine),
+      true,
+      "live mid-line write must mark incomplete",
+    );
     assert.equal(
       settledEndOffsetFor(midLine),
       Buffer.byteLength(completeLine, "utf8"),
@@ -851,12 +856,13 @@ test("R3 evidence hardening: bisected lines/JSON rewind cursor and mark incomple
 
     // Now test bisected multiline REQUEST_FAILURE JSON payload.
     const jsonStartOffset = settledEndOffsetFor(completedMidLine);
-    const jsonHead = [
-      "E1202 05:00:03.000000 8888 http_helpers.go:412] Failed to make code assist backend request (https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse): {",
-      '  "error": {',
-      '    "code": 403,',
-      '    "status": "PERMISSION_DENIED",',
-    ].join("\n") + "\n";
+    const jsonHead =
+      [
+        "E1202 05:00:03.000000 8888 http_helpers.go:412] Failed to make code assist backend request (https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse): {",
+        '  "error": {',
+        '    "code": 403,',
+        '    "status": "PERMISSION_DENIED",',
+      ].join("\n") + "\n";
     appendFileSync(file, jsonHead);
     const bisectedJson = await log.settle(jsonStartOffset, "s", "end_turn");
     assert.equal(
@@ -869,15 +875,111 @@ test("R3 evidence hardening: bisected lines/JSON rewind cursor and mark incomple
       jsonStartOffset,
       "cursor must rewind to REQUEST_FAILURE header line",
     );
-    const jsonTail = [
-      '    "details": [{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "VALIDATION_REQUIRED"}]',
-      "  }",
-      "}",
-    ].join("\n") + "\n";
+    const jsonTail =
+      [
+        '    "details": [{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "VALIDATION_REQUIRED"}]',
+        "  }",
+        "}",
+      ].join("\n") + "\n";
     appendFileSync(file, jsonTail);
     const fullJson = await log.settle(settledEndOffsetFor(bisectedJson), "s", "end_turn");
     assert.equal(isIncompleteObservation(fullJson), false);
     assert.equal(fullJson.class, "verification_required");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("R4 evidence hardening: classify complete prefix only, track oversized unclosed REQUEST_FAILURE, and count all backend activity", async () => {
+  // 1. R4-#12: Structured HTTP 401 request_failure without executor line, non-transient retry,
+  // and native cancellation all count as backend activity (vetoing quiet-gap retry and zero-usage proof).
+  const req401 = [
+    "E1202 05:00:01.000000 9001 http_helpers.go:412] Failed to make code assist backend request (https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse): {",
+    '  "error": { "code": 401, "status": "UNAUTHENTICATED" }',
+    "}",
+  ].join("\n");
+  const c401 = classify(parseRecords(req401));
+  assert.equal(c401.class, "ok");
+  assert.equal(
+    hasBackendActivity(c401),
+    true,
+    "structured 401 request_failure must count as backend activity",
+  );
+
+  const nonTransientRetry =
+    "W1202 05:00:02.000000 9001 run.go:108] Run: attempt 1 failed (transport error (InvalidArgument, HTTP 400): bad request";
+  const cRetry = classify(parseRecords(nonTransientRetry));
+  assert.equal(cRetry.transient, 0);
+  assert.equal(
+    hasBackendActivity(cRetry),
+    true,
+    "non-transient retry must count as backend activity",
+  );
+
+  const cancelled =
+    "E1202 05:00:03.000000 9001 errorreport.go:282] agent executor error: generating and executing: transport error (Canceled, HTTP 499): context canceled";
+  const cCancel = classify(parseRecords(cancelled));
+  assert.equal(
+    hasBackendActivity(cCancel),
+    true,
+    "native cancellation must count as backend activity",
+  );
+
+  // 2. R4-#16: Unfinished trailing live line ending in `unknown model key ...: model not found`
+  // MUST NOT be classified until its trailing newline completes (preventing false catalog poisoning).
+  const dir = mkdtempSync(join(tmpdir(), "cowboy-agy-r4-"));
+  try {
+    const file = join(dir, "acp-server-20261202-9001.log");
+    const unfinishedCatalogLine =
+      "E1202 05:00:04.000000 9001 errorreport.go:282] agent executor error: generating and executing: unknown model key MODEL_TEMP: model not found";
+    writeFileSync(file, unfinishedCatalogLine);
+    const log = new AgyLog(dir, 9001);
+    const partial = await log.settle(0, "s", "end_turn");
+    assert.equal(isIncompleteObservation(partial), true);
+    assert.equal(settledEndOffsetFor(partial), 0);
+    assert.equal(
+      observedCatalogMissesFor(partial).length,
+      0,
+      "unfinished live line must not poison process catalog before newline completes",
+    );
+    // Later bytes turn the line into a non-catalog suffix.
+    appendFileSync(file, " in user comment\n");
+    const completed = await log.settle(settledEndOffsetFor(partial), "s", "end_turn");
+    assert.equal(isIncompleteObservation(completed), false);
+    assert.equal(observedCatalogMissesFor(completed).length, 0);
+
+    // 3. R4-#17: Unclosed REQUEST_FAILURE exceeding MAX_JSON_BLOCK (>64 KiB) ending in `\n`
+    // MUST still mark incomplete and rewind cursor to its header (never advancing to EOF).
+    const bigStart = settledEndOffsetFor(completed);
+    const padding = `"pad": "${"a".repeat(70 * 1024)}",`;
+    const bigOpenHead =
+      [
+        "E1202 05:00:05.000000 9001 http_helpers.go:412] Failed to make code assist backend request (https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse): {",
+        '  "error": {',
+        `    ${padding}`,
+        '    "code": 403,',
+      ].join("\n") + "\n";
+    appendFileSync(file, bigOpenHead);
+    const bigOpen = await log.settle(bigStart, "s", "end_turn");
+    assert.equal(
+      isIncompleteObservation(bigOpen),
+      true,
+      "oversized unclosed REQUEST_FAILURE must remain incomplete",
+    );
+    assert.equal(
+      settledEndOffsetFor(bigOpen),
+      bigStart,
+      "cursor must rewind to oversized REQUEST_FAILURE header",
+    );
+    // Even after closing `}` arrives, its >64 KiB body is unreadable -> veto recovery.
+    appendFileSync(file, '    "status": "PERMISSION_DENIED"\n  }\n}\n');
+    const bigClosed = await log.settle(bigStart, "s", "end_turn");
+    assert.equal(
+      isIncompleteObservation(bigClosed),
+      true,
+      "closed oversized REQUEST_FAILURE with unreadable tail must mark incomplete",
+    );
+    assert.equal(hasBackendActivity(bigClosed), true);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

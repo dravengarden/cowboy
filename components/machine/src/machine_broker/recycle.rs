@@ -194,4 +194,61 @@ impl Broker {
         );
         true
     }
+
+    pub(super) fn dormant_exit_detail(
+        state: WorkerState,
+        session_id: &str,
+        failures: &HashMap<String, String>,
+        terminal_exits: &HashMap<String, String>,
+    ) -> Option<String> {
+        match state {
+            WorkerState::Crashed => failures.get(session_id).cloned(),
+            WorkerState::Exited => terminal_exits.get(session_id).cloned(),
+            _ => None,
+        }
+    }
+
+    pub(super) fn clear_terminal_exit_state(&self, session_id: &str) {
+        self.startup_failures.lock().remove(session_id);
+        self.terminal_exits.lock().remove(session_id);
+    }
+
+    pub(super) fn finalize_unreplaced_disconnect(
+        &self,
+        session_id: String,
+        peer: WorkerPeer,
+        exit_detail: Option<String>,
+    ) {
+        let mut snapshot = peer.snapshot;
+        let clean_exit = exit_detail.is_none() && snapshot.state == WorkerState::Exited;
+        snapshot.current_turn_id = None;
+        snapshot.pending_permissions.clear();
+        snapshot.pending_prompt_count = 0;
+        snapshot.native_cycle_active = false;
+        snapshot.native_cycle_id = None;
+        if clean_exit {
+            snapshot.state = WorkerState::Exited;
+            if let Some(detail) = snapshot.exit_detail.clone() {
+                self.terminal_exits
+                    .lock()
+                    .insert(session_id.clone(), detail);
+            } else {
+                self.terminal_exits.lock().remove(&session_id);
+            }
+            self.startup_failures.lock().remove(&session_id);
+            self.session_states
+                .lock()
+                .insert(session_id, WorkerState::Exited);
+        } else {
+            snapshot.state = WorkerState::Crashed;
+            snapshot.exit_detail = exit_detail;
+            self.terminal_exits.lock().remove(&session_id);
+            self.session_states
+                .lock()
+                .insert(session_id, WorkerState::Crashed);
+        }
+        self.send_controller(Frame::Snapshot {
+            worker: Box::new(snapshot),
+        });
+    }
 }

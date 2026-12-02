@@ -2819,3 +2819,44 @@ test("R3 subagent hardening: invalidated reopen clears reopening flag, long warn
   assert.equal(res3.state, "failed");
   assert.match(res3.error, /backend warning/);
 });
+
+test("R4-#18: retired child still latches process-wide staleModelCatalog before ownership exit", async () => {
+  const logMiss =
+    "E1202 05:50:17.047414 44330 errorreport.go:282] agent executor error: generating and executing: unknown model key MODEL_RETIRED_CHILD: model not found";
+  let releaseSettle;
+  const settleGate = new Promise((resolve) => {
+    releaseSettle = resolve;
+  });
+  const made = await parent({
+    backend: () => ({ class: "ok", successes: 1, barrier: true, refusals: [] }),
+  });
+  const childId = await startChild(made, { prompt: "work", description: "Work" });
+  const rt = await made.proxy.runtime;
+  const origSettle = rt.evidence.settle;
+  rt.evidence.settle = async (cursor, sid, stopReason) => {
+    if (sid !== childId) return origSettle(cursor, sid, stopReason);
+    await settleGate;
+    return classify(parseRecords(logMiss));
+  };
+  const p = sent(made.agent, "session/prompt").find((m) => m.params.sessionId === childId);
+  // Reply arrives and enters settle(), which blocks on settleGate.
+  const settlePromise = made.proxy.fromAgent({
+    jsonrpc: "2.0",
+    id: p.id,
+    result: { stopReason: "end_turn" },
+  });
+  await flush();
+  // Parent retires/kills the child while settle is still pending.
+  await made.proxy.subagents.kill("s", childId);
+  assert.equal(made.proxy.staleModelCatalog, false);
+  // Evidence settle now resolves with a MODEL_NOT_FOUND catalog miss.
+  releaseSettle();
+  await settlePromise;
+  await flush();
+  assert.equal(
+    made.proxy.staleModelCatalog,
+    true,
+    "process-wide catalog miss must latch even when the child was retired before settle resolved",
+  );
+  assert.equal(made.proxy.staleModelKeys.has("MODEL_RETIRED_CHILD"), true);
+});

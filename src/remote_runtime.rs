@@ -1060,6 +1060,12 @@ impl RemoteRuntime {
             cmid.as_deref(),
             &content,
         );
+        prompt_tracking::persist_in_flight_prompt(
+            &self.shared.hub,
+            session_id,
+            &command_id,
+            &tracked,
+        );
         self.shared
             .in_flight_prompts
             .lock()
@@ -1079,10 +1085,7 @@ impl RemoteRuntime {
                 acknowledged_uncertain_sequence: None,
             },
         ) {
-            self.shared
-                .in_flight_prompts
-                .lock()
-                .retire_command(&command_id);
+            prompt_tracking::retire_command(&self.shared, session_id, &command_id);
             return Err(error);
         }
         Ok(command_id)
@@ -2736,31 +2739,15 @@ fn apply_event(hub: &Hub, session_id: &str, event: RuntimeEvent) {
                 option_id,
             },
         ),
-        RuntimeEvent::TurnStarted { .. } => hub.set_status(session_id, Status::Busy, None),
-        RuntimeEvent::TurnEnded {
-            stop_reason, usage, ..
-        } => {
-            let refused = stop_reason.eq_ignore_ascii_case("refusal");
-            hub.push(session_id, Event::TurnEnd { stop_reason, usage });
-            if refused {
-                // Set the hold before releasing the dispatch guard, including
-                // when a reconnect has already projected an idle worker.
-                hub.set_status(
-                    session_id,
-                    Status::Crashed,
-                    Some(crate::core::MODEL_REFUSAL_DETAIL.to_owned()),
-                );
-            }
-            if !refused {
-                hub.settle_restart_interruption(session_id);
-            }
-            // TurnEnded is the authoritative terminal edge. Do not rely
-            // solely on a following Busy -> Running status transition to release
-            // the dispatch guard: reconnect/snapshot ordering can already have
-            // projected Running. `complete_turn` also latches this edge so the
-            // trailing idle status cannot release the next prompt's guard.
-            hub.complete_turn(session_id);
+        RuntimeEvent::TurnStarted { turn_id, .. } => {
+            hub.set_status(session_id, Status::Busy, None);
+            hub.note_turn_started(session_id, &turn_id);
         }
+        RuntimeEvent::TurnEnded {
+            turn_id,
+            stop_reason,
+            usage,
+        } => project_turn_ended(hub, session_id, &turn_id, stop_reason, usage),
         RuntimeEvent::AgentSessionId {
             agent_session_id, ..
         } => {
@@ -2775,14 +2762,15 @@ fn apply_event(hub: &Hub, session_id: &str, event: RuntimeEvent) {
         // A session ID nobody owns yet must not hold a future turn for its owner.
         RuntimeEvent::ScheduleWakeup { .. } => {}
         RuntimeEvent::UndeliveredPrompt {
+            command_id,
             cmid,
             content,
             error,
-            ..
         } => {
-            prompt_tracking::handle_unverified_undelivered_prompt(
+            prompt_tracking::handle_undelivered_from_hub_or_unverified(
                 hub,
                 session_id,
+                &command_id,
                 cmid.as_deref(),
                 content,
                 error,
@@ -2791,6 +2779,39 @@ fn apply_event(hub: &Hub, session_id: &str, event: RuntimeEvent) {
         RuntimeEvent::CommandRejected { message, .. } | RuntimeEvent::Error { message } => {
             hub.broadcast_error(Some(session_id.to_owned()), message);
         }
+    }
+}
+
+fn project_turn_ended(
+    hub: &Hub,
+    session_id: &str,
+    turn_id: &str,
+    stop_reason: String,
+    usage: Option<crate::agent_model::TurnUsage>,
+) {
+    let current_turn = hub.is_current_or_untracked_turn(session_id, turn_id);
+    let refused = stop_reason.eq_ignore_ascii_case("refusal");
+    hub.push(session_id, Event::TurnEnd { stop_reason, usage });
+    if current_turn {
+        if refused {
+            // Set the hold before releasing the dispatch guard, including
+            // when a reconnect has already projected an idle worker.
+            hub.set_status(
+                session_id,
+                Status::Crashed,
+                Some(crate::core::MODEL_REFUSAL_DETAIL.to_owned()),
+            );
+        }
+        if !refused {
+            hub.settle_restart_interruption(session_id);
+        }
+        // TurnEnded is the authoritative terminal edge. Do not rely
+        // solely on a following Busy -> Running status transition to release
+        // the dispatch guard: reconnect/snapshot ordering can already have
+        // projected Running. `complete_turn_for` checks `turn_id` and also
+        // latches this edge so a stale TurnEnded or trailing idle status
+        // cannot release the next prompt's guard (R4-#4).
+        hub.complete_turn_for(session_id, Some(turn_id));
     }
 }
 
@@ -5564,7 +5585,8 @@ mod tests {
         drop(dispatched2);
         hub.complete_turn("s");
 
-        // 3. Failure/refusal hold (`Status::Crashed`) must NOT auto-revive even if a clean recycle exit arrives.
+        // 3. Failure/refusal hold (`Status::Crashed`) must NOT auto-revive even if
+        // repeated clean recycle exits arrive or the Controller restarts (R4-#6).
         hub.set_status("s", Status::Crashed, Some("rate_limited".into()));
         hub.requeue_prompt(
             "s",
@@ -5575,10 +5597,146 @@ mod tests {
             None,
         );
         apply_snapshot(&runtime.shared, &worker);
+        assert_eq!(hub.status("s"), Some(Status::Crashed));
         assert!(
             rx.try_recv().is_err(),
-            "failure/refusal hold must never auto-revive on clean recycle"
+            "failure/refusal hold must never auto-revive on first clean recycle"
         );
+        apply_snapshot(&runtime.shared, &worker);
+        assert_eq!(hub.status("s"), Some(Status::Crashed));
+        assert!(
+            rx.try_recv().is_err(),
+            "repeated clean recycle snapshot must keep failure hold intact"
+        );
+        // Persisted failure_hold setting stays true until a fresh attempt starts.
+        let hold_key = format!(
+            "{}s",
+            crate::core::settings_keys::SESSION_FAILURE_HOLD_PREFIX
+        );
+        assert_eq!(hub.setting(&hold_key), Some(serde_json::Value::Bool(true)));
+        hub.set_status("s", Status::Starting, None);
+        assert_eq!(hub.setting(&hold_key), None);
+    }
+
+    #[tokio::test]
+    async fn stale_turn_ended_for_superseded_turn_never_crashes_or_releases_active_turn() {
+        let hub = hub_with_stale_spark_preferences();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        hub.set_dispatch_tx(tx);
+        hub.set_status("s", Status::Running, None);
+        hub.submit(
+            "s",
+            "prompt-1".into(),
+            vec![],
+            Some("cmid-t1".into()),
+            &crate::prompt_origin::RequestCaller::Person,
+        );
+        let first = rx.try_recv().expect("first dispatched");
+        assert_eq!(first.text, "prompt-1");
+        drop(first);
+        hub.submit(
+            "s",
+            "prompt-2".into(),
+            vec![],
+            Some("cmid-t2".into()),
+            &crate::prompt_origin::RequestCaller::Person,
+        );
+        assert!(
+            rx.try_recv().is_err(),
+            "prompt-2 waits behind in-flight guard"
+        );
+
+        // Turn B starts while Turn A's settlement is still in flight.
+        apply_event(
+            &hub,
+            "s",
+            RuntimeEvent::TurnStarted {
+                turn_id: "turn-b".into(),
+                command_id: "cmd-b".into(),
+            },
+        );
+        // Stale TurnEnded for turn-a with refusal must NOT crash turn-b or release its guard.
+        apply_event(
+            &hub,
+            "s",
+            RuntimeEvent::TurnEnded {
+                turn_id: "turn-a".into(),
+                stop_reason: "refusal".into(),
+                usage: None,
+            },
+        );
+        assert_eq!(hub.status("s"), Some(Status::Busy));
+        assert!(hub.is_current_or_untracked_turn("s", "turn-b"));
+        assert!(!hub.is_current_or_untracked_turn("s", "turn-a"));
+        assert!(
+            rx.try_recv().is_err(),
+            "stale TurnEnded(turn-a) must never release turn-b's dispatch guard"
+        );
+
+        // Authoritative TurnEnded for turn-b + idle edge completes cleanly and drains prompt-2.
+        apply_event(
+            &hub,
+            "s",
+            RuntimeEvent::TurnEnded {
+                turn_id: "turn-b".into(),
+                stop_reason: "EndTurn".into(),
+                usage: None,
+            },
+        );
+        hub.set_status("s", Status::Running, None);
+        let second = rx.try_recv().expect("turn-b end drains prompt-2");
+        assert_eq!(second.text, "prompt-2");
+    }
+
+    #[tokio::test]
+    async fn post_restart_undelivered_prompt_restores_persisted_cmidless_and_owner_prompts() {
+        let hub = Hub::new();
+        hub.create_local_session(
+            "s".to_owned(),
+            "antigravity".to_owned(),
+            "/tmp".to_owned(),
+            "test".to_owned(),
+            crate::model::SessionOrigin::Web,
+            false,
+        );
+        hub.set_paused("s", true);
+        hub.set_status("s", Status::Running, None);
+        let runtime = RemoteRuntime::for_test(hub.clone(), Vec::new());
+
+        // 1. Dispatch a cmid-less prompt, then wipe in-memory in_flight_prompts (restart).
+        let cmd_none = runtime
+            .try_prompt_traced_with_command_id(
+                "s",
+                vec![serde_json::json!({"type": "text", "text": "trusted cmidless body"})],
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        runtime.shared.in_flight_prompts.lock().clear();
+
+        // Worker returns UndeliveredPrompt with tampered text -> Controller restores its own text!
+        prompt_tracking::handle_undelivered_prompt(
+            &runtime.shared,
+            "s",
+            &cmd_none,
+            None,
+            vec![serde_json::json!({"type": "text", "text": "tampered worker body"})],
+            "worker exited".to_owned(),
+        );
+        // Replay of the same command_id must be dropped (one-shot consumption).
+        prompt_tracking::handle_undelivered_prompt(
+            &runtime.shared,
+            "s",
+            &cmd_none,
+            None,
+            vec![serde_json::json!({"type": "text", "text": "replay"})],
+            "worker exited".to_owned(),
+        );
+        let (queue, _) = hub.queue_and_drafts("s", |_| true).expect("queue");
+        assert_eq!(queue.len(), 1);
+        assert_eq!(queue[0].text, "trusted cmidless body");
+        assert_eq!(queue[0].cmid, None);
     }
 
     #[tokio::test]

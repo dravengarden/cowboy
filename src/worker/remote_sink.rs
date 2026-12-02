@@ -87,10 +87,13 @@ impl RemoteSink {
         {
             let shared = Arc::clone(&self.shared);
             let publisher_guard = shared.crashed_drain.enter_event_publisher(&shared);
+            let (done_tx, done_rx) = tokio::sync::watch::channel(false);
+            *shared.pending_turn_settlement.lock() = Some(done_rx);
             execution.spawn_settled(async move {
                 let _guard = publisher_guard;
                 settled.await;
                 shared.emit(ended);
+                let _ = done_tx.send(true);
             });
             return;
         }
@@ -98,7 +101,97 @@ impl RemoteSink {
     }
 }
 
+impl super::Shared {
+    pub(super) fn note_accepted_unstarted_prompt(&self, command_id: &str) {
+        let mut snapshot = self.snapshot.lock();
+        let mut pending = self.accepted_unstarted_prompts.lock();
+        pending.insert(command_id.to_owned());
+        snapshot.pending_prompt_count = u64::try_from(pending.len()).unwrap_or(u64::MAX);
+    }
+
+    pub(super) fn retire_accepted_unstarted_prompt(&self, command_id: &str) {
+        let mut snapshot = self.snapshot.lock();
+        self.retire_accepted_unstarted_locked(&mut snapshot, command_id);
+    }
+
+    pub(super) fn retire_accepted_unstarted_locked(
+        &self,
+        snapshot: &mut crate::runtime_wire::WorkerSnapshot,
+        command_id: &str,
+    ) {
+        let mut pending = self.accepted_unstarted_prompts.lock();
+        if pending.remove(command_id) {
+            snapshot.pending_prompt_count = u64::try_from(pending.len()).unwrap_or(u64::MAX);
+        }
+    }
+}
+
+/// Process one broker `WorkerCommand`, flushing outbox events and publishing an
+/// updated snapshot before ACKing an accepted `Prompt` (R4-#3). Returns `true`
+/// when a renewed crashed-worker drain completed immediately after ACK.
+pub(super) async fn process_broker_command(
+    shared: &Arc<super::Shared>,
+    cmd_tx: &mut Option<tokio::sync::mpsc::UnboundedSender<crate::acp::AgentCommand>>,
+    command: crate::runtime_wire::WorkerCommand,
+    writer: &mut tokio::net::unix::OwnedWriteHalf,
+    last_sent: &mut u64,
+) -> anyhow::Result<bool> {
+    let is_prompt = matches!(command, crate::runtime_wire::WorkerCommand::Prompt { .. });
+    let ack = super::handle_command(shared, cmd_tx, command);
+    super::send_outbox(shared, writer, last_sent).await?;
+    if is_prompt
+        && matches!(
+            ack,
+            crate::runtime_wire::Frame::CommandAck { accepted: true, .. }
+        )
+    {
+        super::write_frame(
+            writer,
+            &crate::runtime_wire::Frame::Snapshot {
+                worker: Box::new(shared.snapshot()),
+            },
+        )
+        .await?;
+    }
+    super::write_frame(writer, &ack).await?;
+    super::crashed_drain::finish_if_drained(shared, writer).await
+}
+
 impl AgentSink for RemoteSink {
+    fn check_turn_admission(
+        &self,
+        session_id: &str,
+        acknowledged_uncertain_sequence: Option<u64>,
+    ) -> Result<(), String> {
+        if session_id != self.shared.session_id {
+            return Ok(());
+        }
+        execution_launch::check_prompt_admission(
+            &self.shared,
+            None,
+            acknowledged_uncertain_sequence,
+        )
+    }
+
+    fn prior_turn_settlement(
+        &self,
+        session_id: &str,
+    ) -> Option<tokio::sync::watch::Receiver<bool>> {
+        if session_id != self.shared.session_id {
+            return None;
+        }
+        self.shared.pending_turn_settlement.lock().clone()
+    }
+
+    fn retire_unstarted_prompt(&self, session_id: &str, command_id: Option<&str>) {
+        if session_id != self.shared.session_id {
+            return;
+        }
+        if let Some(command_id) = command_id {
+            self.shared.retire_accepted_unstarted_prompt(command_id);
+        }
+    }
+
     fn begin_turn(
         &self,
         session_id: &str,

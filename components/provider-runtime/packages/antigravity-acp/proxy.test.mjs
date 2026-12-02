@@ -5,7 +5,9 @@ import { join } from "node:path";
 import test from "node:test";
 import {
   classify,
+  hasBackendActivity,
   isIncompleteObservation,
+  markBackendActivity,
   markIncompleteObservation,
   markObservedCatalogMiss,
   markObservedStepFailure,
@@ -104,6 +106,7 @@ function harness({
           markObservedStepFailure(result, sf);
         }
         if (sawCancellationFor(current)) markSawCancellation(result);
+        if (hasBackendActivity(current)) markBackendActivity(result);
         const endOffset = settledEndOffsetFor(current);
         if (endOffset !== undefined) markSettledEndOffset(result, endOffset);
         if (isIncompleteObservation(current) || backendIncomplete) {
@@ -4850,13 +4853,19 @@ test("R3 proxy hardening: Stop-during-backoff refusal, gap terminal/progress fol
       sessionId: "s",
       update: {
         sessionUpdate: "agent_message_chunk",
-        content: { type: "text", text: "\n\u26a0 NOT_FOUND (code 404): Requested entity was not found.\n" },
+        content: {
+          type: "text",
+          text: "\n\u26a0 NOT_FOUND (code 404): Requested entity was not found.\n",
+        },
       },
     },
   });
   await gap401.proxy.fromAgent({ jsonrpc: "2.0", id: 902, result: { stopReason: "end_turn" } });
   assert.equal(gap401.agent.filter((m) => String(m.id).startsWith("cowboy-step-retry-")).length, 0);
-  assert.equal(gap401.client.find((m) => m.id === 902)?.error?.data?.errorKind, "provider_auth_failed");
+  assert.equal(
+    gap401.client.find((m) => m.id === 902)?.error?.data?.errorKind,
+    "provider_auth_failed",
+  );
 
   for (const [reqId, gapLog, label] of [
     [903, logCancelled, "native cancellation"],
@@ -4918,7 +4927,11 @@ test("R3 proxy hardening: Stop-during-backoff refusal, gap terminal/progress fol
   await openedSession(corrIncomplete.proxy);
   await corrIncomplete.proxy.fromClient(structuredTurn(907));
   await corrIncomplete.proxy.fromAgent(agentText("not json", "m-bad-1"));
-  await corrIncomplete.proxy.fromAgent({ jsonrpc: "2.0", id: 907, result: { stopReason: "end_turn" } });
+  await corrIncomplete.proxy.fromAgent({
+    jsonrpc: "2.0",
+    id: 907,
+    result: { stopReason: "end_turn" },
+  });
   assert.equal(
     corrIncomplete.agent.filter((m) => String(m.id).startsWith("cowboy-correction-")).length,
     0,
@@ -4936,7 +4949,11 @@ test("R3 proxy hardening: Stop-during-backoff refusal, gap terminal/progress fol
   await openedSession(corrGapRefusal.proxy);
   await corrGapRefusal.proxy.fromClient(structuredTurn(908));
   await corrGapRefusal.proxy.fromAgent(agentText("not json", "m-bad-2"));
-  await corrGapRefusal.proxy.fromAgent({ jsonrpc: "2.0", id: 908, result: { stopReason: "end_turn" } });
+  await corrGapRefusal.proxy.fromAgent({
+    jsonrpc: "2.0",
+    id: 908,
+    result: { stopReason: "end_turn" },
+  });
   assert.equal(
     corrGapRefusal.agent.filter((m) => String(m.id).startsWith("cowboy-correction-")).length,
     0,
@@ -4969,7 +4986,11 @@ test("R3 proxy hardening: Stop-during-backoff refusal, gap terminal/progress fol
   await bothSignals.proxy.fromClient(
     request(910, "session/prompt", { sessionId: "s", prompt: [{ type: "text", text: "go" }] }),
   );
-  await bothSignals.proxy.fromAgent({ jsonrpc: "2.0", id: 910, result: { stopReason: "end_turn" } });
+  await bothSignals.proxy.fromAgent({
+    jsonrpc: "2.0",
+    id: 910,
+    result: { stopReason: "end_turn" },
+  });
   const bothReply = bothSignals.client.find((m) => m.id === 910);
   assert.equal(bothReply?.error?.message, `${REFUSAL_PREFIX}rate_limited`);
   assert.equal(bothReply?.error?.data?.cowboy?.recycle_worker, true);
@@ -4988,8 +5009,15 @@ test("R3 proxy hardening: Stop-during-backoff refusal, gap terminal/progress fol
     request(911, "session/prompt", { sessionId: "s", prompt: [{ type: "text", text: "go" }] }),
   );
   legacyWorker.proxy.markModelCatalogStale("MODEL_PLACEHOLDER_M532");
-  await legacyWorker.proxy.fromAgent({ jsonrpc: "2.0", id: 911, result: { stopReason: "end_turn" } });
-  assert.equal(legacyWorker.client.find((m) => m.id === 911)?.result?._meta?.cowboy?.recycle_worker, undefined);
+  await legacyWorker.proxy.fromAgent({
+    jsonrpc: "2.0",
+    id: 911,
+    result: { stopReason: "end_turn" },
+  });
+  assert.equal(
+    legacyWorker.client.find((m) => m.id === 911)?.result?._meta?.cowboy?.recycle_worker,
+    undefined,
+  );
   assert.equal(legacyRecycled, 0, "unnegotiated legacy worker must never receive clean recycle");
 
   // 6. R3-#12: Native JSON-RPC error carrying catalog miss latches staleModelCatalog BEFORE settleMemory awaits.
@@ -5015,7 +5043,11 @@ test("R3 proxy hardening: Stop-during-backoff refusal, gap terminal/progress fol
     error: { code: -32603, message: "model not found" },
   });
   await new Promise((r) => setTimeout(r, 10));
-  assert.equal(memFence.proxy.staleModelCatalog, true, "catalog miss must latch before settleMemory");
+  assert.equal(
+    memFence.proxy.staleModelCatalog,
+    true,
+    "catalog miss must latch before settleMemory",
+  );
   await memFence.proxy.fromClient(
     request(913, "session/prompt", { sessionId: "s", prompt: [{ type: "text", text: "racing" }] }),
   );
@@ -5046,10 +5078,20 @@ test("R3 proxy hardening: Stop-during-backoff refusal, gap terminal/progress fol
   );
   lastOnly.proxy.markModelCatalogStale("MODEL_PLACEHOLDER_M532");
   await lastOnly.proxy.fromAgent({ jsonrpc: "2.0", id: 915, result: { stopReason: "end_turn" } });
-  assert.equal(lastOnly.client.find((m) => m.id === 915)?.result?._meta?.cowboy?.recycle_worker, undefined);
-  assert.equal(lastOnlyRecycled, 0, "first settling prompt must not recycle while sibling prompt runs");
+  assert.equal(
+    lastOnly.client.find((m) => m.id === 915)?.result?._meta?.cowboy?.recycle_worker,
+    undefined,
+  );
+  assert.equal(
+    lastOnlyRecycled,
+    0,
+    "first settling prompt must not recycle while sibling prompt runs",
+  );
   await lastOnly.proxy.fromAgent({ jsonrpc: "2.0", id: 916, result: { stopReason: "end_turn" } });
-  assert.equal(lastOnly.client.find((m) => m.id === 916)?.result?._meta?.cowboy?.recycle_worker, true);
+  assert.equal(
+    lastOnly.client.find((m) => m.id === 916)?.result?._meta?.cowboy?.recycle_worker,
+    true,
+  );
   assert.equal(lastOnlyRecycled, 1, "final settling prompt must trigger clean recycle");
 
   // 8. R3-#16: Owner path parses untruncated warning >160 chars AND fails on unparseable corroborated warning.
@@ -5076,7 +5118,10 @@ test("R3 proxy hardening: Stop-during-backoff refusal, gap terminal/progress fol
     },
   });
   await ownerLong.proxy.fromAgent({ jsonrpc: "2.0", id: 917, result: { stopReason: "end_turn" } });
-  assert.equal(ownerLong.client.find((m) => m.id === 917)?.error?.data?.errorKind, "provider_model_not_found");
+  assert.equal(
+    ownerLong.client.find((m) => m.id === 917)?.error?.data?.errorKind,
+    "provider_model_not_found",
+  );
 
   const ownerUnparseable = harness({ backend: classify(parseRecords(log404)) });
   await openedSession(ownerUnparseable.proxy);
@@ -5095,8 +5140,15 @@ test("R3 proxy hardening: Stop-during-backoff refusal, gap terminal/progress fol
       },
     },
   });
-  await ownerUnparseable.proxy.fromAgent({ jsonrpc: "2.0", id: 918, result: { stopReason: "end_turn" } });
-  assert.equal(ownerUnparseable.client.find((m) => m.id === 918)?.error?.message, "antigravity_turn_error");
+  await ownerUnparseable.proxy.fromAgent({
+    jsonrpc: "2.0",
+    id: 918,
+    result: { stopReason: "end_turn" },
+  });
+  assert.equal(
+    ownerUnparseable.client.find((m) => m.id === 918)?.error?.message,
+    "antigravity_turn_error",
+  );
 
   // 9. R3-#17: Empty log window (prompts: 0) on RPC error publishes partial_turn_usage; proven pre-dispatch (prompts: 1, dispatches: 0) publishes turn_usage; end_turn missing usage preserves prior attempt under partial_turn_usage.
   const emptyErr = harness({
@@ -5104,7 +5156,15 @@ test("R3 proxy hardening: Stop-during-backoff refusal, gap terminal/progress fol
     backend: (call) =>
       call === 0
         ? classify(parseRecords(log404))
-        : { class: "ok", successes: 0, barrier: false, prompts: 0, dispatches: 0, transient: 0, refusals: [] },
+        : {
+            class: "ok",
+            successes: 0,
+            barrier: false,
+            prompts: 0,
+            dispatches: 0,
+            transient: 0,
+            refusals: [],
+          },
   });
   await openedSession(emptyErr.proxy);
   await emptyErr.proxy.fromClient(
@@ -5113,7 +5173,10 @@ test("R3 proxy hardening: Stop-during-backoff refusal, gap terminal/progress fol
   await emptyErr.proxy.fromAgent({
     jsonrpc: "2.0",
     id: 919,
-    result: { stopReason: "end_turn", usage: { totalTokens: 60, inputTokens: 50, outputTokens: 10 } },
+    result: {
+      stopReason: "end_turn",
+      usage: { totalTokens: 60, inputTokens: 50, outputTokens: 10 },
+    },
   });
   const retry919 = emptyErr.agent.find((m) => String(m.id).startsWith("cowboy-step-retry-"));
   await emptyErr.proxy.fromAgent({
@@ -5121,19 +5184,33 @@ test("R3 proxy hardening: Stop-during-backoff refusal, gap terminal/progress fol
     id: retry919.id,
     error: { code: -32603, message: "empty window error" },
   });
-  assert.equal(emptyErr.client.find((m) => m.id === 919)?.error?.data?.cowboy?.turn_usage, undefined);
-  assert.deepEqual(emptyErr.client.find((m) => m.id === 919)?.error?.data?.cowboy?.partial_turn_usage, {
-    totalTokens: 60,
-    inputTokens: 50,
-    outputTokens: 10,
-  });
+  assert.equal(
+    emptyErr.client.find((m) => m.id === 919)?.error?.data?.cowboy?.turn_usage,
+    undefined,
+  );
+  assert.deepEqual(
+    emptyErr.client.find((m) => m.id === 919)?.error?.data?.cowboy?.partial_turn_usage,
+    {
+      totalTokens: 60,
+      inputTokens: 50,
+      outputTokens: 10,
+    },
+  );
 
   const provenZeroErr = harness({
     stepRetryDelaysMs: [0],
     backend: (call) =>
       call === 0
         ? classify(parseRecords(log404))
-        : { class: "ok", successes: 0, barrier: false, prompts: 1, dispatches: 0, transient: 0, refusals: [] },
+        : {
+            class: "ok",
+            successes: 0,
+            barrier: false,
+            prompts: 1,
+            dispatches: 0,
+            transient: 0,
+            refusals: [],
+          },
   });
   await openedSession(provenZeroErr.proxy);
   await provenZeroErr.proxy.fromClient(
@@ -5142,7 +5219,10 @@ test("R3 proxy hardening: Stop-during-backoff refusal, gap terminal/progress fol
   await provenZeroErr.proxy.fromAgent({
     jsonrpc: "2.0",
     id: 920,
-    result: { stopReason: "end_turn", usage: { totalTokens: 60, inputTokens: 50, outputTokens: 10 } },
+    result: {
+      stopReason: "end_turn",
+      usage: { totalTokens: 60, inputTokens: 50, outputTokens: 10 },
+    },
   });
   const retry920 = provenZeroErr.agent.find((m) => String(m.id).startsWith("cowboy-step-retry-"));
   await provenZeroErr.proxy.fromAgent({
@@ -5150,11 +5230,14 @@ test("R3 proxy hardening: Stop-during-backoff refusal, gap terminal/progress fol
     id: retry920.id,
     error: { code: -32603, message: "local pre-dispatch error" },
   });
-  assert.deepEqual(provenZeroErr.client.find((m) => m.id === 920)?.error?.data?.cowboy?.turn_usage, {
-    totalTokens: 60,
-    inputTokens: 50,
-    outputTokens: 10,
-  });
+  assert.deepEqual(
+    provenZeroErr.client.find((m) => m.id === 920)?.error?.data?.cowboy?.turn_usage,
+    {
+      totalTokens: 60,
+      inputTokens: 50,
+      outputTokens: 10,
+    },
+  );
 
   const endTurnMissingUsage = harness({
     stepRetryDelaysMs: [0],
@@ -5168,9 +5251,14 @@ test("R3 proxy hardening: Stop-during-backoff refusal, gap terminal/progress fol
   await endTurnMissingUsage.proxy.fromAgent({
     jsonrpc: "2.0",
     id: 921,
-    result: { stopReason: "end_turn", usage: { totalTokens: 80, inputTokens: 60, outputTokens: 20 } },
+    result: {
+      stopReason: "end_turn",
+      usage: { totalTokens: 80, inputTokens: 60, outputTokens: 20 },
+    },
   });
-  const retry921 = endTurnMissingUsage.agent.find((m) => String(m.id).startsWith("cowboy-step-retry-"));
+  const retry921 = endTurnMissingUsage.agent.find((m) =>
+    String(m.id).startsWith("cowboy-step-retry-"),
+  );
   await endTurnMissingUsage.proxy.fromAgent({
     jsonrpc: "2.0",
     id: retry921.id,
@@ -5202,7 +5290,11 @@ test("R3 proxy hardening: Stop-during-backoff refusal, gap terminal/progress fol
     await inj.proxy.fromAgent({ jsonrpc: "2.0", id: 922, result: { stopReason: "end_turn" } });
     const injected = inj.agent.find((m) => String(m.id).startsWith("cowboy-step-retry-"));
     const exactText = injected.params.prompt[0].text;
-    await inj.proxy.fromAgent({ jsonrpc: "2.0", id: injected.id, result: { stopReason: "end_turn" } });
+    await inj.proxy.fromAgent({
+      jsonrpc: "2.0",
+      id: injected.id,
+      result: { stopReason: "end_turn" },
+    });
 
     const replay = harness({
       backend: classify(parseRecords(logOk)),
@@ -5231,5 +5323,383 @@ test("R3 proxy hardening: Stop-during-backoff refusal, gap terminal/progress fol
     );
   } finally {
     rmSync(countDir, { recursive: true, force: true });
+  }
+});
+
+test("R4 proxy hardening: reservation across capability sync, cursor overlap, ordered gap folding, warning retirement, unparseable warning, RPC recycle quiescence, and scoped replay budgets", async () => {
+  const log404 =
+    "E1201 14:15:17.817513 24675 errorreport.go:282] agent executor error: generating and executing: transport error (NotFound, HTTP 404): Requested entity was not found.";
+  const log401 =
+    "E1201 14:16:01.000000 24675 errorreport.go:282] agent executor error: generating and executing: transport error (Unauthenticated, HTTP 401): invalid credentials";
+  const logOk =
+    "I1201 14:16:00.000000 24675 http_helpers.go:787] URL: https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse Trace: 0x2 ResponseID: R2";
+  const logMiss =
+    "E1202 05:50:17.047414 44330 errorreport.go:282] agent executor error: generating and executing: unknown model key MODEL_R4_GAP: model not found";
+  const logReq401 = [
+    "E1202 05:50:18.000000 44330 http_helpers.go:412] Failed to make code assist backend request (https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse): {",
+    '  "error": { "code": 401, "status": "UNAUTHENTICATED" }',
+    "}",
+  ].join("\n");
+
+  // 1. R4-#9: Stop or stale catalog latching during capability sync settles prompt cleanly without native dispatch.
+  let releaseSync1;
+  const syncGate1 = new Promise((resolve) => {
+    releaseSync1 = resolve;
+  });
+  const capStop = harness({ backend: classify(parseRecords(logOk)) });
+  await openedSession(capStop.proxy);
+  const rt1 = await capStop.proxy.runtime;
+  rt1.facade.extensions = { needsCapabilitySync: () => true };
+  rt1.facade.syncCapabilities = async () => {
+    await syncGate1;
+    return false;
+  };
+  const promptPromise1 = capStop.proxy.fromClient(
+    request(1001, "session/prompt", { sessionId: "s", prompt: [{ type: "text", text: "hi" }] }),
+  );
+  await new Promise((r) => setTimeout(r, 15));
+  await capStop.proxy.fromClient({
+    jsonrpc: "2.0",
+    method: "session/cancel",
+    params: { sessionId: "s" },
+  });
+  releaseSync1();
+  await promptPromise1;
+  assert.equal(
+    capStop.agent.some((m) => m.method === "session/prompt"),
+    false,
+    "cancelled prompt during capability sync must never write to agy",
+  );
+  assert.equal(
+    capStop.client.find((m) => m.id === 1001)?.result?.stopReason,
+    "cancelled",
+    "cancelled prompt during capability sync must still answer the original request",
+  );
+
+  let releaseSync2;
+  const syncGate2 = new Promise((resolve) => {
+    releaseSync2 = resolve;
+  });
+  const capStale = harness({ backend: classify(parseRecords(logOk)) });
+  await openedSession(capStale.proxy);
+  const rt2 = await capStale.proxy.runtime;
+  rt2.facade.extensions = { needsCapabilitySync: () => true };
+  rt2.facade.syncCapabilities = async () => {
+    await syncGate2;
+    return false;
+  };
+  const promptPromise2 = capStale.proxy.fromClient(
+    request(1002, "session/prompt", { sessionId: "s", prompt: [{ type: "text", text: "hi" }] }),
+  );
+  await new Promise((r) => setTimeout(r, 15));
+  capStale.proxy.markModelCatalogStale("MODEL_R4_SYNC");
+  releaseSync2();
+  await promptPromise2;
+  assert.equal(
+    capStale.agent.some((m) => m.method === "session/prompt"),
+    false,
+    "stale catalog latched during capability sync must block native dispatch",
+  );
+  assert.equal(
+    capStale.client.find((m) => m.id === 1002)?.error?.data?.errorKind,
+    "provider_model_not_found",
+  );
+
+  // 2. R4-#10: Another root active when s1 takes its cursor and finishing during memory recall
+  // still latches attemptConcurrent on s1 from cursor capture through promotion.
+  let releaseRecall;
+  const recallGate = new Promise((resolve) => {
+    releaseRecall = resolve;
+  });
+  const overlapH = harness({
+    stepRetryDelaysMs: [],
+    backend: () => classify(parseRecords(log404)),
+  });
+  await openedSession(overlapH.proxy, "s1");
+  await overlapH.proxy.fromClient(
+    request(20, "session/new", { cwd: "/work/repo", mcpServers: [] }),
+  );
+  await overlapH.proxy.fromAgent({ jsonrpc: "2.0", id: 20, result: { sessionId: "s2" } });
+  // s2 starts first and is active when s1 takes its evidence cursor.
+  await overlapH.proxy.fromClient(
+    request(1004, "session/prompt", { sessionId: "s2", prompt: [{ type: "text", text: "s2" }] }),
+  );
+  const ovRt = await overlapH.proxy.runtime;
+  let recalled = false;
+  ovRt.memory = {
+    recall: true,
+    request: async () => {
+      recalled = true;
+      await recallGate;
+      return { text: "" };
+    },
+  };
+  const pS1 = overlapH.proxy.fromClient(
+    request(1003, "session/prompt", { sessionId: "s1", prompt: [{ type: "text", text: "s1" }] }),
+  );
+  while (!recalled) await new Promise((r) => setTimeout(r, 5));
+  // s2 logs a 404 and finishes completely while s1 is still awaiting memory recall!
+  await overlapH.proxy.fromAgent({ jsonrpc: "2.0", id: 1004, result: { stopReason: "end_turn" } });
+  assert.equal(overlapH.proxy.hasOtherActiveTurns("s1"), false, "s2 finished before s1 promotion");
+  releaseRecall();
+  await pS1;
+  assert.equal(
+    overlapH.proxy.turns.get("s1")?.attemptConcurrent,
+    true,
+    "s1 must record overlap from cursor boundary through recall promotion",
+  );
+
+  // 3. R4-#11 + R4-#14: Gap with [MODEL_NOT_FOUND, success] supersedes earlier 404 + owner warning AND recycles;
+  // gap with [MODEL_NOT_FOUND, 401] preserves 401 auth failure while still latching staleModelCatalog.
+  let recycled11a = 0;
+  const gapSuperseded = harness({
+    stepRetryDelaysMs: [0],
+    recycle: () => {
+      recycled11a += 1;
+    },
+    backend: (call) =>
+      call === 0
+        ? markSettledEndOffset(classify(parseRecords(log404)), 100)
+        : markSettledEndOffset(classify(parseRecords(`${logMiss}\n${logOk}`)), 200),
+  });
+  await gapSuperseded.proxy.fromClient(
+    request(1, "initialize", {
+      clientCapabilities: { _meta: { "cowboy.dev/cleanRecycle": { v: 1 } } },
+    }),
+  );
+  await gapSuperseded.proxy.fromAgent({ jsonrpc: "2.0", id: 1, result: {} });
+  await gapSuperseded.proxy.fromClient(
+    request(2, "session/new", { cwd: "/work/repo", mcpServers: [] }),
+  );
+  await gapSuperseded.proxy.fromAgent({ jsonrpc: "2.0", id: 2, result: { sessionId: "s" } });
+  await gapSuperseded.proxy.fromClient(
+    request(1005, "session/prompt", { sessionId: "s", prompt: [{ type: "text", text: "go" }] }),
+  );
+  await gapSuperseded.proxy.fromAgent({
+    jsonrpc: "2.0",
+    method: "session/update",
+    params: {
+      sessionId: "s",
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: {
+          type: "text",
+          text: "\n\u26a0 NOT_FOUND (code 404): Requested entity was not found.\n",
+        },
+      },
+    },
+  });
+  await gapSuperseded.proxy.fromAgent({
+    jsonrpc: "2.0",
+    id: 1005,
+    result: { stopReason: "end_turn" },
+  });
+  const r1005 = gapSuperseded.client.find((m) => m.id === 1005);
+  assert.equal(
+    r1005?.error,
+    undefined,
+    "later gap success must retire earlier 404 warning and succeed cleanly",
+  );
+  assert.equal(r1005?.result?.stopReason, "end_turn");
+  assert.equal(r1005?.result?._meta?.cowboy?.recycle_worker, true);
+  assert.equal(recycled11a, 1);
+
+  const gapMissThen401 = harness({
+    stepRetryDelaysMs: [0],
+    backend: (call) =>
+      call === 0
+        ? markSettledEndOffset(classify(parseRecords(log404)), 100)
+        : markSettledEndOffset(classify(parseRecords(`${logMiss}\n${log401}`)), 200),
+  });
+  await openedSession(gapMissThen401.proxy);
+  await gapMissThen401.proxy.fromClient(
+    request(1006, "session/prompt", { sessionId: "s", prompt: [{ type: "text", text: "go" }] }),
+  );
+  await gapMissThen401.proxy.fromAgent({
+    jsonrpc: "2.0",
+    id: 1006,
+    result: { stopReason: "end_turn" },
+  });
+  const r1006 = gapMissThen401.client.find((m) => m.id === 1006);
+  assert.equal(
+    r1006?.error?.data?.errorKind,
+    "provider_auth_failed",
+    "later 401 in gap must not be hidden by earlier catalog miss",
+  );
+  assert.equal(gapMissThen401.proxy.staleModelCatalog, true);
+
+  // 4. R4-#12: Structured 401 request_failure without executor line in backoff gap blocks auto-continue,
+  // and in final error window blocks pre-dispatch zero-usage proof.
+  const gapReq401 = harness({
+    stepRetryDelaysMs: [0],
+    backend: (call) =>
+      call === 0
+        ? markSettledEndOffset(classify(parseRecords(log404)), 100)
+        : markSettledEndOffset(classify(parseRecords(logReq401)), 200),
+  });
+  await openedSession(gapReq401.proxy);
+  await gapReq401.proxy.fromClient(
+    request(1007, "session/prompt", { sessionId: "s", prompt: [{ type: "text", text: "go" }] }),
+  );
+  await gapReq401.proxy.fromAgent({ jsonrpc: "2.0", id: 1007, result: { stopReason: "end_turn" } });
+  assert.equal(
+    gapReq401.agent.some((m) => String(m.id).startsWith("cowboy-step-retry-")),
+    false,
+    "structured 401 request_failure in backoff gap must block auto-continue",
+  );
+
+  // 5. R4-#15: Isolated root with unparseable owner warning + anchored 404 declines auto-continue.
+  const isoUnparseable = harness({
+    stepRetryDelaysMs: [0],
+    backend: classify(parseRecords(log404)),
+  });
+  await openedSession(isoUnparseable.proxy);
+  await isoUnparseable.proxy.fromClient(
+    request(1008, "session/prompt", { sessionId: "s", prompt: [{ type: "text", text: "go" }] }),
+  );
+  await isoUnparseable.proxy.fromAgent({
+    jsonrpc: "2.0",
+    method: "session/update",
+    params: {
+      sessionId: "s",
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "\n\u26a0 Backend stopped unexpectedly.\n" },
+      },
+    },
+  });
+  await isoUnparseable.proxy.fromAgent({
+    jsonrpc: "2.0",
+    id: 1008,
+    result: { stopReason: "end_turn" },
+  });
+  assert.equal(
+    isoUnparseable.agent.some((m) => String(m.id).startsWith("cowboy-step-retry-")),
+    false,
+    "isolated turn with unparseable warning must not auto-continue",
+  );
+  assert.equal(
+    isoUnparseable.client.find((m) => m.id === 1008)?.error?.message,
+    "antigravity_turn_error",
+  );
+
+  // 6. R4-#19: Outstanding session/load RPC defers clean worker recycle so the caller is not EOF'd.
+  let recycled19 = 0;
+  const deferRecycle = harness({
+    backend: classify(parseRecords(logMiss)),
+    recycle: () => {
+      recycled19 += 1;
+    },
+  });
+  await deferRecycle.proxy.fromClient(
+    request(1, "initialize", {
+      clientCapabilities: { _meta: { "cowboy.dev/cleanRecycle": { v: 1 } } },
+    }),
+  );
+  await deferRecycle.proxy.fromAgent({ jsonrpc: "2.0", id: 1, result: {} });
+  await deferRecycle.proxy.fromClient(
+    request(2, "session/new", { cwd: "/work/repo", mcpServers: [] }),
+  );
+  await deferRecycle.proxy.fromAgent({ jsonrpc: "2.0", id: 2, result: { sessionId: "s1" } });
+  await deferRecycle.proxy.fromClient(
+    request(1009, "session/prompt", { sessionId: "s1", prompt: [{ type: "text", text: "go" }] }),
+  );
+  // Another session/load is pending awaiting agy's response.
+  await deferRecycle.proxy.fromClient(
+    request(1010, "session/load", { sessionId: "s2", cwd: "/work/repo", mcpServers: [] }),
+  );
+  await deferRecycle.proxy.fromAgent({
+    jsonrpc: "2.0",
+    id: 1009,
+    result: { stopReason: "end_turn" },
+  });
+  const r1009 = deferRecycle.client.find((m) => m.id === 1009);
+  assert.equal(r1009?.error?.data?.errorKind, "provider_model_not_found");
+  assert.equal(
+    r1009?.error?.data?.cowboy?.recycle_worker,
+    undefined,
+    "outstanding session/load must block recycle_worker",
+  );
+  assert.equal(recycled19, 0, "outstanding session/load must defer requestRecycle");
+  await deferRecycle.proxy.fromAgent({ jsonrpc: "2.0", id: 1010, result: { sessionId: "s2" } });
+  assert.equal(deferRecycle.client.find((m) => m.id === 1010)?.result?.sessionId, "s2");
+
+  // 7. R4-#21: Invalid second session/load (missing cwd) never resets an active replay budget,
+  // and two valid overlapping session/loads for the same session are serialized with independent budgets.
+  const dir21 = mkdtempSync(join(tmpdir(), "cowboy-r4-reopen-"));
+  try {
+    let callIdx = 0;
+    const inj = harness({
+      stepRetryDelaysMs: [0],
+      recoveryStateDir: dir21,
+      backend: () =>
+        callIdx++ === 0 ? classify(parseRecords(log404)) : classify(parseRecords(logOk)),
+    });
+    await openedSession(inj.proxy);
+    await inj.proxy.fromClient(
+      request(1011, "session/prompt", { sessionId: "s", prompt: [{ type: "text", text: "go" }] }),
+    );
+    await inj.proxy.fromAgent({ jsonrpc: "2.0", id: 1011, result: { stopReason: "end_turn" } });
+    const injected = inj.agent.find((m) => String(m.id).startsWith("cowboy-step-retry-"));
+    const exactText = injected.params.prompt[0].text;
+    await inj.proxy.fromAgent({
+      jsonrpc: "2.0",
+      id: injected.id,
+      result: { stopReason: "end_turn" },
+    });
+
+    const rep = harness({ backend: classify(parseRecords(logOk)), recoveryStateDir: dir21 });
+    await rep.proxy.fromClient(
+      request(1012, "session/load", { sessionId: "s", cwd: "/work/repo", mcpServers: [] }),
+    );
+    const replayEcho = {
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "s",
+        update: { sessionUpdate: "user_message_chunk", content: { type: "text", text: exactText } },
+      },
+    };
+    // Consume the 1 persisted recovery occurrence.
+    await rep.proxy.fromAgent(replayEcho);
+    // An invalid session/load (missing cwd) arrives mid-replay -> MUST NOT reset consumed budget!
+    await rep.proxy.fromClient(request(1013, "session/load", { sessionId: "s" }));
+    assert.ok(rep.client.find((m) => m.id === 1013)?.error);
+    // A second valid overlapping session/load is serialized (not forwarded yet, doesn't reset budget).
+    await rep.proxy.fromClient(
+      request(1014, "session/load", { sessionId: "s", cwd: "/work/repo", mcpServers: [] }),
+    );
+    assert.equal(
+      rep.agent.filter((m) => m.method === "session/load").length,
+      1,
+      "overlapping valid session/load for same session must serialize behind active reopen",
+    );
+    // Second identical copy in replay #1 is a genuine user paste -> MUST remain visible!
+    await rep.proxy.fromAgent(replayEcho);
+    assert.equal(
+      rep.client.filter(
+        (m) =>
+          m.params?.update?.sessionUpdate === "user_message_chunk" &&
+          m.params?.update?.content?.text === exactText,
+      ).length,
+      1,
+      "invalid or queued second load must not replenish active replay's consumed budget",
+    );
+    // Finishing load #1 dispatches queued load #2 with its own fresh budget.
+    await rep.proxy.fromAgent({ jsonrpc: "2.0", id: 1012, result: { sessionId: "s" } });
+    assert.equal(rep.agent.filter((m) => m.method === "session/load").length, 2);
+    await rep.proxy.fromAgent(replayEcho);
+    assert.equal(
+      rep.client.filter(
+        (m) =>
+          m.params?.update?.sessionUpdate === "user_message_chunk" &&
+          m.params?.update?.content?.text === exactText,
+      ).length,
+      1,
+      "second serialized load starts with its own fresh occurrence budget",
+    );
+    await rep.proxy.fromAgent({ jsonrpc: "2.0", id: 1014, result: { sessionId: "s" } });
+  } finally {
+    rmSync(dir21, { recursive: true, force: true });
   }
 });

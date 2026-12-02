@@ -81,6 +81,15 @@ pub struct Shared {
     /// thread, so `RemoteSink::requeue_prompt` emits the original `command_id`
     /// on `UndeliveredPrompt` rather than a placeholder.
     prompt_commands: Mutex<VecDeque<(Option<String>, String)>>,
+    /// Accepted prompt command ids handed to ACP that have not yet emitted
+    /// `TurnStarted`, `UndeliveredPrompt`, or pre-start retirement. Reflected
+    /// in `snapshot.pending_prompt_count` before ACKing so broker snapshots
+    /// prove ownership across an immediate Controller restart (R4-#3).
+    /// Always acquired after `snapshot`.
+    accepted_unstarted_prompts: Mutex<HashSet<String>>,
+    /// Completion signal for the most recent turn whose async execution-ledger
+    /// settlement is still emitting `TurnEnded` (R4-#4).
+    pending_turn_settlement: Mutex<Option<tokio::sync::watch::Receiver<bool>>>,
     /// Digests of prompt images Cowboy stored before dispatch, newest last.
     /// Their echoes travel by reference instead of carrying the bytes back.
     echo_artifacts: Mutex<VecDeque<String>>,
@@ -206,10 +215,14 @@ impl Shared {
             RuntimeEvent::PermissionResolved { request_id, .. } => {
                 snapshot.pending_permissions.retain(|id| id != request_id);
             }
-            RuntimeEvent::TurnStarted { turn_id, .. } => {
+            RuntimeEvent::TurnStarted {
+                turn_id,
+                command_id,
+            } => {
                 if let Some(ledger) = self.execution.as_ref().and_then(|client| client.ledger()) {
                     ledger.begin_turn(turn_id);
                 }
+                self.retire_accepted_unstarted_locked(&mut snapshot, command_id);
                 snapshot.current_turn_id = Some(turn_id.clone());
                 // A Cowboy turn owns delivery from here; the adapter ends the
                 // self-started cycle when it receives the prompt.
@@ -272,10 +285,12 @@ impl Shared {
                 snapshot.native_cycle_active = active;
                 snapshot.native_cycle_id = cycle;
             }
+            RuntimeEvent::UndeliveredPrompt { command_id, .. } => {
+                self.retire_accepted_unstarted_locked(&mut snapshot, command_id);
+            }
             RuntimeEvent::AgentSessionId { .. }
             | RuntimeEvent::Update { .. }
             | RuntimeEvent::ScheduleWakeup { .. }
-            | RuntimeEvent::UndeliveredPrompt { .. }
             | RuntimeEvent::CommandRejected { .. }
             | RuntimeEvent::Error { .. } => {}
         }
@@ -649,6 +664,8 @@ async fn run_with_shutdown(
         notify: notify_tx,
         seen_commands: Mutex::new(HashSet::new()),
         prompt_commands: Mutex::new(VecDeque::new()),
+        accepted_unstarted_prompts: Mutex::new(HashSet::new()),
+        pending_turn_settlement: Mutex::new(None),
         echo_artifacts: Mutex::new(VecDeque::new()),
         workspace_path: args.cwd.clone(),
         workspace_identity: expected_workspace_identity,
@@ -955,16 +972,15 @@ async fn connected(
                     }
                     Frame::WorkerCommand { session_id, command }
                         if session_id == shared.session_id => {
-                        let ack = handle_command(&shared, cmd_tx, command);
-                        // Publish state transitions (especially TurnStarted)
-                        // before ACKing acceptance. Once Cowboy drops a pending
-                        // command, Machine broker's snapshot is therefore already
-                        // authoritative across an immediate core restart.
-                        send_outbox(&shared, &mut writer, &mut last_sent).await?;
-                        write_frame(&mut writer, &ack).await?;
-                        // Renewed drain on an already-settled idle worker must
-                        // check completion immediately after writing ACK (R6-M2).
-                        if crashed_drain::finish_if_drained(&shared, &mut writer).await? {
+                        if remote_sink::process_broker_command(
+                            &shared,
+                            cmd_tx,
+                            command,
+                            &mut writer,
+                            &mut last_sent,
+                        )
+                        .await?
+                        {
                             return Ok(ConnectedExit::WorkerDrained);
                         }
                     }
@@ -1251,6 +1267,7 @@ pub fn handle_command(
                 shared.mark_command(&command_id);
                 shared.telemetry.lock().admit(cmid.as_deref(), trace);
                 shared.record_prompt_command(cmid.clone(), command_id.clone());
+                shared.note_accepted_unstarted_prompt(&command_id);
                 let cmd = turn_prompt_command(
                     &turn_id,
                     &command_id,
@@ -1364,6 +1381,7 @@ pub fn handle_command(
         // forward never leaves a stale Busy state or clobbers a clean recycle.
         shared.unmark_command(&command_id);
         shared.remove_prompt_command_id(&command_id);
+        shared.retire_accepted_unstarted_prompt(&command_id);
         command_ack(
             shared,
             command_id,
@@ -1455,6 +1473,8 @@ pub fn shared() -> (Arc<Shared>, mpsc::UnboundedReceiver<()>) {
             notify: tx,
             seen_commands: Mutex::new(HashSet::new()),
             prompt_commands: Mutex::new(VecDeque::new()),
+            accepted_unstarted_prompts: Mutex::new(HashSet::new()),
+            pending_turn_settlement: Mutex::new(None),
             echo_artifacts: Mutex::new(VecDeque::new()),
             workspace_path,
             workspace_identity: expected_workspace_identity,
@@ -2839,9 +2859,12 @@ mod tests {
             },
         );
         assert!(matches!(ack_a, Frame::CommandAck { accepted: true, .. }));
-        // R3-#3: Accepting a prompt onto cmd_tx must NOT prematurely emit TurnStarted
-        // or overwrite current_turn_id before ACP acquires prompt_lock.
+        // R3-#3 & R4-#3: Accepting a prompt onto cmd_tx must NOT prematurely emit
+        // TurnStarted or overwrite current_turn_id before ACP acquires prompt_lock,
+        // while still reflecting pending_prompt_count == 1 so owns_in_flight_turn() is true.
         assert_eq!(shared.snapshot().current_turn_id, None);
+        assert_eq!(shared.snapshot().pending_prompt_count, 1);
+        assert!(shared.snapshot().owns_in_flight_turn());
         assert!(shared.outbox.lock().is_empty());
         assert!(matches!(
             rx.try_recv(),
@@ -2856,6 +2879,7 @@ mod tests {
             .unwrap();
         assert_eq!(shared.snapshot().current_turn_id.as_deref(), Some("turn-a"));
         assert_eq!(shared.snapshot().state, WorkerState::Busy);
+        assert_eq!(shared.snapshot().pending_prompt_count, 0);
 
         // Prompt B arrives while Turn A is still active: must NOT clobber Turn A's ID.
         let ack_b = handle_command(
@@ -2874,6 +2898,7 @@ mod tests {
             },
         );
         assert!(matches!(ack_b, Frame::CommandAck { accepted: true, .. }));
+        assert_eq!(shared.snapshot().pending_prompt_count, 1);
         assert_eq!(
             shared.snapshot().current_turn_id.as_deref(),
             Some("turn-a"),
@@ -2894,6 +2919,7 @@ mod tests {
             None,
             Some("cmd-b".to_owned()),
         );
+        assert_eq!(shared.snapshot().pending_prompt_count, 0);
         let events: Vec<_> = shared.outbox.lock().values().cloned().collect();
         assert!(matches!(
             events.first(),
@@ -3453,5 +3479,111 @@ mod tests {
                 Some(_) => continue,
             }
         }
+    }
+
+    #[tokio::test]
+    async fn accepted_prompt_publishes_snapshot_with_pending_count_before_command_ack() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("broker.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let (shared, mut notify_rx) = shared();
+        shared.snapshot.lock().state = WorkerState::Running;
+        let (tx, mut cmd_rx) = mpsc::unbounded_channel();
+        let mut cmd_tx = Some(tx);
+        let (_done_tx, mut done_rx) = mpsc::channel(1);
+
+        let worker_shared = Arc::clone(&shared);
+        let worker_task = tokio::spawn(async move {
+            let stream = UnixStream::connect(&socket).await.unwrap();
+            let mut sigterm = None;
+            let mut deadline = None;
+            connected(
+                stream,
+                worker_shared,
+                &mut cmd_tx,
+                &mut notify_rx,
+                &mut done_rx,
+                &mut sigterm,
+                &mut deadline,
+            )
+            .await
+        });
+
+        let (broker_stream, _) = listener.accept().await.unwrap();
+        let (mut reader, mut writer) = broker_stream.into_split();
+        assert!(matches!(
+            read_frame(&mut reader).await.unwrap(),
+            Some(Frame::Hello { .. })
+        ));
+        write_frame(
+            &mut writer,
+            &Frame::Welcome {
+                protocol: PROTOCOL_VERSION,
+                controller_epoch: 1,
+                workers: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            read_frame(&mut reader).await.unwrap(),
+            Some(Frame::Snapshot { .. })
+        ));
+
+        write_frame(
+            &mut writer,
+            &Frame::WorkerCommand {
+                session_id: shared.session_id.clone(),
+                command: WorkerCommand::Prompt {
+                    command_id: "cmd-r4-3".into(),
+                    turn_id: "turn-r4-3".into(),
+                    content: vec![serde_json::json!({"type": "text", "text": "hello"})],
+                    cmid: Some("cmid-r4-3".into()),
+                    trace: None,
+                    echo_artifacts: false,
+                    observe_subagents: false,
+                    expected_worker_epoch: None,
+                    acknowledged_uncertain_sequence: None,
+                },
+            },
+        )
+        .await
+        .unwrap();
+
+        let first = loop {
+            match read_frame(&mut reader).await.unwrap() {
+                Some(Frame::Heartbeat) => continue,
+                other => break other,
+            }
+        };
+        assert!(
+            matches!(
+                first,
+                Some(Frame::Snapshot { ref worker })
+                    if worker.pending_prompt_count == 1 && worker.owns_in_flight_turn()
+            ),
+            "R4-#3: worker must send Frame::Snapshot with pending_prompt_count == 1 before CommandAck; got {first:?}"
+        );
+        let second = loop {
+            match read_frame(&mut reader).await.unwrap() {
+                Some(Frame::Heartbeat) => continue,
+                other => break other,
+            }
+        };
+        assert!(
+            matches!(
+                second,
+                Some(Frame::CommandAck {
+                    ref command_id,
+                    accepted: true,
+                    ..
+                }) if command_id == "cmd-r4-3"
+            ),
+            "expected accepted CommandAck after Snapshot, got {second:?}"
+        );
+        assert!(cmd_rx.try_recv().is_ok());
+        drop(writer);
+        drop(reader);
+        let _ = worker_task.await;
     }
 }

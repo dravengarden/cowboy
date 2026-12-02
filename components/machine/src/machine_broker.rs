@@ -412,6 +412,9 @@ struct Broker {
     /// fallback decisions use this to distinguish session-scoped failures from
     /// a bad Cowboy worker rollout.
     startup_failures: Mutex<HashMap<String, String>>,
+    /// Exit detail retained across disconnect when a worker explicitly reached
+    /// `WorkerState::Exited` before closing its socket (e.g. clean recycle).
+    terminal_exits: Mutex<HashMap<String, String>>,
     launching: Mutex<HashSet<String>>,
     awaiting_reconnect: Mutex<HashSet<String>>,
     cancelled_sessions: Mutex<HashSet<String>>,
@@ -500,6 +503,7 @@ impl Broker {
             sessions: Mutex::new(HashMap::new()),
             session_states: Mutex::new(HashMap::new()),
             startup_failures: Mutex::new(HashMap::new()),
+            terminal_exits: Mutex::new(HashMap::new()),
             launching: Mutex::new(HashSet::new()),
             awaiting_reconnect: Mutex::new(HashSet::new()),
             cancelled_sessions: Mutex::new(HashSet::new()),
@@ -553,6 +557,7 @@ impl Broker {
         let sessions = self.sessions.lock().clone();
         let states = self.session_states.lock().clone();
         let failures = self.startup_failures.lock().clone();
+        let terminal_exits = self.terminal_exits.lock().clone();
         let commands = self.generation_commands.lock().clone();
         let mut snapshots: Vec<_> = self
             .workers
@@ -560,10 +565,12 @@ impl Broker {
             .values()
             .map(|worker| {
                 let mut snapshot = worker.snapshot.clone();
-                snapshot.pending_prompt_count = pending_prompts
-                    .get(&snapshot.session_id)
-                    .copied()
-                    .unwrap_or(0);
+                snapshot.pending_prompt_count = snapshot.pending_prompt_count.saturating_add(
+                    pending_prompts
+                        .get(&snapshot.session_id)
+                        .copied()
+                        .unwrap_or(0),
+                );
                 if snapshot.launch.is_none() {
                     snapshot.launch = sessions.get(&snapshot.session_id).cloned();
                 }
@@ -584,12 +591,8 @@ impl Broker {
                 .get(&session_id)
                 .copied()
                 .unwrap_or(WorkerState::Starting);
-            // A launch that never produced a worker still has a reason; the
-            // Controller classifies the crash from it instead of reporting a
-            // crash without a diagnostic detail.
-            let exit_detail = (state == WorkerState::Crashed)
-                .then(|| failures.get(&session_id).cloned())
-                .flatten();
+            let exit_detail =
+                Self::dormant_exit_detail(state, &session_id, &failures, &terminal_exits);
             snapshots.push(WorkerSnapshot {
                 session_id: session_id.clone(),
                 worker_epoch: format!("broker-{session_id}"),
@@ -1244,6 +1247,7 @@ impl Broker {
             anyhow::bail!("session {session_id} was deleted");
         }
         self.awaiting_reconnect.lock().remove(&session_id);
+        self.terminal_exits.lock().remove(&session_id);
         let desired = self.desired_generation.lock().clone();
         let fallback_provider = self
             .sessions
@@ -1418,6 +1422,9 @@ impl Broker {
     }
 
     fn publish_session_state(&self, session_id: &str, state: WorkerState) {
+        if state != WorkerState::Exited {
+            self.terminal_exits.lock().remove(session_id);
+        }
         self.session_states
             .lock()
             .insert(session_id.to_owned(), state);
@@ -2120,7 +2127,7 @@ impl Broker {
                 // remain connected forever. Take ownership from a rollout
                 // that was waiting for that impossible disconnect.
                 self.replacing.lock().remove(&session.session_id);
-                self.startup_failures.lock().remove(&session.session_id);
+                self.clear_terminal_exit_state(&session.session_id);
                 tracing::warn!(
                     session = %session.session_id,
                     state = ?worker.snapshot.state,
@@ -2308,7 +2315,7 @@ impl Broker {
         self.awaiting_reconnect.lock().remove(&session_id);
         self.session_states.lock().remove(&session_id);
         self.clear_pending_commands_and_retire_unhanded(&session_id);
-        self.startup_failures.lock().remove(&session_id);
+        self.clear_terminal_exit_state(&session_id);
         self.unpin_fallback(&session_id);
         if !self.force_recycle_failed_start(&session_id).await {
             self.resetting_sessions.lock().remove(&session_id);
@@ -2429,7 +2436,7 @@ impl Broker {
         self.cancelled_sessions.lock().insert(session_id.clone());
         let released = self.sessions.lock().remove(&session_id);
         self.awaiting_reconnect.lock().remove(&session_id);
-        self.startup_failures.lock().remove(&session_id);
+        self.clear_terminal_exit_state(&session_id);
         self.unpin_fallback(&session_id);
         if !self.force_recycle_failed_start(&session_id).await {
             if let Some(session) = released {
@@ -2851,7 +2858,7 @@ impl Broker {
         if self.cancelled_sessions.lock().contains(&session.session_id) {
             anyhow::bail!("session {} was deleted during launch", session.session_id);
         }
-        self.startup_failures.lock().remove(&session.session_id);
+        self.clear_terminal_exit_state(&session.session_id);
         self.session_states
             .lock()
             .insert(session.session_id.clone(), WorkerState::Starting);
@@ -3105,7 +3112,7 @@ impl Broker {
             RuntimeEvent::Ready { .. } => {
                 worker.snapshot.state = WorkerState::Running;
                 worker.snapshot.exit_detail = None;
-                self.startup_failures.lock().remove(session_id);
+                self.clear_terminal_exit_state(session_id);
             }
             RuntimeEvent::Status { state, detail } => {
                 self.apply_broker_status_event(session_id, worker, *state, detail.as_deref());
@@ -3115,6 +3122,8 @@ impl Broker {
                 worker.snapshot.exit_detail = None;
                 worker.snapshot.current_turn_id = Some(turn_id.clone());
                 worker.snapshot.native_cycle_id = None;
+                worker.snapshot.pending_prompt_count =
+                    worker.snapshot.pending_prompt_count.saturating_sub(1);
             }
             RuntimeEvent::TurnEnded { turn_id, .. } => {
                 if worker.snapshot.current_turn_id.as_deref() == Some(turn_id) {
@@ -3177,6 +3186,8 @@ impl Broker {
                 }
             }
             RuntimeEvent::UndeliveredPrompt { command_id, .. } => {
+                worker.snapshot.pending_prompt_count =
+                    worker.snapshot.pending_prompt_count.saturating_sub(1);
                 self.dispatched_prompts
                     .lock()
                     .mark_acked(session_id, command_id);
@@ -3251,7 +3262,7 @@ impl Broker {
             self.clear_crashed_drain(&session_id, "session was deleted", permanent_delete);
             self.session_states.lock().remove(&session_id);
             self.pending_commands.lock().remove(&session_id);
-            self.startup_failures.lock().remove(&session_id);
+            self.clear_terminal_exit_state(&session_id);
             self.unpin_fallback(&session_id);
             return;
         }
@@ -3262,19 +3273,10 @@ impl Broker {
             return;
         }
         let Some(old_generation) = self.replacing.lock().remove(&session_id) else {
-            let mut snapshot = peer.snapshot;
-            snapshot.state = WorkerState::Crashed;
-            snapshot.current_turn_id = None;
-            snapshot.pending_permissions.clear();
-            snapshot.exit_detail = exit_detail;
-            self.session_states
-                .lock()
-                .insert(session_id.clone(), WorkerState::Crashed);
-            self.send_controller(Frame::Snapshot {
-                worker: Box::new(snapshot),
-            });
+            self.finalize_unreplaced_disconnect(session_id, peer, exit_detail);
             return;
         };
+        self.terminal_exits.lock().remove(&session_id);
         let desired_generation = self.desired_generation.lock().clone();
         let session = {
             // In place: a failed reset's next declaration is never overwritten.
@@ -4778,7 +4780,7 @@ async fn handle_core_command(broker: &Arc<Broker>, command: CoreCommand) {
                 broker.awaiting_reconnect.lock().remove(&session_id);
                 broker.session_states.lock().remove(&session_id);
                 broker.pending_commands.lock().remove(&session_id);
-                broker.startup_failures.lock().remove(&session_id);
+                broker.clear_terminal_exit_state(&session_id);
                 broker.unpin_fallback(&session_id);
             }
             // Preserve Antigravity shared-home conversation files until
@@ -11061,5 +11063,97 @@ mod tests {
         for path in [&db, &wal, &shm, &ann, &note] {
             assert!(!path.exists(), "helper targets {}", path.display());
         }
+    }
+
+    #[tokio::test]
+    async fn clean_exited_worker_disconnect_preserves_exited_state_and_detail_across_inventory() {
+        let (broker, launch, _worker_rx) = reconnecting_worker_fixture();
+        let broker = Arc::new(broker);
+        let (ctrl_tx, mut ctrl_rx) = mpsc::unbounded_channel();
+        broker.attach_controller_with_outer(
+            crate::runtime_wire::PROTOCOL_VERSION,
+            Some(crate::runtime_wire::PROTOCOL_VERSION),
+            &ctrl_tx,
+            None,
+        );
+        let _ = ctrl_rx.try_recv(); // Welcome
+
+        // Worker publishes clean recycle WorkerState::Exited before closing its socket.
+        let _ = broker.update_from_event(
+            &launch.session_id,
+            1,
+            10,
+            &RuntimeEvent::Status {
+                state: WorkerState::Exited,
+                detail: Some("provider_worker_recycled".to_owned()),
+            },
+        );
+        let peer = broker
+            .remove_worker(&launch.session_id, 1)
+            .expect("registered peer");
+        broker
+            .worker_disconnected(launch.session_id.clone(), peer, None)
+            .await;
+
+        let disconnect_snap = match ctrl_rx.try_recv().expect("disconnect snapshot") {
+            Frame::Snapshot { worker } => worker,
+            other => panic!("expected Frame::Snapshot, got {other:?}"),
+        };
+        assert_eq!(disconnect_snap.state, WorkerState::Exited);
+        assert_eq!(
+            disconnect_snap.exit_detail.as_deref(),
+            Some("provider_worker_recycled")
+        );
+
+        // Inventory / reconnect Welcome must keep WorkerState::Exited and its exit detail.
+        let snaps = broker.snapshots();
+        let dormant = snaps
+            .iter()
+            .find(|s| s.session_id == launch.session_id)
+            .expect("dormant snapshot");
+        assert_eq!(dormant.state, WorkerState::Exited);
+        assert_eq!(
+            dormant.exit_detail.as_deref(),
+            Some("provider_worker_recycled")
+        );
+        assert!(!dormant.has_connected_owner());
+    }
+
+    #[test]
+    fn broker_inventory_combines_worker_and_broker_pending_prompt_counts() {
+        let (broker, launch, _worker_rx) = reconnecting_worker_fixture();
+        let mut snap = broker.snapshots().into_iter().next().expect("worker");
+        snap.state = WorkerState::Running;
+        snap.pending_prompt_count = 1;
+        assert!(broker.update_snapshot(snap, 1));
+        broker.queue_pending(
+            &launch.session_id,
+            WorkerCommand::Prompt {
+                command_id: "queued-1".into(),
+                turn_id: "t-q1".into(),
+                content: vec![serde_json::json!({"type": "text", "text": "queued"})],
+                cmid: None,
+                trace: None,
+                echo_artifacts: false,
+                observe_subagents: false,
+                expected_worker_epoch: None,
+                acknowledged_uncertain_sequence: None,
+            },
+        );
+        let combined = broker.snapshots().into_iter().next().expect("worker");
+        assert_eq!(combined.pending_prompt_count, 2);
+
+        // TurnStarted decrements worker's own count, leaving broker's 1 queued prompt.
+        let _ = broker.update_from_event(
+            &launch.session_id,
+            1,
+            2,
+            &RuntimeEvent::TurnStarted {
+                turn_id: "t-live".into(),
+                command_id: "live-1".into(),
+            },
+        );
+        let after_start = broker.snapshots().into_iter().next().expect("worker");
+        assert_eq!(after_start.pending_prompt_count, 1);
     }
 }

@@ -167,6 +167,9 @@ pub(super) fn apply_snapshot(shared: &Shared, worker: &WorkerSnapshot) -> bool {
     }
     shared
         .hub
+        .sync_active_turn_id(&worker.session_id, worker.current_turn_id.as_deref());
+    shared
+        .hub
         .set_recoverable_live_worker(&worker.session_id, live_recoverable);
     // A reconnect restores the live level; an exited worker has none left.
     let background_tasks = if matches!(worker.state, WorkerState::Exited | WorkerState::Crashed) {
