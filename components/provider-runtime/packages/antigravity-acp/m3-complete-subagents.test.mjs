@@ -2,9 +2,10 @@ import assert from "node:assert/strict";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Duplex } from "node:stream";
 import test from "node:test";
 import { Extensions } from "./extensions.mjs";
-import { Facade } from "./facade.mjs";
+import { Facade, serveMcp } from "./facade.mjs";
 import { readDescriptor } from "./launch.mjs";
 import { AcpProxy } from "./proxy.mjs";
 import { MAX_DEFINED_TYPES, SubagentDefinitions } from "./subagent-definitions.mjs";
@@ -485,7 +486,7 @@ test("Tier B durable bridge advertises capability-gated schemas and routes start
   const startCall = {
     sessionId: "sess-1",
     name: "Subagent",
-    relayId: "req-start-1",
+    callId: "req-start-1",
     args: {
       type_name: "custom_worker",
       role: "Builder",
@@ -504,7 +505,7 @@ test("Tier B durable bridge advertises capability-gated schemas and routes start
   );
   const startResReplay = await facade.answerOnce(startCall);
   assert.notEqual(startResReplay.isError, true);
-  const startResDistinct = await facade.answerOnce({ ...startCall, relayId: "req-start-2" });
+  const startResDistinct = await facade.answerOnce({ ...startCall, callId: "req-start-2" });
   assert.notEqual(startResDistinct.isError, true);
   const startActions = actions.filter((a) => a.action === "subagents.start");
   assert.equal(startActions.length, 3);
@@ -512,11 +513,12 @@ test("Tier B durable bridge advertises capability-gated schemas and routes start
   assert.equal(startActions[0].operation, startActions[1].operation);
   assert.notEqual(startActions[0].operation, startActions[2].operation);
 
-  // Fail closed when neither turnNonce nor callId is supplied.
+  // Fail closed when turnNonce or callId is missing.
   await assert.rejects(
     () =>
       startDurableSubagent(facade, {
         sessionId: "sess-1",
+        turnNonce: "nonce-1",
         typeName: "custom_worker",
         role: "Builder",
         prompt: "Run tests",
@@ -530,7 +532,7 @@ test("Tier B durable bridge advertises capability-gated schemas and routes start
   const sendRes = await facade.answerOnce({
     sessionId: "sess-1",
     name: "SendSubagentMessage",
-    relayId: "req-send-1",
+    callId: "req-send-1",
     args: { subagent_id: durableId, message: "Check lint too" },
   });
   assert.notEqual(sendRes.isError, true);
@@ -539,7 +541,7 @@ test("Tier B durable bridge advertises capability-gated schemas and routes start
   await facade.answerOnce({
     sessionId: "sess-1",
     name: "SendSubagentMessage",
-    relayId: "req-send-1",
+    callId: "req-send-1",
     args: { subagent_id: durableId, message: "Check lint too" },
   });
   const sendActions = actions.filter((a) => a.action === "subagents.send");
@@ -655,6 +657,110 @@ test("Durable sync wait aborts immediately when the parent turn cancels", async 
   assert.notEqual(res.isError, true);
   assert.match(res.content[0].text, /still running/);
   assert.ok(elapsedMs < 1000, `expected immediate abort, took ${elapsedMs}ms`);
+});
+
+test("serveMcp assigns distinct operation IDs to two identical calls on one stream and stable ID across reconnected stream", async () => {
+  const durableId = `sub-${"c".repeat(32)}`;
+  const sendOps = [];
+  const { facade } = makeFacade({
+    durableSubagents: true,
+    subagentWorktrees: true,
+    onCall: async (method, params) => {
+      if (method === "cowboy/extensionCall" && params.name === "cowboy_execute") {
+        if (params.arguments.action === "subagents.send") {
+          sendOps.push(params.arguments.operation);
+          return {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  subagent: {
+                    subagent_id: durableId,
+                    type_name: "self",
+                    role: "Worker",
+                    state: "idle",
+                    workspace: "share",
+                    workspace_path: "/worktrees/share-c",
+                    turns: 2,
+                    active_turn_seq: 2,
+                    report: "ok",
+                  },
+                  replayed: false,
+                }),
+              },
+            ],
+          };
+        }
+      }
+      return { content: [{ type: "text", text: "{}" }] };
+    },
+  });
+  facade.subagents = {
+    definitions: new SubagentDefinitions(),
+    listLocal: () => [],
+    statusLocal: () => undefined,
+    killAll: async () => [],
+  };
+
+  function openStream() {
+    const replies = [];
+    const waiters = [];
+    const stream = new Duplex({
+      read() {},
+      write(chunk, _enc, cb) {
+        for (const line of String(chunk).split("\n").filter(Boolean)) {
+          const msg = JSON.parse(line);
+          if (waiters.length > 0) waiters.shift()(msg);
+          else replies.push(msg);
+        }
+        cb();
+      },
+    });
+    serveMcp(stream, facade, () => "sess-1");
+    const callTool = (id, name, args) =>
+      new Promise((resolve) => {
+        if (replies.length > 0) resolve(replies.shift());
+        else waiters.push(resolve);
+        stream.push(
+          `${JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } })}\n`,
+        );
+      });
+    return { stream, callTool };
+  }
+
+  const s1 = openStream();
+  const r1 = await s1.callTool(10, "SendSubagentMessage", {
+    subagent_id: durableId,
+    message: "continue",
+  });
+  const r2 = await s1.callTool(11, "SendSubagentMessage", {
+    subagent_id: durableId,
+    message: "continue",
+  });
+  assert.notEqual(r1.result?.isError, true);
+  assert.notEqual(r2.result?.isError, true);
+  s1.stream.end();
+
+  // Reconnected second serveMcp stream (new relayId) replaying MCP request id 10 in the same turn.
+  const s2 = openStream();
+  const r1Replay = await s2.callTool(10, "SendSubagentMessage", {
+    subagent_id: durableId,
+    message: "continue",
+  });
+  assert.notEqual(r1Replay.result?.isError, true);
+  s2.stream.end();
+
+  assert.equal(sendOps.length, 3);
+  assert.notEqual(
+    sendOps[0],
+    sendOps[1],
+    "two distinct tools/call requests on the same relay stream must get distinct operation IDs",
+  );
+  assert.equal(
+    sendOps[0],
+    sendOps[2],
+    "replaying the same MCP request id across a reconnected relay stream must reuse the exact operation ID",
+  );
 });
 
 test("Tier A idle retention, multi-turn reopen, plan-mode research, and MAX_IDLE_CHILDREN LRU eviction", async () => {

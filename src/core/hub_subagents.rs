@@ -16,10 +16,14 @@ pub struct SubagentStartLease {
 impl Drop for SubagentStartLease {
     fn drop(&mut self) {
         if let Some(inner) = self.hub.upgrade() {
-            inner
-                .subagent_start_leases
-                .lock()
-                .remove(&self.child_session_id);
+            let mut leases = inner.subagent_start_leases.lock();
+            if let Some(count) = leases.get_mut(&self.child_session_id) {
+                if *count <= 1 {
+                    leases.remove(&self.child_session_id);
+                } else {
+                    *count -= 1;
+                }
+            }
         }
     }
 }
@@ -27,10 +31,8 @@ impl Drop for SubagentStartLease {
 impl Hub {
     #[must_use]
     pub fn acquire_subagent_start_lease(&self, child_session_id: &str) -> SubagentStartLease {
-        self.inner
-            .subagent_start_leases
-            .lock()
-            .insert(child_session_id.to_owned());
+        let mut leases = self.inner.subagent_start_leases.lock();
+        *leases.entry(child_session_id.to_owned()).or_insert(0) += 1;
         SubagentStartLease {
             hub: Arc::downgrade(&self.inner),
             child_session_id: child_session_id.to_owned(),
@@ -42,7 +44,10 @@ impl Hub {
         self.inner
             .subagent_start_leases
             .lock()
-            .contains(child_session_id)
+            .get(child_session_id)
+            .copied()
+            .unwrap_or(0)
+            > 0
     }
 
     #[must_use]
@@ -106,5 +111,26 @@ impl Hub {
                 s.meta.subagent_policy = policy;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn subagent_start_lease_is_reference_counted_for_concurrent_callers() {
+        let hub = Hub::new();
+        assert!(!hub.has_subagent_start_in_flight("child-1"));
+        let l1 = hub.acquire_subagent_start_lease("child-1");
+        let l2 = hub.acquire_subagent_start_lease("child-1");
+        assert!(hub.has_subagent_start_in_flight("child-1"));
+        drop(l2);
+        assert!(
+            hub.has_subagent_start_in_flight("child-1"),
+            "dropping concurrent loser lease must keep active winner lease held"
+        );
+        drop(l1);
+        assert!(!hub.has_subagent_start_in_flight("child-1"));
     }
 }

@@ -33,14 +33,14 @@ function requireInvocationKey(turnNonce, callId) {
   const hasCallId =
     (typeof callId === "string" && callId.length > 0) ||
     (typeof callId === "number" && Number.isFinite(callId));
-  if (!hasNonce && !hasCallId) {
+  if (!hasNonce || !hasCallId) {
     throw new ToolError(
-      "Cannot build a deterministic subagent operation ID without an active turn nonce or call ID.",
+      "Cannot build a deterministic subagent operation ID without both an active turn nonce and per-invocation call ID.",
     );
   }
   return {
-    turnNonce: hasNonce ? turnNonce : "",
-    callId: hasCallId ? String(callId) : "",
+    turnNonce,
+    callId: String(callId),
   };
 }
 

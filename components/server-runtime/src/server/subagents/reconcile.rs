@@ -24,7 +24,10 @@ use super::{
 
 const RECONCILE_INTERVAL: Duration = Duration::from_secs(30);
 const STALE_STARTING_AGE_MS: i64 = 90_000;
+const STALE_RUNNING_NO_PROGRESS_MS: i64 = 10 * 60 * 1000;
 const NOTICE_PAGE_SIZE: i64 = 100;
+const HISTORY_STORE_PAGE_SIZE: usize = 256;
+const MAX_HISTORY_STORE_PAGES: usize = 32;
 
 /// Main Controller background task for durable Tier B subagents:
 /// 1. Subscribes to Hub `TurnEnd` & mode-change events for immediate settlement.
@@ -57,7 +60,14 @@ pub async fn run_reconciler(state: Arc<AppState>, mut shutdown: watch::Receiver<
                                     let st = Arc::clone(&watcher_state);
                                     let seq = envelope.seq;
                                     tokio::spawn(async move {
-                                        on_child_turn_end(&st, &session_id, &stop_reason, Some(seq)).await;
+                                        on_child_turn_end(
+                                            &st,
+                                            &session_id,
+                                            &stop_reason,
+                                            Some(seq),
+                                            None,
+                                        )
+                                        .await;
                                     });
                                 }
                             }
@@ -133,59 +143,7 @@ async fn reconcile_once(state: &Arc<AppState>) {
                 }
             }
             SubagentState::Running => {
-                if state
-                    .hub
-                    .session_has_pending_prompt_or_queue(&rec.child_session_id)
-                {
-                    continue;
-                }
-                let child_status = state
-                    .hub
-                    .session_info(&rec.child_session_id)
-                    .map(|info| info.meta.status);
-                match child_status {
-                    Some(Status::Running) => {
-                        let history = load_child_recent_history(state, &rec.child_session_id).await;
-                        if let Some((stop_reason, seq)) = turn_end_for_active_turn(
-                            &history,
-                            &rec.subagent_id,
-                            rec.active_turn_seq,
-                        ) {
-                            on_child_turn_end(
-                                state,
-                                &rec.child_session_id,
-                                &stop_reason,
-                                Some(seq),
-                            )
-                            .await;
-                        }
-                    }
-                    Some(Status::Exited) => {
-                        let history = load_child_recent_history(state, &rec.child_session_id).await;
-                        if let Some((stop_reason, seq)) = turn_end_for_active_turn(
-                            &history,
-                            &rec.subagent_id,
-                            rec.active_turn_seq,
-                        ) {
-                            on_child_turn_end(
-                                state,
-                                &rec.child_session_id,
-                                &stop_reason,
-                                Some(seq),
-                            )
-                            .await;
-                        } else {
-                            on_child_turn_end(state, &rec.child_session_id, "exited", None).await;
-                        }
-                    }
-                    Some(Status::Crashed | Status::Interrupted) => {
-                        on_child_turn_end(state, &rec.child_session_id, "crashed", None).await;
-                    }
-                    None => {
-                        on_child_turn_end(state, &rec.child_session_id, "missing", None).await;
-                    }
-                    Some(Status::Starting | Status::Busy) => {}
-                }
+                reconcile_running_subagent(state, &rec, now).await;
             }
             SubagentState::Stopping => {
                 cleanup_stopping_subagent(state, &rec).await;
@@ -207,12 +165,111 @@ async fn reconcile_once(state: &Arc<AppState>) {
     }
 }
 
+async fn reconcile_running_subagent(state: &Arc<AppState>, rec: &SubagentSessionRecord, now: i64) {
+    if state
+        .hub
+        .session_has_pending_prompt_or_queue(&rec.child_session_id)
+    {
+        return;
+    }
+    let child_status = state
+        .hub
+        .session_info(&rec.child_session_id)
+        .map(|info| info.meta.status);
+    match child_status {
+        Some(Status::Running) => {
+            let history = load_child_history_for_turn(
+                state,
+                &rec.child_session_id,
+                &rec.subagent_id,
+                rec.active_turn_seq,
+            )
+            .await;
+            if let Some((stop_reason, seq)) =
+                turn_end_for_active_turn(&history, &rec.subagent_id, rec.active_turn_seq)
+            {
+                on_child_turn_end(
+                    state,
+                    &rec.child_session_id,
+                    &stop_reason,
+                    Some(seq),
+                    Some(rec.active_turn_seq),
+                )
+                .await;
+            } else if now.saturating_sub(rec.updated_at_ms) >= STALE_RUNNING_NO_PROGRESS_MS {
+                on_child_turn_end(
+                    state,
+                    &rec.child_session_id,
+                    "lost",
+                    None,
+                    Some(rec.active_turn_seq),
+                )
+                .await;
+            }
+        }
+        Some(Status::Exited) => {
+            let history = load_child_history_for_turn(
+                state,
+                &rec.child_session_id,
+                &rec.subagent_id,
+                rec.active_turn_seq,
+            )
+            .await;
+            if let Some((stop_reason, seq)) =
+                turn_end_for_active_turn(&history, &rec.subagent_id, rec.active_turn_seq)
+            {
+                on_child_turn_end(
+                    state,
+                    &rec.child_session_id,
+                    &stop_reason,
+                    Some(seq),
+                    Some(rec.active_turn_seq),
+                )
+                .await;
+            } else {
+                on_child_turn_end(
+                    state,
+                    &rec.child_session_id,
+                    "exited",
+                    None,
+                    Some(rec.active_turn_seq),
+                )
+                .await;
+            }
+        }
+        Some(Status::Crashed | Status::Interrupted) => {
+            on_child_turn_end(
+                state,
+                &rec.child_session_id,
+                "crashed",
+                None,
+                Some(rec.active_turn_seq),
+            )
+            .await;
+        }
+        None => {
+            on_child_turn_end(
+                state,
+                &rec.child_session_id,
+                "missing",
+                None,
+                Some(rec.active_turn_seq),
+            )
+            .await;
+        }
+        Some(Status::Starting | Status::Busy) => {}
+    }
+}
+
 /// Settle a running Tier B child turn on `TurnEnd` or unexpected child failure.
+/// When `expected_turn_seq` is `Some`, refuses to settle if a newer turn has
+/// started since the caller gathered its evidence.
 pub async fn on_child_turn_end(
     state: &Arc<AppState>,
     child_session_id: &str,
     stop_reason: &str,
     terminal_seq: Option<u64>,
+    expected_turn_seq: Option<i64>,
 ) {
     let Some(store) = state.store.as_ref() else {
         return;
@@ -221,6 +278,9 @@ pub async fn on_child_turn_end(
         return;
     };
     if rec.state != SubagentState::Running {
+        return;
+    }
+    if expected_turn_seq.is_some_and(|exp| exp != rec.active_turn_seq) {
         return;
     }
     let report = extract_latest_assistant_reply(state, child_session_id).await;
@@ -286,11 +346,75 @@ async fn load_child_recent_history(state: &AppState, child_session_id: &str) -> 
         return evs;
     }
     if let Some(store) = state.store.as_ref()
-        && let Ok((evs, _, _)) = store.history_page(child_session_id, u64::MAX, 200).await
+        && let Ok((evs, _, _)) = store
+            .history_page(child_session_id, u64::MAX, HISTORY_STORE_PAGE_SIZE)
+            .await
     {
         return evs;
     }
     Vec::new()
+}
+
+/// Page backward through Hub and durable Store history until the active turn's
+/// `subagent-turn:<id>:<seq>` marker is found or history is exhausted, so turns
+/// longer than the 64-event in-memory Hub page settle accurately.
+async fn load_child_history_for_turn(
+    state: &AppState,
+    child_session_id: &str,
+    subagent_id: &str,
+    active_turn_seq: i64,
+) -> Vec<Envelope> {
+    let expected_cmid = format!("subagent-turn:{subagent_id}:{active_turn_seq}");
+    let mut by_seq = std::collections::BTreeMap::<u64, Envelope>::new();
+    let mut next_before = u64::MAX;
+    if let Some((hub_evs, _, _)) = state.hub.history_page(child_session_id, u64::MAX) {
+        if let Some(first) = hub_evs.first() {
+            next_before = first.seq;
+        }
+        for env in hub_evs {
+            by_seq.insert(env.seq, env);
+        }
+        if by_seq
+            .values()
+            .any(|env| env.cmid.as_deref() == Some(expected_cmid.as_str()))
+        {
+            return by_seq.into_values().collect();
+        }
+    }
+    if let Some(store) = state.store.as_ref() {
+        let mut cursor = next_before;
+        for _ in 0..MAX_HISTORY_STORE_PAGES {
+            let Ok((page, oldest_seq, has_more)) = store
+                .history_page(child_session_id, cursor, HISTORY_STORE_PAGE_SIZE)
+                .await
+            else {
+                break;
+            };
+            if page.is_empty() {
+                break;
+            }
+            for env in page {
+                by_seq.entry(env.seq).or_insert(env);
+            }
+            if by_seq
+                .values()
+                .any(|env| env.cmid.as_deref() == Some(expected_cmid.as_str()))
+            {
+                break;
+            }
+            if !has_more {
+                break;
+            }
+            let Some(next) = oldest_seq else {
+                break;
+            };
+            if next >= cursor {
+                break;
+            }
+            cursor = next;
+        }
+    }
+    by_seq.into_values().collect()
 }
 
 /// Inspect persisted child transcript events to determine whether `active_turn_seq`
@@ -565,9 +689,29 @@ mod tests {
         // Turn 2 completed before restart -> returns EndTurn so Exited settles to Idle cleanly!
         let mut turn2_done = turn2_lost;
         turn2_done.push(turn_end(4, "EndTurn"));
+        // Turn 2 with > 64 events (e.g., 100 chunks) still finds cmid + TurnEnd cleanly.
+        let mut long_turn2 = vec![
+            user_chunk(1, Some("subagent-turn:sub-0001:1")),
+            turn_end(2, "EndTurn"),
+            user_chunk(3, Some("subagent-turn:sub-0001:2")),
+        ];
+        for seq in 4..104 {
+            long_turn2.push(Envelope {
+                session_id: "child-1".to_owned(),
+                seq,
+                cmid: None,
+                event: Event::Update {
+                    update: json!({
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": { "type": "text", "text": "chunk" }
+                    }),
+                },
+            });
+        }
+        long_turn2.push(turn_end(104, "EndTurn"));
         assert_eq!(
-            turn_end_for_active_turn(&turn2_done, sub, 2),
-            Some(("EndTurn".to_owned(), 4))
+            turn_end_for_active_turn(&long_turn2, sub, 2),
+            Some(("EndTurn".to_owned(), 104))
         );
     }
 }

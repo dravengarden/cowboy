@@ -1161,11 +1161,17 @@ export class Facade {
   }
 
   /** One MCP `tools/call`, answered as an MCP tool result. */
-  async call(sessionId, name, args, relayId = undefined, { signal = undefined } = {}) {
+  async call(
+    sessionId,
+    name,
+    args,
+    relayId = undefined,
+    { signal = undefined, callId = undefined } = {},
+  ) {
     const session = sessionId === undefined ? undefined : this.sessions.get(sessionId);
     const callTurn = session?.turn;
     if (callTurn) callTurn.openCalls += 1;
-    const call = { sessionId, name, args, ...(relayId !== undefined ? { relayId } : {}) };
+    const call = { sessionId, name, args, ...(callId !== undefined ? { callId } : {}) };
     let rawResult;
     try {
       rawResult = await this.answer(call, { signal });
@@ -1217,11 +1223,17 @@ export class Facade {
    * `!entry.committed` latch (R2-M13) and commits dedupe tokens only when the relay
    * write succeeds.
    */
-  async callForMcp(sessionId, name, args, relayId, { signal, commitReply, channelPolicy }) {
+  async callForMcp(
+    sessionId,
+    name,
+    args,
+    relayId,
+    { signal, commitReply, channelPolicy, callId = undefined },
+  ) {
     const session = sessionId === undefined ? undefined : this.sessions.get(sessionId);
     const callTurn = session?.turn;
     if (callTurn) callTurn.openCalls += 1;
-    const call = { sessionId, name, args, ...(relayId !== undefined ? { relayId } : {}) };
+    const call = { sessionId, name, args, ...(callId !== undefined ? { callId } : {}) };
     let rawResult;
     try {
       rawResult = await this.answer(call, { signal, channelPolicy });
@@ -1392,13 +1404,13 @@ ${WRAP_UP_NOTE}`,
         this.subagent(sessionId, turn, execArgs, {
           decision,
           signal,
-          callId: call.relayId ?? call.callId ?? call.toolCallId,
+          callId: call.callId ?? call.toolCallId,
         }),
       SendSubagentMessage: (decision) =>
         this.sendSubagentMessage(sessionId, turn, execArgs, {
           decision,
           signal,
-          callId: call.relayId ?? call.callId ?? call.toolCallId,
+          callId: call.callId ?? call.toolCallId,
         }),
       ManageSubagents: (decision) =>
         this.manageSubagents(sessionId, turn, execArgs, { decision, signal }),
@@ -4135,6 +4147,7 @@ export function serveMcp(stream, facade, sessionOf, policyOf = () => undefined) 
               signal: entry.controller.signal,
               commitReply: (buildMessage) => commitFor(entry, id, buildMessage),
               channelPolicy: policyOf(),
+              callId: String(id),
             });
           } catch {
             delivered = await commitFor(entry, id, () => ({

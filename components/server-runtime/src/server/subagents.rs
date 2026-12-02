@@ -534,22 +534,33 @@ fn validate_requested_model(
             "model must be a non-empty string up to 128 bytes",
         ));
     }
-    if let Some(options) = hub.config_options(parent_session_id)
-        && let Some(arr) = options.as_array()
+    let Some(options) = hub.config_options(parent_session_id) else {
+        return Err(SubagentError::new(
+            "model_options_unavailable",
+            "parent session has no advertised model options yet; omit model or retry once options load",
+        ));
+    };
+    let mut allowed = Vec::new();
+    if let Some(arr) = options.as_array()
         && let Some(model_opt) = arr.iter().find(|opt| {
             opt.get("id").and_then(|v| v.as_str()) == Some("model")
                 || opt.get("category").and_then(|v| v.as_str()) == Some("model")
         })
         && let Some(choices) = model_opt.get("options").and_then(|v| v.as_array())
     {
-        let mut allowed = Vec::new();
         collect_option_values(choices, &mut allowed);
-        if !allowed.is_empty() && !allowed.contains(&trimmed) {
-            return Err(SubagentError::new(
-                "invalid_model",
-                format!("model {trimmed:?} is not advertised for this session"),
-            ));
-        }
+    }
+    if allowed.is_empty() {
+        return Err(SubagentError::new(
+            "model_options_unavailable",
+            "parent session has no advertised model choices yet; omit model or retry once options load",
+        ));
+    }
+    if !allowed.contains(&trimmed) {
+        return Err(SubagentError::new(
+            "invalid_model",
+            format!("model {trimmed:?} is not advertised for this session"),
+        ));
     }
     Ok(Some(trimmed.to_owned()))
 }
@@ -1453,6 +1464,16 @@ mod tests {
 
         let empty_err = validate_requested_model(&hub, "parent-1", Some("   ")).unwrap_err();
         assert_eq!(empty_err.code, "invalid_model");
+
+        // Fail closed when parent has no advertised model options yet.
+        register_test_session(&hub, "parent-unloaded");
+        let unloaded_err =
+            validate_requested_model(&hub, "parent-unloaded", Some("gemini-4-neon")).unwrap_err();
+        assert_eq!(unloaded_err.code, "model_options_unavailable");
+        assert_eq!(
+            validate_requested_model(&hub, "parent-unloaded", None).unwrap(),
+            None
+        );
     }
 
     #[test]
