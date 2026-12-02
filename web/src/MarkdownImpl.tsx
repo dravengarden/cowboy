@@ -1,5 +1,4 @@
 import { desktopSize, glyphSize } from "./surface/desktopSize";
-import { ProtectedImage } from "./ProtectedImage";
 // Markdown renderer used by message bubbles. GitHub-Flavored Markdown
 // (tables, strikethrough, task lists) + syntax-highlighted code fences via
 // `react-syntax-highlighter` (Prism Light + per-language async loading).
@@ -17,7 +16,6 @@ import { ProtectedImage } from "./ProtectedImage";
 // use so the initial page load stays light.
 
 import {
-  Component,
   type HTMLAttributes,
   isValidElement,
   memo,
@@ -29,8 +27,8 @@ import {
   useRef,
   useState,
 } from "react";
-import { alpha, Box, IconButton, Link, Menu, MenuItem, type Theme, useTheme } from "@mui/material";
-import { BrokenImageOutlined, Check, ContentCopy } from "@mui/icons-material";
+import { Box, IconButton, Link, Menu, MenuItem, useTheme } from "@mui/material";
+import { Check, ContentCopy } from "@mui/icons-material";
 import ReactMarkdown, { type Components } from "react-markdown";
 import rehypeKatex from "rehype-katex";
 import "katex/dist/katex.min.css";
@@ -42,8 +40,6 @@ import { hasNativeExternalOpener, openExternalUrl, safeExternalUrl, shouldRouteE
 import { SurfaceContext } from "./surface/SurfaceProfile";
 import { Collapsible } from "./tools/Collapsible";
 import { PrismAsyncLight as SyntaxHighlighter } from "react-syntax-highlighter";
-import bash from "react-syntax-highlighter/dist/esm/languages/prism/bash";
-import json from "react-syntax-highlighter/dist/esm/languages/prism/json";
 import {
   oneDark,
   oneLight,
@@ -55,193 +51,15 @@ import {
   previewCodeForRendering,
   shouldUseLightweightCode,
 } from "./codeRendering";
-import { SHELL_COMMENT_PATTERN, SHELL_SYNTAX_LANGUAGE } from "./shellLanguage";
 import { fencedCodeIsOpen } from "./markdownFence";
 import { normalizeMarkdownMath } from "./markdownMath";
 import { bindMarkdownTableFit, markdownTableFitSx } from "./markdownTableFit";
 import { markdownRemarkPlugins } from "./markdownPlugins";
 
-// Extend Prism's Bash grammar inside the already-lazy Markdown bundle. Tool
-// cards only import SHELL_SYNTAX_LANGUAGE, so this semantic enhancement never
-// pulls the highlighter into the eager application chunk.
-function cowboyShell(prism: Parameters<typeof bash>[0]): void {
-  bash(prism);
-  json(prism);
-  const languages = (prism as {
-    languages: Record<string, unknown>;
-  }).languages as Record<string, unknown> & {
-    extend(language: string, redef: Record<string, unknown>): Record<string, unknown>;
-    insertBefore(
-      language: string,
-      before: string,
-      insert: Record<string, unknown>,
-    ): Record<string, unknown>;
-  };
-  languages[SHELL_SYNTAX_LANGUAGE] = languages.extend("bash", {});
-  // Prism's stock Bash grammar treats any `#` outside the few string shapes it
-  // recognizes as a comment. Shell comments, however, only begin where a new
-  // word may start. Keep URI/flake fragments such as `.#packages.x86_64-linux`
-  // and `https://host/#fragment` as ordinary arguments while retaining real
-  // comments after whitespace or a control operator.
-  (languages[SHELL_SYNTAX_LANGUAGE] as Record<string, unknown>).comment = {
-    pattern: SHELL_COMMENT_PATTERN,
-    lookbehind: true,
-    greedy: true,
-  };
-  languages.insertBefore(SHELL_SYNTAX_LANGUAGE, "string", {
-    "shell-path": {
-      // Conservative unquoted paths only. Quoted values remain owned by the
-      // Bash string grammar, avoiding false path styling in regexes and URLs.
-      pattern: /(^|[\s=])(?:~|\.{1,2})?\/(?:[^\s'";&|<>()[\]{}]+\/?)+/gm,
-      lookbehind: true,
-      alias: "shell-resource-path",
-    },
-    "quoted-shell-path": {
-      // Pure quoted paths are common arguments. Keep the quote characters in
-      // Bash's visual language and style only the resource identity inside.
-      pattern: /((['"]))(?:~|\.{1,2})?\/(?:\\.|(?!\2)[^\\\r\n])+(?=\2)/gm,
-      lookbehind: true,
-      greedy: true,
-      alias: "shell-resource-path",
-    },
-    "inline-json": {
-      // Keep compact JSON in the Bash line, but tokenize the decoded payload
-      // as JSON. Quotes that belong to Bash still remain outside this token;
-      // larger structures are promoted to their own JSON frame by the shell
-      // AST/complexity pass before Markdown is reached.
-      pattern:
-        /((['"])\s*)(?:\{(?=(?:\\.|(?!\2)[^\\\r\n])*"(?:\\.|(?!\2)[^\\\r\n])*"\s*:)|\[)(?:\\.|(?!\2)[^\\\r\n])+(?=\2)/gm,
-      lookbehind: true,
-      greedy: true,
-      inside: languages.json as Record<string, unknown>,
-      alias: "embedded-json-inline",
-    },
-    "dsl-sed": {
-      pattern:
-        /((?:^|[;&|]\s*|\n\s*)(?:sudo\s+)?sed\b(?:\s+(?:-{1,2}[\w-]+(?:=[^\s]+)?))*\s+(["']))(?:\\.|(?!\2)[^\\\r\n])+(?=\2)/gm,
-      lookbehind: true,
-      greedy: true,
-      alias: ["dsl-expression", "dsl-sed-expression"],
-    },
-    "dsl-regex": {
-      pattern:
-        /((?:^|[;&|]\s*|\n\s*)(?:sudo\s+)?(?:rg|ripgrep|grep|egrep|pgrep|pkill)\b(?:\s+(?:-{1,2}[\w-]+(?:=[^\s]+)?))*\s+(["']))(?:\\.|(?!\2)[^\\\r\n])+(?=\2)/gm,
-      lookbehind: true,
-      greedy: true,
-      alias: ["dsl-expression", "dsl-regex-expression"],
-    },
-  });
-}
-
-(cowboyShell as typeof cowboyShell & { displayName?: string }).displayName =
-  SHELL_SYNTAX_LANGUAGE;
-SyntaxHighlighter.registerLanguage(SHELL_SYNTAX_LANGUAGE, cowboyShell);
-
-// Markdown images in document order, so the `img` override can find a clicked
-// thumbnail's index and the lightbox can page through the whole message's
-// images. Only `![alt](url)` syntax — cowboy doesn't enable raw HTML, so there
-// are no `<img>` tags to miss.
-const IMAGE_RE = /!\[([^\]]*)\]\(\s*(<[^>]+>|[^()\s]+)\s*(?:"[^"]*")?\)/g;
-function parseImages(md: string): { src: string; alt: string }[] {
-  const out: { src: string; alt: string }[] = [];
-  for (const m of md.matchAll(IMAGE_RE)) {
-    const alt = m[1] ?? "";
-    // `<url>` angle-bracket form strips the brackets.
-    const raw = m[2] ?? "";
-    const src = raw.startsWith("<") && raw.endsWith(">") ? raw.slice(1, -1) : raw;
-    if (src && !src.startsWith("cowboy-att:")) out.push({ src, alt });
-  }
-  return out;
-}
-
-/** A Markdown image whose address does not load, such as a placeholder
- *  (`<gif link>`) or a path on the agent's machine, keeps its alt text and
- *  address readable instead of the browser's broken-image glyph. */
-function UnavailableMarkdownImage({ src: encoded, alt }: { src: string; alt: string }): React.JSX.Element {
-  // react-markdown percent-encodes the destination; show what the agent wrote.
-  let src = encoded;
-  try {
-    src = decodeURI(encoded);
-  } catch {
-    // Keep a malformed escape as written.
-  }
-  const label = alt.trim() || src.split(/[/?#]/).filter(Boolean).at(-1) || src;
-  return (
-    <Box
-      component="span"
-      role="img"
-      aria-label={`Image unavailable: ${label}`}
-      title={src}
-      data-markdown-image-unavailable
-      sx={{
-        display: "inline-flex",
-        alignItems: "center",
-        gap: 0.75,
-        maxWidth: "100%",
-        my: 0.5,
-        px: 1,
-        py: 0.5,
-        fontSize: "0.85em",
-        fontStyle: "normal",
-        color: "text.secondary",
-        bgcolor: "action.hover",
-        border: 1,
-        borderColor: "divider",
-        borderRadius: 1,
-        overflowWrap: "anywhere",
-        verticalAlign: "middle",
-      }}
-    >
-      <BrokenImageOutlined sx={{ fontSize: "1.2em", flexShrink: 0 }} />
-      <span>
-        {label}
-        {label !== src && (
-          <Box component="span" sx={{ opacity: 0.7, fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace" }}>
-            {" · "}
-            {src}
-          </Box>
-        )}
-      </span>
-    </Box>
-  );
-}
-
-function MarkdownImage(
-  { src, alt, onOpen, onFail }: {
-    src: string;
-    alt: string;
-    onOpen: (src: string) => void;
-    onFail: (src: string) => void;
-  },
-): React.JSX.Element {
-  const [failedSrc, setFailedSrc] = useState<string | null>(null);
-  if (failedSrc === src) return <UnavailableMarkdownImage src={src} alt={alt} />;
-  return (
-    <Box
-      component={ProtectedImage}
-      src={src}
-      alt={alt}
-      loading="lazy"
-      onClick={() => onOpen(src)}
-      onError={() => {
-        setFailedSrc(src);
-        onFail(src);
-      }}
-      sx={{
-        display: "block",
-        maxWidth: "100%",
-        maxHeight: 200,
-        width: "auto",
-        my: 0.5,
-        borderRadius: 1,
-        border: 1,
-        borderColor: "divider",
-        objectFit: "contain",
-        cursor: "zoom-in",
-      }}
-    />
-  );
-}
+import "./markdown/cowboyShellGrammar";
+import { MarkdownImage, parseImages } from "./markdown/MarkdownImage";
+import { MarkdownCodeBoundary } from "./markdown/MarkdownCodeBoundary";
+import { MARKDOWN_INVERT_SX, MARKDOWN_SURFACE_SX } from "./markdown/markdownStyles";
 
 // Keep these renderer component identities stable across streamed Markdown
 // updates. Defining them inside MarkdownImpl makes ReactMarkdown receive a new
@@ -645,52 +463,6 @@ function CodeBlock({
   );
 }
 
-class MarkdownCodeBoundary extends Component<
-  { children: ReactNode; code: string; dark: boolean },
-  { failed: boolean }
-> {
-  override state = { failed: false };
-
-  static getDerivedStateFromError(): { failed: boolean } {
-    return { failed: true };
-  }
-
-  override componentDidCatch(error: Error): void {
-    console.warn("Markdown code highlighting fell back to source", error);
-  }
-
-  // Retry highlighting when the code changes instead of keying the boundary by
-  // its content: a content key remounted the block (and its copy button) on
-  // every streamed chunk, so the button flickered and a click never landed.
-  override componentDidUpdate(previous: Readonly<{ code: string }>): void {
-    if (this.state.failed && previous.code !== this.props.code) this.setState({ failed: false });
-  }
-
-  override render(): ReactNode {
-    if (!this.state.failed) return this.props.children;
-    return (
-      <Box
-        component="pre"
-        data-markdown-code-fallback
-        sx={{
-          m: 0,
-          p: "12px 12px 18px",
-          maxWidth: "100%",
-          overflowX: "auto",
-          bgcolor: this.props.dark ? "#282c34" : "#fafafa",
-          color: this.props.dark ? "#abb2bf" : "#383a42",
-          fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
-          fontSize: "0.8em",
-          lineHeight: 1.5,
-          WebkitOverflowScrolling: "touch",
-        }}
-      >
-        {this.props.code}
-      </Box>
-    );
-  }
-}
-
 // Build a heading component renderer at a given em size + line-height. Kept at
 // module scope so the `components` map below stays declarative; `mt`/`mb` are
 // uniform so consecutive headings/paragraphs keep an even rhythm.
@@ -729,72 +501,6 @@ const MarkdownUl = ({ children }: { children?: ReactNode }): React.JSX.Element =
 const MarkdownOl = ({ children }: { children?: ReactNode }): React.JSX.Element => <ol data-md-list="true">{children}</ol>;
 const MarkdownBlockquote = ({ children }: { children?: ReactNode }): React.JSX.Element => <blockquote data-md-quote="true">{children}</blockquote>;
 
-const MARKDOWN_BASE_SX = {
-  wordBreak: "break-word",
-  "& :first-child": { mt: 0 },
-  "& :last-child": { mb: 0 },
-  "& [data-md-p='true']": { my: 0.5, lineHeight: "inherit" },
-  "& [data-md-list='true']": { pl: 3, my: 0.5 },
-  "& [data-md-inline-code='true']": {
-    px: "0.4em",
-    py: "0.06em",
-    borderRadius: "5px",
-    fontSize: "0.85em",
-    fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
-    wordBreak: "break-word",
-  },
-  "& [data-md-quote='true']": {
-    m: 0, borderLeft: 3, borderColor: "primary.light", pl: 1.5, my: 1, color: "text.secondary", fontStyle: "italic",
-  },
-  "& h1, & h2, & h3, & h4, & h5, & h6": { fontWeight: 600, mt: 1.2, mb: 0.5, scrollMarginTop: "3rem" },
-  "& h1": { fontSize: "1.35em", lineHeight: 1.3 },
-  "& h2": { fontSize: "1.2em", lineHeight: 1.3 },
-  "& h3": { fontSize: "1.08em", lineHeight: 1.35 },
-  "& h4": { fontSize: "1em", lineHeight: 1.4 },
-  "& h5": { fontSize: "0.92em", lineHeight: 1.4 },
-  "& h6": { fontSize: "0.85em", lineHeight: 1.4 },
-  "& .katex": { maxWidth: "100%" },
-  "& .katex-display": { maxWidth: "100%", overflowX: "auto", overflowY: "hidden", py: 0.25, my: 1, WebkitOverflowScrolling: "touch" },
-  "& .katex-error": { color: "inherit !important", overflowWrap: "anywhere", whiteSpace: "normal" },
-} as const;
-
-const MARKDOWN_SURFACE_SX = (theme: Theme) => {
-  const dark = theme.palette.mode === "dark";
-  const accent = theme.palette.primary.main;
-  const accentSoft = dark ? theme.palette.primary.light : theme.palette.primary.dark;
-  return {
-    ...MARKDOWN_BASE_SX,
-    "& ul[data-md-list='true'] > li::marker": {
-      color: alpha(accent, dark ? 0.72 : 0.65),
-    },
-    "& [data-md-inline-code='true']": {
-      ...MARKDOWN_BASE_SX["& [data-md-inline-code='true']"],
-      bgcolor: dark
-        ? `color-mix(in srgb, ${accent} 13%, rgba(255, 255, 255, 0.04))`
-        : alpha(accent, 0.07),
-      border: `1px solid ${alpha(dark ? theme.palette.primary.light : accent, dark ? 0.16 : 0.14)}`,
-      color: `color-mix(in srgb, ${theme.palette.text.primary} ${dark ? 82 : 76}%, ${accentSoft})`,
-    },
-  };
-};
-
-const MARKDOWN_INVERT_SX = {
-  ...MARKDOWN_BASE_SX,
-  "& [data-md-inline-code='true']": {
-    ...MARKDOWN_BASE_SX["& [data-md-inline-code='true']"],
-    bgcolor: "rgba(255, 255, 255, 0.18)",
-    border: "1px solid rgba(255, 255, 255, 0.22)",
-  },
-  "& [data-md-quote='true']": { ...MARKDOWN_BASE_SX["& [data-md-quote='true']"], borderColor: "rgba(255,255,255,0.4)", color: "rgba(255,255,255,0.85)" },
-} as const;
-
-/// Render markdown text. Memoized on `text` so streamed updates don't
-/// re-parse from scratch on every chunk (React reconciliation already helps,
-/// but the markdown AST is the expensive bit).
-///
-/// Default export so `React.lazy(() => import('./MarkdownImpl'))` works.
-/// Don't import this directly — go through `./Markdown` which provides a
-/// Suspense fallback so the heavy syntax-highlighter chunk loads on demand.
 const MarkdownImpl = memo(function MarkdownImpl({
   text,
   invert = false,

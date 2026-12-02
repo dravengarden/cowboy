@@ -45,9 +45,7 @@
     "web/src/documents/DraftEditor.tsx": 1565,
     "web/src/documents/repository.ts": 888,
     "web/src/explore/ExploreSurface.tsx": 1899,
-    "web/src/MarkdownImpl.tsx": 1033,
     "web/src/mdlive/inline-preview.ts": 946,
-    "web/src/mobile/review/CodeViewer.tsx": 1009,
     "web/src/mobile/review/DocumentView.tsx": 1687,
     "web/src/mobile/review/ReviewApp.tsx": 2361,
     "web/src/PendingPanel.tsx": 2455,
@@ -56,8 +54,7 @@
     "web/src/ProviderUsageActivityDetails.tsx": 1518,
     "web/src/SessionList.tsx": 2588,
     "web/src/store.ts": 5743,
-    "web/src/Transcript.tsx": 2990,
-    "web/src/TranscriptItems.tsx": 1246
+    "web/src/Transcript.tsx": 2990
   },
   "function": {
     "components/app-shell/connection-banner.tsx::createConnectionStore": 174,
