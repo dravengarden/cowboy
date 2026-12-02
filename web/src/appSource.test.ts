@@ -13,7 +13,7 @@ export const SPLIT_SOURCES = {
     "./app/AppWorkspacePrimitives.tsx",
     "./app/useAppLayoutState.ts",
     "./app/useAppDesktopTabs.tsx",
-    "./app/useAppWorkspaceState.tsx",
+    "./app/useAppWorkspaceState.ts",
     "./app/AppSidebarAndDrawer.tsx",
     "./app/AppTopBar.tsx",
     "./app/AppMainPaneBody.tsx",
@@ -50,7 +50,7 @@ export const SPLIT_SOURCES = {
   ],
   "Transcript.tsx": [
     "./Transcript.tsx",
-    "./transcript/TranscriptTailIndicators.tsx",
+    "./transcript/TranscriptTailIndicators.ts",
     "./transcript/TranscriptThinkingViews.tsx",
     "./transcript/useTranscriptSharedRefs.ts",
     "./transcript/useTranscriptPresentation.ts",

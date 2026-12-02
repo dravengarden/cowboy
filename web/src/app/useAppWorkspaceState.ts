@@ -32,6 +32,7 @@ import { useSessionFocusLifecycle } from "../sessionFocusLifecycle";
 import { PICK_SESSION_EVENT, pickSessionDetail } from "../sessionPickRequest";
 import type { ProviderSettingsTarget, SettingsTab } from "../SettingsShell";
 import { openSession, releaseInactiveHistory, trashItems, useStoreSelector } from "../store";
+export { canApplyUpdateNow } from "../store";
 import type { Mode as ThemeMode } from "../theme";
 import { retainTranscriptViewportSessions } from "../transcriptViewportStore";
 import { movedToTrash } from "../trashFeedback";

@@ -361,17 +361,27 @@ Cowboy's frontend now enforces a strict 4-layer boundary mechanically via
     are below the 800-line ceiling) and **0** components over 40 hooks.
 - **Strict non-increasing ratchet (`tools/ui-boundaries-baseline.json`)**:
   - Direct runtime `store` imports in `.tsx` (`tsxStoreImports`) have been
-    reduced from **133 → 69**, with **0** heavy (`> 350L`) feature UI `.tsx`
-    files remaining coupled (only root `App.tsx` and hook module
-    `app/useAppWorkspaceState.tsx` sit above 350 lines; the other 67 entries are
-    `<= 350L` thin/medium containers). The ratchet can only shrink; new `.tsx`
-    containers must route orchestration through Layer 2 `.ts` controller hooks
-    (`use*Controller.ts` / `use*Store.ts`) and pure `*View.tsx` components.
-- **Live Storybook 11 CSF 4 workbench (`storybook/`, 40 stories / 80 Dark+Light CDP-verified renders)**:
+    reduced from **133 → 66**, with **0** `.tsx` files over 350 lines remaining
+    (root `App.tsx` is decoupled via `useAppWorkspaceState.ts`, and all 66
+    remaining entries are `<= 350L` thin/medium containers). The ratchet can
+    only shrink; new `.tsx` containers must route orchestration through Layer 2
+    `.ts` controller hooks (`use*Controller.ts` / `use*Store.ts`) and pure
+    `*View.tsx` components.
+- **Live Storybook 11 CSF 4 workbench (`storybook/`, 44 stories / 88 Dark+Light CDP-verified renders)**:
+  - **`App/Cowboy Live App` (6 real full-app interactive sandboxes)** — mounts
+    the **actual production `<DesktopApp />` and `<MobileApp />`** directly
+    inside Storybook backed by the stateful in-browser `MockCowboyServer`
+    (`MockWebSocket` + `/api/*` REST + streaming Turn/Tool/Approval/Code Review
+    simulator + per-boot isolated IDB dataset):
+    - `Desktop · Live Interactive App`, `Desktop · Live Approval & Review`,
+      `Desktop · Fresh Empty Workspace`
+    - `iPhone · Live Interactive App`, `iPhone · Live Approval & Review`,
+      `iPad · Live Interactive App`
   - `Foundations/Design Tokens`
-  - `Product/Cowboy Desktop` (5 interactive full-product cockpit presets: Active Turn & Review, Multi-Tab & Approvals, Plan & Queue & Drafts, Shortcuts & Run Config, Light Mode)
-  - `Product/Cowboy Mobile` (6 interactive iPhone 18 Pro + iPad Pro 13" presets: Sessions Home, Active Turn & Composer, Code Review Sheet, Plan & Queue & Trash, Settings & Account, Light Mode)
+  - `Product/Cowboy Desktop` (5 pure-view cockpit presets) &
+    `Product/Cowboy Mobile` (6 pure-view iPhone 18 Pro + iPad Pro 13" presets)
   - `Cowboy/Desktop/*`, `Cowboy/Mobile/*`, `Cowboy/Review/*`, `Cowboy/Execution/*`,
-    `Cowboy/Workbench/*`, `Cowboy/Transcript/Primitives`, `Cowboy/Auth/Login & Passkey Lock`,
-    `Cowboy/Provider/*`, and `Prototypes/Cowboy Full-Page Surfaces` — mounting the
-    real production Layer 3 views directly with zero copy-paste drift.
+    `Cowboy/Workbench/*`, `Cowboy/Transcript/*`, `Cowboy/Auth/Login & Passkey Lock`,
+    `Cowboy/Provider/*`, and `Provider/Pure-Data Provider Surfaces` — mounting the
+    real production Layer 3 views directly with zero copy-paste drift (legacy
+    `Prototypes/CowboySurfaces.stories.tsx` retired).

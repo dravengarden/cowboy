@@ -547,7 +547,7 @@ export function registerSync<T, M extends Mutators<T>>(
   datasetScope: ProductSyncScope,
   mutators: M,
   initial: T,
-  onChange: () => void = rt.ops.commitSessions,
+  onChange: () => void = () => rt.ops.commitSessions(),
 ): { base: () => T; view: () => T; ready: () => boolean; pending: () => number; mutate: <K extends keyof M & string>(name: K, args: ArgsOf<T, M, K>) => void } {
   if (rt.productSessionAbandoned) throw new Error("product sync owner is closed");
   const previews = new Map<string, (value: T) => T>();

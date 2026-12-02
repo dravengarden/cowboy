@@ -298,13 +298,24 @@ backend sockets or global store singletons:
   `pure-services-layer`) — zero production `.tsx` files may call `fetch()` or
   import `src/api/*` directly — plus a strict non-increasing ratchet in
   `tools/ui-boundaries-baseline.json` for remaining thin/medium `.tsx` direct
-  `store` imports (`tsxStoreImports`: 69, down from 133, with zero heavy
-  `> 350L` feature UI `.tsx` files remaining). After removing legacy offenders,
+  `store` imports (`tsxStoreImports`: 66, down from 133, with **zero** `.tsx`
+  files over 350 lines remaining — including `App.tsx`). After removing legacy offenders,
   tighten the baseline with `bun tools/check-ui-boundaries.ts --update`.
 - `bun tools/check-structure.ts` enforces the 800-line file limit, 150-line
   function limit, and 40-hook component limit (`web/` currently sits at **0**
   file-size offenders and **0** hook-count offenders).
 - `bun tools/check-module-layers.ts` prevents new circular dependencies.
+- **Lazy module-boundary seams & Storybook 11 Live Full App (`storybook/`)**:
+  - Never capture late-bound tables or replaceable globals eagerly at module
+    load (e.g. use `() => rt.ops.commitSessions()` in `store/replica.ts` and
+    dynamic `globalThis.CowboyDeviceProof` lookup in `browserDevice.ts`).
+  - Keep pure TypeScript hooks without JSX in `.ts` files (never `.tsx`).
+  - `storybook/src/stories/App/CowboyLiveApp.stories.tsx` mounts the **real**
+    `<DesktopApp />` and `<MobileApp />` against the stateful in-browser
+    `MockCowboyServer` (`storybook/src/runtime/mockCowboyServer.ts`) with
+    per-boot isolated IndexedDB datasets so reviewers can exercise CM6
+    composer, streaming turns, approvals, Code Review, Trash, and Settings
+    freely without a live daemon.
 
 ## Boot is cache-first (do not reintroduce a network wait)
 

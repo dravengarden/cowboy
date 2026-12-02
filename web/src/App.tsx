@@ -21,6 +21,7 @@ import {
     useAppDialogAndSplitterState,
     useAppDraftAndLayout,
     useAppSessionEffects,
+    canApplyUpdateNow,
 } from "./app/useAppWorkspaceState";
 import { StoreSessionList } from "./appSessionChrome";
 import { desktopShortcutCaps } from "./desktop/commands/DesktopKeycap";
@@ -37,7 +38,6 @@ import {
 import { PriorSendDecisionSheet } from "./PriorSendDecisionSheet";
 import { CURRENT_ROW_FILL } from "./SessionList";
 import { controlPlaneConnection } from "./controlPlane";
-import { canApplyUpdateNow } from "./store";
 import type { Mode as ThemeMode } from "./theme";
 export { CreateDialog } from "./SessionList";
 

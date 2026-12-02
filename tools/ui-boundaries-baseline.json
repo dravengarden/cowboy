@@ -2,7 +2,6 @@
   "version": 1,
   "tsxStoreImports": [
     "web/src/AccountControlsPanel.tsx",
-    "web/src/App.tsx",
     "web/src/CallTranscript.tsx",
     "web/src/ClearBranchNotice.tsx",
     "web/src/ContinuityDivider.tsx",
@@ -41,7 +40,6 @@
     "web/src/UndoHistorySheet.tsx",
     "web/src/app/AppWorkspacePrimitives.tsx",
     "web/src/app/useAppDesktopTabs.tsx",
-    "web/src/app/useAppWorkspaceState.tsx",
     "web/src/appSessionChrome.tsx",
     "web/src/capacity/ProductActiveCapacityGuard.tsx",
     "web/src/composer/ComposerOverlays.tsx",
@@ -68,8 +66,7 @@
     "web/src/pending/OptimisticDraftRow.tsx",
     "web/src/sessions/SessionListOverlays.tsx",
     "web/src/setup/MachineSetupGate.tsx",
-    "web/src/transcript/TranscriptRecoveryViews.tsx",
-    "web/src/transcript/TranscriptTailIndicators.tsx"
+    "web/src/transcript/TranscriptRecoveryViews.tsx"
   ],
   "tsxApiImports": []
 }

@@ -182,6 +182,11 @@ const preview = definePreview({
   },
   parameters: {
     layout: "fullscreen",
+    options: {
+      storySort: {
+        order: ["App", "Foundations", "Product", "Cowboy", "Provider"],
+      },
+    },
     controls: {
       expanded: true,
       matchers: {

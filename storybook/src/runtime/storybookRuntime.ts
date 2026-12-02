@@ -5,6 +5,9 @@
  * modifying production `web/src/` code.
  */
 import { webPluginHosts } from "@cowboy/web/pluginHost/inventory";
+import { bindProductSyncPrincipal } from "@cowboy/web/productSyncIdentity";
+import { STORYBOOK_USER_ID } from "./mockCowboyFixtures";
+import { mockCowboyServer } from "./mockCowboyServer";
 
 const INSTALL_FLAG = "__cowboyStorybookRuntimeInstalled__";
 
@@ -353,6 +356,12 @@ async function handleStorybookApi(
   if (pathname === "/api/auth/status" && method === "GET") {
     return jsonResponse({
       enabled: true,
+      registration: {
+        enabled: false,
+        mode: "disabled",
+        accepts_registration: false,
+      },
+      me: makeUnlockedMe("cardea"),
       setup_required: false,
       setup_pending: false,
       password_enabled: true,
@@ -539,7 +548,11 @@ async function handleStorybookApi(
     return jsonResponse(makeUnlockedMe("cardea"));
   }
 
-  // 5. Code Review workspace checks
+  // 5. Live Full-App stateful Mock Cowboy Server routes (/api/sync/dataset, sessions, code review, preferences, machines, usage)
+  const serverHandled = await mockCowboyServer.handleHttp(url, init);
+  if (serverHandled) return serverHandled;
+
+  // 6. Code Review workspace checks fallback
   if (/^\/api\/code\/sessions\/[^/]+\/checks$/u.test(pathname)) {
     if (method === "POST") {
       await delay(150, init?.signal);
@@ -625,12 +638,29 @@ export function hydrateStorybookPluginHosts(): void {
   webPluginHosts.commitRead(catalogRead, CATALOG_HOST_PLUGINS);
 }
 
+function installDeviceProofStub(): void {
+  const g = globalThis as Record<string, unknown>;
+  g.CowboyDeviceProof = {
+    proof: async () => "storybook-live-device-proof",
+    resetChallenge: () => undefined,
+    install: () => undefined,
+  };
+}
+
 export function installStorybookRuntime(): void {
   const g = globalThis as Record<string, unknown>;
   if (g[INSTALL_FLAG]) return;
   g[INSTALL_FLAG] = true;
 
+  installDeviceProofStub();
+  try {
+    globalThis.localStorage?.removeItem(`cowboy:sync-dataset:${STORYBOOK_USER_ID}`);
+  } catch {
+    /* ignore */
+  }
+  bindProductSyncPrincipal(STORYBOOK_USER_ID);
   hydrateStorybookPluginHosts();
   installWebAuthnSimulator();
   installFetchInterceptor();
+  mockCowboyServer.installWebSocketBridge();
 }
