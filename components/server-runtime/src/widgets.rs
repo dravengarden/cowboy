@@ -605,6 +605,9 @@ fn leaf(node: &Map<String, Value>, kind: &str, path: &str, budget: &mut Budget) 
         }
         "button" => button(node, path),
         "choice" => choice(node, path, budget),
+        "" if node.get("type").is_none_or(Value::is_null) => {
+            Err(Invalid::at(&field("type"), "required"))
+        }
         _ => Err(Invalid::at(&field("type"), "unknown node type")),
     }
 }
@@ -723,7 +726,21 @@ pub fn validate_cowboy(document: &Value) -> Result<(), Invalid> {
 fn validate_with(document: &Value, cowboy: bool) -> Result<(), Invalid> {
     let map = object(document, "document")?;
     if map.get("schema").and_then(Value::as_str) != Some(SCHEMA) {
-        return Err(Invalid::at("schema", "expected cowboy.widget/1"));
+        // Name every other missing required field too: a stub document
+        // otherwise learns them one refusal at a time.
+        let missing: Vec<&str> = ["title", "root"]
+            .into_iter()
+            .filter(|key| map.get(*key).is_none_or(Value::is_null))
+            .collect();
+        let message = if missing.is_empty() {
+            "expected cowboy.widget/1".to_owned()
+        } else {
+            format!(
+                "expected cowboy.widget/1; {} also required",
+                missing.join(" and ")
+            )
+        };
+        return Err(Invalid::at("schema", &message));
     }
     if serde_json::to_vec(document).map_or(usize::MAX, |bytes| bytes.len()) > DOCUMENT_BYTES {
         return Err(Invalid::at("document", "larger than 24 KiB"));
