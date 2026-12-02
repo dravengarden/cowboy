@@ -363,13 +363,20 @@ decoupled Tier 1B feature views extracted from the web monoliths:
   - `SessionPromptCacheCard.tsx` (767 → 392 lines) → `cache/PromptCacheSections.tsx` (`PromptCacheHeader`, `LiveCacheWindowBox`, `PromptCacheEfficiency`, `RecentTurnsDisclosure`, `PromptCacheControls`)
   - `ProviderManagement.tsx` (1,727 → 1,606 lines) → `providerManagement/ProviderManagementCards.tsx`
   - `SessionStatusBar.tsx` → pure `SessionStatusBarView`; `SessionTrash.tsx` → exported `TrashItemDetails`.
+  - `ProductPasskeysPanel.tsx` (837 → 670 lines, below limit) → `auth/SessionPolicySummary.tsx`
+  - `AgentToolsPanel.tsx` (772 → 399 lines) → `agentTools/AgentToolsPrimitives.tsx` (`CallTargetCard`, `PresetChoice`, `ReviewPreferenceRows`)
+  - `UsageLogs.tsx` (762 → 543 lines) → `usage/UsageLogDetail.tsx` (`LogDetail`)
+  - `setup/MachineSetupPage.tsx` (635 → 343 lines) → `setup/MachineSetupPrimitives.tsx` (`CopyBlock`, `SetupReference`, `SetupSettings`)
+  - `desktop/commands/DesktopShortcutsDialog.tsx` (695 → 163 lines) → `shortcutCatalog.ts` & `ShortcutCatalogViews.tsx` (`ShortcutSection`, `ShortcutsFilterBar`, `KeySequence`)
+  - `documents/DraftWorkspace.tsx` (943 → 800 lines, at limit) → `documents/DraftWorkspaceAux.tsx`
+  - `ToolDetailsBrowser.tsx` (1,053 → 855 lines) → `tools/ToolTranscriptContext.tsx` (`ToolTranscriptContext`, `toolIcon`, `toolContextBlocks`)
 - **Real production Storybook 11 CSF 4 suites (`storybook/src/stories/`)**:
   - `Foundations/Design Tokens`
   - `Cowboy/Desktop/Shortcuts & Modal`, `Cowboy/Desktop/Run Configuration & Usage`, `Cowboy/Desktop/Tab Strip, Status Line & Sessions Rail`
   - `Cowboy/Mobile/Sessions Dock & Sheets`
   - `Cowboy/Review/Desktop Code Review`, `Cowboy/Review/Mobile Code Review`
   - `Cowboy/Execution/Background Tasks & Approvals`, `Cowboy/Execution/Plan Dock & Widgets`
-  - `Cowboy/Workbench/Sessions, Buffers & Accessories`, `Cowboy/Workbench/Delivery, Move Draft Tree & Machine Browser`, `Cowboy/Workbench/Settings, Status Banners & Shared Rows`, `Cowboy/Workbench/Lineage, Prompt Cache, Calls & Explore`
+  - `Cowboy/Workbench/Sessions, Buffers & Accessories`, `Cowboy/Workbench/Delivery, Move Draft Tree & Machine Browser`, `Cowboy/Workbench/Settings, Status Banners & Shared Rows`, `Cowboy/Workbench/Lineage, Prompt Cache, Calls & Explore`, `Cowboy/Workbench/Agent Tools, Security Policy & Shortcuts`
   - `Cowboy/Transcript/Primitives`
   - `Cowboy/Auth/Login & Passkey Lock`
   - `Cowboy/Provider/Accounts & Release Updates`, `Provider/Pure-Data Provider Surfaces`

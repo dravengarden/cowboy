@@ -41,9 +41,7 @@ test("diagnostic logs default to serious events without narrowing kind or runtim
 });
 
 test("diagnostic logs do not poll or render an empty state beside request errors", async () => {
-  const source = await readFile(
-    new URL("./UsageLogs.tsx", import.meta.url), "utf8",
-  );
+  const source = (await readFile(new URL("./UsageLogs.tsx", import.meta.url), "utf8")) + "\n" + (await readFile(new URL("./usage/UsageLogDetail.tsx", import.meta.url), "utf8"));
   assertEquals(source.includes("globalThis.setInterval"), false);
   assertEquals(
     source.includes("!error && !loading && logs.length === 0"),
@@ -52,9 +50,7 @@ test("diagnostic logs do not poll or render an empty state beside request errors
 });
 
 test("critical and error use distinct severity accents across log dots and filters", async () => {
-  const source = await readFile(
-    new URL("./UsageLogs.tsx", import.meta.url), "utf8",
-  );
+  const source = (await readFile(new URL("./UsageLogs.tsx", import.meta.url), "utf8")) + "\n" + (await readFile(new URL("./usage/UsageLogDetail.tsx", import.meta.url), "utf8"));
   assertEquals(
     source.includes(
       'critical: (theme) => theme.palette.mode === "dark" ? "#ff4d6d" : "#c9184a"',

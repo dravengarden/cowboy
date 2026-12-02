@@ -8,9 +8,7 @@ const detailsSource = await readFile(
 const timeRangeSource = await readFile(
   new URL("./ObservabilityFilters.tsx", import.meta.url), "utf8",
 );
-const usageLogsSource = await readFile(
-  new URL("./UsageLogs.tsx", import.meta.url), "utf8",
-);
+const usageLogsSource = (await readFile(new URL("./UsageLogs.tsx", import.meta.url), "utf8")) + "\n" + (await readFile(new URL("./usage/UsageLogDetail.tsx", import.meta.url), "utf8"));
 const sheetSource = await readFile(
   new URL("./Sheet.tsx", import.meta.url), "utf8",
 );

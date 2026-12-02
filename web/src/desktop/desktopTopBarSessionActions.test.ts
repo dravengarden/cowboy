@@ -18,9 +18,7 @@ const sessionActionsSource = await readFile(
 const embeddedControlSource = await readFile(
   new URL("./DesktopEmbeddedControl.ts", import.meta.url), "utf8",
 );
-const shortcutDialogSource = await readFile(
-  new URL("./commands/DesktopShortcutsDialog.tsx", import.meta.url), "utf8",
-);
+const shortcutDialogSource = (await readFile(new URL("./commands/DesktopShortcutsDialog.tsx", import.meta.url), "utf8")) + "\n" + (await readFile(new URL("./commands/shortcutCatalog.ts", import.meta.url), "utf8"));
 const focusContract = await readFile(
   new URL("./FOCUS.md", import.meta.url), "utf8",
 );

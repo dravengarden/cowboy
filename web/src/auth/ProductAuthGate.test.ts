@@ -302,9 +302,7 @@ test("service worker does not cache /api/auth and bumped VERSION", async () => {
 
 test("Passkey changes recover from an expired recent-auth window", async () => {
   const gate = await readFile(new URL("ProductAuthGate.tsx", authDir), "utf8");
-  const panel = await readFile(
-    new URL("ProductPasskeysPanel.tsx", authDir), "utf8",
-  );
+  const panel = (await readFile(new URL("ProductPasskeysPanel.tsx", authDir), "utf8")) + "\n" + (await readFile(new URL("SessionPolicySummary.tsx", authDir), "utf8"));
   const sheet = await readFile(
     new URL("ProductRecentAuthSheet.tsx", authDir), "utf8",
   );
@@ -351,9 +349,7 @@ test("Passkey changes recover from an expired recent-auth window", async () => {
 
 test("Passkey names are explicit and the product lock is event-driven", async () => {
   const gate = await readFile(new URL("ProductAuthGate.tsx", authDir), "utf8");
-  const panel = await readFile(
-    new URL("ProductPasskeysPanel.tsx", authDir), "utf8",
-  );
+  const panel = (await readFile(new URL("ProductPasskeysPanel.tsx", authDir), "utf8")) + "\n" + (await readFile(new URL("SessionPolicySummary.tsx", authDir), "utf8"));
   const lock = await readFile(
     new URL("PasskeyReauthLock.tsx", authDir), "utf8",
   );
@@ -385,9 +381,7 @@ test("Passkey names are explicit and the product lock is event-driven", async ()
 });
 
 test("Passkey settings use a progressive, visible mobile account hierarchy", async () => {
-  const panel = await readFile(
-    new URL("ProductPasskeysPanel.tsx", authDir), "utf8",
-  );
+  const panel = (await readFile(new URL("ProductPasskeysPanel.tsx", authDir), "utf8")) + "\n" + (await readFile(new URL("SessionPolicySummary.tsx", authDir), "utf8"));
   const account = await readFile(
     new URL("ProductAccountMenu.tsx", authDir), "utf8",
   );
@@ -421,9 +415,7 @@ test("session reauthentication is pushed and stays compact until required", asyn
   const sheet = await readFile(
     new URL("ProductRecentAuthSheet.tsx", authDir), "utf8",
   );
-  const panel = await readFile(
-    new URL("ProductPasskeysPanel.tsx", authDir), "utf8",
-  );
+  const panel = (await readFile(new URL("ProductPasskeysPanel.tsx", authDir), "utf8")) + "\n" + (await readFile(new URL("SessionPolicySummary.tsx", authDir), "utf8"));
   const store = await readFile(new URL("store.ts", webSrc), "utf8");
   const events = await readFile(
     new URL("productAuthEvents.ts", webSrc), "utf8",

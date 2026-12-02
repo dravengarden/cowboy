@@ -1,19 +1,17 @@
-import { desktopSize } from "./surface/desktopSize";
 import { useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Box, Button, ButtonBase, CircularProgress, Dialog, DialogContent, IconButton, keyframes, Skeleton, Stack, Tooltip, Typography } from "@mui/material";
+import { Box, Button, ButtonBase, Dialog, DialogContent, IconButton, Skeleton, Stack, Tooltip, Typography } from "@mui/material";
 import { alpha } from "@mui/material/styles";
 import { sequentialShortcutAvailability } from "./desktop/commands/shortcutAvailability";
 import { useToolDetailsKeyboard } from "./toolDetailsKeyboard";
-import { Close, Code, Construction, ExpandMore, ExtensionOutlined, Folder, KeyboardArrowDown, MyLocation, NavigateBefore, NavigateNext, Search, Terminal } from "@mui/icons-material";
-import { Markdown } from "./Markdown";
+import { Close, KeyboardArrowDown, MyLocation, NavigateBefore, NavigateNext,  } from "@mui/icons-material";
 import { CodeView, Labeled } from "./tools/blocks";
 import { ToolBody, type ToolCtx } from "./tools/registry";
 import { toolCopyText, toolHeading, toolUsesRawOnly, toolVariantLabel } from "./tools/presentation";
 import { extractRawShellCommand } from "./tools/shellPreview";
 import { ShellCommandPreview } from "./tools/ShellCommandPreview";
 import { type ToolItem, type ToolRun } from "./tools/runs";
-import { type ContentChunk, isHumanPrompt, type RenderItem } from "./derive";
+import { type RenderItem } from "./derive";
 import { ToolStatusChip, toolStatusLabel } from "./tools/ToolStatusChip";
 import { ScrollEdges, FloatingActionIsland } from "@cowboy/app-shell";
 import { Sheet } from "./Sheet";
@@ -22,216 +20,18 @@ import { DesktopShortcutBar } from "./desktop/DesktopShortcutBar";
 import { scrollableAncestor, useToolDetailReveal } from "./useToolDetailReveal";
 
 export { scrollableAncestor };
-export function toolIcon(kind: string, inheritColor = false): React.ReactElement {
-  // The tool-card leading icon tracks the status color when inheritColor is
-  // set (otherwise theme accent) and scales with the reading-size setting via
-  // `fontSize="inherit"`.
-  const props = inheritColor
-    ? { fontSize: "inherit" as const }
-    : { fontSize: "inherit" as const, color: "primary" as const };
-  switch (kind) {
-    case "read":
-      return <Folder {...props} />;
-    case "edit":
-      return <Code {...props} />;
-    case "execute":
-      return <Terminal {...props} />;
-    case "search":
-      return <Search {...props} />;
-    case "mcp":
-      return <ExtensionOutlined {...props} />;
-    default:
-      return <Construction {...props} />;
-  }
-}
-
-export type ToolContextBlock = {
-  key: string;
-  tone: "prose" | "thought" | "user";
-  text: string;
-};
-
-export type FollowingToolPhase = "settled" | "running" | "ready";
-
-export const nextToolArrival = keyframes`
-  0% { opacity: .68; transform: translateY(3px); }
-  100% { opacity: 1; transform: translateY(0); }
-`;
-
-export function toolContextBlocks(items: RenderItem[]): ToolContextBlock[] {
-  const blocks: ToolContextBlock[] = [];
-  for (const item of items) {
-    let tone: ToolContextBlock["tone"] | null = null;
-    let text = "";
-    if (item.kind === "message") {
-      tone = item.role === "user"
-        ? (isHumanPrompt(item.origin) ? "user" : "thought")
-        : "prose";
-      text = item.chunks
-        .filter((chunk): chunk is Extract<ContentChunk, { type: "text" }> =>
-          chunk.type === "text"
-        )
-        .map((chunk) => chunk.text)
-        .join("\n\n");
-    } else if (item.kind === "thought") {
-      tone = "thought";
-      text = item.sections.join("\n\n");
-    } else if (item.kind === "lifecycle" && item.detail) {
-      tone = "thought";
-      text = item.detail;
-    }
-    if (!tone || !text.trim()) continue;
-    const previous = blocks.at(-1);
-    if (previous?.tone === tone) {
-      previous.text += `\n\n${text}`;
-    } else {
-      blocks.push({ key: item.key, tone, text });
-    }
-  }
-  return blocks;
-}
-
-export function ToolTranscriptContext({
-  items,
-  position,
-  phase = "settled",
-  defaultOpen = false,
-}: {
-  items: RenderItem[];
-  position: "before" | "after";
-  phase?: FollowingToolPhase;
-  defaultOpen?: boolean;
-}): React.JSX.Element | null {
-  const blocks = toolContextBlocks(items);
-  const [open, setOpen] = useState(defaultOpen);
-  const activeFollowing = position === "after" && phase !== "settled";
-  if (blocks.length === 0 && !activeFollowing) return null;
-  const label = position === "before" ? "Before this tool" : "After this tool";
-  const preview = blocks
-    .map((block) =>
-      block.text
-        .replace(/```[\s\S]*?```/gu, "Code")
-        .replace(/[*_~`>#]/gu, "")
-        .replaceAll("[", "")
-        .replaceAll("]", "")
-        .replace(/^[-+]\s+/gu, "")
-        .replace(/\s+/gu, " ")
-        .trim()
-    )
-    .filter(Boolean)
-    .join(" · ");
-  const statusText = phase === "running"
-    ? "Working on the next step…"
-    : phase === "ready"
-    ? "Next tool ready"
-    : "";
-  const summary = preview || statusText;
-  const canExpand = blocks.length > 0;
-  return (
-    <Box
-      aria-label={`${
-        position === "before" ? "Previous" : "Following"
-      } transcript context`}
-      sx={{
-        border: 1,
-        borderColor: open ? "divider" : "transparent",
-        bgcolor: open ? "action.hover" : "transparent",
-        borderRadius: 1.5,
-        overflow: "hidden",
-        transition: "background-color .18s ease, border-color .18s ease",
-        ...(phase === "ready" &&
-          { animation: `${nextToolArrival} .28s cubic-bezier(.2,.8,.2,1) 1` }),
-      }}
-    >
-      <ButtonBase
-        aria-expanded={open}
-        disabled={!canExpand}
-        onClick={(): void => setOpen((value) => !value)}
-        sx={{
-          width: "100%",
-          minHeight: 48,
-          px: 1.25,
-          py: 0.75,
-          display: "grid",
-          gridTemplateColumns: "1fr auto",
-          columnGap: 1,
-          textAlign: "left",
-          alignItems: "center",
-        }}
-      >
-        <Box sx={{ minWidth: 0 }}>
-          <Typography
-            variant="overline"
-            sx={{
-              display: "flex",
-              alignItems: "center",
-              gap: 0.625,
-              color: "text.disabled",
-              lineHeight: 1.35,
-            }}
-          >
-            {label}
-            {phase === "running" && (
-              <CircularProgress size={desktopSize(10)} thickness={5} color="inherit" />
-            )}
-          </Typography>
-          {!open && (
-            <Typography
-              variant="body2"
-              sx={{
-                mt: 0.25,
-                color: "text.secondary",
-                fontWeight: 600,
-                overflow: "hidden",
-                textOverflow: "ellipsis",
-                whiteSpace: "nowrap",
-              }}
-            >
-              {summary}
-            </Typography>
-          )}
-        </Box>
-        {canExpand && (
-          <ExpandMore
-            sx={{
-              color: "text.secondary",
-              transform: open ? "rotate(180deg)" : "none",
-              transition: "transform .2s cubic-bezier(.2,.8,.2,1)",
-            }}
-          />
-        )}
-      </ButtonBase>
-      {open && (
-        <Stack
-          spacing={1}
-          sx={{
-            px: 1.25,
-            pb: 1.25,
-          }}
-        >
-          {blocks.map((block) => (
-            <Box
-              key={block.key}
-              sx={block.tone === "user"
-                ? {
-                  bgcolor: "action.selected",
-                  borderRadius: 1.25,
-                  px: 1,
-                  py: 0.5,
-                  color: "text.primary",
-                }
-                : block.tone === "thought"
-                ? { fontSize: "0.88em", color: "text.secondary" }
-                : { color: "text.primary" }}
-            >
-              <Markdown text={block.text} />
-            </Box>
-          ))}
-        </Stack>
-      )}
-    </Box>
-  );
-}
+export {
+  type FollowingToolPhase,
+  nextToolArrival,
+  type ToolContextBlock,
+  toolContextBlocks,
+  toolIcon,
+  ToolTranscriptContext,
+} from "./tools/ToolTranscriptContext";
+import {
+  toolIcon,
+  ToolTranscriptContext,
+} from "./tools/ToolTranscriptContext";
 
 export function ToolDetailsBrowser({
   items,

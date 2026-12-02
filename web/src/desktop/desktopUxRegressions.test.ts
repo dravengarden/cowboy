@@ -62,7 +62,7 @@ test("Command Palette scrolls selected row into view and supports Ctrl+J/K/N/P a
 });
 
 test("Shortcuts dialog covers Code Review, leader sequences, and instant filtering", async () => {
-  const src = await readDesktop("./commands/DesktopShortcutsDialog.tsx");
+  const src = (await readDesktop("./commands/DesktopShortcutsDialog.tsx")) + "\n" + (await readDesktop("./commands/shortcutCatalog.ts")) + "\n" + (await readDesktop("./commands/ShortcutCatalogViews.tsx"));
   assert(src.includes("const CODE_REVIEW:"));
   assert(src.includes("command.shortcut || command.sequence?.length"));
   assert(src.includes("Filter shortcuts"));

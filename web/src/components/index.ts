@@ -260,3 +260,33 @@ export {
   PageTurnFooter,
   type PageTurnFooterProps,
 } from "../explore/ExplorePageTurnFooter";
+
+// Security Policy, Agent Tools, Diagnostic Log, Setup & Shortcuts Primitives
+export { SessionPolicySummary } from "../auth/SessionPolicySummary";
+export {
+  CallTargetCard,
+  Heading as AgentToolsHeading,
+  PresetChoice,
+  ReviewPreferenceRows,
+  Row as AgentToolsRow,
+  SectionLabel as AgentToolsSectionLabel,
+} from "../agentTools/AgentToolsPrimitives";
+export { LogDetail } from "../usage/UsageLogDetail";
+export {
+  Choice as SetupChoice,
+  CopyBlock,
+  SetupReference,
+} from "../setup/MachineSetupPrimitives";
+export {
+  KeySequence,
+  ShortcutSection,
+  ShortcutsFilterBar,
+} from "../desktop/commands/ShortcutCatalogViews";
+export type { ShortcutRow } from "../desktop/commands/shortcutCatalog";
+export {
+  ToolTranscriptContext,
+  toolContextBlocks,
+  toolIcon,
+  type FollowingToolPhase,
+  type ToolContextBlock,
+} from "../tools/ToolTranscriptContext";

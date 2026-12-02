@@ -35,9 +35,7 @@ const composerBindings = await readFile(
 const statusLine = await readFile(
   new URL("./desktop/DesktopStatusLine.tsx", import.meta.url), "utf8",
 );
-const shortcutsDialog = await readFile(
-  new URL("./desktop/commands/DesktopShortcutsDialog.tsx", import.meta.url), "utf8",
-);
+const shortcutsDialog = (await readFile(new URL("./desktop/commands/DesktopShortcutsDialog.tsx", import.meta.url), "utf8")) + "\n" + (await readFile(new URL("./desktop/commands/shortcutCatalog.ts", import.meta.url), "utf8"));
 const app = await readAppSource();
 const preview = await readFile(
   new URL("./MessagePreview.tsx", import.meta.url), "utf8",
