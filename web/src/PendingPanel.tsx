@@ -1,59 +1,61 @@
 import { ScrollEdges } from "@cowboy/app-shell";
-import { desktopSize, glyphSize } from "./surface/desktopSize";
-import { NativeDeliveryRow } from "./NativeDeliveryRow";
-import { QueuedDeliveryAction } from "./QueuedDeliveryAction";
-import { bulkActivatableDrafts } from "./wrapUpDelivery";
-import { QueueDeliverySettings } from "./QueueDeliverySettings";
-import { moveSessionDraftToDocument } from "./documents/sessionDraftImport";
-import { trashAllSessionDrafts, trashSessionDraft } from "./documents/sessionDraftTrash";
-import { memo, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { alpha, Box, Button, ButtonBase, Chip, Collapse, DialogContentText, IconButton, ListItemIcon, ListItemText, Menu, MenuItem, Paper, Stack, Tooltip, Typography, type Theme } from "@mui/material";
-import { Check, ChevronRight, Close, DeleteOutline, DescriptionOutlined, DragIndicator, DriveFileMoveOutlined, EditOutlined, ExpandMore, KeyboardHide, MoreVert, Schedule, Send, SwapVert, Undo, AttachFile, CloseFullscreen, OpenInFull, Tune } from "@mui/icons-material";
-import { type ComposerEditorHandle, type ComposerEditorSelection, PlatformComposerEditor } from "./composer/PlatformComposerEditor";
-import { type NativeClipboardImagePasteRequest, runNativeClipboardImagePaste } from "./composer/nativeClipboardImagePaste";
-import { dismissMobileSoftwareKeyboard, mobilePendingKeyboardCloseSettleMs, beginMobileEditorFocusTransfer, releaseMobileComposerFocus } from "./composer/mobileComposerFocus";
-import { attachmentTrayForSurface } from "./composer/attachmentPresentation";
-import { flushSync } from "react-dom";
-import { FullscreenComposer } from "./FullscreenComposer";
-import { ComposerToolbarSettings } from "./ComposerToolbarSettings";
-import { useComposerToolbar } from "./composerToolbarConfig";
-import { MobileComposerFormatActions } from "./MobileComposerFormatActions";
-import { MobileComposerAccessoryButton, MobileComposerAccessoryDock } from "./MobileComposerAccessoryDock";
-import { MessagePreview } from "./MessagePreview";
-import { CallNoticeLine, pendingCallNotice } from "./CallNoticeLine";
-import { QueuedAttachmentChips } from "./QueuedAttachmentChips";
-import { useTouchComposer } from "./ComposerTextarea";
-import { pendingEditLiveText, pendingPanelDisclosureDecision, pendingRowVisibleText } from "./pendingEditLifecycle";
-import { beginPendingEditEncoding, clearPendingEdit, getPendingEdit, type PendingEditEncode, pendingEditEncoding, recoverPendingEditId, subscribePendingEditRestore, setPendingEdit } from "./pendingEditStore";
-import { isImeKeyEvent } from "./imeKey";
-import { Kbd, useConfirmEnter } from "./Kbd";
-import { ENTER_LABEL, MOD_LABEL } from "./platform";
-import { ShortcutKeycap } from "./ShortcutKeycap";
-import { HintTooltip } from "./HintTooltip";
-import { mobileComposerFocusMotion, mobileComposerIdleEditorMinHeight, mobileComposerPanelFrameSx, mobileComposerPanelHeaderMinHeight, mobilePendingRowMinHeight } from "./mobileComposerPrimitives";
-import { mobileComposerOutlineColor, mobileFocusedComposerFill, mobileFocusedComposerSurfaceSx } from "./mobileComposerSurface";
-import { setVimMode } from "./vimModeStore";
-import { useVimSetting } from "./vimSetting";
-import { DESKTOP_PENDING_ROW_EDIT_EVENT } from "./desktop/promptBuffer";
-import { DesktopEmptyDraftsRow, DesktopPendingHeaderSummary, DesktopPendingHeaderTrailing, handleDesktopPendingRowEditEvent } from "./desktop/DesktopPendingListChrome";
-import { desktopItemFocusBoxShadow } from "./desktop/desktopFocusPrimitives";
-import { documentNotice } from "./documents/DocumentNotifications";
-import { type Attachment, filesToAttachments, fileToAttachment, pendingImageAttachment, imageTokensInText, promoteUnplacedImageTokens, reconcileDeletedInlineImages, settlePendingAttachments, stripImageTokens } from "./attachments";
-import { getInlineAttachment, registerInlineAttachment, seedInlineAttachments } from "./inlineImages";
-import { activateAllDrafts, activateDraft, clearQueue, editDraft, editQueued, type QueuedMessage, notify, queuedToDraft, removeQueued, reorderDrafts, reorderQueue, setQueueEditing, useStoreSelector } from "./store";
-import { type SessionContext, stagedNextAgent } from "./sessionContext";
-import { isOnlyConfirmedQueuedMessage, loadStagedQueuePrompt } from "./stagedQueuePrompt";
-import { fireLabel } from "./scheduleTime";
-import { haptic, importantHaptic, navigationHaptic } from "./haptic";
-import { useSortable } from "./useSortable";
-import { useReliableTouchTap } from "./useReliableTouchTap";
-import { NetworkButton, NetworkIconButton } from "./NetworkActionFeedback";
-import type { AvailableCommand, Status } from "./protocol";
-import { ConfirmSheet } from "./Sheet";
 import { useStore as usePrefStore } from "@cowboy/state-store";
-import { PENDING_ARRIVAL_FLASH_MS, type PendingArrival, pendingRowMatchesArrival, scrollPendingRowIntoView, subscribePendingArrival } from "./pendingPanelState";
-import { collapseComposerStackPanel, composerStackExpandedStore, toggleComposerStackPanel } from "./composerStackAccordion";
-import { COMPOSER_STACK_DISCLOSURE_TIMEOUT, composerStackDisclosureSx, swallowStrayDisclosureClick } from "./composerStackDisclosure";
+import { DragIndicator } from "@mui/icons-material";
+import { Box, Collapse, IconButton, Stack, Typography } from "@mui/material";
+import { Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  COMPOSER_STACK_DISCLOSURE_TIMEOUT,
+  composerStackDisclosureSx,
+  swallowStrayDisclosureClick,
+} from "./composerStackDisclosure";
+import {
+  collapseComposerStackPanel,
+  composerStackExpandedStore,
+  toggleComposerStackPanel,
+} from "./composerStackAccordion";
+import {
+  DesktopEmptyDraftsRow,
+  handleDesktopPendingRowEditEvent,
+} from "./desktop/DesktopPendingListChrome";
+import { DESKTOP_PENDING_ROW_EDIT_EVENT } from "./desktop/promptBuffer";
+import { trashAllSessionDrafts } from "./documents/sessionDraftTrash";
+import { haptic, importantHaptic, navigationHaptic } from "./haptic";
+import { HintTooltip } from "./HintTooltip";
+import { useConfirmEnter } from "./Kbd";
+import { mobileComposerPanelFrameSx } from "./mobileComposerPrimitives";
+import { NativeDeliveryRow } from "./NativeDeliveryRow";
+import { OptimisticDraftRow } from "./pending/OptimisticDraftRow";
+import { DesktopContextShortcut, TOOLBAR_ICON_BTN } from "./pending/PendingComposeBar";
+import { PendingPanelDialogs, PendingPanelHeader } from "./pending/PendingPanelHeader";
+import { PendingPanelRow } from "./pending/PendingRow";
+import {
+  desktopPendingRowSx,
+  type PendingEditController,
+  ROW_ACTIONS_INLINE,
+} from "./pending/pendingRowHelpers";
+import { pendingPanelDisclosureDecision } from "./pendingEditLifecycle";
+import { recoverPendingEditId } from "./pendingEditStore";
+import {
+  PENDING_ARRIVAL_FLASH_MS,
+  type PendingArrival,
+  pendingRowMatchesArrival,
+  scrollPendingRowIntoView,
+  subscribePendingArrival,
+} from "./pendingPanelState";
+import type { AvailableCommand, Status } from "./protocol";
+import type { SessionContext } from "./sessionContext";
+import {
+  activateAllDrafts,
+  clearQueue,
+  type QueuedMessage,
+  reorderDrafts,
+  reorderQueue,
+  setQueueEditing,
+  useStoreSelector,
+} from "./store";
+import { useReliableTouchTap } from "./useReliableTouchTap";
+import { useSortable } from "./useSortable";
+
 export { AttachmentPreviews } from "./pending/AttachmentPreviews";
 export { OptimisticDraftRow, uploadPulse } from "./pending/OptimisticDraftRow";
 export {
@@ -63,20 +65,13 @@ export {
   DesktopRegionShortcut,
   TOOLBAR_ICON_BTN,
 } from "./pending/PendingComposeBar";
-import { AttachmentPreviews } from "./pending/AttachmentPreviews";
-import { OptimisticDraftRow } from "./pending/OptimisticDraftRow";
-import {
-  ComposeBar,
-  DesktopContextShortcut,
-  DesktopListJumpKeycap,
-  TOOLBAR_ICON_BTN,
-} from "./pending/PendingComposeBar";
-
-export interface PendingEditController {
-  isDirty: () => boolean;
-  save: () => Promise<void>;
-  discard: () => void;
-}
+export { PendingPanelRow, PendingRow, type PendingRowProps } from "./pending/PendingRow";
+export {
+  desktopPendingRowSx,
+  type PendingEditController,
+  pendingContentCleared,
+  ROW_ACTIONS_INLINE,
+} from "./pending/pendingRowHelpers";
 
 // Collapsible header ("N Queued Messages" / "N Drafts"). Bulk Send all /
 // Clear all live in the header kebab so the collapsed bar stays one line.
@@ -103,10 +98,24 @@ interface PendingPanelProps {
 }
 
 export function PendingPanel({
-  desktop, keyboardOpen, kind, sessionId, items, status, nextAgentContext,
-  commands, onMoveDraft, onScheduleDraft, onEditingChange,
-  onResumeKeyboardSurface, desktopActiveEditId, desktopEditingHeld,
-  desktopPreferredFocusId, desktopEmptyOpen, onDesktopEditRow, onDesktopNewDraft,
+  desktop,
+  keyboardOpen,
+  kind,
+  sessionId,
+  items,
+  status,
+  nextAgentContext,
+  commands,
+  onMoveDraft,
+  onScheduleDraft,
+  onEditingChange,
+  onResumeKeyboardSurface,
+  desktopActiveEditId,
+  desktopEditingHeld,
+  desktopPreferredFocusId,
+  desktopEmptyOpen,
+  onDesktopEditRow,
+  onDesktopNewDraft,
 }: PendingPanelProps): React.JSX.Element {
   const scrollRef = useRef<HTMLDivElement>(null);
   // Plan / Queue / Draft share one exclusive accordion: opening this panel
@@ -119,35 +128,31 @@ export function PendingPanel({
   const [editingId, setEditingId] = useState<string | null>(null);
   const editControllerRef = useRef<PendingEditController | null>(null);
   const suppressEditFocusRestoreRef = useRef(false);
-  const registerEditController = useCallback(
-    (controller: PendingEditController | null): void => {
-      editControllerRef.current = controller;
-    },
-    [],
-  );
+  const registerEditController = useCallback((controller: PendingEditController | null): void => {
+    editControllerRef.current = controller;
+  }, []);
   const [confirmCollapseEdit, setConfirmCollapseEdit] = useState(false);
   const [panelMenuEl, setPanelMenuEl] = useState<HTMLElement | null>(null);
   const [queueSettingsOpen, setQueueSettingsOpen] = useState(false);
-  const [bulkConfirm, setBulkConfirm] = useState<"send-all" | "clear-all" | null>(
-    null,
-  );
+  const [bulkConfirm, setBulkConfirm] = useState<"send-all" | "clear-all" | null>(null);
   // Accordion disclosure is a view preference; edit ownership is a transaction.
   // A transaction always wins visually so persisted/local disclosure state can
   // never hide the only active Mobile composer.
-  const visuallyCollapsed = desktop && desktopEmptyOpen
-    ? false
-    : collapsed && editingId === null;
+  const visuallyCollapsed = desktop && desktopEmptyOpen ? false : collapsed && editingId === null;
   const settleEditAndCollapse = (resolution: "save" | "discard"): void => {
     const controller = editControllerRef.current;
     if (controller === null) return;
     suppressEditFocusRestoreRef.current = true;
     if (resolution === "save") {
-      void controller.save().then(() => {
-        setConfirmCollapseEdit(false);
-        collapseComposerStackPanel(kind);
-      }).catch(() => {
-        suppressEditFocusRestoreRef.current = false;
-      });
+      void controller
+        .save()
+        .then(() => {
+          setConfirmCollapseEdit(false);
+          collapseComposerStackPanel(kind);
+        })
+        .catch(() => {
+          suppressEditFocusRestoreRef.current = false;
+        });
     } else {
       controller.discard();
       setConfirmCollapseEdit(false);
@@ -178,17 +183,12 @@ export function PendingPanel({
   }, [kind]);
   const revealArrivalRow = useCallback((): void => {
     if (arrivalFlash === null) return;
-    const row = scrollRef.current?.querySelector<HTMLElement>(
-      '[data-pending-row-flash="true"]',
-    );
+    const row = scrollRef.current?.querySelector<HTMLElement>('[data-pending-row-flash="true"]');
     if (row) scrollPendingRowIntoView(row);
   }, [arrivalFlash]);
   useEffect(() => {
     if (arrivalFlash === null) return undefined;
-    const timer = globalThis.setTimeout(
-      () => setArrivalFlash(null),
-      PENDING_ARRIVAL_FLASH_MS,
-    );
+    const timer = globalThis.setTimeout(() => setArrivalFlash(null), PENDING_ARRIVAL_FLASH_MS);
     let laterFrame = 0;
     let imageFrame = 0;
     const frame = globalThis.requestAnimationFrame(() => {
@@ -198,14 +198,14 @@ export function PendingPanel({
     const lateSettle = globalThis.setTimeout(revealArrivalRow, 420);
     const list = scrollRef.current;
     const onImageLoad = (event: Event): void => {
-      const row = list?.querySelector<HTMLElement>(
-        '[data-pending-row-flash="true"]',
-      );
+      const row = list?.querySelector<HTMLElement>('[data-pending-row-flash="true"]');
       if (
-        row === null || row === undefined ||
+        row === null ||
+        row === undefined ||
         !(event.target instanceof HTMLImageElement) ||
         !row.contains(event.target)
-      ) return;
+      )
+        return;
       globalThis.cancelAnimationFrame(imageFrame);
       imageFrame = globalThis.requestAnimationFrame(revealArrivalRow);
     };
@@ -242,8 +242,9 @@ export function PendingPanel({
     toggleComposerStackPanel(kind);
     if (desktop && decision === "expand") {
       requestAnimationFrame(() =>
-        scrollRef.current?.querySelector<HTMLElement>("[data-desktop-item]")
-          ?.focus({ preventScroll: true })
+        scrollRef.current
+          ?.querySelector<HTMLElement>("[data-desktop-item]")
+          ?.focus({ preventScroll: true }),
       );
     }
   };
@@ -296,10 +297,7 @@ export function PendingPanel({
     onResumeKeyboardSurface,
     onDesktopEditRow,
   };
-  const rowCommands = useCallback(
-    (): AvailableCommand[] => rowCallbacksRef.current.commands(),
-    [],
-  );
+  const rowCommands = useCallback((): AvailableCommand[] => rowCallbacksRef.current.commands(), []);
   const resumeRowKeyboardSurface = useCallback((): void => {
     rowCallbacksRef.current.onResumeKeyboardSurface?.();
   }, []);
@@ -309,26 +307,29 @@ export function PendingPanel({
   const scheduleRow = useCallback((id: string): void => {
     rowCallbacksRef.current.onScheduleDraft?.(id);
   }, []);
-  const editRow = useCallback((id: string): void => {
-    setReordering(false);
-    if (desktop && rowCallbacksRef.current.onDesktopEditRow) {
-      const found = rowCallbacksRef.current.items.find((item) => item.id === id);
-      if (found && !found.id.startsWith("opt-") && found.status === undefined) {
-        rowCallbacksRef.current.onDesktopEditRow(found, "insert");
+  const editRow = useCallback(
+    (id: string): void => {
+      setReordering(false);
+      if (desktop && rowCallbacksRef.current.onDesktopEditRow) {
+        const found = rowCallbacksRef.current.items.find((item) => item.id === id);
+        if (found && !found.id.startsWith("opt-") && found.status === undefined) {
+          rowCallbacksRef.current.onDesktopEditRow(found, "insert");
+        }
+        return;
       }
-      return;
-    }
-    setEditingId(id);
-  }, [desktop]);
+      setEditingId(id);
+    },
+    [desktop],
+  );
   const finishRowEdit = useCallback((id: string): void => {
     const restoreFocus = !suppressEditFocusRestoreRef.current;
     suppressEditFocusRestoreRef.current = false;
     setEditingId(null);
     if (restoreFocus) {
       requestAnimationFrame(() =>
-        scrollRef.current?.querySelector<HTMLElement>(
-          `[data-desktop-item="${CSS.escape(id)}"]`,
-        )?.focus({ preventScroll: true })
+        scrollRef.current
+          ?.querySelector<HTMLElement>(`[data-desktop-item="${CSS.escape(id)}"]`)
+          ?.focus({ preventScroll: true }),
       );
     }
   }, []);
@@ -339,10 +340,10 @@ export function PendingPanel({
   // aren't advancing. The pause/resume CONTROL itself is session-level and lives
   // in the navbar (AutoScrollAndStop), reachable even with an empty queue; here we
   // only surface the status badge. Read live so it tracks the toggle.
-  const queueHeld = useStoreSelector((snapshot) =>
-    kind === "queued" &&
-    (snapshot.sessions.find((session) => session.id === sessionId)?.paused ??
-      false)
+  const queueHeld = useStoreSelector(
+    (snapshot) =>
+      kind === "queued" &&
+      (snapshot.sessions.find((session) => session.id === sessionId)?.paused ?? false),
   );
   // Reordering 0/1 items is meaningless — drop out of the mode (and hide its
   // toggle) so a cleared/sent-down panel never sits stuck in an empty mode.
@@ -351,18 +352,14 @@ export function PendingPanel({
   }, [count, reordering]);
   useLayoutEffect(() => {
     const list = scrollRef.current;
-    const region = list?.closest<HTMLElement>(
-      `[data-desktop-region='prompt.${kind}']`,
-    );
+    const region = list?.closest<HTMLElement>(`[data-desktop-region='prompt.${kind}']`);
     if (!desktop || !list || !region) return undefined;
     region.dataset.desktopReordering = reordering ? "true" : "false";
     return undefined;
   }, [desktop, kind, reordering]);
   useEffect(() => {
     const list = scrollRef.current;
-    const region = list?.closest<HTMLElement>(
-      `[data-desktop-region='prompt.${kind}']`,
-    );
+    const region = list?.closest<HTMLElement>(`[data-desktop-region='prompt.${kind}']`);
     if (!desktop || !list || !region) return undefined;
     const onToggle = (): void => {
       const next = region.dataset.desktopReordering !== "true";
@@ -397,9 +394,7 @@ export function PendingPanel({
     ids: items.filter((m) => !m.currentTurn).map((m) => m.id),
     scrollContainer: () => scrollRef.current,
     onReorder: (order) =>
-      kind === "queued"
-        ? reorderQueue(sessionId, order)
-        : reorderDrafts(sessionId, order),
+      kind === "queued" ? reorderQueue(sessionId, order) : reorderDrafts(sessionId, order),
     onDragStart: (): void => {
       // Pickup haptic is fired centrally in useSortable (covers every list). Here
       // we only need the QUEUE-specific hold: holding the head pauses the drain.
@@ -408,9 +403,12 @@ export function PendingPanel({
         if (head) setQueueEditing(sessionId, head.id);
       }
     },
-    onDragEnd: kind === "queued"
-      ? (): void => { if (!desktopEditingHeld) setQueueEditing(sessionId, null); }
-      : undefined,
+    onDragEnd:
+      kind === "queued"
+        ? (): void => {
+            if (!desktopEditingHeld) setQueueEditing(sessionId, null);
+          }
+        : undefined,
   });
   useEffect(() => {
     const list = scrollRef.current;
@@ -423,17 +421,15 @@ export function PendingPanel({
       );
     const onKeyboardReorder = (event: Event): void => {
       const detail = (event as CustomEvent<{ delta?: number }>).detail;
-      const item = event.target instanceof Element
-        ? event.target.closest<HTMLElement>("[data-desktop-item]")
-        : null;
+      const item =
+        event.target instanceof Element
+          ? event.target.closest<HTMLElement>("[data-desktop-item]")
+          : null;
       const id = item?.dataset.desktopItem;
       const delta = detail?.delta;
       if (!id || (delta !== -1 && delta !== 1)) return;
       const current = sortable.order.indexOf(id);
-      const next = Math.max(
-        0,
-        Math.min(sortable.order.length - 1, current + delta),
-      );
+      const next = Math.max(0, Math.min(sortable.order.length - 1, current + delta));
       if (current < 0 || current === next) return;
       const order = [...sortable.order];
       order.splice(current, 1);
@@ -441,9 +437,9 @@ export function PendingPanel({
       if (kind === "queued") reorderQueue(sessionId, order);
       else reorderDrafts(sessionId, order);
       requestAnimationFrame(() =>
-        list.querySelector<HTMLElement>(
-          `[data-desktop-item="${CSS.escape(id)}"]`,
-        )?.focus({ preventScroll: true })
+        list
+          .querySelector<HTMLElement>(`[data-desktop-item="${CSS.escape(id)}"]`)
+          ?.focus({ preventScroll: true }),
       );
     };
     list.addEventListener("cowboy:desktop-reorder", onKeyboardReorder);
@@ -461,36 +457,37 @@ export function PendingPanel({
       data-mobile-floating-edit={mobileFloatingEdit ? "true" : undefined}
       {...(desktop
         ? {
-          "data-desktop-region": `prompt.${kind}`,
-          "data-desktop-reorderable": "true",
-          "data-desktop-focus-default": true,
-          "data-desktop-empty-drafts": desktopEmptyOpen && count === 0 ? "true" : undefined,
-          tabIndex: -1,
-        }
+            "data-desktop-region": `prompt.${kind}`,
+            "data-desktop-reorderable": "true",
+            "data-desktop-focus-default": true,
+            "data-desktop-empty-drafts": desktopEmptyOpen && count === 0 ? "true" : undefined,
+            tabIndex: -1,
+          }
         : {})}
       sx={{
         mb: 0,
         // Only Desktop adopts the borderless disclosure rail. Mobile keeps its
         // established staging cards and touch geometry.
-        ...(desktop ? {
-          border: 0,
-          borderBottom: 1,
-          borderColor: "divider",
-          borderRadius: 0,
-          overflow: "hidden",
-          bgcolor: "transparent",
-        } : {
-          ...mobileComposerPanelFrameSx,
-          bgcolor: kind === "draft" ? "action.selected" : "action.hover",
-        }),
+        ...(desktop
+          ? {
+              border: 0,
+              borderBottom: 1,
+              borderColor: "divider",
+              borderRadius: 0,
+              overflow: "hidden",
+              bgcolor: "transparent",
+            }
+          : {
+              ...mobileComposerPanelFrameSx,
+              bgcolor: kind === "draft" ? "action.selected" : "action.hover",
+            }),
         ...(mobileFloatingEdit && {
           border: 0,
           bgcolor: "transparent",
           boxShadow: "none",
-          "& [data-mobile-pending-row]:not([data-mobile-pending-row-editing='true'])":
-            {
-              display: "none",
-            },
+          "& [data-mobile-pending-row]:not([data-mobile-pending-row-editing='true'])": {
+            display: "none",
+          },
         }),
         ...(desktop && {
           flexShrink: 0,
@@ -504,303 +501,38 @@ export function PendingPanel({
         containerName: "pendingPanel",
       }}
     >
-      <Stack
-        data-mobile-pending-header={!desktop ? "true" : undefined}
-        direction="row"
-        alignItems="center"
-        // Desktop is a compact utility rail; Mobile keeps native touch height.
-        sx={{
-          display: mobileFloatingEdit ? "none" : "flex",
-          pr: desktop ? 0.5 : 0.75,
-          py: 0,
-          minHeight: desktop ? desktopSize(32) : mobileComposerPanelHeaderMinHeight,
-          ...(desktop && {
-            "& > .MuiIconButton-root": {
-              width: desktopSize(32),
-              height: desktopSize(32),
-            },
-          }),
-        }}
-      >
-        {
-          /* Match PlanDock: the whole summary area is one disclosure button, not
-            just the chevron/label. Bulk and reorder actions stay separate sibling
-            controls, so tapping them never also folds the panel. */
+      <PendingPanelHeader
+        desktop={desktop}
+        kind={kind}
+        noun={noun}
+        count={count}
+        items={items}
+        nativeItemCount={nativeItems.length}
+        mobileFloatingEdit={mobileFloatingEdit}
+        visuallyCollapsed={visuallyCollapsed}
+        editingId={editingId}
+        reordering={reordering}
+        queueHeld={queueHeld}
+        desktopActiveEditId={desktopActiveEditId}
+        desktopEditingHeld={desktopEditingHeld}
+        toggleTap={toggleTap}
+        panelMenuEl={panelMenuEl}
+        setPanelMenuEl={setPanelMenuEl}
+        onToggleReordering={(): void =>
+          setReordering((r) => {
+            if (!r) haptic();
+            return !r;
+          })
         }
-        <ButtonBase
-          {...toggleTap}
-          disableRipple
-          data-desktop-item-action="default"
-          data-desktop-collapse-toggle={desktop ? kind : undefined}
-          aria-label={editingId !== null
-            ? `Finish editing ${noun.toLowerCase()}`
-            : `${
-              visuallyCollapsed ? "Expand" : "Collapse"
-            } ${noun.toLowerCase()}s`}
-          aria-expanded={!visuallyCollapsed}
-          sx={{
-            alignSelf: "stretch",
-            flex: 1,
-            minWidth: 0,
-            justifyContent: "flex-start",
-            textAlign: "left",
-            pl: 0.5,
-            touchAction: "manipulation",
-            // MUI's touch ripple can remain painted on iOS when this reliable
-            // pointerup activation changes the panel layout before Safari emits
-            // its follow-up click. Keep immediate press feedback without a
-            // stateful ripple that can get stranded after the panel expands.
-            "&:active": { bgcolor: "action.hover" },
-            ...(desktop && { "&:focus-visible": { bgcolor: "action.hover" } }),
-          }}
-        >
-          {/* Desktop: the Calls/Plan chevron column (22 + 0.375rem gap), so
-              all three chevrons share a centre, not only the labels. */}
-          <Box
-            sx={{
-              width: desktop ? desktopSize(22) : 40,
-              mr: desktop ? "0.375rem" : 0,
-              display: "inline-flex",
-              justifyContent: "center",
-              flexShrink: 0,
-            }}
-          >
-            {editingId !== null
-              ? <EditOutlined fontSize="small" color="primary" />
-              : visuallyCollapsed
-              ? <ChevronRight fontSize="small" />
-              : <ExpandMore fontSize="small" />}
-          </Box>
-          <Typography variant="caption" sx={{ fontWeight: 600, minWidth: 0 }}>
-            {desktop
-              ? kind === "draft" ? "Drafts" : "Queue"
-              : `${count} ${noun}${count === 1 ? "" : "s"}`}
-          </Typography>
-          {desktop && (
-            <Typography
-              variant="caption"
-              color="text.secondary"
-              sx={{ ml: 0.75, fontVariantNumeric: "tabular-nums", flexShrink: 0 }}
-            >
-              {count}
-            </Typography>
-          )}
-          {desktop && (
-            <DesktopPendingHeaderSummary
-              kind={kind}
-              items={items}
-              reordering={reordering}
-              activeEditId={desktopActiveEditId}
-              editingHeld={desktopEditingHeld}
-            />
-          )}
-          {!desktop && editingId !== null && (
-            <Typography
-              variant="caption"
-              color="primary.main"
-              sx={{ ml: 0.75, fontWeight: 700, flexShrink: 0 }}
-            >
-              Editing
-            </Typography>
-          )}
-          {desktop && (
-            <Box
-              sx={{
-                display: "none",
-                "@container pendingPanel (min-width: 30rem)": {
-                  display: "contents",
-                },
-              }}
-            >
-              <Suspense
-                fallback={
-                  <ShortcutKeycap
-                    keyLabel="'"
-                    variant="context"
-                    availability="inactive"
-                    sx={{ ml: 0.75 }}
-                  />
-                }
-              >
-                <DesktopListJumpKeycap
-                  region={`prompt.${kind}`}
-                  keyLabel="'"
-                  prefix
-                  sx={{ ml: 0.75 }}
-                />
-              </Suspense>
-            </Box>
-          )}
-          {
-            /* Why-it's-held badge: the queue is manually paused, so it won't drain
-              until the user resumes (the ⏸ toggle in the nav/status bar). */
-          }
-          {queueHeld && (
-            <Box
-              sx={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 0.25,
-                ml: 0.75,
-                px: 0.625,
-                py: 0.125,
-                borderRadius: 1,
-                bgcolor: "warning.main",
-                color: "warning.contrastText",
-                flexShrink: 0,
-              }}
-            >
-              <Typography
-                variant="caption"
-                sx={{ fontWeight: 700, lineHeight: 1.2 }}
-              >
-                Paused
-              </Typography>
-            </Box>
-          )}
-          <Box sx={{ flex: 1, minWidth: 0 }} />
-          {desktop && (
-            <DesktopPendingHeaderTrailing
-              kind={kind}
-              visuallyCollapsed={visuallyCollapsed}
-              reordering={reordering}
-            />
-          )}
-        </ButtonBase>
-        {
-          /* Reorder toggle — reveals the per-row drag grips. Only meaningful (and
-            only shown) with 2+ rows. Primary-tinted while active. HIDDEN on a wide
-            panel (ROW_ACTIONS_INLINE): there the grips are always shown, so the
-            toggle is redundant — same adaptive rule as the row actions. */
-        }
-        {count >= 2 && (!desktop || !visuallyCollapsed) && (
-          <HintTooltip title={reordering ? "Done" : "Reorder"}>
-            {/* A disabled button emits no pointer events; the span keeps the hint. */}
-            <Box
-              component="span"
-              sx={{
-                display: "inline-flex",
-                flexShrink: 0,
-                [ROW_ACTIONS_INLINE]: { display: "none" },
-              }}
-            >
-              <IconButton
-                size="small"
-                disabled={editingId !== null}
-                aria-label={reordering ? "done reordering" : "reorder"}
-                color={reordering ? "primary" : "default"}
-                onClick={(): void =>
-                  setReordering((r) => {
-                    if (!r) haptic(); // light — entering reorder mode (grips now live)
-                    return !r;
-                  })}
-              >
-                <SwapVert fontSize="small" />
-              </IconButton>
-            </Box>
-          </HintTooltip>
-        )}
-        <IconButton
-          size="small"
-          disabled={editingId !== null}
-          aria-label={kind === "draft" ? "Draft actions" : "Queue actions"}
-          aria-haspopup={desktop ? "menu" : undefined}
-          aria-expanded={desktop ? panelMenuEl !== null : undefined}
-          onClick={(event): void => {
-            haptic();
-            setPanelMenuEl(event.currentTarget);
-          }}
-          sx={{ flexShrink: 0 }}
-        >
-          <MoreVert fontSize="small" />
-        </IconButton>
-        <Menu
-          open={panelMenuEl !== null}
-          anchorEl={panelMenuEl}
-          onClose={(): void => setPanelMenuEl(null)}
-          anchorOrigin={{ vertical: "bottom", horizontal: "right" }}
-          transformOrigin={{ vertical: "top", horizontal: "right" }}
-          disableScrollLock
-        >
-          {kind === "queued" && (
-            <MenuItem
-              onClick={(): void => {
-                setPanelMenuEl(null);
-                setQueueSettingsOpen(true);
-              }}
-            >
-              <ListItemIcon>
-                <Tune fontSize="small" />
-              </ListItemIcon>
-              <ListItemText>Queue delivery</ListItemText>
-            </MenuItem>
-          )}
-          {kind === "draft" && (
-            <MenuItem
-              disabled={editingId !== null || bulkActivatableDrafts(items).length === 0}
-              onClick={(): void => {
-                setPanelMenuEl(null);
-                setBulkConfirm("send-all");
-              }}
-            >
-              <ListItemIcon><Send fontSize="small" /></ListItemIcon>
-              <ListItemText>Send all</ListItemText>
-            </MenuItem>
-          )}
-          <MenuItem
-            disabled={editingId !== null || nativeItems.length > 0}
-            onClick={(): void => {
-              setPanelMenuEl(null);
-              setBulkConfirm("clear-all");
-            }}
-          >
-            <ListItemIcon><DeleteOutline fontSize="small" /></ListItemIcon>
-            <ListItemText>Clear all</ListItemText>
-          </MenuItem>
-        </Menu>
-        <ConfirmSheet
-          open={bulkConfirm !== null}
-          onClose={(): void => setBulkConfirm(null)}
-          title={bulkConfirm === "send-all" ? "Send all drafts?" : kind === "queued"
-            ? "Clear all queued messages?"
-            : "Move all drafts to Trash?"}
-          actions={
-            <>
-              <Button
-                color="inherit"
-                onClick={(): void => setBulkConfirm(null)}
-                sx={{ textTransform: "none" }}
-              >
-                Cancel
-                <Kbd keys="Esc" />
-              </Button>
-              <NetworkButton
-                variant="contained"
-                color={bulkConfirm === "send-all" ? "primary" : "error"}
-                networkAction={runBulkConfirm}
-                sx={{ textTransform: "none" }}
-              >
-                {bulkConfirm === "send-all" ? "Send all" : kind === "draft" ? "Move to Trash" : "Clear all"}
-                <Kbd keys={`${MOD_LABEL}${ENTER_LABEL}`} />
-              </NetworkButton>
-            </>
-          }
-        >
-          <DialogContentText>
-            {bulkConfirm === "send-all"
-              ? `Send all ${String(count)} drafts to the agent?`
-              : kind === "queued"
-              ? `Clear all ${String(count)} queued messages?`
-              : `Move all ${String(count)} drafts to Trash? They can be restored from Trash.`}
-          </DialogContentText>
-        </ConfirmSheet>
-      </Stack>
-      {
-        /* Match PlanDock's disclosure motion. Non-editing rows stay mounted for
+        onOpenQueueSettings={(): void => setQueueSettingsOpen(true)}
+        bulkConfirm={bulkConfirm}
+        setBulkConfirm={setBulkConfirm}
+        onRunBulkConfirm={runBulkConfirm}
+      />
+      {/* Match PlanDock's disclosure motion. Non-editing rows stay mounted for
           preview/sort stability, but an active edit forces the panel open until
           its transaction is saved or discarded. Hiding an unresolved edit would
-          strand Mobile's sole composer ownership and remove the main input too. */
-      }
+          strand Mobile's sole composer ownership and remove the main input too. */}
       <Collapse
         in={!visuallyCollapsed}
         timeout={COMPOSER_STACK_DISCLOSURE_TIMEOUT}
@@ -819,9 +551,7 @@ export function PendingPanel({
         <Stack
           spacing={desktop ? 0 : 0.5}
           ref={scrollRef}
-          data-mobile-pending-scrollport={!desktop && !visuallyCollapsed
-            ? "true"
-            : undefined}
+          data-mobile-pending-scrollport={!desktop && !visuallyCollapsed ? "true" : undefined}
           data-desktop-pending-list={desktop ? "true" : undefined}
           data-desktop-aux-list={desktop ? "true" : undefined}
           sx={{
@@ -835,12 +565,13 @@ export function PendingPanel({
             // Collapse keeps children mounted. A hidden
             // `-webkit-overflow-scrolling: touch` tile still becomes its own
             // iOS compositor scroller and freezes the transcript until reload.
-            ...(!desktop && !mobileFloatingEdit && {
-              maxHeight: "30vh",
-              overflowY: visuallyCollapsed ? "hidden" : "auto",
-              overscrollBehavior: visuallyCollapsed ? "auto" : "contain",
-              WebkitOverflowScrolling: visuallyCollapsed ? "auto" : "touch",
-            }),
+            ...(!desktop &&
+              !mobileFloatingEdit && {
+                maxHeight: "30vh",
+                overflowY: visuallyCollapsed ? "hidden" : "auto",
+                overscrollBehavior: visuallyCollapsed ? "auto" : "contain",
+                WebkitOverflowScrolling: visuallyCollapsed ? "auto" : "touch",
+              }),
             ...(desktop && {
               maxHeight: 176,
               overflowY: "auto",
@@ -852,11 +583,21 @@ export function PendingPanel({
             }),
           }}
         >
-          {nativeItems.length > 0 && <Box sx={{ px: 1, pb: 1 }}>
-            <Typography variant="caption" color="text.secondary">Current turn</Typography>
-            {nativeItems.map((item) => <NativeDeliveryRow key={item.id} sessionId={sessionId} row={item} />)}
-            {sortable.order.length > 0 && <Typography variant="caption" color="text.secondary">Next turn</Typography>}
-          </Box>}
+          {nativeItems.length > 0 && (
+            <Box sx={{ px: 1, pb: 1 }}>
+              <Typography variant="caption" color="text.secondary">
+                Current turn
+              </Typography>
+              {nativeItems.map((item) => (
+                <NativeDeliveryRow key={item.id} sessionId={sessionId} row={item} />
+              ))}
+              {sortable.order.length > 0 && (
+                <Typography variant="caption" color="text.secondary">
+                  Next turn
+                </Typography>
+              )}
+            </Box>
+          )}
           {desktop && desktopEmptyOpen && count === 0 && (
             <DesktopEmptyDraftsRow onNewDraft={onDesktopNewDraft} />
           )}
@@ -867,37 +608,26 @@ export function PendingPanel({
             // A LOCAL optimistic draft (carries `status`) renders a lightweight
             // row with no grip / edit / reorder — it isn't a server item yet.
             const optimistic = m.status !== undefined;
-            const leadingHandle = editingId !== m.id && !optimistic &&
-              count > 1;
+            const leadingHandle = editingId !== m.id && !optimistic && count > 1;
             const gripSize = 44;
-            const arrivalFlashActive = pendingRowMatchesArrival(
-              m,
-              arrivalFlash,
-            );
-            const isCurrentDesktopRow = desktop
-              ? desktopActiveEditId === m.id
-              : editingId === m.id;
+            const arrivalFlashActive = pendingRowMatchesArrival(m, arrivalFlash);
+            const isCurrentDesktopRow = desktop ? desktopActiveEditId === m.id : editingId === m.id;
             return (
               <Stack
                 key={m.id}
                 data-mobile-pending-row={!desktop ? "true" : undefined}
-                data-mobile-pending-row-editing={!desktop && editingId === m.id
-                  ? "true"
-                  : undefined}
-                data-pending-row-flash={arrivalFlashActive
-                  ? "true"
-                  : undefined}
+                data-mobile-pending-row-editing={
+                  !desktop && editingId === m.id ? "true" : undefined
+                }
+                data-pending-row-flash={arrivalFlashActive ? "true" : undefined}
                 {...(desktop
                   ? {
-                    "data-desktop-item": m.id,
-                    "data-desktop-current": isCurrentDesktopRow
-                      ? "true"
-                      : undefined,
-                    "data-desktop-preferred": desktopPreferredFocusId === m.id
-                      ? "true"
-                      : undefined,
-                    tabIndex: -1,
-                  }
+                      "data-desktop-item": m.id,
+                      "data-desktop-current": isCurrentDesktopRow ? "true" : undefined,
+                      "data-desktop-preferred":
+                        desktopPreferredFocusId === m.id ? "true" : undefined,
+                      tabIndex: -1,
+                    }
                   : {})}
                 ref={sortable.registerItem(m.id)}
                 style={sortable.itemStyle(m.id)}
@@ -906,12 +636,10 @@ export function PendingPanel({
                 spacing={0.5}
                 sx={desktop ? desktopPendingRowSx(index, leadingHandle) : undefined}
               >
-                {
-                  /* The leading slot is the reorder grip. Wide rows show it; narrow
+                {/* The leading slot is the reorder grip. Wide rows show it; narrow
                     rows and Mobile allocate nothing until reorder mode. Jumping
                     uses transient `'` labels (FOCUS.md "Labels"), never a
-                    per-row number. A single row needs no ordering affordance. */
-                }
+                    per-row number. A single row needs no ordering affordance. */}
                 {leadingHandle && desktop && (
                   // Desktop is keyboard-first: `O` pins reorder mode (J/K
                   // move, Esc done) and Shift+J/K moves directly. The pointer
@@ -934,11 +662,7 @@ export function PendingPanel({
                     }}
                   >
                     <Suspense fallback={null}>
-                      <DesktopContextShortcut
-                        badge="O"
-                        itemScoped
-                        placement="corner"
-                      >
+                      <DesktopContextShortcut badge="O" itemScoped placement="corner">
                         <HintTooltip
                           title="Drag to reorder"
                           shortcut="O"
@@ -1002,9 +726,7 @@ export function PendingPanel({
                     minWidth: 0,
                     borderRadius: 1,
                     outline: "2px solid",
-                    outlineColor: arrivalFlashActive
-                      ? "primary.main"
-                      : "transparent",
+                    outlineColor: arrivalFlashActive ? "primary.main" : "transparent",
                     transition: (theme) =>
                       theme.transitions.create("outline-color", {
                         duration: 400,
@@ -1014,1442 +736,47 @@ export function PendingPanel({
                     },
                   }}
                 >
-                  {optimistic
-                    ? <OptimisticDraftRow sessionId={sessionId} kind={kind} message={m} />
-                    : (
-                      <PendingPanelRow
-                        desktop={desktop}
-                        kind={kind}
-                        sessionId={sessionId}
-                        message={m}
-                        status={status}
-                        nextAgentContext={nextAgentContext}
-                        onlyQueuedMessage={count === 1}
-                        commands={rowCommands}
-                        editing={!desktop && editingId === m.id}
-                        desktopEditing={desktop && desktopActiveEditId === m.id}
-                        keyboardOpen={keyboardOpen}
-                        onResumeKeyboardSurface={onResumeKeyboardSurface
-                          ? resumeRowKeyboardSurface
-                          : undefined}
-                        onEditRow={editRow}
-                        onEditRowDone={finishRowEdit}
-                        onEditController={registerEditController}
-                        onMoveRow={onMoveDraft ? moveRow : undefined}
-                        onScheduleRow={onScheduleDraft ? scheduleRow : undefined}
-                      />
-                    )}
+                  {optimistic ? (
+                    <OptimisticDraftRow sessionId={sessionId} kind={kind} message={m} />
+                  ) : (
+                    <PendingPanelRow
+                      desktop={desktop}
+                      kind={kind}
+                      sessionId={sessionId}
+                      message={m}
+                      status={status}
+                      nextAgentContext={nextAgentContext}
+                      onlyQueuedMessage={count === 1}
+                      commands={rowCommands}
+                      editing={!desktop && editingId === m.id}
+                      desktopEditing={desktop && desktopActiveEditId === m.id}
+                      keyboardOpen={keyboardOpen}
+                      onResumeKeyboardSurface={
+                        onResumeKeyboardSurface ? resumeRowKeyboardSurface : undefined
+                      }
+                      onEditRow={editRow}
+                      onEditRowDone={finishRowEdit}
+                      onEditController={registerEditController}
+                      onMoveRow={onMoveDraft ? moveRow : undefined}
+                      onScheduleRow={onScheduleDraft ? scheduleRow : undefined}
+                    />
+                  )}
                 </Box>
               </Stack>
             );
           })}
-        <ScrollEdges /></Stack>
-      </Collapse>
-      <ConfirmSheet
-        open={queueSettingsOpen}
-        onClose={(): void => setQueueSettingsOpen(false)}
-        title="Queue delivery"
-      >
-        <QueueDeliverySettings sessionId={sessionId} />
-      </ConfirmSheet>
-      <ConfirmSheet
-        open={confirmCollapseEdit}
-        onClose={(): void => setConfirmCollapseEdit(false)}
-        title="Save edits before closing?"
-        actions={
-          <>
-            <Button
-              color="inherit"
-              onClick={(): void => setConfirmCollapseEdit(false)}
-            >
-              Keep editing
-              <Kbd keys="Esc" />
-            </Button>
-            <Button
-              color="error"
-              onClick={(): void => settleEditAndCollapse("discard")}
-            >
-              Discard
-            </Button>
-            <Button
-              variant="contained"
-              onClick={(): void => settleEditAndCollapse("save")}
-            >
-              Save &amp; collapse
-              <Kbd keys={`${MOD_LABEL}${ENTER_LABEL}`} />
-            </Button>
-          </>
-        }
-      >
-        <DialogContentText>
-          This {kind === "queued" ? "queued message" : "draft"}{" "}
-          has unsaved changes. Save or discard them before collapsing the
-          panel.
-        </DialogContentText>
-      </ConfirmSheet>
-    </Box>
-  );
-}
-
-// Container-query breakpoint for a row's secondary actions (see PendingPanel's
-// containerName). Above this panel width the row shows every action inline; below
-// it they fold into the kebab. ~520px: comfortably fits Send + 3 icons + readable
-// text on an iPad/desktop panel, while every portrait phone panel (≤ ~410px) stays
-// kebab. A landscape phone (panel ~900px) genuinely has the room, so inline there
-// is correct too — exactly what keying on real width (not device class) buys.
-export const ROW_ACTIONS_INLINE = "@container pendingPanel (min-width: 520px)";
-
-/** Desktop Queue/Draft rows read as lines of the Prompt, not cards: flat,
- *  hairline-separated, with the current row marked by a paint-only 1px
- *  perimeter border instead of a leading left bar or outlined capsule. */
-export function desktopPendingRowSx(index: number, reorderable: boolean) {
-  const current = {
-    bgcolor: (t: Theme) => alpha(t.palette.primary.main, 0.05),
-    boxShadow: desktopItemFocusBoxShadow,
-  };
-  return {
-    position: "relative",
-    pl: reorderable ? "20px" : 0,
-    borderTop: index > 0 ? 1 : 0,
-    borderColor: "divider",
-    outline: "none",
-    transition: "background-color 120ms ease, box-shadow 120ms ease",
-    "&:hover": {
-      bgcolor: (t: Theme) => alpha(t.palette.primary.main, 0.025),
-    },
-    "&:focus, &:focus-within, &[data-desktop-current='true']": current,
-    "&:hover .cowboy-pending-grip, &:focus .cowboy-pending-grip, &:focus-within .cowboy-pending-grip":
-      { opacity: 1 },
-  } as const;
-}
-
-export function pendingContentCleared(
-  text: string,
-  attachments: Attachment[],
-): boolean {
-  return stripImageTokens(text).trim() === "" && attachments.length === 0;
-}
-
-export type PendingRowProps = Parameters<typeof PendingRow>[0];
-
-// A row only re-renders when its own inputs change. The panel passes id-taking
-// callbacks with a stable identity; the per-row closures are built here.
-export const PendingPanelRow = memo(function PendingPanelRow({
-  onEditRow,
-  onEditRowDone,
-  onMoveRow,
-  onScheduleRow,
-  ...row
-}: Omit<PendingRowProps, "onEdit" | "onEditDone" | "onMove" | "onSchedule"> & {
-  onEditRow: (id: string) => void;
-  onEditRowDone: (id: string) => void;
-  onMoveRow?: ((id: string) => void) | undefined;
-  onScheduleRow?: ((id: string) => void) | undefined;
-}): React.JSX.Element {
-  const id = row.message.id;
-  return (
-    <PendingRow
-      {...row}
-      onEdit={(): void => onEditRow(id)}
-      onEditDone={(): void => onEditRowDone(id)}
-      onMove={onMoveRow ? (): void => onMoveRow(id) : undefined}
-      onSchedule={onScheduleRow ? (): void => onScheduleRow(id) : undefined}
-    />
-  );
-});
-
-export function PendingRow({
-  desktop,
-  kind,
-  sessionId,
-  message,
-  status,
-  nextAgentContext,
-  onlyQueuedMessage,
-  commands,
-  editing,
-  desktopEditing,
-  keyboardOpen,
-  onResumeKeyboardSurface,
-  onEdit,
-  onEditDone,
-  onEditController,
-  onMove,
-  onSchedule,
-}: {
-  desktop: boolean;
-  kind: "queued" | "draft";
-  sessionId: string;
-  message: QueuedMessage;
-  status: Status;
-  nextAgentContext?: SessionContext | undefined;
-  onlyQueuedMessage?: boolean;
-  commands: () => AvailableCommand[];
-  editing: boolean;
-  desktopEditing?: boolean | undefined;
-  /** Panel-owned software-keyboard state, shared by every row. */
-  keyboardOpen: boolean;
-  onResumeKeyboardSurface?: (() => void) | undefined;
-  onEdit: () => void;
-  onEditDone: () => void;
-  onEditController: (controller: PendingEditController | null) => void;
-  /** Open the move-to-another-session picker for this row (draft kind only). */
-  onMove?: (() => void) | undefined;
-  /** Open the schedule picker for this row (draft kind only) — set/reschedule
-   *  its future auto-send. Absent → the row omits the schedule chip + action. */
-  onSchedule?: (() => void) | undefined;
-}): React.JSX.Element {
-  const recoveredEdit = useRef(
-    getPendingEdit(sessionId, kind, message.id),
-  ).current;
-  const initialEditText = useRef(
-    recoveredEdit?.text ??
-      promoteUnplacedImageTokens(message.text, message.attachments),
-  ).current;
-  const [draft, setDraft] = useState(initialEditText);
-  const editTextRef = useRef(initialEditText);
-  const [committedText, setCommittedText] = useState<string | null>(null);
-  const [committedAttachments, setCommittedAttachments] = useState<
-    Attachment[] | null
-  >(null);
-  const seedText = pendingRowVisibleText(message.text, committedText);
-  const seedAttachments = committedAttachments ?? message.attachments;
-  const seedTray = attachmentTrayForSurface(seedAttachments, seedText);
-  const callNotice = pendingCallNotice(message);
-  // Per-row kebab (⋮) position. Click coordinates, not the button node: the
-  // peek/footer keep a translate3d layer, and hiding the kebab via container
-  // query can detach the element so MUI's anchorEl lands at (0, 0).
-  const [menuPos, setMenuPos] = useState<{ top: number; left: number } | null>(
-    null,
-  );
-  const suppressEditTapUntilRef = useRef(0);
-  const suppressPendingEditTap = (): void => {
-    suppressEditTapUntilRef.current = performance.now() + 480;
-  };
-  // Local attachments while editing, seeded from the queued message. The edit
-  // box is the SAME ComposerEditor as the main composer, so a queued prompt can
-  // gain/lose images here too (pasted screenshots, picked files).
-  const [editAttachments, setEditAttachments] = useState<Attachment[]>(() => {
-    // Seed the inline-image registry so this message's `cowboy-att:` tokens render
-    // as thumbnails in the edit box (the same ComposerEditor + plugin), including
-    // queued items synced from another terminal.
-    const initial = recoveredEdit?.attachments ?? message.attachments;
-    seedInlineAttachments(initial);
-    return initial;
-  });
-  const editAttachmentsPending = editAttachments.some((attachment) =>
-    attachment.pending
-  );
-  const updateEditDraft = (next: string): void => {
-    const previous = editTextRef.current;
-    editTextRef.current = next;
-    setEditAttachments((current) =>
-      reconcileDeletedInlineImages(previous, next, current, getInlineAttachment)
-    );
-    setDraft(next);
-  };
-  const editorRef = useRef<ComposerEditorHandle>(null);
-  const rowRef = useRef<HTMLDivElement>(null);
-  // Per-row delete confirm. Dropping a queued message / draft is irreversible, so
-  // the × opens this modal instead of deleting on a single tap.
-  const [confirmRemove, setConfirmRemove] = useState(false);
-  const canLoadForNextAgent = useStoreSelector(() =>
-    Boolean(nextAgentContext && onlyQueuedMessage && isOnlyConfirmedQueuedMessage(sessionId, message))
-  );
-  const [confirmDiscardEdit, setConfirmDiscardEdit] = useState(false);
-  const doRemove = (): void => {
-    importantHaptic();
-    const removal = kind === "draft"
-      ? trashSessionDraft(sessionId, message)
-      : removeQueued(sessionId, message.id);
-    void removal.catch((error: unknown) => {
-      documentNotice(error instanceof Error ? error.message : "Could not move draft to Trash.");
-    });
-    setConfirmRemove(false);
-  };
-  useConfirmEnter(confirmRemove, doRemove);
-  // "running" is the idle-ready state; "exited"/"crashed"/"interrupted" dispatch
-  // a revive. Anything else ("busy"/"starting") has an in-flight turn → force push.
-  const dispatchable = status === "running" ||
-    status === "exited" ||
-    status === "crashed" ||
-    status === "interrupted";
-  // Touch → native textarea (correct IME); desktop → CodeMirror.
-  const touchInput = useTouchComposer();
-  // Focus the editor when the row enters edit mode. useLayoutEffect, NOT
-  // useEffect: a passive effect runs after paint, outside the tap's user-
-  // activation window, so iOS Safari silently refuses to raise the keyboard for
-  // the programmatic focus — the edit box opened but stayed unfocused. A layout
-  // effect runs synchronously in the same task as the Edit-button click, before
-  // paint; @uiw creates the CM view in its own (child) layout effect, which
-  // fires first, so the view already exists here. Focusing from here keeps it
-  // inside the gesture and pops the keyboard. (@uiw's own autoFocus wouldn't
-  // help: it focuses from a passive useEffect — the same late timing.)
-  // Focused edit overlay (Zed-style ↗): the FullscreenComposer — the SAME expand
-  // component the main input uses — so a long queued message edits comfortably
-  // (full toolbar + inline images) without ballooning the queue panel inline. ONE
-  // editor is mounted at a time (inline XOR overlay), both driving the shared
-  // `draft` — so there's no uncontrolled-editor desync.
-  // Same vim setting as the composer — editing a queued/draft message uses the same
-  // editor surface, so it gets vim too.
-  const vim = useVimSetting();
-  const [overlayOpen, setOverlayOpen] = useState(false);
-  const [mobileToolbarSettingsOpen, setMobileToolbarSettingsOpen] = useState(
-    false,
-  );
-  const [hasEditSelection, setHasEditSelection] = useState(false);
-  const mobileToolbarIds = useComposerToolbar();
-  const overlayEditorRef = useRef<ComposerEditorHandle>(null);
-  const editFileInputRef = useRef<HTMLInputElement>(null);
-  const beginEdit = (): void => {
-    if (performance.now() < suppressEditTapUntilRef.current) return;
-    const recovery = getPendingEdit(sessionId, kind, message.id);
-    const nextText = recovery?.text ?? seedText;
-    const nextAttachments = recovery?.attachments ?? seedAttachments;
-    setPendingEdit({
-      sessionId,
-      kind,
-      id: message.id,
-      text: nextText,
-      attachments: nextAttachments,
-      baseText: message.text,
-      baseAttachments: message.attachments,
-    });
-    // iOS will only open its software keyboard when the real editable control is
-    // focused inside the originating tap. React normally batches `onEdit()` and
-    // mounts the row editor after that activation window, leaving a visible edit
-    // card with no keyboard. Commit the edit surface synchronously, then hand the
-    // same gesture directly to it. This also arms UIKit's native paste/select
-    // recognizer; a hidden keyboard claim or rAF focus cannot do that.
-    if (touchInput) {
-      // The originating tap is the same "fresh editor interaction" the primary
-      // card uses to clear the compact latch. A transient visualViewport close
-      // during the focus handoff must not re-latch Hide/delivery and leave this
-      // row stuck as "N Drafts Editing" after the keyboard is already up.
-      beginMobileEditorFocusTransfer();
-      onResumeKeyboardSurface?.();
-      flushSync(() => {
-        setDraft(nextText);
-        editTextRef.current = nextText;
-        setEditAttachments(nextAttachments);
-        onEdit();
-      });
-      editorRef.current?.focusEnd();
-      return;
-    }
-    setDraft(nextText);
-    editTextRef.current = nextText;
-    setEditAttachments(nextAttachments);
-    onEdit();
-  };
-  const pendingEditTap = useReliableTouchTap<HTMLDivElement>(() => {
-    beginEdit();
-  });
-  const discardEdit = (): void => {
-    clearPendingEdit(sessionId, kind, message.id);
-    setConfirmDiscardEdit(false);
-    setDraft(seedText);
-    editTextRef.current = seedText;
-    setEditAttachments(seedAttachments);
-    setOverlayOpen(false);
-    onEditDone();
-  };
-  // A recovered edit can open before its attachment bytes are back from the
-  // database (a reload reopens the editor at once). Adopt them when they
-  // arrive, and drop the tokens of images that turned out to be gone.
-  useEffect(() => {
-    if (!editing) return undefined;
-    return subscribePendingEditRestore(sessionId, kind, message.id, (restored) => {
-      seedInlineAttachments(restored.attachments);
-      const restoredIds = new Set(restored.attachments.map((attachment) => attachment.id));
-      for (const token of imageTokensInText(editTextRef.current)) {
-        if (restoredIds.has(token.id) || getInlineAttachment(token.id) !== undefined) continue;
-        overlayEditorRef.current?.deleteImage(token.id);
-        editorRef.current?.deleteImage(token.id);
-      }
-      setEditAttachments((current) => {
-        const held = new Set(current.map((attachment) => attachment.id));
-        const missing = restored.attachments.filter((attachment) => !held.has(attachment.id));
-        return missing.length === 0 ? current : [...current, ...missing];
-      });
-      overlayEditorRef.current?.refreshImages();
-      editorRef.current?.refreshImages();
-    });
-  }, [editing, kind, message.id, sessionId]);
-  const liveEditText = (): string =>
-    pendingEditLiveText(
-      overlayEditorRef.current?.getValue() ?? editorRef.current?.getValue(),
-      editTextRef.current,
-    );
-  const persistEdit = async (): Promise<boolean> => {
-    // A synchronous paste placeholder has no ACP bytes yet. Keep the editor
-    // alive until encoding either promotes or removes it; persisting the empty
-    // block would make the pending row restore a broken inline token.
-    if (editAttachmentsPending || pendingEditEncoding(sessionId, kind, message.id)) return false;
-    const text = liveEditText();
-    editTextRef.current = text;
-    setDraft(text);
-    if (pendingContentCleared(text, editAttachments)) {
-      if (kind === "draft") {
-        await trashSessionDraft(sessionId, message);
-      } else {
-        await removeQueued(sessionId, message.id);
-      }
-      clearPendingEdit(sessionId, kind, message.id);
-      setOverlayOpen(false);
-      onEditDone();
-      return false;
-    }
-    if (kind === "draft") {
-      await editDraft(sessionId, message.id, text, editAttachments);
-    } else await editQueued(sessionId, message.id, text, editAttachments);
-    clearPendingEdit(sessionId, kind, message.id);
-    setCommittedText(text);
-    setCommittedAttachments(editAttachments);
-    return true;
-  };
-  useEffect(() => {
-    if (!editing) return;
-    setPendingEdit({
-      sessionId,
-      kind,
-      id: message.id,
-      text: draft,
-      attachments: editAttachments,
-      baseText: message.text,
-      baseAttachments: message.attachments,
-    });
-  }, [
-    draft,
-    editAttachments,
-    editing,
-    kind,
-    message.attachments,
-    message.id,
-    message.text,
-    sessionId,
-  ]);
-  const saveEdit = async (): Promise<void> => {
-    if (!await persistEdit()) return;
-    setOverlayOpen(false);
-    onEditDone();
-  };
-  const requestSaveEdit = (): void => {
-    void saveEdit().catch(() => undefined);
-  };
-  const completePendingDelivery = async (
-    operation: () => Promise<void>,
-  ): Promise<void> => {
-    if (!await persistEdit()) return;
-    await operation();
-    setOverlayOpen(false);
-    onEditDone();
-  };
-  const sendDraftFromEdit = (): Promise<void> =>
-    kind === "draft"
-      ? completePendingDelivery(() => activateDraft(sessionId, message.id))
-      : Promise.resolve();
-  const scheduleDraftFromEdit = async (): Promise<void> => {
-    if (kind !== "draft" || onSchedule === undefined) return;
-    // The schedule sheet targets the durable draft id. Persist the current
-    // inline buffer before opening it so scheduling never sends stale text.
-    if (!await persistEdit()) return;
-    setOverlayOpen(false);
-    onEditDone();
-    onSchedule();
-  };
-  // Mobile Queue/Draft edits own the writing surface while the keyboard is
-  // up. Dismissing it must persist the live buffer, then return to the
-  // compact card — never leave the two-track dock over an empty canvas.
-  const mobileEditSawKeyboardRef = useRef(false);
-  const persistEditRef = useRef(persistEdit);
-  persistEditRef.current = persistEdit;
-  const finishMobileEdit = (): void => {
-    if (!touchInput || editAttachmentsPending) return;
-    void persistEditRef.current().then(() => {
-      setOverlayOpen(false);
-      onEditDone();
-      dismissMobileSoftwareKeyboard();
-      releaseMobileComposerFocus();
-    }).catch(() => undefined);
-  };
-  const finishMobileEditRef = useRef(finishMobileEdit);
-  finishMobileEditRef.current = finishMobileEdit;
-  const hideMobileEditKeyboard = (): void => {
-    finishMobileEdit();
-  };
-  useEffect(() => {
-    if (!touchInput || !editing) {
-      mobileEditSawKeyboardRef.current = false;
-      return undefined;
-    }
-    if (keyboardOpen) {
-      mobileEditSawKeyboardRef.current = true;
-      return undefined;
-    }
-    if (editAttachmentsPending) return undefined;
-    // Entering an edit and raising a third-party keyboard are not atomic.
-    // Persist after one animation window, but keep the editor mounted so a
-    // late IME frame cannot delete the row or reveal the empty composer.
-    if (!mobileEditSawKeyboardRef.current) {
-      const timer = globalThis.setTimeout(
-        () => {
-          void persistEditRef.current().catch(() => undefined);
-        },
-        700,
-      );
-      return () => globalThis.clearTimeout(timer);
-    }
-    // A native long press can transiently report a closed keyboard while UIKit
-    // promotes the textarea gesture into Paste/Select. After that settle
-    // window, leave the two-track chrome and restore the compact card.
-    const timer = globalThis.setTimeout(
-      () => finishMobileEditRef.current(),
-      mobilePendingKeyboardCloseSettleMs,
-    );
-    return () => globalThis.clearTimeout(timer);
-  }, [editAttachmentsPending, editing, keyboardOpen, touchInput]);
-  const keyboardBoundEditing = editing;
-  const editDirty = draft !== seedText ||
-    editAttachments.length !== seedAttachments.length ||
-    editAttachments.some((attachment, index) =>
-      attachment.id !== seedAttachments[index]?.id
-    );
-  // Register one stable controller for the lifetime of the active edit. Its
-  // methods read this ref, so the panel header always resolves the latest text
-  // and attachments without turning every keystroke into parent React state.
-  const latestEditTransactionRef = useRef<
-    {
-      dirty: boolean;
-      save: () => Promise<void>;
-      discard: () => void;
-    } | null
-  >(null);
-  latestEditTransactionRef.current = {
-    dirty: editDirty,
-    save: saveEdit,
-    discard: discardEdit,
-  };
-  useLayoutEffect(() => {
-    if (!editing) return undefined;
-    const controller: PendingEditController = {
-      isDirty: () => latestEditTransactionRef.current?.dirty ?? true,
-      save: () => latestEditTransactionRef.current?.save() ?? Promise.resolve(),
-      discard: () => latestEditTransactionRef.current?.discard(),
-    };
-    onEditController(controller);
-    return () => onEditController(null);
-  }, [editing, onEditController]);
-  // Clean edits exit directly; dirty edits defer confirmation until after
-  // Escape finishes bubbling so MUI Dialog does not immediately close itself.
-  const requestDiscardEdit = (): void => {
-    if (!latestEditTransactionRef.current?.dirty) {
-      discardEdit();
-      return;
-    }
-    globalThis.requestAnimationFrame(() => setConfirmDiscardEdit(true));
-  };
-  useConfirmEnter(confirmDiscardEdit, discardEdit);
-  useLayoutEffect(() => {
-    // Touch opens through the accessory tap below, which snapshots selection,
-    // flush-mounts the overlay, and transfers focus once inside that gesture.
-    // Re-focusing here would overwrite the restored caret and can make WebKit
-    // decline the already-open software keyboard. Desktop still needs one frame
-    // for its lazy CM6/Vim mount.
-    if (!overlayOpen || touchInput) return undefined;
-    const frame = globalThis.requestAnimationFrame(() =>
-      overlayEditorRef.current?.focusEnd()
-    );
-    return () => globalThis.cancelAnimationFrame(frame);
-  }, [overlayOpen, touchInput]);
-  useLayoutEffect(() => {
-    if (!editing) return undefined;
-    // Queue/Draft edits begin in the compact card on every surface. Fullscreen
-    // remains an explicit action for long-form work rather than an automatic
-    // navigation caused by a small Edit tap.
-    // focusEnd, not focus: opening an existing draft/queued message should put
-    // the caret at the end of its text so you continue typing, not at the start.
-    // Desktop focus belongs to PlatformComposerEditor's final interactive mount.
-    // Its Vim runtime can resolve after this frame and replace the loading CM6
-    // instance, so focusing here would hand keyboard ownership to stale DOM.
-    // Touch entry already mounted and focused the real textarea synchronously in
-    // `beginEdit`. Re-focusing on the next frame falls outside the user gesture
-    // and can make WebKit keep the caret while declining to show the keyboard.
-    if (touchInput) {
-      rowRef.current?.scrollIntoView({ block: "center", behavior: "auto" });
-      return undefined;
-    }
-    const frame = globalThis.requestAnimationFrame(() => {
-      rowRef.current?.scrollIntoView({ block: "center", behavior: "auto" });
-    });
-    return () => globalThis.cancelAnimationFrame(frame);
-  }, [editing, touchInput]);
-  if (keyboardBoundEditing) {
-    const editSendable = (!!draft.trim() || editAttachments.length > 0) &&
-      !editAttachmentsPending;
-    const editTrayAttachments = attachmentTrayForSurface(
-      editAttachments,
-      draft,
-    );
-    const activeEditEditor = (): ComposerEditorHandle | null =>
-      overlayEditorRef.current ?? editorRef.current;
-    const addEditFiles = (
-      files: File[],
-      options: {
-        preserveFocus?: boolean;
-        selection?: ComposerEditorSelection;
-      } = {},
-    ): void => {
-      if (files.length === 0) return;
-      if (options.preserveFocus) {
-        const images = files.filter((file) =>
-          (file.type || "").startsWith("image/")
-        );
-        const rest = files.filter((file) =>
-          !(file.type || "").startsWith("image/")
-        );
-        if (images.length > 0) {
-          // Match the primary Composer's iOS paste path: place every image and
-          // its caret synchronously while the native Paste gesture is live, then
-          // replace the object-URL placeholders with durable ACP bytes. Waiting
-          // for raster encoding first unmounts the textarea outside UIKit's
-          // activation window and loses the keyboard/selection.
-          const pending = images.map((file) => pendingImageAttachment(file));
-          const settleRecord = beginPendingEditEncoding(sessionId, kind, message.id, pending);
-          pending.forEach(registerInlineAttachment);
-          setEditAttachments((previous) => [...previous, ...pending]);
-          activeEditEditor()?.insertImages(pending, options.selection);
-          void Promise.allSettled(
-            images.map((file, index) =>
-              fileToAttachment(file, pending[index]!.id)
-            ),
-          ).then((settled) => {
-            const completed = settled.flatMap((result) =>
-              result.status === "fulfilled" ? [result.value] : []
-            );
-            completed.forEach(registerInlineAttachment);
-            settleRecord(completed);
-            const completedById = new Map(
-              completed.map((item) => [item.id, item]),
-            );
-            const failed = pending.filter((item) =>
-              !completedById.has(item.id)
-            );
-            failed.forEach((item) => activeEditEditor()?.deleteImage(item.id));
-            setEditAttachments((current) =>
-              settlePendingAttachments(current, pending, completed)
-            );
-            activeEditEditor()?.refreshImages();
-            pending.forEach((item) => {
-              if (item.previewUrl?.startsWith("blob:")) {
-                URL.revokeObjectURL(item.previewUrl);
-              }
-            });
-          });
-        }
-        if (rest.length === 0) return;
-        files = rest;
-      }
-      const settleFiles = beginPendingEditEncoding(sessionId, kind, message.id, []);
-      void filesToAttachments(files).catch((): Attachment[] => []).then((added) => {
-        settleFiles(added);
-        if (added.length === 0) return;
-        // Mirror addFiles: register bytes BEFORE inserting the token so the
-        // inline decoration resolves synchronously, keep editAttachments as the
-        // send source, then drop an inline `cowboy-att:` token at the caret.
-        // Without the register+insert, a pasted image during edit only became a
-        // footer chip and never rendered inline in the editor (the reported bug).
-        added.forEach(registerInlineAttachment);
-        // The store's settlement may already have handed them to this editor.
-        setEditAttachments((prev) => [
-          ...prev,
-          ...added.filter((attachment) => !prev.some((held) => held.id === attachment.id)),
-        ]);
-        // Insert the token into whichever editor is actually MOUNTED: the
-        // fullscreen overlay owns the edit while open (overlayEditorRef), and the
-        // inline editor is unmounted then (`{!overlayOpen && …}`). Hardcoding
-        // editorRef dropped the token when pasting in the expanded/overlay editor
-        // — insertImage no-op'd on the null inline ref, so the image became a
-        // gallery-only chip with no inline token (collapsed showed it, expanded
-        // didn't — the reported "展开末尾粘贴图片还是有 bug").
-        activeEditEditor()?.insertImages(added);
-      });
-    };
-    const pasteEditClipboardImages = (
-      request: NativeClipboardImagePasteRequest,
-    ): Promise<void> => {
-      // Every stage of one paste belongs to the edit it started in.
-      const stages: { encode: PendingEditEncode; ids: Set<string> }[] = [];
-      return runNativeClipboardImagePaste(request, {
-        stage: (pending, selection): void => {
-          if (stages[0] !== undefined && !stages[0].encode.alive()) return;
-          const editor = activeEditEditor();
-          // Extras staged after the editor unmounted get no token from it;
-          // the store places them when they settle.
-          stages.push({
-            encode: beginPendingEditEncoding(sessionId, kind, message.id, editor ? pending : []),
-            ids: new Set(pending.map((attachment) => attachment.id)),
-          });
-          pending.forEach(registerInlineAttachment);
-          flushSync(() => {
-            setEditAttachments((previous) => [...previous, ...pending]);
-            editor?.insertImages(pending, selection);
-          });
-        },
-        settle: (pending, completed): void => {
-          completed.forEach(registerInlineAttachment);
-          for (const stage of stages) {
-            stage.encode(completed.filter((attachment) => stage.ids.has(attachment.id)));
-          }
-          const completedById = new Map(
-            completed.map((attachment) => [attachment.id, attachment]),
-          );
-          const editor = activeEditEditor();
-          pending.filter((attachment) => !completedById.has(attachment.id))
-            .forEach((attachment) => editor?.deleteImage(attachment.id));
-          setEditAttachments((current) =>
-            settlePendingAttachments(current, pending, completed)
-          );
-          editor?.refreshImages();
-        },
-      }).finally(() => {
-        // A read that failed before settling leaves nothing to wait for.
-        for (const stage of stages) stage.encode([]);
-      });
-    };
-    // Editing reuses the composer surface, but Desktop treats it as a transaction:
-    // Mod+S saves and Esc asks before throwing away the local buffer.
-    const desktopEditBar = (
-      <ComposeBar
-        desktop={desktop}
-        dead={false}
-        sendable={editSendable}
-        attachments={editAttachments}
-        onRemoveAttachment={(id): void =>
-          setEditAttachments((prev) => prev.filter((a) => a.id !== id))}
-        onTrigger={(t): void => editorRef.current?.insertTrigger(t)}
-        onAttach={(): void => editFileInputRef.current?.click()}
-        onSend={requestSaveEdit}
-        submitLabel="Save changes"
-        submitShortcut="save"
-        submitIcon={<Check />}
-        onExpand={(): void => setOverlayOpen(true)}
-      />
-    );
-    const expandMobileEdit = (): void => {
-      haptic();
-      const selection = editorRef.current?.getSelection();
-      beginMobileEditorFocusTransfer();
-      flushSync(() => setOverlayOpen(true));
-      if (selection) overlayEditorRef.current?.focusSelection(selection);
-      else overlayEditorRef.current?.focusEnd();
-    };
-    const editFormatActions = (
-      <MobileComposerFormatActions
-        commandIds={hasEditSelection
-          ? ["undo", "redo", "bold", "italic", "code", "link"]
-          : mobileToolbarIds}
-        editorRef={editorRef}
-        onAttach={(): void => editFileInputRef.current?.click()}
-        onPasteImages={pasteEditClipboardImages}
-        onCustomize={(): void => {
-          releaseMobileComposerFocus();
-          setMobileToolbarSettingsOpen(true);
-        }}
-      />
-    );
-    return (
-      <>
-        {/* One file input for BOTH the inline edit and the overlay's attach button. */}
-        <input
-          ref={editFileInputRef}
-          type="file"
-          accept="image/*,text/*,application/pdf,.md,.json,.csv,.log"
-          multiple
-          hidden
-          onChange={(e): void => {
-            addEditFiles(Array.from(e.target.files ?? []));
-            e.target.value = "";
-          }}
-        />
-        <Paper
-          ref={rowRef}
-          variant="outlined"
-          tabIndex={desktop ? -1 : undefined}
-          data-mobile-focus-composer={touchInput ? "true" : undefined}
-          data-mobile-pending-editor={touchInput ? "true" : undefined}
-          data-mobile-keyboard-open={touchInput && keyboardOpen
-            ? "true"
-            : undefined}
-          sx={{
-            position: "relative",
-            display: "flex",
-            flexDirection: "column",
-            overflow: "hidden",
-            ...(desktop
-              ? { p: 0.75, border: 0, borderRadius: 0, bgcolor: "transparent" }
-              : {
-              borderRadius: mobileComposerPanelFrameSx.borderRadius,
-              bgcolor: "transparent",
-              borderColor: mobileComposerOutlineColor,
-              transition:
-                `border-color ${mobileComposerFocusMotion.duration} ${mobileComposerFocusMotion.easing}, background-color ${mobileComposerFocusMotion.duration} ${mobileComposerFocusMotion.easing}, box-shadow ${mobileComposerFocusMotion.duration} ${mobileComposerFocusMotion.easing}`,
-              // Match the primary card: visualViewport is the keyboard authority.
-              // Do not wait for :focus-within — iOS can move DOM focus to body
-              // while the keyboard and caret stay up.
-              "&[data-mobile-keyboard-open='true']": {
-                ...mobileFocusedComposerSurfaceSx,
-                backgroundImage: "none",
-              },
-              "&[data-mobile-keyboard-open='true'] [data-mobile-editor-area]": {
-                bgcolor: mobileFocusedComposerFill,
-                backgroundImage: "none",
-                flex: "0 1 auto",
-                maxHeight: "min(42dvh, 22rem)",
-                overflow: "hidden",
-              },
-              "&[data-mobile-keyboard-open='true'] [data-mobile-editor-area] .cm-theme-none, &[data-mobile-keyboard-open='true'] [data-mobile-editor-area] .cm-editor, &[data-mobile-keyboard-open='true'] [data-mobile-editor-area] .cm-scroller, &[data-mobile-keyboard-open='true'] [data-mobile-editor-area] .cm-content":
-                {
-                  bgcolor: mobileFocusedComposerFill,
-                  backgroundImage: "none",
-                  WebkitOverflowScrolling: "auto",
-                },
-              "&[data-mobile-keyboard-open='true'] [data-mobile-editor-area] .cm-scroller":
-                {
-                  flex: "0 1 auto",
-                  minHeight: 0,
-                  height: "auto",
-                  maxHeight: "min(42dvh, 22rem)",
-                  overflowX: "hidden",
-                  overflowY: "auto",
-                  scrollPaddingBlock: "12px",
-                  overscrollBehavior: "contain",
-                  touchAction: "pan-y pinch-zoom",
-                },
-              "& [data-mobile-composer-accessory]": {
-                flexShrink: 0,
-              },
-            }),
-          }}
-          onKeyDownCapture={desktop
-            ? (event): void => {
-              if (
-                event.key !== "Escape" ||
-                isImeKeyEvent(event.nativeEvent)
-              ) return;
-              // Capture is required because Normal-mode focus lives on the
-              // non-editable Vim command sink. It must nevertheless respect
-              // the editor's actual mode: Insert/Visual/operator Escape belongs
-              // to Vim first; only plain Normal may open the discard dialog.
-              if (!editorRef.current?.escapeBelongsToApp()) return;
-              event.preventDefault();
-              event.stopPropagation();
-              requestDiscardEdit();
-            }
-            : undefined}
-        >
-          {
-            /* Inline editor — hidden while the focused overlay owns the edit so only
-              ONE editor is mounted at a time (shared `draft`, no uncontrolled desync). */
-          }
-          {!overlayOpen && (
-            <Box
-              data-mobile-editor-area={touchInput ? "true" : undefined}
-              onPointerDown={touchInput
-                ? (): void => {
-                  onResumeKeyboardSurface?.();
-                }
-                : undefined}
-              sx={{
-                display: "flex",
-                flexDirection: "column",
-                minHeight: 0,
-              }}
-            >
-              {touchInput && editTrayAttachments.length > 0 && (
-                <AttachmentPreviews
-                  attachments={editTrayAttachments}
-                  onRemove={(id): void =>
-                    setEditAttachments((previous) =>
-                      previous.filter((attachment) => attachment.id !== id)
-                    )}
-                />
-              )}
-              <PlatformComposerEditor
-                ref={editorRef}
-                // Seeds from the shared `draft` and re-mounts on overlay close, so
-                // it reflects edits made in the overlay. Desktop CM6 remains
-                // uncontrolled thereafter; touch uses the controlled native editor
-                // until an inline image token requires CM6 (vim desktop-only).
-                value={draft}
-                borderless
-                {...(touchInput ? { endInset: 36 } : {})}
-                vim={touchInput ? false : vim}
-                focusEndOnMount={desktop}
-                onVimMode={setVimMode}
-                onChange={updateEditDraft}
-                onSubmit={desktop ? undefined : requestSaveEdit}
-                sessionId={sessionId}
-                commands={commands}
-                placeholder="Edit message…"
-                onPasteFiles={(files): void =>
-                  addEditFiles(files, { preserveFocus: true })}
-                onSelectionChange={setHasEditSelection}
-                onEscape={(): boolean => {
-                  if (desktop) requestDiscardEdit();
-                  else hideMobileEditKeyboard();
-                  return true;
-                }}
-              />
-            </Box>
-          )}
-          {!overlayOpen &&
-            (desktop ? desktopEditBar : (
-              <MobileComposerAccessoryDock
-                embedded
-                mode={hasEditSelection ? "selection" : "insert"}
-                formatActions={editFormatActions}
-                utilityActions={
-                  <>
-                    <MobileComposerAccessoryButton
-                      title="Attach file"
-                      onClick={(): void => editFileInputRef.current?.click()}
-                    >
-                      <AttachFile />
-                    </MobileComposerAccessoryButton>
-                    {kind === "draft" && onSchedule && (
-                      <MobileComposerAccessoryButton
-                        title={message.schedule
-                          ? "Reschedule send"
-                          : "Schedule send"}
-                        disabled={!editSendable}
-                        onClick={(): void => {
-                          haptic();
-                          void scheduleDraftFromEdit().catch(() => undefined);
-                        }}
-                      >
-                        <Schedule />
-                      </MobileComposerAccessoryButton>
-                    )}
-                    {kind === "draft" && (
-                      <MobileComposerAccessoryButton
-                        title="Expand editor"
-                        onClick={expandMobileEdit}
-                      >
-                        <OpenInFull />
-                      </MobileComposerAccessoryButton>
-                    )}
-                  </>
-                }
-                fixedAction={
-                  <MobileComposerAccessoryButton
-                    title="Hide keyboard"
-                    preserveEditorFocus={false}
-                    disabled={editAttachmentsPending}
-                    onClick={hideMobileEditKeyboard}
-                  >
-                    <KeyboardHide />
-                  </MobileComposerAccessoryButton>
-                }
-                primaryLabel={kind === "draft" ? "Send draft" : "Expand editor"}
-                primaryDisabled={kind === "draft" ? !editSendable : false}
-                onPrimary={kind === "draft" ? sendDraftFromEdit : expandMobileEdit}
-                primaryIcon={kind === "draft" ? <Send /> : <OpenInFull />}
-              />
-            ))}
-        </Paper>
-        {
-          /* Focused edit overlay: the row's expanded edit reuses the SAME component
-            as the main input's expand — FullscreenComposer (the toolbar registry,
-            inline images, native caret) — NOT a bespoke DetentSheet. Desktop keeps
-            explicit Done/discard semantics. Mobile collapse leaves the compact
-            row editor in place so hiding the keyboard cannot empty the buffer. */
-        }
-        {overlayOpen && (
-          <FullscreenComposer
-            editorRef={overlayEditorRef}
-            value={draft}
-            onChange={updateEditDraft}
-            onSubmit={(): void => {
-              if (touchInput) {
-                void persistEdit().then((saved) => {
-                  if (saved) setOverlayOpen(false);
-                }).catch(() => undefined);
-              } else void saveEdit().catch(() => undefined);
-            }}
-            onSaveDraft={(): void => {
-              if (touchInput) {
-                void persistEdit().then((saved) => {
-                  if (saved) setOverlayOpen(false);
-                }).catch(() => undefined);
-              } else void saveEdit().catch(() => undefined);
-            }}
-            onCollapse={(): void => {
-              void persistEdit().then((saved) => {
-                if (saved) setOverlayOpen(false);
-              }).catch(() => undefined);
-            }}
-            onAttach={(): void => editFileInputRef.current?.click()}
-            onPasteFiles={(files, selection): void =>
-              addEditFiles(
-                files,
-                selection === undefined
-                  ? { preserveFocus: true }
-                  : { preserveFocus: true, selection },
-              )}
-            onPasteClipboardImages={pasteEditClipboardImages}
-            sessionId={sessionId}
-            commands={commands}
-            placeholder="Edit message…"
-            sendable={editSendable}
-            // The originating accessory tap owns exactly one focus transfer.
-            autoFocus={false}
-            focusEndOnMount={desktop}
-            showCollapse={false}
-            submitLabel={touchInput ? "Collapse editor" : "Save changes"}
-            saveOnly={desktop}
-            submitIcon={touchInput ? <CloseFullscreen /> : <Check />}
-            vim={vim}
-            onVimMode={setVimMode}
-            onDiscard={discardEdit}
-            attachmentsSlot={editTrayAttachments.length > 0
-              ? (
-                <AttachmentPreviews
-                  attachments={editTrayAttachments}
-                  onRemove={(id): void =>
-                    setEditAttachments((prev) =>
-                      prev.filter((a) => a.id !== id)
-                    )}
-                />
-              )
-              : undefined}
-          />
-        )}
-        <ComposerToolbarSettings
-          open={mobileToolbarSettingsOpen}
-          onClose={(): void => setMobileToolbarSettingsOpen(false)}
-        />
-        <ConfirmSheet
-          open={confirmDiscardEdit}
-          onClose={(): void => setConfirmDiscardEdit(false)}
-          title="Discard message edits?"
-          actions={
-            <>
-              <Button onClick={(): void => setConfirmDiscardEdit(false)}>
-                Keep editing
-                <Kbd keys="Esc" />
-              </Button>
-              <Button color="error" onClick={discardEdit}>
-                Discard changes
-                <Kbd keys={`${MOD_LABEL}${ENTER_LABEL}`} />
-              </Button>
-            </>
-          }
-        >
-          <DialogContentText>
-            Your unsaved changes to this{" "}
-            {kind === "queued" ? "queued message" : "draft"} will be lost.
-          </DialogContentText>
-        </ConfirmSheet>
-      </>
-    );
-  }
-  // Secondary actions (everything but the primary Send / Force). Defined once,
-  // rendered two ways: inline icons on a roomy panel, the same list as kebab
-  // MenuItems on a narrow one — toggled purely by the ROW_ACTIONS_INLINE
-  // container query (no JS measurement, no duplicate logic).
-  const secondary: {
-    key: string;
-    label: string;
-    icon: React.JSX.Element;
-    onClick: () => void;
-  }[] = kind === "draft"
-    ? [
-      {
-        key: "edit",
-        label: "Edit",
-        icon: <EditOutlined fontSize="small" />,
-        onClick: beginEdit,
-      },
-      ...(onSchedule
-        ? [{
-          key: "schedule",
-          label: message.schedule ? "Reschedule / cancel…" : "Schedule send…",
-          icon: <Schedule fontSize="small" />,
-          onClick: onSchedule,
-        }]
-        : []),
-      ...(!message.schedule ? [{
-        key: "document",
-        label: "Move to independent Drafts",
-        icon: <DescriptionOutlined fontSize="small" />,
-        onClick: (): void => { void moveSessionDraftToDocument(sessionId, message).catch((error: Error) => notify(error.message)); },
-      }] : []),
-      ...(onMove
-        ? [{
-          key: "move",
-          label: "Move to another session…",
-          icon: <DriveFileMoveOutlined fontSize="small" />,
-          onClick: onMove,
-        }]
-        : []),
-      {
-        key: "remove",
-        label: "Remove",
-        icon: <Close fontSize="small" />,
-        onClick: (): void => {
-          if (desktop && !message.schedule) {
-            void trashSessionDraft(sessionId, message).catch((error: unknown) => {
-              documentNotice(error instanceof Error ? error.message : "Could not move draft to Trash.");
-            });
-            return;
-          }
-          setConfirmRemove(true);
-        },
-      },
-    ]
-    : [
-      {
-        key: "return",
-        label: "Return to drafts",
-        icon: <Undo fontSize="small" />,
-        onClick: (): void => {
-          void queuedToDraft(sessionId, message.id).catch(() => undefined);
-        },
-      },
-      {
-        key: "edit",
-        label: "Edit",
-        icon: <EditOutlined fontSize="small" />,
-        onClick: beginEdit,
-      },
-      {
-        key: "remove",
-        label: "Remove",
-        icon: <Close fontSize="small" />,
-        onClick: (): void => setConfirmRemove(true),
-      },
-    ];
-  // Row keys while the item owns focus (`L` also answers to Enter).
-  const secondaryShortcut: Record<string, { badge: string }> = {
-    edit: { badge: "L" },
-    schedule: { badge: "T" },
-    move: { badge: "M" },
-    document: { badge: "D" },
-    return: { badge: "R" },
-    remove: { badge: "X" },
-  };
-
-  let primary: React.JSX.Element | null = null;
-  if (kind === "draft") {
-    primary = (
-      <Tooltip title={dispatchable ? "Send" : "Add to queue"}>
-        <NetworkIconButton
-          data-desktop-item-action="default"
-          size="small"
-          color="primary"
-          aria-label="send draft"
-          reliableTouch={!desktop}
-          networkAction={() => activateDraft(sessionId, message.id)}
-        >
-          <Send fontSize="small" />
-        </NetworkIconButton>
-      </Tooltip>
-    );
-  } else if (nextAgentContext) {
-    if (canLoadForNextAgent && stagedNextAgent(nextAgentContext)) {
-      primary = (
-        <NetworkButton
-          data-desktop-item-action="default"
-          size="small"
-          reliableTouch={!desktop}
-          networkAction={() => loadStagedQueuePrompt(sessionId, nextAgentContext.revision, message)}
-          sx={{ textTransform: "none", whiteSpace: "nowrap", ...(!desktop && { minHeight: 44 }) }}
-        >
-          Use in Composer
-        </NetworkButton>
-      );
-    }
-  } else {
-    primary = (
-      <QueuedDeliveryAction
-        desktop={desktop}
-        dispatchable={dispatchable}
-        sessionId={sessionId}
-        message={message}
-        status={status}
-      />
-    );
-  }
-
-  if (desktop && primary) {
-    const primaryControl = primary;
-    primary = (
-      <Suspense fallback={primaryControl}>
-        <DesktopContextShortcut
-          badge={`${MOD_LABEL}${ENTER_LABEL}`}
-          itemScoped
-          placement="corner"
-        >
-          {primaryControl}
-        </DesktopContextShortcut>
-      </Suspense>
-    );
-  }
-  return (
-    <Paper
-      variant="outlined"
-      sx={{
-        p: 0.75,
-        border: 0,
-        borderRadius: 0,
-        bgcolor: "transparent",
-        display: "flex",
-        alignItems: callNotice ? "center" : "flex-start",
-        minHeight: callNotice ? 0 : mobilePendingRowMinHeight,
-        gap: 0.5,
-        userSelect: "none",
-        WebkitUserSelect: "none",
-        caretColor: "transparent",
-      }}
-    >
-      <Box
-        data-pending-edit-target
-        {...pendingEditTap}
-        onClick={(event): void => {
-          const target = event.target instanceof Element ? event.target : null;
-          if (
-            target?.closest(
-              "button, a, input, select, textarea, [role='button'], [data-pending-content-action]",
-            )
-          ) return;
-          pendingEditTap.onClick(event);
-        }}
-        sx={{
-          flex: 1,
-          alignSelf: callNotice ? "center" : "stretch",
-          minWidth: 0,
-          minHeight: callNotice ? 0 : mobileComposerIdleEditorMinHeight,
-          cursor: touchInput ? "pointer" : "text",
-        }}
-      >
-        {callNotice
-          ? <CallNoticeLine notice={callNotice} sessionId={sessionId} embedded />
-          : seedText.trim() !== "" && (
-            <MessagePreview text={seedText} attachments={seedAttachments} />
-          )}
-        {seedTray.length > 0 && (
-          <QueuedAttachmentChips attachments={seedTray} />
-        )}
-        {desktop && desktopEditing && (
-          <Chip
-            size="small"
-            color="primary"
-            variant="outlined"
-            label="Editing in canvas"
-            sx={{
-              mt: 0.5,
-              mr: 0.5,
-              height: 20,
-              fontSize: desktopSize(11),
-              fontWeight: 600,
-            }}
-          />
-        )}
-        {/* Scheduled-draft badge: info chip for when it fires; tap to reschedule. Info, never red: a schedule is a notice, not a failure (conventions/ui.md §4). */}
-        {message.schedule && (
-          <Chip
-            data-pending-content-action="schedule"
-            size="small"
-            clickable
-            icon={<Schedule sx={{ fontSize: glyphSize(15) }} />}
-            label={`${fireLabel(message.schedule.fire_at_ms)} · ${
-              message.schedule.delivery === "front" ? "Front" : "Back"
-            }`}
-            onClick={onSchedule}
-            sx={{
-              mt: 0.75,
-              height: 24,
-              borderRadius: 999,
-              fontSize: desktopSize(12),
-              fontWeight: 600,
-              color: "info.main",
-              bgcolor: (t) => alpha(t.palette.info.main, 0.14),
-              "& .MuiChip-label": { px: 0.875 },
-              "& .MuiChip-icon": { ml: 0.75, mr: -0.25, color: "info.main" },
-              "&:hover": { bgcolor: (t) => alpha(t.palette.info.main, 0.22) },
-            }}
-          />
-        )}
-      </Box>
-      <Stack
-        direction="row"
-        alignItems="center"
-        data-pending-content-action="row-actions"
-        sx={{
-          flexShrink: 0,
-          // Desktop: the row's actions follow the global font size. The
-          // shared IconButton floor (32px) held them still below ~73% (the
-          // default is 65%), so only the glyph shrank inside a fixed box. A
-          // 24px floor is the pointer-target minimum (WCAG 2.2 AA).
-          ...(desktop && {
-            "& .MuiIconButton-root": {
-              width: `max(24px, ${desktopSize(36)})`,
-              height: `max(24px, ${desktopSize(36)})`,
-            },
-          }),
-        }}
-      >
-        {primary}
-        {/* Secondary actions — inline on a roomy (iPad/desktop) panel … */}
-        <Stack
-          direction="row"
-          alignItems="center"
-          sx={{ display: "none", [ROW_ACTIONS_INLINE]: { display: "flex" } }}
-        >
-          {secondary.map((a) => (
-            <HintTooltip
-              key={a.key}
-              title={a.label}
-              shortcut={desktop ? secondaryShortcut[a.key]?.badge : undefined}
-            >
-              <Box component="span" sx={{ display: "inline-flex" }}>
-                {desktop
-                  ? (
-                    <Suspense
-                      fallback={
-                        <IconButton
-                          size="small"
-                          aria-label={a.label}
-                          data-desktop-item-action={a.key}
-                          onClick={a.onClick}
-                        >
-                          {a.icon}
-                        </IconButton>
-                      }
-                    >
-                      <DesktopContextShortcut
-                        badge={secondaryShortcut[a.key]?.badge ?? ""}
-                        itemScoped
-                        placement="corner"
-                      >
-                        <IconButton
-                          size="small"
-                          aria-label={a.label}
-                          data-desktop-item-action={a.key}
-                          onClick={a.onClick}
-                        >
-                          {a.icon}
-                        </IconButton>
-                      </DesktopContextShortcut>
-                    </Suspense>
-                  )
-                  : (
-                    <IconButton
-                      size="small"
-                      aria-label={a.label}
-                      data-desktop-item-action={a.key}
-                      onClick={a.onClick}
-                    >
-                      {a.icon}
-                    </IconButton>
-                  )}
-              </Box>
-            </HintTooltip>
-          ))}
+          <ScrollEdges />
         </Stack>
-        {/* … and collapsed into a kebab on a narrow (phone) panel. */}
-        <Box sx={{ [ROW_ACTIONS_INLINE]: { display: "none" } }}>
-          <Tooltip title="More">
-            <IconButton
-              size="small"
-              aria-label={kind === "draft"
-                ? "draft actions"
-                : "message actions"}
-              onClick={(e): void => {
-                const rect = e.currentTarget.getBoundingClientRect();
-                suppressPendingEditTap();
-                setMenuPos({
-                  top: rect.height > 0 ? rect.bottom : e.clientY,
-                  left: rect.width > 0 ? rect.right : e.clientX,
-                });
-              }}
-            >
-              <MoreVert fontSize="small" />
-            </IconButton>
-          </Tooltip>
-        </Box>
-        <Menu
-          open={menuPos !== null}
-          onClose={(): void => {
-            suppressPendingEditTap();
-            setMenuPos(null);
-          }}
-          anchorReference="anchorPosition"
-          anchorPosition={menuPos ?? { top: 0, left: 0 }}
-          transformOrigin={{ vertical: "top", horizontal: "right" }}
-          disableScrollLock
-        >
-          {secondary.map((a) => (
-            <MenuItem
-              key={a.key}
-              onClick={(): void => {
-                suppressPendingEditTap();
-                setMenuPos(null);
-                a.onClick();
-              }}
-            >
-              <ListItemIcon>{a.icon}</ListItemIcon>
-              <ListItemText>{a.label}</ListItemText>
-            </MenuItem>
-          ))}
-        </Menu>
-      </Stack>
-      <ConfirmSheet
-        open={confirmRemove}
-        onClose={(): void => setConfirmRemove(false)}
-        title={kind === "draft"
-          ? "Move this draft to Trash?"
-          : "Delete this queued message?"}
-        actions={
-          <>
-            <Button
-              color="inherit"
-              onClick={(): void => setConfirmRemove(false)}
-              sx={{ textTransform: "none" }}
-            >
-              Cancel
-              <Kbd keys="Esc" />
-            </Button>
-            <Button
-              color="error"
-              variant="contained"
-              onClick={doRemove}
-              sx={{ textTransform: "none" }}
-            >
-              {kind === "draft" ? "Move to Trash" : "Delete"}
-              <Kbd keys={`${MOD_LABEL}${ENTER_LABEL}`} />
-            </Button>
-          </>
-        }
-      >
-        {message.text
-          ? (
-            <DialogContentText
-              sx={{
-                display: "-webkit-box",
-                WebkitLineClamp: 3,
-                WebkitBoxOrient: "vertical",
-                overflow: "hidden",
-                whiteSpace: "pre-wrap",
-                wordBreak: "break-word",
-              }}
-            >
-              {stripImageTokens(message.text)}
-            </DialogContentText>
-          )
-          : null}
-      </ConfirmSheet>
-    </Paper>
+      </Collapse>
+      <PendingPanelDialogs
+        sessionId={sessionId}
+        kind={kind}
+        queueSettingsOpen={queueSettingsOpen}
+        onCloseQueueSettings={(): void => setQueueSettingsOpen(false)}
+        confirmCollapseEdit={confirmCollapseEdit}
+        onCloseConfirmCollapseEdit={(): void => setConfirmCollapseEdit(false)}
+        onSettleEditAndCollapse={settleEditAndCollapse}
+      />
+    </Box>
   );
 }

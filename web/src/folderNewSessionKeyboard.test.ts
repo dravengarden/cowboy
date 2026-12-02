@@ -1,8 +1,8 @@
-import { readFile } from "node:fs/promises";
+import { readAppSource } from "./appSource.test";
 import { test } from "bun:test";
 import { assert } from "../../tools/test-assert.ts";
 
-const source = await readFile(new URL("./SessionList.tsx", import.meta.url), "utf8");
+const source = await readAppSource();
 
 test("New session here closes the folder menu before the opener claims the keyboard", () => {
   const item = source.indexOf('<ListItemText primary="New session here" />');

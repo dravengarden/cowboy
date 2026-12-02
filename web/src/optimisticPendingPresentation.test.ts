@@ -5,11 +5,10 @@ import { declarationSource, readComposerSource, readTranscriptSource } from "./a
 
 const composer = await readComposerSource();
 const transcript = await readTranscriptSource();
-const previewSource = await readFile(
-  new URL("./MessagePreview.tsx", import.meta.url), "utf8",
-);
+const previewSource = await readFile(new URL("./MessagePreview.tsx", import.meta.url), "utf8");
 const inlinePreviewSource = await readFile(
-  new URL("./mdlive/inline-preview.ts", import.meta.url), "utf8",
+  new URL("./mdlive/inline-preview.ts", import.meta.url),
+  "utf8",
 );
 
 test("optimistic draft cards strip image tokens instead of painting raw cowboy-att markdown", () => {
@@ -17,9 +16,7 @@ test("optimistic draft cards strip image tokens instead of painting raw cowboy-a
   const end = composer.indexOf("interface PendingEditController", start);
   assert(start >= 0 && end > start);
   const body = composer.slice(start, end);
-  assert(
-    body.includes("attachmentTrayForSurface(message.attachments, previewText)"),
-  );
+  assert(body.includes("attachmentTrayForSurface(message.attachments, previewText)"));
   assert(body.includes("<MessagePreview"));
   assert(body.includes("attachments={message.attachments}"));
   assertEquals(body.includes('{message.text || "📎 attachment"}'), false);
@@ -35,29 +32,18 @@ test("pending rows show every delivery phase and failed rows offer return-to-hom
   assert(body.includes("Waiting for connection…"));
   assert(body.includes("returnFailedQueued"));
   assert(body.includes("returnLabelForHome"));
-  assertEquals(
-    body.includes("borderLeft: `3px solid ${t.palette.primary.main}`"),
-    false,
-  );
-  assertEquals(
-    body.includes("borderLeft: `3px solid ${t.palette.info.main}`"),
-    false,
-  );
+  assertEquals(body.includes("borderLeft: `3px solid ${t.palette.primary.main}`"), false);
+  assertEquals(body.includes("borderLeft: `3px solid ${t.palette.info.main}`"), false);
 });
 
 test("mobile pending delivery actions survive a dropped iOS compatibility click", async () => {
-  const body = declarationSource(composer, "PendingRow");
-  const queuedAction = await readFile(new URL("./QueuedDeliveryAction.tsx", import.meta.url), "utf8");
-  assert(body.length > 0);
-  assertEquals(body.match(/reliableTouch=\{!desktop\}/g)?.length, 2);
-  assert(
-    body.includes("networkAction={() => activateDraft(sessionId, message.id)}"),
+  const queuedAction = await readFile(
+    new URL("./QueuedDeliveryAction.tsx", import.meta.url),
+    "utf8",
   );
-  assert(
-    queuedAction.includes(
-      "networkAction={() => requestSendQueued(sessionId, message.id)}",
-    ),
-  );
+  assertEquals(composer.match(/reliableTouch=\{!desktop\}/g)?.length, 2);
+  assert(composer.includes("networkAction={() => activateDraft(sessionId, message.id)}"));
+  assert(queuedAction.includes("networkAction={() => requestSendQueued(sessionId, message.id)}"));
   assert(queuedAction.includes("reliableTouch={!desktop}"));
 });
 
@@ -65,9 +51,7 @@ test("tool UI selection uses fill instead of purple leading rails", () => {
   assertEquals(transcript.includes("borderLeft: 2"), false);
   assertEquals(transcript.includes("borderLeft: 3"), false);
   assertEquals(
-    transcript.includes(
-      "`inset 3px 0 0 ${alpha(theme.palette.primary.main, 0.78)}`",
-    ),
+    transcript.includes("`inset 3px 0 0 ${alpha(theme.palette.primary.main, 0.78)}`"),
     false,
   );
 });
@@ -75,10 +59,7 @@ test("tool UI selection uses fill instead of purple leading rails", () => {
 test("MessagePreview renders cowboy-att tokens as composer inline images", () => {
   assert(previewSource.includes("inlineImageField"));
   assert(previewSource.includes("seedInlineAttachments(attachments)"));
-  assertEquals(
-    previewSource.includes("compactForPreview(stripImageTokens(text))"),
-    false,
-  );
+  assertEquals(previewSource.includes("compactForPreview(stripImageTokens(text))"), false);
 });
 
 test("mdlive leaves cowboy-att images for the inline widget instead of hiding them", () => {
@@ -125,18 +106,12 @@ test("local content paints and reveals before the durable transport barrier reso
   const addEnd = store.indexOf("export function retryQueued", addStart);
   const add = store.slice(addStart, addEnd);
   assert(add.indexOf('qStatus.set(cmid, "committing")') >= 0);
-  assert(
-    add.indexOf("revealPendingArrival({") <
-      add.indexOf("await mutateQueueDurably"),
-  );
+  assert(add.indexOf("revealPendingArrival({") < add.indexOf("await mutateQueueDurably"));
   assert(add.indexOf("await mutateQueueDurably") >= 0);
   assert(add.includes("rememberSendImagePreviews(cmid, attachments, text)"));
 
   const activateStart = store.indexOf("export async function activateDraft(");
-  const activateEnd = store.indexOf(
-    "export function activateAllDrafts",
-    activateStart,
-  );
+  const activateEnd = store.indexOf("export function activateAllDrafts", activateStart);
   const activate = store.slice(activateStart, activateEnd);
   assert(
     activate.indexOf('qStatus.set(opId, "committing")') <
@@ -156,24 +131,15 @@ test("local content paints and reveals before the durable transport barrier reso
   assert(commit.includes("pendingRowStatuses"));
 
   const editStart = store.indexOf("async function editPendingRow(");
-  const editEnd = store.indexOf(
-    "export async function requestSendQueued",
-    editStart,
-  );
+  const editEnd = store.indexOf("export async function requestSendQueued", editStart);
   const edit = store.slice(editStart, editEnd);
   assert(
-    edit.indexOf('qStatus.set(opId, "committing")') <
-      edit.indexOf("await mutateQueueDurably"),
+    edit.indexOf('qStatus.set(opId, "committing")') < edit.indexOf("await mutateQueueDurably"),
   );
   assert(edit.includes("qStatus.delete(opId)"));
 
-  const sendQueuedStart = store.indexOf(
-    "export async function requestSendQueued(",
-  );
-  const sendQueuedEnd = store.indexOf(
-    "export async function forcePushQueued",
-    sendQueuedStart,
-  );
+  const sendQueuedStart = store.indexOf("export async function requestSendQueued(");
+  const sendQueuedEnd = store.indexOf("export async function forcePushQueued", sendQueuedStart);
   const sendQueued = store.slice(sendQueuedStart, sendQueuedEnd);
   assert(sendQueued.includes("qStatus.delete(opId)"));
   assert(sendQueued.includes("qStatus.delete(echoCmid)"));
@@ -191,9 +157,7 @@ test("unfocused pending draft activation actively recovers a missing server id",
     store.indexOf("async function hydrateSession("),
     store.indexOf("export function retrySessionHydration("),
   );
-  assert(
-    hydration.includes("const retryDraft = needsDraftSource(sessionId) &&"),
-  );
+  assert(hydration.includes("const retryDraft = needsDraftSource(sessionId) &&"));
   assert(hydration.includes("retryTranscript || retryDraft"));
   assert(hydration.includes("retryableFailure = needsDraftSource(sessionId)"));
   assert(hydration.includes('qStatus.set(mutation.id, "failed")'));
@@ -207,9 +171,7 @@ test("unfocused pending draft activation actively recovers a missing server id",
 
 test("pending preview Show more toggles on a stationary touch", () => {
   assert(
-    previewSource.includes(
-      "const disclosureTap = useReliableTouchTap<HTMLButtonElement>(() =>",
-    ),
+    previewSource.includes("const disclosureTap = useReliableTouchTap<HTMLButtonElement>(() =>"),
   );
   const button = previewSource.slice(
     previewSource.indexOf("{...disclosureTap}"),

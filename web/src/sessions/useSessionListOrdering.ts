@@ -1,0 +1,175 @@
+import { useMediaQuery } from "@mui/material";
+import type React from "react";
+import { useEffect, useRef, useState } from "react";
+import { documentNotice } from "../documents/DocumentNotifications";
+import { draftRepository } from "../documents/store";
+import { haptic } from "../haptic";
+import type { SessionMeta } from "../protocol";
+import { type SessionFoldersValue, sessionFolderById } from "../sessionFolders";
+import {
+  displayedSessionOrder,
+  dropTargetFolder,
+  movedRowKey,
+  projectSessionDrop,
+  rowInsideFolder,
+  type SessionDropProjection,
+  type SessionTree,
+  type SessionTreeRow,
+  sessionTreeRowKey,
+} from "../sessionTree";
+import {
+  placeSessions,
+  reorderSessionFolders,
+  reorderSessions,
+  reorderWorkspaceItems,
+} from "../store";
+import { type SortableDrag, useSortable } from "../useSortable";
+
+export function useSessionListOrdering({
+  tree,
+  rowKeys,
+  rowByKey,
+  sessionFolders,
+  mobileDrawer,
+  listRef,
+  revealMovedRow,
+  onDraftCopy,
+}: {
+  tree: SessionTree;
+  rowKeys: string[];
+  rowByKey: ReadonlyMap<string, SessionTreeRow>;
+  sessionFolders: SessionFoldersValue;
+  mobileDrawer: boolean;
+  listRef: React.RefObject<HTMLUListElement | null>;
+  revealMovedRow: (key: string, folder: string | null) => void;
+  onDraftCopy: (document: string, session: SessionMeta) => void;
+}) {
+  const applyRowOrder = (
+    order: string[],
+    movedKey: string | null,
+    projectedFolder?: string | null,
+  ): void => {
+    const moved = movedKey ? rowByKey.get(movedKey) : undefined;
+    if (!moved || moved.kind === "empty") return;
+    if (moved.kind === "folder") {
+      const siblings = order
+        .map((key) => rowByKey.get(key))
+        .filter(
+          (row): row is SessionTreeRow & { kind: "folder" } =>
+            row?.kind === "folder" && row.folder.parent === moved.folder.parent,
+        )
+        .map((row) => row.folder.id);
+      reorderSessionFolders(moved.folder.parent, siblings);
+      return;
+    }
+    const index = order.indexOf(movedKey ?? "");
+    const others = order
+      .filter((key) => key !== movedKey)
+      .map((key) => rowByKey.get(key))
+      .filter((row): row is SessionTreeRow => row !== undefined);
+    const target =
+      projectedFolder !== undefined ? projectedFolder : dropTargetFolder(others, index);
+    const workspaceOrder = order
+      .filter((key) => {
+        const row = rowByKey.get(key);
+        return row?.kind === "draft" || row?.kind === "session";
+      })
+      .map((key) => (key.startsWith("draft:") ? key : `session:${key}`));
+    reorderWorkspaceItems(workspaceOrder);
+    if (moved.kind === "draft") {
+      if (target !== moved.draft.parent_id) {
+        void draftRepository()
+          .document(moved.draft.id)
+          .hydrate()
+          .then(() =>
+            draftRepository().document(moved.draft.id).change({ type: "move", parent_id: target }),
+          )
+          .then(() => revealMovedRow(movedKey!, target))
+          .catch((error: Error) => documentNotice(error.message));
+      }
+      return;
+    }
+    const refiled = target !== (tree.folderOf.get(moved.session.id) ?? null);
+    if (refiled) {
+      placeSessions([moved.session.id], target);
+      revealMovedRow(moved.session.id, target);
+    }
+    const reordered = order.some((key, i) => key !== rowKeys[i]);
+    if (!reordered) return;
+    const sessionOrder = order
+      .map((key) => rowByKey.get(key))
+      .filter((row): row is SessionTreeRow & { kind: "session" } => row?.kind === "session")
+      .map((row) => row.session.id);
+    reorderSessions(displayedSessionOrder(sessionOrder));
+  };
+
+  const applyRowOrderRef = useRef(applyRowOrder);
+  applyRowOrderRef.current = applyRowOrder;
+
+  const finePointer = useMediaQuery("(pointer: fine) and (hover: hover)");
+  const indentPx = finePointer || mobileDrawer ? 16 : 20;
+  const [dragIndentPx, setDragIndentPx] = useState(0);
+
+  const projectDrag = (drag: SortableDrag): SessionDropProjection | null => {
+    const dragged = rowByKey.get(drag.id);
+    if (dragged?.kind !== "session" && dragged?.kind !== "draft") return null;
+    const others = tree.rows.filter((row) => sessionTreeRowKey(row) !== drag.id);
+    return projectSessionDrop(others, drag.targetIndex, dragged.depth, drag.depthSteps);
+  };
+
+  const sortable = useSortable({
+    ids: rowKeys,
+    itemDrop: (id) => id.startsWith("draft:"),
+    onReorder: (order): void =>
+      applyRowOrder(order, sortable.draggingId ?? movedRowKey(rowKeys, order)),
+    onDrop: (order, drag): void => {
+      const over = drag.overId ? rowByKey.get(drag.overId) : undefined;
+      if (drag.id.startsWith("draft:") && over?.kind === "session") {
+        onDraftCopy(drag.id.slice(6), over.session);
+        return;
+      }
+      if (drag.id.startsWith("draft:") && over?.kind === "folder") {
+        applyRowOrder(order, drag.id, over.folder.id);
+        return;
+      }
+      const projection = projectDrag(drag);
+      applyRowOrder(order, drag.id, projection ? projection.folder : undefined);
+    },
+    scrollContainer: () => listRef.current,
+    horizontalStep: indentPx + 12,
+    dragOffsetX: dragIndentPx,
+    optimisticReorder: false,
+  });
+
+  const copyTarget =
+    sortable.drag?.id.startsWith("draft:") && sortable.drag.overId
+      ? rowByKey.get(sortable.drag.overId)
+      : undefined;
+  const dropProjection = sortable.drag ? projectDrag(sortable.drag) : null;
+  const draggedDepth = sortable.drag ? (rowByKey.get(sortable.drag.id)?.depth ?? 0) : 0;
+  const nextDragIndentPx = dropProjection ? (dropProjection.depth - draggedDepth) * indentPx : 0;
+
+  useEffect(() => {
+    setDragIndentPx(nextDragIndentPx);
+    if (sortable.drag) haptic(8);
+  }, [nextDragIndentPx, dropProjection?.folder]);
+
+  const dropFolderName = dropProjection?.folder
+    ? (sessionFolderById(sessionFolders, dropProjection.folder)?.name ?? null)
+    : null;
+
+  const dropHighlight = (row: SessionTreeRow, key: string): "header" | "body" | null => {
+    const target = dropProjection?.folder;
+    if (!target || key === sortable.drag?.id) return null;
+    if (row.kind === "folder" && row.folder.id === target) return "header";
+    return rowInsideFolder(row, target, sessionFolders) ? "body" : null;
+  };
+
+  return {
+    applyRowOrderRef,
+    sortable,
+    copyTarget,
+    dropFolderName,
+    dropHighlight,
+  };
+}

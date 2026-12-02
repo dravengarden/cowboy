@@ -16,14 +16,8 @@ import {
 import { readReviewAppSource } from "../appSource.test.ts";
 
 test("directory cache follows a session workspace retarget", () => {
-  const sourceScope = directoryTreeCacheScope(
-    "sess-1",
-    "/Users/example/project",
-  );
-  const preparedScope = directoryTreeCacheScope(
-    "sess-1",
-    "/Users/example/worktrees/sess-1",
-  );
+  const sourceScope = directoryTreeCacheScope("sess-1", "/Users/example/project");
+  const preparedScope = directoryTreeCacheScope("sess-1", "/Users/example/worktrees/sess-1");
 
   assertNotEquals(sourceScope, preparedScope);
   assertNotEquals(
@@ -38,10 +32,7 @@ test("directory cache follows a session workspace retarget", () => {
 
 test("failed directory reconciliation targets its direct parent", () => {
   assertEquals(directoryParentPath("cmd"), "");
-  assertEquals(
-    directoryParentPath("service/workflow/nodes"),
-    "service/workflow",
-  );
+  assertEquals(directoryParentPath("service/workflow/nodes"), "service/workflow");
   assertEquals(directoryParentPath(""), "");
 
   assert(
@@ -82,25 +73,19 @@ test("stale directory cleanup is limited to the failed subtree", () => {
 
 test("review tree wires workspace identity and stale-folder recovery", async () => {
   const treeSource = await readFile(
-    new URL("../mobile/review/ReviewFileTree.tsx", import.meta.url), "utf8",
+    new URL("../mobile/review/ReviewFileTree.tsx", import.meta.url),
+    "utf8",
   );
   const appSource = await readReviewAppSource();
 
-  assertStringIncludes(
-    treeSource,
-    "directoryTreeCacheScope(sessionId, cwd)",
-  );
+  assertStringIncludes(treeSource, "directoryTreeCacheScope(sessionId, cwd)");
   assertStringIncludes(treeSource, "await reconcileFailedDirectory(");
-  assertStringIncludes(
-    treeSource,
-    "fetchCodeTree(sessionId, path, controller.signal, true)",
-  );
-  assertStringIncludes(
-    treeSource,
-    "onClick={() => onRetryDirectory(entry.path)}",
-  );
-  assertStringIncludes(
-    appSource,
-    "JSON.stringify([workspace.sessionId, workspace.cwd, projectCodeContext?.machineId ?? execution?.machineId])",
+  assertStringIncludes(treeSource, "fetchCodeTree(sessionId, path, controller.signal, true)");
+  assertStringIncludes(treeSource, "onClick={() => onRetryDirectory(entry.path)}");
+  assertEquals(
+    /JSON\.stringify\(\[\s*workspace\.sessionId,\s*workspace\.cwd,\s*projectCodeContext\?\.machineId \?\? execution\?\.machineId,?\s*\]\)/u.test(
+      appSource,
+    ),
+    true,
   );
 });

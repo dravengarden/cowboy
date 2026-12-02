@@ -12,43 +12,33 @@ import { mobileComposerStackGap } from "../mobileComposerPrimitives.ts";
 import { readAppSource, readComposerSource } from "../appSource.test.ts";
 
 const composerSource = await readComposerSource();
-const textareaSource = await readFile(
-  new URL("../ComposerTextarea.tsx", import.meta.url), "utf8",
-);
+const textareaSource = await readFile(new URL("../ComposerTextarea.tsx", import.meta.url), "utf8");
 const appSource = await readAppSource();
 const fullscreenComposerSource = await readFile(
-  new URL("../FullscreenComposer.tsx", import.meta.url), "utf8",
+  new URL("../FullscreenComposer.tsx", import.meta.url),
+  "utf8",
 );
 const platformEditorSource = await readFile(
-  new URL("./PlatformComposerEditor.tsx", import.meta.url), "utf8",
+  new URL("./PlatformComposerEditor.tsx", import.meta.url),
+  "utf8",
 );
 const accessoryDockSource = await readFile(
-  new URL("../MobileComposerAccessoryDock.tsx", import.meta.url), "utf8",
+  new URL("../MobileComposerAccessoryDock.tsx", import.meta.url),
+  "utf8",
 );
 const formatActionsSource = await readFile(
-  new URL("../MobileComposerFormatActions.tsx", import.meta.url), "utf8",
+  new URL("../MobileComposerFormatActions.tsx", import.meta.url),
+  "utf8",
 );
-const editorSource = await readFile(
-  new URL("../ComposerEditor.tsx", import.meta.url), "utf8",
-);
+const editorSource = await readFile(new URL("../ComposerEditor.tsx", import.meta.url), "utf8");
 const composerFocusSource = await readFile(
-  new URL("./mobileComposerFocus.ts", import.meta.url), "utf8",
+  new URL("./mobileComposerFocus.ts", import.meta.url),
+  "utf8",
 );
-const codePointerDown = appSource.lastIndexOf(
-  "openCodeTap.onPointerDown",
-);
-const mobileCodeStart = appSource.lastIndexOf(
-  "<IconButton",
-  codePointerDown,
-);
-const mobileCodeEnd = appSource.indexOf(
-  "</IconButton>",
-  codePointerDown,
-);
-const mobileCodeSource = appSource.slice(
-  mobileCodeStart,
-  mobileCodeEnd,
-);
+const codePointerDown = appSource.lastIndexOf("openCodeTap.onPointerDown");
+const mobileCodeStart = appSource.lastIndexOf("<IconButton", codePointerDown);
+const mobileCodeEnd = appSource.indexOf("</IconButton>", codePointerDown);
+const mobileCodeSource = appSource.slice(mobileCodeStart, mobileCodeEnd);
 
 test("spatial swipe latches keyboard dismissal without waiting for settle", () => {
   const helperStart = composerFocusSource.indexOf(
@@ -73,12 +63,7 @@ test("mobile composer promotion requires a visible keyboard and real editor focu
     true,
   );
   assertEquals(composerSource.includes("data-mobile-keyboard-open={"), true);
-  assertEquals(
-    composerSource.includes(
-      '"&:has([data-mobile-editor-area]:focus-within)"',
-    ),
-    false,
-  );
+  assertEquals(composerSource.includes('"&:has([data-mobile-editor-area]:focus-within)"'), false);
 });
 
 test("mobile keyboard keeps the writing material opaque across transient WebKit focus loss", () => {
@@ -106,68 +91,33 @@ test("IME focus loss must not collapse the keyboard-up formatting row", () => {
 });
 
 test("multi-image mobile composers scroll the focused caret above the keyboard", () => {
+  assertEquals(composerSource.includes('maxHeight: "min(42dvh, 22rem)"'), true);
+  assertEquals(composerSource.includes('touchAction: "pan-y pinch-zoom"'), true);
   assertEquals(
-    composerSource.includes('maxHeight: "min(42dvh, 22rem)"'),
+    composerSource.includes("never starts. Do not use -webkit-overflow-scrolling:touch"),
     true,
   );
-  assertEquals(
-    composerSource.includes(
-      'touchAction: "pan-y pinch-zoom"',
-    ),
-    true,
-  );
-  assertEquals(
-    composerSource.includes(
-      "never starts. Do not use -webkit-overflow-scrolling:touch",
-    ),
-    true,
-  );
-  assertEquals(
-    composerSource.includes("editorRef.current.revealSelection();"),
-    true,
-  );
-  assertEquals(
-    composerSource.includes(
-      "const timer = globalThis.setTimeout(reveal, 260);",
-    ),
-    true,
-  );
+  assertEquals(composerSource.includes("editorRef.current.revealSelection();"), true);
+  assertEquals(composerSource.includes("const timer = globalThis.setTimeout(reveal, 260);"), true);
   assertEquals(editorSource.includes("revealSelection: (): void =>"), true);
   assertEquals(
-    editorSource.includes(
-      "function revealFocusedSelection(view: EditorView): void",
-    ),
+    editorSource.includes("function revealFocusedSelection(view: EditorView): void"),
     true,
   );
   assertEquals(
-    editorSource.includes(
-      "EditorView.scrollIntoView(view.state.selection.main.head",
-    ),
+    editorSource.includes("EditorView.scrollIntoView(view.state.selection.main.head"),
     true,
   );
   assertEquals(
-    editorSource.includes(
-      "globalThis.requestAnimationFrame(() => revealFocusedSelection(view));",
-    ),
+    editorSource.includes("globalThis.requestAnimationFrame(() => revealFocusedSelection(view));"),
     true,
   );
-  assertEquals(
-    editorSource.includes("if (!touchInput || !view.hasFocus) return false;"),
-    true,
-  );
-  assertEquals(
-    textareaSource.includes("revealSelection: (): void => undefined"),
-    true,
-  );
+  assertEquals(editorSource.includes("if (!touchInput || !view.hasFocus) return false;"), true);
+  assertEquals(textareaSource.includes("revealSelection: (): void => undefined"), true);
 });
 
 test("native fullscreen keyboard spacing follows measured keyboard state", () => {
-  assertEquals(
-    fullscreenComposerSource.includes(
-      "const keyboardOpen = useKeyboardOpen();",
-    ),
-    true,
-  );
+  assertEquals(fullscreenComposerSource.includes("const keyboardOpen = useKeyboardOpen();"), true);
   assertEquals(
     fullscreenComposerSource.includes(
       'data-mobile-keyboard-open={keyboardOpen ? "true" : undefined}',
@@ -180,10 +130,7 @@ test("native fullscreen keyboard spacing follows measured keyboard state", () =>
     ),
     true,
   );
-  assertEquals(
-    fullscreenComposerSource.includes('"&:focus-within": { pb:'),
-    false,
-  );
+  assertEquals(fullscreenComposerSource.includes('"&:focus-within": { pb:'), false);
 });
 
 test("mobile session navigation stays tappable after keyboard dismissal", () => {
@@ -202,26 +149,15 @@ test("mobile session navigation stays tappable after keyboard dismissal", () => 
 });
 
 test("mobile Code commits touch taps when Safari drops synthetic click", () => {
-  assertEquals(
-    mobileCodeStart >= 0 && mobileCodeEnd > mobileCodeStart,
-    true,
-  );
-  assertEquals(
-    mobileCodeSource.includes("openCodeTap.onPointerUp"),
-    true,
-  );
-  assertEquals(
-    mobileCodeSource.includes("openCodeTap.onPointerCancel"),
-    true,
-  );
+  assertEquals(mobileCodeStart >= 0 && mobileCodeEnd > mobileCodeStart, true);
+  assertEquals(mobileCodeSource.includes("openCodeTap.onPointerUp"), true);
+  assertEquals(mobileCodeSource.includes("openCodeTap.onPointerCancel"), true);
   assertEquals(mobileCodeSource.includes("openCodeTap.onClick"), true);
 });
 
 test("mobile Code does not retain synthetic touch hover paint", () => {
   assertEquals(
-    mobileCodeSource.includes(
-      'event.currentTarget.dataset.touchActivated = "true"',
-    ),
+    mobileCodeSource.includes('event.currentTarget.dataset.touchActivated = "true"'),
     true,
   );
   assertEquals(
@@ -231,44 +167,24 @@ test("mobile Code does not retain synthetic touch hover paint", () => {
     true,
   );
   assertEquals(
-    mobileCodeSource.match(
-      /delete event\.currentTarget\.dataset\.touchActivated/g,
-    )?.length,
+    mobileCodeSource.match(/delete event\.currentTarget\.dataset\.touchActivated/g)?.length,
     3,
   );
-  assertEquals(
-    mobileCodeSource.includes(
-      "&[data-touch-activated='true']:active",
-    ),
-    true,
-  );
+  assertEquals(mobileCodeSource.includes("&[data-touch-activated='true']:active"), true);
 });
 
 test("Machine npm updates survive a swallowed Safari click", () => {
-  const updateButtonStart = appSource.indexOf(
-    "function MachineNpmUpdateButton",
-  );
-  const updateButtonEnd = appSource.indexOf(
-    "function MachinesContent",
-    updateButtonStart,
-  );
+  const updateButtonStart = appSource.indexOf("function MachineNpmUpdateButton");
+  const updateButtonEnd = appSource.indexOf("function MachinesContent", updateButtonStart);
   const updateButton = appSource.slice(updateButtonStart, updateButtonEnd);
 
-  assertEquals(
-    updateButtonStart >= 0 && updateButtonEnd > updateButtonStart,
-    true,
-  );
-  assertEquals(
-    updateButton.includes("useReliableTouchTap<HTMLButtonElement>(onUpdate)"),
-    true,
-  );
+  assertEquals(updateButtonStart >= 0 && updateButtonEnd > updateButtonStart, true);
+  assertEquals(updateButton.includes("useReliableTouchTap<HTMLButtonElement>(onUpdate)"), true);
   assertEquals(updateButton.includes("{...updateTap}"), true);
 });
 
 test("mobile recommended presets survive a swallowed Safari click", () => {
-  const presetsStart = composerSource.indexOf(
-    "function RecommendedRunConfigPresetButton",
-  );
+  const presetsStart = composerSource.indexOf("function RecommendedRunConfigPresetButton");
   const presetsEnd = composerSource.indexOf(
     "// Unified bottom sheet for touch viewports",
     presetsStart,
@@ -276,81 +192,42 @@ test("mobile recommended presets survive a swallowed Safari click", () => {
   const presets = composerSource.slice(presetsStart, presetsEnd);
 
   assertEquals(presetsStart >= 0 && presetsEnd > presetsStart, true);
-  assertEquals(
-    presets.includes(
-      "useReliableTouchTap<HTMLButtonElement>(onActivate)",
-    ),
-    true,
-  );
+  assertEquals(presets.includes("useReliableTouchTap<HTMLButtonElement>(onActivate)"), true);
   assertEquals(presets.includes("{...activateTap}"), true);
   assertEquals(presets.includes("aria-busy={pending || undefined}"), true);
-  assertEquals(
-    composerSource.includes("pending={pendingPresetId === preset.id}"),
-    true,
-  );
+  assertEquals(composerSource.includes("pending={pendingPresetId === preset.id}"), true);
   assertEquals(presets.includes('touchAction: "manipulation"'), true);
   assertEquals(presets.includes("borderRadius: 1,"), true);
   assertEquals(presets.includes("borderRadius: 2,"), false);
 });
 
 test("mobile column and pending ownership cannot fill the viewport without a keyboard", () => {
-  assertEquals(
-    composerSource.includes("...(desktop && column && {"),
-    true,
-  );
+  assertEquals(composerSource.includes("...(desktop && column && {"), true);
   assertEquals(composerSource.includes("...(column && { flex: 1 })"), false);
   assertEquals(composerSource.includes("fill={desktop && column}"), true);
   assertEquals(
-    composerSource.includes(
-      'maxHeight: mobilePendingKeyboardEditing ? "none" : "40vh"',
-    ),
+    composerSource.includes('maxHeight: mobilePendingKeyboardEditing ? "none" : "40vh"'),
     false,
   );
   assertEquals(
-    composerSource.includes(
-      '...(!desktop && !mobileFloatingEdit && {\n              maxHeight: "30vh",\n              overflowY: visuallyCollapsed ? "hidden" : "auto",',
+    /\.\.\.\(!desktop\s*&&\s*!mobileFloatingEdit\s*&&\s*\{\s*maxHeight: "30vh",\s*overflowY: visuallyCollapsed \? "hidden" : "auto",/u.test(
+      composerSource,
     ),
     true,
   );
 });
 
 test("Plan plus Queue or Draft editing cannot promote mobile geometry after keyboard dismissal", () => {
-  assertEquals(
-    composerSource.includes("...(desktop && column && {"),
-    true,
-  );
-  assertEquals(
-    composerSource.includes('mobilePendingEditing ? "56vh" : "40vh"'),
-    false,
-  );
-  assertEquals(
-    composerSource.includes(
-      'mobilePendingKeyboardEditing ? "none" : "40vh"',
-    ),
-    false,
-  );
+  assertEquals(composerSource.includes("...(desktop && column && {"), true);
+  assertEquals(composerSource.includes('mobilePendingEditing ? "56vh" : "40vh"'), false);
+  assertEquals(composerSource.includes('mobilePendingKeyboardEditing ? "none" : "40vh"'), false);
 });
 
 test("native textarea owns a content-sized mobile canvas", () => {
   assertEquals(textareaSource.includes("data-mobile-native-editor"), true);
-  assertEquals(
-    composerSource.includes(
-      "[data-mobile-native-editor] textarea",
-    ),
-    false,
-  );
-  assertEquals(
-    composerSource.includes(
-      "minHeight: mobileComposerIdleEditorMinHeight",
-    ),
-    true,
-  );
-  assertEquals(
-    composerSource.includes(
-      "minHeight: MOBILE_COMPOSER_INPUT_EDITOR_MIN_H",
-    ),
-    false,
-  );
+  assertEquals(composerSource.includes("[data-mobile-native-editor] textarea"), false);
+  assertEquals(composerSource.includes("minHeight: mobileComposerIdleEditorMinHeight"), true);
+  assertEquals(composerSource.includes("minHeight: MOBILE_COMPOSER_INPUT_EDITOR_MIN_H"), false);
   assertEquals(
     composerSource.includes(
       "data-mobile-editor-area] > *, &:has([data-mobile-editor-area]:focus-within)",
@@ -364,37 +241,23 @@ test("native textarea owns a content-sized mobile canvas", () => {
 
 test("mobile pending edit stays mounted when the keyboard never reports an open frame", () => {
   assertEquals(
-    composerSource.includes(
-      "void persistEditRef.current().catch(() => undefined);",
-    ) && composerSource.includes("700,"),
+    composerSource.includes("void persistEditRef.current().catch(() => undefined);") &&
+      composerSource.includes("700,"),
     true,
   );
   assertEquals(
-    composerSource.includes(
-      "if (!mobileEditSawKeyboardRef.current) return undefined",
-    ),
+    composerSource.includes("if (!mobileEditSawKeyboardRef.current) return undefined"),
     false,
   );
   assertEquals(
     composerSource.includes("{!desktop && <Paper") &&
-      composerSource.includes(
-        'display: mobilePendingEditing ? "none" : "flex"',
-      ),
+      composerSource.includes('display: mobilePendingEditing ? "none" : "flex"'),
     true,
   );
-  assertEquals(
-    composerSource.includes("const keyboardBoundEditing = editing;"),
-    true,
-  );
+  assertEquals(composerSource.includes("const keyboardBoundEditing = editing;"), true);
   assertEquals(composerSource.includes("if (keyboardBoundEditing) {"), true);
-  assertEquals(
-    composerSource.includes("onClick={hideMobileEditKeyboard}"),
-    true,
-  );
-  assertEquals(
-    composerSource.includes("const finishMobileEdit = (): void =>"),
-    true,
-  );
+  assertEquals(composerSource.includes("onClick={hideMobileEditKeyboard}"), true);
+  assertEquals(composerSource.includes("const finishMobileEdit = (): void =>"), true);
 });
 
 test("mobile pending editor survives the native long-press keyboard settle window", () => {
@@ -406,24 +269,18 @@ test("mobile pending editor survives the native long-press keyboard settle windo
     true,
   );
   assertEquals(
-    composerSource.includes(
-      "const finishMobileEditRef = useRef(finishMobileEdit);",
-    ),
+    composerSource.includes("const finishMobileEditRef = useRef(finishMobileEdit);"),
     true,
   );
 });
 
 test("fullscreen pending edit distinguishes collapse from keyboard dismissal", () => {
   assertEquals(
-    composerSource.includes(
-      'submitLabel={touchInput ? "Collapse editor" : "Save changes"}',
-    ),
+    composerSource.includes('submitLabel={touchInput ? "Collapse editor" : "Save changes"}'),
     true,
   );
   assertEquals(
-    composerSource.includes(
-      "submitIcon={touchInput ? <CloseFullscreen /> : <Check />}",
-    ),
+    composerSource.includes("submitIcon={touchInput ? <CloseFullscreen /> : <Check />}"),
     true,
   );
 });
@@ -435,57 +292,31 @@ test("mobile compact and fullscreen handoffs preserve selection with one focus t
     ),
     true,
   );
+  assertEquals(composerSource.includes("editorRef.current?.focusSelection(selection);"), true);
+  assertEquals(composerSource.includes("if (!overlayOpen || touchInput) return undefined;"), true);
   assertEquals(
-    composerSource.includes(
-      "editorRef.current?.focusSelection(selection);",
-    ),
-    true,
-  );
-  assertEquals(
-    composerSource.includes(
-      "if (!overlayOpen || touchInput) return undefined;",
-    ),
-    true,
-  );
-  assertEquals(
-    composerSource.includes(
-      "overlayEditorRef.current?.focusSelection(selection);",
-    ),
+    composerSource.includes("overlayEditorRef.current?.focusSelection(selection);"),
     true,
   );
 });
 
 test("pending-row image paste stages synchronously before encoding", () => {
   const pendingStart = composerSource.indexOf("if (keyboardBoundEditing) {");
-  const pendingEnd = composerSource.indexOf(
-    "// Secondary actions",
-    pendingStart,
-  );
+  const pendingEnd = composerSource.indexOf("// Secondary actions", pendingStart);
   const pending = composerSource.slice(pendingStart, pendingEnd);
 
   assertEquals(pending.includes("pendingImageAttachment(file)"), true);
   assertEquals(
-    pending.includes(
-      "activeEditEditor()?.insertImages(pending, options.selection)",
-    ),
+    pending.includes("activeEditEditor()?.insertImages(pending, options.selection)"),
     true,
   );
-  assertEquals(
-    pending.includes("addEditFiles(files, { preserveFocus: true })"),
-    true,
-  );
+  assertEquals(pending.includes("addEditFiles(files, { preserveFocus: true })"), true);
   assertEquals(pending.includes("!editAttachmentsPending"), true);
 });
 
 test("native image and text paste action is shared by every mobile editor surface", () => {
-  assertEquals(
-    composerSource.match(/<MobileComposerFormatActions/g)?.length,
-    2,
-  );
-  assertEquals(
-    fullscreenComposerSource.includes("<MobileComposerFormatActions"),
-    true,
-  );
+  assertEquals(composerSource.match(/<MobileComposerFormatActions/g)?.length, 2);
+  assertEquals(fullscreenComposerSource.includes("<MobileComposerFormatActions"), true);
   assertEquals(
     formatActionsSource.includes(
       "capturedSelectionRef.current ??\n      editorRef.current?.getSelection()",
@@ -495,42 +326,28 @@ test("native image and text paste action is shared by every mobile editor surfac
   assertEquals(formatActionsSource.includes("pasteTap.onPointerUp"), true);
   assertEquals(formatActionsSource.includes("createClipboardPort"), true);
   assertEquals(formatActionsSource.includes("clipboardPort.read()"), true);
+  assertEquals(formatActionsSource.includes("insertText(contents.text, selection)"), true);
   assertEquals(
-    formatActionsSource.includes("insertText(contents.text, selection)"),
+    formatActionsSource.includes("event.preventDefault();\n        pasteTap.onClick(event)"),
+    true,
+  );
+  assertEquals(formatActionsSource.includes("(reading && availability.stageImagesFirst)"), true);
+  assertEquals(
+    textareaSource.includes("attachments.some((attachment) => attachment.pending === true)"),
     true,
   );
   assertEquals(
-    formatActionsSource.includes(
-      "event.preventDefault();\n        pasteTap.onClick(event)",
-    ),
+    /event\.preventDefault\(\);\s+onPointerDown\?\.\(event\);/.test(accessoryDockSource),
     true,
   );
   assertEquals(
-    formatActionsSource.includes(
-      "(reading && availability.stageImagesFirst)",
-    ),
-    true,
-  );
-  assertEquals(
-    textareaSource.includes(
-      "attachments.some((attachment) => attachment.pending === true)",
-    ),
-    true,
-  );
-  assertEquals(
-    /event\.preventDefault\(\);\s+onPointerDown\?\.\(event\);/.test(
-      accessoryDockSource,
-    ),
-    true,
-  );
-  assertEquals(
-    accessoryDockSource.match(
-      /if \(preserveEditorFocus\) event\.preventDefault\(\);/g,
-    )?.length,
+    accessoryDockSource.match(/if \(preserveEditorFocus\) event\.preventDefault\(\);/g)?.length,
     4,
   );
   assertEquals(
-    textareaSource.includes("ta.focus();\n        // The editing command, not a value write: a paste can land while\n        // pinyin is still marked, and a value write kills the keyboard.\n        writeUndoableNativeEdit(ta"),
+    textareaSource.includes(
+      "ta.focus();\n        // The editing command, not a value write: a paste can land while\n        // pinyin is still marked, and a value write kills the keyboard.\n        writeUndoableNativeEdit(ta",
+    ),
     true,
   );
 });
@@ -549,64 +366,38 @@ test("deleting the last inline image transfers CM6 focus to native text", () => 
     true,
   );
   assertEquals(
-    platformEditorSource.includes(
-      "autoFocus={props.autoFocus || focusDemotedEditor}",
-    ),
+    platformEditorSource.includes("autoFocus={props.autoFocus || focusDemotedEditor}"),
+    true,
+  );
+  assertEquals(platformEditorSource.includes("initialSelection: demotionSelection"), true);
+  assertEquals(
+    textareaSource.includes("const initialSelectionRef = useRef(initialSelection)"),
     true,
   );
   assertEquals(
-    platformEditorSource.includes("initialSelection: demotionSelection"),
-    true,
-  );
-  assertEquals(
-    textareaSource.includes(
-      "const initialSelectionRef = useRef(initialSelection)",
-    ),
-    true,
-  );
-  assertEquals(
-    textareaSource.includes(
-      "ta.setSelectionRange(\n      Math.min(anchor, head)",
-    ),
+    textareaSource.includes("ta.setSelectionRange(\n      Math.min(anchor, head)"),
     true,
   );
 });
 
 test("fullscreen keeps view chrome fixed right and send with message actions", () => {
   assertEquals(
-    fullscreenComposerSource.includes(
-      'title={submitLabel}\n                color="primary"',
-    ),
+    fullscreenComposerSource.includes('title={submitLabel}\n                color="primary"'),
     true,
   );
-  assertEquals(
-    accessoryDockSource.includes("data-mobile-composer-primary-actions"),
-    true,
-  );
-  assertEquals(
-    fullscreenComposerSource.includes(
-      'primaryLabel={showCollapse',
-    ),
-    true,
-  );
+  assertEquals(accessoryDockSource.includes("data-mobile-composer-primary-actions"), true);
+  assertEquals(fullscreenComposerSource.includes("primaryLabel={showCollapse"), true);
   assertEquals(accessoryDockSource.includes("primaryCompanion"), false);
 });
 
 test("fullscreen primary action survives a swallowed Safari click", () => {
-  const primaryStart = accessoryDockSource.indexOf(
-    "aria-label={primaryLabel.toLowerCase()}",
-  );
-  const primaryEnd = accessoryDockSource.indexOf(
-    "</IconButton>",
-    primaryStart,
-  );
+  const primaryStart = accessoryDockSource.indexOf("aria-label={primaryLabel.toLowerCase()}");
+  const primaryEnd = accessoryDockSource.indexOf("</IconButton>", primaryStart);
   const primaryButton = accessoryDockSource.slice(primaryStart, primaryEnd);
 
   assertEquals(primaryStart >= 0 && primaryEnd > primaryStart, true);
   assertEquals(
-    accessoryDockSource.includes(
-      "useReliableTouchTap<HTMLButtonElement>(onPrimary)",
-    ),
+    accessoryDockSource.includes("useReliableTouchTap<HTMLButtonElement>(onPrimary)"),
     true,
   );
   assertEquals(
@@ -623,31 +414,21 @@ test("fullscreen primary action survives a swallowed Safari click", () => {
 
 test("move-draft undo toast stays above the mobile bottom controls", () => {
   assertEquals(
-    composerSource.includes(
-      'anchorOrigin={{ vertical: "bottom", horizontal: "center" }}',
-    ),
+    composerSource.includes('anchorOrigin={{ vertical: "bottom", horizontal: "center" }}'),
     true,
   );
   assertEquals(
-    composerSource.includes(
-      'xs: "calc(env(safe-area-inset-bottom, 0px) + 96px)"',
-    ),
+    composerSource.includes('xs: "calc(env(safe-area-inset-bottom, 0px) + 96px)"'),
     true,
   );
-  assertEquals(
-    composerSource.includes('width: { xs: "calc(100% - 16px)", sm: "auto" }'),
-    true,
-  );
+  assertEquals(composerSource.includes('width: { xs: "calc(100% - 16px)", sm: "auto" }'), true);
 });
 
 test("move-draft toast can open the destination session", () => {
   const toastStart = composerSource.indexOf(
     'message={moveUndo ? `Moved to ${moveUndo.toTitle}` : ""}',
   );
-  const toast = composerSource.slice(
-    toastStart,
-    composerSource.indexOf("</Snackbar>", toastStart),
-  );
+  const toast = composerSource.slice(toastStart, composerSource.indexOf("</Snackbar>", toastStart));
   assertEquals(toastStart >= 0, true);
   assertEquals(toast.includes("openSession(moveUndo.toId)"), true);
   assertEquals(toast.includes("setActiveSessionId(moveUndo.toId)"), true);
@@ -657,23 +438,18 @@ test("move-draft toast can open the destination session", () => {
 
 test("move-draft destination is the shared Sessions tree on every surface", async () => {
   const pickerSource = await readFile(
-    new URL("../DraftDestinationPicker.tsx", import.meta.url), "utf8",
+    new URL("../DraftDestinationPicker.tsx", import.meta.url),
+    "utf8",
   );
   const pickerStart = composerSource.indexOf("<DraftDestinationPicker");
-  const picker = composerSource.slice(
-    pickerStart,
-    composerSource.indexOf("/>", pickerStart),
-  );
+  const picker = composerSource.slice(pickerStart, composerSource.indexOf("/>", pickerStart));
   assertEquals(pickerStart >= 0, true);
   assertEquals(picker.includes('title="Move draft to…"'), true);
   assertEquals(picker.includes("sourceId={sessionId}"), true);
   // The touch sheet keeps the portal escape and floating dismiss, and lets
   // its body own the scroll so iOS never nests momentum scrollers.
   const sheetStart = pickerSource.indexOf("<Sheet");
-  const sheet = pickerSource.slice(
-    sheetStart,
-    pickerSource.indexOf("</Sheet>", sheetStart),
-  );
+  const sheet = pickerSource.slice(sheetStart, pickerSource.indexOf("</Sheet>", sheetStart));
   assertEquals(sheet.includes("portal"), true);
   assertEquals(sheet.includes('mobileDismiss="footer"'), true);
   assertEquals(sheet.includes("<SessionDestinationTree"), true);
@@ -681,64 +457,30 @@ test("move-draft destination is the shared Sessions tree on every surface", asyn
 });
 
 test("fullscreen hide keyboard stays expanded and resumes at the document end", () => {
+  assertEquals(fullscreenComposerSource.includes("if (showCollapse) onCollapse()"), false);
+  assertEquals(fullscreenComposerSource.includes("sawKeyboardRef.current && !keyboardOpen"), true);
   assertEquals(
-    fullscreenComposerSource.includes("if (showCollapse) onCollapse()"),
-    false,
-  );
-  assertEquals(
-    fullscreenComposerSource.includes(
-      "sawKeyboardRef.current && !keyboardOpen",
-    ),
+    fullscreenComposerSource.includes('title={resumeEditing ? "Edit" : "Hide keyboard"}'),
     true,
   );
   assertEquals(
-    fullscreenComposerSource.includes(
-      'title={resumeEditing ? "Edit" : "Hide keyboard"}',
-    ),
+    fullscreenComposerSource.includes("{resumeEditing ? <Edit /> : <KeyboardHide />}"),
     true,
   );
-  assertEquals(
-    fullscreenComposerSource.includes(
-      "{resumeEditing ? <Edit /> : <KeyboardHide />}",
-    ),
-    true,
-  );
-  assertEquals(
-    fullscreenComposerSource.includes("editorRef.current?.focusEnd()"),
-    true,
-  );
-  assertEquals(
-    fullscreenComposerSource.includes("dismissMobileSoftwareKeyboard()"),
-    true,
-  );
-  assertEquals(
-    fullscreenComposerSource.includes("noteMobileKeyboardDismissed()"),
-    true,
-  );
+  assertEquals(fullscreenComposerSource.includes("editorRef.current?.focusEnd()"), true);
+  assertEquals(fullscreenComposerSource.includes("dismissMobileSoftwareKeyboard()"), true);
+  assertEquals(fullscreenComposerSource.includes("noteMobileKeyboardDismissed()"), true);
   const hideClick = fullscreenComposerSource.slice(
-    fullscreenComposerSource.indexOf(
-      'title={resumeEditing ? "Edit" : "Hide keyboard"}',
-    ),
-    fullscreenComposerSource.indexOf(
-      'primaryLabel={showCollapse',
-    ),
+    fullscreenComposerSource.indexOf('title={resumeEditing ? "Edit" : "Hide keyboard"}'),
+    fullscreenComposerSource.indexOf("primaryLabel={showCollapse"),
   );
   assertEquals(hideClick.includes("onCollapse()"), false);
 });
 
 test("every focused mobile editor uses two semantic bars with a fixed keyboard action", () => {
-  assertEquals(
-    accessoryDockSource.includes("data-mobile-composer-utility-actions"),
-    true,
-  );
-  assertEquals(
-    accessoryDockSource.includes("data-mobile-composer-editing-bar"),
-    true,
-  );
-  assertEquals(
-    accessoryDockSource.includes("data-mobile-composer-fixed-action"),
-    true,
-  );
+  assertEquals(accessoryDockSource.includes("data-mobile-composer-utility-actions"), true);
+  assertEquals(accessoryDockSource.includes("data-mobile-composer-editing-bar"), true);
+  assertEquals(accessoryDockSource.includes("data-mobile-composer-fixed-action"), true);
   assertEquals(accessoryDockSource.includes("<MobileComposerEditingBar"), true);
   assertEquals(composerSource.includes("<MobileComposerEditingBar"), true);
   assertEquals(composerSource.includes("data-mobile-keyboard-hide"), false);
@@ -749,31 +491,17 @@ test("every focused mobile editor uses two semantic bars with a fixed keyboard a
     true,
   );
   assertEquals(
-    composerSource.includes(
-      'primaryLabel={kind === "draft" ? "Send draft" : "Expand editor"}',
-    ),
+    composerSource.includes('primaryLabel={kind === "draft" ? "Send draft" : "Expand editor"}'),
     true,
   );
-  assertEquals(
-    formatActionsSource.includes('title="Customize toolbar"'),
-    true,
-  );
+  assertEquals(formatActionsSource.includes('title="Customize toolbar"'), true);
 });
 
 test("expanded mobile rails align while compact overlay stays undivided", () => {
+  assertEquals(accessoryDockSource.match(/<MobileComposerFixedActionSlot region=/g)?.length, 2);
+  assertEquals(accessoryDockSource.includes("data-mobile-composer-fixed-slot"), true);
   assertEquals(
-    accessoryDockSource.match(/<MobileComposerFixedActionSlot region=/g)
-      ?.length,
-    2,
-  );
-  assertEquals(
-    accessoryDockSource.includes("data-mobile-composer-fixed-slot"),
-    true,
-  );
-  assertEquals(
-    accessoryDockSource.includes(
-      'data-mobile-composer-primary-actions={region === "primary"',
-    ),
+    accessoryDockSource.includes('data-mobile-composer-primary-actions={region === "primary"'),
     true,
   );
   assertEquals(
@@ -783,39 +511,30 @@ test("expanded mobile rails align while compact overlay stays undivided", () => 
     true,
   );
   assertEquals(accessoryDockSource.includes("px: 0.5"), false);
+  assertEquals(accessoryDockSource.includes("borderLeft: overlay ? 0 : 1"), true);
   assertEquals(
-    accessoryDockSource.includes("borderLeft: overlay ? 0 : 1"),
+    composerSource.includes('<MobileComposerFixedActionSlot region="primary" overlay>'),
     true,
   );
   assertEquals(
-    composerSource.includes(
-      '<MobileComposerFixedActionSlot region="primary" overlay>',
-    ),
-    true,
-  );
-  assertEquals(
-    accessoryDockSource.includes(
-      'data-mobile-composer-utility-rail={overlay ? "" : undefined}',
-    ),
+    accessoryDockSource.includes('data-mobile-composer-utility-rail={overlay ? "" : undefined}'),
     true,
   );
 });
 
 test("fullscreen delivery uses the shared picker and closes after durable ownership", () => {
   assertEquals(
-    composerSource.includes(
-      "requestDelivery(() => surfaces.setFullscreen(false))",
+    composerSource.includes("requestDelivery(() => surfaces.setFullscreen(false))"),
+    true,
+  );
+  assertEquals(
+    /await confirmation;\s*dismissAfterMobileDelivery\(\);\s*surfaces\.setFullscreen\(false\)/.test(
+      composerSource,
     ),
     true,
   );
   assertEquals(
-    /await confirmation;\s*dismissAfterMobileDelivery\(\);\s*surfaces\.setFullscreen\(false\)/.test(composerSource),
-    true,
-  );
-  assertEquals(
-    composerSource.includes(
-      "submitAndNotify();\n            surfaces.setFullscreen(false);",
-    ),
+    composerSource.includes("submitAndNotify();\n            surfaces.setFullscreen(false);"),
     false,
   );
 });
@@ -823,53 +542,35 @@ test("fullscreen delivery uses the shared picker and closes after durable owners
 test("mobile composer keeps one boundary gap across focus transitions", () => {
   assertEquals(mobileComposerStackGap, 4);
   assertEquals(
-    composerSource.includes(
-      'pt: desktop ? 0 : "var(--mobile-composer-boundary-gap)"',
-    ),
+    composerSource.includes('pt: desktop ? 0 : "var(--mobile-composer-boundary-gap)"'),
     true,
   );
   assertEquals(
-    composerSource.includes(
-      'rowGap: desktop ? 0 : "var(--mobile-composer-stack-gap)"',
-    ),
+    composerSource.includes('rowGap: desktop ? 0 : "var(--mobile-composer-stack-gap)"'),
     true,
   );
   assertEquals(
-    composerSource.includes(
-      '"--mobile-composer-boundary-gap": `${mobileComposerStackGap}px`',
-    ),
+    composerSource.includes('"--mobile-composer-boundary-gap": `${mobileComposerStackGap}px`'),
     true,
   );
   assertEquals(
-    composerSource.includes(
-      '"--mobile-composer-stack-gap": `${mobileComposerStackGap}px`',
-    ),
+    composerSource.includes('"--mobile-composer-stack-gap": `${mobileComposerStackGap}px`'),
     true,
   );
-  assertEquals(
-    composerSource.includes('paddingTop: "4px"'),
-    false,
-  );
+  assertEquals(composerSource.includes('paddingTop: "4px"'), false);
   assertEquals(composerSource.includes('alignItems: "stretch"'), true);
   assertEquals(
-    composerSource.includes(
-      '"& > *": {\n            width: "100%",\n            minWidth: 0,',
-    ),
+    composerSource.includes('"& > *": {\n            width: "100%",\n            minWidth: 0,'),
     true,
   );
 });
 
 test("long touch prompts scroll inside the editor without hiding chrome", () => {
   const actionRowStart = composerSource.indexOf("data-mobile-action-row={");
-  const actionRowSource = composerSource.slice(
-    actionRowStart,
-    actionRowStart + 420,
-  );
+  const actionRowSource = composerSource.slice(actionRowStart, actionRowStart + 420);
 
   assertEquals(
-    /maxHeight: "100%",\s+display: "flex",\s+flexDirection: "column"/u.test(
-      appSource,
-    ),
+    /maxHeight: "100%",\s+display: "flex",\s+flexDirection: "column"/u.test(appSource),
     true,
   );
   assertEquals(
@@ -878,35 +579,18 @@ test("long touch prompts scroll inside the editor without hiding chrome", () => 
     ),
     true,
   );
-  assertEquals(
-    composerSource.includes('height: "100% !important"'),
-    false,
-  );
+  assertEquals(composerSource.includes('height: "100% !important"'), false);
   assertEquals(textareaSource.includes("nativeTextareaFittedHeight"), true);
-  assertEquals(
-    textareaSource.includes("ta.ownerDocument.activeElement === ta"),
-    true,
-  );
-  assertEquals(
-    textareaSource.includes("nativeTextareaNeedsScroll"),
-    true,
-  );
-  assertEquals(
-    textareaSource.includes("overflowY: nativeScrollable"),
-    true,
-  );
+  assertEquals(textareaSource.includes("ta.ownerDocument.activeElement === ta"), true);
+  assertEquals(textareaSource.includes("nativeTextareaNeedsScroll"), true);
+  assertEquals(textareaSource.includes("overflowY: nativeScrollable"), true);
   assertEquals(actionRowStart >= 0, true);
   assertEquals(actionRowSource.includes("flexShrink: 0"), true);
 });
 
 test("cleared touch prompts fit the native textarea exactly on blur", () => {
-  const exactFitStart = textareaSource.indexOf(
-    "const fitNativeTextareaExactly",
-  );
-  const exactFitEnd = textareaSource.indexOf(
-    "const syncNativeScrollable",
-    exactFitStart,
-  );
+  const exactFitStart = textareaSource.indexOf("const fitNativeTextareaExactly");
+  const exactFitEnd = textareaSource.indexOf("const syncNativeScrollable", exactFitStart);
   const exactFitSource = textareaSource.slice(exactFitStart, exactFitEnd);
   const blurStart = textareaSource.indexOf("onBlur={(e): void => {");
   const blurEnd = textareaSource.indexOf("onPaste=", blurStart);
@@ -915,8 +599,7 @@ test("cleared touch prompts fit the native textarea exactly on blur", () => {
   assertEquals(exactFitStart >= 0, true);
   assertEquals(exactFitEnd > exactFitStart, true);
   assertEquals(
-    exactFitSource.indexOf('ta.style.height = "auto"') <
-      exactFitSource.indexOf("ta.scrollHeight"),
+    exactFitSource.indexOf('ta.style.height = "auto"') < exactFitSource.indexOf("ta.scrollHeight"),
     true,
   );
   assertEquals(blurStart >= 0, true);
@@ -926,31 +609,23 @@ test("cleared touch prompts fit the native textarea exactly on blur", () => {
 });
 
 test("mobile keyboard focus presents one floating composer surface", () => {
-  assertEquals(
-    composerSource.includes("data-mobile-composer-clear"),
-    false,
-  );
+  assertEquals(composerSource.includes("data-mobile-composer-clear"), false);
   assertEquals(
     composerSource.indexOf("data-mobile-composer-utility-rail") <
       composerSource.indexOf("<MobileSessionActivityButton"),
     true,
   );
+  assertEquals(composerSource.includes("data-mobile-primary-composer"), true);
   assertEquals(
-    composerSource.includes("data-mobile-primary-composer"),
+    /> \[data-composer-stack-slot\]:not\(\[data-composer-stack-slot='primary'\]\)":\s*{\s*display: "none"/.test(
+      composerSource,
+    ),
     true,
   );
   assertEquals(
-    /> \[data-composer-stack-slot\]:not\(\[data-composer-stack-slot='primary'\]\)":\s*{\s*display: "none"/
-      .test(
-        composerSource,
-      ),
-    true,
-  );
-  assertEquals(
-    /> \[data-composer-stack-slot\]:not\(\[data-composer-stack-slot='pending'\]\)":\s*{\s*display: "none"/
-      .test(
-        composerSource,
-      ),
+    /> \[data-composer-stack-slot\]:not\(\[data-composer-stack-slot='pending'\]\)":\s*{\s*display: "none"/.test(
+      composerSource,
+    ),
     true,
   );
   assertEquals(
@@ -960,9 +635,7 @@ test("mobile keyboard focus presents one floating composer surface", () => {
     true,
   );
   assertEquals(
-    composerSource.includes(
-      'data-mobile-floating-edit={mobileFloatingEdit ? "true" : undefined}',
-    ),
+    composerSource.includes('data-mobile-floating-edit={mobileFloatingEdit ? "true" : undefined}'),
     true,
   );
   assertEquals(
@@ -972,18 +645,14 @@ test("mobile keyboard focus presents one floating composer surface", () => {
     true,
   );
   assertEquals(
-    composerSource.includes(
-      'data-mobile-pending-editor={touchInput ? "true" : undefined}',
+    composerSource.includes('data-mobile-pending-editor={touchInput ? "true" : undefined}'),
+    true,
+  );
+  assertEquals(appSource.includes('data-mobile-composer-shell-material="true"'), true);
+  assertEquals(
+    /\[data-mobile-composer-shell-material='true'\]":\s*\{\s*opacity: "0 !important"/u.test(
+      appSource,
     ),
-    true,
-  );
-  assertEquals(
-    appSource.includes('data-mobile-composer-shell-material="true"'),
-    true,
-  );
-  assertEquals(
-    /\[data-mobile-composer-shell-material='true'\]":\s*\{\s*opacity: "0 !important"/u
-      .test(appSource),
     true,
   );
   assertEquals(
@@ -998,18 +667,12 @@ test("mobile keyboard focus presents one floating composer surface", () => {
     ),
     true,
   );
-  assertEquals(
-    composerSource.match(/mobileFocusedComposerSurfaceSx/g)?.length,
-    4,
-  );
+  assertEquals(composerSource.match(/mobileFocusedComposerSurfaceSx/g)?.length, 4);
 });
 
 test("mobile pending editing keeps expansion and context delivery actions in the first dock", () => {
   const pendingStart = composerSource.indexOf("if (keyboardBoundEditing) {");
-  const pendingEnd = composerSource.indexOf(
-    "// Secondary actions",
-    pendingStart,
-  );
+  const pendingEnd = composerSource.indexOf("// Secondary actions", pendingStart);
   const pending = composerSource.slice(pendingStart, pendingEnd);
 
   assertEquals(pendingStart >= 0 && pendingEnd > pendingStart, true);
@@ -1019,37 +682,23 @@ test("mobile pending editing keeps expansion and context delivery actions in the
     true,
   );
   assertEquals(
-    pending.includes(
-      'primaryLabel={kind === "draft" ? "Send draft" : "Expand editor"}',
-    ),
+    pending.includes('primaryLabel={kind === "draft" ? "Send draft" : "Expand editor"}'),
     true,
   );
   assertEquals(
-    pending.includes(
-      'onPrimary={kind === "draft" ? sendDraftFromEdit : expandMobileEdit}',
-    ),
+    pending.includes('onPrimary={kind === "draft" ? sendDraftFromEdit : expandMobileEdit}'),
     true,
   );
+  assertEquals(pending.includes('primaryIcon={kind === "draft" ? <Send />'), true);
   assertEquals(
-    pending.includes('primaryIcon={kind === "draft" ? <Send />'),
-    true,
-  );
-  assertEquals(
-    /title=\{message\.schedule\s*\?\s*"Reschedule send"\s*:\s*"Schedule send"\}/
-      .test(pending),
+    /title=\{message\.schedule\s*\?\s*"Reschedule send"\s*:\s*"Schedule send"\}/.test(pending),
     true,
   );
   assertEquals(pending.includes('title="Force push"'), false);
   assertEquals(pending.includes('title="Expand editor"'), true);
   assertEquals(accessoryDockSource.includes('flex: "0 0 auto"'), true);
-  assertEquals(
-    composerSource.includes("const completePendingDelivery = async"),
-    true,
-  );
-  assertEquals(
-    composerSource.includes("if (!await persistEdit()) return;"),
-    true,
-  );
+  assertEquals(composerSource.includes("const completePendingDelivery = async"), true);
+  assertEquals(/if \(!\(?await persistEdit\(\)\)?\) return;/u.test(composerSource), true);
 });
 
 test("delivery picker dismisses mobile keyboard and restores the captured selection on cancel", () => {
@@ -1062,8 +711,11 @@ test("delivery picker dismisses mobile keyboard and restores the captured select
   );
   assertEquals(close.includes("flushSync("), true);
   assertEquals(close.includes("focusSelection(source.selection)"), true);
-  assertEquals(close.indexOf("surfaces.close(\"delivery\")") >= 0 &&
-      close.indexOf("surfaces.close(\"delivery\")") < close.indexOf("focusSelection"), true);
+  assertEquals(
+    close.indexOf('surfaces.close("delivery")') >= 0 &&
+      close.indexOf('surfaces.close("delivery")') < close.indexOf("focusSelection"),
+    true,
+  );
 });
 
 test("mobile keyboard dismissal belongs to the fixed lower editing rail", () => {
@@ -1074,14 +726,9 @@ test("mobile keyboard dismissal belongs to the fixed lower editing rail", () => 
     '<Tooltip title={expanded ? "Collapse editor"',
     utilityStart,
   );
-  const actionStart = composerSource.indexOf(
-    "data-mobile-action-row={touchInput",
-  );
+  const actionStart = composerSource.indexOf("data-mobile-action-row={touchInput");
   const editingStart = composerSource.indexOf("data-mobile-focus-format-row\n");
-  const actionEnd = composerSource.indexOf(
-    "<ComposerToolbarSettings",
-    actionStart,
-  );
+  const actionEnd = composerSource.indexOf("<ComposerToolbarSettings", actionStart);
   const utilityRail = composerSource.slice(utilityStart, utilityEnd);
   const editingRail = composerSource.slice(editingStart, actionStart);
   const actionRow = composerSource.slice(actionStart, actionEnd);
@@ -1093,10 +740,7 @@ test("mobile keyboard dismissal belongs to the fixed lower editing rail", () => 
   assertEquals(editingRail.includes("<MobileComposerEditingBar"), true);
   assertEquals(editingRail.includes('title="Hide keyboard"'), true);
   assertEquals(composerSource.includes("preserveEditorFocus={false}"), true);
-  assertEquals(
-    accessoryDockSource.includes("preserveEditorFocus = true"),
-    true,
-  );
+  assertEquals(accessoryDockSource.includes("preserveEditorFocus = true"), true);
   assertEquals(actionRow.includes('title="Hide keyboard"'), false);
   assertEquals(actionRow.includes("data-mobile-composer-clear"), false);
   assertEquals(actionRow.includes("data-mobile-scrollable-actions"), true);
@@ -1119,15 +763,10 @@ test("mobile delivery taps preserve native editor focus until click", () => {
 
   assertEquals(sendStart >= 0 && sendEnd > sendStart, true);
   assertEquals(
-    /event\.preventDefault\(\);\s+sendTap\.onPointerDown\(event\);/.test(
-      sendButton,
-    ),
+    /event\.preventDefault\(\);\s+sendTap\.onPointerDown\(event\);/.test(sendButton),
     true,
   );
-  assertEquals(
-    sendButton.includes("onPointerUp={sendTap.onPointerUp}"),
-    true,
-  );
+  assertEquals(sendButton.includes("onPointerUp={sendTap.onPointerUp}"), true);
   assertEquals(
     composerSource.includes(
       "// Keep the native textarea as iOS's first responder until the tap/hold is",
@@ -1140,35 +779,20 @@ test("mobile send quarantines its compatibility click across action-row reflow",
   const sendTapStart = composerSource.indexOf(
     "const mobileActionClickGuard = useRetargetedTouchClickGuard",
   );
-  const sendTapEnd = composerSource.indexOf(
-    "const fileInputRef",
-    sendTapStart,
-  );
+  const sendTapEnd = composerSource.indexOf("const fileInputRef", sendTapStart);
   const sendTap = composerSource.slice(sendTapStart, sendTapEnd);
-  const actionRowStart = composerSource.indexOf(
-    "data-mobile-action-row={touchInput",
-  );
+  const actionRowStart = composerSource.indexOf("data-mobile-action-row={touchInput");
   const actionRowEnd = composerSource.indexOf("<Stack", actionRowStart);
   const actionRow = composerSource.slice(actionRowStart, actionRowEnd);
 
   assertEquals(sendTapStart >= 0 && sendTapEnd > sendTapStart, true);
-  assertEquals(
-    sendTap.includes("mobileActionClickGuard.arm"),
-    true,
-  );
+  assertEquals(sendTap.includes("mobileActionClickGuard.arm"), true);
   assertEquals(actionRowStart >= 0 && actionRowEnd > actionRowStart, true);
   assertEquals(
-    actionRow.includes(
-      "onPointerDownCapture={mobileActionClickGuard.onPointerDownCapture}",
-    ),
+    actionRow.includes("onPointerDownCapture={mobileActionClickGuard.onPointerDownCapture}"),
     true,
   );
-  assertEquals(
-    actionRow.includes(
-      "onClickCapture={mobileActionClickGuard.onClickCapture}",
-    ),
-    true,
-  );
+  assertEquals(actionRow.includes("onClickCapture={mobileActionClickGuard.onClickCapture}"), true);
 });
 
 test("Page delivery closes only after the authoritative acknowledgement", () => {
@@ -1178,14 +802,9 @@ test("Page delivery closes only after the authoritative acknowledgement", () => 
   const actionStart = submit.indexOf("submitFeedback.run(() => {");
   const actionEnd = submit.indexOf("if (submitted && succeeded)", actionStart);
   assertEquals(actionStart >= 0 && actionEnd > actionStart, true);
+  assertEquals(submit.slice(actionStart, actionEnd).includes("onSubmitted?.()"), false);
   assertEquals(
-    submit.slice(actionStart, actionEnd).includes("onSubmitted?.()"),
-    false,
-  );
-  assertEquals(
-    submit.slice(actionEnd).includes(
-      "dismissAfterMobileDelivery();\n        // Explore/Page",
-    ),
+    submit.slice(actionEnd).includes("dismissAfterMobileDelivery();\n        // Explore/Page"),
     true,
   );
   assertEquals(submit.slice(actionEnd).includes("onSubmitted?.();"), true);
@@ -1196,49 +815,22 @@ test("mobile composer releases stale focus only after a visible keyboard closes"
   assertEquals(didMobileSoftwareKeyboardClose(false, true), false);
   assertEquals(didMobileSoftwareKeyboardClose(true, true), false);
   assertEquals(didMobileSoftwareKeyboardClose(true, false), true);
-  assertEquals(
-    composerSource.includes("mobileComposerKeyboardWasOpenRef"),
-    true,
-  );
-  assertEquals(
-    composerSource.includes("releaseMobileComposerFocus();"),
-    true,
-  );
-  assertEquals(
-    composerSource.includes("isMobileEditorFocusTransferPending()"),
-    true,
-  );
-  assertEquals(
-    composerSource.includes("beginMobileEditorFocusTransfer()"),
-    true,
-  );
+  assertEquals(composerSource.includes("mobileComposerKeyboardWasOpenRef"), true);
+  assertEquals(composerSource.includes("releaseMobileComposerFocus();"), true);
+  assertEquals(composerSource.includes("isMobileEditorFocusTransferPending()"), true);
+  assertEquals(composerSource.includes("beginMobileEditorFocusTransfer()"), true);
   beginMobileEditorFocusTransfer();
   assertEquals(isMobileEditorFocusTransferPending(), true);
 });
 
 test("clearing session context always ends the mobile input interaction", () => {
+  assertEquals(composerSource.includes("timelineState.contextClearedSeq <= previous.seq"), true);
+  assertEquals(composerSource.includes('if (touchInput && action.kind === "reset")'), true);
   assertEquals(
-    composerSource.includes(
-      "timelineState.contextClearedSeq <= previous.seq",
-    ),
+    composerSource.includes("requestAnimationFrame(() => releaseMobileComposerFocus())"),
     true,
   );
-  assertEquals(
-    composerSource.includes(
-      'if (touchInput && action.kind === "reset")',
-    ),
-    true,
-  );
-  assertEquals(
-    composerSource.includes(
-      "requestAnimationFrame(() => releaseMobileComposerFocus())",
-    ),
-    true,
-  );
-  assertEquals(
-    composerSource.includes("setMobileInputResetBlocked(true)"),
-    true,
-  );
+  assertEquals(composerSource.includes("setMobileInputResetBlocked(true)"), true);
   assertEquals(composerSource.includes("disableRestoreFocus={"), true);
   assertEquals(composerSource.includes("data-pending-edit-target"), true);
 });
@@ -1252,20 +844,13 @@ test("a context reset gate can only reopen from a new input interaction", () => 
 });
 
 test("successful mobile delivery latches the compact surface closed until a new editor touch", () => {
-  const dismissStart = composerSource.indexOf(
-    "const dismissAfterMobileDelivery = useCallback",
-  );
-  const dismissEnd = composerSource.indexOf(
-    "const submitWithFeedback",
-    dismissStart,
-  );
+  const dismissStart = composerSource.indexOf("const dismissAfterMobileDelivery = useCallback");
+  const dismissEnd = composerSource.indexOf("const submitWithFeedback", dismissStart);
   const dismissal = composerSource.slice(dismissStart, dismissEnd);
   assertEquals(dismissal.includes("noteMobileKeyboardDismissed();"), true);
   assertEquals(dismissal.includes("setMobileKeyboardDismissed(true);"), true);
   assertEquals(
-    composerSource.includes(
-      "if (keyboardOpen) {\n      if (mobileKeyboardDismissed)",
-    ),
+    composerSource.includes("if (keyboardOpen) {\n      if (mobileKeyboardDismissed)"),
     false,
   );
   assertEquals(
@@ -1278,14 +863,9 @@ test("successful mobile delivery latches the compact surface closed until a new 
 
 test("queue and draft edit taps reopen the keyboard-up two-track chrome", () => {
   const pendingStart = composerSource.indexOf("if (keyboardBoundEditing) {");
-  const pendingEnd = composerSource.indexOf(
-    "// Secondary actions",
-    pendingStart,
-  );
+  const pendingEnd = composerSource.indexOf("// Secondary actions", pendingStart);
   const pending = composerSource.slice(pendingStart, pendingEnd);
-  const beginEditStart = composerSource.indexOf(
-    "const beginEdit = (): void => {",
-  );
+  const beginEditStart = composerSource.indexOf("const beginEdit = (): void => {");
   const beginEdit = composerSource.slice(
     beginEditStart,
     composerSource.indexOf("const pendingEditTap", beginEditStart),
@@ -1300,32 +880,20 @@ test("queue and draft edit taps reopen the keyboard-up two-track chrome", () => 
     true,
   );
   assertEquals(
-    composerSource.includes(
-      "onResumeKeyboardSurface={resumeMobileKeyboardSurface}",
-    ),
+    composerSource.includes("onResumeKeyboardSurface={resumeMobileKeyboardSurface}"),
     true,
   );
   assertEquals(beginEdit.includes("beginMobileEditorFocusTransfer();"), true);
   assertEquals(beginEdit.includes("onResumeKeyboardSurface?.();"), true);
+  assertEquals(pending.includes('data-mobile-editor-area={touchInput ? "true" : undefined}'), true);
+  assertEquals(pending.includes("onResumeKeyboardSurface?.();"), true);
   assertEquals(
-    pending.includes(
-      'data-mobile-editor-area={touchInput ? "true" : undefined}',
-    ),
+    /"& \[data-mobile-composer-accessory\]":\s*\{\s*flexShrink: 0,/u.test(pending),
     true,
   );
   assertEquals(
-    pending.includes("onResumeKeyboardSurface?.();"),
-    true,
-  );
-  assertEquals(
-    pending.includes(
-      '"& [data-mobile-composer-accessory]": {\n                flexShrink: 0,',
-    ),
-    true,
-  );
-  assertEquals(
-    pending.includes(
-      "\"&[data-mobile-keyboard-open='true']\": {\n                ...mobileFocusedComposerSurfaceSx",
+    /"&\[data-mobile-keyboard-open='true'\]":\s*\{\s*\.\.\.mobileFocusedComposerSurfaceSx/u.test(
+      pending,
     ),
     true,
   );
@@ -1338,25 +906,14 @@ test("queue and draft edit taps reopen the keyboard-up two-track chrome", () => 
 });
 
 test("pending kebab menus pin to the tap instead of a live button node", () => {
-  assertEquals(
-    composerSource.includes('anchorReference="anchorPosition"'),
-    true,
-  );
+  assertEquals(composerSource.includes('anchorReference="anchorPosition"'), true);
   assertEquals(composerSource.includes("disableScrollLock"), true);
-  assertEquals(
-    composerSource.includes("rect.height > 0 ? rect.bottom : e.clientY"),
-    true,
-  );
+  assertEquals(composerSource.includes("rect.height > 0 ? rect.bottom : e.clientY"), true);
 });
 
 test("clearing a pending edit removes the row instead of restoring it", () => {
   assertEquals(composerSource.includes("function pendingContentCleared"), true);
-  assertEquals(
-    composerSource.includes(
-      "if (pendingContentCleared(text, editAttachments))",
-    ),
-    true,
-  );
+  assertEquals(composerSource.includes("if (pendingContentCleared(text, editAttachments))"), true);
   assertEquals(composerSource.includes("pendingEditLiveText("), true);
   assertEquals(composerSource.includes("hideMobileEditKeyboard"), true);
   assertEquals(composerSource.includes("setCommittedText(text)"), true);

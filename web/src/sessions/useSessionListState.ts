@@ -1,0 +1,555 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
+import { useDesktopLeaderOptional } from "../desktop/commands/leaderContext";
+import { publishSessionJumpTargets, sessionJumpLabels } from "../desktop/commands/sessionJump";
+import { documentNotice } from "../documents/DocumentNotifications";
+import type { DraftMetadata } from "../documents/model";
+import { draftRepository } from "../documents/store";
+import {
+  captureTranscriptViewportAnchor,
+  setTranscriptProjection,
+  useExploreSessionState,
+} from "../explore/exploreStore";
+import type { SessionMeta } from "../protocol";
+import {
+  folderAncestors,
+  type SessionFolder,
+  type SessionFoldersValue,
+  sessionFolderById,
+  unboundProjectLabels,
+} from "../sessionFolders";
+import { useCollapsedSessionFolders, withFoldersCollapsed } from "../SessionFolderUi";
+import { hibernateAvailability, hibernateSession } from "../sessionHibernate";
+import { useHistorySession, useHistorySessionIds } from "../sessionHistory";
+import { sessionProjectLabel } from "../sessionProject";
+import { useMinuteClock, useTrashExpanded, useTrashRetention, useTrashTree } from "../SessionTrash";
+import {
+  buildSessionTree,
+  displayedSessionOrder,
+  folderIdFromRowKey,
+  foldersRevealing,
+  type SessionTreeRow,
+  sessionTreeRowKey,
+} from "../sessionTree";
+import { moveSessionFolder, placeSessions, useStoreSelector } from "../store";
+import { useSubscriptionAccounts } from "../subscriptionAccounts";
+import {
+  sessionNotificationsMuted,
+  setSessionNotificationsMuted,
+  useSystemNotificationPreferences,
+} from "../systemNotifications";
+import {
+  folderDeletePlan,
+  liveDrafts,
+  TRASH_ROOT_KEY,
+  TRASH_URGENT_MS,
+  type TrashRow,
+} from "../trashModel";
+import type { MovePickSubject } from "./SessionListChrome";
+import type { FolderNamePrompt } from "./SessionListOverlays";
+import { computeMoveTargets } from "./useSessionListCommands";
+
+export const NO_COLLAPSED_FOLDERS: ReadonlySet<string> = new Set();
+
+function useSessionMenuState(
+  menuAnchor: { row: SessionMeta; el: HTMLElement } | null,
+  setMenuAnchor: (next: { row: SessionMeta; el: HTMLElement } | null) => void,
+  onRequestRename: (s: SessionMeta) => void,
+) {
+  const menuHandedOff = useHistorySession(menuAnchor?.row.id ?? "");
+  useSystemNotificationPreferences();
+  const menuSessionMuted = menuAnchor ? sessionNotificationsMuted(menuAnchor.row.id) : false;
+  const toggleMenuSessionNotifications = (): void => {
+    if (!menuAnchor) return;
+    setSessionNotificationsMuted(menuAnchor.row.id, !menuSessionMuted);
+    setMenuAnchor(null);
+  };
+  const sessionMachines = useStoreSelector((snapshot) => snapshot.machines);
+  const menuHibernate = menuAnchor ? hibernateAvailability(menuAnchor.row, sessionMachines) : null;
+  const hibernateMenuSession = (): void => {
+    if (!menuAnchor || menuHibernate !== "ready") return;
+    const session = menuAnchor.row;
+    setMenuAnchor(null);
+    void hibernateSession(session.id)
+      .then(() =>
+        documentNotice(
+          `${session.title || "Session"} is hibernating; it resumes when you open it.`,
+        ),
+      )
+      .catch((error: Error) => documentNotice(error.message));
+  };
+  const menuProjection = useExploreSessionState(
+    menuAnchor?.row.id ?? "__session-menu-none__",
+  ).projection;
+  const setMenuProjection = (projection: "history" | "explore"): void => {
+    if (!menuAnchor) return;
+    const sessionId = menuAnchor.row.id;
+    const anchor = captureTranscriptViewportAnchor(sessionId);
+    setTranscriptProjection(sessionId, projection, anchor);
+    setMenuAnchor(null);
+  };
+  const requestRenameFromMenu = (): void => {
+    const session = menuAnchor?.row;
+    if (!session) return;
+    flushSync(() => setMenuAnchor(null));
+    onRequestRename(session);
+  };
+  return {
+    menuHandedOff,
+    menuSessionMuted,
+    toggleMenuSessionNotifications,
+    menuHibernate,
+    hibernateMenuSession,
+    menuProjection,
+    setMenuProjection,
+    requestRenameFromMenu,
+  };
+}
+
+function useSessionOverlayModalStates() {
+  const [folderMenu, setFolderMenu] = useState<{ folder: SessionFolder; el: HTMLElement } | null>(
+    null,
+  );
+  const [namePrompt, setNamePrompt] = useState<FolderNamePrompt | null>(null);
+  const [movePicker, setMovePicker] = useState<{ kind: "session" | "folder"; id: string } | null>(
+    null,
+  );
+  const [movedRow, setMovedRow] = useState<string | null>(null);
+  const [projectPicker, setProjectPicker] = useState<SessionFolder | null>(null);
+  const [defaultsFolder, setDefaultsFolder] = useState<string | null>(null);
+  const [selectFolderSessions, setSelectFolderSessions] = useState<string | null>(null);
+  const [deleteFolder, setDeleteFolder] = useState<SessionFolder | null>(null);
+  const [trashRow, setTrashRow] = useState<TrashRow | null>(null);
+  const [trashMenu, setTrashMenu] = useState(false);
+
+  const openFolderName = (prompt: FolderNamePrompt): void => {
+    flushSync(() => {
+      setFolderMenu(null);
+      setMovePicker(null);
+      setNamePrompt(prompt);
+    });
+  };
+
+  return {
+    folderMenu,
+    setFolderMenu,
+    namePrompt,
+    setNamePrompt,
+    movePicker,
+    setMovePicker,
+    movedRow,
+    setMovedRow,
+    projectPicker,
+    setProjectPicker,
+    defaultsFolder,
+    setDefaultsFolder,
+    selectFolderSessions,
+    setSelectFolderSessions,
+    deleteFolder,
+    setDeleteFolder,
+    trashRow,
+    setTrashRow,
+    trashMenu,
+    setTrashMenu,
+    openFolderName,
+  };
+}
+
+function useSessionListMovePickActions({
+  leader,
+  sessionFolders,
+  drafts,
+  byId,
+  movePick,
+  setMovePick,
+  movePrefix,
+  setMovePrefix,
+  moveTargets,
+  revealMovedRow,
+  moveItem,
+}: {
+  leader: ReturnType<typeof useDesktopLeaderOptional>;
+  sessionFolders: ReturnType<typeof useStoreSelector<SessionFoldersValue>>;
+  drafts: readonly DraftMetadata[];
+  byId: ReadonlyMap<string, SessionMeta>;
+  movePick: MovePickSubject | null;
+  setMovePick: (next: MovePickSubject | null) => void;
+  movePrefix: string;
+  setMovePrefix: (next: string) => void;
+  moveTargets: readonly { folder: string | null; label: string }[];
+  revealMovedRow: (key: string, folder: string | null) => void;
+  moveItem: (item: { kind: "session" | "folder"; id: string }, folder: string | null) => void;
+}) {
+  const startMovePick = (key: string | null): void => {
+    if (!key || !leader) return;
+    const folderId = folderIdFromRowKey(key);
+    const draft = key.startsWith("draft:")
+      ? drafts.find((entry) => `draft:${entry.id}` === key)
+      : undefined;
+    const subject: MovePickSubject | null = folderId
+      ? {
+          kind: "folder",
+          id: folderId,
+          key,
+          title: sessionFolderById(sessionFolders, folderId)?.name ?? "Folder",
+        }
+      : draft
+        ? { kind: "draft", id: draft.id, key, title: draft.title || "Untitled" }
+        : byId.has(key)
+          ? { kind: "session", id: key, key, title: byId.get(key)!.title }
+          : null;
+    if (!subject) return;
+    setMovePrefix("");
+    setMovePick(subject);
+    leader.open("move");
+  };
+  const performMove = (folder: string | null): void => {
+    const subject = movePick;
+    if (!subject) return;
+    setMovePick(null);
+    setMovePrefix("");
+    leader?.close();
+    if (subject.kind === "draft") {
+      void draftRepository()
+        .document(subject.id)
+        .hydrate()
+        .then(() =>
+          draftRepository().document(subject.id).change({ type: "move", parent_id: folder }),
+        )
+        .then(() => revealMovedRow(subject.key, folder))
+        .catch((error: Error) => documentNotice(error.message));
+      return;
+    }
+    moveItem({ kind: subject.kind, id: subject.id }, folder);
+  };
+  const onMovePickKey = (detail: { key: string; pending: boolean }): void => {
+    if (detail.key === "Backspace") {
+      setMovePrefix("");
+      detail.pending = true;
+      return;
+    }
+    const typed = movePrefix + detail.key.toLowerCase();
+    const hit = moveTargets.find((target) => target.label === typed);
+    if (hit) {
+      performMove(hit.folder);
+      return;
+    }
+    if (moveTargets.some((target) => target.label.startsWith(typed))) setMovePrefix(typed);
+    detail.pending = true;
+  };
+  const onMovePickKeyRef = useRef(onMovePickKey);
+  onMovePickKeyRef.current = onMovePickKey;
+
+  return { startMovePick, performMove, onMovePickKeyRef };
+}
+
+function useSessionListTreeAndJump({
+  sessions,
+  drafts,
+  treeDrafts,
+  sessionFolders,
+  collapsed,
+  activeId,
+  desktop,
+}: {
+  sessions: SessionMeta[];
+  drafts: readonly DraftMetadata[];
+  treeDrafts: readonly DraftMetadata[];
+  sessionFolders: SessionFoldersValue;
+  collapsed: ReadonlySet<string>;
+  activeId: string | null;
+  desktop: boolean;
+}) {
+  const displayedSessions = useMemo(() => displayedSessionOrder(sessions), [sessions]);
+  const jumpLabels = useMemo(() => sessionJumpLabels(displayedSessions), [displayedSessions]);
+  const leader = useDesktopLeaderOptional();
+  const sessionLabelsShown = desktop && leader?.armed === true && leader.layer === "sessions";
+  const [movePick, setMovePick] = useState<MovePickSubject | null>(null);
+  const [movePrefix, setMovePrefix] = useState("");
+  const movePicking =
+    desktop && movePick !== null && leader?.armed === true && leader.layer === "move";
+
+  useEffect(() => {
+    if (movePicking || movePick === null) return;
+    setMovePick(null);
+    setMovePrefix("");
+  }, [movePicking, movePick]);
+
+  useEffect(() => {
+    if (!desktop) return;
+    publishSessionJumpTargets(
+      displayedSessions.flatMap((session) => {
+        const label = jumpLabels.get(session);
+        return label
+          ? [
+              {
+                label,
+                id: session.id,
+                title: session.title,
+                detail: sessionProjectLabel(session) ?? "",
+                current: session.id === activeId,
+              },
+            ]
+          : [];
+      }),
+    );
+  }, [activeId, desktop, displayedSessions, jumpLabels]);
+
+  const workspaceOrder = useStoreSelector((snapshot) => snapshot.workspaceOrder);
+  const tree = useMemo(
+    () =>
+      buildSessionTree(
+        displayedSessions,
+        sessionFolders,
+        movePicking ? NO_COLLAPSED_FOLDERS : collapsed,
+        treeDrafts,
+        workspaceOrder,
+      ),
+    [collapsed, displayedSessions, sessionFolders, treeDrafts, workspaceOrder, movePicking],
+  );
+  const listRows =
+    movePicking && movePick
+      ? tree.rows.filter((row) => row.kind === "folder" || sessionTreeRowKey(row) === movePick.key)
+      : tree.rows;
+  const rowKeys = listRows.map(sessionTreeRowKey);
+  const rowByKey = new Map(
+    listRows.map((row): [string, SessionTreeRow] => [sessionTreeRowKey(row), row]),
+  );
+  const moveTargets = computeMoveTargets({
+    movePicking,
+    movePick,
+    sessionFolders,
+    drafts,
+    tree,
+    listRows,
+  });
+  const moveLabelOf = (folder: string | null): string | undefined =>
+    moveTargets.find((target) => target.folder === folder)?.label;
+
+  return {
+    displayedSessions,
+    jumpLabels,
+    leader,
+    sessionLabelsShown,
+    movePick,
+    setMovePick,
+    movePrefix,
+    setMovePrefix,
+    movePicking,
+    tree,
+    rowKeys,
+    rowByKey,
+    moveTargets,
+    moveLabelOf,
+  };
+}
+
+function buildSessionNavigationHelpers({
+  sessions,
+  sessionFolders,
+  tree,
+  listRef,
+  setCollapsed,
+  setMovedRow,
+}: {
+  sessions: SessionMeta[];
+  sessionFolders: SessionFoldersValue;
+  tree: ReturnType<typeof buildSessionTree>;
+  listRef: React.RefObject<HTMLUListElement | null>;
+  setCollapsed: ReturnType<typeof useCollapsedSessionFolders>[1];
+  setMovedRow: (key: string | null) => void;
+}) {
+  const unboundProjects = unboundProjectLabels(sessions, sessionFolders);
+  const projectLabels = ((): string[] => {
+    const out: string[] = [];
+    for (const s of sessions) {
+      const label = sessionProjectLabel(s);
+      if (label && !out.includes(label)) out.push(label);
+    }
+    return out.sort();
+  })();
+
+  const setFolderCollapsed = (ids: readonly string[], value: boolean): void =>
+    setCollapsed((previous) => withFoldersCollapsed(previous, ids, value));
+  const focusRow = (key: string): void => {
+    requestAnimationFrame(() =>
+      listRef.current
+        ?.querySelector<HTMLElement>(`[data-desktop-item="${CSS.escape(key)}"]`)
+        ?.focus({ preventScroll: true }),
+    );
+  };
+  const focusPrompt = (): void => {
+    requestAnimationFrame(() => {
+      const prompt = document.querySelector<HTMLElement>("[data-desktop-region='prompt.composer']");
+      const target = prompt?.querySelector<HTMLElement>(
+        "[data-vim-command-sink], .cm-content[contenteditable='true']",
+      );
+      target?.focus({ preventScroll: true });
+    });
+  };
+  const revealSession = (sessionId: string): void =>
+    setFolderCollapsed(foldersRevealing(tree, sessionFolders, sessionId), false);
+  const revealMovedRow = (key: string, folder: string | null): void => {
+    if (folder) setFolderCollapsed([folder, ...folderAncestors(sessionFolders, folder)], false);
+    setMovedRow(key);
+  };
+  const moveItem = (
+    item: { kind: "session" | "folder"; id: string },
+    folder: string | null,
+  ): void => {
+    const current =
+      item.kind === "folder"
+        ? (sessionFolderById(sessionFolders, item.id)?.parent ?? null)
+        : (tree.folderOf.get(item.id) ?? null);
+    if (folder === current) return;
+    if (item.kind === "folder") moveSessionFolder(item.id, folder);
+    else placeSessions([item.id], folder);
+    revealMovedRow(item.kind === "folder" ? `folder:${item.id}` : item.id, folder);
+  };
+  return {
+    unboundProjects,
+    projectLabels,
+    setFolderCollapsed,
+    focusRow,
+    focusPrompt,
+    revealSession,
+    revealMovedRow,
+    moveItem,
+  };
+}
+
+export function useSessionListState({
+  sessions,
+  drafts,
+  activeId,
+  desktop,
+  onRequestRename,
+  listRef,
+}: {
+  sessions: SessionMeta[];
+  drafts: readonly DraftMetadata[];
+  activeId: string | null;
+  desktop: boolean;
+  onRequestRename: (s: SessionMeta) => void;
+  listRef: React.RefObject<HTMLUListElement | null>;
+}) {
+  const deletingSessionIds = useStoreSelector((snapshot) => snapshot.deletingSessionIds);
+  const connected = useStoreSelector((snapshot) => snapshot.connected);
+  const { data: accounts } = useSubscriptionAccounts(connected);
+  const [pinned, setPinned] = useState(false);
+  const [menuAnchor, setMenuAnchor] = useState<{ row: SessionMeta; el: HTMLElement } | null>(null);
+  const handedOff = useHistorySessionIds();
+  const menuState = useSessionMenuState(menuAnchor, setMenuAnchor, onRequestRename);
+  const modals = useSessionOverlayModalStates();
+
+  const byId = new Map(sessions.map((s) => [s.id, s]));
+  const sessionFolders = useStoreSelector((snapshot) => snapshot.sessionFolders);
+  const [collapsed, setCollapsed] = useCollapsedSessionFolders();
+  const trashFolders = useStoreSelector((snapshot) => snapshot.trashFolders);
+  const treeDrafts = useMemo(() => liveDrafts(drafts, trashFolders), [drafts, trashFolders]);
+  const [trashExpanded, toggleTrash] = useTrashExpanded();
+  const trashRetention = useTrashRetention(connected);
+  const trashTree = useTrashTree(drafts, trashExpanded, trashRetention.days);
+  const trashNow = useMinuteClock(
+    trashExpanded.has(TRASH_ROOT_KEY) ||
+      (trashTree.soonest !== null && trashTree.soonest - Date.now() < TRASH_URGENT_MS),
+  );
+  const {
+    displayedSessions,
+    jumpLabels,
+    leader,
+    sessionLabelsShown,
+    movePick,
+    setMovePick,
+    movePrefix,
+    setMovePrefix,
+    movePicking,
+    tree,
+    rowKeys,
+    rowByKey,
+    moveTargets,
+    moveLabelOf,
+  } = useSessionListTreeAndJump({
+    sessions,
+    drafts,
+    treeDrafts,
+    sessionFolders,
+    collapsed,
+    activeId,
+    desktop,
+  });
+
+  const nav = buildSessionNavigationHelpers({
+    sessions,
+    sessionFolders,
+    tree,
+    listRef,
+    setCollapsed,
+    setMovedRow: modals.setMovedRow,
+  });
+
+  const { startMovePick, performMove, onMovePickKeyRef } = useSessionListMovePickActions({
+    leader,
+    sessionFolders,
+    drafts,
+    byId,
+    movePick,
+    setMovePick,
+    movePrefix,
+    setMovePrefix,
+    moveTargets,
+    revealMovedRow: nav.revealMovedRow,
+    moveItem: nav.moveItem,
+  });
+
+  const folderMenuFolder = modals.folderMenu?.folder ?? null;
+  const folderMenuCount = folderMenuFolder
+    ? tree.rows.find((r) => r.kind === "folder" && r.folder.id === folderMenuFolder.id)
+    : undefined;
+  const deleteFolderPlan = useMemo(
+    () =>
+      modals.deleteFolder
+        ? folderDeletePlan(modals.deleteFolder.id, sessions, sessionFolders, treeDrafts)
+        : null,
+    [modals.deleteFolder],
+  );
+
+  return {
+    deletingSessionIds,
+    accounts,
+    pinned,
+    setPinned,
+    menuAnchor,
+    setMenuAnchor,
+    handedOff,
+    ...menuState,
+    ...modals,
+    byId,
+    sessionFolders,
+    collapsed,
+    setCollapsed,
+    treeDrafts,
+    trashExpanded,
+    toggleTrash,
+    trashRetention,
+    trashTree,
+    trashNow,
+    displayedSessions,
+    jumpLabels,
+    sessionLabelsShown,
+    movePick,
+    movePrefix,
+    movePicking,
+    tree,
+    rowKeys,
+    rowByKey,
+    moveLabelOf,
+    ...nav,
+    startMovePick,
+    performMove,
+    onMovePickKeyRef,
+    folderMenuFolder,
+    folderMenuCount,
+    deleteFolderPlan,
+  };
+}
