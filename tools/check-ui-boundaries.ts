@@ -40,6 +40,7 @@ export interface UiBoundaryScan {
   impureServiceModules: Array<{ file: string; reason: string }>;
   tsxStoreImports: string[];
   tsxApiImports: string[];
+  draftFiles?: string[];
 }
 
 export interface UiBoundaryCheckResult {
