@@ -60,6 +60,7 @@ export const SPLIT_SOURCES = {
     "./ToolDetailsBrowser.tsx",
     "./tools/ToolTranscriptContext.tsx",
     "./tools/ToolDetailsDesktopDialog.tsx",
+    "./tools/ToolDetailsPanels.tsx",
     "./transcript/TranscriptBubbleViews.tsx",
     "./TranscriptItems.tsx",
     "./transcript/TranscriptRecoveryViews.tsx",

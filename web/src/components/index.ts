@@ -290,3 +290,62 @@ export {
   type FollowingToolPhase,
   type ToolContextBlock,
 } from "../tools/ToolTranscriptContext";
+
+// Diagnostic Logs & Tool Inspection Pure Views
+export {
+  UsageLogsView,
+  type DiagnosticLogDetailState,
+  type UsageLogsViewProps,
+} from "../usage/UsageLogsView";
+export { ToolDetailsBrowser } from "../ToolDetailsBrowser";
+export {
+  ToolDetailsFormatBody,
+  ToolDetailsHistoryRail,
+} from "../tools/ToolDetailsPanels";
+
+// Transcript Recovery, Empty States & Tail Indicators
+export {
+  ErrorDetails,
+  PermissionCard,
+  TurnFailureRecovery,
+} from "../transcript/TranscriptRecoveryViews";
+export {
+  ConversationEmptyState,
+  ScrollbackLoadingSkeleton,
+  TranscriptSkeleton,
+  type ConversationEmptyContext,
+  type ConversationEmptyKind,
+} from "../TranscriptPlaceholders";
+export {
+  ThinkingIndicator,
+  WaitingElapsedCaption,
+} from "../transcript/TranscriptTailIndicators";
+
+// Pending Queue, Drafts & Scheduling Pure Views
+export {
+  PendingPanelDialogs,
+  PendingPanelHeader,
+  type PendingPanelHeaderProps,
+} from "../pending/PendingPanelHeader";
+export {
+  PendingRowReadView,
+  type PendingRowSecondaryAction,
+} from "../pending/PendingRowReadView";
+export {
+  PendingRowEditView,
+  type PendingRowEditViewProps,
+} from "../pending/PendingRowEditView";
+export { OptimisticDraftRow } from "../pending/OptimisticDraftRow";
+export { ScheduleSheet } from "../ScheduleSheet";
+
+// Provider Management Pure Views
+export {
+  ProviderRowCard,
+  type ProviderManagementRowModel,
+  type ProviderRowCardProps,
+} from "../providerManagement/ProviderRowCard";
+export {
+  ProviderManagementCard,
+  ProviderManagementIdentity,
+  ProviderManagementLifecycleSurface,
+} from "../providerManagement/ProviderManagementCards";

@@ -1,18 +1,14 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Box, ButtonBase, IconButton, Skeleton, Stack, Tooltip, Typography } from "@mui/material";
-import { alpha } from "@mui/material/styles";
+import { Box, ButtonBase, IconButton, Stack, Tooltip, Typography } from "@mui/material";
 import { useToolDetailsKeyboard } from "./toolDetailsKeyboard";
 import { Close, MyLocation, NavigateBefore, NavigateNext } from "@mui/icons-material";
-import { CodeView, Labeled } from "./tools/blocks";
-import { ToolBody, type ToolCtx } from "./tools/registry";
-import { toolCopyText, toolHeading, toolUsesRawOnly, toolVariantLabel } from "./tools/presentation";
-import { extractRawShellCommand } from "./tools/shellPreview";
-import { ShellCommandPreview } from "./tools/ShellCommandPreview";
+import { type ToolCtx } from "./tools/registry";
+import { toolHeading, toolUsesRawOnly } from "./tools/presentation";
 import { type ToolItem, type ToolRun } from "./tools/runs";
 import { type RenderItem } from "./derive";
 import { ToolStatusChip, toolStatusLabel } from "./tools/ToolStatusChip";
-import { ScrollEdges, FloatingActionIsland } from "@cowboy/app-shell";
+import { FloatingActionIsland } from "@cowboy/app-shell";
 import { Sheet } from "./Sheet";
 import { scrollableAncestor, useToolDetailReveal } from "./useToolDetailReveal";
 
@@ -26,6 +22,7 @@ export {
   ToolTranscriptContext,
 } from "./tools/ToolTranscriptContext";
 import { ToolDetailsDesktopDialog } from "./tools/ToolDetailsDesktopDialog";
+import { ToolDetailsFormatBody, ToolDetailsHistoryRail } from "./tools/ToolDetailsPanels";
 import {
   toolIcon,
   ToolTranscriptContext,
@@ -367,112 +364,19 @@ export function ToolDetailsBrowser({
           </Typography>
           <ToolStatusChip status={item.status} />
         </Stack>
-        <Box sx={{ borderTop: 1, borderColor: "divider", pt: 1 }}>
-          {!rawOnly && (
-            <Stack
-              direction="row"
-              alignItems="center"
-              justifyContent="space-between"
-              sx={{ mb: 0.75, flexWrap: "wrap", gap: 0.75 }}
-            >
-              <Typography variant="caption" color="text.disabled">
-                {toolVariantLabel({
-                  provider,
-                  providerVersion,
-                  providerDigest,
-                  toolName: item.toolName,
-                  kind: item.toolKind,
-                  title: item.title,
-                  rawInput: item.rawInput,
-                })}
-              </Typography>
-              <Stack direction="row" alignItems="center" spacing={0.25}>
-                <Box
-                  role="group"
-                  aria-label="Tool detail view"
-                  sx={{
-                    display: "flex",
-                    p: 0.25,
-                    borderRadius: 1.25,
-                    bgcolor: "action.hover",
-                  }}
-                >
-                  {[false, true].map((isRaw) => (
-                    <ButtonBase
-                      key={String(isRaw)}
-                      aria-pressed={raw === isRaw}
-                      onClick={(): void =>
-                        setRawByKey((state) => ({
-                          ...state,
-                          [item.key]: isRaw,
-                        }))}
-                      sx={{
-                        minHeight: 32,
-                        "@media (pointer: coarse)": { minHeight: 44 },
-                        px: 1,
-                        borderRadius: 1,
-                        fontSize: "0.6875rem",
-                        fontWeight: raw === isRaw ? 700 : 500,
-                        color: raw === isRaw ? "text.primary" : "text.disabled",
-                        bgcolor: raw === isRaw
-                          ? "background.paper"
-                          : "transparent",
-                        boxShadow: raw === isRaw ? 1 : 0,
-                      }}
-                    >
-                      {isRaw ? "Raw" : "Formatted"}
-                    </ButtonBase>
-                  ))}
-                </Box>
-              </Stack>
-            </Stack>
-          )}
-          {detailReadyKey !== item.key
-            ? (
-              <Stack spacing={0.75} aria-label="Loading tool details">
-                <Skeleton animation="wave" width="92%" />
-                <Skeleton animation="wave" width="78%" />
-                <Skeleton animation="wave" width="86%" />
-              </Stack>
-            )
-            : raw
-            ? (
-              <Stack spacing={1}>
-                {item.rawInput !== undefined && (
-                  <Labeled label="Input">
-                    <CodeView
-                      code={JSON.stringify(item.rawInput, null, 2) ??
-                        String(item.rawInput)}
-                      lang="json"
-                      maxHeight={desktop ? 640 : 360}
-                      touchWrap={!rawOnly}
-                    />
-                  </Labeled>
-                )}
-                {item.content !== undefined && (
-                  <Labeled label="Output">
-                    <CodeView
-                      code={JSON.stringify(item.content, null, 2) ??
-                        String(item.content)}
-                      lang="json"
-                      maxHeight={desktop ? 640 : 360}
-                      touchWrap={!rawOnly}
-                    />
-                  </Labeled>
-                )}
-                {item.content === undefined && (
-                  <Typography variant="body2" color="text.secondary" role="status">
-                    {running ? "Waiting for tool result…" : "No result was recorded for this call."}
-                  </Typography>
-                )}
-              </Stack>
-            )
-            : (
-              <Box>
-                <ToolBody key={item.key} ctx={ctx} />
-              </Box>
-            )}
-        </Box>
+        <ToolDetailsFormatBody
+          item={item}
+          ctx={ctx}
+          raw={raw}
+          rawOnly={rawOnly}
+          running={running}
+          desktop={desktop}
+          detailReady={detailReadyKey === item.key}
+          provider={provider}
+          providerVersion={providerVersion}
+          providerDigest={providerDigest}
+          onToggleRaw={(isRaw) => setRawByKey((state) => ({ ...state, [item.key]: isRaw }))}
+        />
         <ToolTranscriptContext
           key={`${item.key}-after`}
           items={after}
@@ -490,151 +394,14 @@ export function ToolDetailsBrowser({
   );
 
   const desktopHistory = (
-    <Box
-      component="nav"
-      ref={historyRef}
-      aria-label="Tool run history"
-      sx={{
-        minWidth: 0,
-        minHeight: 0,
-        overflowY: "auto",
-        borderRight: 1,
-        borderColor: "divider",
-        bgcolor: (theme) => alpha(theme.palette.background.default, 0.52),
-        userSelect: "none",
-      }}
-    >
-      <Box
-        sx={{
-          position: "sticky",
-          top: 0,
-          zIndex: 1,
-          px: 1.5,
-          py: 1.25,
-          bgcolor: "background.paper",
-          borderBottom: 1,
-          borderColor: "divider",
-        }}
-      >
-        <Typography
-          variant="overline"
-          color="text.secondary"
-          sx={{ fontWeight: 800 }}
-        >
-          Agent history
-        </Typography>
-        <Typography variant="caption" display="block" color="text.disabled">
-          {runs.length} runs{historyComplete ? "" : "+"}{" "}
-          · newest agent activity last
-        </Typography>
-      </Box>
-      <Stack sx={{ py: 0.5 }}>
-        {runs.map((candidate, candidateIndex) => {
-          const active = candidateIndex === runIndex;
-          const candidateTool = candidate.tools[0];
-          if (!candidateTool) return null;
-          const candidateHeading = toolHeading({
-            provider,
-            toolName: candidateTool.toolName,
-            kind: candidateTool.toolKind,
-            title: candidateTool.title,
-            rawInput: candidateTool.rawInput,
-          });
-          const candidateShellCommand = !candidate.server && candidateTool.toolKind === "execute"
-            ? extractRawShellCommand(candidateTool.rawInput)
-            : null;
-          const candidateSummary = candidateShellCommand
-            ? ""
-            : toolCopyText({
-              title: candidateTool.title,
-              toolName: candidateTool.toolName,
-              rawInput: candidateTool.rawInput,
-            }).split("\n", 1)[0]?.replace(/\s+/g, " ").trim() || candidateHeading;
-          return (
-            <ButtonBase
-              key={candidate.key}
-              data-tool-run-index={candidateIndex}
-              aria-current={active ? "step" : undefined}
-              onClick={(): void => select(candidateTool)}
-              sx={{
-                minHeight: 50,
-                px: 1.5,
-                py: 0.75,
-                display: "grid",
-                gridTemplateColumns: "32px minmax(0, 1fr) auto",
-                gap: 1,
-                alignItems: "center",
-                textAlign: "left",
-                bgcolor: active ? "action.selected" : "transparent",
-                "&:hover": { bgcolor: "action.hover" },
-                "&:focus-visible": {
-                  outline: "2px solid",
-                  outlineColor: "primary.main",
-                  outlineOffset: -2,
-                },
-              }}
-            >
-              <Typography
-                variant="caption"
-                color={active ? "primary.main" : "text.disabled"}
-                sx={{ fontWeight: 800, fontVariantNumeric: "tabular-nums" }}
-              >
-                {candidateIndex + 1}
-              </Typography>
-              <Box sx={{ minWidth: 0 }}>
-                {candidateShellCommand
-                  ? (
-                    <Typography variant="body2" component="div" sx={{ fontWeight: active ? 600 : 400 }}>
-                      <ShellCommandPreview command={candidateShellCommand} maxLines={2} />
-                    </Typography>
-                  )
-                  : (
-                    <Typography
-                      variant="body2"
-                      noWrap
-                      sx={{
-                        fontFamily: candidateTool.toolKind === "execute"
-                          ? "ui-monospace, SFMono-Regular, Menlo, monospace"
-                          : "inherit",
-                        fontWeight: active ? 750 : 550,
-                      }}
-                    >
-                      {candidateSummary}
-                    </Typography>
-                  )}
-                {/* A caption is an inline span: without block display noWrap
-                    cannot ellipsize, so a long description widened the rail and
-                    scrollIntoView panned the whole history sideways. */}
-                <Typography
-                  variant="caption"
-                  color="text.disabled"
-                  display="block"
-                  noWrap
-                >
-                  {candidateHeading}
-                  {candidate.tools.length > 1
-                    ? ` · ${candidate.tools.length} calls`
-                    : ""}
-                </Typography>
-              </Box>
-              <Box
-                sx={{
-                  width: 8,
-                  height: 8,
-                  borderRadius: "50%",
-                  bgcolor: candidateTool.status === "failed"
-                    ? "error.main"
-                    : candidateTool.status === "in_progress" ||
-                        candidateTool.status === "pending"
-                    ? "warning.main"
-                    : "success.main",
-                }}
-              />
-            </ButtonBase>
-          );
-        })}
-      </Stack>
-    <ScrollEdges top={false} /></Box>
+    <ToolDetailsHistoryRail
+      historyRef={historyRef}
+      runs={runs}
+      runIndex={runIndex}
+      historyComplete={historyComplete}
+      provider={provider}
+      onSelect={select}
+    />
   );
 
   return createPortal(

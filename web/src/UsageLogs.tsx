@@ -1,32 +1,9 @@
-import { fetchDiagnosticLogDetailRaw, fetchDiagnosticLogsRaw } from "./api/providerApi";
-import { desktopSize, glyphSize } from "./surface/desktopSize";
 import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  alpha,
-  Box,
-  Button,
-  ButtonBase,
-  Chip,
-  CircularProgress,
-  Divider,
-  IconButton,
-  Stack,
-  Tooltip,
-  Typography,
-} from "@mui/material";
-import { decisionActionEmphasis } from "./decisionShelf";
-import { beginDecisionPress } from "./decisionPress";
-import {
-  Check,
-  ContentCopy,
-  ExpandLess,
-  ExpandMore,
-  Refresh,
-} from "@mui/icons-material";
+import { fetchDiagnosticLogDetailRaw, fetchDiagnosticLogsRaw } from "./api/providerApi";
+import { copyText } from "./clipboard";
 import {
   cloneDiagnosticLogFilters,
   DEFAULT_DIAGNOSTIC_LOG_FILTERS,
-  diagnosticKindLabel,
   type DiagnosticLogDetail,
   type DiagnosticLogFilters,
   type DiagnosticLogPage,
@@ -35,38 +12,15 @@ import {
   loadDiagnosticLogFilters,
   persistDiagnosticLogFilters,
 } from "./diagnosticLogs";
-import { NetworkButton } from "./NetworkActionFeedback";
-import {
-  ActiveFilterChips,
-  FilterButton,
-  MultiSelectChipGroup,
-  TimeRangeButton,
-} from "./ObservabilityFilters";
-import { Sheet } from "./Sheet";
-import { copyText } from "./clipboard";
+import { type DiagnosticLogDetailState, UsageLogsView } from "./usage/UsageLogsView";
 
-import {
-  agentOptions,
-  KIND_OPTIONS,
-  LogDetail,
-  optionLabel,
-  SEVERITY_ACCENT,
-  SEVERITY_OPTIONS,
-  shortRef,
-  STATE_OPTIONS,
-  time,
-} from "./usage/UsageLogDetail";
 export { LogDetail } from "./usage/UsageLogDetail";
+export { UsageLogsView, type UsageLogsViewProps } from "./usage/UsageLogsView";
 
-export function UsageLogs(
-  { dense = false }: { dense?: boolean },
-): React.JSX.Element {
-  const runtimeOptions = agentOptions();
-  const [filters, setFilters] = useState<DiagnosticLogFilters>(() =>
-    loadDiagnosticLogFilters()
-  );
+export function UsageLogs({ dense = false }: { dense?: boolean }): React.JSX.Element {
+  const [filters, setFilters] = useState<DiagnosticLogFilters>(() => loadDiagnosticLogFilters());
   const [draftFilters, setDraftFilters] = useState<DiagnosticLogFilters>(() =>
-    loadDiagnosticLogFilters()
+    loadDiagnosticLogFilters(),
   );
   const [filterOpen, setFilterOpen] = useState(false);
   const [logs, setLogs] = useState<DiagnosticLogSummary[]>([]);
@@ -75,12 +29,7 @@ export function UsageLogs(
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
-  const [details, setDetails] = useState<
-    Record<
-      string,
-      { loading: boolean; value?: DiagnosticLogDetail; error?: string }
-    >
-  >({});
+  const [details, setDetails] = useState<Record<string, DiagnosticLogDetailState>>({});
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const rangeAnchorMs = useRef(Date.now());
 
@@ -88,45 +37,38 @@ export function UsageLogs(
     persistDiagnosticLogFilters(filters);
   }, [filters]);
 
-  const loadPage = useCallback(async (
-    cursor: string | undefined,
-    append: boolean,
-    signal?: AbortSignal,
-  ): Promise<void> => {
-    if (append) setLoadingMore(true);
-    else setLoading(true);
-    try {
-      if (!append) rangeAnchorMs.current = Date.now();
-      const response = await fetchDiagnosticLogsRaw(
-        diagnosticLogUrl(filters, cursor, rangeAnchorMs.current),
-        signal,
-      );
-      if (!response.ok) {
-        throw new Error(
-          await response.text() || `HTTP ${String(response.status)}`,
+  const loadPage = useCallback(
+    async (cursor: string | undefined, append: boolean, signal?: AbortSignal): Promise<void> => {
+      if (append) setLoadingMore(true);
+      else setLoading(true);
+      try {
+        if (!append) rangeAnchorMs.current = Date.now();
+        const response = await fetchDiagnosticLogsRaw(
+          diagnosticLogUrl(filters, cursor, rangeAnchorMs.current),
+          signal,
         );
+        if (!response.ok) {
+          throw new Error((await response.text()) || `HTTP ${String(response.status)}`);
+        }
+        const page = (await response.json()) as DiagnosticLogPage;
+        setLogs((current) => {
+          if (!append) return page.items;
+          const merged = new Map(current.map((item) => [item.id, item]));
+          for (const item of page.items) merged.set(item.id, item);
+          return [...merged.values()];
+        });
+        setNextCursor(page.next_cursor ?? null);
+        setError(null);
+      } catch (cause) {
+        if (cause instanceof DOMException && cause.name === "AbortError") return;
+        setError(cause instanceof Error ? cause.message : "Could not load diagnostic logs");
+      } finally {
+        if (append) setLoadingMore(false);
+        else setLoading(false);
       }
-      const page = await response.json() as DiagnosticLogPage;
-      setLogs((current) => {
-        if (!append) return page.items;
-        const merged = new Map(current.map((item) => [item.id, item]));
-        for (const item of page.items) merged.set(item.id, item);
-        return [...merged.values()];
-      });
-      setNextCursor(page.next_cursor ?? null);
-      setError(null);
-    } catch (cause) {
-      if (cause instanceof DOMException && cause.name === "AbortError") return;
-      setError(
-        cause instanceof Error
-          ? cause.message
-          : "Could not load diagnostic logs",
-      );
-    } finally {
-      if (append) setLoadingMore(false);
-      else setLoading(false);
-    }
-  }, [filters]);
+    },
+    [filters],
+  );
 
   const refresh = useCallback(() => loadPage(undefined, false), [loadPage]);
 
@@ -147,15 +89,13 @@ export function UsageLogs(
     setDraftFilters(cloneDiagnosticLogFilters(next));
     setFilterOpen(false);
   };
-  const activeFilterCount = filters.kinds.length + filters.severities.length +
-    filters.states.length + filters.agents.length;
 
   const copy = (key: string, value: string): void => {
     void copyText(value).then((copied) => {
       if (!copied) return;
       setCopiedKey(key);
       globalThis.setTimeout(
-        () => setCopiedKey((current) => current === key ? null : current),
+        () => setCopiedKey((current) => (current === key ? null : current)),
         1_500,
       );
     });
@@ -171,9 +111,7 @@ export function UsageLogs(
     void fetchDiagnosticLogDetailRaw(entry.id)
       .then(async (response) => {
         if (!response.ok) {
-          throw new Error(
-            await response.text() || `HTTP ${String(response.status)}`,
-          );
+          throw new Error((await response.text()) || `HTTP ${String(response.status)}`);
         }
         return response.json() as Promise<DiagnosticLogDetail>;
       })
@@ -181,363 +119,48 @@ export function UsageLogs(
         setDetails((current) => ({
           ...current,
           [entry.id]: { loading: false, value },
-        }))
+        })),
       )
       .catch((cause) =>
         setDetails((current) => ({
           ...current,
           [entry.id]: {
             loading: false,
-            error: cause instanceof Error
-              ? cause.message
-              : "Could not load detail",
+            error: cause instanceof Error ? cause.message : "Could not load detail",
           },
-        }))
+        })),
       );
   };
 
   return (
-    <Stack spacing={1.25} sx={{ mt: dense ? 0 : 1 }}>
-      <Stack
-        direction="row"
-        alignItems="center"
-        justifyContent="space-between"
-        spacing={1}
-      >
-        <Box>
-          <Typography
-            variant={dense ? "subtitle2" : "overline"}
-            fontWeight={750}
-          >
-            Diagnostic logs
-          </Typography>
-          <Typography variant="caption" color="text.secondary" display="block">
-            Serious failures by default; include retryable and audit events from
-            Filters
-          </Typography>
-        </Box>
-        <NetworkButton
-          size="small"
-          disabled={loading}
-          startIcon={<Refresh fontSize="small" />}
-          networkAction={refresh}
-        >
-          Refresh
-        </NetworkButton>
-      </Stack>
-      <Stack spacing={0.75}>
-        <Stack
-          direction="row"
-          spacing={0.75}
-          alignItems="center"
-          sx={{ minWidth: 0 }}
-        >
-          <TimeRangeButton
-            value={filters.timeRange}
-            onChange={(timeRange) =>
-              setFilters((current) => ({ ...current, timeRange }))}
-            defaultValue={DEFAULT_DIAGNOSTIC_LOG_FILTERS.timeRange}
-            maxDurationMs={365 * 86_400_000}
-          />
-          <FilterButton count={activeFilterCount} onClick={openFilters} />
-        </Stack>
-        <ActiveFilterChips
-          items={[
-            ...filters.kinds.map((value) => ({
-              key: `kind:${value}`,
-              label: optionLabel(KIND_OPTIONS, value),
-              color: KIND_OPTIONS.find((option) => option.value === value)
-                ?.color,
-              onDelete: () =>
-                setFilters((current) => ({
-                  ...current,
-                  kinds: current.kinds.filter((item) => item !== value),
-                })),
-            })),
-            ...filters.severities.map((value) => ({
-              key: `severity:${value}`,
-              label: optionLabel(SEVERITY_OPTIONS, value),
-              color: SEVERITY_OPTIONS.find((option) => option.value === value)
-                ?.color,
-              accent: SEVERITY_OPTIONS.find((option) => option.value === value)
-                ?.accent,
-              onDelete: () =>
-                setFilters((current) => ({
-                  ...current,
-                  severities: current.severities.filter((item) =>
-                    item !== value
-                  ),
-                })),
-            })),
-            ...filters.states.map((value) => ({
-              key: `state:${value}`,
-              label: optionLabel(STATE_OPTIONS, value),
-              color: STATE_OPTIONS.find((option) => option.value === value)
-                ?.color,
-              onDelete: () =>
-                setFilters((current) => ({
-                  ...current,
-                  states: current.states.filter((item) => item !== value),
-                })),
-            })),
-            ...filters.agents.map((value) => ({
-              key: `agent:${value}`,
-              label: optionLabel(runtimeOptions, value),
-              color: runtimeOptions.find((option) => option.value === value)
-                ?.color,
-              onDelete: () =>
-                setFilters((current) => ({
-                  ...current,
-                  agents: current.agents.filter((item) => item !== value),
-                })),
-            })),
-          ]}
-        />
-      </Stack>
-      <Sheet
-        open={filterOpen}
-        onClose={() => setFilterOpen(false)}
-        portal
-        title="Filter diagnostic logs"
-        desktopMaxWidth={560}
-        mobileDismiss="none"
-        floatingActions={false}
-      >
-        <Stack spacing={2} sx={{ pt: 0.5, pb: 1 }}>
-          <MultiSelectChipGroup
-            label="Type"
-            options={KIND_OPTIONS}
-            value={draftFilters.kinds}
-            onChange={(kinds) =>
-              setDraftFilters((current) => ({ ...current, kinds }))}
-          />
-          <MultiSelectChipGroup
-            label="Severity"
-            options={SEVERITY_OPTIONS}
-            value={draftFilters.severities}
-            onChange={(severities) =>
-              setDraftFilters((current) => ({ ...current, severities }))}
-          />
-          <Typography
-            variant="caption"
-            color="text.secondary"
-            sx={{ mt: -1.25 }}
-          >
-            Critical and Error are blocking or session-ending. Warning includes
-            retryable provider attempts and cache disruption.
-          </Typography>
-          <MultiSelectChipGroup
-            label="State"
-            options={STATE_OPTIONS}
-            value={draftFilters.states}
-            onChange={(states) =>
-              setDraftFilters((current) => ({ ...current, states }))}
-          />
-          <MultiSelectChipGroup
-            label="Runtime"
-            options={runtimeOptions}
-            value={draftFilters.agents}
-            onChange={(agents) =>
-              setDraftFilters((current) => ({ ...current, agents }))}
-          />
-          <Stack
-            direction="row"
-            spacing={1}
-            justifyContent="space-between"
-            // Same stationary press / tonal Cancel as every sheet footer. Only the
-            // PLATE is footer-only chrome; the decision buttons are one design
-            // everywhere (decisionShelf.ts).
-            sx={(theme) => decisionActionEmphasis(theme)}
-            onPointerDownCapture={beginDecisionPress}
-          >
-            <Stack direction="row" spacing={0.5}>
-              <Button
-                onClick={() =>
-                  setDraftFilters((current) => ({
-                    ...current,
-                    kinds: [],
-                    severities: [],
-                    states: [],
-                    agents: [],
-                  }))}
-              >
-                Clear selections
-              </Button>
-              <Button onClick={resetFilters}>Reset</Button>
-            </Stack>
-            <Stack direction="row" spacing={1}>
-              <Button onClick={() => setFilterOpen(false)}>Cancel</Button>
-              <Button
-                variant="contained"
-                onClick={() => {
-                  setFilters(draftFilters);
-                  setFilterOpen(false);
-                }}
-              >
-                Apply
-              </Button>
-            </Stack>
-          </Stack>
-        </Stack>
-      </Sheet>
-      <Divider />
-      {error && (
-        <Typography variant="caption" color="error.main">{error}</Typography>
-      )}
-      {!error && !loading && logs.length === 0 && (
-        <Typography variant="body2" color="text.secondary">
-          No diagnostic activity matches these filters.
-        </Typography>
-      )}
-      <Stack spacing={0.75}>
-        {logs.map((entry) => {
-          const expanded = expandedId === entry.id;
-          const detailState = details[entry.id];
-          const meta = [
-            diagnosticKindLabel(entry.kind),
-            entry.agent
-              ? runtimeOptions.find((option) => option.value === entry.agent)
-                ?.label ??
-                entry.agent
-              : undefined,
-            entry.model,
-            entry.session_ref
-              ? `session ${shortRef(entry.session_ref)}`
-              : undefined,
-          ].filter((value): value is string => value !== undefined);
-          return (
-            <Box
-              key={entry.id}
-              sx={{
-                display: "grid",
-                gridTemplateColumns: "10px minmax(0, 1fr)",
-                gap: 1,
-                p: dense ? 0.8 : 1.1,
-                borderRadius: 1.5,
-                bgcolor: (theme) => alpha(theme.palette.text.primary, 0.035),
-              }}
-            >
-              <Box
-                sx={{
-                  width: 8,
-                  height: 8,
-                  mt: 0.65,
-                  borderRadius: "50%",
-                  bgcolor: SEVERITY_ACCENT[entry.severity],
-                }}
-              />
-              <Box sx={{ minWidth: 0 }}>
-                <Stack direction="row" spacing={0.5} alignItems="flex-start">
-                  <ButtonBase
-                    onClick={() => toggleDetail(entry)}
-                    aria-expanded={expanded}
-                    sx={{
-                      display: "block",
-                      flex: 1,
-                      minWidth: 0,
-                      textAlign: "left",
-                      borderRadius: 1,
-                    }}
-                  >
-                    <Stack
-                      direction="row"
-                      justifyContent="space-between"
-                      spacing={1}
-                    >
-                      <Stack
-                        direction="row"
-                        spacing={0.6}
-                        alignItems="center"
-                        sx={{ minWidth: 0 }}
-                      >
-                        <Typography variant="body2" fontWeight={700} noWrap>
-                          {entry.title}
-                        </Typography>
-                        <Chip
-                          label={entry.state}
-                          size="small"
-                          sx={{ height: 19, fontSize: "0.62rem" }}
-                        />
-                      </Stack>
-                      <Typography
-                        variant="caption"
-                        color="text.secondary"
-                        sx={{ flexShrink: 0 }}
-                      >
-                        {time(entry.occurred_at_ms)}
-                      </Typography>
-                    </Stack>
-                    <Typography
-                      variant="caption"
-                      color="text.secondary"
-                      sx={{
-                        display: "block",
-                        mt: 0.15,
-                        overflowWrap: "anywhere",
-                      }}
-                    >
-                      {meta.join(" · ")}
-                    </Typography>
-                    <Typography
-                      variant="body2"
-                      sx={{ mt: 0.35, overflowWrap: "anywhere" }}
-                    >
-                      {entry.summary}
-                    </Typography>
-                  </ButtonBase>
-                  <Tooltip
-                    title={copiedKey === entry.id ? "Copied" : "Copy log ID"}
-                  >
-                    <IconButton
-                      size="small"
-                      aria-label="Copy log ID"
-                      onClick={() => copy(entry.id, entry.id)}
-                      sx={{ mt: -0.35 }}
-                    >
-                      {copiedKey === entry.id
-                        ? <Check sx={{ fontSize: glyphSize(16) }} />
-                        : <ContentCopy sx={{ fontSize: glyphSize(15) }} />}
-                    </IconButton>
-                  </Tooltip>
-                  <IconButton
-                    size="small"
-                    aria-label={expanded
-                      ? "Collapse log detail"
-                      : "Expand log detail"}
-                    onClick={() => toggleDetail(entry)}
-                    sx={{ mt: -0.35 }}
-                  >
-                    {expanded
-                      ? <ExpandLess sx={{ fontSize: glyphSize(18) }} />
-                      : <ExpandMore sx={{ fontSize: glyphSize(18) }} />}
-                  </IconButton>
-                </Stack>
-                {expanded && detailState && (
-                  <LogDetail
-                    state={detailState}
-                    copiedKey={copiedKey}
-                    onCopy={copy}
-                  />
-                )}
-              </Box>
-            </Box>
-          );
-        })}
-      </Stack>
-      {nextCursor && (
-        <Button
-          size="small"
-          disabled={loadingMore}
-          onClick={() => void loadPage(nextCursor, true)}
-          startIcon={loadingMore ? <CircularProgress size={desktopSize(14)} /> : undefined}
-        >
-          Load more
-        </Button>
-      )}
-      <Typography variant="caption" color="text.disabled">
-        Lists and details load on demand. PostgreSQL keeps the durable index;
-        raw service evidence remains in VictoriaLogs.
-      </Typography>
-    </Stack>
+    <UsageLogsView
+      dense={dense}
+      filters={filters}
+      draftFilters={draftFilters}
+      filterOpen={filterOpen}
+      logs={logs}
+      nextCursor={nextCursor}
+      loading={loading}
+      loadingMore={loadingMore}
+      error={error}
+      expandedId={expandedId}
+      details={details}
+      copiedKey={copiedKey}
+      onRefresh={refresh}
+      onLoadMore={() => {
+        if (nextCursor) void loadPage(nextCursor, true);
+      }}
+      onFiltersChange={setFilters}
+      onDraftFiltersChange={setDraftFilters}
+      onOpenFilters={openFilters}
+      onCloseFilters={() => setFilterOpen(false)}
+      onApplyFilters={() => {
+        setFilters(draftFilters);
+        setFilterOpen(false);
+      }}
+      onResetFilters={resetFilters}
+      onToggleDetail={toggleDetail}
+      onCopy={copy}
+    />
   );
 }

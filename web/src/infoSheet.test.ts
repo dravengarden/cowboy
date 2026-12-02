@@ -13,7 +13,7 @@ const detailsSource =
 const timeRangeSource = await readFile(
   new URL("./ObservabilityFilters.tsx", import.meta.url), "utf8",
 );
-const usageLogsSource = (await readFile(new URL("./UsageLogs.tsx", import.meta.url), "utf8")) + "\n" + (await readFile(new URL("./usage/UsageLogDetail.tsx", import.meta.url), "utf8"));
+const usageLogsSource = (await readFile(new URL("./UsageLogs.tsx", import.meta.url), "utf8")) + "\n" + (await readFile(new URL("./usage/UsageLogsView.tsx", import.meta.url), "utf8")) + "\n" + (await readFile(new URL("./usage/UsageLogDetail.tsx", import.meta.url), "utf8"));
 const sheetSource = await readFile(
   new URL("./Sheet.tsx", import.meta.url), "utf8",
 );
@@ -39,7 +39,7 @@ test("nested observability sheets portal their scrims above the iOS safe area", 
     true,
   );
   assertEquals(
-    usageLogsSource.includes('portal\n        title="Filter diagnostic logs"'),
+    /portal\s+title="Filter diagnostic logs"/.test(usageLogsSource),
     true,
   );
 });
