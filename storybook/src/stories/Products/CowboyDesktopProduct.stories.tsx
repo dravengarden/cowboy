@@ -1,3 +1,6 @@
+import type { DesktopReviewChanges } from "@cowboy/web/desktop/review/useDesktopReviewChanges";
+import type { CodeChange } from "@cowboy/web/review/codeApi";
+import { type GitReviewEntry, groupGitChanges, reviewQueue } from "@cowboy/web/review/gitReviewModel";
 import React, { useMemo, useState } from "react";
 import {
   Add,
@@ -213,19 +216,35 @@ const INITIAL_SESSIONS: ProductSession[] = [
   },
 ];
 
-const DEMO_CHANGES = {
-  repo_root: "/srv/storage/fast0/agent/worktrees/cowboy/storybook-11",
-  branch: "feat/cowboy-ui-refactor-deep",
-  upstream: "origin/main",
-  staged: [
-    { path: "web/src/store.ts", status: "modified", additions: 142, deletions: 5684 },
-    { path: "web/src/usage/UsageLogsView.tsx", status: "added", additions: 368, deletions: 0 },
-  ],
-  unstaged: [
-    { path: "web/src/tools/ToolDetailsPanels.tsx", status: "added", additions: 241, deletions: 0 },
-  ],
-  untracked: [],
-} as any;
+const DEMO_CHANGES: CodeChange[] = [
+  {
+    path: "web/src/store.ts",
+    status: "modified",
+    staged: true,
+    unstaged: false,
+    fingerprint: "fp-store-1",
+    additions: 142,
+    deletions: 5684,
+  },
+  {
+    path: "web/src/usage/UsageLogsView.tsx",
+    status: "added",
+    staged: true,
+    unstaged: false,
+    fingerprint: "fp-logs-1",
+    additions: 368,
+    deletions: 0,
+  },
+  {
+    path: "web/src/tools/ToolDetailsPanels.tsx",
+    status: "added",
+    staged: false,
+    unstaged: true,
+    fingerprint: "fp-tools-1",
+    additions: 241,
+    deletions: 0,
+  },
+];
 
 const DEMO_TASKS: TaskSummary[] = [
   {
@@ -345,7 +364,32 @@ function CowboyDesktopProduct({
   const [reviewed, setReviewed] = useState<Set<string>>(() => new Set());
   const [unreadOnly, setUnreadOnly] = useState(false);
   const [streamMode, setStreamMode] = useState(false);
-  const [selectedEntry, setSelectedEntry] = useState<any>({ scope: "staged", change: (DEMO_CHANGES as any).staged[0] });
+  const desktopReviewChanges = useMemo<DesktopReviewChanges>(() => {
+    const sections = groupGitChanges(DEMO_CHANGES);
+    const queue = reviewQueue(sections);
+    return {
+      sections,
+      queue,
+      comparison: null,
+      ownerKey: "desk-s1:local",
+      result: {
+        apiVersion: 1,
+        head: "feat/cowboy-ui-refactor-deep",
+        revision: "rev-88",
+        changes: DEMO_CHANGES,
+        truncated: false,
+        comparisons: [],
+      },
+      comparisonMatched: true,
+      dataRevision: 1,
+      loading: false,
+      error: false,
+      bufferMode: "owned",
+      setComparison: () => {},
+      refresh: () => {},
+    };
+  }, []);
+  const [selectedEntry, setSelectedEntry] = useState<GitReviewEntry>(() => desktopReviewChanges.queue[0]!);
   const [commentTarget, setCommentTarget] = useState<ReviewCommentTarget | null>(
     initialWorkView === "review"
       ? {
@@ -856,7 +900,7 @@ function CowboyDesktopProduct({
                         body: "Strict topological DAG with rt.ops bridge.",
                       },
                     ]}
-                    changes={DEMO_CHANGES}
+                    changes={desktopReviewChanges}
                     reviewed={reviewed}
                     progress={{}}
                     openKey={entryKey(selectedEntry)}

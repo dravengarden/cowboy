@@ -638,7 +638,7 @@ function CowboyMobileProduct({
           <ReviewDocumentFooter
             sessionId={activeSession.id}
             path="web/src/store.ts"
-            checks
+            checks={false}
             visible
             counts={{ added: 142, removed: 5684 }}
             hunkCount={3}
