@@ -246,31 +246,30 @@ pub async fn swarm_status(
                 visible_channels,
             })
         }
-        SwarmActor::Worker {
-            member, mut swarm, ..
-        } => {
+        SwarmActor::Worker { member, swarm, .. } => {
             let visible: BTreeSet<&str> = member.channels.iter().map(String::as_str).collect();
-            swarm.plan_json = redact_plan_json_for_channels(&swarm.plan_json, &visible);
+            let swarm_id = swarm.swarm_id.clone();
+            let redacted_swarm = redact_swarm_for_worker(*swarm, &visible);
             let members = store
-                .list_swarm_members(&swarm.swarm_id)
+                .list_swarm_members(&swarm_id)
                 .await
                 .map_err(|e| SwarmError::new("storage_error", e.to_string()))?
                 .into_iter()
                 .map(|m| redact_member_for_worker(&member, &visible, m))
                 .collect();
             let tasks = store
-                .list_swarm_tasks(&swarm.swarm_id)
+                .list_swarm_tasks(&swarm_id)
                 .await
                 .map_err(|e| SwarmError::new("storage_error", e.to_string()))?
                 .into_iter()
                 .filter(|t| visible.contains(t.channel.as_str()))
                 .collect();
             let cursors = store
-                .list_swarm_cursors(&swarm.swarm_id, Some(&member.member_id))
+                .list_swarm_cursors(&swarm_id, Some(&member.member_id))
                 .await
                 .map_err(|e| SwarmError::new("storage_error", e.to_string()))?;
             Ok(SwarmStatusView {
-                swarm: Some(*swarm),
+                swarm: Some(redacted_swarm),
                 members,
                 tasks,
                 cursors,
@@ -282,6 +281,21 @@ pub async fn swarm_status(
             })
         }
     }
+}
+
+/// Redact coordinator/account/machine private identifiers and unsubscribed plan
+/// sections from `SwarmRecord` before returning `swarm.status` to a worker.
+pub(crate) fn redact_swarm_for_worker(
+    mut swarm: SwarmRecord,
+    visible_channels: &BTreeSet<&str>,
+) -> SwarmRecord {
+    swarm.plan_json = redact_plan_json_for_channels(&swarm.plan_json, visible_channels);
+    swarm.coordinator_session_id.clear();
+    swarm.owner_user_id.clear();
+    swarm.provider_account_id.clear();
+    swarm.runtime_machine_id.clear();
+    swarm.target_machine_id.clear();
+    swarm
 }
 
 /// Redact peer member records before returning `swarm.status` to a worker so
@@ -317,16 +331,18 @@ fn redact_plan_json_for_channels(plan_json: &str, visible: &BTreeSet<&str>) -> S
     let Ok(mut val) = serde_json::from_str::<serde_json::Value>(plan_json) else {
         return "{}".to_owned();
     };
-    if let Some(tasks) = val.get_mut("tasks").and_then(|t| t.as_array_mut()) {
-        tasks.retain(|item| {
-            let ch = item
-                .get("channel")
-                .and_then(|c| c.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("main");
-            visible.contains(ch)
-        });
+    for key in ["tasks", "groups"] {
+        if let Some(items) = val.get_mut(key).and_then(|t| t.as_array_mut()) {
+            items.retain(|item| {
+                let ch = item
+                    .get("channel")
+                    .and_then(|c| c.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("main");
+                visible.contains(ch)
+            });
+        }
     }
     serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_owned())
 }
@@ -971,5 +987,49 @@ mod tests {
         assert!(!serialized.contains("acct-secret"));
         assert!(!serialized.contains("secret-ch"));
         assert!(!serialized.contains("secret stderr"));
+
+        let swarm = SwarmRecord {
+            swarm_id: "swm-1".to_owned(),
+            coordinator_session_id: "coord-sess-secret".to_owned(),
+            owner_user_id: "owner-secret".to_owned(),
+            provider_account_id: "acct-secret".to_owned(),
+            runtime_machine_id: "machine-rt-secret".to_owned(),
+            target_machine_id: "machine-tgt-secret".to_owned(),
+            title: "Test Swarm".to_owned(),
+            state: SwarmState::Active,
+            write_fence: false,
+            plan_json: serde_json::json!({
+                "groups": [
+                    { "name": "visible", "channel": "main" },
+                    { "name": "hidden", "channel": "secret-ch" }
+                ]
+            })
+            .to_string(),
+            next_message_seq: 1,
+            coordinator_last_post_seq: 0,
+            coordinator_wake_generation: 0,
+            coordinator_last_wake_dispatched_at_ms: None,
+            total_wakeups: 0,
+            max_total_wakeups: 120,
+            max_turns_per_member: 30,
+            budget_notified_at_ms: None,
+            budget_alert_override_used_at_ms: None,
+            last_all_mention_at_ms: None,
+            last_activity_at_ms: 1,
+            last_stall_notified_seq: 0,
+            clear_generation: 0,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+            closed_at_ms: None,
+        };
+        let redacted_swarm = redact_swarm_for_worker(swarm, &visible);
+        let swarm_json = serde_json::to_string(&redacted_swarm).unwrap();
+        assert!(!swarm_json.contains("coord-sess-secret"));
+        assert!(!swarm_json.contains("owner-secret"));
+        assert!(!swarm_json.contains("acct-secret"));
+        assert!(!swarm_json.contains("machine-rt-secret"));
+        assert!(!swarm_json.contains("machine-tgt-secret"));
+        assert!(!swarm_json.contains("secret-ch"));
+        assert!(swarm_json.contains("visible"));
     }
 }

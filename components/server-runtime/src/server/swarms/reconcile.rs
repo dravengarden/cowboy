@@ -137,6 +137,28 @@ pub async fn run_reconciler(state: Arc<AppState>, mut shutdown: watch::Receiver<
     cfg_watcher.abort();
 }
 
+/// Returns true when a `NoticeDeliveryState::Unknown` reason is still in-doubt
+/// and may be promoted to `consumed` (late `TurnEnd` via `projection.rs`) or
+/// reopened to `enqueued` (`UndeliveredPrompt`).
+pub(crate) fn is_in_doubt_unknown_reason(reason: Option<&str>) -> bool {
+    matches!(
+        reason,
+        Some("worker_stopped" | "turn_unconfirmed" | "dispatch_unconfirmed")
+    )
+}
+
+/// Returns true only when a durable swarm notice has reached a FINAL settled
+/// state (`consumed` or a non-in-doubt `unknown` reason such as
+/// `turn_not_completed`, `superseded_by_user_turn`, `dispatch_abandoned`, or
+/// `reconcile_turn_abandoned`).
+pub(crate) fn is_notice_final_settled(state: NoticeDeliveryState, reason: Option<&str>) -> bool {
+    match state {
+        NoticeDeliveryState::Consumed => true,
+        NoticeDeliveryState::Unknown => !is_in_doubt_unknown_reason(reason),
+        NoticeDeliveryState::Enqueued | NoticeDeliveryState::Accepted => false,
+    }
+}
+
 /// Handle a durably committed `TurnEnd` for either a Swarm worker or a Swarm
 /// Coordinator (zero race against `store_writer.rs`!).
 pub async fn on_turn_end_committed(state: &Arc<AppState>, session_id: &str, _stop_reason: &str) {
@@ -145,6 +167,27 @@ pub async fn on_turn_end_committed(state: &Arc<AppState>, session_id: &str, _sto
     };
     if let Ok(Some(member)) = store.swarm_member_by_session_id(session_id).await {
         if member.state == SwarmMemberState::Working {
+            // Guard against a late TurnEnd from an older turn settling a newer
+            // wake_generation whose notice is still enqueued/accepted/in-doubt!
+            let turn_cid = crate::store::swarms::completion_id_for_swarm_wake(
+                &member.swarm_id,
+                &member.member_id,
+                member.wake_generation,
+            );
+            if let Ok(Some(notice)) = store.swarm_notice(session_id, &turn_cid).await
+                && !is_notice_final_settled(notice.state, notice.reason.as_deref())
+            {
+                let echoed_done = matches!(
+                    store.call_notice_echo_outcome(session_id, &turn_cid).await,
+                    Ok(crate::store::NoticeEchoEvidence::Echoed {
+                        turn_completed: Some(_),
+                        ..
+                    })
+                );
+                if !echoed_done {
+                    return;
+                }
+            }
             let preview = extract_last_assistant_preview(state, session_id).await;
             if let Ok(Some((settled, silent_note))) = store
                 .settle_swarm_member_turn(
@@ -385,22 +428,21 @@ async fn reconcile_working_member(state: &Arc<AppState>, rec: &SwarmMemberRecord
     let stuck_no_worker =
         !live && now.saturating_sub(rec.updated_at_ms) >= STALE_WORKING_NO_WORKER_MS;
 
-    // Reboot/lost-hook convergence: if the current turn's durable notice
-    // (wake_generation == 0 for Turn 1, or N for wake N) is already durably
-    // settled (`consumed` or `unknown`), or its echoed TurnEnd is already
-    // committed, or the worker is idle (not Busy) with no active notice in flight,
-    // settle `working -> waiting` idempotently so members never wedge after a
-    // Controller restart or dropped post-commit hook!
+    // Reboot/lost-hook convergence: settle `working -> waiting` ONLY when the
+    // current turn's notice has reached a FINAL settled state (`consumed`, or
+    // non-in-doubt `unknown` such as `turn_not_completed`), its echoed TurnEnd
+    // is durably committed, or the worker is idle with no active/in-doubt notice.
+    // In-doubt `unknown` reasons (`worker_stopped`, `turn_unconfirmed`,
+    // `dispatch_unconfirmed`) wait for TurnEnd resolution or the conservative
+    // dead-worker safety valves (`session_gone`, `Crashed|Exited && !live`,
+    // 10-minute `stuck_no_worker`).
     let turn_cid = crate::store::swarms::completion_id_for_swarm_wake(
         &rec.swarm_id,
         &rec.member_id,
         rec.wake_generation,
     );
     let notice_settled = match store.swarm_notice(&rec.session_id, &turn_cid).await {
-        Ok(Some(n)) => matches!(
-            n.state,
-            NoticeDeliveryState::Consumed | NoticeDeliveryState::Unknown
-        ),
+        Ok(Some(n)) => is_notice_final_settled(n.state, n.reason.as_deref()),
         _ => false,
     };
     let echo_finished = if !notice_settled {
@@ -423,14 +465,24 @@ async fn reconcile_working_member(state: &Arc<AppState>, rec: &SwarmMemberRecord
             .ok()
             .flatten()
             .is_none();
-
-    if session_gone
+    let conservative_dead_worker = session_gone
         || (matches!(status, Some(Status::Crashed | Status::Exited)) && !live)
-        || stuck_no_worker
-        || notice_settled
-        || echo_finished
-        || idle_without_active_notice
-    {
+        || stuck_no_worker;
+
+    if conservative_dead_worker || notice_settled || echo_finished || idle_without_active_notice {
+        if conservative_dead_worker && !notice_settled {
+            // Finalize any lingering in-doubt notice on an abandoned/dead turn
+            // so future wakes are not blocked by `has_active_swarm_notice_tx`.
+            let _ = store
+                .release_stuck_swarm_notice(
+                    &rec.swarm_id,
+                    &turn_cid,
+                    false,
+                    "reconcile_turn_abandoned",
+                    now,
+                )
+                .await;
+        }
         let preview = extract_last_assistant_preview(state, &rec.session_id).await;
         if let Ok(Some((settled, silent_note))) = store
             .settle_swarm_member_turn(&rec.member_id, rec.active_turn_seq, preview.as_deref(), now)
@@ -578,7 +630,7 @@ async fn reconcile_in_flight_notice(
                         &notice.swarm_id,
                         &notice.completion_id,
                         revert_member,
-                        "dispatch_unconfirmed",
+                        "dispatch_abandoned",
                         now,
                     )
                     .await;
@@ -630,5 +682,48 @@ pub async fn cleanup_aborted_start(
         let _ = store
             .confirm_swarm_member_failed(member_id, error, now_ms())
             .await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn in_doubt_unknown_notices_are_not_treated_as_settled() {
+        assert!(is_notice_final_settled(
+            NoticeDeliveryState::Consumed,
+            Some("turn_completed")
+        ));
+        assert!(is_notice_final_settled(
+            NoticeDeliveryState::Unknown,
+            Some("turn_not_completed")
+        ));
+        assert!(is_notice_final_settled(
+            NoticeDeliveryState::Unknown,
+            Some("superseded_by_user_turn")
+        ));
+        assert!(is_notice_final_settled(
+            NoticeDeliveryState::Unknown,
+            Some("dispatch_abandoned")
+        ));
+        assert!(is_notice_final_settled(
+            NoticeDeliveryState::Unknown,
+            Some("reconcile_turn_abandoned")
+        ));
+        for in_doubt in ["worker_stopped", "turn_unconfirmed", "dispatch_unconfirmed"] {
+            assert!(
+                !is_notice_final_settled(NoticeDeliveryState::Unknown, Some(in_doubt)),
+                "{in_doubt} must remain in-doubt, never prematurely settled"
+            );
+        }
+        assert!(!is_notice_final_settled(
+            NoticeDeliveryState::Enqueued,
+            None
+        ));
+        assert!(!is_notice_final_settled(
+            NoticeDeliveryState::Accepted,
+            None
+        ));
     }
 }

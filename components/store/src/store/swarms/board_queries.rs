@@ -649,7 +649,8 @@ macro_rules! swarm_board_impl {
                 let active: Option<i32> = sqlx::query_scalar(
                     "SELECT 1 FROM swarm_notices \
                      WHERE swarm_id = $1 AND target_participant_id = $2 \
-                       AND state IN ('enqueued', 'accepted')",
+                       AND (state IN ('enqueued', 'accepted') \
+                            OR (state = 'unknown' AND reason IN ('worker_stopped', 'turn_unconfirmed', 'dispatch_unconfirmed')))",
                 )
                 .bind(swarm_id)
                 .bind(participant_id)
@@ -1166,7 +1167,8 @@ macro_rules! swarm_board_impl {
                            SELECT 1 FROM swarm_notices AS n \
                            WHERE n.swarm_id = m.swarm_id \
                              AND n.target_participant_id = m.member_id \
-                             AND n.state IN ('enqueued', 'accepted') \
+                             AND (n.state IN ('enqueued', 'accepted') \
+                                  OR (n.state = 'unknown' AND n.reason IN ('worker_stopped', 'turn_unconfirmed', 'dispatch_unconfirmed'))) \
                        ) \
                      GROUP BY m.swarm_id, m.member_id \
                      ORDER BY earliest ASC, m.member_id ASC",
@@ -1246,7 +1248,8 @@ macro_rules! swarm_board_impl {
                      SET state = 'unknown', reason = $3, \
                          updated_at_ms = {}(updated_at_ms + 1, $4) \
                      WHERE swarm_id = $1 AND completion_id = $2 \
-                       AND state IN ('enqueued', 'accepted') \
+                       AND (state IN ('enqueued', 'accepted') \
+                            OR (state = 'unknown' AND reason IN ('worker_stopped', 'turn_unconfirmed', 'dispatch_unconfirmed'))) \
                      RETURNING target_participant_id",
                     $max_fn
                 );

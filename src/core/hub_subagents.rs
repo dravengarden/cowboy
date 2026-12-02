@@ -147,9 +147,49 @@ impl Hub {
             .is_some_and(|s| s.meta.is_orchestrated_child())
     }
 
+    /// Attach any pre-persisted Stage 2 subagent or Stage 3 swarm worker identity
+    /// and launch policy from Hub settings onto `meta` BEFORE `project_new_session`
+    /// inserts the session or broadcasts `SessionUpdated`. This prevents emitting
+    /// temporary root sidebar entries without ever sending destructive
+    /// `SessionRemoved` frames for live child sessions.
+    pub(super) fn apply_persisted_child_identity(&self, meta: &mut crate::model::SessionMeta) {
+        if meta.swarm_member_id.is_none() {
+            let ident_key = format!("{SESSION_SWARM_IDENTITY_PREFIX}{}", meta.id);
+            if let Some(ident) = self
+                .setting(&ident_key)
+                .and_then(|value| serde_json::from_value::<PersistedSwarmIdentity>(value).ok())
+            {
+                let policy_key = format!("{SESSION_SWARM_POLICY_PREFIX}{}", meta.id);
+                let policy = self
+                    .setting(&policy_key)
+                    .and_then(|value| serde_json::from_value::<SwarmLaunchPolicy>(value).ok());
+                meta.swarm_id = Some(ident.swarm_id);
+                meta.swarm_coordinator_id = Some(ident.coordinator_session_id);
+                meta.swarm_member_id = Some(ident.member_id);
+                meta.swarm_member_name = Some(ident.member_name);
+                meta.swarm_policy = policy;
+            }
+        }
+        if meta.subagent_parent_id.is_none() {
+            let parent_key = format!("{SESSION_SUBAGENT_PARENT_PREFIX}{}", meta.id);
+            if let Some(parent_id) = self
+                .setting(&parent_key)
+                .and_then(|value| value.as_str().map(str::to_owned))
+                .filter(|s| !s.is_empty())
+            {
+                let policy_key = format!("{SESSION_SUBAGENT_POLICY_PREFIX}{}", meta.id);
+                let policy = self
+                    .setting(&policy_key)
+                    .and_then(|value| serde_json::from_value::<SubagentLaunchPolicy>(value).ok());
+                meta.subagent_parent_id = Some(parent_id);
+                meta.subagent_policy = policy;
+            }
+        }
+    }
+
     /// Persist and project Stage 3 Swarm worker identity & trusted launch
-    /// policy onto `session_id` (must be called before launching the worker).
-    /// Never call this on a Swarm Coordinator session!
+    /// policy onto `session_id` (must be called before registering/launching the
+    /// worker). Never call this on a Swarm Coordinator session!
     pub fn set_swarm_identity(&self, session_id: &str, policy: SwarmLaunchPolicy) {
         let ident = PersistedSwarmIdentity {
             swarm_id: policy.swarm_id.clone(),
@@ -165,28 +205,13 @@ impl Hub {
             format!("{SESSION_SWARM_POLICY_PREFIX}{session_id}"),
             serde_json::to_value(&policy).unwrap_or(serde_json::Value::Null),
         );
-        let owner = {
-            let mut sessions = self.inner.sessions.lock();
-            sessions.get_mut(session_id).map(|s| {
-                s.meta.swarm_id = Some(ident.swarm_id);
-                s.meta.swarm_coordinator_id = Some(ident.coordinator_session_id);
-                s.meta.swarm_member_id = Some(ident.member_id);
-                s.meta.swarm_member_name = Some(ident.member_name);
-                s.meta.swarm_policy = Some(policy);
-                s.meta.owner_user_id.clone()
-            })
-        };
-        if let Some(owner_user_id) = owner {
-            // Remove any temporary root sidebar entry that was projected during
-            // session registration before the swarm worker identity attached.
-            let seq = self.next_session_fanout_seq();
-            self.publish_session_frame(
-                super::Outbound::SessionRemoved {
-                    session_id: session_id.to_owned(),
-                },
-                seq,
-                Some(owner_user_id),
-            );
+        let mut sessions = self.inner.sessions.lock();
+        if let Some(s) = sessions.get_mut(session_id) {
+            s.meta.swarm_id = Some(ident.swarm_id);
+            s.meta.swarm_coordinator_id = Some(ident.coordinator_session_id);
+            s.meta.swarm_member_id = Some(ident.member_id);
+            s.meta.swarm_member_name = Some(ident.member_name);
+            s.meta.swarm_policy = Some(policy);
         }
     }
 
@@ -263,23 +288,10 @@ impl Hub {
             format!("{SESSION_SUBAGENT_POLICY_PREFIX}{session_id}"),
             serde_json::to_value(&policy).unwrap_or(serde_json::Value::Null),
         );
-        let owner = {
-            let mut sessions = self.inner.sessions.lock();
-            sessions.get_mut(session_id).map(|s| {
-                s.meta.subagent_parent_id = Some(parent_session_id);
-                s.meta.subagent_policy = Some(policy);
-                s.meta.owner_user_id.clone()
-            })
-        };
-        if let Some(owner_user_id) = owner {
-            let seq = self.next_session_fanout_seq();
-            self.publish_session_frame(
-                super::Outbound::SessionRemoved {
-                    session_id: session_id.to_owned(),
-                },
-                seq,
-                Some(owner_user_id),
-            );
+        let mut sessions = self.inner.sessions.lock();
+        if let Some(s) = sessions.get_mut(session_id) {
+            s.meta.subagent_parent_id = Some(parent_session_id);
+            s.meta.subagent_policy = Some(policy);
         }
     }
 
@@ -410,11 +422,24 @@ mod tests {
     }
 
     #[test]
-    fn reconcile_swarm_identities_fails_closed_on_missing_durable_member_and_set_identity_removes_ghost()
-     {
-        use crate::core::{Hub, Outbound, SessionOrigin, SessionRegistration};
+    fn reconcile_swarm_identities_fails_closed_and_preseeded_identity_suppresses_sidebar_broadcast()
+    {
+        use crate::core::{Hub, SessionOrigin, SessionRegistration};
         use crate::runtime_wire::SwarmLaunchPolicy;
         let hub = Hub::new();
+        let policy = SwarmLaunchPolicy {
+            swarm_id: "swm-1".into(),
+            coordinator_session_id: "coord-1".into(),
+            member_id: "mem-1".into(),
+            member_name: "alpha".into(),
+            depth: 1,
+            enable_write_tools: false,
+            enable_mcp_tools: false,
+        };
+        // Pre-seed swarm identity before session registration: creation must
+        // attach identity atomically and emit NEITHER SessionUpdated NOR SessionRemoved.
+        hub.set_swarm_identity("sess-ghost", policy);
+        let mut rx = hub.subscribe();
         hub.create_session(SessionRegistration {
             id: "sess-ghost".into(),
             provider: "antigravity".into(),
@@ -435,27 +460,15 @@ mod tests {
             owner_user_id: Some("u1".into()),
             owner_username: Some("u1".into()),
         });
-        let mut rx = hub.subscribe();
-        let policy = SwarmLaunchPolicy {
-            swarm_id: "swm-1".into(),
-            coordinator_session_id: "coord-1".into(),
-            member_id: "mem-1".into(),
-            member_name: "alpha".into(),
-            depth: 1,
-            enable_write_tools: false,
-            enable_mcp_tools: false,
-        };
-        hub.set_swarm_identity("sess-ghost", policy);
-        let mut saw_removed = false;
-        while let Ok(frame) = rx.try_recv() {
-            if matches!(frame.outbound(), Outbound::SessionRemoved { session_id } if session_id == "sess-ghost")
-            {
-                saw_removed = true;
-            }
-        }
         assert!(
-            saw_removed,
-            "set_swarm_identity must emit SessionRemoved so temporary root sidebar entry disappears"
+            rx.try_recv().is_err(),
+            "pre-seeded swarm child must emit neither SessionUpdated nor destructive SessionRemoved"
+        );
+        assert!(
+            hub.session_list_for_client(|_| true)
+                .iter()
+                .all(|s| s.id != "sess-ghost"),
+            "swarm child must stay hidden from client root session list"
         );
 
         // Reconciling against empty durable swarm_members must strip swarm_policy,

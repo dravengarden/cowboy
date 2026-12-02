@@ -316,7 +316,7 @@ impl Hub {
         }
     }
 
-    pub(super) fn next_session_fanout_seq(&self) -> u64 {
+    fn next_session_fanout_seq(&self) -> u64 {
         self.inner.session_fanout_seq.fetch_add(1, Ordering::AcqRel) + 1
     }
 

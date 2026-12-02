@@ -790,6 +790,107 @@ async fn run_board_digest_and_delivery_tests(store: &Store, suffix: &str) {
         .unwrap();
     assert_eq!(withdrawn.state, NoticeDeliveryState::Consumed);
     assert_eq!(withdrawn.reason.as_deref(), Some("already_read"));
+
+    // In-doubt Unknown notices (`turn_unconfirmed`, `worker_stopped`, `dispatch_unconfirmed`)
+    // MUST still count as active notices (blocking overlapping wake N+1) until resolved
+    // to a final state (`consumed` or `dispatch_abandoned`).
+    let m_cur = store.swarm_member_by_id(&mem_id).await.unwrap().unwrap();
+    if m_cur.state == SwarmMemberState::Working {
+        store
+            .settle_swarm_member_turn(&mem_id, m_cur.active_turn_seq, Some("done"), 1_020_500)
+            .await
+            .unwrap();
+    }
+    store
+        .post_swarm_message(PostSwarmMessage {
+            swarm_id: swarm_id.clone(),
+            channel: "main".to_owned(),
+            sender_participant_id: COORDINATOR_PARTICIPANT_ID.to_owned(),
+            sender_name: "coordinator".to_owned(),
+            sender_kind: SwarmSenderKind::Coordinator,
+            body: "@alpha in-doubt notice test 1".to_owned(),
+            mentions: vec![mem_id.clone()],
+            target_participant_ids: vec![mem_id.clone()],
+            screenshot_json: None,
+            operation_id: Some("post-indoubt-1".to_owned()),
+            is_non_coordinator_all_mention: false,
+            clear_held_target_ids: Vec::new(),
+            now_ms: 1_021_000,
+        })
+        .await
+        .unwrap();
+    let AdmitSwarmWakeOutcome::Admitted {
+        member: working_m,
+        notice: indoubt_notice,
+    } = store
+        .admit_swarm_wake(&swarm_id, &mem_id, 1_025_000)
+        .await
+        .unwrap()
+    else {
+        panic!("expected wake Admitted for in-doubt test");
+    };
+    store
+        .mark_call_notice_unknown(
+            &working_m.session_id,
+            &indoubt_notice.completion_id,
+            "turn_unconfirmed",
+            None,
+            1_025_100,
+        )
+        .await
+        .unwrap();
+    // Simulate a settle while notice is still in-doubt: active_swarm_notice_for_participant
+    // still returns it, and admit_swarm_wake refuses overlapping wake N+1!
+    assert!(
+        store
+            .active_swarm_notice_for_participant(&swarm_id, &mem_id)
+            .await
+            .unwrap()
+            .is_some(),
+        "turn_unconfirmed must still count as active notice"
+    );
+    store
+        .settle_swarm_member_turn(&mem_id, working_m.active_turn_seq, Some("ok"), 1_025_200)
+        .await
+        .unwrap();
+    assert!(
+        matches!(
+            store
+                .admit_swarm_wake(&swarm_id, &mem_id, 1_030_000)
+                .await
+                .unwrap(),
+            AdmitSwarmWakeOutcome::ActiveNoticeInFlight
+        ),
+        "in-doubt turn_unconfirmed notice must block overlapping wake N+1"
+    );
+    // Finalizing the stuck notice to `dispatch_abandoned` releases the block!
+    assert!(
+        store
+            .release_stuck_swarm_notice(
+                &swarm_id,
+                &indoubt_notice.completion_id,
+                false,
+                "dispatch_abandoned",
+                1_030_100,
+            )
+            .await
+            .unwrap()
+    );
+    assert!(
+        store
+            .active_swarm_notice_for_participant(&swarm_id, &mem_id)
+            .await
+            .unwrap()
+            .is_none(),
+        "final dispatch_abandoned notice must no longer count as active"
+    );
+    assert!(matches!(
+        store
+            .admit_swarm_wake(&swarm_id, &mem_id, 1_035_000)
+            .await
+            .unwrap(),
+        AdmitSwarmWakeOutcome::Admitted { .. }
+    ));
 }
 
 async fn run_tasks_caps_retention_and_clear_tests(store: &Store, suffix: &str) {

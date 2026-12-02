@@ -1137,7 +1137,9 @@ macro_rules! swarm_lifecycle_impl {
                 let sql = format!(
                     "SELECT {NOTICE_COLS} FROM swarm_notices \
                      WHERE swarm_id = $1 AND target_participant_id = $2 \
-                       AND state IN ('enqueued', 'accepted')"
+                       AND (state IN ('enqueued', 'accepted') \
+                            OR (state = 'unknown' AND reason IN ('worker_stopped', 'turn_unconfirmed', 'dispatch_unconfirmed'))) \
+                     ORDER BY created_at_ms DESC LIMIT 1"
                 );
                 sqlx::query_as::<_, NoticeRow>(&sql)
                     .bind(swarm_id)
@@ -1157,7 +1159,8 @@ macro_rules! swarm_lifecycle_impl {
                     let sql = format!(
                         "SELECT {NOTICE_COLS} FROM swarm_notices \
                          WHERE (state IN ('enqueued', 'accepted') \
-                             OR (state = 'unknown' AND reason IN ('worker_stopped', 'turn_unconfirmed') AND echo_seq IS NOT NULL)) \
+                             OR (state = 'unknown' AND reason IN ('worker_stopped', 'turn_unconfirmed') AND echo_seq IS NOT NULL) \
+                             OR (state = 'unknown' AND reason = 'dispatch_unconfirmed')) \
                            AND (created_at_ms > $1 OR (created_at_ms = $1 AND completion_id > $2)) \
                          ORDER BY created_at_ms ASC, completion_id ASC LIMIT $3"
                     );
@@ -1172,6 +1175,7 @@ macro_rules! swarm_lifecycle_impl {
                         "SELECT {NOTICE_COLS} FROM swarm_notices \
                          WHERE state IN ('enqueued', 'accepted') \
                             OR (state = 'unknown' AND reason IN ('worker_stopped', 'turn_unconfirmed') AND echo_seq IS NOT NULL) \
+                            OR (state = 'unknown' AND reason = 'dispatch_unconfirmed') \
                          ORDER BY created_at_ms ASC, completion_id ASC LIMIT $1"
                     );
                     sqlx::query_as::<_, NoticeRow>(&sql)

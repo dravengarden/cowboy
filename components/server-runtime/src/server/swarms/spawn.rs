@@ -427,32 +427,35 @@ async fn launch_admitted_member(
             member: running,
             notice,
         } => {
-            let _ = store
-                .post_swarm_message(PostSwarmMessage {
-                    swarm_id: running.swarm_id.clone(),
-                    channel: channel.to_owned(),
-                    sender_participant_id: ctx.spawned_by_id.clone(),
-                    sender_name: ctx.spawned_by_name.clone(),
-                    sender_kind: if ctx.depth == 1 {
-                        SwarmSenderKind::Coordinator
-                    } else {
-                        SwarmSenderKind::Worker
-                    },
-                    body: assignment_brief,
-                    mentions: vec![running.name.clone()],
-                    target_participant_ids: Vec::new(),
-                    screenshot_json: None,
-                    operation_id: Some(format!("add-brief:{operation_id}:{idx}")),
-                    is_non_coordinator_all_mention: false,
-                    clear_held_target_ids: Vec::new(),
-                    now_ms: now_ms(),
-                })
-                .await;
+            post_assignment_brief(
+                store,
+                &running.swarm_id,
+                channel,
+                ctx,
+                &running.name,
+                assignment_brief,
+                operation_id,
+                idx,
+            )
+            .await;
             submit_swarm_notice_if_enqueued(state, &running.session_id, &notice.completion_id)
                 .await;
             Ok(*running)
         }
-        StartSwarmMemberOutcome::ParkedWaiting { member: parked, .. } => Ok(*parked),
+        StartSwarmMemberOutcome::ParkedWaiting { member: parked, .. } => {
+            post_assignment_brief(
+                store,
+                &parked.swarm_id,
+                channel,
+                ctx,
+                &parked.name,
+                assignment_brief,
+                operation_id,
+                idx,
+            )
+            .await;
+            Ok(*parked)
+        }
         StartSwarmMemberOutcome::NotStarting => {
             reconcile::cleanup_aborted_start(
                 state,
@@ -467,6 +470,40 @@ async fn launch_admitted_member(
             ))
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn post_assignment_brief(
+    store: &crate::store::Store,
+    swarm_id: &str,
+    channel: &str,
+    ctx: &SpawnContext,
+    member_name: &str,
+    assignment_brief: String,
+    operation_id: &str,
+    idx: usize,
+) {
+    let _ = store
+        .post_swarm_message(PostSwarmMessage {
+            swarm_id: swarm_id.to_owned(),
+            channel: channel.to_owned(),
+            sender_participant_id: ctx.spawned_by_id.clone(),
+            sender_name: ctx.spawned_by_name.clone(),
+            sender_kind: if ctx.depth == 1 {
+                SwarmSenderKind::Coordinator
+            } else {
+                SwarmSenderKind::Worker
+            },
+            body: assignment_brief,
+            mentions: vec![member_name.to_owned()],
+            target_participant_ids: Vec::new(),
+            screenshot_json: None,
+            operation_id: Some(format!("add-brief:{operation_id}:{idx}")),
+            is_non_coordinator_all_mention: false,
+            clear_held_target_ids: Vec::new(),
+            now_ms: now_ms(),
+        })
+        .await;
 }
 
 fn validate_write_tools_eligibility(
@@ -934,6 +971,7 @@ fn build_worker_turn1_prompt_spec(
 }
 
 async fn persist_swarm_policy_before_register(
+    state: &AppState,
     store: &crate::store::Store,
     coord_session_id: &str,
     member: &SwarmMemberRecord,
@@ -977,6 +1015,11 @@ async fn persist_swarm_policy_before_register(
         )
         .await
         .map_err(|e| SwarmError::new("storage_error", e.to_string()))?;
+    // Pre-seed Hub settings so `project_new_session` attaches `swarm_*`
+    // atomically on insertion and never broadcasts a temporary root sidebar entry.
+    state
+        .hub
+        .set_swarm_identity(&member.session_id, policy.clone());
     Ok(policy)
 }
 
@@ -991,7 +1034,7 @@ async fn prepare_worker_session(
     // CRITICAL: Persist durable swarm identity & launch policy BEFORE registering
     // or starting the worker session so a crash between registration and setting
     // flush can NEVER restore the worker as an unrestricted root session!
-    let policy = persist_swarm_policy_before_register(store, &coord_meta.id, member).await?;
+    let policy = persist_swarm_policy_before_register(state, store, &coord_meta.id, member).await?;
 
     let Response::RuntimePrepared { runtime: location } = state
         .machine_control

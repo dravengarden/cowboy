@@ -3101,7 +3101,8 @@ impl Hub {
         self.project_new_session(meta, false)
     }
 
-    fn project_new_session(&self, meta: SessionMeta, persist: bool) -> bool {
+    fn project_new_session(&self, mut meta: SessionMeta, persist: bool) -> bool {
+        self.apply_persisted_child_identity(&mut meta);
         let id = meta.id.clone();
         // Managed children take only their parent's preset.
         let config_preferences = if meta
