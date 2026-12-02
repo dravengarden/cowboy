@@ -42,7 +42,10 @@ import {
   lost,
   missing,
   parsePdfPages,
+  READ_ONLY_SUBAGENT_TOOLS,
   Retained,
+  SUBAGENT_TOOL_NAMES,
+  WRITABLE_SUBAGENT_TOOLS,
   remoteMessage,
   sha256,
   splice,
@@ -54,6 +57,16 @@ import {
   url,
   validFileBufferPolicy,
 } from "./facade-tools.mjs";
+import {
+  isDurableSubagentId,
+  killDurableSubagent,
+  listDurableSubagents,
+  sendDurableSubagentMessage,
+  startDurableSubagent,
+  stopDurableSubagent,
+  syncDurableDefinition,
+  waitDurableSubagent,
+} from "./subagent-durable.mjs";
 import { MANAGED_FACADE_TOOLS } from "./managed.mjs";
 import {
   formatPostEditNote,
@@ -185,6 +198,7 @@ export class Facade {
       onAdmit = () => {},
       authorize = () => ({ allowed: true }),
       managed = false,
+      subagentPolicy = undefined,
       stopConfirmMs = LIMITS.stopConfirmMs,
       publishTimeoutMs = LIMITS.publishTimeoutMs,
       diagnostics = undefined,
@@ -199,6 +213,7 @@ export class Facade {
     this.connection = connection;
     this.now = now;
     this.managed = managed;
+    this.subagentPolicy = subagentPolicy;
     this.stopConfirmMs = stopConfirmMs;
     this.publishTimeoutMs = publishTimeoutMs;
     this.diagnostics = diagnostics;
@@ -281,7 +296,26 @@ export class Facade {
     this.onAdmit = typeof onAdmit === "function" ? onAdmit : () => {};
   }
 
-  tools() {
+  effectiveChannelPolicy(session, channelPolicy) {
+    if (this.subagentPolicy) {
+      return {
+        isSubagent: true,
+        readOnly: Boolean(this.subagentPolicy.read_only),
+        allowMcp: Boolean(this.subagentPolicy.allow_mcp),
+      };
+    }
+    const local = channelPolicy ?? session?.policy;
+    if (local?.isSubagent || session?.parent !== undefined) {
+      return {
+        isSubagent: true,
+        readOnly: Boolean(local?.readOnly),
+        allowMcp: local?.allowMcp !== false,
+      };
+    }
+    return undefined;
+  }
+
+  tools(channelPolicy = undefined) {
     if (this.managed) {
       // The keeper refuses writes anyway; a managed child is never offered
       // them, and RunCommand's description names no StopCommand.
@@ -297,6 +331,13 @@ export class Facade {
             : tool,
         );
     }
+    const policy = this.effectiveChannelPolicy(undefined, channelPolicy);
+    if (policy?.isSubagent) {
+      const allowed = policy.readOnly ? READ_ONLY_SUBAGENT_TOOLS : WRITABLE_SUBAGENT_TOOLS;
+      const base = structuredClone(TOOLS).filter((tool) => allowed.includes(tool.name));
+      const extTools = policy.allowMcp ? (this.extensions?.childTools() ?? []) : [];
+      return [...base, ...extTools];
+    }
     const base = structuredClone(TOOLS);
     if (this.extensions?.supportsBackgroundCommands?.() === true) {
       const run = base.find((tool) => tool.name === "RunCommand");
@@ -310,6 +351,33 @@ export class Facade {
         if (run.inputSchema.properties.timeout_seconds) {
           run.inputSchema.properties.timeout_seconds.maximum = 14_400;
         }
+      }
+    }
+    if (this.extensions?.supportsDurableSubagents?.() === true) {
+      const sub = base.find((tool) => tool.name === "Subagent");
+      const worktrees = this.extensions?.supportsSubagentWorktrees?.() === true;
+      if (sub?.inputSchema?.properties) {
+        sub.description = `${sub.description}${worktrees ? " Set workspace:'share' or 'branch' for an isolated worktree subagent; combine with background:true to run asynchronously across turns with a [Cowboy] completion notice." : ""}`;
+        sub.inputSchema.properties.workspace = {
+          type: "string",
+          enum: worktrees ? ["inherit", "share", "branch"] : ["inherit"],
+          description: worktrees
+            ? "Workspace mode: 'inherit' (default, in-turn), 'share' (isolated git worktree sharing repo objects), or 'branch' (isolated clone)"
+            : "Workspace mode ('inherit')",
+        };
+        sub.inputSchema.properties.background = {
+          type: "boolean",
+          description:
+            "Run asynchronously across turns as a durable Cowboy subagent; Cowboy delivers a [Cowboy] completion notice when it finishes (requires workspace 'share' or 'branch')",
+        };
+      }
+      const send = base.find((tool) => tool.name === "SendSubagentMessage");
+      if (send?.inputSchema?.properties) {
+        send.inputSchema.properties.background = {
+          type: "boolean",
+          description:
+            "For durable subagents: return immediately and deliver a [Cowboy] completion notice when it finishes",
+        };
       }
     }
     return [...base, ...(this.extensions?.tools() ?? [])];
@@ -341,10 +409,18 @@ export class Facade {
   }
 
   /** `childId` is a subagent of `parentId`: its lost effects end the parent's turn too. */
-  link(childId, parentId) {
+  link(childId, parentId, policy = undefined) {
     const session = this.session(childId);
     session.parent = parentId;
     session.parentTurn = this.session(parentId).turn;
+    session.policy = policy ?? { isSubagent: true, readOnly: false, allowMcp: true };
+  }
+
+  /** Re-link an idle Tier A subagent to its parent's current turn on reopen(). */
+  relinkParentTurn(childId, parentId, parentFacadeTurn = undefined) {
+    const session = this.session(childId);
+    session.parent = parentId;
+    session.parentTurn = parentFacadeTurn ?? this.session(parentId).turn;
   }
 
   /**
@@ -1139,14 +1215,14 @@ export class Facade {
    * `!entry.committed` latch (R2-M13) and commits dedupe tokens only when the relay
    * write succeeds.
    */
-  async callForMcp(sessionId, name, args, relayId, { signal, commitReply }) {
+  async callForMcp(sessionId, name, args, relayId, { signal, commitReply, channelPolicy }) {
     const session = sessionId === undefined ? undefined : this.sessions.get(sessionId);
     const callTurn = session?.turn;
     if (callTurn) callTurn.openCalls += 1;
     const call = { sessionId, name, args };
     let rawResult;
     try {
-      rawResult = await this.answer(call, { signal });
+      rawResult = await this.answer(call, { signal, channelPolicy });
     } finally {
       if (callTurn && callTurn.openCalls > 0) callTurn.openCalls -= 1;
     }
@@ -1259,12 +1335,12 @@ ${WRAP_UP_NOTE}`,
     return { ...result, content };
   }
 
-  async answer(call, { signal = undefined } = {}) {
+  async answer(call, { signal = undefined, channelPolicy = undefined } = {}) {
     if (this.closing) throw new ToolError("Antigravity proxy is shutting down");
-    return this.answerOnce(call, { signal });
+    return this.answerOnce(call, { signal, channelPolicy });
   }
 
-  async answerOnce(call, { signal = undefined } = {}) {
+  async answerOnce(call, { signal = undefined, channelPolicy = undefined } = {}) {
     const { sessionId, name } = call;
     let { args } = call;
     const failure = (text) => ({ content: [{ type: "text", text }], isError: true });
@@ -1311,7 +1387,14 @@ ${WRAP_UP_NOTE}`,
         ),
       StopCommand: (decision) => this.stopCommand(session, turn, execArgs, { decision, signal }),
       Subagent: (decision) => this.subagent(sessionId, turn, execArgs, { decision, signal }),
-      StopSubagent: () => this.stopSubagent(sessionId, execArgs),
+      SendSubagentMessage: (decision) =>
+        this.sendSubagentMessage(sessionId, turn, execArgs, { decision, signal }),
+      ManageSubagents: (decision) =>
+        this.manageSubagents(sessionId, turn, execArgs, { decision, signal }),
+      DefineSubagent: (decision) =>
+        this.defineSubagent(sessionId, turn, execArgs, { decision, signal }),
+      StopSubagent: (decision) =>
+        this.stopSubagent(sessionId, turn, execArgs, { decision, signal }),
       // Presentation only (the proxy shows it as the session's plan); it
       // never reaches the target.
       UpdatePlan: async () => {
@@ -1327,6 +1410,22 @@ ${WRAP_UP_NOTE}`,
     const extension = !Object.hasOwn(handlers, name) && this.extensions?.has(name);
     if (!Object.hasOwn(handlers, name) && !extension)
       return failure(`Unknown tool ${String(name)}`);
+    const effectivePolicy = this.effectiveChannelPolicy(session, channelPolicy);
+    if (effectivePolicy?.isSubagent) {
+      if (SUBAGENT_TOOL_NAMES.includes(name)) {
+        return failure("Subagents cannot use subagent management tools.");
+      }
+      if (extension) {
+        if (!effectivePolicy.allowMcp) {
+          return failure("This subagent is not permitted to use MCP tools.");
+        }
+        if (!this.extensions.isChildAllowedTool(name)) {
+          return failure("This subagent is not permitted to call this extension tool.");
+        }
+      } else if (effectivePolicy.readOnly && !READ_ONLY_SUBAGENT_TOOLS.includes(name)) {
+        return failure("This subagent is read-only and cannot modify files or run shell commands.");
+      }
+    }
     // Capture call turn lifetime synchronously at admission for UI binding.
     try {
       this.onAdmit(call);
@@ -1374,6 +1473,7 @@ ${WRAP_UP_NOTE}`,
           }
           return await this.extensions.call(this.connection, name, execArgs, {
             beforeSend: () => this.assertAuthorizedBeforeEffect(session, turn, decision, signal),
+            ...(effectivePolicy?.isSubagent ? { channelKind: "subagent" } : {}),
           });
         }
         // A handler answers text, or (an image ReadFile) its own content blocks.
@@ -3540,7 +3640,17 @@ ${WRAP_UP_NOTE}`,
    * task returns its id to wait for again.
    */
   async subagent(sessionId, turn, args, { decision, signal } = {}) {
-    const { prompt, description, subagent_id: id, wait_seconds: wait, model } = args;
+    const {
+      prompt,
+      description,
+      role,
+      type_name: typeName,
+      workspace,
+      background,
+      subagent_id: id,
+      wait_seconds: wait,
+      model,
+    } = args;
     const host = this.subagents;
     if (host === undefined) throw new ToolError("Subagents are not available in this session.");
     if (
@@ -3549,12 +3659,29 @@ ${WRAP_UP_NOTE}`,
     ) {
       throw new ToolError(`wait_seconds must be between 0 and ${LIMITS.subagentWaitSeconds}`);
     }
+    const beforeSend = () =>
+      this.assertAuthorizedBeforeEffect(this.session(sessionId), turn, decision, signal);
     let childId = id;
     if (id !== undefined) {
-      if (prompt !== undefined || description !== undefined || model !== undefined) {
+      if (
+        prompt !== undefined ||
+        description !== undefined ||
+        model !== undefined ||
+        role !== undefined ||
+        typeName !== undefined ||
+        workspace !== undefined ||
+        background !== undefined
+      ) {
         throw new ToolError("Give either prompt or subagent_id");
       }
       if (typeof id !== "string" || !id) throw new ToolError("Invalid subagent_id");
+      if (isDurableSubagentId(id)) {
+        const outcome = await waitDurableSubagent(this, id, wait, {
+          signal: turn.abort?.signal,
+          beforeSend,
+        });
+        return renderSubagent(id, outcome);
+      }
     } else {
       if (typeof prompt !== "string" || !prompt.trim()) {
         throw new ToolError("prompt (or the subagent_id of a running subagent) is required");
@@ -3565,15 +3692,67 @@ ${WRAP_UP_NOTE}`,
       if (description !== undefined && typeof description !== "string") {
         throw new ToolError("description must be text");
       }
+      if (role !== undefined && (typeof role !== "string" || !role.trim() || role.length > 80)) {
+        throw new ToolError("role must be a non-empty string up to 80 characters");
+      }
+      if (
+        typeName !== undefined &&
+        (typeof typeName !== "string" || !typeName.trim() || typeName.length > 64)
+      ) {
+        throw new ToolError("type_name must be a valid subagent type name");
+      }
       if (
         model !== undefined &&
         (typeof model !== "string" || !model.trim() || model.length > 256)
       ) {
         throw new ToolError("model must be a non-empty model ID string");
       }
+      const wsMode = workspace === undefined ? "inherit" : workspace;
+      if (wsMode !== "inherit" && wsMode !== "share" && wsMode !== "branch") {
+        throw new ToolError('workspace must be "inherit", "share", or "branch"');
+      }
+      if (background !== undefined && typeof background !== "boolean") {
+        throw new ToolError("background must be a boolean");
+      }
+      const isBackground = background === true;
+      if (isBackground && wsMode === "inherit") {
+        throw new ToolError(
+          'background: true requires an isolated worktree (workspace: "share" or "branch").',
+        );
+      }
+      const def = host.definitions?.resolve(typeName) ?? {
+        name: typeName ?? "self",
+        builtIn: true,
+      };
+      if (wsMode === "share" || wsMode === "branch" || isBackground) {
+        if (!def.builtIn) {
+          await syncDurableDefinition(this, def, { beforeSend });
+        }
+        const { subagentId, outcome } = await startDurableSubagent(
+          this,
+          {
+            typeName: def.name,
+            role: (role ?? description ?? def.name).trim().slice(0, 80),
+            prompt,
+            description,
+            workspace: wsMode,
+            background: isBackground,
+            ...(model !== undefined ? { model: model.trim() } : {}),
+            waitSeconds: wait,
+          },
+          { signal: turn.abort?.signal, beforeSend },
+        );
+        return renderSubagent(subagentId, outcome);
+      }
       childId = await host.start(
         sessionId,
-        { prompt, description, ...(model !== undefined ? { model: model.trim() } : {}) },
+        {
+          prompt,
+          description,
+          ...(role !== undefined ? { role: role.trim() } : {}),
+          ...(typeName !== undefined ? { typeName: def.name } : {}),
+          ...(model !== undefined ? { model: model.trim() } : {}),
+        },
         { parentFacadeTurn: turn, decision, signal },
       );
     }
@@ -3586,10 +3765,127 @@ ${WRAP_UP_NOTE}`,
     return renderSubagent(childId, outcome);
   }
 
-  async stopSubagent(sessionId, { subagent_id: id }) {
+  async sendSubagentMessage(sessionId, turn, args, { decision, signal } = {}) {
+    const { subagent_id: id, message, wait_seconds: wait, background } = args;
     const host = this.subagents;
     if (host === undefined) throw new ToolError("Subagents are not available in this session.");
     if (typeof id !== "string" || !id) throw new ToolError("Invalid subagent_id");
+    if (typeof message !== "string" || !message.trim()) {
+      throw new ToolError("message must be non-empty text");
+    }
+    if (Buffer.byteLength(message) > LIMITS.subagentPromptBytes) {
+      throw new ToolError(`message is larger than ${LIMITS.subagentPromptBytes} bytes`);
+    }
+    if (
+      wait !== undefined &&
+      (!Number.isInteger(wait) || wait < 0 || wait > LIMITS.subagentWaitSeconds)
+    ) {
+      throw new ToolError(`wait_seconds must be between 0 and ${LIMITS.subagentWaitSeconds}`);
+    }
+    if (background !== undefined && typeof background !== "boolean") {
+      throw new ToolError("background must be a boolean");
+    }
+    const beforeSend = () =>
+      this.assertAuthorizedBeforeEffect(this.session(sessionId), turn, decision, signal);
+    if (isDurableSubagentId(id)) {
+      const outcome = await sendDurableSubagentMessage(
+        this,
+        { subagentId: id, message, waitSeconds: wait, background: background === true },
+        { signal: turn.abort?.signal, beforeSend },
+      );
+      return renderSubagent(id, outcome);
+    }
+    if (background === true) {
+      throw new ToolError("background: true is only supported for durable subagents.");
+    }
+    await host.reopen(sessionId, id, message, { parentFacadeTurn: turn, decision, signal });
+    const outcome = await host.wait(
+      sessionId,
+      id,
+      (wait ?? LIMITS.subagentWaitSeconds) * 1000,
+      turn.abort?.signal,
+    );
+    return renderSubagent(id, outcome);
+  }
+
+  async manageSubagents(sessionId, turn, args, { decision, signal } = {}) {
+    const { action, subagent_ids: ids } = args;
+    const host = this.subagents;
+    if (host === undefined) throw new ToolError("Subagents are not available in this session.");
+    const beforeSend = () =>
+      this.assertAuthorizedBeforeEffect(this.session(sessionId), turn, decision, signal);
+    if (action === "list") {
+      const local = host.listLocal?.(sessionId) ?? [];
+      const durable =
+        this.extensions?.supportsDurableSubagents?.() === true
+          ? (await listDurableSubagents(this, { beforeSend })).map((item) => ({
+              subagent_id: item.subagent_id,
+              type_name: item.type_name,
+              role: item.role,
+              state: item.state,
+              workspace_mode: item.workspace_mode,
+              workspace_cwd: item.workspace_cwd,
+              tier: "durable",
+              turn_count: item.turn_seq ?? 0,
+            }))
+          : [];
+      return JSON.stringify({ subagents: [...local, ...durable] }, null, 2);
+    }
+    if (action === "kill") {
+      if (!Array.isArray(ids) || ids.length === 0 || ids.some((x) => typeof x !== "string" || !x)) {
+        throw new ToolError(
+          "ManageSubagents action 'kill' requires a non-empty subagent_ids array.",
+        );
+      }
+      const killed = [];
+      for (const id of ids) {
+        if (isDurableSubagentId(id)) {
+          await killDurableSubagent(this, id, { beforeSend });
+          killed.push(id);
+        } else {
+          await host.kill(sessionId, id);
+          killed.push(id);
+        }
+      }
+      return JSON.stringify({ killed }, null, 2);
+    }
+    if (action === "kill_all") {
+      const killed = [...(await host.killAll(sessionId))];
+      if (this.extensions?.supportsDurableSubagents?.() === true) {
+        const durable = await listDurableSubagents(this, { beforeSend });
+        for (const item of durable) {
+          if (item?.subagent_id && item.state !== "killed") {
+            await killDurableSubagent(this, item.subagent_id, { beforeSend });
+            killed.push(item.subagent_id);
+          }
+        }
+      }
+      return JSON.stringify({ killed }, null, 2);
+    }
+    throw new ToolError("ManageSubagents action must be 'list', 'kill', or 'kill_all'.");
+  }
+
+  async defineSubagent(sessionId, turn, args, { decision, signal } = {}) {
+    const host = this.subagents;
+    if (host === undefined) throw new ToolError("Subagents are not available in this session.");
+    const def = host.defineType(args);
+    if (this.extensions?.supportsDurableSubagents?.() === true) {
+      const beforeSend = () =>
+        this.assertAuthorizedBeforeEffect(this.session(sessionId), turn, decision, signal);
+      await syncDurableDefinition(this, def, { beforeSend });
+    }
+    return `Defined subagent type "${def.name}" (enable_write_tools=${def.enableWriteTools}, enable_mcp_tools=${def.enableMcpTools}).`;
+  }
+
+  async stopSubagent(sessionId, turn, { subagent_id: id }, { decision, signal } = {}) {
+    const host = this.subagents;
+    if (host === undefined) throw new ToolError("Subagents are not available in this session.");
+    if (typeof id !== "string" || !id) throw new ToolError("Invalid subagent_id");
+    if (isDurableSubagentId(id)) {
+      const beforeSend = () =>
+        this.assertAuthorizedBeforeEffect(this.session(sessionId), turn, decision, signal);
+      return renderSubagent(id, await stopDurableSubagent(this, id, { beforeSend }));
+    }
     return renderSubagent(id, await host.stop(sessionId, id));
   }
 }
@@ -3602,6 +3898,11 @@ ${WRAP_UP_NOTE}`,
 export function renderSubagent(id, outcome) {
   switch (outcome?.state) {
     case "running":
+      if (outcome.durable) {
+        return outcome.background
+          ? `Durable subagent ${id} is running in the background${outcome.workspaceCwd ? ` (${outcome.workspaceCwd})` : ""}. Cowboy will deliver a [Cowboy] completion notice when it finishes; use Subagent(subagent_id="${id}") to check status, StopSubagent to stop it, or ManageSubagents(kill) to terminate it.`
+          : `Durable subagent ${id} is still running${outcome.workspaceCwd ? ` (${outcome.workspaceCwd})` : ""}. Call Subagent with subagent_id "${id}" (and no prompt) to keep waiting, or end your turn to receive a [Cowboy] completion notice.`;
+      }
       return `Subagent ${id} is still running. Call Subagent with subagent_id "${id}" (and no prompt) to keep waiting, or StopSubagent to stop it. It is stopped when your turn ends.`;
     case "completed":
       return `Subagent ${id} finished.\n\n${outcome.report || "(it reported nothing)"}`;
@@ -3618,7 +3919,7 @@ export function renderSubagent(id, outcome) {
  */
 const RELAY_WRITE_TIMEOUT_MS = 10_000;
 
-export function serveMcp(stream, facade, sessionOf) {
+export function serveMcp(stream, facade, sessionOf, policyOf = () => undefined) {
   const relayId = facade.registerRelay(sessionOf);
   const activeCalls = new Map();
   let streamEnded = false;
@@ -3755,7 +4056,7 @@ export function serveMcp(stream, facade, sessionOf) {
         return;
       }
       if (method === "tools/list") {
-        await commitFor(entry, id, () => ({ result: { tools: facade.tools() } }));
+        await commitFor(entry, id, () => ({ result: { tools: facade.tools(policyOf()) } }));
         return;
       }
       if (method === "tools/call") {
@@ -3779,6 +4080,7 @@ export function serveMcp(stream, facade, sessionOf) {
             delivered = await facade.callForMcp(sid, params?.name, params?.arguments, relayId, {
               signal: entry.controller.signal,
               commitReply: (buildMessage) => commitFor(entry, id, buildMessage),
+              channelPolicy: policyOf(),
             });
           } catch {
             delivered = await commitFor(entry, id, () => ({
