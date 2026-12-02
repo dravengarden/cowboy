@@ -3,7 +3,9 @@
 // R2-16). It admits only the runtime mode's methods, replaces every session's
 // MCP servers with the Cowboy facade, appends the target projection to the
 // system prompt, and settles each turn with backend refusal evidence.
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { Compaction, compactionStatus, isCompactionPrompt } from "./compaction.mjs";
 import { allowedTool, WEB_TOOLS } from "./hook.mjs";
 import {
@@ -13,11 +15,13 @@ import {
   managedPrompt,
 } from "./managed.mjs";
 import {
+  isAuthStepFailure,
   isAutoContinuableStepFailure,
   isIncompleteObservation,
   markIncompleteObservation,
   noticeMatchesStepFailure,
-  observedCatalogMissFor,
+  observedCatalogMissesFor,
+  observedStepFailuresFor,
   parseNoticeStepFailure,
   PRECEDENCE,
   settledEndOffsetFor,
@@ -91,7 +95,7 @@ export const MAX_STEP_AUTO_CONTINUES = 2;
 export const DEFAULT_STEP_RETRY_DELAYS_MS = Object.freeze([1500, 3000]);
 
 /** Internal continuation prompt after a transient non-refusal model step failure. */
-export function stepRecoveryBlock(failure, structuredNonce = undefined) {
+export function stepRecoveryBlock(failure, structuredNonce = undefined, recoveryId = randomUUID()) {
   const summary = stepFailureText(failure);
   const lines = [
     STEP_RECOVERY_OPEN,
@@ -106,7 +110,7 @@ export function stepRecoveryBlock(failure, structuredNonce = undefined) {
       "followed immediately by only the JSON value matching the required JSON Schema, and nothing else.",
     );
   }
-  lines.push("</cowboy_step_recovery>");
+  lines.push(`cowboy-recovery-id: ${recoveryId}`, "</cowboy_step_recovery>");
   return {
     type: "text",
     text: lines.join("\n"),
@@ -114,7 +118,13 @@ export function stepRecoveryBlock(failure, structuredNonce = undefined) {
 }
 
 const STEP_RECOVERY_ENVELOPE =
-  /^<cowboy_step_recovery>\nThe previous inference step was interrupted by a transient backend error \([^\n]{1,200}\)\nThe session and completed tool outputs are intact\. Continue from where you stopped:\ndo not redo work that already completed, and before re-running any command with side\neffects, verify whether it already took effect\.(?:\nWhen you finish, begin your final message with the exact line cowboy-nonce: [a-f0-9-]{36}\nfollowed immediately by only the JSON value matching the required JSON Schema, and nothing else\.)?\n<\/cowboy_step_recovery>$/;
+  /^<cowboy_step_recovery>\nThe previous inference step was interrupted by a transient backend error \([^\n]{1,200}\)\nThe session and completed tool outputs are intact\. Continue from where you stopped:\ndo not redo work that already completed, and before re-running any command with side\neffects, verify whether it already took effect\.(?:\nWhen you finish, begin your final message with the exact line cowboy-nonce: [a-f0-9-]{36}\nfollowed immediately by only the JSON value matching the required JSON Schema, and nothing else\.)?\ncowboy-recovery-id: [a-f0-9-]{36}\n<\/cowboy_step_recovery>$/;
+
+const MAX_PERSISTED_RECOVERY_DIGESTS = 64;
+
+function recoveryDigest(text) {
+  return createHash("sha256").update(text).digest("hex");
+}
 
 /** Whether `text` is an exact Cowboy-generated step-recovery prompt envelope (for `session/load` replay). */
 export function isStepRecoveryEnvelope(text) {
@@ -591,12 +601,17 @@ export class AcpProxy {
     recycle = undefined,
     subagents = {},
     stepRetryDelaysMs = DEFAULT_STEP_RETRY_DELAYS_MS,
+    recoveryStateDir = undefined,
   }) {
     this.agent = agent;
     this.client = client;
     this.runtime = runtime;
     this.log = log;
     this.recycle = typeof recycle === "function" ? recycle : undefined;
+    this.recoveryStateDir =
+      typeof recoveryStateDir === "string" && recoveryStateDir.length > 0
+        ? recoveryStateDir
+        : undefined;
     this.stepRetryDelaysMs = Array.isArray(stepRetryDelaysMs)
       ? stepRetryDelaysMs
           .slice(0, MAX_STEP_AUTO_CONTINUES)
@@ -606,8 +621,12 @@ export class AcpProxy {
     this.stepRetryWaiters = new Map();
     /** Exact recovery prompt blocks injected per session so live echo suppression never drops user text. */
     this.injectedRecoveryEchoes = new Map();
+    /** Persisted SHA-256 digests of Cowboy-injected recovery blocks per session for replay provenance. */
+    this.persistedRecoveryDigests = new Map();
+    this.loadedRecoverySessions = new Set();
     /** Set once `agy`'s in-process model catalog drops a selected model key (`MODEL_NOT_FOUND`). */
     this.staleModelCatalog = false;
+    this.staleCatalogGlobal = false;
     this.staleModelKeys = new Set();
     this.staleModels = new Set();
     this.recycleRequested = false;
@@ -697,7 +716,6 @@ export class AcpProxy {
     /** The subagents this unit runs for its sessions (`subagents.mjs`). */
     this.subagents = new Subagents(this, {
       refusalText: (klass) => TURN_ERROR_TEXT[klass] ?? TURN_ERROR_TEXT.unknown_refusal,
-      stepRecoveryBlock,
       ...subagents,
     });
     Promise.resolve(runtime).then(
@@ -1788,6 +1806,10 @@ export class AcpProxy {
     }
     if (typeof modelId === "string" && modelId.length > 0) {
       this.staleModels.add(modelId);
+    } else {
+      // Without provable attribution to a single public model ID, fence the
+      // entire `agy` process catalog until the worker recycles.
+      this.staleCatalogGlobal = true;
     }
     this.abortAllStepRetryWaiters();
   }
@@ -1795,8 +1817,37 @@ export class AcpProxy {
   /** Whether this `agy` process's cached model catalog is stale for `modelId` (or overall). */
   isModelCatalogStale(modelId = undefined) {
     if (!this.staleModelCatalog) return false;
-    if (modelId === undefined || this.staleModels.size === 0) return true;
+    if (this.staleCatalogGlobal || modelId === undefined || this.staleModels.size === 0) {
+      return true;
+    }
     return this.staleModels.has(modelId) || this.staleModelKeys.has(modelId);
+  }
+
+  /** Non-recoverable JSON-RPC error reply when refusing dispatch on a stale model catalog. */
+  staleCatalogErrorReply(id) {
+    return {
+      jsonrpc: "2.0",
+      id,
+      error: {
+        code: TURN_ERROR_CODE,
+        message: "antigravity_turn_error",
+        data: {
+          message: `${stepFailureText({ status: "MODEL_NOT_FOUND", code: null, localCatalogMiss: true })} Send a message to restart and continue.`,
+          errorKind: "provider_model_not_found",
+          cowboy: {
+            antigravity_backend: {
+              class: "ok",
+              successes: 0,
+              barrier: false,
+              prompts: 0,
+              dispatches: 0,
+              transient: 0,
+              refusals: [],
+            },
+          },
+        },
+      },
+    };
   }
 
   /** Ask the launcher to recycle the stale `agy` process cleanly at a quiet boundary. */
@@ -1811,7 +1862,41 @@ export class AcpProxy {
     }
   }
 
-  /** Record one exact step-recovery block text injected into `sessionId` for echo suppression. */
+  recoveryLedgerFile(sessionId) {
+    if (!this.recoveryStateDir || typeof sessionId !== "string" || sessionId.length === 0) {
+      return undefined;
+    }
+    return join(this.recoveryStateDir, `${recoveryDigest(sessionId)}.json`);
+  }
+
+  loadRecoveryDigests(sessionId) {
+    let digests = this.persistedRecoveryDigests.get(sessionId);
+    if (!this.loadedRecoverySessions.has(sessionId)) {
+      this.loadedRecoverySessions.add(sessionId);
+      const file = this.recoveryLedgerFile(sessionId);
+      if (file) {
+        try {
+          const parsed = JSON.parse(readFileSync(file, "utf8"));
+          if (Array.isArray(parsed)) {
+            if (!digests) {
+              digests = new Set();
+              this.persistedRecoveryDigests.set(sessionId, digests);
+            }
+            for (const entry of parsed) {
+              if (typeof entry === "string" && /^[0-9a-f]{64}$/.test(entry)) {
+                digests.add(entry);
+              }
+            }
+          }
+        } catch {
+          // Missing or unreadable ledger fails closed (nothing suppressed on replay).
+        }
+      }
+    }
+    return digests;
+  }
+
+  /** Record one exact step-recovery block text injected into `sessionId` for live and replay echo suppression. */
   rememberRecoveryEcho(sessionId, text) {
     if (typeof sessionId !== "string" || typeof text !== "string") return;
     let echoes = this.injectedRecoveryEchoes.get(sessionId);
@@ -1820,13 +1905,31 @@ export class AcpProxy {
       this.injectedRecoveryEchoes.set(sessionId, echoes);
     }
     echoes.add(text);
+    const digests = this.loadRecoveryDigests(sessionId) ?? new Set();
+    this.persistedRecoveryDigests.set(sessionId, digests);
+    digests.add(recoveryDigest(text));
+    while (digests.size > MAX_PERSISTED_RECOVERY_DIGESTS) {
+      const oldest = digests.values().next().value;
+      if (oldest === undefined) break;
+      digests.delete(oldest);
+    }
+    const file = this.recoveryLedgerFile(sessionId);
+    if (file) {
+      try {
+        mkdirSync(this.recoveryStateDir, { recursive: true, mode: 0o700 });
+        writeFileSync(file, JSON.stringify([...digests]), { mode: 0o600 });
+      } catch {
+        // Best-effort persistence; live echo suppression still holds in-process.
+      }
+    }
   }
 
   /**
    * Whether `update` is an ACP echo of a Cowboy-injected step-recovery prompt:
    * during a live turn, matches only exact blocks injected into that session;
-   * during `session/load` replay (no active turn), matches only the complete
-   * generated recovery envelope so genuine user messages quoting the tag stay visible.
+   * during `session/load` replay (no active turn), requires BOTH the complete
+   * generated recovery envelope AND a persisted injected-message digest for
+   * that session so genuine pasted text is never hidden.
    */
   isInjectedStepRecoveryEcho(sessionId, update) {
     if (update?.sessionUpdate !== "user_message_chunk") return false;
@@ -1839,7 +1942,9 @@ export class AcpProxy {
       if (echoes.size === 0) this.injectedRecoveryEchoes.delete(sessionId);
       return true;
     }
-    return isStepRecoveryEnvelope(text);
+    if (!isStepRecoveryEnvelope(text)) return false;
+    const digests = this.loadRecoveryDigests(sessionId);
+    return Boolean(digests?.has(recoveryDigest(text)));
   }
 
   /** Client stdin reached EOF: latch closing and settle unwritten reservations. */
@@ -2355,29 +2460,7 @@ export class AcpProxy {
       if (this.staleModelCatalog) {
         this.releaseReservation(sessionId, preReserved);
         if (!preReserved.record.finalized) {
-          this.endPrompt(preReserved.record, {
-            jsonrpc: "2.0",
-            id,
-            error: {
-              code: TURN_ERROR_CODE,
-              message: "antigravity_turn_error",
-              data: {
-                message: `${stepFailureText({ status: "MODEL_NOT_FOUND", code: null, localCatalogMiss: true })} Send a message to restart and continue.`,
-                errorKind: "provider_model_not_found",
-                cowboy: {
-                  antigravity_backend: {
-                    class: "ok",
-                    successes: 0,
-                    barrier: false,
-                    prompts: 0,
-                    dispatches: 0,
-                    transient: 0,
-                    refusals: [],
-                  },
-                },
-              },
-            },
-          });
+          this.endPrompt(preReserved.record, this.staleCatalogErrorReply(id));
         }
         return;
       }
@@ -2471,6 +2554,13 @@ export class AcpProxy {
           }
           return;
         }
+        if (this.staleModelCatalog) {
+          this.releaseReservation(sessionId, reserved);
+          if (!promptRecord.finalized) {
+            this.endPrompt(promptRecord, this.staleCatalogErrorReply(id));
+          }
+          return;
+        }
         markPromoted();
         this.releaseReservation(sessionId, reserved);
         promptRecord.cursor = cursor;
@@ -2498,6 +2588,7 @@ export class AcpProxy {
           id,
           attempt: Symbol("attempt"),
           attemptNonce,
+          attemptConcurrent: this.subagents.hasAnyLive(),
           compacting: Boolean(promptRecord.compaction),
           wrapUp: reserved.wrapUp,
           attemptCleanup: null,
@@ -2894,12 +2985,21 @@ export class AcpProxy {
       const mergedBase = attempts(turn, baseBackend);
       const backend = turn?.childBackends?.length ? withChildren(turn, mergedBase) : mergedBase;
       const cowboy = { antigravity_backend: backend };
-      const exitUsage = totalUsage(
-        turn?.pendingRetrySettled
-          ? [...(turn?.attemptUsage ?? []), turn.pendingRetrySettled.usage]
-          : (turn?.attemptUsage ?? []),
-      );
-      if (exitUsage !== undefined) cowboy.turn_usage = exitUsage;
+      if (turn?.pendingRetrySettled) {
+        // Exited during backoff before dispatching the next attempt: every
+        // dispatched attempt has settled, so their sum is whole-turn usage.
+        const exitUsage = totalUsage([
+          ...(turn.attemptUsage ?? []),
+          turn.pendingRetrySettled.usage,
+        ]);
+        if (exitUsage !== undefined) cowboy.turn_usage = exitUsage;
+      } else if (turn?.attemptUsage?.length) {
+        // An attempt was in flight when `agy` exited without reporting its
+        // usage: publish earlier attempts as a separate subtotal, never as
+        // whole-turn `turn_usage`.
+        const partialUsage = totalUsage(turn.attemptUsage);
+        if (partialUsage !== undefined) cowboy.partial_turn_usage = partialUsage;
+      }
       if (turn?.uncertain !== undefined) cowboy.uncertain_effect = turn.uncertain;
       else if (this.facade?.hasOpenCommands?.(record.sessionId)) {
         cowboy.uncertain_effect = "process/terminate";
@@ -3564,7 +3664,11 @@ export class AcpProxy {
     const diag = turn?.cacheDiag;
     // agy's shared log lines carry no session ID, so child step counts are only
     // provably zero when no subagents ran during this turn.
-    const hadSubagents = turn?.subagents === true || Boolean(turn?.childBackends?.length);
+    const hadSubagents =
+      turn?.subagents === true ||
+      Boolean(turn?.childBackends?.length) ||
+      turn?.attemptConcurrent === true ||
+      this.subagents.hasAnyLive();
     cowboy.antigravity_cache_diagnostics = {
       schema: 1,
       backend_steps: allAttemptsMatched
@@ -3583,26 +3687,38 @@ export class AcpProxy {
       had_subagents: hadSubagents,
       subagent_steps: hadSubagents ? null : 0,
     };
-    const reconciledUsage = totalUsage(
-      message.result !== undefined
-        ? [...(turn?.attemptUsage ?? []), message.result.usage]
-        : (turn?.attemptUsage ?? []),
-    );
-    if (reconciledUsage !== undefined) cowboy.turn_usage = reconciledUsage;
-    const rawStepFailure = terminalStepFailureFor(settled);
-    const observedCatalogMiss = observedCatalogMissFor(settled);
-    const noticeFailure = parseNoticeStepFailure(turn?.terminalNotice);
-    const localCatalogMiss =
-      rawStepFailure?.localCatalogMiss === true &&
-      (!hadSubagents || noticeMatchesStepFailure(turn?.terminalNotice, rawStepFailure))
-        ? rawStepFailure
-        : observedCatalogMiss !== undefined &&
-            noticeMatchesStepFailure(turn?.terminalNotice, observedCatalogMiss)
-          ? observedCatalogMiss
-          : undefined;
-    if (localCatalogMiss !== undefined) {
-      this.markModelCatalogStale(localCatalogMiss.modelKey);
+    let reconciledUsage;
+    if (message.result !== undefined) {
+      reconciledUsage = totalUsage([...(turn?.attemptUsage ?? []), message.result.usage]);
+      if (reconciledUsage !== undefined) cowboy.turn_usage = reconciledUsage;
+    } else if (turn?.attemptUsage?.length) {
+      // Only treat prior attempt usage as a whole-turn total when the failed
+      // final attempt is proven from complete evidence to have consumed zero
+      // backend tokens; otherwise expose prior attempts as a separate subtotal.
+      const finalProvenZero =
+        !isIncompleteObservation(settled) && settled.successes === 0 && settled.dispatches === 0;
+      const priorUsage = totalUsage(turn.attemptUsage);
+      if (priorUsage !== undefined) {
+        if (finalProvenZero) {
+          reconciledUsage = priorUsage;
+          cowboy.turn_usage = priorUsage;
+        } else {
+          cowboy.partial_turn_usage = priorUsage;
+        }
+      }
     }
+    const rawStepFailure = terminalStepFailureFor(settled);
+    const observedCatalogMisses = observedCatalogMissesFor(settled);
+    const observedStepFailures = observedStepFailuresFor(settled);
+    const noticeFailure = parseNoticeStepFailure(turn?.terminalNotice);
+    for (const miss of observedCatalogMisses) {
+      this.markModelCatalogStale(miss.modelKey);
+    }
+    const localCatalogMiss = !hadSubagents
+      ? rawStepFailure?.localCatalogMiss === true
+        ? rawStepFailure
+        : undefined
+      : observedCatalogMisses.find((miss) => noticeMatchesStepFailure(turn?.terminalNotice, miss));
     if (violation !== undefined || cowboy.antigravity_backend.class !== "ok") {
       const text =
         violation !== undefined
@@ -3662,70 +3778,110 @@ export class AcpProxy {
       });
     }
     const parentOwnsStepFailure = hadSubagents
-      ? noticeMatchesStepFailure(turn?.terminalNotice, rawStepFailure)
-      : turn?.terminalNotice === undefined ||
-        noticeFailure === undefined ||
-        noticeMatchesStepFailure(turn.terminalNotice, rawStepFailure);
+      ? rawStepFailure !== undefined &&
+        noticeMatchesStepFailure(turn?.terminalNotice, rawStepFailure)
+      : rawStepFailure !== undefined &&
+        (turn?.terminalNotice === undefined ||
+          noticeFailure === undefined ||
+          noticeMatchesStepFailure(turn.terminalNotice, rawStepFailure));
     if (
-      rawStepFailure !== undefined &&
       uncertain === undefined &&
       message.result?.stopReason === "end_turn" &&
       turn !== undefined &&
       turn.cancelled !== true &&
-      record.cancelled !== true &&
-      parentOwnsStepFailure
+      record.cancelled !== true
     ) {
-      if (this.closing || this.killed !== undefined) {
-        // Worker is already shutting down (e.g. `agy` exited during retry backoff):
-        // never advertise a live-worker `keep_worker_alive` continuation.
-        return this.endPrompt(record, {
-          jsonrpc: "2.0",
-          id: replyId,
-          error: {
-            code: TURN_ERROR_CODE,
-            message: "antigravity_turn_error",
-            data: {
-              message: this.killed ?? "Antigravity ended before finishing the turn.",
-              cowboy,
+      if (parentOwnsStepFailure) {
+        if (this.closing || this.killed !== undefined) {
+          // Worker is already shutting down (e.g. `agy` exited during retry backoff):
+          // never advertise a live-worker `keep_worker_alive` continuation.
+          return this.endPrompt(record, {
+            jsonrpc: "2.0",
+            id: replyId,
+            error: {
+              code: TURN_ERROR_CODE,
+              message: "antigravity_turn_error",
+              data: {
+                message: this.killed ?? "Antigravity ended before finishing the turn.",
+                cowboy,
+              },
             },
-          },
-        });
-      }
-      if (rawStepFailure.recoverable === false) {
-        // Non-recoverable auth/permission failure (bare 401/403 with no proven
-        // refusal): fail the turn and hold the queue without parking the
-        // account, matching keep_worker_alive, or offering one-tap Continue.
+          });
+        }
+        if (this.staleModelCatalog) {
+          // A local model-catalog miss latched during this turn or its backoff:
+          // never advertise a live-worker continuation against a stale proxy.
+          return this.endPrompt(record, {
+            jsonrpc: "2.0",
+            id: replyId,
+            error: {
+              code: TURN_ERROR_CODE,
+              message: "antigravity_turn_error",
+              data: {
+                message: `${stepFailureText(rawStepFailure)} Antigravity's local model catalog became stale; send a message to restart and continue.`,
+                errorKind: "provider_model_not_found",
+                cowboy,
+              },
+            },
+          });
+        }
+        if (rawStepFailure.recoverable === false) {
+          // Non-recoverable step failure (bare 401/403 with no proven refusal, or
+          // unrecognized non-retryable transport status): fail the turn and hold
+          // the queue without parking the account or offering live Continue.
+          const authError = isAuthStepFailure(rawStepFailure);
+          return this.endPrompt(record, {
+            jsonrpc: "2.0",
+            id: replyId,
+            error: {
+              code: TURN_ERROR_CODE,
+              message: "antigravity_turn_error",
+              data: {
+                message: stepFailureText(rawStepFailure),
+                ...(authError ? { errorKind: "provider_auth_failed" } : {}),
+                cowboy,
+              },
+            },
+          });
+        }
+        cowboy.antigravity_step_failure = {
+          status: rawStepFailure.status,
+          code: rawStepFailure.code,
+        };
         return this.endPrompt(record, {
           jsonrpc: "2.0",
           id: replyId,
           error: {
             code: TURN_ERROR_CODE,
-            message: "antigravity_turn_error",
+            message: `${STEP_FAILED_PREFIX}${stepFailureCode(rawStepFailure)}`,
             data: {
               message: stepFailureText(rawStepFailure),
-              errorKind: "provider_auth_failed",
+              errorKind: "provider_step_failed",
               cowboy,
             },
           },
         });
       }
-      cowboy.antigravity_step_failure = {
-        status: rawStepFailure.status,
-        code: rawStepFailure.code,
-      };
-      return this.endPrompt(record, {
-        jsonrpc: "2.0",
-        id: replyId,
-        error: {
-          code: TURN_ERROR_CODE,
-          message: `${STEP_FAILED_PREFIX}${stepFailureCode(rawStepFailure)}`,
-          data: {
-            message: stepFailureText(rawStepFailure),
-            errorKind: "provider_step_failed",
-            cowboy,
+      if (noticeFailure !== undefined && observedStepFailures.length > 0) {
+        // The owner emitted a parseable terminal warning while the shared log
+        // records a different/superseded failure (e.g. a concurrent child wrote
+        // the latest log line): decline retry and return a non-retrying turn
+        // error rather than falling through to a successful `end_turn` or
+        // attributing an uncorroborated specific backend/catalog cause.
+        return this.endPrompt(record, {
+          jsonrpc: "2.0",
+          id: replyId,
+          error: {
+            code: TURN_ERROR_CODE,
+            message: "antigravity_turn_error",
+            data: {
+              message:
+                "Antigravity ended the turn after a backend warning; send a message to retry.",
+              cowboy,
+            },
           },
-        },
-      });
+        });
+      }
     }
     const result = structuredClone(message.result);
     if (this.staleModelCatalog && !this.closing) {
@@ -3908,6 +4064,8 @@ export class AcpProxy {
     const stopped = () =>
       settled.class !== "ok" ||
       stepFailed ||
+      this.staleModelCatalog === true ||
+      observedCatalogMissesFor(settled).length > 0 ||
       // No room to retire this attempt's message: its answer would be lost.
       structured.retired.size >= MAX_MESSAGES ||
       structured.ambiguous === true ||
@@ -3942,6 +4100,7 @@ export class AcpProxy {
     turn.closed = false;
     turn.terminalNotice = undefined;
     turn.attempt = Symbol("attempt");
+    turn.attemptConcurrent = this.subagents.hasAnyLive();
     turn.attemptCleanup = null;
     runtime.facade.beginTurn(record.sessionId, {
       wrapUp: turn.wrapUp,
@@ -3970,24 +4129,24 @@ export class AcpProxy {
     if (!turn || record.compaction || turn.compacting) return false;
     if (message.error !== undefined || message.result?.stopReason !== "end_turn") return false;
     if (isIncompleteObservation(settled)) return false;
-    const hadSubagents = turn.subagents === true || Boolean(turn.childBackends?.length);
-    const observedCatalogMiss = observedCatalogMissFor(settled);
-    const noticeFailure = parseNoticeStepFailure(turn.terminalNotice);
-    if (
-      observedCatalogMiss !== undefined &&
-      noticeMatchesStepFailure(turn.terminalNotice, observedCatalogMiss)
-    ) {
-      this.markModelCatalogStale(observedCatalogMiss.modelKey);
-      return false;
+    const hadSubagents =
+      turn.subagents === true ||
+      Boolean(turn.childBackends?.length) ||
+      turn.attemptConcurrent === true ||
+      this.subagents.hasAnyLive();
+    const observedCatalogMisses = observedCatalogMissesFor(settled);
+    for (const miss of observedCatalogMisses) {
+      this.markModelCatalogStale(miss.modelKey);
     }
+    if (observedCatalogMisses.length > 0 || this.staleModelCatalog) return false;
+    // Decline automatic recovery whenever concurrent sessions made the shared
+    // `agy` process log ambiguous (`agyNotice` is parsed from ordinary text and
+    // cannot establish provider-owned retry ownership).
+    if (hadSubagents) return false;
+    const noticeFailure = parseNoticeStepFailure(turn.terminalNotice);
     const failure = terminalStepFailureFor(settled);
     if (!isAutoContinuableStepFailure(failure)) return false;
-    if (hadSubagents) {
-      if (!noticeMatchesStepFailure(turn.terminalNotice, failure)) return false;
-    } else if (
-      noticeFailure !== undefined &&
-      !noticeMatchesStepFailure(turn.terminalNotice, failure)
-    ) {
+    if (noticeFailure !== undefined && !noticeMatchesStepFailure(turn.terminalNotice, failure)) {
       return false;
     }
     const maxRetries = Math.min(MAX_STEP_AUTO_CONTINUES, this.stepRetryDelaysMs.length);
@@ -3999,6 +4158,8 @@ export class AcpProxy {
     const stopped = () =>
       settled.class !== "ok" ||
       Boolean(turn.childBackends?.some((item) => item.class !== "ok")) ||
+      turn.subagents === true ||
+      this.subagents.hasAnyLive() ||
       this.closing === true ||
       this.killed !== undefined ||
       this.staleModelCatalog === true ||
@@ -4050,25 +4211,31 @@ export class AcpProxy {
 
       // Inspect any intervening log bytes written during backoff so a
       // background refusal or catalog miss between cursors is never skipped.
+      // Always merge proven refusals and catalog misses BEFORE applying the
+      // Stop fence so cancelling during the gap read never drops account state.
       const gapFrom = settledEndOffsetFor(settled);
       if (gapFrom !== undefined) {
         const gap = await Promise.resolve(
           runtime.evidence.settle(gapFrom, record.sessionId, undefined),
         ).catch(() => undefined);
+        if (gap && gap.class !== "ok") {
+          turn.attemptBackends.push(gap);
+          if (turn.cancelled || record.cancelled) turn.stepAutoRetryCancelled = true;
+          return false;
+        }
+        const gapCatalogMisses = gap ? observedCatalogMissesFor(gap) : [];
+        for (const miss of gapCatalogMisses) {
+          this.markModelCatalogStale(miss.modelKey);
+        }
+        if (gapCatalogMisses.length > 0) {
+          if (turn.cancelled || record.cancelled) turn.stepAutoRetryCancelled = true;
+          return false;
+        }
         if (stopped()) {
           if (turn.cancelled || record.cancelled) turn.stepAutoRetryCancelled = true;
           return false;
         }
         if (!gap || isIncompleteObservation(gap)) return false;
-        if (gap.class !== "ok") {
-          turn.attemptBackends.push(gap);
-          return false;
-        }
-        const gapCatalogMiss = observedCatalogMissFor(gap);
-        if (gapCatalogMiss !== undefined) {
-          this.markModelCatalogStale(gapCatalogMiss.modelKey);
-          return false;
-        }
         cursor = settledEndOffsetFor(gap) ?? gapFrom;
       } else {
         cursor = await Promise.resolve(runtime.evidence.mark()).catch(() => undefined);
@@ -4104,6 +4271,7 @@ export class AcpProxy {
     turn.closed = false;
     turn.terminalNotice = undefined;
     turn.attempt = Symbol("attempt");
+    turn.attemptConcurrent = this.subagents.hasAnyLive();
     turn.attemptCleanup = null;
     runtime.facade.beginTurn(record.sessionId, {
       wrapUp: turn.wrapUp,

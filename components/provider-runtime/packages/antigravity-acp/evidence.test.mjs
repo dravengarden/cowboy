@@ -7,10 +7,13 @@ import {
   AgyLog,
   BARRIER_METHOD,
   classify,
+  isAuthStepFailure,
   isAutoContinuableStepFailure,
   isIncompleteObservation,
   noticeMatchesStepFailure,
   observedCatalogMissFor,
+  observedCatalogMissesFor,
+  observedStepFailuresFor,
   parseNoticeStepFailure,
   parseRecords,
   parseStepTimings,
@@ -697,5 +700,80 @@ test("unknown model key step failure parses strictly as non-recoverable MODEL_NO
     const parsed = classify(parseRecords(rejected));
     assert.equal(parsed.class, "ok", rejected);
     assert.equal(terminalStepFailureFor(parsed), undefined, rejected);
+  }
+});
+
+test("R2 hardening: concurrent AgyLog reads isolate offsets, short/shrunk reads mark incomplete, unknown status supersedes 404, and overlapping catalog misses keep every key", async () => {
+  // 1. Unknown mixed-case statusTransport supersedes an earlier 404 as non-retryable, non-auth failure.
+  const log404ThenUnknown = [
+    "E1202 05:17:44.000000 100 errorreport.go:282] agent executor error: generating and executing: transport error (NotFound, HTTP 404): Requested entity was not found.",
+    "E1202 05:17:45.000000 100 errorreport.go:282] agent executor error: generating and executing: transport error (OtherFailure): custom vendor fault",
+  ].join("\n");
+  const unknownResult = classify(parseRecords(log404ThenUnknown));
+  assert.equal(unknownResult.class, "ok");
+  const unknownFailure = terminalStepFailureFor(unknownResult);
+  assert.deepEqual(unknownFailure, {
+    status: null,
+    code: null,
+    recoverable: false,
+    unrecognizedStatus: true,
+  });
+  assert.equal(isAutoContinuableStepFailure(unknownFailure), false);
+  assert.equal(isAuthStepFailure(unknownFailure), false);
+  assert.equal(observedStepFailuresFor(unknownResult).length, 2);
+
+  // 2. Overlapping catalog misses retain every model key (never overwritten by the last key).
+  const overlappingCatalog = [
+    "E1202 05:50:17.000000 100 errorreport.go:282] agent executor error: generating and executing: unknown model key MODEL_PLACEHOLDER_M532: model not found",
+    "E1202 05:50:18.000000 100 errorreport.go:282] agent executor error: generating and executing: unknown model key MODEL_PLACEHOLDER_M999: model not found",
+  ].join("\n");
+  const catalogResult = classify(parseRecords(overlappingCatalog));
+  const misses = observedCatalogMissesFor(catalogResult);
+  assert.deepEqual(
+    misses.map((m) => m.modelKey),
+    ["MODEL_PLACEHOLDER_M532", "MODEL_PLACEHOLDER_M999"],
+  );
+  assert.equal(
+    observedCatalogMissFor(catalogResult, "MODEL_PLACEHOLDER_M532")?.modelKey,
+    "MODEL_PLACEHOLDER_M532",
+  );
+
+  // 3. Concurrent AgyLog.settle reads isolate per-call byte counts (no shared lastBytesRead overwrite).
+  const dir = mkdtempSync(join(tmpdir(), "cowboy-agy-conc-"));
+  try {
+    const file = join(dir, "acp-server-20261202-7777.log");
+    const firstLine = "I1202 05:00:00.000000 7777 server.go:1] short\n";
+    const secondLine =
+      "E1202 05:00:01.000000 7777 errorreport.go:282] agent executor error: generating and executing: transport error (NotFound, HTTP 404): Requested entity was not found.\n";
+    writeFileSync(file, firstLine);
+    const log = new AgyLog(dir, 7777);
+    const origRead = log.read.bind(log);
+    let releaseFirst;
+    const firstGate = new Promise((resolve) => {
+      releaseFirst = resolve;
+    });
+    let calls = 0;
+    log.read = async (from, to) => {
+      const idx = ++calls;
+      const text = await origRead(from, to);
+      if (idx === 1) await firstGate;
+      return text;
+    };
+    const p1 = log.settle(0, "owner", "end_turn");
+    await new Promise((r) => setTimeout(r, 20));
+    appendFileSync(file, secondLine);
+    const p2 = log.settle(0, "child", "end_turn");
+    const s2 = await p2;
+    releaseFirst();
+    const s1 = await p1;
+    assert.equal(settledEndOffsetFor(s1), Buffer.byteLength(firstLine, "utf8"));
+    assert.equal(settledEndOffsetFor(s2), Buffer.byteLength(firstLine + secondLine, "utf8"));
+
+    // 4. Truncated/shrunk file (size < cursor) marks observation incomplete without advancing endOffset.
+    const shrunk = await log.settle(999_999, "owner", "end_turn");
+    assert.equal(isIncompleteObservation(shrunk), true);
+    assert.equal(settledEndOffsetFor(shrunk), undefined);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -92,16 +92,19 @@ Component release 3.176.0 records `cowboy.provider-runtime` 1.3.52
 (`cowboy-antigravity-acp` 1.0.44), hardening Antigravity `agy` 1.5.20 step-failure
 recovery: `evidence.mjs`, `proxy.mjs`, and `subagents.mjs` add strictly gated
 bounded in-turn automatic continuation (up to 2 retries with interruptible
-backoff and echo-suppressed `<cowboy_step_recovery>` continuation prompts, never
-replaying the original user prompt) for proven transient non-refusal backend step
-failures (`NOT_FOUND`/HTTP 404 and terminal 5xx/`INTERNAL`/`UNAVAILABLE`/
-`DEADLINE_EXCEEDED`), falling back cleanly to `antigravity_step_failed:<slug>`
-when retries are exhausted; and `evidence.mjs`/`proxy.mjs` parse anchored local
-model-catalog cache misses (`errorreport.go: generating and executing: unknown
-model key <key>: model not found`) as non-recoverable `MODEL_NOT_FOUND` turn
-errors (`antigravity_turn_error`, `errorKind: "provider_model_not_found"`, never
-auto-retried in the stale worker and never parking the account) so the stale
-`agy` process is replaced cleanly on the next message. `antigravity` advances to
+backoff and persisted-provenance echo-suppressed `<cowboy_step_recovery>`
+continuation prompts, never replaying the original user prompt) for proven
+transient non-refusal backend step failures (`NOT_FOUND`/HTTP 404 and terminal
+5xx/`INTERNAL`/`UNAVAILABLE`/`DEADLINE_EXCEEDED`) on unambiguous single-session
+turns (declining automatic recovery when concurrent sessions share `agy`'s
+process log), falling back cleanly to `antigravity_step_failed:<slug>` when
+retries are exhausted; and `evidence.mjs`/`proxy.mjs`/`subagents.mjs` parse
+anchored local model-catalog cache misses (`errorreport.go: generating and
+executing: unknown model key <key>: model not found`) as non-recoverable
+`MODEL_NOT_FOUND` turn errors (`antigravity_turn_error`, `errorKind:
+"provider_model_not_found"`, never auto-retried in the stale worker and never
+parking the account) with clean idle worker recycling and prompt-admission
+fencing so the stale `agy` process is replaced cleanly on the next message. `antigravity` advances to
 0.2.56, and the six companion Providers pinning `cowboy.provider-runtime` advance
 by one patch version with unchanged runtime bytes (`claude-code` 3.20.100,
 `claude-deepseek` 3.1.117, `codex` 3.6.58, `codex-deepseek` 3.1.116,

@@ -2,12 +2,13 @@
 //! P2 initialize capability parsing/clamping, per-attempt nonce injection,
 //! and reliable-first `cowboy/wrapUpHint` dispatch.
 
-use agent_client_protocol::schema::v1::{PromptRequest, SessionId};
+use agent_client_protocol::schema::v1::{ContentBlock, PromptRequest, SessionId};
 use agent_client_protocol::{Agent, ConnectionTo, JsonRpcNotification};
 use parking_lot::Mutex;
 use serde_json::{Map, Value};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, oneshot};
 
 use crate::runtime_wire::{CURRENT_TURN_CAPABILITIES_UPDATE, DeliveryTarget};
 use crate::wrap_up::{
@@ -277,24 +278,143 @@ pub fn attach_prompt_meta(
     }
 }
 
-/// Receive the next reliable `AgentCommand` while giving `cmd_rx` strict
-/// `biased;` priority over coalesced best-effort wrap-up hints.
+/// Receive the next reliable `AgentCommand` while giving recycle exit and
+/// `cmd_rx` strict `biased;` priority over coalesced best-effort wrap-up hints.
 pub async fn recv_command_or_hint<T, F>(
     cmd_rx: &mut tokio::sync::mpsc::UnboundedReceiver<T>,
     slot: Option<&WrapUpHintSlot>,
+    recycle_requested: &AtomicBool,
+    recycle_notify: &Notify,
     mut on_hint: F,
 ) -> Option<T>
 where
     F: FnMut(&WrapUpHintSlot),
 {
-    let Some(slot) = slot else {
-        return cmd_rx.recv().await;
-    };
     loop {
-        tokio::select! {
-            biased;
-            cmd = cmd_rx.recv() => return cmd,
-            () = slot.notified() => on_hint(slot),
+        let recycled = recycle_notify.notified();
+        tokio::pin!(recycled);
+        if recycle_requested.load(Ordering::Acquire) {
+            return None;
+        }
+        match slot {
+            None => {
+                tokio::select! {
+                    biased;
+                    () = &mut recycled => return None,
+                    cmd = cmd_rx.recv() => return cmd,
+                }
+            }
+            Some(slot) => {
+                tokio::select! {
+                    biased;
+                    () = &mut recycled => return None,
+                    cmd = cmd_rx.recv() => return cmd,
+                    () = slot.notified() => on_hint(slot),
+                }
+            }
+        }
+    }
+}
+
+pub(crate) type PendingPromptPayload = (
+    Vec<ContentBlock>,
+    Option<String>,
+    Option<oneshot::Sender<Result<String, String>>>,
+);
+
+/// Convert ACP content blocks into `(text, json_values)` for durable requeue.
+pub(crate) fn prompt_blocks_to_requeue(blocks: &[ContentBlock]) -> (String, Vec<Value>) {
+    let content: Vec<Value> = blocks
+        .iter()
+        .map(|b| serde_json::to_value(b).unwrap_or(Value::Null))
+        .collect();
+    let text = content
+        .iter()
+        .filter_map(|v| v.get("text").and_then(Value::as_str))
+        .collect::<Vec<_>>()
+        .join("\n");
+    (text, content)
+}
+
+/// Return one accepted but undispatched prompt to the durable queue with its
+/// original `cmid` and content blocks (or resolve its oneshot caller with an error).
+pub(crate) fn salvage_one_prompt(
+    blocks: Vec<ContentBlock>,
+    cmid: Option<String>,
+    completion: Option<oneshot::Sender<Result<String, String>>>,
+    reason: &str,
+    requeue: impl FnOnce(String, Vec<Value>, Option<String>),
+) {
+    if let Some(tx) = completion {
+        let _ = tx.send(Err(reason.to_owned()));
+        return;
+    }
+    let (text, content) = prompt_blocks_to_requeue(&blocks);
+    requeue(text, content, cmid);
+}
+
+/// Drain every unconsumed prompt left in `cmd_rx` and return it to the durable
+/// queue with its original identity.
+pub(crate) fn salvage_cmd_rx<T>(
+    cmd_rx: &mut tokio::sync::mpsc::UnboundedReceiver<T>,
+    reason: &str,
+    mut extract: impl FnMut(T) -> Option<PendingPromptPayload>,
+    mut requeue: impl FnMut(String, Vec<Value>, Option<String>),
+) {
+    while let Ok(cmd) = cmd_rx.try_recv() {
+        if let Some((blocks, cmid, completion)) = extract(cmd) {
+            salvage_one_prompt(blocks, cmid, completion, reason, |t, c, id| {
+                requeue(t, c, id);
+            });
+        }
+    }
+}
+
+type RequeuePromptFn = Box<dyn FnOnce(String, Vec<Value>, Option<String>) + Send>;
+
+/// Drop guard that requeues an un-echoed prompt waiting on `prompt_lock` if the
+/// session exits cleanly for worker recycle before the prompt is admitted.
+pub(crate) struct UndispatchedPromptGuard {
+    recycle_requested: Arc<AtomicBool>,
+    payload: Option<PendingPromptPayload>,
+    requeue: Option<RequeuePromptFn>,
+}
+
+impl UndispatchedPromptGuard {
+    pub(crate) fn new(
+        recycle_requested: Arc<AtomicBool>,
+        blocks: Vec<ContentBlock>,
+        cmid: Option<String>,
+        completion: Option<oneshot::Sender<Result<String, String>>>,
+        requeue: impl FnOnce(String, Vec<Value>, Option<String>) + Send + 'static,
+    ) -> Self {
+        Self {
+            recycle_requested,
+            payload: Some((blocks, cmid, completion)),
+            requeue: Some(Box::new(requeue)),
+        }
+    }
+
+    pub(crate) fn disarm(&mut self) -> PendingPromptPayload {
+        self.requeue = None;
+        self.payload
+            .take()
+            .expect("UndispatchedPromptGuard disarmed once")
+    }
+
+    pub(crate) fn salvage(&mut self, reason: &str) {
+        if let (Some((blocks, cmid, completion)), Some(requeue)) =
+            (self.payload.take(), self.requeue.take())
+        {
+            salvage_one_prompt(blocks, cmid, completion, reason, requeue);
+        }
+    }
+}
+
+impl Drop for UndispatchedPromptGuard {
+    fn drop(&mut self) {
+        if self.recycle_requested.load(Ordering::Acquire) {
+            self.salvage("agent recycling before prompt");
         }
     }
 }
@@ -393,6 +513,71 @@ pub(crate) fn meta_requests_worker_recycle(meta: Option<&Map<String, Value>>) ->
         .and_then(|cowboy| cowboy.get("recycle_worker"))
         .and_then(Value::as_bool)
         == Some(true)
+}
+
+/// Latch `recycle_requested` synchronously before publishing turn completion.
+pub(crate) fn latch_recycle_meta(
+    meta: Option<&Map<String, Value>>,
+    recycle_requested: &AtomicBool,
+) -> bool {
+    let recycle = meta_requests_worker_recycle(meta);
+    if recycle {
+        recycle_requested.store(true, Ordering::Release);
+    }
+    recycle
+}
+
+/// Either wake the session loop to exit cleanly for worker recycle or transition
+/// back to `Running` to drain the next queued prompt.
+pub(crate) fn finish_or_recycle(
+    recycle: bool,
+    recycle_notify: &Notify,
+    set_running: impl FnOnce(),
+) {
+    if recycle {
+        recycle_notify.notify_waiters();
+    } else {
+        set_running();
+    }
+}
+
+/// Complete a prompt cancelled before native ACP dispatch.
+pub(crate) fn finish_prestart_cancelled(
+    completion: Option<oneshot::Sender<Result<String, String>>>,
+    on_done: impl FnOnce(),
+) {
+    if let Some(tx) = completion {
+        let _ = tx.send(Err("prompt cancelled before it started".to_owned()));
+    }
+    on_done();
+}
+
+/// Evaluate a subprocess exit after draining any buffered terminal ACP reply.
+pub(crate) async fn settle_subprocess_exit<F, E>(
+    conn: F,
+    clean_exit: bool,
+    status: &str,
+    has_prompt: impl Fn() -> bool,
+    recycle_requested: &AtomicBool,
+    last_terminal_reply: &AtomicBool,
+    record_unconfirmed: impl FnOnce(),
+) -> anyhow::Result<()>
+where
+    F: std::future::Future<Output = Result<(), E>>,
+{
+    let had_prompt = has_prompt();
+    if had_prompt || (clean_exit && !recycle_requested.load(Ordering::Acquire)) {
+        let _ = tokio::time::timeout(std::time::Duration::from_millis(250), conn).await;
+    }
+    if !has_prompt() && clean_exit && recycle_requested.load(Ordering::Acquire) {
+        return Ok(());
+    }
+    if had_prompt && (has_prompt() || !last_terminal_reply.load(Ordering::Acquire)) {
+        record_unconfirmed();
+    }
+    Err(anyhow::anyhow!(
+        "agent subprocess exited mid-session ({status})"
+    ))
 }
 
 /// Whether an ACP `session/update` represents genuine turn progress rather than
@@ -617,5 +802,92 @@ mod tests {
         );
         assert!(meta_requests_worker_recycle(Some(&recycle_meta)));
         assert!(!meta_requests_worker_recycle(None));
+    }
+
+    #[tokio::test]
+    async fn settle_subprocess_exit_drains_buffered_recycle_reply_and_rejects_unrequested_exit() {
+        let prompt_open = Arc::new(AtomicBool::new(true));
+        let recycle = Arc::new(AtomicBool::new(false));
+        let terminal = Arc::new(AtomicBool::new(false));
+        let unconfirmed = Arc::new(AtomicBool::new(false));
+
+        let p_drain = Arc::clone(&prompt_open);
+        let r_drain = Arc::clone(&recycle);
+        let t_drain = Arc::clone(&terminal);
+        let conn = async move {
+            tokio::task::yield_now().await;
+            p_drain.store(false, Ordering::Release);
+            t_drain.store(true, Ordering::Release);
+            r_drain.store(true, Ordering::Release);
+            Ok::<(), ()>(())
+        };
+        let settled = settle_subprocess_exit(
+            conn,
+            true,
+            "exit status: 0",
+            || prompt_open.load(Ordering::Acquire),
+            &recycle,
+            &terminal,
+            || unconfirmed.store(true, Ordering::Release),
+        )
+        .await;
+        assert!(
+            settled.is_ok(),
+            "clean recycle reply buffered in conn must settle Ok(())"
+        );
+        assert!(!unconfirmed.load(Ordering::Acquire));
+
+        // Clean exit without recycle_worker must still error as unexpected exit.
+        let idle = AtomicBool::new(false);
+        let no_recycle = AtomicBool::new(false);
+        let no_terminal = AtomicBool::new(false);
+        let err = settle_subprocess_exit(
+            async { Ok::<(), ()>(()) },
+            true,
+            "exit status: 0",
+            || idle.load(Ordering::Acquire),
+            &no_recycle,
+            &no_terminal,
+            || {},
+        )
+        .await;
+        assert!(err.is_err());
+    }
+
+    #[test]
+    fn undispatched_prompt_guard_requeues_on_recycle_drop_and_disarm_suppresses_requeue() {
+        let recycle = Arc::new(AtomicBool::new(false));
+        let requeued = Arc::new(Mutex::new(Vec::<(String, Option<String>)>::new()));
+        let sink_log = Arc::clone(&requeued);
+        let guard = UndispatchedPromptGuard::new(
+            Arc::clone(&recycle),
+            vec![ContentBlock::Text(
+                agent_client_protocol::schema::v1::TextContent::new("queued work"),
+            )],
+            Some("cmid-1".into()),
+            None,
+            move |text, _content, cmid| sink_log.lock().push((text, cmid)),
+        );
+        recycle.store(true, Ordering::Release);
+        drop(guard);
+        assert_eq!(
+            *requeued.lock(),
+            vec![("queued work".to_owned(), Some("cmid-1".to_owned()))]
+        );
+
+        let sink_log2 = Arc::clone(&requeued);
+        let mut disarmed = UndispatchedPromptGuard::new(
+            Arc::clone(&recycle),
+            vec![ContentBlock::Text(
+                agent_client_protocol::schema::v1::TextContent::new("disarmed"),
+            )],
+            Some("cmid-2".into()),
+            None,
+            move |text, _content, cmid| sink_log2.lock().push((text, cmid)),
+        );
+        let (_blocks, cmid, _tx) = disarmed.disarm();
+        assert_eq!(cmid.as_deref(), Some("cmid-2"));
+        drop(disarmed);
+        assert_eq!(requeued.lock().len(), 1);
     }
 }

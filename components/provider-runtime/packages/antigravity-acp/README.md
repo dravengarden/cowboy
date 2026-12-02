@@ -284,11 +284,14 @@ other refusal → `unknown_refusal`; several refusals settle by precedence
 `unknown_refusal` > `rate_limited`. For proven non-refusal transient terminal
 step failures that `agy` does not recover on its own (`NOT_FOUND` / HTTP 404
 and terminal 5xx / `INTERNAL` / `UNAVAILABLE` / `DEADLINE_EXCEEDED`), when the
-turn is clean (`class: "ok"`, no violation, uncertain effect, cancellation, or
-`/compact`), the proxy performs bounded in-turn automatic continuation (up to 2
-retries with backoff, sending an internal `<cowboy_step_recovery>` prompt whose
-echo is suppressed and aggregating backend/timing/usage across attempts) before
-falling back to `antigravity_step_failed:<slug>`. Local `agy` model-catalog
+turn is clean (`class: "ok"`, no concurrent subagents sharing the log, and no
+violation, uncertain effect, cancellation, or `/compact`), the proxy performs
+bounded in-turn automatic continuation (up to 2 retries with backoff, sending
+an internal `<cowboy_step_recovery>` prompt whose echo is suppressed by
+per-session persisted provenance and aggregating backend/timing/usage across
+attempts) before falling back to `antigravity_step_failed:<slug>`. Concurrent
+and subagent turns decline automatic retry and fail cleanly without silently
+succeeding. Local `agy` model-catalog
 cache misses (`errorreport.go: generating and executing: unknown model key
 <key>: model not found`) are classified as non-recoverable `MODEL_NOT_FOUND`
 step failures (`antigravity_turn_error`, `errorKind: "provider_model_not_found"`,

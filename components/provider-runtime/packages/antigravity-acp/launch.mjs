@@ -1049,6 +1049,10 @@ export async function runProxy({
       agent: write(agy.stdin),
       client: write(output),
       runtime,
+      recoveryStateDir:
+        typeof env.HOME === "string" && env.HOME.length > 0
+          ? join(env.HOME, ".cowboy-step-recovery")
+          : undefined,
       log: (line) => process.stderr.write(`cowboy: ${line}\n`),
       // Nothing can show that a subagent `agy` did not stop has stopped: end it.
       terminate: () => agy.kill("SIGKILL"),

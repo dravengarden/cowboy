@@ -404,6 +404,8 @@ export class Facade {
         parentTurn: undefined,
         // Relay sockets that were open across an ambiguous turn end; cleared only on verified close.
         ambiguousRelays: new Set(),
+        activeCleanup: null,
+        reportedUncertain: new Set(),
       };
       this.sessions.set(sessionId, session);
     }
@@ -434,6 +436,7 @@ export class Facade {
     if (
       session &&
       !session.turn &&
+      !session.activeCleanup &&
       session.commands.size === 0 &&
       session.quiescedInflight.size === 0
     ) {
@@ -513,6 +516,7 @@ export class Facade {
 
   beginTurn(sessionId, { wrapUp = null, turnNonce = undefined } = {}) {
     const session = this.session(sessionId);
+    session.reportedUncertain?.clear();
     const parentTurn = session.parentTurn;
     const turn = {
       sessionId,
@@ -520,6 +524,7 @@ export class Facade {
       cancelled: Boolean(parentTurn?.cancelled || parentTurn?.ended),
       ended: false,
       uncertain: parentTurn?.uncertain,
+      reportedUncertain: new Set(),
       wrapUp,
       turnNonce: turnNonce ?? randomUUID(),
       inflight: new Set(),
@@ -562,6 +567,12 @@ export class Facade {
       }
       turn.abort?.abort();
     }
+    if (session.activeCleanup && (turn === undefined || session.activeCleanup.turn === turn)) {
+      if (cancelled && session.activeCleanup.turn) {
+        session.activeCleanup.turn.cancelled = true;
+      }
+      return await session.activeCleanup.promise;
+    }
     const confirmMs = isRoot ? this.stopConfirmMs : 5000;
     const startWaitMs = isRoot ? this.startWaitMs : 5000;
     const reportMarginMs = 5000;
@@ -571,7 +582,7 @@ export class Facade {
       ? { deadline: this.now() + startWaitMs + confirmMs + reportMarginMs }
       : undefined;
     if (deadlineEntry) this.rootCleanupDeadlines.add(deadlineEntry);
-    const cleanup = (async () => {
+    const runCleanup = async () => {
       try {
         // Bounded start/publish registration phase (joins detached quiesce work too).
         const startDeadline = this.now() + startWaitMs;
@@ -663,11 +674,16 @@ export class Facade {
       } finally {
         if (deadlineEntry) this.rootCleanupDeadlines.delete(deadlineEntry);
       }
-    })();
+    };
+    // Publish the single cleanup promise before any callback or RPC executes so
+    // re-entrant cancellation from onLost/onUncertain joins instead of overlapping.
+    const cleanup = Promise.resolve().then(runCleanup);
+    session.activeCleanup = { turn, promise: cleanup };
     this.activeCleanups.add(cleanup);
     try {
       return await cleanup;
     } finally {
+      if (session.activeCleanup?.promise === cleanup) session.activeCleanup = null;
       this.activeCleanups.delete(cleanup);
     }
   }
@@ -721,17 +737,18 @@ export class Facade {
   /** Report uncertainty with a strict bound and local turn/proxy fallback so
    *  a refused or timed-out report still parks the turn on the trusted worker. */
   async reportUncertainBounded(sessionId, turn, method, timeoutMs = 3000) {
+    const session = this.sessions.get(sessionId);
+    const reported = turn ? (turn.reportedUncertain ??= new Set()) : session?.reportedUncertain;
+    if (reported?.has(method)) return;
+    reported?.add(method);
     if (turn) {
       this.fenceLost(turn, method);
-    } else {
-      const session = this.sessions.get(sessionId);
-      if (session?.parentTurn) {
-        session.parentTurn.uncertain ??= method;
-        try {
-          this.onLost(sessionId, method);
-        } catch {
-          // Turn family still fenced by onUncertain below.
-        }
+    } else if (session?.parentTurn) {
+      session.parentTurn.uncertain ??= method;
+      try {
+        this.onLost(sessionId, method);
+      } catch {
+        // Turn family still fenced by onUncertain below.
       }
     }
     this.onUncertain(sessionId, method);

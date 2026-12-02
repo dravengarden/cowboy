@@ -8,8 +8,11 @@
 // Missing logs, truncated windows, crashes, and unrecognized errors never
 // synthesize an account-parking `unknown_refusal`: only explicit proven Google
 // refusals transition account state.
+import { AsyncLocalStorage } from "node:async_hooks";
 import { open, readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
+
+const READ_META_STORAGE = new AsyncLocalStorage();
 
 export const CLASSES = Object.freeze([
   "ok",
@@ -108,7 +111,9 @@ function parseBackendErrorHead(tail) {
   const statusTransport = /^transport error \(([A-Za-z][A-Za-z_]{1,63})\)/.exec(tail);
   if (statusTransport) {
     const status = normalizeRpcStatus(statusTransport[1]);
-    return status ? { status, code: undefined } : undefined;
+    return status !== undefined
+      ? { status, code: undefined }
+      : { status: undefined, code: undefined, unrecognizedStatus: true };
   }
   return undefined;
 }
@@ -194,7 +199,11 @@ export function noticeMatchesStepFailure(title, failure) {
   if (!parsed) return false;
   if (Boolean(parsed.localCatalogMiss) !== Boolean(failure.localCatalogMiss)) return false;
   if (parsed.localCatalogMiss && failure.localCatalogMiss) {
-    return !parsed.modelKey || !failure.modelKey || parsed.modelKey === failure.modelKey;
+    return (
+      typeof parsed.modelKey === "string" &&
+      parsed.modelKey.length > 0 &&
+      parsed.modelKey === failure.modelKey
+    );
   }
   if (parsed.unrecognizedStatus === true || failure.unrecognizedStatus === true) return false;
   const nStatus = typeof parsed.status === "string" ? parsed.status : null;
@@ -469,8 +478,23 @@ const CANCELLED_STEP_CODES = new Set([499]);
 const AUTH_STEP_STATUSES = new Set(["PERMISSION_DENIED", "UNAUTHENTICATED"]);
 const AUTH_STEP_CODES = new Set([401, 403]);
 
+/** Whether a classified terminal step failure is an explicit auth/permission error (401/403). */
+export function isAuthStepFailure(failure) {
+  if (!failure || typeof failure !== "object") return false;
+  return (
+    (typeof failure.status === "string" && AUTH_STEP_STATUSES.has(failure.status)) ||
+    (Number.isInteger(failure.code) && AUTH_STEP_CODES.has(failure.code))
+  );
+}
+
 function classifyTerminalStepFailure(record) {
-  if (record.status === undefined && record.code === undefined) return undefined;
+  if (
+    record.status === undefined &&
+    record.code === undefined &&
+    record.unrecognizedStatus !== true
+  ) {
+    return undefined;
+  }
   if (
     (record.status !== undefined && CANCELLED_STEP_STATUSES.has(record.status)) ||
     (record.code !== undefined && CANCELLED_STEP_CODES.has(record.code))
@@ -479,6 +503,7 @@ function classifyTerminalStepFailure(record) {
   }
   const recoverable =
     record.localCatalogMiss !== true &&
+    !(record.unrecognizedStatus === true && record.code === undefined) &&
     !(record.status !== undefined && AUTH_STEP_STATUSES.has(record.status)) &&
     !(record.code !== undefined && AUTH_STEP_CODES.has(record.code));
   return {
@@ -558,13 +583,17 @@ export function classify(records, { prior = [] } = {}) {
   // no later successful backend step (a later `success` means the loop or
   // parent recovered; a later `CANCELLED` clears any earlier step failure).
   let terminalStepFailure;
-  let observedCatalogMiss;
+  const observedCatalogMisses = new Map();
+  const observedStepFailures = [];
   for (const record of turn) {
     if (record.kind === "step_failure") {
       const classifiedFailure = classifyTerminalStepFailure(record);
       terminalStepFailure = classifiedFailure;
-      if (classifiedFailure?.localCatalogMiss === true) {
-        observedCatalogMiss = classifiedFailure;
+      if (classifiedFailure !== undefined) {
+        observedStepFailures.push(classifiedFailure);
+        if (classifiedFailure.localCatalogMiss === true) {
+          observedCatalogMisses.set(classifiedFailure.modelKey, classifiedFailure);
+        }
       }
     } else if (record.kind === "success") {
       terminalStepFailure = undefined;
@@ -583,14 +612,24 @@ export function classify(records, { prior = [] } = {}) {
     })),
   };
   if (classes.size > 0) {
-    return { class: PRECEDENCE.find((name) => classes.has(name)), ...evidence };
+    const refused = { class: PRECEDENCE.find((name) => classes.has(name)), ...evidence };
+    if (observedCatalogMisses.size > 0) {
+      OBSERVED_CATALOG_MISSES.set(refused, [...observedCatalogMisses.values()]);
+    }
+    if (observedStepFailures.length > 0) {
+      OBSERVED_STEP_FAILURES.set(refused, observedStepFailures);
+    }
+    return refused;
   }
   const result = { class: "ok", ...evidence };
   if (terminalStepFailure !== undefined) {
     TERMINAL_STEP_FAILURES.set(result, terminalStepFailure);
   }
-  if (observedCatalogMiss !== undefined) {
-    OBSERVED_CATALOG_MISSES.set(result, observedCatalogMiss);
+  if (observedCatalogMisses.size > 0) {
+    OBSERVED_CATALOG_MISSES.set(result, [...observedCatalogMisses.values()]);
+  }
+  if (observedStepFailures.length > 0) {
+    OBSERVED_STEP_FAILURES.set(result, observedStepFailures);
   }
   return result;
 }
@@ -598,20 +637,50 @@ export function classify(records, { prior = [] } = {}) {
 const STEP_TIMINGS = new WeakMap();
 const TERMINAL_STEP_FAILURES = new WeakMap();
 const OBSERVED_CATALOG_MISSES = new WeakMap();
+const OBSERVED_STEP_FAILURES = new WeakMap();
 const INCOMPLETE_OBSERVATIONS = new WeakSet();
 const SETTLED_END_OFFSETS = new WeakMap();
 
-/** Retrieve any anchored `errorreport.go` local model-catalog miss observed in the window. */
-export function observedCatalogMissFor(classified) {
+/** Retrieve all distinct anchored `errorreport.go` local model-catalog misses observed in the window. */
+export function observedCatalogMissesFor(classified) {
   return classified && typeof classified === "object"
-    ? OBSERVED_CATALOG_MISSES.get(classified)
-    : undefined;
+    ? (OBSERVED_CATALOG_MISSES.get(classified) ?? [])
+    : [];
+}
+
+/** Retrieve one anchored `errorreport.go` local model-catalog miss observed in the window (optionally by key). */
+export function observedCatalogMissFor(classified, modelKey = undefined) {
+  const list = observedCatalogMissesFor(classified);
+  if (list.length === 0) return undefined;
+  if (modelKey !== undefined) return list.find((entry) => entry.modelKey === modelKey);
+  return list[list.length - 1];
 }
 
 /** Associate an anchored local model-catalog miss with a classified backend observation. */
 export function markObservedCatalogMiss(classified, failure) {
   if (classified && typeof classified === "object" && failure && typeof failure === "object") {
-    OBSERVED_CATALOG_MISSES.set(classified, failure);
+    const existing = OBSERVED_CATALOG_MISSES.get(classified) ?? [];
+    const filtered =
+      typeof failure.modelKey === "string"
+        ? existing.filter((entry) => entry.modelKey !== failure.modelKey)
+        : existing;
+    OBSERVED_CATALOG_MISSES.set(classified, [...filtered, failure]);
+  }
+  return classified;
+}
+
+/** Retrieve all non-cancelled terminal `step_failure` records observed in the window. */
+export function observedStepFailuresFor(classified) {
+  return classified && typeof classified === "object"
+    ? (OBSERVED_STEP_FAILURES.get(classified) ?? [])
+    : [];
+}
+
+/** Associate one observed terminal step failure with a classified backend observation. */
+export function markObservedStepFailure(classified, failure) {
+  if (classified && typeof classified === "object" && failure && typeof failure === "object") {
+    const existing = OBSERVED_STEP_FAILURES.get(classified) ?? [];
+    OBSERVED_STEP_FAILURES.set(classified, [...existing, failure]);
   }
   return classified;
 }
@@ -788,11 +857,26 @@ export class AgyLog {
   async read(from, to) {
     const handle = await open(await this.locate(), "r");
     try {
-      const length = Math.min(to - from, MAX_WINDOW);
-      const buffer = Buffer.alloc(Math.max(0, length));
-      const { bytesRead } = await handle.read(buffer, 0, buffer.length, from);
-      this.lastBytesRead = bytesRead;
-      return buffer.subarray(0, bytesRead).toString("utf8");
+      const expected = Math.max(0, Math.min(to - from, MAX_WINDOW));
+      const buffer = Buffer.alloc(expected);
+      let totalRead = 0;
+      while (totalRead < expected) {
+        const { bytesRead } = await handle.read(
+          buffer,
+          totalRead,
+          expected - totalRead,
+          from + totalRead,
+        );
+        if (bytesRead <= 0) break;
+        totalRead += bytesRead;
+      }
+      const meta = READ_META_STORAGE.getStore();
+      if (meta) {
+        meta.bytesRead = totalRead;
+        meta.expected = expected;
+        meta.shortRead = totalRead < expected;
+      }
+      return buffer.subarray(0, totalRead).toString("utf8");
     } finally {
       await handle.close();
     }
@@ -807,20 +891,41 @@ export class AgyLog {
    * the child exited mid-read). Missing or unreadable logs cleanly return `ok`.
    */
   async settle(cursor, _sessionId, _stopReason) {
-    if (cursor === undefined) return markIncompleteObservation(classify([]));
+    if (!Number.isSafeInteger(cursor) || cursor < 0) return markIncompleteObservation(classify([]));
     try {
       let windowText;
       let truncated = false;
+      let incompleteRead = false;
       let endOffset;
       for (let pass = 0; pass < 2; pass++) {
         const exitedBefore = this.childExited;
         const size = (await stat(await this.locate())).size;
-        const span = Math.max(0, size - cursor);
+        if (!Number.isSafeInteger(size) || size < cursor) {
+          incompleteRead = true;
+          truncated = false;
+          endOffset = undefined;
+          windowText = "";
+          break;
+        }
+        const span = size - cursor;
         truncated = span > MAX_WINDOW;
         const from = truncated ? size - MAX_WINDOW : cursor;
-        this.lastBytesRead = undefined;
-        windowText = await this.read(from, size);
-        endOffset = from + (this.lastBytesRead ?? Buffer.byteLength(windowText, "utf8"));
+        const expected = Math.min(span, MAX_WINDOW);
+        const meta = { bytesRead: undefined, expected, shortRead: false };
+        windowText = await READ_META_STORAGE.run(meta, () => this.read(from, size));
+        const validString = typeof windowText === "string";
+        const validBytes =
+          meta.bytesRead === undefined ||
+          (Number.isSafeInteger(meta.bytesRead) && meta.bytesRead >= 0 && !meta.shortRead);
+        if (!validString || !validBytes) {
+          incompleteRead = true;
+          endOffset = undefined;
+          windowText = validString ? windowText : "";
+        } else {
+          incompleteRead = false;
+          const byteSpan = meta.bytesRead ?? Buffer.byteLength(windowText, "utf8");
+          endOffset = from + byteSpan;
+        }
         if (exitedBefore || !this.childExited) break;
       }
       const records = parseRecords(windowText);
@@ -834,7 +939,7 @@ export class AgyLog {
         ? parseRecords(await this.read(Math.max(0, cursor - MAX_WINDOW), cursor))
         : [];
       const result = classify(records, { prior });
-      if (truncated) {
+      if (truncated || incompleteRead) {
         markIncompleteObservation(result);
       } else {
         markSettledEndOffset(result, endOffset);
