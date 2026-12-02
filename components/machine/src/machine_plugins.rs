@@ -353,6 +353,7 @@ struct ProviderActivationSnapshot {
 }
 
 mod account_stop;
+pub use account_stop::PortableReplicaCarryEvidence;
 pub use account_stop::SystemdWorker;
 pub use account_stop::VerifiedReleaseCarry;
 mod auth_candidate;
@@ -883,15 +884,21 @@ impl MachinePluginStore {
             .transpose()?;
         let plugin_root = self.plugin_root(provider_id);
         let activation = Self::activate(&plugin_root, generation_name)?;
-        if let (Some(envelope), Some(prepared)) = (auth_envelope.as_ref(), prepared_auth)
-            && let Err(error) = self.commit_prepared_auth(envelope, Some(package), prepared)
-        {
-            if let Err(rollback_error) = Self::restore_activation(&plugin_root, &activation) {
-                bail!(
-                    "Provider authentication reactivation failed: {error:#}; restoring the previous activation also failed: {rollback_error:#}"
+        if let (Some(envelope), Some(prepared)) = (auth_envelope.as_ref(), prepared_auth) {
+            let auth_guard = self.auth_candidates.lock();
+            if let Err(error) =
+                self.commit_prepared_auth(envelope, Some(package), prepared, &auth_guard)
+            {
+                drop(auth_guard);
+                if let Err(rollback_error) = Self::restore_activation(&plugin_root, &activation) {
+                    bail!(
+                        "Provider authentication reactivation failed: {error:#}; restoring the previous activation also failed: {rollback_error:#}"
+                    );
+                }
+                return Err(
+                    error.context("Provider reactivation failed; previous activation restored")
                 );
             }
-            return Err(error.context("Provider reactivation failed; previous activation restored"));
         }
         self.inventory_one(provider_id)?
             .context("reactivated Provider is missing from inventory")
@@ -1825,16 +1832,13 @@ impl MachinePluginStore {
         admission: Option<&native_usage::HostAdmission>,
     ) -> Result<ProviderLaunchContext> {
         let payload = matching_payload(package, &self.platform, &self.architecture)?;
-        let home = self.launch_account(package, auth_generation, generation_digest, admission)?;
-        let mut environment = BTreeMap::new();
-        if let Some(current) = home.as_ref().and_then(|home| home.parent()) {
-            let env_path = current.join("environment.json");
-            if env_path.is_file() {
-                let projected: BTreeMap<String, String> =
-                    serde_json::from_slice(&fs::read(&env_path)?)?;
-                environment.extend(projected);
-            }
-        }
+        let (home, portable_auth_evidence, mut environment) = self
+            .launch_account_with_environment(
+                package,
+                auth_generation,
+                generation_digest,
+                admission,
+            )?;
         let mut component_commands = BTreeMap::new();
         let mut component_directories = BTreeSet::new();
         for component in &payload.private_components {
@@ -1849,41 +1853,13 @@ impl MachinePluginStore {
             crate::provider_behavior::COMPONENT_COMMANDS_ENV.to_owned(),
             serde_json::to_string(&component_commands)?,
         );
-        // One credential source is shared by every auth-generation runtime
-        // home. Bind its directory so a Provider CLI locks and re-reads
-        // rotations there instead of inside its private generation home.
-        let native =
-            auth_generation.is_some_and(|generation| self.native_session(package, generation));
-        let credential_directories = self.credential_directories(
+        self.apply_credential_directory_environment(
             package,
-            native.then_some(home.as_deref()).flatten(),
+            auth_generation,
+            home.as_deref(),
             admission,
+            &mut environment,
         )?;
-        if !credential_directories.is_empty() {
-            environment.insert(
-                crate::provider_behavior::CREDENTIAL_DIRECTORIES_ENV.to_owned(),
-                serde_json::to_string(&credential_directories)?,
-            );
-            // Plugin hosts (usage collectors) run the same authenticated CLI
-            // without the Provider runtime's value resolution, so resolve the
-            // Plugin's declared variables for them here too.
-            for (name, value) in &package.manifest.runtime.environment {
-                let cowboy_provider_sdk::RuntimeValue::Binding(
-                    cowboy_provider_sdk::RuntimeBinding::CredentialDirectory {
-                        bundle_key,
-                        prefix,
-                        suffix,
-                    },
-                ) = value
-                else {
-                    continue;
-                };
-                let directory = credential_directories
-                    .get(bundle_key)
-                    .context("Provider credential directory binding is unavailable")?;
-                environment.insert(name.clone(), format!("{prefix}{directory}{suffix}"));
-            }
-        }
         let mut provider_path = component_directories.into_iter().collect::<Vec<_>>();
         if let Some(inherited) = std::env::var_os("PATH") {
             provider_path.extend(std::env::split_paths(&inherited));
@@ -1921,6 +1897,7 @@ impl MachinePluginStore {
                 .clone(),
             home,
             network: package.manifest.runtime.network,
+            portable_auth_evidence,
         })
     }
 
@@ -1943,10 +1920,10 @@ impl MachinePluginStore {
         generation: u64,
         generation_digest: &str,
         admission: Option<&native_usage::HostAdmission>,
-    ) -> Result<PathBuf> {
+    ) -> Result<(PathBuf, Option<account_stop::PortableReplicaCarryEvidence>)> {
         if self.native_session(package, generation) {
             self.ensure_native_release(package, generation, generation_digest)?;
-            return self.native_profile_home(package, generation);
+            return Ok((self.native_profile_home(package, generation)?, None));
         }
         crate::provider_account::portable_credentials_allowed(&self.account_id, provider_id)
             .map_err(anyhow::Error::msg)?;
@@ -2015,7 +1992,9 @@ impl MachinePluginStore {
             .context("validating Provider runtime credential projection")?;
         projected_credential_bundle(auth, &runtime, &bundle.method_id)
             .context("validating Provider runtime credentials")?;
-        Ok(runtime.join("home"))
+        let evidence = (!self.account_id.is_default())
+            .then(|| account_stop::PortableReplicaCarryEvidence::from_envelope(&envelope, &bundle));
+        Ok((runtime.join("home"), evidence))
     }
 
     pub fn discard_auth_candidate(&self, provider_id: &str, request_id: &str) -> Result<()> {
@@ -2168,6 +2147,9 @@ impl MachinePluginStore {
                 0o600,
             )?;
         }
+        // Serialize replica publication and wipes against named worker launch
+        // reservations and systemd launch-gate token release (`auth_candidates`).
+        let auth_guard = self.auth_candidates.lock();
         crate::provider_account::prepare_private_directory(&provider_auth_root.join("replicas"))?;
         atomic_write(
             &provider_auth_root
@@ -2183,7 +2165,8 @@ impl MachinePluginStore {
         )?;
 
         let prepared = self.prepare_auth_inner(envelope, package.as_ref())?;
-        let materialization = self.commit_prepared_auth(envelope, package.as_ref(), prepared)?;
+        let materialization =
+            self.commit_prepared_auth(envelope, package.as_ref(), prepared, &auth_guard)?;
         prune_auth_replicas(
             &provider_auth_root.join("replicas"),
             envelope.auth_generation,
@@ -2264,10 +2247,11 @@ impl MachinePluginStore {
         envelope: &SealedProviderAuth,
         package: Option<&ProviderPackage>,
         prepared: PreparedProviderAuth,
+        _auth_guard: &parking_lot::MutexGuard<'_, ()>,
     ) -> Result<ProviderMaterializationState> {
         match prepared {
             PreparedProviderAuth::Wipe => {
-                self.revoke_native_profiles(&envelope.provider_id)?;
+                self.revoke_native_profiles_locked(&envelope.provider_id)?;
                 let provider_auth_root = self.auth_provider_root(&envelope.provider_id);
                 for directory in WIPED_PROJECTIONS {
                     let path = provider_auth_root.join(directory);

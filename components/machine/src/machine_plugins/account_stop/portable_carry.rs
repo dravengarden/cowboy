@@ -7,22 +7,43 @@
 
 use super::MachinePluginStore;
 use super::worker_exit::WorkerBinding;
-use crate::machine_protocol::{PortableCredentialBundle, ProviderAuthAction};
+use crate::machine_protocol::{PortableCredentialBundle, ProviderAuthAction, SealedProviderAuth};
 use crate::provider_account::portable_contract;
 use anyhow::{Context, Result, ensure};
 use cowboy_provider_sdk::ProviderPackage;
+use serde::{Deserialize, Serialize};
 use std::fs;
 
 /// Snapshot of a named account's live Service-vault replica evidence collected
 /// off the broker's Tokio threads and rechecked under `auth_candidates` right
-/// before persisting a replacement worker reservation.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct PortableReplicaCarryEvidence {
+/// before persisting a replacement worker reservation and releasing its launch
+/// gate. Binds cryptographically to the exact sealed Service envelope whose
+/// credentials were projected into the worker launch environment.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PortableReplicaCarryEvidence {
     pub(super) auth_generation: u64,
     pub(super) auth_contract_fingerprint: String,
     pub(super) projection_schema: String,
     pub(super) method_id: String,
     pub(super) portable_schema: String,
+    pub(super) envelope_signature: String,
+}
+
+impl PortableReplicaCarryEvidence {
+    pub(crate) fn from_envelope(
+        envelope: &SealedProviderAuth,
+        bundle: &PortableCredentialBundle,
+    ) -> Self {
+        Self {
+            auth_generation: envelope.auth_generation,
+            auth_contract_fingerprint: envelope.auth_contract_fingerprint.clone(),
+            projection_schema: envelope.projection_schema.clone(),
+            method_id: bundle.method_id.clone(),
+            portable_schema: bundle.portable_schema.clone(),
+            envelope_signature: envelope.signature.clone(),
+        }
+    }
 }
 
 impl MachinePluginStore {
@@ -101,13 +122,9 @@ impl MachinePluginStore {
                 "previous release portable contract does not match incoming release"
             );
         }
-        Ok(PortableReplicaCarryEvidence {
-            auth_generation: envelope.auth_generation,
-            auth_contract_fingerprint: fingerprint,
-            projection_schema,
-            method_id: bundle.method_id,
-            portable_schema: bundle.portable_schema,
-        })
+        Ok(PortableReplicaCarryEvidence::from_envelope(
+            &envelope, &bundle,
+        ))
     }
 
     /// Synchronous local replica evidence rechecked under `auth_candidates`
@@ -157,13 +174,9 @@ impl MachinePluginStore {
                 "Provider runtime projection has conflicting identity"
             );
         }
-        Ok(PortableReplicaCarryEvidence {
-            auth_generation: envelope.auth_generation,
-            auth_contract_fingerprint: envelope.auth_contract_fingerprint,
-            projection_schema: envelope.projection_schema,
-            method_id: bundle.method_id,
-            portable_schema: bundle.portable_schema,
-        })
+        Ok(PortableReplicaCarryEvidence::from_envelope(
+            &envelope, &bundle,
+        ))
     }
 }
 
@@ -357,5 +370,119 @@ mod tests {
                 .portable_replica_local_carry_evidence("claude-deepseek", 2)
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn portable_launch_rejects_carry_and_spawn_after_key_rotation() {
+        // R2-H4: if portable credentials rotate after launch_context projected
+        // the worker environment, carry verification and final atomic spawn
+        // under auth_candidates MUST fail closed before invoking spawn_fn.
+        let temp = tempfile::tempdir().unwrap();
+        let store =
+            MachinePluginStore::new(temp.path(), Platform::Linux, "x86_64".to_owned()).unwrap();
+        let signer =
+            crate::machine_auth::MachineIdentity::load_or_create(&temp.path().join("signer"))
+                .unwrap();
+        let account: ProviderAccountId = uuid::Uuid::new_v4().to_string().try_into().unwrap();
+        let scoped = store.for_account(&account).unwrap();
+
+        let prev_pkg = build_deepseek_package("3.6.56");
+        let next_pkg = build_deepseek_package("3.6.58");
+
+        let bundle_1 = PortableCredentialBundle {
+            portable_schema: prev_pkg.manifest.authentication.portable_schema.clone(),
+            method_id: "api-key".into(),
+            values: BTreeMap::from([(
+                "api_key".into(),
+                base64::engine::general_purpose::STANDARD.encode("sk-key-1"),
+            )]),
+        };
+        let env_1 = seal_envelope(
+            &scoped,
+            &prev_pkg,
+            &signer,
+            2,
+            ProviderAuthAction::Apply,
+            &bundle_1,
+        );
+        store.apply_auth(&env_1).await.unwrap();
+        let launch_ev_1 = PortableReplicaCarryEvidence::from_envelope(&env_1, &bundle_1);
+
+        // Rotate credentials to sk-key-2 at generation 2 (new sealed envelope
+        // signature while session auth_generation remains 2).
+        let bundle_2 = PortableCredentialBundle {
+            portable_schema: prev_pkg.manifest.authentication.portable_schema.clone(),
+            method_id: "api-key".into(),
+            values: BTreeMap::from([(
+                "api_key".into(),
+                base64::engine::general_purpose::STANDARD.encode("sk-key-2"),
+            )]),
+        };
+        let env_2 = seal_envelope(
+            &scoped,
+            &next_pkg,
+            &signer,
+            2,
+            ProviderAuthAction::Apply,
+            &bundle_2,
+        );
+        assert_ne!(env_1.signature, env_2.signature);
+        store.apply_auth(&env_2).await.unwrap();
+        let launch_ev_2 = PortableReplicaCarryEvidence::from_envelope(&env_2, &bundle_2);
+
+        let launch: crate::runtime_wire::StartSession = serde_json::from_value(serde_json::json!({
+            "session_id": "sess-r2-h4",
+            "provider": "claude-deepseek",
+            "provider_account_id": account.as_str(),
+            "provider_version": "3.6.58",
+            "provider_generation_digest": "sha256:new",
+            "provider_auth_generation": 2,
+            "cwd": "/tmp",
+            "generation": "worker"
+        }))
+        .unwrap();
+
+        // Stale launch evidence (from env_1 before rotation) MUST fail closed
+        // inside begin_and_spawn_contained_account_worker BEFORE spawn_fn runs.
+        let mut spawn_called = false;
+        let err = store
+            .begin_and_spawn_contained_account_worker(
+                &launch,
+                None,
+                None,
+                Some(&launch_ev_1),
+                |_| {
+                    spawn_called = true;
+                    Ok(())
+                },
+            )
+            .unwrap_err();
+        assert!(
+            !spawn_called,
+            "spawn_fn must never run on stale credentials"
+        );
+        assert!(
+            err.to_string().contains("credentials changed"),
+            "unexpected error: {err:#}"
+        );
+
+        // Matching launch evidence (env_2) succeeds and records portable_carry
+        // on the durable WorkerExit receipt.
+        let ((), launch_id) = store
+            .begin_and_spawn_contained_account_worker(
+                &launch,
+                None,
+                None,
+                Some(&launch_ev_2),
+                |_| {
+                    spawn_called = true;
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert!(spawn_called);
+        let receipt = store.account_worker_exit("sess-r2-h4").unwrap().unwrap();
+        assert_eq!(receipt.launch, launch_id);
+        assert_eq!(receipt.portable_carry.as_ref(), Some(&launch_ev_2));
     }
 }

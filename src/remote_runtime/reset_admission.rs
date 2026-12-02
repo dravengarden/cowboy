@@ -135,12 +135,92 @@ enum CancelOutcome {
     Superseded,
 }
 
+/// Atomically stage a reset's adopt-only declaration and `reset-...` stop while
+/// retiring any superseded reset stops for the same session (R2-M1, R2-H6).
+/// Unattempted superseded stops are removed; already-sent/attempted superseded
+/// stops are fenced so they remain only for ACK tracking and can never be
+/// re-sent without their declaration.
+pub(super) fn stage_reset_commands(
+    shared: &Shared,
+    session_id: &str,
+    ensure_key: String,
+    ensure_cmd: CoreCommand,
+    command_id: String,
+    stop_cmd: CoreCommand,
+) {
+    let mut pending = shared.pending.lock();
+    let mut sent = shared.sent.lock();
+    let attempted = shared.attempted_sends.lock();
+    let mut fenced = shared.fenced_commands.lock();
+    let mut active = shared.active_reset_commands.lock();
+    let mut active_ensure_versions = shared.active_reset_ensure_versions.lock();
+    let mut sent_ensure_versions = shared.sent_ensure_versions.lock();
+
+    let mut superseded_unattempted = Vec::new();
+    let mut superseded_attempted = Vec::new();
+    for (key, cmd) in pending.iter() {
+        if matches!(
+            cmd,
+            CoreCommand::StopSession {
+                session_id: owner,
+                command_id: cid,
+            } if owner == session_id && cid.starts_with("reset-")
+        ) {
+            if sent.contains(key) || attempted.contains(key) {
+                superseded_attempted.push(key.clone());
+            } else {
+                superseded_unattempted.push(key.clone());
+            }
+        }
+    }
+    for key in superseded_unattempted {
+        pending.remove(&key);
+        fenced.remove(&key);
+    }
+    for key in superseded_attempted {
+        fenced.insert(key);
+    }
+
+    sent.remove(&ensure_key);
+    fenced.remove(&ensure_key);
+    let ensure_version = pending.insert(ensure_key, ensure_cmd);
+    sent.remove(&command_id);
+    fenced.remove(&command_id);
+    pending.insert(command_id.clone(), stop_cmd);
+    active.insert(session_id.to_owned(), command_id);
+    active_ensure_versions.insert(session_id.to_owned(), ensure_version);
+    sent_ensure_versions.remove(session_id);
+}
+
+/// True ONLY when `command_id` is the current active reset stop for `session_id`
+/// AND its exact paired adopt-only `EnsureSession` version was already sent on
+/// the current broker connection (R2-H6).
+pub(super) fn reset_stop_paired_and_sent(
+    shared: &Shared,
+    session_id: &str,
+    command_id: &str,
+) -> bool {
+    let active = shared.active_reset_commands.lock();
+    let active_versions = shared.active_reset_ensure_versions.lock();
+    let sent_versions = shared.sent_ensure_versions.lock();
+    active.get(session_id).map(String::as_str) == Some(command_id)
+        && active_versions
+            .get(session_id)
+            .is_some_and(|expected| sent_versions.get(session_id) == Some(expected))
+}
+
 /// Strictly verify that `worker` is a connected, non-terminal worker whose
 /// launch specification and native conversation identity still match Hub's
-/// current session metadata (for both default and named accounts).
+/// current session metadata (for both default and named accounts), and that no
+/// terminal or ownerless observation arrived for this epoch during reset (R2-M3).
 fn kept_worker_matches_hub(shared: &Shared, worker: &WorkerSnapshot) -> bool {
     if !worker.has_connected_owner()
         || matches!(worker.state, WorkerState::Exited | WorkerState::Crashed)
+        || super::snapshot::is_reset_terminated_epoch(
+            shared,
+            &worker.session_id,
+            &worker.worker_epoch,
+        )
     {
         return false;
     }
@@ -171,7 +251,7 @@ fn kept_worker_matches_hub(shared: &Shared, worker: &WorkerSnapshot) -> bool {
 /// exact pending `(key, version)` (and, for an adopt-only reset declaration,
 /// its exact unsent, unattempted active reset stop) before running any async
 /// rollback or rejection effects so a stale denial can never consume a newer
-/// reset or remove its declaration.
+/// reset or remove its declaration (R2-H6, R2-M2).
 pub(super) async fn denied(
     shared: &std::sync::Arc<Shared>,
     key: String,
@@ -186,13 +266,19 @@ pub(super) async fn denied(
     let (removed, claimed_reset) = {
         let resetting = shared.resetting.lock();
         let mut pending = shared.pending.lock();
-        if pending.version(&key) != Some(version) {
+        if shared.shutdown.load(super::Ordering::Acquire) || pending.version(&key) != Some(version)
+        {
             return Ok(());
         }
         let mut sent = shared.sent.lock();
         let mut attempted = shared.attempted_sends.lock();
         let mut fenced = shared.fenced_commands.lock();
+        if fenced.contains(&key) {
+            return Ok(());
+        }
         let mut active_resets = shared.active_reset_commands.lock();
+        let mut active_ensure_versions = shared.active_reset_ensure_versions.lock();
+        let mut active_owners = shared.active_reset_owners.lock();
 
         let removed = pending.remove(&key);
         sent.remove(&key);
@@ -203,10 +289,9 @@ pub(super) async fn denied(
         let claimed_reset = if let Some(CoreCommand::EnsureSession { session }) = &removed
             && session.adopt_only
             && resetting.contains(&session_id)
+            && active_ensure_versions.get(&session_id) == Some(&version)
             && let Some(stop_id) = active_resets.get(&session_id).cloned()
             && stop_id.starts_with("reset-")
-            && !sent.contains(&stop_id)
-            && !attempted.contains(&stop_id)
             && matches!(
                 pending.get(&stop_id),
                 Some(CoreCommand::StopSession {
@@ -214,20 +299,39 @@ pub(super) async fn denied(
                     command_id,
                 }) if id == &session_id && command_id == &stop_id
             ) {
-            pending.remove(&stop_id);
-            sent.remove(&stop_id);
-            attempted.remove(&stop_id);
-            shared.retransmitted_sends.lock().remove(&stop_id);
-            fenced.remove(&stop_id);
-            active_resets.remove(&session_id);
-            Some((session.clone(), stop_id))
+            active_ensure_versions.remove(&session_id);
+            if !sent.contains(&stop_id) && !attempted.contains(&stop_id) {
+                pending.remove(&stop_id);
+                sent.remove(&stop_id);
+                attempted.remove(&stop_id);
+                shared.retransmitted_sends.lock().remove(&stop_id);
+                fenced.remove(&stop_id);
+                active_resets.remove(&session_id);
+                let cancel_gen = shared
+                    .reset_generation
+                    .fetch_add(1, super::Ordering::AcqRel)
+                    + 1;
+                active_owners.insert(session_id.clone(), cancel_gen);
+                Some((session.clone(), stop_id, cancel_gen))
+            } else {
+                // Stop was already attempted on a prior transport write (e.g.
+                // reconnect): retain it for ACK/reconciliation only and fence
+                // it so `send_pending` never re-emits it without its
+                // declaration (R2-H6).
+                fenced.insert(stop_id);
+                None
+            }
         } else {
             None
         };
         (removed, claimed_reset)
     };
-    let reason = if let Some((denied_session, stop_id)) = claimed_reset {
-        if cancel_claimed_reset(shared, &session_id, &denied_session, &stop_id).await
+    let reason = if let Some((denied_session, stop_id, cancel_gen)) = claimed_reset {
+        let target = (
+            denied_session.provider_version.as_str(),
+            denied_session.provider_generation_digest.as_str(),
+        );
+        if cancel_claimed_reset(shared, &session_id, target, &stop_id, cancel_gen, None).await
             == CancelOutcome::Superseded
         {
             return Ok(());
@@ -249,29 +353,147 @@ pub(super) async fn denied(
     Ok(())
 }
 
+/// Handle a Machine `CommandAck { accepted: false, reason: "reset_refused_before_effect: ..." }`
+/// for the active reset stop: the Machine proved the old worker was untouched,
+/// authorizing a guarded rollback even though `phase == StopAttempted` (R2-M4).
+pub(super) async fn cancel_pre_effect_stop_refusal(
+    shared: &std::sync::Arc<Shared>,
+    session_id: &str,
+    stop_id: &str,
+) {
+    let claimed = {
+        let resetting = shared.resetting.lock();
+        if shared.shutdown.load(super::Ordering::Acquire) || !resetting.contains(session_id) {
+            None
+        } else {
+            let mut active_resets = shared.active_reset_commands.lock();
+            if active_resets.get(session_id).map(String::as_str) == Some(stop_id) {
+                active_resets.remove(session_id);
+                shared
+                    .active_reset_ensure_versions
+                    .lock()
+                    .remove(session_id);
+                let cancel_gen = shared
+                    .reset_generation
+                    .fetch_add(1, super::Ordering::AcqRel)
+                    + 1;
+                shared
+                    .active_reset_owners
+                    .lock()
+                    .insert(session_id.to_owned(), cancel_gen);
+                Some(cancel_gen)
+            } else {
+                None
+            }
+        }
+    };
+    let Some(cancel_gen) = claimed else {
+        return;
+    };
+    let target = shared
+        .declarations
+        .lock()
+        .get(session_id)
+        .map(|decl| {
+            (
+                decl.provider_version.clone(),
+                decl.provider_generation_digest.clone(),
+            )
+        })
+        .or_else(|| {
+            shared.hub.session_info(session_id).map(|info| {
+                (
+                    info.meta.provider_version,
+                    info.meta.provider_generation_digest,
+                )
+            })
+        })
+        .unwrap_or_default();
+    let _ = cancel_claimed_reset(
+        shared,
+        session_id,
+        (&target.0, &target.1),
+        stop_id,
+        cancel_gen,
+        Some(stop_id),
+    )
+    .await;
+}
+
+pub(super) async fn complete_current_reset_ack(
+    shared: &super::Arc<Shared>,
+    session_id: &str,
+    command_id: &str,
+    accepted: bool,
+    reason: Option<&str>,
+) -> bool {
+    if !accepted
+        && reason
+            .is_some_and(|r| r.starts_with(crate::runtime_wire::RESET_REFUSED_BEFORE_EFFECT_PREFIX))
+    {
+        cancel_pre_effect_stop_refusal(shared, session_id, command_id).await;
+        return true;
+    }
+    shared.resetting.lock().remove(session_id);
+    shared.active_reset_commands.lock().remove(session_id);
+    shared
+        .active_reset_ensure_versions
+        .lock()
+        .remove(session_id);
+    shared.active_reset_owners.lock().remove(session_id);
+    let replacement = shared
+        .reset_replacements
+        .lock()
+        .remove(session_id)
+        .and_then(|(_, pending)| pending);
+    if accepted && let Some(worker) = replacement {
+        super::adopt_snapshot(shared, &worker).await;
+    }
+    shared.hub.set_status(
+        session_id,
+        if accepted {
+            Status::Starting
+        } else {
+            Status::Crashed
+        },
+        None,
+    );
+    false
+}
+
 enum RollbackAwaitOutcome {
     Ready(bool),
     Superseded,
+}
+
+fn cancellation_owner_still_active(shared: &Shared, session_id: &str, cancel_gen: u64) -> bool {
+    !shared.shutdown.load(super::Ordering::Acquire)
+        && shared.active_reset_owners.lock().get(session_id) == Some(&cancel_gen)
 }
 
 async fn await_provider_reload_rollback(
     shared: &Shared,
     session_id: &str,
     kept: Option<&WorkerSnapshot>,
-    denied_session: &StartSession,
+    expected_target: (&str, &str),
     cleared: bool,
+    cancel_gen: u64,
+    pre_effect_stop_id: Option<&str>,
 ) -> RollbackAwaitOutcome {
-    let expected_target = (
-        denied_session.provider_version.as_str(),
-        denied_session.provider_generation_digest.as_str(),
-    );
-    match shared
-        .hub
-        .prepare_provider_reload_rollback(session_id, kept, expected_target, cleared)
-    {
+    match shared.hub.prepare_provider_reload_rollback(
+        session_id,
+        kept,
+        expected_target,
+        cleared,
+        pre_effect_stop_id,
+    ) {
         crate::core::PrepareProviderReloadRollback::NotApplicable
         | crate::core::PrepareProviderReloadRollback::AppliedWithoutStore => {
-            RollbackAwaitOutcome::Ready(true)
+            if cancellation_owner_still_active(shared, session_id, cancel_gen) {
+                RollbackAwaitOutcome::Ready(true)
+            } else {
+                RollbackAwaitOutcome::Superseded
+            }
         }
         crate::core::PrepareProviderReloadRollback::StoreRejected(reason) => {
             tracing::warn!(
@@ -279,49 +501,112 @@ async fn await_provider_reload_rollback(
                 %reason,
                 "Provider reload rollback store write rejected; failing closed"
             );
-            RollbackAwaitOutcome::Ready(false)
-        }
-        crate::core::PrepareProviderReloadRollback::Pending(prepared, rx) => {
-            let ack = tokio::time::timeout(ROLLBACK_ACK_TIMEOUT, rx).await;
-            if shared.active_reset_commands.lock().contains_key(session_id) {
-                shared
-                    .hub
-                    .abort_provider_reload_rollback(*prepared, false, false);
-                return RollbackAwaitOutcome::Superseded;
+            if cancellation_owner_still_active(shared, session_id, cancel_gen) {
+                RollbackAwaitOutcome::Ready(false)
+            } else {
+                RollbackAwaitOutcome::Superseded
             }
-            match ack {
+        }
+        crate::core::PrepareProviderReloadRollback::Pending(prepared, mut rx) => {
+            match tokio::time::timeout(ROLLBACK_ACK_TIMEOUT, &mut rx).await {
                 Ok(Ok(Ok(true))) => {
+                    // SQL has already committed the pre-reload binding: commit
+                    // Hub unconditionally when the target matches so Hub never
+                    // diverges from SQL even if shutdown raced (R2-M2).
                     let latest_kept = shared.workers.lock().get(session_id).cloned();
-                    RollbackAwaitOutcome::Ready(latest_kept.as_ref().is_some_and(|worker| {
+                    let worker_for_commit = latest_kept.as_ref().or(kept);
+                    let committed = worker_for_commit.is_some_and(|worker| {
                         shared
                             .hub
                             .commit_provider_reload_rollback(*prepared, worker)
-                    }))
+                    });
+                    if !cancellation_owner_still_active(shared, session_id, cancel_gen) {
+                        return RollbackAwaitOutcome::Superseded;
+                    }
+                    RollbackAwaitOutcome::Ready(committed)
                 }
                 Ok(Ok(Ok(false))) => {
+                    let active = cancellation_owner_still_active(shared, session_id, cancel_gen);
                     shared
                         .hub
-                        .abort_provider_reload_rollback(*prepared, true, true);
-                    RollbackAwaitOutcome::Ready(false)
+                        .abort_provider_reload_rollback(*prepared, active, active);
+                    if active {
+                        RollbackAwaitOutcome::Ready(false)
+                    } else {
+                        RollbackAwaitOutcome::Superseded
+                    }
                 }
-                Ok(Ok(Err(_)) | Err(_)) | Err(_) => {
+                Ok(Ok(Err(_)) | Err(_)) => {
+                    let active = cancellation_owner_still_active(shared, session_id, cancel_gen);
                     shared
                         .hub
-                        .abort_provider_reload_rollback(*prepared, false, true);
-                    RollbackAwaitOutcome::Ready(false)
+                        .abort_provider_reload_rollback(*prepared, false, active);
+                    if active {
+                        RollbackAwaitOutcome::Ready(false)
+                    } else {
+                        RollbackAwaitOutcome::Superseded
+                    }
+                }
+                Err(_) => {
+                    // The FIFO writer may still commit the queued rollback
+                    // after this timeout: keep the rollback uncertain (never
+                    // clearing persisted intent via set_status) and reconcile
+                    // Hub asynchronously once the writer settles (R2-H2).
+                    spawn_uncertain_rollback_settlement(shared, session_id, kept, *prepared, rx);
+                    if cancellation_owner_still_active(shared, session_id, cancel_gen) {
+                        RollbackAwaitOutcome::Ready(false)
+                    } else {
+                        RollbackAwaitOutcome::Superseded
+                    }
                 }
             }
         }
     }
 }
 
-/// Finish cancelling a reset whose exact unsent, unattempted stop (`stop_id`)
-/// was atomically withdrawn alongside its denied declaration.
+fn spawn_uncertain_rollback_settlement(
+    shared: &Shared,
+    session_id: &str,
+    kept: Option<&WorkerSnapshot>,
+    prepared: crate::core::PreparedProviderReloadRollback,
+    rx: tokio::sync::oneshot::Receiver<Result<bool, String>>,
+) {
+    shared
+        .hub
+        .mark_provider_reload_rollback_uncertain(&prepared);
+    let Some(worker_for_settlement) = shared
+        .workers
+        .lock()
+        .get(session_id)
+        .cloned()
+        .or_else(|| kept.cloned())
+    else {
+        return;
+    };
+    let hub = shared.hub.clone();
+    tokio::spawn(async move {
+        match rx.await {
+            Ok(Ok(true)) => {
+                hub.commit_provider_reload_rollback(prepared, &worker_for_settlement);
+            }
+            Ok(Ok(false)) => {
+                hub.abort_provider_reload_rollback(prepared, true, true);
+            }
+            Ok(Err(_)) | Err(_) => {
+                hub.abort_provider_reload_rollback(prepared, false, true);
+            }
+        }
+    });
+}
+
+/// Finish cancelling a reset owned by versioned `cancel_gen`.
 async fn cancel_claimed_reset(
     shared: &Shared,
     session_id: &str,
-    denied_session: &StartSession,
+    expected_target: (&str, &str),
     stop_id: &str,
+    cancel_gen: u64,
+    pre_effect_stop_id: Option<&str>,
 ) -> CancelOutcome {
     WAITING.lock().remove(session_id);
     // Round 3 #7: if this cancelled reload had refreshed a recovery fence to
@@ -334,7 +619,14 @@ async fn cancel_claimed_reset(
         stop_id,
         CANCEL_REASON,
     );
-    let kept = shared.workers.lock().get(session_id).cloned();
+    let kept = shared
+        .workers
+        .lock()
+        .get(session_id)
+        .cloned()
+        .filter(|worker| {
+            !super::snapshot::is_reset_terminated_epoch(shared, session_id, &worker.worker_epoch)
+        });
     // A Clear fenced the kept worker's context for good: it fails closed, and
     // the next prompt or Retry recycles the session into a fresh worker.
     let cleared = kept.as_ref().is_some_and(|worker| {
@@ -344,28 +636,88 @@ async fn cancel_claimed_reset(
             worker.agent_session_id.as_deref(),
         )
     });
-    // If a cross-release Provider reload was cancelled before its stop left,
-    // wait for SQL to confirm restoring the surviving worker's exact pre-reload
-    // binding before updating Hub or releasing the worker.
+    // If a cross-release Provider reload was cancelled before its stop left (or
+    // refused by Machine before any effect), wait for SQL to confirm restoring
+    // the surviving worker's exact pre-reload binding before updating Hub.
     let rollback_ok = match await_provider_reload_rollback(
         shared,
         session_id,
         kept.as_ref(),
-        denied_session,
+        expected_target,
         cleared,
+        cancel_gen,
+        pre_effect_stop_id,
     )
     .await
     {
         RollbackAwaitOutcome::Ready(ok) => ok,
         RollbackAwaitOutcome::Superseded => return CancelOutcome::Superseded,
     };
-    if shared.active_reset_commands.lock().contains_key(session_id) {
-        return CancelOutcome::Superseded;
+    finalize_cancelled_reset(shared, session_id, cancel_gen, rollback_ok)
+}
+
+fn build_kept_declaration(shared: &Shared, worker: &WorkerSnapshot) -> Option<StartSession> {
+    if !super::snapshot::admits_worker(shared, worker) {
+        return None;
     }
-    shared.resetting.lock().remove(session_id);
-    shared.reset_replacements.lock().remove(session_id);
-    let kept = shared.workers.lock().get(session_id).cloned();
-    let cleared = kept.as_ref().is_some_and(|worker| {
+    let mut session = worker.launch.clone()?;
+    session.adopt_only = true;
+    let current = shared
+        .hub
+        .session_info(&session.session_id)
+        .map(|info| crate::controller_hooks::launch_extensions(&shared.hub, &info.meta));
+    let declared = shared
+        .declarations
+        .lock()
+        .get(&session.session_id)
+        .and_then(|old| old.extensions);
+    session.extensions = current.or(session.extensions).or(declared);
+    Some(session)
+}
+
+fn drain_unattempted_prompts_locked(
+    pending: &mut super::PendingCommands,
+    sent: &HashSet<String>,
+    attempted: &HashSet<String>,
+    session_id: &str,
+) -> Vec<CoreCommand> {
+    let mut rejected = Vec::new();
+    pending.retain(|key, command| {
+        if matches!(command, CoreCommand::Prompt { session_id: owner, .. } if owner == session_id)
+            && !sent.contains(key)
+            && !attempted.contains(key)
+        {
+            rejected.push(command.clone());
+            false
+        } else {
+            true
+        }
+    });
+    rejected
+}
+
+struct KeptCancelState {
+    latest_kept: Option<WorkerSnapshot>,
+    cleared: bool,
+    binding_matches: bool,
+    mcp_current: bool,
+    restored_declaration: Option<StartSession>,
+}
+
+fn evaluate_kept_worker_for_cancel(
+    shared: &Shared,
+    session_id: &str,
+    rollback_ok: bool,
+) -> KeptCancelState {
+    let latest_kept = shared
+        .workers
+        .lock()
+        .get(session_id)
+        .cloned()
+        .filter(|worker| {
+            !super::snapshot::is_reset_terminated_epoch(shared, session_id, &worker.worker_epoch)
+        });
+    let cleared = latest_kept.as_ref().is_some_and(|worker| {
         !shared.hub.admit_runtime_epoch(
             session_id,
             &worker.worker_epoch,
@@ -374,11 +726,11 @@ async fn cancel_claimed_reset(
     });
     let binding_matches = rollback_ok
         && !cleared
-        && kept
+        && latest_kept
             .as_ref()
             .is_some_and(|worker| kept_worker_matches_hub(shared, worker));
     let mcp_current = binding_matches
-        && kept
+        && latest_kept
             .as_ref()
             .and_then(|worker| worker.launch.as_ref())
             .is_some_and(|launch| {
@@ -389,44 +741,122 @@ async fn cancel_claimed_reset(
                     },
                 )
             });
-    let (status, detail) = if cleared {
-        shared.declarations.lock().remove(session_id);
-        super::fail_config_startup(shared, session_id, CLEARED_CANCEL_DETAIL);
-        (Status::Crashed, Some(CLEARED_CANCEL_DETAIL.to_owned()))
-    } else if binding_matches
-        && mcp_current
-        && let Some(worker) = kept.as_ref()
-    {
-        let _ = super::declarations::update_declaration(shared, worker);
-        shared
-            .rejected_worker_epochs
-            .lock()
-            .remove(&(session_id.to_owned(), worker.worker_epoch.clone()));
-        shared.config_startups.lock().remove(session_id);
-        let _ = shared.notify.send(());
-        (super::worker_status(worker.state), None)
-    } else if binding_matches && let Some(worker) = kept.as_ref() {
-        // The surviving worker still matches the session release, but its MCP
-        // launch plan is not current with Hub policy: do not cache its
-        // declaration and return held prompts to the queue instead of sending
-        // them to a stale plan.
-        shared.declarations.lock().remove(session_id);
-        super::fail_config_startup(shared, session_id, CANCEL_REASON);
-        if worker.state == WorkerState::Busy {
-            (Status::Busy, None)
-        } else {
-            (Status::Crashed, Some(STALE_MCP_CANCEL_DETAIL.to_owned()))
+    let restored_declaration = (binding_matches && mcp_current)
+        .then(|| {
+            latest_kept
+                .as_ref()
+                .and_then(|worker| build_kept_declaration(shared, worker))
+        })
+        .flatten();
+    KeptCancelState {
+        latest_kept,
+        cleared,
+        binding_matches,
+        mcp_current,
+        restored_declaration,
+    }
+}
+
+fn finalize_cancelled_reset(
+    shared: &Shared,
+    session_id: &str,
+    cancel_gen: u64,
+    rollback_ok: bool,
+) -> CancelOutcome {
+    let state = evaluate_kept_worker_for_cancel(shared, session_id, rollback_ok);
+    // Atomically verify `cancel_gen` still owns the session before dismantling
+    // reset/replacement/declaration/startup state, preserving canonical lock
+    // order `config_startups -> recovery_fences -> resetting -> pending ->
+    // sent -> attempted_sends -> active_reset_owners` (R2-M2, R2-H3).
+    let (status, detail, rejected_prompts, reject_reason, should_notify) = {
+        let mut startups = shared.config_startups.lock();
+        let recovery_fences = shared.recovery_fences.lock();
+        let mut resetting = shared.resetting.lock();
+        let mut pending = shared.pending.lock();
+        let sent = shared.sent.lock();
+        let attempted = shared.attempted_sends.lock();
+        let mut active_owners = shared.active_reset_owners.lock();
+        if shared.shutdown.load(super::Ordering::Acquire)
+            || active_owners.get(session_id) != Some(&cancel_gen)
+        {
+            return CancelOutcome::Superseded;
         }
-    } else {
-        shared.declarations.lock().remove(session_id);
-        let detail = kept.is_some().then(|| MISMATCH_CANCEL_DETAIL.to_owned());
-        super::fail_config_startup(
+        active_owners.remove(session_id);
+        resetting.remove(session_id);
+        shared.reset_replacements.lock().remove(session_id);
+        let mut withdraw_prompts = || {
+            if startups.remove(session_id) && !recovery_fences.contains_key(session_id) {
+                drain_unattempted_prompts_locked(&mut pending, &sent, &attempted, session_id)
+            } else {
+                Vec::new()
+            }
+        };
+        if state.cleared {
+            shared.declarations.lock().remove(session_id);
+            (
+                Status::Crashed,
+                Some(CLEARED_CANCEL_DETAIL.to_owned()),
+                withdraw_prompts(),
+                CLEARED_CANCEL_DETAIL,
+                false,
+            )
+        } else if state.binding_matches
+            && state.mcp_current
+            && let Some(worker) = state.latest_kept.as_ref()
+        {
+            if let Some(decl) = state.restored_declaration {
+                shared
+                    .declarations
+                    .lock()
+                    .insert(session_id.to_owned(), decl);
+            }
+            shared
+                .rejected_worker_epochs
+                .lock()
+                .remove(&(session_id.to_owned(), worker.worker_epoch.clone()));
+            startups.remove(session_id);
+            (
+                super::worker_status(worker.state),
+                None,
+                Vec::new(),
+                CANCEL_REASON,
+                true,
+            )
+        } else if state.binding_matches
+            && let Some(worker) = state.latest_kept.as_ref()
+        {
+            shared.declarations.lock().remove(session_id);
+            let (status, detail) = if worker.state == WorkerState::Busy {
+                (Status::Busy, None)
+            } else {
+                (Status::Crashed, Some(STALE_MCP_CANCEL_DETAIL.to_owned()))
+            };
+            (status, detail, withdraw_prompts(), CANCEL_REASON, false)
+        } else {
+            shared.declarations.lock().remove(session_id);
+            let detail = state
+                .latest_kept
+                .is_some()
+                .then(|| MISMATCH_CANCEL_DETAIL.to_owned());
+            let reason = if detail.is_some() {
+                MISMATCH_CANCEL_DETAIL
+            } else {
+                CANCEL_REASON
+            };
+            (Status::Crashed, detail, withdraw_prompts(), reason, false)
+        }
+    };
+    for command in rejected_prompts {
+        super::notice_recovery::requeue_rejected_command(
             shared,
             session_id,
-            detail.as_deref().unwrap_or(CANCEL_REASON),
+            Some(command),
+            Some(reject_reason.to_owned()),
         );
-        (Status::Crashed, detail)
-    };
+    }
+    if should_notify {
+        let _ = shared.notify.send(());
+    }
     tracing::warn!(session = %session_id, ?status, "reset declaration denied; reset cancelled");
     shared.hub.set_status(session_id, status, detail);
     CancelOutcome::Cancelled
@@ -840,6 +1270,14 @@ mod tests {
                     crate::core::StoreWrite::ReloadProvider(meta) => {
                         ops.push(format!("reload:{}", meta.provider_version));
                     }
+                    crate::core::StoreWrite::ReloadProviderWithRollback {
+                        meta, ack_id, ..
+                    } => {
+                        ops.push(format!("reload_with_rollback:{}", meta.provider_version));
+                        if let Some(id) = ack_id {
+                            acks.complete(id, Ok(true));
+                        }
+                    }
                     crate::core::StoreWrite::RollbackProvider {
                         meta,
                         expected_target_version,
@@ -911,8 +1349,7 @@ mod tests {
         assert_eq!(
             ops,
             vec![
-                "persist_rollback",
-                "reload:3.6.58",
+                "reload_with_rollback:3.6.58",
                 "rollback:3.6.56<-3.6.58@sha256:new",
                 "clear_rollback",
             ]
@@ -1345,22 +1782,31 @@ mod tests {
             );
 
             let acks = hub.store_ack_sink();
-            let handle = if store_closed {
-                drop(store_rx);
-                None
-            } else {
-                Some(tokio::spawn(async move {
-                    while let Some(write) = store_rx.recv().await {
-                        if let crate::core::StoreWrite::RollbackProvider {
+            let handle = Some(tokio::spawn(async move {
+                while let Some(write) = store_rx.recv().await {
+                    match write {
+                        crate::core::StoreWrite::ReloadProviderWithRollback {
                             ack_id: Some(ack_id),
                             ..
-                        } = write
-                        {
+                        } => {
+                            acks.complete(ack_id, Ok(true));
+                            if store_closed {
+                                // Simulate persistence channel closing after
+                                // target commit and before rollback enqueue.
+                                drop(store_rx);
+                                break;
+                            }
+                        }
+                        crate::core::StoreWrite::RollbackProvider {
+                            ack_id: Some(ack_id),
+                            ..
+                        } => {
                             acks.complete(ack_id, Ok(false));
                         }
+                        _ => {}
                     }
-                }))
-            };
+                }
+            }));
 
             let commands = wire(&runtime).await;
             assert!(
@@ -1614,6 +2060,7 @@ mod tests {
             Some(&surviving),
             ("3.6.58", "sha256:target"),
             false,
+            None,
         );
         assert!(
             !hub.automatic_update_failed_within(
@@ -1624,5 +2071,418 @@ mod tests {
             ),
             "surviving release digest must never be charged as a failed update"
         );
+    }
+
+    #[tokio::test]
+    async fn cancelling_reload_preserves_already_attempted_prompts_without_replay() {
+        // R2-H3: cancelling a reload only requeues prompts proven unattempted
+        // (`!sent && !attempted_sends`); an already-attempted prompt remains
+        // pending for ACK/completion and is NOT replayed under a new command ID.
+        let (hub, runtime, worker, before, old_behavior) =
+            named_reload_fixture("r2-h3-prompt", None);
+        let carry = crate::core::NamedReleaseCarry {
+            session_id: "r2-h3-prompt".into(),
+            auth_generation: 2,
+            version: "3.6.58".into(),
+            digest: "sha256:new".into(),
+        };
+        hub.begin_provider_reload(
+            &before,
+            "3.6.58",
+            "sha256:new",
+            &old_behavior,
+            false,
+            Some(&carry),
+        )
+        .unwrap();
+        let mut update = worker.launch.clone().unwrap();
+        update.provider_version = "3.6.58".into();
+        update.provider_generation_digest = "sha256:new".into();
+        runtime.reset(update);
+
+        let make_prompt = |cid: &str, cmid: &str| CoreCommand::Prompt {
+            session_id: "r2-h3-prompt".into(),
+            command_id: cid.into(),
+            turn_id: format!("turn-{cid}"),
+            content: vec![serde_json::json!({"type": "text", "text": cid})],
+            cmid: Some(cmid.into()),
+            trace: None,
+            echo_artifacts: false,
+            observe_subagents: false,
+            expected_worker_epoch: None,
+            acknowledged_uncertain_sequence: None,
+        };
+        runtime.shared.pending.lock().insert(
+            "prompt-attempted".into(),
+            make_prompt("prompt-attempted", "cmid-att"),
+        );
+        runtime
+            .shared
+            .attempted_sends
+            .lock()
+            .insert("prompt-attempted".into());
+        runtime.shared.pending.lock().insert(
+            "prompt-fresh".into(),
+            make_prompt("prompt-fresh", "cmid-fresh"),
+        );
+
+        // Force mismatch so cancellation calls prompt withdrawal instead of
+        // releasing to the kept worker.
+        runtime.shared.workers.lock().remove("r2-h3-prompt");
+        let _ = wire(&runtime).await;
+
+        assert!(
+            runtime
+                .shared
+                .pending
+                .lock()
+                .contains_key("prompt-attempted"),
+            "R2-H3: already-attempted prompt MUST remain pending for ACK/completion"
+        );
+        assert!(
+            !hub.has_queued_cmid("r2-h3-prompt", "cmid-att"),
+            "R2-H3: already-attempted prompt MUST NOT be requeued for replay"
+        );
+        assert!(
+            !runtime.shared.pending.lock().contains_key("prompt-fresh"),
+            "unattempted prompt should be withdrawn"
+        );
+        assert!(
+            hub.has_queued_cmid("r2-h3-prompt", "cmid-fresh"),
+            "unattempted prompt should be requeued"
+        );
+    }
+
+    #[tokio::test]
+    async fn superseded_reset_retires_older_stop_and_unpaired_stop_never_sends() {
+        // R2-M1 + R2-H6: superseding a reset retires its older unattempted stop
+        // immediately, fencing `ensure:<sid>` defers its paired stop, and a
+        // denied replay after reconnect fences an attempted stop so it is never
+        // emitted without its declaration.
+        let (hub, runtime, worker, before, old_behavior) = named_reload_fixture("r2-h6-m1", None);
+        let carry = crate::core::NamedReleaseCarry {
+            session_id: "r2-h6-m1".into(),
+            auth_generation: 2,
+            version: "3.6.58".into(),
+            digest: "sha256:new".into(),
+        };
+        hub.begin_provider_reload(
+            &before,
+            "3.6.58",
+            "sha256:new",
+            &old_behavior,
+            false,
+            Some(&carry),
+        )
+        .unwrap();
+
+        let mut launch1 = worker.launch.clone().unwrap();
+        launch1.provider_version = "3.6.57".into();
+        launch1.provider_generation_digest = "sha256:first".into();
+        runtime.reset(launch1);
+        let stop1 = runtime
+            .shared
+            .active_reset_commands
+            .lock()
+            .get("r2-h6-m1")
+            .cloned()
+            .unwrap();
+        assert!(runtime.shared.pending.lock().contains_key(&stop1));
+
+        // Second reset supersedes first: stop1 MUST be retired immediately!
+        let mut launch2 = worker.launch.clone().unwrap();
+        launch2.provider_version = "3.6.58".into();
+        launch2.provider_generation_digest = "sha256:new".into();
+        runtime.reset(launch2);
+        let stop2 = runtime
+            .shared
+            .active_reset_commands
+            .lock()
+            .get("r2-h6-m1")
+            .cloned()
+            .unwrap();
+        assert_ne!(stop1, stop2);
+        assert!(
+            !runtime.shared.pending.lock().contains_key(&stop1),
+            "R2-M1: superseded unattempted reset stop must be retired atomically"
+        );
+
+        // R2-H6 part 1: fencing ensure:<sid> MUST prevent stop2 from sending.
+        runtime
+            .shared
+            .fenced_commands
+            .lock()
+            .insert("ensure:r2-h6-m1".into());
+        let commands = wire(&runtime).await;
+        assert!(
+            !commands.iter().any(reset_stop),
+            "R2-H6: fenced adopt-only declaration must defer its stop: {commands:?}"
+        );
+        runtime
+            .shared
+            .fenced_commands
+            .lock()
+            .remove("ensure:r2-h6-m1");
+
+        // R2-H6 part 2: simulate reconnect where stop2 was already attempted on
+        // the prior connection; denying ensure:<sid> MUST keep stop2 for ACK
+        // tracking AND fence it so subsequent send passes never re-emit it.
+        runtime.shared.attempted_sends.lock().insert(stop2.clone());
+        let commands2 = wire(&runtime).await;
+        assert!(!commands2.iter().any(reset_stop));
+        assert!(
+            runtime.shared.pending.lock().contains_key(&stop2),
+            "attempted stop stays pending for reconciliation"
+        );
+        assert!(
+            runtime.shared.fenced_commands.lock().contains(&stop2),
+            "R2-H6: attempted stop must be fenced when its declaration is denied"
+        );
+        let commands3 = wire(&runtime).await;
+        assert!(
+            !commands3.iter().any(reset_stop),
+            "R2-H6: subsequent pass must never re-emit fenced attempted stop: {commands3:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn stale_denial_respects_shutdown_fence_and_versioned_reset_owner() {
+        // R2-M2: denied() ignores shutdown/fenced commands, and when a newer
+        // reset takes ownership while an earlier rollback awaits SQL, the old
+        // cancellation never mutates the newer reset's state.
+        let (hub, runtime, worker, before, old_behavior) =
+            named_reload_fixture("r2-m2-owner", None);
+        let carry = crate::core::NamedReleaseCarry {
+            session_id: "r2-m2-owner".into(),
+            auth_generation: 2,
+            version: "3.6.58".into(),
+            digest: "sha256:new".into(),
+        };
+        hub.begin_provider_reload(
+            &before,
+            "3.6.58",
+            "sha256:new",
+            &old_behavior,
+            false,
+            Some(&carry),
+        )
+        .unwrap();
+        let mut launch = worker.launch.clone().unwrap();
+        launch.provider_version = "3.6.58".into();
+        launch.provider_generation_digest = "sha256:new".into();
+        runtime.reset(launch.clone());
+        let ensure_ver = runtime
+            .shared
+            .pending
+            .lock()
+            .version("ensure:r2-m2-owner")
+            .unwrap();
+        let cmd = CoreCommand::EnsureSession {
+            session: launch.clone(),
+        };
+
+        // Shutdown active -> denied() is a strict no-op.
+        runtime
+            .shared
+            .shutdown
+            .store(true, super::super::Ordering::Release);
+        denied(
+            &runtime.shared,
+            "ensure:r2-m2-owner".into(),
+            ensure_ver,
+            &cmd,
+        )
+        .await
+        .unwrap();
+        assert!(runtime.shared.resetting.lock().contains("r2-m2-owner"));
+        assert!(
+            runtime
+                .shared
+                .pending
+                .lock()
+                .contains_key("ensure:r2-m2-owner")
+        );
+        runtime
+            .shared
+            .shutdown
+            .store(false, super::super::Ordering::Release);
+
+        // Fenced command -> denied() is a strict no-op.
+        runtime
+            .shared
+            .fenced_commands
+            .lock()
+            .insert("ensure:r2-m2-owner".into());
+        denied(
+            &runtime.shared,
+            "ensure:r2-m2-owner".into(),
+            ensure_ver,
+            &cmd,
+        )
+        .await
+        .unwrap();
+        assert!(runtime.shared.resetting.lock().contains("r2-m2-owner"));
+        assert!(
+            runtime
+                .shared
+                .pending
+                .lock()
+                .contains_key("ensure:r2-m2-owner")
+        );
+    }
+
+    #[tokio::test]
+    async fn exited_worker_during_reset_is_not_treated_as_live_survivor() {
+        // R2-M3: if the old worker exits (snapshot or Welcome absence) while a
+        // reset is active, cancelling the reload MUST NOT treat the stale cached
+        // Running entry as a live survivor or release held prompts to it.
+        let (hub, runtime, worker, before, old_behavior) =
+            named_reload_fixture("r2-m3-exited", None);
+        let carry = crate::core::NamedReleaseCarry {
+            session_id: "r2-m3-exited".into(),
+            auth_generation: 2,
+            version: "3.6.58".into(),
+            digest: "sha256:new".into(),
+        };
+        hub.begin_provider_reload(
+            &before,
+            "3.6.58",
+            "sha256:new",
+            &old_behavior,
+            false,
+            Some(&carry),
+        )
+        .unwrap();
+        let mut launch = worker.launch.clone().unwrap();
+        launch.provider_version = "3.6.58".into();
+        launch.provider_generation_digest = "sha256:new".into();
+        runtime.reset(launch);
+        runtime.shared.pending.lock().insert(
+            "prompt-m3".into(),
+            CoreCommand::Prompt {
+                session_id: "r2-m3-exited".into(),
+                command_id: "prompt-m3".into(),
+                turn_id: "turn-m3".into(),
+                content: vec![serde_json::json!({"type": "text", "text": "hold"})],
+                cmid: Some("cmid-m3".into()),
+                trace: None,
+                echo_artifacts: false,
+                observe_subagents: false,
+                expected_worker_epoch: None,
+                acknowledged_uncertain_sequence: None,
+            },
+        );
+
+        // Old worker emits an Exited snapshot while resetting is active:
+        // shared.workers still caches the old Running snapshot, but
+        // reset_terminated_epochs records its termination.
+        let mut exited = worker.clone();
+        exited.state = WorkerState::Exited;
+        super::super::snapshot::observe_frame_snapshot(&runtime.shared, &exited);
+
+        let commands = wire(&runtime).await;
+        assert!(
+            !commands
+                .iter()
+                .any(|c| matches!(c, CoreCommand::Prompt { .. })),
+            "R2-M3: held prompt must NOT be sent to an exited worker"
+        );
+        let after = hub.session_info("r2-m3-exited").unwrap().meta;
+        assert_eq!(after.status, Status::Crashed);
+        assert_eq!(
+            after.provider_version, "3.6.58",
+            "R2-M3: must not roll back pin to an exited worker"
+        );
+        assert!(hub.has_queued_cmid("r2-m3-exited", "cmid-m3"));
+    }
+
+    #[tokio::test]
+    async fn machine_pre_effect_stop_refusal_triggers_guarded_rollback() {
+        // R2-M4: after StopAttempted is durably persisted for stop_id, a
+        // correlated Machine refusal with RESET_REFUSED_BEFORE_EFFECT_PREFIX
+        // authorizes guarded FIFO rollback and keeps the healthy named worker.
+        let (sink, mut store_rx) = crate::core::StoreSink::channel(
+            32,
+            std::sync::Arc::new(crate::core::PersistenceHealth::default()),
+        );
+        let (hub, runtime, worker, before, old_behavior) =
+            named_reload_fixture("r2-m4-refusal", Some(sink));
+        let carry = crate::core::NamedReleaseCarry {
+            session_id: "r2-m4-refusal".into(),
+            auth_generation: 2,
+            version: "3.6.58".into(),
+            digest: "sha256:new".into(),
+        };
+        hub.begin_provider_reload(
+            &before,
+            "3.6.58",
+            "sha256:new",
+            &old_behavior,
+            false,
+            Some(&carry),
+        )
+        .unwrap();
+        let mut update = worker.launch.clone().unwrap();
+        update.provider_version = "3.6.58".into();
+        update.provider_generation_digest = "sha256:new".into();
+        runtime.reset(update);
+        let stop_id = runtime
+            .shared
+            .active_reset_commands
+            .lock()
+            .get("r2-m4-refusal")
+            .cloned()
+            .unwrap();
+
+        let acks = hub.store_ack_sink();
+        let writer = tokio::spawn(async move {
+            while let Some(write) = store_rx.recv().await {
+                match write {
+                    crate::core::StoreWrite::ReloadProviderWithRollback {
+                        ack_id: Some(id),
+                        ..
+                    }
+                    | crate::core::StoreWrite::Barrier { ack_id: Some(id) }
+                    | crate::core::StoreWrite::RollbackProvider {
+                        ack_id: Some(id), ..
+                    } => {
+                        acks.complete(id, Ok(true));
+                    }
+                    _ => {}
+                }
+            }
+        });
+
+        assert!(matches!(
+            hub.persist_reload_stop_attempted("r2-m4-refusal", &stop_id, Duration::from_secs(5))
+                .await,
+            crate::core::StopAttemptOutcome::Confirmed
+        ));
+
+        // Machine sends correlated pre-effect refusal ACK for stop_id.
+        let stop_cmd = runtime.shared.pending.lock().remove(&stop_id);
+        super::super::apply_command_ack(
+            &runtime.shared,
+            "r2-m4-refusal".into(),
+            stop_id,
+            false,
+            Some(crate::runtime_wire::RESET_REFUSED_BEFORE_EFFECT_REASON.to_owned()),
+            stop_cmd,
+            false,
+        )
+        .await;
+
+        let after = hub.session_info("r2-m4-refusal").unwrap().meta;
+        assert_eq!(after.status, Status::Running);
+        assert_eq!(after.provider_version, "3.6.56");
+        assert_eq!(after.provider_generation_digest, "sha256:old");
+        assert!(
+            !runtime.shared.resetting.lock().contains("r2-m4-refusal"),
+            "resetting flag cleared after guarded pre-effect rollback"
+        );
+
+        drop(runtime);
+        drop(hub);
+        writer.await.unwrap();
     }
 }

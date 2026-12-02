@@ -418,6 +418,11 @@ struct Broker {
     /// Tombstoned by a reset whose old worker stop is unconfirmed, with whether
     /// the next reset's declaration has arrived (`recycle`). A leaf lock.
     reset_fenced_sessions: Mutex<HashMap<String, bool>>,
+    /// Adopt-only replacement declarations rejected at ingress or admission,
+    /// storing their monotonic `EnsureSession` ingress sequence (`recycle`).
+    /// Kept separate from `reset_fenced_sessions` so unrelated rollouts proceed.
+    rejected_adopt_declarations: Mutex<HashMap<String, u64>>,
+    ensure_ingress_seq: AtomicU64,
     permanently_deleted_sessions: Mutex<HashSet<String>>,
     dispatched_prompts: Mutex<wrap_up::DispatchedPrompts>,
     pending_core_commands: Mutex<HashMap<String, usize>>,
@@ -504,6 +509,8 @@ impl Broker {
             awaiting_reconnect: Mutex::new(HashSet::new()),
             cancelled_sessions: Mutex::new(HashSet::new()),
             reset_fenced_sessions: Mutex::new(HashMap::new()),
+            rejected_adopt_declarations: Mutex::new(HashMap::new()),
+            ensure_ingress_seq: AtomicU64::new(1),
             permanently_deleted_sessions: Mutex::new(HashSet::new()),
             dispatched_prompts: Mutex::new(wrap_up::DispatchedPrompts::default()),
             pending_core_commands: Mutex::new(HashMap::new()),
@@ -1933,7 +1940,12 @@ impl Broker {
         account_worker::account_binding_matches_async(self, session, replacing).await
     }
 
-    fn declare_session_if_unpurged(&self, session: &mut StartSession, adopt_only: bool) -> bool {
+    fn declare_session_if_unpurged(
+        &self,
+        session: &mut StartSession,
+        adopt_only: bool,
+        ensure_seq: Option<u64>,
+    ) -> bool {
         let mut sessions = self.sessions.lock();
         if let Err(error) = self
             .args
@@ -1941,7 +1953,12 @@ impl Broker {
             .ensure_no_native_purge_active(&session.provider_account_id)
         {
             drop(sessions);
-            self.reject_ensure(&session.session_id, adopt_only, error.to_string());
+            self.reject_ensure(
+                &session.session_id,
+                adopt_only,
+                ensure_seq,
+                error.to_string(),
+            );
             return false;
         }
         mcp_launch::declare(&mut sessions, session, adopt_only);
@@ -1949,6 +1966,7 @@ impl Broker {
         self.reset_fenced_sessions
             .lock()
             .remove(&session.session_id);
+        self.clear_rejected_adopt_declaration(&session.session_id, ensure_seq);
         true
     }
 
@@ -1979,45 +1997,12 @@ impl Broker {
     }
 
     async fn ensure_session(self: &Arc<Self>, session: StartSession) {
+        let ensure_seq =
+            Some(active_ensure_ingress_seq().unwrap_or_else(|| self.next_ensure_seq()));
         let gate = self.session_lifecycle_gate(&session.session_id);
         let guard = gate.lock().await;
-        self.ensure_session_in_lifecycle(session, &guard, true)
+        self.ensure_session_in_lifecycle(session, &guard, true, ensure_seq)
             .await;
-    }
-
-    async fn admit_ensure_account_binding(
-        &self,
-        session: &StartSession,
-        require_active_lease: bool,
-    ) -> bool {
-        if self.account_session_stopped(&session.session_id) {
-            self.reject_ensure(
-                &session.session_id,
-                session.adopt_only,
-                "account session is quiesced".into(),
-            );
-            return false;
-        }
-        if let Err(error) = self
-            .args
-            .provider_store
-            .ensure_no_native_purge_active(&session.provider_account_id)
-        {
-            self.reject_ensure(&session.session_id, session.adopt_only, error.to_string());
-            return false;
-        }
-        if !self
-            .account_binding_matches(session, session.adopt_only)
-            .await
-        {
-            self.reject_ensure(
-                &session.session_id,
-                session.adopt_only,
-                "session subscription cannot change through worker adoption".into(),
-            );
-            return false;
-        }
-        !require_active_lease || lease_active(self)
     }
 
     async fn ensure_session_in_lifecycle(
@@ -2025,9 +2010,10 @@ impl Broker {
         session: StartSession,
         _guard: &tokio::sync::MutexGuard<'_, ()>,
         require_active_lease: bool,
+        ensure_seq: Option<u64>,
     ) {
         if !self
-            .admit_ensure_account_binding(&session, require_active_lease)
+            .admit_ensure_account_binding(&session, require_active_lease, ensure_seq)
             .await
         {
             return;
@@ -2036,6 +2022,7 @@ impl Broker {
             self.reject_ensure(
                 &session.session_id,
                 session.adopt_only,
+                ensure_seq,
                 format!("Session deletion reader unavailable: {error}"),
             );
             return;
@@ -2045,12 +2032,13 @@ impl Broker {
         if self.cancelled_sessions.lock().contains(&session.session_id)
             || self.permanently_deleted(&session.session_id)
         {
-            if self.redeclare_reset_fenced(&session) {
+            if self.redeclare_reset_fenced(&session, ensure_seq) {
                 return;
             }
             self.reject_ensure(
                 &session.session_id,
                 session.adopt_only,
+                ensure_seq,
                 "session was deleted; launch declaration was not adopted".into(),
             );
             return;
@@ -2059,6 +2047,7 @@ impl Broker {
             self.reject_ensure(
                 &session.session_id,
                 session.adopt_only,
+                ensure_seq,
                 "execution placement cannot change through worker adoption".into(),
             );
             return;
@@ -2074,6 +2063,7 @@ impl Broker {
             self.reject_ensure(
                 &session.session_id,
                 session.adopt_only,
+                ensure_seq,
                 format!("durable Session incarnation was not confirmed: {error}"),
             );
             return;
@@ -2083,7 +2073,7 @@ impl Broker {
         // `adopt_only` describes this controller message, not how a future
         // replacement worker should be launched or report its own snapshot.
         session.adopt_only = false;
-        if !self.declare_session_if_unpurged(&mut session, adopt_only) {
+        if !self.declare_session_if_unpurged(&mut session, adopt_only, ensure_seq) {
             return;
         }
         let desired_generation = self.desired_generation.lock().clone();
@@ -2093,7 +2083,7 @@ impl Broker {
         {
             Ok(pair) => pair,
             Err(Some(reason)) => {
-                self.reject_ensure(&session.session_id, adopt_only, reason);
+                self.reject_ensure(&session.session_id, adopt_only, ensure_seq, reason);
                 return;
             }
             Err(None) => return,
@@ -2356,7 +2346,7 @@ impl Broker {
             return;
         }
         self.resetting_sessions.lock().remove(&session_id);
-        self.ensure_session_in_lifecycle(session, &_cleanup_guard, false)
+        self.ensure_session_in_lifecycle(session, &_cleanup_guard, false, None)
             .await;
         self.send_controller(Frame::CommandAck {
             session_id,
@@ -3545,8 +3535,15 @@ impl Broker {
         // two concurrent launch tasks must never overwrite each other's PID.
         // `Command::spawn` is synchronous, so this lock is not held across an
         // await point. Pre-verify any carried release off Tokio before taking locks.
-        let carry_proof =
-            account_worker::prepare_carry_async(&self.args.provider_store, session).await?;
+        let launch_portable = provider
+            .as_ref()
+            .and_then(|p| p.portable_auth_evidence.as_ref());
+        let carry_proof = account_worker::prepare_carry_async(
+            &self.args.provider_store,
+            session,
+            launch_portable.cloned(),
+        )
+        .await?;
         let mut direct_workers = if self.args.spawn_mode == SpawnMode::Direct {
             let workers = self.direct_worker_pids.lock();
             ensure!(
@@ -3585,6 +3582,7 @@ impl Broker {
                 .as_ref()
                 .map(crate::cgroup::Containment::identity),
             carry_proof.as_ref(),
+            launch_portable,
         )
         .with_context(|| match self.args.spawn_mode {
             SpawnMode::Direct => "spawning worker process",
@@ -4397,20 +4395,19 @@ async fn handle_core(
 
 tokio::task_local! {
     static COMMAND_LEASE: u64;
+    static ENSURE_INGRESS_SEQ: Option<u64>;
 }
 
 fn active_command_lease() -> Option<u64> {
     COMMAND_LEASE.try_with(|lease| *lease).ok()
 }
 
+fn active_ensure_ingress_seq() -> Option<u64> {
+    ENSURE_INGRESS_SEQ.try_with(|seq| *seq).ok().flatten()
+}
+
 async fn reset_session_for_lease(broker: &Arc<Broker>, session_id: &str, command_id: String) {
-    let declared = broker.sessions.lock().get(session_id).cloned();
-    let Some(session) = declared.filter(|_| !broker.reset_awaits_declaration(session_id)) else {
-        broker.command_rejected(
-            session_id,
-            command_id,
-            "reset session metadata was not declared".to_owned(),
-        );
+    let Some(session) = broker.declared_session_for_reset(session_id, &command_id) else {
         return;
     };
     if !lease_active(broker) {
@@ -4766,12 +4763,7 @@ async fn handle_core_command(broker: &Arc<Broker>, command: CoreCommand) {
                     .insert(session_id.clone());
                 broker.dispatched_prompts.lock().retire_session(&session_id);
                 broker.clear_generation_failures_for_session(&session_id);
-                broker.sessions.lock().remove(&session_id);
-                broker.awaiting_reconnect.lock().remove(&session_id);
-                broker.session_states.lock().remove(&session_id);
-                broker.pending_commands.lock().remove(&session_id);
-                broker.startup_failures.lock().remove(&session_id);
-                broker.unpin_fallback(&session_id);
+                broker.clear_deleted_session_state(&session_id);
             }
             // Preserve Antigravity shared-home conversation files until
             // confirmed writer exit and Controller-authoritative refcount GC.
@@ -11496,8 +11488,13 @@ mod tests {
                 accepted: false,
                 reason: Some(reason),
                 ..
-            }) if command_id == "reset-pipelined-1" && reason.contains("not declared")
+            }) if command_id == "reset-pipelined-1"
+                && reason.starts_with(crate::runtime_wire::RESET_REFUSED_BEFORE_EFFECT_PREFIX)
         ));
+        assert!(
+            !broker.reset_fenced_sessions.lock().contains_key("sess-1"),
+            "R2-M5: rejected adopt-only declaration must NOT reuse reset_fenced_sessions"
+        );
         assert!(
             worker_rx.try_recv().is_err(),
             "healthy running worker must NOT receive Stop after rejected adopt-only declaration"
@@ -11515,6 +11512,115 @@ mod tests {
         )
         .await;
         assert!(matches!(rx.recv().await, Some(Frame::Snapshot { .. })));
-        assert!(!broker.reset_awaits_declaration("sess-1"));
+        assert!(!broker.is_adopt_declaration_rejected("sess-1"));
+    }
+
+    #[tokio::test]
+    async fn overflowed_adopt_only_ensure_fences_pipelined_reset_and_older_queued_ensure_cannot_clear_it()
+     {
+        // R2-H5 + R2-M4 + R2-M5: when the Machine core command queue is full
+        // and rejects an adopt-only EnsureSession, overflow fencing runs
+        // synchronously before the next frame; an earlier queued EnsureSession
+        // cannot clear that fence, the pipelined reset stop is rejected with
+        // RESET_REFUSED_BEFORE_EFFECT_REASON, and reset_fenced_sessions stays
+        // untouched so unrelated rollouts proceed.
+        let (broker, launch, mut worker_rx) = reconnecting_worker_fixture();
+        broker
+            .sessions
+            .lock()
+            .insert("sess-1".into(), launch.clone());
+        let broker = Arc::new(broker);
+        let (ctrl_tx, mut ctrl_rx) = mpsc::unbounded_channel();
+        let lease = broker.install_controller(ctrl_tx);
+        while ctrl_rx.try_recv().is_ok() {}
+        while worker_rx.try_recv().is_ok() {}
+
+        // 1-slot channel: enqueue an earlier valid EnsureSession (seq=1) to
+        // saturate the queue, then attempt an adopt-only EnsureSession (seq=2).
+        let (cmd_tx, mut cmd_rx) = mpsc::channel(1);
+        let mut earlier = launch.clone();
+        earlier.adopt_only = true;
+        wrap_up::enqueue_leased_core_command(
+            &broker,
+            lease,
+            &cmd_tx,
+            CoreCommand::EnsureSession { session: earlier },
+        )
+        .unwrap();
+
+        let mut overflowed = launch.clone();
+        overflowed.adopt_only = true;
+        overflowed.provider_version = "2.0.0".into();
+        wrap_up::enqueue_leased_core_command(
+            &broker,
+            lease,
+            &cmd_tx,
+            CoreCommand::EnsureSession {
+                session: overflowed,
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            ctrl_rx.recv().await,
+            Some(Frame::CommandAck {
+                command_id,
+                accepted: false,
+                ..
+            }) if command_id == "ensure:sess-1"
+        ));
+        assert!(broker.is_adopt_declaration_rejected("sess-1"));
+        assert!(!broker.reset_fenced_sessions.lock().contains_key("sess-1"));
+
+        // Drain and execute the earlier queued EnsureSession (seq=1): MUST NOT
+        // clear the later overflow fence (seq=2)!
+        let (earlier_lease, earlier_cmd, earlier_guard) = cmd_rx.recv().await.unwrap();
+        let earlier_seq = earlier_guard.ensure_seq;
+        drop(earlier_guard);
+        COMMAND_LEASE
+            .scope(
+                earlier_lease,
+                ENSURE_INGRESS_SEQ.scope(earlier_seq, handle_core_command(&broker, earlier_cmd)),
+            )
+            .await;
+        assert!(
+            broker.is_adopt_declaration_rejected("sess-1"),
+            "earlier EnsureSession seq must not clear a later overflow fence"
+        );
+        while ctrl_rx.try_recv().is_ok() {}
+
+        // Now a pipelined reset stop arrives after the queue opened up: MUST
+        // be rejected with RESET_REFUSED_BEFORE_EFFECT_REASON without stopping
+        // the incumbent worker.
+        handle_core_command(
+            &broker,
+            CoreCommand::StopSession {
+                session_id: "sess-1".into(),
+                command_id: "reset-after-overflow".into(),
+            },
+        )
+        .await;
+        assert!(matches!(
+            ctrl_rx.recv().await,
+            Some(Frame::CommandAck {
+                command_id,
+                accepted: false,
+                reason: Some(reason),
+                ..
+            }) if command_id == "reset-after-overflow"
+                && reason == crate::runtime_wire::RESET_REFUSED_BEFORE_EFFECT_REASON
+        ));
+        assert!(worker_rx.try_recv().is_err());
+
+        // A newer valid EnsureSession (seq=3 > seq=2) clears the fence.
+        let mut newer = launch;
+        newer.adopt_only = true;
+        let newer_seq = Some(broker.next_ensure_seq());
+        ENSURE_INGRESS_SEQ
+            .scope(
+                newer_seq,
+                handle_core_command(&broker, CoreCommand::EnsureSession { session: newer }),
+            )
+            .await;
+        assert!(!broker.is_adopt_declaration_rejected("sess-1"));
     }
 }

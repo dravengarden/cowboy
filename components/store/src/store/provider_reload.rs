@@ -1,15 +1,35 @@
 //! Provider release pin reload and target-checked rollback persistence.
 
+use anyhow::Context as _;
+
 use super::{
-    PostgresStorage, Result, SessionMeta, StorageBackend, Store, Utc, sqlite::SqliteStorage,
-    status_to_str,
+    PostgresStorage, Result, SessionMeta, StorageBackend, Store, UnsupportedSettingKeyError, Utc,
+    sqlite::SqliteStorage, status_to_str, strip_nul,
 };
 
 impl Store {
     pub async fn reload_provider(&self, meta: &SessionMeta) -> Result<()> {
+        self.reload_provider_with_rollback(meta, None).await
+    }
+
+    /// Atomically persist `meta`'s target Provider release pin together with an
+    /// optional durable pre-reload rollback setting in a single database
+    /// transaction so the target release can never commit without its recovery
+    /// intent (R2-H7).
+    pub async fn reload_provider_with_rollback(
+        &self,
+        meta: &SessionMeta,
+        rollback_setting: Option<(&str, &serde_json::Value)>,
+    ) -> Result<()> {
         match &self.backend {
-            StorageBackend::Postgres(db) => db.reload_provider(meta).await,
-            StorageBackend::Sqlite(db) => db.reload_provider(meta).await,
+            StorageBackend::Postgres(db) => {
+                db.reload_provider_with_rollback(meta, rollback_setting)
+                    .await
+            }
+            StorageBackend::Sqlite(db) => {
+                db.reload_provider_with_rollback(meta, rollback_setting)
+                    .await
+            }
         }
     }
 
@@ -30,10 +50,41 @@ impl Store {
             }
         }
     }
+
+    /// Read the authoritative durable `(provider_version,
+    /// provider_generation_digest, provider_auth_generation)` tuple for a
+    /// session, used to settle uncertain timed-out rollback writes without
+    /// diverging Hub from SQL (R2-H2).
+    pub async fn session_provider_release(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<(String, String, Option<u64>)>> {
+        match &self.backend {
+            StorageBackend::Postgres(db) => db.session_provider_release(session_id).await,
+            StorageBackend::Sqlite(db) => db.session_provider_release(session_id).await,
+        }
+    }
 }
 
 impl PostgresStorage {
-    pub(super) async fn reload_provider(&self, meta: &SessionMeta) -> Result<()> {
+    pub(super) async fn reload_provider_with_rollback(
+        &self,
+        meta: &SessionMeta,
+        rollback_setting: Option<(&str, &serde_json::Value)>,
+    ) -> Result<()> {
+        let prepared_setting = if let Some((key, value)) = rollback_setting {
+            if !crate::model::settings_keys::is_persisted_setting_key(key) {
+                return Err(anyhow::Error::new(UnsupportedSettingKeyError(
+                    key.to_owned(),
+                )));
+            }
+            let mut value = value.clone();
+            strip_nul(&mut value);
+            Some((key, value))
+        } else {
+            None
+        };
+        let mut tx = self.pool.begin().await?;
         // A named session's write applies only while the row keeps the login
         // generation the Hub admitted it with, so a committed transition is
         // never overwritten. Other fields of the input are never persisted.
@@ -48,14 +99,46 @@ impl PostgresStorage {
         .bind(status_to_str(meta.status))
         .bind(meta.provider_auth_generation.map(i64::try_from).transpose()?)
         .bind(meta.provider_account_id.is_default())
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
         anyhow::ensure!(
             result.rows_affected() == 1 || meta.provider_account_id.is_default(),
             "session {} login changed; Provider release not persisted",
             meta.id
         );
+        if let Some((key, value)) = prepared_setting {
+            sqlx::query(
+                "INSERT INTO settings(key, value, updated_at) VALUES ($1, $2, now()) \
+                 ON CONFLICT (key) DO UPDATE SET value = $2, updated_at = now()",
+            )
+            .bind(key)
+            .bind(&value)
+            .execute(&mut *tx)
+            .await
+            .with_context(|| format!("UPSERT Hub setting {key}"))?;
+        }
+        tx.commit().await?;
         Ok(())
+    }
+
+    pub(super) async fn session_provider_release(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<(String, String, Option<u64>)>> {
+        let row: Option<(String, String, Option<i64>)> = sqlx::query_as(
+            "SELECT COALESCE(provider_version, ''), COALESCE(provider_generation_digest, ''), \
+             provider_auth_generation FROM sessions WHERE id = $1",
+        )
+        .bind(session_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|(version, digest, auth_gen)| {
+            (
+                version,
+                digest,
+                auth_gen.and_then(|g| u64::try_from(g).ok()),
+            )
+        }))
     }
 
     pub(super) async fn rollback_provider_reload(
@@ -91,7 +174,25 @@ impl PostgresStorage {
 }
 
 impl SqliteStorage {
-    pub(super) async fn reload_provider(&self, meta: &SessionMeta) -> Result<()> {
+    pub(super) async fn reload_provider_with_rollback(
+        &self,
+        meta: &SessionMeta,
+        rollback_setting: Option<(&str, &serde_json::Value)>,
+    ) -> Result<()> {
+        let prepared_setting = if let Some((key, value)) = rollback_setting {
+            if !crate::model::settings_keys::is_persisted_setting_key(key) {
+                return Err(anyhow::Error::new(UnsupportedSettingKeyError(
+                    key.to_owned(),
+                )));
+            }
+            let mut value = value.clone();
+            strip_nul(&mut value);
+            Some((key, value))
+        } else {
+            None
+        };
+        let now_ms = Utc::now().timestamp_millis();
+        let mut tx = self.pool.begin().await?;
         // A named session's write applies only while the row keeps the login
         // generation the Hub admitted it with, so a committed transition is
         // never overwritten. Other fields of the input are never persisted.
@@ -102,19 +203,53 @@ impl SqliteStorage {
         .bind(&meta.provider_version)
         .bind(&meta.provider_generation_digest)
         .bind(meta.provider_behavior.as_ref().map(serde_json::to_value).transpose()?)
-        .bind(Utc::now().timestamp_millis())
+        .bind(now_ms)
         .bind(&meta.id)
         .bind(status_to_str(meta.status))
         .bind(meta.provider_auth_generation.map(i64::try_from).transpose()?)
         .bind(meta.provider_account_id.is_default())
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
         anyhow::ensure!(
             result.rows_affected() == 1 || meta.provider_account_id.is_default(),
             "session {} login changed; Provider release not persisted",
             meta.id
         );
+        if let Some((key, value)) = prepared_setting {
+            sqlx::query(
+                "INSERT INTO settings(key, value, updated_at_ms) VALUES (?1, ?2, ?3) \
+                 ON CONFLICT (key) DO UPDATE SET value = excluded.value, \
+                 updated_at_ms = excluded.updated_at_ms",
+            )
+            .bind(key)
+            .bind(&value)
+            .bind(now_ms)
+            .execute(&mut *tx)
+            .await
+            .with_context(|| format!("UPSERT SQLite Hub setting {key}"))?;
+        }
+        tx.commit().await?;
         Ok(())
+    }
+
+    pub(super) async fn session_provider_release(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<(String, String, Option<u64>)>> {
+        let row: Option<(String, String, Option<i64>)> = sqlx::query_as(
+            "SELECT COALESCE(provider_version, ''), COALESCE(provider_generation_digest, ''), \
+             provider_auth_generation FROM sessions WHERE id = ?1",
+        )
+        .bind(session_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|(version, digest, auth_gen)| {
+            (
+                version,
+                digest,
+                auth_gen.and_then(|g| u64::try_from(g).ok()),
+            )
+        }))
     }
 
     pub(super) async fn rollback_provider_reload(

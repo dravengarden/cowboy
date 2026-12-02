@@ -68,6 +68,11 @@ pub struct WorkerExit {
     /// launch ID names this proof rather than a spawned process.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unlaunched: bool,
+    /// Exact portable Service-vault replica evidence projected into this
+    /// launch's environment/home; rechecked under `auth_candidates` before
+    /// direct spawn or systemd launch-gate token release (R2-H4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub portable_carry: Option<super::PortableReplicaCarryEvidence>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -363,7 +368,7 @@ impl MachinePluginStore {
             result => ensure!(result?.is_file(), "invalid worker exit receipt"),
         }
         let receipt: WorkerExit =
-            serde_json::from_slice(&native_identity::read_login_file(&root, &name, 4096)?)?;
+            serde_json::from_slice(&native_identity::read_login_file(&root, &name, 8192)?)?;
         ensure!(
             receipt.schema == 1
                 && receipt.session == session
@@ -445,7 +450,7 @@ impl MachinePluginStore {
                     "invalid worker exit receipt {name}"
                 );
                 let receipt: WorkerExit =
-                    serde_json::from_slice(&native_identity::read_login_file(&root, &name, 4096)?)?;
+                    serde_json::from_slice(&native_identity::read_login_file(&root, &name, 8192)?)?;
                 ensure!(
                     marker_name(&receipt.session) == name,
                     "worker exit receipt name mismatch for {name}"
@@ -495,6 +500,15 @@ impl MachinePluginStore {
         );
         if let Some(binding) = &receipt.binding {
             self.ensure_named_account_not_fenced(&receipt.account, &binding.provider)?;
+            if let Some(expected) = &receipt.portable_carry {
+                let live = self
+                    .for_account(&receipt.account)?
+                    .portable_replica_local_carry_evidence(&binding.provider, binding.generation)?;
+                ensure!(
+                    live == *expected,
+                    "portable Provider credentials changed before worker launch gate release"
+                );
+            }
         }
         let fd = input
             .into_owned_fd()
@@ -669,6 +683,26 @@ impl MachinePluginStore {
         &self,
         launch: &crate::runtime_wire::StartSession,
     ) -> Result<Option<VerifiedReleaseCarry>> {
+        self.prepare_contained_account_worker_carry_inner(launch, None, false)
+    }
+
+    /// Launch-bound variant of [`Self::prepare_contained_account_worker_carry`]:
+    /// binds any portable Service-vault carry proof to the exact sealed replica
+    /// (`launch_portable`) that supplied the launch environment/home (R2-H4).
+    pub fn prepare_contained_account_worker_carry_for_launch(
+        &self,
+        launch: &crate::runtime_wire::StartSession,
+        launch_portable: Option<&super::PortableReplicaCarryEvidence>,
+    ) -> Result<Option<VerifiedReleaseCarry>> {
+        self.prepare_contained_account_worker_carry_inner(launch, launch_portable, true)
+    }
+
+    fn prepare_contained_account_worker_carry_inner(
+        &self,
+        launch: &crate::runtime_wire::StartSession,
+        launch_portable: Option<&super::PortableReplicaCarryEvidence>,
+        require_launch_portable: bool,
+    ) -> Result<Option<VerifiedReleaseCarry>> {
         if launch.provider_account_id.is_default() {
             return Ok(None);
         }
@@ -691,6 +725,12 @@ impl MachinePluginStore {
                     .map(|(package, _)| package)
             },
         ) {
+            if require_launch_portable && let ReleaseCarryEvidence::Portable(expected) = &evidence {
+                ensure!(
+                    launch_portable == Some(expected),
+                    "portable Provider credentials changed during worker launch preparation"
+                );
+            }
             return Ok(Some(VerifiedReleaseCarry {
                 account: launch.provider_account_id.clone(),
                 previous_launch: old.launch,
@@ -708,12 +748,41 @@ impl MachinePluginStore {
         containment: Option<&crate::cgroup::ContainmentIdentity>,
         carry: Option<&VerifiedReleaseCarry>,
     ) -> Result<uuid::Uuid> {
-        self.begin_account_worker_binding(
+        let ((), id) = self.begin_account_worker_binding_with_spawn(
             &launch.session_id,
             &launch.provider_account_id,
             Some(WorkerBinding::from_launch(launch)?),
             containment.cloned(),
             carry,
+            None,
+            |_| Ok(()),
+        )?;
+        Ok(id)
+    }
+
+    /// Atomically recheck named-account admission, carried/projected portable
+    /// replica evidence, journal the launch, and invoke synchronous `spawn_fn`
+    /// under `auth_candidates` so concurrent `apply_auth` publication cannot
+    /// rotate credentials between recheck and process spawn (R2-H4).
+    pub fn begin_and_spawn_contained_account_worker<T, F>(
+        &self,
+        launch: &crate::runtime_wire::StartSession,
+        containment: Option<&crate::cgroup::ContainmentIdentity>,
+        carry: Option<&VerifiedReleaseCarry>,
+        launch_portable: Option<&super::PortableReplicaCarryEvidence>,
+        spawn_fn: F,
+    ) -> Result<(T, uuid::Uuid)>
+    where
+        F: FnOnce(uuid::Uuid) -> Result<T>,
+    {
+        self.begin_account_worker_binding_with_spawn(
+            &launch.session_id,
+            &launch.provider_account_id,
+            Some(WorkerBinding::from_launch(launch)?),
+            containment.cloned(),
+            carry,
+            launch_portable,
+            spawn_fn,
         )
     }
 
@@ -734,17 +803,78 @@ impl MachinePluginStore {
         session: &str,
         account: &ProviderAccountId,
     ) -> Result<uuid::Uuid> {
-        self.begin_account_worker_binding(session, account, None, None, None)
+        let ((), id) = self.begin_account_worker_binding_with_spawn(
+            session,
+            account,
+            None,
+            None,
+            None,
+            None,
+            |_| Ok(()),
+        )?;
+        Ok(id)
     }
 
-    fn begin_account_worker_binding(
+    fn verify_previous_worker_exit_locked(
+        &self,
+        session: &str,
+        account: &ProviderAccountId,
+        binding: Option<&WorkerBinding>,
+        carry: Option<&VerifiedReleaseCarry>,
+    ) -> Result<()> {
+        let Some(old) = self.account_worker_exit(session)? else {
+            return Ok(());
+        };
+        ensure!(
+            old.account == *account && old.tree_exited,
+            "previous worker tree exit unconfirmed"
+        );
+        let carry_valid = matches!(
+            (&old.binding, binding, carry),
+            (Some(previous), Some(incoming), Some(proof))
+                if proof.account == *account
+                    && proof.previous_launch == old.launch
+                    && proof.previous == *previous
+                    && proof.incoming == *incoming
+                    && self
+                        .for_account(account)
+                        .and_then(|scoped| match &proof.evidence {
+                            ReleaseCarryEvidence::Native(expected) => scoped
+                                .native_profile_local_carry_evidence(
+                                    &incoming.provider,
+                                    incoming.generation,
+                                )
+                                .map(|live| live == *expected),
+                            ReleaseCarryEvidence::Portable(expected) => scoped
+                                .portable_replica_local_carry_evidence(
+                                    &incoming.provider,
+                                    incoming.generation,
+                                )
+                                .map(|live| live == *expected),
+                        })
+                        .unwrap_or(false)
+        );
+        ensure!(
+            old.binding.as_ref() == binding || carry_valid,
+            "worker native binding changed without readmission"
+        );
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn begin_account_worker_binding_with_spawn<T, F>(
         &self,
         session: &str,
         account: &ProviderAccountId,
         binding: Option<WorkerBinding>,
         containment: Option<crate::cgroup::ContainmentIdentity>,
         carry: Option<&VerifiedReleaseCarry>,
-    ) -> Result<uuid::Uuid> {
+        launch_portable: Option<&super::PortableReplicaCarryEvidence>,
+        spawn_fn: F,
+    ) -> Result<(T, uuid::Uuid)>
+    where
+        F: FnOnce(uuid::Uuid) -> Result<T>,
+    {
         ensure!(
             !account.is_default()
                 && !session.is_empty()
@@ -768,44 +898,27 @@ impl MachinePluginStore {
         );
         if let Some(binding) = &binding {
             self.ensure_named_account_not_fenced(account, &binding.provider)?;
+            if let Some(expected) = launch_portable {
+                let live = self
+                    .for_account(account)?
+                    .portable_replica_local_carry_evidence(&binding.provider, binding.generation)?;
+                ensure!(
+                    live == *expected,
+                    "portable Provider credentials changed before worker spawn"
+                );
+                if let Some(proof) = carry
+                    && let ReleaseCarryEvidence::Portable(proof_ev) = &proof.evidence
+                {
+                    ensure!(
+                        proof_ev == expected,
+                        "portable carry proof does not match launch credentials"
+                    );
+                }
+            }
         }
-        if let Some(old) = self.account_worker_exit(session)? {
-            ensure!(
-                old.account == *account && old.tree_exited,
-                "previous worker tree exit unconfirmed"
-            );
-            let carry_valid = matches!(
-                (&old.binding, &binding, carry),
-                (Some(previous), Some(incoming), Some(proof))
-                    if proof.account == *account
-                        && proof.previous_launch == old.launch
-                        && proof.previous == *previous
-                        && proof.incoming == *incoming
-                        && self
-                            .for_account(account)
-                            .and_then(|scoped| match &proof.evidence {
-                                ReleaseCarryEvidence::Native(expected) => scoped
-                                    .native_profile_local_carry_evidence(
-                                        &incoming.provider,
-                                        incoming.generation,
-                                    )
-                                    .map(|live| live == *expected),
-                                ReleaseCarryEvidence::Portable(expected) => scoped
-                                    .portable_replica_local_carry_evidence(
-                                        &incoming.provider,
-                                        incoming.generation,
-                                    )
-                                    .map(|live| live == *expected),
-                            })
-                            .unwrap_or(false)
-            );
-            ensure!(
-                old.binding == binding || carry_valid,
-                "worker native binding changed without readmission"
-            );
-        }
+        self.verify_previous_worker_exit_locked(session, account, binding.as_ref(), carry)?;
         let launch = uuid::Uuid::new_v4();
-        self.persist_worker_exit(&WorkerExit {
+        let mut receipt = WorkerExit {
             schema: 1,
             session: session.into(),
             account: account.clone(),
@@ -819,8 +932,25 @@ impl MachinePluginStore {
             containment,
             launcher: crate::cgroup::ProcessOwner::current().ok(),
             unlaunched: false,
-        })?;
-        Ok(launch)
+            portable_carry: launch_portable.cloned(),
+        };
+        self.persist_worker_exit(&receipt)?;
+        match spawn_fn(launch) {
+            Ok(spawned) => Ok((spawned, launch)),
+            Err(error) => {
+                // Synchronous spawn failure did not start provider code; record
+                // exit under the same `auth_candidates` guard so no reader sees
+                // an unstarted process as active. Keep unknown state if recording
+                // fails.
+                receipt.tree_exited = true;
+                self.persist_worker_exit(&receipt).map_err(|record_err| {
+                    anyhow::anyhow!(
+                        "spawn failed ({error:#}); recording non-start failed: {record_err:#}"
+                    )
+                })?;
+                Err(error)
+            }
+        }
     }
 
     /// Fence a named session this Machine never launched. Every named spawn
@@ -872,6 +1002,7 @@ impl MachinePluginStore {
             containment: None,
             launcher: None,
             unlaunched: true,
+            portable_carry: None,
         })
     }
 

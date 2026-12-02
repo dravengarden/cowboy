@@ -369,6 +369,59 @@ async fn admit_portable_snapshot(
     }
 }
 
+async fn reconcile_uncertain_reload_rollback(
+    shared: &Shared,
+    store: &crate::store::Store,
+    worker: &WorkerSnapshot,
+    launch: &StartSession,
+) -> Option<std::result::Result<crate::model::SessionMeta, EventAdmission>> {
+    shared
+        .hub
+        .has_uncertain_provider_reload_rollback_for_worker(worker)?;
+    match store.session_provider_release(&worker.session_id).await {
+        Ok(Some((durable_version, durable_digest, durable_auth_generation))) => match shared
+            .hub
+            .reconcile_uncertain_provider_reload_rollback_from_store(
+                worker,
+                &durable_version,
+                &durable_digest,
+                durable_auth_generation,
+            ) {
+            crate::core::UncertainRollbackReconcile::RestoredHub => {
+                let Some(updated) = shared
+                    .hub
+                    .session_info(&worker.session_id)
+                    .map(|info| info.meta)
+                else {
+                    return Some(Err(EventAdmission::DefinitiveDiscard));
+                };
+                if matches(&updated, launch) {
+                    Some(Ok(updated))
+                } else {
+                    Some(Err(EventAdmission::DefinitiveDiscard))
+                }
+            }
+            crate::core::UncertainRollbackReconcile::StillPendingInStore => {
+                Some(Err(EventAdmission::Retryable {
+                    transient_store: true,
+                }))
+            }
+            crate::core::UncertainRollbackReconcile::Superseded => None,
+        },
+        Ok(None) => Some(Err(EventAdmission::DefinitiveDiscard)),
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                session = %worker.session_id,
+                "failed reading durable session release while reconciling uncertain rollback; keeping replayable"
+            );
+            Some(Err(EventAdmission::Retryable {
+                transient_store: true,
+            }))
+        }
+    }
+}
+
 async fn recover_restarted_reload_rollback(
     shared: &Shared,
     store: &crate::store::Store,
@@ -376,6 +429,10 @@ async fn recover_restarted_reload_rollback(
     meta: &crate::model::SessionMeta,
     launch: &StartSession,
 ) -> std::result::Result<crate::model::SessionMeta, EventAdmission> {
+    if let Some(outcome) = reconcile_uncertain_reload_rollback(shared, store, worker, launch).await
+    {
+        return outcome;
+    }
     if shared
         .hub
         .is_provider_reload_rollback_in_flight_for_worker(worker)
@@ -748,6 +805,87 @@ fn send_superseded_or_disconnected(shared: &Shared, expected: Option<(&str, u64)
 /// (disconnected/fenced/removed/superseded) before `write_broker_frame` began.
 /// Any failure after starting a write closes the transport: partially written
 /// frames must never be treated as safe rejection.
+const RELOAD_PERSISTENCE_ACK_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Enforce durable Provider reload ordering before writing reset frames to the
+/// Machine socket:
+/// - Adopt-only `EnsureSession` waits for the atomic
+///   `ReloadProviderWithRollback` transaction to commit (R2-H7).
+/// - `StopSession("reset-...")` durably persists `ReloadDispatchPhase::StopAttempted`
+///   and its `stop_command_id` before leaving Controller (R2-H1).
+async fn confirm_reset_persistence_before_send(
+    shared: &Shared,
+    expected: Option<(&str, u64)>,
+    command: &CoreCommand,
+) -> Option<SendOutcome> {
+    match command {
+        CoreCommand::EnsureSession { session } if session.adopt_only => {
+            match shared
+                .hub
+                .confirm_provider_reload_committed(
+                    &session.session_id,
+                    (
+                        &session.provider_version,
+                        &session.provider_generation_digest,
+                    ),
+                    RELOAD_PERSISTENCE_ACK_TIMEOUT,
+                )
+                .await
+            {
+                crate::core::ReloadCommitOutcome::Confirmed => {
+                    send_superseded_or_disconnected(shared, expected)
+                        .then_some(SendOutcome::Skipped)
+                }
+                crate::core::ReloadCommitOutcome::PendingRetry => Some(SendOutcome::Skipped),
+                crate::core::ReloadCommitOutcome::Failed(error) => {
+                    tracing::warn!(
+                        session = %session.session_id,
+                        %error,
+                        "atomic Provider reload transaction failed; refusing to dispatch reset"
+                    );
+                    shared.hub.rollback_uncommitted_provider_reload(
+                        &session.session_id,
+                        (
+                            &session.provider_version,
+                            &session.provider_generation_digest,
+                        ),
+                    );
+                    Some(SendOutcome::Denied)
+                }
+            }
+        }
+        CoreCommand::StopSession {
+            session_id,
+            command_id,
+        } if command_id.starts_with("reset-") => {
+            match shared
+                .hub
+                .persist_reload_stop_attempted(
+                    session_id,
+                    command_id,
+                    RELOAD_PERSISTENCE_ACK_TIMEOUT,
+                )
+                .await
+            {
+                crate::core::StopAttemptOutcome::Confirmed => {
+                    send_superseded_or_disconnected(shared, expected)
+                        .then_some(SendOutcome::Skipped)
+                }
+                crate::core::StopAttemptOutcome::Rejected(error) => {
+                    tracing::warn!(
+                        session = %session_id,
+                        %command_id,
+                        %error,
+                        "reload stop-attempted phase not durably confirmed; withholding reset stop"
+                    );
+                    Some(SendOutcome::Skipped)
+                }
+            }
+        }
+        _ => None,
+    }
+}
+
 #[allow(clippy::too_many_lines)]
 pub(super) async fn send<W: tokio::io::AsyncWrite + Unpin + Send>(
     shared: &Shared,
@@ -757,6 +895,9 @@ pub(super) async fn send<W: tokio::io::AsyncWrite + Unpin + Send>(
 ) -> Result<SendOutcome> {
     if send_superseded_or_disconnected(shared, expected) {
         return Ok(SendOutcome::Skipped);
+    }
+    if let Some(outcome) = confirm_reset_persistence_before_send(shared, expected, &command).await {
+        return Ok(outcome);
     }
     if matches!(
         command,
@@ -2056,6 +2197,24 @@ mod tests {
                 crate::core::StoreWrite::ReloadProvider(meta) => {
                     store.reload_provider(&meta).await.unwrap();
                 }
+                crate::core::StoreWrite::ReloadProviderWithRollback {
+                    meta,
+                    rollback_key,
+                    rollback_value,
+                    ack_id,
+                } => {
+                    store
+                        .reload_provider_with_rollback(
+                            &meta,
+                            Some((&rollback_key, &rollback_value)),
+                        )
+                        .await
+                        .unwrap();
+                    if let Some(id) = ack_id {
+                        hub1.store_ack_sink().complete(id, Ok(true));
+                    }
+                    persisted_rollback_setting = Some((rollback_key, rollback_value));
+                }
                 _ => {}
             }
         }
@@ -2085,6 +2244,7 @@ mod tests {
             Some(&worker),
             ("2.0.0", "sha256:v2"),
             false,
+            None,
         );
         let crate::core::PrepareProviderReloadRollback::Pending(prepared, _rx) = prepared else {
             panic!("expected Pending rollback");
@@ -2156,5 +2316,258 @@ mod tests {
             recovered_sql.provider_generation_digest,
             initial.provider_generation_digest
         );
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn stop_attempted_phase_blocks_restart_rollback_and_uncertain_timeout_reconciles_from_sql()
+     {
+        // R2-H1: once persist_reload_stop_attempted durably marks StopAttempted,
+        // restart recovery MUST NOT roll back a reset already underway.
+        // R2-H2: when a rollback times out (uncertain), set_status(Crashed) MUST
+        // preserve recovery intent, snapshot_admission keeps events Retryable
+        // while SQL still holds target, and reconciles Hub + admits once SQL
+        // commits the pre-reload binding.
+        use crate::store::provider_accounts::{Change, Mutation, MutationResult};
+        let root = tempfile::tempdir().unwrap();
+        let store = fixture_store(root.path()).await;
+        let MutationResult::Applied(created) = store
+            .mutate_provider_accounts(
+                OWNER,
+                "create-stop-attempted",
+                &Mutation {
+                    expected_revision: 0,
+                    change: Change::Create {
+                        provider_id: "codex-deepseek".into(),
+                        label: "DeepSeek".into(),
+                    },
+                },
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("create portable account");
+        };
+        let account = created.account_id;
+        let auth = Arc::new(
+            crate::provider_service::ProviderAuthService::open(&root.path().join("auth")).unwrap(),
+        );
+        let packages = deepseek_packages();
+        let bundle = crate::machine_protocol::PortableCredentialBundle {
+            portable_schema: "deepseek-api-key-v1".into(),
+            method_id: "api-key".into(),
+            values: std::collections::BTreeMap::from([("api_key".into(), "c2stbmFtZWQ=".into())]),
+        };
+        auth.account(&account)
+            .unwrap()
+            .commit_shared(&packages, &bundle, None, "codex-deepseek", Some(0))
+            .unwrap();
+        let old_behavior = packages[1].manifest.runtime.behavior.clone();
+        let mut initial = meta("codex-deepseek", &account, 1);
+        initial.provider_behavior = Some(old_behavior.clone());
+        initial.agent_session_id = Some("native-thread-restart".into());
+        persist(&store, &initial).await.unwrap();
+        store
+            .update_agent_session_id(&initial.id, Some("native-thread-restart"))
+            .await
+            .unwrap();
+        initial.status = Status::Running;
+
+        let (sink, mut store_rx) = crate::core::StoreSink::channel(
+            32,
+            Arc::new(crate::core::PersistenceHealth::default()),
+        );
+        let hub1 = crate::core::Hub::with_store(Some(sink));
+        hub1.project_persisted_session(initial.clone());
+        hub1.push(
+            &initial.id,
+            crate::core::Event::Update {
+                update: serde_json::json!({
+                    "sessionUpdate": "user_message_chunk",
+                    "content": {"text": "keep alive"}
+                }),
+            },
+        );
+        let before = hub1.session_info(&initial.id).unwrap().meta;
+        let carry = crate::core::NamedReleaseCarry {
+            session_id: initial.id.clone(),
+            auth_generation: 1,
+            version: "2.0.0".into(),
+            digest: "sha256:v2".into(),
+        };
+        hub1.begin_provider_reload(
+            &before,
+            "2.0.0",
+            "sha256:v2",
+            &old_behavior,
+            false,
+            Some(&carry),
+        )
+        .unwrap();
+        // Drain ReloadProviderWithRollback + PutSetting/Barrier asynchronously.
+        let acks = hub1.store_ack_sink();
+        let store_for_writer = store.clone();
+        let writer_handle = tokio::spawn(async move {
+            while let Some(write) = store_rx.recv().await {
+                match write {
+                    crate::core::StoreWrite::ReloadProviderWithRollback {
+                        meta,
+                        rollback_key,
+                        rollback_value,
+                        ack_id,
+                    } => {
+                        store_for_writer
+                            .reload_provider_with_rollback(
+                                &meta,
+                                Some((&rollback_key, &rollback_value)),
+                            )
+                            .await
+                            .unwrap();
+                        if let Some(id) = ack_id {
+                            acks.complete(id, Ok(true));
+                        }
+                    }
+                    crate::core::StoreWrite::PutSetting { key, value } => {
+                        store_for_writer.put_setting(&key, &value).await.unwrap();
+                    }
+                    crate::core::StoreWrite::Barrier { ack_id: Some(id) } => {
+                        acks.complete(id, Ok(true));
+                    }
+                    _ => {}
+                }
+            }
+        });
+
+        let stop_outcome = hub1
+            .persist_reload_stop_attempted(&initial.id, "reset-r2-h1", Duration::from_secs(5))
+            .await;
+        assert!(matches!(
+            stop_outcome,
+            crate::core::StopAttemptOutcome::Confirmed
+        ));
+
+        let rollback_key = format!(
+            "{}{}",
+            crate::core::settings_keys::SESSION_PROVIDER_RELOAD_ROLLBACK_PREFIX,
+            initial.id
+        );
+        let persisted_stop_val = store
+            .load_settings()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|(k, _)| k == &rollback_key)
+            .map(|(_, v)| v)
+            .expect("stop_attempted setting persisted");
+        assert_eq!(
+            persisted_stop_val
+                .get("phase")
+                .and_then(serde_json::Value::as_str),
+            Some("stop_attempted")
+        );
+        assert_eq!(
+            persisted_stop_val
+                .get("stop_command_id")
+                .and_then(serde_json::Value::as_str),
+            Some("reset-r2-h1")
+        );
+
+        let mut worker = super::super::tests::snapshot(&initial.id);
+        worker.state = super::super::WorkerState::Running;
+        worker.worker_epoch = "epoch-surviving".into();
+        worker.agent_session_id = Some("native-thread-restart".into());
+        let launch = worker.launch.as_mut().unwrap();
+        launch.provider = initial.provider.clone();
+        launch.provider_version = initial.provider_version.clone();
+        launch.provider_generation_digest = initial.provider_generation_digest.clone();
+        launch.provider_account_id = initial.provider_account_id.clone();
+        launch.provider_auth_generation = initial.provider_auth_generation;
+        launch.provider_behavior = Some(old_behavior.clone());
+        launch.cwd = initial.cwd.clone();
+        launch.system = initial.system;
+
+        // R2-H1: Controller #2 restarts with phase=stop_attempted; surviving
+        // old worker MUST NOT trigger restart rollback.
+        let reloaded_row = store
+            .load_all()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|r| r.meta.id == initial.id)
+            .unwrap()
+            .meta;
+        let hub2 = crate::core::Hub::new();
+        hub2.project_persisted_session(reloaded_row);
+        hub2.set_setting(rollback_key.clone(), persisted_stop_val);
+        assert!(
+            hub2.restarted_provider_reload_rollback(&worker).is_none(),
+            "R2-H1: StopAttempted reload must NOT roll back on Controller restart"
+        );
+
+        // R2-H2: Now prepare rollback with pre_effect_stop_id matching
+        // reset-r2-h1 on hub1, simulate timeout -> uncertain, then set Crashed.
+        let crate::core::PrepareProviderReloadRollback::Pending(prepared, _rx) = hub1
+            .prepare_provider_reload_rollback(
+                &initial.id,
+                Some(&worker),
+                ("2.0.0", "sha256:v2"),
+                false,
+                Some("reset-r2-h1"),
+            )
+        else {
+            panic!("expected Pending rollback for correlated pre-effect stop");
+        };
+        hub1.mark_provider_reload_rollback_uncertain(&prepared);
+        hub1.set_status(&initial.id, crate::core::Status::Crashed, None);
+        assert!(
+            hub1.has_uncertain_provider_reload_rollback_for_worker(&worker)
+                .is_some(),
+            "R2-H2: set_status(Crashed) must preserve uncertain rollback intent"
+        );
+        assert!(
+            hub1.setting(&rollback_key).is_some(),
+            "R2-H2: set_status(Crashed) must not wipe persisted rollback setting"
+        );
+
+        let mut rt1 = RemoteRuntime::for_test(hub1.clone(), vec![worker.clone()]);
+        {
+            let shared_mut = Arc::get_mut(&mut Arc::get_mut(&mut rt1).unwrap().shared).unwrap();
+            shared_mut.provider_auth = Some(auth);
+        }
+        *rt1.shared.native_store.lock() = Some(("hawk".into(), store.clone()));
+
+        // While SQL still holds 2.0.0, snapshot_admission stays Retryable!
+        assert_eq!(
+            snapshot_admission(&rt1.shared, &worker, || {}).await,
+            EventAdmission::Retryable {
+                transient_store: true
+            }
+        );
+
+        // Now FIFO writer commits the rollback in SQL (1.0.0) AFTER timeout.
+        assert!(
+            store
+                .rollback_provider_reload(&initial, "2.0.0", "sha256:v2")
+                .await
+                .unwrap()
+        );
+
+        // Next snapshot_admission reconciles Hub directly from SQL and admits!
+        let mut projected = false;
+        assert_eq!(
+            snapshot_admission(&rt1.shared, &worker, || {
+                projected = true;
+            })
+            .await,
+            EventAdmission::Admitted
+        );
+        assert!(projected);
+        let settled = hub1.session_info(&initial.id).unwrap().meta;
+        assert_eq!(settled.provider_version, initial.provider_version);
+        assert!(hub1.setting(&rollback_key).is_none());
+
+        drop(rt1);
+        drop(hub1);
+        writer_handle.await.unwrap();
     }
 }

@@ -60,7 +60,10 @@ pub use hub_managed_calls::{
 mod hub_peer_notice;
 pub use hub_peer_notice::PromptProgress;
 mod hub_provider_pins;
-pub(crate) use hub_provider_pins::PrepareProviderReloadRollback;
+pub(crate) use hub_provider_pins::{
+    PrepareProviderReloadRollback, PreparedProviderReloadRollback, ReloadCommitOutcome,
+    StopAttemptOutcome, UncertainRollbackReconcile,
+};
 mod hub_queue;
 pub use context_rollover::KeepaliveInactiveProof;
 pub use hub_queue::{
@@ -1259,6 +1262,12 @@ pub enum StoreWrite {
         title: Option<String>,
     },
     ReloadProvider(Box<SessionMeta>),
+    ReloadProviderWithRollback {
+        meta: Box<SessionMeta>,
+        rollback_key: String,
+        rollback_value: serde_json::Value,
+        ack_id: Option<u64>,
+    },
     RollbackProvider {
         meta: Box<SessionMeta>,
         expected_target_version: String,
@@ -3845,7 +3854,10 @@ impl Hub {
             s.meta.status = status;
             settled_update
         };
-        if status != Status::Starting {
+        if status != Status::Starting
+            && !(status == Status::Crashed
+                && self.has_active_or_uncertain_provider_reload_rollback(session_id))
+        {
             self.clear_provider_reload_rollback(session_id);
         }
         if let Some((update, machine, provider, digest)) = settled_update {

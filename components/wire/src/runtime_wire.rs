@@ -43,7 +43,10 @@ pub use crate::post_edit_inspect::{
     POST_EDIT_INSPECT_RUNTIME_PROTOCOL_VERSION, PostEditInspectOutcome, PostEditInspectReply,
     PostEditInspectRequest,
 };
-pub use crate::wrap_up::{MAX_WRAP_UP_HINT_BYTES, WRAP_UP_STEERING_RUNTIME_PROTOCOL_VERSION};
+pub use crate::wrap_up::{
+    MAX_WRAP_UP_HINT_BYTES, RESET_REFUSED_BEFORE_EFFECT_PREFIX, RESET_REFUSED_BEFORE_EFFECT_REASON,
+    WRAP_UP_STEERING_RUNTIME_PROTOCOL_VERSION,
+};
 /// Controllers that keep observed subagent transcripts. A Machine forwards
 /// [`SUBAGENT_EVENT_UPDATE`] only to a Controller at this version or later and
 /// retires it for an older one ([`retire_observation`]), so a Controller

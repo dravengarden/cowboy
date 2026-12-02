@@ -32,6 +32,13 @@ pub const ATTEMPT_NONCE_META_KEY: &str = "cowboy.dev/attemptNonce";
 /// turn attempt (independent of Antigravity wrap-up steering).
 pub const POST_EDIT_DIAGNOSTICS_CAPABILITY_KEY: &str = "cowboy.dev/postEditDiagnostics";
 
+/// Machine-readable prefix/reason emitted by Machine broker and matched by
+/// Controller when a `StopSession("reset-...")` is refused before any effect
+/// because its paired adopt-only declaration was rejected (R2-M4).
+pub const RESET_REFUSED_BEFORE_EFFECT_PREFIX: &str = "reset_refused_before_effect:";
+pub const RESET_REFUSED_BEFORE_EFFECT_REASON: &str =
+    "reset_refused_before_effect: reset session metadata was not declared";
+
 #[must_use]
 pub fn is_antigravity_provider(provider: &str) -> bool {
     provider == "antigravity"

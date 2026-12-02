@@ -1497,3 +1497,126 @@ async fn store_writer_rollback_provider_drains_fifo_and_enforces_expected_target
     drop(tx);
     writer.await.unwrap();
 }
+
+#[tokio::test]
+async fn store_writer_reload_provider_with_rollback_commits_pin_and_setting_atomically() {
+    // R2-H7: target pin and pre-reload rollback intent commit in ONE
+    // acknowledged transaction, and a login-generation conflict rolls back BOTH.
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("store.sqlite");
+    let store = Store::connect(
+        &format!("sqlite://{}?mode=rwc", db.display()),
+        dir.path().join("artifacts"),
+    )
+    .await
+    .unwrap();
+    store.migrate().await.unwrap();
+    let account: crate::provider_account::ProviderAccountId =
+        "354e04a2-2a48-8d7c-b153-a5d18aa6725c".parse().unwrap();
+    let mut initial = test_session_meta("sess-atomic-reload");
+    initial.provider = "codex".to_owned();
+    initial.provider_version = "3.6.56".to_owned();
+    initial.provider_generation_digest = "sha256:old".to_owned();
+    initial.provider_account_id = account;
+    initial.provider_auth_generation = Some(2);
+    store.insert_session(&initial).await.unwrap();
+
+    let health = std::sync::Arc::new(PersistenceHealth::default());
+    let (tx, rx) = StoreSink::channel(32, std::sync::Arc::clone(&health));
+    let acks = crate::core::StoreAckSink::default();
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let writer = tokio::spawn(run_store_writer_with_acks(
+        store.clone(),
+        rx,
+        std::sync::Arc::clone(&health),
+        shutdown_rx,
+        Some(acks.clone()),
+    ));
+
+    let rollback_key = format!(
+        "{}sess-atomic-reload",
+        crate::core::settings_keys::SESSION_PROVIDER_RELOAD_ROLLBACK_PREFIX
+    );
+    let rollback_val = serde_json::json!({
+        "version": "3.6.56",
+        "digest": "sha256:old",
+        "target_version": "3.6.58",
+        "target_digest": "sha256:new",
+        "phase": "before_stop_attempt"
+    });
+
+    // Wrong login generation MUST fail and persist NEITHER sessions NOR settings.
+    let mut wrong_gen = initial.clone();
+    wrong_gen.provider_version = "3.6.58".to_owned();
+    wrong_gen.provider_generation_digest = "sha256:new".to_owned();
+    wrong_gen.provider_auth_generation = Some(99);
+    let (ack_bad, rx_bad) = acks.allocate();
+    assert!(tx.send(StoreWrite::ReloadProviderWithRollback {
+        meta: Box::new(wrong_gen),
+        rollback_key: rollback_key.clone(),
+        rollback_value: rollback_val.clone(),
+        ack_id: Some(ack_bad),
+    }));
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_secs(5), rx_bad)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_err()
+    );
+    assert_eq!(
+        store
+            .session_provider_release("sess-atomic-reload")
+            .await
+            .unwrap(),
+        Some(("3.6.56".to_owned(), "sha256:old".to_owned(), Some(2)))
+    );
+    assert!(
+        !store
+            .load_settings()
+            .await
+            .unwrap()
+            .iter()
+            .any(|(k, _)| k == &rollback_key)
+    );
+
+    // Matching login generation commits BOTH atomically and resolves Ok(true).
+    let mut good = initial.clone();
+    good.provider_version = "3.6.58".to_owned();
+    good.provider_generation_digest = "sha256:new".to_owned();
+    let (ack_ok, rx_ok) = acks.allocate();
+    assert!(tx.send(StoreWrite::ReloadProviderWithRollback {
+        meta: Box::new(good),
+        rollback_key: rollback_key.clone(),
+        rollback_value: rollback_val.clone(),
+        ack_id: Some(ack_ok),
+    }));
+    assert_eq!(
+        tokio::time::timeout(std::time::Duration::from_secs(5), rx_ok)
+            .await
+            .unwrap()
+            .unwrap(),
+        Ok(true)
+    );
+    assert_eq!(
+        store
+            .session_provider_release("sess-atomic-reload")
+            .await
+            .unwrap(),
+        Some(("3.6.58".to_owned(), "sha256:new".to_owned(), Some(2)))
+    );
+    assert_eq!(
+        store
+            .load_settings()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|(k, _)| k == &rollback_key)
+            .map(|(_, v)| v),
+        Some(rollback_val)
+    );
+
+    let _ = shutdown_tx.send(true);
+    drop(tx);
+    writer.await.unwrap();
+}

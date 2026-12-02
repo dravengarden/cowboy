@@ -28,6 +28,7 @@ fn store_write_session_id(write: &StoreWrite) -> Option<&str> {
     match write {
         StoreWrite::InsertSession(meta)
         | StoreWrite::ReloadProvider(meta)
+        | StoreWrite::ReloadProviderWithRollback { meta, .. }
         | StoreWrite::RollbackProvider { meta, .. } => Some(&meta.id),
         StoreWrite::AppendEvent(env) => Some(&env.session_id),
         StoreWrite::RecordOccurrence(occ) => Some(&occ.session_id),
@@ -64,6 +65,7 @@ fn fail_write_ack(write: &StoreWrite, acks: Option<&crate::core::StoreAckSink>, 
         | StoreWrite::ClearEvents { ack_id, .. }
         | StoreWrite::FreezeLineagePrefix { ack_id, .. }
         | StoreWrite::UpdatePending { ack_id, .. }
+        | StoreWrite::ReloadProviderWithRollback { ack_id, .. }
         | StoreWrite::RollbackProvider { ack_id, .. } => *ack_id,
         _ => None,
     };
@@ -1455,57 +1457,29 @@ async fn apply_store_batch_with_acks(
             StoreWrite::ClearEvents { .. } => {
                 ok &= apply_clear_events(store, reducer, queue, &write, acks).await;
             }
-            StoreWrite::RollbackProvider {
+            StoreWrite::ReloadProviderWithRollback {
+                ref meta,
+                ack_id: Some(id),
+                ..
+            }
+            | StoreWrite::RollbackProvider {
                 ref meta,
                 ack_id: Some(id),
                 ..
             } => {
-                let drain = queue.drain(store, reducer, acks).await;
-                ok &= drain.all_ok;
-                if queue.is_quarantined(&meta.id) {
-                    if let Some(acks) = acks {
-                        acks.complete(id, Err(QUARANTINED_WRITE_ERROR.to_owned()));
-                    }
-                    ok = false;
-                } else if !queue.is_empty() {
-                    if let Some(acks) = acks {
-                        acks.complete(
-                            id,
-                            Err("Blocked by an earlier failed durable write; retry shortly"
-                                .to_owned()),
-                        );
-                    }
-                    ok = false;
-                } else {
-                    ok &= apply_non_event_write(store, &write, acks).await
-                        == NonEventWriteOutcome::Committed;
-                }
+                ok &=
+                    drain_and_apply_acked_write(store, reducer, queue, &meta.id, id, &write, acks)
+                        .await;
             }
             StoreWrite::UpdatePending {
                 ref session_id,
                 ack_id: Some(id),
                 ..
             } => {
-                let drain = queue.drain(store, reducer, acks).await;
-                ok &= drain.all_ok;
-                if queue.is_quarantined(session_id) {
-                    if let Some(acks) = acks {
-                        acks.complete(id, Err(QUARANTINED_WRITE_ERROR.to_owned()));
-                    }
-                    ok = false;
-                } else if !queue.is_empty() {
-                    if let Some(acks) = acks {
-                        acks.complete(
-                            id,
-                            Err("Blocked by an earlier failed durable write; retry shortly"
-                                .to_owned()),
-                        );
-                    }
-                    ok = false;
-                } else {
-                    ok &= apply_non_event_write(store, &write, acks).await
-                        == NonEventWriteOutcome::Committed;
-                }
+                ok &= drain_and_apply_acked_write(
+                    store, reducer, queue, session_id, id, &write, acks,
+                )
+                .await;
             }
             other => {
                 queue.push_other(other);
@@ -1513,6 +1487,33 @@ async fn apply_store_batch_with_acks(
         }
     }
     ok &= queue.drain(store, reducer, acks).await.all_ok;
+    ok
+}
+
+async fn drain_and_apply_acked_write(
+    store: &Store,
+    reducer: &mut EventReducer,
+    queue: &mut PendingQueue,
+    session_id: &str,
+    ack_id: u64,
+    write: &StoreWrite,
+    acks: Option<&crate::core::StoreAckSink>,
+) -> bool {
+    let mut ok = queue.drain(store, reducer, acks).await.all_ok;
+    let blocked = if queue.is_quarantined(session_id) {
+        Some(QUARANTINED_WRITE_ERROR)
+    } else if !queue.is_empty() {
+        Some("Blocked by an earlier failed durable write; retry shortly")
+    } else {
+        None
+    };
+    if let Some(reason) = blocked {
+        if let Some(acks) = acks {
+            acks.complete(ack_id, Err(reason.to_owned()));
+        }
+        return false;
+    }
+    ok &= apply_non_event_write(store, write, acks).await == NonEventWriteOutcome::Committed;
     ok
 }
 

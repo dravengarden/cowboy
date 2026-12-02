@@ -208,8 +208,11 @@ pub(super) fn spawn_core_command_loop(
             }
             let broker = Arc::clone(&broker);
             let _ = tokio::spawn(super::COMMAND_LEASE.scope(lease, async move {
+                let ensure_seq = guard.ensure_seq;
                 let _guard = guard;
-                super::handle_core_command(&broker, command).await
+                super::ENSURE_INGRESS_SEQ
+                    .scope(ensure_seq, super::handle_core_command(&broker, command))
+                    .await
             }))
             .await;
         }
@@ -253,7 +256,13 @@ pub(super) fn enqueue_leased_core_command(
             } => Some((session_id.clone(), command_id.clone())),
             _ => None,
         };
+        let ensure_seq = matches!(
+            command,
+            crate::runtime_wire::CoreCommand::EnsureSession { .. }
+        )
+        .then(|| broker.next_ensure_seq());
         let mut guard = broker.enter_pending_core_command(command.session_id().map(str::to_owned));
+        guard.ensure_seq = ensure_seq;
         if let Some((sid, cid)) = prompt_key {
             let mut dispatched = broker.dispatched_prompts.lock();
             dispatched.inc_core_queue(&sid, &cid);
@@ -263,7 +272,9 @@ pub(super) fn enqueue_leased_core_command(
         match command_tx.try_send((lease, command, guard)) {
             Ok(()) => None,
             Err(mpsc::error::TrySendError::Full((_, command, guard))) => {
+                let overflow_ensure_seq = guard.ensure_seq;
                 drop(guard);
+                broker.fence_overflow_adopt_declaration(&command, overflow_ensure_seq);
                 let is_prompt = matches!(command, crate::runtime_wire::CoreCommand::Prompt { .. });
                 let Some((session_id, command_id)) =
                     super::core_overflow::overflow_refusal(&command)
@@ -459,6 +470,7 @@ impl super::Broker {
             broker: Arc::clone(self),
             session_id,
             core_prompt: None,
+            ensure_seq: None,
         }
     }
 
