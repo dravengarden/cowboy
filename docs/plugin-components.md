@@ -88,6 +88,23 @@ adapter's lock moves `url` to 2.5.9 for RUSTSEC-2026-0592 (unbounded
 recursion in `Url::origin()` on nested `blob:` URLs). Native pins and its
 component release are unchanged.
 
+Component release 3.175.0 records `cowboy.provider-runtime` 1.3.51
+(`cowboy-antigravity-acp` 1.0.43), delivering Stage 2 of Antigravity M3
+(complete subagents): the facade exposes the unified 5-tool subagent surface
+(`Subagent`, `SendSubagentMessage`, `ManageSubagents`, `DefineSubagent`,
+`StopSubagent`) backed by built-in `self`/`research` and custom types
+(`subagent-definitions.mjs`), multi-turn Tier A idle retention (`MAX_IDLE_CHILDREN = 16`
+LRU) with `reopen()` and plan-mode read-only `research` support, strict
+per-channel `readOnly`/`allowMcp`/depth-1 extension filtering (`channelKind: "subagent"`),
+strict fail-closed `descriptor.subagent_policy` validation in `launch.mjs`, and
+the capability-gated durable Tier B bridge (`subagent-durable.mjs`) for
+cross-turn `background: true` and isolated `share`/`branch` worktree subagents
+on Machine protocol 58. `antigravity` advances to 0.2.55, and the six companion
+Providers pinning `cowboy.provider-runtime` advance by one patch version with
+unchanged runtime bytes (`claude-code` 3.20.99, `claude-deepseek` 3.1.116,
+`codex` 3.6.57, `codex-deepseek` 3.1.115, `deepseek-harness` 1.0.72, `grok`
+3.2.57).
+
 Component release 3.174.0 records `cowboy.provider-runtime` 1.3.50
 (`cowboy-antigravity-acp` 1.0.42), delivering Stage 1 of Antigravity M1 (D3
 cross-turn Target Machine background commands) and M2 (`agy` Orchestrator
