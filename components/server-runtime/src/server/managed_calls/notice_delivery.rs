@@ -7,9 +7,7 @@
 //! `upsert_event_batch_with_anchors` transaction.
 
 use super::super::AppState;
-use crate::agent_model::{
-    BG_COMMAND_NOTICE_PREFIX, CALL_NOTICE_PREFIX, Status, is_tracked_notice_cmid,
-};
+use crate::agent_model::{CALL_NOTICE_PREFIX, NoticeKind, Status, is_tracked_notice_cmid};
 use crate::core::Hub;
 use crate::store::{
     CallNoticeDelivery, DispatchClaim, LegacyAdoptionOutcome, NoticeDeliveryState,
@@ -254,8 +252,12 @@ async fn adopt_legacy_queued_notice_before_dispatch(
     if hub.has_echoed_cmid(session_id, completion_id) {
         return DispatchGate::DropDuplicate;
     }
-    if completion_id.starts_with(BG_COMMAND_NOTICE_PREFIX) {
-        return DispatchGate::DropDuplicate;
+    match NoticeKind::from_cmid(completion_id) {
+        Some(NoticeKind::BackgroundCommand | NoticeKind::Subagent) => {
+            return DispatchGate::DropDuplicate;
+        }
+        Some(NoticeKind::Call) => {}
+        None => return DispatchGate::Proceed(None),
     }
     let Some(call_id) = completion_id.strip_prefix(CALL_NOTICE_PREFIX) else {
         return DispatchGate::Proceed(None);

@@ -270,6 +270,7 @@ impl PostgresStorage {
             managed_calls::clear_calls_on_transcript_clear_pg(&mut tx, session_id, calls_before_ms)
                 .await?;
             background_commands::clear_on_transcript_clear_pg(&mut tx, session_id, now_ms).await?;
+            subagents::clear_on_transcript_clear_pg(&mut tx, session_id, now_ms).await?;
         }
         for (key, value) in fence.into_iter().chain(also.iter().copied()) {
             sqlx::query(

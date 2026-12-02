@@ -4,7 +4,11 @@ use super::{Result, is_completed_turn_stop_reason, notice_table};
 use crate::agent_model::{Event, Status, is_tracked_notice_cmid};
 use crate::model::Envelope;
 
-const NOTICE_TABLES: [&str; 2] = ["managed_call_notices", "background_command_notices"];
+const NOTICE_TABLES: [&str; 3] = [
+    "managed_call_notices",
+    "background_command_notices",
+    "subagent_notices",
+];
 
 /// Archive old Calls on transcript clear while keeping visible any Call whose
 /// opted-in completion notice is unconfirmed OR any active Call whose typed

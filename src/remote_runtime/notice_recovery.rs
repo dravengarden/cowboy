@@ -11,7 +11,7 @@ use super::{
     Arc, CoreCommand, HashMap, Ordering, Result, RuntimeEvent, Shared, StartSession, Status,
     WorkerSnapshot, WorkerState,
 };
-use crate::agent_model::{BG_COMMAND_NOTICE_PREFIX, CALL_NOTICE_PREFIX, is_tracked_notice_cmid};
+use crate::agent_model::{CALL_NOTICE_PREFIX, NoticeKind, is_tracked_notice_cmid};
 use crate::core::{NoticeRequeueRequest, UndeliveredRequeue};
 use crate::store::NoticeDeliveryState;
 
@@ -550,28 +550,43 @@ pub(super) async fn canonical_notice_payload(
     session_id: &str,
     cmid: &str,
 ) -> Result<Option<(String, Vec<serde_json::Value>)>> {
-    if cmid.starts_with(BG_COMMAND_NOTICE_PREFIX) {
-        let Some(notice) = store.background_command_notice(session_id, cmid).await? else {
-            return Ok(None);
-        };
-        if notice.state == NoticeDeliveryState::Consumed {
-            return Ok(None);
+    match NoticeKind::from_cmid(cmid) {
+        Some(NoticeKind::BackgroundCommand) => {
+            let Some(notice) = store.background_command_notice(session_id, cmid).await? else {
+                return Ok(None);
+            };
+            if notice.state == NoticeDeliveryState::Consumed {
+                return Ok(None);
+            }
+            let content = vec![serde_json::json!({ "type": "text", "text": notice.notice_text })];
+            Ok(Some((notice.notice_text, content)))
         }
-        let content = vec![serde_json::json!({ "type": "text", "text": notice.notice_text })];
-        return Ok(Some((notice.notice_text, content)));
+        Some(NoticeKind::Subagent) => {
+            let Some(notice) = store.subagent_notice(session_id, cmid).await? else {
+                return Ok(None);
+            };
+            if notice.state == NoticeDeliveryState::Consumed {
+                return Ok(None);
+            }
+            let content = vec![serde_json::json!({ "type": "text", "text": notice.notice_text })];
+            Ok(Some((notice.notice_text, content)))
+        }
+        Some(NoticeKind::Call) => {
+            let Some(call_id) = cmid.strip_prefix(CALL_NOTICE_PREFIX) else {
+                return Ok(None);
+            };
+            let Some(record) = store.managed_call(session_id, call_id).await? else {
+                return Ok(None);
+            };
+            if !record.state.terminal() || !crate::managed_calls::notice::wants_notice(&record) {
+                return Ok(None);
+            }
+            let text = crate::managed_calls::notice::call_notice(&record);
+            let content = vec![serde_json::json!({ "type": "text", "text": text })];
+            Ok(Some((text, content)))
+        }
+        None => Ok(None),
     }
-    let Some(call_id) = cmid.strip_prefix(CALL_NOTICE_PREFIX) else {
-        return Ok(None);
-    };
-    let Some(record) = store.managed_call(session_id, call_id).await? else {
-        return Ok(None);
-    };
-    if !record.state.terminal() || !crate::managed_calls::notice::wants_notice(&record) {
-        return Ok(None);
-    }
-    let text = crate::managed_calls::notice::call_notice(&record);
-    let content = vec![serde_json::json!({ "type": "text", "text": text })];
-    Ok(Some((text, content)))
 }
 
 async fn reconcile_already_committed_undelivered(

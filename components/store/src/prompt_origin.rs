@@ -8,8 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::agent_model::{
-    CALL_NOTICE_PREFIX, LEGACY_AUTO_CONTINUE_PREFIX, PEER_NOTICE_PREFIX, SCHED_PREFIX,
-    WAKEUP_PREFIX,
+    LEGACY_AUTO_CONTINUE_PREFIX, PEER_NOTICE_PREFIX, SCHED_PREFIX, WAKEUP_PREFIX,
 };
 
 pub use crate::delivery_origin::{
@@ -101,14 +100,16 @@ pub fn origin_from_cmid(cmid: Option<&str>) -> PromptOrigin {
         Some(value) if value.starts_with(WAKEUP_PREFIX) || value.starts_with(SCHED_PREFIX) => {
             PromptOrigin::cowboy("schedule")
         }
-        Some(value)
-            if value.starts_with(CALL_NOTICE_PREFIX) || value.starts_with("managed-call:") =>
-        {
-            PromptOrigin::cowboy("managed_call")
+        Some(value) if crate::agent_model::NoticeKind::from_cmid(value).is_some() => {
+            match crate::agent_model::NoticeKind::from_cmid(value).expect("checked is_some") {
+                crate::agent_model::NoticeKind::Call => PromptOrigin::cowboy("managed_call"),
+                crate::agent_model::NoticeKind::BackgroundCommand => {
+                    PromptOrigin::cowboy("background_command")
+                }
+                crate::agent_model::NoticeKind::Subagent => PromptOrigin::cowboy("subagent"),
+            }
         }
-        Some(value) if value.starts_with(crate::agent_model::BG_COMMAND_NOTICE_PREFIX) => {
-            PromptOrigin::cowboy("background_command")
-        }
+        Some(value) if value.starts_with("managed-call:") => PromptOrigin::cowboy("managed_call"),
         Some(value) if value.starts_with(PEER_NOTICE_PREFIX) => {
             PromptOrigin::cowboy("session_notice")
         }
