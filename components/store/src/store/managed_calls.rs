@@ -108,9 +108,17 @@ impl Store {
     pub async fn managed_child(&self, parent: &str, child: &str) -> Result<Option<Record>> {
         dispatch!(self, managed_child(parent, child))
     }
+    /// The original (first admitted) call on one of this parent's children.
+    pub async fn managed_child_first(&self, parent: &str, child: &str) -> Result<Option<Record>> {
+        dispatch!(self, managed_child_first(parent, child))
+    }
     /// How many review rounds one of this parent's children has completed.
     pub async fn managed_child_rounds(&self, parent: &str, child: &str) -> Result<u64> {
         dispatch!(self, managed_child_rounds(parent, child))
+    }
+    /// Active or completed non-reused `review` and `design_review` calls in one owner turn.
+    pub async fn managed_turn_reviews(&self, parent: &str, owner_turn: i64) -> Result<Vec<Record>> {
+        dispatch!(self, managed_turn_reviews(parent, owner_turn))
     }
     pub async fn managed_call(&self, parent: &str, id: &str) -> Result<Option<Record>> {
         dispatch!(self, managed_call(parent, id))
@@ -286,10 +294,27 @@ macro_rules! implementation {
                     .bind(parent).bind(child).fetch_optional(&self.pool).await?
                     .map(|row| row.decode().map(|(record, _)| record)).transpose()
             }
+            async fn managed_child_first(&self, parent: &str, child: &str) -> Result<Option<Record>> {
+                sqlx::query_as::<_, Row>("SELECT call_id, parent_session_id, request_id, request_document, child_session_id, state, revision, document, document_sha256 FROM managed_agent_calls WHERE parent_session_id = $1 AND child_session_id = $2 ORDER BY admission_order ASC LIMIT 1")
+                    .bind(parent).bind(child).fetch_optional(&self.pool).await?
+                    .map(|row| row.decode().map(|(record, _)| record)).transpose()
+            }
             async fn managed_child_rounds(&self, parent: &str, child: &str) -> Result<u64> {
                 let (rounds,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM managed_agent_calls WHERE parent_session_id = $1 AND child_session_id = $2 AND state = 'completed'")
                     .bind(parent).bind(child).fetch_one(&self.pool).await?;
                 Ok(u64::try_from(rounds)?)
+            }
+            async fn managed_turn_reviews(&self, parent: &str, owner_turn: i64) -> Result<Vec<Record>> {
+                let rows = sqlx::query_as::<_, Row>("SELECT call_id, parent_session_id, request_id, request_document, child_session_id, state, revision, document, document_sha256 FROM managed_agent_calls WHERE parent_session_id = $1 AND owner_turn = $2 AND state NOT IN ('failed', 'cancelled') ORDER BY admission_order ASC")
+                    .bind(parent).bind(owner_turn).fetch_all(&self.pool).await?;
+                let mut reviews = Vec::new();
+                for row in rows {
+                    let (record, _) = row.decode()?;
+                    if record.purpose.is_review() && record.summary().reused_from.is_none() {
+                        reviews.push(record);
+                    }
+                }
+                Ok(reviews)
             }
             async fn managed_call(&self, parent: &str, id: &str) -> Result<Option<Record>> {
                 sqlx::query_as::<_, Row>("SELECT call_id, parent_session_id, request_id, request_document, child_session_id, state, revision, document, document_sha256 FROM managed_agent_calls WHERE parent_session_id = $1 AND call_id = $2")

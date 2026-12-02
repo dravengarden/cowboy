@@ -373,9 +373,10 @@ pub struct ReviewArgs {
     /// One of the reviewer's presets (model and reasoning) for this review.
     #[arg(long)]
     preset: Option<String>,
-    /// Declared risk. `high` (durable data loss or corruption, credentials,
-    /// authentication or account isolation, money and usage limits) makes an
-    /// automatic preset start at Max; `routine` follows the Settings review effort.
+    /// Declared risk. `high` (truly critical: durable data loss or corruption,
+    /// credentials/auth/isolation, billing/limits, routing/deployment/protocol/concurrency)
+    /// routes at high tier and allows up to 3 rounds while critical/high findings remain;
+    /// `routine` (single-round per task, no fix-confirm loops) follows the Settings review effort.
     #[arg(long, value_parser = ["routine", "high"])]
     risk: Option<String>,
     /// Return once the review is admitted. Cowboy queues one notice into

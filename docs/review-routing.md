@@ -133,22 +133,44 @@ today's family/effort order. For a fresh review:
   `SOL only` keep excluding the other family) and order alternatives within a
   tier. Claim keeps its existing recheck against them.
 - A continuation keeps its child's preset; changing strength needs a fresh
-  call. Each continued round still has a tier: the risk it declares
-  (`calls.start` accepts `risk` for a review or design review), and an
-  undeclared fix-confirmation round is routine. A child whose preset is a
-  known reviewer stronger than that tier is refused `preset_outside_tier`;
-  the hint names the tier's choice, and a fresh review with the same task and
-  base reuses the captured input. `risk: "high"` with a reason keeps the
-  strong child. Custom or unrouted presets keep running. (Before this rule,
-  one routine review continued on Astra Max for 16 rounds on 2026-11-21;
-  18 of that day's 22 Astra Max runs after routing shipped were
-  continuations.)
-- A review child takes at most three completed rounds. A further
-  continuation, at any tier, is refused `review_rounds_exhausted`: findings
-  that survive three rounds call for redesigning the mechanism, then a fresh
-  routine review of the redesign. Failed or cancelled rounds do not count.
-  `cowboy.review.routed` records the child's completed `rounds` on every
-  continuation decision.
+  call. Each round still has a tier: the risk it declares
+  (`calls.start` accepts `risk` for a review or design review; omitted risk is
+  routine). A child whose preset is a known reviewer stronger than that tier is
+  refused `preset_outside_tier`. `risk: "high"` with a reason keeps the strong
+  child. Custom or unrouted presets keep running.
+- **Tier-aware and owner-turn-scoped round budgets (since 2026-12-02)** — enforced
+  on both continuations AND fresh task-bound/unbound reviews, counted separately
+  by `purpose` (`design_review` vs `review`), counting both in-flight and
+  completed runs (so concurrent submissions cannot exceed the cap) while
+  excluding failed/cancelled calls and zero-cost exact-input reuse:
+  - **Routine reviews** (plan/design or implementation): **max 1 round** per
+    task or child in an `owner_turn`, and **max 2** routine reviews of the same
+    `purpose` across an `owner_turn`. Fix valid findings, verify with
+    deterministic gates, and finish instead of running fix-confirmation loops.
+    Idempotent retries reuse the same operation ID; cross-turn repeats hit
+    exact-input reuse.
+  - **High-risk (critical) reviews** (`risk: "high"` + concrete `reason`):
+    **max 3 rounds** per task in an `owner_turn` (and max 3 lifetime completed
+    rounds per child, across both continuations and fresh calls, with task
+    attribution resolved from each child's original call across turns), and
+    **max 6** total reviews of the same `purpose` across an `owner_turn`. Only
+    iterate while genuine `critical`/`high` findings remain; findings that
+    survive three rounds call for rethinking/redesigning the mechanism or
+    checking with the user, not renaming `task` to keep looping.
+  - **Severity-derived clean stop rule**: when the latest completed structured
+    review for a task or child in the current `owner_turn` has
+    `review_complete: true`, non-`incomplete` verdict, and **zero `critical` or
+    `high` findings** (derived from `findings[].severity`, not trusting the
+    `verdict` string alone), further same-turn rounds for that task/child are
+    refused `review_rounds_exhausted`. Text-only and `incomplete` results remain
+    governed by the round cap. Wire `review_instruction` and `input_contract`
+    stay unchanged across Controller versions so in-flight recovery and MCP
+    retries remain upgrade- and rollback-safe.
+  - **User-requested reviews**: because turn budgets are keyed by `owner_turn`,
+    a new human message explicitly asking for another review or round starts a
+    fresh turn budget automatically (without any spoofable bypass flag).
+  - `cowboy.review.routed` records `rounds` on continuation decisions and fresh
+    `review_rounds_exhausted` refusals.
 - On `risk: "high"` for Codex (since 2026-11-24), automatic priority switches
   between `astra-max` when fresh quota headroom is ample relative to reset time
   and `sol-max` when conserving (`quota_mode` in `providers[].review_routing`).
@@ -199,11 +221,14 @@ callers:
 ```
 
 Token counts are not billing or subscription quota; the guidance says so.
-The guidance becomes: declare the tier from the review root's risk guidance;
-omit `preset` unless the user named one; a stronger preset needs high risk and
-a reason; confirm named fixes with a cheaper explicit preset; keep factual
-evidence audits and test-run audits as `analysis`, but design and contract
-checks stay design reviews.
+The guidance becomes: skip small/mechanical/UI-copy/docs/test-only work unless
+the user asks; review non-trivial plans before coding (`design: true`); declare
+the tier from the review root's risk guidance; omit `preset` unless warranted
+or named by the user; routine reviews take at most 1 round per task with no
+fix-confirmation loops; only truly critical (`risk: "high"` + reason) plans or
+changes iterate up to 3 rounds while `critical`/`high` findings remain; always
+honor explicit user review requests; keep factual evidence audits and test-run
+audits as `analysis`, while plan/design and contract checks stay `design_review`.
 
 ### 6. Measured rollout
 

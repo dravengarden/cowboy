@@ -151,6 +151,28 @@ list and the affected paths, and give a reason for `high`.
   (`models/`), Plugin presets and copy, and CLI help. Deterministic gates
   (`just check`, the structure and layering ratchets, wire generation
   checks) carry those areas; size alone is not risk.
+- **When and how many rounds to review** (enforced per `owner_turn` by the
+  Controller, separately for `design_review` and `review`):
+  - **Skip by default** for small, mechanical, UI/copy, docs, test-only, or
+    exploratory edits unless the user explicitly requests a review.
+  - **Plan/design stage (`design: true`)**: review non-trivial plans or design
+    docs before implementation. Routine plans take at most 1 round; truly
+    critical plans (`risk: high` + reason) may iterate up to 3 rounds while
+    genuine `critical`/`high` findings remain.
+  - **Implementation stage (`design: false`)**:
+    - **Routine work**: 0 or at most **1 round** per task (and max 2 routine
+      reviews per owner turn). Fix valid findings, verify with `just check`,
+      and finish — **never run fix-confirmation loops** (`review_rounds_exhausted`
+      refuses a 2nd routine round in the same owner turn).
+    - **Truly critical work (`risk: high` + concrete `reason`)**: may iterate
+      up to **3 completed rounds** per task/child (max 6 per owner turn across
+      distinct tasks) **only while genuine `critical`/`high` findings remain**.
+      Stop immediately once `verdict` is `approve` or no `critical`/`high`
+      findings remain. Findings surviving 3 rounds call for rethinking/redesign
+      or checking with the user, not renaming `task` to keep looping.
+  - **User-requested reviews**: always honor explicit user requests for a
+    review, a specific reviewer/preset, or another round (a new user message
+    advances `owner_turn` and starts a fresh turn budget).
 - Routine reviews stay on Sol Max (Codex) or Opus (Claude); simple changes
   never need Astra Max (`preset_outside_tier` refuses stronger presets on
   `routine`).
@@ -162,15 +184,6 @@ list and the affected paths, and give a reason for `high`.
   change warrants the strongest reviewer (for example durable deletion,
   incarnation or cleanup protocols in the Machine broker, store migrations,
   account sandboxes, credential storage, or Operator delegation scope).
-- A fix-confirmation round is routine. Continue the review child when it
-  runs a routine-tier preset; a child on Astra Max refuses a routine round, so
-  start a fresh routine review with the same task and base (it reuses the
-  captured input). Declare `risk: high` on a round, with a reason, only when
-  the fixes themselves changed a high-risk design, not because the first
-  round was high.
-- A review child takes at most three completed rounds
-  (`review_rounds_exhausted`). Findings that survive them call for
-  redesigning that mechanism, not another round.
 
 ## Architecture gotchas
 - **Structure ratchet** (`just structure-check`, part of `just check`): no
