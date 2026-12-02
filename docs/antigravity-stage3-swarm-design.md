@@ -1,6 +1,6 @@
 # Stage 3: Cowboy-Hosted Swarm — Durable Multi-Agent Board, Owner-Paced Wakeup, Worktree Roster & Trusted Launch Policy
 
-**Status**: Design Revision 1 (ready for formal high-risk design review)  
+**Status**: Design Revision 2 (incorporating pre-review codebase audit of `startup_restore`, `remote_runtime`, `revocation/pass.rs`, `server-auth/http_policy.rs`, and `memory_reclaim.rs`; ready for formal high-risk design review)  
 **Scope**: Stage 3 (`feat/stage3-cowboy-swarm`) following Stage 1 (`docs/antigravity-d3-background-commands.md`, Machine protocol 57) and Stage 2 (`docs/antigravity-m3-complete-subagents.md`, Machine protocol 58, live-accepted on `antigravity 0.2.56`).  
 **Out of scope**: Stage 4 (Target-hosted `run_workflow`) and native ACP `session/fork` support in `agy` upstream (handled cleanly via bounded transcript-snapshot handoff today, with forward-compatible hook for future native fork).
 
@@ -260,15 +260,18 @@ Never rely on optional Cowboy MCP to tell a Swarm worker its role or restriction
      ```
    - `StartSession` validation **rejects** any launch where both `subagent_policy.is_some()` and `swarm_policy.is_some()` (mutually exclusive).
    - `SwarmLaunchPolicy::validate()` enforces strict ASCII identifier grammar on `swarm_id`, `coordinator_session_id`, `member_name` and `depth == 1 || depth == 2`.
-2. **Controller Launch Gate**:
+2. **Controller Launch Gate, Restart Restoration & Runtime Policy Drift Fence**:
    - Persists `session_swarm_identity:<member_session_id>` containing `{ swarm_id, coordinator_session_id, member_name, depth, enable_write_tools, enable_mcp_tools }` BEFORE registering the member session.
+   - `startup_restore.rs` invokes `hub.restore_swarm_identities()` alongside `hub.restore_subagent_identities()` on boot so every Swarm worker's identity and `SwarmLaunchPolicy` are restored into `Hub` before any launch, prompt gate, reclaim pass, or `TurnEnd` event runs.
+   - `src/remote_runtime.rs` gates `EnsureSession` / `StartSession` / `ReadmitAccountSession` carrying `swarm_policy.is_some()` on `SWARM_LAUNCH_POLICY_PROTOCOL_VERSION = 59` (fail-closed if runtime Machine < 59), and includes `launch.swarm_policy != session.swarm_policy` in retained-worker drift comparison so a worker with stale/missing policy is never reused.
    - Populates `StartSession.swarm_policy` on every launch/resume of a Swarm worker. **Fail-closed**: if a session tagged as a Swarm worker lacks a valid persisted identity OR its runtime Machine negotiated protocol `< 59`, Controller refuses launch.
 3. **Machine Broker & Worker (`components/machine/`, `src/worker_execution/`)**:
    - `worker_launch.rs` verifies `ensure_worker_accepts_swarm_policy(&worker)` before spawning and passes `--swarm-policy <json>` to `cowboy-acp-worker`.
    - `cowboy-acp-worker` validates and embeds `"swarm_policy"` into the 0600 execution `descriptor`.
    - **Read-only Rust Gate**: When `swarm_policy.enable_write_tools == false`, `src/worker_execution.rs` enforces the exact same `read_only_gate::check_read_only_unit_request` as Stage 2 (refusing all mutating `fs/*`, `process/write`, and arbitrary `process/start`, while permitting `SearchFiles` `rg` and the exact readiness probe).
    - **Extension Broker Allowlist (`src/worker_execution/extension_broker.rs` + `read_only_gate.rs`)**:
-     - Always connects the `cowboy` MCP server for Swarm workers (required for board communication even when `enable_mcp_tools == false`), while skipping folder/user MCP bindings and Matrix memory when `enable_mcp_tools == false` (and skipping `mcp_bindings::defaults::apply` on Controller when `!enable_mcp_tools`).
+     - Always connects the `cowboy` MCP server for Swarm workers (required for board communication even when `enable_mcp_tools == false`; `agent_mcp.rs` `resources/list` / `resources/read` serves only the static `cowboy://sdk/v1` SDK doc with zero cross-session state), while skipping folder/user MCP bindings and Matrix memory when `enable_mcp_tools == false`.
+     - On Controller, `mcp_bindings/defaults.rs` (`defaults::apply` and `defaults::execution_machine`) skips folder MCP defaults whenever `meta.swarm_id.is_some() && !meta.swarm_policy.map(|p| p.enable_mcp_tools).unwrap_or(false)` (fail-closed if policy missing).
      - Enforces `is_swarm_worker_allowed_extension_tool(depth, server, original_tool, arguments, is_memory)` on BOTH `list()` and `call_guarded()`:
        - `server == "cowboy"`: allows ONLY `cowboy_status`, `cowboy_read`, `cowboy_receipt`, and `cowboy_execute` **iff** `arguments["action"]` is a string in the static allowlist:
          - `depth == 1`: `swarm.post`, `swarm.read`, `swarm.status`, `swarm.models`, `swarm.add`, `swarm.kill`, `swarm.model`, `swarm.claim`, `swarm.complete_task`
@@ -277,7 +280,7 @@ Never rely on optional Cowboy MCP to tell a Swarm worker its role or restriction
        - User/folder MCP servers: allowed only when `enable_mcp_tools == true`.
        - Strips `backgroundCommands`, `orchestratorAccepted`, `durableSubagents`, `subagentWorktrees`, and `experimental` flags from `list()` capabilities on Swarm workers (Swarm workers know their role solely from trusted `descriptor.swarm_policy`).
 
-### 5.2 Controller-Side Authoritative Gates (`server-agent-api` & `server-runtime`)
+### 5.2 Controller-Side Authoritative Gates (`server-agent-api`, `server-auth`, `server-accounts` & `server-runtime`)
 
 Defense in depth: even if a worker process were compromised, Controller enforces every boundary independently:
 
@@ -286,12 +289,16 @@ Defense in depth: even if a worker process were compromised, Controller enforces
   - Every `swarm.*` action resolves `swarm_id` and `actor_name` authoritatively from `meta` (never from caller-supplied `swarm_id` or `sender_name` arguments!).
 - **`cowboy_read` Scope**:
   - For Swarm worker sessions, `cowboy_read` permits ONLY `cowboy.swarm.*` and `cowboy.status` — refusing `sessions.*`, `drafts.*`, `calls.*`, `subagents.*`, `commands.*`, and cross-session inspection.
-- **External Prompt Gate**:
-  - Swarm worker sessions (`meta.swarm_id.is_some()`) reject direct external prompts from WebSocket `Send`/`RetryTurn`/`MoveDraft`, HTTP `POST /api/sessions/:id/prompt` / `current_turn`, `agent_api` `queue.submit`, `scheduled_prompts`, and `peer_notices`. Prompts enter a Swarm worker ONLY via the Controller's internal Swarm Turn-1 bootstrap or `NoticeKind::Swarm` wakeup dispatcher.
+- **Complete External Prompt & Mutation Gate**:
+  - Swarm worker sessions (`meta.swarm_id.is_some()`) reject ALL direct external prompts and user lifecycle mutations across every entrypoint: WebSocket `Send`/`RetryTurn`/`MoveDraft`/`ActivateDraft`/`Steer`/`Drain`/`Requeue`/`ClearConversation`/`SetConfigOption`/`Trash` (`client_commands.rs`), HTTP `POST /api/sessions/:id/prompt` / `current_turn` / `fork` / `duplicate` (`session_api.rs`, `session_context/fork.rs`), `external_intake.rs` webhooks/triggers, `agent_api` `queue.submit`, `scheduled_prompts`, and `peer_notices.rs`. Prompts enter a Swarm worker ONLY via the Controller's internal Swarm Turn-1 bootstrap or `NoticeKind::Swarm` wakeup dispatcher.
   - Humans interact with a Swarm by chatting with the Coordinator OR posting directly to the Swarm Board (`POST /api/sessions/:coordinator_id/swarm/messages`, `sender_kind = 'owner'`), which routes through the exact same durable board + `@mention` wakeup engine!
-- **Plan Mode & Account Controls**:
+- **HTTP Route Authorization (`components/server-auth/src/server/http_policy.rs`)**:
+  - `authorize_session_route` enforces `principal.can_see(owner)` on `GET /api/sessions/:id/swarm*` and `principal.can_mutate(owner)` on `POST /api/sessions/:id/swarm*`, and rejects Swarm REST routes when `:id` is a worker session rather than the coordinator session (except read-only observed transcript inspection).
+- **Plan Mode & Account Revocation Serialization (`server-accounts`)**:
   - Coordinator entering `plan` mode triggers `stop_write_swarm_workers_on_plan_mode` (stopping active `enable_write_tools == true` workers cleanly) and refuses new `add` calls until unrestricted mode is confirmed.
-  - Provider account revocation/suspension/disable refuses new `add`/`wake` and stops active workers cleanly via reconciler.
+  - `components/server-accounts/src/server/provider_accounts/revocation/pass.rs` & `revocation.rs` add a `stop_account_swarms` barrier alongside `stop_account_subagents` (`swarms_stopped` gate on revocation completion), querying `active_or_unconfirmed_swarm_members_for_account(account_id)` so account revocation NEVER finishes while any Swarm member is active or unconfirmed; admission rejects new `add`/`wake` under disabled, suspended, or revoking accounts.
+- **Memory & Capacity Reclaim (`session_reclaim.rs` & `memory_reclaim.rs`)**:
+  - `session_reclaim::candidates_in` sets `candidate.subagent = meta.subagent_parent_id.is_some() || meta.swarm_coordinator_id.is_some()`, so BOTH capacity reclaim (`session_reclaim.rs`) and cgroup memory pressure reclaim (`memory_reclaim.rs`) prioritize hibernating idle Swarm workers ahead of ordinary user sessions.
 
 ---
 
