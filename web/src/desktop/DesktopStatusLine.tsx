@@ -1,5 +1,4 @@
-import { desktopSize } from "../surface/desktopSize";
-import { alpha, Box, ButtonBase, Divider, Stack, Tooltip } from "@mui/material";
+import { DesktopStatusLineView, type StatusLineHint } from "./DesktopStatusLineView";
 import { useExploreSessionState } from "../explore/exploreStore";
 import type { Status } from "../protocol";
 import { memo, useEffect, useState, useSyncExternalStore } from "react";
@@ -21,7 +20,6 @@ import { useComposerSourceMode } from "../composerSourceMode";
   // The single status-line / toolbar prompt-buffer status updates live.
 import { type DesktopPromptStatus, useDesktopPromptStatus } from "./promptBuffer";
 import { useDesktopWorkspace } from "./DesktopWorkspaceController";
-import { DesktopKeycap, DesktopShortcut } from "./commands/DesktopKeycap";
 import {
   type DesktopCommand,
   useDesktopCommandActions,
@@ -41,108 +39,6 @@ import {
   DESKTOP_SHORTCUTS,
   desktopWorkspaceSequence,
 } from "./commands/workspaceShortcuts";
-
-function Segment({
-  label,
-  tooltip,
-  color = "text.secondary",
-  mono = false,
-  onClick,
-}: {
-  label: React.ReactNode;
-  tooltip?: string;
-  color?: string;
-  mono?: boolean;
-  onClick?: () => void;
-}): React.JSX.Element {
-  const sx = {
-    height: desktopSize(28),
-    px: 1,
-    color,
-    fontSize: "0.6875rem",
-    fontWeight: 650,
-    letterSpacing: "0.035em",
-    whiteSpace: "nowrap",
-    fontFamily: mono && typeof label === "string" ? "monospace" : "inherit",
-  } as const;
-  // A read-out is not a control: only a segment with an action is a button,
-  // and each of those mirrors a keyboard command (FOCUS.md "Shortcut slots").
-  const body = onClick
-    ? (
-      <ButtonBase
-        disableRipple
-        tabIndex={-1}
-        onClick={onClick}
-        sx={{
-          ...sx,
-          "&:hover": { bgcolor: "action.hover", color: "text.primary" },
-        }}
-      >
-        {label}
-      </ButtonBase>
-    )
-    : (
-      <Box component="span" sx={{ ...sx, display: "inline-flex", alignItems: "center" }}>
-        {label}
-      </Box>
-    );
-  return tooltip ? <Tooltip title={tooltip}>{body}</Tooltip> : body;
-}
-
-function StatusLineHints({
-  hints,
-  allHighPriority,
-}: {
-  hints: readonly RegionHint[];
-  allHighPriority: boolean;
-}): React.JSX.Element | null {
-  if (hints.length === 0) return null;
-  return (
-    <Stack
-      direction="row"
-      spacing={1.25}
-      alignItems="center"
-      aria-label="Focused region shortcuts"
-      sx={{
-        ml: 0.75,
-        mr: 1,
-        minWidth: 0,
-        // Hints yield space; the connection segment on the right must not.
-        overflow: "hidden",
-        color: "text.disabled",
-        "@media (max-width: 640px)": { display: "none" },
-      }}
-    >
-      {hints.map((hint) => {
-        const highPriority = allHighPriority || hint.priority === "high";
-        return (
-          <Stack
-            key={`${hint.keys}-${hint.label}`}
-            direction="row"
-            spacing={0.5}
-            alignItems="center"
-            data-status-hint-priority={highPriority ? "high" : "normal"}
-            sx={highPriority
-              ? { flexShrink: 0 }
-              : {
-                flexShrink: 0,
-                "@media (max-width: 1180px)": { display: "none" },
-              }}
-          >
-            <DesktopShortcut
-              shortcut={hint.keys}
-              quiet
-              availability={hint.availability ?? "available"}
-            />
-            <Box component="span" sx={{ fontSize: "0.625rem", whiteSpace: "nowrap" }}>
-              {hint.label}
-            </Box>
-          </Stack>
-        );
-      })}
-    </Stack>
-  );
-}
 
 interface RegionHint {
   keys: string;
@@ -613,155 +509,54 @@ export const DesktopStatusLine = memo(function DesktopStatusLine({
   const paneLabel = statusPaneLabel(resizingLayout, focusedRegion, focusedPane, workView, documentMode);
   const regionLabel = workspace.selectedSplitter ?? focusedRegion;
 
+  const regionSegment =
+    regionLabel && regionLabel.split(".").at(-1) !== paneLabel
+      ? (regionLabel.split(".").at(-1) ?? regionLabel).toUpperCase()
+      : null;
+  const imeBadge = imeLabel
+    ? {
+        label: imeLabel,
+        color: ime.phase === "committed" ? "success.main" : "info.main",
+        tooltip: ime.autoInserted
+          ? "Cowboy detected native composition and safely entered Vim Insert mode"
+          : ime.phase === "committed"
+            ? "Native IME composition committed"
+            : "Native IME composition is active",
+      }
+    : null;
   return (
-    <Box
-      component="footer"
-      data-desktop-status-line
-      aria-label="Desktop status line"
-      sx={{
-        order: 2,
-        position: "relative",
-        zIndex: 2,
-        minHeight: desktopSize(29),
-        display: "flex",
-        alignItems: "center",
-        borderTop: 1,
-        borderColor: "divider",
-        bgcolor: (theme) => alpha(theme.palette.background.paper, 0.56),
-        color: "text.secondary",
-        userSelect: "none",
-        overflow: "hidden",
+    <DesktopStatusLineView
+      modeLabel={effectiveMode.toUpperCase()}
+      modeColor={modeColor}
+      modeTooltip={
+        promptEditorContext && vimEnabled
+          ? `Editor Vim mode: ${vimMode}`
+          : `Workspace mode: ${mode}`
+      }
+      paneLabel={paneLabel.toUpperCase()}
+      regionSegment={regionSegment}
+      regionTooltip={resizingLayout ? "Selected resize bar" : "Focused region"}
+      bufferBadge={bufferBadge}
+      imeBadge={imeBadge}
+      macro={macro}
+      hints={hints as readonly StatusLineHint[]}
+      allHighPriority={resizingLayout || workspaceCommandMode}
+      status={status}
+      syncLabel={syncLabel}
+      syncColor={
+        sync.phase === "live" && sync.outbox.held > 0
+          ? "warning.main"
+          : `${syncTone}.main`
+      }
+      syncTooltip={syncStatusDetail(sync, now)}
+      syncLive={syncLive}
+      onRetrySync={(): void => retrySyncNow()}
+      onOpenCommands={(): void => {
+        commands.execute("commandPalette.open");
       }}
-    >
-      <Stack direction="row" alignItems="center" divider={<Divider orientation="vertical" flexItem />}>
-        <Segment
-          label={effectiveMode.toUpperCase()}
-          color={modeColor}
-          tooltip={promptEditorContext && vimEnabled
-            ? `Editor Vim mode: ${vimMode}`
-            : `Workspace mode: ${mode}`}
-          mono
-        />
-        <Segment label={paneLabel.toUpperCase()} tooltip="Focused workspace pane" mono />
-        {regionLabel && regionLabel.split(".").at(-1) !== paneLabel && (
-          <Segment
-            label={(regionLabel.split(".").at(-1) ?? regionLabel).toUpperCase()}
-            tooltip={resizingLayout ? "Selected resize bar" : "Focused region"}
-            mono
-          />
-        )}
-        {bufferBadge && (
-          <Segment
-            label={bufferBadge.label}
-            color={bufferBadge.color}
-            tooltip={bufferBadge.tooltip}
-            mono
-          />
-        )}
-        {imeLabel && (
-          <Segment
-            label={imeLabel}
-            color={ime.phase === "committed" ? "success.main" : "info.main"}
-            tooltip={ime.autoInserted
-              ? "Cowboy detected native composition and safely entered Vim Insert mode"
-              : ime.phase === "committed"
-              ? "Native IME composition committed"
-              : "Native IME composition is active"}
-            mono
-          />
-        )}
-        {macro && (
-          <Segment
-            label={
-              <Stack direction="row" spacing={0.6} alignItems="center">
-                <Box
-                  component="span"
-                  sx={{
-                    width: 6,
-                    height: 6,
-                    borderRadius: "50%",
-                    bgcolor: "error.main",
-                    boxShadow: (theme) =>
-                      `0 0 0 3px ${alpha(theme.palette.error.main, 0.12)}`,
-                  }}
-                />
-                <Box component="span">REC @{macro.register}</Box>
-                <DesktopKeycap keyLabel="Q" quiet />
-                <Box component="span" sx={{ color: "text.secondary" }}>Stop</Box>
-              </Stack>
-            }
-            color="error.main"
-            tooltip={`Recording Vim macro into register ${macro.register}. Press Q or click to stop.`}
-            mono
-            onClick={macro.stop}
-          />
-        )}
-      </Stack>
-      <StatusLineHints
-        hints={hints}
-        allHighPriority={resizingLayout || workspaceCommandMode}
-      />
-      <Box sx={{ flex: 1 }} />
-      <Stack
-        direction="row"
-        alignItems="center"
-        divider={<Divider orientation="vertical" flexItem />}
-        sx={{ flexShrink: 0 }}
-      >
-      {status && <Segment label={status.toUpperCase()} tooltip="Session status" mono />}
-        <Segment
-          label={
-            <Stack
-              direction="row"
-              spacing={0.6}
-              alignItems="center"
-              data-desktop-sync-retry={syncLive ? undefined : true}
-            >
-              <Box
-                component="span"
-                aria-hidden
-                sx={{
-                  width: 6,
-                  height: 6,
-                  borderRadius: "50%",
-                  bgcolor: "currentColor",
-                  flexShrink: 0,
-                }}
-              />
-              <Box component="span">{syncLabel.toUpperCase()}</Box>
-              {!syncLive && <DesktopShortcut shortcut={DESKTOP_SHORTCUTS.reconnect} quiet />}
-            </Stack>
-          }
-          color={sync.phase === "live" && sync.outbox.held > 0 ? "warning.main" : `${syncTone}.main`}
-          tooltip={syncStatusDetail(sync, now)}
-          mono
-          {...(syncLive ? {} : { onClick: (): void => retrySyncNow() })}
-        />
-        <Segment
-          label={
-            <Stack direction="row" spacing={0.55} alignItems="center">
-              <DesktopShortcut shortcut={DESKTOP_SHORTCUTS.commands} quiet />
-              <Box component="span">Commands</Box>
-            </Stack>
-          }
-          tooltip="Open the Desktop command palette"
-          onClick={(): void => {
-            commands.execute("commandPalette.open");
-          }}
-        />
-        <Segment
-          label={
-            <Stack direction="row" spacing={0.55} alignItems="center">
-              <DesktopShortcut shortcut={DESKTOP_SHORTCUTS.shortcuts} quiet />
-              <Box component="span">Shortcuts</Box>
-            </Stack>
-          }
-          tooltip={`Open the Desktop keyboard shortcut guide (${DESKTOP_SHORTCUTS.shortcuts})`}
-          onClick={(): void => {
-            commands.execute("shortcuts.open");
-          }}
-        />
-      </Stack>
-    </Box>
+      onOpenShortcuts={(): void => {
+        commands.execute("shortcuts.open");
+      }}
+    />
   );
 });

@@ -451,7 +451,7 @@ async function purgeTrashRow(row: TrashRow, tree: TrashTree, folders: SessionFol
   }
 }
 
-function TrashItemDetails({
+export function TrashItemDetails({
   row, deadline, now, parentTrashed, alone, liveSourceSession, busy, onOpenSession, onOpenDraft, onRestoreAsDraft, onConfirmDelete,
 }: {
   row: TrashRow;

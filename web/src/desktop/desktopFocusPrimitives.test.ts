@@ -112,7 +112,7 @@ test("all Desktop workspaces mount desktopFocusRootSx, avoid duplicate DraftEdit
     readFile(new URL("../documents/DraftWorkspace.tsx", import.meta.url), "utf8"),
     readFile(new URL("../documents/DraftEditor.tsx", import.meta.url), "utf8"),
     readFile(new URL("../tasks/DesktopTasksView.tsx", import.meta.url), "utf8"),
-    readFile(new URL("./DesktopPaneCollapse.tsx", import.meta.url), "utf8"),
+    readFile(new URL("./DesktopSessionsRail.tsx", import.meta.url), "utf8"),
     readFile(new URL("./DesktopWorkspace.tsx", import.meta.url), "utf8"),
   ]);
 

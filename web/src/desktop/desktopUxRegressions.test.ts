@@ -69,7 +69,7 @@ test("Shortcuts dialog covers Code Review, leader sequences, and instant filteri
 });
 
 test("StatusLine preserves high-priority hints at narrow widths and keeps button typography consistent", async () => {
-  const src = await readDesktop("./DesktopStatusLine.tsx");
+  const src = (await readDesktop("./DesktopStatusLine.tsx")) + "\n" + (await readDesktop("./DesktopStatusLineView.tsx"));
   assert(src.includes('data-status-hint-priority={highPriority ? "high" : "normal"}'));
   assert(src.includes('"@media (max-width: 640px)": { display: "none" }'));
   // Neither Commands nor Shortcuts passes unused `mono`.

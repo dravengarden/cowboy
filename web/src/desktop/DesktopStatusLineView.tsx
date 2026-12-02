@@ -1,0 +1,344 @@
+import { alpha, Box, ButtonBase, Divider, Stack, Tooltip } from "@mui/material";
+import type { Status } from "../protocol";
+import { desktopSize } from "../surface/desktopSize";
+import { DesktopKeycap, DesktopShortcut } from "./commands/DesktopKeycap";
+import type { ShortcutAvailability } from "./commands/shortcutAvailability";
+import { DESKTOP_SHORTCUTS } from "./commands/workspaceShortcuts";
+
+export interface StatusLineHint {
+  keys: string;
+  label: string;
+  priority?: "high";
+  availability?: ShortcutAvailability;
+}
+
+export function StatusLineSegment({
+  label,
+  tooltip,
+  color = "text.secondary",
+  mono = false,
+  onClick,
+}: {
+  label: React.ReactNode;
+  tooltip?: string | undefined;
+  color?: string | undefined;
+  mono?: boolean | undefined;
+  onClick?: (() => void) | undefined;
+}): React.JSX.Element {
+  const sx = {
+    height: desktopSize(28),
+    px: 1,
+    color,
+    fontSize: "0.6875rem",
+    fontWeight: 650,
+    letterSpacing: "0.035em",
+    whiteSpace: "nowrap",
+    fontFamily: mono && typeof label === "string" ? "monospace" : "inherit",
+  } as const;
+  const body = onClick ? (
+    <ButtonBase
+      disableRipple
+      tabIndex={-1}
+      onClick={onClick}
+      sx={{
+        ...sx,
+        "&:hover": { bgcolor: "action.hover", color: "text.primary" },
+      }}
+    >
+      {label}
+    </ButtonBase>
+  ) : (
+    <Box
+      component="span"
+      sx={{ ...sx, display: "inline-flex", alignItems: "center" }}
+    >
+      {label}
+    </Box>
+  );
+  return tooltip ? <Tooltip title={tooltip}>{body}</Tooltip> : body;
+}
+
+export function StatusLineHints({
+  hints,
+  allHighPriority,
+}: {
+  hints: readonly StatusLineHint[];
+  allHighPriority: boolean;
+}): React.JSX.Element | null {
+  if (hints.length === 0) return null;
+  return (
+    <Stack
+      direction="row"
+      spacing={1.25}
+      alignItems="center"
+      aria-label="Focused region shortcuts"
+      sx={{
+        ml: 0.75,
+        mr: 1,
+        minWidth: 0,
+        // Hints yield space; the connection segment on the right must not.
+        overflow: "hidden",
+        color: "text.disabled",
+        "@media (max-width: 640px)": { display: "none" },
+      }}
+    >
+      {hints.map((hint) => {
+        const highPriority = allHighPriority || hint.priority === "high";
+        return (
+          <Stack
+            key={`${hint.keys}-${hint.label}`}
+            direction="row"
+            spacing={0.5}
+            alignItems="center"
+            data-status-hint-priority={highPriority ? "high" : "normal"}
+            sx={
+              highPriority
+                ? { flexShrink: 0 }
+                : {
+                    flexShrink: 0,
+                    "@media (max-width: 1180px)": { display: "none" },
+                  }
+            }
+          >
+            <DesktopShortcut
+              shortcut={hint.keys}
+              quiet
+              availability={hint.availability ?? "available"}
+            />
+            <Box component="span" sx={{ fontSize: "0.625rem", whiteSpace: "nowrap" }}>
+              {hint.label}
+            </Box>
+          </Stack>
+        );
+      })}
+    </Stack>
+  );
+}
+
+export interface DesktopStatusLineViewProps {
+  modeLabel: string;
+  modeColor: string;
+  modeTooltip: string;
+  paneLabel: string;
+  regionSegment?: string | null;
+  regionTooltip?: string;
+  bufferBadge?: { label: string; color: string; tooltip: string } | null;
+  imeBadge?: { label: string; color: string; tooltip: string } | null;
+  macro?: { register: string; stop: () => void } | null;
+  hints: readonly StatusLineHint[];
+  allHighPriority?: boolean;
+  status?: Status | undefined;
+  syncLabel: string;
+  syncColor: string;
+  syncTooltip: string;
+  syncLive: boolean;
+  onRetrySync?: (() => void) | undefined;
+  onOpenCommands?: (() => void) | undefined;
+  onOpenShortcuts?: (() => void) | undefined;
+}
+
+function StatusLineTrailingSegments({
+  status,
+  syncLabel,
+  syncColor,
+  syncTooltip,
+  syncLive,
+  onRetrySync,
+  onOpenCommands,
+  onOpenShortcuts,
+}: Pick<
+  DesktopStatusLineViewProps,
+  | "status"
+  | "syncLabel"
+  | "syncColor"
+  | "syncTooltip"
+  | "syncLive"
+  | "onRetrySync"
+  | "onOpenCommands"
+  | "onOpenShortcuts"
+>): React.JSX.Element {
+  return (
+    <Stack
+      direction="row"
+      alignItems="center"
+      divider={<Divider orientation="vertical" flexItem />}
+      sx={{ flexShrink: 0 }}
+    >
+      {status && <StatusLineSegment label={status.toUpperCase()} tooltip="Session status" mono />}
+      <StatusLineSegment
+        label={
+          <Stack
+            direction="row"
+            spacing={0.6}
+            alignItems="center"
+            data-desktop-sync-retry={syncLive ? undefined : true}
+          >
+            <Box
+              component="span"
+              aria-hidden
+              sx={{
+                width: 6,
+                height: 6,
+                borderRadius: "50%",
+                bgcolor: "currentColor",
+                flexShrink: 0,
+              }}
+            />
+            <Box component="span">{syncLabel.toUpperCase()}</Box>
+            {!syncLive && <DesktopShortcut shortcut={DESKTOP_SHORTCUTS.reconnect} quiet />}
+          </Stack>
+        }
+        color={syncColor}
+        tooltip={syncTooltip}
+        mono
+        {...(syncLive || !onRetrySync ? {} : { onClick: onRetrySync })}
+      />
+      <StatusLineSegment
+        label={
+          <Stack direction="row" spacing={0.55} alignItems="center">
+            <DesktopShortcut shortcut={DESKTOP_SHORTCUTS.commands} quiet />
+            <Box component="span">Commands</Box>
+          </Stack>
+        }
+        tooltip="Open the Desktop command palette"
+        onClick={onOpenCommands}
+      />
+      <StatusLineSegment
+        label={
+          <Stack direction="row" spacing={0.55} alignItems="center">
+            <DesktopShortcut shortcut={DESKTOP_SHORTCUTS.shortcuts} quiet />
+            <Box component="span">Shortcuts</Box>
+          </Stack>
+        }
+        tooltip={`Open the Desktop keyboard shortcut guide (${DESKTOP_SHORTCUTS.shortcuts})`}
+        onClick={onOpenShortcuts}
+      />
+    </Stack>
+  );
+}
+
+/** Pure presentational Desktop bottom status bar (mode, pane, context hints, sync, commands). */
+export function DesktopStatusLineView({
+  modeLabel,
+  modeColor,
+  modeTooltip,
+  paneLabel,
+  regionSegment,
+  regionTooltip,
+  bufferBadge,
+  imeBadge,
+  macro,
+  hints,
+  allHighPriority = false,
+  status,
+  syncLabel,
+  syncColor,
+  syncTooltip,
+  syncLive,
+  onRetrySync,
+  onOpenCommands,
+  onOpenShortcuts,
+}: DesktopStatusLineViewProps): React.JSX.Element {
+  return (
+    <Box
+      component="footer"
+      data-desktop-status-line
+      aria-label="Desktop status line"
+      sx={{
+        order: 2,
+        position: "relative",
+        zIndex: 2,
+        minHeight: desktopSize(29),
+        display: "flex",
+        alignItems: "center",
+        borderTop: 1,
+        borderColor: "divider",
+        bgcolor: (theme) => alpha(theme.palette.background.paper, 0.56),
+        color: "text.secondary",
+        userSelect: "none",
+        overflow: "hidden",
+      }}
+    >
+      <Stack
+        direction="row"
+        alignItems="center"
+        divider={<Divider orientation="vertical" flexItem />}
+      >
+        <StatusLineSegment
+          label={modeLabel}
+          color={modeColor}
+          tooltip={modeTooltip}
+          mono
+        />
+        <StatusLineSegment
+          label={paneLabel}
+          tooltip="Focused workspace pane"
+          mono
+        />
+        {regionSegment && (
+          <StatusLineSegment
+            label={regionSegment}
+            tooltip={regionTooltip}
+            mono
+          />
+        )}
+        {bufferBadge && (
+          <StatusLineSegment
+            label={bufferBadge.label}
+            color={bufferBadge.color}
+            tooltip={bufferBadge.tooltip}
+            mono
+          />
+        )}
+        {imeBadge && (
+          <StatusLineSegment
+            label={imeBadge.label}
+            color={imeBadge.color}
+            tooltip={imeBadge.tooltip}
+            mono
+          />
+        )}
+        {macro && (
+          <StatusLineSegment
+            label={
+              <Stack direction="row" spacing={0.6} alignItems="center">
+                <Box
+                  component="span"
+                  sx={{
+                    width: 6,
+                    height: 6,
+                    borderRadius: "50%",
+                    bgcolor: "error.main",
+                    boxShadow: (theme) =>
+                      `0 0 0 3px ${alpha(theme.palette.error.main, 0.12)}`,
+                  }}
+                />
+                <Box component="span">REC @{macro.register}</Box>
+                <DesktopKeycap keyLabel="Q" quiet />
+                <Box component="span" sx={{ color: "text.secondary" }}>
+                  Stop
+                </Box>
+              </Stack>
+            }
+            color="error.main"
+            tooltip={`Recording Vim macro into register ${macro.register}. Press Q or click to stop.`}
+            mono
+            onClick={macro.stop}
+          />
+        )}
+      </Stack>
+      <StatusLineHints hints={hints} allHighPriority={allHighPriority} />
+      <Box sx={{ flex: 1 }} />
+      <StatusLineTrailingSegments
+        status={status}
+        syncLabel={syncLabel}
+        syncColor={syncColor}
+        syncTooltip={syncTooltip}
+        syncLive={syncLive}
+        onRetrySync={onRetrySync}
+        onOpenCommands={onOpenCommands}
+        onOpenShortcuts={onOpenShortcuts}
+      />
+    </Box>
+  );
+}

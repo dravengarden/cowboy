@@ -1,4 +1,5 @@
-import { Box, ButtonBase, Divider, ListItemText, Menu, MenuItem } from "@mui/material";
+import { type TabMenuAnchor as TabMenu, TabStripActionsButton, TabStripContextMenu } from "./DesktopTabStripMenus";
+import { Box } from "@mui/material";
 import { Close, PushPin } from "@mui/icons-material";
 import { alpha, type Theme } from "@mui/material/styles";
 import {
@@ -13,7 +14,6 @@ import {
 } from "react";
 import { HintTooltip } from "../HintTooltip";
 import { DESKTOP_TOP_STRIP_HEIGHT } from "./DesktopEmbeddedControl";
-import { ShortcutKeycap } from "../ShortcutKeycap";
 import {
   type DesktopCommand,
   useDesktopCommandActions,
@@ -27,7 +27,6 @@ import {
   DESKTOP_TAB_GROUP,
   DESKTOP_TAB_KEYS,
   DESKTOP_WORKSPACE_KEYS,
-  desktopLeaderLabel,
   desktopLeaderSequence,
 } from "./commands/workspaceShortcuts";
 import {
@@ -55,178 +54,6 @@ export interface DesktopTabItem {
   readonly preview: boolean;
   /** Status dot and Provider icon, or the Draft glyph. */
   readonly leading: ReactNode;
-}
-
-function TabStripActionsButton({
-  overflowRight,
-  onOpenMenu,
-}: {
-  overflowRight: boolean;
-  onOpenMenu: (rect: DOMRect) => void;
-}): React.JSX.Element {
-  return (
-    <HintTooltip
-      title="Tab actions"
-      detail="D close, O others, P pin, U reopen · ␣[ and ␣] step"
-      enterDelay={350}
-    >
-      <ButtonBase
-        type="button"
-        tabIndex={-1}
-        aria-label="Tab actions"
-        data-desktop-tab-actions
-        onMouseDown={(event): void => event.preventDefault()}
-        onClick={(event): void => {
-          onOpenMenu(event.currentTarget.getBoundingClientRect());
-        }}
-        sx={{
-          position: "sticky",
-          right: 0,
-          zIndex: 2,
-          display: "inline-flex",
-          alignItems: "center",
-          flexShrink: 0,
-          ml: "auto",
-          px: "0.625rem",
-          bgcolor: (t: Theme) =>
-            t.palette.mode === "dark"
-              ? alpha(t.palette.background.default, 0.92)
-              : alpha(t.palette.background.paper, 0.92),
-          borderLeft: overflowRight ? 1 : 0,
-          borderColor: "divider",
-          "&:hover": { bgcolor: "action.hover" },
-        }}
-      >
-        <LeaderKeycap leaderKey={DESKTOP_TAB_GROUP} />
-      </ButtonBase>
-    </HintTooltip>
-  );
-}
-
-interface TabStripMenuActions {
-  close: (key: string | null, scope: DesktopTabCloseScope) => void;
-  pin: (key: string | null) => void;
-  keep: (key: string | null) => void;
-  reopen: () => void;
-  canReopen: () => boolean;
-}
-
-function TabStripContextMenu({
-  menu,
-  items,
-  currentKey,
-  actions,
-  onClose,
-  onRename,
-}: {
-  menu: TabMenu | null;
-  items: readonly DesktopTabItem[];
-  currentKey: string | null;
-  actions: TabStripMenuActions;
-  onClose: () => void;
-  onRename: (key: string) => void;
-}): React.JSX.Element | null {
-  const shown = useRef<TabMenu | null>(null);
-  if (menu) shown.current = menu;
-  const menuKey = shown.current?.key ?? "";
-  const menuItem = items.find((item) => item.key === menuKey);
-  const menuIndex = items.findIndex((item) => item.key === menuKey);
-  if (menu === null || menuItem === undefined) return null;
-  const unpinnedBeside = (from: number, to: number): boolean =>
-    items.slice(from, to).some((item) => !item.pinned);
-  const run = (action: () => void) => (): void => {
-    onClose();
-    action();
-  };
-  const slot = (key: string): React.JSX.Element | null =>
-    menuKey === currentKey
-      ? (
-        <ShortcutKeycap
-          keyLabel={desktopLeaderLabel(`${DESKTOP_TAB_GROUP}${key}`)}
-          variant="global"
-          sx={{ ml: "1.5rem" }}
-        />
-      )
-      : null;
-  return (
-    <Menu
-      open
-      onClose={onClose}
-      anchorReference="anchorPosition"
-      anchorPosition={{ left: menu.left, top: menu.top }}
-      slotProps={{ list: { dense: true } }}
-    >
-      <MenuItem
-        disabled={items.length < 2}
-        onClick={run(() => actions.close(menuKey, "one"))}
-      >
-        <ListItemText>Close</ListItemText>
-        {slot(DESKTOP_TAB_KEYS.close)}
-      </MenuItem>
-      <MenuItem
-        disabled={!unpinnedBeside(0, menuIndex) &&
-          !unpinnedBeside(menuIndex + 1, items.length)}
-        onClick={run(() => actions.close(menuKey, "others"))}
-      >
-        <ListItemText>Close Others</ListItemText>
-        {slot(DESKTOP_TAB_KEYS.closeOthers)}
-      </MenuItem>
-      <MenuItem
-        disabled={!unpinnedBeside(menuIndex + 1, items.length)}
-        onClick={run(() => actions.close(menuKey, "right"))}
-      >
-        <ListItemText>Close to the Right</ListItemText>
-        {slot(DESKTOP_TAB_KEYS.closeRight)}
-      </MenuItem>
-      <MenuItem
-        disabled={!unpinnedBeside(0, menuIndex)}
-        onClick={run(() => actions.close(menuKey, "left"))}
-      >
-        <ListItemText>Close to the Left</ListItemText>
-        {slot(DESKTOP_TAB_KEYS.closeLeft)}
-      </MenuItem>
-      <MenuItem
-        disabled={!unpinnedBeside(0, items.length) || items.length < 2}
-        onClick={run(() => actions.close(menuKey, "all"))}
-      >
-        <ListItemText>Close All</ListItemText>
-        {slot(DESKTOP_TAB_KEYS.closeAll)}
-      </MenuItem>
-      <Divider />
-      <MenuItem onClick={run(() => actions.pin(menuKey))}>
-        <ListItemText>{menuItem.pinned ? "Unpin" : "Pin"}</ListItemText>
-        {slot(DESKTOP_TAB_KEYS.pin)}
-      </MenuItem>
-      {menuItem.preview && (
-        <MenuItem onClick={run(() => actions.keep(menuKey))}>
-          <ListItemText>Keep Open</ListItemText>
-          {slot(DESKTOP_TAB_KEYS.keep)}
-        </MenuItem>
-      )}
-      <MenuItem disabled={!actions.canReopen()} onClick={run(actions.reopen)}>
-        <ListItemText>Reopen Closed Tab</ListItemText>
-        <ShortcutKeycap
-          keyLabel={desktopLeaderLabel(
-            `${DESKTOP_TAB_GROUP}${DESKTOP_TAB_KEYS.reopen}`,
-          )}
-          variant="global"
-          sx={{ ml: "1.5rem" }}
-        />
-      </MenuItem>
-      {menuItem.kind === "session" && <Divider />}
-      {menuItem.kind === "session" && (
-        <MenuItem onClick={run(() => onRename(menuKey))}>
-          <ListItemText>Rename…</ListItemText>
-        </MenuItem>
-      )}
-    </Menu>
-  );
-}
-
-interface TabMenu {
-  readonly key: string;
-  readonly left: number;
-  readonly top: number;
 }
 
 /**

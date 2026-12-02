@@ -338,26 +338,38 @@ storybook/
 
 ## 5. Pure-View Extraction Status (Zero-Drift Production ↔ Storybook)
 
-`web/src/components/index.ts` now exports **70+ real production Cowboy views**
-across Tier 0 (`@cowboy/app-shell`), Tier 1A (already pure), and decoupled
-Tier 1B views:
+`web/src/components/index.ts` exports **100+ real production Cowboy views**
+across Tier 0 (`@cowboy/app-shell`), Tier 1A (shared pure primitives), and
+decoupled Tier 1B feature views extracted from the web monoliths:
 
-- **Decoupled production views (delegated from store-connected containers)**:
-  `RunConfigurationDialogView` (`desktop/RunConfigurationDialog.tsx`),
-  `DesktopLeaderMenuView` (`desktop/commands/DesktopLeaderMenu.tsx`),
-  `DesktopApprovalDockView` (`desktop/DesktopApprovalDock.tsx`),
-  `SessionRowTitleView` / `SessionCallsBadgeView` / `SessionActionBadgeView` /
-  `SessionObligationBadgeView` / `SessionCacheGlyphView`,
-  `BackgroundTasksBarView` (optional `onOpen`), `DeliveryPicker` (optional
-  `deliveryOptions`), `SessionDestinationTree` / `DraftDestinationModal` /
-  `DraftDestinationSheet` (optional `accounts`).
+- **Shared cross-surface primitives**:
+  `InfoRow` & `DetailRow` (`components/InfoRow.tsx`, deduplicating `SessionOverviewRows`,
+  `InfoSheet`, `ProviderUsageActivityDetails`, and `ManagedCallsDock`),
+  `DesktopSettingsChoice` / `DesktopSettingsRow` / `DesktopSettingsSectionTabs` /
+  `MachineNpmUpdateButton` (`settings/DesktopSettingsPrimitives.tsx`),
+  `AttachmentPreviews` & `ComposeBar` (`pending/`), `FolderActivityBadges` /
+  `MovePickLabel` / `ScheduleBadge` / `LoadingState` (`sessions/SessionListChrome.tsx`).
+- **Decomposed feature modules (monolith slimming + pure-view seams)**:
+  - `ManagedCallsDock.tsx` (1,827 → 640 lines, below 800-line limit) → `managedCalls/{CallBadges,CallListViews,CallDetailViews}.tsx`
+  - `DesktopPaneCollapse.tsx` (800 → 294 lines, below limit) → `desktop/DesktopSessionsRail.tsx` (`DesktopSessionsRailView`)
+  - `DesktopTopBarControls.tsx` (1,602 → 1,235 lines) → `desktop/DesktopProviderUsage.tsx` (`DesktopProviderUsage`, `DesktopUsageExtras`)
+  - `DesktopStatusLine.tsx` (768 → 566 lines) → `desktop/DesktopStatusLineView.tsx` (`DesktopStatusLineView`)
+  - `DesktopTabStrip.tsx` (793 → 622 lines) → `desktop/DesktopTabStripMenus.tsx` (`DesktopTabStripView`)
+  - `SettingsShell.tsx` (2,176 → 1,214 lines) → `settings/{DesktopSettingsPrimitives,SettingsMachinesPanel}.tsx`
+  - `SessionList.tsx` (3,688 → 2,590 lines) → `sessions/{SessionListChrome,CreateSessionDialog,createSessionSubmit}.tsx`
+  - `PendingPanel.tsx` (3,103 → 2,457 lines) → `pending/{AttachmentPreviews,OptimisticDraftRow,PendingComposeBar}.tsx`
+  - `ExploreSurface.tsx` (2,373 → 1,900 lines) → `explore/{ExplorePageTurnFooter,useExplorePages}.tsx`
+  - `LineageBranchSwitcher.tsx` (764 → 346 lines) → `lineage/LineageTreeViews.tsx` (`BranchListBody`, `BranchRow`, `LineageNodeRail`)
+  - `SessionPromptCacheCard.tsx` (767 → 392 lines) → `cache/PromptCacheSections.tsx` (`PromptCacheHeader`, `LiveCacheWindowBox`, `PromptCacheEfficiency`, `RecentTurnsDisclosure`, `PromptCacheControls`)
+  - `ProviderManagement.tsx` (1,727 → 1,606 lines) → `providerManagement/ProviderManagementCards.tsx`
+  - `SessionStatusBar.tsx` → pure `SessionStatusBarView`; `SessionTrash.tsx` → exported `TrashItemDetails`.
 - **Real production Storybook 11 CSF 4 suites (`storybook/src/stories/`)**:
   - `Foundations/Design Tokens`
-  - `Cowboy/Desktop/Shortcuts & Modal`, `Cowboy/Desktop/Run Configuration & Usage`
+  - `Cowboy/Desktop/Shortcuts & Modal`, `Cowboy/Desktop/Run Configuration & Usage`, `Cowboy/Desktop/Tab Strip, Status Line & Sessions Rail`
   - `Cowboy/Mobile/Sessions Dock & Sheets`
   - `Cowboy/Review/Desktop Code Review`, `Cowboy/Review/Mobile Code Review`
   - `Cowboy/Execution/Background Tasks & Approvals`, `Cowboy/Execution/Plan Dock & Widgets`
-  - `Cowboy/Workbench/Sessions, Buffers & Accessories`, `Cowboy/Workbench/Delivery, Move Draft Tree & Machine Browser`
+  - `Cowboy/Workbench/Sessions, Buffers & Accessories`, `Cowboy/Workbench/Delivery, Move Draft Tree & Machine Browser`, `Cowboy/Workbench/Settings, Status Banners & Shared Rows`, `Cowboy/Workbench/Lineage, Prompt Cache, Calls & Explore`
   - `Cowboy/Transcript/Primitives`
   - `Cowboy/Auth/Login & Passkey Lock`
   - `Cowboy/Provider/Accounts & Release Updates`, `Provider/Pure-Data Provider Surfaces`

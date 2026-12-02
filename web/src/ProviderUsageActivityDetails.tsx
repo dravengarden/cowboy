@@ -55,28 +55,7 @@ import {
 } from "./observabilityTimeRange";
 import { Sheet } from "./Sheet";
 
-function InfoRow({ k, v }: { k: string; v: string }): React.JSX.Element {
-  return (
-    <Stack
-      direction="row"
-      spacing={2}
-      sx={{ justifyContent: "space-between", alignItems: "baseline" }}
-    >
-      <Typography
-        variant="caption"
-        sx={{ color: "text.secondary", flexShrink: 0 }}
-      >
-        {k}
-      </Typography>
-      <Typography
-        variant="body2"
-        sx={{ wordBreak: "break-all", textAlign: "right" }}
-      >
-        {v}
-      </Typography>
-    </Stack>
-  );
-}
+import { InfoRow } from "./components/InfoRow";
 
 function str(value: unknown): string | undefined {
   return typeof value === "string" && value !== "" ? value : undefined;

@@ -1,0 +1,389 @@
+import { Close, PushPin } from "@mui/icons-material";
+import {
+  Box,
+  ButtonBase,
+  Divider,
+  ListItemText,
+  Menu,
+  MenuItem,
+} from "@mui/material";
+import { alpha, type Theme } from "@mui/material/styles";
+import { type ReactNode, useRef } from "react";
+import { HintTooltip } from "../HintTooltip";
+import { ShortcutKeycap } from "../ShortcutKeycap";
+import { LeaderKeycap } from "./commands/DesktopKeycap";
+import {
+  DESKTOP_TAB_GROUP,
+  DESKTOP_TAB_KEYS,
+  desktopLeaderLabel,
+} from "./commands/workspaceShortcuts";
+import type { DesktopTabCloseScope } from "./workspaceTabs";
+
+export interface DesktopTabItemView {
+  readonly key: string;
+  readonly kind: "session" | "draft";
+  readonly title: string;
+  readonly leading: ReactNode;
+  readonly pinned: boolean;
+  readonly preview: boolean;
+}
+
+export interface TabMenuAnchor {
+  readonly key: string;
+  readonly left: number;
+  readonly top: number;
+}
+
+export interface TabStripMenuActions {
+  close: (key: string | null, scope: DesktopTabCloseScope) => void;
+  pin: (key: string | null) => void;
+  keep: (key: string | null) => void;
+  reopen: () => void;
+  canReopen: () => boolean;
+}
+
+export function TabStripActionsButton({
+  overflowRight,
+  onOpenMenu,
+}: {
+  overflowRight: boolean;
+  onOpenMenu: (rect: DOMRect) => void;
+}): React.JSX.Element {
+  const hint = `Tab actions (${desktopLeaderLabel(DESKTOP_TAB_GROUP)})`;
+  return (
+    <HintTooltip title={hint} enterDelay={350}>
+      <ButtonBase
+        data-desktop-tab-actions
+        aria-label={hint}
+        tabIndex={-1}
+        onClick={(event): void => {
+          onOpenMenu(event.currentTarget.getBoundingClientRect());
+        }}
+        sx={{
+          position: "sticky",
+          right: 0,
+          zIndex: 2,
+          display: "inline-flex",
+          alignItems: "center",
+          flexShrink: 0,
+          ml: "auto",
+          px: "0.625rem",
+          bgcolor: (t: Theme) =>
+            t.palette.mode === "dark"
+              ? alpha(t.palette.background.default, 0.92)
+              : alpha(t.palette.background.paper, 0.92),
+          borderLeft: overflowRight ? 1 : 0,
+          borderColor: "divider",
+          "&:hover": { bgcolor: "action.hover" },
+        }}
+      >
+        <LeaderKeycap leaderKey={DESKTOP_TAB_GROUP} />
+      </ButtonBase>
+    </HintTooltip>
+  );
+}
+
+export function TabStripContextMenu({
+  menu,
+  items,
+  currentKey,
+  actions,
+  onClose,
+  onRename,
+}: {
+  menu: TabMenuAnchor | null;
+  items: readonly DesktopTabItemView[];
+  currentKey: string | null;
+  actions: TabStripMenuActions;
+  onClose: () => void;
+  onRename: (key: string) => void;
+}): React.JSX.Element | null {
+  const shown = useRef<TabMenuAnchor | null>(null);
+  if (menu) shown.current = menu;
+  const menuKey = shown.current?.key ?? "";
+  const menuItem = items.find((item) => item.key === menuKey);
+  const menuIndex = items.findIndex((item) => item.key === menuKey);
+  if (menu === null || menuItem === undefined) return null;
+  const unpinnedBeside = (from: number, to: number): boolean =>
+    items.slice(from, to).some((item) => !item.pinned);
+  const run = (action: () => void) => (): void => {
+    onClose();
+    action();
+  };
+  const slot = (key: string): React.JSX.Element | null =>
+    menuKey === currentKey ? (
+      <ShortcutKeycap
+        keyLabel={desktopLeaderLabel(`${DESKTOP_TAB_GROUP}${key}`)}
+        variant="global"
+        sx={{ ml: "1.5rem" }}
+      />
+    ) : null;
+  return (
+    <Menu
+      open
+      onClose={onClose}
+      anchorReference="anchorPosition"
+      anchorPosition={{ left: menu.left, top: menu.top }}
+      slotProps={{ list: { dense: true } }}
+    >
+      <MenuItem
+        disabled={items.length < 2}
+        onClick={run(() => actions.close(menuKey, "one"))}
+      >
+        <ListItemText>Close</ListItemText>
+        {slot(DESKTOP_TAB_KEYS.close)}
+      </MenuItem>
+      <MenuItem
+        disabled={
+          !unpinnedBeside(0, menuIndex) &&
+          !unpinnedBeside(menuIndex + 1, items.length)
+        }
+        onClick={run(() => actions.close(menuKey, "others"))}
+      >
+        <ListItemText>Close Others</ListItemText>
+        {slot(DESKTOP_TAB_KEYS.closeOthers)}
+      </MenuItem>
+      <MenuItem
+        disabled={!unpinnedBeside(menuIndex + 1, items.length)}
+        onClick={run(() => actions.close(menuKey, "right"))}
+      >
+        <ListItemText>Close to the Right</ListItemText>
+        {slot(DESKTOP_TAB_KEYS.closeRight)}
+      </MenuItem>
+      <MenuItem
+        disabled={!unpinnedBeside(0, menuIndex)}
+        onClick={run(() => actions.close(menuKey, "left"))}
+      >
+        <ListItemText>Close to the Left</ListItemText>
+        {slot(DESKTOP_TAB_KEYS.closeLeft)}
+      </MenuItem>
+      <MenuItem
+        disabled={!unpinnedBeside(0, items.length) || items.length < 2}
+        onClick={run(() => actions.close(menuKey, "all"))}
+      >
+        <ListItemText>Close All</ListItemText>
+        {slot(DESKTOP_TAB_KEYS.closeAll)}
+      </MenuItem>
+      <Divider />
+      <MenuItem onClick={run(() => actions.pin(menuKey))}>
+        <ListItemText>{menuItem.pinned ? "Unpin" : "Pin"}</ListItemText>
+        {slot(DESKTOP_TAB_KEYS.pin)}
+      </MenuItem>
+      {menuItem.preview && (
+        <MenuItem onClick={run(() => actions.keep(menuKey))}>
+          <ListItemText>Keep Open</ListItemText>
+          {slot(DESKTOP_TAB_KEYS.keep)}
+        </MenuItem>
+      )}
+      <MenuItem disabled={!actions.canReopen()} onClick={run(actions.reopen)}>
+        <ListItemText>Reopen Closed Tab</ListItemText>
+        <ShortcutKeycap
+          keyLabel={desktopLeaderLabel(
+            `${DESKTOP_TAB_GROUP}${DESKTOP_TAB_KEYS.reopen}`,
+          )}
+          variant="global"
+          sx={{ ml: "1.5rem" }}
+        />
+      </MenuItem>
+      {menuItem.kind === "session" && <Divider />}
+      {menuItem.kind === "session" && (
+        <MenuItem onClick={run(() => onRename(menuKey))}>
+          <ListItemText>Rename…</ListItemText>
+        </MenuItem>
+      )}
+    </Menu>
+  );
+}
+
+function DesktopTabPill({
+  item,
+  index,
+  selected,
+  leaderDigitsVisible,
+  onOpen,
+  onClose,
+  onTogglePin,
+  onKeep,
+}: {
+  item: DesktopTabItemView;
+  index: number;
+  selected: boolean;
+  leaderDigitsVisible: boolean;
+  onOpen: (key: string) => void;
+  onClose?: ((key: string) => void) | undefined;
+  onTogglePin?: ((key: string) => void) | undefined;
+  onKeep?: ((key: string) => void) | undefined;
+}): React.JSX.Element {
+  return (
+    <HintTooltip
+      title={item.preview ? `${item.title} (preview — double-click to keep)` : item.title}
+      enterDelay={450}
+    >
+      <Box
+        role="tab"
+        aria-selected={selected}
+        tabIndex={-1}
+        data-desktop-tab={item.key}
+        data-desktop-tab-state={item.pinned ? "pinned" : item.preview ? "preview" : "kept"}
+        onClick={(): void => {
+          if (!selected) onOpen(item.key);
+        }}
+        onDoubleClick={(): void => onKeep?.(item.key)}
+        sx={{
+          position: "relative",
+          display: "flex",
+          alignItems: "center",
+          gap: "0.375rem",
+          height: "1.8125rem",
+          flex: item.pinned ? "0 0 auto" : "1 1 11rem",
+          minWidth: item.pinned ? 0 : "6.5rem",
+          maxWidth: item.pinned ? "9.5rem" : "14rem",
+          pl: "0.55rem",
+          pr: "0.3rem",
+          borderRadius: "7px",
+          border: 1,
+          borderColor: selected
+            ? (t: Theme) =>
+                t.palette.mode === "dark"
+                  ? alpha(t.palette.primary.main, 0.28)
+                  : t.palette.divider
+            : "transparent",
+          cursor: "pointer",
+          userSelect: "none",
+          fontSize: "0.8125rem",
+          color: selected ? "text.primary" : "text.secondary",
+          transition: "background-color 120ms ease, color 120ms ease, border-color 120ms ease",
+          "&:hover": { bgcolor: "action.hover", color: "text.primary" },
+          ...(selected && {
+            bgcolor: (t: Theme) =>
+              t.palette.mode === "dark"
+                ? alpha(t.palette.primary.main, 0.16)
+                : t.palette.background.default,
+            fontWeight: 600,
+            boxShadow: (t: Theme) =>
+              t.palette.mode === "dark" ? "none" : "0 1px 2px rgba(15, 23, 42, 0.06)",
+          }),
+          "&:hover [data-desktop-tab-close], &[aria-selected='true'] [data-desktop-tab-close]": {
+            opacity: 1,
+          },
+        }}
+      >
+        {index < 9 && leaderDigitsVisible && <LeaderKeycap leaderKey={String(index + 1)} />}
+        <Box
+          component="span"
+          sx={{
+            display: "inline-flex",
+            alignItems: "center",
+            gap: "0.25rem",
+            flexShrink: 0,
+            "& [data-desktop-tab-icon]": { fontSize: "1rem" },
+          }}
+        >
+          {item.leading}
+        </Box>
+        <Box
+          component="span"
+          sx={{
+            flex: 1,
+            minWidth: 0,
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+            whiteSpace: "nowrap",
+            fontStyle: item.preview ? "italic" : "normal",
+          }}
+        >
+          {item.title}
+        </Box>
+        {(onClose || onTogglePin) && (
+          <Box
+            component="button"
+            type="button"
+            data-desktop-tab-close
+            aria-label={item.pinned ? `Unpin ${item.title}` : `Close ${item.title}`}
+            tabIndex={-1}
+            onClick={(event): void => {
+              event.stopPropagation();
+              if (item.pinned) onTogglePin?.(item.key);
+              else onClose?.(item.key);
+            }}
+            sx={{
+              display: "inline-flex",
+              alignItems: "center",
+              justifyContent: "center",
+              flexShrink: 0,
+              width: "1.25rem",
+              height: "1.25rem",
+              p: 0,
+              border: 0,
+              borderRadius: "0.25rem",
+              bgcolor: "transparent",
+              color: "inherit",
+              cursor: "pointer",
+              opacity: item.pinned ? 0.7 : 0,
+              "&:hover": { bgcolor: "action.selected", opacity: 1 },
+              "& .MuiSvgIcon-root": { fontSize: "0.875rem" },
+            }}
+          >
+            {item.pinned ? <PushPin /> : <Close />}
+          </Box>
+        )}
+      </Box>
+    </HintTooltip>
+  );
+}
+
+/** Pure presentational Desktop tab strip for Storybook and interactive prototypes. */
+export function DesktopTabStripView({
+  items,
+  currentKey,
+  leaderDigitsVisible = false,
+  onOpen,
+  onClose,
+  onTogglePin,
+  onKeep,
+  height = "2.5rem",
+}: {
+  items: readonly DesktopTabItemView[];
+  currentKey: string | null;
+  leaderDigitsVisible?: boolean;
+  onOpen: (key: string) => void;
+  onClose?: (key: string) => void;
+  onTogglePin?: (key: string) => void;
+  onKeep?: (key: string) => void;
+  height?: string;
+}): React.JSX.Element {
+  return (
+    <Box
+      role="tablist"
+      aria-label="Open tabs"
+      sx={{
+        display: "flex",
+        alignItems: "center",
+        height,
+        minHeight: height,
+        px: "0.5rem",
+        gap: "0.25rem",
+        overflowX: "auto",
+        borderBottom: 1,
+        borderColor: "divider",
+        bgcolor: "background.paper",
+        scrollbarWidth: "none",
+        "&::-webkit-scrollbar": { display: "none" },
+      }}
+    >
+      {items.map((item, index) => (
+        <DesktopTabPill
+          key={item.key}
+          item={item}
+          index={index}
+          selected={item.key === currentKey}
+          leaderDigitsVisible={leaderDigitsVisible}
+          onOpen={onOpen}
+          onClose={onClose}
+          onTogglePin={onTogglePin}
+          onKeep={onKeep}
+        />
+      ))}
+    </Box>
+  );
+}

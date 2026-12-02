@@ -24,6 +24,7 @@ import {
   DesktopModal,
   DesktopPromptBufferBar,
   DesktopShortcutBar,
+  DesktopStatusLineView,
   DesktopWorkViewTabs,
   DraftDestinationModal,
   ReviewChangesList,
@@ -1821,6 +1822,26 @@ function DesktopCockpitPrototype() {
 
       {/* Canonical Keyboard-Owned Footer */}
       <DesktopShortcutBar groups={shortcutGroups} />
+      <DesktopStatusLineView
+        modeLabel={leaderOpen ? "COMMAND" : "NORMAL"}
+        modeColor={leaderOpen ? "secondary.main" : "primary.main"}
+        modeTooltip="Workspace mode"
+        paneLabel={focusedPane.toUpperCase()}
+        regionSegment={workView === "review" ? "REVIEW" : null}
+        hints={[
+          { keys: "Ctrl+H/J/K/L", label: "Window" },
+          { keys: "Space", label: "Leader", priority: "high" },
+          ...(activeSession.status === "Doing" ? [{ keys: "Ctrl+C", label: "Stop", priority: "high" as const }] : []),
+        ]}
+        allHighPriority={leaderOpen}
+        status={activeSession.status === "Doing" ? "busy" : "running"}
+        syncLabel="LIVE"
+        syncColor="success.main"
+        syncTooltip="Connected to Cowboy controller"
+        syncLive
+        onOpenCommands={() => setLeaderOpen((v) => !v)}
+        onOpenShortcuts={() => setLeaderOpen(true)}
+      />
 
       {/* Real Production 3-Pane RunConfigurationDialogView */}
       <RunConfigurationDialogView

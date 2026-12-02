@@ -1,7 +1,7 @@
+import { DesktopProviderUsage } from "./DesktopProviderUsage";
 import { DesktopBranchSwitcherTrigger } from "../LineageBranchSwitcher";
 import { desktopSize } from "../surface/desktopSize";
 import { refreshAllUsage } from "../usageRefresh";
-import { ProviderUsageCredits } from "../ProviderUsageCredits";
 import { useSessionSettingsRequests } from "./useSessionSettingsRequests";
 import { pendingSessionSettings, requestNewFrom } from "../sessionSettingsOpen";
 import {
@@ -9,21 +9,14 @@ import {
   Box,
   Button,
   ButtonBase,
-  Collapse,
   CircularProgress,
-  Dialog,
-  DialogActions,
-  DialogContent,
-  DialogTitle,
   Divider,
-  LinearProgress,
   Skeleton,
   Stack,
   Tooltip,
   Typography,
 } from "@mui/material";
 import {
-  ArrowForwardRounded,
   ExpandMore,
   Refresh,
   Schedule,
@@ -63,26 +56,11 @@ import { providerName } from "../providerPresentation";
 import { setProductSessionAlertHost } from "../auth/productSessionAlertHost";
 import { setProductCapacityAlertHost } from "../capacity/productCapacityAlertHost";
 import {
-  fullResetTime,
-  type JsonRecord,
-  nearestAvailableResetCredit,
-  num,
-  type ProviderUsage,
-  providerUsageErrorMessage,
-  providerUsageRefreshLabel,
-  providerUsageSlotContext,
-  record,
   relativeUpdateTime,
-  scheduledResetCountdown,
   shortResetTime,
-  usageLimits,
-  usagePluginId,
   usageRefreshing,
 } from "../usageLimits";
 import { UsageLogs } from "../UsageLogs";
-import type { UsageResetTarget } from "../usageApi";
-import { PendingResetSchedule, UsageResetActions, UsageResetFields, useUsageResetFlow } from "../UsageResetFlow";
-import { PluginSlot } from "../pluginHost";
 import { useProviderCatalog } from "../providerCatalog";
 import {
   formatCompactCurrency,
@@ -96,10 +74,9 @@ import { useSubscriptionAccounts } from "../subscriptionAccounts";
 import { type AboutValues, DEFAULT_ABOUT_VALUES, topBarUsageGroups, topBarUsageItems, useAboutPreferences } from "../aboutPreferences";
 import { useNativeAccountUsage } from "../nativeAccountUsage";
 import { sameComposerSheetSession } from "../composerSessionSlice";
-import { registeredUsageAccounts, sameSessionQuotaInputs, type UsageAccountCard, usageCardBrowserManageLink, usageCardManageUrl, usageCardResetSchedule, usageResetTarget, usageResetUnavailableMessage } from "../usageAccounts";
+import { registeredUsageAccounts, sameSessionQuotaInputs, type UsageAccountCard, usageCardBrowserManageLink } from "../usageAccounts";
 import { AccountBrowserEntry } from "../machineBrowser/AccountBrowserEntry";
-import { ProviderCacheMetricsSection } from "../ProviderCacheMetricsSection";
-import { desktopDialogSlotProps, DesktopModal, InstantModalTransition, isImeBlockedEscape } from "./DesktopModal";
+import { DesktopModal } from "./DesktopModal";
 import { RunConfigurationDialog } from "./RunConfigurationDialog";
 import { compactOptionName } from "./runConfigOptions";
 import {
@@ -145,10 +122,6 @@ const TOPBAR_TRAILING_WIDTH_PX = 36;
  *  and the most it may claim from slack before truncating. */
 const CONFIG_MIN_WIDTH_PX = 190;
 const CONFIG_MAX_WIDTH_PX = 560;
-
-function textValue(value: unknown): string | undefined {
-  return typeof value === "string" && value.length > 0 ? value : undefined;
-}
 
 /** The word rides with the keycap at full density and steps aside when the
  *  toolbar is tight. The action keeps its icon, its visible letter, its
@@ -417,374 +390,6 @@ function UsageProviderSummary(
         </Typography>
       ))}
     </Box>
-  );
-}
-
-function DesktopUsageExtras(
-  { usage, target, schedule, onUsageChanged }: {
-    usage: ProviderUsage;
-    /** This card's own reset lane, if it owns reset actions. */
-    target: UsageResetTarget | undefined;
-    schedule: { fire_at_ms: number } | undefined;
-    onUsageChanged: () => Promise<void>;
-  },
-): React.JSX.Element {
-  const resetCredits = record(usage.rate_limits?.rateLimitResetCredits);
-  const availableCredits = num(resetCredits?.availableCount);
-  const credits = Array.isArray(resetCredits?.credits)
-    ? resetCredits.credits.map(record).filter((credit): credit is JsonRecord =>
-      credit !== undefined
-    )
-    : [];
-  const nearestCreditId = textValue(nearestAvailableResetCredit(usage)?.id);
-  const reset = useUsageResetFlow(target, nearestCreditId, onUsageChanged);
-  const summary = record(usage.activity?.summary);
-  const session = record(usage.activity?.session);
-  const cost = record(session?.cost);
-  const contextUsed = num(session?.used);
-  const contextSize = num(session?.size);
-  const lifetimeTokens = num(summary?.lifetimeTokens);
-  const costAmount = num(cost?.amount);
-
-  return (
-    <>
-      {target !== undefined && credits.length > 0 && (
-        <Stack spacing={0.6}>
-          <Stack
-            direction="row"
-            alignItems="baseline"
-            justifyContent="space-between"
-          >
-            <Typography variant="subtitle2" fontWeight={750}>
-              Usage limit resets
-            </Typography>
-            <Typography variant="caption" color="text.secondary">
-              {availableCredits === undefined
-                ? credits.length
-                : availableCredits} available
-            </Typography>
-          </Stack>
-          <Box
-            sx={{
-              display: "grid",
-              gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
-              gap: 0.75,
-            }}
-          >
-            {credits.map((credit, index) => {
-              const expiresAt = num(credit.expiresAt);
-              const actionable = textValue(credit.id) === nearestCreditId;
-              const card = (
-                <Box
-                  sx={{
-                    width: "100%",
-                    minWidth: 0,
-                    boxSizing: "border-box",
-                    display: "grid",
-                    gridTemplateColumns: actionable
-                      ? "minmax(0, 1fr) auto"
-                      : "minmax(0, 1fr)",
-                    alignItems: "center",
-                    gap: 0.75,
-                    px: 0.9,
-                    py: 0.75,
-                    borderRadius: 1.25,
-                    bgcolor: "action.hover",
-                    textAlign: "left",
-                  }}
-                >
-                  <Box sx={{ minWidth: 0 }}>
-                    <Typography
-                      variant="caption"
-                      fontWeight={700}
-                      noWrap
-                      sx={{ display: "block", minWidth: 0 }}
-                    >
-                      {textValue(credit.title) ?? "Rate-limit reset"}
-                    </Typography>
-                    <Typography
-                      variant="caption"
-                      color="text.secondary"
-                      noWrap
-                      sx={{ display: "block" }}
-                    >
-                      {expiresAt === undefined
-                        ? "No expiry reported"
-                        : `Expires ${fullResetTime(expiresAt)}`}
-                    </Typography>
-                  </Box>
-                  {actionable && (
-                    <Stack
-                      direction="row"
-                      alignItems="center"
-                      spacing={0.25}
-                      sx={{ color: "primary.main", flexShrink: 0 }}
-                    >
-                      <Typography variant="caption" fontWeight={700}>
-                        {schedule ? "Scheduled" : reset.scheduling ? "Schedule" : "Use"}
-                      </Typography>
-                      {!schedule && (
-                        <ArrowForwardRounded
-                          sx={{ fontSize: desktopSize(15) }}
-                        />
-                      )}
-                      {!schedule && <Kbd keys="S" />}
-                    </Stack>
-                  )}
-                </Box>
-              );
-              return (
-                <Box
-                  key={textValue(credit.id) ?? index}
-                  sx={{ minWidth: 0 }}
-                >
-                  {actionable && !schedule
-                    ? (
-                      <Tooltip title={reset.scheduling ? "Schedule or use the nearest-expiring reset" : "Use the nearest-expiring reset"}>
-                        <ButtonBase
-                          data-desktop-usage-schedule
-                          onClick={reset.openDialog}
-                          aria-label={reset.scheduling ? "Schedule nearest full reset" : "Use nearest full reset"}
-                          sx={{
-                            width: "100%",
-                            display: "block",
-                            borderRadius: 1.25,
-                            outline: 1,
-                            outlineColor: (theme) =>
-                              alpha(theme.palette.primary.main, 0.24),
-                            "&:hover": { bgcolor: "action.hover" },
-                            "&.Mui-focusVisible": {
-                              outline: 2,
-                              outlineColor: "primary.main",
-                            },
-                          }}
-                        >
-                          {card}
-                        </ButtonBase>
-                      </Tooltip>
-                    )
-                    : card}
-                </Box>
-              );
-            })}
-          </Box>
-          {schedule && (
-            <Stack
-              direction="row"
-              alignItems="center"
-              justifyContent="space-between"
-              spacing={1}
-              sx={{
-                px: 1,
-                py: 0.75,
-                borderRadius: 1.25,
-                bgcolor: (theme) => alpha(theme.palette.primary.main, 0.08),
-              }}
-            >
-              <Box>
-                <Typography
-                  variant="caption"
-                  color="primary.main"
-                  fontWeight={750}
-                >
-                  {scheduledResetCountdown(schedule.fire_at_ms)}
-                </Typography>
-                <Typography
-                  variant="caption"
-                  color="text.secondary"
-                  sx={{ display: "block" }}
-                >
-                  {fullResetTime(schedule.fire_at_ms / 1000)}
-                </Typography>
-              </Box>
-              <NetworkButton
-                size="small"
-                disabled={reset.busy}
-                networkAction={reset.cancelSchedule}
-              >
-                Cancel
-              </NetworkButton>
-            </Stack>
-          )}
-          {reset.error && !reset.open && (
-            <Typography variant="caption" color="error.main">
-              {reset.error}
-            </Typography>
-          )}
-        </Stack>
-      )}
-      {(contextUsed !== undefined || lifetimeTokens !== undefined ||
-        costAmount !== undefined) && (
-        <Stack spacing={0.55}>
-          <Divider />
-          {contextUsed !== undefined && contextSize !== undefined && (
-            <Stack direction="row" justifyContent="space-between" spacing={2}>
-              <Typography variant="caption" color="text.secondary">
-                Latest context
-              </Typography>
-              <Typography variant="caption" fontWeight={650}>
-                {contextUsed.toLocaleString()} / {contextSize.toLocaleString()}
-              </Typography>
-            </Stack>
-          )}
-          {lifetimeTokens !== undefined && (
-            <Stack direction="row" justifyContent="space-between" spacing={2}>
-              <Typography variant="caption" color="text.secondary">
-                Lifetime tokens
-              </Typography>
-              <Typography variant="caption" fontWeight={650}>
-                {lifetimeTokens.toLocaleString()}
-              </Typography>
-            </Stack>
-          )}
-          {costAmount !== undefined && (
-            <Stack direction="row" justifyContent="space-between" spacing={2}>
-              <Typography variant="caption" color="text.secondary">
-                Session cost
-              </Typography>
-              <Typography variant="caption" fontWeight={650}>
-                {textValue(cost?.currency) ?? "USD"} {String(costAmount)}
-              </Typography>
-            </Stack>
-          )}
-        </Stack>
-      )}
-      {reset.open && (
-      <Dialog
-        open
-        onClose={(e, r) => { if (!isImeBlockedEscape(e, r)) reset.close(); }}
-        fullWidth
-        maxWidth="xs"
-        disableScrollLock
-        slots={{ transition: InstantModalTransition }}
-        slotProps={desktopDialogSlotProps({ onClose: reset.close })}
-      >
-        <DialogTitle>
-          {reset.mode === "schedule"
-            ? "Schedule nearest reset"
-            : "Use nearest reset now?"}
-        </DialogTitle>
-        <DialogContent>
-          <UsageResetFields flow={reset} />
-        </DialogContent>
-        <DialogActions>
-          <UsageResetActions flow={reset} />
-        </DialogActions>
-      </Dialog>
-      )}
-    </>
-  );
-}
-
-function DesktopProviderUsage({ account, schedule, onUsageChanged, onRefresh, refreshing, action }: {
-  account: UsageAccountCard;
-  /** Account-level controls beside the heading (the browser entry). */
-  action?: React.ReactNode;
-  schedule?: { fire_at_ms: number } | undefined;
-  onUsageChanged: () => Promise<void>;
-  onRefresh: (() => Promise<void>) | undefined;
-  refreshing: boolean;
-}): React.JSX.Element {
-  const usage = account.usage;
-  const resetTarget = usageResetTarget(account);
-  const resetSchedule = schedule ?? usageCardResetSchedule(account);
-  const creditList = record(usage.rate_limits?.rateLimitResetCredits)?.credits;
-  const hasCreditList = Array.isArray(creditList) && creditList.length > 0;
-  const resetUnavailable = usageResetUnavailableMessage(account);
-  const manageUrl = usageCardManageUrl(account);
-  const [details, setDetails] = useState(false);
-  const limits = usageLimits(usage);
-  const hasResetCredit = nearestAvailableResetCredit(usage) !== undefined;
-  const refreshLabel = providerUsageRefreshLabel(usage);
-  const usageContext = providerUsageSlotContext(usage, {
-    showTitle: false,
-    limits,
-    resetsLabel: (resetsAt) =>
-      resetsAt === undefined ? undefined : `Resets ${fullResetTime(resetsAt)}`,
-    emptyMessage: providerUsageErrorMessage(
-      usage,
-      account.emptyMessage ?? "This account has not exposed usage yet.",
-    ),
-  });
-  return (
-    <Stack spacing={1.25} data-usage-provider-section={usage.provider} data-usage-account={account.id}>
-      <Stack direction="row" justifyContent="space-between" alignItems="center">
-        <Box>
-          <Typography variant="subtitle2" fontWeight={750}>{account.title}</Typography>
-          {account.subtitle && <Typography variant="caption" color="text.secondary">{account.subtitle}</Typography>}
-          {action}
-        </Box>
-        {onRefresh && <NetworkButton size="small" disabled={refreshing} networkAction={onRefresh}
-          startIcon={refreshing ? <CircularProgress size={14} /> : <Refresh fontSize="small" />}>
-          {refreshing ? "Refreshing…" : "Refresh"}
-        </NetworkButton>}
-      </Stack>
-      <PluginSlot
-        pluginId={usagePluginId(usage.provider)}
-        slot="provider.usage"
-        context={usageContext}
-      >
-        {refreshLabel && (
-          <Typography variant="caption" color="warning.main">
-            {refreshLabel}
-          </Typography>
-        )}
-        {limits.map((limit) => (
-          <Stack key={limit.id} spacing={0.5}>
-            <Stack direction="row" justifyContent="space-between">
-              <Typography variant="body2">{limit.label}</Typography>
-              <Typography variant="body2" fontWeight={750}>
-                {limit.remaining}% remaining
-              </Typography>
-            </Stack>
-            <LinearProgress
-              variant="determinate"
-              value={limit.remaining}
-              sx={{
-                height: 6,
-                borderRadius: 99,
-                "& .MuiLinearProgress-bar": { borderRadius: 99 },
-              }}
-            />
-            <Typography variant="caption" color="text.secondary">
-              Resets {fullResetTime(limit.resetsAt)}
-            </Typography>
-          </Stack>
-        ))}
-        {limits.length === 0 && !hasResetCredit && (
-          <Typography variant="body2" color="text.secondary">
-            {usageContext.emptyMessage}
-          </Typography>
-        )}
-      </PluginSlot>
-      {resetUnavailable !== undefined && (
-        <Typography variant="caption" color="text.secondary" data-reset-unavailable>{resetUnavailable}</Typography>
-      )}
-      {/* The reset list shows it when it can be spent; otherwise here. */}
-      {account.native && resetSchedule && (resetTarget === undefined || !hasCreditList) && (
-        <PendingResetSchedule
-          accountId={account.id}
-          when={fullResetTime(resetSchedule.fire_at_ms / 1000)}
-          onUsageChanged={onUsageChanged}
-        />
-      )}
-      <Button size="small" aria-expanded={details} onClick={() => setDetails((value) => !value)}
-        sx={{ alignSelf: "flex-start" }}>{details ? "Hide details" : "Details"}</Button>
-      <Collapse in={details}>
-        <ProviderUsageCredits rows={usageContext.creditDetails} />
-        <ProviderCacheMetricsSection accountId={account.id} active={details} dense />
-        {account.native?.message && <Typography variant="caption" color="text.secondary">{account.native.message}</Typography>}
-        {account.native?.machine_id && <Typography variant="caption" color="text.secondary">Usage query Machine: {account.native.machine_id}</Typography>}
-        {manageUrl !== undefined && <Button size="small" component="a" href={manageUrl} target="_blank" rel="noopener noreferrer"
-          sx={{ alignSelf: "flex-start", textTransform: "none" }}>Plan &amp; limit resets</Button>}
-        {resetTarget && <DesktopUsageExtras
-          usage={usage}
-          target={resetTarget}
-          schedule={resetSchedule}
-          onUsageChanged={onUsageChanged}
-        />}
-      </Collapse>
-    </Stack>
   );
 }
 

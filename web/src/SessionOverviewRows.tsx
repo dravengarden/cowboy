@@ -1,6 +1,7 @@
 import { Fragment } from "react";
-import { Divider, Stack, Typography } from "@mui/material";
+import { Divider, Stack } from "@mui/material";
 import { sessionAccountIdentity } from "./accountIdentity";
+import { InfoRow } from "./components/InfoRow";
 import type { SessionMeta } from "./protocol";
 import {
   mergeSessionOverview,
@@ -11,23 +12,7 @@ import { useStoreSelector } from "./store";
 import { useSubscriptionAccounts } from "./subscriptionAccounts";
 import { SessionCacheMetricsSection } from "./SessionCacheMetricsSection";
 
-// A label/value row used by both info surfaces.
-export function InfoRow({ k, v }: { k: string; v: string }): React.JSX.Element {
-  return (
-    <Stack
-      direction="row"
-      spacing={2}
-      sx={{ justifyContent: "space-between", alignItems: "baseline" }}
-    >
-      <Typography variant="caption" sx={{ color: "text.secondary", flexShrink: 0 }}>
-        {k}
-      </Typography>
-      <Typography variant="body2" sx={{ wordBreak: "break-all", textAlign: "right" }}>
-        {v}
-      </Typography>
-    </Stack>
-  );
-}
+export { InfoRow } from "./components/InfoRow";
 
 export function SessionOverviewRows({
   info,

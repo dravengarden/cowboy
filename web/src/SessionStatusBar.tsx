@@ -1,7 +1,7 @@
 import { Bedtime, ErrorOutline, WarningAmberRounded } from "@mui/icons-material";
 import { Box, Button, Stack, Typography } from "@mui/material";
 import { alpha } from "@mui/material/styles";
-import { useContext, useState } from "react";
+import { type ReactNode, useContext, useState } from "react";
 import { prettifyCrashDetail } from "./crashDetail";
 import type { Status } from "./protocol";
 import { ComposerRecovery, PutBackButton } from "./PutBackButton";
@@ -36,6 +36,51 @@ export function SessionStatusBar({
   );
   const [continuing, setContinuing] = useState(false);
 
+  return (
+    <SessionStatusBarView
+      status={status}
+      crashDetail={crashDetail}
+      crashKey={crashKey}
+      recoverableLiveWorker={recoverableLiveWorker}
+      recoveryEnabled={recoveryEnabled}
+      continuing={continuing}
+      onContinue={(): void => {
+        setContinuing(true);
+        void submitPrompt(sessionId, TURN_CONTINUATION_PROMPT).finally(() =>
+          setContinuing(false),
+        );
+      }}
+      putBackAction={
+        crashKey !== null ? (
+          <PutBackButton sessionId={sessionId} failureKey={crashKey} primary />
+        ) : null
+      }
+    />
+  );
+}
+
+export interface SessionStatusBarViewProps {
+  status: Status;
+  crashDetail: string | null;
+  crashKey: string | null;
+  recoverableLiveWorker?: boolean;
+  recoveryEnabled?: boolean;
+  continuing?: boolean;
+  onContinue?: () => void;
+  putBackAction?: ReactNode;
+}
+
+/** Pure presentational status banner for interrupted, crashed, and asleep sessions. */
+export function SessionStatusBarView({
+  status,
+  crashDetail,
+  crashKey,
+  recoverableLiveWorker = false,
+  recoveryEnabled = true,
+  continuing = false,
+  onContinue,
+  putBackAction,
+}: SessionStatusBarViewProps): React.JSX.Element | null {
   let tone: "warning" | "error" | "neutral";
   let icon: React.JSX.Element;
   let text: string;
@@ -92,7 +137,7 @@ export function SessionStatusBar({
             <Typography variant="caption" component="div" sx={{ lineHeight: 1.3 }}>
               {REFUSED_INPUT_HINT}
             </Typography>
-            <PutBackButton sessionId={sessionId} failureKey={crashKey} primary />
+            {putBackAction}
           </Stack>
         )}
         {recoverableLiveTurn && (
@@ -105,7 +150,7 @@ export function SessionStatusBar({
             <Typography variant="caption" component="div" sx={{ lineHeight: 1.3 }}>
               The session is still open where it stopped.
             </Typography>
-            {recoveryEnabled && (
+            {recoveryEnabled && onContinue && (
               <Button
                 size="small"
                 variant="outlined"
@@ -113,12 +158,7 @@ export function SessionStatusBar({
                 disabled={continuing}
                 data-turn-failure-continue
                 data-desktop-transcript-stop="action"
-                onClick={(): void => {
-                  setContinuing(true);
-                  void submitPrompt(sessionId, TURN_CONTINUATION_PROMPT).finally(() =>
-                    setContinuing(false),
-                  );
-                }}
+                onClick={onContinue}
                 sx={{ minHeight: 28, py: 0.1, px: 1, flexShrink: 0, textTransform: "none" }}
               >
                 {continuing ? "Continuing…" : "Continue"}
@@ -133,3 +173,4 @@ export function SessionStatusBar({
     </Stack>
   );
 }
+

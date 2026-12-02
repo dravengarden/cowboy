@@ -2,9 +2,10 @@ import { readFile } from "node:fs/promises";
 import { test } from "bun:test";
 import { assertEquals } from "../../tools/test-assert.ts";
 
-const managementSource = await readFile(
-  new URL("./ProviderManagement.tsx", import.meta.url), "utf8",
-);
+const managementSource =
+  (await readFile(new URL("./ProviderManagement.tsx", import.meta.url), "utf8")) +
+  "\n" +
+  (await readFile(new URL("./providerManagement/ProviderManagementCards.tsx", import.meta.url), "utf8"));
 const identitySource = await readFile(
   new URL("./ProviderAccountIdentity.tsx", import.meta.url), "utf8",
 );

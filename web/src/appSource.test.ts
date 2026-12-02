@@ -11,9 +11,13 @@ export const SPLIT_SOURCES = {
   "App.tsx": [
     "./App.tsx",
     "./DeleteSessionShell.tsx",
+    "./settings/DesktopSettingsPrimitives.tsx",
+    "./settings/SettingsMachinesPanel.tsx",
     "./SettingsShell.tsx",
     "./MobileSettingsNavigation.tsx",
     "./SessionList.tsx",
+    "./sessions/SessionListChrome.tsx",
+    "./sessions/CreateSessionDialog.tsx",
     "./SessionOverviewRows.tsx",
     "./MobileSessionsDock.tsx",
     "./sessionFocusLifecycle.ts",
@@ -30,6 +34,9 @@ export const SPLIT_SOURCES = {
   ],
   "Composer.tsx": [
     "./Composer.tsx",
+    "./pending/PendingComposeBar.tsx",
+    "./pending/AttachmentPreviews.tsx",
+    "./pending/OptimisticDraftRow.tsx",
     "./PendingPanel.tsx",
     "./ComposerSheet.tsx",
     "./composerImageSelection.tsx",

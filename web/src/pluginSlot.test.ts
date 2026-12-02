@@ -39,12 +39,13 @@ test("only external login methods mount through an isolated plugin slot", () => 
   assertEquals(passwordHost.includes("ui/index.js"), false);
 });
 
-const providerManagement = await readFile(
-  new URL("./ProviderManagement.tsx", import.meta.url), "utf8",
-);
+const providerManagement =
+  (await readFile(new URL("./ProviderManagement.tsx", import.meta.url), "utf8")) +
+  "\n" +
+  (await readFile(new URL("./providerManagement/ProviderManagementCards.tsx", import.meta.url), "utf8"));
 
 test("provider lifecycle surfaces mount through plugin slots", () => {
-  assert(providerManagement.includes('from "./pluginHost"'));
+  assert(/from ["']\.\.?\/pluginHost["']/.test(providerManagement));
   assert(providerManagement.includes("lifecycleSlotInput(slot"));
   assert(providerManagement.includes("context={{"));
   assert(providerManagement.includes("{...input}"));
@@ -57,9 +58,10 @@ test("provider lifecycle surfaces mount through plugin slots", () => {
 const infoSheet = await readFile(
   new URL("./InfoSheet.tsx", import.meta.url), "utf8",
 );
-const desktopUsage = await readFile(
-  new URL("./desktop/DesktopTopBarControls.tsx", import.meta.url), "utf8",
-);
+const desktopUsage =
+  (await readFile(new URL("./desktop/DesktopTopBarControls.tsx", import.meta.url), "utf8")) +
+  "\n" +
+  (await readFile(new URL("./desktop/DesktopProviderUsage.tsx", import.meta.url), "utf8"));
 const sessionSettings = await readFile(
   new URL("./sessionSettingsPresentation.ts", import.meta.url), "utf8",
 );

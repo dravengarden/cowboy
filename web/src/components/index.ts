@@ -159,3 +159,104 @@ export {
 } from "../ProviderAccountIdentity";
 export { ProviderAccountSwitch } from "../ProviderAccountSwitch";
 export { ProviderUpdateCard } from "../ProviderUpdateCard";
+
+// Shared Metadata & Detail Primitives
+export { DetailRow, InfoRow } from "./InfoRow";
+
+// Session Status & Trash Primitives
+export {
+  SessionStatusBarView,
+  type SessionStatusBarViewProps,
+} from "../SessionStatusBar";
+export { TrashItemDetails } from "../SessionTrash";
+
+// Managed Calls Primitives
+export {
+  CallBadge,
+  CallOutcomeBadge,
+  displayTitle,
+  StateChip,
+  VerdictChip,
+  type CallBadgeTone,
+} from "../managedCalls/CallBadges";
+export {
+  CallDetailView,
+  CallExecutionMetadata,
+  CallHeader,
+  ResultSection,
+} from "../managedCalls/CallDetailViews";
+export {
+  ActiveCallChip,
+  CallList,
+  CallPreview,
+  CallRow,
+  DesktopCallRail,
+  MobileCallRail,
+} from "../managedCalls/CallListViews";
+
+// Desktop Chrome Pure Views (Sessions Rail, Status Line, Tab Strip, Provider Usage)
+export {
+  DesktopCollapsedPaneRail,
+  DesktopPaneCollapseButton,
+  DesktopRailCount,
+} from "../desktop/DesktopPaneCollapse";
+export {
+  DesktopProviderUsage,
+  DesktopUsageExtras,
+} from "../desktop/DesktopProviderUsage";
+export {
+  DESKTOP_SESSIONS_RAIL_WIDTH,
+  DesktopSessionsRailView,
+  type DesktopSessionsRailViewProps,
+} from "../desktop/DesktopSessionsRail";
+export {
+  DesktopStatusLineView,
+  StatusLineHints,
+  StatusLineSegment,
+  type DesktopStatusLineViewProps,
+  type StatusLineHint,
+} from "../desktop/DesktopStatusLineView";
+export {
+  DesktopTabStripView,
+  TabStripActionsButton,
+  type DesktopTabItemView,
+} from "../desktop/DesktopTabStripMenus";
+
+// Settings, Sessions Chrome & Pending Primitives
+export {
+  DesktopSettingsChoice,
+  DesktopSettingsRow,
+  DesktopSettingsSectionTabs,
+  MachineNpmUpdateButton,
+} from "../settings/DesktopSettingsPrimitives";
+export {
+  FolderActivityBadges,
+  LoadingState,
+  MovePickLabel,
+  ScheduleBadge,
+  ScheduleBadgeIcon,
+} from "../sessions/SessionListChrome";
+export { AttachmentPreviews } from "../pending/AttachmentPreviews";
+export { ComposeBar, type ComposeBarProps } from "../pending/PendingComposeBar";
+
+// Lineage Tree & Prompt Cache Pure Views
+export {
+  BranchListBody,
+  BranchRow,
+  EntryBadge,
+  LineageNodeRail,
+  type SwitcherEntry,
+} from "../lineage/LineageTreeViews";
+export {
+  LiveCacheWindowBox,
+  PromptCacheControls,
+  PromptCacheEfficiency,
+  PromptCacheHeader,
+  RecentTurnsDisclosure,
+} from "../cache/PromptCacheSections";
+
+// Explore Page View Primitives
+export {
+  PageTurnFooter,
+  type PageTurnFooterProps,
+} from "../explore/ExplorePageTurnFooter";
