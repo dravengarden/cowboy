@@ -71,11 +71,47 @@ export function pinTranscriptStoppingMomentum(
   el: HTMLElement,
   anchor?: FreezeAnchor,
 ): void {
+  if (Math.abs(el.scrollTop) > 1 && el.style) {
+    // On iOS WebKit, writing scrollTop/scrollTo alone may not cancel an active
+    // compositor-side UIScrollView deceleration. Briefly collapsing overflowY
+    // with a synchronous layout flush arrests native momentum before pinning.
+    if (anchor) anchor.self = true;
+    const prevOverflowY = el.style.overflowY;
+    el.style.overflowY = "hidden";
+    void el.offsetHeight;
+    el.style.overflowY = prevOverflowY;
+  }
   if (typeof el.scrollTo === "function" && Math.abs(el.scrollTop) > 1) {
     if (anchor) anchor.self = true;
     el.scrollTo({ top: 0, behavior: "auto" });
   }
   pinTranscriptToLatest(el, anchor);
+}
+
+/** Decide what the auto-scroll toggle button should do when tapped. If the
+ *  viewport drifted away from the live edge while `sticky` is still true, jump
+ *  to the bottom instead of silently turning follow off while stranded. */
+export function autoScrollToggleAction(input: {
+  projection: "history" | "explore";
+  sticky: boolean;
+  fromBottom: number;
+}): "explore_page_bottom" | "follow_bottom" | "pause_follow" {
+  if (input.projection === "explore") return "explore_page_bottom";
+  if (!input.sticky || input.fromBottom > 1) return "follow_bottom";
+  return "pause_follow";
+}
+
+export function transcriptScrollerDistanceFromLatest(sessionId: string): number {
+  const doc = globalThis.document;
+  if (!doc) return 0;
+  const escaped = typeof CSS !== "undefined" && typeof CSS.escape === "function"
+    ? CSS.escape(sessionId)
+    : sessionId.replace(/["\\]/gu, "\\$&");
+  const scroller = doc.querySelector<HTMLElement>(
+    `[data-transcript-session="${escaped}"]`,
+  );
+  if (!scroller) return 0;
+  return columnReverseDistanceFromLatest(scroller.scrollTop);
 }
 
 export function columnReverseDistanceFromLatest(
