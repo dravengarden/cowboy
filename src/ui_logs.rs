@@ -14,7 +14,7 @@ use sha2::{Digest as _, Sha256};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write as _;
 #[cfg(unix)]
-use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
+use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -217,22 +217,25 @@ impl UiLogWriter {
             return Err("no valid UI log events in batch");
         }
         let bytes = payload.len();
-        if self.health.pending_bytes().saturating_add(bytes) > MAX_PENDING_BYTES {
-            self.health.dropped_batches.fetch_add(1, Ordering::Relaxed);
-            return Ok(UiLogAdmission::Dropped);
-        }
-        match tx.try_send(payload) {
-            Ok(()) => {
-                self.health
+        match tx.try_reserve() {
+            Ok(permit)
+                if self
+                    .health
                     .pending_bytes
-                    .fetch_add(bytes, Ordering::Relaxed);
+                    .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |pending| {
+                        let total = pending + bytes;
+                        (total <= MAX_PENDING_BYTES).then_some(total)
+                    })
+                    .is_ok() =>
+            {
+                permit.send(payload);
                 self.health.accepted_batches.fetch_add(1, Ordering::Relaxed);
                 self.health
                     .accepted_events
                     .fetch_add(accepted as u64, Ordering::Relaxed);
                 Ok(UiLogAdmission::Accepted(accepted))
             }
-            Err(_) => {
+            _ => {
                 self.health.dropped_batches.fetch_add(1, Ordering::Relaxed);
                 Ok(UiLogAdmission::Dropped)
             }
@@ -253,8 +256,14 @@ fn ensure_dir(dir: &Path) -> Result<()> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
-    builder.mode(0o750);
+    builder.mode(0o700);
     builder.create(dir)?;
+    #[cfg(unix)]
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(dir)?
+        .set_permissions(fs::Permissions::from_mode(0o700))?;
     Ok(())
 }
 
@@ -267,7 +276,7 @@ fn write_policy_if_missing(dir: &Path, policy: &UiLogPolicy) -> Result<()> {
     let mut opts = OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
-    opts.mode(0o640);
+    opts.mode(0o600);
     let mut file = opts.open(&tmp)?;
     file.write_all(&serde_json::to_vec_pretty(policy)?)?;
     file.sync_all()?;
@@ -350,15 +359,21 @@ fn append_ndjson(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut opts = OpenOptions::new();
     opts.create(true).append(true);
     #[cfg(unix)]
-    opts.mode(0o640);
+    opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     let mut file: File = opts.open(path)?;
     file.write_all(bytes)?;
     Ok(())
 }
 
 /// Run Clio `maintain` for native zstd rotation and age/byte pruning.
-/// Falls back to a simple single-backup rotation if `clio` is not on PATH.
+/// Clio 0.3 reads the legacy layout but refuses to maintain it. Keep the
+/// legacy writer bounded when Clio is missing or rejects the directory.
 pub fn maintain_store(dir: &Path, policy: &UiLogPolicy) -> bool {
+    // Clio can exit successfully when only the fallback backup remains,
+    // since that filename is outside its layout and retention accounting.
+    if dir.join("active.prev.jsonl").exists() {
+        return fallback_rotate(dir, policy).is_ok();
+    }
     let output = Command::new("clio")
         .arg("maintain")
         .arg("--dir")
@@ -374,24 +389,43 @@ pub fn maintain_store(dir: &Path, policy: &UiLogPolicy) -> bool {
         .output();
     match output {
         Ok(out) if out.status.success() => true,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            fallback_rotate(dir, policy.segment_bytes).is_ok()
-        }
-        _ => false,
+        _ => fallback_rotate(dir, policy).is_ok(),
     }
 }
 
-fn fallback_rotate(dir: &Path, segment_bytes: u64) -> std::io::Result<()> {
+fn fallback_rotate(dir: &Path, policy: &UiLogPolicy) -> std::io::Result<()> {
     let active = dir.join("active.jsonl");
-    let Ok(meta) = fs::metadata(&active) else {
-        return Ok(());
-    };
-    if meta.len() >= segment_bytes {
-        let backup = dir.join("active.prev.jsonl");
-        let _ = fs::remove_file(&backup);
-        fs::rename(&active, &backup)?;
+    let backup = dir.join("active.prev.jsonl");
+    let mut active_bytes = 0;
+    if let Some(meta) = metadata_if_present(&active)? {
+        if meta.len() >= policy.segment_bytes
+            || file_age(&meta)? >= Duration::from_secs(policy.rotate_seconds)
+        {
+            fs::rename(&active, &backup)?;
+        } else {
+            active_bytes = meta.len();
+        }
+    }
+    if let Some(meta) = metadata_if_present(&backup)?
+        && (file_age(&meta)? >= Duration::from_secs(policy.retain_seconds)
+            || active_bytes.saturating_add(meta.len()) > policy.max_bytes)
+    {
+        fs::remove_file(&backup)?;
     }
     Ok(())
+}
+
+fn metadata_if_present(path: &Path) -> std::io::Result<Option<fs::Metadata>> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => Ok(Some(meta)),
+        Ok(_) => Err(std::io::Error::other("UI log path is not a regular file")),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+fn file_age(meta: &fs::Metadata) -> std::io::Result<Duration> {
+    Ok(meta.modified()?.elapsed().unwrap_or_default())
 }
 
 fn owner_short_hash(principal: &str) -> String {
@@ -562,6 +596,8 @@ mod tests {
     #[tokio::test]
     async fn writes_clio_record_v1_and_sanitizes_fields() {
         let temp = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        fs::set_permissions(temp.path(), fs::Permissions::from_mode(0o750)).unwrap();
         let writer = UiLogWriter::start(temp.path().to_path_buf(), UiLogPolicy::default()).unwrap();
 
         let batch = UiLogBatch {
@@ -612,8 +648,20 @@ mod tests {
         let admitted = writer.submit("user-principal-1", batch).unwrap();
         assert_eq!(admitted, UiLogAdmission::Accepted(2));
         writer.drain().await;
+        assert_eq!(writer.health().pending_bytes(), 0);
 
         assert!(temp.path().join("policy.json").exists());
+        #[cfg(unix)]
+        for (path, mode) in [("", 0o700), ("policy.json", 0o600), ("active.jsonl", 0o600)] {
+            assert_eq!(
+                fs::metadata(temp.path().join(path))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                mode
+            );
+        }
         let raw = fs::read_to_string(temp.path().join("active.jsonl")).unwrap();
         let lines: Vec<Value> = raw
             .lines()
@@ -644,6 +692,31 @@ mod tests {
             second["ts_ms"].as_i64().unwrap()
                 > chrono::Utc::now().timestamp_millis() - MAX_PAST_SKEW_MS - 5000
         );
+    }
+
+    #[test]
+    fn legacy_rotation_keeps_one_backup_and_prunes_expired_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let active = dir.path().join("active.jsonl");
+        let backup = dir.path().join("active.prev.jsonl");
+        let policy = UiLogPolicy {
+            segment_bytes: 4,
+            ..UiLogPolicy::default()
+        };
+        fs::write(&backup, b"older").unwrap();
+        fs::write(&active, b"newer").unwrap();
+        assert!(maintain_store(dir.path(), &policy));
+        assert!(!active.exists());
+        assert_eq!(fs::read(&backup).unwrap(), b"newer");
+
+        File::options()
+            .write(true)
+            .open(&backup)
+            .unwrap()
+            .set_modified(std::time::SystemTime::UNIX_EPOCH)
+            .unwrap();
+        assert!(maintain_store(dir.path(), &policy));
+        assert!(!backup.exists());
     }
 
     #[test]
