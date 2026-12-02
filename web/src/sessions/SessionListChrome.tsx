@@ -1,19 +1,17 @@
 import { alpha, Box, Typography } from "@mui/material";
-import { useEffect, useState } from "react";
-import { fetchSessionInfoRaw } from "../api/sessionApi";
 import type { SessionMeta } from "../protocol";
-import type { SessionInfoPayload } from "../sessionOverview";
 import { SessionOverviewRows } from "../SessionOverviewRows";
+import { useSessionInfo } from "./useSessionInfo";
 
 export {
   FolderActivityBadges,
   LoadingState,
+  type MovePickSubject,
   MovePickLabel,
   ScheduleBadge,
   ScheduleBadgeIcon,
   SessionProjectionBadge,
   SessionsSpotlight,
-  type MovePickSubject,
 } from "./SessionListBadges";
 
 export function DesktopSessionInfoPanel({
@@ -21,29 +19,7 @@ export function DesktopSessionInfoPanel({
 }: {
   session: SessionMeta | null;
 }): React.JSX.Element {
-  const [info, setInfo] = useState<SessionInfoPayload | null>(null);
-  const [error, setError] = useState(false);
-  useEffect(() => {
-    if (!session) {
-      setInfo(null);
-      return undefined;
-    }
-    setInfo(null);
-    setError(false);
-    const ctrl = new AbortController();
-    void fetchSessionInfoRaw(session.id, ctrl.signal)
-      .then((response) =>
-        response.ok
-          ? (response.json() as Promise<SessionInfoPayload>)
-          : Promise.reject(new Error("not found")),
-      )
-      .then(setInfo)
-      .catch(() => {
-        if (!ctrl.signal.aborted) setError(true);
-      });
-    return () => ctrl.abort();
-  }, [session?.id]);
-
+  const { info, error } = useSessionInfo(session?.id);
   return (
     <Box
       aria-label="Session information"

@@ -16,12 +16,8 @@
 
 import { Box, Button, Typography } from "@mui/material";
 import { Component, type ErrorInfo, type ReactNode } from "react";
-import { fetchWithRecoveryTimeout } from "./api/authExtraApi";
-import {
-  forcedBundleRecoveryUrl,
-  isModuleLoadError,
-  latestBundleRecoveryUrl,
-} from "./moduleRecovery";
+import { recoverLatestBundle } from "./bundleRecovery";
+import { isModuleLoadError } from "./moduleRecovery";
 import {
   rollbackToPreviousBuild,
   rolledBackNavigationUrl,
@@ -38,77 +34,6 @@ interface State {
   readonly error: Error | undefined;
   readonly recovering: boolean;
   readonly recoveryFailed: boolean;
-}
-
-const MODULE_RECOVERY_KEY = "cowboy.module-recovery-at";
-const MODULE_RECOVERY_COOLDOWN_MS = 30_000;
-
-function boundedRecoveryFetch(
-  input: RequestInfo | URL,
-  init?: RequestInit,
-): Promise<Response> {
-  return fetchWithRecoveryTimeout(input, init, 4_000);
-}
-
-async function recoverLatestBundle(force = false): Promise<boolean> {
-  const now = Date.now();
-  // A user-requested retry must actually navigate. The readiness probe below
-  // is deliberately conservative for automatic recovery, but it can time out
-  // in a stale/backgrounded WKWebView even when a fresh top-level load works.
-  // Re-running that probe made the Retry button a no-op while killing and
-  // reopening the app recovered immediately.
-  if (force) {
-    const target = forcedBundleRecoveryUrl(globalThis.location.href, () => now);
-    markClientReloadIntent("module_error_manual_retry");
-    globalThis.location.replace(target);
-    return true;
-  }
-  const desktopRecovery = (globalThis as typeof globalThis & {
-    __cowboyRecoverLatestBundle?: (force?: boolean) => Promise<void>;
-  }).__cowboyRecoverLatestBundle;
-  if (desktopRecovery) {
-    await desktopRecovery(force);
-    return true;
-  }
-  let previous = 0;
-  try {
-    previous = Number(globalThis.sessionStorage.getItem(MODULE_RECOVERY_KEY) ?? 0);
-  } catch {
-    // Some embedded/private contexts deny sessionStorage. Recovery must still
-    // work; the in-memory page is about to be replaced anyway.
-  }
-  if (!force && Number.isFinite(previous) && now - previous < MODULE_RECOVERY_COOLDOWN_MS) {
-    return false;
-  }
-  try {
-    globalThis.sessionStorage.setItem(MODULE_RECOVERY_KEY, String(now));
-  } catch {
-    // Best-effort loop guard; continue to the network recovery path.
-  }
-  // Do not wait for the Service Worker updater: native WKWebView has no SW API,
-  // and WebKit can leave registration.update() pending while backgrounded.
-  if ("serviceWorker" in navigator) {
-    void navigator.serviceWorker.getRegistration()
-      .then((registration) => registration?.update())
-      .catch(() => undefined);
-  }
-  const target = await latestBundleRecoveryUrl(
-    globalThis.location.href,
-    globalThis.location.origin,
-    boundedRecoveryFetch,
-    () => now,
-  );
-  if (!target) {
-    reportClientLog(
-      "warn",
-      "module_recovery_probe_failed",
-      "Automatic module recovery did not find a ready bundle",
-    );
-    return false;
-  }
-  markClientReloadIntent("module_error_automatic_recovery");
-  globalThis.location.replace(target);
-  return true;
 }
 
 export class AppErrorBoundary extends Component<{ children: ReactNode }, State> {
@@ -172,9 +97,7 @@ export class AppErrorBoundary extends Component<{ children: ReactNode }, State> 
       return;
     }
     markClientReloadIntent("update_crash_rollback", result.version);
-    globalThis.location.replace(
-      rolledBackNavigationUrl(globalThis.location.href, Date.now()),
-    );
+    globalThis.location.replace(rolledBackNavigationUrl(globalThis.location.href, Date.now()));
   };
 
   override render(): ReactNode {
