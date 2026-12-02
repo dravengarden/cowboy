@@ -312,6 +312,9 @@ export function applyQueuePatch(sessionId: string, version: number, value: unkno
     ? settledTransitionIds(store.pending(), next, sameQueuedContent)
     : [];
   const settledSuppressed: string[] = [];
+  // Transitions whose row left the lists for the agent: the Hub took the
+  // prompt, but only its echo (or a later receipt) retires the bubble.
+  const handedOff: string[] = [];
   if (settled.length > 0) {
     for (const id of settled) {
       const pending = store.pending().find((mutation) => mutation.id === id);
@@ -321,6 +324,8 @@ export function applyQueuePatch(sessionId: string, version: number, value: unkno
           next.drafts.some((row) => row.cmid === echoCmid)) {
           suppressedInFlight.add(echoCmid);
           settledSuppressed.push(echoCmid);
+        } else {
+          handedOff.push(echoCmid);
         }
         qStatus.delete(echoCmid);
       }
@@ -385,11 +390,19 @@ export function applyQueuePatch(sessionId: string, version: number, value: unkno
     setState({ ...rt.state, optimisticMessages: reconcileOptimistic(rt.state.optimisticMessages, sessionId, set) });
   }
   commitQueue(sessionId);
-  // A receipt can retire the durable mutation before its transcript echo.
-  // Clearing its old timers above must not leave this retained bubble with an
-  // immortal spinner. Repeated receipts must not extend the echo deadline.
+  // A receipt, or a settled transition whose row the Hub handed to the agent,
+  // can retire the durable mutation before its transcript echo. Clearing its
+  // old timers above must not leave this retained bubble with an immortal
+  // spinner: the echo may never come under this cmid (a delivery parked as a
+  // recovery draft whose one-shot receipt this tab missed). Repeated receipts
+  // must not extend the echo deadline.
   for (const row of rt.state.optimisticMessages.get(sessionId) ?? []) {
-    if (row.cmid !== undefined && delivered.includes(row.cmid) && row.status === "sending" && !optTimers.has(row.cmid)) {
+    if (
+      row.cmid !== undefined &&
+      (delivered.includes(row.cmid) || handedOff.includes(row.cmid)) &&
+      (row.status === "sending" || row.status === "pending") &&
+      !optTimers.has(row.cmid)
+    ) {
       armMsgTimers(sessionId, row.cmid);
     }
   }
