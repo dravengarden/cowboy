@@ -23,15 +23,11 @@ import { Kbd, useConfirmEnter } from "../Kbd";
 import { NetworkButton } from "../NetworkActionFeedback";
 import { ENTER_LABEL, MOD_LABEL } from "../platform";
 import type { Status } from "../protocol";
-import { cancelTurn, resetSession, submitPrompt, useStoreSelector } from "../store";
+import { cancelTurn, resetSession, submitPrompt, useDesktopSessionById, useDesktopTopBarTimeline } from "./useDesktopStoreControllers";
 import { useCompactionContext } from "../useCompactionContext";
 import { type DesktopCommand, useDesktopCommand } from "./commands/DesktopCommandProvider";
 import { DESKTOP_SHORTCUTS } from "./commands/workspaceShortcuts";
 import { desktopDialogSlotProps, InstantModalTransition, isImeBlockedEscape } from "./DesktopModal";
-import {
-  desktopTopBarTimelineSlice,
-  sameDesktopTopBarTimelineSlice,
-} from "./desktopTopBarTimelineSlice";
 
 export interface DesktopSessionActions {
   /** Absent when the Provider has no compact command. */
@@ -65,13 +61,8 @@ const PROMPT_SCOPE: Pick<DesktopCommand, "allowInEditor" | "contexts" | "regions
 };
 
 export function useDesktopSessionActions(sessionId: string, status: Status): DesktopSessionActions {
-  const session = useStoreSelector((snapshot) =>
-    snapshot.sessionsById.get(sessionId),
-  );
-  const timeline = useStoreSelector(
-    (snapshot) => desktopTopBarTimelineSlice(snapshot.timelines.get(sessionId)),
-    sameDesktopTopBarTimelineSlice,
-  );
+  const session = useDesktopSessionById(sessionId);
+  const timeline = useDesktopTopBarTimeline(sessionId);
   const [open, setOpen] = useState<"compact" | "clear" | "stop" | null>(null);
   const close = useCallback((): void => setOpen(null), []);
   const resolve = (kind: "compact" | "clear"): SessionAction | null =>

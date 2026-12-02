@@ -18,3 +18,5 @@ export function useCreateSessionStoreState(open: boolean) {
 }
 
 export { createSessionFolder, markSessionHydrated, renameSession, setSessionFolderDefaults };
+
+export { bindSessionFolderProject, renameSessionFolder } from "../store";

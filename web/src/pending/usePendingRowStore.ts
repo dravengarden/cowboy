@@ -22,3 +22,5 @@ export function useCanLoadForNextAgent(
 
 export type { QueuedMessage };
 export { activateDraft, editDraft, editQueued, notify, queuedToDraft, removeQueued };
+
+export { discardQueued, retryQueued, returnFailedQueued, useConnected } from "../store";

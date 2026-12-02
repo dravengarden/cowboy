@@ -8,7 +8,7 @@ import { resolveProjectionAnchor, useExploreSessionState } from "../explore/expl
 import { currentConfigOptionName, providerConfigOptions } from "../providerConfigOptions";
 import type { ConfigOption, Envelope, Status } from "../protocol";
 import type { ProviderSettingsTarget, SettingsTab } from "../SettingsShell";
-import { useStoreSelector } from "../store";
+import { useAppSessionDetailSlice } from "./useAppChromeStore";
 import { Transcript } from "../Transcript";
 import { DesktopShortcut } from "../desktop/commands/DesktopKeycap";
 import { DESKTOP_SHORTCUTS } from "../desktop/commands/workspaceShortcuts";
@@ -136,13 +136,7 @@ export const StoreTranscript = memo(function StoreTranscript({
   // store slices out of App prevents every ACP chunk from re-running the
   // navigation, sheets, composer shell and glass layout while preserving the
   // Transcript's established render cadence and exact visual behaviour.
-  const timeline = useStoreSelector((snapshot) => snapshot.timelines.get(sessionId));
-  const hydrated = useStoreSelector((snapshot) => snapshot.hydrated.has(sessionId));
-  const connected = useStoreSelector((snapshot) => snapshot.connected);
-  const session = useStoreSelector((snapshot) => snapshot.sessionsById.get(sessionId));
-  const rawConfigOptions = useStoreSelector(
-    (snapshot) => snapshot.configOptions.get(sessionId) ?? EMPTY_CONFIG_OPTIONS,
-  );
+  const { timeline, hydrated, connected, session, rawConfigOptions } = useAppSessionDetailSlice(sessionId);
   const configOptions = providerConfigOptions(provider, rawConfigOptions);
   const model = configOptions.find((option) => option.id === "model");
   const reasoning = configOptions.find(

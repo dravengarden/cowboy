@@ -15,7 +15,7 @@ import {
   mobilePeekRestLayerSx,
   mobilePresentationMovingRootSx,
 } from "../../mobilePresentationMotion";
-import { holdStorePresentation } from "../../store";
+import { holdStorePresentation } from "../shell/mobileShellStore";
 import { useBackdropDismiss } from "../../useBackdropDismiss";
 
 type NavigationPortalProps = {

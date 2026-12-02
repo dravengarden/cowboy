@@ -1,5 +1,5 @@
 import type { Status } from "../protocol";
-import { submitPrompt } from "../store";
+import { submitPrompt } from "./useTranscriptStoreActions";
 import {
   ErrorDetails,
   PermissionCard,

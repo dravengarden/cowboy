@@ -15,7 +15,7 @@ import {
 import { SessionContextSettings } from "../SessionContextSettings";
 import { SessionPromptCacheCard } from "../SessionPromptCacheCard";
 import type { SessionSettingsFocus } from "../sessionSettingsOpen";
-import { setSessionConfigOptions, useStoreSelector } from "../store";
+import { setSessionConfigOptions, useDesktopSessionById } from "./useDesktopStoreControllers";
 import { useRunConfigKeyboard } from "./runConfigNavigation";
 import { currentOptionName } from "./runConfigOptions";
 
@@ -257,7 +257,7 @@ function RunConfigurationDialogContent({
   initialFocus: SessionSettingsFocus;
 }): React.JSX.Element {
   const liveSession =
-    useStoreSelector((snapshot) => snapshot.sessionsById.get(sessionId)) ?? session;
+    useDesktopSessionById(sessionId) ?? session;
   const panelRef = useRef<HTMLDivElement>(null);
   const [activePane, setActivePane] = useState<"agent" | "tools" | "context">(
     initialFocus === "new_from" || initialFocus === "cache" ? "context" : "agent",

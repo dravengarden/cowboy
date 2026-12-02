@@ -10,7 +10,7 @@ import {
   useAutoUpdate,
 } from "@cowboy/app-shell";
 import { confirmationHaptic } from "../haptic";
-import { canApplyUpdateNow } from "../store";
+import { canApplyUpdateNow } from "./shell/mobileShellStore";
 import { useClientUpdateSettings } from "../clientUpdatePreferences";
 import { markUpdateSwapping } from "../updateAttempt";
 import {

@@ -2,7 +2,7 @@ import { desktopSize } from "../surface/desktopSize";
 import { Box, Button, Typography } from "@mui/material";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
-import { retrySyncNow, useStoreSelector, useSyncStatus } from "../store";
+import { retrySyncNow, useSetupMachinesSlice, useSyncStatus } from "../app/useAppChromeStore";
 import { BootSkeleton } from "../BootSkeleton";
 import { useBootReady } from "../useBootReady";
 import { DraftsButton } from "../documents/DraftsButton";
@@ -17,10 +17,7 @@ export function MachineSetupGate({
 }: {
   children: ReactNode;
 }): React.JSX.Element {
-  const pushedMachines = useStoreSelector((snapshot) => snapshot.machines);
-  const pushedMachinesLoaded = useStoreSelector((snapshot) =>
-    snapshot.machinesLoaded
-  );
+  const { pushedMachines, pushedMachinesLoaded } = useSetupMachinesSlice();
   const [presented, setPresented] = useState<{
     loaded: boolean;
     machines: readonly SetupMachine[];

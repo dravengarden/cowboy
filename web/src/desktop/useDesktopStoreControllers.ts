@@ -1,3 +1,4 @@
+import { desktopTopBarTimelineSlice, sameDesktopTopBarTimelineSlice } from "./desktopTopBarTimelineSlice";
 import type { ConfigOption, SessionMeta } from "../protocol";
 import { sameComposerSheetSession } from "../composerSessionSlice";
 import {
@@ -11,6 +12,9 @@ import {
   useSyncStatus,
   waitForPendingEdit,
 } from "../store";
+import { composerTimelineSlice, sameComposerTimelineSlice } from "../composerTimelineSlice";
+import { managedChildParent } from "../managedCalls";
+export { cancelTurn, resetSession, setSessionConfigOptions, submitPrompt } from "../store";
 
 const EMPTY_CONFIG_OPTIONS: ConfigOption[] = [];
 const NO_MESSAGES: readonly unknown[] = [];
@@ -56,3 +60,25 @@ export {
   useSyncStatus,
   waitForPendingEdit,
 };
+
+export function useDesktopApprovalTimeline(sessionId: string) {
+  return useStoreSelector(
+    (snapshot) => composerTimelineSlice(snapshot.timelines.get(sessionId)),
+    sameComposerTimelineSlice,
+  );
+}
+
+export function useDesktopManagedChildParent(sessionId: string) {
+  return useStoreSelector((snapshot) => managedChildParent(snapshot.sessionsById.get(sessionId)));
+}
+
+export function useDesktopSessionById(sessionId: string) {
+  return useStoreSelector((snapshot) => snapshot.sessionsById.get(sessionId));
+}
+
+export function useDesktopTopBarTimeline(sessionId: string) {
+  return useStoreSelector(
+    (snapshot) => desktopTopBarTimelineSlice(snapshot.timelines.get(sessionId)),
+    sameDesktopTopBarTimelineSlice,
+  );
+}
