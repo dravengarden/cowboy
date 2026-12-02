@@ -123,6 +123,10 @@ pub const SESSION_PENDING_UNDELIVERED_NOTICES_PREFIX: &str = "session_pending_un
 pub const SESSION_SUBAGENT_PARENT_PREFIX: &str = "session_subagent_parent:";
 /// Trusted launch policy JSON of a durable Tier B subagent child; the child id follows.
 pub const SESSION_SUBAGENT_POLICY_PREFIX: &str = "session_subagent_policy:";
+/// Immutable worker identity JSON of a Stage 3 Swarm worker; the worker session id follows.
+pub const SESSION_SWARM_IDENTITY_PREFIX: &str = "session_swarm_identity:";
+/// Trusted launch policy JSON of a Stage 3 Swarm worker; the worker session id follows.
+pub const SESSION_SWARM_POLICY_PREFIX: &str = "session_swarm_policy:";
 
 /// If `key` is a per-session Hub setting (`session_<kind>:<session_id>`),
 /// return the owning session id.
@@ -171,6 +175,8 @@ pub const SESSION_STATE_PREFIXES: &[&str] = &[
     SESSION_PENDING_UNDELIVERED_NOTICES_PREFIX,
     SESSION_SUBAGENT_PARENT_PREFIX,
     SESSION_SUBAGENT_POLICY_PREFIX,
+    SESSION_SWARM_IDENTITY_PREFIX,
+    SESSION_SWARM_POLICY_PREFIX,
 ];
 
 #[must_use]
@@ -218,6 +224,8 @@ pub fn is_persisted_setting_key(key: &str) -> bool {
             SESSION_PENDING_UNDELIVERED_NOTICES_PREFIX,
             SESSION_SUBAGENT_PARENT_PREFIX,
             SESSION_SUBAGENT_POLICY_PREFIX,
+            SESSION_SWARM_IDENTITY_PREFIX,
+            SESSION_SWARM_POLICY_PREFIX,
         ]
         .into_iter()
         .any(|prefix| {
@@ -272,6 +280,8 @@ pub fn examples() -> Vec<String> {
         format!("{SESSION_PENDING_UNDELIVERED_NOTICES_PREFIX}sess-1"),
         format!("{SESSION_SUBAGENT_PARENT_PREFIX}sess-1"),
         format!("{SESSION_SUBAGENT_POLICY_PREFIX}sess-1"),
+        format!("{SESSION_SWARM_IDENTITY_PREFIX}sess-1"),
+        format!("{SESSION_SWARM_POLICY_PREFIX}sess-1"),
     ]
 }
 

@@ -538,6 +538,7 @@ impl Supervisor {
             mcp_plan,
             native_fork,
             subagent_policy: meta.subagent_policy,
+            swarm_policy: meta.swarm_policy,
         });
         Ok(())
     }
@@ -550,8 +551,10 @@ impl Supervisor {
         target: Option<&crate::send_delivery::DeliveryTarget>,
         next_checkpoint: bool,
     ) -> Result<crate::remote_runtime::SteeringDelivery, String> {
-        if self.hub.is_managed_child(session_id) || self.hub.is_subagent_child(session_id) {
-            return Err("managed and subagent child conversations do not accept steering".into());
+        if self.hub.is_managed_child(session_id) || self.hub.is_orchestrated_child(session_id) {
+            return Err(
+                "managed, subagent, and swarm child conversations do not accept steering".into(),
+            );
         }
         if self.hub.clear_pending(session_id) {
             return Err("the conversation is being cleared; send after it finishes".into());
@@ -1050,6 +1053,7 @@ impl Supervisor {
             mcp_plan,
             native_fork,
             subagent_policy: meta.subagent_policy,
+            swarm_policy: meta.swarm_policy,
         })
     }
 
@@ -1539,6 +1543,7 @@ mod tests {
                 mcp_plan: None,
                 native_fork: None,
                 subagent_policy: None,
+                swarm_policy: None,
             }),
             state: WorkerState::Crashed,
             agent_session_id: Some("codex-thread-1".to_owned()),

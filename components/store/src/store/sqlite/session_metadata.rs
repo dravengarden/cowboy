@@ -38,6 +38,11 @@ impl SqliteSessionRow {
             system: self.system,
             subagent_parent_id: None,
             subagent_policy: None,
+            swarm_id: None,
+            swarm_coordinator_id: None,
+            swarm_member_id: None,
+            swarm_member_name: None,
+            swarm_policy: None,
             paused: false,
             closing: false,
             // Restored last-reported usage (see the PostgreSQL row).

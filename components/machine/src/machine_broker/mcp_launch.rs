@@ -100,6 +100,38 @@ pub(super) async fn ensure_worker_accepts_subagent_policy(worker: &std::path::Pa
     Ok(())
 }
 
+/// Workers record `--swarm-policy` in their CLI; probe each executable once
+/// and fail closed before spawning a Stage 3 Swarm worker on an older worker.
+pub(super) async fn ensure_worker_accepts_swarm_policy(worker: &std::path::Path) -> Result<()> {
+    static ACCEPTED: std::sync::LazyLock<
+        parking_lot::Mutex<std::collections::HashMap<std::path::PathBuf, bool>>,
+    > = std::sync::LazyLock::new(Default::default);
+    let cached = ACCEPTED.lock().get(worker).copied();
+    let accepted = if let Some(accepted) = cached {
+        accepted
+    } else {
+        let output = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            tokio::process::Command::new(worker)
+                .arg("--help")
+                .stdin(std::process::Stdio::null())
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .context("worker capability probe timed out")??;
+        let accepted = output.status.success()
+            && String::from_utf8_lossy(&output.stdout).contains("--swarm-policy");
+        ACCEPTED.lock().insert(worker.to_path_buf(), accepted);
+        accepted
+    };
+    ensure!(
+        accepted,
+        "this Machine's worker generation does not support Swarm worker launch policies"
+    );
+    Ok(())
+}
+
 /// Outcome of probing a worker executable for `managed-resume-v1`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ManagedResumeProbe {

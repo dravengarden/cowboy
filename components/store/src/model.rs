@@ -329,6 +329,22 @@ pub struct SessionMeta {
     /// Persisted via `session_subagent_policy:<id>` and stripped in `for_client()`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagent_policy: Option<crate::runtime_wire::SubagentLaunchPolicy>,
+    /// Stage 3 Cowboy-hosted Swarm worker identity fields (workers ONLY;
+    /// Coordinator sessions NEVER carry these fields). Persisted via
+    /// `session_swarm_identity:<id>` so sidebar filtering and fail-closed launch
+    /// checks survive Controller restarts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swarm_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swarm_coordinator_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swarm_member_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swarm_member_name: Option<String>,
+    /// Controller-internal trusted launch policy for a Stage 3 Swarm worker.
+    /// Persisted via `session_swarm_policy:<id>` and stripped in `for_client()`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swarm_policy: Option<crate::runtime_wire::SwarmLaunchPolicy>,
     /// Context-window usage the agent reports over ACP `usage_update`:
     /// `context_used` tokens of a `context_size`-token window (so the UI shows a
     /// "context X% full" ring — see the composer). `0`/`0` = not yet reported.
@@ -585,7 +601,16 @@ impl SessionMeta {
     pub fn for_client(mut self) -> Self {
         self.provider_behavior = None;
         self.subagent_policy = None;
+        self.swarm_policy = None;
         self
+    }
+
+    /// True when this session is an orchestrated child (either a Stage 2
+    /// durable Tier B subagent or a Stage 3 Cowboy-hosted Swarm worker).
+    /// Coordinator sessions NEVER carry `swarm_member_id` and return `false`.
+    #[must_use]
+    pub fn is_orchestrated_child(&self) -> bool {
+        self.subagent_parent_id.is_some() || self.swarm_member_id.is_some()
     }
 
     /// Whether the context reading predates a completed compaction: the
@@ -674,6 +699,12 @@ impl SessionMeta {
     }
 
     fn require_runtime_environment(&self) -> Result<(), String> {
+        if self.subagent_policy.is_some() && self.swarm_policy.is_some() {
+            return Err("session cannot carry both subagent_policy and swarm_policy".into());
+        }
+        if self.subagent_parent_id.is_some() && self.swarm_member_id.is_some() {
+            return Err("session cannot be both a subagent child and a swarm worker".into());
+        }
         if let Some(parent_id) = &self.subagent_parent_id {
             let valid = self
                 .subagent_policy
@@ -682,6 +713,34 @@ impl SessionMeta {
             if !valid {
                 return Err(
                     "durable subagent child session is missing a valid subagent_policy".into(),
+                );
+            }
+        }
+        let has_any_swarm_identity = self.swarm_id.is_some()
+            || self.swarm_coordinator_id.is_some()
+            || self.swarm_member_id.is_some()
+            || self.swarm_member_name.is_some()
+            || self.swarm_policy.is_some();
+        if has_any_swarm_identity {
+            let valid = match (
+                &self.swarm_id,
+                &self.swarm_coordinator_id,
+                &self.swarm_member_id,
+                &self.swarm_member_name,
+                &self.swarm_policy,
+            ) {
+                (Some(sid), Some(cid), Some(mid), Some(mname), Some(p)) => {
+                    p.validate().is_ok()
+                        && p.swarm_id == *sid
+                        && p.coordinator_session_id == *cid
+                        && p.member_id == *mid
+                        && p.member_name == *mname
+                }
+                _ => false,
+            };
+            if !valid {
+                return Err(
+                    "swarm worker session is missing a complete, valid swarm_policy".into(),
                 );
             }
         }

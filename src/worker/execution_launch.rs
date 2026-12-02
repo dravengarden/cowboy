@@ -59,8 +59,16 @@ pub(super) async fn prepare(
         binding.clone(),
         notify_tx.clone(),
     );
+    anyhow::ensure!(
+        !(args.subagent_policy.is_some() && args.swarm_policy.is_some()),
+        "execution launch cannot carry both subagent_policy and swarm_policy"
+    );
     if let Some(policy) = args.subagent_policy.clone() {
         client.set_subagent_policy(policy);
+    }
+    if let Some(policy) = args.swarm_policy.clone() {
+        policy.validate().map_err(anyhow::Error::msg)?;
+        client.set_swarm_policy(policy);
     }
     let mut managed_round = None;
     if let Some(profile) = binding_profile {
@@ -100,15 +108,27 @@ pub(super) async fn prepare(
                 frozen.is_some(),
                 &args.session_id,
             );
-            if let Some(memory) = &extensions.memory {
+            let allow_memory = client
+                .swarm_policy()
+                .is_none_or(|policy| policy.enable_mcp_tools);
+            let memory_bridge = if allow_memory {
+                extensions.memory
+            } else {
+                None
+            };
+            if let Some(memory) = &memory_bridge {
                 client.set_memory(memory.clone());
+            }
+            let mut summary_val = extensions.summary;
+            if !allow_memory && let Some(obj) = summary_val.as_object_mut() {
+                obj.insert("memory".to_owned(), serde_json::Value::Null);
             }
             client.set_extensions(crate::worker_execution::ExtensionBroker::start(
                 &client,
                 extensions.plan,
-                extensions.memory,
+                memory_bridge,
             ));
-            Some(extensions.summary)
+            Some(summary_val)
         } else {
             client.set_extensions(crate::worker_execution::ExtensionBroker::start(
                 &client,

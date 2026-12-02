@@ -2041,15 +2041,29 @@ fn command_supported(shared: &Shared, command: &CoreCommand) -> bool {
     if forking && !shared.native_fork_protocol {
         return false;
     }
-    let has_subagent_policy = match command {
-        CoreCommand::EnsureSession { session } => session.subagent_policy.is_some(),
+    let (has_subagent_policy, has_swarm_policy) = match command {
+        CoreCommand::EnsureSession { session } => (
+            session.subagent_policy.is_some(),
+            session.swarm_policy.is_some(),
+        ),
         CoreCommand::RecoverExecutionSession { session, .. }
-        | CoreCommand::ReadmitAccountSession { session, .. } => session.subagent_policy.is_some(),
-        _ => false,
+        | CoreCommand::ReadmitAccountSession { session, .. } => (
+            session.subagent_policy.is_some(),
+            session.swarm_policy.is_some(),
+        ),
+        _ => (false, false),
     };
+    if has_subagent_policy && has_swarm_policy {
+        return false;
+    }
     if has_subagent_policy
         && shared.machine_protocol
             < crate::machine_protocol::SUBAGENT_LAUNCH_POLICY_PROTOCOL_VERSION
+    {
+        return false;
+    }
+    if has_swarm_policy
+        && shared.machine_protocol < crate::machine_protocol::SWARM_LAUNCH_POLICY_PROTOCOL_VERSION
     {
         return false;
     }
@@ -2133,6 +2147,7 @@ fn snapshot_satisfies_ensure(worker: &WorkerSnapshot, session: &StartSession) ->
         || launch.execution_binding != session.execution_binding
         || launch.mcp_plan != session.mcp_plan
         || launch.subagent_policy != session.subagent_policy
+        || launch.swarm_policy != session.swarm_policy
         || launch.provider != session.provider
         || launch.provider_account_id != session.provider_account_id
         || launch.provider_version != session.provider_version
@@ -3977,6 +3992,7 @@ mod tests {
                 mcp_plan: None,
                 native_fork: None,
                 subagent_policy: None,
+                swarm_policy: None,
             }),
             state: WorkerState::Busy,
             agent_session_id: Some("agent-1".to_owned()),
@@ -7516,6 +7532,7 @@ mod tests {
                 mcp_plan: None,
                 native_fork: None,
                 subagent_policy: None,
+                swarm_policy: None,
             }),
             state: WorkerState::Running,
             agent_session_id: Some("ag-1".to_owned()),

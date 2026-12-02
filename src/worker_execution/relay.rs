@@ -147,7 +147,7 @@ impl Relays {
             self.sender.clone(),
             self.connection_id,
         );
-        if client.subagent_read_only()
+        if client.read_only_enforced()
             && let Err(reason) = super::read_only_gate::check_read_only_unit_request(
                 &method,
                 &params,

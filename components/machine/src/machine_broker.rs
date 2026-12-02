@@ -5149,6 +5149,7 @@ mod tests {
             mcp_plan: None,
             native_fork: None,
             subagent_policy: None,
+            swarm_policy: None,
         };
         let mut configuration = cowboy_provider_sdk::ConfigurationBehavior::AnthropicGatewayV1;
         assert_eq!(
@@ -5295,6 +5296,7 @@ mod tests {
                 mcp_plan: None,
                 native_fork: None,
                 subagent_policy: None,
+                swarm_policy: None,
             },
         );
         broker
@@ -5378,6 +5380,7 @@ mod tests {
                 mcp_plan: None,
                 native_fork: None,
                 subagent_policy: None,
+                swarm_policy: None,
             },
         );
         // An old launch is still in flight, so the reset has to wait for it.
@@ -5601,6 +5604,7 @@ mod tests {
             mcp_plan: None,
             native_fork: None,
             subagent_policy: None,
+            swarm_policy: None,
         };
 
         let broker = Arc::new(broker);
@@ -5759,6 +5763,7 @@ mod tests {
                 mcp_plan: None,
                 native_fork: None,
                 subagent_policy: None,
+                swarm_policy: None,
             },
         );
         let (tx, mut rx) = mpsc::unbounded_channel();
@@ -5865,6 +5870,7 @@ mod tests {
                 mcp_plan: None,
                 native_fork: None,
                 subagent_policy: None,
+                swarm_policy: None,
             },
         );
         let (tx, _rx) = mpsc::unbounded_channel();
@@ -6035,6 +6041,7 @@ mod tests {
                     mcp_plan: None,
                     native_fork: None,
                     subagent_policy: None,
+                    swarm_policy: None,
                 },
             );
             let (broker_end, worker_end) = UnixStream::pair().expect("worker socket pair");
@@ -6130,6 +6137,7 @@ mod tests {
             mcp_plan: None,
             native_fork: None,
             subagent_policy: None,
+            swarm_policy: None,
         };
         broker.update_snapshot(
             WorkerSnapshot {
@@ -6203,6 +6211,7 @@ mod tests {
             mcp_plan: None,
             native_fork: None,
             subagent_policy: None,
+            swarm_policy: None,
         };
         broker
             .sessions
@@ -8625,6 +8634,7 @@ mod tests {
                     mcp_plan: None,
                     native_fork: None,
                     subagent_policy: None,
+                    swarm_policy: None,
                 },
             );
             broker.pin_fallback(session_id, "gen-1", "gen-2");
@@ -8694,6 +8704,7 @@ mod tests {
                 mcp_plan: None,
                 native_fork: None,
                 subagent_policy: None,
+                swarm_policy: None,
             },
         );
         let (late_tx, _late_rx) = mpsc::unbounded_channel();
@@ -8782,6 +8793,7 @@ mod tests {
                 mcp_plan: None,
                 native_fork: None,
                 subagent_policy: None,
+                swarm_policy: None,
             },
         );
         broker.sessions.lock().insert(
@@ -8808,6 +8820,7 @@ mod tests {
                 mcp_plan: None,
                 native_fork: None,
                 subagent_policy: None,
+                swarm_policy: None,
             },
         );
         broker.pin_fallback("sess-fallback", "gen-1", "gen-2");
@@ -8919,6 +8932,7 @@ mod tests {
             mcp_plan: None,
             native_fork: None,
             subagent_policy: None,
+            swarm_policy: None,
         };
         broker
             .sessions
@@ -8986,6 +9000,7 @@ mod tests {
                 mcp_plan: None,
                 native_fork: None,
                 subagent_policy: None,
+                swarm_policy: None,
             })
             .await;
 
@@ -9061,6 +9076,7 @@ mod tests {
                 mcp_plan: None,
                 native_fork: None,
                 subagent_policy: None,
+                swarm_policy: None,
             })
             .await;
 
@@ -9153,6 +9169,7 @@ mod tests {
                 mcp_plan: None,
                 native_fork: None,
                 subagent_policy: None,
+                swarm_policy: None,
             })
             .await;
 
@@ -9227,6 +9244,7 @@ mod tests {
                 mcp_plan: None,
                 native_fork: None,
                 subagent_policy: None,
+                swarm_policy: None,
             })
             .await;
 
@@ -9292,6 +9310,7 @@ mod tests {
                 mcp_plan: None,
                 native_fork: None,
                 subagent_policy: None,
+                swarm_policy: None,
             },
         );
 
@@ -9363,6 +9382,7 @@ mod tests {
                 mcp_plan: None,
                 native_fork: None,
                 subagent_policy: None,
+                swarm_policy: None,
             },
         );
         let (worker_tx, _worker_rx) = mpsc::unbounded_channel();
@@ -9947,6 +9967,7 @@ mod tests {
             mcp_plan: None,
             native_fork: None,
             subagent_policy: None,
+            swarm_policy: None,
         };
 
         let replacement_exit = broker
@@ -10119,6 +10140,7 @@ mod tests {
                 mcp_plan: None,
                 native_fork: None,
                 subagent_policy: None,
+                swarm_policy: None,
             },
         );
 
@@ -10207,6 +10229,7 @@ mod tests {
                 mcp_plan: None,
                 native_fork: None,
                 subagent_policy: None,
+                swarm_policy: None,
             },
         );
         let (worker_tx, _worker_rx) = mpsc::unbounded_channel();
@@ -10358,6 +10381,7 @@ mod tests {
                 mcp_plan: None,
                 native_fork: None,
                 subagent_policy: None,
+                swarm_policy: None,
             },
         );
     }
@@ -10668,6 +10692,7 @@ mod tests {
                     mcp_plan: None,
                     native_fork: None,
                     subagent_policy: None,
+                    swarm_policy: None,
                 },
                 Some("gen-1".to_owned()),
             )
@@ -10725,6 +10750,7 @@ mod tests {
             mcp_plan: None,
             native_fork: None,
             subagent_policy: None,
+            swarm_policy: None,
         };
 
         // A fresh launch never tries the Machine's previous generation.
@@ -11023,6 +11049,7 @@ mod tests {
             mcp_plan: None,
             native_fork: None,
             subagent_policy: None,
+            swarm_policy: None,
         };
         broker
             .sessions
