@@ -25,6 +25,7 @@ export interface UiBoundariesBaseline {
   version: 1;
   tsxStoreImports: string[];
   tsxApiImports: string[];
+  draftFiles?: string[];
 }
 
 export interface ParsedImport {
@@ -196,6 +197,19 @@ function collectFiles(rootDir: string, relDir: string, out: string[]): void {
   }
 }
 
+function collectAnyFiles(rootDir: string, relDir: string, out: string[]): void {
+  const absDir = resolve(rootDir, relDir);
+  if (!existsSync(absDir)) return;
+  for (const entry of readdirSync(absDir, { withFileTypes: true })) {
+    const childRel = posix.join(relDir, entry.name);
+    if (entry.isDirectory()) {
+      collectAnyFiles(rootDir, childRel, out);
+    } else if (entry.isFile() && entry.name !== ".gitkeep") {
+      out.push(childRel);
+    }
+  }
+}
+
 function resolveExistingModuleFile(rootDir: string, moduleBase: string): string | null {
   const candidates = [
     `${moduleBase}.tsx`,
@@ -321,6 +335,10 @@ export function scanUiBoundaries(rootDir: string): UiBoundaryScan {
     }
   }
 
+  const draftFiles: string[] = [];
+  collectAnyFiles(rootDir, "storybook/src/stories/Drafts", draftFiles);
+  draftFiles.sort();
+
   return {
     uiFetchCalls,
     impureComponentExports: scanComponentsBarrel(rootDir),
@@ -328,12 +346,14 @@ export function scanUiBoundaries(rootDir: string): UiBoundaryScan {
     impureServiceModules,
     tsxStoreImports,
     tsxApiImports,
+    draftFiles,
   };
 }
 
 export function evaluateUiBoundaries(
   scan: UiBoundaryScan,
   baseline: UiBoundariesBaseline,
+  opts: { noDrafts?: boolean } = {},
 ): UiBoundaryCheckResult {
   const errors: string[] = [];
 
@@ -362,6 +382,14 @@ export function evaluateUiBoundaries(
     errors.push(
       `[no-tsx-api] ${file} imports runtime api/* directly; move HTTP calls to a Layer 2 controller hook (.ts) or store action`,
     );
+  }
+
+  if (opts.noDrafts) {
+    for (const file of scan.draftFiles ?? []) {
+      errors.push(
+        `[no-drafts] temporary Pre-Plan draft file ${file} must be promoted or removed before merging to main`,
+      );
+    }
   }
 
   const currentStore = new Set(scan.tsxStoreImports);
@@ -416,7 +444,9 @@ function main(): void {
     process.exit(1);
   }
 
-  const result = evaluateUiBoundaries(scan, existing);
+  const noDrafts = process.argv.includes("--no-drafts") || process.env.COWBOY_NO_DRAFTS === "1";
+  const result = evaluateUiBoundaries(scan, existing, { noDrafts });
+  const draftCount = scan.draftFiles?.length ?? 0;
   if (result.errors.length > 0) {
     for (const err of result.errors) console.error(err);
     process.exit(1);
@@ -425,8 +455,10 @@ function main(): void {
   if (removable > 0) {
     console.log(`ui boundaries ok; ${removable} baseline entries can be removed with --update`);
   } else {
+    const draftNote =
+      draftCount > 0 ? `, drafts=${draftCount} (promote or remove before merging main)` : "";
     console.log(
-      `ui boundaries ok (0 ui fetch, 0 impure barrel exports, tsxStore=${scan.tsxStoreImports.length}, tsxApi=${scan.tsxApiImports.length})`,
+      `ui boundaries ok (0 ui fetch, 0 impure barrel exports, tsxStore=${scan.tsxStoreImports.length}, tsxApi=${scan.tsxApiImports.length}${draftNote})`,
     );
   }
 }

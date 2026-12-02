@@ -175,4 +175,30 @@ describe("check-ui-boundaries", () => {
     expect(regressed.errors[0]).toContain("[no-tsx-store]");
     expect(regressed.errors[0]).toContain("web/src/New.tsx");
   });
+
+  test("enforces --no-drafts on EVERY file under storybook/src/stories/Drafts while staying permissive by default", () => {
+    const dir = makeFixture({
+      "storybook/src/stories/Drafts/fixtureHelper.ts": "export const x = 1;\n",
+      "storybook/src/stories/Drafts/Demo.stories.tsx": "export default {};\n",
+    });
+    try {
+      const scan = scanUiBoundaries(dir);
+      expect(scan.draftFiles).toEqual([
+        "storybook/src/stories/Drafts/Demo.stories.tsx",
+        "storybook/src/stories/Drafts/fixtureHelper.ts",
+      ]);
+      const baseline: UiBoundariesBaseline = {
+        version: 1,
+        tsxStoreImports: [],
+        tsxApiImports: [],
+      };
+      expect(evaluateUiBoundaries(scan, baseline).errors).toEqual([]);
+      const strict = evaluateUiBoundaries(scan, baseline, { noDrafts: true });
+      expect(strict.errors.length).toBe(2);
+      expect(strict.errors[0]).toContain("[no-drafts]");
+      expect(strict.errors[1]).toContain("fixtureHelper.ts");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
