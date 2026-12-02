@@ -1,4 +1,4 @@
-import { fetchSessionInfoRaw } from "../api/sessionApi";
+import { useSessionInfo } from "../sessions/useSessionInfo";
 import { Alert, Button, Snackbar, TextField, Typography } from "@mui/material";
 import type React from "react";
 import {
@@ -29,7 +29,6 @@ import type { SessionMeta } from "../protocol";
 import { ResourceLightbox } from "../ResourceLightbox";
 import { SESSION_FOLDER_SHEET_HOST } from "../SessionFolderUi";
 import { SessionOverviewRows } from "../SessionList";
-import type { SessionInfoPayload } from "../sessionOverview";
 import { SessionReloadDialog } from "../SessionReloadDialog";
 import {
   type ProviderSettingsIntent,
@@ -41,13 +40,8 @@ import { Sheet } from "../Sheet";
 import { useSheetKeyboardDiagnostics } from "../sheetKeyboardDiagnostics";
 import { releaseMobileComposerFocus } from "../composer/mobileComposerFocus";
 import type { ProviderAuthShortcut } from "../providerAuthShortcut";
-import {
-  deleteSession,
-  type ErrorNotice,
-  renameSession,
-  stopAndTrashSession,
-  trashItems,
-} from "../store";
+import type { ErrorNotice } from "../store/types";
+import { deleteSession, renameSession, stopAndTrashSession, trashItems } from "./appDialogActions";
 import { movedToTrash } from "../trashFeedback";
 import { UNDO_NOTICE_MS } from "../undoHistory";
 import { useSurfaceProfile } from "../surface/SurfaceProfile";
@@ -223,25 +217,7 @@ export function SessionInfoShell({
   onClose: () => void;
 }): React.JSX.Element | null {
   const navbarAtBottom = useNavbarAtBottom();
-  const [info, setInfo] = useState<SessionInfoPayload | null>(null);
-  const [error, setError] = useState(false);
-  useEffect(() => {
-    if (!session) return undefined;
-    setInfo(null);
-    setError(false);
-    const ctrl = new AbortController();
-    void fetchSessionInfoRaw(session.id, ctrl.signal)
-      .then((r) =>
-        r.ok ? (r.json() as Promise<SessionInfoPayload>) : Promise.reject(new Error("not found")),
-      )
-      .then(setInfo)
-      .catch(() => {
-        if (!ctrl.signal.aborted) setError(true);
-      });
-    return () => {
-      ctrl.abort();
-    };
-  }, [session?.id]);
+  const { info, error } = useSessionInfo(session?.id);
   if (!session) return null;
   let body: React.JSX.Element;
   if (error) {

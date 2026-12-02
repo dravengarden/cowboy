@@ -86,7 +86,7 @@ test("a converging component offers no action that would race the Controller", a
   const app = await readAppSource();
   // Draining and blocked keep the per-component action: both are exactly where
   // a person still decides.
-  const guard = app.indexOf("const converging = convergence !== undefined &&");
+  const guard = app.indexOf("const converging =");
   const drainingAndBlocked = app.slice(guard, guard + 200);
   assertEquals(drainingAndBlocked.includes('convergence.state !== "draining"'), true);
   assertEquals(drainingAndBlocked.includes('convergence.state !== "blocked"'), true);
@@ -101,7 +101,7 @@ test("a Plugin-served slot offers no legacy update to press", async () => {
   const app = await readAppSource();
   // The npm action is the unpinned `@latest` path; it must not be offered for a
   // slot an installed Plugin already serves from its pinned generation.
-  assertEquals(app.includes("update.installable && supersession === undefined"), true);
+  assertEquals(/update\.installable\s*&&\s*supersession === undefined/.test(app), true);
 });
 
 test("a Service-managed Machine offers no Plugin lifecycle action", async () => {

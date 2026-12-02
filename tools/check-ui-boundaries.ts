@@ -14,7 +14,8 @@
  *
  * Non-increasing ratchets (`tools/ui-boundaries-baseline.json`):
  *   - `tsxStoreImports`: production `.tsx` files importing runtime `store` / `store/*`.
- *   - `tsxApiImports`: production `.tsx` files importing runtime `api/*`.
+ *   5. No production `.tsx` file under `web/src/` may import runtime `api/*`
+ *      (zero tolerance — HTTP calls belong in Layer 2 `.ts` hooks or store actions).
  *
  * Existing offenders may be removed freely; adding any new `.tsx` offender fails.
  * Run `bun tools/check-ui-boundaries.ts --update` to tighten the baseline after
@@ -364,13 +365,10 @@ export function evaluateUiBoundaries(
     }
   }
 
-  const allowedApi = new Set(baseline.tsxApiImports);
   for (const file of scan.tsxApiImports) {
-    if (!allowedApi.has(file)) {
-      errors.push(
-        `[tsx-api-ratchet] new direct runtime api/* import in ${file}; move HTTP calls to a Layer 2 controller hook (.ts) or store action`,
-      );
-    }
+    errors.push(
+      `[no-tsx-api] ${file} imports runtime api/* directly; move HTTP calls to a Layer 2 controller hook (.ts) or store action`,
+    );
   }
 
   const currentStore = new Set(scan.tsxStoreImports);

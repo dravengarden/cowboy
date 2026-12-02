@@ -123,9 +123,7 @@ describe("check-ui-boundaries", () => {
       ).toBe(true);
       expect(
         result.errors.some((e) =>
-          e.includes(
-            "[tsx-api-ratchet] new direct runtime api/* import in web/src/NewApiOffender.tsx",
-          ),
+          e.includes("[no-tsx-api] web/src/NewApiOffender.tsx imports runtime api/* directly"),
         ),
       ).toBe(true);
       // AllowedLegacyContainer is in baseline, so it must not error.

@@ -1,4 +1,8 @@
-import { deleteProviderAuthRaw, installMachinePluginRaw, providerApiFetch } from "./api/providerApi";
+import {
+  installMachineProviderPlugin,
+  logoutProviderServiceAuth,
+  providerManagementFetch,
+} from "./providerManagement/providerManagementActions";
 import {
   type EffectCapability,
   type MachineProviderInventory,
@@ -20,7 +24,6 @@ import {
   hasNativeAuthenticationBrowser,
   openAuthenticationUrl,
 } from "./openExternal";
-import { createPluginInstallRequest } from "./pluginInstallation.ts";
 import {
   providerAuthenticationCompleted,
   providerAuthenticationPromoting,
@@ -35,7 +38,6 @@ import {
   serviceAuthenticationProviderEntries,
   useProviderCatalog,
 } from "./providerCatalog";
-import { expectProviderResponse as expectSuccess } from "./providerDialogOwner";
 import { ProviderAuthenticationDialog } from "./providerManagement/ProviderAuthenticationDialog";
 import { providerCredentialTitle } from "./providerManagement/ProviderManagementCards";
 import { assertUnhandled, authenticationCopy } from "./providerManagement/providerManagementCopy";
@@ -164,7 +166,7 @@ function ProviderManagement({
   );
   const [errors, setErrors] = useState<Record<string, string>>({});
   const { owners, authentication, uninstall } = useProviderManagementDialogs({
-    fetch: (url, init) => providerApiFetch(url, init),
+    fetch: (url, init) => providerManagementFetch(url, init),
     executor: async (provider, method) =>
       providerAuthenticationExecutorEntry(
         await loadProviderCatalog(true),
@@ -382,13 +384,12 @@ function ProviderManagement({
           if (entry.release_state !== "ready" || !entry.artifact_digest) {
             throw new Error(entry.release_detail ?? "No signed runtime release is published");
           }
-          const response = await installMachinePluginRaw(machine.id, entry.provider_id, {
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify(
-              createPluginInstallRequest(entry.provider_version, entry.artifact_digest),
-            ),
-          });
-          await expectSuccess(response, "Provider installation failed");
+          await installMachineProviderPlugin(
+            machine.id,
+            entry.provider_id,
+            entry.provider_version,
+            entry.artifact_digest,
+          );
           return;
         }
         case "begin_service_authentication":
@@ -404,8 +405,7 @@ function ProviderManagement({
           const copy = authenticationCopy(
             resolveProviderAuthenticationPresentation(entry.manifest.authentication),
           );
-          const response = await deleteProviderAuthRaw(entry.provider_id);
-          await expectSuccess(response, copy.clearFailed);
+          await logoutProviderServiceAuth(entry.provider_id, copy.clearFailed);
           await refreshCatalog();
           return;
         }
