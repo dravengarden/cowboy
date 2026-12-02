@@ -88,6 +88,21 @@ adapter's lock moves `url` to 2.5.9 for RUSTSEC-2026-0592 (unbounded
 recursion in `Url::origin()` on nested `blob:` URLs). Native pins and its
 component release are unchanged.
 
+Component release 3.177.0 records `cowboy.provider-runtime` 1.3.53
+(`cowboy-antigravity-acp` 1.0.45), delivering Stage 3 of Antigravity
+orchestration (Cowboy-Hosted Swarm): `swarm-durable.mjs`, `facade-tools.mjs`,
+`facade.mjs`, `extensions.mjs`, `launch.mjs`, `proxy.mjs`, `presentation.mjs`,
+and `plan-gate.mjs` add the compact `Swarm` and `SwarmBoard` facade tools over
+Cowboy MCP (`cowboy_read`/`cowboy_execute` with deterministic operation IDs),
+strict fail-closed `descriptor.swarm_policy` parsing, depth-scoped worker tool
+gating (depth-1 workers expose `Swarm` + `SwarmBoard`; depth-2 helpers expose
+`SwarmBoard` only; read-only and MCP restrictions fail closed), and live
+`cowboySwarm` capability sync while preserving the 52 KiB Priority-1 tool
+budget. `antigravity` advances to 0.2.57, and the six companion Providers
+pinning `cowboy.provider-runtime` advance by one patch version with unchanged
+runtime bytes (`claude-code` 3.20.101, `claude-deepseek` 3.1.118, `codex`
+3.6.59, `codex-deepseek` 3.1.117, `deepseek-harness` 1.0.74, `grok` 3.2.59).
+
 Component release 3.176.0 records `cowboy.provider-runtime` 1.3.52
 (`cowboy-antigravity-acp` 1.0.44), fixing two live production issues discovered
 during Antigravity M3 acceptance: (1) `extensions.mjs`, `facade.mjs`, and
