@@ -1336,6 +1336,10 @@ impl Supervisor {
             .behavior
             .ok_or_else(|| "missing signed Provider behavior".to_owned())?;
         let mut launch = self.start_session(&expected.id)?;
+        // R3-H4: install the runtime reset fence BEFORE begin_provider_reload
+        // publishes the target release in Hub so no live worker snapshot can
+        // race into restart recovery in the interval.
+        let reload_fence = runtime.begin_reload_fence(&expected.id);
         self.hub.begin_provider_reload(
             expected,
             generation.version,
@@ -1350,6 +1354,7 @@ impl Supervisor {
             .clone_into(&mut launch.provider_generation_digest);
         launch.provider_behavior = Some(behavior.clone());
         runtime.reset(launch);
+        reload_fence.disarm();
         Ok(())
     }
 

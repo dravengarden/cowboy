@@ -166,8 +166,13 @@ impl MachinePluginStore {
 
     /// Called only by the authenticated wipe writer. Retain operation fences
     /// and bound identity; deleting them would let old login requests be reused.
+    #[cfg(test)]
     pub(super) fn revoke_native_profiles(&self, provider: &str) -> Result<()> {
         let _guard = self.auth_candidates.lock();
+        self.revoke_native_profiles_locked(provider)
+    }
+
+    pub(super) fn revoke_native_profiles_locked(&self, provider: &str) -> Result<()> {
         let root = self.native_profile_root(provider);
         match fs::symlink_metadata(&root) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),

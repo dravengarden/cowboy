@@ -713,7 +713,11 @@ impl MachinePluginStore {
             "Provider authentication activation task failed",
             move || -> Result<()> {
                 lease_check.check()?;
-                if let Err(error) = store.commit_prepared_auth(&envelope, Some(&package), prepared) {
+                let auth_guard = store.auth_candidates.lock();
+                if let Err(error) =
+                    store.commit_prepared_auth(&envelope, Some(&package), prepared, &auth_guard)
+                {
+                    drop(auth_guard);
                     lease_check.check()?;
                     if let Err(rollback_error) =
                         Self::restore_activation_checked(&plugin_root, &activation, &lease_check)

@@ -155,20 +155,23 @@ pub(super) fn fail_rejected_recovery_command(
         fence.state = RecoveryFenceState::Failed;
         startups.remove(session_id);
         let mut pending = shared.pending.lock();
-        let mut sent = shared.sent.lock();
-        let mut attempted = shared.attempted_sends.lock();
+        let sent = shared.sent.lock();
+        let attempted = shared.attempted_sends.lock();
         let mut fenced_cmds = shared.fenced_commands.lock();
+        // R3-H2: only extract prompts that have NEVER been sent or attempted
+        // on the transport; retain already-attempted prompts with their attempt
+        // evidence intact for authoritative ACK or ambiguous-delivery settlement.
         let prompt_keys: Vec<String> = pending
             .iter()
-            .filter(|(_, cmd)| {
+            .filter(|(key, cmd)| {
                 matches!(cmd, CoreCommand::Prompt { session_id: owner, .. } if owner == session_id)
+                    && !sent.contains(*key)
+                    && !attempted.contains(*key)
             })
             .map(|(key, _)| key.clone())
             .collect();
         let mut extracted = Vec::with_capacity(prompt_keys.len());
         for key in prompt_keys {
-            sent.remove(&key);
-            attempted.remove(&key);
             fenced_cmds.remove(&key);
             if let Some(cmd) = pending.remove(&key) {
                 extracted.push(cmd);
@@ -1339,7 +1342,7 @@ fn next_id_shared(shared: &Shared, prefix: &str) -> String {
     format!("{prefix}-{n}")
 }
 
-fn reset_shared(shared: &Shared, mut session: StartSession, fence_id: Option<u64>) {
+pub(super) fn reset_shared(shared: &Shared, mut session: StartSession, fence_id: Option<u64>) {
     session.adopt_only = true;
     if session.generation.is_empty() {
         session.generation.clone_from(&shared.desired_generation);
@@ -1366,29 +1369,32 @@ fn reset_shared(shared: &Shared, mut session: StartSession, fence_id: Option<u64
         .lock()
         .insert(session_id.clone(), session.clone());
     let ensure_key = format!("ensure:{session_id}");
-    queue_shared(shared, ensure_key, CoreCommand::EnsureSession { session });
-    if same_provider_release {
-        super::queue_persisted_config_for_session(shared, &session_id, true);
-    }
     let command_id = next_id_shared(shared, "reset");
-    shared
-        .active_reset_commands
-        .lock()
-        .insert(session_id.clone(), command_id.clone());
+    let ensure_cmd = CoreCommand::EnsureSession { session };
+    let stop_cmd = CoreCommand::StopSession {
+        session_id: session_id.clone(),
+        command_id: command_id.clone(),
+    };
+    super::snapshot::capture_departing_cleanup_for_command(shared, &ensure_cmd);
+    super::snapshot::capture_departing_cleanup_for_command(shared, &stop_cmd);
     if let Some(target_fence_id) = fence_id
         && let Some(fence) = shared.recovery_fences.lock().get_mut(&session_id)
         && fence.id == target_fence_id
     {
         fence.command_id = Some(command_id.clone());
     }
-    queue_shared(
+    super::reset_admission::stage_reset_commands(
         shared,
-        command_id.clone(),
-        CoreCommand::StopSession {
-            session_id,
-            command_id,
-        },
+        &session_id,
+        ensure_key,
+        ensure_cmd,
+        command_id,
+        stop_cmd,
     );
+    if same_provider_release {
+        super::queue_persisted_config_for_session(shared, &session_id, true);
+    }
+    let _ = shared.notify.send(());
 }
 
 #[cfg(test)]
@@ -1854,6 +1860,83 @@ mod tests {
         assert!(
             cleared.is_none() || cleared == Some(serde_json::Value::Null),
             "machine reconnect must reconcile dispatch_unconfirmed deferred receipt"
+        );
+    }
+
+    #[tokio::test]
+    async fn fail_rejected_recovery_command_retains_already_attempted_prompts() {
+        let hub = crate::core::Hub::new();
+        hub.create_local_session(
+            "r3-h2".into(),
+            "codex".into(),
+            "/tmp".into(),
+            "test".into(),
+            crate::model::SessionOrigin::Web,
+            false,
+        );
+        let rt = super::super::RemoteRuntime::for_test(
+            hub,
+            vec![super::super::tests::snapshot("r3-h2")],
+        );
+        rt.shared.recovery_fences.lock().insert(
+            "r3-h2".into(),
+            RecoveryFence {
+                id: 1,
+                pre_recovery_epoch: "epoch-old".into(),
+                state: RecoveryFenceState::AwaitingReplacement,
+                command_id: Some("recover-1".into()),
+            },
+        );
+        let prompt = |cid: &str, text: &str| CoreCommand::Prompt {
+            session_id: "r3-h2".into(),
+            command_id: cid.into(),
+            turn_id: format!("turn-{cid}"),
+            content: vec![serde_json::json!({"type": "text", "text": text})],
+            cmid: Some(format!("cmid-{cid}")),
+            trace: None,
+            echo_artifacts: false,
+            observe_subagents: false,
+            expected_worker_epoch: None,
+            acknowledged_uncertain_sequence: None,
+        };
+        {
+            let mut pending = rt.shared.pending.lock();
+            pending.insert("p-unsent".into(), prompt("p-unsent", "unsent"));
+            pending.insert("p-sent".into(), prompt("p-sent", "sent"));
+            pending.insert("p-attempted".into(), prompt("p-attempted", "attempted"));
+        }
+        rt.shared.sent.lock().insert("p-sent".into());
+        rt.shared
+            .attempted_sends
+            .lock()
+            .insert("p-attempted".into());
+        rt.shared.fenced_commands.lock().insert("p-unsent".into());
+
+        assert!(fail_rejected_recovery_command(
+            &rt.shared,
+            "r3-h2",
+            "recover-1",
+            "recovery refused"
+        ));
+
+        let pending = rt.shared.pending.lock();
+        assert!(
+            pending.get("p-unsent").is_none(),
+            "unattempted prompt must be extracted"
+        );
+        assert!(
+            pending.get("p-sent").is_some(),
+            "R3-H2: sent prompt must remain pending for authoritative ACK"
+        );
+        assert!(
+            pending.get("p-attempted").is_some(),
+            "R3-H2: attempted prompt must remain pending for ambiguous settlement"
+        );
+        assert!(rt.shared.sent.lock().contains("p-sent"));
+        assert!(rt.shared.attempted_sends.lock().contains("p-attempted"));
+        assert_eq!(
+            rt.shared.recovery_fences.lock()["r3-h2"].state,
+            RecoveryFenceState::Failed
         );
     }
 }

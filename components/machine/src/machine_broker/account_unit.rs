@@ -12,6 +12,10 @@ pub(super) struct PendingCoreCommandGuard {
     /// Prompt `(session_id, command_id)` counted in `queued_core_prompts`
     /// through routing/discard until this guard drops (R7-M2).
     pub(super) core_prompt: Option<(String, String)>,
+    /// Monotonic ingress sequence for `CoreCommand::EnsureSession`, used to
+    /// prevent an earlier queued declaration from clearing a later
+    /// overflowed adopt-only declaration's fence (R2-H5).
+    pub(super) ensure_seq: Option<u64>,
 }
 
 impl Drop for PendingCoreCommandGuard {

@@ -9,10 +9,12 @@
 
 mod snapshot;
 use declarations::{resend_declaration, update_declaration};
+pub use reset_lifecycle::ReloadFenceGuard;
+use reset_lifecycle::{begin_reset, reset_after_workspace_replacement};
 #[cfg(test)]
 use snapshot::apply_snapshot;
 pub use snapshot::{CrashedWorkerObservation, CrashedWorkerSighting};
-use snapshot::{begin_reset, project_snapshot, project_snapshot_with_protocol, queue_permission};
+use snapshot::{project_snapshot, project_snapshot_with_protocol, queue_permission};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -44,6 +46,7 @@ mod notice_recovery;
 mod pending_commands;
 mod prompt_tracking;
 mod reset_admission;
+mod reset_lifecycle;
 mod startup_watch;
 pub mod turn_end;
 mod worker_authority;
@@ -58,6 +61,7 @@ use config_sync::queue_persisted_config;
 use config_sync::{
     discard_pending_config, fail_config_startup, queue_config_value,
     queue_persisted_config_for_session, sync_config_for_worker, take_pending_prompts,
+    take_unattempted_pending_prompts,
 };
 use pending_commands::PendingCommands;
 #[cfg(test)]
@@ -177,6 +181,26 @@ pub struct Shared {
     /// (or `parking:*` placeholder) owning the active reset for each session,
     /// so a stale superseded ACK cannot dismantle a newer reset.
     active_reset_commands: Mutex<HashMap<String, String>>,
+    /// Exact `PendingCommands` version of `ensure:<sid>` paired with the active
+    /// `reset-*` stop so `send_pending` never sends a reset stop without its
+    /// declaration on the current connection (R2-H6).
+    active_reset_ensure_versions: Mutex<HashMap<String, u64>>,
+    /// Latest `EnsureSession` version written on the current broker connection
+    /// (cleared beside `sent` on reconnect; R2-H6).
+    sent_ensure_versions: Mutex<HashMap<String, u64>>,
+    /// Exact `EnsureSession` version explicitly accepted by Machine
+    /// (`CommandAck { command_id: "ensure:<sid>", accepted: true }`) on the
+    /// current broker connection so `reset-` stops never pipeline into an
+    /// older unfenced broker (R3-M15, R3-M17).
+    accepted_reset_ensure_versions: Mutex<HashMap<String, u64>>,
+    /// Monotonic version counter for reset & cancellation ownership (R2-M2).
+    reset_generation: AtomicU64,
+    /// Current versioned reset/cancellation owner per session (R2-M2).
+    active_reset_owners: Mutex<HashMap<String, u64>>,
+    /// Bounded set of `(session_id, worker_epoch)` observed terminal/ownerless
+    /// while a reset is active so cancellation never treats an exited worker as
+    /// a live survivor (R2-M3).
+    reset_terminated_epochs: Mutex<HashSet<(String, String)>>,
     /// The epoch each reset replaces, and the replacement's own snapshot when
     /// it reached this Controller before the reset acknowledgement. Snapshots
     /// are ignored while resetting and the acknowledgement forgets the old
@@ -330,6 +354,12 @@ impl RemoteRuntime {
                 config_startups: Mutex::new(HashSet::new()),
                 resetting: Mutex::new(HashSet::new()),
                 active_reset_commands: Mutex::new(HashMap::new()),
+                active_reset_ensure_versions: Mutex::new(HashMap::new()),
+                sent_ensure_versions: Mutex::new(HashMap::new()),
+                accepted_reset_ensure_versions: Mutex::new(HashMap::new()),
+                reset_generation: AtomicU64::new(0),
+                active_reset_owners: Mutex::new(HashMap::new()),
+                reset_terminated_epochs: Mutex::new(HashSet::new()),
                 reset_replacements: Mutex::new(HashMap::new()),
                 optimistic_revivals: Mutex::new(HashSet::new()),
                 highwaters: Mutex::new(Arc::new(RuntimeHighwaters::new())),
@@ -426,6 +456,12 @@ impl RemoteRuntime {
                 ),
                 resetting: Mutex::new(HashSet::new()),
                 active_reset_commands: Mutex::new(HashMap::new()),
+                active_reset_ensure_versions: Mutex::new(HashMap::new()),
+                sent_ensure_versions: Mutex::new(HashMap::new()),
+                accepted_reset_ensure_versions: Mutex::new(HashMap::new()),
+                reset_generation: AtomicU64::new(0),
+                active_reset_owners: Mutex::new(HashMap::new()),
+                reset_terminated_epochs: Mutex::new(HashSet::new()),
                 reset_replacements: Mutex::new(HashMap::new()),
                 optimistic_revivals: Mutex::new(HashSet::new()),
                 highwaters: Mutex::new(Arc::new(RuntimeHighwaters::new())),
@@ -1271,7 +1307,7 @@ impl RemoteRuntime {
         let cancelled = {
             let startups = self.shared.config_startups.lock();
             if startups.contains(session_id) {
-                take_pending_prompts(&self.shared, session_id)
+                take_unattempted_pending_prompts(&self.shared, session_id)
             } else {
                 Vec::new()
             }
@@ -1438,26 +1474,42 @@ impl RemoteRuntime {
             .insert(session_id.clone(), session.clone());
         // Declared adopt-only before the reset stop, which waits with it for its MCP
         // plan (reset_admission), so Machine relaunches from this specification.
+        // Enqueue both commands and record the active reset owner atomically so a
+        // racing admission denial never observes a half-staged replacement reset.
         let ensure_key = format!("ensure:{session_id}");
-        self.queue(ensure_key, CoreCommand::EnsureSession { session });
+        let command_id = self.next_id("reset");
+        let ensure_cmd = CoreCommand::EnsureSession { session };
+        let stop_cmd = CoreCommand::StopSession {
+            session_id: session_id.clone(),
+            command_id: command_id.clone(),
+        };
+        snapshot::capture_departing_cleanup_for_command(&self.shared, &ensure_cmd);
+        snapshot::capture_departing_cleanup_for_command(&self.shared, &stop_cmd);
+        notice_recovery::refresh_recovery_fence_for_reset(&self.shared, &session_id, &command_id);
+        reset_admission::stage_reset_commands(
+            &self.shared,
+            &session_id,
+            ensure_key,
+            ensure_cmd,
+            command_id,
+            stop_cmd,
+        );
         // Cross-version reloads must wait for the replacement's own option
         // snapshot. Values accepted by the old release may have been removed.
         if same_provider_release {
             queue_persisted_config_for_session(&self.shared, &session_id, true);
         }
-        let command_id = self.next_id("reset");
-        self.shared
-            .active_reset_commands
-            .lock()
-            .insert(session_id.clone(), command_id.clone());
-        notice_recovery::refresh_recovery_fence_for_reset(&self.shared, &session_id, &command_id);
-        self.queue(
-            command_id.clone(),
-            CoreCommand::StopSession {
-                session_id,
-                command_id,
-            },
-        );
+        let _ = self.shared.notify.send(());
+    }
+
+    /// Install the runtime reset fence BEFORE `Hub::begin_provider_reload`
+    /// publishes the target release in Hub so no live worker snapshot can race
+    /// into restart recovery between Hub mutation and `runtime.reset` (R3-H4).
+    /// Dropping the returned guard without disarming reverts the pre-fence if
+    /// `begin_provider_reload` fails.
+    pub fn begin_reload_fence(&self, session_id: &str) -> ReloadFenceGuard {
+        let generation = begin_reset(&self.shared, session_id);
+        ReloadFenceGuard::new(Arc::clone(&self.shared), session_id.to_owned(), generation)
     }
 
     pub fn worker_matches_execution(
@@ -1794,7 +1846,10 @@ async fn connection_manager(
             None => match connect_settled(&shared.socket).await {
                 Ok((reader, writer, workers, buffered, protocol)) => {
                     shared.protocol.store(protocol, Ordering::Release);
-                    merge_worker_snapshots_with_protocol(&shared, workers, protocol).await;
+                    // R3-M13: reconcile reset liveness and prune missing
+                    // workers from the handshake Welcome inventory BEFORE
+                    // send_declarations runs in `connected`.
+                    update_worker_snapshots(&shared, workers, protocol).await;
                     Ok((reader, writer, buffered, protocol))
                 }
                 Err(error) => Err(error),
@@ -1819,6 +1874,8 @@ async fn connection_manager(
         shared.account_stop_epoch.fetch_add(1, Ordering::AcqRel);
         notice_recovery::set_connected_if_active(&shared);
         shared.sent.lock().clear();
+        shared.sent_ensure_versions.lock().clear();
+        shared.accepted_reset_ensure_versions.lock().clear();
         if let Err(error) = connected(&shared, reader, writer, buffered, &mut notify_rx).await {
             tracing::warn!(error = %error, "Machine broker connection dropped");
         }
@@ -1911,21 +1968,127 @@ async fn send_pending<W: tokio::io::AsyncWrite + Unpin + Send>(
     commands.sort_by_key(|(_, _, command)| command_priority(command));
     let mut deferred = HashSet::new();
     for (key, version, command) in commands {
-        // Already carried by this connection or fenced after failed recovery.
-        if shared.sent.lock().contains(&key) || shared.fenced_commands.lock().contains(&key) {
+        let adopt_only_session = match &command {
+            CoreCommand::EnsureSession { session } if session.adopt_only => {
+                Some(session.session_id.clone())
+            }
+            _ => None,
+        };
+        if !can_send_pending_command(
+            shared,
+            writer,
+            &key,
+            version,
+            &command,
+            adopt_only_session.as_deref(),
+            &mut deferred,
+        )
+        .await?
+        {
             continue;
         }
-        if !command_supported(shared, &command) {
-            anyhow::ensure!(
-                command.session_id().is_some(),
-                "Machine runtime upgrade required for account-scoped Provider maintenance"
-            );
-            if let Some(session_id) = command.session_id() {
+        let Some(mut command) =
+            reset_admission::current(shared, &key, version, command, &mut deferred)
+        else {
+            continue;
+        };
+        if let CoreCommand::StopSession {
+            session_id,
+            command_id,
+        } = &command
+            && command_id.starts_with("reset-")
+            && !reset_admission::reset_stop_paired_and_sent(shared, session_id, command_id)
+        {
+            continue;
+        }
+        if !config_sync::prepare_or_park_prompt_for_send(shared, &key, version, &mut command) {
+            continue;
+        }
+        notice_recovery::record_dispatch_worker_epoch_if_notice(shared, &command).await;
+        match native_admission::send(shared, writer, Some((&key, version)), command.clone()).await?
+        {
+            native_admission::SendOutcome::Sent => {
+                // R3-M11: mark `key` sent ONLY if `version` is still the
+                // current pending entry; a newer reset staged during socket
+                // write must stay unsent and trigger an immediate retry pass.
+                let still_current = {
+                    let pending = shared.pending.lock();
+                    let mut sent = shared.sent.lock();
+                    if pending.version(&key) == Some(version) {
+                        sent.insert(key);
+                        if let CoreCommand::EnsureSession { session } = &command {
+                            shared
+                                .sent_ensure_versions
+                                .lock()
+                                .insert(session.session_id.clone(), version);
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if !still_current {
+                    let _ = shared.notify.send(());
+                }
+            }
+            native_admission::SendOutcome::Skipped => {
+                if let Some(sid) = adopt_only_session {
+                    deferred.insert(sid);
+                }
+            }
+            native_admission::SendOutcome::Denied => {
+                if let Some(sid) = adopt_only_session {
+                    deferred.insert(sid);
+                }
+                reset_admission::denied(shared, key, version, &command).await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn can_send_pending_command<W: tokio::io::AsyncWrite + Unpin + Send>(
+    shared: &Arc<Shared>,
+    writer: &mut W,
+    key: &str,
+    version: u64,
+    command: &CoreCommand,
+    adopt_only_session: Option<&str>,
+    deferred: &mut HashSet<String>,
+) -> Result<bool> {
+    if shared.fenced_commands.lock().contains(key) {
+        if let Some(sid) = adopt_only_session {
+            deferred.insert(sid.to_owned());
+        }
+        return Ok(false);
+    }
+    if shared.sent.lock().contains(key) {
+        return Ok(false);
+    }
+    if !command_supported(shared, command) {
+        if let Some(sid) = adopt_only_session {
+            deferred.insert(sid.to_owned());
+        }
+        anyhow::ensure!(
+            command.session_id().is_some(),
+            "Machine runtime upgrade required for account-scoped Provider maintenance"
+        );
+        if let Some(session_id) = command.session_id() {
+            if key == format!("ensure:{session_id}") {
+                reset_admission::handle_ensure_command_ack(
+                    shared,
+                    session_id,
+                    Some(version),
+                    false,
+                    Some("Machine runtime upgrade required for the selected subscription"),
+                )
+                .await;
+            } else {
                 handle_frame(
                     shared,
                     Frame::CommandAck {
                         session_id: session_id.to_owned(),
-                        command_id: key,
+                        command_id: key.to_owned(),
                         accepted: false,
                         reason: Some(
                             "Machine runtime upgrade required for the selected subscription"
@@ -1936,52 +2099,36 @@ async fn send_pending<W: tokio::io::AsyncWrite + Unpin + Send>(
                 )
                 .await?;
             }
-            continue;
         }
-        if command
-            .session_id()
-            .is_some_and(|id| !shared.hub.accepts_runtime_projection(id))
-            && !account_stop::delivered_without_projection(&command)
+        return Ok(false);
+    }
+    if command
+        .session_id()
+        .is_some_and(|id| !shared.hub.accepts_runtime_projection(id))
+        && !account_stop::delivered_without_projection(command)
+    {
+        if let Some(sid) = adopt_only_session {
+            deferred.insert(sid.to_owned());
+        }
+        return Ok(false);
+    }
+    if let CoreCommand::Prompt { session_id, .. } = command {
+        let startups = shared.config_startups.lock();
+        let recovery_fences = shared.recovery_fences.lock();
+        if startups.contains(session_id)
+            || recovery_fences.contains_key(session_id)
+            || !shared.pending.lock().contains_key(key)
         {
-            continue;
-        }
-        if let CoreCommand::Prompt { session_id, .. } = &command {
-            let startups = shared.config_startups.lock();
-            let recovery_fences = shared.recovery_fences.lock();
-            if startups.contains(session_id)
-                || recovery_fences.contains_key(session_id)
-                || !shared.pending.lock().contains_key(&key)
-            {
-                continue;
-            }
-        }
-        if !shared.pending.lock().contains_key(&key) {
-            continue;
-        }
-        let Some(mut command) =
-            reset_admission::current(shared, &key, version, command, &mut deferred)
-        else {
-            continue;
-        };
-        if !config_sync::prepare_or_park_prompt_for_send(shared, &key, version, &mut command) {
-            continue;
-        }
-        notice_recovery::record_dispatch_worker_epoch_if_notice(shared, &command).await;
-        match native_admission::send(shared, writer, Some((&key, version)), command.clone()).await?
-        {
-            native_admission::SendOutcome::Sent => {
-                shared.sent.lock().insert(key);
-            }
-            native_admission::SendOutcome::Skipped => {}
-            native_admission::SendOutcome::Denied => {
-                let still_current = shared.pending.lock().version(&key) == Some(version);
-                if still_current {
-                    reset_admission::denied(shared, writer, key, &command).await?;
-                }
-            }
+            return Ok(false);
         }
     }
-    Ok(())
+    if !shared.pending.lock().contains_key(key) {
+        if let Some(sid) = adopt_only_session {
+            deferred.insert(sid.to_owned());
+        }
+        return Ok(false);
+    }
+    Ok(true)
 }
 
 fn command_priority(command: &CoreCommand) -> (u8, u8, String) {
@@ -2229,6 +2376,98 @@ fn reject_foreign_frame(shared: &Shared, session_id: &str, frame: &str) {
 
 use crate::subagent_transcripts::divert;
 
+async fn apply_command_ack(
+    shared: &Arc<Shared>,
+    session_id: String,
+    command_id: String,
+    accepted: bool,
+    reason: Option<String>,
+    command: Option<CoreCommand>,
+    parked_ambiguous: bool,
+) {
+    snapshot::clear_departing_cleanup_on_ack(
+        shared,
+        &session_id,
+        &command_id,
+        accepted,
+        command.as_ref(),
+    );
+    snapshot::handle_crashed_drain_command_ack(
+        shared,
+        &session_id,
+        command.as_ref(),
+        accepted,
+        reason.as_deref(),
+    );
+    if !accepted && matches!(&command, Some(CoreCommand::CancelSubagent { .. })) {
+        shared.hub.broadcast_error(
+            Some(session_id.clone()),
+            reason
+                .clone()
+                .unwrap_or_else(|| "the subagent could not be stopped".to_owned()),
+        );
+    }
+    account_stop::acknowledge(
+        shared,
+        &command_id,
+        command.as_ref(),
+        accepted,
+        reason.as_deref(),
+    );
+    if let Some(CoreCommand::Prompt {
+        trace: Some(trace), ..
+    }) = &command
+        && let Some((_, telemetry)) = shared.telemetry.lock().as_ref()
+    {
+        telemetry.finish_delivery_trace(trace, accepted);
+    }
+    let reset_stop = matches!(&command, Some(CoreCommand::RecoverExecutionSession { .. }))
+        || matches!(
+            &command,
+            Some(CoreCommand::StopSession { command_id, .. }) if command_id.starts_with("reset-")
+        );
+    if let Some(CoreCommand::StopSession { command_id, .. }) = &command
+        && !command_id.starts_with("reset-")
+    {
+        shared.declarations.lock().remove(&session_id);
+        shared.workers.lock().remove(&session_id);
+    }
+    let is_current_reset = if reset_stop {
+        match reset_admission::complete_current_reset_ack(
+            shared,
+            &session_id,
+            &command_id,
+            accepted,
+            reason.as_deref(),
+        )
+        .await
+        {
+            reset_admission::ResetAckDisposition::Superseded => false,
+            reset_admission::ResetAckDisposition::Handled => return,
+            reset_admission::ResetAckDisposition::Completed => true,
+        }
+    } else {
+        false
+    };
+    if !accepted
+        && matches!(&command, Some(CoreCommand::EnsureSession { .. }))
+        && shared.optimistic_revivals.lock().remove(&session_id)
+        && shared.hub.status(&session_id) == Some(Status::Starting)
+    {
+        shared.hub.set_status(&session_id, Status::Exited, None);
+    }
+    if !accepted && !parked_ambiguous {
+        notice_recovery::handle_rejected_ack(
+            shared,
+            &session_id,
+            &command_id,
+            command,
+            is_current_reset,
+            reason,
+        );
+    }
+}
+
 #[allow(clippy::too_many_lines)] // One exhaustive wire-frame dispatch keeps broker ordering visible.
 async fn handle_frame<W: tokio::io::AsyncWrite + Unpin + Send>(
     shared: &Arc<Shared>,
@@ -2264,6 +2503,17 @@ async fn handle_frame<W: tokio::io::AsyncWrite + Unpin + Send>(
                 reject_foreign_frame(shared, &session_id, "CommandAck");
                 return Ok(());
             }
+            if command_id == format!("ensure:{session_id}") {
+                Box::pin(reset_admission::handle_ensure_command_ack(
+                    shared,
+                    &session_id,
+                    None,
+                    accepted,
+                    reason.as_deref(),
+                ))
+                .await;
+                return Ok(());
+            }
             let Some((command, parked_ambiguous)) = notice_recovery::take_acked_command(
                 shared,
                 &session_id,
@@ -2273,100 +2523,16 @@ async fn handle_frame<W: tokio::io::AsyncWrite + Unpin + Send>(
             ) else {
                 return Ok(());
             };
-            snapshot::clear_departing_cleanup_on_ack(
+            apply_command_ack(
                 shared,
-                &session_id,
-                &command_id,
+                session_id,
+                command_id,
                 accepted,
-                command.as_ref(),
-            );
-            snapshot::handle_crashed_drain_command_ack(
-                shared,
-                &session_id,
-                command.as_ref(),
-                accepted,
-                reason.as_deref(),
-            );
-            if !accepted && matches!(&command, Some(CoreCommand::CancelSubagent { .. })) {
-                shared.hub.broadcast_error(
-                    Some(session_id.clone()),
-                    reason
-                        .clone()
-                        .unwrap_or_else(|| "the subagent could not be stopped".to_owned()),
-                );
-            }
-            account_stop::acknowledge(
-                shared,
-                &command_id,
-                command.as_ref(),
-                accepted,
-                reason.as_deref(),
-            );
-            if let Some(CoreCommand::Prompt {
-                trace: Some(trace), ..
-            }) = &command
-                && let Some((_, telemetry)) = shared.telemetry.lock().as_ref()
-            {
-                telemetry.finish_delivery_trace(trace, accepted);
-            }
-            let reset_stop = matches!(&command, Some(CoreCommand::RecoverExecutionSession { .. }))
-                || matches!(
-                    &command,
-                    Some(CoreCommand::StopSession { command_id, .. })
-                        if command_id.starts_with("reset-")
-                );
-            let is_current_reset = reset_stop
-                && shared
-                    .active_reset_commands
-                    .lock()
-                    .get(&session_id)
-                    .is_some_and(|active| active == &command_id);
-            if let Some(CoreCommand::StopSession { command_id, .. }) = &command {
-                if !command_id.starts_with("reset-") {
-                    shared.declarations.lock().remove(&session_id);
-                    shared.workers.lock().remove(&session_id);
-                } else if is_current_reset && accepted {
-                    shared.workers.lock().remove(&session_id);
-                }
-            }
-            if is_current_reset {
-                shared.resetting.lock().remove(&session_id);
-                shared.active_reset_commands.lock().remove(&session_id);
-                let replacement = shared
-                    .reset_replacements
-                    .lock()
-                    .remove(&session_id)
-                    .and_then(|(_, pending)| pending);
-                if accepted && let Some(worker) = replacement {
-                    adopt_snapshot(shared, &worker).await;
-                }
-                shared.hub.set_status(
-                    &session_id,
-                    if accepted {
-                        Status::Starting
-                    } else {
-                        Status::Crashed
-                    },
-                    None,
-                );
-            }
-            if !accepted
-                && matches!(&command, Some(CoreCommand::EnsureSession { .. }))
-                && shared.optimistic_revivals.lock().remove(&session_id)
-                && shared.hub.status(&session_id) == Some(Status::Starting)
-            {
-                shared.hub.set_status(&session_id, Status::Exited, None);
-            }
-            if !accepted && !parked_ambiguous {
-                notice_recovery::handle_rejected_ack(
-                    shared,
-                    &session_id,
-                    &command_id,
-                    command,
-                    is_current_reset,
-                    reason,
-                );
-            }
+                reason,
+                command,
+                parked_ambiguous,
+            )
+            .await;
         }
         Frame::Snapshot { worker } => {
             if foreign_session(shared, &worker.session_id) {
@@ -2437,6 +2603,7 @@ async fn update_worker_snapshots(
         .iter()
         .map(|worker| worker.session_id.clone())
         .collect();
+    snapshot::observe_reset_welcome_termination(shared, &workers);
     merge_worker_snapshots_with_protocol(shared, workers, runtime_protocol).await;
     shared.workers.lock().retain(|id, _| ids.contains(id));
     snapshot::retain_crashed_sightings_after_welcome(shared, &ids);
@@ -2997,63 +3164,6 @@ fn handle_rejected_command_with_provenance(
         hub.requeue_prompt(session_id, text, content, cmid, origin, initiator);
     }
     hub.broadcast_error(Some(session_id.to_owned()), reason);
-}
-
-fn reset_after_workspace_replacement(shared: &Shared, session_id: &str) {
-    if !shared.hub.accepts_runtime_projection(session_id) {
-        return;
-    }
-    let Some(mut session) = shared
-        .declarations
-        .lock()
-        .get(session_id)
-        .cloned()
-        .or_else(|| {
-            shared
-                .workers
-                .lock()
-                .get(session_id)
-                .and_then(|worker| worker.launch.clone())
-        })
-    else {
-        shared.hub.set_status(
-            session_id,
-            Status::Crashed,
-            Some("workspace changed but no replacement launch metadata is available".to_owned()),
-        );
-        return;
-    };
-    session.adopt_only = false;
-    if session.generation.is_empty() {
-        session.generation.clone_from(&shared.desired_generation);
-    }
-    begin_reset(shared, session_id);
-    shared.config_startups.lock().insert(session_id.to_owned());
-    shared.config_sync_epochs.lock().remove(session_id);
-    shared
-        .declarations
-        .lock()
-        .insert(session_id.to_owned(), session.clone());
-    let ensure_key = format!("ensure:{session_id}");
-    insert_pending(shared, ensure_key, CoreCommand::EnsureSession { session });
-    queue_persisted_config_for_session(shared, session_id, true);
-    let value = shared.command_counter.fetch_add(1, Ordering::Relaxed);
-    let command_id = format!("reset-{}-{value}", std::process::id());
-    shared
-        .active_reset_commands
-        .lock()
-        .insert(session_id.to_owned(), command_id.clone());
-    notice_recovery::refresh_recovery_fence_for_reset(shared, session_id, &command_id);
-    insert_pending(
-        shared,
-        command_id.clone(),
-        CoreCommand::StopSession {
-            session_id: session_id.to_owned(),
-            command_id,
-        },
-    );
-    shared.hub.set_status(session_id, Status::Starting, None);
-    let _ = shared.notify.send(());
 }
 
 #[cfg(test)]
@@ -5253,25 +5363,58 @@ mod tests {
         let mut written = 0;
         for id in &ids {
             runtime.reset(snapshot(id).launch.unwrap());
-            let wire = pending_wire_commands(&runtime).await;
-            // EnsureSession, the reset Stop and its replayed options; nothing
-            // that an earlier wake already carried.
+            let pass1 = pending_wire_commands(&runtime).await;
+            // EnsureSession (and any replayed options) leave first; nothing
+            // that an earlier wake already carried, and StopSession waits for
+            // Machine's explicit correlated Ensure acceptance ACK (R3-M17).
             assert!(
-                wire.iter()
+                pass1
+                    .iter()
                     .all(|command| command.session_id() == Some(id.as_str())),
-                "{wire:?}"
+                "{pass1:?}"
             );
             assert!(
-                wire.iter()
-                    .any(|command| matches!(command, CoreCommand::StopSession { .. }))
+                pass1.iter().any(|command| matches!(
+                    command,
+                    CoreCommand::EnsureSession { session } if session.adopt_only
+                )),
+                "{pass1:?}"
             );
-            written += wire.len();
+            assert!(
+                !pass1
+                    .iter()
+                    .any(|command| matches!(command, CoreCommand::StopSession { .. })),
+                "{pass1:?}"
+            );
+            reset_admission::handle_ensure_command_ack(&runtime.shared, id, None, true, None).await;
+            let pass2 = pending_wire_commands(&runtime).await;
+            assert!(
+                pass2
+                    .iter()
+                    .all(|command| command.session_id() == Some(id.as_str())),
+                "{pass2:?}"
+            );
+            assert!(
+                pass2
+                    .iter()
+                    .any(|command| matches!(command, CoreCommand::StopSession { .. })),
+                "{pass2:?}"
+            );
+            written += pass1.len() + pass2.len();
         }
         assert_eq!(written, runtime.pending_for_test().len());
         assert!(pending_wire_commands(&runtime).await.is_empty());
-        // A reconnect forgets what the previous connection carried.
+        // A reconnect forgets what the previous connection carried, re-sending
+        // EnsureSession declarations first and then stops once re-accepted.
         runtime.shared.sent.lock().clear();
-        assert_eq!(pending_wire_commands(&runtime).await.len(), written);
+        runtime.shared.sent_ensure_versions.lock().clear();
+        runtime.shared.accepted_reset_ensure_versions.lock().clear();
+        let reconnect_pass1 = pending_wire_commands(&runtime).await;
+        for id in &ids {
+            reset_admission::handle_ensure_command_ack(&runtime.shared, id, None, true, None).await;
+        }
+        let reconnect_pass2 = pending_wire_commands(&runtime).await;
+        assert_eq!(reconnect_pass1.len() + reconnect_pass2.len(), written);
     }
 
     #[tokio::test]
@@ -7648,6 +7791,94 @@ mod tests {
         assert!(
             runtime.execution_owner_matches(&cleanup_request),
             "streamed Exited event must preserve departing cleanup authorization"
+        );
+    }
+
+    #[tokio::test]
+    async fn r3_superseded_ensure_write_does_not_mark_newer_version_sent() {
+        struct SupersedeOnWrite {
+            shared: Arc<Shared>,
+            replacement: Option<StartSession>,
+            buf: Vec<u8>,
+        }
+        impl tokio::io::AsyncWrite for SupersedeOnWrite {
+            fn poll_write(
+                mut self: std::pin::Pin<&mut Self>,
+                _cx: &mut std::task::Context<'_>,
+                data: &[u8],
+            ) -> std::task::Poll<std::io::Result<usize>> {
+                if let Some(replacement) = self.replacement.take() {
+                    let mut pending = self.shared.pending.lock();
+                    pending.insert(
+                        "ensure:r3-m11".into(),
+                        CoreCommand::EnsureSession {
+                            session: replacement,
+                        },
+                    );
+                }
+                self.buf.extend_from_slice(data);
+                std::task::Poll::Ready(Ok(data.len()))
+            }
+            fn poll_flush(
+                self: std::pin::Pin<&mut Self>,
+                _cx: &mut std::task::Context<'_>,
+            ) -> std::task::Poll<std::io::Result<()>> {
+                std::task::Poll::Ready(Ok(()))
+            }
+            fn poll_shutdown(
+                self: std::pin::Pin<&mut Self>,
+                _cx: &mut std::task::Context<'_>,
+            ) -> std::task::Poll<std::io::Result<()>> {
+                std::task::Poll::Ready(Ok(()))
+            }
+        }
+
+        let hub = Hub::new();
+        hub.create_local_session(
+            "r3-m11".into(),
+            "codex".into(),
+            "/tmp".into(),
+            "test".into(),
+            crate::model::SessionOrigin::Web,
+            false,
+        );
+        let worker = snapshot("r3-m11");
+        let runtime = RemoteRuntime::for_test(hub, vec![worker.clone()]);
+        runtime.connect_for_test();
+        let mut v1 = worker.launch.clone().unwrap();
+        v1.provider_version = "1.0.0".into();
+        let mut v2 = v1.clone();
+        v2.provider_version = "2.0.0".into();
+        runtime.reset(v1);
+        let v1_ver = runtime
+            .shared
+            .pending
+            .lock()
+            .version("ensure:r3-m11")
+            .unwrap();
+
+        let mut writer = SupersedeOnWrite {
+            shared: Arc::clone(&runtime.shared),
+            replacement: Some(v2),
+            buf: Vec::new(),
+        };
+        send_pending(&runtime.shared, &mut writer).await.unwrap();
+
+        let v2_ver = runtime
+            .shared
+            .pending
+            .lock()
+            .version("ensure:r3-m11")
+            .unwrap();
+        assert_ne!(v1_ver, v2_ver);
+        assert!(
+            !runtime.shared.sent.lock().contains("ensure:r3-m11"),
+            "R3-M11: late completion of v1 write must NOT mark newer v2 EnsureSession as sent"
+        );
+        assert_eq!(
+            runtime.shared.sent_ensure_versions.lock().get("r3-m11"),
+            None,
+            "R3-M11: stale v1 version must NOT be recorded in sent_ensure_versions"
         );
     }
 }

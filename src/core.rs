@@ -61,6 +61,10 @@ pub use hub_managed_calls::{
 mod hub_peer_notice;
 pub use hub_peer_notice::PromptProgress;
 mod hub_provider_pins;
+pub(crate) use hub_provider_pins::{
+    CommitReconcile, PrepareProviderReloadRollback, PreparedProviderReloadRollback,
+    ReloadCommitOutcome, StopAttemptOutcome, UncertainRollbackReconcile,
+};
 mod hub_queue;
 pub use context_rollover::KeepaliveInactiveProof;
 pub use hub_queue::{
@@ -349,39 +353,6 @@ pub struct NamedReleaseCarry {
     pub auth_generation: u64,
     pub version: String,
     pub digest: String,
-}
-
-/// The release-transition guard needs the Hub-owned [`NamedReleaseCarry`],
-/// so it stays beside the Hub rather than on the session record in `model`.
-pub(crate) trait ProviderReleaseTransition {
-    fn require_provider_release_transition(
-        &self,
-        version: &str,
-        digest: &str,
-        carry: Option<&NamedReleaseCarry>,
-    ) -> Result<(), String>;
-}
-
-impl ProviderReleaseTransition for SessionMeta {
-    fn require_provider_release_transition(
-        &self,
-        version: &str,
-        digest: &str,
-        carry: Option<&NamedReleaseCarry>,
-    ) -> Result<(), String> {
-        if !self.provider_account_id.is_default()
-            && (self.provider_version != version || self.provider_generation_digest != digest)
-            && !carry.is_some_and(|carry| {
-                carry.session_id == self.id
-                    && self.provider_auth_generation == Some(carry.auth_generation)
-                    && carry.version == version
-                    && carry.digest == digest
-            })
-        {
-            return Err("named account release change requires a verified login transition".into());
-        }
-        Ok(())
-    }
 }
 
 fn configuration_behavior(
@@ -1262,6 +1233,31 @@ pub enum StoreWrite {
         title: Option<String>,
     },
     ReloadProvider(Box<SessionMeta>),
+    ReloadProviderWithRollback {
+        meta: Box<SessionMeta>,
+        rollback_key: String,
+        rollback_value: serde_json::Value,
+        ack_id: Option<u64>,
+    },
+    /// Acknowledged compare-and-set transition of the durable Provider reload
+    /// rollback setting from `BeforeStopAttempt` to `StopAttempted` for the
+    /// exact reload `operation_id`, target release, and `stop_command_id`
+    /// (R3-H10).
+    MarkReloadStopAttempted {
+        session_id: String,
+        rollback_key: String,
+        expected_operation_id: String,
+        expected_target_version: String,
+        expected_target_digest: String,
+        rollback_value: serde_json::Value,
+        ack_id: Option<u64>,
+    },
+    RollbackProvider {
+        meta: Box<SessionMeta>,
+        expected_target_version: String,
+        expected_target_digest: String,
+        ack_id: Option<u64>,
+    },
     SetAgentSessionId {
         session_id: String,
         agent_session_id: Option<String>,
@@ -1546,6 +1542,11 @@ struct HubInner {
     /// Newer installed Provider releases sessions may adopt, republished by
     /// the Provider update pass. Lock after `sessions`.
     provider_update_offers: Mutex<HashMap<String, ProviderUpdateOffer>>,
+    /// Pre-reload release bindings captured by `begin_provider_reload` so a
+    /// reset cancelled before its stop leaves can restore the surviving worker's
+    /// exact release. Lock after `sessions`.
+    provider_reload_rollbacks:
+        Mutex<HashMap<String, hub_provider_pins::ProviderReloadRollbackSlot>>,
     /// When an unattended Provider update last left a session crashed, by
     /// (Machine, Provider, generation digest). Never held with `sessions`.
     /// When an unattended Provider update last left each session crashed.
@@ -1823,6 +1824,7 @@ impl Hub {
                 config_in_flight: Mutex::new(HashMap::new()),
                 config_option_filter: Mutex::new(None),
                 provider_update_offers: Mutex::new(HashMap::new()),
+                provider_reload_rollbacks: Mutex::new(HashMap::new()),
                 automatic_update_failed_sessions: Mutex::new(HashMap::new()),
                 lost_execution: Mutex::new(HashMap::new()),
                 history_reducer: Mutex::new(EventReducer::default()),
@@ -3203,6 +3205,10 @@ impl Hub {
         };
         if let Some(owner_user_id) = removed_owner {
             self.inner.background.lock().remove(session_id);
+            self.inner
+                .provider_reload_rollbacks
+                .lock()
+                .remove(session_id);
             // The per-session sync states die with the session. Their dedupe
             // sets must not keep growing for ids no client can replay any more.
             {
@@ -3844,6 +3850,12 @@ impl Hub {
             s.meta.status = status;
             settled_update
         };
+        if status != Status::Starting
+            && !(status == Status::Crashed
+                && self.has_active_or_uncertain_provider_reload_rollback(session_id))
+        {
+            self.clear_provider_reload_rollback(session_id);
+        }
         if let Some((update, machine, provider, digest)) = settled_update {
             let elapsed_ms = now_ms().saturating_sub(update.started_at_ms);
             if status == Status::Crashed {
