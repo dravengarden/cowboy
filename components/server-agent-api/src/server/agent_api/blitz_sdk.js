@@ -1,6 +1,6 @@
-// Cowboy Agent API SDK module for the blitz-sandbox workerd isolate.
-// Mirrors runner.js's cowboy-ts-v1 surface (listLike proxies, keyed positional
-// and object aliases, strict unknown-operation hints) without Node/Bun globals.
+// Canonical Cowboy Agent API SDK module (`cowboy-ts-v1`) for the
+// `blitz-sandbox` workerd isolate (listLike proxies, keyed positional and
+// object aliases, strict unknown-operation hints) without Node/Bun globals.
 
 const LIST_KEYS = {
   "calls.list": ["calls"],

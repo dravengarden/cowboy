@@ -1,9 +1,8 @@
-//! Contained read-program execution: prefers `blitz-sandbox` (`workerd` +
-//! `esbuild` + `blitz-supervisor` with seccomp-BPF, delegated cgroup v2, and
-//! denied-egress self-checks) when any Blitz tool is configured, failing closed
-//! on incomplete/broken Blitz configuration or startup probe failure, and
-//! falling back to Bubblewrap + Bun + `prlimit` only when Blitz tools are
-//! completely unconfigured.
+//! Contained read-program execution powered exclusively by `blitz-sandbox`
+//! (`workerd` + `esbuild` + `bwrap` + `blitz-supervisor` with seccomp-BPF,
+//! delegated cgroup v2, and denied-egress self-checks). Fails closed whenever
+//! Blitz tools are missing, incomplete, unresolvable, or fail startup checks;
+//! there is no Bun or unsandboxed fallback.
 
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
@@ -16,18 +15,10 @@ use tokio::time::Instant;
 
 use super::{Host, Program, admission, call_error, finish};
 
-const RUNNER: &str = include_str!("runner.js");
 const BLITZ_SDK: &str = include_str!("blitz_sdk.js");
 const BLITZ_RETRY_BACKOFF: Duration = Duration::from_secs(5);
 
-pub(super) enum Sandbox {
-    Blitz(Arc<BlitzPool>),
-    Bun {
-        prlimit: PathBuf,
-        bwrap: PathBuf,
-        bun: PathBuf,
-    },
-}
+pub(super) struct Sandbox(Arc<BlitzPool>);
 
 #[derive(Debug, Clone)]
 pub(super) struct BlitzTools {
@@ -39,7 +30,6 @@ pub(super) struct BlitzTools {
 
 #[derive(Debug)]
 pub(super) enum BlitzSelection {
-    Unconfigured,
     Ready(BlitzTools),
     Broken(String),
 }
@@ -76,9 +66,6 @@ pub(super) fn select_blitz_tools(
     supervisor_raw: Option<PathBuf>,
     bwrap: Option<PathBuf>,
 ) -> BlitzSelection {
-    if workerd_raw.is_none() && esbuild_raw.is_none() && supervisor_raw.is_none() {
-        return BlitzSelection::Unconfigured;
-    }
     let workerd = match canonicalize_tool("workerd", workerd_raw) {
         Ok(p) => p,
         Err(e) => return BlitzSelection::Broken(e),
@@ -232,7 +219,6 @@ impl<T: Send + Sync + 'static> RetryablePool<T> {
 
 static BLITZ_POOL: LazyLock<RetryablePool<BlitzPool>> =
     LazyLock::new(|| RetryablePool::new(BLITZ_RETRY_BACKOFF));
-static BUN_ENGINE_LOGGED: OnceLock<()> = OnceLock::new();
 static BROKEN_CONFIG_LOGGED: OnceLock<()> = OnceLock::new();
 
 fn start_blitz_pool_blocking(tools: BlitzTools) -> Result<BlitzPool, String> {
@@ -258,19 +244,18 @@ fn start_blitz_pool_blocking(tools: BlitzTools) -> Result<BlitzPool, String> {
 }
 
 impl Sandbox {
+    #[cfg(test)]
+    pub(super) fn from_pool(pool: Arc<BlitzPool>) -> Self {
+        Self(pool)
+    }
+
     pub(super) async fn resolve(timeout: Duration) -> Result<Self, &'static str> {
         match configured_blitz_selection() {
-            BlitzSelection::Unconfigured => {
-                BUN_ENGINE_LOGGED.get_or_init(|| {
-                    tracing::info!("Agent sandbox engine: bun+bwrap (Blitz tools not configured)");
-                });
-                Self::resolve_bun()
-            }
             BlitzSelection::Broken(reason) => {
                 BROKEN_CONFIG_LOGGED.get_or_init(|| {
                     tracing::error!(
                         error = %reason,
-                        "Blitz agent sandbox configuration is incomplete or unresolvable; failing closed"
+                        "Blitz agent sandbox configuration is missing, incomplete, or unresolvable; failing closed"
                     );
                 });
                 Err("runtime_unavailable")
@@ -278,31 +263,8 @@ impl Sandbox {
             BlitzSelection::Ready(tools) => BLITZ_POOL
                 .get_or_start(timeout, move || start_blitz_pool_blocking(tools))
                 .await
-                .map(Self::Blitz),
+                .map(Self),
         }
-    }
-
-    pub(super) fn resolve_bun() -> Result<Self, &'static str> {
-        Ok(Self::Bun {
-            prlimit: executable(
-                "COWBOY_AGENT_SANDBOX_PRLIMIT",
-                option_env!("COWBOY_AGENT_SANDBOX_PRLIMIT"),
-                "prlimit",
-            )
-            .ok_or("runtime_unavailable")?,
-            bwrap: executable(
-                "COWBOY_AGENT_SANDBOX_BWRAP",
-                option_env!("COWBOY_AGENT_SANDBOX_BWRAP"),
-                "bwrap",
-            )
-            .ok_or("runtime_unavailable")?,
-            bun: executable(
-                "COWBOY_AGENT_SANDBOX_BUN",
-                option_env!("COWBOY_AGENT_SANDBOX_BUN"),
-                "bun",
-            )
-            .ok_or("runtime_unavailable")?,
-        })
     }
 
     pub(super) async fn execute(&self, program: &Program, host: &impl Host) -> Value {
@@ -314,39 +276,15 @@ impl Sandbox {
                 program.code
             )
         };
-        match self {
-            Self::Blitz(pool) => {
-                pool.execute(
-                    &source,
-                    program.typescript,
-                    program.timeout_ms,
-                    BLITZ_SDK,
-                    &RuntimeHost(host),
-                )
-                .await
-            }
-            Self::Bun {
-                prlimit,
-                bwrap,
-                bun,
-            } => {
-                cowboy_codeact_runtime::Sandbox {
-                    runtime_directory: None,
-                    bun_loader: None,
-                    prlimit: prlimit.clone(),
-                    bwrap: bwrap.clone(),
-                    bun: bun.clone(),
-                }
-                .execute(
-                    &source,
-                    program.typescript,
-                    program.timeout_ms,
-                    RUNNER,
-                    &RuntimeHost(host),
-                )
-                .await
-            }
-        }
+        self.0
+            .execute(
+                &source,
+                program.typescript,
+                program.timeout_ms,
+                BLITZ_SDK,
+                &RuntimeHost(host),
+            )
+            .await
     }
 }
 

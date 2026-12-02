@@ -2,11 +2,12 @@
 //!
 //! An action arrives through the managed-call gateway after the coordinator
 //! authorized the parent, so every operation here acts for exactly that
-//! session and its owner. A read program runs in a fresh contained runtime
-//! (Bubblewrap namespaces without network, a read-only system view, resource
-//! limits and a wall-clock deadline); it reaches Cowboy only through the
-//! line-delimited broker below, which validates every operation and bounds
-//! every reply. There is no unsandboxed fallback.
+//! session and its owner. A read program runs exclusively in `blitz-sandbox`
+//! (`workerd` + `esbuild` + pinned Bubblewrap namespaces without network +
+//! `blitz-supervisor` with seccomp-BPF, delegated cgroup v2, and an independent
+//! wall-clock deadline); it reaches Cowboy only through the Unix-socket broker
+//! below, which validates every operation and bounds every reply. There is no
+//! Bun or unsandboxed fallback.
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
