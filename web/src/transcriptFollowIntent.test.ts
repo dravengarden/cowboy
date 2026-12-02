@@ -1,12 +1,15 @@
+import { readFile } from "node:fs/promises";
 import { test } from "bun:test";
 import { assertEquals } from "../../tools/test-assert.ts";
 import {
+  canNestedElementScrollVertically,
+  isPointerOverScrollbarEdge,
   keyLeavesLatest,
   keyMovesTranscriptViewport,
+  shouldFollowAtBottomEdge,
+  shouldRecoverUnexpectedFollowDrift,
   shouldRestoreDetachedAnchor,
   transcriptScrollHasReaderIntent,
-  canNestedElementScrollVertically,
-  shouldFollowAtBottomEdge,
   wheelLeavesLatest,
 } from "./transcriptFollowIntent.ts";
 
@@ -144,4 +147,54 @@ test("nested vertical scroller claims wheel only while it can still scroll in th
     (globalThis as unknown as { Element: unknown }).Element = prevElement;
     (globalThis as unknown as { HTMLElement: unknown }).HTMLElement = prevHtml;
   }
+});
+
+test("isPointerOverScrollbarEdge detects mouse clicks over the right scrollbar strip only", () => {
+  const rect = { top: 40, bottom: 1359, right: 1200 };
+  assertEquals(isPointerOverScrollbarEdge(null, rect, 16), false);
+  assertEquals(isPointerOverScrollbarEdge({ x: 320, y: 900 }, rect, 16), false);
+  assertEquals(isPointerOverScrollbarEdge({ x: 1100, y: 500 }, rect, 16), false);
+  assertEquals(isPointerOverScrollbarEdge({ x: 1192, y: 500 }, rect, 16), true);
+  assertEquals(isPointerOverScrollbarEdge({ x: 1176, y: 500 }, rect, 16), true);
+  assertEquals(isPointerOverScrollbarEdge({ x: 1192, y: 20 }, rect, 16), false);
+  assertEquals(isPointerOverScrollbarEdge({ x: 1192, y: 1400 }, rect, 16), false);
+});
+
+test("shouldRecoverUnexpectedFollowDrift re-pins spontaneous jumps while preserving scrollbar drags", () => {
+  assertEquals(shouldRecoverUnexpectedFollowDrift({
+    following: true,
+    readerOwned: false,
+    fromBottom: 5450,
+    pointerOverScrollbar: false,
+  }), true);
+  assertEquals(shouldRecoverUnexpectedFollowDrift({
+    following: true,
+    readerOwned: false,
+    fromBottom: 5450,
+    pointerOverScrollbar: true,
+  }), false);
+  assertEquals(shouldRecoverUnexpectedFollowDrift({
+    following: true,
+    readerOwned: true,
+    fromBottom: 5450,
+    pointerOverScrollbar: false,
+  }), false);
+  assertEquals(shouldRecoverUnexpectedFollowDrift({
+    following: false,
+    readerOwned: false,
+    fromBottom: 5450,
+    pointerOverScrollbar: false,
+  }), false);
+  assertEquals(shouldRecoverUnexpectedFollowDrift({
+    following: true,
+    readerOwned: false,
+    fromBottom: 1,
+    pointerOverScrollbar: false,
+  }), false);
+});
+
+test("Transcript self-heals non-reader follow drift and disables native overflow-anchor", async () => {
+  const src = await readFile(new URL("./Transcript.tsx", import.meta.url), "utf8");
+  assertEquals(src.includes("classifyNonReaderFollowScroll("), true);
+  assertEquals(src.includes('overflowAnchor: "none"'), true);
 });

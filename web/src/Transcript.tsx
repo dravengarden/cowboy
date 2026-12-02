@@ -67,6 +67,7 @@ import {
 } from "./stickyStore";
 import {
   canNestedElementScrollVertically,
+  classifyNonReaderFollowScroll,
   keyLeavesLatest,
   keyMovesTranscriptViewport,
   shouldFollowAtBottomEdge,
@@ -1402,6 +1403,7 @@ export function Transcript({
         "[data-transcript-scrollback-fill]",
       );
       if (el && currentPaging && boundary) {
+        if (stick.current && el.scrollHeight > el.clientHeight + 1 && columnReverseDistanceFromLatest(el.scrollTop) > 1) { pinTranscriptToLatest(el, freezeRef.current); return; }
         const viewportRect = el.getBoundingClientRect();
         const boundaryRect = boundary.getBoundingClientRect();
         if (
@@ -1584,13 +1586,10 @@ export function Transcript({
   useEffect(() => {
     const el = parentRef.current;
     if (!el) return undefined;
-    let touching = false;
-    let pointerScrolling = false;
-    let magneticArmed = false;
-    let directManipulationCount = 0;
-    let directManipulationShouldFollow = false;
-    let nativeScrollSettleTimer: number | undefined;
-    let directManipWatchdogTimer: number | undefined;
+    let touching = false, pointerScrolling = false, magneticArmed = false, directManipulationCount = 0, directManipulationShouldFollow = false, driftRepinRaf = 0;
+    let lastMousePoint: { x: number; y: number } | null = null;
+    let nativeScrollSettleTimer: number | undefined, directManipWatchdogTimer: number | undefined;
+    const cancelDriftRepin = (): void => { if (driftRepinRaf !== 0) { cancelAnimationFrame(driftRepinRaf); driftRepinRaf = 0; } };
     const clearDirectManipWatchdog = (): void => { if (directManipWatchdogTimer !== undefined) { globalThis.clearTimeout(directManipWatchdogTimer); directManipWatchdogTimer = undefined; } };
     const magneticThreshold = (): number => {
       const lineHeight =
@@ -1649,6 +1648,7 @@ export function Transcript({
       });
     };
     const markNativeScrollActive = (trigger: TranscriptScrollTrigger = "unknown"): void => {
+      cancelDriftRepin();
       viewportRestoreActiveRef.current = false;
       setMaskingViewportRestore(false);
       cancelHistoryRelease();
@@ -1832,6 +1832,7 @@ export function Transcript({
       if (nativeScrollActiveRef.current && directManipulationCount === 0) markNativeScrollActive("pointer_scrollbar");
     };
     const onPointerMove = (event: PointerEvent): void => {
+      if (event.pointerType === "mouse") lastMousePoint = { x: event.clientX, y: event.clientY };
       if (pointerScrolling && event.buttons === 0) onPointerEnd();
     };
     const onKeyDown = (event: KeyboardEvent): void => {
@@ -1876,10 +1877,15 @@ export function Transcript({
       const fromBottom = columnReverseDistanceFromLatest(geom.scrollTop);
       if (readerOwned && fromBottom > 1 && stick.current) detach();
       if (!readerOwned) {
-        if (!stick.current) captureAnchor();
-        saveViewport();
-        reportScrollableRef.current();
-        return;
+        const nonReader = classifyNonReaderFollowScroll({ el, following: stick.current, readerOwned, fromBottom, lastMousePoint });
+        if (nonReader === "scrollbar_drag") { markNativeScrollActive("pointer_scrollbar"); detach("pointer_scrollbar"); }
+        else {
+          if (nonReader === "recover_drift") {
+            pinTranscriptToLatest(el, freezeRef.current);
+            if (driftRepinRaf === 0) driftRepinRaf = requestAnimationFrame(() => { driftRepinRaf = 0; if (stick.current && !nativeScrollActiveRef.current && !viewportRestoreActiveRef.current && columnReverseDistanceFromLatest(el.scrollTop) > 1) pinTranscriptToLatest(el, freezeRef.current); });
+          } else if (!stick.current) captureAnchor();
+          saveViewport(); reportScrollableRef.current(); return;
+        }
       }
       const insideMagneticZone = !stick.current &&
         (managesScrollHistoryRef.current || workingRef.current) &&
@@ -2129,6 +2135,7 @@ export function Transcript({
       nativeScrollActiveRef.current = false;
       renderPausedRef.current = false;
       setRenderPausedForScroll(false);
+      cancelDriftRepin();
       if (roRaf !== 0) cancelAnimationFrame(roRaf);
       if (viewportBackfillRafRef.current !== 0) {
         cancelAnimationFrame(viewportBackfillRafRef.current);
@@ -2181,7 +2188,7 @@ export function Transcript({
       viewportRestoreActiveRef.current = false;
       const frame = requestAnimationFrame(() => {
         const scroller = parentRef.current;
-        if (scroller && stick.current) pinTranscriptToLatest(scroller);
+        if (scroller && stick.current) pinTranscriptToLatest(scroller, freezeRef.current);
         requestVisibleScrollbackBoundaryRef.current();
       });
       return () => cancelAnimationFrame(frame);
@@ -2251,7 +2258,7 @@ export function Transcript({
           setFollowingLive(true);
           resetSticky(sessionId);
           freezeRef.current.key = null;
-          if (el) pinTranscriptToLatest(el);
+          if (el) pinTranscriptToLatest(el, freezeRef.current);
           saveTranscriptViewport({
             sessionId,
             mode: "history",
@@ -2341,7 +2348,7 @@ export function Transcript({
     let frame = 0, attempts = 0;
     const pin = (): void => {
       const el = parentRef.current;
-      if (el) pinTranscriptToLatest(el);
+      if (el) pinTranscriptToLatest(el, freezeRef.current);
       if (++attempts < 3) frame = requestAnimationFrame(pin);
     };
     pin();
@@ -2394,7 +2401,7 @@ export function Transcript({
     const el = parentRef.current;
     if (!el) return;
     if (stick.current) {
-      if (!desktopNavigation || !managesScrollHistory) pinTranscriptToLatest(el);
+      if (!desktopNavigation || !managesScrollHistory) pinTranscriptToLatest(el, freezeRef.current);
       // Stuck → no live anchor; clear so the next detach captures fresh (never
       // restores to a stale, pre-re-stick position → a jump).
       freezeRef.current.key = null;
@@ -2418,7 +2425,7 @@ export function Transcript({
     // `scrollHeight` is briefly stale this layout pass.
     const sRaf = requestAnimationFrame(() => {
       if (desktopNavigation && managesScrollHistory && stick.current && !viewportRestoreActiveRef.current) {
-        pinTranscriptToLatest(el);
+        pinTranscriptToLatest(el, freezeRef.current);
       }
       reportScrollableRef.current();
     });
@@ -2580,6 +2587,7 @@ export function Transcript({
           // Hide focus ring; we keep tabIndex for keyboard scroll capture.
           outline: "none",
           overscrollBehavior: "contain",
+          overflowAnchor: "none",
           ...(desktopNavigation ? desktopScrollbarSx : {}),
           // This is a scrolling FLEX column, not a height-constrained toolbar.
           // Flex items default to `flex-shrink: 1`; while a streamed message is
