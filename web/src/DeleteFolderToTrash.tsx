@@ -8,7 +8,6 @@ import { ScrollEdges } from "@cowboy/app-shell";
 import { Box, Button, Checkbox, Stack, Typography } from "@mui/material";
 import { ChatBubbleOutline, DeleteOutline, DescriptionOutlined } from "@mui/icons-material";
 import { useMemo, useState } from "react";
-import { draftRepository } from "./documents/store";
 import { documentNotice } from "./documents/DocumentNotifications";
 import { recordUndo } from "./undoActions";
 import { Kbd, useConfirmEnter } from "./Kbd";
@@ -19,7 +18,7 @@ import type { SessionFolder, SessionFoldersValue } from "./sessionFolders";
 import type { FolderDeletePlan } from "./trashModel";
 import type { SessionMeta } from "./protocol";
 import type { DraftMetadata } from "./documents/model";
-import { trashFolderKeeping } from "./store";
+import { draftRepository, trashFolderKeeping } from "./useFolderAndDraftStore";
 import { trashFolderOnlyOnController } from "./documents/sessionDraftTrash";
 import { desktopSize } from "./surface/desktopSize";
 

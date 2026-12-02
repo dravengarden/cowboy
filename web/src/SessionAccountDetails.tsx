@@ -7,7 +7,7 @@ import { useNativeAccountUsage } from "./nativeAccountUsage";
 import { SubscriptionLogins } from "./SubscriptionLogins";
 import { sessionAccountQuota } from "./usageAccounts";
 import { sessionProviderUsageRows } from "./sessionSettingsPresentation";
-import { useStoreSelector } from "./store";
+import { useMachinesAndSessions } from "./useSessionMetaStore";
 import { useCallClock } from "./managedCalls";
 import { providerName } from "./providerPresentation";
 import { SessionAccountState } from "./SessionAccountControl";
@@ -17,8 +17,7 @@ import { SessionAccountState } from "./SessionAccountControl";
 export function SessionAccountDetails({ session }: { session: SessionMeta }): React.JSX.Element {
   const { data, error } = useSubscriptionAccounts();
   const native = useNativeAccountUsage(data?.registry.revision);
-  const machines = useStoreSelector((state) => state.machines);
-  const sessions = useStoreSelector((state) => state.sessions);
+  const { machines, sessions } = useMachinesAndSessions();
   const [manage, setManage] = useState(false);
   const clock = useCallClock();
   const account = sessionAccountIdentity(data, session);

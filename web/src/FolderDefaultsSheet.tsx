@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Button } from "@mui/material";
-import { setSessionFolderDefault, useStoreSelector } from "./store";
+import { setSessionFolderDefault, useFolderDefaultsSlice } from "./useFolderAndDraftStore";
 import { FOLDER_DEFAULT_FIELDS, type FolderDefaultKey } from "./folderDefaults";
 import { sessionFolderById, type SessionFoldersValue } from "./sessionFolders";
 import type { MachineSummary } from "./protocol";
@@ -12,8 +12,7 @@ import { FolderDefaultsEditor } from "./FolderDefaultsEditor";
 export function FolderDefaultsSheet(
   { id, onClose }: { id: string; onClose: () => void },
 ): React.JSX.Element {
-  const tree = useStoreSelector((state) => state.sessionFolders);
-  const machines = useStoreSelector((state) => state.machines);
+  const { tree, machines } = useFolderDefaultsSlice();
   const { catalog, error } = useProviderCatalog();
   return (
     <FolderDefaultsView

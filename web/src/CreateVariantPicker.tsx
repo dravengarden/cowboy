@@ -8,7 +8,7 @@ import { useMemo } from "react";
 import { type SegmentedTabChangeSource, SegmentedTabs } from "./SegmentedTabs";
 import { Kbd } from "./Kbd";
 import { WorkspacePicker } from "./WorkspacePicker";
-import { useStoreSelector } from "./store";
+import { useSessionFoldersTree } from "./useFolderAndDraftStore";
 import { sessionDirectoryChoices } from "./sessionDirectoryChoices";
 
 export type CreateVariant = "session" | "draft" | "folder";
@@ -73,7 +73,7 @@ export function DraftCreationDirectory({ value, onChange }: {
   value: string;
   onChange: (value: string) => void;
 }): React.JSX.Element {
-  const folders = useStoreSelector((snapshot) => snapshot.sessionFolders);
+  const folders = useSessionFoldersTree();
   const choices = useMemo(
     () => sessionDirectoryChoices(folders, true),
     [folders],

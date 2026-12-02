@@ -8,7 +8,7 @@ import {
   type SessionInfoPayload,
   sessionOverviewSections,
 } from "./sessionOverview";
-import { useStoreSelector } from "./store";
+import { useSessionById } from "./useSessionMetaStore";
 import { useSubscriptionAccounts } from "./subscriptionAccounts";
 import { SessionCacheMetricsSection } from "./SessionCacheMetricsSection";
 
@@ -24,7 +24,7 @@ export function SessionOverviewRows({
   const { data: accounts } = useSubscriptionAccounts();
   // Look up the live store entry by ID so counters-only updates omitted by the
   // session-list chrome comparator never overwrite fresh HTTP info counts.
-  const liveSession = useStoreSelector((snapshot) => snapshot.sessionsById.get(info.id));
+  const liveSession = useSessionById(info.id);
   const merged = mergeSessionOverview(info, liveSession ?? live);
   const sections = sessionOverviewSections(merged);
   const account = sessionAccountIdentity(accounts, merged);

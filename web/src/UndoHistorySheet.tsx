@@ -21,7 +21,7 @@ import { DesktopModal } from "./desktop/DesktopModal";
 import { documentNotice } from "./documents/DocumentNotifications";
 import { ConfirmSheet } from "./Sheet";
 import { SurfaceContext } from "./surface/SurfaceProfile";
-import { useStoreSelector } from "./store";
+import { useUndoHistoryStoreSlice } from "./useFolderAndDraftStore";
 import { undoEntry } from "./undoActions";
 import {
   effectiveUndoState,
@@ -104,10 +104,7 @@ function StateBadge(
 }
 
 function useTrashView(): TrashView {
-  const ready = useStoreSelector((state) => state.sessionsLoaded && state.sessionFoldersReady);
-  const live = useStoreSelector((state) => state.sessions);
-  const trashed = useStoreSelector((state) => state.trashedSessions);
-  const folders = useStoreSelector((state) => state.trashFolders);
+  const { ready, live, trashed, folders } = useUndoHistoryStoreSlice();
   return useMemo(() => ({
     ready,
     liveSessions: new Set(live.map((session) => session.id)),

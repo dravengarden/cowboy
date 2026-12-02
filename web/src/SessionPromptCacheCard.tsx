@@ -18,7 +18,7 @@ import {
   deriveSessionCacheStrategyBadge,
   formatTelemetryBadge,
 } from "./sessionCacheUi";
-import { useStoreSelector } from "./store";
+import { useSessionById, useSessionPromptCacheSlice } from "./useSessionMetaStore";
 import { useLatestTurnEndSeq } from "./turnEndWatermark";
 
 const WRITE_BEHIND_RETRY_DELAYS_MS = [300, 600, 1_200, 2_000] as const;
@@ -40,42 +40,9 @@ export function useSessionCacheMetricsData(
   const [syncPending, setSyncPending] = useState(false);
   const [policyRefreshTick, setPolicyRefreshTick] = useState(0);
   const liveWatermark = useLatestTurnEndSeq(sessionId);
-  const timelineWatermark = useStoreSelector((snapshot) => {
-    const timeline = snapshot.timelines.get(sessionId);
-    if (!timeline) return 0;
-    for (let i = timeline.length - 1; i >= 0; i -= 1) {
-      const env = timeline[i];
-      if (env && env.kind === "turn_end") return env.seq;
-    }
-    return 0;
-  });
+  const { timelineWatermark, liveSignal, liveActiveTurn, livePendingWork } =
+    useSessionPromptCacheSlice(sessionId);
   const latestTurnEndSeq = Math.max(liveWatermark, timelineWatermark);
-  const liveSignal = useStoreSelector((snapshot) => {
-    const session = snapshot.sessionsById.get(sessionId);
-    const queueCount = snapshot.queues.get(sessionId)?.length ?? 0;
-    const backgroundTasks = session?.background_tasks ?? 0;
-    const att = session?.attention;
-    const attentionCount = (att?.approvals ?? 0) + (att?.questions ?? 0) + (att?.other ?? 0);
-    const options = snapshot.configOptions.get(sessionId);
-    const optionSig = options
-      ? options.map((opt) => `${opt.id}=${String(opt.currentValue)}`).join(";")
-      : "";
-    return session
-      ? `${session.status}:${session.usage?.observed_at_ms ?? 0}:${session.context_used}:${queueCount}:${backgroundTasks}:${attentionCount}|${optionSig}`
-      : `${queueCount}|${optionSig}`;
-  });
-  const liveActiveTurn = useStoreSelector((snapshot) => {
-    const status = snapshot.sessionsById.get(sessionId)?.status;
-    return status === "busy" || status === "starting";
-  });
-  const livePendingWork = useStoreSelector((snapshot) => {
-    const session = snapshot.sessionsById.get(sessionId);
-    const queueCount = snapshot.queues.get(sessionId)?.length ?? 0;
-    const backgroundTasks = session?.background_tasks ?? 0;
-    const att = session?.attention;
-    const attentionCount = (att?.approvals ?? 0) + (att?.questions ?? 0) + (att?.other ?? 0);
-    return queueCount > 0 || backgroundTasks > 0 || attentionCount > 0;
-  });
 
   useEffect(() => {
     const onPrefsChanged = (event: Event): void => {
@@ -229,7 +196,7 @@ export function SessionPromptCacheCard({
   const { currentData, loadedAtMs, syncPending, liveActiveTurn, livePendingWork } =
     useSessionCacheMetricsData(sessionId, refreshKey + internalNonce);
   const { catalog } = useProviderCatalog();
-  const sessionMeta = useStoreSelector((snapshot) => snapshot.sessionsById.get(sessionId));
+  const sessionMeta = useSessionById(sessionId);
   const supportsKeepalive = useMemo(() => {
     if (!sessionMeta || !catalog) return false;
     const entry = currentProviderEntry(
