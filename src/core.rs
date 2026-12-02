@@ -40,7 +40,8 @@ mod hub_config;
 mod hub_dispatch_origin;
 mod hub_subagents;
 mod hub_wrap_up;
-use hub_config::{ConfigPreviews, add_config_choices};
+pub use hub_config::ConfigOptionFilter;
+use hub_config::ConfigPreviews;
 pub use hub_wrap_up::{
     DraftWrapUpOutcome, FrontSubmitOutcome, QueuedWrapUpOutcome, WrapUpFollowUp,
 };
@@ -404,42 +405,6 @@ fn default_config_preferences(
     let mut value = serde_json::to_value(defaults).unwrap_or_else(|_| serde_json::json!({}));
     crate::managed_config::strip_opt_in_defaults(&mut value);
     value
-}
-
-fn projected_config_options(
-    provider: &str,
-    behavior: Option<&cowboy_provider_sdk::ProviderBehaviorContract>,
-    preferences: &serde_json::Value,
-    options: Option<serde_json::Value>,
-) -> Option<serde_json::Value> {
-    let configuration = configuration_behavior(provider, behavior);
-    crate::managed_config::projected_options(&configuration, preferences, options)
-}
-
-fn display_config_options(session: &Session) -> Option<serde_json::Value> {
-    let mut options = stored_config_options(session)?;
-    if session.config_options.is_some()
-        && let Some(dormant) = &session.config_previews.dormant
-        && dormant.applies_to(session)
-    {
-        add_config_choices(&mut options, &dormant.choices);
-    }
-    Some(options)
-}
-
-/// What the Controller treats as the session's options: the agent's last
-/// snapshot, else the signed preview. Never includes dormant display choices.
-fn stored_config_options(session: &Session) -> Option<serde_json::Value> {
-    if let Some(options) = &session.config_options {
-        return Some(options.clone());
-    }
-    let mut options = session.config_previews.initial.clone()?;
-    if let Some(preferences) = session.config_preferences.as_object() {
-        for (id, value) in preferences {
-            set_config_option_current_value(&mut options, id, value);
-        }
-    }
-    Some(options)
 }
 
 /// Immutable attributes assigned when a Cowboy session is registered.
@@ -1575,6 +1540,9 @@ struct HubInner {
     /// carries the old values of the rest. Overlaying these keeps that stale
     /// snapshot from flipping the selection back. Lock after `sessions`.
     config_in_flight: Mutex<HashMap<String, InFlightConfig>>,
+    /// Display/outbound config option policy filter installed by Controller.
+    /// Cloned before acquiring `sessions`; never calls back into `Hub`.
+    config_option_filter: Mutex<Option<ConfigOptionFilter>>,
     /// Newer installed Provider releases sessions may adopt, republished by
     /// the Provider update pass. Lock after `sessions`.
     provider_update_offers: Mutex<HashMap<String, ProviderUpdateOffer>>,
@@ -1853,6 +1821,7 @@ impl Hub {
                 runtime_reconciliation: Mutex::new(HashSet::new()),
                 restart_interrupted: Mutex::new(HashSet::new()),
                 config_in_flight: Mutex::new(HashMap::new()),
+                config_option_filter: Mutex::new(None),
                 provider_update_offers: Mutex::new(HashMap::new()),
                 automatic_update_failed_sessions: Mutex::new(HashMap::new()),
                 lost_execution: Mutex::new(HashMap::new()),

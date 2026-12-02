@@ -2,7 +2,106 @@
 
 use super::*;
 
+/// Display/outbound policy filter applied to projected session `configOptions`
+/// without mutating the underlying agent snapshot stored in Hub/Store.
+pub type ConfigOptionFilter = Arc<dyn Fn(&SessionMeta, &mut serde_json::Value) + Send + Sync>;
+
+fn projected_config_options(
+    provider: &str,
+    behavior: Option<&cowboy_provider_sdk::ProviderBehaviorContract>,
+    preferences: &serde_json::Value,
+    options: Option<serde_json::Value>,
+) -> Option<serde_json::Value> {
+    let configuration = configuration_behavior(provider, behavior);
+    crate::managed_config::projected_options(&configuration, preferences, options)
+}
+
+fn display_config_options(session: &Session) -> Option<serde_json::Value> {
+    let mut options = stored_config_options(session)?;
+    if session.config_options.is_some()
+        && let Some(dormant) = &session.config_previews.dormant
+        && dormant.applies_to(session)
+    {
+        add_config_choices(&mut options, &dormant.choices);
+    }
+    Some(options)
+}
+
+/// What the Controller treats as the session's options: the agent's last
+/// snapshot, else the signed preview. Never includes dormant display choices.
+fn stored_config_options(session: &Session) -> Option<serde_json::Value> {
+    if let Some(options) = &session.config_options {
+        return Some(options.clone());
+    }
+    let mut options = session.config_previews.initial.clone()?;
+    if let Some(preferences) = session.config_preferences.as_object() {
+        for (id, value) in preferences {
+            set_config_option_current_value(&mut options, id, value);
+        }
+    }
+    Some(options)
+}
+
 impl Hub {
+    /// Install a display/outbound filter for session `configOptions` (e.g.
+    /// hiding Antigravity Orchestrator models when a session lacks M2 release
+    /// or acceptance grant). Cloned before acquiring `sessions` so lock order
+    /// stays acyclic.
+    pub fn set_config_option_filter(&self, filter: ConfigOptionFilter) {
+        *self.inner.config_option_filter.lock() = Some(filter);
+    }
+
+    fn apply_config_option_filter(
+        filter: Option<&ConfigOptionFilter>,
+        meta: &SessionMeta,
+        options: &mut serde_json::Value,
+    ) {
+        if let Some(filter) = filter {
+            filter(meta, options);
+        }
+    }
+
+    /// Rebroadcast filtered `configOptions` for one session (e.g. after a
+    /// dormant Provider release re-pin).
+    pub fn rebroadcast_config_options(&self, session_id: &str) {
+        if let Some(options) = self.config_options(session_id) {
+            self.fanout(Outbound::ConfigOptions {
+                session_id: session_id.to_owned(),
+                options,
+            });
+        }
+    }
+
+    /// Rebroadcast filtered `configOptions` for every session of `provider`
+    /// that currently holds options (e.g. after a live service-config grant
+    /// change).
+    pub fn rebroadcast_config_options_for_provider(&self, provider: &str) {
+        let filter = self.inner.config_option_filter.lock().clone();
+        let updates: Vec<(String, SessionMeta, serde_json::Value)> = {
+            let sessions = self.inner.sessions.lock();
+            sessions
+                .values()
+                .filter(|session| session.meta.provider == provider)
+                .filter_map(|session| {
+                    let options = projected_config_options(
+                        &session.meta.provider,
+                        session.meta.provider_behavior.as_ref(),
+                        &session.config_preferences,
+                        display_config_options(session),
+                    )?;
+                    Some((session.meta.id.clone(), session.meta.clone(), options))
+                })
+                .collect()
+        };
+        for (session_id, meta, mut options) in updates {
+            Self::apply_config_option_filter(filter.as_ref(), &meta, &mut options);
+            self.fanout(Outbound::ConfigOptions {
+                session_id,
+                options,
+            });
+        }
+    }
+
     /// Automatic supervision must wait for native preset acknowledgement.
     pub fn config_changes_pending(&self, session_id: &str) -> bool {
         self.inner.config_in_flight.lock().contains_key(session_id)
@@ -24,14 +123,22 @@ impl Hub {
     /// without waiting for the next `config_option_update`).
     #[must_use]
     pub fn config_options(&self, session_id: &str) -> Option<serde_json::Value> {
-        let sessions = self.inner.sessions.lock();
-        sessions.get(session_id).and_then(|session| {
-            projected_config_options(
-                &session.meta.provider,
-                session.meta.provider_behavior.as_ref(),
-                &session.config_preferences,
-                display_config_options(session),
-            )
+        let filter = self.inner.config_option_filter.lock().clone();
+        let projected = {
+            let sessions = self.inner.sessions.lock();
+            sessions.get(session_id).and_then(|session| {
+                let options = projected_config_options(
+                    &session.meta.provider,
+                    session.meta.provider_behavior.as_ref(),
+                    &session.config_preferences,
+                    display_config_options(session),
+                )?;
+                Some((session.meta.clone(), options))
+            })
+        };
+        projected.map(|(meta, mut options)| {
+            Self::apply_config_option_filter(filter.as_ref(), &meta, &mut options);
+            options
         })
     }
 
@@ -67,6 +174,7 @@ impl Hub {
         snapshot: &serde_json::Value,
         choices: std::collections::BTreeMap<String, Vec<serde_json::Value>>,
     ) -> bool {
+        let filter = self.inner.config_option_filter.lock().clone();
         let mut sessions = self.inner.sessions.lock();
         let Some(session) = sessions.get_mut(&expected.id) else {
             return false;
@@ -101,12 +209,13 @@ impl Hub {
         }
         // Publish under the session lock so a worker snapshot that replaces
         // this one is always broadcast after it.
-        if let Some(options) = projected_config_options(
+        if let Some(mut options) = projected_config_options(
             &session.meta.provider,
             session.meta.provider_behavior.as_ref(),
             &session.config_preferences,
             after,
         ) {
+            Self::apply_config_option_filter(filter.as_ref(), &session.meta, &mut options);
             self.fanout(Outbound::ConfigOptions {
                 session_id: expected.id.clone(),
                 options,
@@ -167,14 +276,22 @@ impl Hub {
     /// choices: for views not scoped to the session's owner.
     #[must_use]
     pub fn reported_config_options(&self, session_id: &str) -> Option<serde_json::Value> {
-        let sessions = self.inner.sessions.lock();
-        sessions.get(session_id).and_then(|session| {
-            projected_config_options(
-                &session.meta.provider,
-                session.meta.provider_behavior.as_ref(),
-                &session.config_preferences,
-                stored_config_options(session),
-            )
+        let filter = self.inner.config_option_filter.lock().clone();
+        let projected = {
+            let sessions = self.inner.sessions.lock();
+            sessions.get(session_id).and_then(|session| {
+                let options = projected_config_options(
+                    &session.meta.provider,
+                    session.meta.provider_behavior.as_ref(),
+                    &session.config_preferences,
+                    stored_config_options(session),
+                )?;
+                Some((session.meta.clone(), options))
+            })
+        };
+        projected.map(|(meta, mut options)| {
+            Self::apply_config_option_filter(filter.as_ref(), &meta, &mut options);
+            options
         })
     }
 
@@ -293,6 +410,7 @@ impl Hub {
                     .to_owned(),
             );
         }
+        let filter = self.inner.config_option_filter.lock().clone();
         {
             let mut sessions = self.inner.sessions.lock();
             let Some(session) = sessions.get_mut(session_id) else {
@@ -356,7 +474,8 @@ impl Hub {
                     });
                 }
             }
-            if let Some(options) = options {
+            if let Some(mut options) = options {
+                Self::apply_config_option_filter(filter.as_ref(), &session.meta, &mut options);
                 self.fanout(Outbound::ConfigOptions {
                     session_id: session_id.to_owned(),
                     options,
@@ -426,7 +545,8 @@ impl Hub {
     /// `SetConfigOption` reply path (the agent's authoritative response
     /// refreshes the same array).
     pub fn set_config_options(&self, session_id: &str, options: serde_json::Value) {
-        let (options, corrected_preferences) = {
+        let filter = self.inner.config_option_filter.lock().clone();
+        let (meta, mut fanout_options, stored_options, corrected_preferences) = {
             let mut sessions = self.inner.sessions.lock();
             let Some(s) = sessions.get_mut(session_id) else {
                 return;
@@ -460,12 +580,17 @@ impl Hub {
                     s.meta.provider_auth_generation,
                 )
             });
-            (options, corrected.then(|| s.config_preferences.clone()))
+            (
+                s.meta.clone(),
+                options.clone(),
+                options,
+                corrected.then(|| s.config_preferences.clone()),
+            )
         };
         if let Some(tx) = self.inner.store_tx.as_ref() {
             let _ = tx.send(StoreWrite::UpdateConfigOptions {
                 session_id: session_id.to_owned(),
-                options: options.clone(),
+                options: stored_options,
             });
             if let Some(preferences) = corrected_preferences {
                 let _ = tx.send(StoreWrite::UpdateConfigPreferences {
@@ -474,9 +599,10 @@ impl Hub {
                 });
             }
         }
+        Self::apply_config_option_filter(filter.as_ref(), &meta, &mut fanout_options);
         self.fanout(Outbound::ConfigOptions {
             session_id: session_id.to_owned(),
-            options,
+            options: fanout_options,
         });
     }
 }

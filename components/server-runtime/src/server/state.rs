@@ -157,6 +157,19 @@ pub struct AppStateInputs {
 
 impl AppState {
     pub fn build(i: AppStateInputs) -> Arc<Self> {
+        {
+            let provider_catalog = Arc::clone(&i.provider_catalog);
+            let service_config = i.service_config.clone();
+            i.hub
+                .set_config_option_filter(Arc::new(move |meta, options| {
+                    session_configuration::filter_antigravity_orchestrator_options(
+                        &provider_catalog,
+                        &service_config,
+                        meta,
+                        options,
+                    );
+                }));
+        }
         let device_access = Arc::new(crate::client_auth::DeviceAccessSessions::default());
         let public_origins = Arc::new(crate::product_auth::load_public_origins());
         let provider_auth_sync = Arc::new(provider_auth_sync::Coordinator::default());

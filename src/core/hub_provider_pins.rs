@@ -361,6 +361,7 @@ impl Hub {
             let _ = tx.send(StoreWrite::ReloadProvider(Box::new(meta)));
         }
         self.broadcast_session(&expected.id);
+        self.rebroadcast_config_options(&expected.id);
         Ok(())
     }
 
