@@ -24,6 +24,8 @@ const TOOLS = Object.freeze({
   ManageSubagents: { name: "ManageSubagents", kind: "think" },
   DefineSubagent: { name: "DefineSubagent", kind: "think" },
   StopSubagent: { name: "StopSubagent", kind: "think" },
+  Swarm: { name: "Swarm", kind: "think" },
+  SwarmBoard: { name: "SwarmBoard", kind: "think" },
   // Shown as the session's plan (`planUpdate`), never as a tool call.
   UpdatePlan: { name: "UpdatePlan", kind: "think" },
 });
@@ -161,6 +163,18 @@ function describe(tool, input, root) {
       return { title: `Define subagent ${text(input.name) ?? ""}`.trim() };
     case "StopSubagent":
       return { title: `Stop subagent ${text(input.subagent_id) ?? ""}`.trim() };
+    case "Swarm": {
+      const action = text(input.action) ?? "status";
+      const target = text(input.name) ?? text(input.title);
+      return { title: target ? line(`Swarm ${action}: ${target}`) : `Swarm (${action})` };
+    }
+    case "SwarmBoard": {
+      const action = text(input.action) ?? "read";
+      const channel = text(input.channel);
+      return {
+        title: channel ? line(`SwarmBoard ${action} #${channel}`) : `SwarmBoard (${action})`,
+      };
+    }
     default:
       return { title: tool };
   }

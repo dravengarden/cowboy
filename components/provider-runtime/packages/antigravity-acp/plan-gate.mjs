@@ -76,7 +76,9 @@ function isBuiltinFacadeTool(toolName) {
   return (
     PLAN_ALLOWED_TOOLS.has(toolName) ||
     PLAN_REFUSED_TOOLS.has(toolName) ||
-    toolName === "RunCommand"
+    toolName === "RunCommand" ||
+    toolName === "Swarm" ||
+    toolName === "SwarmBoard"
   );
 }
 

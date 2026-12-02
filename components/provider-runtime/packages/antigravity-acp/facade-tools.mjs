@@ -407,6 +407,70 @@ export const WRITABLE_SUBAGENT_TOOLS = Object.freeze([
   "UpdatePlan",
 ]);
 
+export const SWARM_TOOL = Object.freeze({
+  name: "Swarm",
+  description:
+    "Manage a Cowboy-hosted multi-agent Swarm: 'status', 'models', 'add' (spawn workers with brief, workspace inherit/share/branch, optional n/tasks/model/fork/channel), 'model' (switch waiting worker or self), 'kill', 'stop', 'resume', 'title', 'plan', 'close'.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      action: {
+        type: "string",
+        enum: [
+          "status",
+          "models",
+          "add",
+          "model",
+          "kill",
+          "stop",
+          "resume",
+          "title",
+          "plan",
+          "close",
+        ],
+      },
+      name: { type: "string", description: "Worker roster name (or base name for n/tasks)" },
+      brief: { type: "string", description: "Worker assignment brief (for add)" },
+      workspace: { type: "string", enum: ["inherit", "share", "branch"] },
+      n: { type: "integer", minimum: 1, maximum: 8 },
+      tasks: { type: "array", items: { type: "string" } },
+      model: { type: "string" },
+      fork: { type: "string", description: "Optional source member or 'coordinator' to snapshot" },
+      channel: { type: "string" },
+      enable_write_tools: { type: "boolean" },
+      enable_mcp_tools: { type: "boolean" },
+      title: { type: "string" },
+      plan: { type: "object" },
+    },
+    required: ["action"],
+    additionalProperties: false,
+  },
+});
+
+export const SWARM_BOARD_TOOL = Object.freeze({
+  name: "SwarmBoard",
+  description:
+    "Shared Swarm message board and task queue: 'post' (channel, body with @name/@coordinator/@all mentions), 'read' (default since=last_read_seq, advances cursor unless peek:true), 'claim' (claim next pending task), 'complete_task' (task_id, summary).",
+  inputSchema: {
+    type: "object",
+    properties: {
+      action: { type: "string", enum: ["post", "read", "claim", "complete_task"] },
+      channel: { type: "string" },
+      body: { type: "string" },
+      mentions: { type: "array", items: { type: "string" } },
+      since: { type: "integer", minimum: 0 },
+      limit: { type: "integer", minimum: 1, maximum: 200 },
+      peek: { type: "boolean" },
+      task_id: { type: "string" },
+      summary: { type: "string" },
+    },
+    required: ["action"],
+    additionalProperties: false,
+  },
+});
+
+export const SWARM_TOOL_NAMES = Object.freeze(["Swarm", "SwarmBoard"]);
+
 // Antigravity (`agy`) silently evicts the largest MCP tools when a server's
 // combined tool declarations exceed ~64 KiB / ~104 tools (which otherwise drops
 // ReadFile, Subagent, and memory_put when many user MCP tools are present).

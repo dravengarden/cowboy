@@ -644,8 +644,8 @@ export class AcpProxy {
           this.managed && typeof ready?.managedResumeSessionId === "string"
             ? ready.managedResumeSessionId
             : undefined;
-        // A managed child or a Tier B subagent delegates nothing: its facade has no subagent host.
-        if (ready?.facade && !this.managed && !ready?.subagentPolicy) {
+        // A managed child, Tier B subagent, or Swarm worker delegates nothing via Tier A subagents.
+        if (ready?.facade && !this.managed && !ready?.subagentPolicy && !ready?.swarmPolicy) {
           ready.facade.subagents = this.subagents;
         }
         ready?.facade?.setAuthorizer?.((call, meta) => this.authorizeFacadeCall(call, meta));

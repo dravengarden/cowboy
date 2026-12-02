@@ -46,6 +46,9 @@ import {
   READ_ONLY_SUBAGENT_TOOLS,
   Retained,
   SUBAGENT_TOOL_NAMES,
+  SWARM_BOARD_TOOL,
+  SWARM_TOOL,
+  SWARM_TOOL_NAMES,
   WRITABLE_SUBAGENT_TOOLS,
   remoteMessage,
   sha256,
@@ -70,6 +73,7 @@ import {
   syncDurableDefinition,
   waitDurableSubagent,
 } from "./subagent-durable.mjs";
+import { handleSwarmBoardTool, handleSwarmTool } from "./swarm-durable.mjs";
 import { MANAGED_FACADE_TOOLS } from "./managed.mjs";
 import {
   formatPostEditNote,
@@ -202,6 +206,7 @@ export class Facade {
       authorize = () => ({ allowed: true }),
       managed = false,
       subagentPolicy = undefined,
+      swarmPolicy = undefined,
       stopConfirmMs = LIMITS.stopConfirmMs,
       publishTimeoutMs = LIMITS.publishTimeoutMs,
       diagnostics = undefined,
@@ -217,6 +222,7 @@ export class Facade {
     this.now = now;
     this.managed = managed;
     this.subagentPolicy = subagentPolicy;
+    this.swarmPolicy = swarmPolicy;
     this.stopConfirmMs = stopConfirmMs;
     this.publishTimeoutMs = publishTimeoutMs;
     this.diagnostics = diagnostics;
@@ -305,14 +311,25 @@ export class Facade {
     if (this.subagentPolicy) {
       return {
         isSubagent: true,
+        isSwarmWorker: false,
         readOnly: Boolean(this.subagentPolicy.read_only),
         allowMcp: Boolean(this.subagentPolicy.allow_mcp),
+      };
+    }
+    if (this.swarmPolicy) {
+      return {
+        isSubagent: false,
+        isSwarmWorker: true,
+        depth: this.swarmPolicy.depth,
+        readOnly: Boolean(this.swarmPolicy.read_only),
+        allowMcp: Boolean(this.swarmPolicy.allow_mcp),
       };
     }
     const local = channelPolicy ?? session?.policy;
     if (local?.isSubagent || session?.parent !== undefined) {
       return {
         isSubagent: true,
+        isSwarmWorker: false,
         readOnly: Boolean(local?.readOnly),
         allowMcp: local?.allowMcp !== false,
       };
@@ -337,6 +354,16 @@ export class Facade {
         );
     }
     const policy = this.effectiveChannelPolicy(undefined, channelPolicy);
+    if (policy?.isSwarmWorker) {
+      const allowed = policy.readOnly ? READ_ONLY_SUBAGENT_TOOLS : WRITABLE_SUBAGENT_TOOLS;
+      const base = structuredClone(TOOLS).filter((tool) => allowed.includes(tool.name));
+      if (policy.depth === 1) {
+        base.push(structuredClone(SWARM_TOOL));
+      }
+      base.push(structuredClone(SWARM_BOARD_TOOL));
+      const extTools = policy.allowMcp ? (this.extensions?.childTools() ?? []) : [];
+      return applyAgyToolBudget(base, extTools, this.extensions);
+    }
     if (policy?.isSubagent) {
       const allowed = policy.readOnly ? READ_ONLY_SUBAGENT_TOOLS : WRITABLE_SUBAGENT_TOOLS;
       const base = structuredClone(TOOLS).filter((tool) => allowed.includes(tool.name));
@@ -344,6 +371,9 @@ export class Facade {
       return applyAgyToolBudget(base, extTools, this.extensions);
     }
     const base = structuredClone(TOOLS);
+    if (this.extensions?.supportsSwarm?.() === true) {
+      base.push(structuredClone(SWARM_TOOL), structuredClone(SWARM_BOARD_TOOL));
+    }
     if (this.extensions?.supportsBackgroundCommands?.() === true) {
       const run = base.find((tool) => tool.name === "RunCommand");
       if (run?.inputSchema?.properties) {
@@ -475,7 +505,7 @@ export class Facade {
    * gateway is active, notifying open root MCP relays if tool schemas changed.
    */
   async syncCapabilities() {
-    if (this.managed || this.subagentPolicy) return false;
+    if (this.managed || this.subagentPolicy || this.swarmPolicy) return false;
     const changed = await this.extensions?.syncCapabilities?.(this.connection);
     if (changed) {
       this.notifyToolsChanged();
@@ -1446,6 +1476,16 @@ ${WRAP_UP_NOTE}`,
         this.defineSubagent(sessionId, turn, execArgs, { decision, signal }),
       StopSubagent: (decision) =>
         this.stopSubagent(sessionId, turn, execArgs, { decision, signal }),
+      Swarm: () =>
+        handleSwarmTool(this, execArgs, {
+          turnNonce: turn?.turnNonce,
+          callId: call.callId ?? call.toolCallId,
+        }),
+      SwarmBoard: () =>
+        handleSwarmBoardTool(this, execArgs, {
+          turnNonce: turn?.turnNonce,
+          callId: call.callId ?? call.toolCallId,
+        }),
       // Presentation only (the proxy shows it as the session's plan); it
       // never reaches the target.
       UpdatePlan: async () => {
@@ -1462,9 +1502,32 @@ ${WRAP_UP_NOTE}`,
     if (!Object.hasOwn(handlers, name) && !extension)
       return failure(`Unknown tool ${String(name)}`);
     const effectivePolicy = this.effectiveChannelPolicy(session, channelPolicy);
-    if (effectivePolicy?.isSubagent) {
+    if (effectivePolicy?.isSwarmWorker) {
       if (SUBAGENT_TOOL_NAMES.includes(name)) {
-        return failure("Subagents cannot use subagent management tools.");
+        return failure("Swarm workers cannot use subagent management tools.");
+      }
+      if (name === "Swarm" && effectivePolicy.depth >= 2) {
+        return failure("Depth-2 Swarm helpers cannot call Swarm management tools.");
+      }
+      if (extension) {
+        if (!effectivePolicy.allowMcp) {
+          return failure("This Swarm worker is not permitted to use external MCP tools.");
+        }
+        if (!this.extensions.isChildAllowedTool(name)) {
+          return failure("This Swarm worker is not permitted to call this extension tool.");
+        }
+      } else if (
+        effectivePolicy.readOnly &&
+        !READ_ONLY_SUBAGENT_TOOLS.includes(name) &&
+        !SWARM_TOOL_NAMES.includes(name)
+      ) {
+        return failure(
+          "This Swarm worker is read-only and cannot modify files or run shell commands.",
+        );
+      }
+    } else if (effectivePolicy?.isSubagent) {
+      if (SUBAGENT_TOOL_NAMES.includes(name) || SWARM_TOOL_NAMES.includes(name)) {
+        return failure("Subagents cannot use subagent or Swarm management tools.");
       }
       if (extension) {
         if (!effectivePolicy.allowMcp) {
@@ -1476,6 +1539,8 @@ ${WRAP_UP_NOTE}`,
       } else if (effectivePolicy.readOnly && !READ_ONLY_SUBAGENT_TOOLS.includes(name)) {
         return failure("This subagent is read-only and cannot modify files or run shell commands.");
       }
+    } else if (SWARM_TOOL_NAMES.includes(name) && this.extensions?.supportsSwarm?.() !== true) {
+      return failure("Swarm is not enabled on this session (requires runtime Machine >= 59).");
     }
     // Capture call turn lifetime synchronously at admission for UI binding.
     try {
