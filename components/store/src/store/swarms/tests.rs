@@ -9,12 +9,12 @@ use std::collections::HashMap;
 use serde_json::json;
 
 use super::*;
-use crate::agent_model::{
-    Event, NoticeKind, is_reserved_call_notice_cmid, is_tracked_notice_cmid,
-};
+use crate::agent_model::{Event, NoticeKind, is_reserved_call_notice_cmid, is_tracked_notice_cmid};
 use crate::model::{Envelope, SessionMeta};
 use crate::prompt_origin::origin_from_cmid;
-use crate::store::subagents::{AdmitSubagentStart, AdmitSubagentStartOutcome, SubagentWorkspaceMode};
+use crate::store::subagents::{
+    AdmitSubagentStart, AdmitSubagentStartOutcome, SubagentWorkspaceMode,
+};
 use crate::store::{DispatchClaim, NoticeDeliveryState, Store};
 
 async fn open_store(url: &str) -> Store {
@@ -135,9 +135,15 @@ async fn run_notice_kind_and_add_tests(store: &Store, suffix: &str) {
             task_id: Some(format!("task-2-{suffix}")),
         },
     ];
-    let req = add_req(&swarm_id, &coord, &machine, "op-add-1", shards.clone(), true);
-    let AdmitSwarmAddOutcome::Admitted(members) =
-        store.admit_swarm_add(req.clone()).await.unwrap()
+    let req = add_req(
+        &swarm_id,
+        &coord,
+        &machine,
+        "op-add-1",
+        shards.clone(),
+        true,
+    );
+    let AdmitSwarmAddOutcome::Admitted(members) = store.admit_swarm_add(req.clone()).await.unwrap()
     else {
         panic!("expected Admitted");
     };
@@ -186,7 +192,10 @@ async fn run_notice_kind_and_add_tests(store: &Store, suffix: &str) {
     ));
 
     // Conditional start under write_fence: parks write-enabled member to waiting + board brief.
-    store.set_swarm_write_fence(&coord, true, 1_000_200).await.unwrap();
+    store
+        .set_swarm_write_fence(&coord, true, 1_000_200)
+        .await
+        .unwrap();
     let parked = store
         .mark_swarm_member_started(
             &members[0].member_id,
@@ -197,14 +206,21 @@ async fn run_notice_kind_and_add_tests(store: &Store, suffix: &str) {
         )
         .await
         .unwrap();
-    let StartSwarmMemberOutcome::ParkedWaiting { member, brief_message } = parked else {
+    let StartSwarmMemberOutcome::ParkedWaiting {
+        member,
+        brief_message,
+    } = parked
+    else {
         panic!("expected ParkedWaiting under write_fence");
     };
     assert_eq!(member.state, SwarmMemberState::Waiting);
     assert!(brief_message.body.contains("Initial brief for worker-1"));
 
     // Clear write_fence -> member 2 transitions normally to Working.
-    store.set_swarm_write_fence(&coord, false, 1_000_400).await.unwrap();
+    store
+        .set_swarm_write_fence(&coord, false, 1_000_400)
+        .await
+        .unwrap();
     let started = store
         .mark_swarm_member_started(
             &members[1].member_id,
@@ -215,7 +231,9 @@ async fn run_notice_kind_and_add_tests(store: &Store, suffix: &str) {
         )
         .await
         .unwrap();
-    assert!(matches!(started, StartSwarmMemberOutcome::Running(m) if m.state == SwarmMemberState::Working));
+    assert!(
+        matches!(started, StartSwarmMemberOutcome::Running(m) if m.state == SwarmMemberState::Working)
+    );
 
     // Kill member 1 -> name "worker-1" can be reused!
     store
@@ -346,13 +364,21 @@ async fn run_board_digest_and_delivery_tests(store: &Store, suffix: &str) {
         .await
         .unwrap();
     assert!(!skip_read.cursors_advanced);
-    let mem_cursors = store.list_swarm_cursors(&swarm_id, Some(&mem_id)).await.unwrap();
+    let mem_cursors = store
+        .list_swarm_cursors(&swarm_id, Some(&mem_id))
+        .await
+        .unwrap();
     assert_eq!(mem_cursors[0].last_read_seq, 0);
 
     // Admit wake for alpha: digest must be oldest-first contiguous prefix of <= 12 msgs!
     // Seq 1 is the silent-turn system note, seq 2..=12 are msg-1..=msg-11 (12 total).
-    let AdmitSwarmWakeOutcome::Admitted { member: m_w1, notice } =
-        store.admit_swarm_wake(&swarm_id, &mem_id, 1_005_000).await.unwrap()
+    let AdmitSwarmWakeOutcome::Admitted {
+        member: m_w1,
+        notice,
+    } = store
+        .admit_swarm_wake(&swarm_id, &mem_id, 1_005_000)
+        .await
+        .unwrap()
     else {
         panic!("expected wake Admitted");
     };
@@ -372,7 +398,10 @@ async fn run_board_digest_and_delivery_tests(store: &Store, suffix: &str) {
             .await
             .unwrap()
     );
-    let cursors_after_acc = store.list_swarm_cursors(&swarm_id, Some(&mem_id)).await.unwrap();
+    let cursors_after_acc = store
+        .list_swarm_cursors(&swarm_id, Some(&mem_id))
+        .await
+        .unwrap();
     assert_eq!(cursors_after_acc[0].delivered_seq, 0);
 
     // Cancelled turn (`stop_reason = "cancelled"`) settles notice to `unknown` and MUST NOT advance `delivered_seq`!
@@ -386,17 +415,17 @@ async fn run_board_digest_and_delivery_tests(store: &Store, suffix: &str) {
         },
     };
     let hw1 = HashMap::from([(wsess.clone(), 11u64)]);
-    store
-        .upsert_event_batch(&[cancel_ev], &hw1)
-        .await
-        .unwrap();
+    store.upsert_event_batch(&[cancel_ev], &hw1).await.unwrap();
     let n_after_cancel = store
         .call_notice_by_parent_completion_id(&wsess, &cmid)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(n_after_cancel.state, NoticeDeliveryState::Unknown);
-    let cursors_after_cancel = store.list_swarm_cursors(&swarm_id, Some(&mem_id)).await.unwrap();
+    let cursors_after_cancel = store
+        .list_swarm_cursors(&swarm_id, Some(&mem_id))
+        .await
+        .unwrap();
     assert_eq!(cursors_after_cancel[0].delivered_seq, 0);
 
     // Settle member back to waiting and re-wake; now verify `withdraw` does not advance `delivered_seq`,
@@ -405,8 +434,10 @@ async fn run_board_digest_and_delivery_tests(store: &Store, suffix: &str) {
         .settle_swarm_member_turn(&mem_id, m_w1.active_turn_seq, None, 1_005_300)
         .await
         .unwrap();
-    let AdmitSwarmWakeOutcome::Admitted { notice: n2, .. } =
-        store.admit_swarm_wake(&swarm_id, &mem_id, 1_010_000).await.unwrap()
+    let AdmitSwarmWakeOutcome::Admitted { notice: n2, .. } = store
+        .admit_swarm_wake(&swarm_id, &mem_id, 1_010_000)
+        .await
+        .unwrap()
     else {
         panic!("expected second wake Admitted");
     };
@@ -423,12 +454,17 @@ async fn run_board_digest_and_delivery_tests(store: &Store, suffix: &str) {
             .await
             .unwrap()
     );
-    let cursors_after_wd = store.list_swarm_cursors(&swarm_id, Some(&mem_id)).await.unwrap();
+    let cursors_after_wd = store
+        .list_swarm_cursors(&swarm_id, Some(&mem_id))
+        .await
+        .unwrap();
     assert_eq!(cursors_after_wd[0].delivered_seq, 0);
 
     // Third wake -> accepted -> TurnEnd(end_turn) -> consumed(turn_completed) -> advances delivered_seq!
-    let AdmitSwarmWakeOutcome::Admitted { notice: n3, .. } =
-        store.admit_swarm_wake(&swarm_id, &mem_id, 1_015_000).await.unwrap()
+    let AdmitSwarmWakeOutcome::Admitted { notice: n3, .. } = store
+        .admit_swarm_wake(&swarm_id, &mem_id, 1_015_000)
+        .await
+        .unwrap()
     else {
         panic!("expected third wake Admitted");
     };
@@ -471,7 +507,10 @@ async fn run_board_digest_and_delivery_tests(store: &Store, suffix: &str) {
         .unwrap();
     assert_eq!(n3_row.state, NoticeDeliveryState::Consumed);
     assert_eq!(n3_row.reason.as_deref(), Some("turn_completed"));
-    let cursors_after_done = store.list_swarm_cursors(&swarm_id, Some(&mem_id)).await.unwrap();
+    let cursors_after_done = store
+        .list_swarm_cursors(&swarm_id, Some(&mem_id))
+        .await
+        .unwrap();
     assert_eq!(cursors_after_done[0].delivered_seq, first_seq + 10);
 
     // Reading from default cursor advances `last_read_seq` contiguously (and UPSERTs even a new channel).
@@ -491,10 +530,16 @@ async fn run_board_digest_and_delivery_tests(store: &Store, suffix: &str) {
         .unwrap();
     assert!(read_out.cursors_advanced);
     assert_eq!(read_out.messages.len(), 17);
-    let cursors_after_read = store.list_swarm_cursors(&swarm_id, Some(&mem_id)).await.unwrap();
+    let cursors_after_read = store
+        .list_swarm_cursors(&swarm_id, Some(&mem_id))
+        .await
+        .unwrap();
     assert_eq!(cursors_after_read.len(), 2);
     assert!(cursors_after_read.iter().any(|c| c.channel == "design"));
-    let main_c = cursors_after_read.iter().find(|c| c.channel == "main").unwrap();
+    let main_c = cursors_after_read
+        .iter()
+        .find(|c| c.channel == "main")
+        .unwrap();
     assert_eq!(main_c.last_read_seq, first_seq + 15);
 }
 

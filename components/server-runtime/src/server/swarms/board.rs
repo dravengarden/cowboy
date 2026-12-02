@@ -112,9 +112,7 @@ fn resolve_target_participant_ids(
                 targets.insert(COORDINATOR_PARTICIPANT_ID.to_owned());
             }
         } else if let Some(m) = members.iter().find(|m| {
-            !m.state.is_terminal()
-                && m.name == *mention
-                && m.channels.iter().any(|c| c == channel)
+            !m.state.is_terminal() && m.name == *mention && m.channels.iter().any(|c| c == channel)
         }) && m.member_id != sender_participant_id
         {
             targets.insert(m.member_id.clone());
@@ -321,7 +319,12 @@ pub async fn swarm_read(
                     chs.insert(c.clone());
                 }
             }
-            if let Some(ch) = req.channel.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(ch) = req
+                .channel
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
                 chs.insert(ch.to_owned());
             }
             let visible: Vec<String> = chs.into_iter().collect();
@@ -330,7 +333,10 @@ pub async fn swarm_read(
                     &swarm.swarm_id,
                     COORDINATOR_PARTICIPANT_ID,
                     &visible,
-                    req.channel.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+                    req.channel
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty()),
                     req.since,
                     limit,
                     !req.peek,
@@ -340,7 +346,11 @@ pub async fn swarm_read(
                 .map_err(|e| SwarmError::new("storage_error", e.to_string()))
         }
         SwarmActor::Worker { member, swarm, .. } => {
-            if let Some(ch) = req.channel.as_deref().map(str::trim).filter(|s| !s.is_empty())
+            if let Some(ch) = req
+                .channel
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
                 && !member.channels.iter().any(|c| c == ch)
             {
                 return Err(SwarmError::new(
@@ -353,7 +363,10 @@ pub async fn swarm_read(
                     &swarm.swarm_id,
                     &member.member_id,
                     &member.channels,
-                    req.channel.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+                    req.channel
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty()),
                     req.since,
                     limit,
                     !req.peek,
@@ -419,32 +432,38 @@ pub async fn swarm_complete_task(
         .store
         .as_ref()
         .ok_or_else(|| SwarmError::new("storage_unavailable", "durable storage unavailable"))?;
-    let (swarm_id, coord_id, actor_id, actor_name) =
-        match resolve_actor(state, caller_session_id).await? {
-            SwarmActor::Coordinator { session_id, .. } => {
-                let swarm = store
-                    .active_swarm_for_coordinator(&session_id)
-                    .await
-                    .map_err(|e| SwarmError::new("storage_error", e.to_string()))?
-                    .ok_or_else(|| {
-                        SwarmError::new("swarm_not_found", "no active swarm for session")
-                    })?;
-                (
-                    swarm.swarm_id,
-                    session_id,
-                    COORDINATOR_PARTICIPANT_ID.to_owned(),
-                    COORDINATOR_PARTICIPANT_ID.to_owned(),
-                )
-            }
-            SwarmActor::Worker { member, swarm, .. } => (
+    let (swarm_id, coord_id, actor_id, actor_name) = match resolve_actor(state, caller_session_id)
+        .await?
+    {
+        SwarmActor::Coordinator { session_id, .. } => {
+            let swarm = store
+                .active_swarm_for_coordinator(&session_id)
+                .await
+                .map_err(|e| SwarmError::new("storage_error", e.to_string()))?
+                .ok_or_else(|| SwarmError::new("swarm_not_found", "no active swarm for session"))?;
+            (
                 swarm.swarm_id,
-                swarm.coordinator_session_id,
-                member.member_id,
-                member.name,
-            ),
-        };
+                session_id,
+                COORDINATOR_PARTICIPANT_ID.to_owned(),
+                COORDINATOR_PARTICIPANT_ID.to_owned(),
+            )
+        }
+        SwarmActor::Worker { member, swarm, .. } => (
+            swarm.swarm_id,
+            swarm.coordinator_session_id,
+            member.member_id,
+            member.name,
+        ),
+    };
     let result = store
-        .complete_swarm_task(&swarm_id, task_id.trim(), &actor_id, &actor_name, summary, now_ms())
+        .complete_swarm_task(
+            &swarm_id,
+            task_id.trim(),
+            &actor_id,
+            &actor_name,
+            summary,
+            now_ms(),
+        )
         .await
         .map_err(|e| SwarmError::new("storage_error", e.to_string()))?
         .ok_or_else(|| {

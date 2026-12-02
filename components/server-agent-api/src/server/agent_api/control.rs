@@ -736,9 +736,7 @@ async fn run_command(
     if (name == "sessions.configure" || name == "queue.submit")
         && input["session_id"]
             .as_str()
-            .is_some_and(|id| {
-                state.hub.is_managed_child(id) || state.hub.is_orchestrated_child(id)
-            })
+            .is_some_and(|id| state.hub.is_managed_child(id) || state.hub.is_orchestrated_child(id))
     {
         return Ok(json!({"status":"rejected","error":"subagent_or_managed_child_protected"}));
     }

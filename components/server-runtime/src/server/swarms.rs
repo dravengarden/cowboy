@@ -104,10 +104,9 @@ pub fn session_supports_swarm(state: &AppState, session_id: &str) -> bool {
     state.machine_control.machine_supports(
         &binding.environment.machine_id,
         FORK_WORKSPACE_MODE_PROTOCOL_VERSION,
-    ) && state.machine_control.machine_supports(
-        &info.meta.machine_id,
-        SWARM_LAUNCH_POLICY_PROTOCOL_VERSION,
-    )
+    ) && state
+        .machine_control
+        .machine_supports(&info.meta.machine_id, SWARM_LAUNCH_POLICY_PROTOCOL_VERSION)
 }
 
 #[derive(Debug, Clone)]
@@ -335,7 +334,8 @@ pub async fn swarm_title(
     caller_session_id: &str,
     title: &str,
 ) -> Result<SwarmRecord, SwarmError> {
-    let SwarmActor::Coordinator { session_id, .. } = resolve_actor(state, caller_session_id).await?
+    let SwarmActor::Coordinator { session_id, .. } =
+        resolve_actor(state, caller_session_id).await?
     else {
         return Err(SwarmError::new(
             "permission_denied",
@@ -387,7 +387,8 @@ pub async fn swarm_plan(
     plan: serde_json::Value,
     tasks: Vec<PlanTaskInput>,
 ) -> Result<SwarmRecord, SwarmError> {
-    let SwarmActor::Coordinator { session_id, .. } = resolve_actor(state, caller_session_id).await?
+    let SwarmActor::Coordinator { session_id, .. } =
+        resolve_actor(state, caller_session_id).await?
     else {
         return Err(SwarmError::new(
             "permission_denied",
@@ -520,7 +521,9 @@ pub async fn close_swarm(
         .await
         .map_err(|e| SwarmError::new("storage_error", e.to_string()))?;
     for member in members {
-        if !member.state.is_terminal() || member.cleanup_state != crate::store::swarms::SwarmCleanupState::Confirmed {
+        if !member.state.is_terminal()
+            || member.cleanup_state != crate::store::swarms::SwarmCleanupState::Confirmed
+        {
             let _ = store
                 .mark_swarm_member_stopping(&swarm.swarm_id, &member.member_id, None, now)
                 .await;
@@ -768,7 +771,10 @@ pub async fn drain_deferred_swarm_wakes(state: &Arc<AppState>, runtime_machine_i
 
 /// Helper to summarize a Swarm message for UI/API responses.
 pub fn format_board_message_summary(msg: &SwarmMessageRecord) -> String {
-    format!("#{} [{}] {}: {}", msg.seq, msg.channel, msg.sender_name, msg.body)
+    format!(
+        "#{} [{}] {}: {}",
+        msg.seq, msg.channel, msg.sender_name, msg.body
+    )
 }
 
 #[allow(dead_code)]

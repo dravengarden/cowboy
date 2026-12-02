@@ -43,6 +43,7 @@ pub mod agent_api_operations;
 pub mod background_commands;
 mod browser_devices;
 mod cardea_operations;
+pub mod child_capacity;
 mod context_start;
 mod copy;
 mod core_security;
@@ -50,7 +51,6 @@ pub mod draft_documents;
 mod managed_calls;
 mod passkey_step_up;
 pub mod prompt_dispatches;
-pub mod child_capacity;
 pub mod subagents;
 pub mod swarms;
 pub use managed_calls::{

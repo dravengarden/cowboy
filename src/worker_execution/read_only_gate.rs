@@ -520,7 +520,15 @@ mod tests {
 
     #[test]
     fn swarm_launch_policy_validation_rejects_reserved_names_and_bad_depth() {
-        for bad_name in ["", "all", "coordinator", "coordinator-1", "Upper", "-bad", "a".repeat(25).as_str()] {
+        for bad_name in [
+            "",
+            "all",
+            "coordinator",
+            "coordinator-1",
+            "Upper",
+            "-bad",
+            "a".repeat(25).as_str(),
+        ] {
             let p = crate::runtime_wire::SwarmLaunchPolicy {
                 swarm_id: "s1".to_owned(),
                 coordinator_session_id: "c1".to_owned(),

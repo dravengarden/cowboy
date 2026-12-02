@@ -17,17 +17,16 @@ use super::{StorageBackend, Store};
 pub use types::{
     ALL_MENTION_COOLDOWN_MS, AdmitCoordinatorWakeOutcome, AdmitSwarmAdd, AdmitSwarmAddOutcome,
     AdmitSwarmWakeOutcome, BOARD_BODY_MAX_BYTES, COORDINATOR_PARTICIPANT_ID,
-    DEFAULT_MAX_TOTAL_WAKEUPS, DEFAULT_MAX_TURNS_PER_MEMBER, DIGEST_MAX_BYTES,
-    DIGEST_MAX_MESSAGES, DeferredWakeCandidate, ERROR_MAX_BYTES, EnsureSwarmRequest,
-    MAX_ACTIVE_WORKERS_PER_SWARM, MAX_CHANNELS_PER_SWARM, MAX_SHARDS_PER_ADD, MAX_SWARM_DEPTH,
-    MAX_TOTAL_MEMBERS_PER_SWARM, MAX_TOTAL_WAKEUPS_CEILING, MAX_TURNS_PER_MEMBER_CEILING,
-    OWNER_PARTICIPANT_ID, PLAN_JSON_MAX_BYTES, PostSwarmMessage, PostSwarmMessageOutcome,
-    ReadSwarmMessagesOutcome, SWARM_TITLE_MAX_BYTES, SYSTEM_PARTICIPANT_ID,
-    StartSwarmMemberOutcome, SwarmCleanupState, SwarmMemberRecord, SwarmMemberState,
-    SwarmMessageRecord, SwarmNoticeRecord, SwarmReadCursorRecord, SwarmRecord, SwarmSenderKind,
-    SwarmShardSpec, SwarmState, SwarmTaskRecord, SwarmTaskStatus, SwarmWorkspaceMode,
-    TASK_BODY_MAX_BYTES, TASK_SUMMARY_MAX_BYTES, TASK_TITLE_MAX_BYTES, WAKE_COOLDOWN_MS,
-    completion_id_for_swarm_wake,
+    DEFAULT_MAX_TOTAL_WAKEUPS, DEFAULT_MAX_TURNS_PER_MEMBER, DIGEST_MAX_BYTES, DIGEST_MAX_MESSAGES,
+    DeferredWakeCandidate, ERROR_MAX_BYTES, EnsureSwarmRequest, MAX_ACTIVE_WORKERS_PER_SWARM,
+    MAX_CHANNELS_PER_SWARM, MAX_SHARDS_PER_ADD, MAX_SWARM_DEPTH, MAX_TOTAL_MEMBERS_PER_SWARM,
+    MAX_TOTAL_WAKEUPS_CEILING, MAX_TURNS_PER_MEMBER_CEILING, OWNER_PARTICIPANT_ID,
+    PLAN_JSON_MAX_BYTES, PostSwarmMessage, PostSwarmMessageOutcome, ReadSwarmMessagesOutcome,
+    SWARM_TITLE_MAX_BYTES, SYSTEM_PARTICIPANT_ID, StartSwarmMemberOutcome, SwarmCleanupState,
+    SwarmMemberRecord, SwarmMemberState, SwarmMessageRecord, SwarmNoticeRecord,
+    SwarmReadCursorRecord, SwarmRecord, SwarmSenderKind, SwarmShardSpec, SwarmState,
+    SwarmTaskRecord, SwarmTaskStatus, SwarmWorkspaceMode, TASK_BODY_MAX_BYTES,
+    TASK_SUMMARY_MAX_BYTES, TASK_TITLE_MAX_BYTES, WAKE_COOLDOWN_MS, completion_id_for_swarm_wake,
 };
 
 /// Advance `swarm_read_cursors.delivered_seq` strictly when a `swarm_notices`
@@ -292,7 +291,13 @@ impl Store {
     ) -> Result<StartSwarmMemberOutcome> {
         dispatch!(
             self,
-            mark_swarm_member_started(member_id, workspace_path, branch_name, brief_for_park, now_ms)
+            mark_swarm_member_started(
+                member_id,
+                workspace_path,
+                branch_name,
+                brief_for_park,
+                now_ms
+            )
         )
     }
 
@@ -392,7 +397,10 @@ impl Store {
         member_id: &str,
         now_ms: i64,
     ) -> Result<bool> {
-        dispatch!(self, revert_swarm_member_working_to_waiting(member_id, now_ms))
+        dispatch!(
+            self,
+            revert_swarm_member_working_to_waiting(member_id, now_ms)
+        )
     }
 
     pub async fn set_swarm_write_fence(
@@ -401,7 +409,10 @@ impl Store {
         fenced: bool,
         now_ms: i64,
     ) -> Result<Option<SwarmRecord>> {
-        dispatch!(self, set_swarm_write_fence(coordinator_session_id, fenced, now_ms))
+        dispatch!(
+            self,
+            set_swarm_write_fence(coordinator_session_id, fenced, now_ms)
+        )
     }
 
     pub async fn set_swarm_member_held(
@@ -411,7 +422,10 @@ impl Store {
         held: bool,
         now_ms: i64,
     ) -> Result<Option<SwarmMemberRecord>> {
-        dispatch!(self, set_swarm_member_held(swarm_id, member_id, held, now_ms))
+        dispatch!(
+            self,
+            set_swarm_member_held(swarm_id, member_id, held, now_ms)
+        )
     }
 
     pub async fn set_swarm_title(
@@ -430,7 +444,10 @@ impl Store {
         tasks_to_upsert: &[(String, String, String, String)],
         now_ms: i64,
     ) -> Result<Option<SwarmRecord>> {
-        dispatch!(self, set_swarm_plan(swarm_id, plan_json, tasks_to_upsert, now_ms))
+        dispatch!(
+            self,
+            set_swarm_plan(swarm_id, plan_json, tasks_to_upsert, now_ms)
+        )
     }
 
     pub async fn update_swarm_member_model(
@@ -490,7 +507,10 @@ impl Store {
         error: Option<&str>,
         now_ms: i64,
     ) -> Result<Option<SwarmMemberRecord>> {
-        dispatch!(self, mark_swarm_member_stopping(swarm_id, member_id, error, now_ms))
+        dispatch!(
+            self,
+            mark_swarm_member_stopping(swarm_id, member_id, error, now_ms)
+        )
     }
 
     pub async fn confirm_swarm_member_killed(
@@ -602,7 +622,10 @@ impl Store {
         swarm_id: &str,
         participant_id: &str,
     ) -> Result<Option<SwarmNoticeRecord>> {
-        dispatch!(self, active_swarm_notice_for_participant(swarm_id, participant_id))
+        dispatch!(
+            self,
+            active_swarm_notice_for_participant(swarm_id, participant_id)
+        )
     }
 
     pub async fn unsettled_swarm_notices_page(
@@ -610,7 +633,10 @@ impl Store {
         after: Option<(i64, &str)>,
         limit: i64,
     ) -> Result<Vec<SwarmNoticeRecord>> {
-        dispatch!(self, unsettled_swarm_notices_page(after, limit.clamp(1, 200)))
+        dispatch!(
+            self,
+            unsettled_swarm_notices_page(after, limit.clamp(1, 200))
+        )
     }
 
     pub async fn non_terminal_or_unconfirmed_swarm_members(

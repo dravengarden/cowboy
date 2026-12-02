@@ -119,8 +119,7 @@ async fn main() -> anyhow::Result<()> {
         .swarm_policy
         .map(
             |value| -> anyhow::Result<cowboy::runtime_wire::SwarmLaunchPolicy> {
-                let policy: cowboy::runtime_wire::SwarmLaunchPolicy =
-                    serde_json::from_str(&value)?;
+                let policy: cowboy::runtime_wire::SwarmLaunchPolicy = serde_json::from_str(&value)?;
                 policy.validate().map_err(anyhow::Error::msg)?;
                 Ok(policy)
             },

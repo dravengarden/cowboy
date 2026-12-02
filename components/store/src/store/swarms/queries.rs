@@ -7,21 +7,20 @@ use anyhow::Result;
 
 use super::types::{
     AdmitSwarmAdd, AdmitSwarmAddOutcome, BOARD_BODY_MAX_BYTES, COORDINATOR_PARTICIPANT_ID,
-    DEFAULT_MAX_TOTAL_WAKEUPS, DEFAULT_MAX_TURNS_PER_MEMBER, DIGEST_MAX_BYTES,
-    DIGEST_MAX_MESSAGES, EnsureSwarmRequest, MAX_ACTIVE_WORKERS_PER_SWARM,
-    MAX_TOTAL_MEMBERS_PER_SWARM, SWARM_TITLE_MAX_BYTES, SYSTEM_PARTICIPANT_ID,
-    StartSwarmMemberOutcome, SwarmCleanupState, SwarmMemberRecord, SwarmMemberState,
-    SwarmMessageRecord, SwarmNoticeRecord, SwarmReadCursorRecord, SwarmRecord, SwarmSenderKind,
-    SwarmState, SwarmTaskRecord, SwarmTaskStatus, SwarmWorkspaceMode, TASK_BODY_MAX_BYTES,
-    TASK_TITLE_MAX_BYTES,
+    DEFAULT_MAX_TOTAL_WAKEUPS, DEFAULT_MAX_TURNS_PER_MEMBER, DIGEST_MAX_BYTES, DIGEST_MAX_MESSAGES,
+    EnsureSwarmRequest, MAX_ACTIVE_WORKERS_PER_SWARM, MAX_TOTAL_MEMBERS_PER_SWARM,
+    SWARM_TITLE_MAX_BYTES, SYSTEM_PARTICIPANT_ID, StartSwarmMemberOutcome, SwarmCleanupState,
+    SwarmMemberRecord, SwarmMemberState, SwarmMessageRecord, SwarmNoticeRecord,
+    SwarmReadCursorRecord, SwarmRecord, SwarmSenderKind, SwarmState, SwarmTaskRecord,
+    SwarmTaskStatus, SwarmWorkspaceMode, TASK_BODY_MAX_BYTES, TASK_TITLE_MAX_BYTES,
 };
+use crate::store::background_commands::sanitize_store_text;
 use crate::store::child_capacity::{
     MachineChildCapRejection, check_account_active_pg, check_account_active_sqlite,
     check_machine_child_caps_pg, check_machine_child_caps_sqlite, lock_runtime_machine_cap_pg,
     lock_runtime_machine_cap_sqlite,
 };
 use crate::store::sqlite::SqliteStorage;
-use crate::store::background_commands::sanitize_store_text;
 use crate::store::{NoticeDeliveryState, PostgresStorage};
 
 pub(super) const SWARM_COLS: &str = "swarm_id, coordinator_session_id, owner_user_id, provider_account_id, \
@@ -41,8 +40,7 @@ pub(super) const MEMBER_COLS: &str = "member_id, swarm_id, name, session_id, own
     last_post_at_ms, last_wake_dispatched_at_ms, budget_notified_at_ms, clear_generation, \
     last_error, created_at_ms, updated_at_ms, killed_at_ms";
 
-pub(super) const CURSOR_COLS: &str =
-    "swarm_id, participant_id, channel, last_read_seq, delivered_seq, pending_wake_seq, updated_at_ms";
+pub(super) const CURSOR_COLS: &str = "swarm_id, participant_id, channel, last_read_seq, delivered_seq, pending_wake_seq, updated_at_ms";
 
 pub(super) const MESSAGE_COLS: &str = "swarm_id, seq, channel, sender_participant_id, sender_name, \
     sender_kind, body, mentions_json, screenshot_json, operation_id, created_at_ms";

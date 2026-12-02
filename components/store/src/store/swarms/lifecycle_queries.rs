@@ -13,9 +13,9 @@ use super::types::{
     SwarmReadCursorRecord, SwarmRecord, SwarmTaskRecord, TASK_BODY_MAX_BYTES,
     TASK_SUMMARY_MAX_BYTES, TASK_TITLE_MAX_BYTES,
 };
-use crate::store::sqlite::SqliteStorage;
-use crate::store::background_commands::sanitize_store_text;
 use crate::store::PostgresStorage;
+use crate::store::background_commands::sanitize_store_text;
+use crate::store::sqlite::SqliteStorage;
 
 macro_rules! swarm_lifecycle_impl {
     (

@@ -511,17 +511,13 @@ pub enum AdmitSwarmWakeOutcome {
 
 #[derive(Debug, Clone)]
 pub enum AdmitCoordinatorWakeOutcome {
-    Admitted {
-        notice: Box<SwarmNoticeRecord>,
-    },
+    Admitted { notice: Box<SwarmNoticeRecord> },
     NothingUndelivered,
     ActiveNoticeInFlight,
     SwarmNotActive,
     AccountUnavailable,
     Cooldown,
-    SwarmBudgetExhausted {
-        alert_posted: bool,
-    },
+    SwarmBudgetExhausted { alert_posted: bool },
 }
 
 #[derive(Debug, Clone)]

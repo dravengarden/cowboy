@@ -418,9 +418,9 @@ pub fn help(topic: &str) -> Option<serde_json::Value> {
         "subagents" => Some(
             json!({"api":API_VERSION,"types":([SDK_HEADER,SUBAGENTS_SDK,SUBAGENTS_TYPES].concat())}),
         ),
-        "swarm" => Some(
-            json!({"api":API_VERSION,"types":([SDK_HEADER,SWARM_SDK,SWARM_TYPES].concat())}),
-        ),
+        "swarm" => {
+            Some(json!({"api":API_VERSION,"types":([SDK_HEADER,SWARM_SDK,SWARM_TYPES].concat())}))
+        }
         "actions" | "review" | "receipts" => Some(
             // Account and preference actions live in their own topics; embedding
             // them here more than tripled the most common review discovery.

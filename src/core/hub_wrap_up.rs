@@ -166,7 +166,9 @@ impl Hub {
         editing_token: Option<&str>,
     ) -> Result<(), &'static str> {
         if self.is_managed_child(session_id) || self.is_orchestrated_child(session_id) {
-            return Err("managed and orchestrated child conversations do not accept wrap-up steering");
+            return Err(
+                "managed and orchestrated child conversations do not accept wrap-up steering",
+            );
         }
         let sessions = self.inner.sessions.lock();
         let Some(s) = sessions.get(session_id) else {

@@ -14,8 +14,7 @@ use crate::agent_model::{Event, Status};
 use crate::core::Outbound;
 use crate::store::NoticeDeliveryState;
 use crate::store::swarms::{
-    COORDINATOR_PARTICIPANT_ID, SwarmCleanupState, SwarmMemberRecord, SwarmMemberState,
-    SwarmState,
+    COORDINATOR_PARTICIPANT_ID, SwarmCleanupState, SwarmMemberRecord, SwarmMemberState, SwarmState,
 };
 
 use super::super::AppState;
@@ -279,7 +278,11 @@ pub async fn reconcile_once(state: &Arc<AppState>) {
             active_machines.insert(sw.runtime_machine_id.clone());
             match sw.state {
                 SwarmState::Closing => {
-                    if store.try_mark_swarm_closed(&sw.swarm_id, now).await.unwrap_or(false) {
+                    if store
+                        .try_mark_swarm_closed(&sw.swarm_id, now)
+                        .await
+                        .unwrap_or(false)
+                    {
                         state
                             .hub
                             .broadcast_swarm_updated(&sw.coordinator_session_id, &sw.swarm_id);
@@ -323,10 +326,12 @@ async fn check_stall_watchdog(
     if live.is_empty() {
         return;
     }
-    if live
-        .iter()
-        .any(|m| matches!(m.state, SwarmMemberState::Starting | SwarmMemberState::Working))
-    {
+    if live.iter().any(|m| {
+        matches!(
+            m.state,
+            SwarmMemberState::Starting | SwarmMemberState::Working
+        )
+    }) {
         return;
     }
     let names: Vec<&str> = live.iter().map(|m| m.name.as_str()).collect();
@@ -358,15 +363,13 @@ async fn reconcile_working_member(state: &Arc<AppState>, rec: &SwarmMemberRecord
         .map(|i| i.meta.status);
     let stuck_no_worker =
         !live && now.saturating_sub(rec.updated_at_ms) >= STALE_WORKING_NO_WORKER_MS;
-    if session_gone || matches!(status, Some(Status::Crashed | Status::Exited)) && !live || stuck_no_worker {
+    if session_gone
+        || matches!(status, Some(Status::Crashed | Status::Exited)) && !live
+        || stuck_no_worker
+    {
         let preview = extract_last_assistant_preview(state, &rec.session_id).await;
         if let Ok(Some((settled, _))) = store
-            .settle_swarm_member_turn(
-                &rec.member_id,
-                rec.active_turn_seq,
-                preview.as_deref(),
-                now,
-            )
+            .settle_swarm_member_turn(&rec.member_id, rec.active_turn_seq, preview.as_deref(), now)
             .await
             && let Ok(Some(sw)) = store.swarm_by_id(&settled.swarm_id).await
         {
@@ -490,9 +493,7 @@ pub async fn cleanup_stopping_member(state: &Arc<AppState>, rec: &SwarmMemberRec
     if state.hub.has_swarm_start_in_flight(&rec.session_id) {
         return;
     }
-    let _ = state
-        .supervisor
-        .send(&rec.session_id, AgentCommand::Cancel);
+    let _ = state.supervisor.send(&rec.session_id, AgentCommand::Cancel);
     if !super::super::execution::sessions::close_and_delete_confirmed(state, &rec.session_id).await
     {
         return;
