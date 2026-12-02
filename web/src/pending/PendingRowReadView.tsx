@@ -28,7 +28,7 @@ import { ENTER_LABEL, MOD_LABEL } from "../platform";
 import { QueuedAttachmentChips } from "../QueuedAttachmentChips";
 import { fireLabel } from "../scheduleTime";
 import { ConfirmSheet } from "../Sheet";
-import type { QueuedMessage } from "../store";
+import type { QueuedMessage } from "../store/types";
 import { desktopSize, glyphSize } from "../surface/desktopSize";
 import type { useReliableTouchTap } from "../useReliableTouchTap";
 import { DesktopContextShortcut } from "./PendingComposeBar";

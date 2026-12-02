@@ -16,7 +16,7 @@ const composerSource = await readComposerSource();
 
 test("a session with its first message on the way drops the setup form", () => {
   assertEquals(transcriptSource.includes("{!committed && <SessionStartSettings"), true);
-  assertEquals(transcriptSource.includes("{!committed && (\n        <ButtonBase"), true);
+  assertEquals(transcriptSource.includes("{!committed && <ConversationEmptySettingsButton"), true);
 });
 
 test("mobile new session actions stay in the non-overlay sheet footer", () => {

@@ -41,7 +41,7 @@ import {
 import { ENTER_LABEL, MOD_LABEL } from "../platform";
 import type { AvailableCommand } from "../protocol";
 import { ConfirmSheet } from "../Sheet";
-import type { QueuedMessage } from "../store";
+import type { QueuedMessage } from "../store/types";
 import { setVimMode } from "../vimModeStore";
 import { AttachmentPreviews } from "./AttachmentPreviews";
 import { ComposeBar } from "./PendingComposeBar";

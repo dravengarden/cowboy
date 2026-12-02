@@ -1,166 +1,27 @@
-import { ScrollEdges } from "@cowboy/app-shell";
-import { HelpOutlineRounded, WarningAmberRounded } from "@mui/icons-material";
-import { Box, Button, Stack, Typography } from "@mui/material";
-import { useEffect } from "react";
-import { rpcErrorKind } from "../crashDetail";
-import type { RenderItem } from "../derive";
-import { reportClientLog } from "../observability";
 import type { Status } from "../protocol";
-import { PutBackButton } from "../PutBackButton";
 import { submitPrompt } from "../store";
-import { glyphSize } from "../surface/desktopSize";
 import {
-  canContinueFailedTurn,
-  isRefusedInput,
-  REFUSED_INPUT_HINT,
-  TURN_CONTINUATION_PROMPT,
-  turnFailureTelemetry,
-} from "../turnRecovery";
+  ErrorDetails,
+  PermissionCard,
+  reportedTurnFailures,
+  TurnFailureRecoveryView,
+} from "./TranscriptRecoveryPrimitives";
 
-export function PermissionCard({
-  item,
-}: {
-  item: Extract<RenderItem, { kind: "permission" }>;
-}): React.JSX.Element {
-  // The timeline keeps only a compact RECORD marker. The decision is taken in
-  // the Conversation pane's approval dock on Desktop and in the Composer's
-  // sticky PermissionOverlay on Mobile. Pending = an amber "Permission
-  // requested · cmd" line; resolved = a subtle italic "Allowed/Rejected · cmd"
-  // so a glaring card doesn't sit in the log forever.
-  // One line either way: the full request is the card above the Composer (or
-  // the Desktop dock), and the tool row above already names it. Repeating a
-  // long question here showed the same text three times.
-  const question = item.requestKind === "question";
-  if (item.resolved) {
-    const rejected = item.chosen?.toLowerCase().startsWith("reject") ?? false;
-    return (
-      <Stack
-        direction="row"
-        spacing={1}
-        alignItems="center"
-        sx={{ alignSelf: "stretch", minWidth: 0, color: "text.secondary", px: 0.5 }}
-      >
-        <Typography variant="caption" noWrap sx={{ fontStyle: "italic", minWidth: 0 }}>
-          {question ? (rejected ? "Declined" : "Answered") : rejected ? "Rejected" : "Allowed"}
-          {!question && item.chosen ? `: ${item.chosen}` : ""} ·{" "}
-          {item.subagent ? `${item.subagent}: ` : ""}
-          {item.title}
-        </Typography>
-      </Stack>
-    );
-  }
-  return (
-    <Stack
-      direction="row"
-      spacing={0.75}
-      alignItems="center"
-      sx={{
-        alignSelf: "stretch",
-        minWidth: 0,
-        color: question ? "primary.main" : "warning.main",
-        px: 0.5,
-      }}
-    >
-      {question ? (
-        <HelpOutlineRounded sx={{ fontSize: glyphSize(18), flexShrink: 0 }} />
-      ) : (
-        <WarningAmberRounded sx={{ fontSize: glyphSize(18), flexShrink: 0 }} />
-      )}
-      <Typography variant="caption" noWrap sx={{ fontWeight: 600, minWidth: 0 }}>
-        {item.subagent ? `${item.subagent}: ` : ""}
-        {question ? "Waiting for your answer" : `Permission requested · ${item.title}`}
-      </Typography>
-    </Stack>
-  );
-}
+export { ErrorDetails, PermissionCard, reportedTurnFailures, TurnFailureRecoveryView };
 
-/** The turn died but the worker did not: state the recovery and offer it.
- *
- *  Typing the continuation by hand was the only way to resume, every time. The
- *  button sends the same thing the reader would have typed, plus the fact only
- *  Cowboy knows — that the cut was the transport (turnRecovery.ts).
- *
- *  It also reports the failure once per card, because "this happens now and
- *  then" is not a number: the event is what will say whether this is worth
- *  automating, and for which Provider. */
-export function TurnFailureRecovery({
-  itemKey,
-  detail,
-  sessionId,
-  status,
-  provider,
-}: {
+export function TurnFailureRecovery(props: {
   itemKey: string;
   detail: string | null;
   sessionId: string;
   status: Status;
   provider: string;
 }): React.JSX.Element {
-  const refusedInput = isRefusedInput(detail);
-  const continuable = !refusedInput && canContinueFailedTurn(status);
-  useEffect(() => {
-    if (reportedTurnFailures.has(itemKey)) return;
-    reportedTurnFailures.add(itemKey);
-    reportClientLog(
-      "warn",
-      "turn_failure_surfaced",
-      "A turn ended in a Provider failure",
-      turnFailureTelemetry(provider, detail ? rpcErrorKind(detail) : null),
-    );
-  }, [detail, itemKey, provider]);
   return (
-    <Stack direction="row" alignItems="center" spacing={0.75} sx={{ mt: 0.25, flexWrap: "wrap" }}>
-      <Typography variant="caption" sx={{ color: "text.secondary" }}>
-        {refusedInput
-          ? REFUSED_INPUT_HINT
-          : continuable
-            ? "The session is still open where it stopped."
-            : "Send a message to continue."}
-      </Typography>
-      {continuable && (
-        <Button
-          size="small"
-          variant="outlined"
-          color="inherit"
-          data-turn-failure-continue
-          data-desktop-transcript-stop="action"
-          onClick={(): void => {
-            void submitPrompt(sessionId, TURN_CONTINUATION_PROMPT);
-          }}
-          sx={{ minHeight: 28, py: 0.1, px: 1, textTransform: "none" }}
-        >
-          Continue
-        </Button>
-      )}
-      <PutBackButton sessionId={sessionId} failureKey={itemKey} primary={refusedInput} />
-    </Stack>
-  );
-}
-
-// One report per card, not per render: the transcript re-renders on every
-// scroll threshold and the count would be meaningless.
-export const reportedTurnFailures = new Set<string>();
-
-export function ErrorDetails({ detail }: { detail: string }): React.JSX.Element {
-  return (
-    <Box component="details" sx={{ mt: 0.5, color: "text.secondary", fontSize: "0.75rem" }}>
-      <Box component="summary" sx={{ cursor: "pointer" }}>
-        Details
-      </Box>
-      <Box
-        component="pre"
-        sx={{
-          whiteSpace: "pre-wrap",
-          overflowWrap: "anywhere",
-          m: 0,
-          mt: 0.5,
-          maxHeight: "20vh",
-          overflow: "auto",
-        }}
-      >
-        {detail}
-        <ScrollEdges />
-      </Box>
-    </Box>
+    <TurnFailureRecoveryView
+      {...props}
+      onContinue={(sessionId, prompt) => {
+        void submitPrompt(sessionId, prompt);
+      }}
+    />
   );
 }

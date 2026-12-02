@@ -443,10 +443,10 @@ test("move-draft toast can open the destination session", () => {
 });
 
 test("move-draft destination is the shared Sessions tree on every surface", async () => {
-  const pickerSource = await readFile(
-    new URL("../DraftDestinationPicker.tsx", import.meta.url),
-    "utf8",
-  );
+  const pickerSource =
+    (await readFile(new URL("../DraftDestinationPicker.tsx", import.meta.url), "utf8")) +
+    "\n" +
+    (await readFile(new URL("../DraftDestinationViews.tsx", import.meta.url), "utf8"));
   const pickerStart = composerSource.indexOf("<DraftDestinationPicker");
   const picker = composerSource.slice(pickerStart, composerSource.indexOf("/>", pickerStart));
   assertEquals(pickerStart >= 0, true);

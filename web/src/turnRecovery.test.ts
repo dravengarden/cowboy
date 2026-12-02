@@ -47,7 +47,10 @@ test("the failure is counted once per card, and never quotes the detail", () => 
   );
   assert(card.includes('reportClientLog(\n      "warn",\n      "turn_failure_surfaced"'));
   assert(card.includes("reportedTurnFailures.has(itemKey)"));
-  assert(card.includes("submitPrompt(sessionId, TURN_CONTINUATION_PROMPT)"));
+  assert(
+    card.includes("onContinue?.(sessionId, TURN_CONTINUATION_PROMPT)") &&
+      transcript.includes("submitPrompt(sessionId, prompt)"),
+  );
   // The detail reaches telemetry only through turnFailureTelemetry, which
   // returns the classified kind — never the raw text.
   assert(card.includes("turnFailureTelemetry(provider, detail ? rpcErrorKind(detail) : null)"));

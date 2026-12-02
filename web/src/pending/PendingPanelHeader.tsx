@@ -35,7 +35,7 @@ import { ENTER_LABEL, MOD_LABEL } from "../platform";
 import { QueueDeliverySettings } from "../QueueDeliverySettings";
 import { ConfirmSheet } from "../Sheet";
 import { ShortcutKeycap } from "../ShortcutKeycap";
-import type { QueuedMessage } from "../store";
+import type { QueuedMessage } from "../store/types";
 import { desktopSize } from "../surface/desktopSize";
 import type { useReliableTouchTap } from "../useReliableTouchTap";
 import { bulkActivatableDrafts } from "../wrapUpDelivery";

@@ -19,7 +19,7 @@ export {
 export {
   DesktopApprovalDockView,
   type DesktopApprovalDockChoice,
-} from "../desktop/DesktopApprovalDock";
+} from "../desktop/DesktopApprovalDockView";
 export {
   DesktopLeaderMenuView,
   type DesktopLeaderMenuEntry,
@@ -43,7 +43,7 @@ export {
 export {
   RunConfigurationDialogView,
   type RunConfigurationDialogViewProps,
-} from "../desktop/RunConfigurationDialog";
+} from "../desktop/RunConfigurationDialogView";
 export {
   UsageGroupedSegment,
   usageGroupRows,
@@ -72,12 +72,12 @@ export type { ConfirmSheetAction } from "../Sheet";
 // Sessions & Metadata
 export { SessionActionBadgeView } from "../SessionAttention";
 export { SessionCacheSparkline } from "../SessionCacheSparkline";
-export { SessionCallsBadgeView } from "../SessionCallsBadge";
+export { SessionCallsBadgeView } from "../SessionCallsBadgeView";
 export { SessionMachineBadge } from "../SessionMachineBadge";
 export {
   SessionCacheGlyphView,
   SessionObligationBadgeView,
-} from "../SessionOfflineBadges";
+} from "../SessionOfflineBadgesView";
 export { SessionRowTitleView } from "../SessionRowTitle";
 export { StatusDot, statusColor, statusLabel } from "../SessionStatusDot";
 
@@ -95,7 +95,7 @@ export { MessageBubble, ToolCard } from "../TranscriptItems";
 export type { ContentChunk, RenderItem } from "../derive";
 
 // Provider-Level Data-Driven Surfaces & Widgets
-export { ProviderQuotaStatusRow } from "../ProviderQuotaStatus";
+export { ProviderQuotaStatusRow } from "../ProviderQuotaStatusRow";
 export {
   ProviderMark,
   ProviderMarkStack,
@@ -131,7 +131,7 @@ export {
   DraftDestinationModal,
   DraftDestinationSheet,
   type DraftDestinationData,
-} from "../DraftDestinationPicker";
+} from "../DraftDestinationViews";
 export { QueuedAttachmentChips } from "../QueuedAttachmentChips";
 export {
   SessionDestinationTree,
@@ -167,8 +167,8 @@ export { DetailRow, InfoRow } from "./InfoRow";
 export {
   SessionStatusBarView,
   type SessionStatusBarViewProps,
-} from "../SessionStatusBar";
-export { TrashItemDetails } from "../SessionTrash";
+} from "../SessionStatusBarView";
+export { TrashItemDetails } from "../TrashItemDetails";
 
 // Managed Calls Primitives
 export {
@@ -235,7 +235,7 @@ export {
   MovePickLabel,
   ScheduleBadge,
   ScheduleBadgeIcon,
-} from "../sessions/SessionListChrome";
+} from "../sessions/SessionListBadges";
 export { AttachmentPreviews } from "../pending/AttachmentPreviews";
 export { ComposeBar, type ComposeBarProps } from "../pending/PendingComposeBar";
 
@@ -307,19 +307,21 @@ export {
 export {
   ErrorDetails,
   PermissionCard,
-  TurnFailureRecovery,
-} from "../transcript/TranscriptRecoveryViews";
+  TurnFailureRecoveryView as TurnFailureRecovery,
+  TurnFailureRecoveryView,
+} from "../transcript/TranscriptRecoveryPrimitives";
 export {
-  ConversationEmptyState,
+  ConversationEmptyView as ConversationEmptyState,
+  ConversationEmptyView,
   ScrollbackLoadingSkeleton,
   TranscriptSkeleton,
   type ConversationEmptyContext,
   type ConversationEmptyKind,
-} from "../TranscriptPlaceholders";
+} from "../transcript/TranscriptEmptyViews";
 export {
   ThinkingIndicator,
   WaitingElapsedCaption,
-} from "../transcript/TranscriptTailIndicators";
+} from "../transcript/TranscriptThinkingViews";
 
 // Pending Queue, Drafts & Scheduling Pure Views
 export {
@@ -335,7 +337,10 @@ export {
   PendingRowEditView,
   type PendingRowEditViewProps,
 } from "../pending/PendingRowEditView";
-export { OptimisticDraftRow } from "../pending/OptimisticDraftRow";
+export {
+  OptimisticDraftRowView as OptimisticDraftRow,
+  OptimisticDraftRowView,
+} from "../pending/OptimisticDraftRowView";
 export { ScheduleSheet } from "../ScheduleSheet";
 
 // Provider Management Pure Views

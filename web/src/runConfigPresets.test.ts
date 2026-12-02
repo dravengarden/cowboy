@@ -3,10 +3,7 @@ import { test } from "bun:test";
 import { assertEquals } from "../../tools/test-assert.ts";
 import type { ProviderUiManifest } from "@cowboy/provider-ui";
 import { providerUiManifestFixture } from "./providerUiContract.fixture";
-import {
-  loadProviderCatalog,
-  resetProviderCatalog,
-} from "./providerCatalogRegistry";
+import { loadProviderCatalog, resetProviderCatalog } from "./providerCatalogRegistry";
 import type { ConfigOption } from "./protocol";
 import {
   activeRunConfigPreset,
@@ -21,15 +18,11 @@ import {
   supportedRunConfigPresets,
   withRunConfigDraft,
 } from "./runConfigPresets";
-import { readComposerSource , readStoreSource } from "./appSource.test.ts";
+import { readComposerSource, readStoreSource } from "./appSource.test.ts";
 
 type DeclaredPreset = ProviderUiManifest["configuration"]["presets"][number];
 
-function selectOption(
-  id: string,
-  currentValue: string,
-  values: readonly string[],
-): ConfigOption {
+function selectOption(id: string, currentValue: string, values: readonly string[]): ConfigOption {
   return {
     id,
     name: id,
@@ -43,19 +36,22 @@ const options: ConfigOption[] = [
   selectOption("effort", "max", ["medium", "max"]),
 ];
 
-const declared: DeclaredPreset[] = [{
-  id: "recommended",
-  name: "Recommended",
-  detail: "Provider-owned recommendation",
-  is_default: true,
-  values: { model: "model-a", effort: "max" },
-}, {
-  id: "balanced",
-  name: "Balanced",
-  detail: "Provider-owned balanced mode",
-  is_default: false,
-  values: { model: "model-b", effort: "medium" },
-}];
+const declared: DeclaredPreset[] = [
+  {
+    id: "recommended",
+    name: "Recommended",
+    detail: "Provider-owned recommendation",
+    is_default: true,
+    values: { model: "model-a", effort: "max" },
+  },
+  {
+    id: "balanced",
+    name: "Balanced",
+    detail: "Provider-owned balanced mode",
+    is_default: false,
+    values: { model: "model-b", effort: "medium" },
+  },
+];
 
 test("custom configuration remains visible without a matching preset", () => {
   const custom = [
@@ -71,18 +67,13 @@ test("custom configuration remains visible without a matching preset", () => {
     undefined,
   );
   assertEquals(runConfigSummary(custom), "Model: Model A · Reasoning: high");
-  assertEquals(
-    runConfigCurrentTitle("High · Always approve"),
-    "Current · High · Always approve",
-  );
+  assertEquals(runConfigCurrentTitle("High · Always approve"), "Current · High · Always approve");
   assertEquals(runConfigCurrentTitle(undefined), "Current · Custom");
 });
 
 test("Codex recommends generation 6 models and defaults to Sol 6.2 Medium", async () => {
   const provider = JSON.parse(
-    await readFile(
-      new URL("../../plugins/codex/provider.json", import.meta.url), "utf8",
-    ),
+    await readFile(new URL("../../plugins/codex/provider.json", import.meta.url), "utf8"),
   );
   const presets = provider.configuration_presets as DeclaredPreset[];
   assertEquals(presets.find((preset) => preset.id === "astra-medium")?.values, {
@@ -109,9 +100,7 @@ test("Claude Code defaults to Opus Recommended and Antigravity to Gemini 4 Neon 
     ["antigravity", "gemini-neon-high"],
   ] as const) {
     const provider = JSON.parse(
-      await readFile(
-        new URL(`../../plugins/${plugin}/provider.json`, import.meta.url), "utf8",
-      ),
+      await readFile(new URL(`../../plugins/${plugin}/provider.json`, import.meta.url), "utf8"),
     );
     const presets = provider.configuration_presets as DeclaredPreset[];
     assertEquals(
@@ -129,20 +118,28 @@ test("Claude Code defaults to Opus Recommended and Antigravity to Gemini 4 Neon 
 
 test("signed Provider presets project without Provider identity branches", () => {
   const presets = supportedRunConfigPresets(declared, options);
-  assertEquals(presets.map((preset) => [preset.id, preset.isDefault]), [
-    ["recommended", true],
-    ["balanced", false],
-  ]);
+  assertEquals(
+    presets.map((preset) => [preset.id, preset.isDefault]),
+    [
+      ["recommended", true],
+      ["balanced", false],
+    ],
+  );
   assertEquals(activeRunConfigPreset(presets, options)?.id, "recommended");
 });
 
 test("presets fail closed when the live Provider surface lacks a value", () => {
   assertEquals(supportedRunConfigPresets(declared, options.slice(0, 1)), []);
   assertEquals(
-    supportedRunConfigPresets([{
-      ...declared[0],
-      values: { model: "unknown" },
-    }], options),
+    supportedRunConfigPresets(
+      [
+        {
+          ...declared[0],
+          values: { model: "unknown" },
+        },
+      ],
+      options,
+    ),
     [],
   );
 });
@@ -175,27 +172,42 @@ test("another model's reasoning limits do not hide signed recommendations", () =
     { configId: "effort", value: "max" },
   ]);
   assertEquals(
-    supportedRunConfigPresets([{
-      ...astra,
-      values: { model: "spark", effort: "max" },
-    }], live),
+    supportedRunConfigPresets(
+      [
+        {
+          ...astra,
+          values: { model: "spark", effort: "max" },
+        },
+      ],
+      live,
+    ),
     [],
   );
   assertEquals(
-    supportedRunConfigPresets([{
-      ...astra,
-      values: { model: "missing", effort: "max" },
-    }], live),
+    supportedRunConfigPresets(
+      [
+        {
+          ...astra,
+          values: { model: "missing", effort: "max" },
+        },
+      ],
+      live,
+    ),
     [],
   );
   assertEquals(supportedRunConfigPresets([astra], live.slice(0, 1)), []);
 });
 
 // The Desktop Run configuration: its fields and the dialog around them.
-const desktopSource = (await Promise.all([
-  "./desktop/RunConfigControls.tsx",
-  "./desktop/RunConfigurationDialog.tsx",
-].map((path) => readFile(new URL(path, import.meta.url), "utf8")))).join("\n");
+const desktopSource = (
+  await Promise.all(
+    [
+      "./desktop/RunConfigControls.tsx",
+      "./desktop/RunConfigurationDialog.tsx",
+      "./desktop/RunConfigurationDialogView.tsx",
+    ].map((path) => readFile(new URL(path, import.meta.url), "utf8")),
+  )
+).join("\n");
 const composerSource = await readComposerSource();
 const storeSource = await readStoreSource();
 
@@ -209,34 +221,24 @@ test("desktop and mobile expose presets with surface-native interactions", () =>
 
 test("mobile current configuration is a disclosure, not a fake card", () => {
   assertEquals(composerSource.includes("runConfigCurrentTitle("), true);
-  assertEquals(
-    composerSource.includes("Expand current agent configuration"),
-    true,
-  );
+  assertEquals(composerSource.includes("Expand current agent configuration"), true);
   assertEquals(composerSource.includes('role="status"'), false);
-  assertEquals(
-    /variant="body2"[^>]*>\s*Customize\s*</.test(composerSource),
-    false,
-  );
+  assertEquals(/variant="body2"[^>]*>\s*Customize\s*</.test(composerSource), false);
 });
 
 test("mobile preset progress is delayed, acknowledged, and bounded", () => {
   assertEquals(composerSource.includes("presetAction.run"), true);
   assertEquals(composerSource.includes("presetAction.progress"), true);
   assertEquals(composerSource.includes("setSessionConfigOptions"), true);
-  assertEquals(
-    composerSource.includes("runConfigPresetChanges(pendingPreset, options)"),
-    false,
-  );
+  assertEquals(composerSource.includes("runConfigPresetChanges(pendingPreset, options)"), false);
   assertEquals(storeSource.includes("configOptionsMatchChanges("), true);
   assertEquals(storeSource.includes('"Update agent preset"'), true);
   assertEquals(storeSource.includes("canonicalAckListeners"), true);
   assertEquals(storeSource.includes("notifyCanonicalAcks"), true);
   // Only canonical acknowledgements belong to this helper. Later presentation
   // observers intentionally subscribe to the separately held painted state.
-  const waitForState = storeSource.match(
-    /^(?:export )?function waitForState\([\s\S]*?^\}/m,
-  )?.[0] ?? "";
+  const waitForState =
+    storeSource.match(/^(?:export )?function waitForState\([\s\S]*?^\}/m)?.[0] ?? "";
   assertEquals(waitForState.includes("function waitForState("), true);
   assertEquals(
     waitForState.includes("waitForSnapshot(() => rt.state, canonicalAckListeners,"),
@@ -260,13 +262,15 @@ test("a session adopts presets published after its installed generation", async 
   published.version = "3.1.20";
   published.configuration = {
     schema_version: 1,
-    presets: [{
-      id: "sonnet-medium",
-      name: "Sonnet · Medium",
-      detail: "Sonnet 5 · Medium effort",
-      is_default: false,
-      values: { model: "model-b", effort: "medium" },
-    }],
+    presets: [
+      {
+        id: "sonnet-medium",
+        name: "Sonnet · Medium",
+        detail: "Sonnet 5 · Medium effort",
+        is_default: false,
+        values: { model: "model-b", effort: "medium" },
+      },
+    ],
     options: [],
   };
 
@@ -303,13 +307,11 @@ test("a session adopts presets published after its installed generation", async 
   try {
     resetProviderCatalog();
     await loadProviderCatalog(true);
-    const resolved = runConfigPresets(
-      "claude-code",
-      options,
-      "3.1.14",
-      `sha256:${"1".repeat(64)}`,
+    const resolved = runConfigPresets("claude-code", options, "3.1.14", `sha256:${"1".repeat(64)}`);
+    assertEquals(
+      resolved.map((preset) => preset.id),
+      ["sonnet-medium"],
     );
-    assertEquals(resolved.map((preset) => preset.id), ["sonnet-medium"]);
   } finally {
     globalThis.fetch = previous;
     resetProviderCatalog();
@@ -317,32 +319,44 @@ test("a session adopts presets published after its installed generation", async 
 });
 
 test("a Run configuration draft saves only real changes, model first", () => {
-  const options: ConfigOption[] = [{
-    id: "reasoning_effort",
-    name: "Effort",
-    currentValue: "high",
-    options: [{ value: "high", name: "High" }, { value: "max", name: "Max" }],
-  }, {
-    id: "model",
-    name: "Model",
-    category: "model",
-    currentValue: "opus",
-    options: [{ value: "opus", name: "Opus" }, { value: "fable", name: "Fable" }],
-  }, {
-    id: "fast",
-    name: "Fast mode",
-    currentValue: false,
-    options: [{ value: true, name: "On" }, { value: false, name: "Off" }],
-  }];
+  const options: ConfigOption[] = [
+    {
+      id: "reasoning_effort",
+      name: "Effort",
+      currentValue: "high",
+      options: [
+        { value: "high", name: "High" },
+        { value: "max", name: "Max" },
+      ],
+    },
+    {
+      id: "model",
+      name: "Model",
+      category: "model",
+      currentValue: "opus",
+      options: [
+        { value: "opus", name: "Opus" },
+        { value: "fable", name: "Fable" },
+      ],
+    },
+    {
+      id: "fast",
+      name: "Fast mode",
+      currentValue: false,
+      options: [
+        { value: true, name: "On" },
+        { value: false, name: "Off" },
+      ],
+    },
+  ];
   const draft = { reasoning_effort: "max", model: "fable", fast: "false" };
   assertEquals(runConfigDraftChanges(options, draft), [
     { configId: "model", value: "fable" },
     { configId: "reasoning_effort", value: "max" },
   ]);
   assertEquals(
-    withRunConfigDraft(options, { fast: true }).find((option) =>
-      option.id === "fast"
-    )?.currentValue,
+    withRunConfigDraft(options, { fast: true }).find((option) => option.id === "fast")
+      ?.currentValue,
     true,
   );
   assertEquals(runConfigDraftChanges(options, { fast: "true" }), [
@@ -375,7 +389,10 @@ test("a resumed Fable 5.2 session keeps its preset under the Provider's exact eq
     selectOption("effort", "max", ["high", "max"]),
   ];
   const presets = supportedRunConfigPresets(declared, resumed);
-  assertEquals(presets.map((preset) => preset.id), ["fable-max"]);
+  assertEquals(
+    presets.map((preset) => preset.id),
+    ["fable-max"],
+  );
   assertEquals(activeRunConfigPreset(presets, resumed)?.id, "fable-max");
   assertEquals(runConfigPresetChanges(presets[0]!, resumed), []);
 
@@ -383,10 +400,7 @@ test("a resumed Fable 5.2 session keeps its preset under the Provider's exact eq
   const undeclared = resumed.map(({ _meta, ...option }) => option);
   assertEquals(supportedRunConfigPresets(declared, undeclared), []);
   // Metadata naming another current value proves nothing.
-  const stale: ConfigOption[] = [
-    { ...resumed[0]!, currentValue: "opus" },
-    resumed[1]!,
-  ];
+  const stale: ConfigOption[] = [{ ...resumed[0]!, currentValue: "opus" }, resumed[1]!];
   assertEquals(activeRunConfigPreset(presets, stale), undefined);
 
   // Staging another model then choosing the card keeps the live alias, so
@@ -405,7 +419,10 @@ test("a resumed Fable 5.2 session keeps its preset under the Provider's exact eq
 
 test("A preset's detail drops the words its name already says", () => {
   assertEquals(
-    presetDetail({ name: "Gemini 4 Neon · High", detail: "Gemini 4 Neon · High thinking · strongest" }),
+    presetDetail({
+      name: "Gemini 4 Neon · High",
+      detail: "Gemini 4 Neon · High thinking · strongest",
+    }),
     "thinking · strongest",
   );
   assertEquals(

@@ -7,11 +7,13 @@ import {
   runConfigMotionAction,
 } from "./runConfigKeyboard.ts";
 
-const controlsSource = await readFile(
-  new URL("./RunConfigurationDialog.tsx", import.meta.url), "utf8",
-);
+const controlsSource =
+  (await readFile(new URL("./RunConfigurationDialog.tsx", import.meta.url), "utf8")) +
+  "\n" +
+  (await readFile(new URL("./RunConfigurationDialogView.tsx", import.meta.url), "utf8"));
 const navigationSource = await readFile(
-  new URL("./runConfigNavigation.ts", import.meta.url), "utf8",
+  new URL("./runConfigNavigation.ts", import.meta.url),
+  "utf8",
 );
 
 test("run configuration accepts standard arrows and Vim motions", () => {
@@ -64,20 +66,11 @@ test("choice navigation clamps while direct field actions wrap", () => {
 
 test("run configuration shortcuts apply choices instead of only moving focus", () => {
   assertEquals(navigationSource.includes("choice.click();"), true);
-  assertEquals(
-    navigationSource.includes('choice.hasAttribute("data-config-select")'),
-    true,
-  );
+  assertEquals(navigationSource.includes('choice.hasAttribute("data-config-select")'), true);
   assertEquals(navigationSource.includes('new MouseEvent("mousedown"'), true);
   assertEquals(navigationSource.includes('action.type === "direct"'), true);
-  assertEquals(
-    controlsSource.includes('{ shortcut: "H/L", label: "Change" }'),
-    true,
-  );
-  assertEquals(
-    controlsSource.includes('direct.join("/")'),
-    true,
-  );
+  assertEquals(controlsSource.includes('{ shortcut: "H/L", label: "Change" }'), true);
+  assertEquals(controlsSource.includes('direct.join("/")'), true);
   assertEquals(navigationSource.includes("focusConfigRow(firstRow)"), true);
 });
 
