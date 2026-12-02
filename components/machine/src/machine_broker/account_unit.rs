@@ -1519,6 +1519,7 @@ mod account_fence_tests {
                 extensions: None,
                 mcp_plan: None,
                 native_fork: None,
+                subagent_policy: None,
             },
         );
         assert!(
@@ -1610,6 +1611,7 @@ mod account_fence_tests {
             extensions: None,
             mcp_plan: None,
             native_fork: None,
+            subagent_policy: None,
         };
         broker.ensure_session(launch).await;
         assert!(
@@ -1692,6 +1694,7 @@ mod account_fence_tests {
             extensions: None,
             mcp_plan: None,
             native_fork: None,
+            subagent_policy: None,
         };
         // R4-F9: A binding-less non-unlaunched exit receipt must fail closed.
         let mut legacy_decl = dormant.clone();
@@ -1852,6 +1855,7 @@ mod account_fence_tests {
             extensions: None,
             mcp_plan: None,
             native_fork: None,
+            subagent_policy: None,
         };
         broker
             .sessions

@@ -38,6 +38,7 @@ pub use session_fork::{FORK_ORIGIN_UPDATE, ForkPoint, ForkRecord, ForkState};
 pub use session_lineage::{AuthParentEntry, AuthParentStatus, LineageCaptureGuard};
 mod hub_config;
 mod hub_dispatch_origin;
+mod hub_subagents;
 mod hub_wrap_up;
 use hub_config::{ConfigPreviews, add_config_choices};
 pub use hub_wrap_up::{
@@ -3059,6 +3060,8 @@ impl Hub {
             paused: false,
             closing: false,
             system,
+            subagent_parent_id: None,
+            subagent_policy: None,
             context_used: 0,
             context_size: 0,
             usage: None,

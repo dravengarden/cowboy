@@ -447,6 +447,13 @@ pub async fn submit(
     let Some(info) = state.hub.session_info(&session) else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    if info.meta.subagent_parent_id.is_some() {
+        return (
+            StatusCode::CONFLICT,
+            "durable subagent child sessions do not accept external prompts",
+        )
+            .into_response();
+    }
     let owner = info.meta.owner_user_id.unwrap_or_else(|| "system".into());
     let Some(store) = state.store.clone() else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
@@ -571,6 +578,13 @@ pub async fn receipt(
     let Some(info) = state.hub.session_info(&session) else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    if info.meta.subagent_parent_id.is_some() {
+        return (
+            StatusCode::CONFLICT,
+            "durable subagent child sessions do not accept external prompts",
+        )
+            .into_response();
+    }
     let owner = info.meta.owner_user_id.unwrap_or_else(|| "system".into());
     let Some(store) = state.store.as_ref() else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();

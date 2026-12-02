@@ -230,6 +230,35 @@ pub struct WorkspaceLocation {
     pub cwd: String,
 }
 
+impl WorkspaceLocation {
+    /// Observable isolation predicate for a session-owned Git worktree
+    /// (`docs/antigravity-m3-complete-subagents.md` §5.3): `worktree_id`
+    /// matches `session_id` AND normalized `cwd` is neither equal to nor a
+    /// descendant of `source_path`.
+    #[must_use]
+    pub fn is_isolated_for(&self, session_id: &str) -> bool {
+        if self.worktree_id != session_id
+            || !valid_path(&self.source_path)
+            || !valid_path(&self.cwd)
+        {
+            return false;
+        }
+        fn norm(raw: &str) -> &str {
+            let trimmed = raw.trim_end_matches('/');
+            if trimmed.is_empty() { "/" } else { trimmed }
+        }
+        let src = norm(&self.source_path);
+        let cwd = norm(&self.cwd);
+        if cwd == src {
+            return false;
+        }
+        if src == "/" {
+            return false;
+        }
+        !cwd.strip_prefix(src).is_some_and(|rest| rest.starts_with('/'))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExecutionAccess {
@@ -619,5 +648,36 @@ mod tests {
         let mut record = fixture().0;
         record["workspace"]["cwd"] = "/tasks/带空格的 项目".into();
         assert!(ExecutionBinding::from_record(record).decode().is_ok());
+    }
+
+    #[test]
+    fn workspace_is_isolated_for_checks_worktree_id_and_disjoint_path() {
+        let isolated = WorkspaceLocation {
+            id: "ws-1".into(),
+            worktree_id: "sess-1".into(),
+            source_path: "/srv/repo".into(),
+            cwd: "/srv/worktrees/sess-1".into(),
+        };
+        assert!(isolated.is_isolated_for("sess-1"));
+        assert!(!isolated.is_isolated_for("sess-2"));
+
+        let shared_root = WorkspaceLocation {
+            cwd: "/srv/repo/".into(),
+            ..isolated.clone()
+        };
+        assert!(!shared_root.is_isolated_for("sess-1"));
+
+        let nested = WorkspaceLocation {
+            cwd: "/srv/repo/sub".into(),
+            ..isolated.clone()
+        };
+        assert!(!nested.is_isolated_for("sess-1"));
+
+        // Sibling prefix "/srv/repo-worktree" is NOT a descendant of "/srv/repo".
+        let sibling_prefix = WorkspaceLocation {
+            cwd: "/srv/repo-worktree/sess-1".into(),
+            ..isolated
+        };
+        assert!(sibling_prefix.is_isolated_for("sess-1"));
     }
 }

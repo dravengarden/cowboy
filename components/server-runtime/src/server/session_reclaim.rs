@@ -62,10 +62,13 @@ pub struct Candidate {
     pub in_flight: bool,
     pub background_tasks: u32,
     pub system: bool,
+    pub subagent: bool,
     pub cache_protection: bool,
 }
 
-/// The longest-idle session that may be hibernated, if any.
+/// The longest-idle session that may be hibernated, if any. Idle durable
+/// subagent children (`subagent: true`) are prioritized ahead of ordinary user
+/// sessions so they release OVH slots first under capacity/memory pressure.
 pub fn choose(candidates: &[Candidate], min_idle: Duration) -> Option<&str> {
     candidates
         .iter()
@@ -78,7 +81,7 @@ pub fn choose(candidates: &[Candidate], min_idle: Duration) -> Option<&str> {
                 && !candidate.cache_protection
                 && candidate.idle_for >= min_idle
         })
-        .max_by_key(|candidate| candidate.idle_for)
+        .max_by_key(|candidate| (candidate.subagent, candidate.idle_for))
         .map(|candidate| candidate.id.as_str())
 }
 
@@ -242,6 +245,7 @@ pub fn candidates_in(
                 status: session.status,
                 background_tasks: session.background_tasks,
                 system: session.system,
+                subagent: session.subagent_parent_id.is_some(),
             })
         })
         .collect()
@@ -471,6 +475,7 @@ mod tests {
             in_flight: false,
             background_tasks: 0,
             system: false,
+            subagent: false,
             cache_protection: false,
         }
     }
@@ -482,6 +487,17 @@ mod tests {
         assert_eq!(choose(&sessions, hour), Some("old"));
         assert_eq!(choose(&[idle("recent", 59)], hour), None);
         assert_eq!(choose(&[], hour), None);
+    }
+
+    #[test]
+    fn prioritizes_idle_durable_subagent_ahead_of_longer_idle_user_session() {
+        let hour = Duration::from_hours(1);
+        let sub = Candidate {
+            subagent: true,
+            ..idle("sub-child", 65)
+        };
+        let sessions = [idle("user-old", 400), sub];
+        assert_eq!(choose(&sessions, hour), Some("sub-child"));
     }
 
     #[test]

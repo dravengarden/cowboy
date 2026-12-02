@@ -2905,6 +2905,8 @@ mod tests {
             paused: false,
             closing: false,
             system: false,
+            subagent_parent_id: None,
+            subagent_policy: None,
             context_used: 0,
             context_size: 0,
             usage: None,

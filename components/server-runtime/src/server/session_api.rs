@@ -377,6 +377,9 @@ pub async fn api_session_prompt(
     Json(req): Json<SessionPromptRequest>,
 ) -> Response {
     let caller = authenticated.caller;
+    if state.hub.is_subagent_child(&session_id) {
+        return (StatusCode::CONFLICT, "subagent child sessions reject external prompts").into_response();
+    }
     if crate::session_context::pending(&state.hub, &session_id) {
         return (
             StatusCode::CONFLICT,

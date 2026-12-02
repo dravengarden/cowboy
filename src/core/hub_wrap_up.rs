@@ -448,6 +448,7 @@ impl Hub {
             .execution_binding
             .as_ref()
             .is_some_and(|binding| binding.managed().is_some())
+            || s.meta.subagent_parent_id.is_some()
             || s.clear_pending
             || s.delivery_hold.is_some()
             || s.editing.is_some()

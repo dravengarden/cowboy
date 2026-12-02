@@ -733,12 +733,12 @@ async fn run_command(
     input: &Value,
     operation: &str,
 ) -> Result<Value, String> {
-    if name == "sessions.configure"
+    if (name == "sessions.configure" || name == "queue.submit")
         && input["session_id"]
             .as_str()
-            .is_some_and(|id| state.hub.is_managed_child(id))
+            .is_some_and(|id| state.hub.is_managed_child(id) || state.hub.is_subagent_child(id))
     {
-        return Ok(json!({"status":"rejected","error":"managed_child_configuration"}));
+        return Ok(json!({"status":"rejected","error":"subagent_or_managed_child_protected"}));
     }
     let value = command_value(name, input, operation)?;
     let mut principal = auth.principal.clone();

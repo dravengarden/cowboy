@@ -90,8 +90,15 @@ async fn pin(state: &AppState, session: &str, value: &str) -> Result<Vec<Binding
 /// Only a session preparing a separate execution environment can carry MCP.
 fn execution_machine(hub: &Hub, session: &str) -> Result<String, String> {
     let meta = hub.session_info(session).ok_or("session removed")?.meta;
-    if meta.system || hub.is_managed_child(session) {
-        return Err("managed and system sessions cannot use MCP bindings".into());
+    if meta.system
+        || hub.is_managed_child(session)
+        || (meta.subagent_parent_id.is_some()
+            && !meta
+                .subagent_policy
+                .as_ref()
+                .is_some_and(|policy| policy.enable_mcp_tools))
+    {
+        return Err("managed, system, and non-MCP subagent sessions cannot use MCP bindings".into());
     }
     meta.execution_binding
         .as_ref()

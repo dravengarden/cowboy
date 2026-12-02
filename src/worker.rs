@@ -579,6 +579,7 @@ async fn prepare_worker_launch(args: &WorkerArgs) -> Result<PreparedWorkerLaunch
         extensions: None,
         mcp_plan: args.mcp_plan.clone(),
         native_fork: args.native_fork.clone().map(Box::new),
+        subagent_policy: None,
     };
     Ok(PreparedWorkerLaunch {
         prepared,
@@ -2957,6 +2958,7 @@ mod tests {
             extensions: None,
             mcp_plan: None,
             native_fork: None,
+            subagent_policy: None,
         });
         let sink = RemoteSink {
             shared: Arc::clone(&shared),

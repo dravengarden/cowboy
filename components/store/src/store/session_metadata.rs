@@ -37,6 +37,8 @@ impl SessionRow {
             // Restored from the durable baseline — a system session stays
             // view-only across a daemon restart.
             system: self.system,
+            subagent_parent_id: None,
+            subagent_policy: None,
             // Transient — the manual pause is in-memory only (not persisted), so a
             // restored session always comes back un-paused.
             paused: false,

@@ -187,6 +187,8 @@ pub(super) fn restored_busy(id: &str) -> RestoredSession {
             paused: false,
             closing: false,
             system: false,
+            subagent_parent_id: None,
+            subagent_policy: None,
             context_used: 0,
             context_size: 0,
             usage: None,

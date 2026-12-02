@@ -35,6 +35,8 @@ pub fn session(id: &str) -> SessionMeta {
         paused: false,
         closing: false,
         system: false,
+        subagent_parent_id: None,
+        subagent_policy: None,
         context_used: 0,
         context_size: 0,
         usage: None,

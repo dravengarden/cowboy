@@ -1215,12 +1215,7 @@ macro_rules! notice_impl {
                 let mut released_any = false;
                 for release in released_claims {
                     let table = notice_table(&release.completion_id);
-                    let echo_table = notice_echo_table(
-                        &release.completion_id,
-                        $echo_table,
-                        $echo_table_bg,
-                        $echo_table_subagent,
-                    );
+                    let echo_table = notice_echo_table(&release.completion_id, $echo_table, $echo_table_bg, $echo_table_subagent);
                     let like = notice_echo_like(&release.completion_id);
                     if release.reconcile_only {
                         let reconcile_sql = format!(

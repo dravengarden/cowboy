@@ -319,6 +319,16 @@ pub struct SessionMeta {
     /// only the backend wake endpoint drives it. Persisted for compatibility.
     #[serde(default)]
     pub system: bool,
+    /// Parent session ID when this session is a durable Tier B subagent child
+    /// (`system: false` so OVH reclaim can hibernate it when idle; sidebar hides
+    /// sessions with `subagent_parent_id.is_some()`). Persisted via
+    /// `session_subagent_parent:<id>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_parent_id: Option<String>,
+    /// Controller-internal trusted launch policy for a durable Tier B subagent.
+    /// Persisted via `session_subagent_policy:<id>` and stripped in `for_client()`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_policy: Option<crate::runtime_wire::SubagentLaunchPolicy>,
     /// Context-window usage the agent reports over ACP `usage_update`:
     /// `context_used` tokens of a `context_size`-token window (so the UI shows a
     /// "context X% full" ring — see the composer). `0`/`0` = not yet reported.
@@ -574,6 +584,7 @@ impl SessionMeta {
     #[must_use]
     pub fn for_client(mut self) -> Self {
         self.provider_behavior = None;
+        self.subagent_policy = None;
         self
     }
 
@@ -663,6 +674,17 @@ impl SessionMeta {
     }
 
     fn require_runtime_environment(&self) -> Result<(), String> {
+        if let Some(parent_id) = &self.subagent_parent_id {
+            let valid = self
+                .subagent_policy
+                .as_ref()
+                .is_some_and(|p| p.validate().is_ok() && p.parent_session_id == *parent_id);
+            if !valid {
+                return Err(
+                    "durable subagent child session is missing a valid subagent_policy".into(),
+                );
+            }
+        }
         if let Some(binding) = &self.execution_binding {
             if let Some(child) = binding.managed_child() {
                 return if child.accepts(&self.id, &self.machine_id, &self.cwd)

@@ -145,6 +145,7 @@ impl Hub {
                         .is_some_and(|binding| binding.managed().is_some());
                     if session.meta.trashed_at_ms.is_some()
                         || managed
+                        || session.meta.subagent_parent_id.is_some()
                         || targets.iter().any(|(target, _)| target == id)
                     {
                         continue;

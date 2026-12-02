@@ -788,18 +788,7 @@ pub async fn handle_command(
         Inbound::CancelSubagent {
             session_id,
             subagent_session_id,
-        } => {
-            if subagent_session_id.is_empty() || subagent_session_id.len() > 256 {
-                Err("invalid subagent".to_owned())
-            } else {
-                state.supervisor.send(
-                    &session_id,
-                    AgentCommand::CancelSubagent {
-                        subagent_session_id,
-                    },
-                )
-            }
-        }
+        } => cancel_subagent_command(state, &session_id, subagent_session_id),
         Inbound::CancelSubmitted { session_id, cmid } => {
             if state.hub.withdraw_queued_by_cmid(&session_id, &cmid) {
                 // Explicit acknowledgement for the ACP bridge. Absence of this
@@ -1291,4 +1280,28 @@ where
     .await
     .map_err(|_| ())?
     .map_err(|_| ())
+}
+
+fn cancel_subagent_command(
+    state: &Arc<AppState>,
+    session_id: &str,
+    subagent_session_id: String,
+) -> Result<(), String> {
+    if subagent_session_id.is_empty() || subagent_session_id.len() > 256 {
+        return Err("invalid subagent".to_owned());
+    }
+    if super::subagents::is_durable_subagent_id(&subagent_session_id) {
+        let st = Arc::clone(state);
+        let pid = session_id.to_owned();
+        tokio::spawn(async move {
+            let _ = super::subagents::try_handle_ui_cancel(&st, &pid, &subagent_session_id).await;
+        });
+        return Ok(());
+    }
+    state.supervisor.send(
+        session_id,
+        AgentCommand::CancelSubagent {
+            subagent_session_id,
+        },
+    )
 }

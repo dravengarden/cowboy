@@ -154,6 +154,8 @@ fn sample_session_meta() -> crate::model::SessionMeta {
         paused: false,
         closing: false,
         system: false,
+        subagent_parent_id: None,
+        subagent_policy: None,
         context_used: 0,
         context_size: 0,
         usage: None,

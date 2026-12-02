@@ -1356,6 +1356,7 @@ mod crashed_drain_tests {
                 extensions: None,
                 mcp_plan: None,
                 native_fork: None,
+                subagent_policy: None,
             }),
             state: WorkerState::Crashed,
             agent_session_id: None,
