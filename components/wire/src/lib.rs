@@ -5,6 +5,7 @@
 //! lets Cargo compile it once for every Cowboy feature slice.
 
 pub mod agent_api;
+pub mod automations;
 pub mod execution_environment;
 pub mod execution_protocol;
 pub mod machine_auth;

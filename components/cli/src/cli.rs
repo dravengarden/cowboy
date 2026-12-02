@@ -76,6 +76,9 @@ pub enum Command {
     /// Inspect Provider subscriptions and manage an explicit native login.
     #[cfg(feature = "full")]
     Account(crate::product_cli::accounts::AccountArgs),
+    /// Author, validate, stage, inspect, and control Cowboy Automations.
+    #[cfg(feature = "full")]
+    Automation(crate::product_cli::automations::AutomationArgs),
     /// Call any authenticated Cowboy HTTP route through this computer's login.
     #[cfg(feature = "full")]
     Api(crate::product_cli::ApiArgs),
@@ -307,6 +310,8 @@ impl Cli {
             Command::Dir(args) => Box::pin(crate::product_cli::run_dir(args)).await,
             #[cfg(feature = "full")]
             Command::Account(args) => Box::pin(crate::product_cli::accounts::run(args)).await,
+            #[cfg(feature = "full")]
+            Command::Automation(args) => Box::pin(crate::product_cli::automations::run(args)).await,
             #[cfg(feature = "full")]
             Command::Api(args) => Box::pin(crate::product_cli::run_api(args)).await,
             #[cfg(feature = "full")]
