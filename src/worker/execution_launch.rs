@@ -248,13 +248,11 @@ pub(super) fn finalize_sigterm_cutoff(shared: &super::Shared) {
     }
 }
 
-/// Atomically verify epoch, workspace identity, and (when negotiated via
-/// `Some(ack)`) uncertainty sequence, opening the execution ledger turn under
-/// the ledger lock before ACP delivery or `TurnStarted` emission.
-/// `None` preserves legacy Controller / legacy Broker hops without lockout.
-pub(super) fn admit_prompt_turn(
+/// Verify epoch, workspace identity, and (when negotiated via `Some(ack)`)
+/// uncertainty sequence at command admission without overwriting an active
+/// turn's ledger state before `prompt_lock` is acquired.
+pub(super) fn check_prompt_admission(
     shared: &super::Shared,
-    turn_id: &str,
     expected_worker_epoch: Option<&str>,
     acknowledged_uncertain_sequence: Option<u64>,
 ) -> std::result::Result<(), String> {
@@ -263,6 +261,35 @@ pub(super) fn admit_prompt_turn(
     {
         return Err("worker epoch changed before prompt admission".to_owned());
     }
+    if let Some(message) = shared.workspace_replaced() {
+        return Err(message);
+    }
+    if let Some(acknowledged) = acknowledged_uncertain_sequence
+        && let Some(snap) = shared.snapshot.lock().uncertain_effect.clone()
+    {
+        let required = snap.sequence.max(1);
+        if required > acknowledged {
+            return Err(format!(
+                "Target {} outcome is uncertain (sequence {required}); review and acknowledge before continuing",
+                snap.method
+            ));
+        }
+    }
+    if let Some(execution) = shared.execution.as_ref()
+        && let Some(ledger) = execution.ledger()
+    {
+        ledger.check_uncertain(acknowledged_uncertain_sequence)?;
+    }
+    Ok(())
+}
+
+/// Atomically re-verify workspace identity and uncertainty sequence and open
+/// `turn_id` in the execution ledger right when the prompt starts running.
+pub(super) fn begin_prompt_turn(
+    shared: &super::Shared,
+    turn_id: &str,
+    acknowledged_uncertain_sequence: Option<u64>,
+) -> std::result::Result<(), String> {
     if let Some(message) = shared.workspace_replaced() {
         return Err(message);
     }

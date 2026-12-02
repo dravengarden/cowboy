@@ -18,6 +18,7 @@ import {
   parseRecords,
   parseStepTimings,
   refusalClass,
+  sawCancellationFor,
   settledEndOffsetFor,
   stepFailureCode,
   stepFailureLabel,
@@ -529,9 +530,20 @@ test("agy 1.5.20 ccpahttp transport errors classify 429/403 refusals and expose 
   const recovered = `${notFound404}\nI1201 14:16:00.000000   24675 http_helpers.go:787] URL: https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse Trace: 0x2 ResponseID: R2`;
   assert.equal(terminalStepFailureFor(classify(parseRecords(recovered))), undefined);
 
-  // Free-form prose mentioning transport error or 429/404 never triggers records.
-  const prose =
+  // Anchored executor errors with unrecognized suffixes never fabricate refusals or specific codes,
+  // while non-executor lines mentioning transport error or 429/404 never trigger records at all.
+  const opaqueExecutor =
     "E1201 14:15:17.817513 1 errorreport.go:282] agent executor error: generating and executing: model note: transport error (ResourceExhausted, HTTP 429)";
+  const rOpaque = classify(parseRecords(opaqueExecutor));
+  assert.equal(rOpaque.class, "ok");
+  assert.deepEqual(terminalStepFailureFor(rOpaque), {
+    status: null,
+    code: null,
+    recoverable: false,
+    opaqueExecutorError: true,
+  });
+  const prose =
+    "I1201 14:15:17.817513 1 server.go:282] model note: transport error (ResourceExhausted, HTTP 429)";
   const rProse = classify(parseRecords(prose));
   assert.equal(rProse.class, "ok");
   assert.equal(terminalStepFailureFor(rProse), undefined);
@@ -689,17 +701,29 @@ test("unknown model key step failure parses strictly as non-recoverable MODEL_NO
     rmSync(dir, { recursive: true, force: true });
   }
 
-  // Unanchored prose, whitespace in the key, trailing text, or non-executor lines never match.
+  // Non-executor lines never match; malformed executor lines never match as localCatalogMiss.
   for (const rejected of [
     "E1202 05:50:17.047414 44330 errorreport.go:282] conversation title generation: unknown model key MODEL_PLACEHOLDER_M532: model not found",
-    "E1202 05:50:17.047414 44330 errorreport.go:282] agent executor error: generating and executing: note: unknown model key MODEL_PLACEHOLDER_M532: model not found",
-    "E1202 05:50:17.047414 44330 errorreport.go:282] agent executor error: generating and executing: unknown model key bad key: model not found",
-    "E1202 05:50:17.047414 44330 errorreport.go:282] agent executor error: generating and executing: unknown model key MODEL_PLACEHOLDER_M532: model not found extra",
     "I1202 05:50:17.047414 44330 server.go:100] unknown model key MODEL_PLACEHOLDER_M532: model not found",
   ]) {
     const parsed = classify(parseRecords(rejected));
     assert.equal(parsed.class, "ok", rejected);
     assert.equal(terminalStepFailureFor(parsed), undefined, rejected);
+    assert.equal(observedCatalogMissesFor(parsed).length, 0, rejected);
+  }
+  for (const opaque of [
+    "E1202 05:50:17.047414 44330 errorreport.go:282] agent executor error: generating and executing: note: unknown model key MODEL_PLACEHOLDER_M532: model not found",
+    "E1202 05:50:17.047414 44330 errorreport.go:282] agent executor error: generating and executing: unknown model key bad key: model not found",
+    "E1202 05:50:17.047414 44330 errorreport.go:282] agent executor error: generating and executing: unknown model key MODEL_PLACEHOLDER_M532: model not found extra",
+  ]) {
+    const parsed = classify(parseRecords(opaque));
+    assert.equal(parsed.class, "ok", opaque);
+    assert.equal(observedCatalogMissesFor(parsed).length, 0, opaque);
+    assert.deepEqual(
+      terminalStepFailureFor(parsed),
+      { status: null, code: null, recoverable: false, opaqueExecutorError: true },
+      opaque,
+    );
   }
 });
 
@@ -773,6 +797,87 @@ test("R2 hardening: concurrent AgyLog reads isolate offsets, short/shrunk reads 
     const shrunk = await log.settle(999_999, "owner", "end_turn");
     assert.equal(isIncompleteObservation(shrunk), true);
     assert.equal(settledEndOffsetFor(shrunk), undefined);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("R3 evidence hardening: bisected lines/JSON rewind cursor and mark incomplete, opaque executor suffix supersedes 404, and cancellation is tracked", async () => {
+  // 1. R3-#9: Opaque executor suffix (e.g. transport error (Code(17))) supersedes an earlier 404 without inventing an account class or errorKind.
+  const log404ThenOpaque = [
+    "E1202 05:17:44.000000 100 errorreport.go:282] agent executor error: generating and executing: transport error (NotFound, HTTP 404): Requested entity was not found.",
+    "E1202 05:17:45.000000 100 errorreport.go:282] agent executor error: generating and executing: transport error (Code(17)): weird code",
+  ].join("\n");
+  const opaqueRes = classify(parseRecords(log404ThenOpaque));
+  assert.equal(opaqueRes.class, "ok");
+  assert.deepEqual(terminalStepFailureFor(opaqueRes), {
+    status: null,
+    code: null,
+    recoverable: false,
+    opaqueExecutorError: true,
+  });
+  assert.equal(isAutoContinuableStepFailure(terminalStepFailureFor(opaqueRes)), false);
+  assert.equal(isAuthStepFailure(terminalStepFailureFor(opaqueRes)), false);
+
+  // 2. R3-#5: Native CANCELLED / HTTP 499 marks sawCancellationFor while clearing terminalStepFailure.
+  const logCancelled =
+    "E1202 05:17:46.000000 100 errorreport.go:282] agent executor error: generating and executing: transport error (Canceled, HTTP 499): context canceled";
+  const cancelledRes = classify(parseRecords(logCancelled));
+  assert.equal(cancelledRes.class, "ok");
+  assert.equal(terminalStepFailureFor(cancelledRes), undefined);
+  assert.equal(sawCancellationFor(cancelledRes), true);
+
+  // 3. R3-#8: Live mid-line truncation and bisected multiline REQUEST_FAILURE JSON mark incomplete and rewind endOffset to unfinished record start.
+  const dir = mkdtempSync(join(tmpdir(), "cowboy-agy-bisect-"));
+  try {
+    const file = join(dir, "acp-server-20261202-8888.log");
+    const completeLine =
+      "E1202 05:00:01.000000 8888 errorreport.go:282] agent executor error: generating and executing: transport error (NotFound, HTTP 404): Requested entity was not found.\n";
+    const partialLine =
+      "E1202 05:00:02.000000 8888 errorreport.go:282] agent executor error: generating and executing: transport error (ResourceExhausted, HTTP 429)";
+    writeFileSync(file, completeLine + partialLine);
+    const log = new AgyLog(dir, 8888);
+    const midLine = await log.settle(0, "s", "end_turn");
+    assert.equal(isIncompleteObservation(midLine), true, "live mid-line write must mark incomplete");
+    assert.equal(
+      settledEndOffsetFor(midLine),
+      Buffer.byteLength(completeLine, "utf8"),
+      "cursor must rewind to start of unfinished line",
+    );
+    appendFileSync(file, ": quota exceeded\n");
+    const completedMidLine = await log.settle(settledEndOffsetFor(midLine), "s", "end_turn");
+    assert.equal(isIncompleteObservation(completedMidLine), false);
+    assert.equal(completedMidLine.class, "rate_limited");
+
+    // Now test bisected multiline REQUEST_FAILURE JSON payload.
+    const jsonStartOffset = settledEndOffsetFor(completedMidLine);
+    const jsonHead = [
+      "E1202 05:00:03.000000 8888 http_helpers.go:412] Failed to make code assist backend request (https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse): {",
+      '  "error": {',
+      '    "code": 403,',
+      '    "status": "PERMISSION_DENIED",',
+    ].join("\n") + "\n";
+    appendFileSync(file, jsonHead);
+    const bisectedJson = await log.settle(jsonStartOffset, "s", "end_turn");
+    assert.equal(
+      isIncompleteObservation(bisectedJson),
+      true,
+      "unclosed multiline REQUEST_FAILURE JSON must mark incomplete",
+    );
+    assert.equal(
+      settledEndOffsetFor(bisectedJson),
+      jsonStartOffset,
+      "cursor must rewind to REQUEST_FAILURE header line",
+    );
+    const jsonTail = [
+      '    "details": [{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "VALIDATION_REQUIRED"}]',
+      "  }",
+      "}",
+    ].join("\n") + "\n";
+    appendFileSync(file, jsonTail);
+    const fullJson = await log.settle(settledEndOffsetFor(bisectedJson), "s", "end_turn");
+    assert.equal(isIncompleteObservation(fullJson), false);
+    assert.equal(fullJson.class, "verification_required");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

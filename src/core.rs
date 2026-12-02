@@ -620,6 +620,7 @@ struct Session {
     /// A user Clear is committing: queued prompts wait and Steer is refused.
     clear_pending: bool,
     hibernated: bool,
+    clean_recycled: bool,
     /// Active fork/handoff captures pinning this session against concurrent Clear.
     lineage_pins: usize,
     /// Lowest event seq whose `AppendEvent` was rejected by the store queue
@@ -2346,8 +2347,7 @@ impl Hub {
                     &mut reached_start,
                 );
                 let owner_turn_seq = restored_owner_turn(&log, reached_start);
-                let hibernated =
-                    context_rollover::restored_hibernated(self, &id, meta.status, &log);
+                let (hib, rec) = self.restored_exit_flags(&id, meta.status, &log);
                 for envelope in &log {
                     let _ = history_reducer.reduce(envelope.clone());
                 }
@@ -2365,7 +2365,8 @@ impl Hub {
                         machine_lineage: None,
                         runtime_epochs: Default::default(),
                         clear_pending: false,
-                        hibernated,
+                        hibernated: hib,
+                        clean_recycled: rec,
                         lineage_pins: 0,
                         unpersisted_min_seq: None,
                         cancel_handoff_pending: false,
@@ -3119,6 +3120,7 @@ impl Hub {
                     runtime_epochs: Default::default(),
                     clear_pending: false,
                     hibernated: false,
+                    clean_recycled: false,
                     lineage_pins: 0,
                     unpersisted_min_seq: None,
                     cancel_handoff_pending: false,
@@ -3443,7 +3445,10 @@ impl Hub {
                         format!("{}{session_id}", settings_keys::SESSION_QUEUE_PAUSED_PREFIX),
                         serde_json::Value::Bool(paused),
                     );
-                    (true, s.hibernated && s.meta.status == Status::Exited)
+                    (
+                        true,
+                        (s.hibernated || s.clean_recycled) && s.meta.status == Status::Exited,
+                    )
                 }
                 _ => (false, false),
             }
@@ -3844,23 +3849,13 @@ impl Hub {
                         s.meta.provider_generation_digest.clone(),
                     )
                 });
-            let next_hibernated =
-                status == Status::Exited && detail.as_deref() == Some("hibernated");
-            if s.hibernated != next_hibernated {
-                s.hibernated = next_hibernated;
-                self.set_setting(
-                    format!("{}{session_id}", settings_keys::SESSION_HIBERNATED_PREFIX),
-                    if next_hibernated {
-                        serde_json::Value::Bool(true)
-                    } else {
-                        serde_json::Value::Null
-                    },
-                );
-            }
+            let auto_revive_exit =
+                self.update_exit_revive_flags(session_id, s, was, status, detail.as_deref());
             s.meta.recoverable_live_worker = false;
             s.meta.status = status;
-            settled_update
+            (settled_update, auto_revive_exit)
         };
+        let (settled_update, auto_revive_exit) = settled_update;
         if let Some((update, machine, provider, digest)) = settled_update {
             let elapsed_ms = now_ms().saturating_sub(update.started_at_ms);
             if status == Status::Crashed {
@@ -3891,10 +3886,9 @@ impl Hub {
                 status,
             });
         }
-        let hibernated_exit = status == Status::Exited && detail.as_deref() == Some("hibernated");
         self.push(session_id, Event::Lifecycle { status, detail });
         self.broadcast_session(session_id);
-        self.drain_head(session_id, hibernated_exit, false, None);
+        self.drain_head(session_id, auto_revive_exit, false, None);
         true
     }
 

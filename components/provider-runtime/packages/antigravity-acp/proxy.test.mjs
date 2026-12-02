@@ -9,17 +9,20 @@ import {
   markIncompleteObservation,
   markObservedCatalogMiss,
   markObservedStepFailure,
+  markSawCancellation,
   markSettledEndOffset,
   markTerminalStepFailure,
   observedCatalogMissesFor,
   observedStepFailuresFor,
   parseRecords,
+  sawCancellationFor,
   settledEndOffsetFor,
   terminalStepFailureFor,
 } from "./evidence.mjs";
 import {
   AcpProxy,
   accountPlan,
+  CLEAN_RECYCLE_CAPABILITY_KEY,
   injectedEcho,
   LOCAL_REJECTIONS,
   localRejection,
@@ -100,6 +103,7 @@ function harness({
         for (const sf of observedStepFailuresFor(current)) {
           markObservedStepFailure(result, sf);
         }
+        if (sawCancellationFor(current)) markSawCancellation(result);
         const endOffset = settledEndOffsetFor(current);
         if (endOffset !== undefined) markSettledEndOffset(result, endOffset);
         if (isIncompleteObservation(current) || backendIncomplete) {
@@ -4370,7 +4374,7 @@ test("step auto-continue review hardening: truncated observation, backoff refusa
     cachedReadTokens: 50,
   });
 
-  // 6. Stale catalog latched during turn recycles worker at turn boundary and blocks racing prompts.
+  // 6. Stale catalog latched during turn recycles worker at turn boundary when cleanRecycle is negotiated, and blocks racing prompts.
   let recycled = 0;
   const stale = harness({
     backend: classify(parseRecords(logOk)),
@@ -4378,7 +4382,18 @@ test("step auto-continue review hardening: truncated observation, backoff refusa
       recycled += 1;
     },
   });
-  await openedSession(stale.proxy);
+  await stale.proxy.fromClient(
+    request(750, "initialize", {
+      protocolVersion: 1,
+      clientCapabilities: {
+        session: { compaction: {}, notices: {} },
+        _meta: { [CLEAN_RECYCLE_CAPABILITY_KEY]: { v: 1 } },
+      },
+    }),
+  );
+  await stale.proxy.fromAgent({ jsonrpc: "2.0", id: 750, result: { protocolVersion: 1 } });
+  await stale.proxy.fromClient(request(751, "session/new", { cwd: "/work/repo", mcpServers: [] }));
+  await stale.proxy.fromAgent({ jsonrpc: "2.0", id: 751, result: { sessionId: "s" } });
   await stale.proxy.fromClient(
     request(76, "session/prompt", { sessionId: "s", prompt: [{ type: "text", text: "go" }] }),
   );
@@ -4751,5 +4766,470 @@ test("R2 proxy hardening: gap refusal survives Stop, stale backoff avoids live c
     );
   } finally {
     rmSync(stateDir, { recursive: true, force: true });
+  }
+});
+
+test("R3 proxy hardening: Stop-during-backoff refusal, gap terminal/progress folding, concurrent root isolation, correction gap fence, catalog+refusal lifecycle, immediate catalog latch, last-reply recycle, initialize negotiation, owner warning truncation, pre-dispatch usage proof, and replay count budget", async () => {
+  const log404 =
+    "E1202 05:17:44.577644 43281 errorreport.go:282] agent executor error: generating and executing: transport error (NotFound, HTTP 404): Requested entity was not found.";
+  const log429 =
+    "E1202 05:17:45.000000 43281 errorreport.go:282] agent executor error: generating and executing: transport error (ResourceExhausted, HTTP 429): quota exceeded";
+  const log401 =
+    "E1202 05:17:45.500000 43281 errorreport.go:282] agent executor error: generating and executing: transport error (Unauthenticated, HTTP 401): invalid credentials";
+  const logCancelled =
+    "E1202 05:17:45.600000 43281 errorreport.go:282] agent executor error: generating and executing: transport error (Canceled, HTTP 499): context canceled";
+  const logModelMissing =
+    "E1202 05:50:17.047414 44330 errorreport.go:282] agent executor error: generating and executing: unknown model key MODEL_PLACEHOLDER_M532: model not found";
+  const logOk =
+    "I1202 05:18:00.000000 43281 http_helpers.go:787] URL: https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse Trace: 0x3 ResponseID: R3";
+  const openRoot = async (h, sessionId, reqId) => {
+    await h.proxy.fromClient(request(reqId, "session/new", { cwd: "/work/repo", mcpServers: [] }));
+    await h.proxy.fromAgent({ jsonrpc: "2.0", id: reqId, result: { sessionId } });
+  };
+  const negotiateRecycle = async (h, initId = 900) => {
+    await h.proxy.fromClient(
+      request(initId, "initialize", {
+        protocolVersion: 1,
+        clientCapabilities: { session: { compaction: {}, notices: {} } },
+        _meta: { [CLEAN_RECYCLE_CAPABILITY_KEY]: { v: 1 } },
+      }),
+    );
+    await h.proxy.fromAgent({ jsonrpc: "2.0", id: initId, result: { protocolVersion: 1 } });
+  };
+
+  // 1. R3-#4: Stop waking the backoff timer MUST still settle intervening gap bytes and surface a refusal logged after first settle.
+  const stopBackoff = harness({
+    stepRetryDelaysMs: [500],
+    backend: (call, { cursor }) => {
+      if (call === 0) return markSettledEndOffset(classify(parseRecords(log404)), 100);
+      assert.equal(cursor, 100, "Stop wakeup must still inspect intervening gap bytes");
+      return markSettledEndOffset(classify(parseRecords(log429)), 200);
+    },
+  });
+  await openedSession(stopBackoff.proxy);
+  await stopBackoff.proxy.fromClient(
+    request(901, "session/prompt", { sessionId: "s", prompt: [{ type: "text", text: "go" }] }),
+  );
+  const stopBackoffTask = stopBackoff.proxy.fromAgent({
+    jsonrpc: "2.0",
+    id: 901,
+    result: { stopReason: "end_turn" },
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  await stopBackoff.proxy.fromClient({
+    jsonrpc: "2.0",
+    method: "session/cancel",
+    params: { sessionId: "s" },
+  });
+  await stopBackoffTask;
+  assert.equal(
+    stopBackoff.agent.filter((m) => String(m.id).startsWith("cowboy-step-retry-")).length,
+    0,
+  );
+  assert.equal(
+    stopBackoff.client.find((m) => m.id === 901)?.error?.message,
+    `${REFUSAL_PREFIX}rate_limited`,
+  );
+
+  // 2. R3-#5: Intervening gap with bare HTTP 401, CANCELLED, or backend success vetoes retry and folds outcome in order.
+  const gap401 = harness({
+    stepRetryDelaysMs: [0],
+    backend: (call) =>
+      call === 0
+        ? markSettledEndOffset(classify(parseRecords(log404)), 100)
+        : markSettledEndOffset(classify(parseRecords(log401)), 200),
+  });
+  await openedSession(gap401.proxy);
+  await gap401.proxy.fromClient(
+    request(902, "session/prompt", { sessionId: "s", prompt: [{ type: "text", text: "go" }] }),
+  );
+  await gap401.proxy.fromAgent({
+    jsonrpc: "2.0",
+    method: "session/update",
+    params: {
+      sessionId: "s",
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "\n\u26a0 NOT_FOUND (code 404): Requested entity was not found.\n" },
+      },
+    },
+  });
+  await gap401.proxy.fromAgent({ jsonrpc: "2.0", id: 902, result: { stopReason: "end_turn" } });
+  assert.equal(gap401.agent.filter((m) => String(m.id).startsWith("cowboy-step-retry-")).length, 0);
+  assert.equal(gap401.client.find((m) => m.id === 902)?.error?.data?.errorKind, "provider_auth_failed");
+
+  for (const [reqId, gapLog, label] of [
+    [903, logCancelled, "native cancellation"],
+    [904, logOk, "later backend success"],
+  ]) {
+    const gapSup = harness({
+      stepRetryDelaysMs: [0],
+      backend: (call) =>
+        call === 0
+          ? markSettledEndOffset(classify(parseRecords(log404)), 100)
+          : markSettledEndOffset(classify(parseRecords(gapLog)), 200),
+    });
+    await openedSession(gapSup.proxy);
+    await gapSup.proxy.fromClient(
+      request(reqId, "session/prompt", { sessionId: "s", prompt: [{ type: "text", text: "go" }] }),
+    );
+    await gapSup.proxy.fromAgent({ jsonrpc: "2.0", id: reqId, result: { stopReason: "end_turn" } });
+    assert.equal(
+      gapSup.agent.filter((m) => String(m.id).startsWith("cowboy-step-retry-")).length,
+      0,
+      `${label} in gap must veto retry`,
+    );
+    assert.equal(
+      gapSup.client.find((m) => m.id === reqId)?.result?.stopReason,
+      "end_turn",
+      `${label} in gap supersedes earlier 404`,
+    );
+  }
+
+  // 3. R3-#6: Concurrent root sessions latch attemptConcurrent on each other and decline auto-continue.
+  const twoRoots = harness({
+    stepRetryDelaysMs: [0],
+    backend: (call) =>
+      call === 0 ? classify(parseRecords(log404)) : classify(parseRecords(logOk)),
+  });
+  await twoRoots.proxy.fromClient(request(9, "initialize", { protocolVersion: 1 }));
+  await twoRoots.proxy.fromAgent({ jsonrpc: "2.0", id: 9, result: { protocolVersion: 1 } });
+  await openRoot(twoRoots, "s1", 10);
+  await openRoot(twoRoots, "s2", 11);
+  await twoRoots.proxy.fromClient(
+    request(905, "session/prompt", { sessionId: "s1", prompt: [{ type: "text", text: "a" }] }),
+  );
+  await twoRoots.proxy.fromClient(
+    request(906, "session/prompt", { sessionId: "s2", prompt: [{ type: "text", text: "b" }] }),
+  );
+  await twoRoots.proxy.fromAgent({ jsonrpc: "2.0", id: 906, result: { stopReason: "end_turn" } });
+  await twoRoots.proxy.fromAgent({ jsonrpc: "2.0", id: 905, result: { stopReason: "end_turn" } });
+  assert.equal(
+    twoRoots.agent.filter((m) => String(m.id).startsWith("cowboy-step-retry-")).length,
+    0,
+    "overlapping root sessions must never authorize auto-continue from shared log",
+  );
+
+  // 4. R3-#7: Structured correction honors incomplete-evidence fence AND reads contiguous gap before dispatching.
+  const corrIncomplete = harness({
+    managed: true,
+    backend: markIncompleteObservation(classify(parseRecords(logOk))),
+  });
+  await openedSession(corrIncomplete.proxy);
+  await corrIncomplete.proxy.fromClient(structuredTurn(907));
+  await corrIncomplete.proxy.fromAgent(agentText("not json", "m-bad-1"));
+  await corrIncomplete.proxy.fromAgent({ jsonrpc: "2.0", id: 907, result: { stopReason: "end_turn" } });
+  assert.equal(
+    corrIncomplete.agent.filter((m) => String(m.id).startsWith("cowboy-correction-")).length,
+    0,
+    "incomplete observation must block structured correction dispatch",
+  );
+
+  const corrGapRefusal = harness({
+    managed: true,
+    backend: (call, { cursor }) => {
+      if (call === 0) return markSettledEndOffset(classify(parseRecords(logOk)), 300);
+      assert.equal(cursor, 300, "correction gap read must start at settled end offset");
+      return markSettledEndOffset(classify(parseRecords(log429)), 400);
+    },
+  });
+  await openedSession(corrGapRefusal.proxy);
+  await corrGapRefusal.proxy.fromClient(structuredTurn(908));
+  await corrGapRefusal.proxy.fromAgent(agentText("not json", "m-bad-2"));
+  await corrGapRefusal.proxy.fromAgent({ jsonrpc: "2.0", id: 908, result: { stopReason: "end_turn" } });
+  assert.equal(
+    corrGapRefusal.agent.filter((m) => String(m.id).startsWith("cowboy-correction-")).length,
+    0,
+    "refusal logged in gap must block structured correction dispatch",
+  );
+  assert.equal(
+    corrGapRefusal.client.find((m) => m.id === 908)?.error?.message,
+    `${REFUSAL_PREFIX}rate_limited`,
+  );
+
+  // 5. R3-#11 & #14: Gap with BOTH refusal and catalog miss latches both and recycles on refusal reply when negotiated; unnegotiated worker never recycles.
+  let refusalRecycled = 0;
+  const bothSignals = harness({
+    stepRetryDelaysMs: [0],
+    backend: (call) =>
+      call === 0
+        ? markSettledEndOffset(classify(parseRecords(log404)), 100)
+        : markSettledEndOffset(classify(parseRecords(`${log429}\n${logModelMissing}`)), 200),
+    recycle: () => {
+      refusalRecycled += 1;
+    },
+  });
+  await negotiateRecycle(bothSignals, 909);
+  assert.equal(
+    bothSignals.agent[0].params._meta,
+    undefined,
+    "CLEAN_RECYCLE_CAPABILITY_KEY must be stripped before forwarding initialize to agy",
+  );
+  await openRoot(bothSignals, "s", 9091);
+  await bothSignals.proxy.fromClient(
+    request(910, "session/prompt", { sessionId: "s", prompt: [{ type: "text", text: "go" }] }),
+  );
+  await bothSignals.proxy.fromAgent({ jsonrpc: "2.0", id: 910, result: { stopReason: "end_turn" } });
+  const bothReply = bothSignals.client.find((m) => m.id === 910);
+  assert.equal(bothReply?.error?.message, `${REFUSAL_PREFIX}rate_limited`);
+  assert.equal(bothReply?.error?.data?.cowboy?.recycle_worker, true);
+  assert.equal(bothSignals.proxy.staleModelCatalog, true);
+  assert.equal(refusalRecycled, 1);
+
+  let legacyRecycled = 0;
+  const legacyWorker = harness({
+    backend: classify(parseRecords(logOk)),
+    recycle: () => {
+      legacyRecycled += 1;
+    },
+  });
+  await openedSession(legacyWorker.proxy);
+  await legacyWorker.proxy.fromClient(
+    request(911, "session/prompt", { sessionId: "s", prompt: [{ type: "text", text: "go" }] }),
+  );
+  legacyWorker.proxy.markModelCatalogStale("MODEL_PLACEHOLDER_M532");
+  await legacyWorker.proxy.fromAgent({ jsonrpc: "2.0", id: 911, result: { stopReason: "end_turn" } });
+  assert.equal(legacyWorker.client.find((m) => m.id === 911)?.result?._meta?.cowboy?.recycle_worker, undefined);
+  assert.equal(legacyRecycled, 0, "unnegotiated legacy worker must never receive clean recycle");
+
+  // 6. R3-#12: Native JSON-RPC error carrying catalog miss latches staleModelCatalog BEFORE settleMemory awaits.
+  let releaseMemory;
+  const memFence = harness({
+    backend: classify(parseRecords(logModelMissing)),
+    memory: {
+      recall: async () => undefined,
+      add: () => {},
+      finish: () =>
+        new Promise((resolve) => {
+          releaseMemory = resolve;
+        }),
+    },
+  });
+  await openedSession(memFence.proxy);
+  await memFence.proxy.fromClient(
+    request(912, "session/prompt", { sessionId: "s", prompt: [{ type: "text", text: "go" }] }),
+  );
+  const errTask = memFence.proxy.fromAgent({
+    jsonrpc: "2.0",
+    id: 912,
+    error: { code: -32603, message: "model not found" },
+  });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(memFence.proxy.staleModelCatalog, true, "catalog miss must latch before settleMemory");
+  await memFence.proxy.fromClient(
+    request(913, "session/prompt", { sessionId: "s", prompt: [{ type: "text", text: "racing" }] }),
+  );
+  assert.equal(
+    memFence.client.find((m) => m.id === 913)?.error?.data?.errorKind,
+    "provider_model_not_found",
+    "racing prompt during settleMemory must be refused by stale catalog fence",
+  );
+  releaseMemory?.();
+  await errTask;
+
+  // 7. R3-#13: With two concurrent root prompts, recycle_worker and requestRecycle fire ONLY on the last settling reply.
+  let lastOnlyRecycled = 0;
+  const lastOnly = harness({
+    backend: classify(parseRecords(logOk)),
+    recycle: () => {
+      lastOnlyRecycled += 1;
+    },
+  });
+  await negotiateRecycle(lastOnly, 914);
+  await openRoot(lastOnly, "s1", 20);
+  await openRoot(lastOnly, "s2", 21);
+  await lastOnly.proxy.fromClient(
+    request(915, "session/prompt", { sessionId: "s1", prompt: [{ type: "text", text: "a" }] }),
+  );
+  await lastOnly.proxy.fromClient(
+    request(916, "session/prompt", { sessionId: "s2", prompt: [{ type: "text", text: "b" }] }),
+  );
+  lastOnly.proxy.markModelCatalogStale("MODEL_PLACEHOLDER_M532");
+  await lastOnly.proxy.fromAgent({ jsonrpc: "2.0", id: 915, result: { stopReason: "end_turn" } });
+  assert.equal(lastOnly.client.find((m) => m.id === 915)?.result?._meta?.cowboy?.recycle_worker, undefined);
+  assert.equal(lastOnlyRecycled, 0, "first settling prompt must not recycle while sibling prompt runs");
+  await lastOnly.proxy.fromAgent({ jsonrpc: "2.0", id: 916, result: { stopReason: "end_turn" } });
+  assert.equal(lastOnly.client.find((m) => m.id === 916)?.result?._meta?.cowboy?.recycle_worker, true);
+  assert.equal(lastOnlyRecycled, 1, "final settling prompt must trigger clean recycle");
+
+  // 8. R3-#16: Owner path parses untruncated warning >160 chars AND fails on unparseable corroborated warning.
+  const longKey = `MODEL_PLACEHOLDER_${"Z".repeat(100)}`;
+  const logLongMiss = `E1202 05:50:17.047414 44330 errorreport.go:282] agent executor error: generating and executing: unknown model key ${longKey}: model not found`;
+  const ownerLong = harness({ backend: classify(parseRecords(logLongMiss)) });
+  await openedSession(ownerLong.proxy);
+  await ownerLong.proxy.fromClient(
+    request(917, "session/prompt", { sessionId: "s", prompt: [{ type: "text", text: "go" }] }),
+  );
+  ownerLong.proxy.turns.get("s").attemptConcurrent = true;
+  await ownerLong.proxy.fromAgent({
+    jsonrpc: "2.0",
+    method: "session/update",
+    params: {
+      sessionId: "s",
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: {
+          type: "text",
+          text: `\n\u26a0 agent executor error: generating and executing: unknown model key ${longKey}: model not found\n`,
+        },
+      },
+    },
+  });
+  await ownerLong.proxy.fromAgent({ jsonrpc: "2.0", id: 917, result: { stopReason: "end_turn" } });
+  assert.equal(ownerLong.client.find((m) => m.id === 917)?.error?.data?.errorKind, "provider_model_not_found");
+
+  const ownerUnparseable = harness({ backend: classify(parseRecords(log404)) });
+  await openedSession(ownerUnparseable.proxy);
+  await ownerUnparseable.proxy.fromClient(
+    request(918, "session/prompt", { sessionId: "s", prompt: [{ type: "text", text: "go" }] }),
+  );
+  ownerUnparseable.proxy.turns.get("s").attemptConcurrent = true;
+  await ownerUnparseable.proxy.fromAgent({
+    jsonrpc: "2.0",
+    method: "session/update",
+    params: {
+      sessionId: "s",
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "\n\u26a0 Backend stopped unexpectedly.\n" },
+      },
+    },
+  });
+  await ownerUnparseable.proxy.fromAgent({ jsonrpc: "2.0", id: 918, result: { stopReason: "end_turn" } });
+  assert.equal(ownerUnparseable.client.find((m) => m.id === 918)?.error?.message, "antigravity_turn_error");
+
+  // 9. R3-#17: Empty log window (prompts: 0) on RPC error publishes partial_turn_usage; proven pre-dispatch (prompts: 1, dispatches: 0) publishes turn_usage; end_turn missing usage preserves prior attempt under partial_turn_usage.
+  const emptyErr = harness({
+    stepRetryDelaysMs: [0],
+    backend: (call) =>
+      call === 0
+        ? classify(parseRecords(log404))
+        : { class: "ok", successes: 0, barrier: false, prompts: 0, dispatches: 0, transient: 0, refusals: [] },
+  });
+  await openedSession(emptyErr.proxy);
+  await emptyErr.proxy.fromClient(
+    request(919, "session/prompt", { sessionId: "s", prompt: [{ type: "text", text: "go" }] }),
+  );
+  await emptyErr.proxy.fromAgent({
+    jsonrpc: "2.0",
+    id: 919,
+    result: { stopReason: "end_turn", usage: { totalTokens: 60, inputTokens: 50, outputTokens: 10 } },
+  });
+  const retry919 = emptyErr.agent.find((m) => String(m.id).startsWith("cowboy-step-retry-"));
+  await emptyErr.proxy.fromAgent({
+    jsonrpc: "2.0",
+    id: retry919.id,
+    error: { code: -32603, message: "empty window error" },
+  });
+  assert.equal(emptyErr.client.find((m) => m.id === 919)?.error?.data?.cowboy?.turn_usage, undefined);
+  assert.deepEqual(emptyErr.client.find((m) => m.id === 919)?.error?.data?.cowboy?.partial_turn_usage, {
+    totalTokens: 60,
+    inputTokens: 50,
+    outputTokens: 10,
+  });
+
+  const provenZeroErr = harness({
+    stepRetryDelaysMs: [0],
+    backend: (call) =>
+      call === 0
+        ? classify(parseRecords(log404))
+        : { class: "ok", successes: 0, barrier: false, prompts: 1, dispatches: 0, transient: 0, refusals: [] },
+  });
+  await openedSession(provenZeroErr.proxy);
+  await provenZeroErr.proxy.fromClient(
+    request(920, "session/prompt", { sessionId: "s", prompt: [{ type: "text", text: "go" }] }),
+  );
+  await provenZeroErr.proxy.fromAgent({
+    jsonrpc: "2.0",
+    id: 920,
+    result: { stopReason: "end_turn", usage: { totalTokens: 60, inputTokens: 50, outputTokens: 10 } },
+  });
+  const retry920 = provenZeroErr.agent.find((m) => String(m.id).startsWith("cowboy-step-retry-"));
+  await provenZeroErr.proxy.fromAgent({
+    jsonrpc: "2.0",
+    id: retry920.id,
+    error: { code: -32603, message: "local pre-dispatch error" },
+  });
+  assert.deepEqual(provenZeroErr.client.find((m) => m.id === 920)?.error?.data?.cowboy?.turn_usage, {
+    totalTokens: 60,
+    inputTokens: 50,
+    outputTokens: 10,
+  });
+
+  const endTurnMissingUsage = harness({
+    stepRetryDelaysMs: [0],
+    backend: (call) =>
+      call === 0 ? classify(parseRecords(log404)) : classify(parseRecords(logOk)),
+  });
+  await openedSession(endTurnMissingUsage.proxy);
+  await endTurnMissingUsage.proxy.fromClient(
+    request(921, "session/prompt", { sessionId: "s", prompt: [{ type: "text", text: "go" }] }),
+  );
+  await endTurnMissingUsage.proxy.fromAgent({
+    jsonrpc: "2.0",
+    id: 921,
+    result: { stopReason: "end_turn", usage: { totalTokens: 80, inputTokens: 60, outputTokens: 20 } },
+  });
+  const retry921 = endTurnMissingUsage.agent.find((m) => String(m.id).startsWith("cowboy-step-retry-"));
+  await endTurnMissingUsage.proxy.fromAgent({
+    jsonrpc: "2.0",
+    id: retry921.id,
+    result: { stopReason: "end_turn" },
+  });
+  const missUsageReply = endTurnMissingUsage.client.find((m) => m.id === 921);
+  assert.equal(missUsageReply?.result?.usage, undefined);
+  assert.equal(missUsageReply?.result?._meta?.cowboy?.turn_usage, undefined);
+  assert.deepEqual(missUsageReply?.result?._meta?.cowboy?.partial_turn_usage, {
+    totalTokens: 80,
+    inputTokens: 60,
+    outputTokens: 20,
+  });
+
+  // 10. R3-#20: Per-replay occurrence count suppresses only the recorded number of injected blocks, preserving an identical later user paste.
+  const countDir = mkdtempSync(join(tmpdir(), "cowboy-recovery-count-"));
+  try {
+    let callIdx = 0;
+    const inj = harness({
+      stepRetryDelaysMs: [0],
+      recoveryStateDir: countDir,
+      backend: () =>
+        callIdx++ === 0 ? classify(parseRecords(log404)) : classify(parseRecords(logOk)),
+    });
+    await openedSession(inj.proxy);
+    await inj.proxy.fromClient(
+      request(922, "session/prompt", { sessionId: "s", prompt: [{ type: "text", text: "go" }] }),
+    );
+    await inj.proxy.fromAgent({ jsonrpc: "2.0", id: 922, result: { stopReason: "end_turn" } });
+    const injected = inj.agent.find((m) => String(m.id).startsWith("cowboy-step-retry-"));
+    const exactText = injected.params.prompt[0].text;
+    await inj.proxy.fromAgent({ jsonrpc: "2.0", id: injected.id, result: { stopReason: "end_turn" } });
+
+    const replay = harness({
+      backend: classify(parseRecords(logOk)),
+      recoveryStateDir: countDir,
+    });
+    await openedSession(replay.proxy);
+    const replayUpdate = {
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "s",
+        update: { sessionUpdate: "user_message_chunk", content: { type: "text", text: exactText } },
+      },
+    };
+    await replay.proxy.fromAgent(replayUpdate);
+    await replay.proxy.fromAgent(replayUpdate);
+    const visibleCopies = replay.client.filter(
+      (m) =>
+        m.params?.update?.sessionUpdate === "user_message_chunk" &&
+        m.params?.update?.content?.text === exactText,
+    );
+    assert.equal(
+      visibleCopies.length,
+      1,
+      "first occurrence consumed by persisted budget; identical second copy pasted by user remains visible",
+    );
+  } finally {
+    rmSync(countDir, { recursive: true, force: true });
   }
 });

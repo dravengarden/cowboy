@@ -151,7 +151,10 @@ pub(super) fn apply_snapshot(shared: &Shared, worker: &WorkerSnapshot) -> bool {
     let detail = recoverable_detail.or_else(|| {
         (worker.state == WorkerState::Crashed
             || (worker.state == WorkerState::Exited
-                && worker.exit_detail.as_deref() == Some("hibernated")))
+                && matches!(
+                    worker.exit_detail.as_deref(),
+                    Some("hibernated" | crate::acp_wrap_up::CLEAN_RECYCLE_EXIT_DETAIL)
+                )))
         .then(|| worker.exit_detail.clone())
         .flatten()
     });

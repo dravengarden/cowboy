@@ -1097,11 +1097,15 @@ pub async fn send_outbox<W: tokio::io::AsyncWrite + Unpin>(
 
 fn turn_prompt_command(
     turn_id: &str,
+    command_id: &str,
+    acknowledged_uncertain_sequence: Option<u64>,
     blocks: Vec<agent_client_protocol::schema::v1::ContentBlock>,
     cmid: Option<String>,
 ) -> AgentCommand {
     AgentCommand::TurnPrompt {
         turn_id: turn_id.to_owned(),
+        command_id: command_id.to_owned(),
+        acknowledged_uncertain_sequence,
         blocks,
         cmid,
     }
@@ -1233,9 +1237,8 @@ pub fn handle_command(
                         Some("prompt has no valid content blocks".into()),
                     );
                 }
-                if let Err(reason) = execution_launch::admit_prompt_turn(
+                if let Err(reason) = execution_launch::check_prompt_admission(
                     shared,
-                    &turn_id,
                     expected_worker_epoch.as_deref(),
                     acknowledged_uncertain_sequence,
                 ) {
@@ -1248,11 +1251,14 @@ pub fn handle_command(
                 shared.mark_command(&command_id);
                 shared.telemetry.lock().admit(cmid.as_deref(), trace);
                 shared.record_prompt_command(cmid.clone(), command_id.clone());
-                (
-                    command_id,
-                    Some(turn_prompt_command(&turn_id, blocks, cmid)),
-                    Some(turn_id),
-                )
+                let cmd = turn_prompt_command(
+                    &turn_id,
+                    &command_id,
+                    acknowledged_uncertain_sequence,
+                    blocks,
+                    cmid,
+                );
+                (command_id, Some(cmd), Some(turn_id))
             }
             WorkerCommand::Cancel { command_id } => {
                 if !shared.mark_command(&command_id) {
@@ -1344,15 +1350,7 @@ pub fn handle_command(
                 return command_ack(shared, command_id, true, None);
             }
         };
-    // Publish the turn edge before handing the prompt to the ACP thread. Some
-    // agents can complete a trivial prompt synchronously; sending first lets
-    // their TurnEnded race ahead of TurnStarted and leaves the controller busy.
-    if let Some(turn_id) = turn.as_ref() {
-        shared.emit(RuntimeEvent::TurnStarted {
-            turn_id: turn_id.clone(),
-            command_id: command_id.clone(),
-        });
-    }
+    let _ = turn;
     let sent = match (agent_command, cmd_tx.as_ref()) {
         (Some(command), Some(tx)) => shared.forward(tx, command),
         (Some(_), None) => false,
@@ -1362,14 +1360,10 @@ pub fn handle_command(
         command_ack(shared, command_id, true, None)
     } else {
         // A reconnect may safely retry a command that never reached ACP.
+        // TurnStarted is deferred until ACP acquires `prompt_lock`, so a failed
+        // forward never leaves a stale Busy state or clobbers a clean recycle.
         shared.unmark_command(&command_id);
         shared.remove_prompt_command_id(&command_id);
-        if turn.is_some() {
-            shared.emit(RuntimeEvent::Status {
-                state: WorkerState::Crashed,
-                detail: Some("ACP command loop is closed".to_owned()),
-            });
-        }
         command_ack(
             shared,
             command_id,
@@ -2825,18 +2819,53 @@ mod tests {
     }
 
     #[test]
-    fn prompt_turn_starts_before_acp_can_receive_it() {
+    fn prompt_turn_start_defers_until_acp_begins_turn_and_binds_explicit_turn_id() {
         let (shared, _rx) = shared();
         let (tx, mut rx) = mpsc::unbounded_channel();
         let mut tx = Some(tx);
-        let ack = handle_command(
+        let ack_a = handle_command(
             &shared,
             &mut tx,
             WorkerCommand::Prompt {
-                command_id: "cmd-1".to_owned(),
+                command_id: "cmd-a".to_owned(),
                 trace: None,
-                turn_id: "turn-1".to_owned(),
-                content: vec![serde_json::json!({"type": "text", "text": "hello"})],
+                turn_id: "turn-a".to_owned(),
+                content: vec![serde_json::json!({"type": "text", "text": "hello a"})],
+                cmid: Some("cmid-a".to_owned()),
+                echo_artifacts: false,
+                observe_subagents: false,
+                expected_worker_epoch: None,
+                acknowledged_uncertain_sequence: None,
+            },
+        );
+        assert!(matches!(ack_a, Frame::CommandAck { accepted: true, .. }));
+        // R3-#3: Accepting a prompt onto cmd_tx must NOT prematurely emit TurnStarted
+        // or overwrite current_turn_id before ACP acquires prompt_lock.
+        assert_eq!(shared.snapshot().current_turn_id, None);
+        assert!(shared.outbox.lock().is_empty());
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(AgentCommand::TurnPrompt { ref turn_id, ref command_id, .. })
+                if turn_id == "turn-a" && command_id == "cmd-a"
+        ));
+
+        let sink = RemoteSink {
+            shared: Arc::clone(&shared),
+        };
+        sink.begin_turn(&shared.session_id, "turn-a", "cmd-a", None)
+            .unwrap();
+        assert_eq!(shared.snapshot().current_turn_id.as_deref(), Some("turn-a"));
+        assert_eq!(shared.snapshot().state, WorkerState::Busy);
+
+        // Prompt B arrives while Turn A is still active: must NOT clobber Turn A's ID.
+        let ack_b = handle_command(
+            &shared,
+            &mut tx,
+            WorkerCommand::Prompt {
+                command_id: "cmd-b".to_owned(),
+                trace: None,
+                turn_id: "turn-b".to_owned(),
+                content: vec![serde_json::json!({"type": "text", "text": "hello b"})],
                 cmid: None,
                 echo_artifacts: false,
                 observe_subagents: false,
@@ -2844,15 +2873,41 @@ mod tests {
                 acknowledged_uncertain_sequence: None,
             },
         );
+        assert!(matches!(ack_b, Frame::CommandAck { accepted: true, .. }));
+        assert_eq!(
+            shared.snapshot().current_turn_id.as_deref(),
+            Some("turn-a"),
+            "accepting prompt B must never overwrite active turn A's ID"
+        );
 
-        assert!(matches!(ack, Frame::CommandAck { accepted: true, .. }));
-        let snapshot = shared.snapshot();
-        assert_eq!(snapshot.current_turn_id.as_deref(), Some("turn-1"));
-        assert_eq!(snapshot.state, WorkerState::Busy);
-        assert!(matches!(rx.try_recv(), Ok(AgentCommand::TurnPrompt { .. })));
+        // Turn A completes explicitly bound to turn-a, then B is salvaged with cmd-b.
+        sink.end_turn(
+            &shared.session_id,
+            Some("turn-a"),
+            None,
+            "EndTurn".to_owned(),
+        );
+        sink.requeue_prompt_with_command_id(
+            &shared.session_id,
+            "hello b".to_owned(),
+            vec![serde_json::json!({"type": "text", "text": "hello b"})],
+            None,
+            Some("cmd-b".to_owned()),
+        );
+        let events: Vec<_> = shared.outbox.lock().values().cloned().collect();
         assert!(matches!(
-            shared.outbox.lock().get(&1),
-            Some(RuntimeEvent::TurnStarted { turn_id, .. }) if turn_id == "turn-1"
+            events.first(),
+            Some(RuntimeEvent::TurnStarted { turn_id, command_id })
+                if turn_id == "turn-a" && command_id == "cmd-a"
+        ));
+        assert!(matches!(
+            events.get(1),
+            Some(RuntimeEvent::TurnEnded { turn_id, .. }) if turn_id == "turn-a"
+        ));
+        assert!(matches!(
+            events.get(2),
+            Some(RuntimeEvent::UndeliveredPrompt { command_id, cmid: None, .. })
+                if command_id == "cmd-b"
         ));
     }
 

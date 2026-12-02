@@ -58,40 +58,81 @@ impl RemoteSink {
                 detail,
             },
             Event::TurnEnd { stop_reason, usage } => {
-                let turn_id = self
-                    .shared
-                    .snapshot
-                    .lock()
-                    .current_turn_id
-                    .clone()
-                    .unwrap_or_else(|| "unknown-turn".to_owned());
-                let ended = RuntimeEvent::TurnEnded {
-                    usage,
-                    turn_id: turn_id.clone(),
-                    stop_reason,
-                };
-                // A sandboxed turn completes only once the target proved every
-                // process it started gone (design R3-5, R3-6).
-                if let Some(execution) = &self.shared.execution
-                    && let Some(settled) = execution.finish_turn(&turn_id)
-                {
-                    let shared = Arc::clone(&self.shared);
-                    let publisher_guard = shared.crashed_drain.enter_event_publisher(&shared);
-                    execution.spawn_settled(async move {
-                        let _guard = publisher_guard;
-                        settled.await;
-                        shared.emit(ended);
-                    });
-                    return;
-                }
-                ended
+                self.emit_turn_ended(None, usage, stop_reason);
+                return;
             }
         };
         self.shared.emit(runtime);
     }
+
+    fn emit_turn_ended(
+        &self,
+        explicit_turn_id: Option<&str>,
+        usage: Option<crate::agent_model::TurnUsage>,
+        stop_reason: String,
+    ) {
+        let turn_id = explicit_turn_id
+            .map(str::to_owned)
+            .or_else(|| self.shared.snapshot.lock().current_turn_id.clone())
+            .unwrap_or_else(|| "unknown-turn".to_owned());
+        let ended = RuntimeEvent::TurnEnded {
+            usage,
+            turn_id: turn_id.clone(),
+            stop_reason,
+        };
+        // A sandboxed turn completes only once the target proved every
+        // process it started gone (design R3-5, R3-6).
+        if let Some(execution) = &self.shared.execution
+            && let Some(settled) = execution.finish_turn(&turn_id)
+        {
+            let shared = Arc::clone(&self.shared);
+            let publisher_guard = shared.crashed_drain.enter_event_publisher(&shared);
+            execution.spawn_settled(async move {
+                let _guard = publisher_guard;
+                settled.await;
+                shared.emit(ended);
+            });
+            return;
+        }
+        self.shared.emit(ended);
+    }
 }
 
 impl AgentSink for RemoteSink {
+    fn begin_turn(
+        &self,
+        session_id: &str,
+        turn_id: &str,
+        command_id: &str,
+        acknowledged_uncertain_sequence: Option<u64>,
+    ) -> Result<(), String> {
+        if session_id != self.shared.session_id {
+            return Ok(());
+        }
+        execution_launch::begin_prompt_turn(
+            &self.shared,
+            turn_id,
+            acknowledged_uncertain_sequence,
+        )?;
+        self.shared.emit(RuntimeEvent::TurnStarted {
+            turn_id: turn_id.to_owned(),
+            command_id: command_id.to_owned(),
+        });
+        Ok(())
+    }
+
+    fn end_turn(
+        &self,
+        session_id: &str,
+        turn_id: Option<&str>,
+        usage: Option<crate::agent_model::TurnUsage>,
+        stop_reason: String,
+    ) {
+        if session_id != self.shared.session_id {
+            return;
+        }
+        self.emit_turn_ended(turn_id, usage, stop_reason);
+    }
     fn delivery_target_is_current(
         &self,
         session_id: &str,
@@ -389,20 +430,35 @@ impl AgentSink for RemoteSink {
 
     fn requeue_prompt(
         &self,
+        session_id: &str,
+        text: String,
+        content: Vec<serde_json::Value>,
+        cmid: Option<String>,
+    ) {
+        self.requeue_prompt_with_command_id(session_id, text, content, cmid, None);
+    }
+
+    fn requeue_prompt_with_command_id(
+        &self,
         _session_id: &str,
         text: String,
         content: Vec<serde_json::Value>,
         cmid: Option<String>,
+        explicit_command_id: Option<String>,
     ) {
         let content = if content.is_empty() && !text.is_empty() {
             vec![serde_json::json!({"type": "text", "text": text})]
         } else {
             content
         };
-        let command_id = self
-            .shared
-            .take_prompt_command(cmid.as_deref())
-            .unwrap_or_else(|| "unknown-command".to_owned());
+        let command_id = if let Some(cid) = explicit_command_id {
+            self.shared.remove_prompt_command_id(&cid);
+            cid
+        } else {
+            self.shared
+                .take_prompt_command(cmid.as_deref())
+                .unwrap_or_else(|| "unknown-command".to_owned())
+        };
         self.shared.emit(RuntimeEvent::UndeliveredPrompt {
             command_id,
             cmid,

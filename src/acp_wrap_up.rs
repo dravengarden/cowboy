@@ -6,8 +6,7 @@ use agent_client_protocol::schema::v1::{ContentBlock, PromptRequest, SessionId};
 use agent_client_protocol::{Agent, ConnectionTo, JsonRpcNotification};
 use parking_lot::Mutex;
 use serde_json::{Map, Value};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tokio::sync::{Notify, oneshot};
 
 use crate::runtime_wire::{CURRENT_TURN_CAPABILITIES_UPDATE, DeliveryTarget};
@@ -15,6 +14,25 @@ use crate::wrap_up::{
     ATTEMPT_NONCE_META_KEY, POST_EDIT_DIAGNOSTICS_CAPABILITY_KEY, WRAP_UP_STEERING_CAPABILITY_KEY,
     clamp_delivery_capabilities_for_provider, is_antigravity_provider,
 };
+
+/// ACP `initialize` `_meta` capability negotiated with adapters that support
+/// clean turn-boundary recycling via `cowboy.recycle_worker: true`.
+pub const CLEAN_RECYCLE_CAPABILITY_KEY: &str = "cowboy.dev/cleanRecycle";
+
+/// Distinct `Status::Exited` detail published when a worker recycles cleanly
+/// after a successful turn so eligible unpaused queued follow-ups auto-revive.
+pub const CLEAN_RECYCLE_EXIT_DETAIL: &str = "provider_worker_recycled";
+
+/// Metadata attached to ACP `initialize` advertising clean-recycle support.
+#[must_use]
+pub(crate) fn clean_recycle_initialize_meta() -> Map<String, Value> {
+    let mut meta = Map::new();
+    meta.insert(
+        CLEAN_RECYCLE_CAPABILITY_KEY.to_owned(),
+        serde_json::json!({ "v": 1 }),
+    );
+    meta
+}
 
 /// Single-slot O(1) coalesced handoff from `worker.rs` to `src/acp.rs`.
 /// Newer targets overwrite older ones without growing any mailbox.
@@ -319,6 +337,7 @@ where
 pub(crate) type PendingPromptPayload = (
     Vec<ContentBlock>,
     Option<String>,
+    Option<String>,
     Option<oneshot::Sender<Result<String, String>>>,
 );
 
@@ -337,85 +356,84 @@ pub(crate) fn prompt_blocks_to_requeue(blocks: &[ContentBlock]) -> (String, Vec<
 }
 
 /// Return one accepted but undispatched prompt to the durable queue with its
-/// original `cmid` and content blocks (or resolve its oneshot caller with an error).
+/// original `cmid`, `command_id`, and content blocks (or resolve its oneshot caller).
 pub(crate) fn salvage_one_prompt(
     blocks: Vec<ContentBlock>,
     cmid: Option<String>,
+    command_id: Option<String>,
     completion: Option<oneshot::Sender<Result<String, String>>>,
     reason: &str,
-    requeue: impl FnOnce(String, Vec<Value>, Option<String>),
+    requeue: impl FnOnce(String, Vec<Value>, Option<String>, Option<String>),
 ) {
     if let Some(tx) = completion {
         let _ = tx.send(Err(reason.to_owned()));
         return;
     }
     let (text, content) = prompt_blocks_to_requeue(&blocks);
-    requeue(text, content, cmid);
+    requeue(text, content, cmid, command_id);
 }
 
-/// Drain every unconsumed prompt left in `cmd_rx` and return it to the durable
-/// queue with its original identity.
-pub(crate) fn salvage_cmd_rx<T>(
+/// FIFO registry of prompts accepted from `cmd_rx` that have not yet acquired
+/// `prompt_lock` and started. Every still-armed entry is salvaged on teardown
+/// (clean recycle, crash, or shutdown) ahead of buffered `cmd_rx` prompts, and
+/// requeued in reverse order so front-insertion restores exact original order.
+#[derive(Default)]
+pub(crate) struct UndispatchedPrompts {
+    next_seq: AtomicU64,
+    entries: Mutex<Vec<(u64, PendingPromptPayload)>>,
+}
+
+impl UndispatchedPrompts {
+    pub(crate) fn push(&self, payload: PendingPromptPayload) -> u64 {
+        let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
+        self.entries.lock().push((seq, payload));
+        seq
+    }
+
+    pub(crate) fn take(&self, seq: u64) -> Option<PendingPromptPayload> {
+        let mut entries = self.entries.lock();
+        let pos = entries.iter().position(|(id, _)| *id == seq)?;
+        Some(entries.remove(pos).1)
+    }
+
+    pub(crate) fn drain_fifo(&self) -> Vec<PendingPromptPayload> {
+        let mut entries = self.entries.lock();
+        std::mem::take(&mut *entries)
+            .into_iter()
+            .map(|(_, payload)| payload)
+            .collect()
+    }
+}
+
+/// Close command admission BEFORE draining so racing senders fail with
+/// `SendError`, collect all armed `undispatched` prompts followed by all
+/// buffered `cmd_rx` prompts in FIFO arrival order, and requeue them in reverse
+/// order so `Hub::requeue_prompt`'s front-insertion restores exact FIFO order.
+pub(crate) fn salvage_all_prompts<T>(
     cmd_rx: &mut tokio::sync::mpsc::UnboundedReceiver<T>,
+    undispatched: &UndispatchedPrompts,
     reason: &str,
     mut extract: impl FnMut(T) -> Option<PendingPromptPayload>,
-    mut requeue: impl FnMut(String, Vec<Value>, Option<String>),
+    mut requeue: impl FnMut(String, Vec<Value>, Option<String>, Option<String>),
 ) {
+    cmd_rx.close();
+    let mut fifo = undispatched.drain_fifo();
     while let Ok(cmd) = cmd_rx.try_recv() {
-        if let Some((blocks, cmid, completion)) = extract(cmd) {
-            salvage_one_prompt(blocks, cmid, completion, reason, |t, c, id| {
-                requeue(t, c, id);
-            });
+        if let Some(payload) = extract(cmd) {
+            fifo.push(payload);
         }
     }
-}
-
-type RequeuePromptFn = Box<dyn FnOnce(String, Vec<Value>, Option<String>) + Send>;
-
-/// Drop guard that requeues an un-echoed prompt waiting on `prompt_lock` if the
-/// session exits cleanly for worker recycle before the prompt is admitted.
-pub(crate) struct UndispatchedPromptGuard {
-    recycle_requested: Arc<AtomicBool>,
-    payload: Option<PendingPromptPayload>,
-    requeue: Option<RequeuePromptFn>,
-}
-
-impl UndispatchedPromptGuard {
-    pub(crate) fn new(
-        recycle_requested: Arc<AtomicBool>,
-        blocks: Vec<ContentBlock>,
-        cmid: Option<String>,
-        completion: Option<oneshot::Sender<Result<String, String>>>,
-        requeue: impl FnOnce(String, Vec<Value>, Option<String>) + Send + 'static,
-    ) -> Self {
-        Self {
-            recycle_requested,
-            payload: Some((blocks, cmid, completion)),
-            requeue: Some(Box::new(requeue)),
-        }
-    }
-
-    pub(crate) fn disarm(&mut self) -> PendingPromptPayload {
-        self.requeue = None;
-        self.payload
-            .take()
-            .expect("UndispatchedPromptGuard disarmed once")
-    }
-
-    pub(crate) fn salvage(&mut self, reason: &str) {
-        if let (Some((blocks, cmid, completion)), Some(requeue)) =
-            (self.payload.take(), self.requeue.take())
-        {
-            salvage_one_prompt(blocks, cmid, completion, reason, requeue);
-        }
-    }
-}
-
-impl Drop for UndispatchedPromptGuard {
-    fn drop(&mut self) {
-        if self.recycle_requested.load(Ordering::Acquire) {
-            self.salvage("agent recycling before prompt");
-        }
+    for (blocks, cmid, command_id, completion) in fifo.into_iter().rev() {
+        salvage_one_prompt(
+            blocks,
+            cmid,
+            command_id,
+            completion,
+            reason,
+            |t, c, id, cid| {
+                requeue(t, c, id, cid);
+            },
+        );
     }
 }
 
@@ -615,6 +633,7 @@ pub(crate) fn is_acp_transport_error(error: &agent_client_protocol::Error) -> bo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     #[test]
     fn antigravity_clamps_current_turn_and_gates_wrap_up_on_signed_launch() {
@@ -855,39 +874,85 @@ mod tests {
     }
 
     #[test]
-    fn undispatched_prompt_guard_requeues_on_recycle_drop_and_disarm_suppresses_requeue() {
-        let recycle = Arc::new(AtomicBool::new(false));
-        let requeued = Arc::new(Mutex::new(Vec::<(String, Option<String>)>::new()));
-        let sink_log = Arc::clone(&requeued);
-        let guard = UndispatchedPromptGuard::new(
-            Arc::clone(&recycle),
+    fn salvage_all_prompts_closes_rx_salvages_armed_and_preserves_fifo_order() {
+        let undispatched = UndispatchedPrompts::default();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let block = |s: &str| {
             vec![ContentBlock::Text(
-                agent_client_protocol::schema::v1::TextContent::new("queued work"),
-            )],
-            Some("cmid-1".into()),
+                agent_client_protocol::schema::v1::TextContent::new(s),
+            )]
+        };
+        let seq_disarmed = undispatched.push((
+            block("started"),
+            Some("cmid-0".into()),
+            Some("cmd-0".into()),
             None,
-            move |text, _content, cmid| sink_log.lock().push((text, cmid)),
-        );
-        recycle.store(true, Ordering::Release);
-        drop(guard);
-        assert_eq!(
-            *requeued.lock(),
-            vec![("queued work".to_owned(), Some("cmid-1".to_owned()))]
-        );
+        ));
+        let seq_b = undispatched.push((
+            block("prompt-B"),
+            Some("cmid-B".into()),
+            Some("cmd-B".into()),
+            None,
+        ));
+        let _seq_c = undispatched.push((block("prompt-C"), None, Some("cmd-C".into()), None));
+        // Prompt 0 started and disarmed itself before teardown; B and C stay armed.
+        assert!(undispatched.take(seq_disarmed).is_some());
+        assert!(undispatched.take(seq_disarmed).is_none());
+        let _ = seq_b;
+        // Prompts D and E remain buffered in cmd_rx.
+        tx.send((
+            block("prompt-D"),
+            Some("cmid-D".into()),
+            Some("cmd-D".into()),
+            None,
+        ))
+        .unwrap();
+        tx.send((block("prompt-E"), None, Some("cmd-E".into()), None))
+            .unwrap();
 
-        let sink_log2 = Arc::clone(&requeued);
-        let mut disarmed = UndispatchedPromptGuard::new(
-            Arc::clone(&recycle),
-            vec![ContentBlock::Text(
-                agent_client_protocol::schema::v1::TextContent::new("disarmed"),
-            )],
-            Some("cmid-2".into()),
-            None,
-            move |text, _content, cmid| sink_log2.lock().push((text, cmid)),
+        // Simulate Hub::requeue_prompt front-insertion into a queue that already has F.
+        let mut durable_queue = vec![(
+            "prompt-F".to_owned(),
+            Some("cmid-F".to_owned()),
+            Some("cmd-F".to_owned()),
+        )];
+        salvage_all_prompts(
+            &mut rx,
+            &undispatched,
+            "teardown",
+            Some,
+            |text, _content, cmid, cmd_id| {
+                durable_queue.insert(0, (text, cmid, cmd_id));
+            },
         );
-        let (_blocks, cmid, _tx) = disarmed.disarm();
-        assert_eq!(cmid.as_deref(), Some("cmid-2"));
-        drop(disarmed);
-        assert_eq!(requeued.lock().len(), 1);
+        // R3-#1: cmd_rx MUST be closed so any racing send fails with SendError.
+        assert!(
+            tx.send((block("late"), None, Some("cmd-late".into()), None))
+                .is_err(),
+            "salvage_all_prompts must close cmd_rx before returning"
+        );
+        // R3-#2 & R3-#19: Armed prompts + rx prompts restored in exact original FIFO order ahead of F.
+        assert_eq!(
+            durable_queue,
+            vec![
+                (
+                    "prompt-B".to_owned(),
+                    Some("cmid-B".to_owned()),
+                    Some("cmd-B".to_owned())
+                ),
+                ("prompt-C".to_owned(), None, Some("cmd-C".to_owned())),
+                (
+                    "prompt-D".to_owned(),
+                    Some("cmid-D".to_owned()),
+                    Some("cmd-D".to_owned())
+                ),
+                ("prompt-E".to_owned(), None, Some("cmd-E".to_owned())),
+                (
+                    "prompt-F".to_owned(),
+                    Some("cmid-F".to_owned()),
+                    Some("cmd-F".to_owned())
+                ),
+            ]
+        );
     }
 }

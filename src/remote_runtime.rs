@@ -5515,6 +5515,73 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn clean_recycle_worker_snapshot_revives_unpaused_queue_and_respects_holds() {
+        let hub = hub_with_stale_spark_preferences();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        hub.set_dispatch_tx(tx);
+        let runtime = RemoteRuntime::for_test(hub.clone(), Vec::new());
+
+        // 1. Unpaused follow-up queued while Busy revives automatically on clean recycle Exited.
+        hub.set_status("s", Status::Busy, None);
+        hub.submit(
+            "s",
+            "queued after recycle".into(),
+            vec![],
+            Some("cmid-rec-1".into()),
+            &crate::prompt_origin::RequestCaller::Person,
+        );
+        assert!(rx.try_recv().is_err(), "queued while Busy");
+        let mut worker = snapshot("s");
+        worker.state = WorkerState::Exited;
+        worker.current_turn_id = None;
+        worker.exit_detail = Some(crate::acp_wrap_up::CLEAN_RECYCLE_EXIT_DETAIL.to_owned());
+        apply_snapshot(&runtime.shared, &worker);
+        assert_eq!(hub.status("s"), Some(Status::Exited));
+        let dispatched = rx
+            .try_recv()
+            .expect("clean recycle exit must revive already-queued unpaused follow-up");
+        assert_eq!(dispatched.text, "queued after recycle");
+        drop(dispatched);
+        hub.complete_turn("s");
+
+        // 2. Paused queue stays held across clean recycle, and revives once unpaused.
+        hub.set_status("s", Status::Busy, None);
+        hub.set_paused("s", true);
+        hub.submit(
+            "s",
+            "held while paused".into(),
+            vec![],
+            Some("cmid-rec-2".into()),
+            &crate::prompt_origin::RequestCaller::Person,
+        );
+        apply_snapshot(&runtime.shared, &worker);
+        assert!(rx.try_recv().is_err(), "paused hold must block auto-revive");
+        hub.set_paused("s", false);
+        let dispatched2 = rx
+            .try_recv()
+            .expect("unpausing after clean recycle must revive held follow-up");
+        assert_eq!(dispatched2.text, "held while paused");
+        drop(dispatched2);
+        hub.complete_turn("s");
+
+        // 3. Failure/refusal hold (`Status::Crashed`) must NOT auto-revive even if a clean recycle exit arrives.
+        hub.set_status("s", Status::Crashed, Some("rate_limited".into()));
+        hub.requeue_prompt(
+            "s",
+            "held behind refusal".into(),
+            vec![],
+            Some("cmid-rec-4".into()),
+            None,
+            None,
+        );
+        apply_snapshot(&runtime.shared, &worker);
+        assert!(
+            rx.try_recv().is_err(),
+            "failure/refusal hold must never auto-revive on clean recycle"
+        );
+    }
+
+    #[tokio::test]
     async fn cancel_before_configuration_never_sends_the_held_prompt() {
         let hub = hub_with_stale_spark_preferences();
         let runtime = RemoteRuntime::for_test(hub.clone(), Vec::new());

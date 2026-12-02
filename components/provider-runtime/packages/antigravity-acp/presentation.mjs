@@ -306,6 +306,28 @@ export function planUpdate(input) {
 }
 
 /**
+ * Extract the raw, untruncated status text from an `agy` warning/status
+ * `agent_message_chunk` (`"\n⚠ <text>\n"`), or `undefined` for ordinary text.
+ * Used for structured failure parsing before display truncation (`agyNotice`).
+ */
+export function agyNoticeRawStatus(update) {
+  if (
+    update?.sessionUpdate !== "agent_message_chunk" ||
+    update.content?.type !== "text" ||
+    typeof update.content.text !== "string"
+  ) {
+    return undefined;
+  }
+  const match =
+    /^\n*\u26a0\ufe0f? ([^\n]{1,2000})\n+(?:(?:Created|Completed) At: [^\n]{1,64}\n*){0,2}$/u.exec(
+      update.content.text ?? "",
+    );
+  if (!match) return undefined;
+  const status = match[1].trim();
+  return status || undefined;
+}
+
+/**
  * `agy`'s own status lines arrive as a whole `agent_message_chunk`
  * "\n⚠ <text>\n" (1.5.9: "Model produced invalid output.", "API error
  * (attempt N): <status>", both followed by its own retry; observed in
@@ -314,21 +336,7 @@ export function planUpdate(input) {
  * line and stay out of the reply and memory. `undefined` for anything else.
  */
 export function agyNotice(update) {
-  if (
-    update?.sessionUpdate !== "agent_message_chunk" ||
-    update.content?.type !== "text" ||
-    typeof update.content.text !== "string"
-  ) {
-    return undefined;
-  }
-  // A failed step may carry its timestamps ("Created At: …", "Completed At:
-  // …") in the same chunk; they add nothing to the notice.
-  const match =
-    /^\n*\u26a0\ufe0f? ([^\n]{1,2000})\n+(?:(?:Created|Completed) At: [^\n]{1,64}\n*){0,2}$/u.exec(
-      update.content.text ?? "",
-    );
-  if (!match) return undefined;
-  const status = match[1].trim();
+  const status = agyNoticeRawStatus(update);
   if (!status) return undefined;
   const api = /^(API error \(attempt \d+\)): (.+)$/u.exec(status);
   const notice = {

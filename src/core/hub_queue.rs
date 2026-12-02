@@ -16,6 +16,58 @@ mod submit;
 pub(super) use explicit_intent::ExplicitIntent;
 pub(in crate::core) use explicit_intent::strip_displaced_intents;
 
+impl Hub {
+    /// Restore `(hibernated, clean_recycled)` for a persisted session before `meta` is moved.
+    pub(super) fn restored_exit_flags(
+        &self,
+        id: &str,
+        status: Status,
+        log: &[Envelope],
+    ) -> (bool, bool) {
+        let hibernated = context_rollover::restored_hibernated(self, id, status, log);
+        let clean_recycled = status == Status::Exited
+            && log.iter().rev().find_map(|env| match &env.event {
+                Event::Lifecycle { status, detail } => Some((*status, detail.as_deref())),
+                _ => None,
+            }) == Some((
+                Status::Exited,
+                Some(crate::acp_wrap_up::CLEAN_RECYCLE_EXIT_DETAIL),
+            ));
+        (hibernated, clean_recycled)
+    }
+
+    /// Update `hibernated` and `clean_recycled` flags on a status transition
+    /// and return whether this exit edge is eligible to auto-revive unpaused
+    /// queued work (respecting failure/refusal holds: never reviving out of
+    /// `Status::Crashed`).
+    pub(super) fn update_exit_revive_flags(
+        &self,
+        session_id: &str,
+        s: &mut Session,
+        was: Status,
+        status: Status,
+        detail: Option<&str>,
+    ) -> bool {
+        let next_hibernated = status == Status::Exited && detail == Some("hibernated");
+        if s.hibernated != next_hibernated {
+            s.hibernated = next_hibernated;
+            self.set_setting(
+                format!("{}{session_id}", settings_keys::SESSION_HIBERNATED_PREFIX),
+                if next_hibernated {
+                    serde_json::Value::Bool(true)
+                } else {
+                    serde_json::Value::Null
+                },
+            );
+        }
+        let next_clean_recycled = status == Status::Exited
+            && detail == Some(crate::acp_wrap_up::CLEAN_RECYCLE_EXIT_DETAIL)
+            && was != Status::Crashed;
+        s.clean_recycled = next_clean_recycled;
+        next_hibernated || next_clean_recycled
+    }
+}
+
 /// The wait of a prompt the full dispatch channel returned.
 const DISPATCH_FULL_WAIT: &str = "the dispatch queue is full";
 pub use explicit_intent::{
@@ -344,8 +396,8 @@ impl Hub {
             {
                 return;
             }
-            let effective_revive =
-                allow_revive || (s.hibernated && s.meta.status == Status::Exited);
+            let effective_revive = allow_revive
+                || ((s.hibernated || s.clean_recycled) && s.meta.status == Status::Exited);
             let decision = Self::drain_decision(s, effective_revive, manual, |cmid| {
                 self.context_allows_dispatch(session_id, cmid)
             });

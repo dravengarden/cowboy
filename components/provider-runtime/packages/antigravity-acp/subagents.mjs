@@ -22,13 +22,12 @@ import {
   noticeMatchesStepFailure,
   observedCatalogMissesFor,
   observedStepFailuresFor,
-  parseNoticeStepFailure,
   stepFailureText,
   terminalStepFailureFor,
 } from "./evidence.mjs";
 import { LIMITS, ToolError } from "./facade-tools.mjs";
 import { isUnrestrictedMode } from "./plan-gate.mjs";
-import { agyNotice, isRetryAgyNotice } from "./presentation.mjs";
+import { agyNotice, agyNoticeRawStatus, isRetryAgyNotice } from "./presentation.mjs";
 import { childProjection } from "./projection.mjs";
 import { SubagentDefinitions } from "./subagent-definitions.mjs";
 
@@ -929,6 +928,7 @@ export class Subagents {
         },
       });
       proxy.turns.set(nativeId, this.childTurn(nativeId, prompt));
+      proxy.noteConcurrentTurn?.(nativeId);
       runtime.facade.beginTurn(nativeId);
       // The one model label the worker gets for a replayed child, and only
       // when it is confirmed. A child nothing was replayed onto also gets
@@ -1031,7 +1031,9 @@ export class Subagents {
       case "agent_message_chunk": {
         const notice = agyNotice(update);
         if (notice) {
-          if (!isRetryAgyNotice(notice)) child.terminalNotice = notice.title;
+          if (!isRetryAgyNotice(notice)) {
+            child.terminalNotice = agyNoticeRawStatus(update) ?? notice.title;
+          }
           break;
         }
         if (update.content?.type !== "text") break;
@@ -1063,6 +1065,7 @@ export class Subagents {
   dispatchPrompt(child, runtime, promptBlocks) {
     const { proxy } = this;
     const nativeId = child.id;
+    proxy.noteConcurrentTurn?.(nativeId);
     const attempt = Symbol("child-attempt");
     const expectedTurn = proxy.turns.get(nativeId);
     child.activeAttempt = attempt;
@@ -1172,7 +1175,6 @@ export class Subagents {
     }
     const stepFailure = terminalStepFailureFor(settled);
     const observedStepFailures = observedStepFailuresFor(settled);
-    const noticeFailure = parseNoticeStepFailure(child.terminalNotice);
     const localCatalogMiss = observedCatalogMisses.find((miss) =>
       noticeMatchesStepFailure(child.terminalNotice, miss),
     );
@@ -1214,7 +1216,7 @@ export class Subagents {
           error: stepFailureText(stepFailure),
         });
       }
-      if (noticeFailure !== undefined && observedStepFailures.length > 0) {
+      if (child.terminalNotice !== undefined && observedStepFailures.length > 0) {
         const matched = observedStepFailures.find((failure) =>
           noticeMatchesStepFailure(child.terminalNotice, failure),
         );
@@ -1238,6 +1240,7 @@ export class Subagents {
     if (!child) return;
     child.reopenToken = undefined;
     if (child.reopening) {
+      child.reopening = false;
       child.reopenCancelled = true;
       child.cancelled = true;
     }
@@ -1460,6 +1463,7 @@ export class Subagents {
     const epoch = group.epoch;
     const reopenToken = Symbol("reopen");
     child.reopening = true;
+    this.proxy.noteConcurrentTurn?.(child.id);
     child.reopenToken = reopenToken;
     child.reopenCancelled = false;
     const assertReopenValid = () => {
@@ -1550,6 +1554,7 @@ export class Subagents {
         },
       });
       proxy.turns.set(child.id, this.childTurn(child.id, message));
+      proxy.noteConcurrentTurn?.(child.id);
       runtime.facade.beginTurn(child.id);
       this.dispatchPrompt(child, runtime, [{ type: "text", text: message }]);
       return child.id;

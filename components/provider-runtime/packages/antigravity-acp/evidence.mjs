@@ -151,7 +151,14 @@ function parseStepFailureLine(line) {
       modelKey: catalogMiss[1],
     };
   }
-  return undefined;
+  // Every anchored `errorreport.go` executor failure supersedes earlier
+  // failures in the window and vetoes retry, even when its suffix is opaque
+  // (e.g. `transport error (Code(17))`), without fabricating an account class.
+  return {
+    status: undefined,
+    code: undefined,
+    opaqueExecutorError: true,
+  };
 }
 
 /**
@@ -368,6 +375,7 @@ export function parseRecords(text, sessionId, nonce) {
         code: step.code,
         ...(step.localCatalogMiss ? { localCatalogMiss: true, modelKey: step.modelKey } : {}),
         ...(step.unrecognizedStatus ? { unrecognizedStatus: true } : {}),
+        ...(step.opaqueExecutorError ? { opaqueExecutorError: true } : {}),
       });
       continue;
     }
@@ -491,7 +499,8 @@ function classifyTerminalStepFailure(record) {
   if (
     record.status === undefined &&
     record.code === undefined &&
-    record.unrecognizedStatus !== true
+    record.unrecognizedStatus !== true &&
+    record.opaqueExecutorError !== true
   ) {
     return undefined;
   }
@@ -503,6 +512,7 @@ function classifyTerminalStepFailure(record) {
   }
   const recoverable =
     record.localCatalogMiss !== true &&
+    record.opaqueExecutorError !== true &&
     !(record.unrecognizedStatus === true && record.code === undefined) &&
     !(record.status !== undefined && AUTH_STEP_STATUSES.has(record.status)) &&
     !(record.code !== undefined && AUTH_STEP_CODES.has(record.code));
@@ -512,6 +522,7 @@ function classifyTerminalStepFailure(record) {
     recoverable,
     ...(record.localCatalogMiss ? { localCatalogMiss: true, modelKey: record.modelKey } : {}),
     ...(record.unrecognizedStatus ? { unrecognizedStatus: true } : {}),
+    ...(record.opaqueExecutorError ? { opaqueExecutorError: true } : {}),
   };
 }
 
@@ -542,7 +553,7 @@ export function classify(records, { prior = [] } = {}) {
     }
     if (transient(record)) continue;
     if (record.kind === "step_failure" || record.kind === "retry") {
-      if (record.localCatalogMiss === true) continue;
+      if (record.localCatalogMiss === true || record.opaqueExecutorError === true) continue;
       // Match strictly against the MOST RECENT preceding request_failure on
       // whichever status/code fields the step line provides (requiring at least
       // one field present so `undefined === undefined` never matches) — never
@@ -583,10 +594,17 @@ export function classify(records, { prior = [] } = {}) {
   // no later successful backend step (a later `success` means the loop or
   // parent recovered; a later `CANCELLED` clears any earlier step failure).
   let terminalStepFailure;
+  let sawCancellation = false;
   const observedCatalogMisses = new Map();
   const observedStepFailures = [];
   for (const record of turn) {
     if (record.kind === "step_failure") {
+      if (
+        (record.status !== undefined && CANCELLED_STEP_STATUSES.has(record.status)) ||
+        (record.code !== undefined && CANCELLED_STEP_CODES.has(record.code))
+      ) {
+        sawCancellation = true;
+      }
       const classifiedFailure = classifyTerminalStepFailure(record);
       terminalStepFailure = classifiedFailure;
       if (classifiedFailure !== undefined) {
@@ -613,6 +631,7 @@ export function classify(records, { prior = [] } = {}) {
   };
   if (classes.size > 0) {
     const refused = { class: PRECEDENCE.find((name) => classes.has(name)), ...evidence };
+    if (sawCancellation) SAW_CANCELLATIONS.add(refused);
     if (observedCatalogMisses.size > 0) {
       OBSERVED_CATALOG_MISSES.set(refused, [...observedCatalogMisses.values()]);
     }
@@ -622,6 +641,7 @@ export function classify(records, { prior = [] } = {}) {
     return refused;
   }
   const result = { class: "ok", ...evidence };
+  if (sawCancellation) SAW_CANCELLATIONS.add(result);
   if (terminalStepFailure !== undefined) {
     TERMINAL_STEP_FAILURES.set(result, terminalStepFailure);
   }
@@ -638,8 +658,20 @@ const STEP_TIMINGS = new WeakMap();
 const TERMINAL_STEP_FAILURES = new WeakMap();
 const OBSERVED_CATALOG_MISSES = new WeakMap();
 const OBSERVED_STEP_FAILURES = new WeakMap();
+const SAW_CANCELLATIONS = new WeakSet();
 const INCOMPLETE_OBSERVATIONS = new WeakSet();
 const SETTLED_END_OFFSETS = new WeakMap();
+
+/** Whether a classified window observed a native cancellation (`CANCELLED` / HTTP 499). */
+export function sawCancellationFor(classified) {
+  return Boolean(classified && typeof classified === "object" && SAW_CANCELLATIONS.has(classified));
+}
+
+/** Associate a native cancellation (`CANCELLED` / HTTP 499) with a classified backend observation. */
+export function markSawCancellation(classified) {
+  if (classified && typeof classified === "object") SAW_CANCELLATIONS.add(classified);
+  return classified;
+}
 
 /** Retrieve all distinct anchored `errorreport.go` local model-catalog misses observed in the window. */
 export function observedCatalogMissesFor(classified) {
@@ -798,6 +830,52 @@ export function stepFailureLabel(failure) {
 }
 
 /** Content-free human summary for a terminal non-refusal step failure. */
+/**
+ * Detect whether `windowText` ends mid-line (on a live log without trailing
+ * `\n`) or mid-multiline `REQUEST_FAILURE` JSON payload (missing its closing
+ * `}` within `MAX_JSON_BLOCK`). Returns the UTF-8 byte offset within
+ * `windowText` where the unfinished record starts so the caller can mark the
+ * observation incomplete and rewind the cursor to that record's header.
+ */
+export function incompleteTrailingRecordStart(windowText, { childExited = false } = {}) {
+  if (typeof windowText !== "string" || windowText.length === 0) return undefined;
+  let earliest;
+  if (!childExited && !windowText.endsWith("\n")) {
+    const lastNl = windowText.lastIndexOf("\n");
+    earliest = lastNl < 0 ? 0 : Buffer.byteLength(windowText.slice(0, lastNl + 1), "utf8");
+  }
+  const lines = windowText.split("\n");
+  let byteOffset = 0;
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index];
+    const lineStart = byteOffset;
+    byteOffset += Buffer.byteLength(line, "utf8") + (index + 1 < lines.length ? 1 : 0);
+    if (!REQUEST_FAILURE.test(line)) continue;
+    let block = "{";
+    let closed = false;
+    let end = index + 1;
+    for (; end < lines.length && block.length <= MAX_JSON_BLOCK; end++) {
+      const nextLine = lines[end];
+      block += `\n${nextLine}`;
+      byteOffset += Buffer.byteLength(nextLine, "utf8") + (end + 1 < lines.length ? 1 : 0);
+      if (nextLine === "}") {
+        closed = true;
+        break;
+      }
+    }
+    if (!closed && end >= lines.length && block.length <= MAX_JSON_BLOCK) {
+      earliest = earliest === undefined ? lineStart : Math.min(earliest, lineStart);
+      break;
+    }
+    index = closed ? end : end - 1;
+  }
+  return earliest;
+}
+
+/**
+ * Retrieve the opaque step failure text for an opaque executor failure, or
+ * format recognized step/catalog failures for operator display.
+ */
 export function stepFailureText(failure) {
   if (failure?.localCatalogMiss === true) {
     return "Antigravity lost the selected model from its local catalog (MODEL_NOT_FOUND).";
@@ -896,6 +974,7 @@ export class AgyLog {
       let windowText;
       let truncated = false;
       let incompleteRead = false;
+      let readFrom = cursor;
       let endOffset;
       for (let pass = 0; pass < 2; pass++) {
         const exitedBefore = this.childExited;
@@ -910,6 +989,7 @@ export class AgyLog {
         const span = size - cursor;
         truncated = span > MAX_WINDOW;
         const from = truncated ? size - MAX_WINDOW : cursor;
+        readFrom = from;
         const expected = Math.min(span, MAX_WINDOW);
         const meta = { bytesRead: undefined, expected, shortRead: false };
         windowText = await READ_META_STORAGE.run(meta, () => this.read(from, size));
@@ -928,12 +1008,17 @@ export class AgyLog {
         }
         if (exitedBefore || !this.childExited) break;
       }
+      const unfinishedByte =
+        !truncated && !incompleteRead
+          ? incompleteTrailingRecordStart(windowText, { childExited: this.childExited })
+          : undefined;
       const records = parseRecords(windowText);
       const needsPrior = records.some(
         (record) =>
           (record.kind === "step_failure" || record.kind === "retry") &&
           !transient(record) &&
-          record.localCatalogMiss !== true,
+          record.localCatalogMiss !== true &&
+          record.opaqueExecutorError !== true,
       );
       const prior = needsPrior
         ? parseRecords(await this.read(Math.max(0, cursor - MAX_WINDOW), cursor))
@@ -941,6 +1026,9 @@ export class AgyLog {
       const result = classify(records, { prior });
       if (truncated || incompleteRead) {
         markIncompleteObservation(result);
+      } else if (unfinishedByte !== undefined) {
+        markIncompleteObservation(result);
+        markSettledEndOffset(result, readFrom + unfinishedByte);
       } else {
         markSettledEndOffset(result, endOffset);
         const timings = parseStepTimings(windowText);

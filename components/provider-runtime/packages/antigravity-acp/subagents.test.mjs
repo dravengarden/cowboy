@@ -2746,3 +2746,76 @@ test("R2 subagent hardening: reserved reopen invalidated by Stop/Kill/eviction, 
   );
   lateStale.control.markDelay = 0;
 });
+
+test("R3 subagent hardening: invalidated reopen clears reopening flag, long warning avoids display truncation, and unparseable corroborated warning fails child", async () => {
+  // 1. R3-#15: Stopping a reserved reopen clears `child.reopening` so future reopens work and `hasAnyLive()` returns false.
+  const r15 = await parent({
+    backend: () => ({ class: "ok", successes: 1, barrier: true, refusals: [] }),
+  });
+  const c1 = await startChild(r15, { prompt: "first", description: "First" });
+  const p1 = sent(r15.agent, "session/prompt").find((m) => m.params.sessionId === c1);
+  await r15.proxy.fromAgent({ jsonrpc: "2.0", id: p1.id, result: { stopReason: "end_turn" } });
+  await flush();
+  r15.control.markDelay = 50;
+  const abortedReopen = r15.proxy.subagents.reopen("s", c1, "aborted");
+  await new Promise((r) => setTimeout(r, 10));
+  await r15.proxy.subagents.stop("s", c1);
+  await assert.rejects(() => abortedReopen, /ended/);
+  assert.equal(r15.proxy.subagents.hasAnyLive(), false, "invalidated reopen must clear reopening");
+  r15.control.markDelay = 0;
+  // Child was left idle when stopped before dispatch (or finished cleanly); if still idle, reopen must not reject with `currently running`.
+  const childObj = r15.proxy.subagents.childOf(c1);
+  assert.equal(childObj?.reopening, false);
+
+  // 2. R3-#16: Long model key (valid <=128 chars) pushing `model not found` past 160-char display truncation still fails child with MODEL_NOT_FOUND.
+  const longKey = `MODEL_PLACEHOLDER_${"X".repeat(100)}`;
+  const logLongMiss = `E1202 05:50:17.047414 44330 errorreport.go:282] agent executor error: generating and executing: unknown model key ${longKey}: model not found`;
+  const r16a = await parent({
+    backend: (sid) =>
+      sid === "s"
+        ? { class: "ok", successes: 1, barrier: true, refusals: [] }
+        : classify(parseRecords(logLongMiss)),
+  });
+  const c2 = await startChild(r16a, { prompt: "long", description: "Long" });
+  const p2 = sent(r16a.agent, "session/prompt").find((m) => m.params.sessionId === c2);
+  await r16a.proxy.fromAgent(
+    childUpdate(c2, {
+      sessionUpdate: "agent_message_chunk",
+      content: {
+        type: "text",
+        text: `\n\u26a0 agent executor error: generating and executing: unknown model key ${longKey}: model not found\n`,
+      },
+    }),
+  );
+  await r16a.proxy.fromAgent({ jsonrpc: "2.0", id: p2.id, result: { stopReason: "end_turn" } });
+  await flush();
+  const res2 = await r16a.proxy.subagents.wait("s", c2, 1);
+  assert.equal(res2.state, "failed");
+  assert.match(res2.error, /MODEL_NOT_FOUND/);
+
+  // 3. R3-#16: Unparseable terminal warning corroborated by an anchored step failure fails child instead of completing.
+  const log404 =
+    "E1202 05:17:44.577644 43281 errorreport.go:282] agent executor error: generating and executing: transport error (NotFound, HTTP 404): Requested entity was not found.";
+  const r16b = await parent({
+    backend: (sid) =>
+      sid === "s"
+        ? { class: "ok", successes: 1, barrier: true, refusals: [] }
+        : classify(parseRecords(log404)),
+  });
+  const c3 = await startChild(r16b, { prompt: "unparseable", description: "Unparseable" });
+  const p3 = sent(r16b.agent, "session/prompt").find((m) => m.params.sessionId === c3);
+  await r16b.proxy.fromAgent(
+    childUpdate(c3, {
+      sessionUpdate: "agent_message_chunk",
+      content: {
+        type: "text",
+        text: "\n\u26a0 Something unexpected failed inside the backend.\n",
+      },
+    }),
+  );
+  await r16b.proxy.fromAgent({ jsonrpc: "2.0", id: p3.id, result: { stopReason: "end_turn" } });
+  await flush();
+  const res3 = await r16b.proxy.subagents.wait("s", c3, 1);
+  assert.equal(res3.state, "failed");
+  assert.match(res3.error, /backend warning/);
+});
