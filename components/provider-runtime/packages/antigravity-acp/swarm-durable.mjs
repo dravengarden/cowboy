@@ -55,6 +55,7 @@ async function callCowboyRead(facade, code, beforeSend) {
   if (!facade.extensions?.has("cowboy_read")) {
     throw new ToolError("Swarm requires Cowboy MCP (cowboy_read is unavailable).");
   }
+  if (typeof beforeSend === "function") beforeSend();
   const reply = await facade.extensions.call(
     facade.connection,
     "cowboy_read",
@@ -73,6 +74,7 @@ async function callCowboyExecute(facade, action, args, operation, beforeSend) {
   if (!facade.extensions?.has("cowboy_execute")) {
     throw new ToolError("Swarm requires Cowboy MCP (cowboy_execute is unavailable).");
   }
+  if (typeof beforeSend === "function") beforeSend();
   const payload = operation ? { action, arguments: args, operation } : { action, arguments: args };
   const reply = await facade.extensions.call(
     facade.connection,
@@ -124,27 +126,24 @@ export async function handleSwarmBoardTool(facade, args, { turnNonce, callId, be
     throw new ToolError("SwarmBoard requires action: 'post' | 'read' | 'claim' | 'complete_task'.");
   }
   const { action: _ignored, ...rest } = args;
+  const key = invocationKey(turnNonce, callId);
   if (action === "read") {
-    const data = await callCowboyExecute(facade, "swarm.read", rest, undefined, beforeSend);
+    const op = deterministicOp("swm-read", { ...key, action, args: rest });
+    const data = await callCowboyExecute(facade, "swarm.read", rest, op, beforeSend);
     return JSON.stringify(data, null, 2);
   }
   if (action === "claim") {
-    const data = await callCowboyExecute(facade, "swarm.claim", rest, undefined, beforeSend);
+    const op = deterministicOp("swm-claim", { ...key, action, args: rest });
+    const data = await callCowboyExecute(facade, "swarm.claim", rest, op, beforeSend);
     return JSON.stringify(data, null, 2);
   }
   if (action === "complete_task") {
-    const data = await callCowboyExecute(
-      facade,
-      "swarm.complete_task",
-      rest,
-      undefined,
-      beforeSend,
-    );
+    const op = deterministicOp("swm-complete", { ...key, action, args: rest });
+    const data = await callCowboyExecute(facade, "swarm.complete_task", rest, op, beforeSend);
     return JSON.stringify(data, null, 2);
   }
   if (action === "post") {
-    const key = invocationKey(turnNonce, callId);
-    const op = deterministicOp("swm-post", { ...key, args: rest });
+    const op = deterministicOp("swm-post", { ...key, action, args: rest });
     const data = await callCowboyExecute(facade, "swarm.post", rest, op, beforeSend);
     return JSON.stringify(data, null, 2);
   }

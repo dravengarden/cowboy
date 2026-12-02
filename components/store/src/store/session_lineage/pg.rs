@@ -672,8 +672,10 @@ pub(in crate::store) async fn purge_deleted_pg(
                      WHERE sm.swarm_id = sw.swarm_id \
                      AND NOT (sm.state IN ('killed', 'failed') AND sm.cleanup_state = 'confirmed')))) \
          AND NOT EXISTS (SELECT 1 FROM swarm_members AS sm \
+             JOIN swarms AS sw ON sw.swarm_id = sm.swarm_id \
              WHERE sm.session_id = sessions.id \
-             AND NOT (sm.state IN ('killed', 'failed') AND sm.cleanup_state = 'confirmed')) \
+             AND (sw.state <> 'closed' \
+                 OR NOT (sm.state IN ('killed', 'failed') AND sm.cleanup_state = 'confirmed'))) \
          AND NOT EXISTS (SELECT 1 FROM plugin_uninstall_operations AS operation \
              WHERE operation.machine_id = sessions.machine_id AND operation.plugin_id = sessions.provider \
              AND operation.phase NOT IN ('completed', 'compensated', 'aborted')) \
@@ -743,8 +745,10 @@ pub(in crate::store) async fn purge_deleted_pg(
                          WHERE sm.swarm_id = sw.swarm_id \
                          AND NOT (sm.state IN ('killed', 'failed') AND sm.cleanup_state = 'confirmed')))) \
              AND NOT EXISTS (SELECT 1 FROM swarm_members AS sm \
+                 JOIN swarms AS sw ON sw.swarm_id = sm.swarm_id \
                  WHERE sm.session_id = sessions.id \
-                 AND NOT (sm.state IN ('killed', 'failed') AND sm.cleanup_state = 'confirmed')) \
+                 AND (sw.state <> 'closed' \
+                     OR NOT (sm.state IN ('killed', 'failed') AND sm.cleanup_state = 'confirmed'))) \
              AND NOT EXISTS (SELECT 1 FROM plugin_uninstall_operations AS operation \
                  WHERE operation.machine_id = sessions.machine_id AND operation.plugin_id = sessions.provider \
                  AND operation.phase NOT IN ('completed', 'compensated', 'aborted')) \

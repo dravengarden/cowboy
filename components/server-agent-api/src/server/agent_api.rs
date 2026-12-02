@@ -338,16 +338,21 @@ impl Host for SessionHost<'_> {
         // Programs can run for a minute. A parent may close, change owner or
         // lose its account while a preceding operation is awaiting a reply.
         actions::read_parent(&self.state.hub, self.state.store.as_ref(), self.meta).await?;
+        if self.meta.swarm_member_id.is_some() {
+            let allowed = match op {
+                "swarm.status" | "swarm.models" | "swarm.read" | "session.info" => true,
+                "api.help" => args
+                    .get("topic")
+                    .and_then(Value::as_str)
+                    .is_none_or(|t| matches!(t, "swarm" | "index")),
+                _ => false,
+            };
+            if !allowed {
+                return Err("swarm_worker_read_forbidden".to_owned());
+            }
+        }
         if let Some(value) = self.discovery(op, &args).await? {
             return Ok(value);
-        }
-        if self.meta.swarm_member_id.is_some()
-            && !matches!(
-                op,
-                "swarm.status" | "swarm.models" | "swarm.read" | "session.info" | "api.help"
-            )
-        {
-            return Err("swarm_worker_read_forbidden".to_owned());
         }
         match op {
             op if op.starts_with("code.") => self.code(op, &args).await,

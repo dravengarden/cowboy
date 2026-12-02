@@ -236,7 +236,12 @@ macro_rules! swarm_board_impl {
                         req.now_ms,
                     )
                     .await?;
-                    if req.clear_held_on_targets && target_id != COORDINATOR_PARTICIPANT_ID {
+                    if target_id != COORDINATOR_PARTICIPANT_ID
+                        && req
+                            .clear_held_target_ids
+                            .iter()
+                            .any(|id| id == target_id)
+                    {
                         let unhold = format!(
                             "UPDATE swarm_members SET held = $3, \
                              updated_at_ms = {}(updated_at_ms + 1, $4) \
@@ -358,29 +363,27 @@ macro_rules! swarm_board_impl {
                         .map(MessageRow::decode)
                         .collect::<Result<Vec<_>>>()?
                 } else {
-                    // Fetch all matching messages in visible channels in contiguous seq order.
-                    // Visible channel sets are small (<= 32 channels).
-                    let all_rows = sqlx::query_as::<_, MessageRow>(&format!(
-                        "SELECT {MESSAGE_COLS} FROM swarm_messages \
-                         WHERE swarm_id = $1 AND seq > $2 \
-                         ORDER BY seq ASC"
-                    ))
-                    .bind(swarm_id)
-                    .bind(effective_since)
-                    .fetch_all(&mut *tx)
-                    .await?;
-                    let vis_set: BTreeSet<&str> =
-                        visible_channels.iter().map(String::as_str).collect();
-                    let mut filtered = Vec::new();
-                    for row in all_rows {
-                        if vis_set.contains(row.channel.as_str()) {
-                            filtered.push(row.decode()?);
-                            if i64::try_from(filtered.len()).unwrap_or(i64::MAX) >= bounded_limit {
-                                break;
-                            }
-                        }
+                    // Push visible channel filter + LIMIT directly into SQL so long-lived
+                    // boards never materialize full history into memory.
+                    let mut qb = sqlx::QueryBuilder::<$db>::new(format!(
+                        "SELECT {MESSAGE_COLS} FROM swarm_messages WHERE swarm_id = "
+                    ));
+                    qb.push_bind(swarm_id)
+                        .push(" AND seq > ")
+                        .push_bind(effective_since)
+                        .push(" AND channel IN (");
+                    let mut sep = qb.separated(", ");
+                    for ch in visible_channels {
+                        sep.push_bind(ch.as_str());
                     }
-                    filtered
+                    sep.push_unseparated(") ORDER BY seq ASC LIMIT ");
+                    qb.push_bind(bounded_limit);
+                    qb.build_query_as::<MessageRow>()
+                        .fetch_all(&mut *tx)
+                        .await?
+                        .into_iter()
+                        .map(MessageRow::decode)
+                        .collect::<Result<Vec<_>>>()?
                 };
                 let highest_returned_seq = messages.last().map_or(effective_since, |m| m.seq);
                 let cursors_advanced = if advance_cursors && !messages.is_empty() {
@@ -468,7 +471,6 @@ macro_rules! swarm_board_impl {
                 let vis_set: Option<BTreeSet<&str>> = visible_channels
                     .map(|chs| chs.iter().map(String::as_str).collect());
                 let mut per_ch_floor: BTreeMap<String, i64> = BTreeMap::new();
-                let mut min_floor = i64::MAX;
                 for c in cursors {
                     if let Some(vis) = &vis_set
                         && !vis.contains(c.channel.as_str())
@@ -477,31 +479,35 @@ macro_rules! swarm_board_impl {
                     }
                     let floor = c.last_read_seq.max(c.delivered_seq);
                     if c.pending_wake_seq > floor {
-                        min_floor = min_floor.min(floor);
                         per_ch_floor.insert(c.channel, floor);
                     }
                 }
                 if per_ch_floor.is_empty() {
                     return Ok(Vec::new());
                 }
-                let rows: Vec<MessageRow> = sqlx::query_as(&format!(
-                    "SELECT {MESSAGE_COLS} FROM swarm_messages \
-                     WHERE swarm_id = $1 AND seq > $2 \
-                     ORDER BY seq ASC"
-                ))
-                .bind(swarm_id)
-                .bind(min_floor)
-                .fetch_all(&mut **tx)
-                .await?;
-                let mut out = Vec::new();
-                for row in rows {
-                    if let Some(&floor) = per_ch_floor.get(&row.channel)
-                        && row.seq > floor
-                    {
-                        out.push(row.decode()?);
+                // Push exact per-channel seq predicates + bounded LIMIT directly into SQL
+                // so wakeup digest construction never scans full board history.
+                let mut qb = sqlx::QueryBuilder::<$db>::new(format!(
+                    "SELECT {MESSAGE_COLS} FROM swarm_messages WHERE swarm_id = "
+                ));
+                qb.push_bind(swarm_id).push(" AND (");
+                for (idx, (ch, floor)) in per_ch_floor.iter().enumerate() {
+                    if idx > 0 {
+                        qb.push(" OR ");
                     }
+                    qb.push("(channel = ")
+                        .push_bind(ch.as_str())
+                        .push(" AND seq > ")
+                        .push_bind(*floor)
+                        .push(")");
                 }
-                Ok(out)
+                qb.push(") ORDER BY seq ASC LIMIT ")
+                    .push_bind(64_i64);
+                let rows: Vec<MessageRow> = qb
+                    .build_query_as::<MessageRow>()
+                    .fetch_all(&mut **tx)
+                    .await?;
+                rows.into_iter().map(MessageRow::decode).collect()
             }
 
             async fn has_active_swarm_notice_tx(
@@ -586,7 +592,7 @@ macro_rules! swarm_board_impl {
             }
 
             #[allow(clippy::too_many_arguments)]
-            async fn insert_swarm_notice_tx(
+            pub(super) async fn insert_swarm_notice_tx(
                 tx: &mut sqlx::Transaction<'_, $db>,
                 completion_id: &str,
                 swarm_id: &str,
@@ -1044,6 +1050,131 @@ macro_rules! swarm_board_impl {
                         earliest_pending_seq,
                     })
                     .collect())
+            }
+
+            /// Return all channels known to this swarm (`main`, message channels,
+            /// task channels, and member subscribed/assignment channels).
+            pub(super) async fn list_swarm_channels(&self, swarm_id: &str) -> Result<Vec<String>> {
+                let mut all: BTreeSet<String> = BTreeSet::new();
+                all.insert("main".to_owned());
+                let msg_chs: Vec<String> = sqlx::query_scalar(
+                    "SELECT DISTINCT channel FROM swarm_messages WHERE swarm_id = $1",
+                )
+                .bind(swarm_id)
+                .fetch_all(&self.pool)
+                .await?;
+                for c in msg_chs {
+                    all.insert(c);
+                }
+                let task_chs: Vec<String> = sqlx::query_scalar(
+                    "SELECT DISTINCT channel FROM swarm_tasks WHERE swarm_id = $1",
+                )
+                .bind(swarm_id)
+                .fetch_all(&self.pool)
+                .await?;
+                for c in task_chs {
+                    all.insert(c);
+                }
+                let member_chs: Vec<(String, String)> = sqlx::query_as(
+                    "SELECT channels_json, assignment_channel FROM swarm_members WHERE swarm_id = $1",
+                )
+                .bind(swarm_id)
+                .fetch_all(&self.pool)
+                .await?;
+                for (raw_json, assign_ch) in member_chs {
+                    if !assign_ch.is_empty() {
+                        all.insert(assign_ch);
+                    }
+                    if let Ok(list) = serde_json::from_str::<Vec<String>>(&raw_json) {
+                        for c in list {
+                            if !c.is_empty() {
+                                all.insert(c);
+                            }
+                        }
+                    }
+                }
+                Ok(all.into_iter().collect())
+            }
+
+            /// Withdraw an unstamped `enqueued` Coordinator notice whose covered
+            /// `target_seq` has already been read manually (`max_read_seq`).
+            /// Never advances `delivered_seq`.
+            pub(super) async fn withdraw_covered_coordinator_notice(
+                &self,
+                swarm_id: &str,
+                max_read_seq: i64,
+                now_ms: i64,
+            ) -> Result<bool> {
+                let sql = format!(
+                    "UPDATE swarm_notices \
+                     SET state = 'consumed', reason = 'already_read', \
+                         updated_at_ms = {}(updated_at_ms + 1, $4) \
+                     WHERE swarm_id = $1 \
+                       AND target_participant_id = $2 \
+                       AND state = 'enqueued' \
+                       AND dispatch_started_at_ms IS NULL \
+                       AND target_seq <= $3",
+                    $max_fn
+                );
+                let res = sqlx::query(&sql)
+                    .bind(swarm_id)
+                    .bind(COORDINATOR_PARTICIPANT_ID)
+                    .bind(max_read_seq)
+                    .bind(now_ms)
+                    .execute(&self.pool)
+                    .await?;
+                Ok(res.rows_affected() > 0)
+            }
+
+            /// Release a stuck/absent `enqueued` or `accepted` Swarm notice by
+            /// marking it `unknown` with `reason` (NEVER advancing `delivered_seq`)
+            /// and optionally reverting `swarm_members.state` from `working` to
+            /// `waiting` so the unique active-notice index cannot wedge future wakes.
+            pub(super) async fn release_stuck_swarm_notice(
+                &self,
+                swarm_id: &str,
+                completion_id: &str,
+                revert_member_to_waiting: bool,
+                reason: &str,
+                now_ms: i64,
+            ) -> Result<bool> {
+                let mut tx = self.pool.begin_with($begin).await?;
+                let upd = format!(
+                    "UPDATE swarm_notices \
+                     SET state = 'unknown', reason = $3, \
+                         updated_at_ms = {}(updated_at_ms + 1, $4) \
+                     WHERE swarm_id = $1 AND completion_id = $2 \
+                       AND state IN ('enqueued', 'accepted') \
+                     RETURNING target_participant_id",
+                    $max_fn
+                );
+                let target_pid: Option<String> = sqlx::query_scalar(&upd)
+                    .bind(swarm_id)
+                    .bind(completion_id)
+                    .bind(reason)
+                    .bind(now_ms)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+                let Some(target_pid) = target_pid else {
+                    tx.rollback().await?;
+                    return Ok(false);
+                };
+                if revert_member_to_waiting && target_pid != COORDINATOR_PARTICIPANT_ID {
+                    let rev = format!(
+                        "UPDATE swarm_members \
+                         SET state = 'waiting', updated_at_ms = {}(updated_at_ms + 1, $3) \
+                         WHERE swarm_id = $1 AND member_id = $2 AND state = 'working'",
+                        $max_fn
+                    );
+                    sqlx::query(&rev)
+                        .bind(swarm_id)
+                        .bind(&target_pid)
+                        .bind(now_ms)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+                tx.commit().await?;
+                Ok(true)
             }
         }
     };

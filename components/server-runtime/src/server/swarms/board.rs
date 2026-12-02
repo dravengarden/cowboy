@@ -7,7 +7,7 @@ use std::sync::Arc;
 use serde::Deserialize;
 
 use crate::store::swarms::{
-    COORDINATOR_PARTICIPANT_ID, PostSwarmMessage, PostSwarmMessageOutcome,
+    BOARD_BODY_MAX_BYTES, COORDINATOR_PARTICIPANT_ID, PostSwarmMessage, PostSwarmMessageOutcome,
     ReadSwarmMessagesOutcome, SwarmMemberRecord, SwarmMessageRecord, SwarmSenderKind,
     SwarmTaskRecord,
 };
@@ -16,8 +16,6 @@ use super::super::AppState;
 use super::{
     SwarmActor, SwarmError, now_ms, resolve_actor, try_wake_coordinator, try_wake_targets,
 };
-
-const MAX_POST_BODY_BYTES: usize = 32_768;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct PostMessageRequest {
@@ -46,8 +44,61 @@ pub struct ReadBoardRequest {
     pub peek: bool,
 }
 
+fn validate_channel(raw: &str) -> Result<&str, SwarmError> {
+    let ch = raw.trim();
+    if ch.is_empty()
+        || ch.len() > 32
+        || !ch
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
+    {
+        return Err(SwarmError::new(
+            "invalid_channel",
+            "channel must be 1..32 lowercase ASCII chars [a-z0-9-_]",
+        ));
+    }
+    Ok(ch)
+}
+
+/// Strip Markdown fenced code blocks (`` ```...``` ``) and inline code spans
+/// (`` `...` ``) before scanning for `@mention` tokens so code snippets never
+/// trigger spurious wakes.
+fn strip_markdown_code(body: &str) -> String {
+    let mut out = String::with_capacity(body.len());
+    let bytes = body.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if i + 2 < bytes.len() && &bytes[i..i + 3] == b"```" {
+            i += 3;
+            while i + 2 < bytes.len() && &bytes[i..i + 3] != b"```" {
+                i += 1;
+            }
+            if i + 2 < bytes.len() {
+                i += 3;
+            } else {
+                break;
+            }
+            out.push(' ');
+        } else if bytes[i] == b'`' {
+            i += 1;
+            while i < bytes.len() && bytes[i] != b'`' {
+                i += 1;
+            }
+            if i < bytes.len() {
+                i += 1;
+            }
+            out.push(' ');
+        } else {
+            let ch = body[i..].chars().next().expect("valid utf-8 boundary");
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
 /// Extract `@name` tokens (`@([a-z0-9][a-z0-9_-]{0,23})`) from message body
-/// and merge with explicit `mentions`.
+/// (ignoring Markdown code blocks and inline code) and merge with explicit `mentions`.
 pub(crate) fn extract_mentions(body: &str, explicit: &[String]) -> Vec<String> {
     let mut set = BTreeSet::new();
     for m in explicit {
@@ -56,7 +107,8 @@ pub(crate) fn extract_mentions(body: &str, explicit: &[String]) -> Vec<String> {
             set.insert(trimmed);
         }
     }
-    let bytes = body.as_bytes();
+    let clean = strip_markdown_code(body);
+    let bytes = clean.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'@'
@@ -75,7 +127,7 @@ pub(crate) fn extract_mentions(body: &str, explicit: &[String]) -> Vec<String> {
                 {
                     end += 1;
                 }
-                set.insert(body[start..end].to_owned());
+                set.insert(clean[start..end].to_owned());
                 i = end;
                 continue;
             }
@@ -85,13 +137,20 @@ pub(crate) fn extract_mentions(body: &str, explicit: &[String]) -> Vec<String> {
     set.into_iter().collect()
 }
 
+/// Resolve mentions into `(all_target_ids, explicit_individual_member_ids, has_all)`.
+/// - `@all` is ALWAYS channel-scoped to members currently subscribed to `channel`.
+/// - Explicit `@name`: when `allow_invite` is true (Coordinator/Owner), resolves
+///   any live member by name so Coordinator/Owner can invite workers into new
+///   channels; when false (Worker), restricts to members already in `channel`.
 fn resolve_target_participant_ids(
     mentions: &[String],
     members: &[SwarmMemberRecord],
     channel: &str,
     sender_participant_id: &str,
-) -> (Vec<String>, bool) {
+    allow_invite: bool,
+) -> (Vec<String>, Vec<String>, bool) {
     let mut targets = BTreeSet::new();
+    let mut explicit_members = BTreeSet::new();
     let mut has_all = false;
     for mention in mentions {
         if mention == "all" {
@@ -112,13 +171,20 @@ fn resolve_target_participant_ids(
                 targets.insert(COORDINATOR_PARTICIPANT_ID.to_owned());
             }
         } else if let Some(m) = members.iter().find(|m| {
-            !m.state.is_terminal() && m.name == *mention && m.channels.iter().any(|c| c == channel)
+            !m.state.is_terminal()
+                && m.name == *mention
+                && (allow_invite || m.channels.iter().any(|c| c == channel))
         }) && m.member_id != sender_participant_id
         {
             targets.insert(m.member_id.clone());
+            explicit_members.insert(m.member_id.clone());
         }
     }
-    (targets.into_iter().collect(), has_all)
+    (
+        targets.into_iter().collect(),
+        explicit_members.into_iter().collect(),
+        has_all,
+    )
 }
 
 /// Post a message to the Swarm board from Coordinator or Worker.
@@ -129,16 +195,13 @@ pub async fn swarm_post(
     req: PostMessageRequest,
 ) -> Result<PostSwarmMessageOutcome, SwarmError> {
     let body = req.body.trim();
-    if body.is_empty() || body.len() > MAX_POST_BODY_BYTES {
+    if body.is_empty() || body.len() > BOARD_BODY_MAX_BYTES {
         return Err(SwarmError::new(
             "invalid_argument",
-            "body must be 1..32768 bytes",
+            format!("body must be 1..{BOARD_BODY_MAX_BYTES} bytes"),
         ));
     }
-    let channel = req.channel.trim();
-    if channel.is_empty() || channel.len() > 32 {
-        return Err(SwarmError::new("invalid_channel", "invalid channel name"));
-    }
+    let channel = validate_channel(&req.channel)?;
     let store = state
         .store
         .as_ref()
@@ -184,8 +247,9 @@ pub async fn swarm_post(
         .await
         .map_err(|e| SwarmError::new("storage_error", e.to_string()))?;
     let mentions = extract_mentions(body, &req.mentions);
-    let (target_ids, has_all) =
-        resolve_target_participant_ids(&mentions, &members, channel, &sender_id);
+    let allow_invite = sender_kind == SwarmSenderKind::Coordinator;
+    let (target_ids, _, has_all) =
+        resolve_target_participant_ids(&mentions, &members, channel, &sender_id, allow_invite);
     let screenshot_json = req
         .screenshot
         .as_ref()
@@ -206,7 +270,7 @@ pub async fn swarm_post(
             screenshot_json,
             operation_id: operation_id.map(str::to_owned),
             is_non_coordinator_all_mention: has_all && sender_kind != SwarmSenderKind::Coordinator,
-            clear_held_on_targets: false,
+            clear_held_target_ids: Vec::new(),
             now_ms: now_ms(),
         })
         .await
@@ -224,23 +288,21 @@ pub async fn swarm_post(
 }
 
 /// Post a message directly from the human Owner (Web/Desktop Tasks Pane UI).
-/// Directly @mentioning a held worker clears `held = false` and wakes it!
+/// Explicitly `@name`-addressed held workers are unheld and woken (`@all` never
+/// unholds stopped workers).
 pub async fn owner_post_message(
     state: &Arc<AppState>,
     coordinator_session_id: &str,
     req: PostMessageRequest,
 ) -> Result<PostSwarmMessageOutcome, SwarmError> {
     let body = req.body.trim();
-    if body.is_empty() || body.len() > MAX_POST_BODY_BYTES {
+    if body.is_empty() || body.len() > BOARD_BODY_MAX_BYTES {
         return Err(SwarmError::new(
             "invalid_argument",
-            "body must be 1..32768 bytes",
+            format!("body must be 1..{BOARD_BODY_MAX_BYTES} bytes"),
         ));
     }
-    let channel = req.channel.trim();
-    if channel.is_empty() || channel.len() > 32 {
-        return Err(SwarmError::new("invalid_channel", "invalid channel name"));
-    }
+    let channel = validate_channel(&req.channel)?;
     let store = state
         .store
         .as_ref()
@@ -255,7 +317,8 @@ pub async fn owner_post_message(
         .await
         .map_err(|e| SwarmError::new("storage_error", e.to_string()))?;
     let mentions = extract_mentions(body, &req.mentions);
-    let (mut target_ids, _) = resolve_target_participant_ids(&mentions, &members, channel, "owner");
+    let (mut target_ids, explicit_member_ids, _) =
+        resolve_target_participant_ids(&mentions, &members, channel, "owner", true);
     if target_ids.is_empty() {
         // Owner message without explicit @mention defaults to waking coordinator.
         target_ids.push(COORDINATOR_PARTICIPANT_ID.to_owned());
@@ -273,7 +336,7 @@ pub async fn owner_post_message(
             screenshot_json: None,
             operation_id: None,
             is_non_coordinator_all_mention: false,
-            clear_held_on_targets: true,
+            clear_held_target_ids: explicit_member_ids,
             now_ms: now_ms(),
         })
         .await
@@ -301,7 +364,12 @@ pub async fn swarm_read(
         .store
         .as_ref()
         .ok_or_else(|| SwarmError::new("storage_unavailable", "durable storage unavailable"))?;
-    let limit = req.limit.unwrap_or(50).clamp(1, 200);
+    let limit = req.limit.unwrap_or(50).clamp(1, 100);
+    let ch_filter = req
+        .channel
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     match resolve_actor(state, caller_session_id).await? {
         SwarmActor::Coordinator { session_id, .. } => {
             let swarm = store
@@ -309,48 +377,34 @@ pub async fn swarm_read(
                 .await
                 .map_err(|e| SwarmError::new("storage_error", e.to_string()))?
                 .ok_or_else(|| SwarmError::new("swarm_not_found", "no swarm for session"))?;
-            let members = store
-                .list_swarm_members(&swarm.swarm_id)
-                .await
-                .map_err(|e| SwarmError::new("storage_error", e.to_string()))?;
-            let mut chs = BTreeSet::from(["main".to_owned()]);
-            for m in &members {
-                for c in &m.channels {
-                    chs.insert(c.clone());
-                }
-            }
-            if let Some(ch) = req
-                .channel
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                chs.insert(ch.to_owned());
-            }
-            let visible: Vec<String> = chs.into_iter().collect();
-            store
+            let now = now_ms();
+            // Empty visible_channels signals Coordinator (all channels in swarm).
+            let out = store
                 .read_swarm_messages(
                     &swarm.swarm_id,
                     COORDINATOR_PARTICIPANT_ID,
-                    &visible,
-                    req.channel
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty()),
+                    &[],
+                    ch_filter,
                     req.since,
                     limit,
                     !req.peek,
-                    now_ms(),
+                    now,
                 )
                 .await
-                .map_err(|e| SwarmError::new("storage_error", e.to_string()))
+                .map_err(|e| SwarmError::new("storage_error", e.to_string()))?;
+            if !req.peek && out.cursors_advanced {
+                let _ = store
+                    .withdraw_covered_coordinator_notice(
+                        &swarm.swarm_id,
+                        out.highest_returned_seq,
+                        now,
+                    )
+                    .await;
+            }
+            Ok(out)
         }
         SwarmActor::Worker { member, swarm, .. } => {
-            if let Some(ch) = req
-                .channel
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
+            if let Some(ch) = ch_filter
                 && !member.channels.iter().any(|c| c == ch)
             {
                 return Err(SwarmError::new(
@@ -363,10 +417,7 @@ pub async fn swarm_read(
                     &swarm.swarm_id,
                     &member.member_id,
                     &member.channels,
-                    req.channel
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty()),
+                    ch_filter,
                     req.since,
                     limit,
                     !req.peek,
@@ -378,45 +429,67 @@ pub async fn swarm_read(
     }
 }
 
-/// Worker claims the next pending task from the Swarm task queue.
+/// Claim the next pending task from the Swarm task queue (Coordinator or Worker).
+/// Workers may only claim tasks in their subscribed channels.
 pub async fn swarm_claim(
     state: &Arc<AppState>,
     caller_session_id: &str,
     channel: Option<&str>,
 ) -> Result<Option<SwarmTaskRecord>, SwarmError> {
-    let SwarmActor::Worker { member, swarm, .. } = resolve_actor(state, caller_session_id).await?
-    else {
-        return Err(SwarmError::new(
-            "permission_denied",
-            "only swarm workers can claim tasks",
-        ));
-    };
-    if let Some(ch) = channel.map(str::trim).filter(|s| !s.is_empty())
-        && !member.channels.iter().any(|c| c == ch)
-    {
-        return Err(SwarmError::new(
-            "permission_denied",
-            "worker is not subscribed to this channel",
-        ));
-    }
     let store = state
         .store
         .as_ref()
         .ok_or_else(|| SwarmError::new("storage_unavailable", "durable storage unavailable"))?;
+    let ch_filter = channel.map(str::trim).filter(|s| !s.is_empty());
+    let (swarm_id, coord_id, actor_id, actor_name, visible_channels) =
+        match resolve_actor(state, caller_session_id).await? {
+            SwarmActor::Coordinator { session_id, .. } => {
+                let swarm = store
+                    .active_swarm_for_coordinator(&session_id)
+                    .await
+                    .map_err(|e| SwarmError::new("storage_error", e.to_string()))?
+                    .ok_or_else(|| {
+                        SwarmError::new("swarm_not_found", "no active swarm for session")
+                    })?;
+                (
+                    swarm.swarm_id,
+                    session_id,
+                    COORDINATOR_PARTICIPANT_ID.to_owned(),
+                    COORDINATOR_PARTICIPANT_ID.to_owned(),
+                    Vec::new(),
+                )
+            }
+            SwarmActor::Worker { member, swarm, .. } => {
+                if let Some(ch) = ch_filter
+                    && !member.channels.iter().any(|c| c == ch)
+                {
+                    return Err(SwarmError::new(
+                        "permission_denied",
+                        "worker is not subscribed to this channel",
+                    ));
+                }
+                (
+                    swarm.swarm_id,
+                    swarm.coordinator_session_id,
+                    member.member_id,
+                    member.name,
+                    member.channels,
+                )
+            }
+        };
     let claimed = store
         .claim_next_swarm_task(
-            &swarm.swarm_id,
-            &member.member_id,
-            &member.name,
-            channel.map(str::trim).filter(|s| !s.is_empty()),
+            &swarm_id,
+            &actor_id,
+            &actor_name,
+            &visible_channels,
+            ch_filter,
             now_ms(),
         )
         .await
         .map_err(|e| SwarmError::new("storage_error", e.to_string()))?;
     if claimed.is_some() {
-        state
-            .hub
-            .broadcast_swarm_updated(&swarm.coordinator_session_id, &swarm.swarm_id);
+        state.hub.broadcast_swarm_updated(&coord_id, &swarm_id);
     }
     Ok(claimed)
 }

@@ -62,6 +62,41 @@ export interface UseSwarmResult {
 
 const SWARM_UPDATE_DEBOUNCE_MS = 120;
 
+function useSwarmRefreshTriggers(sessionId: string, enabled: boolean, onRefresh: () => void): void {
+  useEffect(() => {
+    if (!enabled || typeof window === "undefined") return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleRefresh = (): void => {
+      if (timer !== null) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        onRefresh();
+      }, SWARM_UPDATE_DEBOUNCE_MS);
+    };
+    const onUpdate = (ev: Event): void => {
+      const detail = (ev as CustomEvent<{ sessionId?: string }>).detail;
+      if (detail?.sessionId && detail.sessionId !== sessionId) return;
+      scheduleRefresh();
+    };
+    const onVisibility = (): void => {
+      if (typeof document !== "undefined" && !document.hidden) scheduleRefresh();
+    };
+    window.addEventListener("cowboy:swarm-updated", onUpdate);
+    window.addEventListener("online", scheduleRefresh);
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibility);
+    }
+    return () => {
+      window.removeEventListener("cowboy:swarm-updated", onUpdate);
+      window.removeEventListener("online", scheduleRefresh);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibility);
+      }
+      if (timer !== null) clearTimeout(timer);
+    };
+  }, [enabled, onRefresh, sessionId]);
+}
+
 export function useSwarm(
   sessionId: string,
   enabled: boolean,
@@ -83,27 +118,10 @@ export function useSwarm(
   }, []);
 
   const refresh = useCallback((): void => {
-    setNonce((n) => n + 1);
+    if (mountedRef.current) setNonce((n) => n + 1);
   }, []);
 
-  useEffect(() => {
-    if (!enabled || typeof window === "undefined") return;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const onUpdate = (ev: Event): void => {
-      const detail = (ev as CustomEvent<{ sessionId?: string }>).detail;
-      if (detail?.sessionId && detail.sessionId !== sessionId) return;
-      if (timer !== null) clearTimeout(timer);
-      timer = setTimeout(() => {
-        timer = null;
-        if (mountedRef.current) setNonce((n) => n + 1);
-      }, SWARM_UPDATE_DEBOUNCE_MS);
-    };
-    window.addEventListener("cowboy:swarm-updated", onUpdate);
-    return () => {
-      window.removeEventListener("cowboy:swarm-updated", onUpdate);
-      if (timer !== null) clearTimeout(timer);
-    };
-  }, [enabled, sessionId]);
+  useSwarmRefreshTriggers(sessionId, enabled, refresh);
 
   useEffect(() => {
     if (!enabled || !sessionId) return;
@@ -116,7 +134,9 @@ export function useSwarm(
         if (cancelled) return;
         setStatus(nextStatus);
         if (nextStatus?.swarm) {
-          const msgOpts = channelFilter ? { channel: channelFilter, limit: 100 } : { limit: 100 };
+          const msgOpts = channelFilter
+            ? { channel: channelFilter, since: 0, limit: 100 }
+            : { since: 0, limit: 100 };
           const msgResp = await fetchSwarmMessages(sessionId, msgOpts, controller.signal);
           if (cancelled) return;
           setMessages(msgResp.messages);

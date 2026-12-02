@@ -910,27 +910,36 @@ pub fn delete(state: &AppState, session_id: &str) -> Result<(), String> {
 pub(crate) async fn close_and_delete_confirmed(state: &Arc<AppState>, session_id: &str) -> bool {
     let maybe_info = state.hub.session_info(session_id);
     if let Some(info) = maybe_info {
-        let maybe_action = info.meta.execution_binding.as_ref().and_then(|record| {
-            if let Some(preparation) = record.preparation() {
-                Some((
-                    preparation.machine_id.clone(),
-                    Action::AbandonPreparation {
-                        session_id: session_id.to_owned(),
-                        preparation: Box::new(preparation),
-                    },
-                ))
-            } else {
-                record.decode().ok().map(|binding| {
-                    (
+        let maybe_action = match info.meta.execution_binding.as_ref() {
+            None => None,
+            Some(record) => {
+                if let Some(preparation) = record.preparation() {
+                    Some((
+                        preparation.machine_id.clone(),
+                        Action::AbandonPreparation {
+                            session_id: session_id.to_owned(),
+                            preparation: Box::new(preparation),
+                        },
+                    ))
+                } else if let Ok(binding) = record.decode() {
+                    Some((
                         binding.environment.machine_id.clone(),
                         Action::Close {
                             session_id: session_id.to_owned(),
                             binding: Box::new(binding),
                         },
-                    )
-                })
+                    ))
+                } else {
+                    // Fail closed on undecodable execution_binding: keep unconfirmed
+                    // rather than falsely confirming cleanup of an unknown remote resource.
+                    tracing::warn!(
+                        session = %session_id,
+                        "undecodable execution_binding blocks confirmed child cleanup"
+                    );
+                    return false;
+                }
             }
-        });
+        };
         state.hub.set_closing(session_id, true);
         if let Some((machine, action)) = maybe_action {
             let request = Request {
@@ -952,6 +961,8 @@ pub(crate) async fn close_and_delete_confirmed(state: &Arc<AppState>, session_id
         }
         state.supervisor.delete_session(session_id);
         state.hub.delete_session(session_id);
+    } else if state.supervisor.has_live_worker(session_id) {
+        state.supervisor.delete_session(session_id);
     }
     if let Some(store) = state.store.as_ref()
         && let Err(error) = store.delete_session(session_id).await

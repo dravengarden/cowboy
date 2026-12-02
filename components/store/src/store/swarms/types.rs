@@ -295,6 +295,9 @@ pub struct SwarmMemberRecord {
     pub forked_before_seq: Option<i64>,
     pub fork_mode: Option<String>,
     pub channels: Vec<String>,
+    pub assignment_channel: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub initial_prompt: Option<String>,
     pub state: SwarmMemberState,
     pub cleanup_state: SwarmCleanupState,
     pub held: bool,
@@ -398,11 +401,16 @@ pub struct SwarmShardSpec {
     pub task_title: Option<String>,
     pub task_body: Option<String>,
     pub task_id: Option<String>,
+    pub initial_prompt: Option<String>,
 }
 
 #[derive(Debug, Clone)]
 pub struct AdmitSwarmAdd {
     pub swarm_id: String,
+    /// When `Some`, atomically creates the active Swarm inside `admit_swarm_add`
+    /// if the Coordinator does not already have one, only after validating
+    /// `sessions.widget_generation == clear_generation` under `sessions FOR UPDATE`.
+    pub ensure_swarm_title: Option<String>,
     pub coordinator_session_id: String,
     pub owner_user_id: String,
     pub provider_account_id: String,
@@ -431,6 +439,8 @@ pub enum AdmitSwarmAddOutcome {
     Admitted(Vec<SwarmMemberRecord>),
     Replayed(Vec<SwarmMemberRecord>),
     OperationConflict,
+    ClearGenerationMismatch,
+    CallerIneligible,
     SwarmNotActive,
     WriteFenced,
     AccountUnavailable,
@@ -443,12 +453,33 @@ pub enum AdmitSwarmAddOutcome {
 
 #[derive(Debug, Clone)]
 pub enum StartSwarmMemberOutcome {
-    Running(Box<SwarmMemberRecord>),
+    Running {
+        member: Box<SwarmMemberRecord>,
+        notice: Box<SwarmNoticeRecord>,
+    },
     ParkedWaiting {
         member: Box<SwarmMemberRecord>,
         brief_message: Box<SwarmMessageRecord>,
     },
     NotStarting,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SwarmOperationRecord {
+    pub caller_session_id: String,
+    pub operation_id: String,
+    pub action: String,
+    pub args_hash: String,
+    pub resolved_target_id: Option<String>,
+    pub result_json: String,
+    pub created_at_ms: i64,
+}
+
+#[derive(Debug, Clone)]
+pub enum SwarmOperationLookup {
+    Missing,
+    Found(SwarmOperationRecord),
+    Conflict,
 }
 
 #[derive(Debug, Clone)]
@@ -466,7 +497,9 @@ pub struct PostSwarmMessage {
     pub screenshot_json: Option<String>,
     pub operation_id: Option<String>,
     pub is_non_coordinator_all_mention: bool,
-    pub clear_held_on_targets: bool,
+    /// Explicit individual member IDs whose `held` flag should be cleared
+    /// (Owner direct `@member` mentions ONLY; never `@all`).
+    pub clear_held_target_ids: Vec<String>,
     pub now_ms: i64,
 }
 

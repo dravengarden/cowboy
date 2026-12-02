@@ -112,6 +112,20 @@ pub fn refuse_command(
         return true;
     }
     if let Some(sid) = &session_id_for_err
+        && super::swarms::is_external_child_command_blocked(cmd)
+        && state.hub.is_orchestrated_child(sid)
+    {
+        let message = "Orchestrated child sessions do not accept direct external prompts or lifecycle mutations.";
+        if let Some(cmid) = &authored_cmid {
+            state
+                .hub
+                .command_result(sid, cmid, CommandOutcome::Rejected, message);
+        } else {
+            state.hub.broadcast_error(Some(sid.clone()), message.into());
+        }
+        return true;
+    }
+    if let Some(sid) = &session_id_for_err
         && matches!(
             cmd,
             Inbound::Prompt { .. }

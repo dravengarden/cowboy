@@ -24,9 +24,10 @@ pub use types::{
     PLAN_JSON_MAX_BYTES, PostSwarmMessage, PostSwarmMessageOutcome, ReadSwarmMessagesOutcome,
     SWARM_TITLE_MAX_BYTES, SYSTEM_PARTICIPANT_ID, StartSwarmMemberOutcome, SwarmCleanupState,
     SwarmMemberRecord, SwarmMemberState, SwarmMessageRecord, SwarmNoticeRecord,
-    SwarmReadCursorRecord, SwarmRecord, SwarmSenderKind, SwarmShardSpec, SwarmState,
-    SwarmTaskRecord, SwarmTaskStatus, SwarmWorkspaceMode, TASK_BODY_MAX_BYTES,
-    TASK_SUMMARY_MAX_BYTES, TASK_TITLE_MAX_BYTES, WAKE_COOLDOWN_MS, completion_id_for_swarm_wake,
+    SwarmOperationLookup, SwarmOperationRecord, SwarmReadCursorRecord, SwarmRecord,
+    SwarmSenderKind, SwarmShardSpec, SwarmState, SwarmTaskRecord, SwarmTaskStatus,
+    SwarmWorkspaceMode, TASK_BODY_MAX_BYTES, TASK_SUMMARY_MAX_BYTES, TASK_TITLE_MAX_BYTES,
+    WAKE_COOLDOWN_MS, completion_id_for_swarm_wake,
 };
 
 /// Advance `swarm_read_cursors.delivered_seq` strictly when a `swarm_notices`
@@ -464,17 +465,26 @@ impl Store {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn claim_next_swarm_task(
         &self,
         swarm_id: &str,
         member_id: &str,
         member_name: &str,
+        visible_channels: &[String],
         channel_filter: Option<&str>,
         now_ms: i64,
     ) -> Result<Option<SwarmTaskRecord>> {
         dispatch!(
             self,
-            claim_next_swarm_task(swarm_id, member_id, member_name, channel_filter, now_ms)
+            claim_next_swarm_task(
+                swarm_id,
+                member_id,
+                member_name,
+                visible_channels,
+                channel_filter,
+                now_ms
+            )
         )
     }
 
@@ -657,5 +667,72 @@ impl Store {
 
     pub async fn non_closed_swarms(&self) -> Result<Vec<SwarmRecord>> {
         dispatch!(self, non_closed_swarms())
+    }
+
+    pub async fn list_swarm_channels(&self, swarm_id: &str) -> Result<Vec<String>> {
+        dispatch!(self, list_swarm_channels(swarm_id))
+    }
+
+    pub async fn withdraw_covered_coordinator_notice(
+        &self,
+        swarm_id: &str,
+        max_read_seq: i64,
+        now_ms: i64,
+    ) -> Result<bool> {
+        dispatch!(
+            self,
+            withdraw_covered_coordinator_notice(swarm_id, max_read_seq, now_ms)
+        )
+    }
+
+    pub async fn release_stuck_swarm_notice(
+        &self,
+        swarm_id: &str,
+        completion_id: &str,
+        revert_member_to_waiting: bool,
+        reason: &str,
+        now_ms: i64,
+    ) -> Result<bool> {
+        dispatch!(
+            self,
+            release_stuck_swarm_notice(
+                swarm_id,
+                completion_id,
+                revert_member_to_waiting,
+                reason,
+                now_ms
+            )
+        )
+    }
+
+    pub async fn all_swarm_member_policies(
+        &self,
+    ) -> Result<Vec<(String, cowboy_wire::runtime_wire::SwarmLaunchPolicy)>> {
+        dispatch!(self, all_swarm_member_policies())
+    }
+
+    pub async fn lookup_swarm_operation(
+        &self,
+        caller_session_id: &str,
+        operation_id: &str,
+        action: &str,
+        args_hash: &str,
+    ) -> Result<SwarmOperationLookup> {
+        dispatch!(
+            self,
+            lookup_swarm_operation(caller_session_id, operation_id, action, args_hash)
+        )
+    }
+
+    pub async fn record_swarm_operation(&self, rec: SwarmOperationRecord) -> Result<()> {
+        dispatch!(self, record_swarm_operation(rec))
+    }
+
+    pub async fn get_swarm_receipt(
+        &self,
+        caller_session_id: &str,
+        operation_id: &str,
+    ) -> Result<Option<serde_json::Value>> {
+        dispatch!(self, get_swarm_receipt(caller_session_id, operation_id))
     }
 }

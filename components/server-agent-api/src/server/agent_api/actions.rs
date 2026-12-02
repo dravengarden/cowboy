@@ -670,6 +670,42 @@ async fn start_call(
     )
 }
 
+fn check_orchestrated_child_action(
+    meta: &SessionMeta,
+    action: &str,
+    args: &Value,
+) -> Result<(), &'static str> {
+    if !meta.is_orchestrated_child() {
+        return Ok(());
+    }
+    if meta.swarm_member_id.is_some() {
+        let Some(policy) = meta.swarm_policy.as_ref() else {
+            return Err("swarm_worker_policy_missing");
+        };
+        let allowed = match action {
+            "receipts.get" => args["domain"].as_str() == Some("swarm"),
+            "code.post_edit" => policy.enable_write_tools,
+            "swarm.read" | "swarm.post" | "swarm.claim" | "swarm.complete_task" => true,
+            "swarm.add" | "swarm.kill" | "swarm.model" => policy.depth == 1,
+            _ => false,
+        };
+        return if allowed {
+            Ok(())
+        } else {
+            Err("swarm_worker_mutation_forbidden")
+        };
+    }
+    if action == "code.post_edit"
+        && meta
+            .subagent_policy
+            .as_ref()
+            .is_some_and(|p| p.enable_write_tools)
+    {
+        return Ok(());
+    }
+    Err("subagent_mutation_forbidden")
+}
+
 async fn execute(
     state: &Arc<AppState>,
     meta: &SessionMeta,
@@ -688,6 +724,7 @@ async fn execute(
     {
         return Err("superagent_scope_denied");
     }
+    check_orchestrated_child_action(meta, action, &args)?;
     if action == "receipts.get" {
         return receipt(state, meta, ledger, args, operation).await;
     }
@@ -697,15 +734,6 @@ async fn execute(
             super::code_reads::post_edit(state, meta, &args).await?,
         ));
     }
-    if meta.is_orchestrated_child()
-        && !(meta.swarm_member_id.is_some() && action.starts_with("swarm."))
-    {
-        return Err(if meta.swarm_member_id.is_some() {
-            "swarm_worker_mutation_forbidden"
-        } else {
-            "subagent_mutation_forbidden"
-        });
-    }
     if action == "commands.read" {
         return super::command_actions::execute_read(state, meta, args).await;
     }
@@ -714,15 +742,6 @@ async fn execute(
     }
     if action == "subagents.define" {
         return super::subagent_actions::execute_define(state, meta, args).await;
-    }
-    if action == "swarm.read" {
-        return super::swarm_actions::execute_read(state, meta, args).await;
-    }
-    if action == "swarm.claim" {
-        return super::swarm_actions::execute_claim(state, meta, args).await;
-    }
-    if action == "swarm.complete_task" {
-        return super::swarm_actions::execute_complete_task(state, meta, args).await;
     }
     let operation = operation
         .filter(|id| super::manifest::validate_operation_id(id))
@@ -746,15 +765,20 @@ async fn execute(
         }
         "subagents.stop" => super::subagent_actions::execute_stop(state, meta, args).await,
         "subagents.kill" => super::subagent_actions::execute_kill(state, meta, args).await,
+        "swarm.read" => super::swarm_actions::execute_read(state, meta, args, operation).await,
+        "swarm.claim" => super::swarm_actions::execute_claim(state, meta, args, operation).await,
+        "swarm.complete_task" => {
+            super::swarm_actions::execute_complete_task(state, meta, args, operation).await
+        }
         "swarm.add" => super::swarm_actions::execute_add(state, meta, args, operation).await,
         "swarm.post" => super::swarm_actions::execute_post(state, meta, args, operation).await,
-        "swarm.model" => super::swarm_actions::execute_model(state, meta, args).await,
-        "swarm.kill" => super::swarm_actions::execute_kill(state, meta, args).await,
-        "swarm.stop" => super::swarm_actions::execute_stop(state, meta, args).await,
-        "swarm.resume" => super::swarm_actions::execute_resume(state, meta, args).await,
-        "swarm.title" => super::swarm_actions::execute_title(state, meta, args).await,
-        "swarm.plan" => super::swarm_actions::execute_plan(state, meta, args).await,
-        "swarm.close" => super::swarm_actions::execute_close(state, meta).await,
+        "swarm.model" => super::swarm_actions::execute_model(state, meta, args, operation).await,
+        "swarm.kill" => super::swarm_actions::execute_kill(state, meta, args, operation).await,
+        "swarm.stop" => super::swarm_actions::execute_stop(state, meta, args, operation).await,
+        "swarm.resume" => super::swarm_actions::execute_resume(state, meta, args, operation).await,
+        "swarm.title" => super::swarm_actions::execute_title(state, meta, args, operation).await,
+        "swarm.plan" => super::swarm_actions::execute_plan(state, meta, args, operation).await,
+        "swarm.close" => super::swarm_actions::execute_close(state, meta, operation).await,
         "superagent.follow_up" | "superagent.propose" => Ok(success(
             super::super::superagent::execute(state, meta, action, args, operation).await?,
         )),
@@ -1040,6 +1064,16 @@ async fn receipt(
         "control" => Ok(success(
             super::control::receipt(state, meta, &input.operation).await?,
         )),
+        "swarm" => {
+            let receipt = state
+                .store
+                .as_ref()
+                .ok_or("unavailable")?
+                .get_swarm_receipt(&meta.id, &input.operation)
+                .await
+                .map_err(|_| "unavailable")?;
+            Ok(success(receipt.unwrap_or(json!({"status":"unknown"}))))
+        }
         "logins" => {
             let owner = account_owner(state, meta).await?;
             Ok(success(

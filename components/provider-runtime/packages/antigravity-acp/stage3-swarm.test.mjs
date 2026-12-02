@@ -38,7 +38,8 @@ function makeFacade({
   const connection = {
     descriptor: { binding: { workspace: { cwd: "/workspace/repo" } } },
     info: { shell: { path: "/bin/bash" } },
-    async call(method, params) {
+    async call(method, params, options) {
+      if (typeof options?.beforeSend === "function") options.beforeSend();
       calls.push({ method, params });
       if (onCall) return await onCall(method, params);
       return { content: [{ type: "text", text: JSON.stringify({ state: "ok", value: {} }) }] };
@@ -426,4 +427,47 @@ test("Extensions.syncCapabilities updates cowboySwarm and presentation/plan-gate
 
   assert.equal(planToolPolicy("Swarm"), "approve");
   assert.equal(planToolPolicy("SwarmBoard"), "approve");
+});
+
+test("SwarmBoard emits deterministic operation IDs for read/claim/complete_task and respects aborted turns", async () => {
+  const seen = [];
+  const { facade } = makeFacade({
+    cowboySwarm: true,
+    onCall: async (method, params) => {
+      seen.push({ method, params });
+      return {
+        content: [{ type: "text", text: JSON.stringify({ state: "ok", value: { ok: true } }) }],
+      };
+    },
+  });
+
+  for (const [action, extra, prefix] of [
+    ["read", { channel: "main" }, /^swm-read-/],
+    ["claim", { channel: "main" }, /^swm-claim-/],
+    ["complete_task", { task_id: "t-1", summary: "done" }, /^swm-complete-/],
+  ]) {
+    await facade.call("sess-1", "SwarmBoard", { action, ...extra }, undefined, {
+      callId: `c-${action}`,
+    });
+    const firstOp = seen.at(-1).params.arguments.operation;
+    assert.match(firstOp, prefix, `${action} must supply deterministic operation ID`);
+    await facade.call("sess-1", "SwarmBoard", { action, ...extra }, undefined, {
+      callId: `c-${action}`,
+    });
+    assert.equal(seen.at(-1).params.arguments.operation, firstOp);
+  }
+
+  // Aborted turn must be rejected before calling cowboy/extensionCall.
+  const countBefore = seen.length;
+  const ac = new AbortController();
+  ac.abort();
+  const res = await facade.call(
+    "sess-1",
+    "Swarm",
+    { action: "add", name: "ghost", brief: "should not fire", read_only: true },
+    undefined,
+    { signal: ac.signal, callId: "c-aborted" },
+  );
+  assert.equal(res.isError, true);
+  assert.equal(seen.length, countBefore, "aborted turn must not send cowboy_execute");
 });

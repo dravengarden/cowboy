@@ -1476,15 +1476,19 @@ ${WRAP_UP_NOTE}`,
         this.defineSubagent(sessionId, turn, execArgs, { decision, signal }),
       StopSubagent: (decision) =>
         this.stopSubagent(sessionId, turn, execArgs, { decision, signal }),
-      Swarm: () =>
+      Swarm: (decision) =>
         handleSwarmTool(this, execArgs, {
           turnNonce: turn?.turnNonce,
           callId: call.callId ?? call.toolCallId,
+          beforeSend: () =>
+            this.assertAuthorizedBeforeEffect(this.session(sessionId), turn, decision, signal),
         }),
-      SwarmBoard: () =>
+      SwarmBoard: (decision) =>
         handleSwarmBoardTool(this, execArgs, {
           turnNonce: turn?.turnNonce,
           callId: call.callId ?? call.toolCallId,
+          beforeSend: () =>
+            this.assertAuthorizedBeforeEffect(this.session(sessionId), turn, decision, signal),
         }),
       // Presentation only (the proxy shows it as the session's plan); it
       // never reaches the target.

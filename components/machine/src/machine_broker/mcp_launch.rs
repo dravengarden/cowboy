@@ -25,8 +25,13 @@ fn adoption_changed(
     previous: Option<&StartSession>,
     launch: Option<&StartSession>,
 ) -> bool {
+    if session.subagent_policy.is_some() && session.swarm_policy.is_some() {
+        return true;
+    }
     let moved = |old: &StartSession| {
         old.execution_binding != session.execution_binding
+            || old.subagent_policy != session.subagent_policy
+            || old.swarm_policy != session.swarm_policy
             || (!session.adopt_only && old.mcp_plan != session.mcp_plan)
     };
     session
@@ -218,10 +223,23 @@ pub(super) fn declare(
     session: &mut StartSession,
     reported: bool,
 ) {
-    if reported && session.extensions.is_none() {
-        session.extensions = sessions
-            .get(&session.session_id)
-            .and_then(|declared| declared.extensions);
+    if reported && let Some(declared) = sessions.get(&session.session_id) {
+        if session.extensions.is_none() {
+            session.extensions = declared.extensions;
+        }
+        // Never let a stale worker report clear or alter Controller's
+        // trusted launch policy.
+        if declared.subagent_policy.is_some() || declared.swarm_policy.is_some() {
+            session.subagent_policy = declared.subagent_policy.clone();
+            session.swarm_policy = declared.swarm_policy.clone();
+        }
+    }
+    if session.subagent_policy.is_some() && session.swarm_policy.is_some() {
+        tracing::error!(
+            session = %session.session_id,
+            "refusing declaration carrying both subagent_policy and swarm_policy"
+        );
+        return;
     }
     sessions.insert(session.session_id.clone(), session.clone());
 }
@@ -324,7 +342,14 @@ pub(super) fn requires_launch(session: &StartSession) -> bool {
 }
 
 pub(super) fn binding_matches(previous: &StartSession, incoming: &StartSession) -> bool {
+    if (previous.subagent_policy.is_some() && previous.swarm_policy.is_some())
+        || (incoming.subagent_policy.is_some() && incoming.swarm_policy.is_some())
+    {
+        return false;
+    }
     account_worker::binding_matches(previous, incoming)
+        && previous.subagent_policy == incoming.subagent_policy
+        && previous.swarm_policy == incoming.swarm_policy
         && previous.mcp_plan == incoming.mcp_plan
         && (previous.mcp_plan.is_none()
             || (previous.provider == incoming.provider

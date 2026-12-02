@@ -208,6 +208,31 @@ impl Hub {
         }
     }
 
+    /// Reconcile restored Hub sessions against authoritative durable `swarm_members`
+    /// rows at startup (fail-closed):
+    /// - Any session present in `durable` receives the DB-authoritative `swarm_*`
+    ///   identity and `SwarmLaunchPolicy` even if async settings lagged.
+    /// - Any restored session claiming `swarm_member_id` that is NOT in `durable`
+    ///   has `swarm_policy` stripped to `None` so it cannot launch or act as a worker.
+    pub fn reconcile_swarm_identities(&self, durable: &[(String, SwarmLaunchPolicy)]) {
+        let map: std::collections::HashMap<&str, &SwarmLaunchPolicy> = durable
+            .iter()
+            .map(|(sid, policy)| (sid.as_str(), policy))
+            .collect();
+        let mut guard = self.inner.sessions.lock();
+        for session in guard.values_mut() {
+            if let Some(&policy) = map.get(session.meta.id.as_str()) {
+                session.meta.swarm_id = Some(policy.swarm_id.clone());
+                session.meta.swarm_coordinator_id = Some(policy.coordinator_session_id.clone());
+                session.meta.swarm_member_id = Some(policy.member_id.clone());
+                session.meta.swarm_member_name = Some(policy.member_name.clone());
+                session.meta.swarm_policy = Some(policy.clone());
+            } else if session.meta.swarm_member_id.is_some() {
+                session.meta.swarm_policy = None;
+            }
+        }
+    }
+
     /// Persist and project Tier B durable subagent parent & trusted launch policy
     /// onto `session_id` (must be called before launching the child worker).
     pub fn set_subagent_identity(

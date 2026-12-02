@@ -64,6 +64,8 @@ CREATE TABLE swarm_members (
     forked_before_seq BIGINT,
     fork_mode TEXT,
     channels_json TEXT NOT NULL DEFAULT '["main"]',
+    assignment_channel TEXT NOT NULL DEFAULT 'main',
+    initial_prompt TEXT,
     state TEXT NOT NULL CHECK (state IN (
         'starting', 'working', 'waiting', 'stopping', 'failed', 'killed'
     )),
@@ -197,3 +199,17 @@ CREATE INDEX events_swarm_notice_echo_idx
     WHERE json_extract(payload, '$.cmid') LIKE 'swarm-notice:%'
       AND json_extract(payload, '$.kind') = 'update'
       AND json_extract(payload, '$.update.sessionUpdate') = 'user_message_chunk';
+
+CREATE TABLE swarm_operations (
+    caller_session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    operation_id TEXT NOT NULL,
+    action TEXT NOT NULL,
+    args_hash TEXT NOT NULL,
+    resolved_target_id TEXT,
+    result_json TEXT NOT NULL,
+    created_at_ms BIGINT NOT NULL,
+    PRIMARY KEY (caller_session_id, operation_id)
+);
+
+CREATE INDEX swarm_operations_created_idx
+    ON swarm_operations (created_at_ms);

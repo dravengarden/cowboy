@@ -2008,6 +2008,31 @@ fn command_priority(command: &CoreCommand) -> (u8, u8, String) {
     }
 }
 
+/// Exhaustive extractor of every `CoreCommand` carrying a `StartSession`.
+/// Adding a new launch-bearing variant forces a compile-time decision here.
+fn command_start_session(command: &CoreCommand) -> Option<&crate::runtime_wire::StartSession> {
+    match command {
+        CoreCommand::EnsureSession { session } => Some(session),
+        CoreCommand::RecoverExecutionSession { session, .. }
+        | CoreCommand::ReadmitAccountSession { session, .. } => Some(session.as_ref()),
+        CoreCommand::CancelTurn { .. }
+        | CoreCommand::Steer { .. }
+        | CoreCommand::Prompt { .. }
+        | CoreCommand::Cancel { .. }
+        | CoreCommand::CancelSubagent { .. }
+        | CoreCommand::WrapUpHint { .. }
+        | CoreCommand::Permission { .. }
+        | CoreCommand::SetConfigOption { .. }
+        | CoreCommand::DrainSession { .. }
+        | CoreCommand::StopSession { .. }
+        | CoreCommand::HibernateSession { .. }
+        | CoreCommand::DrainCrashedWorker { .. }
+        | CoreCommand::QuiesceAccountSession { .. }
+        | CoreCommand::SetDesiredGeneration { .. }
+        | CoreCommand::RollProvider { .. } => None,
+    }
+}
+
 fn subagent_cancel_supported(shared: &Shared) -> bool {
     shared.machine_protocol >= crate::machine_protocol::SUBAGENT_CANCEL_PROTOCOL_VERSION
 }
@@ -2041,18 +2066,13 @@ fn command_supported(shared: &Shared, command: &CoreCommand) -> bool {
     if forking && !shared.native_fork_protocol {
         return false;
     }
-    let (has_subagent_policy, has_swarm_policy) = match command {
-        CoreCommand::EnsureSession { session } => (
-            session.subagent_policy.is_some(),
-            session.swarm_policy.is_some(),
-        ),
-        CoreCommand::RecoverExecutionSession { session, .. }
-        | CoreCommand::ReadmitAccountSession { session, .. } => (
-            session.subagent_policy.is_some(),
-            session.swarm_policy.is_some(),
-        ),
-        _ => (false, false),
-    };
+    let (has_subagent_policy, has_swarm_policy) =
+        command_start_session(command).map_or((false, false), |session| {
+            (
+                session.subagent_policy.is_some(),
+                session.swarm_policy.is_some(),
+            )
+        });
     if has_subagent_policy && has_swarm_policy {
         return false;
     }

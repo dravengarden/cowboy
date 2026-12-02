@@ -82,6 +82,7 @@ const TABLES: &[&str] = &[
     "swarm_messages",
     "swarm_tasks",
     "swarm_notices",
+    "swarm_operations",
     "managed_review_inputs",
     "managed_review_sources",
     "events",

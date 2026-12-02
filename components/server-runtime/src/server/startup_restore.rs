@@ -80,6 +80,11 @@ pub async fn restore_hub_from_store(store: &Store, hub: &Hub) -> anyhow::Result<
     hub.restore_triggers();
     hub.restore_subagent_identities();
     hub.restore_swarm_identities();
+    let swarm_policies = store
+        .all_swarm_member_policies()
+        .await
+        .context("loading durable swarm member launch policies")?;
+    hub.reconcile_swarm_identities(&swarm_policies);
     hub.warm_lineage_edges(&lineage_edges);
     for meta in hub.session_list() {
         if let Ok(ctx) = crate::session_context::read(hub, &meta.id) {

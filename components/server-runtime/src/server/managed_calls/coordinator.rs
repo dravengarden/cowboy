@@ -548,6 +548,9 @@ pub async fn dispatch_calls_from(
     action: Action,
     origin: &CallOrigin,
 ) -> Value {
+    if state.hub.is_orchestrated_child(&meta.id) {
+        return error("orchestrated_child_calls_forbidden", "not_submitted");
+    }
     match super::super::superagent::restricted(state, meta).await {
         Ok(false) => {}
         Ok(true) => return error("superagent_scope_denied", "not_submitted"),

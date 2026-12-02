@@ -255,7 +255,7 @@ pub(super) fn is_swarm_worker_allowed_call(
                     | "swarm.model",
             ) | (
                 2,
-                "swarm.read" | "swarm.post" | "swarm.claim" | "swarm.complete_task" | "swarm.model",
+                "swarm.read" | "swarm.post" | "swarm.claim" | "swarm.complete_task",
             )
         );
     }

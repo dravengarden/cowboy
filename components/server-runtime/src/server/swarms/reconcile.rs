@@ -26,6 +26,7 @@ use super::{
 const RECONCILE_INTERVAL: Duration = Duration::from_secs(30);
 const STALE_STARTING_AGE_MS: i64 = 90_000;
 const STALE_WORKING_NO_WORKER_MS: i64 = 10 * 60 * 1000;
+const STALE_NOTICE_RELEASE_MS: i64 = 120_000;
 const STALL_WATCHDOG_MS: i64 = 180_000;
 const NOTICE_PAGE_SIZE: i64 = 100;
 
@@ -102,7 +103,12 @@ pub async fn run_reconciler(state: Arc<AppState>, mut shutdown: watch::Receiver<
                                 });
                             }
                         }
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            let st = Arc::clone(&cfg_state);
+                            tokio::spawn(async move {
+                                sync_all_active_write_fences(&st).await;
+                            });
+                        }
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
                     }
                 }
@@ -155,17 +161,18 @@ pub async fn on_turn_end_committed(state: &Arc<AppState>, session_id: &str, _sto
                         .broadcast_swarm_updated(&sw.coordinator_session_id, &sw.swarm_id);
                 }
                 if let Some(_note) = silent_note {
-                    let target = if settled.spawned_by_id.is_empty() {
-                        COORDINATOR_PARTICIPANT_ID.to_owned()
-                    } else {
-                        settled.spawned_by_id.clone()
-                    };
-                    try_wake_targets(state, &settled.swarm_id, &[target]).await;
+                    let mut targets = vec![COORDINATOR_PARTICIPANT_ID.to_owned()];
+                    if !settled.spawned_by_id.is_empty()
+                        && settled.spawned_by_id != COORDINATOR_PARTICIPANT_ID
+                    {
+                        targets.insert(0, settled.spawned_by_id.clone());
+                    }
+                    try_wake_targets(state, &settled.swarm_id, &targets).await;
                 }
-                // Re-wake this worker immediately if unread/undelivered messages remain.
-                try_wake_member(state, &settled.swarm_id, &settled.member_id).await;
-                // An active machine slot opened up — drain FIFO deferred wakes!
+                // An active machine slot opened up — drain FIFO deferred wakes FIRST
+                // across all swarms on this runtime Machine before re-waking self!
                 drain_deferred_swarm_wakes(state, &settled.runtime_machine_id).await;
+                try_wake_member(state, &settled.swarm_id, &settled.member_id).await;
             }
         }
         return;
@@ -220,7 +227,23 @@ async fn extract_last_assistant_preview(state: &AppState, session_id: &str) -> O
     }
 }
 
+async fn sync_all_active_write_fences(state: &Arc<AppState>) {
+    let Some(store) = state.store.as_ref() else {
+        return;
+    };
+    if let Ok(swarms) = store.non_closed_swarms().await {
+        for sw in swarms {
+            if sw.state == SwarmState::Active {
+                on_coordinator_config_updated(state, &sw.coordinator_session_id).await;
+            }
+        }
+    }
+}
+
 pub async fn reconcile_once(state: &Arc<AppState>) {
+    // Recompute write_fence BEFORE recovering notices or draining wakes so a
+    // Coordinator in plan/restricted mode fences writable workers immediately.
+    sync_all_active_write_fences(state).await;
     recover_unsettled_notices(state).await;
     let Some(store) = state.store.as_ref() else {
         return;
@@ -312,7 +335,7 @@ async fn check_stall_watchdog(
     if now.saturating_sub(sw.last_activity_at_ms) < STALL_WATCHDOG_MS {
         return;
     }
-    let latest_seq = sw.next_message_seq - 1;
+    let latest_seq = sw.next_message_seq;
     if latest_seq <= 0 || sw.last_stall_notified_seq >= latest_seq {
         return;
     }
@@ -481,8 +504,33 @@ async fn reconcile_in_flight_notice(
                 )
                 .await;
         }
-        crate::store::NoticeEchoEvidence::Echoed { .. }
-        | crate::store::NoticeEchoEvidence::Absent => {}
+        crate::store::NoticeEchoEvidence::Echoed { .. } => {}
+        crate::store::NoticeEchoEvidence::Absent => {
+            // Release stuck stamped/accepted notices that never echoed after
+            // grace period when the target session is absent or idle so the
+            // unique active-notice index cannot wedge future wakes forever.
+            let now = now_ms();
+            let age_ms = now.saturating_sub(notice.updated_at_ms);
+            let session_info = state.hub.session_info(&notice.parent_session_id);
+            let target_gone_or_crashed = session_info.as_ref().is_none_or(|i| {
+                i.meta.closing || matches!(i.meta.status, Status::Crashed | Status::Exited)
+            });
+            let target_busy = session_info
+                .as_ref()
+                .is_some_and(|i| i.meta.status == Status::Busy);
+            if target_gone_or_crashed || (!target_busy && age_ms >= STALE_NOTICE_RELEASE_MS) {
+                let revert_member = notice.target_participant_id != COORDINATOR_PARTICIPANT_ID;
+                let _ = store
+                    .release_stuck_swarm_notice(
+                        &notice.swarm_id,
+                        &notice.completion_id,
+                        revert_member,
+                        "dispatch_unconfirmed",
+                        now,
+                    )
+                    .await;
+            }
+        }
     }
 }
 

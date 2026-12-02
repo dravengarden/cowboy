@@ -108,26 +108,7 @@ pub(super) async fn prepare(
                 frozen.is_some(),
                 &args.session_id,
             );
-            let allow_memory = client
-                .swarm_policy()
-                .is_none_or(|policy| policy.enable_mcp_tools);
-            let memory_bridge = if allow_memory {
-                extensions.memory
-            } else {
-                None
-            };
-            if let Some(memory) = &memory_bridge {
-                client.set_memory(memory.clone());
-            }
-            let mut summary_val = extensions.summary;
-            if !allow_memory && let Some(obj) = summary_val.as_object_mut() {
-                obj.insert("memory".to_owned(), serde_json::Value::Null);
-            }
-            client.set_extensions(crate::worker_execution::ExtensionBroker::start(
-                &client,
-                extensions.plan,
-                memory_bridge,
-            ));
+            let summary_val = wire_child_memory_policy(&client, extensions);
             Some(summary_val)
         } else {
             client.set_extensions(crate::worker_execution::ExtensionBroker::start(
@@ -304,4 +285,41 @@ pub(super) fn admit_prompt_turn(
         execution.reconcile_fenced_processes();
     }
     Ok(())
+}
+
+fn wire_child_memory_policy(
+    client: &Arc<Client>,
+    extensions: super::sandbox_extensions::SandboxExtensions,
+) -> serde_json::Value {
+    let is_child_worker = client.swarm_policy().is_some() || client.subagent_policy().is_some();
+    let allow_memory = client
+        .swarm_policy()
+        .is_none_or(|policy| policy.enable_mcp_tools);
+    let mut memory_bridge = if allow_memory {
+        extensions.memory
+    } else {
+        None
+    };
+    if is_child_worker && let Some(memory) = &mut memory_bridge {
+        memory.disable_observe();
+    }
+    if let Some(memory) = &memory_bridge {
+        client.set_memory(memory.clone());
+    }
+    let mut summary_val = extensions.summary;
+    if !allow_memory && let Some(obj) = summary_val.as_object_mut() {
+        obj.insert("memory".to_owned(), serde_json::Value::Null);
+    } else if is_child_worker
+        && let Some(mem_obj) = summary_val
+            .get_mut("memory")
+            .and_then(serde_json::Value::as_object_mut)
+    {
+        mem_obj.insert("observe".to_owned(), serde_json::Value::Bool(false));
+    }
+    client.set_extensions(crate::worker_execution::ExtensionBroker::start(
+        client,
+        extensions.plan,
+        memory_bridge,
+    ));
+    summary_val
 }

@@ -16,9 +16,9 @@ use crate::machine_protocol::MachineWorkspace;
 use crate::machine_protocol::execution::{Action, Request, Response};
 use crate::runtime_wire::{SwarmLaunchPolicy, is_valid_swarm_member_name};
 use crate::store::swarms::{
-    AdmitSwarmAdd, AdmitSwarmAddOutcome, COORDINATOR_PARTICIPANT_ID, EnsureSwarmRequest,
-    MAX_SHARDS_PER_ADD, PostSwarmMessage, StartSwarmMemberOutcome, SwarmMemberRecord,
-    SwarmMemberState, SwarmSenderKind, SwarmShardSpec, SwarmWorkspaceMode,
+    AdmitSwarmAdd, AdmitSwarmAddOutcome, COORDINATOR_PARTICIPANT_ID, MAX_SHARDS_PER_ADD,
+    PostSwarmMessage, StartSwarmMemberOutcome, SwarmMemberRecord, SwarmMemberState,
+    SwarmSenderKind, SwarmShardSpec, SwarmWorkspaceMode,
 };
 use crate::supervisor::SessionOwner;
 
@@ -26,7 +26,7 @@ use super::super::AppState;
 use super::super::subagents::confirmed_session_mode;
 use super::{
     SwarmActor, SwarmError, drain_deferred_swarm_wakes, is_unrestricted_mode, now_ms, reconcile,
-    resolve_actor, session_supports_swarm,
+    resolve_actor, session_supports_swarm, submit_swarm_notice_if_enqueued,
 };
 
 const PREPARE_OBSERVE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -51,6 +51,8 @@ pub struct AddWorkerRequest {
     pub fork: Option<String>,
     #[serde(default)]
     pub channel: Option<String>,
+    #[serde(default)]
+    pub read_only: Option<bool>,
     #[serde(default)]
     pub enable_write_tools: Option<bool>,
     #[serde(default)]
@@ -120,7 +122,9 @@ fn validate_channel_name(raw: &str) -> Result<String, SwarmError> {
 
 struct SpawnContext {
     swarm_id: String,
+    ensure_swarm_title: Option<String>,
     coord_session_id: String,
+    spawner_session_id: String,
     coord_meta: SessionMeta,
     coord_binding: BindingV1,
     spawned_by_id: String,
@@ -128,6 +132,7 @@ struct SpawnContext {
     depth: i16,
     default_channel: String,
     caller_allowed_channels: Option<BTreeSet<String>>,
+    caller_allow_write: bool,
     caller_allow_mcp: bool,
 }
 
@@ -149,34 +154,26 @@ async fn resolve_spawn_context(
                 .as_ref()
                 .and_then(|b| b.decode().ok())
                 .ok_or_else(|| SwarmError::new("swarm_unavailable", "missing execution binding"))?;
-            let clear_gen = store
-                .session_widget_generation(&session_id)
+            let existing = store
+                .active_swarm_for_coordinator(&session_id)
                 .await
-                .unwrap_or(0);
-            let swarm = store
-                .ensure_active_swarm(EnsureSwarmRequest {
-                    swarm_id: format!("swm-{:032x}", rand::random::<u128>()),
-                    coordinator_session_id: session_id.clone(),
-                    owner_user_id: meta
-                        .owner_user_id
-                        .clone()
-                        .unwrap_or_else(|| "system".to_owned()),
-                    provider_account_id: meta.provider_account_id.as_str().to_owned(),
-                    runtime_machine_id: meta.machine_id.clone(),
-                    target_machine_id: binding.environment.machine_id.clone(),
-                    title: if meta.title.trim().is_empty() {
+                .map_err(|e| SwarmError::new("storage_error", e.to_string()))?;
+            let (swarm_id, ensure_swarm_title) = match existing {
+                Some(sw) => (sw.swarm_id, None),
+                None => (
+                    format!("swm-{:032x}", rand::random::<u128>()),
+                    Some(if meta.title.trim().is_empty() {
                         "Swarm".to_owned()
                     } else {
                         meta.title.clone()
-                    },
-                    clear_generation: clear_gen,
-                    now_ms: now_ms(),
-                })
-                .await
-                .map_err(|e| SwarmError::new("storage_error", e.to_string()))?;
+                    }),
+                ),
+            };
             Ok(SpawnContext {
-                swarm_id: swarm.swarm_id,
-                coord_session_id: session_id,
+                swarm_id,
+                ensure_swarm_title,
+                coord_session_id: session_id.clone(),
+                spawner_session_id: session_id,
                 coord_meta: *meta,
                 coord_binding: binding,
                 spawned_by_id: COORDINATOR_PARTICIPANT_ID.to_owned(),
@@ -184,6 +181,7 @@ async fn resolve_spawn_context(
                 depth: 1,
                 default_channel: "main".to_owned(),
                 caller_allowed_channels: None,
+                caller_allow_write: true,
                 caller_allow_mcp: true,
             })
         }
@@ -192,6 +190,12 @@ async fn resolve_spawn_context(
                 return Err(SwarmError::new(
                     "depth_limit_exceeded",
                     "depth-2 helper workers cannot spawn further helpers",
+                ));
+            }
+            if member.state.is_terminal_or_stopping() || member.held {
+                return Err(SwarmError::new(
+                    "permission_denied",
+                    "held or stopping worker cannot spawn helpers",
                 ));
             }
             let coord_meta = state
@@ -206,16 +210,22 @@ async fn resolve_spawn_context(
                 .as_ref()
                 .and_then(|b| b.decode().ok())
                 .ok_or_else(|| SwarmError::new("swarm_unavailable", "missing execution binding"))?;
-            let default_channel = member
-                .channels
-                .first()
-                .cloned()
-                .unwrap_or_else(|| "main".to_owned());
+            let default_channel = if member.assignment_channel.is_empty() {
+                member
+                    .channels
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| "main".to_owned())
+            } else {
+                member.assignment_channel.clone()
+            };
             let caller_allowed_channels: BTreeSet<String> =
                 member.channels.iter().cloned().collect();
             Ok(SpawnContext {
                 swarm_id: swarm.swarm_id,
+                ensure_swarm_title: None,
                 coord_session_id: swarm.coordinator_session_id,
+                spawner_session_id: member.session_id,
                 coord_meta,
                 coord_binding,
                 spawned_by_id: member.member_id,
@@ -223,16 +233,23 @@ async fn resolve_spawn_context(
                 depth: 2,
                 default_channel,
                 caller_allowed_channels: Some(caller_allowed_channels),
+                caller_allow_write: member.enable_write_tools,
                 caller_allow_mcp: member.enable_mcp_tools,
             })
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_shard_specs(
     state: &AppState,
+    ctx: &SpawnContext,
     req: &AddWorkerRequest,
     channel: &str,
+    workspace_mode: SwarmWorkspaceMode,
+    enable_write_tools: bool,
+    brief: &str,
+    fork_snapshot: Option<&str>,
 ) -> Result<(Vec<Option<String>>, Vec<SwarmShardSpec>), SwarmError> {
     let base_name = req.name.trim();
     let shard_tasks: Vec<Option<String>> = if let Some(tasks) = req.tasks.clone() {
@@ -265,14 +282,28 @@ fn build_shard_specs(
                 format!("invalid swarm worker name {shard_name:?}"),
             ));
         }
+        let member_id = format!("smem-{:032x}", rand::random::<u128>());
         let task_id = shard_task
             .as_ref()
             .map(|_| format!("task-{:016x}", rand::random::<u64>()));
         let task_title = shard_task
             .as_ref()
             .map(|t| t.chars().take(120).collect::<String>());
+        let initial_prompt = build_worker_turn1_prompt_spec(
+            &ctx.swarm_id,
+            &member_id,
+            &shard_name,
+            ctx.depth,
+            channel,
+            &ctx.spawned_by_name,
+            workspace_mode,
+            enable_write_tools,
+            brief,
+            shard_task.as_deref(),
+            fork_snapshot,
+        );
         shards.push(SwarmShardSpec {
-            member_id: format!("smem-{:032x}", rand::random::<u128>()),
+            member_id,
             name: shard_name,
             session_id: state.supervisor.reserve_session_id(),
             shard_index: i32::try_from(idx).unwrap_or(0),
@@ -280,6 +311,7 @@ fn build_shard_specs(
             task_title,
             task_body: shard_task.clone(),
             task_id,
+            initial_prompt: Some(initial_prompt),
         });
     }
     Ok((shard_tasks, shards))
@@ -298,6 +330,14 @@ fn map_admit_outcome(
         AdmitSwarmAddOutcome::SwarmNotActive => {
             Err(SwarmError::new("swarm_not_active", "swarm is not active"))
         }
+        AdmitSwarmAddOutcome::ClearGenerationMismatch => Err(SwarmError::new(
+            "session_cleared",
+            "coordinator session was cleared while admitting swarm worker",
+        )),
+        AdmitSwarmAddOutcome::CallerIneligible => Err(SwarmError::new(
+            "permission_denied",
+            "caller is not eligible to spawn this worker configuration",
+        )),
         AdmitSwarmAddOutcome::WriteFenced => Err(SwarmError::new(
             "write_fenced",
             "writable workers blocked while coordinator is write-fenced",
@@ -340,24 +380,34 @@ async fn launch_admitted_member(
     idx: usize,
     member: SwarmMemberRecord,
     shard_task: Option<&str>,
-    fork_text: Option<&str>,
 ) -> Result<SwarmMemberRecord, SwarmError> {
-    let lease = state.hub.acquire_swarm_start_lease(&member.session_id);
-    let prepared =
-        match prepare_worker_session(state, &ctx.coord_meta, &ctx.coord_binding, &member).await {
-            Ok(binding) => binding,
-            Err(err) => {
-                reconcile::cleanup_aborted_start(
-                    state,
-                    &member.member_id,
-                    &member.session_id,
-                    &err.message,
-                )
-                .await;
-                drop(lease);
-                return Err(err);
-            }
-        };
+    let prepared = match prepare_worker_session(state, store, ctx, &member).await {
+        Ok(binding) => binding,
+        Err(err) => {
+            reconcile::cleanup_aborted_start(
+                state,
+                &member.member_id,
+                &member.session_id,
+                &err.message,
+            )
+            .await;
+            return Err(err);
+        }
+    };
+    if member.enable_write_tools && !prepared.workspace.is_isolated_for(&member.session_id) {
+        let err = SwarmError::new(
+            "workspace_not_isolated",
+            "prepared writable swarm worker workspace is not isolated",
+        );
+        reconcile::cleanup_aborted_start(
+            state,
+            &member.member_id,
+            &member.session_id,
+            &err.message,
+        )
+        .await;
+        return Err(err);
+    }
     let assignment_brief = match shard_task {
         Some(t) => format!("@{}: {brief}\n\nAssigned slice:\n{t}", member.name),
         None => format!("@{}: {brief}", member.name),
@@ -372,11 +422,14 @@ async fn launch_admitted_member(
         )
         .await
         .map_err(|e| SwarmError::new("storage_error", e.to_string()))?;
-    let result = match outcome {
-        StartSwarmMemberOutcome::Running(running) => {
+    match outcome {
+        StartSwarmMemberOutcome::Running {
+            member: running,
+            notice,
+        } => {
             let _ = store
                 .post_swarm_message(PostSwarmMessage {
-                    swarm_id: ctx.swarm_id.clone(),
+                    swarm_id: running.swarm_id.clone(),
                     channel: channel.to_owned(),
                     sender_participant_id: ctx.spawned_by_id.clone(),
                     sender_name: ctx.spawned_by_name.clone(),
@@ -391,18 +444,12 @@ async fn launch_admitted_member(
                     screenshot_json: None,
                     operation_id: Some(format!("add-brief:{operation_id}:{idx}")),
                     is_non_coordinator_all_mention: false,
-                    clear_held_on_targets: false,
+                    clear_held_target_ids: Vec::new(),
                     now_ms: now_ms(),
                 })
                 .await;
-            let init_prompt =
-                build_worker_turn1_prompt(&running, channel, brief, shard_task, fork_text);
-            state.hub.submit_automatic(
-                &running.session_id,
-                init_prompt,
-                format!("swarm-init:{}", running.member_id),
-                "swarm",
-            );
+            submit_swarm_notice_if_enqueued(state, &running.session_id, &notice.completion_id)
+                .await;
             Ok(*running)
         }
         StartSwarmMemberOutcome::ParkedWaiting { member: parked, .. } => Ok(*parked),
@@ -419,22 +466,42 @@ async fn launch_admitted_member(
                 "swarm worker was stopped before launch completed",
             ))
         }
-    };
-    drop(lease);
-    result
+    }
 }
 
 fn validate_write_tools_eligibility(
     state: &AppState,
     ctx: &SpawnContext,
     workspace_mode: SwarmWorkspaceMode,
-    requested: Option<bool>,
-) -> Result<bool, SwarmError> {
-    let enable_write_tools = match workspace_mode {
-        SwarmWorkspaceMode::Inherit => false,
-        SwarmWorkspaceMode::Share | SwarmWorkspaceMode::Branch => requested.unwrap_or(true),
+    read_only: Option<bool>,
+    requested_write: Option<bool>,
+    requested_mcp: Option<bool>,
+) -> Result<(bool, bool), SwarmError> {
+    if read_only == Some(true) && requested_write == Some(true) {
+        return Err(SwarmError::new(
+            "invalid_argument",
+            "cannot specify both read_only=true and enable_write_tools=true",
+        ));
+    }
+    if workspace_mode == SwarmWorkspaceMode::Inherit
+        && (read_only == Some(false) || requested_write == Some(true))
+    {
+        return Err(SwarmError::new(
+            "invalid_argument",
+            "workspace=\"inherit\" workers are strictly read-only; use \"share\" or \"branch\" for writable workers",
+        ));
+    }
+    let enable_write_tools = match (workspace_mode, read_only, requested_write) {
+        (SwarmWorkspaceMode::Inherit, _, _) | (_, Some(true), _) => false,
+        (SwarmWorkspaceMode::Share | SwarmWorkspaceMode::Branch, _, req) => req.unwrap_or(true),
     };
     if enable_write_tools {
+        if !ctx.caller_allow_write {
+            return Err(SwarmError::new(
+                "permission_denied",
+                "read-only worker cannot spawn writable helpers",
+            ));
+        }
         if !ctx
             .coord_binding
             .workspace
@@ -453,7 +520,14 @@ fn validate_write_tools_eligibility(
             ));
         }
     }
-    Ok(enable_write_tools)
+    let enable_mcp_tools = requested_mcp.unwrap_or(false);
+    if enable_mcp_tools && !ctx.caller_allow_mcp {
+        return Err(SwarmError::new(
+            "permission_denied",
+            "worker without MCP access cannot spawn MCP-enabled helpers",
+        ));
+    }
+    Ok((enable_write_tools, enable_mcp_tools))
 }
 
 /// Spawn one or more Swarm workers (single, `n: 1..=6`, or `tasks: [...]`).
@@ -500,12 +574,16 @@ pub async fn swarm_add(
             "worker cannot spawn helpers into an unsubscribed channel",
         ));
     }
-    let enable_write_tools =
-        validate_write_tools_eligibility(state, &ctx, workspace_mode, req.enable_write_tools)?;
-    let enable_mcp_tools = req.enable_mcp_tools.unwrap_or(false) && ctx.caller_allow_mcp;
+    let (enable_write_tools, enable_mcp_tools) = validate_write_tools_eligibility(
+        state,
+        &ctx,
+        workspace_mode,
+        req.read_only,
+        req.enable_write_tools,
+        req.enable_mcp_tools,
+    )?;
     let validated_model =
         validate_model_against_coordinator(state, &ctx.coord_session_id, req.model.as_deref())?;
-    let (shard_tasks, shards) = build_shard_specs(state, &req, &channel)?;
     let fork_info =
         if let Some(fork_target) = req.fork.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             Some(
@@ -515,7 +593,6 @@ pub async fn swarm_add(
                     &ctx.coord_session_id,
                     &ctx.spawned_by_id,
                     ctx.depth,
-                    ctx.caller_allowed_channels.as_ref(),
                     fork_target,
                 )
                 .await?,
@@ -523,10 +600,21 @@ pub async fn swarm_add(
         } else {
             None
         };
+    let fork_text = fork_info.as_ref().map(|f| f.snapshot_text.as_str());
+    let (shard_tasks, shards) = build_shard_specs(
+        state,
+        &ctx,
+        &req,
+        &channel,
+        workspace_mode,
+        enable_write_tools,
+        brief,
+        fork_text,
+    )?;
     let clear_gen = store
         .session_widget_generation(&ctx.coord_session_id)
         .await
-        .unwrap_or(0);
+        .map_err(|e| SwarmError::new("storage_error", e.to_string()))?;
     let args_hash = crate::managed_calls::canonical_digest(&json!({
         "name": req.name.trim(),
         "brief": brief,
@@ -536,6 +624,7 @@ pub async fn swarm_add(
         "model": validated_model,
         "fork": req.fork,
         "channel": channel,
+        "read_only": req.read_only,
         "enable_write_tools": enable_write_tools,
         "enable_mcp_tools": enable_mcp_tools,
     }));
@@ -565,6 +654,7 @@ pub async fn swarm_add(
             forked_before_seq: fork_info.as_ref().map(|f| f.before_seq),
             fork_mode: fork_info.as_ref().map(|_| "transcript_snapshot".to_owned()),
             clear_generation: clear_gen,
+            ensure_swarm_title: ctx.ensure_swarm_title.clone(),
             shards,
             now_ms: now_ms(),
         })
@@ -574,30 +664,79 @@ pub async fn swarm_add(
     if replayed {
         return Ok((admitted, true));
     }
-    let fork_text = fork_info.as_ref().map(|f| f.snapshot_text.as_str());
+    let started_members = launch_admitted_shards(
+        state,
+        store,
+        &ctx,
+        &channel,
+        brief,
+        operation_id,
+        admitted,
+        &shard_tasks,
+    )
+    .await?;
+    Ok((started_members, false))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn launch_admitted_shards(
+    state: &Arc<AppState>,
+    store: &crate::store::Store,
+    ctx: &SpawnContext,
+    channel: &str,
+    brief: &str,
+    operation_id: &str,
+    admitted: Vec<SwarmMemberRecord>,
+    shard_tasks: &[Option<String>],
+) -> Result<Vec<SwarmMemberRecord>, SwarmError> {
+    let effective_swarm_id = admitted
+        .first()
+        .map_or_else(|| ctx.swarm_id.clone(), |m| m.swarm_id.clone());
+    // Acquire start leases for ALL admitted shards upfront so reconciler/cleanup
+    // cannot touch any unstarted sibling while earlier shards prepare.
+    let leases: Vec<_> = admitted
+        .iter()
+        .map(|m| state.hub.acquire_swarm_start_lease(&m.session_id))
+        .collect();
     let mut started_members = Vec::with_capacity(admitted.len());
+    let mut first_err: Option<SwarmError> = None;
     for (idx, member) in admitted.into_iter().enumerate() {
-        let shard_task = shard_tasks.get(idx).and_then(|t| t.as_deref());
-        started_members.push(
-            launch_admitted_member(
+        if let Some(ref err) = first_err {
+            reconcile::cleanup_aborted_start(
                 state,
-                store,
-                &ctx,
-                &channel,
-                brief,
-                operation_id,
-                idx,
-                member,
-                shard_task,
-                fork_text,
+                &member.member_id,
+                &member.session_id,
+                &err.message,
             )
-            .await?,
-        );
+            .await;
+            continue;
+        }
+        let shard_task = shard_tasks.get(idx).and_then(|t| t.as_deref());
+        match launch_admitted_member(
+            state,
+            store,
+            ctx,
+            channel,
+            brief,
+            operation_id,
+            idx,
+            member,
+            shard_task,
+        )
+        .await
+        {
+            Ok(m) => started_members.push(m),
+            Err(err) => first_err = Some(err),
+        }
     }
+    drop(leases);
     state
         .hub
-        .broadcast_swarm_updated(&ctx.coord_session_id, &ctx.swarm_id);
-    Ok((started_members, false))
+        .broadcast_swarm_updated(&ctx.coord_session_id, &effective_swarm_id);
+    if let Some(err) = first_err {
+        return Err(err);
+    }
+    Ok(started_members)
 }
 
 struct ForkSnapshot {
@@ -613,7 +752,6 @@ async fn resolve_and_snapshot_fork(
     coord_session_id: &str,
     caller_participant_id: &str,
     spawn_depth: i16,
-    caller_channels: Option<&BTreeSet<String>>,
     target_name: &str,
 ) -> Result<ForkSnapshot, SwarmError> {
     let store = state
@@ -645,22 +783,22 @@ async fn resolve_and_snapshot_fork(
             .list_swarm_members(swarm_id)
             .await
             .map_err(|e| SwarmError::new("storage_error", e.to_string()))?;
-        let Some(target) = members
-            .into_iter()
-            .find(|m| m.name == target_name && !m.state.is_terminal())
-        else {
+        let Some(target) = members.into_iter().find(|m| {
+            (m.name == target_name || m.member_id == target_name) && !m.state.is_terminal()
+        }) else {
             return Err(SwarmError::new(
                 "fork_target_not_found",
                 format!("live swarm member {target_name:?} not found for fork"),
             ));
         };
-        if let Some(allowed) = caller_channels
+        // Depth-1 workers may fork ONLY themselves or helpers they spawned (never peer workers).
+        if spawn_depth > 1
             && target.member_id != caller_participant_id
-            && !target.channels.iter().any(|c| allowed.contains(c))
+            && target.spawned_by_id != caller_participant_id
         {
             return Err(SwarmError::new(
                 "permission_denied",
-                "cannot fork a worker outside your visible channels",
+                "workers can only fork themselves or helpers they spawned",
             ));
         }
         (target.member_id, target.session_id)
@@ -679,11 +817,20 @@ async fn resolve_and_snapshot_fork(
         Vec::new()
     };
 
-    let before_seq = events
+    // Pin strictly to the last committed TurnEnd boundary so uncommitted/in-flight
+    // turns are never captured in the fork snapshot.
+    let committed_end_idx = events
+        .iter()
+        .rposition(|e| matches!(e.event, Event::TurnEnd { .. }));
+    let committed_slice = match committed_end_idx {
+        Some(idx) => &events[..=idx],
+        None => &[],
+    };
+    let before_seq = committed_slice
         .last()
         .map_or(0, |e| i64::try_from(e.seq).unwrap_or(i64::MAX));
     let mut lines = Vec::new();
-    for env in &events {
+    for env in committed_slice {
         if let Event::Update { update } = &env.event {
             let kind = update
                 .get("sessionUpdate")
@@ -696,6 +843,15 @@ async fn resolve_and_snapshot_fork(
                         .and_then(|v| v.as_str())
                         .filter(|t| !t.trim().is_empty())
                     {
+                        // Skip internal Swarm wakeup digests and system wrappers so
+                        // private-channel notifications never leak across forks.
+                        let trimmed = text.trim_start();
+                        if kind == "user_message_chunk"
+                            && (trimmed.starts_with("[Swarm ")
+                                || trimmed.starts_with("<cowboy_swarm_"))
+                        {
+                            continue;
+                        }
                         let speaker = if kind == "user_message_chunk" {
                             "user"
                         } else {
@@ -735,29 +891,26 @@ async fn resolve_and_snapshot_fork(
     })
 }
 
-fn build_worker_turn1_prompt(
-    member: &SwarmMemberRecord,
+#[allow(clippy::too_many_arguments)]
+fn build_worker_turn1_prompt_spec(
+    swarm_id: &str,
+    member_id: &str,
+    member_name: &str,
+    depth: i16,
     channel: &str,
+    spawned_by_name: &str,
+    workspace_mode: SwarmWorkspaceMode,
+    enable_write_tools: bool,
     brief: &str,
     shard_task: Option<&str>,
     fork_snapshot: Option<&str>,
 ) -> String {
     let mut out = String::from("<cowboy_swarm_member>\n");
     out.push_str(&format!(
-        "Swarm ID: {}\nMember name: {}\nMember ID: {}\nDepth: {}\nChannel: {}\nSpawned by: {}\n",
-        member.swarm_id,
-        member.name,
-        member.member_id,
-        member.depth,
-        channel,
-        member.spawned_by_name
+        "Swarm ID: {swarm_id}\nMember name: {member_name}\nMember ID: {member_id}\nDepth: {depth}\nChannel: {channel}\nSpawned by: {spawned_by_name}\nWorkspace mode: {}\n",
+        workspace_mode.as_str()
     ));
-    out.push_str(&format!(
-        "Workspace mode: {} (path: {})\n",
-        member.workspace_mode.as_str(),
-        member.workspace_path
-    ));
-    if !member.enable_write_tools {
+    if !enable_write_tools {
         out.push_str("Permissions: STRICT READ-ONLY (no file writes or shell mutations).\n");
     }
     out.push_str(
@@ -780,12 +933,66 @@ fn build_worker_turn1_prompt(
     out
 }
 
+async fn persist_swarm_policy_before_register(
+    store: &crate::store::Store,
+    coord_session_id: &str,
+    member: &SwarmMemberRecord,
+) -> Result<SwarmLaunchPolicy, SwarmError> {
+    let policy = SwarmLaunchPolicy {
+        swarm_id: member.swarm_id.clone(),
+        coordinator_session_id: coord_session_id.to_owned(),
+        member_id: member.member_id.clone(),
+        member_name: member.name.clone(),
+        depth: u8::try_from(member.depth).unwrap_or(1),
+        enable_write_tools: member.enable_write_tools,
+        enable_mcp_tools: member.enable_mcp_tools,
+    };
+    let ident_val = json!({
+        "swarm_id": policy.swarm_id,
+        "coordinator_session_id": policy.coordinator_session_id,
+        "member_id": policy.member_id,
+        "member_name": policy.member_name,
+    });
+    let policy_val = serde_json::to_value(&policy)
+        .map_err(|e| SwarmError::new("storage_error", e.to_string()))?;
+    store
+        .put_setting(
+            &format!(
+                "{}{}",
+                cowboy::core::settings_keys::SESSION_SWARM_IDENTITY_PREFIX,
+                member.session_id
+            ),
+            &ident_val,
+        )
+        .await
+        .map_err(|e| SwarmError::new("storage_error", e.to_string()))?;
+    store
+        .put_setting(
+            &format!(
+                "{}{}",
+                cowboy::core::settings_keys::SESSION_SWARM_POLICY_PREFIX,
+                member.session_id
+            ),
+            &policy_val,
+        )
+        .await
+        .map_err(|e| SwarmError::new("storage_error", e.to_string()))?;
+    Ok(policy)
+}
+
 async fn prepare_worker_session(
     state: &Arc<AppState>,
-    coord_meta: &SessionMeta,
-    coord_binding: &BindingV1,
+    store: &crate::store::Store,
+    ctx: &SpawnContext,
     member: &SwarmMemberRecord,
 ) -> Result<BindingV1, SwarmError> {
+    let coord_meta = &ctx.coord_meta;
+    let coord_binding = &ctx.coord_binding;
+    // CRITICAL: Persist durable swarm identity & launch policy BEFORE registering
+    // or starting the worker session so a crash between registration and setting
+    // flush can NEVER restore the worker as an unrestricted root session!
+    let policy = persist_swarm_policy_before_register(store, &coord_meta.id, member).await?;
+
     let Response::RuntimePrepared { runtime: location } = state
         .machine_control
         .execution_request(
@@ -824,12 +1031,15 @@ async fn prepare_worker_session(
             .map_err(|e| SwarmError::new("invalid_preparation", e.to_string()))?,
     );
 
-    let ctx = crate::session_context::Context {
-        workspace_base: Some(coord_meta.id.clone()),
-        workspace_include_uncommitted: Some(member.workspace_mode == SwarmWorkspaceMode::Branch),
+    // Base worktree on actual spawner session (depth-1 worker for depth-2 helpers);
+    // `share` starts clean from committed HEAD (`include_uncommitted = false`),
+    // while `inherit` and `branch` include spawner's uncommitted files.
+    let ws_ctx = crate::session_context::Context {
+        workspace_base: Some(ctx.spawner_session_id.clone()),
+        workspace_include_uncommitted: Some(member.workspace_mode != SwarmWorkspaceMode::Share),
         ..Default::default()
     };
-    if let Ok(val) = serde_json::to_value(&ctx) {
+    if let Ok(val) = serde_json::to_value(&ws_ctx) {
         state.hub.set_setting(
             format!(
                 "{}{}",
@@ -888,15 +1098,6 @@ async fn prepare_worker_session(
     .await
     .map_err(|e| SwarmError::new("worker_registration_failed", e))?;
 
-    let policy = SwarmLaunchPolicy {
-        swarm_id: member.swarm_id.clone(),
-        coordinator_session_id: coord_meta.id.clone(),
-        member_id: member.member_id.clone(),
-        member_name: member.name.clone(),
-        depth: u8::try_from(member.depth).unwrap_or(1),
-        enable_write_tools: member.enable_write_tools,
-        enable_mcp_tools: member.enable_mcp_tools,
-    };
     state.hub.set_swarm_identity(&member.session_id, policy);
 
     if let Some(model) = member.model.as_deref().filter(|m| !m.trim().is_empty()) {
@@ -910,19 +1111,17 @@ async fn prepare_worker_session(
             .map_err(|e| SwarmError::new("invalid_model", e))?;
     }
 
-    if let Some(store) = state.store.as_ref() {
-        let still_starting = store
-            .swarm_member_by_id(&member.member_id)
-            .await
-            .ok()
-            .flatten()
-            .is_some_and(|rec| rec.state == SwarmMemberState::Starting);
-        if !still_starting {
-            return Err(SwarmError::new(
-                "worker_aborted",
-                "swarm worker was stopped before workspace preparation started",
-            ));
-        }
+    let still_starting = store
+        .swarm_member_by_id(&member.member_id)
+        .await
+        .ok()
+        .flatten()
+        .is_some_and(|rec| rec.state == SwarmMemberState::Starting);
+    if !still_starting {
+        return Err(SwarmError::new(
+            "worker_aborted",
+            "swarm worker was stopped before workspace preparation started",
+        ));
     }
 
     super::super::execution::sessions::schedule(state, &member.session_id);
@@ -958,32 +1157,57 @@ async fn await_worker_binding(state: &AppState, session_id: &str) -> Result<Bind
     }
 }
 
-/// Switch a waiting worker's model (or caller worker's own model for next turn).
+/// Switch a waiting worker's model, a depth-1 worker's own/helper model, or the
+/// Coordinator's own model (`target_name = None | Some("coordinator") | Some("self")`).
+/// Depth-2 helpers are strictly denied.
 pub async fn swarm_model(
     state: &Arc<AppState>,
     caller_session_id: &str,
     target_name: Option<&str>,
     model: &str,
-) -> Result<SwarmMemberRecord, SwarmError> {
+) -> Result<serde_json::Value, SwarmError> {
     let store = state
         .store
         .as_ref()
         .ok_or_else(|| SwarmError::new("storage_unavailable", "durable storage unavailable"))?;
+    let target_spec = target_name.map(str::trim).filter(|s| !s.is_empty());
     let (swarm_id, coord_id, target_member, is_self) = match resolve_actor(state, caller_session_id)
         .await?
     {
         SwarmActor::Coordinator { session_id, .. } => {
+            if matches!(target_spec, None | Some("coordinator") | Some("self")) {
+                let Some(valid_model) =
+                    validate_model_against_coordinator(state, &session_id, Some(model))?
+                else {
+                    return Err(SwarmError::new("invalid_model", "model cannot be empty"));
+                };
+                state
+                    .hub
+                    .set_config_preference(
+                        &session_id,
+                        "model".to_owned(),
+                        serde_json::Value::String(valid_model.clone()),
+                    )
+                    .map_err(|e| SwarmError::new("invalid_model", e))?;
+                let _ = state.supervisor.send(
+                    &session_id,
+                    AgentCommand::SetConfigOption {
+                        config_id: "model".to_owned(),
+                        value: serde_json::Value::String(valid_model.clone()),
+                    },
+                );
+                return Ok(json!({
+                    "target": "coordinator",
+                    "session_id": session_id,
+                    "model": valid_model,
+                }));
+            }
+            let name = target_spec.expect("non-empty target");
             let swarm = store
                 .active_swarm_for_coordinator(&session_id)
                 .await
                 .map_err(|e| SwarmError::new("storage_error", e.to_string()))?
                 .ok_or_else(|| SwarmError::new("swarm_not_found", "no active swarm for session"))?;
-            let name = target_name
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| {
-                    SwarmError::new("invalid_argument", "target worker name is required")
-                })?;
             let members = store
                 .list_swarm_members(&swarm.swarm_id)
                 .await
@@ -997,12 +1221,17 @@ pub async fn swarm_model(
             (swarm.swarm_id, session_id, target, false)
         }
         SwarmActor::Worker { member, swarm } => {
-            let target_spec = target_name.map(str::trim).filter(|s| !s.is_empty());
+            if member.depth >= 2 {
+                return Err(SwarmError::new(
+                    "permission_denied",
+                    "depth-2 helper workers cannot switch models",
+                ));
+            }
             match target_spec {
                 None | Some("self") => {
                     (swarm.swarm_id, swarm.coordinator_session_id, *member, true)
                 }
-                Some(name) if name == member.name => {
+                Some(name) if name == member.name || name == member.member_id => {
                     (swarm.swarm_id, swarm.coordinator_session_id, *member, true)
                 }
                 Some(name) => {
@@ -1049,13 +1278,70 @@ pub async fn swarm_model(
                 "target worker must be waiting to change its model",
             )
         })?;
-    let _ = state.hub.set_config_preference(
+    state
+        .hub
+        .set_config_preference(
+            &updated.session_id,
+            "model".to_owned(),
+            serde_json::Value::String(valid_model.clone()),
+        )
+        .map_err(|e| SwarmError::new("invalid_model", e))?;
+    let _ = state.supervisor.send(
         &updated.session_id,
-        "model".to_owned(),
-        serde_json::Value::String(valid_model),
+        AgentCommand::SetConfigOption {
+            config_id: "model".to_owned(),
+            value: serde_json::Value::String(valid_model),
+        },
     );
     state.hub.broadcast_swarm_updated(&coord_id, &swarm_id);
-    Ok(updated)
+    Ok(json!({ "member": updated }))
+}
+
+/// Kill one Swarm worker strictly by immutable `member_id` (Owner REST path).
+/// Never matches mutable display names.
+pub async fn kill_swarm_member_by_id(
+    state: &Arc<AppState>,
+    coordinator_session_id: &str,
+    member_id: &str,
+) -> Result<SwarmMemberRecord, SwarmError> {
+    let store = state
+        .store
+        .as_ref()
+        .ok_or_else(|| SwarmError::new("storage_unavailable", "durable storage unavailable"))?;
+    let swarm = store
+        .latest_swarm_for_coordinator(coordinator_session_id)
+        .await
+        .map_err(|e| SwarmError::new("storage_error", e.to_string()))?
+        .ok_or_else(|| SwarmError::new("swarm_not_found", "no swarm for session"))?;
+    let target = store
+        .swarm_member_by_id(member_id)
+        .await
+        .map_err(|e| SwarmError::new("storage_error", e.to_string()))?
+        .filter(|m| {
+            m.swarm_id == swarm.swarm_id
+                && !(m.state.is_terminal()
+                    && m.cleanup_state == crate::store::swarms::SwarmCleanupState::Confirmed)
+        })
+        .ok_or_else(|| SwarmError::new("member_not_found", "live swarm member not found"))?;
+    let stopping = store
+        .mark_swarm_member_stopping(&swarm.swarm_id, &target.member_id, None, now_ms())
+        .await
+        .map_err(|e| SwarmError::new("storage_error", e.to_string()))?
+        .unwrap_or(target);
+    super::withdraw_unstamped_notices_for_member(state, &stopping, "member_killed").await;
+    let _ = state
+        .supervisor
+        .send(&stopping.session_id, AgentCommand::Cancel);
+    let st = Arc::clone(state);
+    let m = stopping.clone();
+    tokio::spawn(async move {
+        reconcile::cleanup_stopping_member(&st, &m).await;
+        drain_deferred_swarm_wakes(&st, &m.runtime_machine_id).await;
+    });
+    state
+        .hub
+        .broadcast_swarm_updated(coordinator_session_id, &swarm.swarm_id);
+    Ok(stopping)
 }
 
 /// Kill one Swarm worker by name or immutable `member_id`.
@@ -1128,6 +1414,7 @@ pub async fn swarm_kill(
         .await
         .map_err(|e| SwarmError::new("storage_error", e.to_string()))?
         .unwrap_or(target);
+    super::withdraw_unstamped_notices_for_member(state, &stopping, "member_killed").await;
     let _ = state
         .supervisor
         .send(&stopping.session_id, AgentCommand::Cancel);

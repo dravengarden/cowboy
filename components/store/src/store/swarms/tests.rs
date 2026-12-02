@@ -82,6 +82,7 @@ fn add_req(
         forked_before_seq: None,
         fork_mode: None,
         clear_generation: 0,
+        ensure_swarm_title: None,
         shards,
         now_ms: 1_000_100,
     }
@@ -123,6 +124,7 @@ async fn run_notice_kind_and_add_tests(store: &Store, suffix: &str) {
             task_title: Some("Task 1".to_owned()),
             task_body: Some("Do part 1".to_owned()),
             task_id: Some(format!("task-1-{suffix}")),
+            initial_prompt: Some("Initial prompt 1".to_owned()),
         },
         SwarmShardSpec {
             member_id: format!("mem-w2-{suffix}"),
@@ -133,6 +135,7 @@ async fn run_notice_kind_and_add_tests(store: &Store, suffix: &str) {
             task_title: Some("Task 2".to_owned()),
             task_body: Some("Do part 2".to_owned()),
             task_id: Some(format!("task-2-{suffix}")),
+            initial_prompt: Some("Initial prompt 2".to_owned()),
         },
     ];
     let req = add_req(
@@ -183,6 +186,7 @@ async fn run_notice_kind_and_add_tests(store: &Store, suffix: &str) {
             task_title: None,
             task_body: None,
             task_id: None,
+            initial_prompt: None,
         }],
         false,
     );
@@ -216,7 +220,7 @@ async fn run_notice_kind_and_add_tests(store: &Store, suffix: &str) {
     assert_eq!(member.state, SwarmMemberState::Waiting);
     assert!(brief_message.body.contains("Initial brief for worker-1"));
 
-    // Clear write_fence -> member 2 transitions normally to Working.
+    // Clear write_fence -> member 2 transitions normally to Working with a Turn-1 notice.
     store
         .set_swarm_write_fence(&coord, false, 1_000_400)
         .await
@@ -231,9 +235,16 @@ async fn run_notice_kind_and_add_tests(store: &Store, suffix: &str) {
         )
         .await
         .unwrap();
-    assert!(
-        matches!(started, StartSwarmMemberOutcome::Running(m) if m.state == SwarmMemberState::Working)
-    );
+    let StartSwarmMemberOutcome::Running {
+        member: started_m,
+        notice: turn1_notice,
+    } = started
+    else {
+        panic!("expected Running with Turn-1 notice");
+    };
+    assert_eq!(started_m.state, SwarmMemberState::Working);
+    assert_eq!(turn1_notice.target_seq, 0);
+    assert!(turn1_notice.notice_text.contains("Initial prompt 2"));
 
     // Kill member 1 -> name "worker-1" can be reused!
     store
@@ -258,13 +269,78 @@ async fn run_notice_kind_and_add_tests(store: &Store, suffix: &str) {
             task_title: None,
             task_body: None,
             task_id: None,
+            initial_prompt: None,
         }],
         false,
     );
+    let AdmitSwarmAddOutcome::Admitted(reused_members) =
+        store.admit_swarm_add(reused).await.unwrap()
+    else {
+        panic!("expected reused worker-1 Admitted");
+    };
+
+    // Read-only depth-1 worker MUST be denied from spawning a writable depth-2 helper!
+    let s4 = format!("sess-w4-{suffix}");
+    insert_session(store, &s4).await;
+    let mut escalate = add_req(
+        &swarm_id,
+        &coord,
+        &machine,
+        "op-add-escalate",
+        vec![SwarmShardSpec {
+            member_id: format!("mem-w4-{suffix}"),
+            name: "helper-escalate".to_owned(),
+            session_id: s4,
+            shard_index: 0,
+            channel: "main".to_owned(),
+            task_title: None,
+            task_body: None,
+            task_id: None,
+            initial_prompt: None,
+        }],
+        true,
+    );
+    escalate.spawned_by_id = reused_members[0].member_id.clone();
+    escalate.spawned_by_name = reused_members[0].name.clone();
+    escalate.depth = 2;
     assert!(matches!(
-        store.admit_swarm_add(reused).await.unwrap(),
-        AdmitSwarmAddOutcome::Admitted(_)
+        store.admit_swarm_add(escalate).await.unwrap(),
+        AdmitSwarmAddOutcome::CallerIneligible
     ));
+
+    // Durable swarm_operations replay, conflict, and receipt lookup.
+    store
+        .record_swarm_operation(SwarmOperationRecord {
+            caller_session_id: coord.clone(),
+            operation_id: "op-title-1".to_owned(),
+            action: "swarm.title".to_owned(),
+            args_hash: "h-title".to_owned(),
+            resolved_target_id: Some(swarm_id.clone()),
+            result_json: r#"{"ok":true}"#.to_owned(),
+            created_at_ms: 1_000_800,
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        store
+            .lookup_swarm_operation(&coord, "op-title-1", "swarm.title", "h-title")
+            .await
+            .unwrap(),
+        SwarmOperationLookup::Found(_)
+    ));
+    assert!(matches!(
+        store
+            .lookup_swarm_operation(&coord, "op-title-1", "swarm.title", "other-hash")
+            .await
+            .unwrap(),
+        SwarmOperationLookup::Conflict
+    ));
+    let receipt = store
+        .get_swarm_receipt(&coord, "op-title-1")
+        .await
+        .unwrap()
+        .expect("should resolve recorded swarm operation receipt");
+    assert_eq!(receipt["action"], "swarm.title");
 }
 
 async fn run_board_digest_and_delivery_tests(store: &Store, suffix: &str) {
@@ -294,6 +370,7 @@ async fn run_board_digest_and_delivery_tests(store: &Store, suffix: &str) {
                 task_title: None,
                 task_body: None,
                 task_id: None,
+                initial_prompt: Some("Turn 1 prompt".to_owned()),
             }],
             false,
         ))
@@ -302,8 +379,34 @@ async fn run_board_digest_and_delivery_tests(store: &Store, suffix: &str) {
     else {
         panic!("expected Admitted");
     };
-    store
+    let StartSwarmMemberOutcome::Running {
+        notice: turn1_notice,
+        ..
+    } = store
         .mark_swarm_member_started(&mem_id, "/tmp/wt", None, "brief", 1_000_200)
+        .await
+        .unwrap()
+    else {
+        panic!("expected Running with Turn-1 notice");
+    };
+    // Complete Turn-1 notice via accepted + TurnEnd(end_turn) before settling Turn 1.
+    assert!(
+        store
+            .mark_call_notice_accepted(&wsess, &turn1_notice.completion_id, 1, 1_000_210)
+            .await
+            .unwrap()
+    );
+    let t1_done = Envelope {
+        session_id: wsess.clone(),
+        seq: 2,
+        cmid: None,
+        event: Event::TurnEnd {
+            stop_reason: "EndTurn".to_owned(),
+            usage: None,
+        },
+    };
+    store
+        .upsert_event_batch(&[t1_done], &HashMap::from([(wsess.clone(), 2u64)]))
         .await
         .unwrap();
     let settled = store
@@ -332,7 +435,7 @@ async fn run_board_digest_and_delivery_tests(store: &Store, suffix: &str) {
                 screenshot_json: None,
                 operation_id: Some(format!("post-{i}")),
                 is_non_coordinator_all_mention: false,
-                clear_held_on_targets: false,
+                clear_held_target_ids: Vec::new(),
                 now_ms: 1_001_000 + i,
             })
             .await
@@ -597,6 +700,7 @@ async fn run_tasks_caps_retention_and_clear_tests(store: &Store, suffix: &str) {
             task_title: Some(format!("T{i}")),
             task_body: Some("work".to_owned()),
             task_id: Some(format!("t-{i}-{suffix}")),
+            initial_prompt: None,
         });
     }
     let AdmitSwarmAddOutcome::Admitted(members) = store
@@ -633,6 +737,7 @@ async fn run_tasks_caps_retention_and_clear_tests(store: &Store, suffix: &str) {
                     task_title: None,
                     task_body: None,
                     task_id: None,
+                    initial_prompt: None,
                 }],
                 false,
             ))
@@ -672,34 +777,60 @@ async fn run_tasks_caps_retention_and_clear_tests(store: &Store, suffix: &str) {
         AdmitSubagentStartOutcome::MachineActiveLimit
     ));
 
-    // Plan creates pending tasks -> claim_next claims one -> mark_swarm_member_stopping requeues it.
+    // Plan creates pending tasks (one private, one main) -> worker subscribed only to `main`
+    // MUST NOT claim the private channel task, and DOES claim the `main` task -> stopping requeues it.
+    let private_task_id = format!("t-priv-{suffix}");
     let pending_task_id = format!("t-pending-{suffix}");
     store
         .set_swarm_plan(
             &swarm_id,
             r#"{"goal":"verify tasks"}"#,
-            &[(
-                pending_task_id.clone(),
-                "main".to_owned(),
-                "Pending task".to_owned(),
-                "Do pending work".to_owned(),
-            )],
+            &[
+                (
+                    private_task_id.clone(),
+                    "secret-ch".to_owned(),
+                    "Private task".to_owned(),
+                    "Restricted work".to_owned(),
+                ),
+                (
+                    pending_task_id.clone(),
+                    "main".to_owned(),
+                    "Pending task".to_owned(),
+                    "Do pending work".to_owned(),
+                ),
+            ],
             2_000_900,
         )
         .await
         .unwrap()
         .expect("set_swarm_plan should succeed");
+    assert!(
+        store
+            .claim_next_swarm_task(
+                &swarm_id,
+                &members[0].member_id,
+                &members[0].name,
+                &["main".to_owned()],
+                Some("secret-ch"),
+                2_000_950,
+            )
+            .await
+            .unwrap()
+            .is_none(),
+        "worker must not claim task on an unsubscribed private channel"
+    );
     let claimed = store
         .claim_next_swarm_task(
             &swarm_id,
             &members[0].member_id,
             &members[0].name,
-            Some("main"),
+            &["main".to_owned()],
+            None,
             2_001_000,
         )
         .await
         .unwrap()
-        .expect("should claim pending task");
+        .expect("should claim pending task in visible channel");
     assert_eq!(claimed.task_id, pending_task_id);
     assert_eq!(claimed.status, SwarmTaskStatus::InProgress);
     assert_eq!(
@@ -715,35 +846,81 @@ async fn run_tasks_caps_retention_and_clear_tests(store: &Store, suffix: &str) {
     assert_eq!(requeued.status, SwarmTaskStatus::Pending);
     assert!(requeued.claimed_by_id.is_none());
 
-    // Transcript clear bumps swarm clear_generation.
+    // Transcript clear bumps swarm clear_generation and blocks stale-epoch admit_swarm_add!
     store.clear_events(&coord, 2_001_150).await.unwrap();
     let sw_after_clear = store.swarm_by_id(&swarm_id).await.unwrap().unwrap();
     assert_eq!(sw_after_clear.clear_generation, 1);
+    let stale_sess = format!("sw-stale-{suffix}");
+    insert_session(store, &stale_sess).await;
+    assert!(matches!(
+        store
+            .admit_swarm_add(add_req(
+                &swarm_id,
+                &coord,
+                &machine,
+                "op-stale-clear",
+                vec![SwarmShardSpec {
+                    member_id: format!("sw-mem-stale-{suffix}"),
+                    name: "w-stale".to_owned(),
+                    session_id: stale_sess,
+                    shard_index: 0,
+                    channel: "main".to_owned(),
+                    task_title: None,
+                    task_body: None,
+                    task_id: None,
+                    initial_prompt: None,
+                }],
+                false,
+            ))
+            .await
+            .unwrap(),
+        AdmitSwarmAddOutcome::ClearGenerationMismatch
+    ));
 
-    // Retention hard-delete guard: soft-deleted member session cannot be purged until confirmed killed.
+    // Retention hard-delete guard: soft-deleted member session stays protected even after
+    // confirmed killed while the swarm is still non-closed; it becomes purgeable ONLY once
+    // all members are confirmed killed/failed AND the swarm transitions to `closed`.
     store
         .soft_delete_swarm_member_session(&members[0].session_id, 2_001_180)
         .await
         .unwrap();
-    let blocked = store.purge_deleted(-1).await.unwrap();
     assert_eq!(
-        blocked, 0,
+        store.purge_deleted(-1).await.unwrap(),
+        0,
         "unconfirmed swarm member session must block hard-delete"
     );
     store
         .confirm_swarm_member_killed(&members[0].member_id, 2_001_200)
         .await
         .unwrap();
+    assert_eq!(
+        store.purge_deleted(-1).await.unwrap(),
+        0,
+        "confirmed killed member session must STILL be protected while swarm is non-closed"
+    );
+    for m in &members[1..] {
+        store
+            .confirm_swarm_member_killed(&m.member_id, 2_001_210)
+            .await
+            .unwrap();
+    }
+    assert!(
+        store
+            .try_mark_swarm_closed(&swarm_id, 2_001_220)
+            .await
+            .unwrap(),
+        "swarm should transition to closed once all members are confirmed killed"
+    );
     let purged = store.purge_deleted(-1).await.unwrap();
     assert!(
         purged >= 1,
-        "confirmed killed swarm member session must be purgeable"
+        "confirmed killed swarm member session must be purgeable after swarm is closed"
     );
     let m0 = store
         .swarm_member_by_id(&members[0].member_id)
         .await
         .unwrap()
-        .expect("killed member roster row remains for audit until swarm closes");
+        .expect("killed member roster row remains for audit until swarm row is purged");
     assert_eq!(m0.state, SwarmMemberState::Killed);
     assert_eq!(m0.cleanup_state, SwarmCleanupState::Confirmed);
 }

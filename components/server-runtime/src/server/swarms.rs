@@ -37,7 +37,7 @@ pub use board::{
     PostMessageRequest, ReadBoardRequest, owner_post_message, swarm_claim, swarm_complete_task,
     swarm_post, swarm_read,
 };
-pub use spawn::{AddWorkerRequest, swarm_add, swarm_kill, swarm_model};
+pub use spawn::{AddWorkerRequest, kill_swarm_member_by_id, swarm_add, swarm_kill, swarm_model};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SwarmError {
@@ -230,15 +230,10 @@ pub async fn swarm_status(
                 .list_swarm_cursors(&swarm.swarm_id, None)
                 .await
                 .map_err(|e| SwarmError::new("storage_error", e.to_string()))?;
-            let mut ch_set = BTreeSet::from(["main".to_owned()]);
-            for m in &members {
-                for ch in &m.channels {
-                    ch_set.insert(ch.clone());
-                }
-            }
-            for t in &tasks {
-                ch_set.insert(t.channel.clone());
-            }
+            let visible_channels = store
+                .list_swarm_channels(&swarm.swarm_id)
+                .await
+                .map_err(|e| SwarmError::new("storage_error", e.to_string()))?;
             Ok(SwarmStatusView {
                 swarm: Some(swarm),
                 members,
@@ -248,11 +243,14 @@ pub async fn swarm_status(
                 self_member_id: None,
                 self_member_name: None,
                 self_depth: None,
-                visible_channels: ch_set.into_iter().collect(),
+                visible_channels,
             })
         }
-        SwarmActor::Worker { member, swarm, .. } => {
+        SwarmActor::Worker {
+            member, mut swarm, ..
+        } => {
             let visible: BTreeSet<&str> = member.channels.iter().map(String::as_str).collect();
+            swarm.plan_json = redact_plan_json_for_channels(&swarm.plan_json, &visible);
             let members = store
                 .list_swarm_members(&swarm.swarm_id)
                 .await
@@ -281,6 +279,24 @@ pub async fn swarm_status(
             })
         }
     }
+}
+
+fn redact_plan_json_for_channels(plan_json: &str, visible: &BTreeSet<&str>) -> String {
+    let Ok(mut val) = serde_json::from_str::<serde_json::Value>(plan_json) else {
+        return "{}".to_owned();
+    };
+    if let Some(tasks) = val.get_mut("tasks").and_then(|t| t.as_array_mut()) {
+        tasks.retain(|item| {
+            let ch = item
+                .get("channel")
+                .and_then(|c| c.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("main");
+            visible.contains(ch)
+        });
+    }
+    serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_owned())
 }
 
 /// Return valid model IDs for the Swarm's coordinator session.
@@ -328,13 +344,69 @@ fn collect_model_entries(items: &[serde_json::Value], out: &mut Vec<serde_json::
     }
 }
 
-/// Update Swarm title (Coordinator only).
+async fn ensure_or_load_coordinator_swarm(
+    state: &AppState,
+    store: &crate::store::Store,
+    session_id: &str,
+    meta: &SessionMeta,
+    initial_title: Option<&str>,
+) -> Result<SwarmRecord, SwarmError> {
+    if let Some(sw) = store
+        .active_swarm_for_coordinator(session_id)
+        .await
+        .map_err(|e| SwarmError::new("storage_error", e.to_string()))?
+    {
+        return Ok(sw);
+    }
+    if !session_supports_swarm(state, session_id) {
+        return Err(SwarmError::new(
+            "swarm_unavailable",
+            "Swarm requires target Machine >= 54 and runtime Machine >= 59",
+        ));
+    }
+    let binding = meta
+        .execution_binding
+        .as_ref()
+        .and_then(|b| b.decode().ok())
+        .ok_or_else(|| SwarmError::new("swarm_unavailable", "missing execution binding"))?;
+    let clear_gen = store
+        .session_widget_generation(session_id)
+        .await
+        .map_err(|e| SwarmError::new("storage_error", e.to_string()))?;
+    let default_title = initial_title
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            let t = meta.title.trim();
+            (!t.is_empty()).then_some(t)
+        })
+        .unwrap_or("Swarm");
+    store
+        .ensure_active_swarm(crate::store::swarms::EnsureSwarmRequest {
+            swarm_id: format!("swm-{:032x}", rand::random::<u128>()),
+            coordinator_session_id: session_id.to_owned(),
+            owner_user_id: meta
+                .owner_user_id
+                .clone()
+                .unwrap_or_else(|| "system".to_owned()),
+            provider_account_id: meta.provider_account_id.as_str().to_owned(),
+            runtime_machine_id: meta.machine_id.clone(),
+            target_machine_id: binding.environment.machine_id,
+            title: default_title.to_owned(),
+            clear_generation: clear_gen,
+            now_ms: now_ms(),
+        })
+        .await
+        .map_err(|e| SwarmError::new("storage_error", e.to_string()))
+}
+
+/// Update Swarm title (Coordinator only; may create the active Swarm if called first).
 pub async fn swarm_title(
     state: &Arc<AppState>,
     caller_session_id: &str,
     title: &str,
 ) -> Result<SwarmRecord, SwarmError> {
-    let SwarmActor::Coordinator { session_id, .. } =
+    let SwarmActor::Coordinator { session_id, meta } =
         resolve_actor(state, caller_session_id).await?
     else {
         return Err(SwarmError::new(
@@ -353,11 +425,8 @@ pub async fn swarm_title(
         .store
         .as_ref()
         .ok_or_else(|| SwarmError::new("storage_unavailable", "durable storage unavailable"))?;
-    let swarm = store
-        .active_swarm_for_coordinator(&session_id)
-        .await
-        .map_err(|e| SwarmError::new("storage_error", e.to_string()))?
-        .ok_or_else(|| SwarmError::new("swarm_not_found", "no active swarm for session"))?;
+    let swarm =
+        ensure_or_load_coordinator_swarm(state, store, &session_id, &meta, Some(trimmed)).await?;
     let updated = store
         .set_swarm_title(&swarm.swarm_id, trimmed, now_ms())
         .await
@@ -380,14 +449,15 @@ pub struct PlanTaskInput {
     pub body: String,
 }
 
-/// Update Swarm plan JSON & optional pending task queue (Coordinator only).
+/// Update Swarm plan JSON & optional pending task queue (Coordinator only; may
+/// create the active Swarm if called first).
 pub async fn swarm_plan(
     state: &Arc<AppState>,
     caller_session_id: &str,
     plan: serde_json::Value,
     tasks: Vec<PlanTaskInput>,
 ) -> Result<SwarmRecord, SwarmError> {
-    let SwarmActor::Coordinator { session_id, .. } =
+    let SwarmActor::Coordinator { session_id, meta } =
         resolve_actor(state, caller_session_id).await?
     else {
         return Err(SwarmError::new(
@@ -399,11 +469,7 @@ pub async fn swarm_plan(
         .store
         .as_ref()
         .ok_or_else(|| SwarmError::new("storage_unavailable", "durable storage unavailable"))?;
-    let swarm = store
-        .active_swarm_for_coordinator(&session_id)
-        .await
-        .map_err(|e| SwarmError::new("storage_error", e.to_string()))?
-        .ok_or_else(|| SwarmError::new("swarm_not_found", "no active swarm for session"))?;
+    let swarm = ensure_or_load_coordinator_swarm(state, store, &session_id, &meta, None).await?;
     let plan_json = serde_json::to_string(&plan)
         .map_err(|e| SwarmError::new("invalid_argument", e.to_string()))?;
     let mut rows = Vec::with_capacity(tasks.len());
@@ -453,12 +519,12 @@ pub async fn stop_swarm_member(
         .await
         .map_err(|e| SwarmError::new("storage_error", e.to_string()))?
         .ok_or_else(|| SwarmError::new("member_not_found", "swarm member not found"))?;
+    withdraw_unstamped_notices_for_member(state, &updated, "member_held").await;
     if updated.state.is_active() {
         let _ = state
             .supervisor
             .send(&updated.session_id, AgentCommand::Cancel);
     }
-    withdraw_unstamped_notices_for_member(state, &updated, "member_held").await;
     state
         .hub
         .broadcast_swarm_updated(coordinator_session_id, &swarm.swarm_id);
@@ -596,8 +662,8 @@ pub async fn on_coordinator_config_updated(state: &Arc<AppState>, coordinator_se
         if let Ok(members) = store.list_swarm_members(&updated.swarm_id).await {
             for m in members {
                 if m.enable_write_tools && m.state.is_active() {
-                    let _ = state.supervisor.send(&m.session_id, AgentCommand::Cancel);
                     withdraw_unstamped_notices_for_member(state, &m, "write_fenced").await;
+                    let _ = state.supervisor.send(&m.session_id, AgentCommand::Cancel);
                 }
             }
         }
@@ -614,31 +680,28 @@ pub(crate) async fn withdraw_unstamped_notices_for_member(
     let Some(store) = state.store.as_ref() else {
         return;
     };
-    let Ok(notices) = store.unsettled_swarm_notices_page(None, 200).await else {
+    let Ok(Some(n)) = store
+        .active_swarm_notice_for_participant(&member.swarm_id, &member.member_id)
+        .await
+    else {
         return;
     };
-    for n in notices {
-        if n.swarm_id == member.swarm_id
-            && n.target_participant_id == member.member_id
-            && n.state == NoticeDeliveryState::Enqueued
-            && n.dispatch_started_at_ms.is_none()
+    if n.state == NoticeDeliveryState::Enqueued && n.dispatch_started_at_ms.is_none() {
+        let _commit_guard = state.hub.pending_commit_lock(&member.session_id).await;
+        if store
+            .withdraw_unstamped_swarm_notice(
+                &member.session_id,
+                &n.completion_id,
+                reason,
+                true,
+                now_ms(),
+            )
+            .await
+            .unwrap_or(false)
         {
-            let _commit_guard = state.hub.pending_commit_lock(&member.session_id).await;
-            if store
-                .withdraw_unstamped_swarm_notice(
-                    &member.session_id,
-                    &n.completion_id,
-                    reason,
-                    true,
-                    now_ms(),
-                )
-                .await
-                .unwrap_or(false)
-            {
-                let _ = state
-                    .hub
-                    .withdraw_queued_by_cmid(&member.session_id, &n.completion_id);
-            }
+            let _ = state
+                .hub
+                .withdraw_queued_by_cmid(&member.session_id, &n.completion_id);
         }
     }
 }
@@ -774,6 +837,34 @@ pub fn format_board_message_summary(msg: &SwarmMessageRecord) -> String {
     format!(
         "#{} [{}] {}: {}",
         msg.seq, msg.channel, msg.sender_name, msg.body
+    )
+}
+
+/// Commands that are rejected at the client-command gateway when targeting an
+/// orchestrated child session (Stage 2 Tier B subagent or Stage 3 Swarm worker).
+#[must_use]
+pub fn is_external_child_command_blocked(cmd: &crate::core::Inbound) -> bool {
+    use crate::core::Inbound;
+    matches!(
+        cmd,
+        Inbound::Prompt { .. }
+            | Inbound::Submit { .. }
+            | Inbound::RetryTurn { .. }
+            | Inbound::ResumeTurn { .. }
+            | Inbound::SetConfigOption { .. }
+            | Inbound::ResetSession { .. }
+            | Inbound::ActivateDraft { .. }
+            | Inbound::ActivateAllDrafts { .. }
+            | Inbound::RequestSendQueued { .. }
+            | Inbound::ForcePushQueued { .. }
+            | Inbound::AddDraft { .. }
+            | Inbound::EditDraft { .. }
+            | Inbound::RemoveDraft { .. }
+            | Inbound::ScheduleDraft { .. }
+            | Inbound::UnscheduleDraft { .. }
+            | Inbound::ClearQueue { .. }
+            | Inbound::ClearDrafts { .. }
+            | Inbound::SetPaused { .. }
     )
 }
 

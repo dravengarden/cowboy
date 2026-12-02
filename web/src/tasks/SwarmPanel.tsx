@@ -480,6 +480,52 @@ function SwarmBoardSection({
   );
 }
 
+type PendingSwarmConfirm = { kind: "kill"; member: SwarmMemberRecord } | { kind: "close" };
+
+function SwarmConfirmBanner({
+  confirm,
+  busy,
+  onCancel,
+  onConfirm,
+}: {
+  confirm: PendingSwarmConfirm;
+  busy: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+}): React.JSX.Element {
+  const details =
+    confirm.kind === "kill"
+      ? `Kill @${confirm.member.name} (${confirm.member.member_id})? This permanently stops the worker and deletes its worktree${confirm.member.workspace_path ? ` (${confirm.member.workspace_path})` : ""}${confirm.member.branch_name ? ` on branch ${confirm.member.branch_name}` : ""}.`
+      : "Close this Swarm? All remaining live workers will be killed, their worktrees removed, and pending tasks cancelled.";
+  return (
+    <Alert
+      severity="error"
+      data-swarm-confirm={confirm.kind}
+      sx={{ py: 0.5 }}
+      action={
+        <Stack direction="row" spacing={0.5} alignItems="center">
+          <Button size="small" color="inherit" disabled={busy} onClick={onCancel}>
+            Cancel
+          </Button>
+          <Button
+            size="small"
+            color="error"
+            variant="contained"
+            disabled={busy}
+            onClick={onConfirm}
+          >
+            {confirm.kind === "kill" ? "Confirm Kill" : "Confirm Close"}
+          </Button>
+        </Stack>
+      }
+    >
+      <Typography variant="caption" component="div" sx={{ wordBreak: "break-word" }}>
+        {details}
+      </Typography>
+    </Alert>
+  );
+}
+
 export function SwarmPanel({
   swarm,
   channelFilter,
@@ -491,6 +537,7 @@ export function SwarmPanel({
   onChannelFilterChange: (channel: string | undefined) => void;
   onOpenMemberSession?: ((sessionId: string) => void) | undefined;
 }): React.JSX.Element {
+  const [pendingConfirm, setPendingConfirm] = useState<PendingSwarmConfirm | null>(null);
   const view = swarm.status;
   const record = view?.swarm ?? null;
   if (!record || !view) {
@@ -503,6 +550,17 @@ export function SwarmPanel({
   const counts = countSwarmMembers(view.members);
   const channels = view.visible_channels.length > 0 ? view.visible_channels : ["main"];
   const isActive = record.state === "active";
+
+  const executeConfirmed = (): void => {
+    const current = pendingConfirm;
+    setPendingConfirm(null);
+    if (!current) return;
+    if (current.kind === "kill") {
+      void swarm.killMember(current.member.member_id);
+    } else {
+      void swarm.closeSwarm();
+    }
+  };
 
   return (
     <Box
@@ -524,13 +582,20 @@ export function SwarmPanel({
         loading={swarm.loading}
         busy={swarm.busyKey !== null}
         onRefresh={swarm.refresh}
-        onClose={(): void => {
-          void swarm.closeSwarm();
-        }}
+        onClose={(): void => setPendingConfirm({ kind: "close" })}
       />
+      {pendingConfirm && (
+        <SwarmConfirmBanner
+          confirm={pendingConfirm}
+          busy={swarm.busyKey !== null}
+          onCancel={(): void => setPendingConfirm(null)}
+          onConfirm={executeConfirmed}
+        />
+      )}
       {record.write_fence && (
         <Alert severity="warning" icon={<WarningAmber fontSize="small" />} sx={{ py: 0.25 }}>
-          Write fence active — Swarm cleanup is closing out remaining workers before shutdown.
+          Write fence active — writable workers are paused while Coordinator is in plan/restricted
+          mode.
         </Alert>
       )}
       {swarm.error && (
@@ -569,9 +634,7 @@ export function SwarmPanel({
                 onResume={(id): void => {
                   void swarm.resumeMember(id);
                 }}
-                onKill={(id): void => {
-                  void swarm.killMember(id);
-                }}
+                onKill={(): void => setPendingConfirm({ kind: "kill", member })}
                 onOpenSession={onOpenMemberSession}
               />
             ))

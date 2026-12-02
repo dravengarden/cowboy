@@ -345,6 +345,9 @@ impl Hub {
         let Some(session) = sessions.get(session_id) else {
             return;
         };
+        if session.meta.is_orchestrated_child() {
+            return;
+        }
         let now = now_ms();
         let offers = self.inner.provider_update_offers.lock();
         let meta = derive_session_meta(session, &offers, now).for_client();

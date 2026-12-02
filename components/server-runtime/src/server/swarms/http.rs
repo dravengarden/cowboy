@@ -18,9 +18,20 @@ use serde_json::json;
 
 use super::super::AppState;
 use super::{
-    PostMessageRequest, ReadBoardRequest, SwarmError, close_swarm, owner_post_message,
-    resume_swarm_member, stop_swarm_member, swarm_kill, swarm_read, swarm_status,
+    PostMessageRequest, ReadBoardRequest, SwarmError, close_swarm, kill_swarm_member_by_id,
+    owner_post_message, resume_swarm_member, stop_swarm_member, swarm_read, swarm_status,
 };
+
+fn reject_orchestrated_child(state: &AppState, session_id: &str) -> Option<Response> {
+    if state.hub.is_orchestrated_child(session_id) {
+        Some(error_response(SwarmError::new(
+            "permission_denied",
+            "swarm REST endpoints are only valid on coordinator root sessions",
+        )))
+    } else {
+        None
+    }
+}
 
 fn error_response(err: SwarmError) -> Response {
     let status = match err.code {
@@ -44,6 +55,9 @@ async fn api_get_swarm(
     State(state): State<Arc<AppState>>,
     Path(session_id): Path<String>,
 ) -> Response {
+    if let Some(resp) = reject_orchestrated_child(&state, &session_id) {
+        return resp;
+    }
     match swarm_status(&state, &session_id).await {
         Ok(view) => Json(view).into_response(),
         Err(err) => error_response(err),
@@ -61,15 +75,19 @@ struct MessagesQuery {
 }
 
 /// `GET /api/sessions/{id}/swarm/messages` — read-only board messages (`peek: true`
-/// so Owner viewing the Tasks Pane never advances the Coordinator's read cursor!).
+/// and explicit default `since = 0` so Owner viewing the Tasks Pane is independent
+/// of Coordinator's `last_read_seq` and never advances cursors).
 async fn api_get_messages(
     State(state): State<Arc<AppState>>,
     Path(session_id): Path<String>,
     Query(query): Query<MessagesQuery>,
 ) -> Response {
+    if let Some(resp) = reject_orchestrated_child(&state, &session_id) {
+        return resp;
+    }
     let req = ReadBoardRequest {
         channel: query.channel,
-        since: query.since,
+        since: Some(query.since.unwrap_or(0)),
         limit: query.limit,
         peek: true,
     };
@@ -85,12 +103,15 @@ async fn api_get_messages(
 }
 
 /// `POST /api/sessions/{id}/swarm/messages` — Owner posts to the Swarm board
-/// (`clear_held_on_targets = true` so directly `@mention`ing a held worker resumes it).
+/// (explicitly `@name`-addressed held workers are resumed).
 async fn api_post_message(
     State(state): State<Arc<AppState>>,
     Path(session_id): Path<String>,
     Json(req): Json<PostMessageRequest>,
 ) -> Response {
+    if let Some(resp) = reject_orchestrated_child(&state, &session_id) {
+        return resp;
+    }
     match owner_post_message(&state, &session_id, req).await {
         Ok(out) => Json(json!({
             "message": out.message,
@@ -106,6 +127,9 @@ async fn api_stop_member(
     State(state): State<Arc<AppState>>,
     Path((session_id, member_id)): Path<(String, String)>,
 ) -> Response {
+    if let Some(resp) = reject_orchestrated_child(&state, &session_id) {
+        return resp;
+    }
     match stop_swarm_member(&state, &session_id, &member_id).await {
         Ok(member) => Json(json!({"member": member})).into_response(),
         Err(err) => error_response(err),
@@ -117,18 +141,25 @@ async fn api_resume_member(
     State(state): State<Arc<AppState>>,
     Path((session_id, member_id)): Path<(String, String)>,
 ) -> Response {
+    if let Some(resp) = reject_orchestrated_child(&state, &session_id) {
+        return resp;
+    }
     match resume_swarm_member(&state, &session_id, &member_id).await {
         Ok(member) => Json(json!({"member": member})).into_response(),
         Err(err) => error_response(err),
     }
 }
 
-/// `POST /api/sessions/{id}/swarm/members/{member_id}/kill` — stop & confirm cleanup.
+/// `POST /api/sessions/{id}/swarm/members/{member_id}/kill` — stop & confirm cleanup
+/// strictly by immutable `member_id`.
 async fn api_kill_member(
     State(state): State<Arc<AppState>>,
     Path((session_id, member_id)): Path<(String, String)>,
 ) -> Response {
-    match swarm_kill(&state, &session_id, &member_id).await {
+    if let Some(resp) = reject_orchestrated_child(&state, &session_id) {
+        return resp;
+    }
+    match kill_swarm_member_by_id(&state, &session_id, &member_id).await {
         Ok(member) => Json(json!({"member": member})).into_response(),
         Err(err) => error_response(err),
     }
@@ -139,6 +170,9 @@ async fn api_close_swarm(
     State(state): State<Arc<AppState>>,
     Path(session_id): Path<String>,
 ) -> Response {
+    if let Some(resp) = reject_orchestrated_child(&state, &session_id) {
+        return resp;
+    }
     match close_swarm(&state, &session_id).await {
         Ok(swarm) => Json(json!({"swarm": swarm})).into_response(),
         Err(err) => error_response(err),

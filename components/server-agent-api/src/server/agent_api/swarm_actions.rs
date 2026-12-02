@@ -15,6 +15,7 @@ use super::super::swarms::{
 };
 use super::only_keys;
 use crate::core::SessionMeta;
+use crate::store::swarms::{SwarmOperationLookup, SwarmOperationRecord};
 
 fn success(value: Value) -> Value {
     json!({"schema": 1, "state": "ok", "value": value})
@@ -22,6 +23,63 @@ fn success(value: Value) -> Value {
 
 fn refused(err: SwarmError) -> Value {
     json!({"schema": 1, "state": "error", "error": {"code": err.code, "message": err.message}})
+}
+
+async fn check_op_replay(
+    state: &AppState,
+    caller_session_id: &str,
+    operation: &str,
+    action: &str,
+    args_hash: &str,
+) -> Result<Option<Value>, &'static str> {
+    let Some(store) = state.store.as_ref() else {
+        return Ok(None);
+    };
+    match store
+        .lookup_swarm_operation(caller_session_id, operation, action, args_hash)
+        .await
+        .map_err(|_| "unavailable")?
+    {
+        SwarmOperationLookup::Missing => Ok(None),
+        SwarmOperationLookup::Found(rec) => {
+            let mut val: Value =
+                serde_json::from_str(&rec.result_json).unwrap_or_else(|_| json!({}));
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("replayed".to_owned(), Value::Bool(true));
+            }
+            Ok(Some(success(val)))
+        }
+        SwarmOperationLookup::Conflict => Ok(Some(refused(SwarmError::new(
+            "operation_conflict",
+            "operation id used with different action or arguments",
+        )))),
+    }
+}
+
+async fn save_op_result(
+    state: &AppState,
+    caller_session_id: &str,
+    operation: &str,
+    action: &str,
+    args_hash: &str,
+    resolved_target_id: Option<String>,
+    value: &Value,
+) {
+    let Some(store) = state.store.as_ref() else {
+        return;
+    };
+    let result_json = serde_json::to_string(value).unwrap_or_else(|_| "{}".to_owned());
+    let _ = store
+        .record_swarm_operation(SwarmOperationRecord {
+            caller_session_id: caller_session_id.to_owned(),
+            operation_id: operation.to_owned(),
+            action: action.to_owned(),
+            args_hash: args_hash.to_owned(),
+            resolved_target_id,
+            result_json,
+            created_at_ms: chrono::Utc::now().timestamp_millis(),
+        })
+        .await;
 }
 
 /// Whether `meta` may host a Stage 3 Cowboy-hosted Swarm as Coordinator.
@@ -83,15 +141,35 @@ pub(super) async fn execute_read(
     state: &Arc<AppState>,
     meta: &SessionMeta,
     args: Value,
+    operation: &str,
 ) -> Result<Value, &'static str> {
+    let args_hash = crate::managed_calls::canonical_digest(&args);
+    if let Some(replayed) =
+        check_op_replay(state, &meta.id, operation, "swarm.read", &args_hash).await?
+    {
+        return Ok(replayed);
+    }
     let req: ReadBoardRequest = serde_json::from_value(args).map_err(|_| "invalid_argument")?;
     match swarm_read(state, &meta.id, req).await {
-        Ok(out) => Ok(success(json!({
-            "messages": out.messages,
-            "effective_since": out.effective_since,
-            "highest_returned_seq": out.highest_returned_seq,
-            "cursors_advanced": out.cursors_advanced,
-        }))),
+        Ok(out) => {
+            let val = json!({
+                "messages": out.messages,
+                "effective_since": out.effective_since,
+                "highest_returned_seq": out.highest_returned_seq,
+                "cursors_advanced": out.cursors_advanced,
+            });
+            save_op_result(
+                state,
+                &meta.id,
+                operation,
+                "swarm.read",
+                &args_hash,
+                None,
+                &val,
+            )
+            .await;
+            Ok(success(val))
+        }
         Err(err) => Ok(refused(err)),
     }
 }
@@ -139,10 +217,31 @@ pub(super) async fn execute_claim(
     state: &Arc<AppState>,
     meta: &SessionMeta,
     args: Value,
+    operation: &str,
 ) -> Result<Value, &'static str> {
+    let args_hash = crate::managed_calls::canonical_digest(&args);
+    if let Some(replayed) =
+        check_op_replay(state, &meta.id, operation, "swarm.claim", &args_hash).await?
+    {
+        return Ok(replayed);
+    }
     let req: ClaimArgs = serde_json::from_value(args).map_err(|_| "invalid_argument")?;
     match swarm_claim(state, &meta.id, req.channel.as_deref()).await {
-        Ok(task) => Ok(success(json!({"task": task}))),
+        Ok(task) => {
+            let target_id = task.as_ref().map(|t| t.task_id.clone());
+            let val = json!({"task": task});
+            save_op_result(
+                state,
+                &meta.id,
+                operation,
+                "swarm.claim",
+                &args_hash,
+                target_id,
+                &val,
+            )
+            .await;
+            Ok(success(val))
+        }
         Err(err) => Ok(refused(err)),
     }
 }
@@ -158,10 +257,37 @@ pub(super) async fn execute_complete_task(
     state: &Arc<AppState>,
     meta: &SessionMeta,
     args: Value,
+    operation: &str,
 ) -> Result<Value, &'static str> {
+    let args_hash = crate::managed_calls::canonical_digest(&args);
+    if let Some(replayed) = check_op_replay(
+        state,
+        &meta.id,
+        operation,
+        "swarm.complete_task",
+        &args_hash,
+    )
+    .await?
+    {
+        return Ok(replayed);
+    }
     let req: CompleteTaskArgs = serde_json::from_value(args).map_err(|_| "invalid_argument")?;
     match swarm_complete_task(state, &meta.id, &req.task_id, &req.summary).await {
-        Ok((task, message)) => Ok(success(json!({"task": task, "message": message}))),
+        Ok((task, message)) => {
+            let target_id = Some(task.task_id.clone());
+            let val = json!({"task": task, "message": message});
+            save_op_result(
+                state,
+                &meta.id,
+                operation,
+                "swarm.complete_task",
+                &args_hash,
+                target_id,
+                &val,
+            )
+            .await;
+            Ok(success(val))
+        }
         Err(err) => Ok(refused(err)),
     }
 }
@@ -177,10 +303,38 @@ pub(super) async fn execute_model(
     state: &Arc<AppState>,
     meta: &SessionMeta,
     args: Value,
+    operation: &str,
 ) -> Result<Value, &'static str> {
+    let args_hash = crate::managed_calls::canonical_digest(&args);
+    if let Some(replayed) =
+        check_op_replay(state, &meta.id, operation, "swarm.model", &args_hash).await?
+    {
+        return Ok(replayed);
+    }
     let req: ModelArgs = serde_json::from_value(args).map_err(|_| "invalid_argument")?;
     match swarm_model(state, &meta.id, req.name.as_deref(), &req.model).await {
-        Ok(member) => Ok(success(json!({"member": member}))),
+        Ok(val) => {
+            let target_id = val
+                .pointer("/member/member_id")
+                .and_then(|v| v.as_str())
+                .map(str::to_owned)
+                .or_else(|| {
+                    val.get("session_id")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_owned)
+                });
+            save_op_result(
+                state,
+                &meta.id,
+                operation,
+                "swarm.model",
+                &args_hash,
+                target_id,
+                &val,
+            )
+            .await;
+            Ok(success(val))
+        }
         Err(err) => Ok(refused(err)),
     }
 }
@@ -195,10 +349,31 @@ pub(super) async fn execute_kill(
     state: &Arc<AppState>,
     meta: &SessionMeta,
     args: Value,
+    operation: &str,
 ) -> Result<Value, &'static str> {
+    let args_hash = crate::managed_calls::canonical_digest(&args);
+    if let Some(replayed) =
+        check_op_replay(state, &meta.id, operation, "swarm.kill", &args_hash).await?
+    {
+        return Ok(replayed);
+    }
     let req: TargetMemberArgs = serde_json::from_value(args).map_err(|_| "invalid_argument")?;
     match swarm_kill(state, &meta.id, &req.name).await {
-        Ok(member) => Ok(success(json!({"member": member}))),
+        Ok(member) => {
+            let target_id = Some(member.member_id.clone());
+            let val = json!({"member": member});
+            save_op_result(
+                state,
+                &meta.id,
+                operation,
+                "swarm.kill",
+                &args_hash,
+                target_id,
+                &val,
+            )
+            .await;
+            Ok(success(val))
+        }
         Err(err) => Ok(refused(err)),
     }
 }
@@ -207,6 +382,7 @@ pub(super) async fn execute_stop(
     state: &Arc<AppState>,
     meta: &SessionMeta,
     args: Value,
+    operation: &str,
 ) -> Result<Value, &'static str> {
     if meta.swarm_member_id.is_some() {
         return Ok(refused(SwarmError::new(
@@ -214,10 +390,30 @@ pub(super) async fn execute_stop(
             "only the swarm coordinator can stop/hold members",
         )));
     }
+    let args_hash = crate::managed_calls::canonical_digest(&args);
+    if let Some(replayed) =
+        check_op_replay(state, &meta.id, operation, "swarm.stop", &args_hash).await?
+    {
+        return Ok(replayed);
+    }
     let req: TargetMemberArgs = serde_json::from_value(args).map_err(|_| "invalid_argument")?;
     let member_id = resolve_member_id_for_coord(state, &meta.id, &req.name).await?;
     match stop_swarm_member(state, &meta.id, &member_id).await {
-        Ok(member) => Ok(success(json!({"member": member}))),
+        Ok(member) => {
+            let target_id = Some(member.member_id.clone());
+            let val = json!({"member": member});
+            save_op_result(
+                state,
+                &meta.id,
+                operation,
+                "swarm.stop",
+                &args_hash,
+                target_id,
+                &val,
+            )
+            .await;
+            Ok(success(val))
+        }
         Err(err) => Ok(refused(err)),
     }
 }
@@ -226,6 +422,7 @@ pub(super) async fn execute_resume(
     state: &Arc<AppState>,
     meta: &SessionMeta,
     args: Value,
+    operation: &str,
 ) -> Result<Value, &'static str> {
     if meta.swarm_member_id.is_some() {
         return Ok(refused(SwarmError::new(
@@ -233,10 +430,30 @@ pub(super) async fn execute_resume(
             "only the swarm coordinator can resume members",
         )));
     }
+    let args_hash = crate::managed_calls::canonical_digest(&args);
+    if let Some(replayed) =
+        check_op_replay(state, &meta.id, operation, "swarm.resume", &args_hash).await?
+    {
+        return Ok(replayed);
+    }
     let req: TargetMemberArgs = serde_json::from_value(args).map_err(|_| "invalid_argument")?;
     let member_id = resolve_member_id_for_coord(state, &meta.id, &req.name).await?;
     match resume_swarm_member(state, &meta.id, &member_id).await {
-        Ok(member) => Ok(success(json!({"member": member}))),
+        Ok(member) => {
+            let target_id = Some(member.member_id.clone());
+            let val = json!({"member": member});
+            save_op_result(
+                state,
+                &meta.id,
+                operation,
+                "swarm.resume",
+                &args_hash,
+                target_id,
+                &val,
+            )
+            .await;
+            Ok(success(val))
+        }
         Err(err) => Ok(refused(err)),
     }
 }
@@ -271,10 +488,31 @@ pub(super) async fn execute_title(
     state: &Arc<AppState>,
     meta: &SessionMeta,
     args: Value,
+    operation: &str,
 ) -> Result<Value, &'static str> {
+    let args_hash = crate::managed_calls::canonical_digest(&args);
+    if let Some(replayed) =
+        check_op_replay(state, &meta.id, operation, "swarm.title", &args_hash).await?
+    {
+        return Ok(replayed);
+    }
     let req: TitleArgs = serde_json::from_value(args).map_err(|_| "invalid_argument")?;
     match swarm_title(state, &meta.id, &req.title).await {
-        Ok(swarm) => Ok(success(json!({"swarm": swarm}))),
+        Ok(swarm) => {
+            let target_id = Some(swarm.swarm_id.clone());
+            let val = json!({"swarm": swarm});
+            save_op_result(
+                state,
+                &meta.id,
+                operation,
+                "swarm.title",
+                &args_hash,
+                target_id,
+                &val,
+            )
+            .await;
+            Ok(success(val))
+        }
         Err(err) => Ok(refused(err)),
     }
 }
@@ -291,10 +529,38 @@ pub(super) async fn execute_plan(
     state: &Arc<AppState>,
     meta: &SessionMeta,
     args: Value,
+    operation: &str,
 ) -> Result<Value, &'static str> {
+    let args_hash = crate::managed_calls::canonical_digest(&args);
+    if let Some(replayed) =
+        check_op_replay(state, &meta.id, operation, "swarm.plan", &args_hash).await?
+    {
+        return Ok(replayed);
+    }
     let req: PlanArgs = serde_json::from_value(args).map_err(|_| "invalid_argument")?;
-    match swarm_plan(state, &meta.id, req.plan, req.tasks).await {
-        Ok(swarm) => Ok(success(json!({"swarm": swarm}))),
+    let mut tasks = req.tasks;
+    if tasks.is_empty()
+        && let Some(nested) = req.plan.get("tasks")
+        && let Ok(parsed) = serde_json::from_value::<Vec<PlanTaskInput>>(nested.clone())
+    {
+        tasks = parsed;
+    }
+    match swarm_plan(state, &meta.id, req.plan, tasks).await {
+        Ok(swarm) => {
+            let target_id = Some(swarm.swarm_id.clone());
+            let val = json!({"swarm": swarm});
+            save_op_result(
+                state,
+                &meta.id,
+                operation,
+                "swarm.plan",
+                &args_hash,
+                target_id,
+                &val,
+            )
+            .await;
+            Ok(success(val))
+        }
         Err(err) => Ok(refused(err)),
     }
 }
@@ -302,6 +568,7 @@ pub(super) async fn execute_plan(
 pub(super) async fn execute_close(
     state: &Arc<AppState>,
     meta: &SessionMeta,
+    operation: &str,
 ) -> Result<Value, &'static str> {
     if meta.swarm_member_id.is_some() {
         return Ok(refused(SwarmError::new(
@@ -309,8 +576,28 @@ pub(super) async fn execute_close(
             "only the swarm coordinator can close the swarm",
         )));
     }
+    let args_hash = crate::managed_calls::canonical_digest(&json!({}));
+    if let Some(replayed) =
+        check_op_replay(state, &meta.id, operation, "swarm.close", &args_hash).await?
+    {
+        return Ok(replayed);
+    }
     match close_swarm(state, &meta.id).await {
-        Ok(swarm) => Ok(success(json!({"swarm": swarm}))),
+        Ok(swarm) => {
+            let target_id = Some(swarm.swarm_id.clone());
+            let val = json!({"swarm": swarm});
+            save_op_result(
+                state,
+                &meta.id,
+                operation,
+                "swarm.close",
+                &args_hash,
+                target_id,
+                &val,
+            )
+            .await;
+            Ok(success(val))
+        }
         Err(err) => Ok(refused(err)),
     }
 }

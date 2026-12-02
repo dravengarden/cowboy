@@ -10,8 +10,8 @@ use super::queries::{
 use super::types::{
     COORDINATOR_PARTICIPANT_ID, ERROR_MAX_BYTES, PLAN_JSON_MAX_BYTES, SWARM_TITLE_MAX_BYTES,
     SwarmMemberRecord, SwarmMemberState, SwarmMessageRecord, SwarmNoticeRecord,
-    SwarmReadCursorRecord, SwarmRecord, SwarmTaskRecord, TASK_BODY_MAX_BYTES,
-    TASK_SUMMARY_MAX_BYTES, TASK_TITLE_MAX_BYTES,
+    SwarmOperationLookup, SwarmOperationRecord, SwarmReadCursorRecord, SwarmRecord, SwarmState,
+    SwarmTaskRecord, TASK_BODY_MAX_BYTES, TASK_SUMMARY_MAX_BYTES, TASK_TITLE_MAX_BYTES,
 };
 use crate::store::PostgresStorage;
 use crate::store::background_commands::sanitize_store_text;
@@ -25,15 +25,17 @@ macro_rules! swarm_lifecycle_impl {
         $for_update:literal,
         $max_fn:literal,
         $soft_delete_sql:literal,
-        $claim_sql:literal
+        $skip_locked:literal
     ) => {
         impl $backend {
             /// Settle a Swarm worker's completed/stopped turn (`working -> waiting`
-            /// CAS on `active_turn_seq`). If the worker did not post to the board
-            /// during this turn (`last_post_seq <= turn_start_post_seq`), appends
-            /// a system board note targeting `member.spawned_by_id` directly by
-            /// immutable participant ID (falling back to `"coordinator"` if the
+            /// CAS on `active_turn_seq`). Follows global lock order (`swarms` ->
+            /// `swarm_members`). If the worker did not post to the board during
+            /// this turn (`last_post_seq <= turn_start_post_seq`), appends a system
+            /// board note on `member.assignment_channel` targeting ONLY
+            /// `member.spawned_by_id` (falling back to `"coordinator"` if the
             /// spawner is no longer active).
+            #[allow(clippy::too_many_lines)]
             pub(super) async fn settle_swarm_member_turn(
                 &self,
                 member_id: &str,
@@ -41,7 +43,25 @@ macro_rules! swarm_lifecycle_impl {
                 reply_preview: Option<&str>,
                 now_ms: i64,
             ) -> Result<Option<(SwarmMemberRecord, Option<SwarmMessageRecord>)>> {
+                let pre_swarm_id: Option<String> = sqlx::query_scalar(
+                    "SELECT swarm_id FROM swarm_members WHERE member_id = $1",
+                )
+                .bind(member_id)
+                .fetch_optional(&self.pool)
+                .await?;
+                let Some(swarm_id) = pre_swarm_id else {
+                    return Ok(None);
+                };
                 let mut tx = self.pool.begin_with($begin).await?;
+                // Global lock order: lock swarms row BEFORE swarm_members.
+                let sw_lock = format!(
+                    "SELECT swarm_id FROM swarms WHERE swarm_id = $1{}",
+                    $for_update
+                );
+                let _: Option<String> = sqlx::query_scalar(&sw_lock)
+                    .bind(&swarm_id)
+                    .fetch_optional(&mut *tx)
+                    .await?;
                 let sel = format!(
                     "SELECT {MEMBER_COLS} FROM swarm_members WHERE member_id = $1{}",
                     $for_update
@@ -115,10 +135,15 @@ macro_rules! swarm_lifecycle_impl {
                     } else {
                         settled.spawned_by_name.clone()
                     };
+                    let note_channel = if settled.assignment_channel.is_empty() {
+                        "main"
+                    } else {
+                        settled.assignment_channel.as_str()
+                    };
                     let msg = Self::append_system_message_tx(
                         &mut tx,
                         &settled.swarm_id,
-                        "main",
+                        note_channel,
                         &body,
                         &[target_pid],
                         &[mention_label],
@@ -310,20 +335,97 @@ macro_rules! swarm_lifecycle_impl {
                 row.map(MemberRow::decode).transpose()
             }
 
+            #[allow(clippy::too_many_arguments)]
             pub(super) async fn claim_next_swarm_task(
                 &self,
                 swarm_id: &str,
                 member_id: &str,
                 member_name: &str,
+                visible_channels: &[String],
                 channel_filter: Option<&str>,
                 now_ms: i64,
             ) -> Result<Option<SwarmTaskRecord>> {
+                if let Some(ch) = channel_filter
+                    && !visible_channels.is_empty()
+                    && !visible_channels.iter().any(|v| v == ch)
+                {
+                    return Ok(None);
+                }
                 let mut tx = self.pool.begin_with($begin).await?;
-                let row = sqlx::query_as::<_, TaskRow>($claim_sql)
+                let sw_sql = format!(
+                    "SELECT {SWARM_COLS} FROM swarms WHERE swarm_id = $1{}",
+                    $for_update
+                );
+                let Some(sw_row) = sqlx::query_as::<_, SwarmRow>(&sw_sql)
                     .bind(swarm_id)
+                    .fetch_optional(&mut *tx)
+                    .await?
+                else {
+                    tx.rollback().await?;
+                    return Ok(None);
+                };
+                if sw_row.decode()?.state != SwarmState::Active {
+                    tx.rollback().await?;
+                    return Ok(None);
+                }
+                if member_id != COORDINATOR_PARTICIPANT_ID {
+                    let m_sql = format!(
+                        "SELECT {MEMBER_COLS} FROM swarm_members \
+                         WHERE swarm_id = $1 AND member_id = $2{}",
+                        $for_update
+                    );
+                    let Some(m_row) = sqlx::query_as::<_, MemberRow>(&m_sql)
+                        .bind(swarm_id)
+                        .bind(member_id)
+                        .fetch_optional(&mut *tx)
+                        .await?
+                    else {
+                        tx.rollback().await?;
+                        return Ok(None);
+                    };
+                    let member = m_row.decode()?;
+                    if member.state.is_terminal_or_stopping() || member.held {
+                        tx.rollback().await?;
+                        return Ok(None);
+                    }
+                }
+                let mut qb = sqlx::QueryBuilder::<$db>::new(
+                    "SELECT task_id FROM swarm_tasks WHERE swarm_id = ",
+                );
+                qb.push_bind(swarm_id).push(" AND status = 'pending'");
+                if let Some(ch) = channel_filter {
+                    qb.push(" AND channel = ").push_bind(ch);
+                } else if !visible_channels.is_empty() {
+                    qb.push(" AND channel IN (");
+                    let mut sep = qb.separated(", ");
+                    for ch in visible_channels {
+                        sep.push_bind(ch.as_str());
+                    }
+                    sep.push_unseparated(")");
+                }
+                qb.push(" ORDER BY created_at_ms ASC, task_id ASC LIMIT 1")
+                    .push($skip_locked);
+                let next_task_id: Option<String> = qb
+                    .build_query_scalar::<String>()
+                    .fetch_optional(&mut *tx)
+                    .await?;
+                let Some(task_id) = next_task_id else {
+                    tx.rollback().await?;
+                    return Ok(None);
+                };
+                let upd = format!(
+                    "UPDATE swarm_tasks \
+                     SET status = 'in_progress', claimed_by_id = $3, claimed_by_name = $4, \
+                         updated_at_ms = {}(updated_at_ms + 1, $5) \
+                     WHERE swarm_id = $1 AND task_id = $2 AND status = 'pending' \
+                     RETURNING {TASK_COLS}",
+                    $max_fn
+                );
+                let row = sqlx::query_as::<_, TaskRow>(&upd)
+                    .bind(swarm_id)
+                    .bind(&task_id)
                     .bind(member_id)
                     .bind(member_name)
-                    .bind(channel_filter)
                     .bind(now_ms)
                     .fetch_optional(&mut *tx)
                     .await?;
@@ -341,6 +443,23 @@ macro_rules! swarm_lifecycle_impl {
                 now_ms: i64,
             ) -> Result<Option<(SwarmTaskRecord, SwarmMessageRecord)>> {
                 let mut tx = self.pool.begin_with($begin).await?;
+                // Global lock order: lock swarms row BEFORE swarm_tasks.
+                let sw_sql = format!(
+                    "SELECT {SWARM_COLS} FROM swarms WHERE swarm_id = $1{}",
+                    $for_update
+                );
+                let Some(sw_row) = sqlx::query_as::<_, SwarmRow>(&sw_sql)
+                    .bind(swarm_id)
+                    .fetch_optional(&mut *tx)
+                    .await?
+                else {
+                    tx.rollback().await?;
+                    return Ok(None);
+                };
+                if sw_row.decode()?.state != SwarmState::Active {
+                    tx.rollback().await?;
+                    return Ok(None);
+                }
                 let safe_summary = sanitize_store_text(summary, TASK_SUMMARY_MAX_BYTES);
                 let is_coord = actor_participant_id == COORDINATOR_PARTICIPANT_ID;
                 let sql = format!(
@@ -395,6 +514,14 @@ macro_rules! swarm_lifecycle_impl {
                 now_ms: i64,
             ) -> Result<Option<SwarmMemberRecord>> {
                 let mut tx = self.pool.begin_with($begin).await?;
+                let sw_lock = format!(
+                    "SELECT swarm_id FROM swarms WHERE swarm_id = $1{}",
+                    $for_update
+                );
+                let _: Option<String> = sqlx::query_scalar(&sw_lock)
+                    .bind(swarm_id)
+                    .fetch_optional(&mut *tx)
+                    .await?;
                 let safe_err = error.map(|e| sanitize_store_text(e, ERROR_MAX_BYTES));
                 let sql = format!(
                     "UPDATE swarm_members \
@@ -428,7 +555,24 @@ macro_rules! swarm_lifecycle_impl {
                 member_id: &str,
                 now_ms: i64,
             ) -> Result<Option<SwarmMemberRecord>> {
+                let pre_swarm_id: Option<String> = sqlx::query_scalar(
+                    "SELECT swarm_id FROM swarm_members WHERE member_id = $1",
+                )
+                .bind(member_id)
+                .fetch_optional(&self.pool)
+                .await?;
+                let Some(swarm_id) = pre_swarm_id else {
+                    return Ok(None);
+                };
                 let mut tx = self.pool.begin_with($begin).await?;
+                let sw_lock = format!(
+                    "SELECT swarm_id FROM swarms WHERE swarm_id = $1{}",
+                    $for_update
+                );
+                let _: Option<String> = sqlx::query_scalar(&sw_lock)
+                    .bind(&swarm_id)
+                    .fetch_optional(&mut *tx)
+                    .await?;
                 let sql = format!(
                     "UPDATE swarm_members \
                      SET state = 'killed', cleanup_state = 'confirmed', \
@@ -466,7 +610,24 @@ macro_rules! swarm_lifecycle_impl {
                 error: &str,
                 now_ms: i64,
             ) -> Result<Option<SwarmMemberRecord>> {
+                let pre_swarm_id: Option<String> = sqlx::query_scalar(
+                    "SELECT swarm_id FROM swarm_members WHERE member_id = $1",
+                )
+                .bind(member_id)
+                .fetch_optional(&self.pool)
+                .await?;
+                let Some(swarm_id) = pre_swarm_id else {
+                    return Ok(None);
+                };
                 let mut tx = self.pool.begin_with($begin).await?;
+                let sw_lock = format!(
+                    "SELECT swarm_id FROM swarms WHERE swarm_id = $1{}",
+                    $for_update
+                );
+                let _: Option<String> = sqlx::query_scalar(&sw_lock)
+                    .bind(&swarm_id)
+                    .fetch_optional(&mut *tx)
+                    .await?;
                 let safe_err = sanitize_store_text(error, ERROR_MAX_BYTES);
                 let sql = format!(
                     "UPDATE swarm_members \
@@ -622,7 +783,11 @@ macro_rules! swarm_lifecycle_impl {
                          updated_at_ms = {}(updated_at_ms + 1, $3) \
                      WHERE swarm_id = $1 AND state = 'active' \
                        AND next_message_seq = $2 \
-                       AND last_stall_notified_seq < $2",
+                       AND last_stall_notified_seq < $2 \
+                       AND NOT EXISTS ( \
+                           SELECT 1 FROM swarm_members \
+                           WHERE swarm_id = $1 AND state IN ('starting', 'working') \
+                       )",
                     $max_fn
                 );
                 let res = sqlx::query(&upd)
@@ -894,6 +1059,214 @@ macro_rules! swarm_lifecycle_impl {
                     .map(SwarmRow::decode)
                     .collect()
             }
+
+            /// Authoritative durable `SwarmLaunchPolicy` table for every member
+            /// session in `swarm_members`, used by `startup_restore` to reconcile
+            /// Hub session identities fail-closed against DB truth.
+            pub(super) async fn all_swarm_member_policies(
+                &self,
+            ) -> Result<Vec<(String, cowboy_wire::runtime_wire::SwarmLaunchPolicy)>> {
+                #[derive(sqlx::FromRow)]
+                struct PolicyRow {
+                    session_id: String,
+                    swarm_id: String,
+                    coordinator_session_id: String,
+                    member_id: String,
+                    name: String,
+                    depth: i64,
+                    enable_write_tools: bool,
+                    enable_mcp_tools: bool,
+                }
+                let rows: Vec<PolicyRow> = sqlx::query_as(
+                    "SELECT m.session_id, m.swarm_id, s.coordinator_session_id, \
+                            m.member_id, m.name, m.depth, m.enable_write_tools, m.enable_mcp_tools \
+                     FROM swarm_members AS m \
+                     JOIN swarms AS s ON s.swarm_id = m.swarm_id",
+                )
+                .fetch_all(&self.pool)
+                .await?;
+                let mut out = Vec::with_capacity(rows.len());
+                for r in rows {
+                    let depth = u8::try_from(r.depth).unwrap_or(2);
+                    out.push((
+                        r.session_id,
+                        cowboy_wire::runtime_wire::SwarmLaunchPolicy {
+                            swarm_id: r.swarm_id,
+                            coordinator_session_id: r.coordinator_session_id,
+                            member_id: r.member_id,
+                            member_name: r.name,
+                            depth,
+                            enable_write_tools: r.enable_write_tools,
+                            enable_mcp_tools: r.enable_mcp_tools,
+                        },
+                    ));
+                }
+                Ok(out)
+            }
+
+            pub(super) async fn lookup_swarm_operation(
+                &self,
+                caller_session_id: &str,
+                operation_id: &str,
+                action: &str,
+                args_hash: &str,
+            ) -> Result<SwarmOperationLookup> {
+                #[derive(sqlx::FromRow)]
+                struct OpRow {
+                    action: String,
+                    args_hash: String,
+                    resolved_target_id: Option<String>,
+                    result_json: String,
+                    created_at_ms: i64,
+                }
+                let row: Option<OpRow> = sqlx::query_as(
+                    "SELECT action, args_hash, resolved_target_id, result_json, created_at_ms \
+                     FROM swarm_operations \
+                     WHERE caller_session_id = $1 AND operation_id = $2",
+                )
+                .bind(caller_session_id)
+                .bind(operation_id)
+                .fetch_optional(&self.pool)
+                .await?;
+                let Some(row) = row else {
+                    return Ok(SwarmOperationLookup::Missing);
+                };
+                if row.action != action || row.args_hash != args_hash {
+                    return Ok(SwarmOperationLookup::Conflict);
+                }
+                Ok(SwarmOperationLookup::Found(SwarmOperationRecord {
+                    caller_session_id: caller_session_id.to_owned(),
+                    operation_id: operation_id.to_owned(),
+                    action: row.action,
+                    args_hash: row.args_hash,
+                    resolved_target_id: row.resolved_target_id,
+                    result_json: row.result_json,
+                    created_at_ms: row.created_at_ms,
+                }))
+            }
+
+            pub(super) async fn record_swarm_operation(
+                &self,
+                rec: SwarmOperationRecord,
+            ) -> Result<()> {
+                sqlx::query(
+                    "INSERT INTO swarm_operations \
+                     (caller_session_id, operation_id, action, args_hash, resolved_target_id, result_json, created_at_ms) \
+                     VALUES ($1, $2, $3, $4, $5, $6, $7) \
+                     ON CONFLICT (caller_session_id, operation_id) DO NOTHING",
+                )
+                .bind(&rec.caller_session_id)
+                .bind(&rec.operation_id)
+                .bind(&rec.action)
+                .bind(&rec.args_hash)
+                .bind(rec.resolved_target_id.as_deref())
+                .bind(&rec.result_json)
+                .bind(rec.created_at_ms)
+                .execute(&self.pool)
+                .await?;
+                Ok(())
+            }
+
+            /// Resolve a `cowboy_receipt(domain: "swarm", operation)` lookup scoped
+            /// strictly to `caller_session_id` (checks `swarm_operations`, then
+            /// `swarm_members` by `operation_id`, then `swarm_messages` by `operation_id`).
+            pub(super) async fn get_swarm_receipt(
+                &self,
+                caller_session_id: &str,
+                operation_id: &str,
+            ) -> Result<Option<serde_json::Value>> {
+                let op_row: Option<(String, Option<String>, String, i64)> = sqlx::query_as(
+                    "SELECT action, resolved_target_id, result_json, created_at_ms \
+                     FROM swarm_operations \
+                     WHERE caller_session_id = $1 AND operation_id = $2",
+                )
+                .bind(caller_session_id)
+                .bind(operation_id)
+                .fetch_optional(&self.pool)
+                .await?;
+                if let Some((action, resolved_target_id, result_json, created_at_ms)) = op_row {
+                    let result: serde_json::Value = serde_json::from_str(&result_json)
+                        .unwrap_or_else(|_| serde_json::Value::String(result_json));
+                    return Ok(Some(serde_json::json!({
+                        "status": "committed",
+                        "domain": "swarm",
+                        "operation": operation_id,
+                        "action": action,
+                        "resolved_target_id": resolved_target_id,
+                        "created_at_ms": created_at_ms,
+                        "result": result,
+                    })));
+                }
+                // Check swarm_members (swarm.add) scoped to caller as coordinator or spawner.
+                let member_rows: Vec<MemberRow> = sqlx::query_as(
+                    "SELECT m.member_id, m.swarm_id, m.name, m.session_id, m.owner_user_id, \
+                            m.provider_account_id, m.runtime_machine_id, m.target_machine_id, \
+                            m.operation_id, m.shard_index, m.args_hash, m.spawned_by_id, \
+                            m.spawned_by_name, m.depth, m.workspace_mode, m.workspace_path, \
+                            m.branch_name, m.model, m.enable_write_tools, m.enable_mcp_tools, \
+                            m.forked_from_participant_id, m.forked_from_session_id, \
+                            m.forked_before_seq, m.fork_mode, m.channels_json, m.assignment_channel, \
+                            m.initial_prompt, m.state, m.cleanup_state, m.held, m.turn_count, \
+                            m.active_turn_seq, m.turn_start_post_seq, m.wake_generation, \
+                            m.last_post_seq, m.last_post_at_ms, m.last_wake_dispatched_at_ms, \
+                            m.budget_notified_at_ms, m.clear_generation, m.last_error, \
+                            m.created_at_ms, m.updated_at_ms, m.killed_at_ms \
+                     FROM swarm_members AS m \
+                     JOIN swarms AS s ON s.swarm_id = m.swarm_id \
+                     LEFT JOIN swarm_members AS sp \
+                       ON sp.swarm_id = m.swarm_id AND sp.member_id = m.spawned_by_id \
+                     WHERE m.operation_id = $1 \
+                       AND ((m.spawned_by_id = 'coordinator' AND s.coordinator_session_id = $2) \
+                            OR sp.session_id = $2) \
+                     ORDER BY m.shard_index ASC",
+                )
+                .bind(operation_id)
+                .bind(caller_session_id)
+                .fetch_all(&self.pool)
+                .await?;
+                if !member_rows.is_empty() {
+                    let members: Vec<SwarmMemberRecord> = member_rows
+                        .into_iter()
+                        .map(MemberRow::decode)
+                        .collect::<Result<Vec<_>>>()?;
+                    return Ok(Some(serde_json::json!({
+                        "status": "committed",
+                        "domain": "swarm",
+                        "operation": operation_id,
+                        "action": "swarm.add",
+                        "members": members,
+                    })));
+                }
+                // Check swarm_messages (swarm.post) scoped to caller as sender.
+                let msg_row: Option<super::queries::MessageRow> = sqlx::query_as(
+                    "SELECT msg.swarm_id, msg.seq, msg.channel, msg.sender_participant_id, \
+                            msg.sender_name, msg.sender_kind, msg.body, msg.mentions_json, \
+                            msg.screenshot_json, msg.operation_id, msg.created_at_ms \
+                     FROM swarm_messages AS msg \
+                     JOIN swarms AS s ON s.swarm_id = msg.swarm_id \
+                     LEFT JOIN swarm_members AS sm \
+                       ON sm.swarm_id = msg.swarm_id AND sm.member_id = msg.sender_participant_id \
+                     WHERE msg.operation_id = $1 \
+                       AND ((msg.sender_participant_id = 'coordinator' AND s.coordinator_session_id = $2) \
+                            OR sm.session_id = $2) \
+                     LIMIT 1",
+                )
+                .bind(operation_id)
+                .bind(caller_session_id)
+                .fetch_optional(&self.pool)
+                .await?;
+                if let Some(row) = msg_row {
+                    let message = row.decode()?;
+                    return Ok(Some(serde_json::json!({
+                        "status": "committed",
+                        "domain": "swarm",
+                        "operation": operation_id,
+                        "action": "swarm.post",
+                        "message": message,
+                    })));
+                }
+                Ok(None)
+            }
         }
     };
 }
@@ -905,21 +1278,7 @@ swarm_lifecycle_impl!(
     " FOR UPDATE",
     "GREATEST",
     "UPDATE sessions SET deleted_at = COALESCE(deleted_at, to_timestamp($2 / 1000.0)), updated_at = now() WHERE id = $1",
-    "WITH next AS ( \
-        SELECT task_id FROM swarm_tasks \
-        WHERE swarm_id = $1 AND status = 'pending' \
-          AND ($4::text IS NULL OR channel = $4::text) \
-        ORDER BY created_at_ms ASC, task_id ASC \
-        LIMIT 1 FOR UPDATE SKIP LOCKED \
-     ) \
-     UPDATE swarm_tasks SET status = 'in_progress', claimed_by_id = $2, \
-       claimed_by_name = $3, updated_at_ms = GREATEST(updated_at_ms + 1, $5) \
-     FROM next \
-     WHERE swarm_tasks.swarm_id = $1 AND swarm_tasks.task_id = next.task_id \
-     RETURNING swarm_tasks.swarm_id, swarm_tasks.task_id, swarm_tasks.channel, \
-       swarm_tasks.title, swarm_tasks.body, swarm_tasks.status, \
-       swarm_tasks.claimed_by_id, swarm_tasks.claimed_by_name, \
-       swarm_tasks.result_summary, swarm_tasks.created_at_ms, swarm_tasks.updated_at_ms"
+    " FOR UPDATE SKIP LOCKED"
 );
 
 swarm_lifecycle_impl!(
@@ -929,17 +1288,5 @@ swarm_lifecycle_impl!(
     "",
     "MAX",
     "UPDATE sessions SET deleted_at_ms = COALESCE(deleted_at_ms, ?2), updated_at_ms = MAX(updated_at_ms + 1, ?2) WHERE id = ?1",
-    "UPDATE swarm_tasks \
-     SET status = 'in_progress', claimed_by_id = ?2, claimed_by_name = ?3, \
-         updated_at_ms = MAX(updated_at_ms + 1, ?5) \
-     WHERE swarm_id = ?1 \
-       AND task_id = ( \
-           SELECT task_id FROM swarm_tasks \
-           WHERE swarm_id = ?1 AND status = 'pending' \
-             AND (?4 IS NULL OR channel = ?4) \
-           ORDER BY created_at_ms ASC, task_id ASC LIMIT 1 \
-       ) \
-       AND status = 'pending' \
-     RETURNING swarm_id, task_id, channel, title, body, status, \
-       claimed_by_id, claimed_by_name, result_summary, created_at_ms, updated_at_ms"
+    ""
 );

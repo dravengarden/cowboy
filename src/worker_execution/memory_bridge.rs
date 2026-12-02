@@ -68,6 +68,12 @@ impl MemoryBridge {
         })
     }
 
+    /// Disable `POST /v1/observe` on orchestrated child workers so worker
+    /// content can never enter durable project memory.
+    pub fn disable_observe(&mut self) {
+        self.observe = false;
+    }
+
     /// Forward one `{path, headers, body}` exchange of the unit's memory
     /// client and answer `{status, headers, body}`: `POST /v1/context` with
     /// recall and `POST /v1/observe` with observation, nothing else.
