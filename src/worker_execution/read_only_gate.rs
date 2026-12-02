@@ -242,23 +242,22 @@ pub(super) fn is_swarm_worker_allowed_call(
         let Some(action) = arguments.get("action").and_then(Value::as_str) else {
             return false;
         };
-        return match (policy.depth, action) {
+        return matches!(
+            (policy.depth, action),
             (
                 1,
                 "swarm.read"
-                | "swarm.post"
-                | "swarm.claim"
-                | "swarm.complete_task"
-                | "swarm.add"
-                | "swarm.kill"
-                | "swarm.model",
-            ) => true,
-            (
+                    | "swarm.post"
+                    | "swarm.claim"
+                    | "swarm.complete_task"
+                    | "swarm.add"
+                    | "swarm.kill"
+                    | "swarm.model",
+            ) | (
                 2,
                 "swarm.read" | "swarm.post" | "swarm.claim" | "swarm.complete_task" | "swarm.model",
-            ) => true,
-            _ => false,
-        };
+            )
+        );
     }
     true
 }

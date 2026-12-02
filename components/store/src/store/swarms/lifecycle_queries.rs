@@ -1,4 +1,4 @@
-//! Task queue, TurnEnd settlement, member/swarm lifecycle transitions, stall
+//! Task queue, `TurnEnd` settlement, member/swarm lifecycle transitions, stall
 //! watermark, and reconciler inspection queries (PostgreSQL + SQLite parity).
 
 use anyhow::Result;

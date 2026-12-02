@@ -697,14 +697,14 @@ async fn execute(
             super::code_reads::post_edit(state, meta, &args).await?,
         ));
     }
-    if meta.is_orchestrated_child() {
-        if !(meta.swarm_member_id.is_some() && action.starts_with("swarm.")) {
-            return Err(if meta.swarm_member_id.is_some() {
-                "swarm_worker_mutation_forbidden"
-            } else {
-                "subagent_mutation_forbidden"
-            });
-        }
+    if meta.is_orchestrated_child()
+        && !(meta.swarm_member_id.is_some() && action.starts_with("swarm."))
+    {
+        return Err(if meta.swarm_member_id.is_some() {
+            "swarm_worker_mutation_forbidden"
+        } else {
+            "subagent_mutation_forbidden"
+        });
     }
     if action == "commands.read" {
         return super::command_actions::execute_read(state, meta, args).await;

@@ -538,7 +538,7 @@ impl Supervisor {
             mcp_plan,
             native_fork,
             subagent_policy: meta.subagent_policy,
-            swarm_policy: meta.swarm_policy,
+            swarm_policy: meta.swarm_policy.map(Box::new),
         });
         Ok(())
     }
@@ -1053,7 +1053,7 @@ impl Supervisor {
             mcp_plan,
             native_fork,
             subagent_policy: meta.subagent_policy,
-            swarm_policy: meta.swarm_policy,
+            swarm_policy: meta.swarm_policy.map(Box::new),
         })
     }
 

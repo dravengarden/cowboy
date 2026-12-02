@@ -539,6 +539,7 @@ macro_rules! subagent_queries_impl {
                 Ok((updated, turn))
             }
 
+            #[allow(clippy::too_many_lines)]
             pub(super) async fn admit_subagent_turn(
                 &self,
                 req: AdmitSubagentTurn,

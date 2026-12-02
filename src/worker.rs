@@ -582,7 +582,7 @@ async fn prepare_worker_launch(args: &WorkerArgs) -> Result<PreparedWorkerLaunch
         mcp_plan: args.mcp_plan.clone(),
         native_fork: args.native_fork.clone().map(Box::new),
         subagent_policy: args.subagent_policy.clone(),
-        swarm_policy: args.swarm_policy.clone(),
+        swarm_policy: args.swarm_policy.clone().map(Box::new),
     };
     Ok(PreparedWorkerLaunch {
         prepared,

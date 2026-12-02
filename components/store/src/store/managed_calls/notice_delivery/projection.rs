@@ -230,6 +230,7 @@ macro_rules! project_events_fn {
             Ok(())
         }
 
+        #[allow(clippy::too_many_lines)]
         async fn $turn_end_fn(
             tx: &mut sqlx::Transaction<'_, $db>,
             session_id: &str,

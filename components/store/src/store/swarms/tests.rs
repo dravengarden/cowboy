@@ -2,6 +2,8 @@
 //! `swarm_members`, `swarm_read_cursors`, `swarm_messages`, `swarm_tasks`,
 //! `swarm_notices`) across SQLite and PostgreSQL.
 
+#![allow(clippy::too_many_lines)]
+
 use std::collections::HashMap;
 
 use serde_json::json;

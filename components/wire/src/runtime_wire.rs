@@ -606,7 +606,7 @@ pub struct StartSession {
     /// through worker CLI args -> 0600 execution descriptor, never optional
     /// Cowboy MCP, so read-only, depth, and MCP restrictions fail closed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub swarm_policy: Option<SwarmLaunchPolicy>,
+    pub swarm_policy: Option<Box<SwarmLaunchPolicy>>,
 }
 
 pub use crate::launch_policy::{

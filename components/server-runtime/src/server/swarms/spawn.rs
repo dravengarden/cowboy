@@ -177,7 +177,7 @@ async fn resolve_spawn_context(
             Ok(SpawnContext {
                 swarm_id: swarm.swarm_id,
                 coord_session_id: session_id,
-                coord_meta: meta,
+                coord_meta: *meta,
                 coord_binding: binding,
                 spawned_by_id: COORDINATOR_PARTICIPANT_ID.to_owned(),
                 spawned_by_name: COORDINATOR_PARTICIPANT_ID.to_owned(),
@@ -971,27 +971,32 @@ pub async fn swarm_model(
                 .ok_or_else(|| SwarmError::new("member_not_found", "live swarm member not found"))?;
             (swarm.swarm_id, session_id, target, false)
         }
-        SwarmActor::Worker { member, swarm, .. } => {
+        SwarmActor::Worker { member, swarm } => {
             let target_spec = target_name.map(str::trim).filter(|s| !s.is_empty());
-            if target_spec.is_none() || target_spec == Some(member.name.as_str()) || target_spec == Some("self") {
-                (swarm.swarm_id, swarm.coordinator_session_id, member, true)
-            } else {
-                let name = target_spec.unwrap();
-                let members = store
-                    .list_swarm_members(&swarm.swarm_id)
-                    .await
-                    .map_err(|e| SwarmError::new("storage_error", e.to_string()))?;
-                let target = members
-                    .into_iter()
-                    .find(|m| (m.name == name || m.member_id == name) && !m.state.is_terminal())
-                    .ok_or_else(|| SwarmError::new("member_not_found", "live swarm member not found"))?;
-                if target.spawned_by_id != member.member_id {
-                    return Err(SwarmError::new(
-                        "permission_denied",
-                        "workers can only switch the model of themselves or helpers they spawned",
-                    ));
+            match target_spec {
+                None | Some("self") => (swarm.swarm_id, swarm.coordinator_session_id, *member, true),
+                Some(name) if name == member.name => {
+                    (swarm.swarm_id, swarm.coordinator_session_id, *member, true)
                 }
-                (swarm.swarm_id, swarm.coordinator_session_id, target, false)
+                Some(name) => {
+                    let members = store
+                        .list_swarm_members(&swarm.swarm_id)
+                        .await
+                        .map_err(|e| SwarmError::new("storage_error", e.to_string()))?;
+                    let target = members
+                        .into_iter()
+                        .find(|m| (m.name == name || m.member_id == name) && !m.state.is_terminal())
+                        .ok_or_else(|| {
+                            SwarmError::new("member_not_found", "live swarm member not found")
+                        })?;
+                    if target.spawned_by_id != member.member_id {
+                        return Err(SwarmError::new(
+                            "permission_denied",
+                            "workers can only switch the model of themselves or helpers they spawned",
+                        ));
+                    }
+                    (swarm.swarm_id, swarm.coordinator_session_id, target, false)
+                }
             }
         }
     };

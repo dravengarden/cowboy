@@ -114,11 +114,11 @@ pub fn session_supports_swarm(state: &AppState, session_id: &str) -> bool {
 pub(crate) enum SwarmActor {
     Coordinator {
         session_id: String,
-        meta: SessionMeta,
+        meta: Box<SessionMeta>,
     },
     Worker {
-        member: SwarmMemberRecord,
-        swarm: SwarmRecord,
+        member: Box<SwarmMemberRecord>,
+        swarm: Box<SwarmRecord>,
     },
 }
 
@@ -152,7 +152,10 @@ pub(crate) async fn resolve_actor(
             .await
             .map_err(|e| SwarmError::new("storage_error", e.to_string()))?
             .ok_or_else(|| SwarmError::new("swarm_not_found", "swarm not found"))?;
-        Ok(SwarmActor::Worker { member, swarm })
+        Ok(SwarmActor::Worker {
+            member: Box::new(member),
+            swarm: Box::new(swarm),
+        })
     } else {
         if meta.system
             || meta.closing
@@ -166,7 +169,7 @@ pub(crate) async fn resolve_actor(
         }
         Ok(SwarmActor::Coordinator {
             session_id: caller_session_id.to_owned(),
-            meta,
+            meta: Box::new(meta),
         })
     }
 }
@@ -267,7 +270,7 @@ pub async fn swarm_status(
                 .await
                 .map_err(|e| SwarmError::new("storage_error", e.to_string()))?;
             Ok(SwarmStatusView {
-                swarm: Some(swarm),
+                swarm: Some(*swarm),
                 members,
                 tasks,
                 cursors,

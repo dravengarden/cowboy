@@ -1904,6 +1904,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines)]
     async fn surviving_pre_recovery_worker_is_visible_without_wrap_up_or_hub_projection() {
         let seed = Hub::new();
         seed.create_local_session(

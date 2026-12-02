@@ -416,9 +416,11 @@ pub(super) fn build_contiguous_digest(
     }
     let omitted = candidates.len().saturating_sub(included);
     if omitted > 0 {
-        text.push_str(&format!(
+        use std::fmt::Write as _;
+        let _ = write!(
+            text,
             "({omitted} newer undelivered messages remain; call SwarmBoard(action=\"read\") or end your turn to receive the next batch.)"
-        ));
+        );
     }
     Some((text, target_seq, covered))
 }
@@ -965,8 +967,8 @@ macro_rules! swarms_impl {
                         &member.swarm_id,
                         "main",
                         &format!("Deferred initial brief for @{}: {}", member.name, brief_for_park),
-                        &[member.member_id.clone()],
-                        &[member.name.clone()],
+                        std::slice::from_ref(&member.member_id),
+                        std::slice::from_ref(&member.name),
                         now_ms,
                     )
                     .await?;
