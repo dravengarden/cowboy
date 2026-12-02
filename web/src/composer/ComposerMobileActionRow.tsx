@@ -22,19 +22,21 @@ import {
 } from "./mobileComposerFocus";
 
 const AGENT_BOOTING_HINT = "Available once the agent is ready";
+// The pre-decomposition send button: a 40px icon target in the toolbar's
+// own colour language, never a filled disc that outweighs its row.
 const MOBILE_SEND_BTN = {
   ...TOOLBAR_ICON_BTN,
-  bgcolor: "primary.main",
-  color: "primary.contrastText",
-  "&:hover": { bgcolor: "primary.dark" },
-  "&.Mui-disabled": {
-    bgcolor: "action.disabledBackground",
-    color: "action.disabled",
-  },
+  width: "2.5rem",
+  height: "2.5rem",
+  minWidth: 40,
+  minHeight: 40,
+  position: "relative",
+  p: 0,
+  "& .MuiSvgIcon-root": { fontSize: "1.5rem" },
 } as const;
 const TOOLBAR_MIN_H = {
-  minHeight: { xs: 44, sm: 40 },
-  "@media (pointer: fine) and (hover: hover)": { minHeight: 36 },
+  minHeight: 34,
+  "@media (pointer: coarse)": { minHeight: 40 },
 } as const;
 
 export function ComposerMobileActionRow(props: ComposerMobileCardProps): React.JSX.Element {
