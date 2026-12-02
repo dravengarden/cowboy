@@ -508,6 +508,52 @@ fn validate_start_request(
     Ok((workspace_mode, parent_meta, parent_binding))
 }
 
+fn collect_option_values<'a>(items: &'a [serde_json::Value], out: &mut Vec<&'a str>) {
+    for item in items {
+        if let Some(value) = item.get("value").and_then(|v| v.as_str()) {
+            out.push(value);
+        }
+        if let Some(nested) = item.get("options").and_then(|v| v.as_array()) {
+            collect_option_values(nested, out);
+        }
+    }
+}
+
+fn validate_requested_model(
+    hub: &Hub,
+    parent_session_id: &str,
+    model: Option<&str>,
+) -> Result<Option<String>, SubagentError> {
+    let Some(raw) = model else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 128 {
+        return Err(SubagentError::new(
+            "invalid_model",
+            "model must be a non-empty string up to 128 bytes",
+        ));
+    }
+    if let Some(options) = hub.config_options(parent_session_id)
+        && let Some(arr) = options.as_array()
+        && let Some(model_opt) = arr.iter().find(|opt| {
+            opt.get("id").and_then(|v| v.as_str()) == Some("model")
+                || opt.get("category").and_then(|v| v.as_str()) == Some("model")
+        })
+        && let Some(choices) = model_opt.get("options").and_then(|v| v.as_array())
+    {
+        let mut allowed = Vec::new();
+        collect_option_values(choices, &mut allowed);
+        if !allowed.is_empty() && !allowed.contains(&trimmed) {
+            return Err(SubagentError::new(
+                "invalid_model",
+                format!("model {trimmed:?} is not advertised for this session"),
+            ));
+        }
+    }
+    Ok(Some(trimmed.to_owned()))
+}
+
 /// Start a durable Tier B subagent (`workspace: "share" | "branch"`).
 pub async fn start_subagent(
     state: &Arc<AppState>,
@@ -517,6 +563,8 @@ pub async fn start_subagent(
 ) -> Result<(SubagentView, bool), SubagentError> {
     let (workspace_mode, parent_meta, parent_binding) =
         validate_start_request(state, parent_session_id, &req)?;
+    let validated_model =
+        validate_requested_model(&state.hub, parent_session_id, req.model.as_deref())?;
     let resolved = resolve_type(state, parent_session_id, req.type_name.as_deref()).await?;
     let role: String = req
         .role
@@ -537,7 +585,7 @@ pub async fn start_subagent(
         .unwrap_or(0);
     let args_hash = crate::managed_calls::canonical_digest(&json!({
         "prompt": req.prompt, "type_name": resolved.name, "role": role,
-        "workspace": workspace_mode.as_str(), "model": req.model, "background": req.background,
+        "workspace": workspace_mode.as_str(), "model": validated_model, "background": req.background,
     }));
     let outcome = store
         .admit_subagent_start(AdmitSubagentStart {
@@ -556,7 +604,7 @@ pub async fn start_subagent(
             type_name: resolved.name.clone(),
             role,
             workspace_mode,
-            model: req.model.clone(),
+            model: validated_model,
             enable_write_tools: resolved.enable_write_tools,
             enable_mcp_tools: resolved.enable_mcp_tools,
             prompt_preview: req.prompt.clone(),
@@ -783,11 +831,14 @@ async fn prepare_child_session(
         .set_subagent_identity(&admitted.child_session_id, parent_meta.id.clone(), policy);
 
     if let Some(model) = admitted.model.as_deref().filter(|m| !m.trim().is_empty()) {
-        let _ = state.supervisor.set_managed_config_option(
-            &admitted.child_session_id,
-            "model",
-            serde_json::Value::String(model.to_owned()),
-        );
+        state
+            .hub
+            .set_config_preference(
+                &admitted.child_session_id,
+                "model".to_owned(),
+                serde_json::Value::String(model.to_owned()),
+            )
+            .map_err(|e| SubagentError::new("invalid_model", e))?;
     }
 
     // Re-check durable row state AFTER child registration and BEFORE scheduling
@@ -888,6 +939,15 @@ pub async fn send_subagent_message(
         "message": req.message,
         "background": req.background,
     }));
+    let existing_child_id = store
+        .subagent_session(parent_session_id, &req.subagent_id)
+        .await
+        .ok()
+        .flatten()
+        .map(|rec| rec.child_session_id);
+    let turn_lease = existing_child_id
+        .as_deref()
+        .map(|cid| state.hub.acquire_subagent_start_lease(cid));
     let (session, turn) = match store
         .admit_subagent_turn(AdmitSubagentTurn {
             parent_session_id: parent_session_id.to_owned(),
@@ -961,6 +1021,7 @@ pub async fn send_subagent_message(
         format!("subagent-turn:{}:{}", session.subagent_id, turn.turn_seq),
         "subagent_turn",
     );
+    drop(turn_lease);
 
     let wait_secs = if req.background {
         0
@@ -1319,8 +1380,92 @@ pub fn format_subagent_notice(
         text.push_str(&body.chars().take(4000).collect::<String>());
     }
     text.push_str(&format!(
-        "\nInspect with ManageSubagents(action=\"status\", subagent_ids=[\"{}\"]), continue with SendSubagentMessage, or clean up with ManageSubagents(action=\"kill\", subagent_ids=[\"{}\"]).",
+        "\nInspect with ManageSubagents(action=\"status\", subagent_id=\"{}\"), continue with SendSubagentMessage, or clean up with ManageSubagents(action=\"kill\", subagent_ids=[\"{}\"]).",
         rec.subagent_id, rec.subagent_id
     ));
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn register_test_session(hub: &Hub, id: &str) {
+        hub.create_session(crate::core::SessionRegistration {
+            id: id.to_owned(),
+            provider: "antigravity".to_owned(),
+            provider_version: String::new(),
+            provider_generation_digest: String::new(),
+            provider_account_id: crate::provider_account::ProviderAccountId::default(),
+            provider_auth_generation: None,
+            provider_behavior: None,
+            machine_id: "ovh".to_owned(),
+            workspace_id: None,
+            workspace_name: None,
+            workspace_source_path: None,
+            execution_binding: None,
+            cwd: "/tmp/work".to_owned(),
+            title: id.to_owned(),
+            origin: SessionOrigin::Api,
+            system: false,
+            owner_user_id: None,
+            owner_username: None,
+        });
+    }
+
+    #[test]
+    fn validate_requested_model_checks_advertised_flat_and_grouped_options() {
+        let hub = Hub::new();
+        register_test_session(&hub, "parent-1");
+        hub.set_config_options(
+            "parent-1",
+            json!([{
+                "id": "model",
+                "category": "model",
+                "currentValue": "gemini-4-neon",
+                "options": [
+                    { "value": "gemini-4-neon", "name": "Gemini 4 Neon" },
+                    {
+                        "group": "claude",
+                        "options": [
+                            { "value": "claude-sonnet-5-5", "name": "Claude Sonnet 5.5" }
+                        ]
+                    }
+                ]
+            }]),
+        );
+
+        assert_eq!(
+            validate_requested_model(&hub, "parent-1", Some("  claude-sonnet-5-5  ")).unwrap(),
+            Some("claude-sonnet-5-5".to_owned())
+        );
+        assert_eq!(
+            validate_requested_model(&hub, "parent-1", Some("gemini-4-neon")).unwrap(),
+            Some("gemini-4-neon".to_owned())
+        );
+        assert_eq!(
+            validate_requested_model(&hub, "parent-1", None).unwrap(),
+            None
+        );
+
+        let err = validate_requested_model(&hub, "parent-1", Some("unknown-model")).unwrap_err();
+        assert_eq!(err.code, "invalid_model");
+
+        let empty_err = validate_requested_model(&hub, "parent-1", Some("   ")).unwrap_err();
+        assert_eq!(empty_err.code, "invalid_model");
+    }
+
+    #[test]
+    fn child_model_preference_persists_on_hub_for_worker_launch() {
+        let hub = Hub::new();
+        register_test_session(&hub, "child-1");
+        hub.set_config_preference(
+            "child-1",
+            "model".to_owned(),
+            serde_json::Value::String("claude-sonnet-5-5".to_owned()),
+        )
+        .expect("set model preference");
+        let prefs = hub.config_preferences("child-1").expect("prefs");
+        assert_eq!(prefs["model"], "claude-sonnet-5-5");
+    }
 }

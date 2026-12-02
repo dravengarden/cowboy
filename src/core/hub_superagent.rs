@@ -96,6 +96,17 @@ impl Hub {
             .is_some_and(|s| s.in_flight)
     }
 
+    /// Whether `session_id` has an active prompt, a pending dispatch, or queued
+    /// prompt items waiting to run.
+    #[must_use]
+    pub fn session_has_pending_prompt_or_queue(&self, session_id: &str) -> bool {
+        self.inner
+            .sessions
+            .lock()
+            .get(session_id)
+            .is_some_and(|s| s.in_flight || s.dispatch_pending.is_some() || !s.queue.is_empty())
+    }
+
     /// No user queue item is overtaken and Pause/Stop cannot be overridden.
     /// The caller serializes policy admission and commits a receipt first.
     pub fn dispatch_superagent_once(

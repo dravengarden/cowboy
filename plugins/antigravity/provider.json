@@ -301,7 +301,7 @@
         "id": "cowboy-antigravity-acp",
         "version": "1.0.43",
         "source": "cowboy:components/provider-runtime/packages/antigravity-acp",
-        "integrity": "sha256:688b136cb5293ed4572b2cbefde18963de1b9efa3373b494533e851ed5973fbf",
+        "integrity": "sha256:ba3de001dc940f155c4f284221b34582c00a90bcf04a8e2399841e1fb29849d1",
         "private": true
       },
       {

@@ -521,7 +521,7 @@ export class Facade {
       ended: false,
       uncertain: parentTurn?.uncertain,
       wrapUp,
-      turnNonce,
+      turnNonce: turnNonce ?? randomUUID(),
       inflight: new Set(),
       openCalls: 0,
       // Aborted when the turn ends or is cancelled: a call waiting on a
@@ -1165,7 +1165,7 @@ export class Facade {
     const session = sessionId === undefined ? undefined : this.sessions.get(sessionId);
     const callTurn = session?.turn;
     if (callTurn) callTurn.openCalls += 1;
-    const call = { sessionId, name, args };
+    const call = { sessionId, name, args, ...(relayId !== undefined ? { relayId } : {}) };
     let rawResult;
     try {
       rawResult = await this.answer(call, { signal });
@@ -1221,7 +1221,7 @@ export class Facade {
     const session = sessionId === undefined ? undefined : this.sessions.get(sessionId);
     const callTurn = session?.turn;
     if (callTurn) callTurn.openCalls += 1;
-    const call = { sessionId, name, args };
+    const call = { sessionId, name, args, ...(relayId !== undefined ? { relayId } : {}) };
     let rawResult;
     try {
       rawResult = await this.answer(call, { signal, channelPolicy });
@@ -1388,9 +1388,18 @@ ${WRAP_UP_NOTE}`,
           { decision, signal },
         ),
       StopCommand: (decision) => this.stopCommand(session, turn, execArgs, { decision, signal }),
-      Subagent: (decision) => this.subagent(sessionId, turn, execArgs, { decision, signal }),
+      Subagent: (decision) =>
+        this.subagent(sessionId, turn, execArgs, {
+          decision,
+          signal,
+          callId: call.relayId ?? call.callId ?? call.toolCallId,
+        }),
       SendSubagentMessage: (decision) =>
-        this.sendSubagentMessage(sessionId, turn, execArgs, { decision, signal }),
+        this.sendSubagentMessage(sessionId, turn, execArgs, {
+          decision,
+          signal,
+          callId: call.relayId ?? call.callId ?? call.toolCallId,
+        }),
       ManageSubagents: (decision) =>
         this.manageSubagents(sessionId, turn, execArgs, { decision, signal }),
       DefineSubagent: (decision) =>
@@ -3641,7 +3650,7 @@ ${WRAP_UP_NOTE}`,
    * need it), so a wait never exceeds `LIMITS.subagentWaitSeconds`; a longer
    * task returns its id to wait for again.
    */
-  async subagent(sessionId, turn, args, { decision, signal } = {}) {
+  async subagent(sessionId, turn, args, { decision, signal, callId } = {}) {
     const {
       prompt,
       description,
@@ -3678,8 +3687,12 @@ ${WRAP_UP_NOTE}`,
       }
       if (typeof id !== "string" || !id) throw new ToolError("Invalid subagent_id");
       if (isDurableSubagentId(id)) {
+        const waitSignal =
+          turn.abort?.signal && signal
+            ? AbortSignal.any([turn.abort.signal, signal])
+            : (turn.abort?.signal ?? signal);
         const outcome = await waitDurableSubagent(this, id, wait, {
-          signal: turn.abort?.signal,
+          signal: waitSignal,
           beforeSend,
         });
         return renderSubagent(id, outcome);
@@ -3730,11 +3743,16 @@ ${WRAP_UP_NOTE}`,
         if (!def.builtIn) {
           await syncDurableDefinition(this, def, { beforeSend });
         }
+        const waitSignal =
+          turn.abort?.signal && signal
+            ? AbortSignal.any([turn.abort.signal, signal])
+            : (turn.abort?.signal ?? signal);
         const { subagentId, outcome } = await startDurableSubagent(
           this,
           {
             sessionId,
-            turnId: turn?.id,
+            turnNonce: turn.turnNonce,
+            callId,
             typeName: def.name,
             role: (role ?? description ?? def.name).trim().slice(0, 80),
             prompt,
@@ -3743,7 +3761,7 @@ ${WRAP_UP_NOTE}`,
             ...(model !== undefined ? { model: model.trim() } : {}),
             waitSeconds: wait,
           },
-          { beforeSend },
+          { beforeSend, signal: waitSignal },
         );
         return renderSubagent(subagentId, outcome);
       }
@@ -3768,7 +3786,7 @@ ${WRAP_UP_NOTE}`,
     return renderSubagent(childId, outcome);
   }
 
-  async sendSubagentMessage(sessionId, turn, args, { decision, signal } = {}) {
+  async sendSubagentMessage(sessionId, turn, args, { decision, signal, callId } = {}) {
     const { subagent_id: id, message, wait_seconds: wait, background } = args;
     const host = this.subagents;
     if (host === undefined) throw new ToolError("Subagents are not available in this session.");
@@ -3791,17 +3809,22 @@ ${WRAP_UP_NOTE}`,
     const beforeSend = () =>
       this.assertAuthorizedBeforeEffect(this.session(sessionId), turn, decision, signal);
     if (isDurableSubagentId(id)) {
+      const waitSignal =
+        turn.abort?.signal && signal
+          ? AbortSignal.any([turn.abort.signal, signal])
+          : (turn.abort?.signal ?? signal);
       const outcome = await sendDurableSubagentMessage(
         this,
         {
           sessionId,
-          turnId: turn?.id,
+          turnNonce: turn.turnNonce,
+          callId,
           subagentId: id,
           message,
           waitSeconds: wait,
           background: background === true,
         },
-        { beforeSend },
+        { beforeSend, signal: waitSignal },
       );
       return renderSubagent(id, outcome);
     }

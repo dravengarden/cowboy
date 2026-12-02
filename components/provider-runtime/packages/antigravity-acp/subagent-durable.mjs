@@ -17,6 +17,7 @@ import { ToolError } from "./facade-tools.mjs";
 
 export const DURABLE_SUBAGENT_ID_RE = /^sub-[0-9a-f]{32}$/;
 export const MAX_DURABLE_SYNC_WAIT_SECONDS = 30;
+export const DURABLE_WAIT_SLICE_SECONDS = 5;
 
 export function isDurableSubagentId(id) {
   return typeof id === "string" && DURABLE_SUBAGENT_ID_RE.test(id);
@@ -25,6 +26,47 @@ export function isDurableSubagentId(id) {
 function deterministicOp(prefix, payload) {
   const digest = createHash("sha256").update(JSON.stringify(payload)).digest("hex").slice(0, 24);
   return `${prefix}-${digest}`;
+}
+
+function requireInvocationKey(turnNonce, callId) {
+  const hasNonce = typeof turnNonce === "string" && turnNonce.length > 0;
+  const hasCallId =
+    (typeof callId === "string" && callId.length > 0) ||
+    (typeof callId === "number" && Number.isFinite(callId));
+  if (!hasNonce && !hasCallId) {
+    throw new ToolError(
+      "Cannot build a deterministic subagent operation ID without an active turn nonce or call ID.",
+    );
+  }
+  return {
+    turnNonce: hasNonce ? turnNonce : "",
+    callId: hasCallId ? String(callId) : "",
+  };
+}
+
+async function raceWithSignal(promise, signal) {
+  if (!signal) {
+    return { aborted: false, value: await promise };
+  }
+  if (signal.aborted) {
+    promise.catch(() => {});
+    return { aborted: true, value: undefined };
+  }
+  let onAbort;
+  const abortPromise = new Promise((resolve) => {
+    onAbort = () => resolve({ aborted: true, value: undefined });
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    const wrapped = promise.then((value) => ({ aborted: false, value }));
+    const result = await Promise.race([wrapped, abortPromise]);
+    if (result.aborted) {
+      promise.catch(() => {});
+    }
+    return result;
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+  }
 }
 
 function parseMcpJson(reply, label) {
@@ -165,10 +207,15 @@ export function normalizeDurableOutcome(view, { background = false } = {}) {
 }
 
 /**
- * Long-poll a durable subagent via `cowboy_execute` `subagents.read` (<= 30 s),
- * which withdraws pending `[Cowboy]` completion notices once settled.
+ * Long-poll a durable subagent in bounded cancellable slices via `cowboy_execute`
+ * `subagents.read`, which withdraws pending `[Cowboy]` completion notices once settled.
  */
-export async function waitDurableSubagent(facade, subagentId, waitSeconds, { beforeSend } = {}) {
+export async function waitDurableSubagent(
+  facade,
+  subagentId,
+  waitSeconds,
+  { beforeSend, signal } = {},
+) {
   const boundedSec = Math.max(
     0,
     Math.min(
@@ -176,21 +223,66 @@ export async function waitDurableSubagent(facade, subagentId, waitSeconds, { bef
       MAX_DURABLE_SYNC_WAIT_SECONDS,
     ),
   );
-  const res = await callCowboyExecute(
-    facade,
-    "subagents.read",
-    { subagent_id: subagentId, wait_seconds: boundedSec },
-    `subagent-read-${subagentId}`,
-    beforeSend,
-  );
-  const view = res?.subagent ?? res;
-  return normalizeDurableOutcome(view);
+  if (signal?.aborted) {
+    return { state: "running", durable: true };
+  }
+  const deadlineMs = Date.now() + boundedSec * 1000;
+  let lastView;
+  do {
+    if (signal?.aborted) {
+      return {
+        state: "running",
+        durable: true,
+        workspaceMode: lastView?.workspace,
+        workspaceCwd: lastView?.workspace_path,
+      };
+    }
+    const remainingSec = Math.max(0, Math.ceil((deadlineMs - Date.now()) / 1000));
+    const sliceSec = boundedSec === 0 ? 0 : Math.min(DURABLE_WAIT_SLICE_SECONDS, remainingSec);
+    const raced = await raceWithSignal(
+      callCowboyExecute(
+        facade,
+        "subagents.read",
+        { subagent_id: subagentId, wait_seconds: sliceSec },
+        `subagent-read-${subagentId}-${randomUUID().slice(0, 12)}`,
+        beforeSend,
+      ),
+      signal,
+    );
+    if (raced.aborted) {
+      return {
+        state: "running",
+        durable: true,
+        workspaceMode: lastView?.workspace,
+        workspaceCwd: lastView?.workspace_path,
+      };
+    }
+    const view = raced.value?.subagent ?? raced.value;
+    lastView = view;
+    const state = view?.state ?? "running";
+    if (state !== "starting" && state !== "running") {
+      return normalizeDurableOutcome(view);
+    }
+    if (boundedSec === 0) break;
+  } while (Date.now() < deadlineMs);
+  return normalizeDurableOutcome(lastView);
 }
 
 export async function startDurableSubagent(
   facade,
-  { sessionId, turnId, typeName, role, prompt, workspace, background, model, waitSeconds },
-  { beforeSend } = {},
+  {
+    sessionId,
+    turnNonce,
+    callId,
+    typeName,
+    role,
+    prompt,
+    workspace,
+    background,
+    model,
+    waitSeconds,
+  },
+  { beforeSend, signal } = {},
 ) {
   if (facade.extensions?.supportsDurableSubagents?.() !== true) {
     throw new ToolError(
@@ -215,9 +307,11 @@ export async function startDurableSubagent(
           MAX_DURABLE_SYNC_WAIT_SECONDS,
         ),
       );
+  const invKey = requireInvocationKey(turnNonce, callId);
   const op = deterministicOp("subagent-start", {
     sessionId: sessionId ?? "",
-    turnId: turnId ?? randomUUID(),
+    turnNonce: invKey.turnNonce,
+    callId: invKey.callId,
     typeName,
     role,
     workspace,
@@ -235,7 +329,6 @@ export async function startDurableSubagent(
       workspace,
       background: isBackground,
       ...(model ? { model } : {}),
-      ...(clampedWait > 0 ? { wait_seconds: clampedWait } : {}),
     },
     op,
     beforeSend,
@@ -245,16 +338,24 @@ export async function startDurableSubagent(
   if (!isDurableSubagentId(subagentId)) {
     throw new ToolError("Controller did not return a valid durable subagent_id.");
   }
+  const initialOutcome = normalizeDurableOutcome(view, { background: isBackground });
+  if (!isBackground && clampedWait > 0 && initialOutcome.state === "running") {
+    const waited = await waitDurableSubagent(facade, subagentId, clampedWait, {
+      beforeSend,
+      signal,
+    });
+    return { subagentId, outcome: waited };
+  }
   return {
     subagentId,
-    outcome: normalizeDurableOutcome(view, { background: isBackground }),
+    outcome: initialOutcome,
   };
 }
 
 export async function sendDurableSubagentMessage(
   facade,
-  { sessionId, turnId, subagentId, message, waitSeconds, background },
-  { beforeSend } = {},
+  { sessionId, turnNonce, callId, subagentId, message, waitSeconds, background },
+  { beforeSend, signal } = {},
 ) {
   if (facade.extensions?.supportsDurableSubagents?.() !== true) {
     throw new ToolError("Durable subagents are not enabled on this Controller/Machine.");
@@ -269,9 +370,11 @@ export async function sendDurableSubagentMessage(
           MAX_DURABLE_SYNC_WAIT_SECONDS,
         ),
       );
+  const invKey = requireInvocationKey(turnNonce, callId);
   const op = deterministicOp("subagent-send", {
     sessionId: sessionId ?? "",
-    turnId: turnId ?? randomUUID(),
+    turnNonce: invKey.turnNonce,
+    callId: invKey.callId,
     subagentId,
     background: isBackground,
     message,
@@ -283,13 +386,19 @@ export async function sendDurableSubagentMessage(
       subagent_id: subagentId,
       message,
       background: isBackground,
-      ...(clampedWait > 0 ? { wait_seconds: clampedWait } : {}),
     },
     op,
     beforeSend,
   );
   const view = res?.subagent ?? res;
-  return normalizeDurableOutcome(view, { background: isBackground });
+  const initialOutcome = normalizeDurableOutcome(view, { background: isBackground });
+  if (!isBackground && clampedWait > 0 && initialOutcome.state === "running") {
+    return await waitDurableSubagent(facade, subagentId, clampedWait, {
+      beforeSend,
+      signal,
+    });
+  }
+  return initialOutcome;
 }
 
 export async function stopDurableSubagent(facade, subagentId, { beforeSend } = {}) {

@@ -8,6 +8,7 @@ import { Facade } from "./facade.mjs";
 import { readDescriptor } from "./launch.mjs";
 import { AcpProxy } from "./proxy.mjs";
 import { MAX_DEFINED_TYPES, SubagentDefinitions } from "./subagent-definitions.mjs";
+import { startDurableSubagent } from "./subagent-durable.mjs";
 import { MAX_IDLE_CHILDREN } from "./subagents.mjs";
 
 function makeFacade({
@@ -480,10 +481,11 @@ test("Tier B durable bridge advertises capability-gated schemas and routes start
   assert.notEqual(defRes.isError, true);
   assert.equal(actions[0].action, "subagents.define");
 
-  // Start durable background subagent on share worktree.
-  const startRes = await facade.answerOnce({
+  // Start durable background subagent on share worktree (replaying identical invocation yields identical op ID).
+  const startCall = {
     sessionId: "sess-1",
     name: "Subagent",
+    relayId: "req-start-1",
     args: {
       type_name: "custom_worker",
       role: "Builder",
@@ -491,7 +493,8 @@ test("Tier B durable bridge advertises capability-gated schemas and routes start
       workspace: "share",
       background: true,
     },
-  });
+  };
+  const startRes = await facade.answerOnce(startCall);
   assert.notEqual(startRes.isError, true);
   assert.match(
     startRes.content[0].text,
@@ -499,17 +502,49 @@ test("Tier B durable bridge advertises capability-gated schemas and routes start
       `Durable subagent ${durableId} is running in the background \\(/worktrees/share-1\\)`,
     ),
   );
-  const startAction = actions.find((a) => a.action === "subagents.start");
-  assert.match(startAction.operation, /^subagent-start-[0-9a-f]{24}$/);
+  const startResReplay = await facade.answerOnce(startCall);
+  assert.notEqual(startResReplay.isError, true);
+  const startResDistinct = await facade.answerOnce({ ...startCall, relayId: "req-start-2" });
+  assert.notEqual(startResDistinct.isError, true);
+  const startActions = actions.filter((a) => a.action === "subagents.start");
+  assert.equal(startActions.length, 3);
+  assert.match(startActions[0].operation, /^subagent-start-[0-9a-f]{24}$/);
+  assert.equal(startActions[0].operation, startActions[1].operation);
+  assert.notEqual(startActions[0].operation, startActions[2].operation);
 
-  // Send follow-up message to durable subagent (Controller waits up to wait_seconds).
+  // Fail closed when neither turnNonce nor callId is supplied.
+  await assert.rejects(
+    () =>
+      startDurableSubagent(facade, {
+        sessionId: "sess-1",
+        typeName: "custom_worker",
+        role: "Builder",
+        prompt: "Run tests",
+        workspace: "share",
+        background: true,
+      }),
+    /deterministic subagent operation ID/,
+  );
+
+  // Send follow-up message to durable subagent (subagents.send returns running -> sliced subagents.read waits and settles).
   const sendRes = await facade.answerOnce({
     sessionId: "sess-1",
     name: "SendSubagentMessage",
+    relayId: "req-send-1",
     args: { subagent_id: durableId, message: "Check lint too" },
   });
   assert.notEqual(sendRes.isError, true);
   assert.match(sendRes.content[0].text, /Durable done/);
+  // Replaying the same SendSubagentMessage invocation yields the exact same operation ID.
+  await facade.answerOnce({
+    sessionId: "sess-1",
+    name: "SendSubagentMessage",
+    relayId: "req-send-1",
+    args: { subagent_id: durableId, message: "Check lint too" },
+  });
+  const sendActions = actions.filter((a) => a.action === "subagents.send");
+  assert.equal(sendActions.length, 2);
+  assert.equal(sendActions[0].operation, sendActions[1].operation);
 
   // Waiting on a durable subagent via Subagent(subagent_id) invokes subagents.read (notice withdrawal).
   const waitRes = await facade.answerOnce({
@@ -519,7 +554,11 @@ test("Tier B durable bridge advertises capability-gated schemas and routes start
   });
   assert.notEqual(waitRes.isError, true);
   assert.match(waitRes.content[0].text, /Durable done/);
-  assert.ok(actions.some((a) => a.action === "subagents.read" && a.args.subagent_id === durableId));
+  const readActions = actions.filter(
+    (a) => a.action === "subagents.read" && a.args.subagent_id === durableId,
+  );
+  assert.ok(readActions.length >= 1);
+  assert.ok(readActions.every((a) => a.args.wait_seconds <= 5));
 
   // ManageSubagents(list) merges durable subagents with normalized fields.
   const listRes = await facade.answerOnce({
@@ -576,6 +615,46 @@ test("Tier B durable bridge advertises capability-gated schemas and routes start
   });
   assert.notEqual(killAllRes.isError, true);
   assert.ok(actions.some((a) => a.action === "subagents.kill" && a.args.all === true));
+});
+
+test("Durable sync wait aborts immediately when the parent turn cancels", async () => {
+  const durableId = `sub-${"b".repeat(32)}`;
+  const { facade } = makeFacade({
+    durableSubagents: true,
+    subagentWorktrees: true,
+    onCall: async (method, params) => {
+      if (
+        method === "cowboy/extensionCall" &&
+        params.name === "cowboy_execute" &&
+        params.arguments.action === "subagents.read"
+      ) {
+        // Simulate a slow Controller long-poll that would otherwise block for seconds.
+        return await new Promise(() => {});
+      }
+      return { content: [{ type: "text", text: "{}" }] };
+    },
+  });
+  facade.subagents = {
+    definitions: new SubagentDefinitions(),
+    listLocal: () => [],
+    statusLocal: () => undefined,
+    killAll: async () => [],
+  };
+
+  const startedAt = Date.now();
+  const waitPromise = facade.answerOnce({
+    sessionId: "sess-1",
+    name: "Subagent",
+    args: { subagent_id: durableId, wait_seconds: 30 },
+  });
+  setTimeout(() => {
+    facade.session("sess-1").turn.abort.abort();
+  }, 20);
+  const res = await waitPromise;
+  const elapsedMs = Date.now() - startedAt;
+  assert.notEqual(res.isError, true);
+  assert.match(res.content[0].text, /still running/);
+  assert.ok(elapsedMs < 1000, `expected immediate abort, took ${elapsedMs}ms`);
 });
 
 test("Tier A idle retention, multi-turn reopen, plan-mode research, and MAX_IDLE_CHILDREN LRU eviction", async () => {

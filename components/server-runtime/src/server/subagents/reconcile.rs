@@ -15,6 +15,7 @@ use crate::store::subagents::{
     SettleSubagentTurn, SubagentCleanupState, SubagentSessionRecord, SubagentState,
     SubagentTurnState, completion_id_for_subagent_turn,
 };
+use cowboy::model::Envelope;
 
 use super::super::AppState;
 use super::{
@@ -132,24 +133,48 @@ async fn reconcile_once(state: &Arc<AppState>) {
                 }
             }
             SubagentState::Running => {
+                if state
+                    .hub
+                    .session_has_pending_prompt_or_queue(&rec.child_session_id)
+                {
+                    continue;
+                }
                 let child_status = state
                     .hub
                     .session_info(&rec.child_session_id)
                     .map(|info| info.meta.status);
                 match child_status {
                     Some(Status::Running) => {
-                        if !state
-                            .hub
-                            .session_has_in_flight_prompt(&rec.child_session_id)
-                        {
-                            on_child_turn_end(state, &rec.child_session_id, "end_turn", None).await;
+                        let history = load_child_recent_history(state, &rec.child_session_id).await;
+                        if let Some((stop_reason, seq)) = turn_end_for_active_turn(
+                            &history,
+                            &rec.subagent_id,
+                            rec.active_turn_seq,
+                        ) {
+                            on_child_turn_end(
+                                state,
+                                &rec.child_session_id,
+                                &stop_reason,
+                                Some(seq),
+                            )
+                            .await;
                         }
                     }
                     Some(Status::Exited) => {
-                        if !state
-                            .hub
-                            .session_has_in_flight_prompt(&rec.child_session_id)
-                        {
+                        let history = load_child_recent_history(state, &rec.child_session_id).await;
+                        if let Some((stop_reason, seq)) = turn_end_for_active_turn(
+                            &history,
+                            &rec.subagent_id,
+                            rec.active_turn_seq,
+                        ) {
+                            on_child_turn_end(
+                                state,
+                                &rec.child_session_id,
+                                &stop_reason,
+                                Some(seq),
+                            )
+                            .await;
+                        } else {
                             on_child_turn_end(state, &rec.child_session_id, "exited", None).await;
                         }
                     }
@@ -198,7 +223,7 @@ pub async fn on_child_turn_end(
     if rec.state != SubagentState::Running {
         return;
     }
-    let report = extract_latest_assistant_reply(state, child_session_id);
+    let report = extract_latest_assistant_reply(state, child_session_id).await;
     let (next_state, turn_state, error) = match stop_reason {
         "end_turn" | "EndTurn" | "max_tokens" | "MaxTokens" => {
             (SubagentState::Idle, SubagentTurnState::Completed, None)
@@ -254,12 +279,73 @@ pub async fn on_child_turn_end(
     }
 }
 
-fn extract_latest_assistant_reply(state: &AppState, child_session_id: &str) -> Option<String> {
-    let history = state
-        .hub
-        .history_page(child_session_id, u64::MAX)
-        .map(|(evs, _, _)| evs)
-        .unwrap_or_default();
+async fn load_child_recent_history(state: &AppState, child_session_id: &str) -> Vec<Envelope> {
+    if let Some((evs, _, _)) = state.hub.history_page(child_session_id, u64::MAX)
+        && !evs.is_empty()
+    {
+        return evs;
+    }
+    if let Some(store) = state.store.as_ref()
+        && let Ok((evs, _, _)) = store.history_page(child_session_id, u64::MAX, 200).await
+    {
+        return evs;
+    }
+    Vec::new()
+}
+
+/// Inspect persisted child transcript events to determine whether `active_turn_seq`
+/// already emitted a `TurnEnd` whose live callback was missed (e.g. across restart).
+fn turn_end_for_active_turn(
+    history: &[Envelope],
+    subagent_id: &str,
+    active_turn_seq: i64,
+) -> Option<(String, u64)> {
+    let expected_cmid = format!("subagent-turn:{subagent_id}:{active_turn_seq}");
+    if let Some(prompt_idx) = history
+        .iter()
+        .rposition(|env| env.cmid.as_deref() == Some(expected_cmid.as_str()))
+    {
+        return history[prompt_idx + 1..].iter().rev().find_map(|env| {
+            if let Event::TurnEnd { stop_reason, .. } = &env.event {
+                Some((stop_reason.clone(), env.seq))
+            } else {
+                None
+            }
+        });
+    }
+    // Fallback when an adapter did not echo `cmid` on `user_message_chunk`:
+    // require at least `active_turn_seq` TurnEnds AND a TurnEnd after the final user prompt.
+    let mut turn_ends = 0_i64;
+    let mut last_turn_end: Option<(String, u64)> = None;
+    let mut saw_user_after_turn_end = false;
+    for env in history {
+        match &env.event {
+            Event::TurnEnd { stop_reason, .. } => {
+                turn_ends += 1;
+                last_turn_end = Some((stop_reason.clone(), env.seq));
+                saw_user_after_turn_end = false;
+            }
+            Event::Update { update }
+                if update.get("sessionUpdate").and_then(|v| v.as_str())
+                    == Some("user_message_chunk") =>
+            {
+                saw_user_after_turn_end = true;
+            }
+            _ => {}
+        }
+    }
+    if !saw_user_after_turn_end && turn_ends >= active_turn_seq {
+        last_turn_end
+    } else {
+        None
+    }
+}
+
+async fn extract_latest_assistant_reply(
+    state: &AppState,
+    child_session_id: &str,
+) -> Option<String> {
+    let history = load_child_recent_history(state, child_session_id).await;
     let mut chunks = Vec::new();
     for env in history.into_iter().rev() {
         match env.event {
@@ -424,5 +510,64 @@ pub async fn recover_unsettled_notices(state: &Arc<AppState>) {
         if (page.len() as i64) < NOTICE_PAGE_SIZE {
             return;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn user_chunk(seq: u64, cmid: Option<&str>) -> Envelope {
+        Envelope {
+            session_id: "child-1".to_owned(),
+            seq,
+            cmid: cmid.map(str::to_owned),
+            event: Event::Update {
+                update: json!({
+                    "sessionUpdate": "user_message_chunk",
+                    "content": { "type": "text", "text": "task" }
+                }),
+            },
+        }
+    }
+
+    fn turn_end(seq: u64, reason: &str) -> Envelope {
+        Envelope {
+            session_id: "child-1".to_owned(),
+            seq,
+            cmid: None,
+            event: Event::TurnEnd {
+                stop_reason: reason.to_owned(),
+                usage: None,
+            },
+        }
+    }
+
+    #[test]
+    fn turn_end_for_active_turn_detects_completed_and_incomplete_turns() {
+        let sub = "sub-0001";
+        let turn1_done = vec![
+            user_chunk(1, Some("subagent-turn:sub-0001:1")),
+            turn_end(2, "EndTurn"),
+        ];
+        assert_eq!(
+            turn_end_for_active_turn(&turn1_done, sub, 1),
+            Some(("EndTurn".to_owned(), 2))
+        );
+        // Turn 2 started and exited without TurnEnd -> must return None (so Exited marks failed).
+        let turn2_lost = vec![
+            user_chunk(1, Some("subagent-turn:sub-0001:1")),
+            turn_end(2, "EndTurn"),
+            user_chunk(3, Some("subagent-turn:sub-0001:2")),
+        ];
+        assert_eq!(turn_end_for_active_turn(&turn2_lost, sub, 2), None);
+        // Turn 2 completed before restart -> returns EndTurn so Exited settles to Idle cleanly!
+        let mut turn2_done = turn2_lost;
+        turn2_done.push(turn_end(4, "EndTurn"));
+        assert_eq!(
+            turn_end_for_active_turn(&turn2_done, sub, 2),
+            Some(("EndTurn".to_owned(), 4))
+        );
     }
 }
