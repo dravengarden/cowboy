@@ -967,6 +967,9 @@ structure-check:
     bun x --no-install biome format tools/check-module-layers.ts tools/check-module-layers_test.ts
     bun test ./tools/check-module-layers_test.ts
     bun tools/check-module-layers.ts
+    bun x --no-install biome format tools/check-ui-boundaries.ts tools/check-ui-boundaries_test.ts
+    bun test ./tools/check-ui-boundaries_test.ts
+    bun tools/check-ui-boundaries.ts
 
 # The Machine and code-adapter packages compile hand-listed source closures
 # (machine-src, code-adapter-src in flake.nix), which a full-checkout cargo run
