@@ -114,7 +114,8 @@ impl Hub {
         self.edit_resource_wait(&req.session_id, |current| {
             Some(next_wait(current.as_ref(), DISPATCH_FULL_WAIT))
         });
-        self.requeue_dispatch(
+        let expected_epoch = req.ownership.epoch();
+        self.requeue_dispatch_inner(
             &req.session_id,
             req.text,
             req.content,
@@ -122,6 +123,8 @@ impl Hub {
             req.origin,
             req.initiator,
             req.explicit,
+            Some(expected_epoch),
+            false,
         );
         self.broadcast_error(
             Some(req.session_id),
@@ -401,10 +404,21 @@ impl Hub {
                 .clone()
                 .unwrap_or_else(|| crate::prompt_origin::DeliveryOrigin::cowboy("legacy_queue"));
             let dispatch_cmid = hub_dispatch_origin::ensure_dispatch_cmid(head.cmid.take());
+            let handoff_row = QueuedMessage {
+                id: head.id.clone(),
+                text: head.text.clone(),
+                content: head.content.clone(),
+                cmid: Some(dispatch_cmid.clone()),
+                schedule: head.schedule.clone(),
+                origin: head.origin.clone(),
+                initiator: effective_trigger.clone(),
+                explicit: head.explicit.clone(),
+            };
             let carried = s.take_dispatch_intent(&mut head, &dispatch_cmid, command);
             s.in_flight_epoch = s.in_flight_epoch.wrapping_add(1);
             s.in_flight = true;
             s.dispatch_pending = Some(s.in_flight_epoch);
+            s.durable_handoff_head = Some((s.in_flight_epoch, handoff_row));
             Self::note_dispatched(s, Some(&dispatch_cmid));
             DispatchReq {
                 ownership: DispatchOwnership::new(self, session_id, s.in_flight_epoch),
@@ -487,12 +501,18 @@ impl Hub {
     /// Clear the in-flight guard (used by the dispatcher when a send fails) and
     /// try the next queued prompt.
     pub fn clear_in_flight(&self, session_id: &str) {
-        {
+        let cleared_handoff = {
             let mut sessions = self.inner.sessions.lock();
             if let Some(s) = sessions.get_mut(session_id) {
                 s.in_flight = false;
                 s.dispatch_pending = None;
+                Self::clear_durable_handoff_head_if_matching(s, None)
+            } else {
+                false
             }
+        };
+        if cleared_handoff {
+            self.emit_pending(session_id);
         }
         self.try_drain(session_id);
     }
@@ -539,6 +559,50 @@ impl Hub {
         initiator: Option<crate::prompt_origin::DeliveryOrigin>,
         explicit: bool,
     ) {
+        self.requeue_dispatch_inner(
+            session_id, text, content, cmid, origin, initiator, explicit, None, true,
+        );
+    }
+
+    /// Requeue a prompt while releasing `in_flight` / `dispatch_pending` ONLY if
+    /// `expected_in_flight_epoch` still owns the session guard (R5-M7).
+    #[allow(clippy::too_many_arguments)]
+    pub fn requeue_prompt_for_epoch(
+        &self,
+        session_id: &str,
+        text: String,
+        content: Vec<serde_json::Value>,
+        cmid: Option<String>,
+        origin: Option<crate::prompt_origin::DeliveryOrigin>,
+        initiator: Option<crate::prompt_origin::DeliveryOrigin>,
+        expected_in_flight_epoch: Option<u64>,
+    ) {
+        self.requeue_dispatch_inner(
+            session_id,
+            text,
+            content,
+            cmid,
+            origin,
+            initiator,
+            false,
+            expected_in_flight_epoch,
+            false,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn requeue_dispatch_inner(
+        &self,
+        session_id: &str,
+        text: String,
+        content: Vec<serde_json::Value>,
+        cmid: Option<String>,
+        origin: Option<crate::prompt_origin::DeliveryOrigin>,
+        initiator: Option<crate::prompt_origin::DeliveryOrigin>,
+        explicit: bool,
+        expected_in_flight_epoch: Option<u64>,
+        unconditional_clear: bool,
+    ) {
         if let Some(id) = cmid
             .as_deref()
             .filter(|id| id.starts_with("cowboy-superagent:"))
@@ -583,15 +647,22 @@ impl Hub {
             let Some(s) = sessions.get_mut(session_id) else {
                 return;
             };
-            // The in-flight turn is over (it crashed); free the guard so the queue
-            // can drain again once an agent is alive.
-            s.in_flight = false;
-            s.dispatch_pending = None;
-            // The prompt never ran: it is no longer "delivered", so the drain (or
-            // a client resend) may hand it to a worker again.
-            if let Some(c) = cmid.as_deref() {
-                s.dispatched_cmids.retain(|seen| seen.cmid != c);
-                hub_dispatch_origin::remove_pending_echo(s, c);
+            if unconditional_clear {
+                // Direct caller owns the current dispatch attempt; release guard and
+                // drop any unhanded durable_handoff_head since the row is returning.
+                s.in_flight = false;
+                s.dispatch_pending = None;
+                Self::clear_durable_handoff_head_if_matching(s, None);
+                if let Some(c) = cmid.as_deref() {
+                    s.dispatched_cmids.retain(|seen| seen.cmid != c);
+                    hub_dispatch_origin::remove_pending_echo(s, c);
+                }
+            } else {
+                Self::release_matching_in_flight_guard(
+                    s,
+                    cmid.as_deref(),
+                    expected_in_flight_epoch,
+                );
             }
             if let Some(index) = cmid
                 .as_deref()

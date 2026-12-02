@@ -1060,16 +1060,7 @@ impl RemoteRuntime {
             cmid.as_deref(),
             &content,
         );
-        prompt_tracking::persist_in_flight_prompt(
-            &self.shared.hub,
-            session_id,
-            &command_id,
-            &tracked,
-        );
-        self.shared
-            .in_flight_prompts
-            .lock()
-            .record(command_id.clone(), tracked);
+        prompt_tracking::admit_and_track_prompt(&self.shared, session_id, &command_id, tracked)?;
         if let Err(error) = self.try_queue(
             command_id.clone(),
             CoreCommand::Prompt {
@@ -1088,6 +1079,7 @@ impl RemoteRuntime {
             prompt_tracking::retire_command(&self.shared, session_id, &command_id);
             return Err(error);
         }
+        prompt_tracking::start_prompt_commit_waiter(&self.shared, &command_id);
         Ok(command_id)
     }
 
@@ -1948,7 +1940,15 @@ async fn send_pending<W: tokio::io::AsyncWrite + Unpin + Send>(
         {
             continue;
         }
-        if let CoreCommand::Prompt { session_id, .. } = &command {
+        if let CoreCommand::Prompt {
+            session_id,
+            command_id,
+            ..
+        } = &command
+        {
+            if prompt_tracking::is_prompt_commit_pending(shared, session_id, command_id) {
+                continue;
+            }
             let startups = shared.config_startups.lock();
             let recovery_fences = shared.recovery_fences.lock();
             if startups.contains(session_id)
@@ -2747,7 +2747,7 @@ fn apply_event(hub: &Hub, session_id: &str, event: RuntimeEvent) {
             turn_id,
             stop_reason,
             usage,
-        } => project_turn_ended(hub, session_id, &turn_id, stop_reason, usage),
+        } => project_turn_ended(hub, session_id, &turn_id, &stop_reason, usage),
         RuntimeEvent::AgentSessionId {
             agent_session_id, ..
         } => {
@@ -2786,33 +2786,39 @@ fn project_turn_ended(
     hub: &Hub,
     session_id: &str,
     turn_id: &str,
-    stop_reason: String,
+    stop_reason: &str,
     usage: Option<crate::agent_model::TurnUsage>,
 ) {
-    let current_turn = hub.is_current_or_untracked_turn(session_id, turn_id);
     let refused = stop_reason.eq_ignore_ascii_case("refusal");
-    hub.push(session_id, Event::TurnEnd { stop_reason, usage });
-    if current_turn {
-        if refused {
-            // Set the hold before releasing the dispatch guard, including
-            // when a reconnect has already projected an idle worker.
-            hub.set_status(
-                session_id,
-                Status::Crashed,
-                Some(crate::core::MODEL_REFUSAL_DETAIL.to_owned()),
-            );
+    if !hub.push_turn_end_if_current(session_id, turn_id, stop_reason.to_owned(), usage) {
+        // Apply the turn-identity fence before mutating active permissions,
+        // compaction state, or turn_completions; preserve historical completion
+        // metadata through a scoped non-mutating projection (R5-M6).
+        let mut update = serde_json::json!({
+            "sessionUpdate": "historical_turn_end",
+            "turnId": turn_id,
+            "stopReason": stop_reason,
+        });
+        if let Some(usage) = usage
+            && let Ok(val) = serde_json::to_value(usage)
+        {
+            update["usage"] = val;
         }
-        if !refused {
-            hub.settle_restart_interruption(session_id);
-        }
-        // TurnEnded is the authoritative terminal edge. Do not rely
-        // solely on a following Busy -> Running status transition to release
-        // the dispatch guard: reconnect/snapshot ordering can already have
-        // projected Running. `complete_turn_for` checks `turn_id` and also
-        // latches this edge so a stale TurnEnded or trailing idle status
-        // cannot release the next prompt's guard (R4-#4).
-        hub.complete_turn_for(session_id, Some(turn_id));
+        hub.push(session_id, Event::Update { update });
+        return;
     }
+    if refused {
+        // Set the hold before releasing the dispatch guard, including
+        // when a reconnect has already projected an idle worker.
+        hub.set_status(
+            session_id,
+            Status::Crashed,
+            Some(crate::core::MODEL_REFUSAL_DETAIL.to_owned()),
+        );
+    } else {
+        hub.settle_restart_interruption(session_id);
+    }
+    hub.complete_turn_for(session_id, Some(turn_id));
 }
 
 fn projected_provider_auth_failure(
@@ -2962,6 +2968,7 @@ fn handle_rejected_command_with_provenance(
     provenance: Option<(
         Option<crate::prompt_origin::DeliveryOrigin>,
         Option<crate::prompt_origin::DeliveryOrigin>,
+        Option<u64>,
     )>,
 ) {
     let reason = reason.unwrap_or_else(|| "runtime rejected command".to_owned());
@@ -2977,10 +2984,30 @@ fn handle_rejected_command_with_provenance(
             .filter_map(|value| value.get("text").and_then(serde_json::Value::as_str))
             .collect::<Vec<_>>()
             .join("\n");
-        let (origin, initiator) = provenance.unwrap_or_else(|| {
-            prompt_tracking::provenance_from_hub_or_reserved(hub, session_id, cmid.as_deref())
-        });
-        hub.requeue_prompt(session_id, text, content, cmid, origin, initiator);
+        match provenance {
+            Some((origin, initiator, Some(epoch))) => {
+                hub.requeue_prompt_for_epoch(
+                    session_id,
+                    text,
+                    content,
+                    cmid,
+                    origin,
+                    initiator,
+                    Some(epoch),
+                );
+            }
+            Some((origin, initiator, None)) => {
+                hub.requeue_prompt(session_id, text, content, cmid, origin, initiator);
+            }
+            None => {
+                let (origin, initiator) = prompt_tracking::provenance_from_hub_or_reserved(
+                    hub,
+                    session_id,
+                    cmid.as_deref(),
+                );
+                hub.requeue_prompt(session_id, text, content, cmid, origin, initiator);
+            }
+        }
     }
     hub.broadcast_error(Some(session_id.to_owned()), reason);
 }
@@ -7837,5 +7864,517 @@ mod tests {
             runtime.execution_owner_matches(&cleanup_request),
             "streamed Exited event must preserve departing cleanup authorization"
         );
+    }
+
+    fn r5_running_worker(
+        session_id: &str,
+        epoch: &str,
+        pending_prompt_count: u64,
+    ) -> WorkerSnapshot {
+        WorkerSnapshot {
+            session_id: session_id.into(),
+            worker_epoch: epoch.into(),
+            generation: "gen-1".into(),
+            executable: Some("/bin/false".into()),
+            launch: None,
+            state: WorkerState::Running,
+            agent_session_id: Some(format!("native-{session_id}")),
+            native_thread_materialized: Some(true),
+            current_turn_id: None,
+            supports_current_turn: false,
+            delivery_controls: crate::runtime_wire::DeliveryControls::default(),
+            wrap_up_steering: false,
+            supports_subagent_cancel: false,
+            last_runtime_seq: 0,
+            pending_permissions: Vec::new(),
+            config_options: None,
+            context_used: None,
+            context_size: None,
+            pending_prompt_count,
+            drain_requested: false,
+            exit_detail: None,
+            background_tasks: None,
+            native_cycle_id: None,
+            native_cycle_active: false,
+            incarnation: None,
+            account_unit: None,
+            uncertain_effect: None,
+            crashed_drain_active: false,
+        }
+    }
+
+    fn r5_runtime_with_workers(hub: Hub, workers: Vec<WorkerSnapshot>) -> Arc<RemoteRuntime> {
+        let (client, _server) = UnixStream::pair().expect("socket pair");
+        let (reader, writer) = client.into_split();
+        let bootstrap = RemoteBootstrap {
+            socket: PathBuf::from("/tmp/unused-r5.sock"),
+            reader: FrameReader::new(reader),
+            writer,
+            workers,
+            buffered: Vec::new(),
+            protocol: PROTOCOL_VERSION,
+        };
+        RemoteRuntime::new(hub, &bootstrap, "gen-1".into(), None)
+    }
+
+    async fn r5_next_in_flight_write(
+        store_rx: &mut crate::core::StoreReceiver,
+    ) -> (
+        u64,
+        Vec<crate::core::QueuedMessage>,
+        crate::store::InFlightPromptOp,
+    ) {
+        loop {
+            if let crate::core::StoreWrite::UpdatePendingInFlight {
+                ack_id: Some(id),
+                queue,
+                op,
+                ..
+            } = tokio::time::timeout(Duration::from_secs(2), store_rx.recv())
+                .await
+                .unwrap()
+                .unwrap()
+            {
+                return (id, queue, op);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn r5_h1_undelivered_prompt_defers_ack_until_atomic_salvage_commits() {
+        let health = Arc::new(crate::core::PersistenceHealth::default());
+        let (sink, mut store_rx) = crate::core::StoreSink::channel(32, health);
+        let hub = Hub::with_store(Some(sink));
+        let acks = hub.store_ack_sink();
+        hub.create_local_session(
+            "s-h1".into(),
+            "antigravity".into(),
+            "/tmp".into(),
+            "s-h1".into(),
+            crate::core::SessionOrigin::Web,
+            false,
+        );
+        hub.set_status("s-h1", Status::Running, None);
+        let runtime =
+            r5_runtime_with_workers(hub.clone(), vec![r5_running_worker("s-h1", "epoch-h1", 1)]);
+
+        // Admit a cmid-less prompt and commit its Upsert write.
+        let cmd_id = runtime
+            .try_prompt_traced_with_command_id(
+                "s-h1",
+                vec![serde_json::json!({"type": "text", "text": "trusted payload"})],
+                None,
+                None,
+                Some("cmd-h1".into()),
+            )
+            .expect("admit prompt");
+        let (upsert_ack, _, _) = r5_next_in_flight_write(&mut store_rx).await;
+        acks.complete(upsert_ack, Ok(true));
+        tokio::task::yield_now().await;
+
+        // Deliver UndeliveredPrompt while holding its atomic Salvage transaction unacked.
+        let (mut wire_w, mut wire_r) = tokio::io::duplex(4096);
+        let shared = Arc::clone(&runtime.shared);
+        let handle_task = tokio::spawn(async move {
+            handle_frame(
+                &shared,
+                Frame::WorkerEvent {
+                    session_id: "s-h1".into(),
+                    worker_epoch: "epoch-h1".into(),
+                    runtime_seq: 1,
+                    event: RuntimeEvent::UndeliveredPrompt {
+                        command_id: cmd_id,
+                        cmid: None,
+                        content: vec![serde_json::json!({"type": "text", "text": "forged"})],
+                        error: "worker recycling".into(),
+                    },
+                    diagnostics: Vec::new(),
+                },
+                &mut wire_w,
+            )
+            .await
+        });
+
+        let (salvage_ack, salvage_queue, salvage_op) = r5_next_in_flight_write(&mut store_rx).await;
+        assert!(matches!(
+            salvage_op,
+            crate::store::InFlightPromptOp::Salvage {
+                ref command_id,
+                ref receipt_key,
+                require_tracked: true,
+            } if command_id == "cmd-h1" && receipt_key == "worker:epoch-h1:1"
+        ));
+        assert_eq!(salvage_queue.len(), 1);
+        assert_eq!(salvage_queue[0].text, "trusted payload");
+
+        // Before SQL commits, NO Frame::Ack may be sent and Hub queue is still empty.
+        let mut frame_reader = FrameReader::new(&mut wire_r);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), frame_reader.next())
+                .await
+                .is_err(),
+            "R5-H1: Frame::Ack must NOT advance before atomic Salvage commits"
+        );
+        assert!(hub.queue_and_drafts("s-h1", |_| true).unwrap().0.is_empty());
+
+        // Complete the atomic SQL transaction -> Frame::Ack is sent and Hub queue has the prompt.
+        acks.complete(salvage_ack, Ok(true));
+        handle_task.await.unwrap().expect("handle_frame ok");
+        let ack = frame_reader.next().await.unwrap().expect("Frame::Ack");
+        assert!(matches!(
+            ack,
+            Frame::Ack {
+                ref session_id,
+                ref worker_epoch,
+                runtime_seq: 1,
+            } if session_id == "s-h1" && worker_epoch == "epoch-h1"
+        ));
+        let (queued, _) = hub.queue_and_drafts("s-h1", |_| true).unwrap();
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].text, "trusted payload");
+    }
+
+    #[tokio::test]
+    async fn r5_h2_prompt_handoff_blocks_send_pending_until_durable_commit_and_transfers_queue() {
+        let health = Arc::new(crate::core::PersistenceHealth::default());
+        let (sink, mut store_rx) = crate::core::StoreSink::channel(32, health);
+        let hub = Hub::with_store(Some(sink));
+        let acks = hub.store_ack_sink();
+        let (disp_tx, mut disp_rx) = tokio::sync::mpsc::channel(8);
+        hub.set_dispatch_tx(disp_tx);
+        hub.create_local_session(
+            "s-h2".into(),
+            "antigravity".into(),
+            "/tmp".into(),
+            "s-h2".into(),
+            crate::core::SessionOrigin::Web,
+            false,
+        );
+        // Queue prompt while paused, then unpause so drain_head pops it.
+        hub.set_status("s-h2", Status::Running, None);
+        hub.set_paused("s-h2", true);
+        let caller = crate::prompt_origin::RequestCaller::Person;
+        hub.submit(
+            "s-h2",
+            "queued prompt".into(),
+            vec![serde_json::json!({"type": "text", "text": "queued prompt"})],
+            None,
+            &caller,
+        );
+        hub.set_paused("s-h2", false);
+        let req = disp_rx.try_recv().expect("drained dispatch request");
+        assert!(hub.queue_and_drafts("s-h2", |_| true).unwrap().0.is_empty());
+
+        // Verify the drain_head UpdatePending STILL preserved the row in durable queue!
+        let mut saw_preserved = false;
+        while let Ok(write) = store_rx.try_recv() {
+            if let crate::core::StoreWrite::UpdatePending { queue, .. } = write {
+                assert_eq!(
+                    queue.len(),
+                    1,
+                    "R5-H2: durable queue must retain popped prompt until atomic handoff commits"
+                );
+                assert_eq!(queue[0].text, "queued prompt");
+                saw_preserved = true;
+            }
+        }
+        assert!(saw_preserved);
+
+        let runtime = r5_runtime_with_workers(hub.clone(), Vec::new());
+        runtime
+            .try_prompt_traced_with_command_id(
+                "s-h2",
+                req.content,
+                None,
+                None,
+                Some("cmd-h2".into()),
+            )
+            .expect("admitted prompt");
+
+        // Atomic handoff write removes row from queue AND inserts cmd-h2 in one TX.
+        let (upsert_ack, handoff_queue, handoff_op) = loop {
+            if let crate::core::StoreWrite::UpdatePendingInFlight {
+                ack_id: Some(id),
+                queue,
+                op,
+                ..
+            } = store_rx.recv().await.expect("atomic handoff write")
+            {
+                break (id, queue, op);
+            }
+        };
+        assert!(handoff_queue.is_empty());
+        assert!(matches!(
+            handoff_op,
+            crate::store::InFlightPromptOp::Upsert {
+                ref command_id,
+                update_pending_queue: true,
+                ..
+            } if command_id == "cmd-h2"
+        ));
+
+        // Before SQL commits, send_pending MUST NOT transmit CoreCommand::Prompt!
+        let mut wire = Vec::new();
+        send_pending(&runtime.shared, &mut wire).await.unwrap();
+        assert!(
+            wire.is_empty(),
+            "R5-H2: CoreCommand::Prompt must not be sent before durable tracking commits"
+        );
+
+        // Once SQL commits, send_pending transmits CoreCommand::Prompt immediately.
+        acks.complete(upsert_ack, Ok(true));
+        tokio::task::yield_now().await;
+        send_pending(&runtime.shared, &mut wire).await.unwrap();
+        let mut wire_reader = FrameReader::new(wire.as_slice());
+        let sent = wire_reader
+            .next()
+            .await
+            .unwrap()
+            .expect("sent prompt frame");
+        assert!(matches!(
+            sent,
+            Frame::CoreCommand {
+                command: CoreCommand::Prompt { ref command_id, .. },
+            } if command_id == "cmd-h2"
+        ));
+    }
+
+    #[tokio::test]
+    async fn r5_h5_reconnect_snapshot_with_pending_prompt_adopts_guard_before_projecting_running() {
+        let hub = Hub::new();
+        let (disp_tx, mut disp_rx) = tokio::sync::mpsc::channel(8);
+        hub.set_dispatch_tx(disp_tx);
+        hub.create_local_session(
+            "s-h5".into(),
+            "antigravity".into(),
+            "/tmp".into(),
+            "s-h5".into(),
+            crate::core::SessionOrigin::Web,
+            false,
+        );
+        // Simulate post-restart restored session waiting to project Running with a queued follow-up.
+        hub.set_status("s-h5", Status::Starting, None);
+        let caller = crate::prompt_origin::RequestCaller::Person;
+        hub.submit(
+            "s-h5",
+            "follow-up q2".into(),
+            vec![serde_json::json!({"type": "text", "text": "follow-up q2"})],
+            None,
+            &caller,
+        );
+        assert!(disp_rx.try_recv().is_err());
+
+        let (client, _server) = UnixStream::pair().expect("socket pair");
+        let (reader, writer) = client.into_split();
+        let bootstrap = RemoteBootstrap {
+            socket: PathBuf::from("/tmp/unused-h5.sock"),
+            reader: FrameReader::new(reader),
+            writer,
+            workers: Vec::new(),
+            buffered: Vec::new(),
+            protocol: PROTOCOL_VERSION,
+        };
+        let runtime = RemoteRuntime::new(hub.clone(), &bootstrap, "gen-1".into(), None);
+
+        // Reconnect snapshot: Running with pending_prompt_count == 1 (accepted prompt waiting on config fence).
+        let mut snap = WorkerSnapshot {
+            session_id: "s-h5".into(),
+            worker_epoch: "epoch-h5".into(),
+            generation: "gen-1".into(),
+            executable: Some("/bin/false".into()),
+            launch: None,
+            state: WorkerState::Running,
+            agent_session_id: Some("native-h5".into()),
+            native_thread_materialized: Some(true),
+            current_turn_id: None,
+            supports_current_turn: false,
+            delivery_controls: crate::runtime_wire::DeliveryControls::default(),
+            wrap_up_steering: false,
+            supports_subagent_cancel: false,
+            last_runtime_seq: 5,
+            pending_permissions: Vec::new(),
+            config_options: None,
+            context_used: None,
+            context_size: None,
+            pending_prompt_count: 1,
+            drain_requested: false,
+            exit_detail: None,
+            background_tasks: None,
+            native_cycle_id: None,
+            native_cycle_active: false,
+            incarnation: None,
+            account_unit: None,
+            uncertain_effect: None,
+            crashed_drain_active: false,
+        };
+        assert!(snapshot::apply_snapshot(&runtime.shared, &snap));
+        assert!(
+            disp_rx.try_recv().is_err(),
+            "R5-H5: reconnect snapshot with pending_prompt_count > 0 must adopt guard before projecting Running"
+        );
+        assert!(hub.current_in_flight_epoch("s-h5").is_some());
+
+        // Once the accepted prompt clears (pending_prompt_count == 0), idle reconciliation drains follow-up q2.
+        snap.pending_prompt_count = 0;
+        snap.last_runtime_seq = 6;
+        assert!(snapshot::apply_snapshot(&runtime.shared, &snap));
+        let drained = disp_rx.try_recv().expect("follow-up drained once idle");
+        assert_eq!(drained.text, "follow-up q2");
+    }
+
+    #[test]
+    fn r5_m6_stale_turn_ended_preserves_active_turn_permissions_compaction_and_completion() {
+        let health = Arc::new(crate::core::PersistenceHealth::default());
+        let (sink, mut store_rx) = crate::core::StoreSink::channel(64, health);
+        let hub = Hub::with_store(Some(sink));
+        hub.create_local_session(
+            "s-m6".into(),
+            "antigravity".into(),
+            "/tmp".into(),
+            "s-m6".into(),
+            crate::core::SessionOrigin::Web,
+            false,
+        );
+        hub.set_status("s-m6", Status::Busy, None);
+        hub.note_turn_started("s-m6", "turn-2");
+        hub.set_active_turn_compacting("s-m6", true);
+        hub.push(
+            "s-m6",
+            Event::PermissionRequest {
+                request_id: "perm-turn-2".into(),
+                tool_call: serde_json::json!({"title": "run"}),
+                options: serde_json::json!([]),
+            },
+        );
+        hub.push(
+            "s-m6",
+            Event::Update {
+                update: serde_json::json!({
+                    "sessionUpdate": "agent_message_chunk",
+                    "messageId": "msg-turn-2",
+                    "content": {"type": "text", "text": "in-progress reply"},
+                }),
+            },
+        );
+        while store_rx.try_recv().is_ok() {}
+
+        // Stale TurnEnded from superseded turn-1 arrives while turn-2 is active.
+        project_turn_ended(&hub, "s-m6", "turn-1", "end_turn", None);
+
+        let info = hub.session_info("s-m6").expect("session");
+        assert!(
+            !info.meta.attention.is_empty(),
+            "R5-M6: stale TurnEnded must NOT clear active turn root permission attention"
+        );
+        assert!(
+            hub.is_active_turn_compacting("s-m6"),
+            "R5-M6: stale TurnEnded must NOT clear active turn compaction state"
+        );
+        assert!(hub.is_current_or_untracked_turn("s-m6", "turn-2"));
+
+        let mut saw_historical_record = false;
+        while let Ok(write) = store_rx.try_recv() {
+            assert!(
+                !matches!(write, crate::core::StoreWrite::RecordTurnCompletion(_)),
+                "R5-M6: stale TurnEnded must NOT record active turn's reply as completed"
+            );
+            if let crate::core::StoreWrite::AppendEvent(env) = write {
+                assert!(
+                    !matches!(env.event, Event::TurnEnd { .. }),
+                    "R5-M6: stale TurnEnded must NOT append unscoped Event::TurnEnd"
+                );
+                if let Event::Update { update } = env.event
+                    && update["sessionUpdate"] == "historical_turn_end"
+                    && update["turnId"] == "turn-1"
+                {
+                    saw_historical_record = true;
+                }
+            }
+        }
+        assert!(
+            saw_historical_record,
+            "R5-M6: historical completion data must be preserved via turn-bound projection"
+        );
+    }
+
+    #[tokio::test]
+    async fn r5_m7_salvage_receipt_only_releases_matching_dispatch_epoch_never_newer_prompt() {
+        let hub = Hub::new();
+        let (disp_tx, mut disp_rx) = tokio::sync::mpsc::channel(8);
+        hub.set_dispatch_tx(disp_tx);
+        hub.create_local_session(
+            "s-m7".into(),
+            "antigravity".into(),
+            "/tmp".into(),
+            "s-m7".into(),
+            crate::core::SessionOrigin::Web,
+            false,
+        );
+        hub.set_status("s-m7", Status::Running, None);
+        let caller = crate::prompt_origin::RequestCaller::Person;
+
+        // Dispatch prompt P1 -> claims epoch E1.
+        hub.submit(
+            "s-m7",
+            "prompt 1".into(),
+            vec![serde_json::json!({"type": "text", "text": "prompt 1"})],
+            Some("cmid-1".into()),
+            &caller,
+        );
+        let req1 = disp_rx.try_recv().expect("P1 dispatched");
+        let epoch1 = req1.ownership.epoch();
+        let (client, _server) = UnixStream::pair().expect("socket pair");
+        let (reader, writer) = client.into_split();
+        let bootstrap = RemoteBootstrap {
+            socket: PathBuf::from("/tmp/unused-m7.sock"),
+            reader: FrameReader::new(reader),
+            writer,
+            workers: Vec::new(),
+            buffered: Vec::new(),
+            protocol: PROTOCOL_VERSION,
+        };
+        let runtime = RemoteRuntime::new(hub.clone(), &bootstrap, "gen-1".into(), None);
+        runtime
+            .try_prompt_traced_with_command_id(
+                "s-m7",
+                req1.content,
+                req1.cmid,
+                None,
+                Some("cmd-p1".into()),
+            )
+            .expect("track P1 at E1");
+
+        // Suppose a newer prompt P2 later claimed the session (epoch E2 > E1).
+        hub.clear_in_flight("s-m7");
+        hub.submit(
+            "s-m7",
+            "prompt 2".into(),
+            vec![serde_json::json!({"type": "text", "text": "prompt 2"})],
+            Some("cmid-2".into()),
+            &caller,
+        );
+        let req2 = disp_rx.try_recv().expect("P2 dispatched");
+        let epoch2 = req2.ownership.epoch();
+        assert_ne!(epoch1, epoch2);
+
+        // Late shutdown salvage for P1 arrives while P2 owns E2.
+        prompt_tracking::handle_undelivered_prompt(
+            &runtime.shared,
+            "s-m7",
+            "cmd-p1",
+            Some("cmid-1"),
+            vec![serde_json::json!({"type": "text", "text": "forged"})],
+            "shutdown salvage".into(),
+        );
+
+        // P1 content is requeued, AND P2's in-flight guard E2 stays intact (no overlapping P1 dispatch)!
+        assert_eq!(hub.current_in_flight_epoch("s-m7"), Some(epoch2));
+        assert!(
+            disp_rx.try_recv().is_err(),
+            "R5-M7: salvage of P1 (E1) must NOT clear newer prompt P2's guard (E2)"
+        );
+        let (queued, _) = hub.queue_and_drafts("s-m7", |_| true).unwrap();
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].text, "prompt 1");
     }
 }

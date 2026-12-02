@@ -389,7 +389,7 @@ pub(in crate::remote_runtime) fn requeue_rejected_command(
 /// `pending` -> `sent`.
 #[allow(clippy::too_many_arguments)]
 pub(in crate::remote_runtime) fn revive_and_try_prompt(
-    shared: &Shared,
+    shared: &Arc<Shared>,
     mut session: StartSession,
     command_id: String,
     turn_id: String,
@@ -410,9 +410,32 @@ pub(in crate::remote_runtime) fn revive_and_try_prompt(
         cmid.as_deref(),
         &content,
     );
+    // Check fences before admitting the durable in-flight write, then admit
+    // BEFORE queueing `CoreCommand::Prompt` so `send_pending` never transmits
+    // before the recovery record commits (R5-H2).
+    if *shared.projection_fence.lock() || shared.shutdown.load(Ordering::Acquire) {
+        return Err("Machine runtime disconnected before prompt handoff".to_owned());
+    }
+    if shared
+        .recovery_fences
+        .lock()
+        .get(&session_id)
+        .is_some_and(|f| f.state == super::RecoveryFenceState::Failed)
+    {
+        return Err(
+            "Execution recovery failed; prompt retained until recovery succeeds".to_owned(),
+        );
+    }
+    super::super::prompt_tracking::admit_and_track_prompt(
+        shared,
+        &session_id,
+        &command_id,
+        tracked,
+    )?;
     {
         let fenced = shared.projection_fence.lock();
         if *fenced || shared.shutdown.load(Ordering::Acquire) {
+            super::super::prompt_tracking::retire_command(shared, &session_id, &command_id);
             return Err("Machine runtime disconnected before prompt handoff".to_owned());
         }
         let has_worker = shared.workers.lock().contains_key(&session_id);
@@ -422,6 +445,7 @@ pub(in crate::remote_runtime) fn revive_and_try_prompt(
             .get(&session_id)
             .is_some_and(|f| f.state == super::RecoveryFenceState::Failed)
         {
+            super::super::prompt_tracking::retire_command(shared, &session_id, &command_id);
             return Err(
                 "Execution recovery failed; prompt retained until recovery succeeds".to_owned(),
             );
@@ -438,11 +462,6 @@ pub(in crate::remote_runtime) fn revive_and_try_prompt(
             sent.remove(&ensure_key);
             pending.insert(ensure_key, CoreCommand::EnsureSession { session });
         }
-        let tracked_for_persist = tracked.clone();
-        shared
-            .in_flight_prompts
-            .lock()
-            .record(command_id.clone(), tracked);
         sent.remove(&command_id);
         pending.insert(
             command_id.clone(),
@@ -463,14 +482,9 @@ pub(in crate::remote_runtime) fn revive_and_try_prompt(
         drop(pending);
         drop(recovery_fences);
         drop(startups);
-        super::super::prompt_tracking::persist_in_flight_prompt(
-            &shared.hub,
-            &session_id,
-            &command_id,
-            &tracked_for_persist,
-        );
         shared.hub.set_status(&session_id, Status::Starting, None);
     }
+    super::super::prompt_tracking::start_prompt_commit_waiter(shared, &command_id);
     super::super::queue_persisted_config_for_session(shared, &session_id, false);
     let _ = shared.notify.send(());
     Ok(command_id)

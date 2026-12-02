@@ -498,6 +498,25 @@ async fn apply_non_event_write(
             NonEventWriteOutcome::RetryableFailure
         };
     }
+    if let StoreWrite::UpdatePendingInFlight {
+        session_id,
+        queue,
+        drafts,
+        op,
+        ack_id,
+    } = write
+    {
+        let outcome = retry_in_flight_pending_write(store, session_id, queue, drafts, op).await;
+        let ok = outcome.is_ok();
+        if let (Some(id), Some(acks)) = (ack_id, acks) {
+            acks.complete(*id, outcome);
+        }
+        return if ok {
+            NonEventWriteOutcome::Committed
+        } else {
+            NonEventWriteOutcome::RetryableFailure
+        };
+    }
     let outcome = retry_store_write_classified(store, write).await;
     let succeeded = outcome == NonEventWriteOutcome::Committed;
     if let StoreWrite::Barrier { ack_id: Some(id) } = write
@@ -570,6 +589,75 @@ async fn retry_conditional_pending_write(
         .unwrap_or_else(|| "durable pending queue write failed".to_owned());
     tracing::error!(%error, session_id, "conditional pending write exhausted retries");
     Err(error)
+}
+
+async fn retry_in_flight_pending_write(
+    store: &Store,
+    session_id: &str,
+    queue: &[crate::core::QueuedMessage],
+    drafts: &[crate::core::QueuedMessage],
+    op: &crate::store::InFlightPromptOp,
+) -> Result<bool, String> {
+    let mut last_error = None;
+    for attempt in 0..4 {
+        match store
+            .update_pending_with_in_flight_op(session_id, queue, drafts, op)
+            .await
+        {
+            Ok(true) => return Ok(true),
+            Ok(false) => {
+                if attempt > 0
+                    && let crate::store::InFlightPromptOp::Salvage { receipt_key, .. } = op
+                {
+                    match store
+                        .in_flight_prompt_receipt_seen(session_id, receipt_key)
+                        .await
+                    {
+                        Ok(true) => return Ok(true),
+                        Ok(false) => return Ok(false),
+                        Err(e) => {
+                            last_error = Some(e);
+                            tokio::time::sleep(std::time::Duration::from_millis(
+                                50 * (1 << attempt),
+                            ))
+                            .await;
+                            continue;
+                        }
+                    }
+                }
+                return Ok(false);
+            }
+            Err(e) => {
+                last_error = Some(e);
+                tokio::time::sleep(std::time::Duration::from_millis(50 * (1 << attempt))).await;
+            }
+        }
+    }
+    let error = last_error
+        .map(|e| e.to_string())
+        .unwrap_or_else(|| "durable in-flight prompt write failed".to_owned());
+    tracing::error!(%error, session_id, "in-flight prompt pending write exhausted retries");
+    Err(error)
+}
+
+async fn apply_in_flight_store_write(store: &Store, write: &StoreWrite) -> anyhow::Result<()> {
+    match write {
+        StoreWrite::UpdatePendingInFlight {
+            session_id,
+            queue,
+            drafts,
+            op,
+            ..
+        } => store
+            .update_pending_with_in_flight_op(session_id, queue, drafts, op)
+            .await
+            .map(|_| ()),
+        StoreWrite::MutateInFlightPrompts {
+            session_id,
+            mutation,
+        } => store.mutate_in_flight_prompts(session_id, mutation).await,
+        _ => Ok(()),
+    }
 }
 
 async fn conditional_requeue_already_committed(
@@ -695,6 +783,9 @@ pub async fn apply_store_write(store: &Store, write: &StoreWrite) -> anyhow::Res
                     retired_dispatches,
                 )
                 .await
+        }
+        StoreWrite::UpdatePendingInFlight { .. } | StoreWrite::MutateInFlightPrompts { .. } => {
+            apply_in_flight_store_write(store, write).await
         }
         StoreWrite::UpdateSessionOrder { order } => store.update_session_order(order).await,
         StoreWrite::UpdateWorkspaceOrder { owner, order } => {

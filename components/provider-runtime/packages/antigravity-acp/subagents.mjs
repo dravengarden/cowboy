@@ -27,7 +27,12 @@ import {
 } from "./evidence.mjs";
 import { LIMITS, ToolError } from "./facade-tools.mjs";
 import { isUnrestrictedMode } from "./plan-gate.mjs";
-import { agyNotice, agyNoticeRawStatus, isRetryAgyNotice } from "./presentation.mjs";
+import {
+  agyNotice,
+  isRetryAgyNotice,
+  parseAgyWarningEnvelope,
+  UNPARSEABLE_AGY_WARNING,
+} from "./presentation.mjs";
 import { childProjection } from "./projection.mjs";
 import { SubagentDefinitions } from "./subagent-definitions.mjs";
 
@@ -1029,10 +1034,15 @@ export class Subagents {
         child.terminalNotice = undefined;
         break;
       case "agent_message_chunk": {
-        const notice = agyNotice(update);
-        if (notice) {
-          if (!isRetryAgyNotice(notice)) {
-            child.terminalNotice = agyNoticeRawStatus(update) ?? notice.title;
+        const warning = parseAgyWarningEnvelope(update);
+        if (warning) {
+          if (warning.unparseable) {
+            child.terminalNotice = UNPARSEABLE_AGY_WARNING;
+          } else {
+            const notice = agyNotice(update);
+            if (!notice || !isRetryAgyNotice(notice)) {
+              child.terminalNotice = warning.status;
+            }
           }
           break;
         }

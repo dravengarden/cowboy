@@ -425,11 +425,14 @@ impl Broker {
                 (sid.clone(), u64::try_from(count).unwrap_or(u64::MAX))
             })
             .collect();
+        let dispatched = self.dispatched_prompts.lock();
         let state = self.crashed_drains.inner.lock();
         for worker in workers.values() {
             let mut snap = worker.snapshot.clone();
+            let unacked = dispatched.count_unacked_for_epoch(&snap.session_id, &worker.epoch);
             snap.pending_prompt_count = snap
                 .pending_prompt_count
+                .max(unacked)
                 .saturating_add(pending_prompts.get(&snap.session_id).copied().unwrap_or(0));
             if snap.launch.is_none() {
                 snap.launch = sessions.get(&snap.session_id).cloned();
@@ -634,6 +637,7 @@ impl Broker {
         &self,
         session_id: &str,
         worker: &mut WorkerPeer,
+        runtime_seq: u64,
         state: WorkerState,
         detail: Option<&str>,
     ) {
@@ -644,6 +648,8 @@ impl Broker {
         if matches!(state, WorkerState::Exited | WorkerState::Crashed) {
             worker.snapshot.native_cycle_id = None;
             worker.snapshot.exit_detail = detail.map(str::to_owned);
+            worker.validated_terminal_detail =
+                detail.map(|text| (runtime_seq, state, text.to_owned()));
             if state == WorkerState::Exited {
                 if let Some(detail) = detail {
                     self.terminal_exits
@@ -663,6 +669,7 @@ impl Broker {
             }
         } else {
             worker.snapshot.exit_detail = None;
+            worker.validated_terminal_detail = None;
             self.startup_failures.lock().remove(session_id);
             self.terminal_exits.lock().remove(session_id);
         }

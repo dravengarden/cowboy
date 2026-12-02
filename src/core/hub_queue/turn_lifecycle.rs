@@ -130,6 +130,22 @@ impl Hub {
         Some(changed)
     }
 
+    /// Adopt an existing worker-owned accepted prompt (e.g. after Controller
+    /// restart when a reconnect snapshot reports `pending_prompt_count > 0` or
+    /// `current_turn_id.is_some()`) so projecting `Status::Running` cannot
+    /// dispatch a follow-up ahead of the prompt already waiting on the worker (R5-H5).
+    pub fn adopt_worker_pending_prompt(&self, session_id: &str) {
+        let mut sessions = self.inner.sessions.lock();
+        let Some(s) = sessions.get_mut(session_id) else {
+            return;
+        };
+        if !s.in_flight {
+            s.in_flight_epoch = s.in_flight_epoch.wrapping_add(1);
+            s.in_flight = true;
+            s.turn_completion_latched = false;
+        }
+    }
+
     /// Record the turn id of a newly started turn and arm its completion latch.
     pub fn note_turn_started(&self, session_id: &str, turn_id: &str) {
         if let Some(s) = self.inner.sessions.lock().get_mut(session_id) {
@@ -164,7 +180,7 @@ impl Hub {
     /// untracked), ignoring late `TurnEnded` notifications from an already
     /// superseded turn.
     pub fn complete_turn_for(&self, session_id: &str, turn_id: Option<&str>) {
-        let first_completion = {
+        let (first_completion, cleared_handoff) = {
             let mut sessions = self.inner.sessions.lock();
             let Some(s) = sessions.get_mut(session_id) else {
                 return;
@@ -178,15 +194,20 @@ impl Hub {
             if turn_id.is_none() || s.active_turn_id.as_deref() == turn_id {
                 s.active_turn_id = None;
             }
+            let cleared_handoff =
+                Self::clear_durable_handoff_head_if_matching(s, Some(s.in_flight_epoch));
             if s.turn_completion_latched || s.dispatch_pending.is_some() {
-                false
+                (false, cleared_handoff)
             } else {
                 s.in_flight = false;
                 s.dispatch_pending = None;
                 s.turn_completion_latched = true;
-                true
+                (true, cleared_handoff)
             }
         };
+        if cleared_handoff {
+            self.emit_pending(session_id);
+        }
         if first_completion {
             self.try_drain(session_id);
         }
@@ -219,6 +240,48 @@ impl Hub {
                 "authoritative idle runtime snapshot released stale in-flight guard"
             );
             self.try_drain(session_id);
+        }
+    }
+
+    /// Project a worker lifecycle into the Hub. An idle Running snapshot must
+    /// not hide a restart-interruption that just recorded the lost prompt.
+    pub fn project_runtime_status(&self, session_id: &str, status: Status, detail: Option<String>) {
+        if status == Status::Running && self.status(session_id) == Some(Status::Interrupted) {
+            return;
+        }
+        if status == Status::Crashed
+            && self.status(session_id) == Some(Status::Crashed)
+            && match detail.as_deref() {
+                None => !self
+                    .latest_crash_detail(session_id)
+                    .as_deref()
+                    .is_some_and(cowboy_store::account_controls::is_step_failure),
+                Some(detail) => self.latest_crash_detail(session_id).as_deref() == Some(detail),
+            }
+        {
+            return;
+        }
+        self.set_status(session_id, status, detail);
+    }
+
+    pub(in crate::core) fn record_restart_interruption(&self, session_id: &str) {
+        self.inner
+            .restart_interrupted
+            .lock()
+            .insert(session_id.to_owned());
+        self.set_status(
+            session_id,
+            Status::Interrupted,
+            Some("turn cut off by a cowboy restart — it never finished".to_owned()),
+        );
+    }
+
+    /// Undo a restart interruption when the restored turn's own end replays.
+    pub fn settle_restart_interruption(&self, session_id: &str) {
+        if self.inner.restart_interrupted.lock().remove(session_id)
+            && self.status(session_id) == Some(Status::Interrupted)
+        {
+            self.set_status(session_id, Status::Running, None);
         }
     }
 }

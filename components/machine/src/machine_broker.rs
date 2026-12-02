@@ -328,6 +328,14 @@ struct WorkerPeer {
     last_hinted_target: Option<crate::runtime_wire::DeliveryTarget>,
     crashed_drain_fenced: bool,
     peer_pid: Option<u32>,
+    /// Highest `runtime_seq` reflected in `snapshot.pending_prompt_count` so
+    /// replayed `TurnStarted` / `UndeliveredPrompt` events cannot double-subtract
+    /// and out-of-order snapshots cannot regress the inventory count (R5-M8).
+    pending_prompt_watermark_seq: u64,
+    /// Validated terminal `(runtime_seq, state, exit_detail)` established by a
+    /// streamed `RuntimeEvent::Status`, preserved across subsequent snapshots
+    /// and disconnect for the matching worker epoch (R5-M9).
+    validated_terminal_detail: Option<(u64, WorkerState, String)>,
 }
 
 /// Outcome of one heartbeat sweep.
@@ -559,26 +567,7 @@ impl Broker {
         let failures = self.startup_failures.lock().clone();
         let terminal_exits = self.terminal_exits.lock().clone();
         let commands = self.generation_commands.lock().clone();
-        let mut snapshots: Vec<_> = self
-            .workers
-            .lock()
-            .values()
-            .map(|worker| {
-                let mut snapshot = worker.snapshot.clone();
-                snapshot.pending_prompt_count = snapshot.pending_prompt_count.saturating_add(
-                    pending_prompts
-                        .get(&snapshot.session_id)
-                        .copied()
-                        .unwrap_or(0),
-                );
-                if snapshot.launch.is_none() {
-                    snapshot.launch = sessions.get(&snapshot.session_id).cloned();
-                }
-                snapshot.crashed_drain_active =
-                    self.has_crashed_drain_for_epoch(&snapshot.session_id, &worker.epoch);
-                snapshot
-            })
-            .collect();
+        let mut snapshots = self.collect_live_worker_snapshots(&sessions, &pending_prompts);
         let live: HashSet<String> = snapshots
             .iter()
             .map(|snapshot| snapshot.session_id.clone())
@@ -1039,7 +1028,7 @@ impl Broker {
         if !self.worker_matches(&session_id, connection_id, &snapshot.worker_epoch) {
             return false;
         }
-        let state = snapshot.state;
+        let mut state = snapshot.state;
         let launch = snapshot.launch.clone();
         let incoming = launch
             .as_ref()
@@ -1094,7 +1083,8 @@ impl Broker {
         {
             snapshot.drain_requested |= worker.snapshot.drain_requested;
             snapshot.crashed_drain_active = false;
-            snapshot.exit_detail = None;
+            Self::reconcile_worker_snapshot_fields(worker, &mut snapshot);
+            state = snapshot.state;
             if let Some(retained) = worker.snapshot.uncertain_effect.clone() {
                 crate::runtime_wire::merge_uncertain_effect(
                     &mut snapshot.uncertain_effect,
@@ -1320,10 +1310,11 @@ impl Broker {
                 drain_requested,
             ),
         );
-        let replaced_same_epoch_pid = replaced
-            .as_ref()
-            .filter(|old| old.epoch == epoch)
-            .and_then(|old| old.peer_pid);
+        let (replaced_same_epoch_pid, restored_state) = Self::apply_same_epoch_reconnect(
+            replaced.as_ref(),
+            &epoch,
+            workers.get_mut(&session_id).expect("just inserted"),
+        );
         let orphaned_crashed_drains = self.rebind_crashed_drain_on_reconnect(
             &session_id,
             &epoch,
@@ -1336,18 +1327,7 @@ impl Broker {
             self.post_edit.remove_worker(&session_id, old.connection_id);
         }
         drop(workers);
-        for (sid, cid) in orphaned_crashed_drains {
-            self.command_rejected(
-                &sid,
-                cid,
-                "crashed worker replaced before drain completed".into(),
-            );
-        }
-        if !self.cancelled_sessions.lock().contains(&session_id) {
-            self.session_states
-                .lock()
-                .insert(session_id, WorkerState::Starting);
-        }
+        self.finish_worker_registration(session_id, orphaned_crashed_drains, restored_state);
         Ok(())
     }
 
@@ -2402,11 +2382,17 @@ impl Broker {
             );
             return;
         }
-        let snapshot = self
-            .workers
-            .lock()
-            .get(&session_id)
-            .map(|worker| worker.snapshot.clone());
+        let (snapshot, has_unacked_prompt) = {
+            let workers = self.workers.lock();
+            let dispatched = self.dispatched_prompts.lock();
+            let snapshot = workers
+                .get(&session_id)
+                .map(|worker| worker.snapshot.clone());
+            let has_unacked = snapshot.as_ref().is_some_and(|snap| {
+                dispatched.has_unacked_for_epoch(&session_id, &snap.worker_epoch)
+            });
+            (snapshot, has_unacked)
+        };
         let Some(mut snapshot) = snapshot else {
             self.command_rejected(
                 &session_id,
@@ -2420,6 +2406,7 @@ impl Broker {
             .is_some_and(|expected| snapshot.worker_epoch != expected)
             .then_some("worker epoch changed before hibernation");
         if let Some(reason) = epoch_mismatch
+            .or_else(|| has_unacked_prompt.then_some("session has queued prompts"))
             .or_else(|| account_unit::hibernation_refusal(&snapshot))
             .or_else(|| {
                 self.launching
@@ -3112,18 +3099,23 @@ impl Broker {
             RuntimeEvent::Ready { .. } => {
                 worker.snapshot.state = WorkerState::Running;
                 worker.snapshot.exit_detail = None;
+                worker.validated_terminal_detail = None;
                 self.clear_terminal_exit_state(session_id);
             }
             RuntimeEvent::Status { state, detail } => {
-                self.apply_broker_status_event(session_id, worker, *state, detail.as_deref());
+                self.apply_broker_status_event(
+                    session_id,
+                    worker,
+                    runtime_seq,
+                    *state,
+                    detail.as_deref(),
+                );
             }
-            RuntimeEvent::TurnStarted { turn_id, .. } => {
-                worker.snapshot.state = WorkerState::Busy;
-                worker.snapshot.exit_detail = None;
-                worker.snapshot.current_turn_id = Some(turn_id.clone());
-                worker.snapshot.native_cycle_id = None;
-                worker.snapshot.pending_prompt_count =
-                    worker.snapshot.pending_prompt_count.saturating_sub(1);
+            RuntimeEvent::TurnStarted {
+                turn_id,
+                command_id,
+            } => {
+                self.apply_turn_started_event(session_id, worker, runtime_seq, turn_id, command_id);
             }
             RuntimeEvent::TurnEnded { turn_id, .. } => {
                 if worker.snapshot.current_turn_id.as_deref() == Some(turn_id) {
@@ -3186,8 +3178,7 @@ impl Broker {
                 }
             }
             RuntimeEvent::UndeliveredPrompt { command_id, .. } => {
-                worker.snapshot.pending_prompt_count =
-                    worker.snapshot.pending_prompt_count.saturating_sub(1);
+                Self::note_broker_prompt_event_retired(worker, runtime_seq);
                 self.dispatched_prompts
                     .lock()
                     .mark_acked(session_id, command_id);
@@ -11143,11 +11134,34 @@ mod tests {
         let combined = broker.snapshots().into_iter().next().expect("worker");
         assert_eq!(combined.pending_prompt_count, 2);
 
-        // TurnStarted decrements worker's own count, leaving broker's 1 queued prompt.
+        // Replaying an already-snapshotted TurnStarted (seq <= watermark 10) must NOT subtract.
         let _ = broker.update_from_event(
             &launch.session_id,
             1,
-            2,
+            10,
+            &RuntimeEvent::TurnStarted {
+                turn_id: "t-old".into(),
+                command_id: "old-1".into(),
+            },
+        );
+        let after_replay = broker.snapshots().into_iter().next().expect("worker");
+        assert_eq!(after_replay.pending_prompt_count, 2);
+
+        // Fresh TurnStarted (seq > watermark 10) decrements worker's own count once,
+        // leaving broker's 1 queued prompt; replaying seq 11 again is idempotent (R5-M8).
+        let _ = broker.update_from_event(
+            &launch.session_id,
+            1,
+            11,
+            &RuntimeEvent::TurnStarted {
+                turn_id: "t-live".into(),
+                command_id: "live-1".into(),
+            },
+        );
+        let _ = broker.update_from_event(
+            &launch.session_id,
+            1,
+            11,
             &RuntimeEvent::TurnStarted {
                 turn_id: "t-live".into(),
                 command_id: "live-1".into(),
@@ -11155,5 +11169,163 @@ mod tests {
         );
         let after_start = broker.snapshots().into_iter().next().expect("worker");
         assert_eq!(after_start.pending_prompt_count, 1);
+    }
+
+    #[test]
+    fn r5_h4_rollout_cutover_waits_for_in_transit_prompt_evidence() {
+        let (broker, launch, mut worker_rx) = reconnecting_worker_fixture();
+        *broker.desired_generation.lock() = "gen-2".to_owned();
+        let mut idle = broker.snapshots().into_iter().next().expect("worker");
+        idle.state = WorkerState::Running;
+        idle.current_turn_id = None;
+        idle.pending_prompt_count = 0;
+        assert!(broker.update_snapshot(idle, 1));
+        broker.mark_worker_welcomed(&launch.session_id, 1);
+
+        // Hand prompt directly to worker channel (now absent from broker queue & worker snapshot).
+        broker.route_prompt_guarded(
+            &launch.session_id,
+            WorkerCommand::Prompt {
+                command_id: "cmd-in-transit".into(),
+                turn_id: "turn-in-transit".into(),
+                content: vec![serde_json::json!({"type": "text", "text": "hello"})],
+                cmid: None,
+                trace: None,
+                echo_artifacts: false,
+                observe_subagents: false,
+                expected_worker_epoch: None,
+                acknowledged_uncertain_sequence: None,
+            },
+        );
+        assert!(matches!(
+            worker_rx.try_recv().expect("prompt routed to worker"),
+            Frame::WorkerCommand {
+                command: WorkerCommand::Prompt { ref command_id, .. },
+                ..
+            } if command_id == "cmd-in-transit"
+        ));
+
+        // Rollout requests drain while prompt is still in transit (no Snapshot or Ack yet).
+        broker
+            .workers
+            .lock()
+            .get_mut(&launch.session_id)
+            .expect("worker")
+            .snapshot
+            .drain_requested = true;
+        assert_eq!(
+            broker
+                .snapshots()
+                .into_iter()
+                .next()
+                .expect("worker")
+                .pending_prompt_count,
+            1,
+            "R5-H4: snapshots must count unresolved in-transit prompt handoffs"
+        );
+        assert!(
+            broker
+                .try_admit_rollout_cutover(&launch.session_id)
+                .is_none(),
+            "R5-H4: rollout must not enqueue Stop while a prompt handoff is unresolved"
+        );
+        assert!(worker_rx.try_recv().is_err());
+
+        // Correlated worker refusal settles the handoff and immediately admits rollout cutover.
+        broker.handle_worker_command_ack(
+            "epoch-1",
+            1,
+            Frame::CommandAck {
+                session_id: launch.session_id.clone(),
+                command_id: "cmd-in-transit".into(),
+                accepted: false,
+                reason: Some("rejected".into()),
+            },
+        );
+        assert!(matches!(
+            worker_rx
+                .try_recv()
+                .expect("rollout Stop after correlated ack"),
+            Frame::WorkerCommand {
+                command: WorkerCommand::Stop { .. },
+                ..
+            }
+        ));
+    }
+
+    #[tokio::test]
+    async fn r5_m9_terminal_snapshot_and_same_epoch_reconnect_preserve_clean_recycle_detail() {
+        let (broker, launch, _worker_rx) = reconnecting_worker_fixture();
+        let broker = Arc::new(broker);
+        let (ctrl_tx, mut ctrl_rx) = mpsc::unbounded_channel();
+        broker.attach_controller_with_outer(
+            crate::runtime_wire::PROTOCOL_VERSION,
+            Some(crate::runtime_wire::PROTOCOL_VERSION),
+            &ctrl_tx,
+            None,
+        );
+        let _ = ctrl_rx.try_recv(); // Welcome
+
+        // Worker streams validated clean-recycle Exited status at seq 10.
+        let _ = broker.update_from_event(
+            &launch.session_id,
+            1,
+            10,
+            &RuntimeEvent::Status {
+                state: WorkerState::Exited,
+                detail: Some("provider_worker_recycled".to_owned()),
+            },
+        );
+        // Subsequent snapshot at seq 10 (e.g. accepted-prompt snapshot) clears wire exit_detail
+        // and even carries stale non-terminal state; broker must preserve validated detail.
+        let mut trailing_snap = broker.snapshots().into_iter().next().expect("worker");
+        trailing_snap.last_runtime_seq = 10;
+        trailing_snap.state = WorkerState::Running;
+        trailing_snap.exit_detail = None;
+        assert!(broker.update_snapshot(trailing_snap.clone(), 1));
+
+        // Same-epoch worker reconnect + fresh snapshot with exit_detail=None must ALSO preserve it.
+        let (tx2, _rx2) = mpsc::unbounded_channel();
+        broker
+            .register_worker(WorkerRegistration {
+                session_id: launch.session_id.clone(),
+                epoch: "epoch-1".to_owned(),
+                generation: "gen-1".to_owned(),
+                executable: Some("/bin/false".to_owned()),
+                fallback_for: None,
+                connection_id: 2,
+                tx: tx2,
+            })
+            .expect("same-epoch reconnect");
+        trailing_snap.state = WorkerState::Exited;
+        trailing_snap.exit_detail = None;
+        assert!(broker.update_snapshot(trailing_snap, 2));
+
+        let peer = broker
+            .remove_worker(&launch.session_id, 2)
+            .expect("reconnected peer");
+        broker
+            .worker_disconnected(launch.session_id.clone(), peer, None)
+            .await;
+
+        let disconnect_snap = match ctrl_rx.try_recv().expect("disconnect snapshot") {
+            Frame::Snapshot { worker } => worker,
+            other => panic!("expected Frame::Snapshot, got {other:?}"),
+        };
+        assert_eq!(disconnect_snap.state, WorkerState::Exited);
+        assert_eq!(
+            disconnect_snap.exit_detail.as_deref(),
+            Some("provider_worker_recycled")
+        );
+        let dormant = broker
+            .snapshots()
+            .into_iter()
+            .find(|s| s.session_id == launch.session_id)
+            .expect("dormant snapshot");
+        assert_eq!(dormant.state, WorkerState::Exited);
+        assert_eq!(
+            dormant.exit_detail.as_deref(),
+            Some("provider_worker_recycled")
+        );
     }
 }

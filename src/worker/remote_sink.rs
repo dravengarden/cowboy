@@ -53,16 +53,38 @@ impl RemoteSink {
                 request_id,
                 option_id,
             },
-            Event::Lifecycle { status, detail } => RuntimeEvent::Status {
-                state: Self::status_state(status),
-                detail,
-            },
+            Event::Lifecycle { status, detail } => {
+                self.emit_or_defer_status(Self::status_state(status), detail);
+                return;
+            }
             Event::TurnEnd { stop_reason, usage } => {
                 self.emit_turn_ended(None, usage, stop_reason);
                 return;
             }
         };
         self.shared.emit(runtime);
+    }
+
+    fn emit_or_defer_status(&self, mut state: WorkerState, detail: Option<String>) {
+        if state == WorkerState::Running && self.shared.snapshot.lock().drain_requested {
+            state = WorkerState::Draining;
+        }
+        if matches!(
+            state,
+            WorkerState::Running | WorkerState::Draining | WorkerState::Crashed
+        ) {
+            let mut pending = self.shared.pending_turn_settlement.lock();
+            if let Some(slot) = pending.as_mut()
+                && !*slot.done_rx.borrow()
+            {
+                // Defer the turn's terminal status until execution-ledger
+                // settlement publishes `TurnEnded` so Controller's active-turn
+                // guard never drops `Running` or a recoverable failure detail (R5-H3).
+                slot.deferred_status = Some((state, detail));
+                return;
+            }
+        }
+        self.shared.emit(RuntimeEvent::Status { state, detail });
     }
 
     fn emit_turn_ended(
@@ -85,23 +107,77 @@ impl RemoteSink {
         if let Some(execution) = &self.shared.execution
             && let Some(settled) = execution.finish_turn(&turn_id)
         {
-            let shared = Arc::clone(&self.shared);
-            let publisher_guard = shared.crashed_drain.enter_event_publisher(&shared);
-            let (done_tx, done_rx) = tokio::sync::watch::channel(false);
-            *shared.pending_turn_settlement.lock() = Some(done_rx);
-            execution.spawn_settled(async move {
-                let _guard = publisher_guard;
-                settled.await;
-                shared.emit(ended);
-                let _ = done_tx.send(true);
-            });
+            self.spawn_deferred_turn_ended(ended, settled, |fut| execution.spawn_settled(fut));
             return;
         }
         self.shared.emit(ended);
     }
+
+    pub(super) fn spawn_deferred_turn_ended<F, S>(&self, ended: RuntimeEvent, settled: F, spawn: S)
+    where
+        F: std::future::Future<Output = ()> + Send + 'static,
+        S: FnOnce(std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>),
+    {
+        let shared = Arc::clone(&self.shared);
+        let publisher_guard = shared.crashed_drain.enter_event_publisher(&shared);
+        let (done_tx, done_rx) = tokio::sync::watch::channel(false);
+        let settlement_id = shared.settlement_seq.fetch_add(1, Ordering::Relaxed) + 1;
+        *shared.pending_turn_settlement.lock() = Some(super::PendingTurnSettlement {
+            id: settlement_id,
+            done_rx,
+            deferred_status: None,
+        });
+        spawn(Box::pin(async move {
+            let _guard = publisher_guard;
+            settled.await;
+            shared.emit(ended);
+            let deferred = {
+                let mut pending = shared.pending_turn_settlement.lock();
+                if pending.as_ref().is_some_and(|s| s.id == settlement_id) {
+                    pending.take().and_then(|s| s.deferred_status)
+                } else {
+                    None
+                }
+            };
+            if let Some((mut state, detail)) = deferred {
+                if state == WorkerState::Running && shared.snapshot.lock().drain_requested {
+                    state = WorkerState::Draining;
+                }
+                shared.emit(RuntimeEvent::Status { state, detail });
+            }
+            let _ = done_tx.send(true);
+        }));
+    }
 }
 
 impl super::Shared {
+    pub(super) fn record_prompt_command(&self, cmid: Option<String>, command_id: String) {
+        const RETAINED: usize = 64;
+        let mut prompts = self.prompt_commands.lock();
+        prompts.push_back((cmid, command_id));
+        while prompts.len() > RETAINED {
+            prompts.pop_front();
+        }
+    }
+
+    pub(super) fn take_prompt_command(&self, cmid: Option<&str>) -> Option<String> {
+        let mut prompts = self.prompt_commands.lock();
+        let pos = prompts
+            .iter()
+            .position(|(stored_cmid, _)| stored_cmid.as_deref() == cmid)?;
+        prompts.remove(pos).map(|(_, command_id)| command_id)
+    }
+
+    pub(super) fn remove_prompt_command_id(&self, command_id: &str) {
+        let mut prompts = self.prompt_commands.lock();
+        if let Some(pos) = prompts
+            .iter()
+            .rposition(|(_, stored_id)| stored_id == command_id)
+        {
+            prompts.remove(pos);
+        }
+    }
+
     pub(super) fn note_accepted_unstarted_prompt(&self, command_id: &str) {
         let mut snapshot = self.snapshot.lock();
         let mut pending = self.accepted_unstarted_prompts.lock();
@@ -110,18 +186,27 @@ impl super::Shared {
     }
 
     pub(super) fn retire_accepted_unstarted_prompt(&self, command_id: &str) {
-        let mut snapshot = self.snapshot.lock();
-        self.retire_accepted_unstarted_locked(&mut snapshot, command_id);
+        let changed = {
+            let mut snapshot = self.snapshot.lock();
+            self.retire_accepted_unstarted_locked(&mut snapshot, command_id)
+        };
+        if changed {
+            self.pending_snapshot_dirty.store(true, Ordering::Release);
+            let _ = self.notify.send(());
+        }
     }
 
     pub(super) fn retire_accepted_unstarted_locked(
         &self,
         snapshot: &mut crate::runtime_wire::WorkerSnapshot,
         command_id: &str,
-    ) {
+    ) -> bool {
         let mut pending = self.accepted_unstarted_prompts.lock();
         if pending.remove(command_id) {
             snapshot.pending_prompt_count = u64::try_from(pending.len()).unwrap_or(u64::MAX);
+            true
+        } else {
+            false
         }
     }
 }
@@ -180,7 +265,11 @@ impl AgentSink for RemoteSink {
         if session_id != self.shared.session_id {
             return None;
         }
-        self.shared.pending_turn_settlement.lock().clone()
+        self.shared
+            .pending_turn_settlement
+            .lock()
+            .as_ref()
+            .map(|slot| slot.done_rx.clone())
     }
 
     fn retire_unstarted_prompt(&self, session_id: &str, command_id: Option<&str>) {
@@ -372,11 +461,7 @@ impl AgentSink for RemoteSink {
     }
 
     fn set_status(&self, _session_id: &str, status: Status, detail: Option<String>) {
-        let mut state = Self::status_state(status);
-        if state == WorkerState::Running && self.shared.snapshot.lock().drain_requested {
-            state = WorkerState::Draining;
-        }
-        self.shared.emit(RuntimeEvent::Status { state, detail });
+        self.emit_or_defer_status(Self::status_state(status), detail);
     }
 
     fn push(&self, _session_id: &str, event: Event) {

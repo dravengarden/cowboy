@@ -62,6 +62,12 @@ pub struct WorkerArgs {
     pub subagent_policy: Option<crate::runtime_wire::SubagentLaunchPolicy>,
 }
 
+pub(super) struct PendingTurnSettlement {
+    pub(super) id: u64,
+    pub(super) done_rx: tokio::sync::watch::Receiver<bool>,
+    pub(super) deferred_status: Option<(WorkerState, Option<String>)>,
+}
+
 pub struct Shared {
     session_id: String,
     worker_epoch: String,
@@ -87,9 +93,15 @@ pub struct Shared {
     /// prove ownership across an immediate Controller restart (R4-#3).
     /// Always acquired after `snapshot`.
     accepted_unstarted_prompts: Mutex<HashSet<String>>,
-    /// Completion signal for the most recent turn whose async execution-ledger
-    /// settlement is still emitting `TurnEnded` (R4-#4).
-    pending_turn_settlement: Mutex<Option<tokio::sync::watch::Receiver<bool>>>,
+    /// Set whenever local pre-start prompt retirement changes `pending_prompt_count`
+    /// without an immediate `Frame::Snapshot` in `process_broker_command` so
+    /// `send_outbox` publishes an authoritative sequenced snapshot (R5-M8).
+    pending_snapshot_dirty: AtomicBool,
+    /// Completion signal and deferred post-turn terminal status for the most
+    /// recent turn whose async execution-ledger settlement is still emitting
+    /// `TurnEnded` (R4-#4, R5-H3).
+    pending_turn_settlement: Mutex<Option<PendingTurnSettlement>>,
+    settlement_seq: AtomicU64,
     /// Digests of prompt images Cowboy stored before dispatch, newest last.
     /// Their echoes travel by reference instead of carrying the bytes back.
     echo_artifacts: Mutex<VecDeque<String>>,
@@ -392,33 +404,6 @@ impl Shared {
         self.seen_commands.lock().remove(command_id);
     }
 
-    fn record_prompt_command(&self, cmid: Option<String>, command_id: String) {
-        const RETAINED: usize = 64;
-        let mut prompts = self.prompt_commands.lock();
-        prompts.push_back((cmid, command_id));
-        while prompts.len() > RETAINED {
-            prompts.pop_front();
-        }
-    }
-
-    fn take_prompt_command(&self, cmid: Option<&str>) -> Option<String> {
-        let mut prompts = self.prompt_commands.lock();
-        let pos = prompts
-            .iter()
-            .position(|(stored_cmid, _)| stored_cmid.as_deref() == cmid)?;
-        prompts.remove(pos).map(|(_, command_id)| command_id)
-    }
-
-    fn remove_prompt_command_id(&self, command_id: &str) {
-        let mut prompts = self.prompt_commands.lock();
-        if let Some(pos) = prompts
-            .iter()
-            .rposition(|(_, stored_id)| stored_id == command_id)
-        {
-            prompts.remove(pos);
-        }
-    }
-
     fn remember_echo_artifacts(&self, content: &[serde_json::Value]) {
         const RETAINED: usize = 32;
         let digests = content.iter().filter_map(|block| {
@@ -665,7 +650,9 @@ async fn run_with_shutdown(
         seen_commands: Mutex::new(HashSet::new()),
         prompt_commands: Mutex::new(VecDeque::new()),
         accepted_unstarted_prompts: Mutex::new(HashSet::new()),
+        pending_snapshot_dirty: AtomicBool::new(false),
         pending_turn_settlement: Mutex::new(None),
+        settlement_seq: AtomicU64::new(0),
         echo_artifacts: Mutex::new(VecDeque::new()),
         workspace_path: args.cwd.clone(),
         workspace_identity: expected_workspace_identity,
@@ -1108,6 +1095,15 @@ pub async fn send_outbox<W: tokio::io::AsyncWrite + Unpin>(
             write_frame(writer, execution.sending(&frame)).await?;
         }
     }
+    if shared.pending_snapshot_dirty.swap(false, Ordering::AcqRel) {
+        write_frame(
+            writer,
+            &Frame::Snapshot {
+                worker: Box::new(shared.snapshot()),
+            },
+        )
+        .await?;
+    }
     Ok(())
 }
 
@@ -1474,7 +1470,9 @@ pub fn shared() -> (Arc<Shared>, mpsc::UnboundedReceiver<()>) {
             seen_commands: Mutex::new(HashSet::new()),
             prompt_commands: Mutex::new(VecDeque::new()),
             accepted_unstarted_prompts: Mutex::new(HashSet::new()),
+            pending_snapshot_dirty: AtomicBool::new(false),
             pending_turn_settlement: Mutex::new(None),
+            settlement_seq: AtomicU64::new(0),
             echo_artifacts: Mutex::new(VecDeque::new()),
             workspace_path,
             workspace_identity: expected_workspace_identity,
@@ -3585,5 +3583,106 @@ mod tests {
         drop(writer);
         drop(reader);
         let _ = worker_task.await;
+    }
+
+    #[tokio::test]
+    async fn r5_h3_deferred_terminal_status_publishes_after_turn_ended_before_settlement_done() {
+        let (shared, _notify_rx) = crate::worker::shared();
+        let sink = RemoteSink {
+            shared: Arc::clone(&shared),
+        };
+        sink.begin_turn("sess-1", "turn-h3", "cmd-h3", None)
+            .expect("begin turn");
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+        let ended = RuntimeEvent::TurnEnded {
+            turn_id: "turn-h3".into(),
+            stop_reason: "end_turn".into(),
+            usage: None,
+        };
+        sink.spawn_deferred_turn_ended(
+            ended,
+            async move {
+                let _ = release_rx.await;
+            },
+            |fut| {
+                tokio::spawn(fut);
+            },
+        );
+        // ACP publishes terminal Running + recoverable detail while ledger settlement is pending.
+        sink.set_status(
+            "sess-1",
+            Status::Running,
+            Some("Antigravity backend error (500)".into()),
+        );
+        {
+            let outbox = shared.outbox.lock();
+            assert!(
+                !outbox.values().any(|e| matches!(
+                    e,
+                    RuntimeEvent::Status { .. } | RuntimeEvent::TurnEnded { .. }
+                )),
+                "R5-H3: neither Status nor TurnEnded may publish before ledger settlement completes"
+            );
+        }
+        let mut settled_rx = sink
+            .prior_turn_settlement("sess-1")
+            .expect("pending settlement receiver");
+        assert!(!*settled_rx.borrow());
+
+        let _ = release_tx.send(());
+        settled_rx.changed().await.expect("settlement completes");
+        assert!(*settled_rx.borrow());
+
+        let events: Vec<RuntimeEvent> = shared.outbox.lock().values().cloned().collect();
+        let ended_idx = events
+            .iter()
+            .position(
+                |e| matches!(e, RuntimeEvent::TurnEnded { turn_id, .. } if turn_id == "turn-h3"),
+            )
+            .expect("TurnEnded emitted");
+        let status_idx = events
+            .iter()
+            .position(|e| {
+                matches!(
+                    e,
+                    RuntimeEvent::Status {
+                        state: WorkerState::Running,
+                        detail: Some(d),
+                    } if d == "Antigravity backend error (500)"
+                )
+            })
+            .expect("deferred Running status + detail emitted");
+        assert!(
+            status_idx > ended_idx,
+            "R5-H3: terminal Status must publish strictly AFTER TurnEnded"
+        );
+    }
+
+    #[tokio::test]
+    async fn r5_m8_pre_start_prompt_retirement_flushes_sequenced_snapshot() {
+        let (shared, mut notify_rx) = crate::worker::shared();
+        shared.note_accepted_unstarted_prompt("cmd-cancel");
+        assert_eq!(shared.snapshot().pending_prompt_count, 1);
+
+        shared.retire_accepted_unstarted_prompt("cmd-cancel");
+        assert_eq!(shared.snapshot().pending_prompt_count, 0);
+        assert!(notify_rx.try_recv().is_ok());
+
+        let (mut client, mut server) = tokio::io::duplex(4096);
+        let mut last_sent = 0;
+        send_outbox(&shared, &mut client, &mut last_sent)
+            .await
+            .expect("send outbox");
+        let frame = read_frame(&mut server)
+            .await
+            .expect("read frame")
+            .expect("snapshot frame");
+        assert!(
+            matches!(
+                frame,
+                Frame::Snapshot { ref worker } if worker.pending_prompt_count == 0
+            ),
+            "R5-M8: pre-start retirement must flush a sequenced Snapshot clearing pending_prompt_count; got {frame:?}"
+        );
     }
 }

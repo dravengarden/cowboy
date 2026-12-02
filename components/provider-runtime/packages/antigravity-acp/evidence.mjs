@@ -405,12 +405,12 @@ export function parseRecords(text, sessionId, nonce) {
       index = closed ? end : Math.min(end, lines.length - 1);
       const parsed =
         oversized || !closed
-          ? { status: undefined, code: undefined, reasons: [] }
+          ? { status: undefined, code: undefined, reasons: [], unreadable: true }
           : structuredError(block);
       records.push({
         kind: "request_failure",
         ...parsed,
-        ...(oversized || !closed ? { unreadable: true } : {}),
+        ...(oversized || !closed || parsed.unreadable === true ? { unreadable: true } : {}),
       });
     }
   }
@@ -454,7 +454,17 @@ function isAffirmativeSuspensionMessage(message) {
 
 function structuredError(block) {
   try {
-    const error = JSON.parse(block)?.error;
+    const parsed = JSON.parse(block);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { status: undefined, code: undefined, reasons: [], unreadable: true };
+    }
+    if (
+      parsed.error !== undefined &&
+      (typeof parsed.error !== "object" || parsed.error === null || Array.isArray(parsed.error))
+    ) {
+      return { status: undefined, code: undefined, reasons: [], unreadable: true };
+    }
+    const error = parsed.error;
     const reasons = [];
     for (const detail of Array.isArray(error?.details) ? error.details : []) {
       if (
@@ -475,7 +485,7 @@ function structuredError(block) {
       ? { status, code, reasons, suspendedMessage: true }
       : { status, code, reasons };
   } catch {
-    return { status: undefined, code: undefined, reasons: [] };
+    return { status: undefined, code: undefined, reasons: [], unreadable: true };
   }
 }
 

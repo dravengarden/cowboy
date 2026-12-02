@@ -213,6 +213,112 @@ impl Broker {
         self.terminal_exits.lock().remove(session_id);
     }
 
+    pub(super) fn collect_live_worker_snapshots(
+        &self,
+        sessions: &HashMap<String, StartSession>,
+        pending_prompts: &HashMap<String, u64>,
+    ) -> Vec<WorkerSnapshot> {
+        let workers = self.workers.lock();
+        let dispatched = self.dispatched_prompts.lock();
+        workers
+            .values()
+            .map(|worker| {
+                let mut snapshot = worker.snapshot.clone();
+                let unacked =
+                    dispatched.count_unacked_for_epoch(&snapshot.session_id, &worker.epoch);
+                snapshot.pending_prompt_count =
+                    snapshot.pending_prompt_count.max(unacked).saturating_add(
+                        pending_prompts
+                            .get(&snapshot.session_id)
+                            .copied()
+                            .unwrap_or(0),
+                    );
+                if snapshot.launch.is_none() {
+                    snapshot.launch = sessions.get(&snapshot.session_id).cloned();
+                }
+                snapshot.crashed_drain_active =
+                    self.has_crashed_drain_for_epoch(&snapshot.session_id, &worker.epoch);
+                snapshot
+            })
+            .collect()
+    }
+
+    pub(super) fn apply_same_epoch_reconnect(
+        replaced: Option<&WorkerPeer>,
+        epoch: &str,
+        current: &mut WorkerPeer,
+    ) -> (Option<u32>, Option<WorkerState>) {
+        let Some(old) = replaced.filter(|old| old.epoch == epoch) else {
+            return (None, None);
+        };
+        Self::carry_same_epoch_peer_state(old, current);
+        let restored_state = (old.validated_terminal_detail.is_some()
+            || old.snapshot.state == WorkerState::Exited)
+            .then_some(old.snapshot.state);
+        (old.peer_pid, restored_state)
+    }
+
+    pub(super) fn apply_turn_started_event(
+        &self,
+        session_id: &str,
+        worker: &mut WorkerPeer,
+        runtime_seq: u64,
+        turn_id: &str,
+        command_id: &str,
+    ) {
+        worker.snapshot.state = WorkerState::Busy;
+        worker.snapshot.exit_detail = None;
+        worker.validated_terminal_detail = None;
+        worker.snapshot.current_turn_id = Some(turn_id.to_owned());
+        worker.snapshot.native_cycle_id = None;
+        self.dispatched_prompts
+            .lock()
+            .mark_acked(session_id, command_id);
+        Self::note_broker_prompt_event_retired(worker, runtime_seq);
+    }
+
+    pub(super) fn reconcile_worker_snapshot_fields(
+        worker: &mut WorkerPeer,
+        snapshot: &mut WorkerSnapshot,
+    ) {
+        if snapshot.last_runtime_seq >= worker.pending_prompt_watermark_seq {
+            worker.pending_prompt_watermark_seq = snapshot.last_runtime_seq;
+        } else {
+            snapshot.pending_prompt_count = worker.snapshot.pending_prompt_count;
+        }
+        snapshot.exit_detail = None;
+        if let Some((term_seq, term_state, ref detail)) = worker.validated_terminal_detail {
+            if snapshot.last_runtime_seq <= term_seq {
+                snapshot.state = term_state;
+                snapshot.exit_detail = Some(detail.clone());
+                snapshot.last_runtime_seq = snapshot.last_runtime_seq.max(term_seq);
+            } else if snapshot.state == term_state {
+                snapshot.exit_detail = Some(detail.clone());
+            } else {
+                worker.validated_terminal_detail = None;
+            }
+        }
+    }
+
+    pub(super) fn carry_same_epoch_peer_state(old: &WorkerPeer, new_peer: &mut WorkerPeer) {
+        new_peer.pending_prompt_watermark_seq = old.pending_prompt_watermark_seq;
+        new_peer.snapshot.pending_prompt_count = old.snapshot.pending_prompt_count;
+        new_peer.validated_terminal_detail = old.validated_terminal_detail.clone();
+        if old.validated_terminal_detail.is_some() || old.snapshot.state == WorkerState::Exited {
+            new_peer.snapshot.state = old.snapshot.state;
+            new_peer.snapshot.exit_detail = old.snapshot.exit_detail.clone();
+            new_peer.snapshot.last_runtime_seq = old.snapshot.last_runtime_seq;
+        }
+    }
+
+    pub(super) fn note_broker_prompt_event_retired(worker: &mut WorkerPeer, runtime_seq: u64) {
+        if runtime_seq > worker.pending_prompt_watermark_seq {
+            worker.pending_prompt_watermark_seq = runtime_seq;
+            worker.snapshot.pending_prompt_count =
+                worker.snapshot.pending_prompt_count.saturating_sub(1);
+        }
+    }
+
     pub(super) fn finalize_unreplaced_disconnect(
         &self,
         session_id: String,
@@ -228,7 +334,12 @@ impl Broker {
         snapshot.native_cycle_id = None;
         if clean_exit {
             snapshot.state = WorkerState::Exited;
-            if let Some(detail) = snapshot.exit_detail.clone() {
+            let detail = snapshot.exit_detail.clone().or_else(|| {
+                peer.validated_terminal_detail
+                    .and_then(|(_, st, text)| (st == WorkerState::Exited).then_some(text))
+            });
+            snapshot.exit_detail = detail.clone();
+            if let Some(detail) = detail {
                 self.terminal_exits
                     .lock()
                     .insert(session_id.clone(), detail);
@@ -250,5 +361,25 @@ impl Broker {
         self.send_controller(Frame::Snapshot {
             worker: Box::new(snapshot),
         });
+    }
+
+    pub(super) fn finish_worker_registration(
+        &self,
+        session_id: String,
+        orphaned_crashed_drains: Vec<(String, String)>,
+        restored_state: Option<WorkerState>,
+    ) {
+        for (sid, cid) in orphaned_crashed_drains {
+            self.command_rejected(
+                &sid,
+                cid,
+                "crashed worker replaced before drain completed".into(),
+            );
+        }
+        if !self.cancelled_sessions.lock().contains(&session_id) {
+            self.session_states
+                .lock()
+                .insert(session_id, restored_state.unwrap_or(WorkerState::Starting));
+        }
     }
 }

@@ -51,6 +51,11 @@ pub(super) enum RecoveryFenceState {
     Failed,
 }
 
+pub(super) enum PendingUndelivered {
+    Notice(PendingUndeliveredNotice),
+    Prompt(super::prompt_tracking::PendingUndeliveredPrompt),
+}
+
 pub(super) struct PendingUndeliveredNotice {
     pub(super) session_id: String,
     pub(super) worker_epoch: String,
@@ -294,14 +299,22 @@ pub(super) async fn settle_event_undelivered(
     runtime_seq: u64,
     event: &RuntimeEvent,
     admitted: bool,
-    pending: Option<PendingUndeliveredNotice>,
+    pending: Option<PendingUndelivered>,
 ) -> Result<()> {
     let pending = if admitted {
         pending
     } else {
-        suppressed_undelivered(key, runtime_seq, event, false)
+        suppressed_undelivered(key, runtime_seq, event, false).map(PendingUndelivered::Notice)
     };
-    settle_undelivered_notice(shared, pending).await
+    match pending {
+        None => Ok(()),
+        Some(PendingUndelivered::Notice(notice)) => {
+            settle_undelivered_notice(shared, Some(notice)).await
+        }
+        Some(PendingUndelivered::Prompt(prompt)) => {
+            super::prompt_tracking::settle_undelivered_prompt(shared, prompt).await
+        }
+    }
 }
 
 /// Whether a worker snapshot represents a live, non-draining recipient that
@@ -438,7 +451,7 @@ pub(super) fn project_worker_outcome(
     event: RuntimeEvent,
     idle_guard: Option<u64>,
     auto_permission: Option<(String, String)>,
-) -> Option<PendingUndeliveredNotice> {
+) -> Option<PendingUndelivered> {
     if let Some((request_id, option_id)) = auto_permission {
         tracing::info!(
             session = %session_id,
@@ -465,7 +478,7 @@ pub(super) fn project_worker_outcome(
                     .filter_map(|value| value.get("text").and_then(serde_json::Value::as_str))
                     .collect::<Vec<_>>()
                     .join("\n");
-                Some(PendingUndeliveredNotice {
+                Some(PendingUndelivered::Notice(PendingUndeliveredNotice {
                     session_id: session_id.to_owned(),
                     worker_epoch: key.1.clone(),
                     runtime_seq,
@@ -475,24 +488,24 @@ pub(super) fn project_worker_outcome(
                     content,
                     error,
                     admitted: true,
-                })
+                }))
             }
             RuntimeEvent::UndeliveredPrompt {
                 command_id,
                 cmid,
                 content,
                 error,
-            } => {
-                super::prompt_tracking::handle_undelivered_prompt(
-                    shared,
-                    session_id,
-                    &command_id,
-                    cmid.as_deref(),
+            } => Some(PendingUndelivered::Prompt(
+                super::prompt_tracking::PendingUndeliveredPrompt {
+                    session_id: session_id.to_owned(),
+                    worker_epoch: key.1.clone(),
+                    runtime_seq,
+                    command_id,
+                    cmid,
                     content,
                     error,
-                );
-                None
-            }
+                },
+            )),
             other => {
                 super::apply_event(&shared.hub, session_id, other);
                 None

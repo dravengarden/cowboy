@@ -119,6 +119,7 @@ impl Hub {
             };
             self.settle_explicit_locked(session_id, s);
             let queue = s.queue.clone();
+            let durable_queue = Self::durable_queue_snapshot(s);
             let drafts = s.drafts.clone();
             let retired_dispatches = s.pending_retired_dispatches.clone();
             let mut claims = self.inner.notice_claims.lock();
@@ -134,7 +135,7 @@ impl Hub {
             } else if let Some(tx) = self.inner.store_tx.as_ref() {
                 let _ = tx.send(StoreWrite::UpdatePending {
                     session_id: session_id.to_owned(),
-                    queue: queue.clone(),
+                    queue: durable_queue,
                     drafts: drafts.clone(),
                     settled_notices,
                     released_claims,

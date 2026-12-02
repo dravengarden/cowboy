@@ -38,6 +38,8 @@ pub use session_fork::{FORK_ORIGIN_UPDATE, ForkPoint, ForkRecord, ForkState};
 pub use session_lineage::{AuthParentEntry, AuthParentStatus, LineageCaptureGuard};
 mod hub_config;
 mod hub_dispatch_origin;
+mod hub_in_flight;
+pub use hub_in_flight::{PendingPromptSalvage, PromptSalvageRequest, UndeliveredPromptSalvage};
 mod hub_subagents;
 mod hub_wrap_up;
 use hub_config::{ConfigPreviews, add_config_choices};
@@ -55,7 +57,7 @@ mod hub_managed_calls;
 pub use hub_managed_calls::{
     NoticeClaimGuard, NoticeRequeueRequest, OwnerNoticeWithdrawalOp, OwnerQueueMutation,
     PendingNoticeWithdrawal, PendingRecoveryPark, PendingUndeliveredRequeue, RetainedLogScan,
-    StoreAckSink, UndeliveredRequeue,
+    StoreAckRx, StoreAckSink, UndeliveredRequeue,
 };
 mod hub_peer_notice;
 pub use hub_peer_notice::PromptProgress;
@@ -699,6 +701,10 @@ struct Session {
     explicit: hub_queue::ExplicitIntent,
     /// A channel/preflight-owned prompt has not reached its runtime yet.
     dispatch_pending: Option<u64>,
+    /// Popped queue head retained in durable `sessions.queue` until the atomic
+    /// `(sessions.queue, settings[session_in_flight_prompts:<sid>])` handoff
+    /// transaction commits before wire transmission (R5-H2).
+    durable_handoff_head: Option<(u64, QueuedMessage)>,
     /// Client message ids of prompts this Hub recently handed to a worker. A
     /// reconnecting client resends every unconfirmed submit; between the dispatch
     /// and the persisted user echo only this window knows the prompt already
@@ -1358,6 +1364,22 @@ pub enum StoreWrite {
         #[serde(skip)]
         ack_id: Option<u64>,
     },
+    /// Atomically commit `sessions.queue`/`drafts` alongside a per-command
+    /// in-flight prompt upsert or deduplicated salvage transaction (R5-H1, R5-H2).
+    UpdatePendingInFlight {
+        session_id: String,
+        queue: Vec<QueuedMessage>,
+        drafts: Vec<QueuedMessage>,
+        op: crate::store::InFlightPromptOp,
+        #[serde(skip)]
+        ack_id: Option<u64>,
+    },
+    /// FIFO retirement of tracked in-flight prompt entries without disturbing
+    /// `seen_receipts` or unrelated commands.
+    MutateInFlightPrompts {
+        session_id: String,
+        mutation: crate::store::InFlightPromptMutation,
+    },
     /// Persist the manual session ordering (a `position` per id) so a drag-
     /// arranged list survives a daemon restart.
     UpdateWorkspaceOrder {
@@ -1457,6 +1479,16 @@ pub fn estimated_store_write_bytes(write: &StoreWrite) -> usize {
                     }))
             },
         ),
+        StoreWrite::UpdatePendingInFlight {
+            session_id,
+            queue,
+            drafts,
+            op,
+            ..
+        } => hub_in_flight::estimated_in_flight_write_bytes(session_id, queue, drafts, op),
+        StoreWrite::MutateInFlightPrompts { session_id, .. } => {
+            session_id.len().saturating_add(128)
+        }
         StoreWrite::UpsertWakeup {
             session_id, prompt, ..
         } => session_id
@@ -2391,13 +2423,12 @@ impl Hub {
                         deferred_scheduled_drafts: Vec::new(),
                         steer_reservations: self.restored_steer_reservations(&id),
                         in_flight: (defer_missing_busy && was_busy)
-                            || runtime.is_some_and(|worker| {
-                                worker.current_turn_id.is_some() || worker.pending_prompt_count > 0
-                            }),
+                            || runtime.is_some_and(WorkerSnapshot::owns_in_flight_turn),
                         in_flight_epoch: 0,
                         delivery_hold: self.restored_delivery_hold(&id),
                         explicit,
                         dispatch_pending: None,
+                        durable_handoff_head: None,
                         dispatched_cmids: VecDeque::new(),
                         dispatched_origins: HashMap::new(),
                         dispatched_origin_order: VecDeque::new(),
@@ -2521,55 +2552,6 @@ impl Hub {
                 .runtime_reconciliation
                 .lock()
                 .contains(&worker.session_id)
-        }
-    }
-
-    /// Project a worker lifecycle into the Hub. An idle Running snapshot must
-    /// not hide a restart-interruption that just recorded the lost prompt.
-    pub fn project_runtime_status(&self, session_id: &str, status: Status, detail: Option<String>) {
-        if status == Status::Running && self.status(session_id) == Some(Status::Interrupted) {
-            return;
-        }
-        // A reconnect restates the level of a worker that already crashed.
-        // Appending it again would report the recorded crash as a new one,
-        // unless a detail-less worker death replaces a recoverable step-failure
-        // hold whose worker is no longer alive.
-        if status == Status::Crashed
-            && self.status(session_id) == Some(Status::Crashed)
-            && match detail.as_deref() {
-                None => !self
-                    .latest_crash_detail(session_id)
-                    .as_deref()
-                    .is_some_and(cowboy_store::account_controls::is_step_failure),
-                Some(detail) => self.latest_crash_detail(session_id).as_deref() == Some(detail),
-            }
-        {
-            return;
-        }
-        self.set_status(session_id, status, detail);
-    }
-
-    fn record_restart_interruption(&self, session_id: &str) {
-        self.inner
-            .restart_interrupted
-            .lock()
-            .insert(session_id.to_owned());
-        self.set_status(
-            session_id,
-            Status::Interrupted,
-            Some("turn cut off by a cowboy restart — it never finished".to_owned()),
-        );
-    }
-
-    /// A worker snapshot reflects events the Controller may not have
-    /// received yet. When the restored turn's own end is replayed after
-    /// the snapshot, the turn did finish: undo the restart interruption
-    /// instead of reporting a completed answer as cut off.
-    pub fn settle_restart_interruption(&self, session_id: &str) {
-        if self.inner.restart_interrupted.lock().remove(session_id)
-            && self.status(session_id) == Some(Status::Interrupted)
-        {
-            self.set_status(session_id, Status::Running, None);
         }
     }
 
@@ -3149,6 +3131,7 @@ impl Hub {
                     delivery_hold: None,
                     explicit: hub_queue::ExplicitIntent::default(),
                     dispatch_pending: None,
+                    durable_handoff_head: None,
                     dispatched_cmids: VecDeque::new(),
                     dispatched_origins: HashMap::new(),
                     dispatched_origin_order: VecDeque::new(),

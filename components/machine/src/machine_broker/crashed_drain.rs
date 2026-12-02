@@ -412,6 +412,7 @@ impl Broker {
             // without the original pending command clears its drain marker (R12-M1).
             self.publish_snapshot_after_crashed_flush(&sid, true);
         }
+        self.maybe_cutover(&sid);
     }
 
     pub(super) fn record_crashed_drain_ack(
@@ -703,12 +704,17 @@ impl Broker {
     ) {
         let workers = self.workers.lock();
         let pending = self.pending_commands.lock();
+        let dispatched = self.dispatched_prompts.lock();
         let state = self.crashed_drains.inner.lock();
         let departing = self.departing_cleanup.lock();
         let worker_pending = workers
             .get(&worker.session_id)
             .filter(|peer| peer.epoch == worker.worker_epoch && worker.has_connected_owner())
-            .map_or(0, |peer| peer.snapshot.pending_prompt_count);
+            .map_or(0, |peer| {
+                peer.snapshot
+                    .pending_prompt_count
+                    .max(dispatched.count_unacked_for_epoch(&worker.session_id, &peer.epoch))
+            });
         let broker_pending = pending.get(&worker.session_id).map_or(0, |commands| {
             u64::try_from(
                 commands
@@ -730,11 +736,13 @@ impl Broker {
     }
 
     /// Atomically serialize rollout cutover admission against crashed-worker
-    /// drain under the shared `workers -> crashed_drains -> replacing` lock
-    /// boundary and enqueue `Stop` onto the exact validated peer (R4-H1).
+    /// drain and unresolved prompt handoffs under the shared
+    /// `workers -> dispatched_prompts -> crashed_drains -> replacing` lock
+    /// boundary and enqueue `Stop` onto the exact validated peer (R4-H1, R5-H4).
     /// Returns the validated Direct PID when a Direct watchdog should be armed.
     pub(super) fn try_admit_rollout_cutover(&self, session_id: &str) -> Option<u32> {
         let workers = self.workers.lock();
+        let dispatched = self.dispatched_prompts.lock();
         let state = self.crashed_drains.inner.lock();
         let mut replacing = self.replacing.lock();
         let worker = workers.get(session_id)?;
@@ -749,6 +757,7 @@ impl Broker {
                 .any(|p| p.session_id == session_id && p.epoch == worker.epoch);
         if worker.crashed_drain_fenced
             || has_drain
+            || dispatched.has_unacked_for_epoch(session_id, &worker.epoch)
             || !snapshot.drain_requested
             || snapshot.current_turn_id.is_some()
             || snapshot.pending_prompt_count > 0

@@ -984,3 +984,24 @@ test("R4 evidence hardening: classify complete prefix only, track oversized uncl
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("R5-M11: malformed request_failure JSON marks incomplete instead of empty ok evidence", () => {
+  const malformed = [
+    "E0410 10:00:00.000000 1 http_helpers.go:100] Failed to make code assist backend request (https://cloudcode-pa.googleapis.com/v1internal:streamGenerateContent): {",
+    '  "error": {',
+    '    "code": 401, INVALID_JSON',
+    "  }",
+    "}",
+    "E0410 10:00:01.000000 1 planner_generator.go:223] Request failed with status 404 NOT_FOUND",
+  ].join("\n");
+  const records = parseRecords(malformed);
+  assert.equal(records[0]?.kind, "request_failure");
+  assert.equal(records[0]?.unreadable, true);
+  const classified = classify(records);
+  assert.equal(
+    isIncompleteObservation(classified),
+    true,
+    "malformed closed request_failure JSON must mark observation incomplete",
+  );
+  assert.equal(hasBackendActivity(classified), true);
+});

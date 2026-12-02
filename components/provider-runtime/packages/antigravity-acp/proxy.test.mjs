@@ -5703,3 +5703,128 @@ test("R4 proxy hardening: reservation across capability sync, cursor overlap, or
     rmSync(dir21, { recursive: true, force: true });
   }
 });
+
+test("R5-M10 & R5-M12: overlapped gap evidence never erases failure and oversized warnings block auto-continue", async () => {
+  const log404 =
+    "E1201 14:15:17.817513 24675 errorreport.go:282] agent executor error: generating and executing: transport error (NotFound, HTTP 404): Requested entity was not found.";
+  const logOk =
+    "I1201 14:16:00.000000 24675 http_helpers.go:787] URL: https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse Trace: 0x2 ResponseID: R2";
+  const logMiss =
+    "E1202 05:50:17.047414 44330 errorreport.go:282] agent executor error: generating and executing: unknown model key MODEL_R5_GAP: model not found";
+  const logReq401 = [
+    "E1202 05:50:18.000000 44330 http_helpers.go:412] Failed to make code assist backend request (https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse): {",
+    '  "error": { "code": 401, "status": "UNAUTHENTICATED" }',
+    "}",
+  ].join("\n");
+
+  // 1a. R5-M10: sibling root overlaps during retry backoff; sibling's success
+  // and 401 refusal in the shared log MUST NOT erase s1's original 404 failure
+  // or turn it into end_turn or inject the sibling's 401 refusal.
+  const overlapNoMiss = harness({
+    stepRetryDelaysMs: [200],
+    backend: (call) =>
+      call === 0
+        ? markSettledEndOffset(classify(parseRecords(log404)), 100)
+        : markSettledEndOffset(classify(parseRecords(`${logOk}\n${logReq401}`)), 200),
+  });
+  await openedSession(overlapNoMiss.proxy);
+  await overlapNoMiss.proxy.fromClient(
+    request(2000, "session/new", { cwd: "/work/repo", mcpServers: [] }),
+  );
+  await overlapNoMiss.proxy.fromAgent({ jsonrpc: "2.0", id: 2000, result: { sessionId: "s2" } });
+  await overlapNoMiss.proxy.fromClient(
+    request(2001, "session/prompt", { sessionId: "s", prompt: [{ type: "text", text: "go" }] }),
+  );
+  const sDone = overlapNoMiss.proxy.fromAgent({
+    jsonrpc: "2.0",
+    id: 2001,
+    result: { stopReason: "end_turn" },
+  });
+  await new Promise((r) => setTimeout(r, 15));
+  await overlapNoMiss.proxy.fromClient(
+    request(2002, "session/prompt", { sessionId: "s2", prompt: [{ type: "text", text: "other" }] }),
+  );
+  await sDone;
+  const r2001 = overlapNoMiss.client.find((m) => m.id === 2001);
+  assert.equal(
+    r2001?.error?.data?.errorKind,
+    "provider_step_failed",
+    "R5-M10: sibling success/refusal in overlapped backoff gap must preserve original 404 step failure",
+  );
+  assert.equal(r2001?.error?.data?.cowboy?.antigravity_backend?.class, "ok");
+
+  // 1b. R5-M10: process-wide MODEL_NOT_FOUND in overlapped gap still latches staleModelCatalog.
+  const overlapWithMiss = harness({
+    stepRetryDelaysMs: [200],
+    backend: (call) =>
+      call === 0
+        ? markSettledEndOffset(classify(parseRecords(log404)), 100)
+        : markSettledEndOffset(classify(parseRecords(`${logMiss}\n${logOk}`)), 200),
+  });
+  await openedSession(overlapWithMiss.proxy);
+  await overlapWithMiss.proxy.fromClient(
+    request(2010, "session/new", { cwd: "/work/repo", mcpServers: [] }),
+  );
+  await overlapWithMiss.proxy.fromAgent({ jsonrpc: "2.0", id: 2010, result: { sessionId: "s2" } });
+  await overlapWithMiss.proxy.fromClient(
+    request(2011, "session/prompt", { sessionId: "s", prompt: [{ type: "text", text: "go" }] }),
+  );
+  const sMissDone = overlapWithMiss.proxy.fromAgent({
+    jsonrpc: "2.0",
+    id: 2011,
+    result: { stopReason: "end_turn" },
+  });
+  await new Promise((r) => setTimeout(r, 15));
+  await overlapWithMiss.proxy.fromClient(
+    request(2012, "session/prompt", { sessionId: "s2", prompt: [{ type: "text", text: "other" }] }),
+  );
+  await sMissDone;
+  const r2011 = overlapWithMiss.client.find((m) => m.id === 2011);
+  assert.equal(r2011?.error?.data?.errorKind, "provider_model_not_found");
+  assert.equal(
+    overlapWithMiss.proxy.staleModelCatalog,
+    true,
+    "R5-M10: process-wide staleModelCatalog detection still applies",
+  );
+
+  // 2. R5-M12: oversized (>2000 char) native warning is recognized as a warning
+  // envelope (NOT prose that clears terminalNotice) and blocks auto-continue.
+  const oversized = harness({
+    stepRetryDelaysMs: [0],
+    backend: classify(parseRecords(log404)),
+  });
+  await openedSession(oversized.proxy);
+  await oversized.proxy.fromClient(
+    request(2003, "session/prompt", { sessionId: "s", prompt: [{ type: "text", text: "go" }] }),
+  );
+  const longDetail = "x".repeat(2500);
+  await oversized.proxy.fromAgent({
+    jsonrpc: "2.0",
+    method: "session/update",
+    params: {
+      sessionId: "s",
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: {
+          type: "text",
+          text: `\n\u26a0 INVALID_ARGUMENT (code 400): ${longDetail}\n`,
+        },
+      },
+    },
+  });
+  await oversized.proxy.fromAgent({
+    jsonrpc: "2.0",
+    id: 2003,
+    result: { stopReason: "end_turn" },
+  });
+  assert.equal(
+    oversized.agent.some((m) => String(m.id).startsWith("cowboy-step-retry-")),
+    false,
+    "R5-M12: oversized native warning must NOT be treated as prose or allow auto-continue",
+  );
+  assert.equal(
+    oversized.client.find((m) => m.id === 2003)?.error?.message,
+    "antigravity_turn_error",
+  );
+  assert.equal(oversized.client.find((m) => m.id === 2003)?.error?.data?.errorKind, undefined);
+});

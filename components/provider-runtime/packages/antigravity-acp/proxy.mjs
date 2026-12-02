@@ -35,14 +35,15 @@ import {
 import { EVIDENCE_LIMITS, promptText, recall, updateObservation } from "./memory.mjs";
 import {
   agyNotice,
-  agyNoticeRawStatus,
   availableCommands,
   isRetryAgyNotice,
+  parseAgyWarningEnvelope,
   planUpdate,
   presentExtension,
   presentedTool,
   presentToolCall,
   resultContent,
+  UNPARSEABLE_AGY_WARNING,
 } from "./presentation.mjs";
 import {
   CONTRACT_OPEN,
@@ -3078,10 +3079,15 @@ export class AcpProxy {
       return;
     }
     if (update?.sessionUpdate !== "agent_message_chunk") return;
-    const notice = agyNotice(update);
-    if (notice) {
-      if (!isRetryAgyNotice(notice)) {
-        turn.terminalNotice = agyNoticeRawStatus(update) ?? notice.title;
+    const warning = parseAgyWarningEnvelope(update);
+    if (warning) {
+      if (warning.unparseable) {
+        turn.terminalNotice = UNPARSEABLE_AGY_WARNING;
+      } else {
+        const notice = agyNotice(update);
+        if (!notice || !isRetryAgyNotice(notice)) {
+          turn.terminalNotice = warning.status;
+        }
       }
       return;
     }
@@ -3862,6 +3868,11 @@ export class AcpProxy {
       this.settling.delete(replyId);
       return;
     }
+    const settledHadConcurrent =
+      turn?.subagents === true ||
+      Boolean(turn?.childBackends?.length) ||
+      turn?.attemptConcurrent === true ||
+      this.hasOtherActiveTurns(record.sessionId);
     if (await this.autoContinueStepFailure(record, turn, replyId, settled, message)) {
       this.settling.delete(replyId);
       return;
@@ -3944,13 +3955,10 @@ export class AcpProxy {
       attemptTimings.length === 1 && allAttemptsMatched ? attemptTimings[0] : null;
     const diag = turn?.cacheDiag;
     // agy's shared log lines carry no session ID, so child/concurrent step
-    // counts and log attribution are only provably isolated when no other root
-    // session or subagent overlapped this turn.
-    const hadConcurrent =
-      turn?.subagents === true ||
-      Boolean(turn?.childBackends?.length) ||
-      turn?.attemptConcurrent === true ||
-      this.hasOtherActiveTurns(record.sessionId);
+    // counts and log attribution for `settled` are provably isolated when no
+    // other root session or subagent overlapped `settled` before retry backoff
+    // (overlap during backoff is isolated separately inside `foldGapEvidence`; R5-M10).
+    const hadConcurrent = settledHadConcurrent;
     cowboy.antigravity_cache_diagnostics = {
       schema: 1,
       backend_steps: allAttemptsMatched
@@ -4368,28 +4376,34 @@ export class AcpProxy {
    * correction may dispatch (R4-#11, R4-#12, R4-#14).
    * Returns `true` only when the gap is complete and completely quiet.
    */
-  foldGapEvidence(turn, gap) {
+  foldGapEvidence(turn, gap, sessionId) {
     if (!gap) return false;
     const gapCatalogMisses = observedCatalogMissesFor(gap);
     for (const miss of gapCatalogMisses) {
       this.markModelCatalogStale(miss.modelKey);
     }
-    if (gapCatalogMisses.length > 0) {
-      turn.gapCatalogMisses.push(...gapCatalogMisses);
-    }
+    const sharedLog =
+      turn.subagents === true ||
+      turn.attemptConcurrent === true ||
+      this.hasOtherActiveTurns(sessionId);
     const gapObservedFailures = observedStepFailuresFor(gap);
-    if (gapObservedFailures.length > 0) {
-      turn.gapObservedStepFailures.push(...gapObservedFailures);
-    }
     const gapStepFailure = terminalStepFailureFor(gap);
-    if (gapStepFailure !== undefined) {
-      turn.gapTerminalFailure = gapStepFailure;
-      turn.gapSupersededFailure = false;
-    } else if (gap.successes > 0 || sawCancellationFor(gap)) {
-      turn.gapTerminalFailure = undefined;
-      turn.gapSupersededFailure = true;
-      turn.terminalNotice = undefined;
-      turn.gapObservedStepFailures = [];
+    if (!sharedLog) {
+      if (gapCatalogMisses.length > 0) {
+        turn.gapCatalogMisses.push(...gapCatalogMisses);
+      }
+      if (gapObservedFailures.length > 0) {
+        turn.gapObservedStepFailures.push(...gapObservedFailures);
+      }
+      if (gapStepFailure !== undefined) {
+        turn.gapTerminalFailure = gapStepFailure;
+        turn.gapSupersededFailure = false;
+      } else if (gap.successes > 0 || sawCancellationFor(gap)) {
+        turn.gapTerminalFailure = undefined;
+        turn.gapSupersededFailure = true;
+        turn.terminalNotice = undefined;
+        turn.gapObservedStepFailures = [];
+      }
     }
     const hasActivity =
       gap.class !== "ok" ||
@@ -4401,7 +4415,11 @@ export class AcpProxy {
       gap.prompts > 0 ||
       hasBackendActivity(gap);
     if (hasActivity) {
-      turn.attemptBackends.push(gap);
+      // Only attribute gap refusals/backend observations to this turn when no
+      // sibling root or subagent overlapped the shared process log (R5-M10).
+      if (!sharedLog) {
+        turn.attemptBackends.push(gap);
+      }
       return false;
     }
     return true;
@@ -4440,7 +4458,7 @@ export class AcpProxy {
       const gap = await Promise.resolve(
         runtime.evidence.settle(gapFrom, record.sessionId, undefined),
       ).catch(() => undefined);
-      if (!this.foldGapEvidence(turn, gap)) return false;
+      if (!this.foldGapEvidence(turn, gap, record.sessionId)) return false;
       cursor = settledEndOffsetFor(gap) ?? gapFrom;
     } else {
       cursor = await Promise.resolve(runtime.evidence.mark()).catch(() => undefined);
@@ -4589,7 +4607,7 @@ export class AcpProxy {
         const gap = await Promise.resolve(
           runtime.evidence.settle(gapFrom, record.sessionId, undefined),
         ).catch(() => undefined);
-        const gapClean = this.foldGapEvidence(turn, gap);
+        const gapClean = this.foldGapEvidence(turn, gap, record.sessionId);
         if (!shouldProceed || stopped() || !gapClean) {
           if (turn.cancelled || record.cancelled) turn.stepAutoRetryCancelled = true;
           return false;

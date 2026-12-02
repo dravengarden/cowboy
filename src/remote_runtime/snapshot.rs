@@ -158,6 +158,14 @@ pub(super) fn apply_snapshot(shared: &Shared, worker: &WorkerSnapshot) -> bool {
         .then(|| worker.exit_detail.clone())
         .flatten()
     });
+    // Adopt any worker-owned accepted prompt or active turn BEFORE projecting a
+    // dispatchable Running status so a Controller restart never dispatches a
+    // follow-up ahead of an accepted prompt waiting on a config fence (R5-H5).
+    if worker.owns_in_flight_turn()
+        && !matches!(worker.state, WorkerState::Exited | WorkerState::Crashed)
+    {
+        shared.hub.adopt_worker_pending_prompt(&worker.session_id);
+    }
     // The hold is already projected. Re-emitting a terminal status would clear
     // the dispatch guard of an explicit prompt sent before this idle snapshot.
     if !preserves_refusal {

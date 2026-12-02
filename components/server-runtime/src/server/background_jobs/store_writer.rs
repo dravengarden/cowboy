@@ -42,6 +42,8 @@ fn store_write_session_id(write: &StoreWrite) -> Option<&str> {
         | StoreWrite::DeleteSession(session_id)
         | StoreWrite::FreezeLineagePrefix { session_id, .. }
         | StoreWrite::UpdatePending { session_id, .. }
+        | StoreWrite::UpdatePendingInFlight { session_id, .. }
+        | StoreWrite::MutateInFlightPrompts { session_id, .. }
         | StoreWrite::UpdateMobileReviewState { session_id, .. }
         | StoreWrite::UpsertWakeup { session_id, .. }
         | StoreWrite::DeleteWakeup { session_id } => Some(session_id),
@@ -61,7 +63,8 @@ fn fail_write_ack(write: &StoreWrite, acks: Option<&crate::core::StoreAckSink>, 
         StoreWrite::Barrier { ack_id }
         | StoreWrite::ClearEvents { ack_id, .. }
         | StoreWrite::FreezeLineagePrefix { ack_id, .. }
-        | StoreWrite::UpdatePending { ack_id, .. } => *ack_id,
+        | StoreWrite::UpdatePending { ack_id, .. }
+        | StoreWrite::UpdatePendingInFlight { ack_id, .. } => *ack_id,
         _ => None,
     };
     if let (Some(id), Some(acks)) = (ack_id, acks) {
