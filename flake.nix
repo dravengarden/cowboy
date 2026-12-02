@@ -375,6 +375,7 @@
         ./worker-generation.txt
         ./src/acp.rs
         ./src/acp_model_usage.rs
+        ./src/acp_prompt_finish.rs
         ./src/acp_subagent_routing.rs
         ./src/acp_process.rs
         ./src/acp_subagents.rs

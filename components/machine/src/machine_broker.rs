@@ -11226,6 +11226,7 @@ mod tests {
             mcp_plan: None,
             native_fork: None,
             subagent_policy: None,
+            swarm_policy: None,
         };
         let old_launch_id = store.begin_bound_account_worker(&old_launch).unwrap();
 

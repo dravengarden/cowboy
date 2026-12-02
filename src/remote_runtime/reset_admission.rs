@@ -260,6 +260,7 @@ fn fallback_denied_session(
                 mcp_plan: None,
                 native_fork: None,
                 subagent_policy: None,
+                swarm_policy: None,
             }),
     }
 }
