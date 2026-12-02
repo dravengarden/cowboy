@@ -88,6 +88,25 @@ adapter's lock moves `url` to 2.5.9 for RUSTSEC-2026-0592 (unbounded
 recursion in `Url::origin()` on nested `blob:` URLs). Native pins and its
 component release are unchanged.
 
+Component release 3.176.0 records `cowboy.provider-runtime` 1.3.52
+(`cowboy-antigravity-acp` 1.0.44), fixing two live production issues discovered
+during Antigravity M3 acceptance: (1) `extensions.mjs`, `facade.mjs`, and
+`proxy.mjs` now synchronize live Controller capabilities (`commands`,
+`orchestrator_accepted`, `subagents.enabled`/`worktrees`) from `cowboy_status`
+when the first turn opens (and on-demand before Tier B / background calls) and
+emit `notifications/tools/list_changed` (`capabilities.tools.listChanged: true`),
+preventing new or reloaded sessions whose startup `cowboy mcp initialize` raced
+ahead of call-gateway reconciliation from freezing capabilities at `false`; and
+(2) `facade-tools.mjs` (`applyAgyToolBudget`) and `facade.mjs` enforce a
+priority-preserving 52 KiB / 90-tool budget across root and subagent MCP tool
+lists so Priority 1 tools (`ReadFile`, `Subagent`, `memory_put`, core facade,
+Cowboy, and Matrix tools) are never evicted when many user MCP tools exceed
+`agy`'s ~64 KiB eager declaration limit. `antigravity` advances to 0.2.56, and
+the six companion Providers pinning `cowboy.provider-runtime` advance by one
+patch version with unchanged runtime bytes (`claude-code` 3.20.100,
+`claude-deepseek` 3.1.117, `codex` 3.6.58, `codex-deepseek` 3.1.116,
+`deepseek-harness` 1.0.73, `grok` 3.2.58).
+
 Component release 3.175.0 records `cowboy.provider-runtime` 1.3.51
 (`cowboy-antigravity-acp` 1.0.43), delivering Stage 2 of Antigravity M3
 (complete subagents): the facade exposes the unified 5-tool subagent surface

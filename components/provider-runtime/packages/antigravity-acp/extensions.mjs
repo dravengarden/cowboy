@@ -67,6 +67,79 @@ export class Extensions {
       !Array.isArray(capabilities.experimental)
         ? structuredClone(capabilities.experimental)
         : undefined;
+    // Startup `cowboy mcp initialize` runs before Controller reconciles the new
+    // or reloaded session's call gateway (`context_unavailable` / `gateway_unavailable`),
+    // so all-false startup capabilities are provisional until confirmed by a live
+    // `cowboy_status` read once the turn opens.
+    this.capabilitiesSynced =
+      this.backgroundCommands ||
+      this.orchestratorAccepted ||
+      this.durableSubagents ||
+      this.subagentWorktrees ||
+      capabilities?.confirmed === true;
+    this._capabilitySyncPromise = null;
+  }
+
+  /** Whether this extension tool belongs to Cowboy MCP or Matrix memory (Priority 1). */
+  isCoreTool(name) {
+    const route = this.routes.get(name);
+    if (!route) return false;
+    return (
+      route.server === "cowboy" || route.server === "matrix" || route.tool.startsWith("memory_")
+    );
+  }
+
+  /** Whether startup capabilities should be refreshed from a live `cowboy_status` call. */
+  needsCapabilitySync() {
+    return !this.capabilitiesSynced && this.routes.has("cowboy_status");
+  }
+
+  /**
+   * Refresh capabilities from live `cowboy_status` once the session's call gateway
+   * is active. Never throws; returns `true` when any advertised capability changed.
+   */
+  async syncCapabilities(connection) {
+    if (!this.needsCapabilitySync() || !connection) return false;
+    if (this._capabilitySyncPromise) return await this._capabilitySyncPromise;
+    this._capabilitySyncPromise = (async () => {
+      try {
+        const reply = await this.call(connection, "cowboy_status", {}, { timeoutMs: 5_000 });
+        if (!reply || reply.isError) return false;
+        const text = Array.isArray(reply.content)
+          ? reply.content
+              .filter((part) => part?.type === "text" && typeof part.text === "string")
+              .map((part) => part.text)
+              .join("\n")
+          : "";
+        if (!text.trim()) return false;
+        const status = JSON.parse(text);
+        if (!status || typeof status !== "object") return false;
+        const prevBg = this.backgroundCommands;
+        const prevOrch = this.orchestratorAccepted;
+        const prevSub = this.durableSubagents;
+        const prevWt = this.subagentWorktrees;
+        this.backgroundCommands =
+          status.commands?.enabled === true && this.routes.has("cowboy_execute");
+        this.orchestratorAccepted = status.orchestrator_accepted === true;
+        this.durableSubagents =
+          status.subagents?.enabled === true &&
+          this.routes.has("cowboy_execute") &&
+          this.routes.has("cowboy_read");
+        this.subagentWorktrees = this.durableSubagents && status.subagents?.worktrees === true;
+        this.capabilitiesSynced = true;
+        return (
+          this.backgroundCommands !== prevBg ||
+          this.orchestratorAccepted !== prevOrch ||
+          this.durableSubagents !== prevSub ||
+          this.subagentWorktrees !== prevWt
+        );
+      } catch {
+        return false;
+      } finally {
+        this._capabilitySyncPromise = null;
+      }
+    })();
+    return await this._capabilitySyncPromise;
   }
 
   /** Whether Controller and Target Machine 57 advertised background commands. */

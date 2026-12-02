@@ -2328,6 +2328,18 @@ export class AcpProxy {
           wrapUp: reserved.wrapUp,
           turnNonce: attemptNonce,
         });
+        // Startup `cowboy mcp initialize` runs before Controller reconciles a
+        // new or reloaded session's call gateway. Refresh live capabilities once
+        // the first turn opens so `tools/list` reflects commands/subagents.
+        if (runtime.facade.extensions?.needsCapabilitySync?.()) {
+          const changed = await runtime.facade.syncCapabilities();
+          if (changed) {
+            await new Promise((resolve) => setTimeout(resolve, 25));
+          }
+          if (this.turns.get(sessionId)?.closed) {
+            return;
+          }
+        }
         if (promptRecord.compaction) {
           const started = this.compaction.update(sessionId, promptRecord.compaction, "in_progress");
           if (started) {
