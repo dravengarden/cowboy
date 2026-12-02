@@ -52,6 +52,24 @@ export const SPLIT_SOURCES = {
     "./DraftMoveSurfaces.tsx",
     "./ContextRolloverSettings.tsx",
   ],
+  "desktop/DesktopTopBarControls.tsx": [
+    "desktop/DesktopTopBarUsage.tsx",
+    "desktop/DesktopTopBarSessionActions.tsx",
+    "desktop/DesktopTopBarControls.tsx",
+  ],
+  "ProviderManagement.tsx": [
+    "ProviderManagement.tsx",
+    "providerManagement/ProviderManagementCards.tsx",
+    "providerManagement/providerManagementCopy.ts",
+    "providerManagement/ProviderRowCard.tsx",
+    "providerManagement/ProviderAuthenticationDialog.tsx",
+    "providerManagement/ProviderUninstallSheet.tsx",
+  ],
+  "ProviderSurface.tsx": [
+    "ProviderSurface.tsx",
+    "providerSurface/ProviderMarks.tsx",
+    "providerSurface/ProviderActivity.tsx",
+  ],
   "explore/ExploreSurface.tsx": [
     "explore/ExploreSurface.tsx",
     "explore/ExplorePageList.tsx",
@@ -130,4 +148,16 @@ test("each combined source includes every module split out of it", async () => {
 
 export function readExploreSource(): Promise<string> {
   return readSplitSource("explore/ExploreSurface.tsx");
+}
+
+export function readProviderSurfaceSource(): Promise<string> {
+  return readSplitSource("ProviderSurface.tsx");
+}
+
+export function readDesktopTopBarSource(): Promise<string> {
+  return readSplitSource("desktop/DesktopTopBarControls.tsx");
+}
+
+export function readProviderManagementSource(): Promise<string> {
+  return readSplitSource("ProviderManagement.tsx");
 }

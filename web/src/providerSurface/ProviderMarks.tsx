@@ -1,0 +1,260 @@
+import type { ProviderUiManifest, UiAsset } from "@cowboy/provider-ui";
+import { Box, SvgIcon, Typography, useTheme } from "@mui/material";
+import type { Theme } from "@mui/material/styles";
+import { useId } from "react";
+import { readableProviderAccent } from "../providerVisual";
+import { desktopSize } from "../surface/desktopSize";
+
+export function isMonochromeVectorAsset(asset: UiAsset): boolean {
+  return (
+    asset.content.kind === "vector_path" &&
+    asset.content.gradient === undefined &&
+    asset.content.fill === undefined
+  );
+}
+
+/** Theme wrapper around the shared accent-contrast helper. */
+export function readableProviderMarkColor(accent: string, theme: Theme): string {
+  return readableProviderAccent(
+    accent,
+    theme.palette.mode,
+    theme.palette.mode === "dark" ? theme.palette.common.white : theme.palette.text.primary,
+  );
+}
+
+/** Shared safe renderer for signed Provider artwork. */
+export function ProviderAssetGraphic({
+  asset,
+  size,
+  className,
+  sx,
+  scaleWithFont = true,
+}: {
+  asset: UiAsset;
+  size: number;
+  className?: string | undefined;
+  sx?: Record<string, unknown>;
+  scaleWithFont?: boolean;
+}): React.JSX.Element {
+  const gradientId = `provider-gradient-${useId().replaceAll(":", "")}`;
+  // Cards and chrome follow the global font scale. Transcript status marks
+  // retain their authored optical size on touch; Desktop scales them with its
+  // root font so small status marks stay legible alongside enlarged text.
+  const scaledSize = scaleWithFont
+    ? `calc(${size}px * var(--cowboy-font-scale, 1))`
+    : desktopSize(size);
+  if (asset.content.kind === "vector_path") {
+    const gradient = asset.content.gradient;
+    return (
+      <SvgIcon
+        className={className}
+        role="img"
+        aria-label={asset.accessible_label}
+        viewBox={asset.content.view_box}
+        sx={{
+          width: scaledSize,
+          height: scaledSize,
+          minWidth: scaledSize,
+          minHeight: scaledSize,
+          fontSize: scaledSize,
+          display: "block",
+          lineHeight: 0,
+          overflow: "visible",
+          ...(asset.content.fill ? { color: asset.content.fill } : {}),
+          flexShrink: 0,
+          ...sx,
+        }}
+      >
+        {gradient ? (
+          <defs>
+            <linearGradient
+              id={gradientId}
+              x1={`${gradient.x1_percent}%`}
+              y1={`${gradient.y1_percent}%`}
+              x2={`${gradient.x2_percent}%`}
+              y2={`${gradient.y2_percent}%`}
+            >
+              {gradient.stops.map((stop) => (
+                <stop
+                  key={`${stop.offset_percent}:${stop.color}`}
+                  offset={`${stop.offset_percent}%`}
+                  stopColor={stop.color}
+                />
+              ))}
+            </linearGradient>
+          </defs>
+        ) : null}
+        <path
+          d={asset.content.path}
+          fill={gradient ? `url(#${gradientId})` : (asset.content.fill ?? "currentColor")}
+        />
+      </SvgIcon>
+    );
+  }
+  return (
+    <Box
+      component="img"
+      className={className}
+      alt={asset.accessible_label}
+      src={`data:${asset.media_type};base64,${asset.content.base64}`}
+      sx={{
+        width: scaledSize,
+        height: scaledSize,
+        minWidth: scaledSize,
+        minHeight: scaledSize,
+        display: "block",
+        flexShrink: 0,
+        ...sx,
+      }}
+    />
+  );
+}
+
+export function ProviderMark({
+  manifest,
+  role = "icon",
+  size = 24,
+  className,
+  appearance = "plain",
+  scaleWithFont = true,
+  monochromeColor = "accent",
+}: {
+  manifest: ProviderUiManifest;
+  role?: UiAsset["role"];
+  size?: number;
+  className?: string | undefined;
+  appearance?: "plain" | "accentBadge";
+  scaleWithFont?: boolean;
+  monochromeColor?: "accent" | "inherit";
+}): React.JSX.Element | null {
+  const theme = useTheme();
+  const assetId =
+    role === "logo"
+      ? manifest.display.logo_asset
+      : role === "icon"
+        ? manifest.display.icon_asset
+        : undefined;
+  const asset = manifest.ui.assets.find(
+    (candidate) => (assetId !== undefined && candidate.id === assetId) || candidate.role === role,
+  );
+  if (!asset) return null;
+  const markColor =
+    monochromeColor === "accent" && isMonochromeVectorAsset(asset)
+      ? readableProviderMarkColor(manifest.display.accent, theme)
+      : undefined;
+  const graphic = (
+    <ProviderAssetGraphic
+      asset={asset}
+      size={appearance === "accentBadge" ? Math.round(size * 0.62) : size}
+      className={appearance === "plain" ? className : undefined}
+      scaleWithFont={scaleWithFont}
+      {...(appearance === "accentBadge"
+        ? { sx: { color: theme.palette.common.white } }
+        : markColor
+          ? { sx: { color: markColor } }
+          : {})}
+    />
+  );
+  if (appearance === "plain") return graphic;
+  const scaledBadgeSize = `calc(${size}px * var(--cowboy-font-scale, 1))`;
+  return (
+    <Box
+      className={className}
+      sx={{
+        width: scaledBadgeSize,
+        height: scaledBadgeSize,
+        minWidth: scaledBadgeSize,
+        minHeight: scaledBadgeSize,
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        borderRadius: "30%",
+        bgcolor: manifest.display.accent,
+        color: theme.palette.common.white,
+        flexShrink: 0,
+      }}
+    >
+      {graphic}
+    </Box>
+  );
+}
+
+/** One mark is one item. Several items stand in a wrapping horizontal row
+ *  so another Provider is another item, not a tighter collage. */
+export function ProviderMarkStack({
+  manifests,
+  size = 22,
+  labeled = false,
+  className,
+  scaleWithFont = true,
+  monochromeColor = "accent",
+}: {
+  manifests: readonly ProviderUiManifest[];
+  size?: number;
+  labeled?: boolean;
+  className?: string;
+  scaleWithFont?: boolean;
+  monochromeColor?: "accent" | "inherit";
+}): React.JSX.Element | null {
+  if (manifests.length === 0) return null;
+  return (
+    <Box
+      className={className}
+      data-provider-mark-stack
+      sx={{
+        display: "flex",
+        flexWrap: "wrap",
+        alignItems: "center",
+        columnGap: labeled ? 0.75 : 1,
+        rowGap: 0.75,
+        minWidth: 0,
+      }}
+    >
+      {manifests.map((manifest, index) => (
+        <Box
+          key={`${manifest.display.name}:${index}`}
+          data-provider-identity-item
+          sx={{
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 0.75,
+            minWidth: 0,
+            maxWidth: "100%",
+            ...(labeled
+              ? {
+                  minHeight: 32,
+                  px: 0.9,
+                  py: 0.4,
+                  borderRadius: 1.25,
+                  border: 1,
+                  borderColor: "divider",
+                }
+              : {}),
+          }}
+        >
+          <ProviderMark
+            manifest={manifest}
+            size={size}
+            scaleWithFont={scaleWithFont}
+            monochromeColor={monochromeColor}
+          />
+          {labeled ? (
+            <Typography
+              variant="caption"
+              fontWeight={650}
+              sx={{
+                minWidth: 0,
+                lineHeight: 1.3,
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                whiteSpace: "nowrap",
+              }}
+            >
+              {manifest.display.name}
+            </Typography>
+          ) : null}
+        </Box>
+      ))}
+    </Box>
+  );
+}

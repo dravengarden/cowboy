@@ -6,7 +6,7 @@ import {
   machineSupersessionPresentation,
   machineVersionPresentation,
 } from "./machineVersions.ts";
-import { readAppSource } from "./appSource.test.ts";
+import { readAppSource, readProviderManagementSource } from "./appSource.test.ts";
 
 test("Machine version rows distinguish health from release freshness", () => {
   assertEquals(
@@ -57,14 +57,11 @@ test("automatic convergence says what the Controller is doing", () => {
     machineConvergencePresentation({ id, state: "verifying" }, 0).status,
     "Confirming the update",
   );
-  assertEquals(
-    machineConvergencePresentation({ id, state: "draining" }, 0),
-    {
-      status: "Updates when sessions finish",
-      tone: "default",
-      detail: "A running session still uses the installed generation",
-    },
-  );
+  assertEquals(machineConvergencePresentation({ id, state: "draining" }, 0), {
+    status: "Updates when sessions finish",
+    tone: "default",
+    detail: "A running session still uses the installed generation",
+  });
   assertEquals(
     machineConvergencePresentation(
       { id, state: "retrying", next_attempt_at_ms: 4 * 60_000, detail: "probe failed" },
@@ -74,17 +71,15 @@ test("automatic convergence says what the Controller is doing", () => {
   );
   // A retry that is already due reads as a plain retry, never "in 0 min".
   assertEquals(
-    machineConvergencePresentation({ id, state: "retrying", next_attempt_at_ms: 10 }, 60_000).status,
+    machineConvergencePresentation({ id, state: "retrying", next_attempt_at_ms: 10 }, 60_000)
+      .status,
     "Retrying",
   );
-  assertEquals(
-    machineConvergencePresentation({ id, state: "blocked", attempts: 4 }, 0),
-    {
-      status: "Update blocked",
-      tone: "error",
-      detail: "Stopped after 4 attempts against this exact release",
-    },
-  );
+  assertEquals(machineConvergencePresentation({ id, state: "blocked", attempts: 4 }, 0), {
+    status: "Update blocked",
+    tone: "error",
+    detail: "Stopped after 4 attempts against this exact release",
+  });
 });
 
 test("a converging component offers no action that would race the Controller", async () => {
@@ -106,30 +101,20 @@ test("a Plugin-served slot offers no legacy update to press", async () => {
   const app = await readAppSource();
   // The npm action is the unpinned `@latest` path; it must not be offered for a
   // slot an installed Plugin already serves from its pinned generation.
-  assertEquals(
-    app.includes("update.installable && supersession === undefined"),
-    true,
-  );
+  assertEquals(app.includes("update.installable && supersession === undefined"), true);
 });
 
 test("a Service-managed Machine offers no Plugin lifecycle action", async () => {
-  const management = await readFile(
-    new URL("./ProviderManagement.tsx", import.meta.url), "utf8",
-  );
+  const management = await readProviderManagementSource();
   // Blocking the capability removes the button entirely (ProviderSurface
   // renders nothing for a blocked action), so a managed Machine cannot be
   // installed to, upgraded or uninstalled from a client.
-  const blocked = management.slice(
-    management.indexOf("const SERVICE_MANAGED_EFFECTS"),
-    management.indexOf("type ProviderManagementProps"),
-  );
+  const blockedStart = management.indexOf("const SERVICE_MANAGED_EFFECTS");
+  const blocked = management.slice(blockedStart, management.indexOf("]);", blockedStart));
   for (const capability of ["install_on_machine", "upgrade_on_machine", "request_uninstall_plan"]) {
     assertEquals(blocked.includes(`"${capability}"`), true, capability);
   }
-  assertEquals(
-    management.includes(`machine?.plugin_lifecycle === "managed"`),
-    true,
-  );
+  assertEquals(management.includes(`machine?.plugin_lifecycle === "managed"`), true);
   assertEquals(
     management.includes("Plugin membership and updates are managed by Cowboy Service"),
     true,

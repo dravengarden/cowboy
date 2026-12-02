@@ -1,54 +1,31 @@
-import { ScrollEdges } from "@cowboy/app-shell";
-import {
-  absolutePurgeTime,
-  assertUnhandled,
-  authenticationCopy,
-  machineCredentialLabel,
-  providerHost,
-  providerInstallationSummary,
-  providerServiceHost,
-  serviceAuthenticationLabel,
-} from "./providerManagement/providerManagementCopy";
-import { desktopSize } from "./surface/desktopSize";
-import {
-  Alert,
-  AlertTitle,
-  Box,
-  Button,
-  Checkbox,
-  Chip,
-  CircularProgress,
-  FormControlLabel,
-  IconButton,
-  Paper,
-  Stack,
-  TextField,
-  Typography,
-} from "@mui/material";
-import { ArrowBackRounded } from "@mui/icons-material";
-import { ServiceSignInPage, useServiceSignInBrowser } from "./ServiceSignInPage";
-import { SubscriptionManagement, type SubscriptionCards } from "./SubscriptionManagement";
-import { RETIRED_SESSION_GUIDANCE, retiredDefaultProvider, useSubscriptionAccounts } from "./subscriptionAccounts";
-import { providerAccountCardSx } from "./ProviderAccountIdentity";
-import { alpha } from "@mui/material/styles";
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  Fragment,
-} from "react";
 import {
   type EffectCapability,
   type MachineProviderInventory,
   type PluginContractInventory,
-  projectAgentPluginInventory,
   type ProviderAuthenticationStatus,
   type ProviderCatalogEntry,
   type ProviderContractInventory,
+  projectAgentPluginInventory,
   resolveProviderAuthenticationPresentation,
 } from "@cowboy/provider-ui";
+import { Alert, Box, Chip, Stack, Typography } from "@mui/material";
+import { alpha } from "@mui/material/styles";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { withoutNamedOnly } from "./accountControls.ts";
+import { copyText } from "./clipboard";
+import { isNativeShell } from "./nativeShell";
+import {
+  closeAuthenticationBrowser,
+  hasNativeAuthenticationBrowser,
+  openAuthenticationUrl,
+} from "./openExternal";
+import { createPluginInstallRequest } from "./pluginInstallation.ts";
+import {
+  providerAuthenticationCompleted,
+  providerAuthenticationPromoting,
+} from "./providerAuthenticationFlow.ts";
+import { groupProviderAuthentications } from "./providerAuthenticationGroups.ts";
+import { namedOnlyPlacement, sortByProviderCardOrder } from "./providerCardOrder.ts";
 import {
   joinProviderInstallations,
   latestProviderEntries,
@@ -57,34 +34,23 @@ import {
   serviceAuthenticationProviderEntries,
   useProviderCatalog,
 } from "./providerCatalog";
-import { groupProviderAuthentications } from "./providerAuthenticationGroups.ts";
-import { withoutNamedOnly } from "./accountControls.ts";
-import { namedOnlyPlacement, sortByProviderCardOrder } from "./providerCardOrder.ts";
-import {
-  providerAuthenticationCompleted,
-  providerAuthenticationPromoting,
-} from "./providerAuthenticationFlow.ts";
-import {
-  ProviderMark,
-  ProviderSurface,
-} from "./ProviderSurface";
-import type {
-  ProviderUiObservation,
-} from "./providerUiOwner";
-import { copyText } from "./clipboard";
 import { expectProviderResponse as expectSuccess } from "./providerDialogOwner";
-import { useProviderManagementDialogs } from "./useProviderManagementDialogs";
+import { ProviderAuthenticationDialog } from "./providerManagement/ProviderAuthenticationDialog";
+import { providerCredentialTitle } from "./providerManagement/ProviderManagementCards";
+import { assertUnhandled, authenticationCopy } from "./providerManagement/providerManagementCopy";
+import { ProviderRowCard } from "./providerManagement/ProviderRowCard";
+import { ProviderUninstallSheet } from "./providerManagement/ProviderUninstallSheet";
+import type { ProviderUiObservation } from "./providerUiOwner";
+import { useServiceSignInBrowser } from "./ServiceSignInPage";
+import { type SubscriptionCards, SubscriptionManagement } from "./SubscriptionManagement";
 import {
-  closeAuthenticationBrowser,
-  hasNativeAuthenticationBrowser,
-  openAuthenticationUrl,
-} from "./openExternal";
-import { isNativeShell } from "./nativeShell";
+  RETIRED_SESSION_GUIDANCE,
+  retiredDefaultProvider,
+  useSubscriptionAccounts,
+} from "./subscriptionAccounts";
+import { useProviderManagementDialogs } from "./useProviderManagementDialogs";
 import { useReliableTouchTap } from "./useReliableTouchTap";
-import { ConfirmSheet } from "./Sheet";
-import { createPluginInstallRequest } from "./pluginInstallation.ts";
-import { PluginLifecycleHistory } from "./PluginLifecycleHistory.tsx";
-import { ProviderAuthenticationProgress } from "./ProviderAuthenticationProgress.tsx";
+
 export interface ProviderMachine {
   id: string;
   display_name: string;
@@ -99,42 +65,25 @@ export interface ProviderMachine {
   plugin_contracts?: PluginContractInventory;
 }
 
-const UNPUBLISHED_RELEASE_EFFECTS: ReadonlySet<EffectCapability> = new Set([
-  "install_on_machine",
-  "upgrade_on_machine",
-]);
-const UNPUBLISHED_AUTH_EFFECTS: ReadonlySet<EffectCapability> = new Set([
-  "begin_service_authentication",
-]);
-// A Machine whose Plugin membership is declared Service-side offers no
-// lifecycle action at all: the declaration decides what it runs, convergence
-// applies it, and a button here could only disagree with both. The Controller
-// refuses these requests for such a Machine regardless of what a client shows.
-const SERVICE_MANAGED_EFFECTS: ReadonlySet<EffectCapability> = new Set([
-  "install_on_machine",
-  "upgrade_on_machine",
-  "request_uninstall_plan",
-]);
-
 type ProviderManagementProps =
   | {
-    scope: "service";
-    accounts?: SubscriptionCards;
-    machine?: never;
-    focusProviderId?: string | undefined;
-    autoBeginAuthentication?: boolean;
-    authenticationRequestId?: number | undefined;
-    embedded?: boolean;
-  }
+      scope: "service";
+      accounts?: SubscriptionCards;
+      machine?: never;
+      focusProviderId?: string | undefined;
+      autoBeginAuthentication?: boolean;
+      authenticationRequestId?: number | undefined;
+      embedded?: boolean;
+    }
   | {
-    scope: "machine";
-    accounts?: never;
-    machine: ProviderMachine;
-    focusProviderId?: string | undefined;
-    autoBeginAuthentication?: boolean;
-    authenticationRequestId?: number | undefined;
-    embedded?: boolean;
-  };
+      scope: "machine";
+      accounts?: never;
+      machine: ProviderMachine;
+      focusProviderId?: string | undefined;
+      autoBeginAuthentication?: boolean;
+      authenticationRequestId?: number | undefined;
+      embedded?: boolean;
+    };
 
 export function ProviderAuthenticationManagement({
   focusProviderId,
@@ -146,68 +95,70 @@ export function ProviderAuthenticationManagement({
   authenticationRequestId?: number | undefined;
 } = {}): React.JSX.Element {
   return (
-    <SubscriptionManagement renderAccounts={(accounts) => <ProviderManagement
-        scope="service"
-        accounts={accounts}
-        focusProviderId={focusProviderId}
-        autoBeginAuthentication={autoBeginAuthentication}
-        authenticationRequestId={authenticationRequestId}
-      />} />
+    <SubscriptionManagement
+      renderAccounts={(accounts) => (
+        <ProviderManagement
+          scope="service"
+          accounts={accounts}
+          focusProviderId={focusProviderId}
+          autoBeginAuthentication={autoBeginAuthentication}
+          authenticationRequestId={authenticationRequestId}
+        />
+      )}
+    />
   );
 }
 
 /** Session-sheet slice of Service authentication. Settings keeps the full
  *  catalog; this mounts only the current session's Provider and its sign-in
  *  flow. */
-export function SessionProviderAccess(
-  { providerId }: { providerId: string },
-): React.JSX.Element {
+export function SessionProviderAccess({ providerId }: { providerId: string }): React.JSX.Element {
   const { data, error } = useSubscriptionAccounts();
   // A retired legacy card has no Service sign-in: its session continues in a new agent.
-  if (!data && !error) return <Typography variant="caption" color="text.secondary">Checking this session’s account…</Typography>;
-  if (retiredDefaultProvider(data, providerId)) return <Alert severity="info" data-retired-session-account>{RETIRED_SESSION_GUIDANCE}</Alert>;
+  if (!data && !error)
+    return (
+      <Typography variant="caption" color="text.secondary">
+        Checking this session’s account…
+      </Typography>
+    );
+  if (retiredDefaultProvider(data, providerId))
+    return (
+      <Alert severity="info" data-retired-session-account>
+        {RETIRED_SESSION_GUIDANCE}
+      </Alert>
+    );
   return <ProviderManagement scope="service" focusProviderId={providerId} embedded />;
 }
 
-export function MachineProviderManagement(
-  { machine }: { machine: ProviderMachine },
-): React.JSX.Element {
-  return (
-    <ProviderManagement key={machine.id} scope="machine" machine={machine} />
-  );
+export function MachineProviderManagement({
+  machine,
+}: {
+  machine: ProviderMachine;
+}): React.JSX.Element {
+  return <ProviderManagement key={machine.id} scope="machine" machine={machine} />;
 }
 
 export type ProviderManagementStatusTone = "default" | "success" | "warning";
 
 /** Project Service and installation facts into the shared account layout. */
-import {
-  providerCredentialTitle,
-  ProviderManagementCard,
-  ProviderManagementIdentity,
-  ProviderManagementLifecycleSurface,
-} from "./providerManagement/ProviderManagementCards";
 export {
   ProviderManagementCard,
   ProviderManagementIdentity,
   ProviderManagementLifecycleSurface,
 } from "./providerManagement/ProviderManagementCards";
 
-function ProviderManagement(
-  {
-    scope,
-    machine,
-    focusProviderId,
-    autoBeginAuthentication = false,
-    authenticationRequestId,
-    embedded = false,
-    accounts,
-  }: ProviderManagementProps,
-): React.JSX.Element {
-  const { catalog, error: catalogError, refresh: refreshCatalog } =
-    useProviderCatalog();
+function ProviderManagement({
+  scope,
+  machine,
+  focusProviderId,
+  autoBeginAuthentication = false,
+  authenticationRequestId,
+  embedded = false,
+  accounts,
+}: ProviderManagementProps): React.JSX.Element {
+  const { catalog, error: catalogError, refresh: refreshCatalog } = useProviderCatalog();
   const inventory = useMemo<MachineProviderInventory[]>(
-    () =>
-      scope === "machine" ? projectAgentPluginInventory(machine.plugins) : [],
+    () => (scope === "machine" ? projectAgentPluginInventory(machine.plugins) : []),
     [machine?.plugins, scope],
   );
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -226,33 +177,30 @@ function ProviderManagement(
   });
   const flow = authentication.value?.flow ?? null;
   const loginInput = authentication.value?.input ?? "";
-  const authenticationPendingMethod = authentication.busy === "start"
-    ? authentication.value?.pendingMethod ?? ""
-    : "";
+  const authenticationPendingMethod =
+    authentication.busy === "start" ? (authentication.value?.pendingMethod ?? "") : "";
   const authenticationError = authentication.error;
-  const authenticationClipboardNotice = authentication.value?.clipboardNotice ??
-    "";
-  const uninstallPlan = uninstall.value?.phase === "ready"
-    ? uninstall.value.plan
-    : null;
-  const confirmActive = uninstall.value?.phase === "ready" &&
-    uninstall.value.confirmActive;
+  const authenticationClipboardNotice = authentication.value?.clipboardNotice ?? "";
+  const uninstallPlan = uninstall.value?.phase === "ready" ? uninstall.value.plan : null;
+  const confirmActive = uninstall.value?.phase === "ready" && uninstall.value.confirmActive;
   const consumedAuthenticationRequestId = useRef<number | undefined>(undefined);
-  const [expandedCredentialScopes, setExpandedCredentialScopes] = useState<
-    ReadonlySet<string>
-  >(() => new Set());
-  const detailsId = scope === "service"
-    ? "provider-service-management"
-    : `provider-machine-management-${machine?.id ?? "unknown"}`;
-  const latestEntries = useMemo(
-    () => latestProviderEntries(catalog?.providers ?? []),
-    [catalog],
+  const [expandedCredentialScopes, setExpandedCredentialScopes] = useState<ReadonlySet<string>>(
+    () => new Set(),
   );
+  const detailsId =
+    scope === "service"
+      ? "provider-service-management"
+      : `provider-machine-management-${machine?.id ?? "unknown"}`;
+  const latestEntries = useMemo(() => latestProviderEntries(catalog?.providers ?? []), [catalog]);
   // A named-only Provider has no Service credential: its accounts are the
   // named cards, and a Service sign-in could only be refused.
   const namedOnly = accounts?.namedOnly.join("\n") ?? "";
   const serviceEntries = useMemo(
-    () => withoutNamedOnly(serviceAuthenticationProviderEntries(catalog?.providers ?? []), namedOnly.split("\n")),
+    () =>
+      withoutNamedOnly(
+        serviceAuthenticationProviderEntries(catalog?.providers ?? []),
+        namedOnly.split("\n"),
+      ),
     [catalog, namedOnly],
   );
   const serviceCredentialGroups = useMemo(
@@ -260,34 +208,36 @@ function ProviderManagement(
     [serviceEntries],
   );
   const allProviderRows = useMemo(
-    () => sortByProviderCardOrder(
-      scope === "machine"
-        ? joinProviderInstallations(catalog?.providers ?? [], inventory, {
-          platform: machine.platform,
-          architecture: machine.architecture,
-          ...(machine.provider_contracts
-            ? { provider_contracts: machine.provider_contracts }
-            : {}),
-          ...(machine.plugin_contracts
-            ? { plugin_contracts: machine.plugin_contracts }
-            : {}),
-        })
-        : serviceCredentialGroups.map((group) => {
-          const latestEntry = group.entries.find((entry) =>
-            entry.release_state === "ready" && entry.artifact_digest !== null
-          ) ?? group.entries[0];
-          return {
-            providerId: group.authenticationScope,
-            latestEntry,
-            latestCompatibleEntry: latestEntry,
-            latestCompatibility: undefined,
-            installed: undefined,
-            installedEntry: undefined,
-          };
-        }),
-      (row) => serviceCredentialGroups.find((group) => group.authenticationScope === row.providerId)
-        ?.entries.map((entry) => entry.provider_id) ?? [row.providerId],
-    ),
+    () =>
+      sortByProviderCardOrder(
+        scope === "machine"
+          ? joinProviderInstallations(catalog?.providers ?? [], inventory, {
+              platform: machine.platform,
+              architecture: machine.architecture,
+              ...(machine.provider_contracts
+                ? { provider_contracts: machine.provider_contracts }
+                : {}),
+              ...(machine.plugin_contracts ? { plugin_contracts: machine.plugin_contracts } : {}),
+            })
+          : serviceCredentialGroups.map((group) => {
+              const latestEntry =
+                group.entries.find(
+                  (entry) => entry.release_state === "ready" && entry.artifact_digest !== null,
+                ) ?? group.entries[0];
+              return {
+                providerId: group.authenticationScope,
+                latestEntry,
+                latestCompatibleEntry: latestEntry,
+                latestCompatibility: undefined,
+                installed: undefined,
+                installedEntry: undefined,
+              };
+            }),
+        (row) =>
+          serviceCredentialGroups
+            .find((group) => group.authenticationScope === row.providerId)
+            ?.entries.map((entry) => entry.provider_id) ?? [row.providerId],
+      ),
     [catalog, inventory, machine, scope, serviceCredentialGroups],
   );
   const providerRows = useMemo(() => {
@@ -296,78 +246,89 @@ function ProviderManagement(
       if (row.providerId === focusProviderId) return true;
       if (row.latestEntry?.provider_id === focusProviderId) return true;
       if (row.installedEntry?.provider_id === focusProviderId) return true;
-      const group = serviceCredentialGroups.find((candidate) =>
-        candidate.authenticationScope === row.latestEntry?.authentication_scope
+      const group = serviceCredentialGroups.find(
+        (candidate) => candidate.authenticationScope === row.latestEntry?.authentication_scope,
       );
-      return group?.entries.some((entry) =>
-        entry.provider_id === focusProviderId
-      ) === true;
+      return group?.entries.some((entry) => entry.provider_id === focusProviderId) === true;
     });
   }, [allProviderRows, focusProviderId, serviceCredentialGroups]);
   // Named-only Providers (Antigravity) have no row; their account cards take
   // their place in the deliberate order (providerCardOrder.ts).
   const namedOnlyCards = namedOnlyPlacement(
-    providerRows.map((row) => ({ key: row.providerId, providers: serviceCredentialGroups.find((group) => group.authenticationScope === row.providerId)?.entries.map((entry) => entry.provider_id) ?? [row.providerId] })),
-    [...new Set(accounts?.named.filter((card) => !serviceCredentialGroups.some((group) => group.entries.some((provider) => provider.provider_id === card.provider))).map((card) => card.provider))],
+    providerRows.map((row) => ({
+      key: row.providerId,
+      providers: serviceCredentialGroups
+        .find((group) => group.authenticationScope === row.providerId)
+        ?.entries.map((entry) => entry.provider_id) ?? [row.providerId],
+    })),
+    [
+      ...new Set(
+        accounts?.named
+          .filter(
+            (card) =>
+              !serviceCredentialGroups.some((group) =>
+                group.entries.some((provider) => provider.provider_id === card.provider),
+              ),
+          )
+          .map((card) => card.provider),
+      ),
+    ],
   );
-  const namedCards = (providers: readonly string[] = []) => accounts?.named.filter((card) => providers.includes(card.provider)).map((card) => card.content) ?? [];
+  const namedCards = (providers: readonly string[] = []) =>
+    accounts?.named
+      .filter((card) => providers.includes(card.provider))
+      .map((card) => card.content) ?? [];
   // Unbound catalog declarations are not running publication jobs. Warn only
   // when this screen has no signed runtime to perform the sign-in action.
   const unavailableAuthenticationEntries = providerRows.flatMap((row) =>
-    row.latestEntry && (row.latestEntry.release_state !== "ready" || !row.latestEntry.artifact_digest)
+    row.latestEntry &&
+    (row.latestEntry.release_state !== "ready" || !row.latestEntry.artifact_digest)
       ? [row.latestEntry]
-      : []
+      : [],
   );
   const authentications = useMemo(
-    () =>
-      new Map(
-        (catalog?.authentications ?? []).map((
-          status,
-        ) => [status.provider_id, status]),
-      ),
+    () => new Map((catalog?.authentications ?? []).map((status) => [status.provider_id, status])),
     [catalog],
   );
   const authenticationsByScope = useMemo(
     () =>
       new Map(
-        (catalog?.authentications ?? []).map((status) => [
-          status.authentication_scope,
-          status,
-        ]),
+        (catalog?.authentications ?? []).map((status) => [status.authentication_scope, status]),
       ),
     [catalog],
   );
   const authenticationForEntry = useCallback(
     (entry: ProviderCatalogEntry): ProviderAuthenticationStatus | undefined =>
       authentications.get(entry.provider_id) ??
-        authenticationsByScope.get(entry.authentication_scope),
+      authenticationsByScope.get(entry.authentication_scope),
     [authentications, authenticationsByScope],
   );
-  const beginServiceAuthentication = useCallback((
-    entry: ProviderCatalogEntry,
-  ): void => {
-    const credentialEntries = serviceCredentialGroups.find((group) =>
-      group.authenticationScope === entry.authentication_scope
-    )?.entries ?? [entry];
-    owners?.authentication.open({
-      provider: entry,
-      sharedProviderNames: credentialEntries.map((candidate) =>
-        candidate.manifest.display.name
-      ),
-      credentialTitle: providerCredentialTitle(credentialEntries),
-    });
-  }, [owners, serviceCredentialGroups]);
+  const beginServiceAuthentication = useCallback(
+    (entry: ProviderCatalogEntry): void => {
+      const credentialEntries = serviceCredentialGroups.find(
+        (group) => group.authenticationScope === entry.authentication_scope,
+      )?.entries ?? [entry];
+      owners?.authentication.open({
+        provider: entry,
+        sharedProviderNames: credentialEntries.map((candidate) => candidate.manifest.display.name),
+        credentialTitle: providerCredentialTitle(credentialEntries),
+      });
+    },
+    [owners, serviceCredentialGroups],
+  );
   useEffect(() => {
     if (
-      !owners || scope !== "service" || !autoBeginAuthentication ||
-      authenticationRequestId === undefined || !focusProviderId ||
+      !owners ||
+      scope !== "service" ||
+      !autoBeginAuthentication ||
+      authenticationRequestId === undefined ||
+      !focusProviderId ||
       consumedAuthenticationRequestId.current === authenticationRequestId
-    ) return;
-    const entry = serviceEntries.find((candidate) =>
-      candidate.provider_id === focusProviderId
-    ) ?? serviceEntries.find((candidate) =>
-      candidate.authentication_scope === focusProviderId
-    );
+    )
+      return;
+    const entry =
+      serviceEntries.find((candidate) => candidate.provider_id === focusProviderId) ??
+      serviceEntries.find((candidate) => candidate.authentication_scope === focusProviderId);
     if (!entry) {
       return;
     }
@@ -396,9 +357,7 @@ function ProviderManagement(
     observation?: ProviderUiObservation,
   ): Promise<void> => {
     if (scope !== "machine" || !machine) {
-      throw new Error(
-        "Machine Provider lifecycle is unavailable from Service authentication",
-      );
+      throw new Error("Machine Provider lifecycle is unavailable from Service authentication");
     }
     await owners?.uninstall.prepare(machine.id, providerId, observation);
   };
@@ -420,18 +379,18 @@ function ProviderManagement(
             );
           }
           if (entry.release_state !== "ready" || !entry.artifact_digest) {
-            throw new Error(
-              entry.release_detail ?? "No signed runtime release is published",
-            );
+            throw new Error(entry.release_detail ?? "No signed runtime release is published");
           }
           const response = await fetch(
-            `/api/machines/${encodeURIComponent(machine.id)}/plugins/${
-              encodeURIComponent(entry.provider_id)
-            }`,
+            `/api/machines/${encodeURIComponent(machine.id)}/plugins/${encodeURIComponent(
+              entry.provider_id,
+            )}`,
             {
               method: "POST",
               headers: { "content-type": "application/json" },
-              body: JSON.stringify(createPluginInstallRequest(entry.provider_version, entry.artifact_digest)),
+              body: JSON.stringify(
+                createPluginInstallRequest(entry.provider_version, entry.artifact_digest),
+              ),
             },
           );
           await expectSuccess(response, "Provider installation failed");
@@ -439,22 +398,16 @@ function ProviderManagement(
         }
         case "begin_service_authentication":
           if (scope !== "service") {
-            throw new Error(
-              "Provider authentication is managed at Cowboy Service scope",
-            );
+            throw new Error("Provider authentication is managed at Cowboy Service scope");
           }
           beginServiceAuthentication(entry);
           return;
         case "logout_service_authentication": {
           if (scope !== "service") {
-            throw new Error(
-              "Provider authentication is managed at Cowboy Service scope",
-            );
+            throw new Error("Provider authentication is managed at Cowboy Service scope");
           }
           const copy = authenticationCopy(
-            resolveProviderAuthenticationPresentation(
-              entry.manifest.authentication,
-            ),
+            resolveProviderAuthenticationPresentation(entry.manifest.authentication),
           );
           const response = await fetch(
             `/api/plugins/${encodeURIComponent(entry.provider_id)}/auth`,
@@ -474,16 +427,12 @@ function ProviderManagement(
           return;
         }
         case "open_external_documentation":
-          throw new Error(
-            "This Provider did not supply a documentation target",
-          );
+          throw new Error("This Provider did not supply a documentation target");
         default:
           return assertUnhandled(effect.capability);
       }
     } catch (cause) {
-      const detail = cause instanceof Error
-        ? cause.message
-        : "Provider operation failed";
+      const detail = cause instanceof Error ? cause.message : "Provider operation failed";
       if (observation?.active !== false) {
         setErrors((current) => ({ ...current, [entry.provider_id]: detail }));
       }
@@ -491,8 +440,7 @@ function ProviderManagement(
     }
   };
 
-  const startAuthentication = (method: string) =>
-    owners?.authentication.start(method);
+  const startAuthentication = (method: string) => owners?.authentication.start(method);
   const returnToAuthenticationMethods = () => owners?.authentication.back();
   const cancelAuthentication = () => owners?.authentication.cancel();
   const dismissAuthentication = () => owners?.authentication.dismiss();
@@ -502,21 +450,15 @@ function ProviderManagement(
     );
   const confirmUninstall = () => owners?.uninstall.confirm();
 
-  const challenge = flow?.events.findLast((event) =>
-    event.event === "login_challenge"
-  );
-  const loginState = flow?.events.findLast((event) =>
-    event.event === "login_state"
-  );
+  const challenge = flow?.events.findLast((event) => event.event === "login_challenge");
+  const loginState = flow?.events.findLast((event) => event.event === "login_state");
   const loginSucceeded = providerAuthenticationCompleted(flow?.events ?? []);
   const loginPromoting = providerAuthenticationPromoting(flow?.events ?? []);
   const flowCopy = flow
     ? authenticationCopy(
-      resolveProviderAuthenticationPresentation(
-        flow.provider.manifest.authentication,
-      ),
-      flow.sharedProviderNames.length > 1,
-    )
+        resolveProviderAuthenticationPresentation(flow.provider.manifest.authentication),
+        flow.sharedProviderNames.length > 1,
+      )
     : null;
   const copyAuthenticationCode = () => owners?.authentication.copyCode();
   const signInBrowser = useServiceSignInBrowser(flow?.provider.provider_id);
@@ -525,14 +467,15 @@ function ProviderManagement(
     if (signInBrowser?.kind !== "device") return;
     const current = owners?.authentication.snapshot();
     const activeFlow = current?.value?.flow;
-    const challenge = activeFlow?.events.findLast((event) =>
-      event.event === "login_challenge"
-    );
+    const challenge = activeFlow?.events.findLast((event) => event.event === "login_challenge");
     if (
-      !activeFlow || current?.busy || !challenge ||
+      !activeFlow ||
+      current?.busy ||
+      !challenge ||
       providerAuthenticationCompleted(activeFlow.events) ||
       providerAuthenticationPromoting(activeFlow.events)
-    ) return;
+    )
+      return;
     if (isNativeShell() && !hasNativeAuthenticationBrowser()) {
       owners?.authentication.error(
         "Update Cowboy in TestFlight or the App Store, reopen the app, then try sign-in again.",
@@ -543,9 +486,7 @@ function ProviderManagement(
     copyAuthenticationCode();
     openAuthenticationUrl(challenge.verification_url);
   };
-  const authenticationPageTap = useReliableTouchTap<HTMLButtonElement>(
-    openAuthenticationPage,
-  );
+  const authenticationPageTap = useReliableTouchTap<HTMLButtonElement>(openAuthenticationPage);
   const authenticationSubmitTap = useReliableTouchTap<HTMLButtonElement>(() => {
     if (!authentication.busy && loginInput.trim()) void submitAuthentication();
   });
@@ -574,65 +515,43 @@ function ProviderManagement(
       })}
     >
       {!embedded && !accounts && (
-        <Stack
-          direction="row"
-          spacing={1}
-          alignItems="center"
-          justifyContent="space-between"
-        >
+        <Stack direction="row" spacing={1} alignItems="center" justifyContent="space-between">
           <Box>
             <Typography variant="overline" color="text.secondary">
-              {scope === "service"
-                ? "Cowboy Service authentication"
-                : "Providers"}
+              {scope === "service" ? "Cowboy Service authentication" : "Providers"}
             </Typography>
-            <Typography
-              variant="caption"
-              color="text.secondary"
-              sx={{ display: "block" }}
-            >
+            <Typography variant="caption" color="text.secondary" sx={{ display: "block" }}>
               {scope === "service"
                 ? "Configure once; encrypted credentials synchronize to every enrolled Machine"
                 : machine.plugin_lifecycle === "managed"
-                ? "Plugin membership and updates are managed by Cowboy Service"
-                : "Installed, upgraded, and uninstalled independently on this Machine"}
+                  ? "Plugin membership and updates are managed by Cowboy Service"
+                  : "Installed, upgraded, and uninstalled independently on this Machine"}
             </Typography>
           </Box>
-          {catalogError
-            ? <Chip size="small" color="error" label="Catalog unavailable" />
-            : null}
+          {catalogError ? <Chip size="small" color="error" label="Catalog unavailable" /> : null}
         </Stack>
       )}
       {catalogError ? <Alert severity="error">{catalogError}</Alert> : null}
-      {scope === "machine" && machine.plugin_lifecycle === "managed"
-        ? (
-          <Alert severity="info" data-service-managed-plugins>
-            Updates are applied by Cowboy Service. Lifecycle buttons are hidden
-            because this Machine follows its Service declaration.
-          </Alert>
-        )
-        : null}
-      {!flow && authenticationError
-        ? <Alert severity="error">{authenticationError}</Alert>
-        : null}
-      {uninstall.value === null && uninstall.error
-        ? <Alert severity="error">{uninstall.error}</Alert>
-        : null}
-      {scope === "service" && unavailableAuthenticationEntries.length > 0
-        ? (
-          <Alert
-            severity="warning"
-            data-provider-release-warning
-          >
-            Sign-in is unavailable for {unavailableAuthenticationEntries.map((entry) =>
-              entry.manifest.display.name).join(", ")} because no published runtime
-            is available. Existing credentials stay active.
-          </Alert>
-        )
-        : null}
-      {!catalog && !catalogError
-        ? <Typography variant="caption">Loading Provider Catalog…</Typography>
-        : null}
+      {scope === "machine" && machine.plugin_lifecycle === "managed" ? (
+        <Alert severity="info" data-service-managed-plugins>
+          Updates are applied by Cowboy Service. Lifecycle buttons are hidden because this Machine
+          follows its Service declaration.
+        </Alert>
+      ) : null}
+      {!flow && authenticationError ? <Alert severity="error">{authenticationError}</Alert> : null}
+      {uninstall.value === null && uninstall.error ? (
+        <Alert severity="error">{uninstall.error}</Alert>
+      ) : null}
+      {scope === "service" && unavailableAuthenticationEntries.length > 0 ? (
+        <Alert severity="warning" data-provider-release-warning>
+          Sign-in is unavailable for{" "}
+          {unavailableAuthenticationEntries.map((entry) => entry.manifest.display.name).join(", ")}{" "}
+          because no published runtime is available. Existing credentials stay active.
+        </Alert>
+      ) : null}
+      {!catalog && !catalogError ? (
+        <Typography variant="caption">Loading Provider Catalog…</Typography>
+      ) : null}
       <Box
         id={detailsId}
         data-provider-management-grid
@@ -645,761 +564,76 @@ function ProviderManagement(
           gap: 1,
         }}
       >
-        {embedded && providerRows.length === 0
-          ? (
-            <Typography variant="body2" color="text.secondary">
-              Provider details are unavailable.
-            </Typography>
-          )
-          : null}
-        {providerRows.flatMap((row) => [...namedCards(namedOnlyCards.before.get(row.providerId)), (() => {
-          const {
-            providerId,
-            latestEntry,
-            latestCompatibleEntry,
-            latestCompatibility,
-            installed,
-            installedEntry,
-          } = row;
-          if (scope === "machine" && installed && !installedEntry) {
-            const operationError = errors[providerId];
-            const canUpgrade =
-              latestCompatibleEntry?.release_state === "ready" &&
-              latestCompatibleEntry.artifact_digest !== null &&
-              latestCompatibleEntry.artifact_digest !==
-                installed.generation_digest;
-            return (
-              <ProviderManagementCard
-                key={`${providerId}:${installed.provider_version}:${installed.generation_digest}`}
-                pluginId={providerId}
-                pluginVersion={installed.provider_version}
-                artifactDigest={installed.generation_digest}
-              >
-                <Paper
-                  variant="outlined"
-                  sx={{ p: 1.25, minWidth: 0, borderRadius: 1.25 }}
-                >
-                  <Stack spacing={1.1}>
-                    <Typography variant="subtitle1" fontWeight={700}>
-                      {providerId}
-                    </Typography>
-                    <Stack
-                      direction="row"
-                      spacing={0.75}
-                      flexWrap="wrap"
-                      useFlexGap
-                    >
-                      <Chip
-                        size="small"
-                        variant="outlined"
-                        color="warning"
-                        label={`Machine ${installed.provider_version}`}
-                      />
-                      <Chip
-                        size="small"
-                        variant="outlined"
-                        label={installed.state}
-                      />
-                    </Stack>
-                    <Alert severity="warning">
-                      {operationError || latestCompatibility?.detail ||
-                        "The exact installed Provider package is missing from the Service Catalog. Cowboy will not render a different release's UI."}
-                    </Alert>
-                    <Typography
-                      variant="caption"
-                      color="text.secondary"
-                      sx={{ overflowWrap: "anywhere" }}
-                    >
-                      Installed generation: {installed.generation_digest}
-                    </Typography>
-                    <Stack
-                      direction="row"
-                      spacing={1}
-                      flexWrap="wrap"
-                      useFlexGap
-                    >
-                      {canUpgrade && latestCompatibleEntry
-                        ? (
-                          <Button
-                            variant="contained"
-                            onClick={() =>
-                              void run(latestCompatibleEntry, installed, {
-                                capability: "upgrade_on_machine",
-                              }).catch(() => undefined)}
-                          >
-                            Upgrade to trusted{" "}
-                            {latestCompatibleEntry.provider_version}
-                          </Button>
-                        )
-                        : null}
-                      <Button
-                        color="error"
-                        variant="outlined"
-                        onClick={() =>
-                          void requestUninstallPlan(providerId).catch(
-                            (cause: unknown) => {
-                              setErrors((current) => ({
-                                ...current,
-                                [providerId]: cause instanceof Error
-                                  ? cause.message
-                                  : "Could not prepare Provider uninstall",
-                              }));
-                            },
-                          )}
-                      >
-                        Uninstall…
-                      </Button>
-                    </Stack>
-                  </Stack>
-                </Paper>
-              </ProviderManagementCard>
-            );
-          }
-          if (!latestEntry) return null;
-          const operationEntry = latestCompatibleEntry ?? latestEntry;
-          const entry = installedEntry ?? operationEntry;
-          const auth = authenticationForEntry(entry);
-          const authPresentation = resolveProviderAuthenticationPresentation(
-            entry.manifest.authentication,
-          );
-          const error = errors[entry.provider_id] || "";
-          const releaseError = operationEntry.release_state === "ready"
-            ? ""
-            : operationEntry.release_detail || "Provider release unavailable";
-          const surfaceError = error ||
-            (scope === "machine" ? releaseError : "");
-          const host = scope === "service"
-            ? providerServiceHost(entry, auth, error)
-            : providerHost(
-              entry,
-              latestCompatibleEntry,
-              installed,
-              auth,
-              machine,
-              surfaceError,
-            );
-          const releaseReady = operationEntry.release_state === "ready" &&
-            operationEntry.artifact_digest !== null &&
-            (scope === "service" || latestCompatibleEntry !== undefined);
-          const machineManagementStatus = scope === "machine"
-            ? providerInstallationSummary(
-              installed,
-              latestCompatibleEntry,
-              latestEntry,
-              latestCompatibility?.detail,
-            )
-            : "";
-          const managementStatus = scope === "service"
-            ? entry.manifest.authentication.required
-              ? serviceAuthenticationLabel(
-                auth,
-                authPresentation,
-                latestEntries.filter((candidate) =>
-                  candidate.authentication_scope === entry.authentication_scope
-                ).length > 1,
-              )
-                .split(" · ")[0] ?? authenticationCopy(authPresentation).empty
-              : "no sign-in"
-            : machine.plugin_lifecycle === "managed" &&
-                machineManagementStatus === "update available"
-            ? "Service update available"
-            : machineManagementStatus;
-          const managementStatusTone: ProviderManagementStatusTone =
-            scope === "service"
-              ? !entry.manifest.authentication.required ||
-                  auth?.authentication_state === "ready"
-                ? "success"
-                : "warning"
-              : managementStatus === "active"
-              ? "success"
-              : managementStatus === "update available" ||
-                  managementStatus === "Service update available"
-              ? "warning"
-              : "default";
-          const credentialGroup = scope === "service"
-            ? serviceCredentialGroups.find((group) =>
-              group.authenticationScope === entry.authentication_scope
-            )
-            : undefined;
-          const credentialEntries = credentialGroup?.entries ?? [entry];
-          const sharedCredential = credentialEntries.length > 1;
-          const accountTitle: string | undefined = undefined;
-          const readyCredential = scope === "service" &&
-            entry.manifest.authentication.required &&
-            auth?.authentication_state === "ready";
-          const credentialManagementOpen = (readyCredential || Boolean(accounts)) &&
-            expandedCredentialScopes.has(entry.authentication_scope);
-          const blockedCapabilities: ReadonlySet<EffectCapability> | undefined =
-            scope === "machine" && machine?.plugin_lifecycle === "managed"
-              ? SERVICE_MANAGED_EFFECTS
-              : releaseReady
-              ? undefined
-              : scope === "service"
-              ? UNPUBLISHED_AUTH_EFFECTS
-              : UNPUBLISHED_RELEASE_EFFECTS;
-          const lifecycleSurface = scope === "service"
-            ? entry.manifest.authentication.required
-              ? (
-                <ProviderManagementLifecycleSurface
-                  ownerKey={JSON.stringify([
-                    scope,
-                    entry.authentication_scope,
-                    operationEntry.provider_id,
-                    operationEntry.provider_version,
-                    operationEntry.artifact_digest,
-                  ])}
-                  providerId={entry.provider_id}
-                  {...(entry.artifact_digest === null ? {} : {
-                    providerVersion: entry.provider_version,
-                    artifactDigest: entry.artifact_digest,
-                  })}
-                  manifest={entry.manifest}
-                  slot="setup"
-                  host={host}
-                  blockedCapabilities={blockedCapabilities}
-                  onEffect={(effect, observation) =>
-                    run(operationEntry, undefined, effect, observation)}
-                />
-              )
-              : null
-            : !installed
-            ? (
-              <ProviderManagementLifecycleSurface
-                ownerKey={JSON.stringify([
-                  scope,
-                  machine.id,
-                  operationEntry.provider_id,
-                  operationEntry.provider_version,
-                  operationEntry.artifact_digest,
-                ])}
-                providerId={entry.provider_id}
-                {...(entry.artifact_digest === null ? {} : {
-                  providerVersion: entry.provider_version,
-                  artifactDigest: entry.artifact_digest,
-                })}
-                manifest={entry.manifest}
-                slot="empty"
-                host={host}
-                blockedCapabilities={blockedCapabilities}
-                onEffect={(effect, observation) =>
-                  run(operationEntry, installed, effect, observation)}
-              />
-            )
-            : (
-              <ProviderManagementLifecycleSurface
-                ownerKey={JSON.stringify([
-                  scope,
-                  machine.id,
-                  operationEntry.provider_id,
-                  operationEntry.provider_version,
-                  operationEntry.artifact_digest,
-                ])}
-                providerId={entry.provider_id}
-                {...(entry.artifact_digest === null ? {} : {
-                  providerVersion: entry.provider_version,
-                  artifactDigest: entry.artifact_digest,
-                })}
-                manifest={entry.manifest}
-                slot="settings"
-                host={host}
-                blockedCapabilities={blockedCapabilities}
-                onEffect={(effect, observation) =>
-                  run(operationEntry, installed, effect, observation)}
-              />
-            );
-          const identityActions = readyCredential || accounts
-            ? (
-              <Button
-                size="small"
-                variant={credentialManagementOpen || accounts ? "text" : "outlined"}
-                aria-expanded={credentialManagementOpen}
-                aria-controls={`provider-credential-management-${entry.authentication_scope}`}
-                onClick={() =>
-                  setExpandedCredentialScopes((current) => {
-                    const next = new Set(current);
-                    if (next.has(entry.authentication_scope)) {
-                      next.delete(entry.authentication_scope);
-                    } else {
-                      next.add(entry.authentication_scope);
-                    }
-                    return next;
-                  })}
-              >
-                {credentialManagementOpen ? "Done" : "Manage"}
-              </Button>
-            )
-            : lifecycleSurface;
-          return (
-            <Fragment key={`${entry.provider_id}:${entry.provider_version}:${entry.artifact_digest ?? entry.package_digest}`}>
-            <ProviderManagementCard
-              key={`${entry.provider_id}:${entry.provider_version}:${
-                entry.artifact_digest ?? entry.package_digest
-              }`}
-              pluginId={entry.provider_id}
-              {...(entry.artifact_digest === null ? {} : {
-                pluginVersion: entry.provider_version,
-                artifactDigest: entry.artifact_digest,
-              })}
-            >
-              <Paper
-                variant="outlined"
-                sx={embedded ? { ...providerAccountCardSx, p: 0, border: 0 } : providerAccountCardSx}
-                data-provider-management-card
-                data-provider-credential-card={scope === "service"
-                  ? "true"
-                  : undefined}
-              >
-                <Stack spacing={1}>
-                  {embedded
-                    ? (
-                      <Box
-                        data-provider-session-actions
-                        sx={{
-                          "& .MuiButton-root": {
-                            width: "100%",
-                            minHeight: 44,
-                            justifyContent: "center",
-                            px: 1.5,
-                            borderRadius: 1,
-                            textTransform: "none",
-                            fontWeight: 650,
-                            letterSpacing: 0,
-                            boxShadow: "none",
-                          },
-                          "& .MuiButton-contained": {
-                            bgcolor: "transparent",
-                            color: "primary.main",
-                            border: "1px solid",
-                            borderColor: "divider",
-                            "&:hover": { bgcolor: "action.hover" },
-                          },
-                          "& .MuiStack-root, & .MuiBox-root": { width: "100%" },
-                        }}
-                      >
-                        {lifecycleSurface}
-                      </Box>
-                    )
-                    : (
-                      <>
-                        <ProviderManagementIdentity
-                          manifest={entry.manifest}
-                          providerId={entry.provider_id}
-                          version={host.provider_version}
-                          statusLabel={managementStatus}
-                          statusTone={managementStatusTone}
-                          actions={identityActions}
-                          title={accountTitle || (credentialGroup
-                            ? providerCredentialTitle(credentialGroup.entries)
-                            : entry.manifest.display.name)}
-                          summary={accounts ? entry.manifest.display.name : entry.manifest.display.summary}
-                          accountSurface={Boolean(accounts)}
-                          expanded={credentialManagementOpen}
-                          consumers={sharedCredential ? credentialEntries : []}
-                        />
-                        {credentialManagementOpen
-                          ? (
-                            <Box
-                              id={`provider-credential-management-${entry.authentication_scope}`}
-                              data-provider-credential-management
-                              sx={{ pl: { xs: 0, sm: 5.25 } }}
-                            >
-                              <Stack spacing={1}>
-                                {lifecycleSurface}
-                              </Stack>
-                            </Box>
-                          )
-                          : null}
-                      </>
-                    )}
-                  {scope === "machine" && installed &&
-                      entry.manifest.authentication.required
-                    ? (
-                      <Box sx={{ pl: 6 }}>
-                        <Chip
-                          size="small"
-                          variant="outlined"
-                          label={machineCredentialLabel(
-                            installed.materialization_state,
-                            authPresentation,
-                          )}
-                          color={installed.materialization_state === "current"
-                            ? "success"
-                            : "warning"}
-                        />
-                      </Box>
-                    )
-                    : null}
-                  {scope === "machine" && latestCompatibility &&
-                      (!latestCompatibleEntry ||
-                        latestCompatibleEntry.artifact_digest ===
-                          installed?.generation_digest)
-                    ? (
-                      <Alert severity="warning">
-                        {latestCompatibility.detail}
-                      </Alert>
-                    )
-                    : null}
-                  {surfaceError
-                    ? (
-                      <ProviderSurface
-                        manifest={entry.manifest}
-                        slot="error"
-                        host={host}
-                      />
-                    )
-                    : null}
-                  {scope === "machine" && <PluginLifecycleHistory machine={machine.id} plugin={entry.provider_id} />}
-                </Stack>
-              </Paper>
-            </ProviderManagementCard>
-            {accounts?.named.filter((card) => credentialEntries.some((provider) => provider.provider_id === card.provider)).map((card) => card.content)}
-            </Fragment>
-          );
-        })()])}
+        {embedded && providerRows.length === 0 ? (
+          <Typography variant="body2" color="text.secondary">
+            Provider details are unavailable.
+          </Typography>
+        ) : null}
+        {providerRows.flatMap((row) => [
+          ...namedCards(namedOnlyCards.before.get(row.providerId)),
+          <ProviderRowCard
+            key={row.providerId}
+            row={row}
+            scope={scope}
+            machine={machine}
+            embedded={embedded}
+            accounts={accounts}
+            errors={errors}
+            latestEntries={latestEntries}
+            serviceCredentialGroups={serviceCredentialGroups}
+            expandedCredentialScopes={expandedCredentialScopes}
+            authenticationForEntry={authenticationForEntry}
+            onToggleCredentialScope={(authenticationScope) =>
+              setExpandedCredentialScopes((current) => {
+                const next = new Set(current);
+                if (next.has(authenticationScope)) next.delete(authenticationScope);
+                else next.add(authenticationScope);
+                return next;
+              })
+            }
+            onRunEffect={run}
+            onRequestUninstallPlan={requestUninstallPlan}
+            onRowError={(providerId, message) =>
+              setErrors((current) => ({ ...current, [providerId]: message }))
+            }
+          />,
+        ])}
         {namedCards(namedOnlyCards.trailing)}
       </Box>
 
-      <ConfirmSheet
-        open={flow !== null}
-        onClose={dismissAuthentication}
-        wide
-        title={
-          <Box
-            data-provider-auth-dialog-title
-            sx={{
-              display: "flex",
-              alignItems: "center",
-              gap: 1,
-              minWidth: 0,
-              color: "text.primary",
-            }}
-          >
-            {flow?.requestId && !loginSucceeded && !loginPromoting
-              ? (
-                <IconButton
-                  size="small"
-                  aria-label="Back to sign-in methods"
-                  disabled={Boolean(authentication.busy)}
-                  onClick={() => void returnToAuthenticationMethods()}
-                  sx={{ ml: -0.5 }}
-                >
-                  <ArrowBackRounded fontSize="small" />
-                </IconButton>
-              )
-              : null}
-            {flow
-              ? (
-                <ProviderMark
-                  manifest={flow.provider.manifest}
-                  monochromeColor="inherit"
-                />
-              )
-              : null}
-            <Box component="span" sx={{ minWidth: 0 }}>
-              {flow
-                ? flow.sharedProviderNames.length > 1
-                  ? `Configure ${flow.credentialTitle}`
-                  : `${
-                    authenticationCopy(
-                      resolveProviderAuthenticationPresentation(
-                        flow.provider.manifest.authentication,
-                      ),
-                    ).title
-                  } ${flow.provider.manifest.display.name}`
-                : "Configure Provider"}
-            </Box>
-          </Box>
-        }
-        actions={
-          <>
-            {flow?.requestId && !loginSucceeded && !loginPromoting
-              ? (
-                <Button
-                  color="inherit"
-                  disabled={Boolean(authentication.busy)}
-                  onClick={() => void returnToAuthenticationMethods()}
-                >
-                  Back
-                </Button>
-              )
-              : null}
-            {flow?.requestId && !loginSucceeded && !loginPromoting
-              ? (
-                <Button
-                  color="inherit"
-                  disabled={Boolean(authentication.busy)}
-                  onClick={() => void cancelAuthentication()}
-                >
-                  Cancel sign-in
-                </Button>
-              )
-              : null}
-            <Button color="inherit" onClick={dismissAuthentication}>
-              {loginSucceeded ? "Done" : "Close"}
-            </Button>
-          </>
-        }
-      >
-        {flow
-          ? (
-            <Stack spacing={1.5} sx={{ pt: 0.5 }}>
-              <Alert severity="info">
-                {flowCopy?.serviceDetail}
-              </Alert>
-              {authentication.busy || flow.requestId
-                ? (
-                  <Typography variant="caption" color="text.secondary">
-                    Closing this window won’t cancel sign-in.
-                  </Typography>
-                )
-                : null}
-              {authenticationError
-                ? <Alert severity="error">{authenticationError}</Alert>
-                : null}
-              {!flow.requestId
-                ? (
-                  <Stack spacing={1}>
-                    <Typography variant="body2">
-                      {flowCopy?.chooseMethod}
-                    </Typography>
-                    {flow.provider.manifest.authentication.methods.map((
-                      method,
-                    ) => (
-                      <Button
-                        key={method.id}
-                        variant="contained"
-                        disabled={Boolean(authentication.busy)}
-                        startIcon={authenticationPendingMethod === method.id
-                          ? <CircularProgress size={desktopSize(16)} color="inherit" />
-                          : undefined}
-                        onClick={() => void startAuthentication(method.id)}
-                      >
-                        {method.label}
-                      </Button>
-                    ))}
-                  </Stack>
-                )
-                : null}
-              {!loginSucceeded && !loginPromoting &&
-                  challenge?.event === "login_challenge"
-                ? (
-                  <Stack spacing={1}>
-                    <ServiceSignInPage
-                      browser={signInBrowser}
-                      flow={flow}
-                      challenge={challenge}
-                      busy={Boolean(authentication.busy)}
-                      externalAction={flowCopy?.externalAction}
-                      pageTap={authenticationPageTap}
-                      onCopyLink={() => owners?.authentication.copyCode("link")}
-                      onOpen={openAuthenticationPage}
-                      notice={authenticationClipboardNotice}
-                    />
-                    {challenge.user_code
-                      ? (
-                        <Button
-                          variant="outlined"
-                          onClick={copyAuthenticationCode}
-                        >
-                          Copy {challenge.user_code}
-                        </Button>
-                      )
-                      : null}
-                    {challenge.input_required
-                      ? (
-                        <Stack spacing={1}>
-                          <TextField
-                            label={challenge.input_label ??
-                              "Authorization value"}
-                            type={challenge.secret_input ? "password" : "text"}
-                            value={loginInput}
-                            disabled={Boolean(authentication.busy)}
-                            autoComplete="off"
-                            autoCorrect="off"
-                            spellCheck={false}
-                            onChange={(event) =>
-                              owners?.authentication.setInput(
-                                event.target.value,
-                              )}
-                          />
-                          <Button
-                            variant="contained"
-                            disabled={Boolean(authentication.busy) ||
-                              !loginInput.trim()}
-                            {...authenticationSubmitTap}
-                            startIcon={authentication.busy === "submit"
-                              ? <CircularProgress size={desktopSize(16)} color="inherit" />
-                              : undefined}
-                          >
-                            {authentication.busy === "submit"
-                              ? "Submitting…"
-                              : flowCopy?.submit}
-                          </Button>
-                        </Stack>
-                      )
-                      : null}
-                  </Stack>
-                )
-                : flow.requestId && !loginSucceeded && !loginPromoting
-                ? (
-                  <ProviderAuthenticationProgress
-                    key={flow.requestId}
-                    failed={Boolean(authenticationError)}
-                    label={flowCopy?.waiting ?? "Preparing sign-in…"}
-                    onCheck={() => owners?.authentication.checkStatus()}
-                  />
-                )
-                : null}
-              {loginSucceeded
-                ? (
-                  <Alert severity="success" aria-live="polite">
-                    <AlertTitle>{flowCopy?.completeTitle}</AlertTitle>
-                    {flowCopy?.completeDetail}
-                  </Alert>
-                )
-                : loginPromoting
-                ? (
-                  <Alert
-                    severity="info"
-                    icon={<CircularProgress size={desktopSize(20)} color="inherit" />}
-                    aria-live="polite"
-                  >
-                    <AlertTitle>{flowCopy?.promotingTitle}</AlertTitle>
-                    {flowCopy?.promotingDetail}
-                  </Alert>
-                )
-                : authentication.value?.submittedAt &&
-                    loginState?.event === "login_state" &&
-                    loginState.state === "pending"
-                ? (
-                  <ProviderAuthenticationProgress
-                    key={authentication.value.submittedAt}
-                    failed={Boolean(authenticationError)}
-                    label="Code submitted. Waiting for the Provider…"
-                    onCheck={() => owners?.authentication.checkStatus()}
-                  />
-                )
-                : loginState?.event === "login_state"
-                ? (
-                  <Alert
-                    severity={loginState.state === "error" ||
-                        loginState.state === "unsupported"
-                      ? "error"
-                      : "info"}
-                  >
-                    {loginState.detail ??
-                      loginState.state.replaceAll("_", " ")}
-                  </Alert>
-                )
-                : null}
-            </Stack>
-          )
-          : null}
-      </ConfirmSheet>
+      <ProviderAuthenticationDialog
+        authentication={authentication}
+        owner={owners?.authentication}
+        flow={flow}
+        loginInput={loginInput}
+        authenticationPendingMethod={authenticationPendingMethod}
+        authenticationError={authenticationError}
+        authenticationClipboardNotice={authenticationClipboardNotice}
+        challenge={challenge}
+        loginState={loginState}
+        loginSucceeded={loginSucceeded}
+        loginPromoting={loginPromoting}
+        flowCopy={flowCopy}
+        signInBrowser={signInBrowser}
+        authenticationPageTap={authenticationPageTap}
+        authenticationSubmitTap={authenticationSubmitTap}
+        onStartAuthentication={startAuthentication}
+        onReturnToMethods={returnToAuthenticationMethods}
+        onCancelAuthentication={cancelAuthentication}
+        onDismissAuthentication={dismissAuthentication}
+        copyAuthenticationCode={copyAuthenticationCode}
+        onOpenPage={openAuthenticationPage}
+      />
 
-      <ConfirmSheet
-        open={uninstallPlan !== null}
-        onClose={() => owners?.uninstall.close()}
-        wide
-        title={`Uninstall ${
-          latestEntries.find((entry) =>
-            entry.provider_id === uninstallPlan?.plugin_id
-          )?.manifest.display.name ?? "Provider"
-        } from ${machine?.display_name ?? "Machine"}?`}
-        confirm={{
-          label: "Uninstall and remove sessions",
-          cancelLabel: uninstall.busy === "confirm" ? "Close" : "Cancel",
-          color: "error",
-          disabled: Boolean(uninstall.busy) || !uninstallPlan ||
-            (Boolean(uninstallPlan.active_session_ids.length) &&
-              !confirmActive),
-          startIcon: uninstall.busy === "confirm"
-            ? <CircularProgress size={desktopSize(16)} color="inherit" />
-            : undefined,
-          onConfirm: () => void confirmUninstall(),
-        }}
-      >
-        {uninstallPlan
-          ? (
-            <Stack spacing={1.5} sx={{ pt: 0.5 }}>
-              <Alert severity="warning">{uninstallPlan.warning}</Alert>
-              {uninstall.error
-                ? <Alert severity="error">{uninstall.error}</Alert>
-                : null}
-              {uninstall.busy === "confirm"
-                ? (
-                  <Typography variant="caption">
-                    Uninstall was submitted. Closing this dialog does not cancel
-                    it.
-                  </Typography>
-                )
-                : null}
-              <Typography variant="body2">
-                {uninstallPlan.affected_sessions.length -
-                  uninstallPlan.active_session_ids.length} idle and{" "}
-                {uninstallPlan.active_session_ids.length}{" "}
-                active session{uninstallPlan.affected_sessions.length === 1
-                  ? ""
-                  : "s"}{" "}
-                will leave ordinary Cowboy views immediately. Active turns are
-                explicitly cancelled; they are not silently drained.
-              </Typography>
-              {uninstallPlan.affected_sessions.length > 0
-                ? (
-                  <Paper
-                    variant="outlined"
-                    sx={{ p: 1, maxHeight: 180, overflow: "auto" }}
-                  >
-                    <Stack spacing={0.5}>
-                      {uninstallPlan.affected_sessions.map((session) => (
-                        <Typography key={session.id} variant="caption">
-                          {session.title} · {session.status} · {session.id}
-                        </Typography>
-                      ))}
-                    </Stack>
-                  <ScrollEdges /></Paper>
-                )
-                : null}
-              <Typography variant="body2" fontWeight={700}>
-                Permanent purge deadline:{" "}
-                {absolutePurgeTime(uninstallPlan.purge_after_ms)}
-              </Typography>
-              <Typography variant="caption" color="text.secondary">
-                Until then Cowboy retains the affected transcripts, queued
-                messages and drafts, attachments, session metadata, and exact
-                runtime identifiers as soft-deleted data. Reinstalling does not
-                automatically restore them; the deadline is absolute and is not
-                extended by retries.
-              </Typography>
-              <Typography variant="caption" color="text.secondary">
-                Source projects, repositories, session worktrees, and files
-                outside Cowboy's session database are not deleted. Cowboy
-                Service authentication remains signed in, while this Machine's
-                private credential projection is wiped.
-              </Typography>
-              {uninstallPlan.active_session_ids.length > 0
-                ? (
-                  <FormControlLabel
-                    control={
-                      <Checkbox
-                        checked={confirmActive}
-                        disabled={Boolean(uninstall.busy)}
-                        onChange={(event) =>
-                          owners?.uninstall.setConfirmActive(
-                            event.target.checked,
-                          )}
-                      />
-                    }
-                    label={`Stop and remove ${uninstallPlan.active_session_ids.length} active session${
-                      uninstallPlan.active_session_ids.length === 1 ? "" : "s"
-                    }`}
-                  />
-                )
-                : null}
-            </Stack>
-          )
-          : null}
-      </ConfirmSheet>
+      <ProviderUninstallSheet
+        uninstall={uninstall}
+        uninstallPlan={uninstallPlan}
+        confirmActive={confirmActive}
+        latestEntries={latestEntries}
+        machineDisplayName={machine?.display_name}
+        owner={owners?.uninstall}
+        onConfirm={confirmUninstall}
+      />
     </Stack>
   );
 }

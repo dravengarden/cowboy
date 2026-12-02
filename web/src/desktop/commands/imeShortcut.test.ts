@@ -1,3 +1,4 @@
+import { readDesktopTopBarSource } from "../../appSource.test.ts";
 import { readFile } from "node:fs/promises";
 import { test } from "bun:test";
 import { assert, assertEquals } from "../../../../tools/test-assert.ts";
@@ -15,11 +16,10 @@ const providerSource = await readFile(
 );
 // The Run configuration keymap moved beside its dialog.
 const topBarSource = (
-  await Promise.all(
-    ["../DesktopTopBarControls.tsx", "../runConfigNavigation.ts"].map((path) =>
-      readFile(new URL(path, import.meta.url), "utf8"),
-    ),
-  )
+  await Promise.all([
+    readDesktopTopBarSource(),
+    readFile(new URL("../runConfigNavigation.ts", import.meta.url), "utf8"),
+  ])
 ).join("\n");
 const transcriptSource = [
   await readTranscriptSource(),
