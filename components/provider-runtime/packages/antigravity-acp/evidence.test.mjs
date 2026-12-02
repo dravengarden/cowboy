@@ -7,11 +7,22 @@ import {
   AgyLog,
   BARRIER_METHOD,
   classify,
+  hasBackendActivity,
+  isAuthStepFailure,
+  isAutoContinuableStepFailure,
   isIncompleteObservation,
+  noticeMatchesStepFailure,
+  observedCatalogMissFor,
+  observedCatalogMissesFor,
+  observedStepFailuresFor,
+  parseNoticeStepFailure,
   parseRecords,
   parseStepTimings,
   refusalClass,
+  sawCancellationFor,
+  settledEndOffsetFor,
   stepFailureCode,
+  stepFailureLabel,
   stepFailureText,
   stepTimingsFor,
   terminalStepFailureFor,
@@ -520,10 +531,477 @@ test("agy 1.5.20 ccpahttp transport errors classify 429/403 refusals and expose 
   const recovered = `${notFound404}\nI1201 14:16:00.000000   24675 http_helpers.go:787] URL: https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse Trace: 0x2 ResponseID: R2`;
   assert.equal(terminalStepFailureFor(classify(parseRecords(recovered))), undefined);
 
-  // Free-form prose mentioning transport error or 429/404 never triggers records.
-  const prose =
+  // Anchored executor errors with unrecognized suffixes never fabricate refusals or specific codes,
+  // while non-executor lines mentioning transport error or 429/404 never trigger records at all.
+  const opaqueExecutor =
     "E1201 14:15:17.817513 1 errorreport.go:282] agent executor error: generating and executing: model note: transport error (ResourceExhausted, HTTP 429)";
+  const rOpaque = classify(parseRecords(opaqueExecutor));
+  assert.equal(rOpaque.class, "ok");
+  assert.deepEqual(terminalStepFailureFor(rOpaque), {
+    status: null,
+    code: null,
+    recoverable: false,
+    opaqueExecutorError: true,
+  });
+  const prose =
+    "I1201 14:15:17.817513 1 server.go:282] model note: transport error (ResourceExhausted, HTTP 429)";
   const rProse = classify(parseRecords(prose));
   assert.equal(rProse.class, "ok");
   assert.equal(terminalStepFailureFor(rProse), undefined);
+});
+
+test("isAutoContinuableStepFailure strictly allowlists transient 404/5xx terminal failures", () => {
+  for (const allowed of [
+    { status: "NOT_FOUND", code: 404, recoverable: true },
+    { status: "NOT_FOUND", code: null, recoverable: true },
+    { status: null, code: 404, recoverable: true },
+    { status: "UNKNOWN", code: 404, recoverable: true },
+    { status: "INTERNAL", code: 500, recoverable: true },
+    { status: null, code: 502, recoverable: true },
+    { status: "UNKNOWN", code: 502, recoverable: true },
+    { status: "UNAVAILABLE", code: 503, recoverable: true },
+    { status: "DEADLINE_EXCEEDED", code: 504, recoverable: true },
+    { status: "UNAVAILABLE", code: null, recoverable: true },
+  ]) {
+    assert.equal(isAutoContinuableStepFailure(allowed), true, JSON.stringify(allowed));
+  }
+
+  for (const denied of [
+    undefined,
+    null,
+    {},
+    { status: null, code: null, recoverable: true },
+    { status: "INVALID_ARGUMENT", code: 400, recoverable: true },
+    { status: "NOT_FOUND", code: 400, recoverable: true },
+    { status: "INVALID_ARGUMENT", code: 404, recoverable: true },
+    { status: "UNAVAILABLE", code: 400, recoverable: true },
+    { status: "PERMISSION_DENIED", code: 403, recoverable: false },
+    { status: "UNAUTHENTICATED", code: 401, recoverable: false },
+    { status: "NOT_FOUND", code: 404, recoverable: false },
+    { status: "RESOURCE_EXHAUSTED", code: 429, recoverable: true },
+    { status: "CANCELLED", code: 499, recoverable: true },
+    { status: "FAILED_PRECONDITION", code: 400, recoverable: true },
+  ]) {
+    assert.equal(isAutoContinuableStepFailure(denied), false, JSON.stringify(denied));
+  }
+
+  assert.equal(stepFailureLabel({ status: "NOT_FOUND", code: 404 }), "NOT_FOUND, HTTP 404");
+  assert.equal(stepFailureLabel({ status: "UNAVAILABLE", code: null }), "UNAVAILABLE");
+  assert.equal(stepFailureLabel({ status: null, code: 502 }), "HTTP 502");
+  assert.equal(stepFailureLabel({ status: null, code: null }), undefined);
+});
+
+test("unknown model key step failure parses strictly as non-recoverable MODEL_NOT_FOUND", async () => {
+  const modelMissing = [
+    "I1202 05:50:14.723311 45252 http_helpers.go:787] URL: https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels Trace: 0x8b0b864cde6c1f08",
+    "E1202 05:50:17.047414 44330 errorreport.go:282] agent executor error: generating and executing: unknown model key MODEL_PLACEHOLDER_M532: model not found",
+    "E1202 05:50:17.051552 44330 errorreport.go:282] generating and executing: unknown model key MODEL_PLACEHOLDER_M532: model not found",
+  ].join("\n");
+  const r = classify(parseRecords(modelMissing));
+  assert.equal(r.class, "ok");
+  assert.deepEqual(r.refusals, []);
+  const failure = terminalStepFailureFor(r);
+  assert.deepEqual(failure, {
+    status: "MODEL_NOT_FOUND",
+    code: null,
+    recoverable: false,
+    localCatalogMiss: true,
+    modelKey: "MODEL_PLACEHOLDER_M532",
+  });
+  assert.deepEqual(observedCatalogMissFor(r), failure);
+  assert.equal(isAutoContinuableStepFailure(failure), false);
+  assert.equal(
+    isAutoContinuableStepFailure({
+      status: "MODEL_NOT_FOUND",
+      code: null,
+      recoverable: true,
+      localCatalogMiss: true,
+    }),
+    false,
+  );
+  assert.equal(stepFailureCode(failure), "model_not_found");
+  assert.equal(stepFailureLabel(failure), "MODEL_NOT_FOUND");
+  assert.equal(
+    stepFailureText(failure),
+    "Antigravity lost the selected model from its local catalog (MODEL_NOT_FOUND).",
+  );
+
+  // Remote backend failure carrying uppercase MODEL_NOT_FOUND + 429 must NOT be exempted from refusal classification.
+  const remoteModel429 =
+    "E1202 05:50:17.047414 44330 errorreport.go:282] agent executor error: generating and executing: MODEL_NOT_FOUND (code 429): quota exceeded";
+  const rRemote429 = classify(parseRecords(remoteModel429));
+  assert.equal(rRemote429.class, "rate_limited");
+  assert.equal(observedCatalogMissFor(rRemote429), undefined);
+  assert.equal(
+    stepFailureText({ status: "MODEL_NOT_FOUND", code: null }),
+    "Antigravity backend error (MODEL_NOT_FOUND).",
+  );
+
+  // Unrecognized mixed-case transport status with HTTP 503 must NOT become eligible for HTTP-only auto-continue.
+  const other503 =
+    "E1202 05:50:17.047414 44330 errorreport.go:282] agent executor error: generating and executing: transport error (OtherFailure, HTTP 503): weird error";
+  const rOther503 = classify(parseRecords(other503));
+  assert.equal(rOther503.class, "ok");
+  const otherFailure = terminalStepFailureFor(rOther503);
+  assert.equal(otherFailure?.code, 503);
+  assert.equal(otherFailure?.unrecognizedStatus, true);
+  assert.equal(isAutoContinuableStepFailure(otherFailure), false);
+
+  // Session-scoped notice matching: prevents sibling 404 from authorizing retry on a local catalog miss.
+  const noticeCatalog =
+    "Antigravity: agent executor error: generating and executing: unknown model key MODEL_PLACEHOLDER_M532: model not found";
+  const notice404 = "Antigravity: NOT_FOUND (code 404): Requested entity was not found.";
+  assert.equal(parseNoticeStepFailure(noticeCatalog)?.localCatalogMiss, true);
+  assert.equal(noticeMatchesStepFailure(noticeCatalog, failure), true);
+  assert.equal(
+    noticeMatchesStepFailure(noticeCatalog, { status: "NOT_FOUND", code: 404, recoverable: true }),
+    false,
+  );
+  assert.equal(
+    noticeMatchesStepFailure(notice404, { status: "NOT_FOUND", code: 404, recoverable: true }),
+    true,
+  );
+  assert.equal(noticeMatchesStepFailure(notice404, failure), false);
+  assert.equal(
+    noticeMatchesStepFailure(notice404, { status: "UNAVAILABLE", code: 503, recoverable: true }),
+    false,
+  );
+
+  // Prior request_failure (e.g. a 403 refusal in an earlier window) is never inherited.
+  const priorRefusal = [
+    "E1202 05:00:00.000000 1 http_helpers.go:577] Failed to make code assist backend request (https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist): {",
+    '  "error": { "code": 403, "status": "PERMISSION_DENIED", "details": [{ "@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "VALIDATION_REQUIRED" }] }',
+    "}",
+  ].join("\n");
+  const rWithPrior = classify(parseRecords(modelMissing), { prior: parseRecords(priorRefusal) });
+  assert.equal(rWithPrior.class, "ok");
+  assert.deepEqual(terminalStepFailureFor(rWithPrior), {
+    status: "MODEL_NOT_FOUND",
+    code: null,
+    recoverable: false,
+    localCatalogMiss: true,
+    modelKey: "MODEL_PLACEHOLDER_M532",
+  });
+
+  // A later successful backend step clears terminalStepFailure (while observedCatalogMiss remains visible for sibling checks).
+  const recovered = `${modelMissing}\nI1202 05:58:59.918807 45977 http_helpers.go:787] URL: https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse Trace: 0xfd446ed0d980256c ResponseID: nrMPa`;
+  assert.equal(terminalStepFailureFor(classify(parseRecords(recovered))), undefined);
+
+  // AgyLog.settle records exact byte endOffset on complete reads for backoff gap inspection.
+  const dir = mkdtempSync(join(tmpdir(), "cowboy-agy-offset-"));
+  try {
+    const file = join(dir, "acp-server-20261202-9999.log");
+    writeFileSync(file, "");
+    const log = new AgyLog(dir, 9999);
+    const start = await log.mark();
+    appendFileSync(file, `${modelMissing}\n`);
+    const settled = await log.settle(start, "s", "end_turn");
+    assert.equal(isIncompleteObservation(settled), false);
+    assert.equal(settledEndOffsetFor(settled), Buffer.byteLength(`${modelMissing}\n`, "utf8"));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  // Non-executor lines never match; malformed executor lines never match as localCatalogMiss.
+  for (const rejected of [
+    "E1202 05:50:17.047414 44330 errorreport.go:282] conversation title generation: unknown model key MODEL_PLACEHOLDER_M532: model not found",
+    "I1202 05:50:17.047414 44330 server.go:100] unknown model key MODEL_PLACEHOLDER_M532: model not found",
+  ]) {
+    const parsed = classify(parseRecords(rejected));
+    assert.equal(parsed.class, "ok", rejected);
+    assert.equal(terminalStepFailureFor(parsed), undefined, rejected);
+    assert.equal(observedCatalogMissesFor(parsed).length, 0, rejected);
+  }
+  for (const opaque of [
+    "E1202 05:50:17.047414 44330 errorreport.go:282] agent executor error: generating and executing: note: unknown model key MODEL_PLACEHOLDER_M532: model not found",
+    "E1202 05:50:17.047414 44330 errorreport.go:282] agent executor error: generating and executing: unknown model key bad key: model not found",
+    "E1202 05:50:17.047414 44330 errorreport.go:282] agent executor error: generating and executing: unknown model key MODEL_PLACEHOLDER_M532: model not found extra",
+  ]) {
+    const parsed = classify(parseRecords(opaque));
+    assert.equal(parsed.class, "ok", opaque);
+    assert.equal(observedCatalogMissesFor(parsed).length, 0, opaque);
+    assert.deepEqual(
+      terminalStepFailureFor(parsed),
+      { status: null, code: null, recoverable: false, opaqueExecutorError: true },
+      opaque,
+    );
+  }
+});
+
+test("R2 hardening: concurrent AgyLog reads isolate offsets, short/shrunk reads mark incomplete, unknown status supersedes 404, and overlapping catalog misses keep every key", async () => {
+  // 1. Unknown mixed-case statusTransport supersedes an earlier 404 as non-retryable, non-auth failure.
+  const log404ThenUnknown = [
+    "E1202 05:17:44.000000 100 errorreport.go:282] agent executor error: generating and executing: transport error (NotFound, HTTP 404): Requested entity was not found.",
+    "E1202 05:17:45.000000 100 errorreport.go:282] agent executor error: generating and executing: transport error (OtherFailure): custom vendor fault",
+  ].join("\n");
+  const unknownResult = classify(parseRecords(log404ThenUnknown));
+  assert.equal(unknownResult.class, "ok");
+  const unknownFailure = terminalStepFailureFor(unknownResult);
+  assert.deepEqual(unknownFailure, {
+    status: null,
+    code: null,
+    recoverable: false,
+    unrecognizedStatus: true,
+  });
+  assert.equal(isAutoContinuableStepFailure(unknownFailure), false);
+  assert.equal(isAuthStepFailure(unknownFailure), false);
+  assert.equal(observedStepFailuresFor(unknownResult).length, 2);
+
+  // 2. Overlapping catalog misses retain every model key (never overwritten by the last key).
+  const overlappingCatalog = [
+    "E1202 05:50:17.000000 100 errorreport.go:282] agent executor error: generating and executing: unknown model key MODEL_PLACEHOLDER_M532: model not found",
+    "E1202 05:50:18.000000 100 errorreport.go:282] agent executor error: generating and executing: unknown model key MODEL_PLACEHOLDER_M999: model not found",
+  ].join("\n");
+  const catalogResult = classify(parseRecords(overlappingCatalog));
+  const misses = observedCatalogMissesFor(catalogResult);
+  assert.deepEqual(
+    misses.map((m) => m.modelKey),
+    ["MODEL_PLACEHOLDER_M532", "MODEL_PLACEHOLDER_M999"],
+  );
+  assert.equal(
+    observedCatalogMissFor(catalogResult, "MODEL_PLACEHOLDER_M532")?.modelKey,
+    "MODEL_PLACEHOLDER_M532",
+  );
+
+  // 3. Concurrent AgyLog.settle reads isolate per-call byte counts (no shared lastBytesRead overwrite).
+  const dir = mkdtempSync(join(tmpdir(), "cowboy-agy-conc-"));
+  try {
+    const file = join(dir, "acp-server-20261202-7777.log");
+    const firstLine = "I1202 05:00:00.000000 7777 server.go:1] short\n";
+    const secondLine =
+      "E1202 05:00:01.000000 7777 errorreport.go:282] agent executor error: generating and executing: transport error (NotFound, HTTP 404): Requested entity was not found.\n";
+    writeFileSync(file, firstLine);
+    const log = new AgyLog(dir, 7777);
+    const origRead = log.read.bind(log);
+    let releaseFirst;
+    const firstGate = new Promise((resolve) => {
+      releaseFirst = resolve;
+    });
+    let calls = 0;
+    log.read = async (from, to) => {
+      const idx = ++calls;
+      const text = await origRead(from, to);
+      if (idx === 1) await firstGate;
+      return text;
+    };
+    const p1 = log.settle(0, "owner", "end_turn");
+    await new Promise((r) => setTimeout(r, 20));
+    appendFileSync(file, secondLine);
+    const p2 = log.settle(0, "child", "end_turn");
+    const s2 = await p2;
+    releaseFirst();
+    const s1 = await p1;
+    assert.equal(settledEndOffsetFor(s1), Buffer.byteLength(firstLine, "utf8"));
+    assert.equal(settledEndOffsetFor(s2), Buffer.byteLength(firstLine + secondLine, "utf8"));
+
+    // 4. Truncated/shrunk file (size < cursor) marks observation incomplete without advancing endOffset.
+    const shrunk = await log.settle(999_999, "owner", "end_turn");
+    assert.equal(isIncompleteObservation(shrunk), true);
+    assert.equal(settledEndOffsetFor(shrunk), undefined);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("R3 evidence hardening: bisected lines/JSON rewind cursor and mark incomplete, opaque executor suffix supersedes 404, and cancellation is tracked", async () => {
+  // 1. R3-#9: Opaque executor suffix (e.g. transport error (Code(17))) supersedes an earlier 404 without inventing an account class or errorKind.
+  const log404ThenOpaque = [
+    "E1202 05:17:44.000000 100 errorreport.go:282] agent executor error: generating and executing: transport error (NotFound, HTTP 404): Requested entity was not found.",
+    "E1202 05:17:45.000000 100 errorreport.go:282] agent executor error: generating and executing: transport error (Code(17)): weird code",
+  ].join("\n");
+  const opaqueRes = classify(parseRecords(log404ThenOpaque));
+  assert.equal(opaqueRes.class, "ok");
+  assert.deepEqual(terminalStepFailureFor(opaqueRes), {
+    status: null,
+    code: null,
+    recoverable: false,
+    opaqueExecutorError: true,
+  });
+  assert.equal(isAutoContinuableStepFailure(terminalStepFailureFor(opaqueRes)), false);
+  assert.equal(isAuthStepFailure(terminalStepFailureFor(opaqueRes)), false);
+
+  // 2. R3-#5: Native CANCELLED / HTTP 499 marks sawCancellationFor while clearing terminalStepFailure.
+  const logCancelled =
+    "E1202 05:17:46.000000 100 errorreport.go:282] agent executor error: generating and executing: transport error (Canceled, HTTP 499): context canceled";
+  const cancelledRes = classify(parseRecords(logCancelled));
+  assert.equal(cancelledRes.class, "ok");
+  assert.equal(terminalStepFailureFor(cancelledRes), undefined);
+  assert.equal(sawCancellationFor(cancelledRes), true);
+
+  // 3. R3-#8: Live mid-line truncation and bisected multiline REQUEST_FAILURE JSON mark incomplete and rewind endOffset to unfinished record start.
+  const dir = mkdtempSync(join(tmpdir(), "cowboy-agy-bisect-"));
+  try {
+    const file = join(dir, "acp-server-20261202-8888.log");
+    const completeLine =
+      "E1202 05:00:01.000000 8888 errorreport.go:282] agent executor error: generating and executing: transport error (NotFound, HTTP 404): Requested entity was not found.\n";
+    const partialLine =
+      "E1202 05:00:02.000000 8888 errorreport.go:282] agent executor error: generating and executing: transport error (ResourceExhausted, HTTP 429)";
+    writeFileSync(file, completeLine + partialLine);
+    const log = new AgyLog(dir, 8888);
+    const midLine = await log.settle(0, "s", "end_turn");
+    assert.equal(
+      isIncompleteObservation(midLine),
+      true,
+      "live mid-line write must mark incomplete",
+    );
+    assert.equal(
+      settledEndOffsetFor(midLine),
+      Buffer.byteLength(completeLine, "utf8"),
+      "cursor must rewind to start of unfinished line",
+    );
+    appendFileSync(file, ": quota exceeded\n");
+    const completedMidLine = await log.settle(settledEndOffsetFor(midLine), "s", "end_turn");
+    assert.equal(isIncompleteObservation(completedMidLine), false);
+    assert.equal(completedMidLine.class, "rate_limited");
+
+    // Now test bisected multiline REQUEST_FAILURE JSON payload.
+    const jsonStartOffset = settledEndOffsetFor(completedMidLine);
+    const jsonHead =
+      [
+        "E1202 05:00:03.000000 8888 http_helpers.go:412] Failed to make code assist backend request (https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse): {",
+        '  "error": {',
+        '    "code": 403,',
+        '    "status": "PERMISSION_DENIED",',
+      ].join("\n") + "\n";
+    appendFileSync(file, jsonHead);
+    const bisectedJson = await log.settle(jsonStartOffset, "s", "end_turn");
+    assert.equal(
+      isIncompleteObservation(bisectedJson),
+      true,
+      "unclosed multiline REQUEST_FAILURE JSON must mark incomplete",
+    );
+    assert.equal(
+      settledEndOffsetFor(bisectedJson),
+      jsonStartOffset,
+      "cursor must rewind to REQUEST_FAILURE header line",
+    );
+    const jsonTail =
+      [
+        '    "details": [{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "VALIDATION_REQUIRED"}]',
+        "  }",
+        "}",
+      ].join("\n") + "\n";
+    appendFileSync(file, jsonTail);
+    const fullJson = await log.settle(settledEndOffsetFor(bisectedJson), "s", "end_turn");
+    assert.equal(isIncompleteObservation(fullJson), false);
+    assert.equal(fullJson.class, "verification_required");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("R4 evidence hardening: classify complete prefix only, track oversized unclosed REQUEST_FAILURE, and count all backend activity", async () => {
+  // 1. R4-#12: Structured HTTP 401 request_failure without executor line, non-transient retry,
+  // and native cancellation all count as backend activity (vetoing quiet-gap retry and zero-usage proof).
+  const req401 = [
+    "E1202 05:00:01.000000 9001 http_helpers.go:412] Failed to make code assist backend request (https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse): {",
+    '  "error": { "code": 401, "status": "UNAUTHENTICATED" }',
+    "}",
+  ].join("\n");
+  const c401 = classify(parseRecords(req401));
+  assert.equal(c401.class, "ok");
+  assert.equal(
+    hasBackendActivity(c401),
+    true,
+    "structured 401 request_failure must count as backend activity",
+  );
+
+  const nonTransientRetry =
+    "W1202 05:00:02.000000 9001 run.go:108] Run: attempt 1 failed (transport error (InvalidArgument, HTTP 400): bad request";
+  const cRetry = classify(parseRecords(nonTransientRetry));
+  assert.equal(cRetry.transient, 0);
+  assert.equal(
+    hasBackendActivity(cRetry),
+    true,
+    "non-transient retry must count as backend activity",
+  );
+
+  const cancelled =
+    "E1202 05:00:03.000000 9001 errorreport.go:282] agent executor error: generating and executing: transport error (Canceled, HTTP 499): context canceled";
+  const cCancel = classify(parseRecords(cancelled));
+  assert.equal(
+    hasBackendActivity(cCancel),
+    true,
+    "native cancellation must count as backend activity",
+  );
+
+  // 2. R4-#16: Unfinished trailing live line ending in `unknown model key ...: model not found`
+  // MUST NOT be classified until its trailing newline completes (preventing false catalog poisoning).
+  const dir = mkdtempSync(join(tmpdir(), "cowboy-agy-r4-"));
+  try {
+    const file = join(dir, "acp-server-20261202-9001.log");
+    const unfinishedCatalogLine =
+      "E1202 05:00:04.000000 9001 errorreport.go:282] agent executor error: generating and executing: unknown model key MODEL_TEMP: model not found";
+    writeFileSync(file, unfinishedCatalogLine);
+    const log = new AgyLog(dir, 9001);
+    const partial = await log.settle(0, "s", "end_turn");
+    assert.equal(isIncompleteObservation(partial), true);
+    assert.equal(settledEndOffsetFor(partial), 0);
+    assert.equal(
+      observedCatalogMissesFor(partial).length,
+      0,
+      "unfinished live line must not poison process catalog before newline completes",
+    );
+    // Later bytes turn the line into a non-catalog suffix.
+    appendFileSync(file, " in user comment\n");
+    const completed = await log.settle(settledEndOffsetFor(partial), "s", "end_turn");
+    assert.equal(isIncompleteObservation(completed), false);
+    assert.equal(observedCatalogMissesFor(completed).length, 0);
+
+    // 3. R4-#17: Unclosed REQUEST_FAILURE exceeding MAX_JSON_BLOCK (>64 KiB) ending in `\n`
+    // MUST still mark incomplete and rewind cursor to its header (never advancing to EOF).
+    const bigStart = settledEndOffsetFor(completed);
+    const padding = `"pad": "${"a".repeat(70 * 1024)}",`;
+    const bigOpenHead =
+      [
+        "E1202 05:00:05.000000 9001 http_helpers.go:412] Failed to make code assist backend request (https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse): {",
+        '  "error": {',
+        `    ${padding}`,
+        '    "code": 403,',
+      ].join("\n") + "\n";
+    appendFileSync(file, bigOpenHead);
+    const bigOpen = await log.settle(bigStart, "s", "end_turn");
+    assert.equal(
+      isIncompleteObservation(bigOpen),
+      true,
+      "oversized unclosed REQUEST_FAILURE must remain incomplete",
+    );
+    assert.equal(
+      settledEndOffsetFor(bigOpen),
+      bigStart,
+      "cursor must rewind to oversized REQUEST_FAILURE header",
+    );
+    // Even after closing `}` arrives, its >64 KiB body is unreadable -> veto recovery.
+    appendFileSync(file, '    "status": "PERMISSION_DENIED"\n  }\n}\n');
+    const bigClosed = await log.settle(bigStart, "s", "end_turn");
+    assert.equal(
+      isIncompleteObservation(bigClosed),
+      true,
+      "closed oversized REQUEST_FAILURE with unreadable tail must mark incomplete",
+    );
+    assert.equal(hasBackendActivity(bigClosed), true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("R5-M11: malformed request_failure JSON marks incomplete instead of empty ok evidence", () => {
+  const malformed = [
+    "E0410 10:00:00.000000 1 http_helpers.go:100] Failed to make code assist backend request (https://cloudcode-pa.googleapis.com/v1internal:streamGenerateContent): {",
+    '  "error": {',
+    '    "code": 401, INVALID_JSON',
+    "  }",
+    "}",
+    "E0410 10:00:01.000000 1 planner_generator.go:223] Request failed with status 404 NOT_FOUND",
+  ].join("\n");
+  const records = parseRecords(malformed);
+  assert.equal(records[0]?.kind, "request_failure");
+  assert.equal(records[0]?.unreadable, true);
+  const classified = classify(records);
+  assert.equal(
+    isIncompleteObservation(classified),
+    true,
+    "malformed closed request_failure JSON must mark observation incomplete",
+  );
+  assert.equal(hasBackendActivity(classified), true);
 });

@@ -1100,9 +1100,30 @@ export async function runProxy({
       agent: write(agy.stdin),
       client: write(output),
       runtime,
+      recoveryStateDir:
+        typeof env.HOME === "string" && env.HOME.length > 0
+          ? join(env.HOME, ".cowboy-step-recovery")
+          : undefined,
       log: (line) => process.stderr.write(`cowboy: ${line}\n`),
       // Nothing can show that a subagent `agy` did not stop has stopped: end it.
       terminate: () => agy.kill("SIGKILL"),
+      // Cleanly recycle `agy` at an idle turn boundary when a child hit a local
+      // model-catalog cache miss so the next prompt starts a fresh process.
+      recycle: () => {
+        try {
+          agy.stdin.end();
+        } catch {
+          // stdin may already be closed.
+        }
+        const timer = setTimeout(() => {
+          try {
+            agy.kill("SIGTERM");
+          } catch {
+            // Child already exited.
+          }
+        }, 250);
+        timer.unref?.();
+      },
     });
     let readyRuntime;
     runtime.then(
@@ -1201,6 +1222,7 @@ export async function runProxy({
       });
     }
     ready?.connection.close();
+    if (proxy.recycleRequested && !proxy.hasOpenPrompts()) return 0;
     return signal ? 1 : (code ?? 1);
   } finally {
     if (owner) await owner.close().catch(() => {});

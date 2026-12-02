@@ -792,6 +792,8 @@ pub(super) fn new_registered_peer(
         last_hinted_target: None,
         crashed_drain_fenced: false,
         peer_pid: None,
+        pending_prompt_watermark_seq: 0,
+        validated_terminal_detail: None,
     }
 }
 

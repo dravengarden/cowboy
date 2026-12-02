@@ -319,6 +319,64 @@ export function planUpdate(input) {
   return { sessionUpdate: "plan", entries };
 }
 
+/** Maximum single-line warning length parsed directly for failure corroboration. */
+const AGY_WARNING_MAX_PARSE_CHARS = 2000;
+const AGY_WARNING_SINGLE_LINE =
+  /^\n*\u26a0\ufe0f? ([^\n]+)\n+(?:(?:Created|Completed) At: [^\n]{1,64}\n*){0,2}$/u;
+const AGY_WARNING_MULTILINE_TIMESTAMPED =
+  /^\n*\u26a0\ufe0f? ([\s\S]+?)\n+(?:(?:Created|Completed) At: [^\n]{1,64}\n*){1,2}$/u;
+
+/**
+ * Sentinel latched on a turn when `agy` emitted a warning envelope whose status
+ * exceeded the safe parse limit or was multi-line/unparseable (R5-M12).
+ */
+export const UNPARSEABLE_AGY_WARNING = "\0unparseable-agy-warning";
+
+/**
+ * Recognize an `agy` warning `agent_message_chunk` envelope separately from
+ * the display/parse length cap (R5-M12). Returns `{ status, unparseable }` for
+ * recognized warning envelopes, or `undefined` for ordinary model text.
+ */
+export function parseAgyWarningEnvelope(update) {
+  if (
+    update?.sessionUpdate !== "agent_message_chunk" ||
+    update.content?.type !== "text" ||
+    typeof update.content.text !== "string"
+  ) {
+    return undefined;
+  }
+  const raw = update.content.text;
+  const single = AGY_WARNING_SINGLE_LINE.exec(raw);
+  if (single) {
+    const status = single[1].trim();
+    if (!status) return { status: "", unparseable: true };
+    if (status.length > AGY_WARNING_MAX_PARSE_CHARS) {
+      return { status: status.slice(0, AGY_WARNING_MAX_PARSE_CHARS), unparseable: true };
+    }
+    return { status, unparseable: false };
+  }
+  const multi = AGY_WARNING_MULTILINE_TIMESTAMPED.exec(raw);
+  if (multi) {
+    const status = multi[1].trim();
+    return {
+      status: status.slice(0, AGY_WARNING_MAX_PARSE_CHARS),
+      unparseable: true,
+    };
+  }
+  return undefined;
+}
+
+/**
+ * Extract the raw, untruncated status text from an `agy` warning/status
+ * `agent_message_chunk` (`"\n⚠ <text>\n"`), or `undefined` for ordinary text
+ * or oversized/unparseable warnings.
+ */
+export function agyNoticeRawStatus(update) {
+  const parsed = parseAgyWarningEnvelope(update);
+  if (!parsed || parsed.unparseable) return undefined;
+  return parsed.status || undefined;
+}
+
 /**
  * `agy`'s own status lines arrive as a whole `agent_message_chunk`
  * "\n⚠ <text>\n" (1.5.9: "Model produced invalid output.", "API error
@@ -328,22 +386,16 @@ export function planUpdate(input) {
  * line and stay out of the reply and memory. `undefined` for anything else.
  */
 export function agyNotice(update) {
-  if (
-    update?.sessionUpdate !== "agent_message_chunk" ||
-    update.content?.type !== "text" ||
-    typeof update.content.text !== "string"
-  ) {
-    return undefined;
+  const parsed = parseAgyWarningEnvelope(update);
+  if (!parsed || !parsed.status) return undefined;
+  if (parsed.unparseable) {
+    return {
+      sessionUpdate: "notice",
+      severity: "warning",
+      title: `Antigravity: ${line(parsed.status)}`,
+    };
   }
-  // A failed step may carry its timestamps ("Created At: …", "Completed At:
-  // …") in the same chunk; they add nothing to the notice.
-  const match =
-    /^\n*\u26a0\ufe0f? ([^\n]{1,2000})\n+(?:(?:Created|Completed) At: [^\n]{1,64}\n*){0,2}$/u.exec(
-      update.content.text ?? "",
-    );
-  if (!match) return undefined;
-  const status = match[1].trim();
-  if (!status) return undefined;
+  const status = parsed.status;
   const api = /^(API error \(attempt \d+\)): (.+)$/u.exec(status);
   const notice = {
     sessionUpdate: "notice",

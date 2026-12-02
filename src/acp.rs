@@ -1072,20 +1072,22 @@ fn projected_auth_error(
 /// and whose work it can stop alone. Without it, adapters render a subagent
 /// as an opaque tool call of the parent.
 fn initialize_request() -> InitializeRequest {
-    InitializeRequest::new(ProtocolVersion::V1).client_capabilities(
-        ClientCapabilities::new()
-            .session(
-                ClientSessionCapabilities::new()
-                    .compaction(CompactionCapabilities::new())
-                    .notices(NoticeCapabilities::new()),
-            )
-            .elicitation(
-                ElicitationCapabilities::new()
-                    .form(ElicitationFormCapabilities::new())
-                    .url(ElicitationUrlCapabilities::new()),
-            )
-            .subagents(SubagentCapabilities::new()),
-    )
+    InitializeRequest::new(ProtocolVersion::V1)
+        .client_capabilities(
+            ClientCapabilities::new()
+                .session(
+                    ClientSessionCapabilities::new()
+                        .compaction(CompactionCapabilities::new())
+                        .notices(NoticeCapabilities::new()),
+                )
+                .elicitation(
+                    ElicitationCapabilities::new()
+                        .form(ElicitationFormCapabilities::new())
+                        .url(ElicitationUrlCapabilities::new()),
+                )
+                .subagents(SubagentCapabilities::new()),
+        )
+        .meta(crate::acp_wrap_up::clean_recycle_initialize_meta())
 }
 
 /// Answer options of an elicitation presented as a Cowboy permission request.
@@ -1336,6 +1338,9 @@ use subagent_routing::{
 
 #[path = "acp_model_usage.rs"]
 mod model_usage;
+
+#[path = "acp_prompt_finish.rs"]
+mod prompt_finish;
 
 /// How often a session whose parent turn ended looks for subagents that
 /// stopped reporting (see [`subagents::QUIET_AFTER`]).
@@ -2645,9 +2650,12 @@ pub enum AgentCommand {
         Option<String>,
         Option<oneshot::Sender<Result<String, String>>>,
     ),
-    /// Detached worker prompt carrying the exact runtime `turn_id` published in `TurnStarted`.
+    /// Detached worker prompt carrying the exact runtime `turn_id` and
+    /// `command_id` published once `prompt_lock` admits the turn.
     TurnPrompt {
         turn_id: String,
+        command_id: String,
+        acknowledged_uncertain_sequence: Option<u64>,
         blocks: Vec<ContentBlock>,
         cmid: Option<String>,
     },
@@ -2781,9 +2789,16 @@ struct ClientState {
     /// Notification handlers attach progress only to the prompt that currently
     /// owns `prompt_lock`. Queued prompts cannot reset or consume its state.
     active_prompt: Mutex<Option<Arc<ActivePrompt>>>,
-    /// True only when the most recent prompt received a real terminal ACP reply
-    /// (not a transport drop, pipe EOF, or watchdog recycle).
+    /// True only when the most recent prompt received a real terminal ACP reply.
     last_prompt_terminal_reply: AtomicBool,
+    /// True when the adapter requested a clean idle recycle at the turn boundary.
+    recycle_requested: Arc<AtomicBool>,
+    /// Error/refusal detail latched when `recycle_worker: true` accompanied a failed turn.
+    recycle_error_detail: Arc<Mutex<Option<String>>>,
+    /// FIFO registry of accepted prompts waiting on `prompt_lock` (salvaged on teardown).
+    undispatched_prompts: Arc<crate::acp_wrap_up::UndispatchedPrompts>,
+    /// Wakes `run_session`'s command loop immediately after a recycling turn finishes.
+    recycle_notify: tokio::sync::Notify,
     /// Combine the requested prompt lifecycle with native autonomous activity.
     activity: Mutex<SessionActivity>,
     /// The cycle the adapter reports Claude running on its own (a follow-up
@@ -2940,6 +2955,9 @@ pub fn run_agent_with_sink(
     // — we keep it alive across both attempts only so the supervisor's sender
     // stays valid. A SECOND stall is a persistent failure → `Crashed` + the UI's
     // manual Retry (which routes back through revive).
+    let recycle_requested = Arc::new(AtomicBool::new(false));
+    let recycle_error_detail = Arc::new(Mutex::new(None));
+    let undispatched_prompts = Arc::new(crate::acp_wrap_up::UndispatchedPrompts::default());
     let result = rt.block_on(async {
         let mut result = agent_main(
             spec,
@@ -2949,6 +2967,9 @@ pub fn run_agent_with_sink(
             service_auth_projected,
             &mut cmd_rx,
             Arc::clone(sink),
+            Arc::clone(&recycle_requested),
+            Arc::clone(&recycle_error_detail),
+            Arc::clone(&undispatched_prompts),
         )
         .await;
         let retryable_startup_stall = result
@@ -2976,59 +2997,87 @@ pub fn run_agent_with_sink(
                 service_auth_projected,
                 &mut cmd_rx,
                 Arc::clone(sink),
+                Arc::clone(&recycle_requested),
+                Arc::clone(&recycle_error_detail),
+                Arc::clone(&undispatched_prompts),
             )
             .await;
         }
-        result
-    });
-    match &result {
-        Ok(()) => sink.set_status(session_id, Status::Exited, None),
-        Err(e) => {
-            let raw_error = e.to_string();
-            let behavior = crate::provider::behavior(&spec.id);
-            let detail = crate::provider::user_facing_startup_error(&behavior, &raw_error)
-                .unwrap_or_else(|| raw_error.clone());
-            tracing::error!(session = session_id, reason = crate::logs::text_reason(&raw_error), error = %raw_error, "agent session ended with error");
-            // Salvage un-consumed prompts. A cold-start / handshake failure returns
-            // BEFORE the command loop (`while let Some(cmd) = cmd_rx.recv()`) drains
-            // cmd_rx, so a prompt the dispatcher delivered to this (revived) agent is
-            // still sitting here un-logged. Without this it dies with the thread —
-            // the user's message vanishes from every surface (see
-            // `Hub::requeue_prompt`). Put it back on the durable queue so it's
-            // visible and re-drains once the session recovers. Cancel/Permission
-            // commands are transient and intentionally dropped.
-            while let Ok(cmd) = cmd_rx.try_recv() {
-                let salvaged = match cmd {
-                    AgentCommand::Prompt(blocks, cmid, completion) => {
-                        Some((blocks, cmid, completion))
-                    }
-                    AgentCommand::TurnPrompt { blocks, cmid, .. } => Some((blocks, cmid, None)),
-                    _ => None,
-                };
-                if let Some((blocks, cmid, completion)) = salvaged {
-                    if let Some(tx) = completion {
-                        let _ = tx.send(Err(format!("agent failed before prompt: {detail}")));
-                        continue;
-                    }
-                    let content: Vec<serde_json::Value> = blocks
-                        .iter()
-                        .map(|b| serde_json::to_value(b).unwrap_or(serde_json::Value::Null))
-                        .collect();
-                    let text = content
-                        .iter()
-                        .filter_map(|v| v.get("text").and_then(serde_json::Value::as_str))
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    sink.requeue_prompt(session_id, text, content, cmid);
+        match &result {
+            Ok(()) => {
+                salvage_session_prompts(
+                    &mut cmd_rx,
+                    &undispatched_prompts,
+                    sink.as_ref(),
+                    session_id,
+                    "agent exited before accepting prompt",
+                )
+                .await;
+                prompt_finish::await_prior_turn_settlement(sink.as_ref(), session_id).await;
+                let recycle_err = recycle_error_detail.lock().clone();
+                if let Some(detail) = recycle_err {
+                    sink.set_status(session_id, Status::Crashed, Some(detail));
+                } else if recycle_requested.load(Ordering::Acquire) {
+                    sink.set_status(
+                        session_id,
+                        Status::Exited,
+                        Some(crate::acp_wrap_up::CLEAN_RECYCLE_EXIT_DETAIL.to_owned()),
+                    );
+                } else {
+                    sink.set_status(session_id, Status::Exited, None);
                 }
             }
-            sink.set_status(session_id, Status::Crashed, Some(detail));
+            Err(e) => {
+                let raw_error = e.to_string();
+                let behavior = crate::provider::behavior(&spec.id);
+                let detail = crate::provider::user_facing_startup_error(&behavior, &raw_error)
+                    .unwrap_or_else(|| raw_error.clone());
+                tracing::error!(session = session_id, reason = crate::logs::text_reason(&raw_error), error = %raw_error, "agent session ended with error");
+                salvage_session_prompts(
+                    &mut cmd_rx,
+                    &undispatched_prompts,
+                    sink.as_ref(),
+                    session_id,
+                    &format!("agent failed before prompt: {detail}"),
+                )
+                .await;
+                sink.set_status(session_id, Status::Crashed, Some(detail));
+            }
         }
-    }
+        result
+    });
     result.is_ok()
 }
 
-#[allow(clippy::too_many_lines)] // one cohesive spawn + connection + watchdog
+async fn salvage_session_prompts(
+    cmd_rx: &mut mpsc::UnboundedReceiver<AgentCommand>,
+    undispatched: &crate::acp_wrap_up::UndispatchedPrompts,
+    sink: &dyn AgentSink,
+    session_id: &str,
+    reason: &str,
+) {
+    crate::acp_wrap_up::salvage_all_prompts(
+        cmd_rx,
+        undispatched,
+        reason,
+        |cmd| match cmd {
+            AgentCommand::Prompt(b, c, tx) => Some((b, c, None, tx)),
+            AgentCommand::TurnPrompt {
+                blocks,
+                cmid,
+                command_id,
+                ..
+            } => Some((blocks, cmid, Some(command_id), None)),
+            _ => None,
+        },
+        |t, c, cmid, command_id| {
+            sink.requeue_prompt_with_command_id(session_id, t, c, cmid, command_id);
+        },
+    )
+    .await;
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)] // one cohesive spawn + connection + watchdog
 async fn agent_main(
     spec: &LaunchSpec,
     session_id: &str,
@@ -3037,6 +3086,9 @@ async fn agent_main(
     service_auth_projected: bool,
     cmd_rx: &mut mpsc::UnboundedReceiver<AgentCommand>,
     sink: Arc<dyn AgentSink>,
+    recycle_requested: Arc<AtomicBool>,
+    recycle_error_detail: Arc<Mutex<Option<String>>>,
+    undispatched_prompts: Arc<crate::acp_wrap_up::UndispatchedPrompts>,
 ) -> Result<()> {
     let cwd =
         std::path::absolute(&cwd).with_context(|| format!("resolving cwd {}", cwd.display()))?;
@@ -3103,6 +3155,10 @@ async fn agent_main(
         prompt_lock: tokio::sync::Mutex::new(()),
         active_prompt: Mutex::new(None),
         last_prompt_terminal_reply: AtomicBool::new(false),
+        recycle_requested,
+        recycle_error_detail,
+        undispatched_prompts,
+        recycle_notify: tokio::sync::Notify::new(),
         steering_gate: tokio::sync::Mutex::new(()),
         activity: Mutex::new(SessionActivity::default()),
         native_cycle: Mutex::new(None),
@@ -3378,18 +3434,25 @@ async fn agent_main(
         biased;
         r = &mut conn => {
             exit_state.record_unconfirmed_if_prompt_open();
-            r.map_err(|e| anyhow::anyhow!("acp connection: {e}"))
-        }
-        status = process.exited() => {
-            if exit_state.current_prompt().is_some() {
-                let _ = tokio::time::timeout(Duration::from_millis(250), &mut conn).await;
-                if exit_state.current_prompt().is_some()
-                    || !exit_state.last_prompt_terminal_reply.load(Ordering::Acquire)
-                {
-                    exit_state.sink.record_unconfirmed_exit_if_sandboxed(&exit_state.session_id);
-                }
+            if exit_state.current_prompt().is_none()
+                && exit_state.recycle_requested.load(Ordering::Acquire)
+            {
+                Ok(())
+            } else {
+                r.map_err(|e| anyhow::anyhow!("acp connection: {e}"))
             }
-            Err(anyhow::anyhow!("agent subprocess exited mid-session ({status})"))
+        }
+        (clean_exit, status) = process.exited() => {
+            crate::acp_wrap_up::settle_subprocess_exit(
+                &mut conn,
+                clean_exit,
+                &status,
+                || exit_state.current_prompt().is_some(),
+                &exit_state.recycle_requested,
+                &exit_state.last_prompt_terminal_reply,
+                || exit_state.sink.record_unconfirmed_exit_if_sandboxed(&exit_state.session_id),
+            )
+            .await
         }
         timeout = watchdog => {
             exit_state.record_unconfirmed_if_prompt_open();
@@ -3415,18 +3478,7 @@ async fn agent_main(
 /// Usage is kept as ephemeral session metadata. Every remaining variant is
 /// passed through as serialized JSON (design §5), so the UI renders message /
 /// thought chunks, tool calls, plans, and modes without per-variant re-modelling.
-fn is_turn_progress_update(update: &serde_json::Value) -> bool {
-    match update
-        .get("sessionUpdate")
-        .and_then(serde_json::Value::as_str)
-    {
-        // Capability/heartbeat frames keep the socket alive without proving
-        // the model made progress. Grok re-emits available_commands on
-        // reconnect; counting those as work reset the idle clock for hours.
-        Some("usage_update" | "session_info_update" | "available_commands_update") => false,
-        Some(_) | None => true,
-    }
-}
+use crate::acp_wrap_up::is_turn_progress_update;
 
 fn tool_call_id(update: &serde_json::Value) -> Option<&str> {
     update
@@ -4438,8 +4490,12 @@ async fn run_session(
     })?;
     let mut config_fences: HashMap<String, ConfigFence> = HashMap::new();
     let wrap_up_slot = state.sink.wrap_up_hint_slot(&session_id);
-    while let Some(cmd) =
-        crate::acp_wrap_up::recv_command_or_hint(cmd_rx, wrap_up_slot.as_deref(), |slot| {
+    while let Some(cmd) = crate::acp_wrap_up::recv_command_or_hint(
+        cmd_rx,
+        wrap_up_slot.as_deref(),
+        &state.recycle_requested,
+        &state.recycle_notify,
+        |slot| {
             let active = state.current_prompt();
             crate::acp_wrap_up::dispatch_pending_wrap_up_hint(
                 slot,
@@ -4449,8 +4505,9 @@ async fn run_session(
                 active.as_deref().map(|p| &p.wrap_up),
                 &cx,
             );
-        })
-        .await
+        },
+    )
+    .await
     {
         if state.sink.session_is_managed_read_only(&session_id)
             && matches!(&cmd, AgentCommand::SetConfigOption { config_id, .. }
@@ -4539,38 +4596,41 @@ async fn run_session(
                 })?;
             }
             AgentCommand::Prompt(..) | AgentCommand::TurnPrompt { .. } => {
-                let (prompt_turn_id, blocks, cmid, completion) = match cmd {
-                    AgentCommand::Prompt(b, c, tx) => (None, b, c, tx),
-                    AgentCommand::TurnPrompt {
-                        turn_id,
-                        blocks,
-                        cmid,
-                    } => (Some(turn_id), blocks, cmid, None),
-                    _ => unreachable!(),
-                };
-                state.set_status(Status::Busy, None);
-                // Echo each user content block into the timeline so every
-                // client (Web UI, phone, native shell) sees it — the upstream
-                // agent may not stream a user_message_chunk back. One Hub event
-                // per block so each renders as its own bubble. The FIRST echo
-                // carries the originating client's cmid so that client reconciles
-                // its optimistic chat bubble by id (the rest are untagged).
-                // A daemon-originated turn — a legacy auto-resume continuation (cmid
-                // "__cont__…") or a fired ScheduleWakeup ("__wake__…") — is flagged
-                // on the echo (persisted in the payload) so the UI renders it as a
-                // distinct "↻ resumed turn" note: it isn't something the user
-                // typed, so it must never look like a user bubble (e.g. a wakeup
-                // re-issues a self-check prompt the user never sent).
-                let prompt_compacting =
-                    echo_prompt_blocks(state, &session_id, &blocks, cmid.as_deref());
-                let cx = cx.clone();
-                let sink = Arc::clone(&state.sink);
-                let sid = session_id.clone();
-                let acp = acp_id.clone();
-                let state = Arc::clone(state);
-                let provider = provider_id.to_owned();
-                let usage_refresh = grok_usage_tx.clone();
-                let capture_completion = completion.is_some();
+                let (prompt_turn_id, prompt_command_id, ack_uncertain, blocks, cmid, completion) =
+                    match cmd {
+                        AgentCommand::Prompt(b, c, tx) => (None, None, None, b, c, tx),
+                        AgentCommand::TurnPrompt {
+                            turn_id,
+                            command_id,
+                            acknowledged_uncertain_sequence,
+                            blocks,
+                            cmid,
+                        } => (
+                            Some(turn_id),
+                            Some(command_id),
+                            acknowledged_uncertain_sequence,
+                            blocks,
+                            cmid,
+                            None,
+                        ),
+                        _ => unreachable!(),
+                    };
+                let undispatched_seq = state.undispatched_prompts.push_with_ack(
+                    (blocks, cmid, prompt_command_id.clone(), completion),
+                    ack_uncertain,
+                );
+                if state.recycle_requested.load(Ordering::Acquire) {
+                    break;
+                }
+                let (cx, sink, sid, acp, state, provider, usage_refresh) = (
+                    cx.clone(),
+                    Arc::clone(&state.sink),
+                    session_id.clone(),
+                    acp_id.clone(),
+                    Arc::clone(state),
+                    provider_id.to_owned(),
+                    grok_usage_tx.clone(),
+                );
                 let mut cancellation = state.prompt_cancellation.subscribe();
                 let cancellation_generation = *cancellation.borrow_and_update();
                 let fences = config_fences
@@ -4580,75 +4640,83 @@ async fn run_session(
                     .collect();
                 cx.clone().spawn(async move {
                     let _prompt_guard = state.prompt_lock.lock().await;
+                    prompt_finish::await_prior_turn_settlement(sink.as_ref(), &sid).await;
+                    if state.recycle_requested.load(Ordering::Acquire) {
+                        return Ok(());
+                    }
+                    let Some((raw_blocks, _peek_cmid, prompt_command_id, capture_completion)) =
+                        state.undispatched_prompts.peek_dispatch_inputs(undispatched_seq)
+                    else {
+                        return Ok(());
+                    };
+                    if prompt_turn_id.is_some()
+                        && prompt_command_id.is_some()
+                        && let Err(reason) = sink.check_turn_admission(&sid, ack_uncertain)
+                    {
+                        prompt_finish::salvage_rejected_batch(&state, sink.as_ref(), &sid, undispatched_seq, &reason);
+                        return Ok(());
+                    }
                     if *cancellation.borrow_and_update() != cancellation_generation {
-                        if let Some(tx) = completion {
-                            let _ = tx.send(Err("prompt cancelled before it started".to_owned()));
-                        }
-                        sink.prompt_completed(&sid, cmid.as_deref(), "Cancelled");
-                        sink.push(
-                            &sid,
-                            Event::TurnEnd {
-                                usage: None,
-                                stop_reason: "Cancelled".to_owned(),
-                            },
-                        );
-                        state.set_status(Status::Running, None);
+                        prompt_finish::cancel_unstarted_prompt(&state, sink.as_ref(), &sid, undispatched_seq, prompt_turn_id.as_deref());
                         return Ok(());
                     }
                     let configured = tokio::select! {
                         result = wait_config_fences(fences) => result,
                         _ = cancellation.changed() => Err("prompt cancelled before configuration completed".to_owned()),
                     };
-                    // A managed child turn carries its Machine-written round
-                    // constraint; without it the prompt must not run at all.
                     let managed_meta = configured.and_then(|()| sink.managed_prompt_meta(&sid));
                     if let Err(detail) = &managed_meta {
-                        let detail = detail.clone();
-                        if let Some(tx) = completion {
-                            let _ = tx.send(Err(detail.clone()));
+                        if state.recycle_requested.load(Ordering::Acquire) {
+                            return Ok(());
                         }
                         let cancelled = *cancellation.borrow_and_update() != cancellation_generation;
-                        if !cancelled {
-                            sink.broadcast_error(Some(sid.clone()), format!("prompt blocked: {detail}"));
-                        }
-                        sink.prompt_completed(&sid, cmid.as_deref(), if cancelled { "Cancelled" } else { "Error" });
-                        sink.push(&sid, Event::TurnEnd {
-                            usage: None,
-                            stop_reason: if cancelled { "Cancelled" } else { "Error" }.to_owned(),
-                        });
-                        state.set_status(Status::Running, None);
+                        prompt_finish::fail_unstarted_prompt(&state, sink.as_ref(), &sid, undispatched_seq, prompt_turn_id.as_deref(), detail, cancelled);
                         return Ok(());
                     }
-                    // A queued prompt may acquire the lock just after the prior
-                    // turn reported Running. Reassert Busy before its RPC.
-                    state.set_status(Status::Busy, None);
-                    // Bounded, and outside the gate so steering never waits on it.
                     let blocks = match &state.memory {
                         Some(memory) if !managed_meta.as_ref().is_ok_and(Option::is_some) => {
                             tokio::select! {
-                                prepared = memory.prepare(blocks.clone()) => prepared,
-                                _ = cancellation.changed() => blocks,
+                                prepared = memory.prepare(raw_blocks.clone()) => prepared,
+                                _ = cancellation.changed() => raw_blocks,
                             }
                         }
-                        _ => blocks,
+                        _ => raw_blocks,
                     };
+                    if state.recycle_requested.load(Ordering::Acquire) {
+                        return Ok(());
+                    }
                     if *cancellation.borrow_and_update() != cancellation_generation {
-                        if let Some(tx) = completion {
-                            let _ = tx.send(Err("prompt cancelled before it started".to_owned()));
-                        }
-                        sink.prompt_completed(&sid, cmid.as_deref(), "Cancelled");
-                        sink.push(
-                            &sid,
-                            Event::TurnEnd {
-                                usage: None,
-                                stop_reason: "Cancelled".to_owned(),
-                            },
-                        );
-                        state.set_status(Status::Running, None);
+                        prompt_finish::cancel_unstarted_prompt(&state, sink.as_ref(), &sid, undispatched_seq, prompt_turn_id.as_deref());
                         return Ok(());
                     }
                     let mut steering_gate = Some(state.steering_gate.lock().await);
-                    let prompt = Arc::new(ActivePrompt::new(capture_completion, prompt_turn_id, prompt_compacting));
+                    if state.recycle_requested.load(Ordering::Acquire)
+                        || !state.undispatched_prompts.contains(undispatched_seq)
+                    {
+                        return Ok(());
+                    }
+                    if *cancellation.borrow_and_update() != cancellation_generation {
+                        drop(steering_gate);
+                        prompt_finish::cancel_unstarted_prompt(&state, sink.as_ref(), &sid, undispatched_seq, prompt_turn_id.as_deref());
+                        return Ok(());
+                    }
+                    if let (Some(turn_id), Some(command_id)) =
+                        (prompt_turn_id.as_deref(), prompt_command_id.as_deref())
+                        && let Err(reason) =
+                            sink.begin_turn(&sid, turn_id, command_id, ack_uncertain)
+                    {
+                        drop(steering_gate);
+                        prompt_finish::salvage_rejected_batch(&state, sink.as_ref(), &sid, undispatched_seq, &reason);
+                        return Ok(());
+                    }
+                    let Some((raw_blocks, cmid, _prompt_command_id, completion)) =
+                        state.undispatched_prompts.take(undispatched_seq)
+                    else {
+                        return Ok(());
+                    };
+                    state.set_status(Status::Busy, None);
+                    let prompt_compacting = echo_prompt_blocks(&state, &sid, &raw_blocks, cmid.as_deref());
+                    let prompt = Arc::new(ActivePrompt::new(capture_completion, prompt_turn_id.clone(), prompt_compacting));
                     *state.active_prompt.lock() = Some(Arc::clone(&prompt));
                     let mut retries = 0;
                     let mut cancelled_during_retry = false;
@@ -4743,159 +4811,25 @@ async fn run_session(
                             break response;
                         }
                     };
-                    finish_prompt_state(&state, &prompt, sink.as_ref(), &sid, &response, recycled_by_watchdog, backoff_failure.is_none());
-                    if let Some(reason) = backoff_failure.take()
-                        && !recycled_by_watchdog
-                    {
-                        // Reporting this as a plain Cancel is what made a rate
-                        // limit indistinguishable from a human Stop — and from
-                        // a hang. End it as a named provider failure so the
-                        // transcript carries the reason and the usual continue
-                        // affordance.
-                        prompt.pending_empty_stream_update.lock().take();
-                        if let Some(tx) = completion {
-                            prompt.capture.lock().take();
-                            let _ = tx.send(Err(reason.clone()));
-                        }
-                        let err_stop = format!("error: {reason}");
-                        sink.prompt_completed(&sid, cmid.as_deref(), "Error");
-                        sink.record_prompt_observation(&sid, &err_stop, None, None);
-                        sink.push(&sid, Event::TurnEnd { usage: None, stop_reason: err_stop });
-                        // Only the turn died. The agent is alive and answers the
-                        // next prompt immediately — on a switched model it just
-                        // works — so the session stays Running and keeps draining.
-                        state.set_status(Status::Running, None);
-                        return Ok(());
-                    }
-                    if cancelled_during_retry && !recycled_by_watchdog && !response.as_ref().is_err_and(|e| crate::provider::governed_terminal_error(&provider, e)) {
-                        let (obs_usage, obs_meta) = match &response {
-                            Ok(r) => (
-                                r.usage.as_ref().and_then(|u| {
-                                    crate::agent_model::TurnUsage::from_acp_for_provider(
-                                        &provider, u,
-                                    )
-                                }),
-                                r.meta.as_ref(),
-                            ),
-                            Err(e) => (None, e.data.as_ref().and_then(serde_json::Value::as_object)),
-                        };
-                        sink.prompt_completed(&sid, cmid.as_deref(), "Cancelled");
-                        sink.record_prompt_observation(&sid, "Cancelled", obs_usage, obs_meta);
-                        prompt.pending_empty_stream_update.lock().take();
-                        if let Some(tx) = completion {
-                            let _ = tx.send(Err("prompt cancelled".to_owned()));
-                        }
-                        sink.push(&sid, Event::TurnEnd { usage: None, stop_reason: "Cancelled".to_owned() });
-                        state.set_status(Status::Running, None);
-                        return Ok(());
-                    }
-                    if recycled_by_watchdog {
-                        let detail = match response {
-                            Ok(r) => format!("watchdog recycled after {:?}", r.stop_reason),
-                            Err(e) => projected_auth_error(
-                                &provider,
-                                service_auth_projected,
-                                false,
-                                e,
-                            )
-                            .to_string(),
-                        };
-                        prompt.pending_empty_stream_update.lock().take();
-                        if let Some(tx) = completion {
-                            prompt.capture.lock().take();
-                            let _ = tx.send(Err(detail.clone()));
-                        }
-                        let err_stop = format!("error: {detail}");
-                        sink.prompt_completed(&sid, cmid.as_deref(), "Error");
-                        sink.record_prompt_observation(&sid, &err_stop, None, None);
-                        sink.push(&sid, Event::TurnEnd { usage: None, stop_reason: err_stop });
-                        state.set_status(Status::Crashed, Some(detail));
-                        return Ok(());
-                    }
-                    match response {
-                        Ok(r) => {
-                            let pending_update = prompt.pending_empty_stream_update.lock().take();
-                            if retries == 0
-                                && let Some(update) = pending_update
-                            {
-                                // A successful first attempt means this was
-                                // genuine model text that happened to match the
-                                // diagnostic, not the adapter's error prelude.
-                                sink.push(&sid, Event::Update { update });
-                            }
-                            if let Some(tx) = completion {
-                                let text = prompt.capture.lock().take().unwrap_or_default();
-                                let _ = tx.send(Ok(text));
-                            }
-                            // Turn completed — including a `Cancelled` from the user's manual
-                            // Stop or a force-push (an Ok we WANT to drain). Going Running lets
-                            // the auto-drain send the next queued prompt.
-                            let stop_reason = format!("{:?}", r.stop_reason);
-                            let usage = r.usage.as_ref().and_then(|u| crate::agent_model::TurnUsage::from_acp_for_provider(&provider, u));
-                            sink.prompt_completed(&sid, cmid.as_deref(), &stop_reason);
-                            sink.record_prompt_observation(&sid, &stop_reason, usage, r.meta.as_ref());
-                            sink.push(&sid, Event::TurnEnd { usage, stop_reason });
-                            state.set_status(Status::Running, None);
-                            if usage_refresh
-                                .as_ref()
-                                .is_some_and(|refresh| refresh.send(()).is_err())
-                            {
-                                tracing::debug!(
-                                    session = %sid,
-                                    "Grok usage refresh queue closed after prompt"
-                                );
-                            }
-                        }
-                        Err(e) => {
-                            let e =
-                                projected_auth_error(&provider, service_auth_projected, false, e);
-                            let detail = e.to_string();
-                            let pending_update = prompt.pending_empty_stream_update.lock().take();
-                            if let Some(update) = pending_update {
-                                sink.push(&sid, Event::Update { update });
-                            }
-                            if let Some(tx) = completion {
-                                prompt.capture.lock().take();
-                                let _ = tx.send(Err(detail.clone()));
-                            }
-                            // Context rejection and a zero-event stream failure
-                            // are failed TURNS, not failed workers. The adapter
-                            // remains connected, so retain it while the controller
-                            // keeps the session in an actionable error state.
-                            let behavior = crate::provider::behavior(&provider);
-                            let worker_alive = crate::provider::keeps_worker_alive_for_behavior(
-                                &behavior, &detail,
-                            );
-                            if worker_alive {
-                                tracing::warn!(
-                                    session = %sid,
-                                    provider = %provider,
-                                    "provider rejected a recoverable turn; keeping ACP worker alive"
-                                );
-                            }
-                            // Every other prompt failure can include an agent/connection
-                            // failure, including the subprocess dying mid-turn (surfaced by
-                            // agent_main's child.wait() race) and a watchdog recycle of a
-                            // live-but-silent wedge. Mark those Crashed so a resend/open
-                            // replaces the dead worker. The idle watchdog only fires after
-                            // 15 minutes with no turn progress and no pending
-                            // permission — and it Cancels first, keeping the
-                            // prompt future alive so a late response cannot crash the
-                            // connection.
-                            let err_stop = format!("error: {detail}");
-                            sink.prompt_completed(&sid, cmid.as_deref(), "Error");
-                            sink.record_prompt_observation(&sid, &err_stop, None, e.data.as_ref().and_then(serde_json::Value::as_object));
-                            sink.push(&sid, Event::TurnEnd { usage: None, stop_reason: err_stop });
-                            state.set_status(
-                                if worker_alive {
-                                    Status::Running
-                                } else {
-                                    Status::Crashed
-                                },
-                                Some(detail),
-                            );
-                        }
-                    }
+                    prompt_finish::settle_prompt_response(
+                        prompt_finish::PromptSettlementContext {
+                            state: &state,
+                            prompt: &prompt,
+                            sink: sink.as_ref(),
+                            sid: &sid,
+                            provider: &provider,
+                            service_auth_projected,
+                            prompt_turn_id: prompt_turn_id.as_deref(),
+                            cmid: cmid.as_deref(),
+                            completion,
+                            retries,
+                            cancelled_during_retry,
+                            recycled_by_watchdog,
+                            backoff_failure,
+                            usage_refresh: usage_refresh.as_ref(),
+                        },
+                        response,
+                    );
                     Ok(())
                 })?;
             }
@@ -5172,6 +5106,19 @@ async fn run_session(
             }
         }
     }
+    let salvage_reason = if state.recycle_requested.load(Ordering::Acquire) {
+        "agent recycling before prompt"
+    } else {
+        "agent exited before accepting prompt"
+    };
+    salvage_session_prompts(
+        cmd_rx,
+        &state.undispatched_prompts,
+        state.sink.as_ref(),
+        &session_id,
+        salvage_reason,
+    )
+    .await;
     Ok(())
 }
 

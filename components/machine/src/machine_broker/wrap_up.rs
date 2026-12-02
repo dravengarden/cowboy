@@ -848,6 +848,17 @@ impl DispatchedPrompts {
             rec.turn_id = Some(tid.to_owned());
         }
     }
+    pub(super) fn has_unacked_for_epoch(&self, session_id: &str, epoch: &str) -> bool {
+        self.count_unacked_for_epoch(session_id, epoch) > 0
+    }
+
+    pub(super) fn count_unacked_for_epoch(&self, session_id: &str, epoch: &str) -> u64 {
+        self.entries
+            .iter()
+            .filter(|((s, _), r)| s == session_id && !r.acked && r.epoch.as_deref() == Some(epoch))
+            .count() as u64
+    }
+
     pub(super) fn mark_acked_by_turn(&mut self, session_id: &str, epoch: &str, turn_id: &str) {
         for ((sid, _), rec) in &mut self.entries {
             if sid == session_id
@@ -1955,6 +1966,8 @@ mod tests {
                 diag_reply_tx: None,
                 last_hinted_target: None,
                 crashed_drain_fenced: false,
+                pending_prompt_watermark_seq: 0,
+                validated_terminal_detail: None,
                 peer_pid: None,
             },
         );
@@ -2133,6 +2146,8 @@ mod tests {
                 diag_reply_tx: None,
                 last_hinted_target: None,
                 crashed_drain_fenced: false,
+                pending_prompt_watermark_seq: 0,
+                validated_terminal_detail: None,
                 peer_pid: None,
             },
         );
@@ -2330,6 +2345,8 @@ mod tests {
                 diag_reply_tx: None,
                 last_hinted_target: None,
                 crashed_drain_fenced: false,
+                pending_prompt_watermark_seq: 0,
+                validated_terminal_detail: None,
                 peer_pid: None,
             },
         );
@@ -2415,6 +2432,8 @@ mod tests {
                 diag_reply_tx: None,
                 last_hinted_target: None,
                 crashed_drain_fenced: false,
+                pending_prompt_watermark_seq: 0,
+                validated_terminal_detail: None,
                 peer_pid: None,
             },
         );
@@ -2477,6 +2496,8 @@ mod tests {
                 diag_reply_tx: None,
                 last_hinted_target: None,
                 crashed_drain_fenced: false,
+                pending_prompt_watermark_seq: 0,
+                validated_terminal_detail: None,
                 peer_pid: None,
             },
         );
@@ -2630,6 +2651,8 @@ mod tests {
                 diag_reply_tx: None,
                 last_hinted_target: None,
                 crashed_drain_fenced: false,
+                pending_prompt_watermark_seq: 0,
+                validated_terminal_detail: None,
                 peer_pid: None,
             },
         );
@@ -2785,6 +2808,8 @@ mod tests {
                 diag_reply_tx: None,
                 last_hinted_target: None,
                 crashed_drain_fenced: false,
+                pending_prompt_watermark_seq: 0,
+                validated_terminal_detail: None,
                 peer_pid: None,
             },
         );
@@ -2976,6 +3001,8 @@ mod tests {
                 diag_reply_tx: None,
                 last_hinted_target: None,
                 crashed_drain_fenced: false,
+                pending_prompt_watermark_seq: 0,
+                validated_terminal_detail: None,
                 peer_pid: None,
             },
         );
@@ -3084,6 +3111,8 @@ mod tests {
                 diag_reply_tx: None,
                 last_hinted_target: None,
                 crashed_drain_fenced: false,
+                pending_prompt_watermark_seq: 0,
+                validated_terminal_detail: None,
                 peer_pid: None,
             },
         );

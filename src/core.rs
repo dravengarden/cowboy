@@ -38,6 +38,8 @@ pub use session_fork::{FORK_ORIGIN_UPDATE, ForkPoint, ForkRecord, ForkState};
 pub use session_lineage::{AuthParentEntry, AuthParentStatus, LineageCaptureGuard};
 mod hub_config;
 mod hub_dispatch_origin;
+mod hub_in_flight;
+pub use hub_in_flight::{PendingPromptSalvage, PromptSalvageRequest, UndeliveredPromptSalvage};
 mod hub_subagents;
 mod hub_wrap_up;
 pub use hub_config::ConfigOptionFilter;
@@ -56,7 +58,7 @@ mod hub_managed_calls;
 pub use hub_managed_calls::{
     NoticeClaimGuard, NoticeRequeueRequest, OwnerNoticeWithdrawalOp, OwnerQueueMutation,
     PendingNoticeWithdrawal, PendingRecoveryPark, PendingUndeliveredRequeue, RetainedLogScan,
-    StoreAckSink, UndeliveredRequeue,
+    StoreAckRx, StoreAckSink, UndeliveredRequeue,
 };
 mod hub_peer_notice;
 pub use hub_peer_notice::PromptProgress;
@@ -555,7 +557,8 @@ struct Session {
     runtime_epochs: runtime_epoch_fence::EpochFence,
     /// A user Clear is committing: queued prompts wait and Steer is refused.
     clear_pending: bool,
-    hibernated: bool,
+    exit_flags: hub_queue::ExitFlags,
+    active_turn_id: Option<String>,
     /// Active fork/handoff captures pinning this session against concurrent Clear.
     lineage_pins: usize,
     /// Lowest event seq whose `AppendEvent` was rejected by the store queue
@@ -634,6 +637,10 @@ struct Session {
     explicit: hub_queue::ExplicitIntent,
     /// A channel/preflight-owned prompt has not reached its runtime yet.
     dispatch_pending: Option<u64>,
+    /// Popped queue head retained in durable `sessions.queue` until the atomic
+    /// `(sessions.queue, settings[session_in_flight_prompts:<sid>])` handoff
+    /// transaction commits before wire transmission (R5-H2).
+    durable_handoff_head: Option<(u64, QueuedMessage)>,
     /// Client message ids of prompts this Hub recently handed to a worker. A
     /// reconnecting client resends every unconfirmed submit; between the dispatch
     /// and the persisted user echo only this window knows the prompt already
@@ -1324,6 +1331,22 @@ pub enum StoreWrite {
         #[serde(skip)]
         ack_id: Option<u64>,
     },
+    /// Atomically commit `sessions.queue`/`drafts` alongside a per-command
+    /// in-flight prompt upsert or deduplicated salvage transaction (R5-H1, R5-H2).
+    UpdatePendingInFlight {
+        session_id: String,
+        queue: Vec<QueuedMessage>,
+        drafts: Vec<QueuedMessage>,
+        op: crate::store::InFlightPromptOp,
+        #[serde(skip)]
+        ack_id: Option<u64>,
+    },
+    /// FIFO retirement of tracked in-flight prompt entries without disturbing
+    /// `seen_receipts` or unrelated commands.
+    MutateInFlightPrompts {
+        session_id: String,
+        mutation: crate::store::InFlightPromptMutation,
+    },
     /// Persist the manual session ordering (a `position` per id) so a drag-
     /// arranged list survives a daemon restart.
     UpdateWorkspaceOrder {
@@ -1423,6 +1446,16 @@ pub fn estimated_store_write_bytes(write: &StoreWrite) -> usize {
                     }))
             },
         ),
+        StoreWrite::UpdatePendingInFlight {
+            session_id,
+            queue,
+            drafts,
+            op,
+            ..
+        } => hub_in_flight::estimated_in_flight_write_bytes(session_id, queue, drafts, op),
+        StoreWrite::MutateInFlightPrompts { session_id, .. } => {
+            session_id.len().saturating_add(128)
+        }
         StoreWrite::UpsertWakeup {
             session_id, prompt, ..
         } => session_id
@@ -2325,8 +2358,7 @@ impl Hub {
                     &mut reached_start,
                 );
                 let owner_turn_seq = restored_owner_turn(&log, reached_start);
-                let hibernated =
-                    context_rollover::restored_hibernated(self, &id, meta.status, &log);
+                let exit_flags = self.restored_exit_flags(&id, meta.status, &log);
                 for envelope in &log {
                     let _ = history_reducer.reduce(envelope.clone());
                 }
@@ -2344,7 +2376,8 @@ impl Hub {
                         machine_lineage: None,
                         runtime_epochs: Default::default(),
                         clear_pending: false,
-                        hibernated,
+                        exit_flags,
+                        active_turn_id: None,
                         lineage_pins: 0,
                         unpersisted_min_seq: None,
                         cancel_handoff_pending: false,
@@ -2369,13 +2402,12 @@ impl Hub {
                         deferred_scheduled_drafts: Vec::new(),
                         steer_reservations: self.restored_steer_reservations(&id),
                         in_flight: (defer_missing_busy && was_busy)
-                            || runtime.is_some_and(|worker| {
-                                worker.current_turn_id.is_some() || worker.pending_prompt_count > 0
-                            }),
+                            || runtime.is_some_and(WorkerSnapshot::owns_in_flight_turn),
                         in_flight_epoch: 0,
                         delivery_hold: self.restored_delivery_hold(&id),
                         explicit,
                         dispatch_pending: None,
+                        durable_handoff_head: None,
                         dispatched_cmids: VecDeque::new(),
                         dispatched_origins: HashMap::new(),
                         dispatched_origin_order: VecDeque::new(),
@@ -2499,55 +2531,6 @@ impl Hub {
                 .runtime_reconciliation
                 .lock()
                 .contains(&worker.session_id)
-        }
-    }
-
-    /// Project a worker lifecycle into the Hub. An idle Running snapshot must
-    /// not hide a restart-interruption that just recorded the lost prompt.
-    pub fn project_runtime_status(&self, session_id: &str, status: Status, detail: Option<String>) {
-        if status == Status::Running && self.status(session_id) == Some(Status::Interrupted) {
-            return;
-        }
-        // A reconnect restates the level of a worker that already crashed.
-        // Appending it again would report the recorded crash as a new one,
-        // unless a detail-less worker death replaces a recoverable step-failure
-        // hold whose worker is no longer alive.
-        if status == Status::Crashed
-            && self.status(session_id) == Some(Status::Crashed)
-            && match detail.as_deref() {
-                None => !self
-                    .latest_crash_detail(session_id)
-                    .as_deref()
-                    .is_some_and(cowboy_store::account_controls::is_step_failure),
-                Some(detail) => self.latest_crash_detail(session_id).as_deref() == Some(detail),
-            }
-        {
-            return;
-        }
-        self.set_status(session_id, status, detail);
-    }
-
-    fn record_restart_interruption(&self, session_id: &str) {
-        self.inner
-            .restart_interrupted
-            .lock()
-            .insert(session_id.to_owned());
-        self.set_status(
-            session_id,
-            Status::Interrupted,
-            Some("turn cut off by a cowboy restart — it never finished".to_owned()),
-        );
-    }
-
-    /// A worker snapshot reflects events the Controller may not have
-    /// received yet. When the restored turn's own end is replayed after
-    /// the snapshot, the turn did finish: undo the restart interruption
-    /// instead of reporting a completed answer as cut off.
-    pub fn settle_restart_interruption(&self, session_id: &str) {
-        if self.inner.restart_interrupted.lock().remove(session_id)
-            && self.status(session_id) == Some(Status::Interrupted)
-        {
-            self.set_status(session_id, Status::Running, None);
         }
     }
 
@@ -3103,7 +3086,8 @@ impl Hub {
                     machine_lineage: None,
                     runtime_epochs: Default::default(),
                     clear_pending: false,
-                    hibernated: false,
+                    exit_flags: hub_queue::ExitFlags::default(),
+                    active_turn_id: None,
                     lineage_pins: 0,
                     unpersisted_min_seq: None,
                     cancel_handoff_pending: false,
@@ -3132,6 +3116,7 @@ impl Hub {
                     delivery_hold: None,
                     explicit: hub_queue::ExplicitIntent::default(),
                     dispatch_pending: None,
+                    durable_handoff_head: None,
                     dispatched_cmids: VecDeque::new(),
                     dispatched_origins: HashMap::new(),
                     dispatched_origin_order: VecDeque::new(),
@@ -3432,7 +3417,10 @@ impl Hub {
                         format!("{}{session_id}", settings_keys::SESSION_QUEUE_PAUSED_PREFIX),
                         serde_json::Value::Bool(paused),
                     );
-                    (true, s.hibernated && s.meta.status == Status::Exited)
+                    (
+                        true,
+                        s.exit_flags.allows_exited_revive() && s.meta.status == Status::Exited,
+                    )
                 }
                 _ => (false, false),
             }
@@ -3796,6 +3784,15 @@ impl Hub {
             if hub_events::idle_sandbox_loss(was, s.in_flight, status, detail.as_deref()) {
                 (status, detail) = (Status::Exited, None);
             }
+            if let Some(changed) =
+                Self::suppress_clean_recycle_under_failure_hold(s, was, status, detail.as_deref())
+            {
+                drop(sessions);
+                if changed {
+                    self.broadcast_session(session_id);
+                }
+                return true;
+            }
             if status == Status::Busy && was != Status::Busy {
                 s.turn_completion_latched = false;
             }
@@ -3805,6 +3802,9 @@ impl Hub {
                 status,
                 Status::Exited | Status::Crashed | Status::Interrupted
             );
+            if terminated || (completed_turn && s.dispatch_pending.is_none()) {
+                s.active_turn_id = None;
+            }
             if (completed_turn || terminated) && s.dispatch_pending.is_none() {
                 s.in_flight = false;
                 s.dispatch_pending = None;
@@ -3833,23 +3833,13 @@ impl Hub {
                         s.meta.provider_generation_digest.clone(),
                     )
                 });
-            let next_hibernated =
-                status == Status::Exited && detail.as_deref() == Some("hibernated");
-            if s.hibernated != next_hibernated {
-                s.hibernated = next_hibernated;
-                self.set_setting(
-                    format!("{}{session_id}", settings_keys::SESSION_HIBERNATED_PREFIX),
-                    if next_hibernated {
-                        serde_json::Value::Bool(true)
-                    } else {
-                        serde_json::Value::Null
-                    },
-                );
-            }
+            let auto_revive_exit =
+                self.update_exit_revive_flags(session_id, s, was, status, detail.as_deref());
             s.meta.recoverable_live_worker = false;
             s.meta.status = status;
-            settled_update
+            (settled_update, auto_revive_exit)
         };
+        let (settled_update, auto_revive_exit) = settled_update;
         if status != Status::Starting
             && !(status == Status::Crashed
                 && self.has_active_or_uncertain_provider_reload_rollback(session_id))
@@ -3886,10 +3876,9 @@ impl Hub {
                 status,
             });
         }
-        let hibernated_exit = status == Status::Exited && detail.as_deref() == Some("hibernated");
         self.push(session_id, Event::Lifecycle { status, detail });
         self.broadcast_session(session_id);
-        self.drain_head(session_id, hibernated_exit, false, None);
+        self.drain_head(session_id, auto_revive_exit, false, None);
         true
     }
 

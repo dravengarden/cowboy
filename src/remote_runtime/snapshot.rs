@@ -151,10 +151,21 @@ pub(super) fn apply_snapshot(shared: &Shared, worker: &WorkerSnapshot) -> bool {
     let detail = recoverable_detail.or_else(|| {
         (worker.state == WorkerState::Crashed
             || (worker.state == WorkerState::Exited
-                && worker.exit_detail.as_deref() == Some("hibernated")))
+                && matches!(
+                    worker.exit_detail.as_deref(),
+                    Some("hibernated" | crate::acp_wrap_up::CLEAN_RECYCLE_EXIT_DETAIL)
+                )))
         .then(|| worker.exit_detail.clone())
         .flatten()
     });
+    // Adopt any worker-owned accepted prompt or active turn BEFORE projecting a
+    // dispatchable Running status so a Controller restart never dispatches a
+    // follow-up ahead of an accepted prompt waiting on a config fence (R5-H5).
+    if worker.owns_in_flight_turn()
+        && !matches!(worker.state, WorkerState::Exited | WorkerState::Crashed)
+    {
+        shared.hub.adopt_worker_pending_prompt(&worker.session_id);
+    }
     // The hold is already projected. Re-emitting a terminal status would clear
     // the dispatch guard of an explicit prompt sent before this idle snapshot.
     if !preserves_refusal {
@@ -162,6 +173,9 @@ pub(super) fn apply_snapshot(shared: &Shared, worker: &WorkerSnapshot) -> bool {
             .hub
             .project_runtime_status(&worker.session_id, status, detail);
     }
+    shared
+        .hub
+        .sync_active_turn_id(&worker.session_id, worker.current_turn_id.as_deref());
     shared
         .hub
         .set_recoverable_live_worker(&worker.session_id, live_recoverable);

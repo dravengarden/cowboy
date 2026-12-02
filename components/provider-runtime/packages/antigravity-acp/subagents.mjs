@@ -17,10 +17,22 @@
 // same way. Every stop fails closed: a child `agy` does not confirm stopped
 // ends the unit's `agy` process, so no native work can go on unseen.
 import { randomUUID } from "node:crypto";
-import { stepFailureText, terminalStepFailureFor } from "./evidence.mjs";
+import { isCompactionPrompt } from "./compaction.mjs";
+import {
+  noticeMatchesStepFailure,
+  observedCatalogMissesFor,
+  observedStepFailuresFor,
+  stepFailureText,
+  terminalStepFailureFor,
+} from "./evidence.mjs";
 import { LIMITS, ToolError } from "./facade-tools.mjs";
 import { isUnrestrictedMode } from "./plan-gate.mjs";
-import { agyNotice, isRetryAgyNotice } from "./presentation.mjs";
+import {
+  agyNotice,
+  isRetryAgyNotice,
+  parseAgyWarningEnvelope,
+  UNPARSEABLE_AGY_WARNING,
+} from "./presentation.mjs";
 import { childProjection } from "./projection.mjs";
 import { SubagentDefinitions } from "./subagent-definitions.mjs";
 
@@ -724,6 +736,11 @@ export class Subagents {
         `Orchestrator model "${effectiveChildModel}" requires an explicit (account_id, agy_build) acceptance grant for child subagent replay.`,
       );
     }
+    if (proxy.isModelCatalogStale?.(effectiveChildModel)) {
+      throw new ToolError(
+        "Antigravity lost the selected model from its local catalog (MODEL_NOT_FOUND); the worker must restart before reusing this model.",
+      );
+    }
     const group = this.group(parentId);
     group.started += 1;
     // Latched whatever the child settles to: its traffic shares the log.
@@ -746,11 +763,18 @@ export class Subagents {
       role: trimmedRole,
       definition: def,
       policy: childPolicy,
+      effectiveModel: effectiveChildModel,
       prompt,
+      compaction: isCompactionPrompt([{ type: "text", text: prompt }]),
       state: "starting",
+      reopening: false,
+      reopenToken: undefined,
+      reopenCancelled: false,
+      activeAttempt: undefined,
       announced: false,
       text: "",
       messageId: undefined,
+      terminalNotice: undefined,
       report: "",
       error: undefined,
       stopReason: undefined,
@@ -764,6 +788,7 @@ export class Subagents {
       cursor: undefined,
       killTimer: undefined,
       facadeCleanup: undefined,
+      stepAutoRetries: 0,
       turnCount: 1,
       lastUsedAt: Date.now(),
       settled: undefined,
@@ -795,6 +820,11 @@ export class Subagents {
       const now = proxy.effectiveMode(parentId);
       if (!isUnrestrictedMode(now) && !(now === "plan" && strictlyReadOnly)) {
         throw new ToolError(MODE_CHANGED);
+      }
+      if (proxy.isModelCatalogStale?.(child.effectiveModel)) {
+        throw new ToolError(
+          "Antigravity lost the selected model from its local catalog (MODEL_NOT_FOUND); the worker must restart before reusing this model.",
+        );
       }
     };
     const placeholder = `starting-${randomUUID()}`;
@@ -874,6 +904,9 @@ export class Subagents {
           `Antigravity did not confirm the requested subagent model "${modelOverride.requestedModel}"; nothing was started.`,
         );
       }
+      if (typeof confirmed?.currentValue === "string" && confirmed.currentValue.length > 0) {
+        child.effectiveModel = confirmed.currentValue;
+      }
       child.cursor = await runtime.evidence.mark();
       check();
       child.state = "running";
@@ -900,6 +933,7 @@ export class Subagents {
         },
       });
       proxy.turns.set(nativeId, this.childTurn(nativeId, prompt));
+      proxy.noteConcurrentTurn?.(nativeId);
       runtime.facade.beginTurn(nativeId);
       // The one model label the worker gets for a replayed child, and only
       // when it is confirmed. A child nothing was replayed onto also gets
@@ -920,39 +954,7 @@ export class Subagents {
       // The worker knows the child now: what `agy` sent while it opened.
       this.release(nativeId, publish);
       // A prompt has no timeout of its own: it ends when the turn does.
-      this.request(
-        "session/prompt",
-        { sessionId: nativeId, prompt: [{ type: "text", text: prompt }] },
-        null,
-        // Synchronously: agy answered, so the child closes its turn, fences its
-        // facade immediately, retires pending permissions and UI bindings, and
-        // disarms the stop watchdog.
-        () => {
-          child.replied = true;
-          clearTimeout(child.killTimer);
-          const childTurn = proxy.turns.get(nativeId);
-          if (childTurn) {
-            childTurn.closed = true;
-            proxy.retirePermissions?.({
-              sessionId: nativeId,
-              turn: childTurn,
-              reason: "The subagent finished.",
-            });
-            proxy.planGate?.clearTurn(nativeId, childTurn);
-            proxy.clearResults?.(nativeId, childTurn);
-          }
-          child.facadeCleanup ??= Promise.resolve(
-            (proxy.facade ?? runtime.facade)?.endTurn(nativeId),
-          ).catch(() => {});
-        },
-      )
-        .then((message) => this.settle(child, message))
-        .catch((error) =>
-          this.finishChild(child, "failed", {
-            stopReason: "error",
-            error: String(error?.message ?? error).slice(0, 200),
-          }),
-        );
+      this.dispatchPrompt(child, runtime, [{ type: "text", text: prompt }]);
       return nativeId;
     } catch (error) {
       abandon();
@@ -1032,9 +1034,16 @@ export class Subagents {
         child.terminalNotice = undefined;
         break;
       case "agent_message_chunk": {
-        const notice = agyNotice(update);
-        if (notice) {
-          if (!isRetryAgyNotice(notice)) child.terminalNotice = notice.title;
+        const warning = parseAgyWarningEnvelope(update);
+        if (warning) {
+          if (warning.unparseable) {
+            child.terminalNotice = UNPARSEABLE_AGY_WARNING;
+          } else {
+            const notice = agyNotice(update);
+            if (!notice || !isRetryAgyNotice(notice)) {
+              child.terminalNotice = warning.status;
+            }
+          }
           break;
         }
         if (update.content?.type !== "text") break;
@@ -1053,15 +1062,79 @@ export class Subagents {
     }
   }
 
-  /** The child's prompt ended: classify it and settle its row and waiters. */
-  async settle(child, message) {
+  /** Whether the parent's current mode (including pending switches) still allows `child` to run. */
+  modeAllowsChild(child) {
+    const mode = this.proxy.effectiveMode?.(child.parent);
+    const strictlyReadOnly = Boolean(
+      child.definition && !child.definition.enableWriteTools && !child.definition.enableMcpTools,
+    );
+    return isUnrestrictedMode(mode) || (mode === "plan" && strictlyReadOnly);
+  }
+
+  /** Dispatch one native `session/prompt` on `child` with attempt-bound end-of-attempt fencing. */
+  dispatchPrompt(child, runtime, promptBlocks) {
     const { proxy } = this;
-    if (!RUNNING.has(child.state)) return;
+    const nativeId = child.id;
+    proxy.noteConcurrentTurn?.(nativeId);
+    const attempt = Symbol("child-attempt");
+    const expectedTurn = proxy.turns.get(nativeId);
+    child.activeAttempt = attempt;
+    this.request(
+      "session/prompt",
+      { sessionId: nativeId, prompt: promptBlocks },
+      null,
+      // Synchronously: agy answered this exact attempt, so the child closes
+      // its turn, fences its facade immediately, retires pending permissions
+      // and UI bindings, and disarms the stop watchdog.
+      () => {
+        if (child.activeAttempt !== attempt) return;
+        child.replied = true;
+        clearTimeout(child.killTimer);
+        child.killTimer = undefined;
+        const childTurn = proxy.turns.get(nativeId);
+        if (childTurn && (expectedTurn === undefined || childTurn === expectedTurn)) {
+          childTurn.closed = true;
+          proxy.retirePermissions?.({
+            sessionId: nativeId,
+            turn: childTurn,
+            reason: "The subagent finished.",
+          });
+          proxy.planGate?.clearTurn(nativeId, childTurn);
+          proxy.clearResults?.(nativeId, childTurn);
+        }
+        child.facadeCleanup ??= Promise.resolve(
+          (proxy.facade ?? runtime.facade)?.endTurn(nativeId),
+        ).catch(() => ({ ok: false, unresolved: "cleanup_error" }));
+      },
+    )
+      .then((message) => {
+        if (child.activeAttempt !== attempt) return;
+        return this.settle(child, message, attempt);
+      })
+      .catch((error) => {
+        if (child.activeAttempt !== attempt) return;
+        const failedTurn = proxy.turns.get(nativeId);
+        if (failedTurn && (expectedTurn === undefined || failedTurn === expectedTurn)) {
+          proxy.clearStaleReplayTools?.(nativeId, failedTurn);
+          proxy.turns.delete(nativeId);
+        }
+        this.finishChild(child, "failed", {
+          stopReason: "error",
+          error: String(error?.message ?? error).slice(0, 200),
+        });
+      });
+  }
+
+  /** The child's prompt ended: classify it and settle its row and waiters. */
+  async settle(child, message, attempt = child.activeAttempt) {
+    const { proxy } = this;
+    if (child.activeAttempt !== attempt || !RUNNING.has(child.state)) return;
     const turn = proxy.turns.get(child.id);
     proxy.planGate?.clearTurn(child.id, turn);
     // Fenced first, as for any ending turn: join the synchronous endTurn
     // started when agy answered (or start it now if not yet running).
-    await (child.facadeCleanup ?? proxy.facade.endTurn(child.id).catch(() => {}));
+    await (child.facadeCleanup ??
+      proxy.facade.endTurn(child.id).catch(() => ({ ok: false, unresolved: "cleanup_error" })));
     const runtime = await proxy.runtime;
     const settled = await runtime.evidence
       .settle(child.cursor, child.id, message.result?.stopReason)
@@ -1074,21 +1147,36 @@ export class Subagents {
         transient: 0,
         refusals: [],
       }));
-    if (proxy.turns.get(child.id) === turn) {
-      proxy.clearStaleReplayTools?.(child.id, turn);
-      proxy.turns.delete(child.id);
+    // Any anchored local model-catalog miss observed in the shared `agy` log
+    // indicates the process-wide catalog cache is stale: latch immediately
+    // after settle resolves BEFORE child ownership checks so a timed-out or
+    // retired child never discards process-wide catalog staleness (R4-#18).
+    const observedCatalogMisses = observedCatalogMissesFor(settled);
+    for (const miss of observedCatalogMisses) {
+      proxy.markModelCatalogStale?.(miss.modelKey);
     }
-    if (!RUNNING.has(child.state)) return;
+    const clearTurn = () => {
+      if (proxy.turns.get(child.id) === turn) {
+        proxy.clearStaleReplayTools?.(child.id, turn);
+        proxy.turns.delete(child.id);
+      }
+    };
+    if (child.activeAttempt !== attempt || !RUNNING.has(child.state)) {
+      clearTurn();
+      return;
+    }
     const violation = turn?.violation;
     // The parent's reply carries the worst of what its children settled to.
     if (settled.class !== "ok") (child.parentTurn.childBackends ??= []).push(settled);
     if (violation !== undefined) {
+      clearTurn();
       return this.finishChild(child, "failed", {
         stopReason: "error",
         error: "a built-in Antigravity tool ran despite Cowboy's gate",
       });
     }
     if (settled.class !== "ok") {
+      clearTurn();
       this.finishChild(child, "failed", {
         stopReason: "error",
         error: this.refusalText(settled.class),
@@ -1096,33 +1184,90 @@ export class Subagents {
       // The account is refusing: nothing more is sent from this turn.
       return this.endParent(child.parent);
     }
+    const stepFailure = terminalStepFailureFor(settled);
+    const observedStepFailures = observedStepFailuresFor(settled);
+    const localCatalogMiss = observedCatalogMisses.find((miss) =>
+      noticeMatchesStepFailure(child.terminalNotice, miss),
+    );
+    if (localCatalogMiss !== undefined) {
+      if (child.cancelled || turn?.cancelled || message.result?.stopReason === "cancelled") {
+        clearTurn();
+        return this.finishChild(child, "cancelled", { stopReason: "cancelled" });
+      }
+      clearTurn();
+      return this.finishChild(child, "failed", {
+        stopReason: "error",
+        error: stepFailureText(localCatalogMiss),
+      });
+    }
     if (message.error !== undefined) {
+      clearTurn();
       const text = String(
         message.error?.message ?? "Antigravity ended the subagent with an error",
       ).slice(0, 300);
       return this.finishChild(child, "failed", { stopReason: "error", error: text });
     }
     if (child.cancelled || turn?.cancelled || message.result?.stopReason === "cancelled") {
+      clearTurn();
       return this.finishChild(child, "cancelled", { stopReason: "cancelled" });
     }
-    const stepFailure = terminalStepFailureFor(settled);
-    if (
-      stepFailure !== undefined &&
-      (message.result?.stopReason ?? "end_turn") === "end_turn" &&
-      child.terminalNotice !== undefined
-    ) {
-      return this.finishChild(child, "failed", {
-        stopReason: "error",
-        error: stepFailureText(stepFailure),
-      });
+    // Subagents always share `agy`'s process log with their active parent turn
+    // (and potentially concurrent siblings), and `agy` emits no provider-owned
+    // session-scoped failure event (`agyNotice` is parsed from ordinary text).
+    // Decline automatic recovery in concurrent sessions and fail cleanly when a
+    // warning is corroborated by anchored log failure evidence.
+    if (message.result?.stopReason === "end_turn") {
+      if (
+        stepFailure !== undefined &&
+        noticeMatchesStepFailure(child.terminalNotice, stepFailure)
+      ) {
+        clearTurn();
+        return this.finishChild(child, "failed", {
+          stopReason: "error",
+          error: stepFailureText(stepFailure),
+        });
+      }
+      if (child.terminalNotice !== undefined && observedStepFailures.length > 0) {
+        const matched = observedStepFailures.find((failure) =>
+          noticeMatchesStepFailure(child.terminalNotice, failure),
+        );
+        clearTurn();
+        return this.finishChild(child, "failed", {
+          stopReason: "error",
+          error: matched
+            ? stepFailureText(matched)
+            : "Antigravity ended the subagent after a backend warning.",
+        });
+      }
     }
+    clearTurn();
     return this.finishChild(child, "completed", {
       stopReason: message.result?.stopReason ?? "end_turn",
     });
   }
 
+  /** Invalidate any in-flight `reopen()` reservation on `child`. */
+  invalidateReopen(child) {
+    if (!child) return;
+    child.reopenToken = undefined;
+    if (child.reopening) {
+      child.reopening = false;
+      child.reopenCancelled = true;
+      child.cancelled = true;
+    }
+  }
+
+  /** Whether any subagent across any parent is currently starting, running, or reopening. */
+  hasAnyLive() {
+    for (const child of this.children.values()) {
+      if (RUNNING.has(child.state) || child.reopening) return true;
+    }
+    return false;
+  }
+
   /** End `child` for good, or park it `idle` when a Tier A turn finishes cleanly. */
   finishChild(child, state, { stopReason, error } = {}) {
+    this.invalidateReopen(child);
     if (child.id !== undefined) {
       this.proxy.retirePermissions?.({ sessionId: child.id, reason: "The subagent ended." });
       this.proxy.planGate?.clearTurn(child.id);
@@ -1178,10 +1323,11 @@ export class Subagents {
     if (!group) return;
     const idles = [...group.ids]
       .map((id) => this.children.get(id))
-      .filter((child) => child?.state === "idle")
+      .filter((child) => child?.state === "idle" && !child.reopening)
       .sort((a, b) => (a.lastUsedAt ?? 0) - (b.lastUsedAt ?? 0));
     const excess = idles.length - MAX_IDLE_CHILDREN;
     for (const evicted of idles.slice(0, Math.max(0, excess))) {
+      this.invalidateReopen(evicted);
       evicted.state = "completed";
       this.closeNative(evicted);
       this.retire(evicted);
@@ -1193,6 +1339,7 @@ export class Subagents {
    * finds nothing), its facade session and its mode and call bookkeeping.
    */
   retire(child) {
+    this.invalidateReopen(child);
     const { proxy } = this;
     proxy.modes.delete(child.id);
     proxy.waiting?.delete(child.id);
@@ -1211,6 +1358,7 @@ export class Subagents {
    * goes.
    */
   closeNative(child) {
+    this.invalidateReopen(child);
     if (child.id === undefined || child.closed) return;
     child.closed = true;
     this.closeById(child.id);
@@ -1278,13 +1426,18 @@ export class Subagents {
   ) {
     const { proxy } = this;
     const child = this.owned(parentId, id);
-    if (RUNNING.has(child.state)) {
+    if (RUNNING.has(child.state) || child.reopening) {
       throw new ToolError(
         `Subagent ${id} is currently running; wait for it or stop it before sending another message.`,
       );
     }
     if (child.state !== "idle" || child.closed) {
       throw new ToolError(`Subagent ${id} is closed and cannot receive follow-up messages.`);
+    }
+    if (proxy.isModelCatalogStale?.(child.effectiveModel)) {
+      throw new ToolError(
+        "Antigravity lost the selected model from its local catalog (MODEL_NOT_FOUND); the worker must restart before reusing this model.",
+      );
     }
     const parentTurn = proxy.turns.get(parentId);
     const facadeTurn = parentFacadeTurn ?? proxy.facade?.sessions?.get(parentId)?.turn;
@@ -1315,103 +1468,114 @@ export class Subagents {
     if (typeof decision?.confirm === "function" && !decision.confirm()) {
       throw new ToolError(MODE_CHANGED);
     }
+    // Synchronously reserve the child with a cancellable token before the first
+    // await so concurrent follow-ups, Stop, Kill, or retirement cannot race it.
     const group = this.group(parentId);
-    const runtime = await proxy.runtime;
-    if (
-      proxy.turns.get(parentId) !== parentTurn ||
-      parentTurn.cancelled ||
-      parentTurn.closed ||
-      signal?.aborted
-    ) {
-      throw new ToolError(TURN_ENDED);
-    }
-    const cursor = await runtime.evidence.mark();
-    if (
-      proxy.turns.get(parentId) !== parentTurn ||
-      parentTurn.cancelled ||
-      parentTurn.closed ||
-      signal?.aborted
-    ) {
-      throw new ToolError(TURN_ENDED);
-    }
-    // Complete Tier A reopen reset (§4.3).
-    clearTimeout(child.killTimer);
-    child.killTimer = undefined;
-    child.parentTurn = parentTurn;
-    child.epoch = group.epoch;
-    parentTurn.subagents = true;
-    child.state = "running";
-    child.cancelled = false;
-    child.keepIdleOnCancel = false;
-    child.lastOutcomeState = undefined;
-    child.replied = false;
-    child.text = "";
-    child.messageId = undefined;
-    child.terminalNotice = undefined;
-    child.report = "";
-    child.error = undefined;
-    child.stopReason = undefined;
-    child.facadeCleanup = undefined;
-    child.cursor = cursor;
-    child.turnCount = (child.turnCount ?? 1) + 1;
-    child.lastUsedAt = Date.now();
-    child.done = new Promise((done) => {
-      child.settled = done;
-    });
-    runtime.facade.relinkParentTurn?.(child.id, parentId, facadeTurn);
-    this.announce(child, {
-      capabilities: { cancel: {} },
-      state: { state: "running" },
-    });
-    const messageId = `cowboy-subagent-${child.id}-t${child.turnCount}`;
-    proxy.client({
-      jsonrpc: "2.0",
-      method: "session/update",
-      params: {
-        sessionId: parentId,
-        update: {
-          sessionUpdate: "session_message",
-          messageId,
-          senderSessionId: parentId,
-          recipientSessionId: child.id,
-          recipientMessageId: messageId,
-          content: [{ type: "text", text: message }],
+    const epoch = group.epoch;
+    const reopenToken = Symbol("reopen");
+    child.reopening = true;
+    this.proxy.noteConcurrentTurn?.(child.id);
+    child.reopenToken = reopenToken;
+    child.reopenCancelled = false;
+    const assertReopenValid = () => {
+      if (
+        this.children.get(id) !== child ||
+        child.parent !== parentId ||
+        child.state !== "idle" ||
+        child.closed ||
+        child.reopenToken !== reopenToken ||
+        child.reopenCancelled ||
+        group.epoch !== epoch ||
+        proxy.turns.get(parentId) !== parentTurn ||
+        parentTurn.cancelled ||
+        parentTurn.closed ||
+        parentTurn.uncertain !== undefined ||
+        facadeTurn?.cancelled ||
+        facadeTurn?.ended ||
+        facadeTurn?.uncertain !== undefined ||
+        signal?.aborted
+      ) {
+        throw new ToolError(TURN_ENDED);
+      }
+      if (
+        !this.modeAllowsChild(child) ||
+        (typeof decision?.confirm === "function" && !decision.confirm())
+      ) {
+        throw new ToolError(MODE_CHANGED);
+      }
+      if (proxy.isModelCatalogStale?.(child.effectiveModel)) {
+        throw new ToolError(
+          "Antigravity lost the selected model from its local catalog (MODEL_NOT_FOUND); the worker must restart before reusing this model.",
+        );
+      }
+    };
+    try {
+      const runtime = await proxy.runtime;
+      assertReopenValid();
+      const cursor = await runtime.evidence.mark();
+      assertReopenValid();
+      // Complete Tier A reopen reset (§4.3).
+      child.reopening = false;
+      child.reopenToken = undefined;
+      child.reopenCancelled = false;
+      clearTimeout(child.killTimer);
+      child.killTimer = undefined;
+      child.parentTurn = parentTurn;
+      child.epoch = group.epoch;
+      parentTurn.subagents = true;
+      child.state = "running";
+      child.cancelled = false;
+      child.keepIdleOnCancel = false;
+      child.lastOutcomeState = undefined;
+      child.replied = false;
+      child.text = "";
+      child.messageId = undefined;
+      child.terminalNotice = undefined;
+      child.compaction = isCompactionPrompt([{ type: "text", text: message }]);
+      child.report = "";
+      child.error = undefined;
+      child.stopReason = undefined;
+      child.facadeCleanup = undefined;
+      child.stepAutoRetries = 0;
+      child.cursor = cursor;
+      child.turnCount = (child.turnCount ?? 1) + 1;
+      child.lastUsedAt = Date.now();
+      child.done = new Promise((done) => {
+        child.settled = done;
+      });
+      runtime.facade.relinkParentTurn?.(child.id, parentId, facadeTurn);
+      this.announce(child, {
+        capabilities: { cancel: {} },
+        state: { state: "running" },
+      });
+      const messageId = `cowboy-subagent-${child.id}-t${child.turnCount}`;
+      proxy.client({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          sessionId: parentId,
+          update: {
+            sessionUpdate: "session_message",
+            messageId,
+            senderSessionId: parentId,
+            recipientSessionId: child.id,
+            recipientMessageId: messageId,
+            content: [{ type: "text", text: message }],
+          },
         },
-      },
-    });
-    proxy.turns.set(child.id, this.childTurn(child.id, message));
-    runtime.facade.beginTurn(child.id);
-    this.request(
-      "session/prompt",
-      { sessionId: child.id, prompt: [{ type: "text", text: message }] },
-      null,
-      () => {
-        child.replied = true;
-        clearTimeout(child.killTimer);
-        const childTurn = proxy.turns.get(child.id);
-        if (childTurn) {
-          childTurn.closed = true;
-          proxy.retirePermissions?.({
-            sessionId: child.id,
-            turn: childTurn,
-            reason: "The subagent finished.",
-          });
-          proxy.planGate?.clearTurn(child.id, childTurn);
-          proxy.clearResults?.(child.id, childTurn);
-        }
-        child.facadeCleanup ??= Promise.resolve(
-          (proxy.facade ?? runtime.facade)?.endTurn(child.id),
-        ).catch(() => {});
-      },
-    )
-      .then((reply) => this.settle(child, reply))
-      .catch((error) =>
-        this.finishChild(child, "failed", {
-          stopReason: "error",
-          error: String(error?.message ?? error).slice(0, 200),
-        }),
-      );
-    return child.id;
+      });
+      proxy.turns.set(child.id, this.childTurn(child.id, message));
+      proxy.noteConcurrentTurn?.(child.id);
+      runtime.facade.beginTurn(child.id);
+      this.dispatchPrompt(child, runtime, [{ type: "text", text: message }]);
+      return child.id;
+    } finally {
+      if (child.reopenToken === reopenToken) {
+        child.reopening = false;
+        child.reopenToken = undefined;
+        child.reopenCancelled = false;
+      }
+    }
   }
 
   /** List live (`starting`/`running`) and reusable (`idle`) Tier A children of `parentId`. */
@@ -1456,6 +1620,7 @@ export class Subagents {
   /** Permanently terminate one Tier A child (running or idle). */
   async kill(parentId, id) {
     const child = this.owned(parentId, id);
+    this.invalidateReopen(child);
     child.keepIdleOnCancel = false;
     if (RUNNING.has(child.state)) {
       await this.cancelChild(child);
@@ -1515,6 +1680,7 @@ export class Subagents {
   /** The `StopSubagent` tool: cancels the active turn while keeping the child idle for follow-up. */
   async stop(parentId, id) {
     const child = this.owned(parentId, id);
+    this.invalidateReopen(child);
     if (RUNNING.has(child.state)) {
       child.keepIdleOnCancel = true;
       await this.cancelChild(child);
@@ -1526,7 +1692,11 @@ export class Subagents {
   /** The owner (or the worker) stopped a child's session: it admits nothing more. */
   cancelled(sessionId) {
     const child = this.children.get(sessionId);
-    if (child) child.cancelled = true;
+    if (child) {
+      this.invalidateReopen(child);
+      child.cancelled = true;
+      this.proxy.abortStepRetryWaiters?.(child.id);
+    }
   }
 
   /** The worker's cancel of a child was forwarded to `agy`: the watchdog starts. */
@@ -1543,8 +1713,11 @@ export class Subagents {
   armKill(child) {
     child.cancelled = true;
     if (child.killTimer !== undefined || child.replied) return;
+    const armedAttempt = child.activeAttempt;
     child.killTimer = setTimeout(() => {
-      if (!RUNNING.has(child.state) || child.replied) return;
+      if (child.activeAttempt !== armedAttempt || !RUNNING.has(child.state) || child.replied) {
+        return;
+      }
       this.terminate("a subagent did not confirm it stopped");
     }, this.settleMs);
   }
@@ -1560,6 +1733,7 @@ export class Subagents {
    * ends the row; without one the unit is ended.
    */
   cancelChild(child) {
+    this.invalidateReopen(child);
     if (!RUNNING.has(child.state)) return Promise.resolve();
     child.cancelled = true;
     if (child.id === undefined) return Promise.resolve();
@@ -1568,6 +1742,7 @@ export class Subagents {
       turn.cancelled = true;
       turn.closed = true;
     }
+    this.proxy.abortStepRetryWaiters?.(child.id);
     this.proxy.retirePermissions?.({ sessionId: child.id, reason: "The subagent was cancelled." });
     this.proxy.planGate?.clearTurn(child.id, turn);
     const fence = this.proxy.facade?.endTurn(child.id, { cancelled: true });
@@ -1586,8 +1761,19 @@ export class Subagents {
       : [];
   }
 
+  /** Invalidate any in-flight `reopen()` reservations owned by `parentId`. */
+  invalidateReopens(parentId) {
+    const group = this.groups.get(parentId);
+    if (!group) return;
+    for (const id of group.ids) {
+      const child = this.children.get(id);
+      if (child?.reopening) this.invalidateReopen(child);
+    }
+  }
+
   /** The parent's turn was cancelled: so are its children. */
   async cancelChildren(parentId) {
+    this.invalidateReopens(parentId);
     await Promise.all(this.live(parentId).map((child) => this.cancelChild(child)));
   }
 
@@ -1599,6 +1785,7 @@ export class Subagents {
   halt(parentId) {
     const group = this.groups.get(parentId);
     if (group) group.epoch += 1;
+    this.invalidateReopens(parentId);
     const turn = this.proxy.turns.get(parentId);
     if (turn) {
       turn.cancelled = true;
@@ -1620,6 +1807,7 @@ export class Subagents {
     if (!group) return;
     group.epoch += 1;
     group.started = 0;
+    this.invalidateReopens(parentId);
     const running = this.live(parentId);
     if (!running.length) {
       this.prune();

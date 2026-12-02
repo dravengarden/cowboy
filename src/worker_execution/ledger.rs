@@ -557,6 +557,26 @@ impl Ledger {
         state.readiness = false;
     }
 
+    /// Read-only uncertainty check for command admission before the prompt
+    /// acquires `prompt_lock`; does not overwrite an already-active turn's ID.
+    pub fn check_uncertain(
+        &self,
+        acknowledged_uncertain_sequence: Option<u64>,
+    ) -> Result<(), String> {
+        let state = self.state.lock();
+        if let Some(acknowledged) = acknowledged_uncertain_sequence
+            && let Some(method) = state.record.uncertain_effect.as_deref()
+        {
+            let required = state.record.uncertain_sequence.max(1);
+            if required > acknowledged {
+                return Err(format!(
+                    "Target {method} outcome is uncertain (sequence {required}); review and acknowledge before continuing"
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Atomically verify `acknowledged_uncertain_sequence` (when negotiated /
     /// supplied as `Some`) and open `turn` under the ledger lock so a relay
     /// recording uncertainty cannot race between admission check and turn open.

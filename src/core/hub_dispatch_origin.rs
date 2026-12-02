@@ -196,6 +196,38 @@ impl Hub {
             || s.log.iter().any(|env| env.cmid.as_deref() == Some(cmid))
     }
 
+    /// Non-consuming check mirroring [`Self::take_pending_echo_for_undelivered`]
+    /// so durable salvage can validate eligibility BEFORE committing SQL without
+    /// consuming the one-shot authorization on a failed transaction (R5-H1).
+    #[must_use]
+    pub fn has_pending_echo_for_undelivered(&self, session_id: &str, cmid: &str) -> bool {
+        let sessions = self.inner.sessions.lock();
+        let Some(s) = sessions.get(session_id) else {
+            return false;
+        };
+        let echoed = s
+            .dispatched_cmids
+            .iter()
+            .any(|seen| seen.cmid == cmid && seen.echoed)
+            || s.log.iter().any(|env| env.cmid.as_deref() == Some(cmid));
+        let retired_exact = s
+            .dispatched_origins
+            .get(cmid)
+            .is_some_and(|rec| rec.undelivered_retired)
+            || s.committed_parked_cmids.iter().any(|c| c == cmid);
+        let parked_in_lifetime = self
+            .inner
+            .notice_claims
+            .lock()
+            .parked_recovery_cmids
+            .get(session_id)
+            .is_some_and(|ids| ids.iter().any(|c| c == cmid));
+        let parked_or_retired = retired_exact
+            || parked_in_lifetime
+            || s.drafts.iter().any(|m| m.cmid.as_deref() == Some(cmid));
+        !echoed && !parked_or_retired && s.pending_echoes.contains_key(cmid)
+    }
+
     /// Consume a single-use pending echo authorization when an unverified
     /// (e.g. post-restart) `UndeliveredPrompt` arrives for an un-echoed
     /// dispatch. Returns `None` if already echoed or not armed.

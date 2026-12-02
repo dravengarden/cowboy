@@ -46,6 +46,8 @@ fn store_write_session_id(write: &StoreWrite) -> Option<&str> {
         | StoreWrite::FreezeLineagePrefix { session_id, .. }
         | StoreWrite::UpdatePending { session_id, .. }
         | StoreWrite::MarkReloadStopAttempted { session_id, .. }
+        | StoreWrite::UpdatePendingInFlight { session_id, .. }
+        | StoreWrite::MutateInFlightPrompts { session_id, .. }
         | StoreWrite::UpdateMobileReviewState { session_id, .. }
         | StoreWrite::UpsertWakeup { session_id, .. }
         | StoreWrite::DeleteWakeup { session_id } => Some(session_id),
@@ -68,7 +70,8 @@ fn store_write_ack_id(write: &StoreWrite) -> Option<u64> {
         | StoreWrite::UpdatePending { ack_id, .. }
         | StoreWrite::ReloadProviderWithRollback { ack_id, .. }
         | StoreWrite::MarkReloadStopAttempted { ack_id, .. }
-        | StoreWrite::RollbackProvider { ack_id, .. } => *ack_id,
+        | StoreWrite::RollbackProvider { ack_id, .. }
+        | StoreWrite::UpdatePendingInFlight { ack_id, .. } => *ack_id,
         _ => None,
     }
 }

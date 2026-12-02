@@ -88,6 +88,35 @@ adapter's lock moves `url` to 2.5.9 for RUSTSEC-2026-0592 (unbounded
 recursion in `Url::origin()` on nested `blob:` URLs). Native pins and its
 component release are unchanged.
 
+Component release 3.178.0 records `cowboy.provider-runtime` 1.3.54
+(`cowboy-antigravity-acp` 1.0.46), adding strictly fenced in-turn automatic
+continuation for transient non-refusal Antigravity backend step failures (HTTP
+404 `NOT_FOUND` and terminal 5xx), non-recoverable stale local model-catalog
+handling (`MODEL_NOT_FOUND`), and negotiated clean turn-boundary worker
+recycling (`cowboy.dev/cleanRecycle` v1): (1) `evidence.mjs` detects bisected
+lines and multiline `REQUEST_FAILURE` JSON payloads (rewinding cursor and
+marking incomplete), treats every anchored `errorreport.go` executor error as
+superseding earlier failures, tracks native `CANCELLED`/499 outcomes, and
+allowlists strictly transient 404/5xx retries without parking accounts; (2)
+`proxy.mjs`, `presentation.mjs`, `subagents.mjs`, and `launch.mjs` add bounded
+in-turn `<cowboy_step_recovery>` continuations with per-replay persisted
+occurrence counts, contiguous post-backoff and correction gap reads that fold
+refusals/catalog misses/progress/cancellations even across Stop, concurrent
+root/subagent log-overlap isolation, immediate process-wide catalog fencing,
+untruncated terminal warning parsing, positive pre-dispatch zero-usage proofs
+with `partial_turn_usage` reporting, and negotiated last-reply worker
+recycling across both success and refusal replies; and (3) `acp.rs`,
+`acp_prompt_finish.rs`, `acp_wrap_up.rs`, `worker.rs`, `core/hub_queue.rs`, and
+`remote_runtime/snapshot.rs` close `cmd_rx` before reverse-FIFO prompt salvage,
+defer `TurnStarted` and ledger admission until `prompt_lock` acquisition, bind
+`TurnEnded` to explicit turn IDs, preserve cancelled error-data usage, honor
+error-reply recycling while keeping failure/account holds, and auto-revive
+eligible unpaused queued follow-ups on `provider_worker_recycled` clean exits.
+`antigravity` advances to 0.2.58, and the six companion Providers pinning
+`cowboy.provider-runtime` advance by one patch version with unchanged runtime
+bytes (`claude-code` 3.20.102, `claude-deepseek` 3.1.119, `codex` 3.6.60,
+`codex-deepseek` 3.1.118, `deepseek-harness` 1.0.75, `grok` 3.2.60).
+
 Component release 3.177.0 records `cowboy.provider-runtime` 1.3.53
 (`cowboy-antigravity-acp` 1.0.45), delivering Stage 3 of Antigravity
 orchestration (Cowboy-Hosted Swarm): `swarm-durable.mjs`, `facade-tools.mjs`,

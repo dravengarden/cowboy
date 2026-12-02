@@ -48,6 +48,12 @@ mod context_start;
 mod copy;
 mod core_security;
 pub mod draft_documents;
+pub mod in_flight_prompts;
+pub use in_flight_prompts::{
+    InFlightPromptMutation, InFlightPromptOp, PersistedInFlightRow, PersistedInFlightState,
+    apply_mutation_to_state, apply_op_to_state, encode_persisted_in_flight_state,
+    parse_persisted_in_flight_state, persisted_in_flight_key,
+};
 mod managed_calls;
 mod passkey_step_up;
 pub mod prompt_dispatches;

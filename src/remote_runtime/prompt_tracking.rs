@@ -1,27 +1,36 @@
-//! Controller-held in-flight prompt registry for [`super::RemoteRuntime`].
+//! Controller-held in-flight prompt registry and atomic durable salvage for
+//! [`super::RemoteRuntime`] (R4-#8, R5-H1, R5-H2, R5-M7).
 //!
 //! Tracks exact `(command_id, turn_id, session_id, cmid, content, origin,
-//! initiator)` handed off by this Controller BEFORE enqueueing into `pending`,
-//! so worker `UndeliveredPrompt` receipts can restore Owner provenance ONLY
-//! when matching an un-echoed, unfinished command this Controller actually
-//! sent, using the Controller's own `content` rather than worker-supplied text.
+//! initiator, dispatch_boot_id, dispatch_epoch)` handed off by this Controller
+//! BEFORE enqueueing into `pending`, committing the durable per-command record
+//! and queue ownership transfer in one SQL transaction before `send_pending`
+//! may transmit `CoreCommand::Prompt`.
 //!
-//! Entries stay live across `TurnStarted` (because the worker emits
-//! `TurnStarted` before forwarding the prompt to the ACP thread, where
-//! cold-start salvage emits `UndeliveredPrompt`) and retire on the matching
-//! `user_message_chunk` echo, the matching `TurnEnded { turn_id }`, a
-//! `CommandAck` rejection, `UndeliveredPrompt` consumption, or shutdown.
+//! On `RuntimeEvent::UndeliveredPrompt`, `settle_undelivered_prompt` commits
+//! receipt deduplication, tracked-prompt retirement, and queue insertion in
+//! one atomic SQL transaction BEFORE `highwaters` advances and `Frame::Ack` is
+//! sent, and releases only the matching dispatch epoch's in-flight guard.
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
 
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+
+use crate::core::{PromptSalvageRequest, StoreAckRx, UndeliveredPromptSalvage};
 use crate::prompt_origin::DeliveryOrigin;
 use crate::runtime_wire::RuntimeEvent;
+use crate::store::{
+    InFlightPromptMutation, InFlightPromptOp, PersistedInFlightState,
+    parse_persisted_in_flight_state, persisted_in_flight_key,
+};
 
 use super::Shared;
 
 const MAX_IN_FLIGHT_PROMPTS: usize = 2048;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct InFlightPrompt {
     pub(super) session_id: String,
     pub(super) turn_id: String,
@@ -32,12 +41,47 @@ pub(super) struct InFlightPrompt {
     /// Confirmed effective model captured at prompt dispatch for turn-bound
     /// 429 refusal attribution (`docs/antigravity-d3-background-commands.md` §7.2).
     pub(super) model: Option<String>,
+    /// Controller boot identity that minted `dispatch_epoch` (R5-M7).
+    #[serde(default)]
+    pub(super) dispatch_boot_id: Option<String>,
+    /// Exact `Session::in_flight_epoch` owned by this prompt dispatch (R5-M7).
+    #[serde(default)]
+    pub(super) dispatch_epoch: Option<u64>,
+}
+
+impl InFlightPrompt {
+    pub(super) fn matching_dispatch_epoch(&self, current_boot_id: &str) -> Option<u64> {
+        (self.dispatch_boot_id.as_deref() == Some(current_boot_id))
+            .then_some(self.dispatch_epoch)
+            .flatten()
+    }
+}
+
+pub(super) struct PendingUndeliveredPrompt {
+    pub(super) session_id: String,
+    pub(super) worker_epoch: String,
+    pub(super) runtime_seq: u64,
+    pub(super) command_id: String,
+    pub(super) cmid: Option<String>,
+    pub(super) content: Vec<serde_json::Value>,
+    pub(super) error: String,
+}
+
+struct PendingPromptCommit {
+    session_id: String,
+    prompt_json: serde_json::Value,
+    /// `Some(rx)` until `start_prompt_commit_waiter` spawns the waiter task;
+    /// `None` while the waiter task is awaiting the store ACK (still gated!).
+    rx: Option<StoreAckRx>,
 }
 
 #[derive(Default)]
 pub(super) struct InFlightPrompts {
     entries: HashMap<String, InFlightPrompt>,
     order: VecDeque<String>,
+    /// Commands whose durable `UpdatePendingInFlight(Upsert)` commit has not yet
+    /// settled. `send_pending` refuses to transmit any command present here (R5-H2).
+    pending_commits: HashMap<String, PendingPromptCommit>,
     /// Turn-bound confirmed effective model keyed by `(session_id, turn_id)`.
     /// Survives `user_message_chunk` echo so `TurnEnded` receives the exact
     /// model that ran the turn even if the user switched models mid-turn.
@@ -78,25 +122,22 @@ impl InFlightPrompts {
     }
 
     pub(super) fn take_command(&mut self, command_id: &str) -> Option<InFlightPrompt> {
+        self.pending_commits.remove(command_id);
         let entry = self.entries.remove(command_id)?;
         self.order.retain(|id| id != command_id);
         Some(entry)
     }
 
-    pub(super) fn take_matching(
-        &mut self,
+    pub(super) fn peek_matching(
+        &self,
         command_id: &str,
         session_id: &str,
         cmid: Option<&str>,
     ) -> Option<InFlightPrompt> {
-        let matches = self
-            .entries
+        self.entries
             .get(command_id)
-            .is_some_and(|entry| entry.session_id == session_id && entry.cmid.as_deref() == cmid);
-        if !matches {
-            return None;
-        }
-        self.take_command(command_id)
+            .filter(|entry| entry.session_id == session_id && entry.cmid.as_deref() == cmid)
+            .cloned()
     }
 
     pub(super) fn retire_command(&mut self, command_id: &str) {
@@ -114,6 +155,7 @@ impl InFlightPrompts {
             .collect();
         for key in matching_keys {
             self.entries.remove(&key);
+            self.pending_commits.remove(&key);
             self.order.retain(|id| id != &key);
         }
     }
@@ -127,6 +169,7 @@ impl InFlightPrompts {
             .collect();
         for key in matching_keys {
             self.entries.remove(&key);
+            self.pending_commits.remove(&key);
             self.order.retain(|id| id != &key);
         }
     }
@@ -134,6 +177,7 @@ impl InFlightPrompts {
     pub(super) fn clear(&mut self) {
         self.entries.clear();
         self.order.clear();
+        self.pending_commits.clear();
         self.turn_models.clear();
         self.turn_model_order.clear();
     }
@@ -187,9 +231,8 @@ pub(super) fn reserved_origin_for_cmid(cmid: &str) -> Option<DeliveryOrigin> {
     }
 }
 
-/// Build an [`InFlightPrompt`] from Hub provenance outside runtime locks so
-/// callers can insert it into `shared.in_flight_prompts` (a leaf mutex) right
-/// before inserting into `shared.pending`.
+/// Build an [`InFlightPrompt`] from Hub provenance and dispatch epoch outside
+/// runtime locks so callers can admit it durably BEFORE queueing into `pending`.
 pub(super) fn prepare_sent_prompt(
     hub: &crate::core::Hub,
     session_id: &str,
@@ -207,7 +250,165 @@ pub(super) fn prepare_sent_prompt(
         origin,
         initiator,
         model,
+        dispatch_boot_id: Some(hub.boot_id().to_owned()),
+        dispatch_epoch: hub.current_in_flight_epoch(session_id),
     }
+}
+
+/// Atomically admit the durable per-command recovery record + queue ownership
+/// transfer and arm the per-command send gate BEFORE `CoreCommand::Prompt` enters
+/// `shared.pending` (R5-H2). Call [`start_prompt_commit_waiter`] immediately
+/// after inserting the command into `shared.pending`.
+pub(super) fn admit_and_track_prompt(
+    shared: &Arc<Shared>,
+    session_id: &str,
+    command_id: &str,
+    prompt: InFlightPrompt,
+) -> std::result::Result<(), String> {
+    let prompt_json = serde_json::to_value(&prompt)
+        .map_err(|err| format!("failed to encode in-flight prompt: {err}"))?;
+    let ack_rx = shared
+        .hub
+        .admit_durable_in_flight_prompt(session_id, command_id, prompt_json.clone())
+        .map_err(str::to_owned)?;
+    let mut tracked = shared.in_flight_prompts.lock();
+    tracked.record(command_id.to_owned(), prompt);
+    if let Some(rx) = ack_rx {
+        tracked.pending_commits.insert(
+            command_id.to_owned(),
+            PendingPromptCommit {
+                session_id: session_id.to_owned(),
+                prompt_json,
+                rx: Some(rx),
+            },
+        );
+    }
+    drop(tracked);
+    Ok(())
+}
+
+/// Spawn the background waiter for an admitted durable prompt commit if a Tokio
+/// runtime is active and the waiter has not been spawned yet.
+pub(super) fn start_prompt_commit_waiter(shared: &Arc<Shared>, command_id: &str) {
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    let taken = {
+        let mut tracked = shared.in_flight_prompts.lock();
+        tracked
+            .pending_commits
+            .get_mut(command_id)
+            .and_then(|slot| {
+                slot.rx
+                    .take()
+                    .map(|rx| (slot.session_id.clone(), slot.prompt_json.clone(), rx))
+            })
+    };
+    let Some((session_id, prompt_json, rx)) = taken else {
+        return;
+    };
+    let shared = Arc::clone(shared);
+    let command_id = command_id.to_owned();
+    handle.spawn(async move {
+        let committed = matches!(rx.await, Ok(Ok(true)));
+        if committed {
+            shared.hub.mirror_in_flight_op_memory_only(
+                &session_id,
+                &InFlightPromptOp::Upsert {
+                    command_id: command_id.clone(),
+                    prompt: prompt_json,
+                    update_pending_queue: false,
+                },
+            );
+            shared
+                .in_flight_prompts
+                .lock()
+                .pending_commits
+                .remove(&command_id);
+            let _ = shared.notify.send(());
+            return;
+        }
+        // Durable commit failed: command was gated and NEVER transmitted on the wire.
+        let removed_cmd = {
+            let mut pending = shared.pending.lock();
+            let removed = pending.remove(&command_id);
+            if removed.is_some() {
+                shared.sent.lock().remove(&command_id);
+                shared.attempted_sends.lock().remove(&command_id);
+                shared.retransmitted_sends.lock().remove(&command_id);
+                shared.fenced_commands.lock().remove(&command_id);
+            }
+            removed
+        };
+        if let Some(cmd) = removed_cmd {
+            super::notice_recovery::requeue_rejected_command(
+                &shared,
+                &session_id,
+                Some(cmd),
+                Some("failed to persist in-flight prompt; prompt remains queued".to_owned()),
+            );
+        } else {
+            shared.in_flight_prompts.lock().retire_command(&command_id);
+        }
+    });
+}
+
+/// True while `command_id`'s durable in-flight record has not yet committed to
+/// storage; `send_pending` skips transmitting the prompt until this clears (R5-H2).
+pub(super) fn is_prompt_commit_pending(
+    shared: &Arc<Shared>,
+    _session_id: &str,
+    command_id: &str,
+) -> bool {
+    let needs_spawn = {
+        let tracked = shared.in_flight_prompts.lock();
+        match tracked.pending_commits.get(command_id) {
+            None => return false,
+            Some(slot) => slot.rx.is_some(),
+        }
+    };
+    if needs_spawn {
+        start_prompt_commit_waiter(shared, command_id);
+    }
+    shared
+        .in_flight_prompts
+        .lock()
+        .pending_commits
+        .contains_key(command_id)
+}
+
+fn load_persisted_state_from_hub(
+    hub: &crate::core::Hub,
+    session_id: &str,
+) -> PersistedInFlightState {
+    parse_persisted_in_flight_state(hub.setting(&persisted_in_flight_key(session_id)).as_ref())
+}
+
+fn find_persisted_matching(
+    state: &PersistedInFlightState,
+    session_id: &str,
+    command_id: &str,
+    cmid: Option<&str>,
+) -> Option<InFlightPrompt> {
+    state.prompts.iter().find_map(|row| {
+        if row.command_id != command_id {
+            return None;
+        }
+        let parsed: InFlightPrompt = serde_json::from_value(row.prompt.clone()).ok()?;
+        (parsed.session_id == session_id && parsed.cmid.as_deref() == cmid).then_some(parsed)
+    })
+}
+
+/// Retire a tracked prompt from both in-memory and durable Controller state
+/// without disturbing `seen_receipts`.
+pub(super) fn retire_command(shared: &Shared, session_id: &str, command_id: &str) {
+    shared.in_flight_prompts.lock().retire_command(command_id);
+    shared.hub.mutate_in_flight_prompts(
+        session_id,
+        InFlightPromptMutation::RetireCommand {
+            command_id: command_id.to_owned(),
+        },
+    );
 }
 
 /// Retire tracked in-flight prompts once the worker confirms delivery via a
@@ -223,6 +424,12 @@ pub(super) fn observe_worker_event(shared: &Shared, session_id: &str, event: &Ru
                 .in_flight_prompts
                 .lock()
                 .retire_turn(session_id, turn_id);
+            shared.hub.mutate_in_flight_prompts(
+                session_id,
+                InFlightPromptMutation::RetireTurn {
+                    turn_id: turn_id.clone(),
+                },
+            );
         }
         RuntimeEvent::Update {
             update,
@@ -233,25 +440,39 @@ pub(super) fn observe_worker_event(shared: &Shared, session_id: &str, event: &Ru
             == Some("user_message_chunk") =>
         {
             shared.in_flight_prompts.lock().retire_cmid(session_id, id);
+            shared.hub.mutate_in_flight_prompts(
+                session_id,
+                InFlightPromptMutation::RetireCmid { cmid: id.clone() },
+            );
         }
         _ => {}
     }
 }
 
-/// Look up provenance for a Controller-owned `CoreCommand::Prompt` (from
-/// `shared.pending`, never worker-authored) when rejected or parked on recovery.
+/// Look up provenance and bound dispatch epoch for a Controller-owned
+/// `CoreCommand::Prompt` (from `shared.pending`, never worker-authored) when
+/// rejected or parked on recovery.
 pub(super) fn provenance_for_controller_command(
     shared: &Shared,
     session_id: &str,
     command_id: &str,
     cmid: Option<&str>,
-) -> (Option<DeliveryOrigin>, Option<DeliveryOrigin>) {
-    if let Some(tracked) = shared.in_flight_prompts.lock().take_command(command_id)
+) -> (Option<DeliveryOrigin>, Option<DeliveryOrigin>, Option<u64>) {
+    let tracked = shared.in_flight_prompts.lock().take_command(command_id);
+    shared.hub.mutate_in_flight_prompts(
+        session_id,
+        InFlightPromptMutation::RetireCommand {
+            command_id: command_id.to_owned(),
+        },
+    );
+    if let Some(tracked) = tracked
         && tracked.session_id == session_id
     {
-        return (tracked.origin, tracked.initiator);
+        let epoch = tracked.matching_dispatch_epoch(shared.hub.boot_id());
+        return (tracked.origin, tracked.initiator, epoch);
     }
-    provenance_from_hub_or_reserved(&shared.hub, session_id, cmid)
+    let (origin, initiator) = provenance_from_hub_or_reserved(&shared.hub, session_id, cmid);
+    (origin, initiator, None)
 }
 
 pub(super) fn provenance_from_hub_or_reserved(
@@ -273,28 +494,211 @@ fn join_content_text(content: &[serde_json::Value]) -> String {
         .iter()
         .filter_map(|value| value.get("text").and_then(serde_json::Value::as_str))
         .collect::<Vec<_>>()
-        .join(
-            "
-",
-        )
+        .join("\n")
 }
 
-/// Handle a worker-reported `RuntimeEvent::UndeliveredPrompt` (non-`call-notice:`).
-///
-/// - If `(command_id, session_id, cmid)` matches an un-echoed entry this
-///   Controller actually sent, consume that entry and requeue the Controller's
-///   OWN `content` and recorded `(origin, initiator)` — ignoring worker text.
-/// - Otherwise, if `cmid` is an un-echoed hydrated pending echo (e.g. across a
-///   Controller restart), consume it once and:
-///   - for `cowboy-superagent:`, abandon without requeue (matching
-///     `Hub::requeue_prompt`'s no-replay supervision contract);
-///   - for `call-notice:`, drop (call notices use durable `notice_recovery`);
-///   - for other reserved prefixes (`managed-call:`, `session-notice:`), keep
-///     the reserved `cmid` with its non-owner `reserved_origin_for_cmid`;
-///   - for unreserved `cmid`s, downgrade to `Cowboy("worker_requeue")` and
-///     strip `cmid = None` so worker-supplied text can never mint Owner
-///     provenance or collide with immutable records.
-/// - Otherwise (already echoed, forged, or replayed), drop without requeuing.
+async fn run_durable_prompt_salvage(
+    shared: &Shared,
+    req: PromptSalvageRequest,
+    command_id: &str,
+    error: String,
+) -> Result<()> {
+    let session_id = req.session_id.clone();
+    match shared.hub.preview_and_send_undelivered_prompt_salvage(req) {
+        UndeliveredPromptSalvage::NoStore { applied } => {
+            shared.in_flight_prompts.lock().retire_command(command_id);
+            if applied {
+                shared.hub.broadcast_error(Some(session_id), error);
+            }
+            Ok(())
+        }
+        UndeliveredPromptSalvage::Rejected(reason) => {
+            anyhow::bail!("undelivered prompt salvage rejected for {session_id}: {reason}")
+        }
+        UndeliveredPromptSalvage::Pending(mut preview, rx) => match rx.await {
+            Ok(Ok(true)) => {
+                shared.hub.commit_undelivered_prompt_salvage(&mut preview);
+                shared.in_flight_prompts.lock().retire_command(command_id);
+                shared.hub.broadcast_error(Some(session_id), error);
+                Ok(())
+            }
+            Ok(Ok(false)) => {
+                shared.hub.abort_undelivered_prompt_salvage(&mut preview);
+                shared.in_flight_prompts.lock().retire_command(command_id);
+                Ok(())
+            }
+            Ok(Err(err)) => {
+                shared.hub.abort_undelivered_prompt_salvage(&mut preview);
+                anyhow::bail!("durable undelivered prompt salvage failed for {session_id}: {err}")
+            }
+            Err(_) => {
+                shared.hub.abort_undelivered_prompt_salvage(&mut preview);
+                anyhow::bail!(
+                    "store writer closed before confirming undelivered prompt salvage for {session_id}"
+                )
+            }
+        },
+    }
+}
+
+/// Durably settle a non-`call-notice:` `UndeliveredPrompt` BEFORE advancing
+/// `highwaters` and sending `Frame::Ack`: commits receipt deduplication,
+/// tracked-prompt retirement, and `sessions.queue` insertion in ONE SQL
+/// transaction, releasing ONLY the matching dispatch epoch's guard (R5-H1, R5-M7).
+pub(super) async fn settle_undelivered_prompt(
+    shared: &Shared,
+    pending: PendingUndeliveredPrompt,
+) -> Result<()> {
+    if !shared.hub.accepts_runtime_projection(&pending.session_id) {
+        return Ok(());
+    }
+    let _commit_guard = shared.hub.pending_commit_lock(&pending.session_id).await;
+    let receipt_key = format!("worker:{}:{}", pending.worker_epoch, pending.runtime_seq);
+    let store = shared
+        .native_store
+        .lock()
+        .as_ref()
+        .map(|(_, store)| store.clone());
+    let persisted = if let Some(store) = store.as_ref() {
+        store
+            .load_in_flight_prompt_state(&pending.session_id)
+            .await?
+    } else {
+        load_persisted_state_from_hub(&shared.hub, &pending.session_id)
+    };
+    if persisted.seen_receipts.iter().any(|k| k == &receipt_key) {
+        shared
+            .in_flight_prompts
+            .lock()
+            .retire_command(&pending.command_id);
+        return Ok(());
+    }
+
+    let tracked = shared
+        .in_flight_prompts
+        .lock()
+        .peek_matching(
+            &pending.command_id,
+            &pending.session_id,
+            pending.cmid.as_deref(),
+        )
+        .or_else(|| {
+            find_persisted_matching(
+                &persisted,
+                &pending.session_id,
+                &pending.command_id,
+                pending.cmid.as_deref(),
+            )
+        });
+    if let Some(tracked) = tracked {
+        if tracked.cmid.as_deref().is_some_and(|id| {
+            shared.hub.is_cmid_already_echoed(&pending.session_id, id)
+                || shared.hub.is_cmid_parked_or_fenced(&pending.session_id, id)
+        }) {
+            tracing::warn!(
+                session = %pending.session_id,
+                command_id = %pending.command_id,
+                "dropping UndeliveredPrompt for already-echoed or parked-draft dispatch"
+            );
+            retire_command(shared, &pending.session_id, &pending.command_id);
+            return Ok(());
+        }
+        let text = join_content_text(&tracked.content);
+        let expected_in_flight_epoch = tracked.matching_dispatch_epoch(shared.hub.boot_id());
+        let req = PromptSalvageRequest {
+            session_id: pending.session_id,
+            text,
+            content: tracked.content,
+            cmid: tracked.cmid,
+            origin: tracked.origin,
+            initiator: tracked.initiator,
+            expected_in_flight_epoch,
+            command_id: pending.command_id.clone(),
+            receipt_key,
+            require_tracked: true,
+        };
+        return run_durable_prompt_salvage(shared, req, &pending.command_id, pending.error).await;
+    }
+
+    settle_untracked_undelivered_prompt(shared, pending, receipt_key).await
+}
+
+async fn settle_untracked_undelivered_prompt(
+    shared: &Shared,
+    pending: PendingUndeliveredPrompt,
+    receipt_key: String,
+) -> Result<()> {
+    // Fail-closed unverified fallback (only with an armed un-echoed cmid).
+    let Some(id) = pending.cmid else {
+        tracing::warn!(
+            session = %pending.session_id,
+            "dropping unverified UndeliveredPrompt without cmid"
+        );
+        return Ok(());
+    };
+    if !shared
+        .hub
+        .has_pending_echo_for_undelivered(&pending.session_id, &id)
+    {
+        tracing::warn!(
+            session = %pending.session_id,
+            cmid = %id,
+            "dropping unverified or already-echoed UndeliveredPrompt"
+        );
+        return Ok(());
+    }
+    if id.starts_with("cowboy-superagent:") {
+        let _ = shared
+            .hub
+            .take_pending_echo_for_undelivered(&pending.session_id, &id);
+        shared.hub.record_session_error(
+            &pending.session_id,
+            &format!("Super-agent delivery returned without replay: {id}"),
+        );
+        shared
+            .hub
+            .abandon_superagent_prompt(&pending.session_id, &id);
+        shared
+            .hub
+            .broadcast_error(Some(pending.session_id), pending.error);
+        return Ok(());
+    }
+    if crate::agent_model::is_reserved_call_notice_cmid(&id) {
+        tracing::warn!(
+            session = %pending.session_id,
+            cmid = %id,
+            "dropping unverified call-notice UndeliveredPrompt outside notice_recovery"
+        );
+        return Ok(());
+    }
+    let text = join_content_text(&pending.content);
+    let (requeue_cmid, origin, initiator) =
+        if let Some(reserved_origin) = reserved_origin_for_cmid(&id) {
+            (
+                Some(id),
+                Some(reserved_origin.clone()),
+                Some(reserved_origin),
+            )
+        } else {
+            let downgraded = DeliveryOrigin::cowboy("worker_requeue");
+            (None, Some(downgraded.clone()), Some(downgraded))
+        };
+    let req = PromptSalvageRequest {
+        session_id: pending.session_id,
+        text,
+        content: pending.content,
+        cmid: requeue_cmid,
+        origin,
+        initiator,
+        expected_in_flight_epoch: None,
+        command_id: pending.command_id.clone(),
+        receipt_key,
+        require_tracked: false,
+    };
+    run_durable_prompt_salvage(shared, req, &pending.command_id, pending.error).await
+}
+
+#[cfg(test)]
 pub(super) fn handle_undelivered_prompt(
     shared: &Shared,
     session_id: &str,
@@ -303,44 +707,67 @@ pub(super) fn handle_undelivered_prompt(
     content: Vec<serde_json::Value>,
     error: String,
 ) {
-    if !shared.hub.accepts_runtime_projection(session_id) {
+    static TEST_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let seq = TEST_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let pending = PendingUndeliveredPrompt {
+        session_id: session_id.to_owned(),
+        worker_epoch: "test-epoch".to_owned(),
+        runtime_seq: seq,
+        command_id: command_id.to_owned(),
+        cmid: cmid.map(str::to_owned),
+        content,
+        error,
+    };
+    let _ = futures::executor::block_on(settle_undelivered_prompt(shared, pending));
+}
+
+/// Sync fallback for direct `apply_event` callers (tests without a full runtime
+/// stream), consulting durable `SESSION_IN_FLIGHT_PROMPTS_PREFIX` records and
+/// releasing only the matching dispatch epoch (R5-M7).
+pub(super) fn handle_undelivered_from_hub_or_unverified(
+    hub: &crate::core::Hub,
+    session_id: &str,
+    command_id: &str,
+    cmid: Option<&str>,
+    content: Vec<serde_json::Value>,
+    error: String,
+) {
+    if !hub.accepts_runtime_projection(session_id) {
         return;
     }
-    if let Some(tracked) = shared
-        .in_flight_prompts
-        .lock()
-        .take_matching(command_id, session_id, cmid)
-    {
+    let persisted = load_persisted_state_from_hub(hub, session_id);
+    if let Some(tracked) = find_persisted_matching(&persisted, session_id, command_id, cmid) {
+        hub.mutate_in_flight_prompts(
+            session_id,
+            InFlightPromptMutation::RetireCommand {
+                command_id: command_id.to_owned(),
+            },
+        );
         if tracked.cmid.as_deref().is_some_and(|id| {
-            shared.hub.is_cmid_already_echoed(session_id, id)
-                || shared.hub.is_cmid_parked_or_fenced(session_id, id)
+            hub.is_cmid_already_echoed(session_id, id)
+                || hub.is_cmid_parked_or_fenced(session_id, id)
         }) {
-            tracing::warn!(
-                session = %session_id,
-                %command_id,
-                "dropping UndeliveredPrompt for already-echoed or parked-draft dispatch"
-            );
             return;
         }
         let text = join_content_text(&tracked.content);
-        shared.hub.requeue_prompt(
+        let expected_epoch = tracked.matching_dispatch_epoch(hub.boot_id());
+        hub.requeue_prompt_for_epoch(
             session_id,
             text,
             tracked.content,
             tracked.cmid,
             tracked.origin,
             tracked.initiator,
+            expected_epoch,
         );
-        shared
-            .hub
-            .broadcast_error(Some(session_id.to_owned()), error);
+        hub.broadcast_error(Some(session_id.to_owned()), error);
         return;
     }
-    handle_unverified_undelivered_prompt(&shared.hub, session_id, cmid, content, error);
+    handle_unverified_undelivered_prompt(hub, session_id, cmid, content, error);
 }
 
 /// Fail-closed fallback for an `UndeliveredPrompt` without a matching
-/// Controller-held in-flight command (post-restart or direct `apply_event`).
+/// Controller-held in-flight command (direct `apply_event`).
 pub(super) fn handle_unverified_undelivered_prompt(
     hub: &crate::core::Hub,
     session_id: &str,
@@ -385,23 +812,25 @@ pub(super) fn handle_unverified_undelivered_prompt(
     }
     let text = join_content_text(&content);
     if let Some(reserved_origin) = reserved_origin_for_cmid(id) {
-        hub.requeue_prompt(
+        hub.requeue_prompt_for_epoch(
             session_id,
             text,
             content,
             Some(id.to_owned()),
             Some(reserved_origin.clone()),
             Some(reserved_origin),
+            None,
         );
     } else {
         let downgraded = DeliveryOrigin::cowboy("worker_requeue");
-        hub.requeue_prompt(
+        hub.requeue_prompt_for_epoch(
             session_id,
             text,
             content,
             None,
             Some(downgraded.clone()),
             Some(downgraded),
+            None,
         );
     }
     hub.broadcast_error(Some(session_id.to_owned()), error);
