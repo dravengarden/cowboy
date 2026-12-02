@@ -4,6 +4,7 @@ import {
   columnReverseVisualFirstRowIndex,
   conversationEmptyPresentation,
   historyPrefetchTransition,
+  isVisibleScrollbackBoundaryTerminal,
   magneticHapticTransition,
   restoredTranscriptFollowing,
   scrollbackBoundaryRequestKey,
@@ -821,5 +822,55 @@ test("live-edge viewport restore converges in a short window without waiting 30 
   assertEquals(
     transcriptViewportRestoreTimedOut({ tries: 480, stableFrames: 3, liveEdge: true }),
     false,
+  );
+});
+
+test("visible scrollback polling stops when pagination has not arrived yet", () => {
+  const ready = {
+    managed: true,
+    requested: false,
+    fillActive: false,
+    loadingOlder: false,
+    reachedStart: false,
+    beforeSeq: 6425,
+  };
+  assertEquals(isVisibleScrollbackBoundaryTerminal(ready), false);
+  // Before /bootstrap hydrates pagination, beforeSeq is undefined (not null).
+  // Treating undefined as non-terminal spun a ":none" rAF for 120 frames and
+  // dropped the real cursor once pagination landed.
+  assertEquals(
+    isVisibleScrollbackBoundaryTerminal({
+      managed: true,
+      requested: false,
+      fillActive: false,
+      loadingOlder: undefined,
+      reachedStart: undefined,
+      beforeSeq: undefined,
+    }),
+    true,
+  );
+  assertEquals(
+    isVisibleScrollbackBoundaryTerminal({ ...ready, beforeSeq: null }),
+    true,
+  );
+  assertEquals(
+    isVisibleScrollbackBoundaryTerminal({ ...ready, loadingOlder: true }),
+    true,
+  );
+  assertEquals(
+    isVisibleScrollbackBoundaryTerminal({ ...ready, reachedStart: true }),
+    true,
+  );
+  assertEquals(
+    isVisibleScrollbackBoundaryTerminal({ ...ready, fillActive: true }),
+    true,
+  );
+  assertEquals(
+    isVisibleScrollbackBoundaryTerminal({ ...ready, requested: true }),
+    true,
+  );
+  assertEquals(
+    isVisibleScrollbackBoundaryTerminal({ ...ready, managed: false }),
+    true,
   );
 });
