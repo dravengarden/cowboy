@@ -4,12 +4,34 @@ export interface Clock {
   now(): number;
 }
 
+/** Plain-text clipboard write port for containers and controller hooks. */
+export interface ClipboardService {
+  copyText(text: string): Promise<boolean>;
+}
+
+/** Semantic haptic feedback port (intent-based, never raw durations). */
+export interface HapticsService {
+  navigation(): void;
+  magnetic(): void;
+  confirmation(): void;
+  important(): void;
+  notify(type: "success" | "warning" | "error"): void;
+}
+
+/** Transient user-facing status/toast notifications. */
+export interface NotificationService {
+  notify(message: string): void;
+}
+
 /**
- * What containers read from the outside world through `useServices()`.
- * Production uses the defaults; scenes and tests inject fakes with
- * `ServicesProvider`. Grow this seam one dependency at a time, when a
- * container that a scene needs is split (design/app/audits/0001-html-widget.md).
+ * Pure object ports containers and controller hooks read through `useServices()`.
+ * Never put React hooks inside Services — expose plain functions and promises
+ * so Storybook scenes and unit tests can inject fakes cleanly with
+ * `ServicesProvider`.
  */
 export interface Services {
   clock: Clock;
+  clipboard: ClipboardService;
+  haptics: HapticsService;
+  notifications: NotificationService;
 }

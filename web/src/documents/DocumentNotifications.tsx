@@ -5,6 +5,7 @@ import { UNDO_NOTICE_MS } from "../undoHistory";
 import { MOBILE_NOTICE_BOTTOM } from "../floatingComposerGeometry";
 import { undoEntry } from "../undoActions";
 import { openUndoHistory } from "../UndoHistorySheet";
+import { registerNotificationSink } from "../services/context";
 
 interface Notice {
   id: number;
@@ -23,20 +24,23 @@ function emit(): void {
 export function documentNotice(message: string): void {
   showNotice(message);
 }
+registerNotificationSink(documentNotice);
 export function showNotice(message: string, undoId?: string): void {
   notice = { id: ++sequence, message, ...(undoId ? { undoId } : {}) };
   emit();
 }
-const subscribe = (listener: () => void): () => void => {
+const subscribe = (listener: () => void): (() => void) => {
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
   };
 };
 const read = (): Notice | null => notice;
-export function DocumentNotifications(
-  { mobile = false }: { mobile?: boolean } = {},
-): React.JSX.Element | null {
+export function DocumentNotifications({
+  mobile = false,
+}: {
+  mobile?: boolean;
+} = {}): React.JSX.Element | null {
   const current = useSyncExternalStore(subscribe, read, read);
   const [busy, setBusy] = useState(false);
   if (current === null) return null;
@@ -64,9 +68,7 @@ export function DocumentNotifications(
       // Mobile keeps floating chrome (the Sessions toolbar, the composer
       // actions) on the bottom edge. Lift the notice above it like the
       // app-level error toast instead of covering the controls.
-      sx={mobile
-        ? { bottom: MOBILE_NOTICE_BOTTOM }
-        : undefined}
+      sx={mobile ? { bottom: MOBILE_NOTICE_BOTTOM } : undefined}
     >
       <Alert
         severity="info"
@@ -85,19 +87,19 @@ export function DocumentNotifications(
           },
         }}
         onClose={busy ? undefined : close}
-        action={undoId
-          ? (
+        action={
+          undoId ? (
             <>
               <Button
                 disabled={busy}
                 color="inherit"
                 onClick={() => {
                   setBusy(true);
-                  void undoEntry(undoId).then(close).catch((e: unknown) =>
-                    documentNotice(
-                      e instanceof Error ? e.message : "Could not undo",
+                  void undoEntry(undoId)
+                    .then(close)
+                    .catch((e: unknown) =>
+                      documentNotice(e instanceof Error ? e.message : "Could not undo"),
                     )
-                  )
                     .finally(() => setBusy(false));
                 }}
               >
@@ -131,8 +133,8 @@ export function DocumentNotifications(
                 </IconButton>
               </Tooltip>
             </>
-          )
-          : undefined}
+          ) : undefined
+        }
       >
         {current?.message}
       </Alert>

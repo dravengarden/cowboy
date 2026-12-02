@@ -86,6 +86,8 @@ export const SPLIT_SOURCES = {
     "./pending/OptimisticDraftRow.tsx",
     "./pending/OptimisticDraftRowView.tsx",
     "./pending/PendingPanelHeader.tsx",
+    "./pending/PendingPanelListContent.tsx",
+    "./pending/usePendingPanelController.ts",
     "./PendingPanel.tsx",
     "./pending/usePendingRowLifecycle.ts",
     "./pending/PendingRow.tsx",
