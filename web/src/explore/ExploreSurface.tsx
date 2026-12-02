@@ -9,8 +9,8 @@ import {
   isQuestionPageLoaded,
   loadPreviousQuestionPage,
   loadQuestionPage,
-  useStoreSelector,
-} from "../store";
+  useExploreSurfaceStore,
+} from "./useExploreStoreController";
 import { MobileExploreTasksFallback } from "../tasks/MobileSessionActivityButton";
 import { Transcript } from "../Transcript";
 import { DesktopQuestionDirectoryCommand } from "./DesktopQuestionDirectoryCommand";
@@ -78,16 +78,7 @@ function ExplorePageLoadingSkeleton({
 }
 
 export function ExploreTranscript(props: ExploreTranscriptProps): React.JSX.Element {
-  const { pagination, hasLineage } = useStoreSelector(
-    (snapshot) => {
-      const s = snapshot.sessions.find((e) => e.id === props.sessionId);
-      return {
-        pagination: snapshot.pagination.get(props.sessionId),
-        hasLineage: Boolean(s?.forked_from || s?.continued_from),
-      };
-    },
-    (a, b) => a.pagination === b.pagination && a.hasLineage === b.hasLineage,
-  );
+  const { pagination, hasLineage } = useExploreSurfaceStore(props.sessionId);
   const {
     pages,
     current,

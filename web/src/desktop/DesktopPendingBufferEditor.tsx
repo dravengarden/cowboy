@@ -9,10 +9,8 @@ import {
 import { AttachmentPreviews } from "../PendingPanel";
 import type { AvailableCommand } from "../protocol";
 import { fireLabel } from "../scheduleTime";
-import {
-  type QueuedMessage,
-  useQueueEditHoldStatus,
-} from "../store";
+import type { QueuedMessage } from "../store/types";
+import { useQueueEditHoldStatus } from "./useDesktopStoreControllers";
 import { isImeKeyEvent } from "../imeKey";
 import {
   clearBufferVimMode,

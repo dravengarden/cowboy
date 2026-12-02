@@ -5,7 +5,7 @@ import { navigationHaptic } from "../../haptic";
 import { invalidateDiffCache } from "../../review/diffCache";
 import { useReviewSettings } from "../../review/reviewSettings";
 import { reviewStateKey, worktreeContextId } from "../../reviewDirectoryDefault";
-import { mutateMobileReview as mutateReviewState } from "../../store";
+import { mutateReviewState } from "./reviewStateMutations";
 import { RemoteReviewApp } from "./RemoteReviewApp";
 import { ReviewBottomChrome } from "./ReviewBottomChrome";
 import { ReviewContextSheet } from "./ReviewContextSheet";

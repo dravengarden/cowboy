@@ -34,7 +34,7 @@ import {
   preferredDesktopSplitter,
   visibleDesktopSplitterIds,
 } from "../desktopSplitterKeyboard";
-import { retrySyncNow } from "../../store";
+import { retrySyncNow } from "../useDesktopStoreControllers";
 import {
   DESKTOP_COMPACT_WIDTH_QUERY,
   isPaneZoomed,

@@ -6,7 +6,7 @@ import {
   productSessionAlertVisible,
   subscribeProductSessionAlertVisible,
 } from "../auth/productSessionAlertHost";
-import { retrySyncNow, useHeldDeliveries, useStoreSelector, useSyncStatus } from "../store";
+import { retrySyncNow, useDesktopStatusHasSessionItems, useHeldDeliveries, useSyncStatus } from "./useDesktopStoreControllers";
 import {
   attentionCount,
   syncStatusDetail,
@@ -333,11 +333,7 @@ function useStatusLineSubscriptions(focusedRegion: string | null) {
   const hasApprovalChoice = useDesktopCommandSelector((registered) =>
     registered.some((command) => command.id.startsWith("approval.choice."))
   );
-  const hasSessionItems = useStoreSelector((snapshot) =>
-    focusedRegion === "sessions.list" || focusedRegion === "sessions.rail"
-      ? snapshot.sessions.length > 0 || snapshot.sessionFolders.folders.length > 0
-      : false
-  );
+  const hasSessionItems = useDesktopStatusHasSessionItems(focusedRegion);
   return { topBarHints, hasApprovalChoice, hasSessionItems };
 }
 

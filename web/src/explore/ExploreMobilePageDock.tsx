@@ -29,13 +29,12 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
-import type { Envelope } from "../protocol";
 import {
   isQuestionPageLoaded,
   loadPreviousQuestionPage,
   loadQuestionPage,
-  useStoreSelector,
-} from "../store";
+  useExploreMobileDockStore,
+} from "./useExploreStoreController";
 import { useComposeToggle } from "./composeOnFocusRequest";
 import { PageList, type PageListEntry } from "./ExplorePageList";
 import {
@@ -52,7 +51,6 @@ import {
 } from "./questionPages";
 import { usePages, useQuestionPageIndex } from "./useExplorePages";
 
-const EMPTY_TIMELINE: Envelope[] = [];
 
 const dockCircleButtonSx = {
   width: "max(40px, 2.5rem)",
@@ -504,10 +502,7 @@ function useMobilePageDockState(
   composeOpen: boolean,
   onComposeToggle: (knownPageIds: string[]) => void,
 ) {
-  const timeline = useStoreSelector(
-    (snapshot) => snapshot.timelines.get(sessionId) ?? EMPTY_TIMELINE,
-  );
-  const pagination = useStoreSelector((snapshot) => snapshot.pagination.get(sessionId));
+  const { timeline, pagination } = useExploreMobileDockStore(sessionId);
   const { pages, current, currentIndex, navigate } = usePages(sessionId, timeline);
   const pageIndex = useQuestionPageIndex(
     sessionId,

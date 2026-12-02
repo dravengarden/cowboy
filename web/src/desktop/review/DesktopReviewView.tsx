@@ -26,7 +26,7 @@ import { useReviewWorkbenchCommands } from "./useReviewWorkbenchCommands";
 import { REVIEW_DOCUMENT_REGION, type ReviewWorkbench, useReviewWorkbench } from "./useReviewWorkbench";
 import { useElementWidth } from "./useReviewTabsState";
 import { toggleReviewDiffContext, toggleReviewDiffLayout } from "./reviewDiffLayout";
-import { notify } from "../../store";
+import { notify } from "./reviewNotifications";
 import { ReviewNavigatorSplitter, useNavigatorWidth } from "./ReviewNavigatorSplitter";
 import { DesktopModal } from "../DesktopModal";
 import { ReviewLanguageLayer } from "./ReviewLanguageLayer";

@@ -1,7 +1,7 @@
 import { useDocumentScrollRestoration } from "./useDocumentScrollRestoration";
 import { Box, CircularProgress, Stack } from "@mui/material";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { mutateMobileReview as mutateReviewState } from "../../store";
+import { mutateReviewState } from "./reviewStateMutations";
 import { useSurfaceProfile } from "../../surface/SurfaceProfile";
 import { CodeApiError, type CodeLocation, fetchCodeDiffPage, fetchCodeFile, fetchCodeFilePage, isTransientCodeApiStatus, shouldCloseUnavailableSource } from "../../review/codeApi";
 import { loadCodeDiff } from "../../review/diffCache";

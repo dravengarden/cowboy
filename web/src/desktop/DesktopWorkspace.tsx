@@ -32,7 +32,7 @@ import {
   DesktopPaneCollapseButton,
   DesktopRailCount,
 } from "./DesktopPaneCollapse";
-import { useStoreSelector } from "../store";
+import { useDesktopPromptRailCounts } from "./useDesktopStoreControllers";
 import { useDesktopWorkView } from "./review/useDesktopWorkView";
 import { DesktopWorkViewTabs } from "./review/DesktopWorkViewTabs";
 import { TRANSCRIPT_HIDDEN_REASON } from "./review/conversationViewCommands";
@@ -50,16 +50,10 @@ const PROMPT_MIN = DESKTOP_PROMPT_MIN;
 const CONVERSATION_MIN = DESKTOP_CONVERSATION_MIN;
 // A Prompt that inherits the Conversation's width stays a readable writing
 // column instead of a full-window line length.
-const NO_MESSAGES: readonly unknown[] = [];
 
 /** Queue and draft counts stay visible on the collapsed Prompt rail. */
 function PromptRailCounts({ sessionId }: { sessionId: string }): React.JSX.Element {
-  const queued = useStoreSelector((state) =>
-    (state.queues.get(sessionId) ?? NO_MESSAGES).length
-  );
-  const drafts = useStoreSelector((state) =>
-    (state.drafts.get(sessionId) ?? NO_MESSAGES).length
-  );
+  const { queued, drafts } = useDesktopPromptRailCounts(sessionId);
   return (
     <>
       <DesktopRailCount count={queued} label="queued" />

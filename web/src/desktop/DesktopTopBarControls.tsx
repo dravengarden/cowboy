@@ -2,10 +2,9 @@ import { ExpandMore, Tune } from "@mui/icons-material";
 import { Box, Button, ButtonBase, Skeleton, Stack, Tooltip, Typography } from "@mui/material";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DEFAULT_ABOUT_VALUES, useAboutPreferences } from "../aboutPreferences";
-import { sameComposerSheetSession } from "../composerSessionSlice";
 import { useNativeAccountUsage } from "../nativeAccountUsage";
 import { lowPriorityInterval } from "../network/bandwidth";
-import type { ConfigOption, Status } from "../protocol";
+import type { Status } from "../protocol";
 import { useProviderCatalog } from "../providerCatalog";
 import {
   providerConfigOptionOrder,
@@ -21,7 +20,7 @@ import {
 } from "../providerUpdateOffer";
 import { SessionReloadDialog } from "../SessionReloadDialog";
 import { pendingSessionSettings, requestNewFrom } from "../sessionSettingsOpen";
-import { loadUsageSnapshot, useStoreSelector } from "../store";
+import { loadUsageSnapshot, useDesktopTopBarStore } from "./useDesktopStoreControllers";
 import { useSubscriptionAccounts } from "../subscriptionAccounts";
 import { desktopSize } from "../surface/desktopSize";
 import { registeredUsageAccounts, sameSessionQuotaInputs } from "../usageAccounts";
@@ -63,7 +62,6 @@ import { useSessionSettingsRequests } from "./useSessionSettingsRequests";
 
 export { usageColumns } from "./DesktopTopBarUsage";
 
-const EMPTY_CONFIG_OPTIONS: ConfigOption[] = [];
 
 // App.tsx renders only the Top Bar region keycap after this strip.
 const TOPBAR_TRAILING_WIDTH_PX = 36;
@@ -88,13 +86,7 @@ export const DesktopTopBarControls = memo(function DesktopTopBarControls({
   sessionId: string;
   status: Status;
 }): React.JSX.Element {
-  const rawOptions = useStoreSelector(
-    (snapshot) => snapshot.configOptions.get(sessionId) ?? EMPTY_CONFIG_OPTIONS,
-  );
-  const session = useStoreSelector(
-    (snapshot) => snapshot.sessionsById.get(sessionId),
-    sameComposerSheetSession,
-  );
+  const { rawOptions, session, snapshot, sessions, connected } = useDesktopTopBarStore(sessionId, sameSessionQuotaInputs);
   const [openSurface, setOpenSurface] = useState<"config" | "usage" | "update" | "reload" | null>(
     null,
   );
@@ -105,8 +97,6 @@ export const DesktopTopBarControls = memo(function DesktopTopBarControls({
   const usagePanelRef = useRef<HTMLDivElement>(null);
   // The Controller owns usage and its refresh progress; every device reads
   // the same pushed snapshot, so a refresh started anywhere shows here.
-  const snapshot = useStoreSelector((state) => state.usage);
-  const sessions = useStoreSelector((state) => state.sessions, sameSessionQuotaInputs);
   const accounts = useSubscriptionAccounts();
   const native = useNativeAccountUsage(accounts.data?.registry.revision);
   const refreshing =
@@ -263,7 +253,7 @@ export const DesktopTopBarControls = memo(function DesktopTopBarControls({
     [catalog, snapshot, accounts.data, sessions, native.accounts],
   );
   // The strip follows the About layout (Settings → Info → Customize layout).
-  const layout = useAboutPreferences(useStoreSelector((state) => state.connected));
+  const layout = useAboutPreferences(connected);
   const layoutValues = layout.data?.preferences.values ?? DEFAULT_ABOUT_VALUES;
   const widgetProviders = topBarWidgetProviders(usageAccounts, layoutValues);
   const updatedAgo = relativeUpdateTime(snapshot?.refreshed_at_ms ?? 0, clock);

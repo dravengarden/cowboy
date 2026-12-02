@@ -19,7 +19,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { CodeApiError } from "../../review/codeApi";
 import type { GitReviewEntry } from "../../review/gitReviewModel";
 import { revisionMatches } from "../../review/reviewProgress";
-import { notify } from "../../store";
+import { notify } from "./reviewNotifications";
 import { desktopSize } from "../../surface/desktopSize";
 import { desktopKeyIntent } from "../commands/keyIntent";
 import { desktopItemFocusBoxShadow } from "../desktopFocusPrimitives";
