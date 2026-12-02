@@ -1,3 +1,4 @@
+import { readStoreSource } from "../appSource.test.ts";
 import { readFile } from "node:fs/promises";
 import { test } from "bun:test";
 import { assert, assertEquals } from "../../../tools/test-assert.ts";
@@ -243,7 +244,7 @@ test("desktop can manage devices and sign out without importing store", async ()
     new URL("ProductSessionCapacityPanel.tsx", authDir), "utf8",
   );
   const gate = await readFile(new URL("ProductAuthGate.tsx", authDir), "utf8");
-  const store = await readFile(new URL("store.ts", webSrc), "utf8");
+  const store = await readStoreSource();
   assert(desktop.includes("useProductAuth"));
   assert(desktop.includes("account.signOut"));
   assert(desktop.includes("account.devices"));
@@ -416,7 +417,7 @@ test("session reauthentication is pushed and stays compact until required", asyn
     new URL("ProductRecentAuthSheet.tsx", authDir), "utf8",
   );
   const panel = (await readFile(new URL("ProductPasskeysPanel.tsx", authDir), "utf8")) + "\n" + (await readFile(new URL("SessionPolicySummary.tsx", authDir), "utf8"));
-  const store = await readFile(new URL("store.ts", webSrc), "utf8");
+  const store = await readStoreSource();
   const events = await readFile(
     new URL("productAuthEvents.ts", webSrc), "utf8",
   );

@@ -30,8 +30,7 @@
     "src/oidc.rs": 2278,
     "src/remote_runtime.rs": 3129,
     "src/usage.rs": 1739,
-    "tools/cdp-keyboard-acceptance.ts": 914,
-    "web/src/store.ts": 5737
+    "tools/cdp-keyboard-acceptance.ts": 914
   },
   "function": {
     "components/app-shell/connection-banner.tsx::createConnectionStore": 174,
@@ -261,8 +260,6 @@
     "web/src/SessionStartSettings.tsx::SessionStartSettings": 284,
     "web/src/SettingsShell.tsx::SettingsShell": 634,
     "web/src/setup/MachineSetupPage.tsx::MachineSetupPage": 301,
-    "web/src/store.ts::handle": 310,
-    "web/src/store.ts::openBoundSocket": 237,
     "web/src/SubscriptionLogin.tsx::ScopedSubscriptionLoginForm": 185,
     "web/src/subscriptionLoginController.ts::subscriptionLogin": 232,
     "web/src/TelemetryBindingPanel.tsx::TelemetryBindingDetails": 302,

@@ -1,3 +1,4 @@
+import { readStoreSource } from "./appSource.test.ts";
 import { readFile } from "node:fs/promises";
 import { test } from "bun:test";
 import {
@@ -138,9 +139,7 @@ test("real sync client drains its IDB outbox before database closure; a new owne
 });
 
 test("product uses one explicit database owner only at permanent sign-out", async () => {
-  const source = await readFile(
-    new URL("./store.ts", import.meta.url), "utf8",
-  );
+  const source = await readStoreSource();
   assertEquals(source.includes("idbPersistence<"), false);
   assertEquals(source.includes("idbListKeys("), false);
   assertEquals(source.includes("createIdbPersistenceOwner("), false);
@@ -153,7 +152,7 @@ test("product uses one explicit database owner only at permanent sign-out", asyn
   assertEquals(source.match(/closeProductSync\(\[/g)?.length, 1);
   assertEquals(
     source.includes(
-      'if (productSessionAbandoned) throw new Error("product sync owner is closed");',
+      'if (rt.productSessionAbandoned) throw new Error("product sync owner is closed");',
     ),
     true,
   );

@@ -1,11 +1,11 @@
 import { readFile } from "node:fs/promises";
 import { test } from "bun:test";
 import { assertEquals, assertStringIncludes } from "../../../../tools/test-assert.ts";
-import { readReviewAppSource } from "../../appSource.test.ts";
+import { readReviewAppSource , readStoreSource } from "../../appSource.test.ts";
 
 const source = await readReviewAppSource();
 const treeSource = await readFile(new URL("./ReviewFileTree.tsx", import.meta.url), "utf8");
-const storeSource = await readFile(new URL("../../store.ts", import.meta.url), "utf8");
+const storeSource = await readStoreSource();
 
 test("review sheets portal off the product-pager containing block", () => {
   const symbolsAt = source.indexOf("? `Symbols · ${inspectCandidates.length}`");

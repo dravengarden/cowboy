@@ -1,3 +1,4 @@
+import { readStoreSource } from "./appSource.test.ts";
 import { readFile } from "node:fs/promises";
 import { test } from "bun:test";
 import { assert, assertEquals } from "../../tools/test-assert.ts";
@@ -12,9 +13,7 @@ import { createSyncShutdown } from "./syncShutdown.ts";
  *  not started) with `outbox_loading`, and a send tapped moments after a reload
  *  then fails instead of being saved — the draft ▶ path shipped that way. */
 test("no durable write runs before its outbox baseline is adopted", async () => {
-  const source = await readFile(
-    new URL("./store.ts", import.meta.url), "utf8",
-  );
+  const source = await readStoreSource();
   const starts = [...source.matchAll(/^(?:export )?(?:async )?function \w+/gm)]
     .map((match) => match.index ?? 0);
   assert(starts.length > 0);
@@ -62,9 +61,7 @@ test("no durable write runs before its outbox baseline is adopted", async () => 
 /** The restore is memoized per session, so the write barrier above waits for
  *  exactly the work lazy creation started instead of racing a second one. */
 test("queue restore keeps held decisions ahead of the outbox replay", async () => {
-  const source = await readFile(
-    new URL("./store.ts", import.meta.url), "utf8",
-  );
+  const source = await readStoreSource();
   const restore = source.slice(
     source.indexOf("function restoreQueue("),
     source.indexOf("async function durableQueue("),

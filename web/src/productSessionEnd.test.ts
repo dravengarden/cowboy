@@ -1,3 +1,4 @@
+import { readStoreSource } from "./appSource.test.ts";
 import { readFile } from "node:fs/promises";
 import { test } from "bun:test";
 import { assertEquals, assertRejects, assertThrows } from "../../tools/test-assert.ts";
@@ -130,7 +131,7 @@ test("all controlled auth navigations await local end barriers without importing
     3,
   );
   assertEquals(gate.includes('from "../store"'), false);
-  const store = await readFile(new URL("./store.ts", import.meta.url), "utf8");
+  const store = await readStoreSource();
   assertEquals(
     store.includes(
       "productSessionAbandoned = true;\n  syncDatabase.stopAdmission();",

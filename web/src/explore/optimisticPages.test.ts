@@ -14,7 +14,7 @@ import {
   indexedQuestionPagePosition,
   mergeQuestionPageDirectory,
 } from "./questionPages";
-import { readTranscriptSource } from "../appSource.test.ts";
+import { readTranscriptSource , readStoreSource } from "../appSource.test.ts";
 
 const pending = { id: "opt-local-1", cmid: "local-1", text: "Next question" };
 const localId = optimisticQuestionKey(pending);
@@ -241,9 +241,7 @@ test("attachment-only sends create a page and compaction commands do not", () =>
 
 test("page roots and delivery bubbles use one shared optimistic key", async () => {
   const transcript = await readTranscriptSource();
-  const store = await readFile(
-    new URL("../store.ts", import.meta.url), "utf8",
-  );
+  const store = await readStoreSource();
   assertEquals(
     transcript.includes("visibleItemKeys.has(optimisticQuestionKey(message))"),
     false,
@@ -267,9 +265,7 @@ test("page roots and delivery bubbles use one shared optimistic key", async () =
 });
 
 test("discarding a durable chat send also removes its local page overlay", async () => {
-  const store = await readFile(
-    new URL("../store.ts", import.meta.url), "utf8",
-  );
+  const store = await readStoreSource();
   const start = store.indexOf("export async function discardMessage(");
   const end = store.indexOf("function optimisticMessage(", start);
   const discard = store.slice(start, end);

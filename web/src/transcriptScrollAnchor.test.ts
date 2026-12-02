@@ -17,7 +17,7 @@ import {
   resetTranscriptViewportStoreForTest,
   saveTranscriptViewport,
 } from "./transcriptViewportStore.ts";
-import { readTranscriptSource } from "./appSource.test.ts";
+import { readTranscriptSource , readStoreSource } from "./appSource.test.ts";
 
 test("unobscuredReadingMidY centers inside top and bottom insets", () => {
   assertEquals(unobscuredReadingMidY({ top: 0, bottom: 844, height: 844 }, 64, 240), 334);
@@ -219,7 +219,7 @@ test("columnReverseDistanceFromLatest clamps bottom rubber-band overscroll to 0"
 
 test("loadOlder coalesces concurrent calls and desktop wheel-up triggers scrollback when near top", async () => {
   const [storeSrc, transcriptSrc] = await Promise.all([
-    readFile(new URL("./store.ts", import.meta.url), "utf8"),
+    readStoreSource(),
     readTranscriptSource(),
   ]);
   assertEquals(storeSrc.includes("inFlightLoadOlder"), true);

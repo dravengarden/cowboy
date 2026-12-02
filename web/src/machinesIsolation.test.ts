@@ -1,12 +1,10 @@
 import { readFile } from "node:fs/promises";
 import { test } from "bun:test";
 import { assert } from "../../tools/test-assert.ts";
-import { readAppSource } from "./appSource.test.ts";
+import { readAppSource , readStoreSource } from "./appSource.test.ts";
 
 const appSource = await readAppSource();
-const storeSource = await readFile(
-  new URL("./store.ts", import.meta.url), "utf8",
-);
+const storeSource = await readStoreSource();
 
 test("Machines can be deleted only through the current Service API", () => {
   assert(appSource.includes("function MachinesContent"));

@@ -21,7 +21,7 @@ import {
   supportedRunConfigPresets,
   withRunConfigDraft,
 } from "./runConfigPresets";
-import { readComposerSource } from "./appSource.test.ts";
+import { readComposerSource , readStoreSource } from "./appSource.test.ts";
 
 type DeclaredPreset = ProviderUiManifest["configuration"]["presets"][number];
 
@@ -197,9 +197,7 @@ const desktopSource = (await Promise.all([
   "./desktop/RunConfigurationDialog.tsx",
 ].map((path) => readFile(new URL(path, import.meta.url), "utf8")))).join("\n");
 const composerSource = await readComposerSource();
-const storeSource = await readFile(
-  new URL("./store.ts", import.meta.url), "utf8",
-);
+const storeSource = await readStoreSource();
 
 test("desktop and mobile expose presets with surface-native interactions", () => {
   assertEquals(desktopSource.includes("data-config-preset={index}"), true);
@@ -237,11 +235,11 @@ test("mobile preset progress is delayed, acknowledged, and bounded", () => {
   // Only canonical acknowledgements belong to this helper. Later presentation
   // observers intentionally subscribe to the separately held painted state.
   const waitForState = storeSource.match(
-    /^function waitForState\([\s\S]*?^\}/m,
+    /^(?:export )?function waitForState\([\s\S]*?^\}/m,
   )?.[0] ?? "";
-  assertEquals(waitForState.startsWith("function waitForState("), true);
+  assertEquals(waitForState.includes("function waitForState("), true);
   assertEquals(
-    waitForState.includes("waitForSnapshot(() => state, canonicalAckListeners,"),
+    waitForState.includes("waitForSnapshot(() => rt.state, canonicalAckListeners,"),
     true,
   );
   assertEquals(waitForState.includes("listeners.add(check)"), false);

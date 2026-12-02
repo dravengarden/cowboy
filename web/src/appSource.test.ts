@@ -159,6 +159,20 @@ export const SPLIT_SOURCES = {
     "./mobile/review/useDocumentBackgroundRefresh.ts",
     "./mobile/review/reviewMarkdownPreview.ts",
   ],
+  "store.ts": [
+    "./store.ts",
+    "./store/types.ts",
+    "./store/state.ts",
+    "./store/replica.ts",
+    "./store/workspace.ts",
+    "./store/history.ts",
+    "./store/queueCore.ts",
+    "./store/queueRecovery.ts",
+    "./store/queueActions.ts",
+    "./store/inbound.ts",
+    "./store/connection.ts",
+    "./store/sessionActions.ts",
+  ],
 } as const;
 
 export async function readSplitSource(module: keyof typeof SPLIT_SOURCES): Promise<string> {
@@ -240,4 +254,8 @@ export function readComposerTextareaSource(): Promise<string> {
 
 export function readComposerEditorSource(): Promise<string> {
   return readSplitSource("ComposerEditor.tsx");
+}
+
+export function readStoreSource(): Promise<string> {
+  return readSplitSource("store.ts");
 }

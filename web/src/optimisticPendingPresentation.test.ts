@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { test } from "bun:test";
 import { assert, assertEquals } from "../../tools/test-assert.ts";
-import { declarationSource, readComposerSource, readTranscriptSource } from "./appSource.test.ts";
+import { declarationSource, readComposerSource, readTranscriptSource , readStoreSource } from "./appSource.test.ts";
 
 const composer = await readComposerSource();
 const transcript = await readTranscriptSource();
@@ -76,9 +76,9 @@ test("confirmed user rows stay hidden while the optimistic image bubble is up", 
 });
 
 test("an echoed transcript send retires once its turn starts working", async () => {
-  const store = await readFile(new URL("./store.ts", import.meta.url), "utf8");
-  const start = store.indexOf('case "event": {');
-  const end = store.indexOf('case "config_options": {', start);
+  const store = await readStoreSource();
+  const start = store.indexOf("function handleEventMessage(");
+  const end = store.indexOf("export function handle(", start);
   assert(start >= 0 && end > start);
   const body = store.slice(start, end);
   const remember = body.indexOf("echoedOptimisticCmids.add(cmid)");
@@ -101,7 +101,7 @@ test("failed transcript sends offer return to the list they left", () => {
 });
 
 test("local content paints and reveals before the durable transport barrier resolves", async () => {
-  const store = await readFile(new URL("./store.ts", import.meta.url), "utf8");
+  const store = await readStoreSource();
   const addStart = store.indexOf("async function qAdd(");
   const addEnd = store.indexOf("export function retryQueued", addStart);
   const add = store.slice(addStart, addEnd);
@@ -146,7 +146,7 @@ test("local content paints and reveals before the durable transport barrier reso
 });
 
 test("unfocused pending draft activation actively recovers a missing server id", async () => {
-  const store = await readFile(new URL("./store.ts", import.meta.url), "utf8");
+  const store = await readStoreSource();
   const transport = store.slice(
     store.indexOf("function transmitQueueMutation("),
     store.indexOf("function qClient("),
@@ -155,11 +155,11 @@ test("unfocused pending draft activation actively recovers a missing server id",
   assert(transport.includes("void hydrateSession(sessionId)"));
   const hydration = store.slice(
     store.indexOf("async function hydrateSession("),
-    store.indexOf("export function retrySessionHydration("),
+    store.indexOf("function reconcileHydratedSubagents("),
   );
-  assert(hydration.includes("const retryDraft = needsDraftSource(sessionId) &&"));
+  assert(hydration.includes("const retryDraft = rt.ops.needsDraftSource(sessionId) &&"));
   assert(hydration.includes("retryTranscript || retryDraft"));
-  assert(hydration.includes("retryableFailure = needsDraftSource(sessionId)"));
+  assert(hydration.includes("retryableFailure = rt.ops.needsDraftSource(sessionId)"));
   assert(hydration.includes('qStatus.set(mutation.id, "failed")'));
   const discard = store.slice(
     store.indexOf("async function discardQueueMutationDurably("),
@@ -183,7 +183,7 @@ test("pending preview Show more toggles on a stationary touch", () => {
 });
 
 test("a queue receipt for an already-echoed prompt retires its bubble instead of failing it", async () => {
-  const store = await readFile(new URL("./store.ts", import.meta.url), "utf8");
+  const store = await readStoreSource();
   const body = declarationSource(store, "applyQueuePatch");
   assert(body.length > 0);
   const echoed = body.indexOf("promptsEchoedBeforeReceipt(confirmed, next,");
