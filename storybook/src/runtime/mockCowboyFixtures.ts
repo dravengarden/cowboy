@@ -850,8 +850,12 @@ export function createLiveScenario(scenario: LiveScenarioId): LiveScenarioState 
           {
             id: "draft-story-1",
             text: "After checking Dark mode, toggle Light mode in the Apple Device toolbar and inspect the Code Review split view.",
-            attachments: [],
-            origin: "composer",
+            content: [
+              {
+                type: "text",
+                text: "After checking Dark mode, toggle Light mode in the Apple Device toolbar and inspect the Code Review split view.",
+              },
+            ],
           } as unknown as WireQueued,
         ],
         editing: null,

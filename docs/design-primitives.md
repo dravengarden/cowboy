@@ -342,13 +342,17 @@ Cowboy's frontend now enforces a strict 4-layer boundary mechanically via
 `tools/check-ui-boundaries.ts`, `tools/check-structure.ts`, and
 `tools/check-module-layers.ts` (all wired into `just check-compact`):
 
-- **Zero-tolerance invariants (mechanically enforced at 0)**:
+- **All 6 UI boundary invariants enforced at hard 0-tolerance (0 legacy baseline)**:
   - **0** production UI `.tsx` files calling `fetch()` (`no-ui-fetch` — all HTTP
     calls live in Layer 0 `web/src/api/*` or dedicated auth/protocol clients).
   - **0** production UI `.tsx` files importing `web/src/api/*` directly
-    (`no-tsx-api` — driven down from **23 → 0** and promoted to a hard
-    0-tolerance invariant; all API orchestration lives in Layer 2 `.ts`
-    controller hooks/action modules).
+    (`no-tsx-api` — driven down from **23 → 0**; all API orchestration lives
+    in Layer 2 `.ts` controller hooks/action modules).
+  - **0** production UI `.tsx` files importing `web/src/store` / `web/src/store/*`
+    directly (`no-tsx-store` — driven down from **133 → 0** and promoted to a
+    hard 0-tolerance invariant; all store selectors and mutations live in
+    Layer 2 `.ts` controller hooks, leaving `tools/ui-boundaries-baseline.json`
+    completely empty: `tsxStoreImports: []`, `tsxApiImports: []`).
   - **0 / 99** coupled modules exported from `web/src/components/index.ts`
     (down from 16/99 — every public component export is a pure Layer 3 view
     with zero runtime `store`, `api/*`, or `fetch()` dependencies).
@@ -359,14 +363,6 @@ Cowboy's frontend now enforces a strict 4-layer boundary mechanically via
   - **0** `web/src/` production files over 800 lines (all 30 former monoliths,
     including `web/src/store.ts` 5,737L → 11 acyclic `web/src/store/*` modules,
     are below the 800-line ceiling) and **0** components over 40 hooks.
-- **Strict non-increasing ratchet (`tools/ui-boundaries-baseline.json`)**:
-  - Direct runtime `store` imports in `.tsx` (`tsxStoreImports`) have been
-    reduced from **133 → 66**, with **0** `.tsx` files over 350 lines remaining
-    (root `App.tsx` is decoupled via `useAppWorkspaceState.ts`, and all 66
-    remaining entries are `<= 350L` thin/medium containers). The ratchet can
-    only shrink; new `.tsx` containers must route orchestration through Layer 2
-    `.ts` controller hooks (`use*Controller.ts` / `use*Store.ts`) and pure
-    `*View.tsx` components.
 - **Live Storybook 11 CSF 4 workbench (`storybook/`, 44 stories / 88 Dark+Light CDP-verified renders)**:
   - **`App/Cowboy Live App` (6 real full-app interactive sandboxes)** — mounts
     the **actual production `<DesktopApp />` and `<MobileApp />`** directly

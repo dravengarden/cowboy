@@ -541,8 +541,7 @@ export class MockCowboyServer {
           const item: WireQueued = {
             id: cmid,
             text,
-            attachments: [],
-            origin: "composer",
+            content: [{ type: "text", text }],
           } as unknown as WireQueued;
           if (msg.front) q.queue.unshift(item);
           else q.queue.push(item);
@@ -605,14 +604,14 @@ export class MockCowboyServer {
         const text = promptTextFrom(msg.text, msg.content);
         const q = this.queueFor(msg.session_id);
         const id = msg.cmid ?? `draft-${this.idSeq++}`;
-        q.drafts.push({ id, text, attachments: [], origin: "composer" } as unknown as WireQueued);
+        q.drafts.push({ id, text, content: [{ type: "text", text }] } as unknown as WireQueued);
         this.emitQueuePatch(msg.session_id, msg.cmid ? [msg.cmid] : []);
         break;
       }
       case "edit_draft": {
         const text = promptTextFrom(msg.text, msg.content);
         const q = this.queueFor(msg.session_id);
-        q.drafts = q.drafts.map((d) => (d.id === msg.id ? { ...d, text } : d));
+        q.drafts = q.drafts.map((d) => (d.id === msg.id ? { ...d, text, content: [{ type: "text", text }] } : d));
         this.emitQueuePatch(msg.session_id, msg.cmid ? [msg.cmid] : []);
         break;
       }
@@ -652,7 +651,7 @@ export class MockCowboyServer {
       case "edit_queued": {
         const text = promptTextFrom(msg.text, msg.content);
         const q = this.queueFor(msg.session_id);
-        q.queue = q.queue.map((d) => (d.id === msg.id ? { ...d, text } : d));
+        q.queue = q.queue.map((d) => (d.id === msg.id ? { ...d, text, content: [{ type: "text", text }] } : d));
         this.emitQueuePatch(msg.session_id, msg.cmid ? [msg.cmid] : []);
         break;
       }
