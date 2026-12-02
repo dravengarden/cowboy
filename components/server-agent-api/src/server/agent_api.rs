@@ -31,6 +31,7 @@ use sandbox::Sandbox;
 mod account_actions;
 mod actions;
 mod admission;
+mod automation_actions;
 mod bridge;
 pub use bridge::Bridge;
 mod code_reads;
@@ -752,6 +753,7 @@ impl SessionHost<'_> {
         .await
     }
     async fn discovery(&self, op: &str, args: &Value) -> Result<Option<Value>, String> {
+        automation_actions::enforce_read_scope(self.state, self.meta, op, args).await?;
         if super::superagent::restricted(self.state, self.meta).await?
             && !matches!(
                 op,
@@ -761,6 +763,13 @@ impl SessionHost<'_> {
             return Err("superagent_scope_denied".into());
         }
         Ok(Some(match op {
+            "automations.list"
+            | "automations.get"
+            | "automations.runs"
+            | "automations.run_detail"
+            | "automations.triage" => {
+                automation_actions::read(self.state, self.meta, op, args).await?
+            }
             "superagent.catalog" | "superagent.document" | "superagent.context" => {
                 super::superagent::read(self.state, self.meta, op, args.clone()).await?
             }

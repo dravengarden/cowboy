@@ -301,6 +301,7 @@ pub fn spawn_dispatcher(
 pub struct ControllerTasks {
     pub hub: Hub,
     pub scheduler_task: tokio::task::JoinHandle<()>,
+    pub automations_task: tokio::task::JoinHandle<()>,
     pub reset_task: tokio::task::JoinHandle<()>,
     pub runtime_reconciliation_task: tokio::task::JoinHandle<()>,
     pub web_push_task: tokio::task::JoinHandle<()>,
@@ -318,6 +319,7 @@ impl ControllerTasks {
         let Self {
             hub,
             scheduler_task,
+            automations_task,
             reset_task,
             runtime_reconciliation_task,
             web_push_task,
@@ -330,6 +332,7 @@ impl ControllerTasks {
             writer_task,
         } = self;
         scheduler_task.abort();
+        automations_task.abort();
         reset_task.abort();
         runtime_reconciliation_task.abort();
         web_push_task.abort();

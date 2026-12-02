@@ -69,6 +69,12 @@ fn action_meta(name: &str) -> (&'static str, bool, bool, bool) {
         "subagents.define" | "subagents.read" | "subagents.stop" | "subagents.kill" => {
             ("subagents", false, false, true)
         }
+        "automations.check" => ("automations", false, false, false),
+        "automations.stage"
+        | "automations.pause"
+        | "automations.run_now"
+        | "automations.mark_seen"
+        | "automations.report_outcome" => ("automations", false, false, true),
         "control.apply" => ("control", true, false, true),
         "documents.mutate" => ("documents", false, false, false),
         "widgets.publish" | "widgets.update" => ("widgets", false, false, false),

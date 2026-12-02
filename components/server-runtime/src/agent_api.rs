@@ -77,6 +77,11 @@ pub const READ_OPERATIONS: &[&str] = &[
     "commands.read",
     "subagents.list",
     "subagents.read",
+    "automations.list",
+    "automations.get",
+    "automations.runs",
+    "automations.run_detail",
+    "automations.triage",
     "preferences.schema",
     "preferences.get",
     "superagent.catalog",
@@ -119,6 +124,12 @@ pub const INVOKE_OPERATIONS: &[&str] = &[
     "subagents.read",
     "subagents.stop",
     "subagents.kill",
+    "automations.check",
+    "automations.stage",
+    "automations.pause",
+    "automations.run_now",
+    "automations.mark_seen",
+    "automations.report_outcome",
     "preferences.update",
     "superagent.follow_up",
     "superagent.propose",
@@ -332,6 +343,7 @@ pub const HELP_TOPICS: &[&str] = &[
     "documents",
     "widgets",
     "commands",
+    "automations",
     "preferences",
     "superagent",
     "code",
@@ -346,9 +358,10 @@ pub fn help(topic: &str) -> Option<serde_json::Value> {
     // Agents ask for the operation they are about to call ("review.start",
     // "sessions.history"); answer with the topic that documents it.
     let topic = match topic.split_once('.') {
-        Some((namespace @ ("accounts" | "preferences" | "superagent" | "commands"), _)) => {
-            namespace
-        }
+        Some((
+            namespace @ ("accounts" | "preferences" | "superagent" | "commands" | "automations"),
+            _,
+        )) => namespace,
         Some(_) if INVOKE_OPERATIONS.contains(&topic) => "actions",
         Some((namespace, _)) => namespace,
         None => topic,
@@ -402,6 +415,9 @@ pub fn help(topic: &str) -> Option<serde_json::Value> {
         ),
         "subagents" => Some(
             json!({"api":API_VERSION,"types":([SDK_HEADER,SUBAGENTS_SDK,SUBAGENTS_TYPES].concat())}),
+        ),
+        "automations" => Some(
+            json!({"api":API_VERSION,"types":([SDK_HEADER,AUTOMATIONS_SDK,AUTOMATIONS_TYPES].concat())}),
         ),
         "actions" | "review" | "receipts" => Some(
             // Account and preference actions live in their own topics; embedding
@@ -632,11 +648,13 @@ export interface Cowboy {
 // Text pages carry body_revision: restart if it changes between reads.
 // page_required: pass {limit:50}; an unpaged list above 50 fails instead of truncating.
 "#,
-WIDGETS_SDK: r#"export interface Cowboy{widgets: {list(q?:object):unknown;read(id:string,q?:TextWindow):unknown}}//help("widgets")
+WIDGETS_SDK: r#"export interface Cowboy{widgets: {list(q?):any;read(id:string,q?:TextWindow):any}}//help("widgets")
 "#,
-COMMANDS_SDK: r#"export interface Cowboy{commands: {list(q?:object):unknown;read(id:string,q?:object):unknown}}//help("commands")
+COMMANDS_SDK: r#"export interface Cowboy{commands: {list(q?):any;read(id:string,q?):any}}//help("commands")
 "#,
-SUBAGENTS_SDK: r#"export interface Cowboy{subagents: {list():unknown;read(id:string):unknown}}//help("subagents")
+SUBAGENTS_SDK: r#"export interface Cowboy{subagents: {list():any;read(id:string):any}}//help("subagents")
+"#,
+AUTOMATIONS_SDK: r#"export interface Cowboy{automations: {list(q?):any;get(i):any;runs(i,q?):any;run_detail(i):any;triage(q?):any}}
 "#,
 CODE_SDK: r#"type CodeP=Promise<unknown>;export interface Cowboy{code: {search(q:string,o?:object):CodeP;outline(p:string):CodeP;symbols(q:string,o?:object):CodeP;diagnostics(p:string[]):CodeP;hover(l:object):CodeP;summary():CodeP;checks():CodeP}}//help("code")
 "#,
@@ -645,6 +663,25 @@ PREFERENCES_READ_SDK: r#"export interface Cowboy{preferences: {schema():CodeP;ge
 SUPERAGENT_READ_SDK: r#"export interface Cowboy{superagent: {catalog():CodeP;document(id:string,o?:object):CodeP;context(id:string,o?:object):CodeP}}//help("superagent")
 "#,
 }
+
+/// Complete `commands` declarations and action signatures; discovered on demand.
+const AUTOMATIONS_TYPES: &str = r#"
+// Cowboy Automations (docs/automations.md).
+// Reads:
+// - cowboy.automations.list({include_archived?}) -> {enabled,colocated_trusted_unattended_enabled,automations[]}
+// - cowboy.automations.get(id_or_slug) -> {automation,active_revision,pending_revision,recent_runs[]}
+// - cowboy.automations.runs(id_or_slug,{limit?}) -> {automation_id,runs[]}
+// - cowboy.automations.run_detail(run_id) -> {run}
+// - cowboy.automations.triage({limit?}) -> {items[],unread_count}
+// Actions via cowboy_execute:
+// - automations.check (read-only, no operation): {spec} -> {valid,diagnostics[]}
+// - automations.stage (requires operation): {automation?,spec,prompt_text,files?} -> stages pending_approval revision (human browser approval always required)
+// - automations.pause (requires operation): {automation} -> pauses scheduled dispatch (increments pause_epoch)
+// - automations.run_now (requires operation): {automation} -> rate-limited manual trigger (same Machine only)
+// - automations.mark_seen (requires operation): {automation,run_id} -> marks run seen & clears triage
+// - automations.report_outcome (automation_run sessions only, requires operation): AutomationOutcomeV1 (<= 16 KiB)
+// Receipts: cowboy_receipt({domain:"automations",operation}).
+"#;
 
 /// Complete `commands` declarations and action signatures; discovered on demand.
 const COMMANDS_TYPES: &str = r#"

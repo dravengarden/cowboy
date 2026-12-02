@@ -57,6 +57,59 @@ pub fn platform_routes(state: &AppState) -> Router<Arc<AppState>> {
             "/api/web-push/subscription",
             put(notifications::subscribe).delete(notifications::unsubscribe),
         )
+        .merge(automation_routes())
+}
+
+fn automation_routes() -> Router<Arc<AppState>> {
+    Router::new()
+        .route("/api/automations", get(automations::api::list))
+        .route("/api/automations/triage", get(automations::api::triage))
+        .route(
+            "/api/automations/push-preferences",
+            put(automations::api::update_push_prefs),
+        )
+        .route("/api/automations/{id}", get(automations::api::get))
+        .route(
+            "/api/automations/{id}/stage",
+            post(automations::api::stage).layer(DefaultBodyLimit::max(1024 * 1024)),
+        )
+        .route(
+            "/api/automations/{id}/challenges",
+            post(automations::api::create_challenge),
+        )
+        .route(
+            "/api/automations/{id}/approve",
+            post(automations::api::approve),
+        )
+        .route(
+            "/api/automations/{id}/reject",
+            post(automations::api::reject),
+        )
+        .route("/api/automations/{id}/pause", post(automations::api::pause))
+        .route(
+            "/api/automations/{id}/resume",
+            post(automations::api::resume),
+        )
+        .route(
+            "/api/automations/{id}/archive",
+            post(automations::api::archive),
+        )
+        .route(
+            "/api/automations/{id}/run-now",
+            post(automations::api::run_now),
+        )
+        .route(
+            "/api/automations/{id}/runs",
+            get(automations::api::list_runs),
+        )
+        .route(
+            "/api/automations/{id}/runs/{run_id}",
+            get(automations::api::get_run),
+        )
+        .route(
+            "/api/automations/{id}/runs/{run_id}/seen",
+            post(automations::api::mark_seen),
+        )
 }
 
 /// Provider account, usage, Plugin and Provider authentication routes.

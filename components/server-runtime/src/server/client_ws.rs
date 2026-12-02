@@ -256,7 +256,8 @@ pub fn project_outbound(
                     confirmed,
                     resync,
                 })
-            } else if state == "drafts" || state == "preferences" {
+            } else if state == "drafts" || state == "preferences" || state == "automation_run_seen"
+            {
                 // Another user's document change is not even announced.
                 value
                     .get(&principal.user_id)

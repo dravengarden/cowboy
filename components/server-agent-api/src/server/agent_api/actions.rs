@@ -455,7 +455,7 @@ struct ReceiptInput {
 
 /// Derive the current product permission; a session owner id alone is not a
 /// grant to write and a disabled/deleted user must never retain access.
-async fn document_owner(
+pub(super) async fn document_owner(
     hub: &crate::core::Hub,
     store: Option<&crate::store::Store>,
     meta: &SessionMeta,
@@ -682,6 +682,7 @@ async fn execute(
     read_parent(&state.hub, state.store.as_ref(), meta)
         .await
         .map_err(|_| "permission_denied")?;
+    super::automation_actions::enforce_action_scope(meta, action, &args)?;
     if super::super::superagent::restricted(state, meta).await?
         && !matches!(action, "superagent.follow_up" | "superagent.propose")
         && !(action == "receipts.get" && args["domain"] == "superagent")
@@ -709,6 +710,9 @@ async fn execute(
     if action == "subagents.define" {
         return super::subagent_actions::execute_define(state, meta, args).await;
     }
+    if action == "automations.check" {
+        return super::automation_actions::execute_check(state, args);
+    }
     let operation = operation
         .filter(|id| super::manifest::validate_operation_id(id))
         .ok_or("invalid_operation")?;
@@ -731,6 +735,13 @@ async fn execute(
         }
         "subagents.stop" => super::subagent_actions::execute_stop(state, meta, args).await,
         "subagents.kill" => super::subagent_actions::execute_kill(state, meta, args).await,
+        "automations.stage"
+        | "automations.pause"
+        | "automations.run_now"
+        | "automations.mark_seen"
+        | "automations.report_outcome" => {
+            super::automation_actions::execute(state, meta, action, args, operation).await
+        }
         "superagent.follow_up" | "superagent.propose" => Ok(success(
             super::super::superagent::execute(state, meta, action, args, operation).await?,
         )),
@@ -1093,6 +1104,7 @@ async fn receipt(
             }
         }
         "commands" => super::command_actions::receipt(state, meta, &input.operation).await,
+        "automations" => super::automation_actions::receipt(state, meta, &input.operation).await,
         "widgets" => super::widgets::receipt(state, meta, &input.operation).await,
         "documents" => {
             let owner = document_owner(&state.hub, state.store.as_ref(), meta).await?;
