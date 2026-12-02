@@ -410,23 +410,6 @@ impl super::Broker {
         welcome
     }
 
-    pub(super) fn attach_worker_wrap_up(
-        &self,
-        session_id: &str,
-        connection_id: u64,
-        protocol: u16,
-        hint_tx: mpsc::Sender<Frame>,
-        diag_reply_tx: mpsc::Sender<Frame>,
-    ) {
-        if let Some(worker) = self.workers.lock().get_mut(session_id)
-            && worker.connection_id == connection_id
-        {
-            worker.negotiated_protocol = protocol;
-            worker.hint_tx = Some(hint_tx);
-            worker.diag_reply_tx = Some(diag_reply_tx);
-        }
-    }
-
     pub(super) fn sanitize_snapshot_for_controller_protocols(
         &self,
         worker: &mut WorkerSnapshot,

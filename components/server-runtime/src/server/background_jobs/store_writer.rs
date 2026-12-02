@@ -5,6 +5,7 @@ use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::time::Duration;
 
 use super::super::*;
+use super::in_flight_writes::{fail_write_ack, store_write_ack_id, store_write_session_id};
 use super::{NonEventWriteOutcome, apply_non_event_write};
 
 /// Cap retained failed fire-and-forget items and payload bytes so a sustained
@@ -23,64 +24,6 @@ const IDLE_RETRY_INITIAL_MS: u64 = 250;
 const IDLE_RETRY_MAX_MS: u64 = 2000;
 const QUARANTINED_WRITE_ERROR: &str =
     "session creation conflicted with an existing session; write discarded";
-
-fn store_write_session_id(write: &StoreWrite) -> Option<&str> {
-    match write {
-        StoreWrite::InsertSession(meta)
-        | StoreWrite::ReloadProvider(meta)
-        | StoreWrite::ReloadProviderWithRollback { meta, .. }
-        | StoreWrite::RollbackProvider { meta, .. } => Some(&meta.id),
-        StoreWrite::AppendEvent(env) => Some(&env.session_id),
-        StoreWrite::RecordOccurrence(occ) => Some(&occ.session_id),
-        StoreWrite::UpdateStatus { session_id, .. }
-        | StoreWrite::RecordSessionError { session_id, .. }
-        | StoreWrite::UpdateTitle { session_id, .. }
-        | StoreWrite::UpdateCwd { session_id, .. }
-        | StoreWrite::SetAgentSessionId { session_id, .. }
-        | StoreWrite::ClearAgentSession { session_id, .. }
-        | StoreWrite::UpdateConfigOptions { session_id, .. }
-        | StoreWrite::UpdateConfigPreferences { session_id, .. }
-        | StoreWrite::UpdateSessionUsage { session_id, .. }
-        | StoreWrite::ClearEvents { session_id, .. }
-        | StoreWrite::DeleteSession(session_id)
-        | StoreWrite::FreezeLineagePrefix { session_id, .. }
-        | StoreWrite::UpdatePending { session_id, .. }
-        | StoreWrite::MarkReloadStopAttempted { session_id, .. }
-        | StoreWrite::UpdatePendingInFlight { session_id, .. }
-        | StoreWrite::MutateInFlightPrompts { session_id, .. }
-        | StoreWrite::UpdateMobileReviewState { session_id, .. }
-        | StoreWrite::UpsertWakeup { session_id, .. }
-        | StoreWrite::DeleteWakeup { session_id } => Some(session_id),
-        StoreWrite::RecordTurnCompletion(row) => Some(&row.session_id),
-        StoreWrite::PutSetting { key, .. } => crate::core::settings_keys::session_setting_id(key),
-        StoreWrite::Barrier { .. }
-        | StoreWrite::UpdateWorkspaceOrder { .. }
-        | StoreWrite::UpdateSessionOrder { .. }
-        | StoreWrite::ReplaceSessionFolders { .. }
-        | StoreWrite::UpdateSessionPlacement { .. }
-        | StoreWrite::SetSessionsTrashed { .. } => None,
-    }
-}
-
-fn store_write_ack_id(write: &StoreWrite) -> Option<u64> {
-    match write {
-        StoreWrite::Barrier { ack_id }
-        | StoreWrite::ClearEvents { ack_id, .. }
-        | StoreWrite::FreezeLineagePrefix { ack_id, .. }
-        | StoreWrite::UpdatePending { ack_id, .. }
-        | StoreWrite::ReloadProviderWithRollback { ack_id, .. }
-        | StoreWrite::MarkReloadStopAttempted { ack_id, .. }
-        | StoreWrite::RollbackProvider { ack_id, .. }
-        | StoreWrite::UpdatePendingInFlight { ack_id, .. } => *ack_id,
-        _ => None,
-    }
-}
-
-fn fail_write_ack(write: &StoreWrite, acks: Option<&crate::core::StoreAckSink>, reason: &str) {
-    if let (Some(id), Some(acks)) = (store_write_ack_id(write), acks) {
-        acks.complete(id, Err(reason.to_owned()));
-    }
-}
 
 /// Coalesces adjacent idempotent per-session metadata updates (`status`,
 /// `agent_session_id`, `config_options`, `last_usage`) so reconnect/replay

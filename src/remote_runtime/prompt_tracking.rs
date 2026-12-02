@@ -835,3 +835,83 @@ pub(super) fn handle_unverified_undelivered_prompt(
     }
     hub.broadcast_error(Some(session_id.to_owned()), error);
 }
+
+pub(super) fn project_turn_ended(
+    hub: &crate::core::Hub,
+    session_id: &str,
+    turn_id: &str,
+    stop_reason: &str,
+    usage: Option<crate::agent_model::TurnUsage>,
+) {
+    let refused = stop_reason.eq_ignore_ascii_case("refusal");
+    if !hub.push_turn_end_if_current(session_id, turn_id, stop_reason.to_owned(), usage) {
+        // Apply the turn-identity fence before mutating active permissions,
+        // compaction state, or turn_completions; preserve historical completion
+        // metadata through a scoped non-mutating projection (R5-M6).
+        let mut update = serde_json::json!({
+            "sessionUpdate": "historical_turn_end",
+            "turnId": turn_id,
+            "stopReason": stop_reason,
+        });
+        if let Some(usage) = usage
+            && let Ok(val) = serde_json::to_value(usage)
+        {
+            update["usage"] = val;
+        }
+        hub.push(session_id, crate::core::Event::Update { update });
+        return;
+    }
+    if refused {
+        // Set the hold before releasing the dispatch guard, including
+        // when a reconnect has already projected an idle worker.
+        hub.set_status(
+            session_id,
+            crate::core::Status::Crashed,
+            Some(crate::core::MODEL_REFUSAL_DETAIL.to_owned()),
+        );
+    } else {
+        hub.settle_restart_interruption(session_id);
+    }
+    hub.complete_turn_for(session_id, Some(turn_id));
+}
+
+pub(super) fn handle_rejected_command_with_provenance(
+    hub: &crate::core::Hub,
+    session_id: &str,
+    command: Option<crate::runtime_wire::CoreCommand>,
+    reason: Option<String>,
+    provenance: Option<(Option<DeliveryOrigin>, Option<DeliveryOrigin>, Option<u64>)>,
+) {
+    let reason = reason.unwrap_or_else(|| "runtime rejected command".to_owned());
+    // Hibernating a session whose worker is already gone has reached its goal;
+    // reporting it would only toast an error at whoever opened a session.
+    if super::pending_commands::is_benign_hibernation_refusal(command.as_ref(), &reason) {
+        tracing::debug!(session = %session_id, "hibernation found no live worker");
+        return;
+    }
+    if let Some(crate::runtime_wire::CoreCommand::Prompt { content, cmid, .. }) = command {
+        let text = join_content_text(&content);
+        match provenance {
+            Some((origin, initiator, Some(epoch))) => {
+                hub.requeue_prompt_for_epoch(
+                    session_id,
+                    text,
+                    content,
+                    cmid,
+                    origin,
+                    initiator,
+                    Some(epoch),
+                );
+            }
+            Some((origin, initiator, None)) => {
+                hub.requeue_prompt(session_id, text, content, cmid, origin, initiator);
+            }
+            None => {
+                let (origin, initiator) =
+                    provenance_from_hub_or_reserved(hub, session_id, cmid.as_deref());
+                hub.requeue_prompt(session_id, text, content, cmid, origin, initiator);
+            }
+        }
+    }
+    hub.broadcast_error(Some(session_id.to_owned()), reason);
+}
