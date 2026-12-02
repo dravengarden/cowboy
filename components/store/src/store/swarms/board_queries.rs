@@ -198,46 +198,7 @@ macro_rules! swarm_board_impl {
                     }
                 }
                 if !all_mention_throttled {
-                    for target_id in &req.target_participant_ids {
-                        if target_id == &req.sender_participant_id {
-                            continue;
-                        }
-                        if target_id != COORDINATOR_PARTICIPANT_ID && req.channel != "main" {
-                            Self::add_channel_to_member_tx(
-                                &mut tx,
-                                &req.swarm_id,
-                                target_id,
-                                &req.channel,
-                                req.now_ms,
-                            )
-                            .await?;
-                        }
-                        Self::bump_pending_wake_tx(
-                            &mut tx,
-                            &req.swarm_id,
-                            target_id,
-                            &req.channel,
-                            next_seq,
-                            req.now_ms,
-                        )
-                        .await?;
-                        if req.clear_held_on_targets && target_id != COORDINATOR_PARTICIPANT_ID {
-                            let unhold = format!(
-                                "UPDATE swarm_members SET held = $3, \
-                                 updated_at_ms = {}(updated_at_ms + 1, $4) \
-                                 WHERE swarm_id = $1 AND member_id = $2 AND held = $5",
-                                $max_fn
-                            );
-                            sqlx::query(&unhold)
-                                .bind(&req.swarm_id)
-                                .bind(target_id)
-                                .bind(false)
-                                .bind(req.now_ms)
-                                .bind(true)
-                                .execute(&mut *tx)
-                                .await?;
-                        }
-                    }
+                    Self::notify_post_targets_tx(&mut tx, &req, next_seq).await?;
                 }
                 tx.commit().await?;
                 Ok(PostSwarmMessageOutcome {
@@ -245,6 +206,54 @@ macro_rules! swarm_board_impl {
                     replayed: false,
                     all_mention_throttled,
                 })
+            }
+
+            async fn notify_post_targets_tx(
+                tx: &mut sqlx::Transaction<'_, $db>,
+                req: &PostSwarmMessage,
+                next_seq: i64,
+            ) -> Result<()> {
+                for target_id in &req.target_participant_ids {
+                    if target_id == &req.sender_participant_id {
+                        continue;
+                    }
+                    if target_id != COORDINATOR_PARTICIPANT_ID && req.channel != "main" {
+                        Self::add_channel_to_member_tx(
+                            tx,
+                            &req.swarm_id,
+                            target_id,
+                            &req.channel,
+                            req.now_ms,
+                        )
+                        .await?;
+                    }
+                    Self::bump_pending_wake_tx(
+                        tx,
+                        &req.swarm_id,
+                        target_id,
+                        &req.channel,
+                        next_seq,
+                        req.now_ms,
+                    )
+                    .await?;
+                    if req.clear_held_on_targets && target_id != COORDINATOR_PARTICIPANT_ID {
+                        let unhold = format!(
+                            "UPDATE swarm_members SET held = $3, \
+                             updated_at_ms = {}(updated_at_ms + 1, $4) \
+                             WHERE swarm_id = $1 AND member_id = $2 AND held = $5",
+                            $max_fn
+                        );
+                        sqlx::query(&unhold)
+                            .bind(&req.swarm_id)
+                            .bind(target_id)
+                            .bind(false)
+                            .bind(req.now_ms)
+                            .bind(true)
+                            .execute(&mut **tx)
+                            .await?;
+                    }
+                }
+                Ok(())
             }
 
             /// Read board messages with contiguous-only cursor UPSERT:
@@ -374,35 +383,21 @@ macro_rules! swarm_board_impl {
                     filtered
                 };
                 let highest_returned_seq = messages.last().map_or(effective_since, |m| m.seq);
-                let mut cursors_advanced = false;
-                if advance_cursors && !messages.is_empty() {
-                    let upsert_sql = format!(
-                        "INSERT INTO swarm_read_cursors \
-                         (swarm_id, participant_id, channel, last_read_seq, delivered_seq, pending_wake_seq, updated_at_ms) \
-                         VALUES ($1, $2, $3, $4, $4, 0, $5) \
-                         ON CONFLICT (swarm_id, participant_id, channel) DO UPDATE SET \
-                          last_read_seq = {}(swarm_read_cursors.last_read_seq, excluded.last_read_seq), \
-                          delivered_seq = {}(swarm_read_cursors.delivered_seq, excluded.delivered_seq), \
-                          updated_at_ms = {}(swarm_read_cursors.updated_at_ms + 1, excluded.updated_at_ms)",
-                        $max_fn, $max_fn, $max_fn
-                    );
-                    for ch in &queried_channels {
-                        let existing_seq = existing_map.get(ch).copied().unwrap_or(0);
-                        // Contiguous-only rule: caller-supplied `since > existing_last_read_seq`
-                        // NEVER advances the cursor (prevents skipping unread mentions).
-                        if effective_since <= existing_seq && highest_returned_seq > existing_seq {
-                            sqlx::query(&upsert_sql)
-                                .bind(swarm_id)
-                                .bind(participant_id)
-                                .bind(ch)
-                                .bind(highest_returned_seq)
-                                .bind(now_ms)
-                                .execute(&mut *tx)
-                                .await?;
-                            cursors_advanced = true;
-                        }
-                    }
-                }
+                let cursors_advanced = if advance_cursors && !messages.is_empty() {
+                    Self::advance_read_cursors_tx(
+                        &mut tx,
+                        swarm_id,
+                        participant_id,
+                        &queried_channels,
+                        &existing_map,
+                        effective_since,
+                        highest_returned_seq,
+                        now_ms,
+                    )
+                    .await?
+                } else {
+                    false
+                };
                 tx.commit().await?;
                 Ok(ReadSwarmMessagesOutcome {
                     messages,
@@ -410,6 +405,45 @@ macro_rules! swarm_board_impl {
                     highest_returned_seq,
                     cursors_advanced,
                 })
+            }
+
+            #[allow(clippy::too_many_arguments)]
+            async fn advance_read_cursors_tx(
+                tx: &mut sqlx::Transaction<'_, $db>,
+                swarm_id: &str,
+                participant_id: &str,
+                queried_channels: &[String],
+                existing_map: &BTreeMap<String, i64>,
+                effective_since: i64,
+                highest_returned_seq: i64,
+                now_ms: i64,
+            ) -> Result<bool> {
+                let mut cursors_advanced = false;
+                let upsert_sql = format!(
+                    "INSERT INTO swarm_read_cursors \
+                     (swarm_id, participant_id, channel, last_read_seq, delivered_seq, pending_wake_seq, updated_at_ms) \
+                     VALUES ($1, $2, $3, $4, $4, 0, $5) \
+                     ON CONFLICT (swarm_id, participant_id, channel) DO UPDATE SET \
+                      last_read_seq = {}(swarm_read_cursors.last_read_seq, excluded.last_read_seq), \
+                      delivered_seq = {}(swarm_read_cursors.delivered_seq, excluded.delivered_seq), \
+                      updated_at_ms = {}(swarm_read_cursors.updated_at_ms + 1, excluded.updated_at_ms)",
+                    $max_fn, $max_fn, $max_fn
+                );
+                for ch in queried_channels {
+                    let existing_seq = existing_map.get(ch).copied().unwrap_or(0);
+                    if effective_since <= existing_seq && highest_returned_seq > existing_seq {
+                        sqlx::query(&upsert_sql)
+                            .bind(swarm_id)
+                            .bind(participant_id)
+                            .bind(ch)
+                            .bind(highest_returned_seq)
+                            .bind(now_ms)
+                            .execute(&mut **tx)
+                            .await?;
+                        cursors_advanced = true;
+                    }
+                }
+                Ok(cursors_advanced)
             }
 
             async fn collect_undelivered_messages_tx(
@@ -468,6 +502,123 @@ macro_rules! swarm_board_impl {
                     }
                 }
                 Ok(out)
+            }
+
+            async fn has_active_swarm_notice_tx(
+                tx: &mut sqlx::Transaction<'_, $db>,
+                swarm_id: &str,
+                participant_id: &str,
+            ) -> Result<bool> {
+                let active: Option<i32> = sqlx::query_scalar(
+                    "SELECT 1 FROM swarm_notices \
+                     WHERE swarm_id = $1 AND target_participant_id = $2 \
+                       AND state IN ('enqueued', 'accepted')",
+                )
+                .bind(swarm_id)
+                .bind(participant_id)
+                .fetch_optional(&mut **tx)
+                .await?;
+                Ok(active.is_some())
+            }
+
+            async fn notify_member_budget_tx(
+                tx: &mut sqlx::Transaction<'_, $db>,
+                swarm_id: &str,
+                member: &super::types::SwarmMemberRecord,
+                max_turns: i64,
+                now_ms: i64,
+            ) -> Result<bool> {
+                if member.budget_notified_at_ms.is_some() {
+                    return Ok(false);
+                }
+                sqlx::query(
+                    "UPDATE swarm_members SET budget_notified_at_ms = $3 \
+                     WHERE swarm_id = $1 AND member_id = $2",
+                )
+                .bind(swarm_id)
+                .bind(&member.member_id)
+                .bind(now_ms)
+                .execute(&mut **tx)
+                .await?;
+                let _ = Self::append_system_message_tx(
+                    tx,
+                    swarm_id,
+                    "main",
+                    &format!(
+                        "[Swarm Budget] Worker @{} reached its turn limit ({}/{}). Automatic wakeups paused for this worker.",
+                        member.name, member.turn_count, max_turns
+                    ),
+                    &[COORDINATOR_PARTICIPANT_ID.to_owned()],
+                    &[COORDINATOR_PARTICIPANT_ID.to_owned()],
+                    now_ms,
+                )
+                .await?;
+                Ok(true)
+            }
+
+            async fn notify_swarm_budget_tx(
+                tx: &mut sqlx::Transaction<'_, $db>,
+                swarm: &super::types::SwarmRecord,
+                now_ms: i64,
+            ) -> Result<Option<SwarmMessageRecord>> {
+                if swarm.budget_notified_at_ms.is_some() {
+                    return Ok(None);
+                }
+                sqlx::query("UPDATE swarms SET budget_notified_at_ms = $2 WHERE swarm_id = $1")
+                    .bind(&swarm.swarm_id)
+                    .bind(now_ms)
+                    .execute(&mut **tx)
+                    .await?;
+                let msg = Self::append_system_message_tx(
+                    tx,
+                    &swarm.swarm_id,
+                    "main",
+                    &format!(
+                        "[Swarm Budget] Swarm reached its total wakeup budget ({}/{}). Automatic wakeups paused.",
+                        swarm.total_wakeups, swarm.max_total_wakeups
+                    ),
+                    &[COORDINATOR_PARTICIPANT_ID.to_owned()],
+                    &[COORDINATOR_PARTICIPANT_ID.to_owned()],
+                    now_ms,
+                )
+                .await?;
+                Ok(Some(msg))
+            }
+
+            #[allow(clippy::too_many_arguments)]
+            async fn insert_swarm_notice_tx(
+                tx: &mut sqlx::Transaction<'_, $db>,
+                completion_id: &str,
+                swarm_id: &str,
+                parent_session_id: &str,
+                target_participant_id: &str,
+                target_seq: i64,
+                covered_json: &str,
+                clear_generation: i64,
+                notice_text: &str,
+                now_ms: i64,
+            ) -> Result<super::types::SwarmNoticeRecord> {
+                let ins_notice = format!(
+                    "INSERT INTO swarm_notices \
+                     (completion_id, swarm_id, parent_session_id, target_participant_id, \
+                      target_seq, covered_cursors_json, clear_generation, state, notice_text, \
+                      created_at_ms, updated_at_ms) \
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, 'enqueued', $8, $9, $9) \
+                     RETURNING {NOTICE_COLS}"
+                );
+                sqlx::query_as::<_, NoticeRow>(&ins_notice)
+                    .bind(completion_id)
+                    .bind(swarm_id)
+                    .bind(parent_session_id)
+                    .bind(target_participant_id)
+                    .bind(target_seq)
+                    .bind(covered_json)
+                    .bind(clear_generation)
+                    .bind(notice_text)
+                    .bind(now_ms)
+                    .fetch_one(&mut **tx)
+                    .await?
+                    .decode()
             }
 
             /// Capacity-gated worker wake admission (`waiting -> working`) under
@@ -544,16 +695,7 @@ macro_rules! swarm_board_impl {
                     tx.rollback().await?;
                     return Ok(AdmitSwarmWakeOutcome::WriteFenced);
                 }
-                let active_notice: Option<i32> = sqlx::query_scalar(
-                    "SELECT 1 FROM swarm_notices \
-                     WHERE swarm_id = $1 AND target_participant_id = $2 \
-                       AND state IN ('enqueued', 'accepted')",
-                )
-                .bind(swarm_id)
-                .bind(member_id)
-                .fetch_optional(&mut *tx)
-                .await?;
-                if active_notice.is_some() {
+                if Self::has_active_swarm_notice_tx(&mut tx, swarm_id, member_id).await? {
                     tx.rollback().await?;
                     return Ok(AdmitSwarmWakeOutcome::ActiveNoticeInFlight);
                 }
@@ -579,62 +721,20 @@ macro_rules! swarm_board_impl {
                 }
                 // Budget checks with persisted dedupe (system board message, zero notice collision).
                 if member.turn_count >= swarm.max_turns_per_member {
-                    let alert_posted = if member.budget_notified_at_ms.is_none() {
-                        sqlx::query(
-                            "UPDATE swarm_members SET budget_notified_at_ms = $3 \
-                             WHERE swarm_id = $1 AND member_id = $2",
-                        )
-                        .bind(swarm_id)
-                        .bind(member_id)
-                        .bind(now_ms)
-                        .execute(&mut *tx)
-                        .await?;
-                        let _ = Self::append_system_message_tx(
-                            &mut tx,
-                            swarm_id,
-                            "main",
-                            &format!(
-                                "[Swarm Budget] Worker @{} reached its turn limit ({}/{}). Automatic wakeups paused for this worker.",
-                                member.name, member.turn_count, swarm.max_turns_per_member
-                            ),
-                            &[COORDINATOR_PARTICIPANT_ID.to_owned()],
-                            &[COORDINATOR_PARTICIPANT_ID.to_owned()],
-                            now_ms,
-                        )
-                        .await?;
-                        true
-                    } else {
-                        false
-                    };
+                    let alert_posted = Self::notify_member_budget_tx(
+                        &mut tx,
+                        swarm_id,
+                        &member,
+                        swarm.max_turns_per_member,
+                        now_ms,
+                    )
+                    .await?;
                     tx.commit().await?;
                     return Ok(AdmitSwarmWakeOutcome::MemberBudgetExhausted { alert_posted });
                 }
                 if swarm.total_wakeups >= swarm.max_total_wakeups {
-                    let alert_posted = if swarm.budget_notified_at_ms.is_none() {
-                        sqlx::query(
-                            "UPDATE swarms SET budget_notified_at_ms = $2 WHERE swarm_id = $1",
-                        )
-                        .bind(swarm_id)
-                        .bind(now_ms)
-                        .execute(&mut *tx)
-                        .await?;
-                        let _ = Self::append_system_message_tx(
-                            &mut tx,
-                            swarm_id,
-                            "main",
-                            &format!(
-                                "[Swarm Budget] Swarm reached its total wakeup budget ({}/{}). Automatic wakeups paused.",
-                                swarm.total_wakeups, swarm.max_total_wakeups
-                            ),
-                            &[COORDINATOR_PARTICIPANT_ID.to_owned()],
-                            &[COORDINATOR_PARTICIPANT_ID.to_owned()],
-                            now_ms,
-                        )
-                        .await?;
-                        true
-                    } else {
-                        false
-                    };
+                    let alert_posted =
+                        Self::notify_swarm_budget_tx(&mut tx, &swarm, now_ms).await?.is_some();
                     tx.commit().await?;
                     return Ok(AdmitSwarmWakeOutcome::SwarmBudgetExhausted { alert_posted });
                 }
@@ -656,9 +756,36 @@ macro_rules! swarm_board_impl {
                     tx.rollback().await?;
                     return Ok(AdmitSwarmWakeOutcome::MachineActiveLimit);
                 }
+                let (updated_member, notice) = Self::commit_member_wake_tx(
+                    &mut tx,
+                    &swarm,
+                    &member,
+                    target_seq,
+                    &covered,
+                    &notice_text,
+                    now_ms,
+                )
+                .await?;
+                tx.commit().await?;
+                Ok(AdmitSwarmWakeOutcome::Admitted {
+                    member: Box::new(updated_member),
+                    notice: Box::new(notice),
+                })
+            }
+
+            async fn commit_member_wake_tx(
+                tx: &mut sqlx::Transaction<'_, $db>,
+                swarm: &super::types::SwarmRecord,
+                member: &super::types::SwarmMemberRecord,
+                target_seq: i64,
+                covered: &BTreeMap<String, i64>,
+                notice_text: &str,
+                now_ms: i64,
+            ) -> Result<(super::types::SwarmMemberRecord, super::types::SwarmNoticeRecord)> {
                 let next_gen = member.wake_generation + 1;
-                let completion_id = completion_id_for_swarm_wake(swarm_id, member_id, next_gen);
-                let covered_json = serde_json::to_string(&covered)?;
+                let completion_id =
+                    completion_id_for_swarm_wake(&swarm.swarm_id, &member.member_id, next_gen);
+                let covered_json = serde_json::to_string(covered)?;
                 let upd_member = format!(
                     "UPDATE swarm_members \
                      SET state = 'working', turn_count = turn_count + 1, \
@@ -671,11 +798,11 @@ macro_rules! swarm_board_impl {
                     $max_fn
                 );
                 let updated_member = sqlx::query_as::<_, MemberRow>(&upd_member)
-                    .bind(swarm_id)
-                    .bind(member_id)
+                    .bind(&swarm.swarm_id)
+                    .bind(&member.member_id)
                     .bind(next_gen)
                     .bind(now_ms)
-                    .fetch_one(&mut *tx)
+                    .fetch_one(&mut **tx)
                     .await?
                     .decode()?;
                 let upd_swarm = format!(
@@ -686,36 +813,24 @@ macro_rules! swarm_board_impl {
                     $max_fn
                 );
                 sqlx::query(&upd_swarm)
-                    .bind(swarm_id)
+                    .bind(&swarm.swarm_id)
                     .bind(now_ms)
-                    .execute(&mut *tx)
+                    .execute(&mut **tx)
                     .await?;
-                let ins_notice = format!(
-                    "INSERT INTO swarm_notices \
-                     (completion_id, swarm_id, parent_session_id, target_participant_id, \
-                      target_seq, covered_cursors_json, clear_generation, state, notice_text, \
-                      created_at_ms, updated_at_ms) \
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, 'enqueued', $8, $9, $9) \
-                     RETURNING {NOTICE_COLS}"
-                );
-                let notice = sqlx::query_as::<_, NoticeRow>(&ins_notice)
-                    .bind(&completion_id)
-                    .bind(swarm_id)
-                    .bind(&updated_member.session_id)
-                    .bind(member_id)
-                    .bind(target_seq)
-                    .bind(&covered_json)
-                    .bind(swarm.clear_generation)
-                    .bind(&notice_text)
-                    .bind(now_ms)
-                    .fetch_one(&mut *tx)
-                    .await?
-                    .decode()?;
-                tx.commit().await?;
-                Ok(AdmitSwarmWakeOutcome::Admitted {
-                    member: Box::new(updated_member),
-                    notice: Box::new(notice),
-                })
+                let notice = Self::insert_swarm_notice_tx(
+                    tx,
+                    &completion_id,
+                    &swarm.swarm_id,
+                    &updated_member.session_id,
+                    &member.member_id,
+                    target_seq,
+                    &covered_json,
+                    swarm.clear_generation,
+                    notice_text,
+                    now_ms,
+                )
+                .await?;
+                Ok((updated_member, notice))
             }
 
             /// Coordinator wake admission: enforces 2 s cooldown, `total_wakeups`
@@ -760,16 +875,7 @@ macro_rules! swarm_board_impl {
                     tx.rollback().await?;
                     return Ok(AdmitCoordinatorWakeOutcome::SwarmNotActive);
                 }
-                let active_notice: Option<i32> = sqlx::query_scalar(
-                    "SELECT 1 FROM swarm_notices \
-                     WHERE swarm_id = $1 AND target_participant_id = $2 \
-                       AND state IN ('enqueued', 'accepted')",
-                )
-                .bind(swarm_id)
-                .bind(COORDINATOR_PARTICIPANT_ID)
-                .fetch_optional(&mut *tx)
-                .await?;
-                if active_notice.is_some() {
+                if Self::has_active_swarm_notice_tx(&mut tx, swarm_id, COORDINATOR_PARTICIPANT_ID).await? {
                     tx.rollback().await?;
                     return Ok(AdmitCoordinatorWakeOutcome::ActiveNoticeInFlight);
                 }
@@ -793,27 +899,7 @@ macro_rules! swarm_board_impl {
                 }
                 let mut using_budget_override = false;
                 if swarm.total_wakeups >= swarm.max_total_wakeups {
-                    if swarm.budget_notified_at_ms.is_none() {
-                        sqlx::query(
-                            "UPDATE swarms SET budget_notified_at_ms = $2 WHERE swarm_id = $1",
-                        )
-                        .bind(swarm_id)
-                        .bind(now_ms)
-                        .execute(&mut *tx)
-                        .await?;
-                        let alert = Self::append_system_message_tx(
-                            &mut tx,
-                            swarm_id,
-                            "main",
-                            &format!(
-                                "[Swarm Budget] Swarm reached its total wakeup budget ({}/{}). Automatic wakeups paused.",
-                                swarm.total_wakeups, swarm.max_total_wakeups
-                            ),
-                            &[COORDINATOR_PARTICIPANT_ID.to_owned()],
-                            &[COORDINATOR_PARTICIPANT_ID.to_owned()],
-                            now_ms,
-                        )
-                        .await?;
+                    if let Some(alert) = Self::notify_swarm_budget_tx(&mut tx, &swarm, now_ms).await? {
                         candidates.push(alert);
                     }
                     if swarm.budget_alert_override_used_at_ms.is_some() {
@@ -851,27 +937,19 @@ macro_rules! swarm_board_impl {
                     .bind(using_budget_override)
                     .execute(&mut *tx)
                     .await?;
-                let ins_notice = format!(
-                    "INSERT INTO swarm_notices \
-                     (completion_id, swarm_id, parent_session_id, target_participant_id, \
-                      target_seq, covered_cursors_json, clear_generation, state, notice_text, \
-                      created_at_ms, updated_at_ms) \
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, 'enqueued', $8, $9, $9) \
-                     RETURNING {NOTICE_COLS}"
-                );
-                let notice = sqlx::query_as::<_, NoticeRow>(&ins_notice)
-                    .bind(&completion_id)
-                    .bind(swarm_id)
-                    .bind(&swarm.coordinator_session_id)
-                    .bind(COORDINATOR_PARTICIPANT_ID)
-                    .bind(target_seq)
-                    .bind(&covered_json)
-                    .bind(swarm.clear_generation)
-                    .bind(&notice_text)
-                    .bind(now_ms)
-                    .fetch_one(&mut *tx)
-                    .await?
-                    .decode()?;
+                let notice = Self::insert_swarm_notice_tx(
+                    &mut tx,
+                    &completion_id,
+                    swarm_id,
+                    &swarm.coordinator_session_id,
+                    COORDINATOR_PARTICIPANT_ID,
+                    target_seq,
+                    &covered_json,
+                    swarm.clear_generation,
+                    &notice_text,
+                    now_ms,
+                )
+                .await?;
                 tx.commit().await?;
                 Ok(AdmitCoordinatorWakeOutcome::Admitted {
                     notice: Box::new(notice),

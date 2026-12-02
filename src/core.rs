@@ -1983,14 +1983,6 @@ impl Hub {
         });
     }
 
-    /// Notify viewers of `coordinator_session_id` that its Swarm state changed.
-    pub fn broadcast_swarm_updated(&self, coordinator_session_id: &str, swarm_id: &str) {
-        self.fanout(Outbound::SwarmUpdated {
-            session_id: coordinator_session_id.to_owned(),
-            swarm_id: swarm_id.to_owned(),
-        });
-    }
-
     /// Publish the current account usage snapshot to every client.
     pub fn broadcast_usage(&self, snapshot: serde_json::Value) {
         self.fanout(Outbound::Usage { snapshot });

@@ -659,37 +659,8 @@ impl Broker {
             .filter(|value| value.is_object())
             .cloned()
             .unwrap_or_else(|| json!({}));
-        if let Some(swarm) = client.swarm_policy() {
-            if !super::read_only_gate::is_swarm_worker_allowed_call(
-                &tool.server,
-                &tool.original,
-                matches!(tool.route, Route::Memory),
-                matches!(tool.route, Route::UserServer(_)),
-                swarm,
-                &arguments,
-            ) {
-                return (
-                    refused("swarm worker is not permitted to call this extension tool or action"),
-                    None,
-                    AckState::None,
-                );
-            }
-        } else {
-            let is_child_channel = client.subagent_policy().is_some()
-                || params.get("channelKind").and_then(Value::as_str) == Some("subagent");
-            if is_child_channel
-                && !super::read_only_gate::is_child_allowed_extension_tool(
-                    &tool.server,
-                    &tool.original,
-                    matches!(tool.route, Route::Memory),
-                )
-            {
-                return (
-                    refused("subagent channel is not permitted to call this extension tool"),
-                    None,
-                    AckState::None,
-                );
-            }
+        if let Some(err) = check_child_tool_policy(client, &tool, params, &arguments) {
+            return (refused(err), None, AckState::None);
         }
 
         if let Route::UserServer(index) = tool.route {
@@ -763,6 +734,39 @@ impl Broker {
         let guard = ledger.guard_call(admitted);
         (reply, Some(guard), ack)
     }
+}
+
+fn check_child_tool_policy(
+    client: &Client,
+    tool: &Tool,
+    params: &Value,
+    arguments: &Value,
+) -> Option<&'static str> {
+    if let Some(swarm) = client.swarm_policy() {
+        if !super::read_only_gate::is_swarm_worker_allowed_call(
+            &tool.server,
+            &tool.original,
+            matches!(tool.route, Route::Memory),
+            matches!(tool.route, Route::UserServer(_)),
+            swarm,
+            arguments,
+        ) {
+            return Some("swarm worker is not permitted to call this extension tool or action");
+        }
+        return None;
+    }
+    let is_child_channel = client.subagent_policy().is_some()
+        || params.get("channelKind").and_then(Value::as_str) == Some("subagent");
+    if is_child_channel
+        && !super::read_only_gate::is_child_allowed_extension_tool(
+            &tool.server,
+            &tool.original,
+            matches!(tool.route, Route::Memory),
+        )
+    {
+        return Some("subagent channel is not permitted to call this extension tool");
+    }
+    None
 }
 
 fn add_tools(

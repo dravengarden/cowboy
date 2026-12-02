@@ -118,6 +118,14 @@ impl Hub {
             > 0
     }
 
+    /// Notify viewers of `coordinator_session_id` that its Swarm state changed.
+    pub fn broadcast_swarm_updated(&self, coordinator_session_id: &str, swarm_id: &str) {
+        self.fanout(super::Outbound::SwarmUpdated {
+            session_id: coordinator_session_id.to_owned(),
+            swarm_id: swarm_id.to_owned(),
+        });
+    }
+
     #[must_use]
     pub fn is_swarm_worker(&self, session_id: &str) -> bool {
         self.inner

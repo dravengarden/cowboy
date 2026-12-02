@@ -248,6 +248,83 @@ fn notice_echo_table<'a>(
     }
 }
 
+fn build_reconcile_only_sql(
+    table: &str,
+    echo_table: &str,
+    like: &str,
+    echo_kind: &str,
+    echo_update: &str,
+    echo_cmid: &str,
+    for_update: &str,
+) -> String {
+    format!(
+        "SELECT 1 FROM {table} \
+         WHERE parent_session_id = $1 AND completion_id = $2 \
+           AND state = 'enqueued' \
+           AND dispatch_started_at_ms IS NULL \
+           AND echo_seq IS NULL \
+           AND last_undelivered_key = $3 \
+           AND NOT EXISTS ( \
+               SELECT 1 FROM {echo_table} \
+               WHERE e.session_id = $1 \
+                 AND {echo_kind} = 'update' \
+                 AND {echo_update} = 'user_message_chunk' \
+                 AND {echo_cmid} LIKE '{like}' \
+                 AND {echo_cmid} = $2 \
+           ){for_update}"
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_release_claim_sql(
+    table: &str,
+    echo_table: &str,
+    like: &str,
+    max_fn: &str,
+    echo_kind: &str,
+    echo_update: &str,
+    echo_cmid: &str,
+) -> String {
+    format!(
+        "UPDATE {table} \
+         SET state = 'enqueued', reason = NULL, \
+             dispatch_started_at_ms = NULL, \
+             dispatch_command_id = NULL, \
+             dispatch_worker_epoch = NULL, \
+             last_undelivered_key = $7, \
+             updated_at_ms = {max_fn}(updated_at_ms + 1, $8) \
+         WHERE parent_session_id = $1 AND completion_id = $2 \
+           AND (state = 'enqueued' OR (state = 'unknown' AND reason = 'dispatch_unconfirmed')) \
+           AND echo_seq IS NULL \
+           AND dispatch_started_at_ms IS NOT NULL \
+           AND ($3 IS NULL OR dispatch_started_at_ms = $3) \
+           AND ($4 IS NULL OR dispatch_command_id = $4) \
+           AND ($5 = 0 OR dispatch_worker_epoch = $6) \
+           AND (last_undelivered_key IS NULL OR last_undelivered_key != $7) \
+           AND NOT EXISTS ( \
+               SELECT 1 FROM {echo_table} \
+               WHERE e.session_id = $1 \
+                 AND {echo_kind} = 'update' \
+                 AND {echo_update} = 'user_message_chunk' \
+                 AND {echo_cmid} LIKE '{like}' \
+                 AND {echo_cmid} = $2 \
+           )"
+    )
+}
+
+fn build_settle_notice_unknown_sql(table: &str, max_fn: &str) -> String {
+    format!(
+        "UPDATE {table} \
+         SET state = 'unknown', reason = $3, \
+             dispatch_started_at_ms = NULL, \
+             dispatch_command_id = NULL, \
+             dispatch_worker_epoch = NULL, \
+             updated_at_ms = {max_fn}(updated_at_ms + 1, $4) \
+         WHERE parent_session_id = $1 AND completion_id = $2 \
+           AND (state = 'enqueued' OR (state = 'unknown' AND reason = 'dispatch_unconfirmed'))"
+    )
+}
+
 macro_rules! dispatch {
     ($store:expr, $method:ident($($arg:expr),* $(,)?)) => {
         match &$store.backend {
@@ -1270,22 +1347,14 @@ macro_rules! notice_impl {
                     );
                     let like = notice_echo_like(&release.completion_id);
                     if release.reconcile_only {
-                        let reconcile_sql = format!(
-                            "SELECT 1 FROM {table} \
-                             WHERE parent_session_id = $1 AND completion_id = $2 \
-                               AND state = 'enqueued' \
-                               AND dispatch_started_at_ms IS NULL \
-                               AND echo_seq IS NULL \
-                               AND last_undelivered_key = $3 \
-                               AND NOT EXISTS ( \
-                                   SELECT 1 FROM {echo_table} \
-                                   WHERE e.session_id = $1 \
-                                     AND {} = 'update' \
-                                     AND {} = 'user_message_chunk' \
-                                     AND {} LIKE '{like}' \
-                                     AND {} = $2 \
-                               ){}",
-                            $echo_kind, $echo_update, $echo_cmid, $echo_cmid, $for_update
+                        let reconcile_sql = build_reconcile_only_sql(
+                            table,
+                            echo_table,
+                            like,
+                            $echo_kind,
+                            $echo_update,
+                            $echo_cmid,
+                            $for_update,
                         );
                         let still_reconcilable: Option<(i32,)> = sqlx::query_as(&reconcile_sql)
                             .bind(session_id)
@@ -1297,31 +1366,14 @@ macro_rules! notice_impl {
                             released_any = true;
                         }
                     } else {
-                        let release_sql = format!(
-                            "UPDATE {table} \
-                             SET state = 'enqueued', reason = NULL, \
-                                 dispatch_started_at_ms = NULL, \
-                                 dispatch_command_id = NULL, \
-                                 dispatch_worker_epoch = NULL, \
-                                 last_undelivered_key = $7, \
-                                 updated_at_ms = {}(updated_at_ms + 1, $8) \
-                             WHERE parent_session_id = $1 AND completion_id = $2 \
-                               AND (state = 'enqueued' OR (state = 'unknown' AND reason = 'dispatch_unconfirmed')) \
-                               AND echo_seq IS NULL \
-                               AND dispatch_started_at_ms IS NOT NULL \
-                               AND ($3 IS NULL OR dispatch_started_at_ms = $3) \
-                               AND ($4 IS NULL OR dispatch_command_id = $4) \
-                               AND ($5 = 0 OR dispatch_worker_epoch = $6) \
-                               AND (last_undelivered_key IS NULL OR last_undelivered_key != $7) \
-                               AND NOT EXISTS ( \
-                                   SELECT 1 FROM {echo_table} \
-                                   WHERE e.session_id = $1 \
-                                     AND {} = 'update' \
-                                     AND {} = 'user_message_chunk' \
-                                     AND {} LIKE '{like}' \
-                                     AND {} = $2 \
-                               )",
-                            $max_fn, $echo_kind, $echo_update, $echo_cmid, $echo_cmid
+                        let release_sql = build_release_claim_sql(
+                            table,
+                            echo_table,
+                            like,
+                            $max_fn,
+                            $echo_kind,
+                            $echo_update,
+                            $echo_cmid,
                         );
                         let require_epoch: i64 = i64::from(release.require_worker_epoch_match);
                         let res = sqlx::query(&release_sql)
@@ -1357,18 +1409,7 @@ macro_rules! notice_impl {
                     .await
                     .with_context(|| format!("UPDATE session pending {session_id}"))?;
                 for (completion_id, reason) in settled_notices {
-                    let table = notice_table(completion_id);
-                    let settle_sql = format!(
-                        "UPDATE {table} \
-                         SET state = 'unknown', reason = $3, \
-                             dispatch_started_at_ms = NULL, \
-                             dispatch_command_id = NULL, \
-                             dispatch_worker_epoch = NULL, \
-                             updated_at_ms = {}(updated_at_ms + 1, $4) \
-                         WHERE parent_session_id = $1 AND completion_id = $2 \
-                           AND (state = 'enqueued' OR (state = 'unknown' AND reason = 'dispatch_unconfirmed'))",
-                        $max_fn
-                    );
+                    let settle_sql = build_settle_notice_unknown_sql(notice_table(completion_id), $max_fn);
                     sqlx::query(&settle_sql)
                         .bind(session_id)
                         .bind(completion_id)

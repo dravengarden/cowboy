@@ -792,6 +792,25 @@ macro_rules! swarms_impl {
                         }
                     });
                 }
+                let admitted = Self::insert_swarm_shards_tx(&mut tx, &req).await?;
+                let touch_sql = format!(
+                    "UPDATE swarms SET last_activity_at_ms = {}(last_activity_at_ms, $2), \
+                     updated_at_ms = {}(updated_at_ms + 1, $2) WHERE swarm_id = $1",
+                    $max_fn, $max_fn
+                );
+                sqlx::query(&touch_sql)
+                    .bind(&req.swarm_id)
+                    .bind(req.now_ms)
+                    .execute(&mut *tx)
+                    .await?;
+                tx.commit().await?;
+                Ok(AdmitSwarmAddOutcome::Admitted(admitted))
+            }
+
+            async fn insert_swarm_shards_tx(
+                tx: &mut sqlx::Transaction<'_, $db>,
+                req: &AdmitSwarmAdd,
+            ) -> Result<Vec<SwarmMemberRecord>> {
                 let ins_sql = format!(
                     "INSERT INTO swarm_members \
                      (member_id, swarm_id, name, session_id, owner_user_id, provider_account_id, \
@@ -843,10 +862,10 @@ macro_rules! swarms_impl {
                         .bind(false)
                         .bind(req.clear_generation)
                         .bind(req.now_ms)
-                        .fetch_one(&mut *tx)
+                        .fetch_one(&mut **tx)
                         .await?;
                     for ch in &channels {
-                        Self::seed_cursor_tx(&mut tx, &req.swarm_id, &shard.member_id, ch, req.now_ms).await?;
+                        Self::seed_cursor_tx(tx, &req.swarm_id, &shard.member_id, ch, req.now_ms).await?;
                     }
                     if let (Some(task_id), Some(title)) = (&shard.task_id, &shard.task_title) {
                         let safe_title = sanitize_store_text(title, TASK_TITLE_MAX_BYTES);
@@ -869,23 +888,12 @@ macro_rules! swarms_impl {
                         .bind(&shard.member_id)
                         .bind(&shard.name)
                         .bind(req.now_ms)
-                        .execute(&mut *tx)
+                        .execute(&mut **tx)
                         .await?;
                     }
                     admitted.push(row.decode()?);
                 }
-                let touch_sql = format!(
-                    "UPDATE swarms SET last_activity_at_ms = {}(last_activity_at_ms, $2), \
-                     updated_at_ms = {}(updated_at_ms + 1, $2) WHERE swarm_id = $1",
-                    $max_fn, $max_fn
-                );
-                sqlx::query(&touch_sql)
-                    .bind(&req.swarm_id)
-                    .bind(req.now_ms)
-                    .execute(&mut *tx)
-                    .await?;
-                tx.commit().await?;
-                Ok(AdmitSwarmAddOutcome::Admitted(admitted))
+                Ok(admitted)
             }
 
             /// Conditional `starting -> working` CAS after `Action::Prepare`.
