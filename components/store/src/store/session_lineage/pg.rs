@@ -665,6 +665,15 @@ pub(in crate::store) async fn purge_deleted_pg(
          AND NOT EXISTS (SELECT 1 FROM subagent_sessions AS ss \
              WHERE (ss.parent_session_id = sessions.id OR ss.child_session_id = sessions.id) \
              AND NOT (ss.state IN ('killed', 'failed') AND ss.cleanup_state = 'confirmed')) \
+         AND NOT EXISTS (SELECT 1 FROM swarms AS sw \
+             WHERE sw.coordinator_session_id = sessions.id \
+             AND (sw.state <> 'closed' \
+                 OR EXISTS (SELECT 1 FROM swarm_members AS sm \
+                     WHERE sm.swarm_id = sw.swarm_id \
+                     AND NOT (sm.state IN ('killed', 'failed') AND sm.cleanup_state = 'confirmed')))) \
+         AND NOT EXISTS (SELECT 1 FROM swarm_members AS sm \
+             WHERE sm.session_id = sessions.id \
+             AND NOT (sm.state IN ('killed', 'failed') AND sm.cleanup_state = 'confirmed')) \
          AND NOT EXISTS (SELECT 1 FROM plugin_uninstall_operations AS operation \
              WHERE operation.machine_id = sessions.machine_id AND operation.plugin_id = sessions.provider \
              AND operation.phase NOT IN ('completed', 'compensated', 'aborted')) \
@@ -727,6 +736,15 @@ pub(in crate::store) async fn purge_deleted_pg(
              AND NOT EXISTS (SELECT 1 FROM subagent_sessions AS ss \
                  WHERE (ss.parent_session_id = sessions.id OR ss.child_session_id = sessions.id) \
                  AND NOT (ss.state IN ('killed', 'failed') AND ss.cleanup_state = 'confirmed')) \
+             AND NOT EXISTS (SELECT 1 FROM swarms AS sw \
+                 WHERE sw.coordinator_session_id = sessions.id \
+                 AND (sw.state <> 'closed' \
+                     OR EXISTS (SELECT 1 FROM swarm_members AS sm \
+                         WHERE sm.swarm_id = sw.swarm_id \
+                         AND NOT (sm.state IN ('killed', 'failed') AND sm.cleanup_state = 'confirmed')))) \
+             AND NOT EXISTS (SELECT 1 FROM swarm_members AS sm \
+                 WHERE sm.session_id = sessions.id \
+                 AND NOT (sm.state IN ('killed', 'failed') AND sm.cleanup_state = 'confirmed')) \
              AND NOT EXISTS (SELECT 1 FROM plugin_uninstall_operations AS operation \
                  WHERE operation.machine_id = sessions.machine_id AND operation.plugin_id = sessions.provider \
                  AND operation.phase NOT IN ('completed', 'compensated', 'aborted')) \

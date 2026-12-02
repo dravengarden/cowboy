@@ -571,6 +571,16 @@ pub(super) async fn canonical_notice_payload(
             let content = vec![serde_json::json!({ "type": "text", "text": notice.notice_text })];
             Ok(Some((notice.notice_text, content)))
         }
+        Some(NoticeKind::Swarm) => {
+            let Some(notice) = store.swarm_notice(session_id, cmid).await? else {
+                return Ok(None);
+            };
+            if notice.state == NoticeDeliveryState::Consumed {
+                return Ok(None);
+            }
+            let content = vec![serde_json::json!({ "type": "text", "text": notice.notice_text })];
+            Ok(Some((notice.notice_text, content)))
+        }
         Some(NoticeKind::Call) => {
             let Some(call_id) = cmid.strip_prefix(CALL_NOTICE_PREFIX) else {
                 return Ok(None);

@@ -203,6 +203,10 @@ const SUBAGENT_SELECT_COLS: &str = "completion_id, subagent_id AS call_id, paren
     dispatch_started_at_ms, dispatch_command_id, dispatch_worker_epoch, \
     echo_seq, reason, last_undelivered_key, created_at_ms, updated_at_ms";
 
+const SWARM_SELECT_COLS: &str = "completion_id, target_participant_id AS call_id, parent_session_id, state, \
+    dispatch_started_at_ms, dispatch_command_id, dispatch_worker_epoch, \
+    echo_seq, reason, last_undelivered_key, created_at_ms, updated_at_ms";
+
 fn notice_kind_or_call(completion_id: &str) -> NoticeKind {
     NoticeKind::from_cmid(completion_id).unwrap_or(NoticeKind::Call)
 }
@@ -212,6 +216,7 @@ fn notice_table(completion_id: &str) -> &'static str {
         NoticeKind::Call => "managed_call_notices",
         NoticeKind::BackgroundCommand => "background_command_notices",
         NoticeKind::Subagent => "subagent_notices",
+        NoticeKind::Swarm => "swarm_notices",
     }
 }
 
@@ -220,6 +225,7 @@ fn notice_select_cols(completion_id: &str) -> &'static str {
         NoticeKind::Call => SELECT_COLS,
         NoticeKind::BackgroundCommand => BG_SELECT_COLS,
         NoticeKind::Subagent => SUBAGENT_SELECT_COLS,
+        NoticeKind::Swarm => SWARM_SELECT_COLS,
     }
 }
 
@@ -232,11 +238,13 @@ fn notice_echo_table<'a>(
     call_tbl: &'a str,
     bg_tbl: &'a str,
     subagent_tbl: &'a str,
+    swarm_tbl: &'a str,
 ) -> &'a str {
     match notice_kind_or_call(completion_id) {
         NoticeKind::Call => call_tbl,
         NoticeKind::BackgroundCommand => bg_tbl,
         NoticeKind::Subagent => subagent_tbl,
+        NoticeKind::Swarm => swarm_tbl,
     }
 }
 
@@ -581,6 +589,8 @@ macro_rules! notice_impl {
         $echo_table:literal,
         $echo_table_bg:literal,
         $echo_table_subagent:literal,
+        $echo_table_swarm:literal,
+        $advance_swarm_delivered_fn:path,
         $null_eq:literal,
         $max_fn:literal,
         $update_session_pending_sql:literal,
@@ -988,6 +998,41 @@ macro_rules! notice_impl {
                 now_ms: i64,
             ) -> Result<bool> {
                 let table = notice_table(completion_id);
+                if NoticeKind::from_cmid(completion_id) == Some(NoticeKind::Swarm)
+                    && reason == "turn_completed"
+                {
+                    let mut tx = self.pool.begin_with($begin_immediate).await?;
+                    let sql = format!(
+                        "UPDATE {table} \
+                         SET state = 'consumed', echo_seq = COALESCE(echo_seq, $3), \
+                             reason = $4, updated_at_ms = {}(updated_at_ms + 1, $5) \
+                         WHERE parent_session_id = $1 AND completion_id = $2 AND state != 'consumed' \
+                         RETURNING swarm_id, target_participant_id, covered_cursors_json",
+                        $max_fn
+                    );
+                    let updated: Option<(String, String, String)> = sqlx::query_as(&sql)
+                        .bind(parent)
+                        .bind(completion_id)
+                        .bind(echo_seq)
+                        .bind(reason)
+                        .bind(now_ms)
+                        .fetch_optional(&mut *tx)
+                        .await?;
+                    if let Some((swarm_id, participant_id, covered_json)) = updated {
+                        $advance_swarm_delivered_fn(
+                            &mut tx,
+                            &swarm_id,
+                            &participant_id,
+                            &covered_json,
+                            now_ms,
+                        )
+                        .await?;
+                        tx.commit().await?;
+                        return Ok(true);
+                    }
+                    tx.commit().await?;
+                    return Ok(false);
+                }
                 let sql = format!(
                     "UPDATE {table} \
                      SET state = 'consumed', echo_seq = COALESCE(echo_seq, $3), \
@@ -1119,6 +1164,7 @@ macro_rules! notice_impl {
                     $echo_table,
                     $echo_table_bg,
                     $echo_table_subagent,
+                    $echo_table_swarm,
                 );
                 let like = notice_echo_like(completion_id);
                 let echo_sql = format!(
@@ -1215,7 +1261,13 @@ macro_rules! notice_impl {
                 let mut released_any = false;
                 for release in released_claims {
                     let table = notice_table(&release.completion_id);
-                    let echo_table = notice_echo_table(&release.completion_id, $echo_table, $echo_table_bg, $echo_table_subagent);
+                    let echo_table = notice_echo_table(
+                        &release.completion_id,
+                        $echo_table,
+                        $echo_table_bg,
+                        $echo_table_subagent,
+                        $echo_table_swarm,
+                    );
                     let like = notice_echo_like(&release.completion_id);
                     if release.reconcile_only {
                         let reconcile_sql = format!(
@@ -1361,6 +1413,8 @@ notice_impl!(
     "events AS e",
     "events AS e",
     "events AS e",
+    "events AS e",
+    crate::store::swarms::advance_delivered_seq_from_covered_pg,
     "IS NOT DISTINCT FROM",
     "GREATEST",
     "UPDATE sessions SET queue = $1, drafts = $2, updated_at = now() WHERE id = $3",
@@ -1385,6 +1439,8 @@ notice_impl!(
     "events AS e INDEXED BY events_call_notice_echo_idx",
     "events AS e INDEXED BY events_bg_command_notice_echo_idx",
     "events AS e INDEXED BY events_subagent_notice_echo_idx",
+    "events AS e INDEXED BY events_swarm_notice_echo_idx",
+    crate::store::swarms::advance_delivered_seq_from_covered_sqlite,
     "IS",
     "MAX",
     "UPDATE sessions SET queue = ?1, drafts = ?2, updated_at_ms = ?3 WHERE id = ?4",

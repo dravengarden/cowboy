@@ -253,7 +253,7 @@ async fn adopt_legacy_queued_notice_before_dispatch(
         return DispatchGate::DropDuplicate;
     }
     match NoticeKind::from_cmid(completion_id) {
-        Some(NoticeKind::BackgroundCommand | NoticeKind::Subagent) => {
+        Some(NoticeKind::BackgroundCommand | NoticeKind::Subagent | NoticeKind::Swarm) => {
             return DispatchGate::DropDuplicate;
         }
         Some(NoticeKind::Call) => {}

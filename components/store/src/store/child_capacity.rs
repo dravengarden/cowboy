@@ -1,0 +1,249 @@
+//! Shared unified runtime-Machine capacity accounting and global lock order
+//! across Stage 2 durable Tier B subagents (`subagent_sessions`) and Stage 3
+//! Cowboy-hosted Swarm workers (`swarm_members`).
+//!
+//! Global PostgreSQL lock order for EVERY admission transaction in both
+//! `subagents/queries.rs` and `swarms/queries.rs`:
+//! 1. `lock_runtime_machine_cap_tx` (`pg_advisory_xact_lock` on PG; `BEGIN IMMEDIATE` on SQLite)
+//! 2. `check_account_active_tx` (`provider_account_registries` row lock + control state check)
+//! 3. Parent/Swarm/Member row locks (`sessions` / `swarms` / `swarm_members` `FOR UPDATE`)
+//! 4. Unified cap counts (`check_machine_child_caps_tx`) and state mutation.
+
+use anyhow::Result;
+
+use crate::account_controls::AccountState;
+use crate::store::provider_accounts::Registry;
+
+/// Maximum active durable children (`subagent_sessions` starting/running +
+/// `swarm_members` starting/working) per runtime Machine.
+pub const MAX_ACTIVE_DURABLE_CHILDREN_PER_MACHINE: i64 = 8;
+
+/// Maximum unconfirmed/non-terminal durable children (`subagent_sessions` +
+/// `swarm_members` where `NOT (state IN ('killed', 'failed') AND cleanup_state = 'confirmed')`)
+/// per runtime Machine.
+pub const MAX_TOTAL_DURABLE_CHILDREN_PER_MACHINE: i64 = 32;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MachineChildCapRejection {
+    ActiveLimit,
+    TotalLimit,
+}
+
+/// Acquire the per-`runtime_machine_id` advisory transaction lock on PostgreSQL
+/// (step 1 of the global admission lock order). Must be called BEFORE locking
+/// `provider_account_registries`, `sessions`, `swarms`, or `swarm_members`.
+pub async fn lock_runtime_machine_cap_pg(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    runtime_machine_id: &str,
+) -> Result<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!("cowboy_machine_child_cap:{runtime_machine_id}"))
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+/// No-op on SQLite (`BEGIN IMMEDIATE` already serializes write transactions).
+pub async fn lock_runtime_machine_cap_sqlite(
+    _tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    _runtime_machine_id: &str,
+) -> Result<()> {
+    Ok(())
+}
+
+/// Step 2 of the global lock order (PostgreSQL): lock `provider_account_registries`
+/// and confirm `provider_account_id` is enabled, not revoking, and not stopped by
+/// `provider_account_controls`.
+pub async fn check_account_active_pg(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    owner_user_id: &str,
+    provider_account_id: &str,
+) -> Result<bool> {
+    if provider_account_id.is_empty() {
+        return Ok(true);
+    }
+    let locked = sqlx::query(
+        "UPDATE provider_account_registries SET revision = revision \
+         WHERE owner_user_id = $1",
+    )
+    .bind(owner_user_id)
+    .execute(&mut **tx)
+    .await?;
+    if locked.rows_affected() != 1 {
+        return Ok(false);
+    }
+    let raw_registry: String = sqlx::query_scalar(
+        "SELECT value FROM provider_account_registries WHERE owner_user_id = $1",
+    )
+    .bind(owner_user_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    let registry: Registry = serde_json::from_str(&raw_registry)?;
+    let active = registry
+        .accounts
+        .iter()
+        .any(|acc| acc.id.as_str() == provider_account_id && acc.enabled && !acc.revoking);
+    if !active {
+        return Ok(false);
+    }
+    let ctrl_state: Option<String> = sqlx::query_scalar(
+        "SELECT state FROM provider_account_controls WHERE account_id = $1 FOR SHARE",
+    )
+    .bind(provider_account_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    if let Some(raw_state) = ctrl_state
+        && AccountState::parse(&raw_state).is_none_or(AccountState::stops_units)
+    {
+        return Ok(false);
+    }
+    Ok(true)
+}
+
+/// Step 2 of the global lock order (SQLite).
+pub async fn check_account_active_sqlite(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    owner_user_id: &str,
+    provider_account_id: &str,
+) -> Result<bool> {
+    if provider_account_id.is_empty() {
+        return Ok(true);
+    }
+    let locked = sqlx::query(
+        "UPDATE provider_account_registries SET revision = revision \
+         WHERE owner_user_id = $1",
+    )
+    .bind(owner_user_id)
+    .execute(&mut **tx)
+    .await?;
+    if locked.rows_affected() != 1 {
+        return Ok(false);
+    }
+    let raw_registry: String = sqlx::query_scalar(
+        "SELECT value FROM provider_account_registries WHERE owner_user_id = $1",
+    )
+    .bind(owner_user_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    let registry: Registry = serde_json::from_str(&raw_registry)?;
+    let active = registry
+        .accounts
+        .iter()
+        .any(|acc| acc.id.as_str() == provider_account_id && acc.enabled && !acc.revoking);
+    if !active {
+        return Ok(false);
+    }
+    let ctrl_state: Option<String> =
+        sqlx::query_scalar("SELECT state FROM provider_account_controls WHERE account_id = $1")
+            .bind(provider_account_id)
+            .fetch_optional(&mut **tx)
+            .await?;
+    if let Some(raw_state) = ctrl_state
+        && AccountState::parse(&raw_state).is_none_or(AccountState::stops_units)
+    {
+        return Ok(false);
+    }
+    Ok(true)
+}
+
+/// Check unified active & total runtime-Machine child capacity across both
+/// `subagent_sessions` and `swarm_members` (PostgreSQL).
+pub async fn check_machine_child_caps_pg(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    runtime_machine_id: &str,
+    additional_active: i64,
+    additional_total: i64,
+) -> Result<Option<MachineChildCapRejection>> {
+    if additional_active > 0 {
+        let sub_active: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM subagent_sessions \
+             WHERE runtime_machine_id = $1 AND state IN ('starting', 'running')",
+        )
+        .bind(runtime_machine_id)
+        .fetch_one(&mut **tx)
+        .await?;
+        let swarm_active: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM swarm_members \
+             WHERE runtime_machine_id = $1 AND state IN ('starting', 'working')",
+        )
+        .bind(runtime_machine_id)
+        .fetch_one(&mut **tx)
+        .await?;
+        if sub_active + swarm_active + additional_active > MAX_ACTIVE_DURABLE_CHILDREN_PER_MACHINE {
+            return Ok(Some(MachineChildCapRejection::ActiveLimit));
+        }
+    }
+    if additional_total > 0 {
+        let sub_total: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM subagent_sessions \
+             WHERE runtime_machine_id = $1 \
+               AND NOT (state IN ('killed', 'failed') AND cleanup_state = 'confirmed')",
+        )
+        .bind(runtime_machine_id)
+        .fetch_one(&mut **tx)
+        .await?;
+        let swarm_total: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM swarm_members \
+             WHERE runtime_machine_id = $1 \
+               AND NOT (state IN ('killed', 'failed') AND cleanup_state = 'confirmed')",
+        )
+        .bind(runtime_machine_id)
+        .fetch_one(&mut **tx)
+        .await?;
+        if sub_total + swarm_total + additional_total > MAX_TOTAL_DURABLE_CHILDREN_PER_MACHINE {
+            return Ok(Some(MachineChildCapRejection::TotalLimit));
+        }
+    }
+    Ok(None)
+}
+
+/// Check unified active & total runtime-Machine child capacity across both
+/// `subagent_sessions` and `swarm_members` (SQLite).
+pub async fn check_machine_child_caps_sqlite(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    runtime_machine_id: &str,
+    additional_active: i64,
+    additional_total: i64,
+) -> Result<Option<MachineChildCapRejection>> {
+    if additional_active > 0 {
+        let sub_active: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM subagent_sessions \
+             WHERE runtime_machine_id = $1 AND state IN ('starting', 'running')",
+        )
+        .bind(runtime_machine_id)
+        .fetch_one(&mut **tx)
+        .await?;
+        let swarm_active: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM swarm_members \
+             WHERE runtime_machine_id = $1 AND state IN ('starting', 'working')",
+        )
+        .bind(runtime_machine_id)
+        .fetch_one(&mut **tx)
+        .await?;
+        if sub_active + swarm_active + additional_active > MAX_ACTIVE_DURABLE_CHILDREN_PER_MACHINE {
+            return Ok(Some(MachineChildCapRejection::ActiveLimit));
+        }
+    }
+    if additional_total > 0 {
+        let sub_total: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM subagent_sessions \
+             WHERE runtime_machine_id = $1 \
+               AND NOT (state IN ('killed', 'failed') AND cleanup_state = 'confirmed')",
+        )
+        .bind(runtime_machine_id)
+        .fetch_one(&mut **tx)
+        .await?;
+        let swarm_total: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM swarm_members \
+             WHERE runtime_machine_id = $1 \
+               AND NOT (state IN ('killed', 'failed') AND cleanup_state = 'confirmed')",
+        )
+        .bind(runtime_machine_id)
+        .fetch_one(&mut **tx)
+        .await?;
+        if sub_total + swarm_total + additional_total > MAX_TOTAL_DURABLE_CHILDREN_PER_MACHINE {
+            return Ok(Some(MachineChildCapRejection::TotalLimit));
+        }
+    }
+    Ok(None)
+}
