@@ -651,13 +651,13 @@ export interface Cowboy {
 // Text pages carry body_revision: restart if it changes between reads.
 // page_required: pass {limit:50}; an unpaged list above 50 fails instead of truncating.
 "#,
-WIDGETS_SDK: r#"export interface Cowboy{widgets: {list(q?:object):unknown;read(id:string,q?:TextWindow):unknown}}//help("widgets")
+WIDGETS_SDK: r#"export interface Cowboy{widgets: {list(q?:any):CodeP;read(id:string,q?:TextWindow):CodeP}}//help("widgets")
 "#,
-COMMANDS_SDK: r#"export interface Cowboy{commands: {list(q?:object):unknown;read(id:string,q?:object):unknown}}//help("commands")
+COMMANDS_SDK: r#"export interface Cowboy{commands: {list(q?:any):CodeP;read(id:string,q?:any):CodeP}}//help("commands")
 "#,
-SUBAGENTS_SDK: r#"export interface Cowboy{subagents: {list():unknown;read(id:string):unknown}}//help("subagents")
+SUBAGENTS_SDK: r#"export interface Cowboy{subagents: {list():CodeP;read(id:string):CodeP}}//help("subagents")
 "#,
-SWARM_SDK: r#"export interface Cowboy{swarm: {status():unknown;models():unknown;read(q?:object):unknown}}//help("swarm")
+SWARM_SDK: r#"export interface Cowboy{swarm: {status():CodeP;models():CodeP;read(q?:any):CodeP}}//help("swarm")
 "#,
 CODE_SDK: r#"type CodeP=Promise<unknown>;export interface Cowboy{code: {search(q:string,o?:object):CodeP;outline(p:string):CodeP;symbols(q:string,o?:object):CodeP;diagnostics(p:string[]):CodeP;hover(l:object):CodeP;summary():CodeP;checks():CodeP}}//help("code")
 "#,
