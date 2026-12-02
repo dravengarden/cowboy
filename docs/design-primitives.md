@@ -343,27 +343,30 @@ Cowboy's frontend now enforces a strict 4-layer boundary mechanically via
 `tools/check-module-layers.ts` (all wired into `just check-compact`):
 
 - **Zero-tolerance invariants (mechanically enforced at 0)**:
-  - **0** production UI `.tsx` files calling `fetch()` (all HTTP calls live in
-    Layer 0 `web/src/api/*` or dedicated auth/protocol clients).
+  - **0** production UI `.tsx` files calling `fetch()` (`no-ui-fetch` — all HTTP
+    calls live in Layer 0 `web/src/api/*` or dedicated auth/protocol clients).
+  - **0** production UI `.tsx` files importing `web/src/api/*` directly
+    (`no-tsx-api` — driven down from **23 → 0** and promoted to a hard
+    0-tolerance invariant; all API orchestration lives in Layer 2 `.ts`
+    controller hooks/action modules).
   - **0 / 99** coupled modules exported from `web/src/components/index.ts`
     (down from 16/99 — every public component export is a pure Layer 3 view
     with zero runtime `store`, `api/*`, or `fetch()` dependencies).
-  - **0** React / `@mui/*` / runtime `store` imports in `web/src/api/*`.
-  - **0** runtime `store` / `api/*` imports in `web/src/services/*` (pure object
-    DI ports: `Clock`, `ClipboardService`, `HapticsService`, `NotificationService`,
-    injectable via `ServicesProvider` / `createNoopServices()`).
+  - **0** React / `@mui/*` / runtime `store` imports in `web/src/api/*` (`pure-api-layer`).
+  - **0** runtime `store` / `api/*` imports in `web/src/services/*` (`pure-services-layer`,
+    pure object DI ports: `Clock`, `ClipboardService`, `HapticsService`,
+    `NotificationService`, injectable via `ServicesProvider` / `createNoopServices()`).
   - **0** `web/src/` production files over 800 lines (all 30 former monoliths,
     including `web/src/store.ts` 5,737L → 11 acyclic `web/src/store/*` modules,
     are below the 800-line ceiling) and **0** components over 40 hooks.
-- **Strict non-increasing ratchets (`tools/ui-boundaries-baseline.json`)**:
-  - Direct runtime `store` imports in `.tsx` (`tsxStoreImports`, already reduced
-    from 133 → 121) and direct `api/*` imports in `.tsx` (`tsxApiImports`: 23)
-    can only shrink; new `.tsx` containers must route orchestration through
-    Layer 2 controller hooks (`use*Controller.ts`) and pure `*View.tsx`
-    components (e.g. `PendingPanel` 683L → `usePendingPanelController.ts` +
-    `PendingPanelListContent.tsx`, `ProductPasskeysPanel` 604L →
-    `useProductPasskeysController.ts` + `ProductPasskeysView.tsx`,
-    `UsageLogs` → `UsageLogsView.tsx`, `ToolDetailsBrowser` → `ToolDetailsPanels.tsx`).
+- **Strict non-increasing ratchet (`tools/ui-boundaries-baseline.json`)**:
+  - Direct runtime `store` imports in `.tsx` (`tsxStoreImports`) have been
+    reduced from **133 → 69**, with **0** heavy (`> 350L`) feature UI `.tsx`
+    files remaining coupled (only root `App.tsx` and hook module
+    `app/useAppWorkspaceState.tsx` sit above 350 lines; the other 67 entries are
+    `<= 350L` thin/medium containers). The ratchet can only shrink; new `.tsx`
+    containers must route orchestration through Layer 2 `.ts` controller hooks
+    (`use*Controller.ts` / `use*Store.ts`) and pure `*View.tsx` components.
 - **Live Storybook 11 CSF 4 workbench (`storybook/`, 40 stories / 80 Dark+Light CDP-verified renders)**:
   - `Foundations/Design Tokens`
   - `Product/Cowboy Desktop` (5 interactive full-product cockpit presets: Active Turn & Review, Multi-Tab & Approvals, Plan & Queue & Drafts, Shortcuts & Run Config, Light Mode)
