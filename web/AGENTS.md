@@ -257,6 +257,53 @@ prefetch does:
 Telemetry upload is deliberately not deferred: losing a crash report costs
 more than its bytes.
 
+## 4-Layer UI & Business Logic Separation (mechanically enforced)
+
+Keep Cowboy's frontend cleanly separated across four layers so views can be
+redesigned, unit-tested, and rendered directly in Storybook 11 without live
+backend sockets or global store singletons:
+
+1. **Layer 0 — Pure TypeScript Engine, HTTP API & Store (`src/api/*`, `src/store/*`, domain models)**
+   - All HTTP transport belongs in `src/api/*` (via `src/api/httpClient.ts`) or
+     dedicated auth/service API modules — **zero `fetch()` calls** in production
+     UI `.tsx` files.
+   - `src/api/*` must remain React-free and MUI-free (zero `react`, `react-dom`,
+     `@mui/*`, or runtime `store` imports).
+   - `src/store.ts` is a thin barrel over acyclic modules under `src/store/*`;
+     pure state/model derivations live in plain `.ts` files, not inside React
+     effects.
+2. **Layer 1 — Services DI Ports (`src/services/`)**
+   - Inject cross-cutting browser/shell capabilities (`Clock`, `ClipboardService`,
+     `HapticsService`, `NotificationService`) as **plain object ports** through
+     `ServicesProvider` / `useServices()`.
+   - **Never put React hooks inside Context** and never import runtime `store`
+     or `api/*` inside `src/services/`. Use `createNoopServices()` in tests and
+     Storybook scenes.
+3. **Layer 2 — Thin Controller Hooks (`use*Controller.ts`) & Headless Primitives**
+   - Controller hooks bridge `store`, `api/*`, and `useServices()` into plain
+     props and callbacks for Layer 3 views (see `src/pending/usePendingPanelController.ts`
+     and `src/auth/useProductPasskeysController.ts`).
+   - Avoid "Fat Hooks": push pure business rules, formatting, validation, and
+     state transitions down to Layer 0 `.ts` functions instead of stacking
+     `useEffect` chains.
+4. **Layer 3 — Pure Views (`*View.tsx` & `src/components/index.ts`)**
+   - Pure views take typed props and callbacks only. Every module re-exported by
+     `src/components/index.ts` must have **zero** runtime `store`/`store/*`
+     imports (type-only `import type` from `src/store/types` is allowed),
+     **zero** `api/*` imports, and **zero** `fetch()` calls.
+
+**Mechanical enforcement (`just structure-check` / `just check-compact`):**
+- `bun tools/check-ui-boundaries.ts` enforces four hard 0-tolerance invariants
+  (`no-ui-fetch`, `pure-components-barrel`, `pure-api-layer`,
+  `pure-services-layer`) plus strict non-increasing ratchets in
+  `tools/ui-boundaries-baseline.json` for legacy `.tsx` direct `store` and
+  `api/*` imports. After removing legacy offenders, tighten the baseline with
+  `bun tools/check-ui-boundaries.ts --update`.
+- `bun tools/check-structure.ts` enforces the 800-line file limit, 150-line
+  function limit, and 40-hook component limit (`web/` currently sits at **0**
+  file-size offenders and **0** hook-count offenders).
+- `bun tools/check-module-layers.ts` prevents new circular dependencies.
+
 ## Boot is cache-first (do not reintroduce a network wait)
 
 The installed PWA must open from this device on a weak connection, which is
