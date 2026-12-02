@@ -2,9 +2,14 @@ import { readFile } from "node:fs/promises";
 import { test } from "bun:test";
 import { assertEquals } from "../../tools/test-assert.ts";
 
-const detailsSource = await readFile(
-  new URL("./ProviderUsageActivityDetails.tsx", import.meta.url), "utf8",
-);
+const detailsSource =
+  (await readFile(new URL("./ProviderUsageActivityDetails.tsx", import.meta.url), "utf8")) +
+  "\n" +
+  (await readFile(new URL("./usage/providerUsageActivityModel.ts", import.meta.url), "utf8")) +
+  "\n" +
+  (await readFile(new URL("./usage/ProviderUsageTelemetryCards.tsx", import.meta.url), "utf8")) +
+  "\n" +
+  (await readFile(new URL("./usage/ProviderUsageDetailsAccordion.tsx", import.meta.url), "utf8"));
 const timeRangeSource = await readFile(
   new URL("./ObservabilityFilters.tsx", import.meta.url), "utf8",
 );
