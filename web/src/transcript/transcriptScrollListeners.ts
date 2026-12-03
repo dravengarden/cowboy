@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useLayoutEffect } from "react";
 import { magneticHaptic } from "../haptic";
 import { isImeKeyEvent } from "../imeKey";
 import { getSticky, requestStickToBottom, setSticky, subscribeSticky } from "../stickyStore";
@@ -124,10 +124,9 @@ function createInputScrollHandlers(
     renderPausedRef,
     drawerCatchupActiveRef,
   } = refs;
-  const { clearDirectManipWatchdog, detach, resumePresentedTimeline, markNativeScrollActive } =
-    core;
+  const { checkpoint, captureAnchor, saveViewport, clearDirectManipWatchdog, detach } = core;
+  const { resumePresentedTimeline, markNativeScrollActive, sGeom } = core;
   const onTouchStart = (): void => {
-    viewportRestoreActiveRef.current = false;
     // A real transcript scroll supersedes an in-flight drawer catch-up. The
     // native-scroll settle path will atomically adopt the latest canonical
     // timeline after the reader's gesture ends.
@@ -138,21 +137,21 @@ function createInputScrollHandlers(
     // drain the transcript, but the next upward swipe should fetch the next
     // page without first forcing the reader away from the threshold.
     historyPrefetchArmedRef.current = true;
-    markNativeScrollActive("touch");
+    const geom = sGeom();
+    markNativeScrollActive("touch", geom);
     // Do not unfollow on finger-down. A Sessions/Review swipe starts as a
     // transcript touch; detach + setState here is a React render on the
     // same frames as the first peek translate. Unfollow when scroll
     // actually leaves the live edge.
-    const fromBottom = columnReverseDistanceFromLatest(el.scrollTop);
     const prefetch = historyPrefetchTransition({
       managed: managesScrollHistoryRef.current,
       detached: !stick.current,
       armed: historyPrefetchArmedRef.current,
-      fromTop: el.scrollHeight - el.clientHeight - fromBottom,
+      fromTop: geom.scrollHeight - geom.clientHeight - geom.fromBottom,
       // Begin the bounded skeleton fill before the reader reaches the
       // retained boundary. Three viewports gives mobile radios and WebKit
       // enough lead time without draining history.
-      threshold: el.clientHeight * 3,
+      threshold: geom.clientHeight * 3,
     });
     historyPrefetchArmedRef.current = prefetch.armed;
     if (prefetch.request) requestOlderPageRef.current();
@@ -164,6 +163,10 @@ function createInputScrollHandlers(
     }
   };
   const resetStuckInteraction = (): void => {
+    if (checkpoint.hasPending() && !viewportRestoreActiveRef.current) {
+      if (!stick.current) captureAnchor();
+      saveViewport();
+    }
     clearDirectManipWatchdog();
     if (state.nativeScrollSettleTimer !== undefined) {
       globalThis.clearTimeout(state.nativeScrollSettleTimer);
@@ -183,25 +186,24 @@ function createInputScrollHandlers(
     resetStuckInteraction,
   );
   const onWheel = (event: WheelEvent): void => {
-    markNativeScrollActive("wheel");
-    if (
-      !canNestedElementScrollVertically(event.target, el, event.deltaY) &&
-      wheelLeavesLatest(event.deltaY, event.deltaX)
-    ) {
-      detach("wheel");
-      const fromTop =
-        el.scrollHeight - el.clientHeight - columnReverseDistanceFromLatest(el.scrollTop);
-      const pg = refs.pagingRef.current;
-      if (
-        managesScrollHistoryRef.current &&
-        fromTop <= el.clientHeight * 3 &&
-        pg &&
-        !pg.reachedStart &&
-        pg.beforeSeq !== null
-      ) {
-        refs.scrollbackRetryCountRef.current = 0;
-        requestOlderPageRef.current();
-      }
+    const geom = sGeom();
+    markNativeScrollActive("wheel", geom);
+    if (!wheelLeavesLatest(event.deltaY, event.deltaX)) return;
+    const paging = refs.pagingRef.current;
+    const prefetch =
+      managesScrollHistoryRef.current &&
+      paging &&
+      !paging.reachedStart &&
+      paging.beforeSeq !== null &&
+      geom.scrollHeight - geom.clientHeight - geom.fromBottom <= geom.clientHeight * 3;
+    if (!stick.current && !prefetch) return;
+    if (canNestedElementScrollVertically(event.target, el, event.deltaY)) return;
+    detach("wheel", geom);
+    // A short tail can be at the oldest edge without producing a scroll
+    // event. Page on the input itself when there is more history.
+    if (prefetch) {
+      refs.scrollbackRetryCountRef.current = 0;
+      requestOlderPageRef.current();
     }
   };
   const onPointerDown = (event: PointerEvent): void => {
@@ -209,6 +211,7 @@ function createInputScrollHandlers(
     const rect = el.getBoundingClientRect();
     const scrollbarWidth = Math.max(16, el.offsetWidth - el.clientWidth);
     if (event.clientX < rect.right - scrollbarWidth) return;
+    refs.expandRecycledRowsRef.current(true);
     state.pointerScrolling = true;
     markNativeScrollActive("pointer_scrollbar");
   };
@@ -226,6 +229,7 @@ function createInputScrollHandlers(
   };
   const onKeyDown = (event: KeyboardEvent): void => {
     if (isImeKeyEvent(event)) return;
+    if (event.key === "Home") refs.expandRecycledRowsRef.current(true);
     if (keyMovesTranscriptViewport(event)) markNativeScrollActive("keyboard");
     if (keyLeavesLatest(event)) detach("keyboard");
   };
@@ -273,12 +277,12 @@ function createOnScrollHandler(
     sCtx,
     sGeom,
     detach,
-    captureAnchor,
-    saveViewport,
+    checkpoint,
     markNativeScrollActive,
   } = core;
   const onScroll = (): void => {
     const geom = sGeom();
+    const overflowing = geom.scrollHeight > geom.clientHeight + 1;
     if (freezeRef.current.self) {
       freezeRef.current.self = false;
       tracker.onScrollSample(
@@ -306,7 +310,7 @@ function createOnScrollHandler(
         },
         sCtx(),
       );
-      reportScrollableRef.current();
+      reportScrollableRef.current(overflowing);
       return;
     }
     const readerOwned = transcriptScrollHasReaderIntent({
@@ -331,9 +335,9 @@ function createOnScrollHandler(
       : state.pointerScrolling
         ? "pointer_scrollbar"
         : "unknown";
-    if (readerOwned) markNativeScrollActive(trig);
-    const fromBottom = columnReverseDistanceFromLatest(geom.scrollTop);
-    if (readerOwned && fromBottom > 1 && stick.current) detach();
+    if (readerOwned) markNativeScrollActive(trig, geom);
+    const { fromBottom } = geom;
+    if (readerOwned && fromBottom > 1 && stick.current) detach(trig, geom);
     if (!readerOwned) {
       const nonReader = classifyNonReaderFollowScroll({
         el,
@@ -343,8 +347,9 @@ function createOnScrollHandler(
         lastMousePoint: state.lastMousePoint,
       });
       if (nonReader === "scrollbar_drag") {
-        markNativeScrollActive("pointer_scrollbar");
-        detach("pointer_scrollbar");
+        refs.expandRecycledRowsRef.current(true);
+        markNativeScrollActive("pointer_scrollbar", geom);
+        detach("pointer_scrollbar", geom);
       } else {
         if (nonReader === "recover_drift") {
           pinTranscriptToLatest(el, freezeRef.current);
@@ -362,33 +367,36 @@ function createOnScrollHandler(
             });
           }
         } else if (!stick.current) {
-          captureAnchor();
+          // Browser compensation and anchor restores already preserve the
+          // reading row. Remember geometry without a new hit test or write.
+          checkpoint.remember(geom.scrollTop, false);
         }
-        saveViewport();
-        reportScrollableRef.current();
+        reportScrollableRef.current(overflowing);
         return;
       }
     }
+    const threshold = magneticThreshold(geom.clientHeight);
     const insideMagneticZone =
       !stick.current &&
       (managesScrollHistoryRef.current || workingRef.current) &&
-      fromBottom <= magneticThreshold();
-    const magnetic = magneticHapticTransition(state.magneticArmed, fromBottom, magneticThreshold());
+      fromBottom <= threshold;
+    const magnetic = magneticHapticTransition(state.magneticArmed, fromBottom, threshold);
     if (insideMagneticZone && magnetic.fire && magneticHapticsRef.current) magneticHaptic();
     state.magneticArmed = magnetic.armed;
-    if (!stick.current) captureAnchor();
-    saveViewport();
-    const fromTop = el.scrollHeight - el.clientHeight - fromBottom;
+    // While native momentum owns the viewport, save only the last scalar
+    // sample. The settle/navigation handoff captures and persists the anchor.
+    checkpoint.remember(geom.scrollTop, true);
+    const fromTop = geom.scrollHeight - geom.clientHeight - fromBottom;
     const prefetch = historyPrefetchTransition({
       managed: managesScrollHistoryRef.current,
       detached: !stick.current,
       armed: historyPrefetchArmedRef.current,
       fromTop,
-      threshold: el.clientHeight * 3,
+      threshold: geom.clientHeight * 3,
     });
     historyPrefetchArmedRef.current = prefetch.armed;
     if (prefetch.request) requestOlderPageRef.current();
-    reportScrollableRef.current();
+    reportScrollableRef.current(overflowing);
   };
   return onScroll;
 }
@@ -459,10 +467,12 @@ function createNavigationScrollHandlers(
   const onExplorePageStart = (rawEvent: Event): void => {
     const requestedSessionId = (rawEvent as CustomEvent<{ sessionId?: string }>).detail?.sessionId;
     if (requestedSessionId !== sessionIdRef.current) return;
+    refs.expandRecycledRowsRef.current(true);
     detach("explore_page_start");
     freezeRef.current.key = null;
   };
   const onSaveViewport = (): void => {
+    if (refs.viewportRestoreActiveRef.current) return;
     if (!stick.current) captureAnchor();
     saveViewport();
   };
@@ -476,6 +486,7 @@ function createNavigationScrollHandlers(
     else if (action === "page-up") scrollAway(page);
     else if (action === "page-down") scrollTowardLatest(page);
     else if (action === "oldest") {
+      refs.expandRecycledRowsRef.current(true);
       markNativeScrollActive("desktop_nav");
       detach("desktop_nav");
       el.scrollTo({ top: columnReverseAwayDirection(el) * el.scrollHeight, behavior: "auto" });
@@ -494,6 +505,52 @@ function createNavigationScrollHandlers(
     onExplorePageStart,
     onSaveViewport,
     onDesktopNavigation,
+  };
+}
+
+function observeTranscriptViewport(
+  el: HTMLDivElement,
+  desktopNavigation: boolean,
+  refs: TranscriptSharedRefs,
+  state: ScrollMutableState,
+  restoreAnchor: () => void,
+): () => void {
+  let roRaf = 0;
+  let roTries = 0;
+  const repin = (): void => {
+    roRaf = 0;
+    if (
+      !refs.stick.current ||
+      state.touching ||
+      state.pointerScrolling ||
+      refs.nativeScrollActiveRef.current
+    ) return;
+    pinTranscriptToLatest(el, refs.freezeRef.current);
+    if (++roTries < 5) roRaf = requestAnimationFrame(repin);
+  };
+  const ro = new ResizeObserver(() => {
+    const previousHeight = refs.viewportHeightRef.current;
+    const nextHeight = el.clientHeight;
+    refs.viewportHeightRef.current = nextHeight;
+    refs.reportScrollableRef.current(el.scrollHeight > nextHeight + 1);
+    if (!desktopNavigation && previousHeight !== null && nextHeight > previousHeight + 1) {
+      refs.viewportBackfillAllowanceRef.current = VIEWPORT_BACKFILL_PAGE_LIMIT;
+      refs.setViewportBackfillPaused(false);
+      refs.requestViewportBackfillRef.current(true);
+    }
+    if (!refs.stick.current) {
+      if (shouldRestoreDetachedAnchor(desktopNavigation, refs.nativeScrollActiveRef.current)) {
+        restoreAnchor();
+      }
+      return;
+    }
+    roTries = 0;
+    if (roRaf === 0) roRaf = requestAnimationFrame(repin);
+  });
+  ro.observe(el);
+  return () => {
+    ro.disconnect();
+    if (roRaf !== 0) cancelAnimationFrame(roRaf);
   };
 }
 
@@ -518,6 +575,7 @@ function bindTranscriptScrollListeners(
   const input = createInputScrollHandlers(el, refs, state, core);
   const nav = createNavigationScrollHandlers(el, refs, state, core);
   refs.prepareExplicitFollowRef.current = (): void => {
+    core.checkpoint.discard();
     core.cancelDriftRepin();
     if (state.nativeScrollSettleTimer !== undefined) {
       globalThis.clearTimeout(state.nativeScrollSettleTimer);
@@ -560,42 +618,7 @@ function bindTranscriptScrollListeners(
     input.onDirectManipulationEnd,
   );
   el.addEventListener("keydown", input.onKeyDown);
-  let roRaf = 0;
-  let roTries = 0;
-  const repin = (): void => {
-    roRaf = 0;
-    if (
-      !refs.stick.current ||
-      state.touching ||
-      state.pointerScrolling ||
-      refs.nativeScrollActiveRef.current
-    ) {
-      return;
-    }
-    pinTranscriptToLatest(el, refs.freezeRef.current);
-    if (++roTries < 5) roRaf = requestAnimationFrame(repin);
-  };
-  const ro = new ResizeObserver(() => {
-    refs.reportScrollableRef.current();
-    const previousHeight = refs.viewportHeightRef.current;
-    const nextHeight = el.clientHeight;
-    refs.viewportHeightRef.current = nextHeight;
-    if (!desktopNavigation && previousHeight !== null && nextHeight > previousHeight + 1) {
-      refs.viewportBackfillAllowanceRef.current = VIEWPORT_BACKFILL_PAGE_LIMIT;
-      refs.setViewportBackfillPaused(false);
-      refs.requestViewportBackfillRef.current(true);
-    }
-    if (!refs.stick.current) {
-      if (shouldRestoreDetachedAnchor(desktopNavigation, refs.nativeScrollActiveRef.current)) {
-        core.restoreAnchor();
-      }
-      return;
-    }
-    roTries = 0;
-    if (roRaf === 0) roRaf = requestAnimationFrame(repin);
-  });
-  ro.observe(el);
-  refs.reportScrollableRef.current();
+  const stopObserving = observeTranscriptViewport(el, desktopNavigation, refs, state, core.restoreAnchor);
   return () => {
     el.removeEventListener("wheel", input.onWheel);
     el.removeEventListener("pointerdown", input.onPointerDown);
@@ -625,7 +648,7 @@ function bindTranscriptScrollListeners(
       input.onDirectManipulationEnd,
     );
     el.removeEventListener("keydown", input.onKeyDown);
-    ro.disconnect();
+    stopObserving();
     globalThis.removeEventListener("pagehide", input.resetStuckInteraction);
     document.removeEventListener("visibilitychange", onVisibilityHide);
     refs.prepareExplicitFollowRef.current = () => undefined;
@@ -635,12 +658,17 @@ function bindTranscriptScrollListeners(
     }
     refs.cancelHistoryRelease();
     refs.drawerCatchupActiveRef.current = false;
-    core.tracker.onGestureSettled("unmount", core.sGeom(), refs.stick.current, false, core.sCtx());
+    core.checkpoint.savePending(refs.stick.current, refs.freezeRef.current);
+    core.tracker.onGestureSettled(
+      "unmount",
+      core.lastGeometry(),
+      refs.stick.current,
+      false,
+      core.sCtx(),
+    );
     refs.nativeScrollActiveRef.current = false;
     refs.renderPausedRef.current = false;
-    refs.setRenderPausedForScroll(false);
     core.cancelDriftRepin();
-    if (roRaf !== 0) cancelAnimationFrame(roRaf);
     if (refs.viewportBackfillRafRef.current.id !== 0) {
       cancelAnimationFrame(refs.viewportBackfillRafRef.current.id);
       refs.viewportBackfillRafRef.current.id = 0;
@@ -652,5 +680,5 @@ export function useTranscriptScrollListeners(
   desktopNavigation: boolean,
   refs: TranscriptSharedRefs,
 ): void {
-  useEffect(() => bindTranscriptScrollListeners(desktopNavigation, refs), []);
+  useLayoutEffect(() => bindTranscriptScrollListeners(desktopNavigation, refs), []);
 }

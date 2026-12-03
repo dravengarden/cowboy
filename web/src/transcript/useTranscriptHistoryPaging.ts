@@ -32,6 +32,7 @@ function useSessionPaging(sessionId: string): SessionPaging {
 function useVisibleScrollbackBoundary(args: {
   sessionId: string;
   itemsLength: number;
+  mountedRowKeys: string;
   paging: SessionPaging;
   scrollbackLoading: boolean;
   viewportBackfillCursorRef: React.MutableRefObject<number | null>;
@@ -41,6 +42,7 @@ function useVisibleScrollbackBoundary(args: {
   const {
     sessionId,
     itemsLength,
+    mountedRowKeys,
     paging,
     scrollbackLoading,
     viewportBackfillCursorRef,
@@ -86,6 +88,7 @@ function useVisibleScrollbackBoundary(args: {
           pinTranscriptToLatest(el, freezeRef.current);
           return;
         }
+        if (stick.current && el.querySelector("[data-transcript-recycled-spacer]")) return;
         const viewportRect = el.getBoundingClientRect();
         const boundaryRect = boundary.getBoundingClientRect();
         if (
@@ -129,6 +132,7 @@ function useVisibleScrollbackBoundary(args: {
     requestVisibleScrollbackBoundaryRef.current();
   }, [
     itemsLength,
+    mountedRowKeys,
     paging?.beforeSeq,
     paging?.loadingOlder,
     paging?.reachedStart,
@@ -170,7 +174,15 @@ function createOlderPageRequester(args: {
   const { parentRef, managesScrollHistoryRef, sessionIdRef } = refs;
   return () => {
     const el = parentRef.current;
-    if (!managesScrollHistoryRef.current || !el || scrollbackFillActiveRef.current) return;
+    const paging = pagingRef.current;
+    if (
+      !managesScrollHistoryRef.current ||
+      !el ||
+      scrollbackFillActiveRef.current ||
+      !paging ||
+      paging.reachedStart ||
+      paging.beforeSeq === null
+    ) return;
     refs.scrollbackBoundaryRef.current.requested = true;
     const run = ++scrollbackFillRunRef.current;
     scrollbackFillActiveRef.current = true;
@@ -300,16 +312,17 @@ function useViewportBackfillObservers(args: {
   sessionId: string;
   managesScrollHistory: boolean;
   itemsLength: number;
+  mountedRowKeys: string;
   paging: SessionPaging;
   refs: TranscriptSharedRefs;
 }): void {
-  const { sessionId, managesScrollHistory, itemsLength, paging, refs } = args;
+  const { sessionId, managesScrollHistory, itemsLength, mountedRowKeys, paging, refs } = args;
   const { parentRef, requestViewportBackfillRef } = refs;
   // Re-check after a page lands so a still-short viewport can spend the next
   // bounded allowance. Real overflow or reachedStart stops the chain.
   useLayoutEffect(() => {
     requestViewportBackfillRef.current(false);
-  }, [itemsLength, paging?.beforeSeq, paging?.loadingOlder, paging?.reachedStart, sessionId]);
+  }, [itemsLength, mountedRowKeys, paging?.beforeSeq, paging?.loadingOlder, paging?.reachedStart, sessionId]);
   // Large generated images and rich Markdown can initially reserve enough
   // height to stop viewport hydration, then shrink after decode/fallback or a
   // disclosure settles. Observing only the fixed-height scroll box misses that
@@ -328,7 +341,7 @@ function useViewportBackfillObservers(args: {
     const observer = new ResizeObserver(() => requestViewportBackfillRef.current(false));
     for (const row of el.querySelectorAll<HTMLElement>("[data-key]")) observer.observe(row);
     return () => observer.disconnect();
-  }, [itemsLength, needsViewportBackfillObserver, sessionId]);
+  }, [mountedRowKeys, needsViewportBackfillObserver, sessionId]);
 }
 
 export interface UseTranscriptHistoryPagingInput {
@@ -337,6 +350,7 @@ export interface UseTranscriptHistoryPagingInput {
   managesScrollHistory: boolean;
   desktopNavigation: boolean;
   items: RenderItem[];
+  mountedRowKeys: string;
   timeline: Envelope[];
   refs: TranscriptSharedRefs;
 }
@@ -442,12 +456,14 @@ export function useTranscriptHistoryPaging(input: UseTranscriptHistoryPagingInpu
     sessionId,
     managesScrollHistory,
     itemsLength: items.length,
+    mountedRowKeys: input.mountedRowKeys,
     paging,
     refs,
   });
   useVisibleScrollbackBoundary({
     sessionId,
     itemsLength: items.length,
+    mountedRowKeys: input.mountedRowKeys,
     paging,
     scrollbackLoading,
     viewportBackfillCursorRef,

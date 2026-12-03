@@ -273,10 +273,13 @@ Two budgets, two jobs:
 | Event tail | `store.releaseFollowedHistory` | Drop deep ACP envelopes while following; `loadOlder` pages them back |
 | Mounted rows | `transcriptLiveWindow.ts` | Keep enough newest **rendered** rows to cover the viewport, with a 20-row floor; older mounted rows become one spacer |
 
-The live window only runs when the reader follows an overflowing tail.
-Heights come from the last layout of those rows, so the spacer matches
-what was just on screen. `column-reverse` anchors the live edge at the
-bottom; collapsing the visual top does not jump the page.
+Following an overflowing tail replaces its older rows with a spacer based
+on their last measured heights. When the reader scrolls away, preserve the
+mounted rows and the scroll extent through native motion. After the gesture
+settles, restore the retained rows above the reading viewport in batches.
+If the viewport approaches the spacer or a command jumps to older content,
+restore the rows immediately. All rows remain mounted while detached.
+`column-reverse` keeps the rows already on screen anchored from the bottom.
 
 Do not bring back a JavaScript virtualizer. Unmounting variable-height
 rows breaks the iOS column-reverse anchor and drops local tool-card
