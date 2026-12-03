@@ -8,7 +8,7 @@ import { importantHaptic } from "../haptic";
 import { InlineAncestorTranscript } from "../InlineAncestorTranscript";
 import { mobileTranscriptTailGap } from "../mobileComposerPrimitives";
 import type { Status } from "../protocol";
-import type { QueuedMessage } from "../store/types";
+import type { PendingTranscriptMessage } from "./pendingTranscriptMessage";
 import { cancelTurn, retrySessionHydration } from "./useTranscriptStoreActions";
 import { desktopSize, glyphSize } from "../surface/desktopSize";
 import { TranscriptCachedCaption } from "../TranscriptCachedCaption";
@@ -62,7 +62,7 @@ export interface TranscriptContentProps {
   } | null;
   pageFooter?: React.ReactNode;
   shortContentAtTop: boolean;
-  optimisticMsgs: readonly QueuedMessage[];
+  optimisticMsgs: readonly PendingTranscriptMessage[];
   optimisticCmids: ReadonlySet<string>;
   mountedItems: RenderItem[];
   streamingRowKey: string | null;

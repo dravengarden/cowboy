@@ -28,7 +28,6 @@ import type {
 } from "./composer/PlatformComposerEditor";
 import {
   useComposerDraftController,
-  useComposerQueue,
 } from "./composer/useComposerDraftController";
 import {
   useComposerContextActions,
@@ -49,6 +48,7 @@ import { isCurrentContextReady, pendingAgentSwitch } from "./sessionContext";
 import { useAnnouncedSessionContext } from "./SessionContextCue";
 import { COMPOSER_FOCUS_EVENT, sessionSettingsEventMatches } from "./sessionSettingsOpen";
 import { useReliableTouchTap, useRetargetedTouchClickGuard } from "./useReliableTouchTap";
+import { useComposerQueues } from "./useOutgoingQueue";
 
 export { SessionProviderSection } from "./ComposerSheet";
 export { PendingPanel } from "./PendingPanel";
@@ -93,7 +93,7 @@ export function ComposerWorkspace({
   const nextAgentContext = pendingAgentSwitch(sessionContext),
     currentContextReady = isCurrentContextReady(sessionContext);
   const messagePlaceholder = nextAgentContext ? "Message the new agent…" : "Message the agent…";
-  const queue = useComposerQueue(sessionId);
+  const { queue, panelQueue } = useComposerQueues(sessionId);
   const editorRef = useRef<ComposerEditorHandle>(null);
   useEffect(() => {
     const focus = (event: Event): void => {
@@ -187,14 +187,14 @@ export function ComposerWorkspace({
   // the agent reports Running. Blocking it here made the "you can start typing
   // while this session prepares…" placeholder a lie — ⌘↵ silently did nothing.
   const submitAndNotify = useCallback((): boolean => {
-    if (status === "busy" || queue.length > 0) return openDeliveryPicker();
+    if (status === "busy" || panelQueue.length > 0) return openDeliveryPicker();
     const submitted = submit();
     if (submitted) {
       if (!desktop) dismissMobileSoftwareKeyboard();
       onSubmitted?.();
     }
     return submitted;
-  }, [desktop, onSubmitted, openDeliveryPicker, queue.length, status, submit]);
+  }, [desktop, onSubmitted, openDeliveryPicker, panelQueue.length, status, submit]);
   const submitFeedback = useNetworkActionState();
   // Mobile-only fullscreen compose: the ↗ opens a near-full-screen sheet (the
   // first-class long-form / future-markdown editor). Desktop keeps the Zed-style

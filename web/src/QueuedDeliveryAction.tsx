@@ -20,6 +20,7 @@ import {
 } from "./useDeliveryAndQueueStore";
 import { getQueueEditHoldId } from "./queueEditingHold";
 import { isOwnerAuthoredRow } from "./wrapUpDelivery";
+import { useMachineWait } from "./useOutgoingQueue";
 
 export function QueuedDeliveryAction({
   desktop,
@@ -46,6 +47,7 @@ export function QueuedDeliveryAction({
   const sessionContext = useAnnouncedSessionContext(sessionId);
   const currentContextReady = isCurrentContextReady(sessionContext);
   const ownerAuthored = isOwnerAuthoredRow(message);
+  const machineWait = useMachineWait(sessionId);
   const wrapUpRow = (target: DeliveryTarget | undefined): void => {
     setDeliveryAnchor(null);
     void wrapUpQueued(sessionId, message.id, target)
@@ -70,7 +72,23 @@ export function QueuedDeliveryAction({
       });
   };
 
-  const primary = dispatchable ? (
+  const primary = dispatchable && machineWait !== null ? (
+    // The Hub refuses a send-now while the session's Machine is away; say so
+    // instead of a click that only bounces back with a toast.
+    <Tooltip title={`${machineWait} · it stays queued`}>
+      <span>
+        <IconButton
+          data-desktop-item-action="default"
+          size="small"
+          color="primary"
+          aria-label="send now (waiting for Machine)"
+          disabled
+        >
+          <Send fontSize="small" />
+        </IconButton>
+      </span>
+    </Tooltip>
+  ) : dispatchable ? (
     <Tooltip title="Send now">
       <NetworkIconButton
         data-desktop-item-action="default"
