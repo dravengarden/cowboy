@@ -108,3 +108,13 @@ export function useSessionSwitchCommit(target: string, ready: boolean): void {
     recordSessionSwitchCommit(performanceMonitor, target, ready, readPresentedTranscriptStatus(target).source);
   }, [performanceMonitor, target, ready]);
 }
+
+export function useSessionSwitchFirstScreen(target: string, hasRows: boolean): void {
+  const { performanceMonitor } = useServices();
+  useLayoutEffect(() => {
+    if (!hasRows || !performanceMonitor.enabled) return;
+    const request = pending.get(performanceMonitor);
+    if (request?.target !== target || !request.accepted) return;
+    performanceMonitor.mark(request.handle, "first_screen_rows_committed");
+  }, [performanceMonitor, target, hasRows]);
+}

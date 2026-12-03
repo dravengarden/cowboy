@@ -15,13 +15,36 @@ export const performanceOperations = {
   "session.switch": {
     metric: "cowboy.client.performance.session_switch.duration",
     label: "Session switch",
-    milestones: { transcript_shell_committed: "shell", history_committed: "history" },
+    milestones: {
+      transcript_shell_committed: "shell",
+      first_screen_rows_committed: "first_screen",
+      history_committed: "history",
+    },
   },
   "transcript.scrollback": {
     metric: "cowboy.client.performance.transcript_scrollback.duration",
     label: "Transcript scrollback",
     milestones: { scrollback_page_applied: "page" },
     intervalsToEnd: { scrollback_page_applied: "mount_wait" },
+  },
+  "prompt.input": {
+    metric: "cowboy.client.performance.prompt_input.duration",
+    label: "Prompt input",
+    milestones: { typing_frame: "typing_frame", ime_frame: "ime_frame" },
+  },
+  "prompt.long_input": {
+    metric: "cowboy.client.performance.prompt_long_input.duration",
+    label: "Long Prompt input",
+    milestones: { event_timing: "event_timing" },
+  },
+  "transcript.stream": {
+    metric: "cowboy.client.performance.transcript_stream.duration",
+    label: "Visible Transcript stream",
+    milestones: {
+      peak_long_animation_frame: "peak_long_animation_frame",
+      peak_attributed_script: "peak_attributed_script",
+      peak_webkit_frame_gap: "peak_webkit_frame_gap",
+    },
   },
 } as const satisfies Readonly<Record<string, PerformanceOperationDefinition>>;
 
@@ -37,9 +60,9 @@ export type PerformanceHandle = object;
 export interface PerformanceMonitor {
   readonly enabled: boolean;
   begin(operation: PerformanceOperation, surface: PerformanceSurface): PerformanceHandle | null;
-  mark(handle: PerformanceHandle, milestone: PerformanceMilestone): void;
+  mark(handle: PerformanceHandle, milestone: PerformanceMilestone, measuredMs?: number): void;
   attributeSource(handle: PerformanceHandle, source: PerformanceSource): void;
-  end(handle: PerformanceHandle, outcome: PerformanceOutcome): void;
+  end(handle: PerformanceHandle, outcome: PerformanceOutcome, measuredMs?: number): void;
   reset(): void;
 }
 
@@ -116,10 +139,10 @@ export function createPerformanceMonitor(now = () => performance.now()): Buffere
       active.set(handle, { operation, surface, started: now(), milestones: {} });
       return handle;
     },
-    mark(handle, milestone) {
+    mark(handle, milestone, measuredMs) {
       const entry = active.get(handle);
       if (!entry || !Object.hasOwn(performanceOperations[entry.operation].milestones, milestone)) return;
-      entry.milestones[milestone] ??= now() - entry.started;
+      entry.milestones[milestone] ??= measuredMs ?? now() - entry.started;
     },
     attributeSource(handle, source) {
       const entry = active.get(handle);
@@ -127,7 +150,7 @@ export function createPerformanceMonitor(now = () => performance.now()): Buffere
       // is a separate event and does not change the original switch latency.
       if (entry?.operation === "session.switch") entry.source ??= source;
     },
-    end(handle, outcome) {
+    end(handle, outcome, measuredMs) {
       const entry = active.get(handle);
       if (!entry) return;
       active.delete(handle);
@@ -147,7 +170,7 @@ export function createPerformanceMonitor(now = () => performance.now()): Buffere
         operation: entry.operation,
         surface: entry.surface,
         outcome,
-        durationMs: now() - entry.started,
+        durationMs: measuredMs ?? now() - entry.started,
         milestones: entry.milestones,
         ...(entry.source ? { source: entry.source } : {}),
       });

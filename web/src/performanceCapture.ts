@@ -1,4 +1,5 @@
 import type { PerformanceEngine, PerformancePlatform } from "./frontendPerformancePolicy";
+import { startFrontendPerformanceSignals } from "./frontendPerformanceSignals";
 import { OtlpTransport } from "./otelTransport";
 import { encodePerformanceBatch } from "./performanceOtlp";
 import {
@@ -138,11 +139,13 @@ export function startPerformanceCapture({
     turns = MAX_IDLE_TURNS_PER_CHECK;
     schedule();
   });
+  const stopSignals = startFrontendPerformanceSignals(monitor, surface, engine);
   const stop = (): void => {
     if (stopped) return;
     stopped = true;
     cancelCheck();
     cancelIdle();
+    stopSignals();
     transport.stop();
     monitor.reset();
     globalThis.removeEventListener("cowboy:product-sign-out", stop);

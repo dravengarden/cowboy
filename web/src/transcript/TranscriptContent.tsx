@@ -1,6 +1,7 @@
 import { Stop } from "@mui/icons-material";
 import { Box, Button, CircularProgress, Stack, Typography } from "@mui/material";
 import { memo, type ComponentProps } from "react";
+import { useSessionSwitchFirstScreen } from "../app/useSessionSwitchMonitoring";
 import { optimisticQuestionKey } from "../explore/optimisticPages";
 import type { useBackgroundTasks, useStopStates } from "../useBackgroundTasks";
 import type { RenderItem } from "../derive";
@@ -364,6 +365,7 @@ function TranscriptRowsSection(props: TranscriptContentProps): React.JSX.Element
 }
 
 export function TranscriptContent(props: TranscriptContentProps): React.JSX.Element {
+  useSessionSwitchFirstScreen(props.sessionId, !props.blockingTranscriptRestore && props.mountedItems.length > 0);
   const {
     sessionId,
     status,

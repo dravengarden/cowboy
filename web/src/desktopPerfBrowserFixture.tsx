@@ -139,6 +139,8 @@ interface PerfApi {
   setPilot(enabled: boolean): void;
   checkCapture(): void;
   uploads(): number;
+  observeUploadInstruments(): void;
+  uploadInstruments(): string[];
   /** Open Replace or fork (the Sessions `f` action) `count` times. */
   openNewFrom(count: number): Promise<{ openMs: number; menuMs: number }[]>;
   measure<T>(
@@ -204,6 +206,8 @@ async function switchSessions(container: HTMLElement, count: number): Promise<nu
 function fixtureCapturePolicy() {
   let pilot = false;
   let pilotUploads = 0;
+  let inspectUploads = false;
+  const instruments = new Set<string>();
   let checkCapture: (() => void) | undefined;
   const scheduleCheck = (check: () => void): (() => void) => {
     checkCapture = check;
@@ -221,7 +225,15 @@ function fixtureCapturePolicy() {
     fixtureStatus,
     scheduleCheck,
     uploads: () => pilotUploads,
-    upload() { pilotUploads++; },
+    upload(body?: BodyInit | null) {
+      pilotUploads++;
+      if (!inspectUploads || !(body instanceof Uint8Array)) return;
+      const wire = new TextDecoder().decode(body);
+      const metric = /cowboy\.client\.performance\.[a-z_]+\.duration/.exec(wire);
+      if (metric) instruments.add(metric[0]);
+    },
+    observeUploadInstruments() { inspectUploads = true; },
+    uploadInstruments: () => [...instruments].sort(),
     checkCapture: () => checkCapture?.(),
     setPilot(enabled: boolean) {
       pilot = enabled;
@@ -230,7 +242,7 @@ function fixtureCapturePolicy() {
   };
 }
 
-export async function runDesktopPerfFixture(): Promise<string[]> {
+async function loadFixtureBootstraps(): Promise<Record<string, unknown[]>> {
   let realBootstraps: Record<string, unknown[]> = {};
   try {
     const response = await fetch("/perf-data.json");
@@ -242,6 +254,11 @@ export async function runDesktopPerfFixture(): Promise<string[]> {
   } catch {
     // Synthetic data only.
   }
+  return realBootstraps;
+}
+
+export async function runDesktopPerfFixture(): Promise<string[]> {
+  const realBootstraps = await loadFixtureBootstraps();
   const realIds = Object.keys(realBootstraps);
   const now = Date.now();
   const sessions: SessionMeta[] = Array.from({ length: SESSIONS }, (_, i) => {
@@ -322,7 +339,7 @@ export async function runDesktopPerfFixture(): Promise<string[]> {
       return Response.json(capture.fixtureStatus());
     }
     if (url.pathname === "/api/telemetry/v1/metrics" && init?.priority === "low") {
-      capture.upload();
+      capture.upload(init.body);
       return originalFetch(input, init);
     }
     if (url.pathname === "/api/sync/dataset") {
@@ -542,6 +559,8 @@ export async function runDesktopPerfFixture(): Promise<string[]> {
     setPilot: capture.setPilot,
     checkCapture: capture.checkCapture,
     uploads: capture.uploads,
+    observeUploadInstruments: capture.observeUploadInstruments,
+    uploadInstruments: capture.uploadInstruments,
     openNewFrom: (count) => openNewFrom(idleHawkSessions(sessions, count), sessions, until),
     measure,
   };

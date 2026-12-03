@@ -201,8 +201,20 @@ mod controller {
 
     fn performance_milestones(instrument: &str) -> Option<&'static [&'static str]> {
         match instrument {
-            SESSION_SWITCH_DURATION => Some(&["shell", "history", "end"]),
+            SESSION_SWITCH_DURATION => Some(&["shell", "first_screen", "history", "end"]),
             TRANSCRIPT_SCROLLBACK_DURATION => Some(&["page", "mount_wait", "end"]),
+            "cowboy.client.performance.prompt_input.duration" => {
+                Some(&["typing_frame", "ime_frame", "end"])
+            }
+            "cowboy.client.performance.prompt_long_input.duration" => {
+                Some(&["event_timing", "end"])
+            }
+            "cowboy.client.performance.transcript_stream.duration" => Some(&[
+                "peak_long_animation_frame",
+                "peak_attributed_script",
+                "peak_webkit_frame_gap",
+                "end",
+            ]),
             _ => None,
         }
     }

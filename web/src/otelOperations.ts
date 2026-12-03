@@ -1,3 +1,4 @@
+import { observeActiveTranscriptChunk } from "./frontendPerformanceSignals";
 import type { ClientSpan } from "./otel.ts";
 
 interface Operation {
@@ -87,7 +88,8 @@ export class ClientOperations {
     }, op.span);
   }
 
-  firstOutput(session: string): void {
+  firstOutput(session: string, visibleTranscript = false): void {
+    if (visibleTranscript) observeActiveTranscriptChunk();
     this.prune();
     for (const [id, op] of this.pending) {
       if (op.session !== session || op.dispatched === undefined) continue;

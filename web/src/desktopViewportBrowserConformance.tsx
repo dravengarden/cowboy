@@ -397,7 +397,8 @@ export async function runDesktopViewportBrowserConformance(
     if (batch.samples.length !== 1 || !sample || sample.outcome !== "completed" ||
       sample.surface !== (mobile ? "mobile" : "desktop") ||
       sample.milestones.transcript_shell_committed === undefined ||
-      sample.milestones.history_committed === undefined) {
+      sample.milestones.history_committed === undefined ||
+      sample.milestones.first_screen_rows_committed === undefined) {
       throw new Error(`Unexpected session switch samples: ${JSON.stringify(batch)}`);
     }
     const probe = await waitFor(

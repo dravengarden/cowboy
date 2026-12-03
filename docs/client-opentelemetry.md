@@ -11,14 +11,25 @@ instrumenting it. Use the same semantics on Desktop and Mobile.
 
 | Operation | Boundary and milestones | Browser fixture |
 | --- | --- | --- |
-| `session.switch` | Accepted selection through transcript shell and first usable history commit. Records `shell`, `history` and `end`. | `desktop-viewport`, `mobile-session-switch` |
+| `session.switch` | Accepted selection through transcript shell and first usable history commit. Records `shell`, `first_screen` when rows commit, `history` and `end`. | `desktop-viewport`, `mobile-session-switch` |
 | `transcript.scrollback` | Accepted older-page load through existing DOM-progress wait. Records fetch/decode/apply as `page`, DOM progress after application as `mount_wait`, and total as `end`. | `desktop-viewport`, `mobile-session-switch` |
+| `prompt.input` | A sampled trusted edit until the next animation-frame callback. Marks `typing_frame` or `ime_frame` and retains total `end`. | `desktop-performance-ab` |
+| `prompt.long_input` | Browser Event Timing keydown events of at least 50 ms inside the Prompt. Records `event_timing` and `end`. | `desktop-performance-ab` |
+| `transcript.stream` | Four-second windows opened by active live text chunks. Records Blink `peak_long_animation_frame` and `peak_attributed_script`, or `peak_webkit_frame_gap` in a WebKit lab, and window duration `end`. | `desktop-performance-ab` |
 
 Session switches distinguish history already in memory at selection, the
 first IndexedDB replica restore and a network snapshot. Unresolved operations
 keep the `unknown` source. Nothing in a sample identifies a session or prompt.
 React commit markers describe application work. Composited frames and native
 gestures require separate lab measurements.
+
+Prompt sampling uses one in twenty trusted edits with a minimum one-second
+interval. Event Timing thresholded events have their own operation, so slow
+examples cannot skew the uniformly sampled distribution. A render opportunity
+is a browser timing observation. Use device instrumentation for physical key-to-display latency.
+Transcript stream observations belong to the active session's live output;
+they contain no text, script names, source URLs or stack traces. Browser
+engines have distinct peak measurements, and their results are not merged.
 
 ### Admission and rollback
 

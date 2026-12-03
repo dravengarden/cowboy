@@ -11,6 +11,8 @@ const metrics = {
   frame_gap_p95_ms: 17,
   long_tasks: 1,
   input_delay_median_ms: 4,
+  stream_frame_gap_p95_ms: 17,
+  stream_long_tasks: 1,
 };
 type Metric = keyof typeof metrics;
 type Values = Record<Metric, number>;
@@ -70,6 +72,37 @@ async function keyboard(page: FixturePage): Promise<number> {
   return quantile(samples, 0.5);
 }
 
+async function checkAdditionalOperations(page: FixturePage): Promise<string[]> {
+  await page.evaluate(`(cowboyPerf.setPilot(true), cowboyPerf.observeUploadInstruments(), true)`);
+  await page.evaluate("cowboyPerf.switchSessions(1)");
+  await page.evaluate(`globalThis.fixtureStream = cowboyPerf.stream(4500); true`);
+  await keyboard(page);
+  await page.evaluate(`(document.addEventListener("keydown", () => {
+    const end = performance.now() + 65;
+    while (performance.now() < end) {}
+  }, { capture: true, once: true }), true)`);
+  await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "x", text: "x" });
+  await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "x" });
+  for (let event = 0; event < 24; event++) {
+    await page.send("Input.insertText", { text: "x" });
+    await Bun.sleep(45);
+  }
+  await page.evaluate("fixtureStream");
+  await page.evaluate("cowboyPerf.checkCapture()");
+  let instruments: string[] = [];
+  for (let attempt = 0; attempt < 60; attempt++) {
+    instruments = await page.evaluate<string[]>("cowboyPerf.uploadInstruments()");
+    if (
+      ["prompt_input", "prompt_long_input", "transcript_stream"].every((name) =>
+        instruments.includes(`cowboy.client.performance.${name}.duration`),
+      )
+    )
+      return instruments;
+    await Bun.sleep(50);
+  }
+  throw new Error(`Prompt/stream fixture omitted instruments: ${instruments.join(", ")}`);
+}
+
 async function trial(page: FixturePage, enabled: boolean): Promise<Trial> {
   await page.evaluate(`cowboyPerf.setPilot(${enabled})`);
   const before = await page.evaluate<number>("cowboyPerf.uploads()");
@@ -88,7 +121,9 @@ async function trial(page: FixturePage, enabled: boolean): Promise<Trial> {
   );
   const switchUploads = (await page.evaluate<number>("cowboyPerf.uploads()")) - before;
   await page.evaluate("cowboyPerf.switchSessions(1)");
+  await page.evaluate(`globalThis.trialStream = cowboyPerf.measure(() => cowboyPerf.stream(4400)); true`);
   const input = await keyboard(page);
+  const streamRun = await page.evaluate<{ p95FrameMs: number; longTasks: number }>("trialStream");
   // A real idle deadline is intentionally opportunistic. Give the same short,
   // untimed settling window to both arms without forcing an idle timeout.
   for (let check = 0; check < 3; check++) {
@@ -108,6 +143,8 @@ async function trial(page: FixturePage, enabled: boolean): Promise<Trial> {
     frame_gap_p95_ms: switchRun.p95FrameMs,
     long_tasks: switchRun.longTasks,
     input_delay_median_ms: input,
+    stream_frame_gap_p95_ms: streamRun.p95FrameMs,
+    stream_long_tasks: streamRun.longTasks,
   };
 }
 
@@ -190,12 +227,14 @@ try {
   const overlappingTrials = comparison.filter(([, on]) => on.switch_uploads > 0).length;
   const switchCaptureExercised = overlappingTrials >= PAIRED_TRIALS / 2;
   const passed = switchCaptureExercised && Object.values(results).every((item) => item.pass);
+  const testedInstruments = await checkAdditionalOperations(page);
   const receipt = {
     schema: "cowboy.desktop-performance-ab/v1",
     passed,
     browser: page.browser,
     fixture_sha256: page.digest,
     warmup,
+    tested_instruments: testedInstruments,
     control_pairs: control,
     comparison_pairs: comparison,
     overlap: { trials: overlappingTrials, required: PAIRED_TRIALS / 2 },
