@@ -20,18 +20,25 @@ impl Broker {
 /// stops the old worker and relaunches from this declaration. Like a carried
 /// account release it may therefore name a new MCP plan; the execution binding
 /// must still be identical.
+fn active_child_policy_count(session: &StartSession) -> usize {
+    usize::from(session.subagent_policy.is_some())
+        + usize::from(session.swarm_policy.is_some())
+        + usize::from(session.workflow_agent_policy.is_some())
+}
+
 fn adoption_changed(
     session: &StartSession,
     previous: Option<&StartSession>,
     launch: Option<&StartSession>,
 ) -> bool {
-    if session.subagent_policy.is_some() && session.swarm_policy.is_some() {
+    if active_child_policy_count(session) > 1 {
         return true;
     }
     let moved = |old: &StartSession| {
         old.execution_binding != session.execution_binding
             || old.subagent_policy != session.subagent_policy
             || old.swarm_policy != session.swarm_policy
+            || old.workflow_agent_policy != session.workflow_agent_policy
             || (!session.adopt_only && old.mcp_plan != session.mcp_plan)
     };
     session
@@ -137,6 +144,41 @@ pub(super) async fn ensure_worker_accepts_swarm_policy(worker: &std::path::Path)
     Ok(())
 }
 
+/// Workers record `--workflow-agent-policy` in their CLI; probe each executable
+/// once and fail closed before spawning a Stage 4 workflow child agent on an
+/// older worker generation.
+pub(super) async fn ensure_worker_accepts_workflow_agent_policy(
+    worker: &std::path::Path,
+) -> Result<()> {
+    static ACCEPTED: std::sync::LazyLock<
+        parking_lot::Mutex<std::collections::HashMap<std::path::PathBuf, bool>>,
+    > = std::sync::LazyLock::new(Default::default);
+    let cached = ACCEPTED.lock().get(worker).copied();
+    let accepted = if let Some(accepted) = cached {
+        accepted
+    } else {
+        let output = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            tokio::process::Command::new(worker)
+                .arg("--help")
+                .stdin(std::process::Stdio::null())
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .context("worker capability probe timed out")??;
+        let accepted = output.status.success()
+            && String::from_utf8_lossy(&output.stdout).contains("--workflow-agent-policy");
+        ACCEPTED.lock().insert(worker.to_path_buf(), accepted);
+        accepted
+    };
+    ensure!(
+        accepted,
+        "this Machine's worker generation does not support workflow agent launch policies"
+    );
+    Ok(())
+}
+
 /// Outcome of probing a worker executable for `managed-resume-v1`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ManagedResumeProbe {
@@ -229,15 +271,19 @@ pub(super) fn declare(
         }
         // Never let a stale worker report clear or alter Controller's
         // trusted launch policy.
-        if declared.subagent_policy.is_some() || declared.swarm_policy.is_some() {
+        if declared.subagent_policy.is_some()
+            || declared.swarm_policy.is_some()
+            || declared.workflow_agent_policy.is_some()
+        {
             session.subagent_policy = declared.subagent_policy.clone();
             session.swarm_policy = declared.swarm_policy.clone();
+            session.workflow_agent_policy = declared.workflow_agent_policy.clone();
         }
     }
-    if session.subagent_policy.is_some() && session.swarm_policy.is_some() {
+    if active_child_policy_count(session) > 1 {
         tracing::error!(
             session = %session.session_id,
-            "refusing declaration carrying both subagent_policy and swarm_policy"
+            "refusing declaration carrying multiple child launch policies"
         );
         return;
     }
@@ -342,14 +388,13 @@ pub(super) fn requires_launch(session: &StartSession) -> bool {
 }
 
 pub(super) fn binding_matches(previous: &StartSession, incoming: &StartSession) -> bool {
-    if (previous.subagent_policy.is_some() && previous.swarm_policy.is_some())
-        || (incoming.subagent_policy.is_some() && incoming.swarm_policy.is_some())
-    {
+    if active_child_policy_count(previous) > 1 || active_child_policy_count(incoming) > 1 {
         return false;
     }
     account_worker::binding_matches(previous, incoming)
         && previous.subagent_policy == incoming.subagent_policy
         && previous.swarm_policy == incoming.swarm_policy
+        && previous.workflow_agent_policy == incoming.workflow_agent_policy
         && previous.mcp_plan == incoming.mcp_plan
         && (previous.mcp_plan.is_none()
             || (previous.provider == incoming.provider

@@ -2216,14 +2216,18 @@ fn command_supported(shared: &Shared, command: &CoreCommand) -> bool {
     if forking && !shared.native_fork_protocol {
         return false;
     }
-    let (has_subagent_policy, has_swarm_policy) =
-        command_start_session(command).map_or((false, false), |session| {
+    let (has_subagent_policy, has_swarm_policy, has_workflow_agent_policy) =
+        command_start_session(command).map_or((false, false, false), |session| {
             (
                 session.subagent_policy.is_some(),
                 session.swarm_policy.is_some(),
+                session.workflow_agent_policy.is_some(),
             )
         });
-    if has_subagent_policy && has_swarm_policy {
+    let active_policies = usize::from(has_subagent_policy)
+        + usize::from(has_swarm_policy)
+        + usize::from(has_workflow_agent_policy);
+    if active_policies > 1 {
         return false;
     }
     if has_subagent_policy
@@ -2234,6 +2238,11 @@ fn command_supported(shared: &Shared, command: &CoreCommand) -> bool {
     }
     if has_swarm_policy
         && shared.machine_protocol < crate::machine_protocol::SWARM_LAUNCH_POLICY_PROTOCOL_VERSION
+    {
+        return false;
+    }
+    if has_workflow_agent_policy
+        && shared.machine_protocol < crate::machine_protocol::WORKFLOWS_PROTOCOL_VERSION
     {
         return false;
     }
@@ -2318,6 +2327,7 @@ fn snapshot_satisfies_ensure(worker: &WorkerSnapshot, session: &StartSession) ->
         || launch.mcp_plan != session.mcp_plan
         || launch.subagent_policy != session.subagent_policy
         || launch.swarm_policy != session.swarm_policy
+        || launch.workflow_agent_policy != session.workflow_agent_policy
         || launch.provider != session.provider
         || launch.provider_account_id != session.provider_account_id
         || launch.provider_version != session.provider_version

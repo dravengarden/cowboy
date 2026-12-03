@@ -72,6 +72,7 @@ struct ControllerConfig {
     memory_relay: Option<Arc<crate::memory_relay::MemoryRelay>>,
     execution: Arc<execution::Manager>,
     background_commands: Arc<crate::background_commands::Manager>,
+    workflows: Arc<crate::workflows::Manager>,
     controller_url: String,
     service_id: Option<String>,
     plugin_operation_admission: bool,
@@ -126,6 +127,7 @@ impl ControllerConfig {
             protocol,
             execution_manager: Arc::clone(&self.execution),
             background_commands: Arc::clone(&self.background_commands),
+            workflows: Arc::clone(&self.workflows),
             service_id: self.service_id.clone(),
             machine_id: self.machine_id.clone(),
             plugin_operation_admission: self.plugin_operation_admission,
@@ -670,7 +672,7 @@ async fn run_args(args: Args) -> anyhow::Result<()> {
             .as_ref()
             .and_then(|_| std::env::var_os("COWBOY_DEFAULT_EXECUTION_CONFIG").map(PathBuf::from))
     });
-    let (execution, background_commands) =
+    let (execution, background_commands, workflows) =
         command_sessions::start_execution_and_background(command_sessions::ExecutionStartup {
             service_id: args.service_id.clone(),
             machine_id: machine_id.clone(),
@@ -693,6 +695,7 @@ async fn run_args(args: Args) -> anyhow::Result<()> {
         memory_relay,
         execution,
         background_commands,
+        workflows,
         controller_url,
         service_id: args.service_id,
         plugin_operation_admission: args.plugin_operation_admission,
@@ -1360,6 +1363,9 @@ async fn controller_connection(config: &ControllerConfig, retry: &mut Backoff) -
     let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
     config
         .background_commands
+        .attach_controller_connection(protocol, &event_tx);
+    config
+        .workflows
         .attach_controller_connection(protocol, &event_tx);
     command_plugins::spawn_post_welcome_inventory_publish(&config.providers, &event_tx);
     let plugin_execution = Arc::new(PluginExecutionScope::new(
@@ -2497,6 +2503,7 @@ struct MachineCommandContext {
     protocol: u16,
     execution_manager: Arc<execution::Manager>,
     background_commands: Arc<crate::background_commands::Manager>,
+    workflows: Arc<crate::workflows::Manager>,
     service_id: Option<String>,
     machine_id: String,
     plugin_operation_admission: bool,

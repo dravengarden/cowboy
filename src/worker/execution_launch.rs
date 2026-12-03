@@ -59,9 +59,12 @@ pub(super) async fn prepare(
         binding.clone(),
         notify_tx.clone(),
     );
+    let active_policies = usize::from(args.subagent_policy.is_some())
+        + usize::from(args.swarm_policy.is_some())
+        + usize::from(args.workflow_agent_policy.is_some());
     anyhow::ensure!(
-        !(args.subagent_policy.is_some() && args.swarm_policy.is_some()),
-        "execution launch cannot carry both subagent_policy and swarm_policy"
+        active_policies <= 1,
+        "execution launch cannot carry multiple child launch policies"
     );
     if let Some(policy) = args.subagent_policy.clone() {
         client.set_subagent_policy(policy);
@@ -69,6 +72,10 @@ pub(super) async fn prepare(
     if let Some(policy) = args.swarm_policy.clone() {
         policy.validate().map_err(anyhow::Error::msg)?;
         client.set_swarm_policy(policy);
+    }
+    if let Some(policy) = args.workflow_agent_policy.clone() {
+        policy.validate().map_err(anyhow::Error::msg)?;
+        client.set_workflow_agent_policy(policy);
     }
     let mut managed_round = None;
     if let Some(profile) = binding_profile {
@@ -318,10 +325,15 @@ fn wire_child_memory_policy(
     client: &Arc<Client>,
     extensions: super::sandbox_extensions::SandboxExtensions,
 ) -> serde_json::Value {
-    let is_child_worker = client.swarm_policy().is_some() || client.subagent_policy().is_some();
+    let is_child_worker = client.swarm_policy().is_some()
+        || client.subagent_policy().is_some()
+        || client.workflow_agent_policy().is_some();
     let allow_memory = client
         .swarm_policy()
-        .is_none_or(|policy| policy.enable_mcp_tools);
+        .is_none_or(|policy| policy.enable_mcp_tools)
+        && client
+            .workflow_agent_policy()
+            .is_none_or(|policy| policy.enable_mcp_tools);
     let mut memory_bridge = if allow_memory {
         extensions.memory
     } else {

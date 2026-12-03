@@ -14,6 +14,7 @@ pub(super) fn handle(
         protocol,
         execution_manager,
         background_commands,
+        workflows,
         service_id,
         machine_id,
         events,
@@ -168,16 +169,16 @@ pub(super) fn handle(
         ),
         MachineCommand::Workflow {
             request_id,
-            request: _,
-        } => {
-            let _ = events.send(MachineEvent::WorkflowResponse {
-                request_id,
-                response: Box::new(cowboy::machine_protocol::workflow::Response::Refused {
-                    code: "workflows_not_wired".to_owned(),
-                    message: "workflow runner not yet wired".to_owned(),
-                }),
-            });
-        }
+            request,
+        } => spawn_workflow_command(
+            workflows,
+            execution_manager,
+            workspaces,
+            worktree_roots,
+            events,
+            request_id,
+            *request,
+        ),
         MachineCommand::AdapterRequest {
             request_id,
             adapter,
@@ -423,6 +424,7 @@ pub(super) fn start_execution_and_background(
 ) -> anyhow::Result<(
     Arc<execution::Manager>,
     Arc<crate::background_commands::Manager>,
+    Arc<crate::workflows::Manager>,
 )> {
     let execution_config = startup
         .execution_config_path
@@ -452,13 +454,20 @@ pub(super) fn start_execution_and_background(
     }
     let execution = execution.start_with_device_config(startup.device_config);
     let background_commands = crate::background_commands::Manager::from_machine_cli(
+        startup.state_dir.clone(),
+        startup.service_id.clone(),
+        startup.machine_id.clone(),
+        startup.sockets.clone(),
+        startup.execution_env.clone(),
+    )?;
+    let workflows = crate::workflows::Manager::from_machine_cli(
         startup.state_dir,
         startup.service_id,
         startup.machine_id,
         startup.sockets,
         startup.execution_env,
     )?;
-    Ok((execution, background_commands))
+    Ok((execution, background_commands, workflows))
 }
 
 pub(super) async fn reconcile_welcome_components(
@@ -557,6 +566,52 @@ fn spawn_background_command(
             .handle_command(command, target_ctx, events.clone())
             .await;
         let _ = events.send(MachineEvent::BackgroundCommandResponse {
+            request_id,
+            response: Box::new(response),
+        });
+    });
+}
+
+fn spawn_workflow_command(
+    workflows: Arc<crate::workflows::Manager>,
+    execution_manager: Arc<execution::Manager>,
+    workspaces: Arc<WorkspaceConfig>,
+    worktree_roots: crate::session_workspace::WorktreeRoots,
+    events: tokio::sync::mpsc::UnboundedSender<MachineEvent>,
+    request_id: String,
+    command: crate::machine_protocol::workflow::Command,
+) {
+    let target_ctx = match &command {
+        crate::machine_protocol::workflow::Command::Start {
+            session_id,
+            workspace_root,
+            source_path,
+            ..
+        } => {
+            let (bound, storage_env) = execution_manager.background_session_context(
+                session_id,
+                Path::new(workspace_root),
+                source_path.as_deref().map(Path::new),
+            );
+            let registered = workspaces
+                .snapshot()
+                .workspaces
+                .into_iter()
+                .map(|w| PathBuf::from(w.canonical_path))
+                .collect();
+            let wt_roots = worktree_roots.all().map(Path::to_path_buf).collect();
+            Some(crate::background_commands::TargetContext {
+                bound_workspace: bound,
+                registered_workspaces: registered,
+                worktree_roots: wt_roots,
+                storage_environment: storage_env,
+            })
+        }
+        _ => None,
+    };
+    tokio::spawn(async move {
+        let response = workflows.handle_command(command, target_ctx).await;
+        let _ = events.send(MachineEvent::WorkflowResponse {
             request_id,
             response: Box::new(response),
         });

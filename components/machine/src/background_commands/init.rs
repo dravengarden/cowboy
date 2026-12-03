@@ -152,9 +152,21 @@ fn run_pid1(
     raw::mount_private_root().context("MS_REC|MS_PRIVATE on /")?;
     raw::mount_proc().context("mounting fresh /proc")?;
 
-    // Disk-backed private `/tmp` with host `/tmp/cowboy-gate-slots` rw bind-mounted in.
+    // Open O_PATH fds for gate slots and any extra read-only mounts BEFORE
+    // overmounting `/tmp`, `/run/user/<uid>`, and `state_dir`.
     let gate_fd = raw::open_opath_dir(&spec.gate_slots_dir)
         .with_context(|| format!("opening gate slots {}", spec.gate_slots_dir.display()))?;
+    let mut extra_ro_fds: Vec<(PathBuf, OwnedFd)> = Vec::with_capacity(spec.extra_ro_mounts.len());
+    for mount in &spec.extra_ro_mounts {
+        ensure!(
+            is_strict_descendant(&mount.target_dir, Path::new("/tmp")),
+            "extra_ro_mount target {} must live under /tmp",
+            mount.target_dir.display()
+        );
+        let fd = raw::open_opath_dir(&mount.host_dir)
+            .with_context(|| format!("opening extra ro mount {}", mount.host_dir.display()))?;
+        extra_ro_fds.push((mount.target_dir.clone(), fd));
+    }
     raw::mount_bind(scratch_tmp, Path::new("/tmp"), true).context("bind-mounting private /tmp")?;
     let private_gate = Path::new("/tmp/cowboy-gate-slots");
     fs::create_dir_all(private_gate).context("creating /tmp/cowboy-gate-slots in private /tmp")?;
@@ -178,6 +190,19 @@ fn run_pid1(
     if spec.state_dir.exists() {
         mask_state_dir(spec)?;
     }
+
+    // Bind-mount any extra read-only dirs (e.g. `/tmp/cowboy-wf/{inputs,bridge,lease}`)
+    // strictly read-only (`MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC`) and drop FDs.
+    for (target, fd) in &extra_ro_fds {
+        fs::create_dir_all(target)
+            .with_context(|| format!("creating extra ro mountpoint {}", target.display()))?;
+        let fd_path = PathBuf::from(format!("/proc/self/fd/{}", fd.as_raw_fd()));
+        raw::mount_bind(&fd_path, target, false)
+            .with_context(|| format!("bind-mounting extra ro dir {}", target.display()))?;
+        raw::remount_ro(target, true)
+            .with_context(|| format!("remounting extra ro dir {} ro", target.display()))?;
+    }
+    drop(extra_ro_fds);
 
     // Mask configured external Machine sockets outside masked dirs.
     for sock in &spec.external_sockets {
@@ -226,11 +251,19 @@ fn run_pid1(
 
     // Prepare execve arguments before fork so child does zero allocations.
     let shell_c = raw::path_cstring(&spec.shell)?;
-    let argv = vec![
-        shell_c.clone(),
-        CString::new("-c")?,
-        CString::new(spec.command.as_str())?,
-    ];
+    let argv: Vec<CString> = if let Some(override_argv) = &spec.argv_override {
+        ensure!(!override_argv.is_empty(), "argv_override cannot be empty");
+        override_argv
+            .iter()
+            .map(|arg| CString::new(arg.as_str()).map_err(anyhow::Error::from))
+            .collect::<Result<Vec<_>>>()?
+    } else {
+        vec![
+            shell_c.clone(),
+            CString::new("-c")?,
+            CString::new(spec.command.as_str())?,
+        ]
+    };
     let mut envp = Vec::with_capacity(spec.environment.len());
     for (k, v) in &spec.environment {
         if !k.contains('\0') && !v.contains('\0') {

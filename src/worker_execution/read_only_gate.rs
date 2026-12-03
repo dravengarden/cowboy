@@ -262,6 +262,64 @@ pub(super) fn is_swarm_worker_allowed_call(
     true
 }
 
+/// Strict allowlist for `tools/list` on a Stage 4 workflow child agent.
+/// Workflow child agents always receive `cowboy` MCP (`cowboy_status`,
+/// `cowboy_read`, `cowboy_receipt`, and `cowboy_execute` restricted to
+/// `workflows.agent_finish` only), while Matrix read-only tools and user MCP
+/// servers require `enable_mcp_tools`.
+#[must_use]
+pub(super) fn is_workflow_agent_allowed_list_tool(
+    server: &str,
+    original_tool: &str,
+    is_memory: bool,
+    is_user_server: bool,
+    allow_mcp: bool,
+) -> bool {
+    if is_memory || server == "matrix" {
+        return allow_mcp
+            && matches!(
+                original_tool,
+                "memory_search" | "memory_get" | "memory_read"
+            );
+    }
+    if is_user_server {
+        return allow_mcp;
+    }
+    if server == "cowboy" {
+        return matches!(
+            original_tool,
+            "cowboy_status" | "cowboy_read" | "cowboy_receipt" | "cowboy_execute"
+        );
+    }
+    allow_mcp
+}
+
+/// Strict allowlist for `tools/call` on a Stage 4 workflow child agent.
+/// Rejects every `cowboy_execute` action except `workflows.agent_finish`.
+#[must_use]
+pub(super) fn is_workflow_agent_allowed_call(
+    server: &str,
+    original_tool: &str,
+    is_memory: bool,
+    is_user_server: bool,
+    policy: &crate::runtime_wire::WorkflowAgentLaunchPolicy,
+    arguments: &Value,
+) -> bool {
+    if !is_workflow_agent_allowed_list_tool(
+        server,
+        original_tool,
+        is_memory,
+        is_user_server,
+        policy.enable_mcp_tools,
+    ) {
+        return false;
+    }
+    if server == "cowboy" && original_tool == "cowboy_execute" {
+        return arguments.get("action").and_then(Value::as_str) == Some("workflows.agent_finish");
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -6,7 +6,7 @@
 //! `cowboy-background.slice/cowboy-bg-<id>.service` transient unit.
 
 pub mod init;
-mod raw;
+pub(crate) mod raw;
 pub mod runner;
 pub mod storage;
 pub mod systemd;
@@ -306,6 +306,9 @@ impl Manager {
                 output_path: out_path,
                 result_path: res_path.clone(),
                 test_cgroup_root: None,
+                extra_ro_mounts: Vec::new(),
+                argv_override: None,
+                lease_file: None,
             };
             storage::write_atomic_json(&spec_path, &spec)?;
             let probe_unit = systemd::probe_unit_name(self.store.namespace_tag(), &probe_id);
@@ -704,6 +707,9 @@ impl Manager {
             output_path,
             result_path,
             test_cgroup_root: None,
+            extra_ro_mounts: Vec::new(),
+            argv_override: None,
+            lease_file: None,
         };
         let spec_path = match self.store.write_spec(&spec) {
             Ok(p) => p,

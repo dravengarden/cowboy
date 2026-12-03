@@ -151,7 +151,10 @@ impl TaskCgroup {
         let in_bg_unit = root
             .file_name()
             .and_then(|n| n.to_str())
-            .is_some_and(|n| n.starts_with("cowboy-bg-") && n.ends_with(".service"));
+            .is_some_and(|n| {
+                (n.starts_with("cowboy-bg-") || n.starts_with("cowboy-wf-"))
+                    && n.ends_with(".service")
+            });
         let sub_name = if in_bg_unit {
             "task".to_owned()
         } else {
@@ -475,6 +478,7 @@ fn supervise_until_terminal(
     let mut reason: Option<String> = None;
     let cleanup_confirmed: bool;
 
+    let mut lease_check_ticks: u32 = 0;
     loop {
         if let Ok(maybe_exit) = exit_rx.try_recv() {
             match maybe_exit {
@@ -510,6 +514,19 @@ fn supervise_until_terminal(
             reason = Some("timeout_expired".to_owned());
             cleanup_confirmed = cleanup_child(task_cgroup, pid1_host, helper, STOP_GRACE);
             break;
+        }
+        if let Some(lease_path) = &spec.lease_file {
+            lease_check_ticks = lease_check_ticks.wrapping_add(1);
+            if lease_check_ticks.is_multiple_of(20)
+                && let Ok(raw) = fs::read_to_string(lease_path)
+                && let Ok(lease_deadline_ms) = raw.trim().parse::<i64>()
+                && unix_ms() >= lease_deadline_ms
+            {
+                terminal_status = TerminalStatus::Expired;
+                reason = Some("lease_expired".to_owned());
+                cleanup_confirmed = cleanup_child(task_cgroup, pid1_host, helper, STOP_GRACE);
+                break;
+            }
         }
         std::thread::sleep(Duration::from_millis(25));
     }
@@ -582,6 +599,11 @@ fn verify_pre_exec_with_pipes(
         spec.state_dir.as_path()
     };
 
+    let extra_ro_targets: Vec<PathBuf> = spec
+        .extra_ro_mounts
+        .iter()
+        .map(|m| m.target_dir.clone())
+        .collect();
     verify_pre_exec(&VerifyExpectations {
         pid: pid1_host,
         expected_cgroup_suffix,
@@ -589,6 +611,7 @@ fn verify_pre_exec_with_pipes(
         state_dir: state_dir_for_mask,
         passthrough_paths,
         gate_slots_target: Path::new("/tmp/cowboy-gate-slots"),
+        extra_ro_mounts: &extra_ro_targets,
         external_sockets: &spec.external_sockets,
         allowed_fds,
         uid,
