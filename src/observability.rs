@@ -1758,7 +1758,6 @@ mod tests {
         };
         frontend_fixture_surface(metrics, "desktop");
         let now = crate::logs::now_ms();
-        let mut retained = String::new();
         for sequence in 1..=140 {
             let mut fixture = metrics.clone();
             fixture.resource_metrics[0].scope_metrics[0].metrics = FRONTEND_FIXTURE_INSTRUMENTS
@@ -1772,9 +1771,8 @@ mod tests {
                 .collect();
             let mut request = crate::otlp::Request::Metrics(fixture);
             request.sanitize("fixture").unwrap();
-            retained.push_str(&request.records());
+            store.write(&request.records(), now - 1000).unwrap();
         }
-        store.write(&retained, now - 1000).unwrap();
     }
 
     #[tokio::test]

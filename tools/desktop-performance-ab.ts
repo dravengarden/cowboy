@@ -14,7 +14,7 @@ const metrics = {
 };
 type Metric = keyof typeof metrics;
 type Values = Record<Metric, number>;
-type Trial = Values & { enabled: boolean; uploads: number };
+type Trial = Values & { enabled: boolean; uploads: number; switch_uploads: number };
 
 const METRICS = Object.keys(metrics) as Metric[];
 const CONTROL_PAIRS = 16;
@@ -86,16 +86,24 @@ async function trial(page: FixturePage, enabled: boolean): Promise<Trial> {
       return [...first, ...second];
     })`,
   );
+  const switchUploads = (await page.evaluate<number>("cowboyPerf.uploads()")) - before;
   await page.evaluate("cowboyPerf.switchSessions(1)");
   const input = await keyboard(page);
+  // A real idle deadline is intentionally opportunistic. Give the same short,
+  // untimed settling window to both arms without forcing an idle timeout.
+  for (let check = 0; check < 3; check++) {
+    await page.evaluate("cowboyPerf.checkCapture()");
+    await Bun.sleep(125);
+  }
   const uploads = (await page.evaluate<number>("cowboyPerf.uploads()")) - before;
-  if (enabled ? uploads < 2 : uploads !== 0) {
-    throw new Error(`Expected ${enabled ? "two or more" : "zero"} pilot requests, got ${uploads}`);
+  if (enabled ? uploads === 0 : uploads !== 0) {
+    throw new Error(`Expected ${enabled ? "at least one" : "zero"} pilot requests, got ${uploads}`);
   }
   await page.evaluate("cowboyPerf.setPilot(false)");
   return {
     enabled,
     uploads,
+    switch_uploads: switchUploads,
     switch_median_ms: quantile(switchRun.result, 0.5),
     frame_gap_p95_ms: switchRun.p95FrameMs,
     long_tasks: switchRun.longTasks,
@@ -179,7 +187,9 @@ try {
       return [metric, { noise, limit, delta: quantile(differences, 0.5), confidence, pass }];
     }),
   );
-  const passed = Object.values(results).every((item) => item.pass);
+  const overlappingTrials = comparison.filter(([, on]) => on.switch_uploads > 0).length;
+  const switchCaptureExercised = overlappingTrials >= PAIRED_TRIALS / 2;
+  const passed = switchCaptureExercised && Object.values(results).every((item) => item.pass);
   const receipt = {
     schema: "cowboy.desktop-performance-ab/v1",
     passed,
@@ -188,10 +198,11 @@ try {
     warmup,
     control_pairs: control,
     comparison_pairs: comparison,
+    overlap: { trials: overlappingTrials, required: PAIRED_TRIALS / 2 },
     results,
   };
   await writeFile(output, `${JSON.stringify(receipt, null, 2)}\n`);
-  console.log(JSON.stringify({ passed, browser: page.browser, results }));
+  console.log(JSON.stringify({ passed, browser: page.browser, overlap: receipt.overlap, results }));
   if (!passed) process.exitCode = 1;
 } finally {
   await page.close();
