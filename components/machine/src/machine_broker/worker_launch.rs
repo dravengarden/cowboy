@@ -310,6 +310,20 @@ pub(super) fn validate_launch_placement(
         .execution_binding
         .as_ref()
         .and_then(|binding| binding.managed_child());
+    let automation_run = session
+        .execution_binding
+        .as_ref()
+        .and_then(|binding| binding.automation_run());
+    if let Some(binding) = &session.execution_binding
+        && binding
+            .record()
+            .get("phase")
+            .and_then(serde_json::Value::as_str)
+            == Some(crate::execution_environment::AUTOMATION_RUN_BINDING_PHASE)
+        && automation_run.is_none()
+    {
+        anyhow::bail!("malformed automation_run execution binding");
+    }
     if let Some(child) = &managed_child {
         ensure!(
             child.session_id == session.session_id && child.cwd == session.cwd,
@@ -325,8 +339,30 @@ pub(super) fn validate_launch_placement(
             .runtime
             .launch_arguments(Some(child.profile))?;
     }
+    if let Some(auto) = &automation_run {
+        auto.validate().map_err(anyhow::Error::msg)?;
+        ensure!(
+            auto.session_id == session.session_id && auto.cwd == session.cwd,
+            "automation run placement mismatch"
+        );
+        ensure!(
+            !session.provider_generation_digest.is_empty()
+                && auto.provider_generation_digest == session.provider_generation_digest,
+            "automation run Provider generation digest mismatch"
+        );
+        let installed = provider
+            .as_ref()
+            .context("automation run requires an exact signed Provider generation")?;
+        let bytes = std::fs::read(&installed.package_path)?;
+        let package = cowboy_provider_sdk::ProviderPackage::from_bytes(&bytes)?;
+        package
+            .manifest
+            .runtime
+            .automation_launch_arguments(auto.profile)?;
+    }
     if let Some(binding) = &session.execution_binding
         && managed_child.is_none()
+        && automation_run.is_none()
     {
         let binding = binding.decode().map_err(anyhow::Error::msg)?;
         if let Some(managed) = &binding.managed {

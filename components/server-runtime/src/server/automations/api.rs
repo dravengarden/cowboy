@@ -1,9 +1,7 @@
 //! Authenticated HTTP routes and shared service operations for Cowboy Automations
 //! (`docs/automations.md` §4-6).
-//!
-//! All approval-sensitive operations (`approve`, `reject`, `resume`, `archive`)
-//! require an interactive browser cookie session (`auth::require_interactive_browser`)
-//! plus a single-use action-bound challenge token verified atomically in SQL.
+
+mod approval;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -14,21 +12,27 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use uuid::Uuid;
+
+pub use approval::{
+    ChallengeRequest, ConsumeChallengeRequest, IntentRequest, approve, archive, create_challenge,
+    create_intent, get_intent, reject, resume,
+};
 
 use super::super::{AppState, AuthenticatedProductRequest};
 use super::{
-    ServicePolicy, auth, broadcast_run_seen, check_trusted_unattended_placement, engine, now_ms,
+    ServicePolicy, auth, broadcast_run_seen, is_colocated_placement, now_ms,
+    resolve_authoritative_placement,
 };
-use crate::automations::schedule::compute_next_slot;
+use crate::automations::capture::build_canonical_bundle;
 use crate::automations::spec::{AutomationSpecV1, ExecutionProfile};
 use crate::automations::{
-    MAX_CONTEXT_BUNDLE_BYTES, MAX_CONTEXT_FILES, MAX_PROMPT_FILE_BYTES, sha256_prefixed,
-    valid_relative_artifact_path,
+    compute_placement_bound_definition_digest, compute_stage_request_hash, sha256_prefixed,
 };
+use crate::core::{SessionOrigin, SessionRegistration};
 use crate::store::automations::{
-    AdmitManualRunInput, AdmitRunOutcome, AutomationRecord, AutomationRevisionRecord,
-    AutomationRunRecord, ChallengeAction, ConsumeChallengeInput, CreateChallengeInput,
-    StageRevisionInput, StageRevisionResult,
+    AdmitManualRunInput, AdmitRunOutcome, AutomationRecord, AutomationRunRecord,
+    CallerMachinePlacement, MarkSeenOutcome, StageRevisionInput, StageRevisionResult,
 };
 use crate::web_push::endpoint_sha256;
 
@@ -42,10 +46,16 @@ pub struct ListQuery {
 pub struct LimitQuery {
     #[serde(default = "default_limit")]
     pub limit: i64,
+    #[serde(default = "default_true")]
+    pub unread_only: bool,
 }
 
 fn default_limit() -> i64 {
     25
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Deserialize)]
@@ -54,47 +64,18 @@ pub struct StageRequest {
     pub operation_id: String,
     #[serde(default)]
     pub slug: Option<String>,
-    pub spec: AutomationSpecV1,
-    pub prompt_text: String,
-    #[serde(default)]
+    /// Canonical context directory files (`automation.jsonc`, declared prompt file,
+    /// and any scripts). `prompt_text` is derived directly from `files[spec.prompt.file]`.
     pub files: BTreeMap<String, String>,
+    /// Optional redundant spec; if provided, must match parsed `files["automation.jsonc"]`.
     #[serde(default)]
-    pub pinned_files: BTreeMap<String, String>,
+    pub spec: Option<AutomationSpecV1>,
+    /// Optional redundant prompt; if provided, must match `files[spec.prompt.file]` byte-for-byte.
     #[serde(default)]
-    pub definition_digest: Option<String>,
-    #[serde(default)]
-    pub context_tree_digest: Option<String>,
-    #[serde(default)]
-    pub canonical_config_json: Option<String>,
-    #[serde(default)]
-    pub bundle_bytes: Option<usize>,
+    pub prompt_text: Option<String>,
+    /// Optional enrolled runtime Machine ID (validated server-side).
     #[serde(default)]
     pub runtime_machine_id: Option<String>,
-    #[serde(default)]
-    pub workspace_id: Option<String>,
-    #[serde(default)]
-    pub workspace_canonical_path: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ChallengeRequest {
-    pub action: String,
-    #[serde(default)]
-    pub revision_id: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ConsumeChallengeRequest {
-    pub challenge_id: String,
-    pub token: String,
-    #[serde(default)]
-    pub revision_id: Option<String>,
-    #[serde(default)]
-    pub definition_digest: Option<String>,
-    #[serde(default)]
-    pub context_tree_digest: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -113,19 +94,13 @@ pub struct PushPrefsRequest {
     pub needs_attention: bool,
     #[serde(default = "default_true")]
     pub failed: bool,
-    #[serde(default = "default_v2")]
-    pub max_payload_version: i64,
+    /// Must be explicitly advertised by the active service worker; omitted means
+    /// leave stored capability unchanged (never assumes v2).
+    #[serde(default)]
+    pub advertised_max_payload_version: Option<i64>,
 }
 
-fn default_true() -> bool {
-    true
-}
-
-fn default_v2() -> i64 {
-    2
-}
-
-fn json_error(status: StatusCode, code: &str, message: impl Into<String>) -> Response {
+pub(super) fn json_error(status: StatusCode, code: &str, message: impl Into<String>) -> Response {
     (
         status,
         Json(json!({ "error": { "code": code, "message": message.into() } })),
@@ -135,7 +110,7 @@ fn json_error(status: StatusCode, code: &str, message: impl Into<String>) -> Res
 
 pub async fn list(
     State(state): State<Arc<AppState>>,
-    Extension(auth): Extension<AuthenticatedProductRequest>,
+    Extension(auth_req): Extension<AuthenticatedProductRequest>,
     Query(query): Query<ListQuery>,
 ) -> Response {
     let Some(store) = state.store.as_ref() else {
@@ -147,7 +122,7 @@ pub async fn list(
     };
     let policy = ServicePolicy::from_state(&state);
     match store
-        .list_automations(&auth.principal.user_id, query.include_archived)
+        .list_automations(&auth_req.principal.user_id, query.include_archived)
         .await
     {
         Ok(automations) => Json(json!({
@@ -166,7 +141,7 @@ pub async fn list(
 
 pub async fn triage(
     State(state): State<Arc<AppState>>,
-    Extension(auth): Extension<AuthenticatedProductRequest>,
+    Extension(auth_req): Extension<AuthenticatedProductRequest>,
     Query(query): Query<LimitQuery>,
 ) -> Response {
     let Some(store) = state.store.as_ref() else {
@@ -177,10 +152,13 @@ pub async fn triage(
         );
     };
     match store
-        .list_automation_triage_runs(&auth.principal.user_id, query.limit)
+        .list_automation_triage_runs(&auth_req.principal.user_id, query.unread_only, query.limit)
         .await
     {
-        Ok(items) => Json(json!({ "items": items, "unread_count": items.len() })).into_response(),
+        Ok(items) => {
+            let unread_count = items.iter().filter(|i| i.run.seen_at_ms.is_none()).count();
+            Json(json!({ "items": items, "unread_count": unread_count })).into_response()
+        }
         Err(err) => json_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "store_error",
@@ -191,7 +169,7 @@ pub async fn triage(
 
 pub async fn get(
     State(state): State<Arc<AppState>>,
-    Extension(auth): Extension<AuthenticatedProductRequest>,
+    Extension(auth_req): Extension<AuthenticatedProductRequest>,
     Path(id_or_slug): Path<String>,
 ) -> Response {
     let Some(store) = state.store.as_ref() else {
@@ -202,7 +180,7 @@ pub async fn get(
         );
     };
     let Ok(Some(auto)) = store
-        .get_automation(&auth.principal.user_id, &id_or_slug)
+        .get_automation(&auth_req.principal.user_id, &id_or_slug)
         .await
     else {
         return json_error(StatusCode::NOT_FOUND, "not_found", "Automation not found");
@@ -219,12 +197,21 @@ pub async fn get(
         .list_automation_runs(&auto.id, 20)
         .await
         .unwrap_or_default();
+    let colocated = pending_revision
+        .as_ref()
+        .or(active_revision.as_ref())
+        .is_some_and(|r| {
+            r.execution_profile == ExecutionProfile::TrustedUnattended.as_str()
+                && is_colocated_placement(&state, &r.execution_machine_id, &r.runtime_machine_id)
+        });
     Json(json!({
         "automation": auto,
         "active_revision": active_revision,
         "pending_revision": pending_revision,
         "recent_runs": runs,
         "colocated_trusted_unattended_enabled": state.allow_colocated_trusted_unattended,
+        "colocated_trusted_unattended": colocated,
+        "step_up_fresh": auth::browser_has_recent_step_up(&auth_req, now_ms()),
     }))
     .into_response()
 }
@@ -242,7 +229,16 @@ pub async fn stage(
             "Viewer role cannot stage automations",
         );
     }
-    match stage_inner(&state, &auth_req.principal.user_id, &id_or_slug, req, None).await {
+    match stage_inner(
+        &state,
+        &auth_req.principal.user_id,
+        &id_or_slug,
+        req,
+        None,
+        None,
+    )
+    .await
+    {
         Ok(result) => Json(json!({
             "automation_id": result.automation.id,
             "slug": result.automation.slug,
@@ -250,6 +246,7 @@ pub async fn stage(
             "revision_seq": result.revision.revision_seq,
             "approval_status": result.revision.approval_status,
             "definition_digest": result.revision.definition_digest,
+            "bundle_definition_digest": result.revision.bundle_definition_digest,
             "context_tree_digest": result.revision.context_tree_digest,
             "replayed": result.replayed,
             "automation": result.automation,
@@ -260,87 +257,6 @@ pub async fn stage(
     }
 }
 
-struct PreparedStageBundle {
-    canonical_config_json: String,
-    def_digest: String,
-    tree_digest: String,
-    bundle_bytes: usize,
-    context_files_json: String,
-    pinned_files_json: String,
-}
-
-fn validate_and_hash_stage_bundle(
-    req: &StageRequest,
-    policy: &ServicePolicy,
-) -> Result<PreparedStageBundle, (StatusCode, &'static str, String)> {
-    let diags = req.spec.validate(policy.validation_policy());
-    if !diags.is_empty() {
-        let msg = diags
-            .iter()
-            .map(|d| format!("{}: {} ({})", d.key, d.message, d.code))
-            .collect::<Vec<_>>()
-            .join("; ");
-        return Err((StatusCode::BAD_REQUEST, "invalid_automation_spec", msg));
-    }
-    if req.prompt_text.len() > MAX_PROMPT_FILE_BYTES || req.prompt_text.contains('\0') {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            "invalid_prompt",
-            "Prompt exceeds limit or contains NUL".into(),
-        ));
-    }
-    if req.files.len() > MAX_CONTEXT_FILES {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            "bundle_too_many_files",
-            "Context bundle exceeds file cap".into(),
-        ));
-    }
-    let mut bundle_bytes: usize = 0;
-    let mut computed_pins = BTreeMap::new();
-    for (rel, content) in &req.files {
-        if !valid_relative_artifact_path(rel) || content.contains('\0') {
-            return Err((
-                StatusCode::BAD_REQUEST,
-                "invalid_context_file",
-                format!("Invalid context file `{rel}`"),
-            ));
-        }
-        bundle_bytes = bundle_bytes.saturating_add(content.len());
-        if bundle_bytes > MAX_CONTEXT_BUNDLE_BYTES {
-            return Err((
-                StatusCode::BAD_REQUEST,
-                "bundle_too_large",
-                "Context bundle exceeds 512 KiB".into(),
-            ));
-        }
-        computed_pins.insert(rel.clone(), sha256_prefixed(content.as_bytes()));
-    }
-    let canonical_config_json = serde_json::to_string(&req.spec)
-        .map_err(|e| (StatusCode::BAD_REQUEST, "invalid_spec", e.to_string()))?;
-    let def_digest = sha256_prefixed(canonical_config_json.as_bytes());
-    let tree_manifest = serde_json::to_string(&computed_pins).map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "digest_error",
-            e.to_string(),
-        )
-    })?;
-    let tree_digest = sha256_prefixed(tree_manifest.as_bytes());
-    let context_files_json = serde_json::to_string(&req.files)
-        .map_err(|e| (StatusCode::BAD_REQUEST, "invalid_files", e.to_string()))?;
-    let pinned_files_json = serde_json::to_string(&computed_pins)
-        .map_err(|e| (StatusCode::BAD_REQUEST, "invalid_pins", e.to_string()))?;
-    Ok(PreparedStageBundle {
-        canonical_config_json,
-        def_digest,
-        tree_digest,
-        bundle_bytes,
-        context_files_json,
-        pinned_files_json,
-    })
-}
-
 /// Shared staging logic invoked by both HTTP `POST /api/automations/{id}/stage`
 /// and Cowboy MCP `automations.stage` (never auto-approves).
 pub async fn stage_inner(
@@ -349,6 +265,7 @@ pub async fn stage_inner(
     id_or_slug: &str,
     req: StageRequest,
     staged_by_session_id: Option<String>,
+    caller_placement: Option<CallerMachinePlacement>,
 ) -> Result<StageRevisionResult, (StatusCode, &'static str, String)> {
     let Some(store) = state.store.as_ref() else {
         return Err((
@@ -357,7 +274,10 @@ pub async fn stage_inner(
             "Store unavailable".into(),
         ));
     };
-    if req.operation_id.is_empty() || req.operation_id.len() > 128 {
+    if req.operation_id.is_empty()
+        || req.operation_id.len() > 128
+        || req.operation_id.contains('\0')
+    {
         return Err((
             StatusCode::BAD_REQUEST,
             "invalid_operation_id",
@@ -365,29 +285,49 @@ pub async fn stage_inner(
         ));
     }
     let policy = ServicePolicy::from_state(state);
-    let prepared = validate_and_hash_stage_bundle(&req, &policy)?;
-
-    let exec_machine = req.spec.target.machine.clone();
-    let runtime_machine = req
-        .runtime_machine_id
-        .unwrap_or_else(|| exec_machine.clone());
-    if req.spec.agent.execution_profile == ExecutionProfile::TrustedUnattended
-        && let Err(code) =
-            check_trusted_unattended_placement(state, &exec_machine, &runtime_machine)
+    let bundle = build_canonical_bundle(req.files, policy.validation_policy()).map_err(|err| {
+        (
+            StatusCode::BAD_REQUEST,
+            "invalid_automation_bundle",
+            err.to_string(),
+        )
+    })?;
+    if let Some(ref supplied_prompt) = req.prompt_text
+        && supplied_prompt != &bundle.prompt_text
     {
         return Err((
-            StatusCode::FORBIDDEN,
-            code,
-            "Colocated trusted_unattended requires host flag --allow-colocated-trusted-unattended"
-                .into(),
+            StatusCode::BAD_REQUEST,
+            "prompt_mismatch",
+            "Supplied prompt_text does not match the declared prompt file in bundle".into(),
         ));
     }
-    let exec_fp = auth::machine_fingerprint(state, &exec_machine)
-        .await
-        .unwrap_or_default();
-    let runtime_fp = auth::machine_fingerprint(state, &runtime_machine)
-        .await
-        .unwrap_or_default();
+    if let Some(ref supplied_spec) = req.spec
+        && supplied_spec != &bundle.spec
+    {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "spec_mismatch",
+            "Supplied spec does not match files[\"automation.jsonc\"]".into(),
+        ));
+    }
+    if let Some(ref slug) = req.slug
+        && slug != &bundle.spec.slug
+    {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "slug_mismatch",
+            "Request slug must match automation.jsonc slug".into(),
+        ));
+    }
+
+    let placement = resolve_authoritative_placement(
+        state,
+        owner_user_id,
+        &bundle.spec,
+        req.runtime_machine_id.as_deref(),
+    )
+    .await
+    .map_err(|(code, msg)| (placement_error_status(code), code, msg))?;
 
     let existing_id = store
         .get_automation(owner_user_id, id_or_slug)
@@ -401,298 +341,61 @@ pub async fn stage_inner(
         })?
         .map(|a| a.id);
 
-    let request_hash = sha256_prefixed(
-        format!(
-            "{id_or_slug}:{}:{}:{exec_machine}:{runtime_machine}",
-            prepared.def_digest, prepared.tree_digest
-        )
-        .as_bytes(),
+    let definition_digest = compute_placement_bound_definition_digest(
+        &bundle.definition_digest,
+        &bundle.context_tree_digest,
+        &placement,
     );
+    let target_key = existing_id.as_deref().unwrap_or(&bundle.spec.slug);
+    let request_hash = compute_stage_request_hash(
+        target_key,
+        &bundle.definition_digest,
+        &bundle.context_tree_digest,
+        &placement,
+    );
+    let context_files_json = serde_json::to_string(&bundle.files)
+        .map_err(|e| (StatusCode::BAD_REQUEST, "invalid_files", e.to_string()))?;
+    let pinned_files_json = serde_json::to_string(&bundle.pinned_files)
+        .map_err(|e| (StatusCode::BAD_REQUEST, "invalid_pins", e.to_string()))?;
 
+    let input = StageRevisionInput {
+        owner_user_id: owner_user_id.to_owned(),
+        existing_automation_id: existing_id,
+        slug: bundle.spec.slug.clone(),
+        title: bundle.spec.title.clone(),
+        description: bundle.spec.description.clone(),
+        definition_digest,
+        bundle_definition_digest: bundle.definition_digest,
+        context_tree_digest: bundle.context_tree_digest,
+        bundle_bytes: i64::try_from(bundle.bundle_bytes).unwrap_or(i64::MAX),
+        canonical_config_json: bundle.canonical_config_json,
+        prompt_text: bundle.prompt_text,
+        context_files_json,
+        pinned_files_json,
+        execution_machine_id: placement.execution_machine_id,
+        execution_machine_fingerprint: placement.execution_machine_fingerprint,
+        runtime_machine_id: placement.runtime_machine_id,
+        runtime_machine_fingerprint: placement.runtime_machine_fingerprint,
+        workspace_id: placement.workspace_id,
+        workspace_canonical_path: placement.workspace_canonical_path,
+        pinned_runtime_id: placement.pinned_runtime_id,
+        pinned_exec_sha256: placement.pinned_exec_sha256,
+        execution_profile: bundle.spec.agent.execution_profile.as_str().to_owned(),
+        provider_id: placement.provider_id,
+        provider_account_id: placement.provider_account_id,
+        staged_by_session_id,
+        caller_placement,
+        operation_id: req.operation_id,
+        request_hash,
+        max_automations_per_owner: policy.max_automations_per_owner,
+        max_pending_revisions_per_automation: policy.max_pending_revisions_per_automation,
+        max_owner_bytes: policy.max_revision_storage_bytes_per_owner,
+        now_ms: now_ms(),
+    };
     store
-        .stage_automation_revision(&StageRevisionInput {
-            owner_user_id: owner_user_id.to_owned(),
-            operation_id: req.operation_id,
-            request_hash,
-            existing_automation_id: existing_id,
-            slug: req.spec.slug.clone(),
-            title: req.spec.title.clone(),
-            description: req.spec.description.clone(),
-            definition_digest: prepared.def_digest,
-            context_tree_digest: prepared.tree_digest,
-            bundle_bytes: i64::try_from(
-                prepared
-                    .bundle_bytes
-                    .max(prepared.canonical_config_json.len()),
-            )
-            .unwrap_or(i64::MAX),
-            canonical_config_json: prepared.canonical_config_json,
-            prompt_text: req.prompt_text,
-            context_files_json: prepared.context_files_json,
-            pinned_files_json: prepared.pinned_files_json,
-            execution_machine_id: exec_machine,
-            execution_machine_fingerprint: exec_fp,
-            runtime_machine_id: runtime_machine,
-            runtime_machine_fingerprint: runtime_fp,
-            workspace_id: req.workspace_id.unwrap_or_default(),
-            workspace_canonical_path: req.workspace_canonical_path.unwrap_or_default(),
-            pinned_runtime_id: req.spec.preflight.as_ref().map(|p| p.runtime.clone()),
-            pinned_exec_sha256: None,
-            execution_profile: req.spec.agent.execution_profile.as_str().to_owned(),
-            provider_id: req.spec.agent.provider.clone(),
-            provider_account_id: req.spec.agent.account.clone(),
-            staged_by_session_id,
-            max_automations_per_owner: policy.max_automations_per_owner,
-            max_pending_revisions_per_automation: policy.max_pending_revisions_per_automation,
-            max_revision_storage_bytes_per_owner: policy.max_revision_storage_bytes_per_owner,
-            now_ms: now_ms(),
-        })
+        .stage_automation_revision(&input)
         .await
         .map_err(map_store_err)
-}
-
-pub async fn create_challenge(
-    State(state): State<Arc<AppState>>,
-    Extension(auth_req): Extension<AuthenticatedProductRequest>,
-    Path(id_or_slug): Path<String>,
-    Json(req): Json<ChallengeRequest>,
-) -> Response {
-    if let Err(code) = auth::require_mutable_principal(&auth_req) {
-        return json_error(StatusCode::FORBIDDEN, code, "Permission denied");
-    }
-    let Some(store) = state.store.as_ref() else {
-        return json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "store_unavailable",
-            "Store unavailable",
-        );
-    };
-    let Ok(action) = ChallengeAction::parse(&req.action) else {
-        return json_error(
-            StatusCode::BAD_REQUEST,
-            "invalid_action",
-            "Unknown challenge action",
-        );
-    };
-    let Ok(Some(auto)) = store
-        .get_automation(&auth_req.principal.user_id, &id_or_slug)
-        .await
-    else {
-        return json_error(StatusCode::NOT_FOUND, "not_found", "Automation not found");
-    };
-    let (revision_id, expected_def, expected_tree) = match action {
-        ChallengeAction::Approve | ChallengeAction::Reject => {
-            let Some(rev_id) = req.revision_id.or(auto.pending_revision_id.clone()) else {
-                return json_error(
-                    StatusCode::CONFLICT,
-                    "no_pending_revision",
-                    "No pending revision to review",
-                );
-            };
-            let Ok(Some(rev)) = store.get_automation_revision(&rev_id).await else {
-                return json_error(
-                    StatusCode::NOT_FOUND,
-                    "revision_not_found",
-                    "Revision not found",
-                );
-            };
-            if rev.automation_id != auto.id {
-                return json_error(
-                    StatusCode::BAD_REQUEST,
-                    "revision_mismatch",
-                    "Revision does not belong to automation",
-                );
-            }
-            (
-                Some(rev.id),
-                Some(rev.definition_digest),
-                Some(rev.context_tree_digest),
-            )
-        }
-        ChallengeAction::ResumeCircuit | ChallengeAction::Archive => (None, None, None),
-    };
-    let Ok((token, token_sha256)) = auth::mint_challenge_token() else {
-        return json_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "rng_error",
-            "Failed to mint challenge token",
-        );
-    };
-    let now = now_ms();
-    let expires_at_ms = now.saturating_add(auth::CHALLENGE_TTL_MS);
-    match store
-        .create_automation_approval_challenge(&CreateChallengeInput {
-            automation_id: auto.id.clone(),
-            owner_user_id: auth_req.principal.user_id.clone(),
-            action,
-            revision_id,
-            expected_definition_digest: expected_def,
-            expected_context_tree_digest: expected_tree,
-            token_sha256,
-            expires_at_ms,
-            now_ms: now,
-        })
-        .await
-    {
-        Ok(challenge) => {
-            let approval_url = auth::build_approval_url(
-                state.public_origins.as_ref(),
-                &auto.id,
-                &challenge.challenge_id,
-                &token,
-                action.as_str(),
-            );
-            Json(json!({
-                "challenge_id": challenge.challenge_id,
-                "automation_id": auto.id,
-                "action": action,
-                "revision_id": challenge.revision_id,
-                "expected_definition_digest": challenge.expected_definition_digest,
-                "expected_context_tree_digest": challenge.expected_context_tree_digest,
-                "token": token,
-                "approval_url": approval_url,
-                "expires_at_ms": expires_at_ms,
-            }))
-            .into_response()
-        }
-        Err(err) => json_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            err.to_string(),
-        ),
-    }
-}
-
-pub async fn approve(
-    state: State<Arc<AppState>>,
-    auth_req: Extension<AuthenticatedProductRequest>,
-    path: Path<String>,
-    body: Json<ConsumeChallengeRequest>,
-) -> Response {
-    consume_browser_action(state, auth_req, path, body, ChallengeAction::Approve).await
-}
-
-pub async fn reject(
-    state: State<Arc<AppState>>,
-    auth_req: Extension<AuthenticatedProductRequest>,
-    path: Path<String>,
-    body: Json<ConsumeChallengeRequest>,
-) -> Response {
-    consume_browser_action(state, auth_req, path, body, ChallengeAction::Reject).await
-}
-
-pub async fn resume(
-    state: State<Arc<AppState>>,
-    auth_req: Extension<AuthenticatedProductRequest>,
-    path: Path<String>,
-    body: Json<ConsumeChallengeRequest>,
-) -> Response {
-    consume_browser_action(state, auth_req, path, body, ChallengeAction::ResumeCircuit).await
-}
-
-pub async fn archive(
-    state: State<Arc<AppState>>,
-    auth_req: Extension<AuthenticatedProductRequest>,
-    path: Path<String>,
-    body: Json<ConsumeChallengeRequest>,
-) -> Response {
-    consume_browser_action(state, auth_req, path, body, ChallengeAction::Archive).await
-}
-
-async fn consume_browser_action(
-    State(state): State<Arc<AppState>>,
-    Extension(auth_req): Extension<AuthenticatedProductRequest>,
-    Path(id_or_slug): Path<String>,
-    Json(req): Json<ConsumeChallengeRequest>,
-    action: ChallengeAction,
-) -> Response {
-    if let Err(code) = auth::require_interactive_browser(&auth_req) {
-        return json_error(
-            StatusCode::FORBIDDEN,
-            code,
-            "Human interactive browser session is required to approve, reject, resume, or archive an Automation",
-        );
-    }
-    let Some(store) = state.store.as_ref() else {
-        return json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "store_unavailable",
-            "Store unavailable",
-        );
-    };
-    let Ok(Some(auto)) = store
-        .get_automation(&auth_req.principal.user_id, &id_or_slug)
-        .await
-    else {
-        return json_error(StatusCode::NOT_FOUND, "not_found", "Automation not found");
-    };
-    let now = now_ms();
-    let (next_slot, next_due) = match action {
-        ChallengeAction::Approve | ChallengeAction::ResumeCircuit => {
-            let target_rev_id =
-                req.revision_id
-                    .as_deref()
-                    .or(if action == ChallengeAction::Approve {
-                        auto.pending_revision_id.as_deref()
-                    } else {
-                        auto.active_revision_id.as_deref()
-                    });
-            compute_initial_schedule(store, &auto, target_rev_id, now).await
-        }
-        ChallengeAction::Reject | ChallengeAction::Archive => (None, None),
-    };
-    match store
-        .consume_automation_approval_challenge(&ConsumeChallengeInput {
-            challenge_id: req.challenge_id,
-            token_sha256: auth::hash_token(&req.token),
-            owner_user_id: auth_req.principal.user_id.clone(),
-            action,
-            expected_revision_id: req.revision_id,
-            expected_definition_digest: req.definition_digest,
-            expected_context_tree_digest: req.context_tree_digest,
-            next_slot_at_ms: next_slot,
-            next_due_at_ms: next_due,
-            now_ms: now,
-        })
-        .await
-    {
-        Ok(updated) => {
-            state.automations.wake();
-            Json(json!({ "automation": updated })).into_response()
-        }
-        Err(err) => {
-            let (status, code, msg) = map_store_err(err);
-            json_error(status, code, msg)
-        }
-    }
-}
-
-async fn compute_initial_schedule(
-    store: &crate::store::Store,
-    auto: &AutomationRecord,
-    rev_id: Option<&str>,
-    now: i64,
-) -> (Option<i64>, Option<i64>) {
-    let Some(rev_id) = rev_id else {
-        return (None, None);
-    };
-    let Ok(Some(rev)) = store.get_automation_revision(rev_id).await else {
-        return (None, None);
-    };
-    let Ok(spec) = serde_json::from_str::<AutomationSpecV1>(&rev.canonical_config_json) else {
-        return (None, None);
-    };
-    let anchor = auto.schedule_anchor_ms.unwrap_or(now);
-    match compute_next_slot(
-        &auto.id,
-        &spec.trigger,
-        anchor,
-        auto.last_scheduled_slot_ms,
-        now,
-    ) {
-        Ok(Some(slot)) => (Some(slot.nominal_slot_ms), Some(slot.due_at_ms)),
-        _ => (None, None),
-    }
 }
 
 pub async fn pause(
@@ -702,12 +405,30 @@ pub async fn pause(
     Json(req): Json<OperationRequest>,
 ) -> Response {
     if let Err(code) = auth::require_mutable_principal(&auth_req) {
-        return json_error(StatusCode::FORBIDDEN, code, "Permission denied");
+        return json_error(
+            StatusCode::FORBIDDEN,
+            code,
+            "Viewer role cannot pause automations",
+        );
     }
-    match pause_inner(&state, &auth_req.principal.user_id, &id_or_slug, &req.operation_id).await {
-        Ok((automation, replayed)) => {
-            Json(json!({ "automation_id": automation.id, "replayed": replayed, "automation": automation })).into_response()
-        }
+    match pause_inner(
+        &state,
+        &auth_req.principal.user_id,
+        &id_or_slug,
+        &req.operation_id,
+        None,
+    )
+    .await
+    {
+        Ok((auto, replayed)) => Json(json!({
+            "automation_id": auto.id,
+            "state": auto.state,
+            "circuit_open_latched": auto.circuit_open_latched,
+            "pause_epoch": auto.pause_epoch,
+            "replayed": replayed,
+            "automation": auto,
+        }))
+        .into_response(),
         Err((status, code, msg)) => json_error(status, code, msg),
     }
 }
@@ -717,6 +438,7 @@ pub async fn pause_inner(
     owner_user_id: &str,
     id_or_slug: &str,
     operation_id: &str,
+    caller_placement: Option<&CallerMachinePlacement>,
 ) -> Result<(AutomationRecord, bool), (StatusCode, &'static str, String)> {
     let Some(store) = state.store.as_ref() else {
         return Err((
@@ -725,6 +447,13 @@ pub async fn pause_inner(
             "Store unavailable".into(),
         ));
     };
+    if operation_id.is_empty() || operation_id.len() > 128 {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "invalid_operation_id",
+            "operation_id is required".into(),
+        ));
+    }
     let auto = store
         .get_automation(owner_user_id, id_or_slug)
         .await
@@ -743,16 +472,19 @@ pub async fn pause_inner(
             )
         })?;
     let request_hash = sha256_prefixed(format!("pause:{}", auto.id).as_bytes());
-    store
+    let result = store
         .pause_automation(
             owner_user_id,
             &auto.id,
+            caller_placement,
             operation_id,
             &request_hash,
             now_ms(),
         )
         .await
-        .map_err(map_store_err)
+        .map_err(map_store_err)?;
+    state.automations.wake();
+    Ok(result)
 }
 
 pub async fn run_now(
@@ -762,7 +494,11 @@ pub async fn run_now(
     Json(req): Json<OperationRequest>,
 ) -> Response {
     if let Err(code) = auth::require_mutable_principal(&auth_req) {
-        return json_error(StatusCode::FORBIDDEN, code, "Permission denied");
+        return json_error(
+            StatusCode::FORBIDDEN,
+            code,
+            "Viewer role cannot run automations",
+        );
     }
     match run_now_inner(
         &state,
@@ -773,20 +509,26 @@ pub async fn run_now(
     )
     .await
     {
-        Ok(value) => Json(value).into_response(),
+        Ok(val) => Json(val).into_response(),
         Err((status, code, msg)) => json_error(status, code, msg),
     }
 }
 
-/// Shared manual `run_now` admission. When `require_machine` is `Some(machine_id)`
-/// (used by Cowboy MCP), enforces same-Machine execution boundary.
 pub async fn run_now_inner(
     state: &Arc<AppState>,
     owner_user_id: &str,
     id_or_slug: &str,
     operation_id: &str,
-    require_machine: Option<&str>,
+    caller_placement: Option<CallerMachinePlacement>,
 ) -> Result<Value, (StatusCode, &'static str, String)> {
+    let policy = ServicePolicy::from_state(state);
+    if !policy.enabled {
+        return Err((
+            StatusCode::CONFLICT,
+            "automations_disabled",
+            "Automations are disabled in Service configuration".into(),
+        ));
+    }
     let Some(store) = state.store.as_ref() else {
         return Err((
             StatusCode::SERVICE_UNAVAILABLE,
@@ -794,12 +536,11 @@ pub async fn run_now_inner(
             "Store unavailable".into(),
         ));
     };
-    let policy = ServicePolicy::from_state(state);
-    if !policy.enabled {
+    if operation_id.is_empty() || operation_id.len() > 128 {
         return Err((
-            StatusCode::CONFLICT,
-            "automations_disabled",
-            "Automations are disabled in Service config".into(),
+            StatusCode::BAD_REQUEST,
+            "invalid_operation_id",
+            "operation_id is required".into(),
         ));
     }
     let auto = store
@@ -822,11 +563,11 @@ pub async fn run_now_inner(
     let rev_id = auto.active_revision_id.as_deref().ok_or_else(|| {
         (
             StatusCode::CONFLICT,
-            "no_active_revision",
+            "no_approved_revision",
             "Automation has no approved revision".into(),
         )
     })?;
-    let revision: AutomationRevisionRecord = store
+    let rev = store
         .get_automation_revision(rev_id)
         .await
         .map_err(|e| {
@@ -843,23 +584,27 @@ pub async fn run_now_inner(
                 "Active revision not found".into(),
             )
         })?;
-    if let Some(caller_machine) = require_machine
-        && revision.execution_machine_id != caller_machine
+    let spec: AutomationSpecV1 = serde_json::from_str(&rev.canonical_config_json).map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "invalid_stored_spec",
+            e.to_string(),
+        )
+    })?;
+    if let Err(code) =
+        auth::reauthorize_owner(state, owner_user_id, rev.provider_account_id.as_deref()).await
     {
         return Err((
             StatusCode::FORBIDDEN,
-            "cross_machine_run_now_forbidden",
-            "MCP run_now is restricted to Automations targeting the same Machine".into(),
+            code,
+            format!("Owner reauthorization failed ({code})"),
         ));
     }
-    let spec: AutomationSpecV1 =
-        serde_json::from_str(&revision.canonical_config_json).map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "invalid_spec",
-                e.to_string(),
-            )
-        })?;
+    let overlap_policy = match spec.trigger.overlap {
+        crate::automations::spec::OverlapPolicy::Skip => "skip",
+        crate::automations::spec::OverlapPolicy::QueueOne => "queue_one",
+        crate::automations::spec::OverlapPolicy::CancelPrevious => "cancel_previous",
+    };
     let request_hash = sha256_prefixed(format!("run_now:{}", auto.id).as_bytes());
     let outcome = store
         .admit_manual_automation_run(&AdmitManualRunInput {
@@ -867,18 +612,19 @@ pub async fn run_now_inner(
             owner_user_id: owner_user_id.to_owned(),
             operation_id: operation_id.to_owned(),
             request_hash,
-            overlap_policy: engine::overlap_policy_str(&spec).to_owned(),
+            overlap_policy: overlap_policy.to_owned(),
+            caller_placement,
             limits: policy.admission_limits(),
             now_ms: now_ms(),
         })
         .await
         .map_err(map_store_err)?;
 
-    finalize_manual_admit_outcome(state, outcome)
+    format_manual_admit_outcome(state, outcome)
 }
 
-fn finalize_manual_admit_outcome(
-    state: &Arc<AppState>,
+fn format_manual_admit_outcome(
+    state: &AppState,
     outcome: AdmitRunOutcome,
 ) -> Result<Value, (StatusCode, &'static str, String)> {
     match outcome {
@@ -886,27 +632,29 @@ fn finalize_manual_admit_outcome(
             run,
             cancelled_previous_run_id,
         } => {
-            let run_id = run.id.clone();
-            let run_state = run.state;
-            engine::trigger_admitted_run(Arc::clone(state), run.clone());
+            state.automations.wake();
             Ok(json!({
-                "status": "admitted",
-                "run_id": run_id,
-                "state": run_state,
+                "run_id": run.id,
+                "state": run.state,
                 "cancelled_previous_run_id": cancelled_previous_run_id,
                 "run": run,
             }))
         }
-        AdmitRunOutcome::QueuedFollowup { run } => Ok(json!({
-            "status": "queued_followup",
-            "run_id": run.id,
-            "state": run.state,
-            "run": run,
-        })),
+        AdmitRunOutcome::QueuedFollowup {
+            run,
+            stopping_previous_run_id,
+        } => {
+            state.automations.wake();
+            Ok(json!({
+                "run_id": run.id,
+                "state": run.state,
+                "stopping_previous_run_id": stopping_previous_run_id,
+                "run": run,
+            }))
+        }
         AdmitRunOutcome::DeferredCapacity { run, reason } => {
             state.automations.wake();
             Ok(json!({
-                "status": "deferred_capacity",
                 "run_id": run.id,
                 "state": run.state,
                 "reason": reason,
@@ -914,9 +662,9 @@ fn finalize_manual_admit_outcome(
             }))
         }
         AdmitRunOutcome::SkippedOverlap { run } => Ok(json!({
-            "status": "skipped_overlap",
             "run_id": run.id,
             "state": run.state,
+            "skipped": true,
             "run": run,
         })),
         AdmitRunOutcome::RateLimited { retry_after_ms } => Err((
@@ -925,12 +673,17 @@ fn finalize_manual_admit_outcome(
             format!("Manual run rate-limited; retry after {retry_after_ms} ms"),
         )),
         AdmitRunOutcome::NotRunnable { reason } => {
-            Err((StatusCode::CONFLICT, "not_runnable", reason))
+            let status = if reason == "cross_machine_denied" {
+                StatusCode::FORBIDDEN
+            } else {
+                StatusCode::CONFLICT
+            };
+            Err((status, "not_runnable", reason))
         }
-        AdmitRunOutcome::SlotAlreadyClaimed => Err((
+        AdmitRunOutcome::SlotAlreadyClaimed | AdmitRunOutcome::StaleSnapshot => Err((
             StatusCode::CONFLICT,
-            "slot_already_claimed",
-            "Slot already claimed".into(),
+            "slot_conflict",
+            "Concurrent state change; retry".into(),
         )),
         AdmitRunOutcome::Replayed { response_json } => {
             let val: Value = serde_json::from_str(&response_json).unwrap_or_else(|_| json!({}));
@@ -986,17 +739,28 @@ pub async fn get_run(
     else {
         return json_error(StatusCode::NOT_FOUND, "not_found", "Automation not found");
     };
-    match store.get_automation_run(&run_id).await {
-        Ok(Some(run)) if run.automation_id == auto.id => {
-            Json(json!({ "run": run })).into_response()
-        }
-        Ok(_) => json_error(StatusCode::NOT_FOUND, "run_not_found", "Run not found"),
-        Err(err) => json_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            err.to_string(),
-        ),
+    let Ok(Some(run)) = store.get_automation_run(&run_id).await else {
+        return json_error(StatusCode::NOT_FOUND, "run_not_found", "Run not found");
+    };
+    if run.automation_id != auto.id {
+        return json_error(StatusCode::NOT_FOUND, "run_not_found", "Run not found");
     }
+    let revision = store
+        .get_automation_revision(&run.revision_id)
+        .await
+        .ok()
+        .flatten();
+    let colocated = revision.as_ref().is_some_and(|r| {
+        r.execution_profile == ExecutionProfile::TrustedUnattended.as_str()
+            && is_colocated_placement(&state, &r.execution_machine_id, &r.runtime_machine_id)
+    });
+    Json(json!({
+        "automation": auto,
+        "run": run,
+        "revision": revision,
+        "colocated_trusted_unattended": colocated,
+    }))
+    .into_response()
 }
 
 pub async fn mark_seen(
@@ -1041,8 +805,8 @@ pub async fn mark_seen_inner(
             )
         })?;
     let now = now_ms();
-    let run = store
-        .mark_automation_run_seen(owner_user_id, run_id, now)
+    let outcome = store
+        .mark_automation_run_seen(owner_user_id, &auto.id, run_id, now)
         .await
         .map_err(|e| {
             (
@@ -1050,30 +814,62 @@ pub async fn mark_seen_inner(
                 "store_error",
                 e.to_string(),
             )
-        })?
-        .filter(|r| r.automation_id == auto.id)
-        .ok_or_else(|| {
-            (
-                StatusCode::NOT_FOUND,
-                "run_not_found",
-                "Run not found".into(),
-            )
         })?;
-    broadcast_run_seen(
-        state,
-        owner_user_id,
-        &auto.id,
-        &run.id,
-        run.seen_at_ms.unwrap_or(now),
-    );
-    Ok(run)
+    match outcome {
+        MarkSeenOutcome::NotFound => Err((
+            StatusCode::NOT_FOUND,
+            "run_not_found",
+            "Run not found for this Automation".into(),
+        )),
+        MarkSeenOutcome::NotTerminal => Err((
+            StatusCode::CONFLICT,
+            "run_not_terminal",
+            "Only completed, needs_attention, or failed runs can be marked seen".into(),
+        )),
+        MarkSeenOutcome::Marked | MarkSeenOutcome::AlreadySeen => {
+            let run = store
+                .get_automation_run(run_id)
+                .await
+                .map_err(|e| {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "store_error",
+                        e.to_string(),
+                    )
+                })?
+                .ok_or_else(|| {
+                    (
+                        StatusCode::NOT_FOUND,
+                        "run_not_found",
+                        "Run not found".into(),
+                    )
+                })?;
+            if outcome == MarkSeenOutcome::Marked {
+                broadcast_run_seen(
+                    state,
+                    owner_user_id,
+                    &auto.id,
+                    &run.id,
+                    run.seen_at_ms.unwrap_or(now),
+                );
+            }
+            Ok(run)
+        }
+    }
 }
 
-pub async fn update_push_prefs(
+/// Interactive `Continue in Session` handoff (`docs/automations.md` §6):
+/// creates a fresh ordinary interactive session owned by the user (without an
+/// `automation_run` fence) seeded with the run's outcome summary as a Draft so
+/// the user can inspect, edit, and continue work safely.
+pub async fn continue_run(
     State(state): State<Arc<AppState>>,
     Extension(auth_req): Extension<AuthenticatedProductRequest>,
-    Json(req): Json<PushPrefsRequest>,
+    Path((id_or_slug, run_id)): Path<(String, String)>,
 ) -> Response {
+    if let Err((status, code)) = auth::require_interactive_browser(&auth_req) {
+        return json_error(status, code, "Interactive browser session required");
+    }
     let Some(store) = state.store.as_ref() else {
         return json_error(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -1081,36 +877,112 @@ pub async fn update_push_prefs(
             "Store unavailable",
         );
     };
-    let key = endpoint_sha256(&req.endpoint);
-    let owned = store
-        .web_push_subscription(&key)
-        .await
-        .ok()
-        .flatten()
-        .is_some_and(|sub| sub.owner_user_id == auth_req.principal.user_id);
-    if !owned {
-        return json_error(
-            StatusCode::NOT_FOUND,
-            "subscription_not_found",
-            "Web Push subscription not found for user",
-        );
-    }
-    let now = now_ms();
-    let version = req.max_payload_version.clamp(1, 2);
-    let Ok(generation) = store
-        .upsert_web_push_subscription_capability(&key, &auth_req.principal.user_id, version, now)
+    let Ok(Some(auto)) = store
+        .get_automation(&auth_req.principal.user_id, &id_or_slug)
         .await
     else {
+        return json_error(StatusCode::NOT_FOUND, "not_found", "Automation not found");
+    };
+    let Ok(Some(run)) = store.get_automation_run(&run_id).await else {
+        return json_error(StatusCode::NOT_FOUND, "run_not_found", "Run not found");
+    };
+    if run.automation_id != auto.id {
+        return json_error(StatusCode::NOT_FOUND, "run_not_found", "Run not found");
+    }
+    let Ok(Some(rev)) = store.get_automation_revision(&run.revision_id).await else {
         return json_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed updating capability",
+            StatusCode::NOT_FOUND,
+            "revision_not_found",
+            "Revision not found",
         );
     };
-    if let Err(err) = store
-        .upsert_automation_notification_prefs(
+    let session_id = format!("sess_{}", Uuid::new_v4().simple());
+    let cwd = if rev.workspace_canonical_path.is_empty() {
+        "/".to_owned()
+    } else {
+        rev.workspace_canonical_path.clone()
+    };
+    let account_id = rev
+        .provider_account_id
+        .as_deref()
+        .and_then(|s| crate::provider_account::ProviderAccountId::try_from(s.to_owned()).ok())
+        .unwrap_or_default();
+    let title = format!("Continue: {}", auto.title);
+    state.hub.create_session(SessionRegistration {
+        id: session_id.clone(),
+        provider: rev.provider_id.clone(),
+        provider_version: String::new(),
+        provider_generation_digest: String::new(),
+        provider_account_id: account_id,
+        provider_auth_generation: None,
+        provider_behavior: None,
+        machine_id: rev.runtime_machine_id.clone(),
+        workspace_id: (!rev.workspace_id.is_empty()).then(|| rev.workspace_id.clone()),
+        workspace_name: None,
+        workspace_source_path: (!cwd.is_empty()).then(|| cwd.clone()),
+        execution_binding: None,
+        cwd,
+        title,
+        origin: SessionOrigin::Web,
+        system: false,
+        owner_user_id: Some(auth_req.principal.user_id.clone()),
+        owner_username: Some(auth_req.principal.username.clone()),
+    });
+    let seed_text = format!(
+        "Continuing from Automation `{}` (run `{}` · state: `{}`)\n\nHeadline: {}\n\n{}",
+        auto.slug,
+        run.id,
+        run.state.as_str(),
+        run.headline.as_deref().unwrap_or("(none)"),
+        run.summary_md.as_deref().unwrap_or("")
+    );
+    state
+        .hub
+        .add_draft(&session_id, seed_text, Vec::new(), None, &auth_req.caller);
+    Json(json!({
+        "session_id": session_id,
+        "url": format!("/?session={session_id}"),
+        "automation_id": auto.id,
+        "run_id": run.id,
+    }))
+    .into_response()
+}
+
+pub async fn update_push_prefs(
+    State(state): State<Arc<AppState>>,
+    Extension(auth_req): Extension<AuthenticatedProductRequest>,
+    Json(req): Json<PushPrefsRequest>,
+) -> Response {
+    if let Err((status, code)) = auth::require_interactive_browser(&auth_req) {
+        return json_error(
+            status,
+            code,
+            "Web Push preferences must be updated from an authenticated browser session",
+        );
+    }
+    let Some(store) = state.store.as_ref() else {
+        return json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "store_unavailable",
+            "Store unavailable",
+        );
+    };
+    if let Some(v) = req.advertised_max_payload_version
+        && !(1..=2).contains(&v)
+    {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "unsupported_push_payload_version",
+            "advertised_max_payload_version must be 1 or 2",
+        );
+    }
+    let key = endpoint_sha256(&req.endpoint);
+    let now = now_ms();
+    match store
+        .upsert_automation_push_settings(
             &key,
             &auth_req.principal.user_id,
+            req.advertised_max_payload_version,
             req.completed,
             req.needs_attention,
             req.failed,
@@ -1118,35 +990,56 @@ pub async fn update_push_prefs(
         )
         .await
     {
-        return json_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            err.to_string(),
-        );
+        Ok(generation) => Json(json!({
+            "updated": true,
+            "subscription_generation": generation,
+            "advertised_max_payload_version": req.advertised_max_payload_version,
+        }))
+        .into_response(),
+        Err(err) => {
+            let (status, code, msg) = map_store_err(err);
+            json_error(status, code, msg)
+        }
     }
-    Json(json!({
-        "updated": true,
-        "subscription_generation": generation,
-        "max_payload_version": version,
-    }))
-    .into_response()
 }
 
-fn map_store_err(err: anyhow::Error) -> (StatusCode, &'static str, String) {
+pub(super) fn placement_error_status(code: &str) -> StatusCode {
+    match code {
+        "colocated_trusted_unattended_refused" => StatusCode::FORBIDDEN,
+        "store_unavailable" => StatusCode::SERVICE_UNAVAILABLE,
+        "machine_not_enrolled" | "machine_revoked" | "workspace_not_enrolled" => {
+            StatusCode::CONFLICT
+        }
+        _ => StatusCode::BAD_REQUEST,
+    }
+}
+
+pub(super) fn map_store_err(err: anyhow::Error) -> (StatusCode, &'static str, String) {
     let text = err.to_string();
-    if text.contains("operation_id_conflict") {
+    if text.contains("cross_machine_denied") {
+        (StatusCode::FORBIDDEN, "cross_machine_denied", text)
+    } else if text.contains("browser_approval_required") {
+        (StatusCode::FORBIDDEN, "browser_approval_required", text)
+    } else if text.contains("operation_id_conflict") {
         (StatusCode::CONFLICT, "operation_id_conflict", text)
     } else if text.contains("quota_exceeded") {
         (StatusCode::CONFLICT, "quota_exceeded", text)
-    } else if text.contains("challenge_") || text.contains("revision_digest_changed") {
+    } else if text.contains("challenge_")
+        || text.contains("revision_digest_changed")
+        || text.contains("pending_revision_changed")
+        || text.contains("automation_state_changed")
+    {
         (StatusCode::CONFLICT, "approval_challenge_rejected", text)
     } else if text.contains("not_found") {
         (StatusCode::NOT_FOUND, "not_found", text)
     } else if text.contains("archived")
         || text.contains("not_pending")
-        || text.contains("not_resumable")
+        || text.contains("circuit_not_open")
+        || text.contains("no_active_revision")
     {
         (StatusCode::CONFLICT, "invalid_state", text)
+    } else if text.contains("invalid_payload") || text.contains("missing_expected_") {
+        (StatusCode::BAD_REQUEST, "invalid_request", text)
     } else {
         (StatusCode::INTERNAL_SERVER_ERROR, "store_error", text)
     }

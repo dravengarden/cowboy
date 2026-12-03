@@ -25,6 +25,7 @@ use crate::machine_protocol::MachineWorkspace;
 use crate::machine_protocol::execution::{Action, ExecutorInventory, Refusal, Request, Response};
 
 mod abandonment;
+mod automations;
 mod liveness;
 mod preparation;
 mod recovery;
@@ -77,7 +78,14 @@ impl Manager {
             .as_ref()
             .and_then(|binding| binding.managed_child())
         {
-            return self.owns_managed_child(&child, session);
+            return preparation::owns_managed_child(self, &child, session);
+        }
+        if let Some(run) = session
+            .execution_binding
+            .as_ref()
+            .and_then(|binding| binding.automation_run())
+        {
+            return self.owns_automation_run(&run, session);
         }
         let Some(binding) = session
             .execution_binding
@@ -117,46 +125,6 @@ impl Manager {
             .ok()
             .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
             == Some(expected)
-    }
-
-    fn owns_managed_child(
-        &self,
-        child: &crate::execution_environment::ManagedChildV1,
-        session: &crate::runtime_wire::StartSession,
-    ) -> bool {
-        if self.service_id.is_none()
-            || !child.accepts(&session.session_id, &self.machine_id, &session.cwd)
-        {
-            return false;
-        }
-        let directory = self.root.join("managed").join(&child.session_id);
-        let workspace = directory.join("workspace");
-        let marker = directory.join("snapshot.json");
-        if Path::new(&child.cwd) != workspace
-            || directory.canonicalize().ok().as_ref() != Some(&directory)
-            || workspace.canonicalize().ok().as_ref() != Some(&workspace)
-        {
-            return false;
-        }
-        for path in [&directory, &marker] {
-            let Ok(metadata) = std::fs::symlink_metadata(path) else {
-                return false;
-            };
-            if metadata.uid() != rustix::process::geteuid().as_raw()
-                || metadata.mode() & 0o077 != 0
-                || (path == &directory && !metadata.is_dir())
-                || (path == &marker && (!metadata.is_file() || metadata.len() > 16384))
-            {
-                return false;
-            }
-        }
-        std::fs::read(marker)
-            .ok()
-            .and_then(|bytes| {
-                serde_json::from_slice::<crate::execution_environment::ManagedChildV1>(&bytes).ok()
-            })
-            .as_ref()
-            == Some(child)
     }
 
     pub fn new(
@@ -568,41 +536,7 @@ impl Manager {
                 }
             }
             Action::PrepareManagedRound { round } => {
-                if self.service_id.is_none() || self.machine_id == "local" || !round.validate() {
-                    return Response::Refused {
-                        reason: Refusal::InvalidRequest,
-                    };
-                }
-                let roots = self.worktrees.clone();
-                let sources: Vec<PathBuf> = workspaces
-                    .iter()
-                    .map(|workspace| PathBuf::from(&workspace.canonical_path))
-                    .collect();
-                // A Machine that never hosted an execution environment has
-                // no private root yet.
-                if std::fs::create_dir_all(&self.root)
-                    .and_then(|()| {
-                        std::fs::set_permissions(&self.root, std::fs::Permissions::from_mode(0o700))
-                    })
-                    .is_err()
-                {
-                    return Response::ManagedRoundRefused {
-                        code: "preparation_failed".into(),
-                    };
-                }
-                let managed = self.managed_root();
-                match crate::managed_calls::snapshot::prepare(
-                    &managed,
-                    &self.machine_id,
-                    &round,
-                    &roots,
-                    &sources,
-                )
-                .await
-                {
-                    Ok(prepared) => Response::ManagedRound { prepared },
-                    Err(code) => Response::ManagedRoundRefused { code: code.into() },
-                }
+                self.handle_managed_round(&round, workspaces).await
             }
             Action::PrepareManagedEnvironment {
                 child_session_id,
@@ -633,6 +567,50 @@ impl Manager {
                     },
                 }
             }
+            action @ (Action::PrepareAutomationRun { .. }
+            | Action::StopAutomationRun { .. }
+            | Action::CommitAutomationCheckpoint { .. }
+            | Action::ReconcileAutomationRun { .. }) => self.handle_automation_action(action).await,
+        }
+    }
+
+    async fn handle_managed_round(
+        &self,
+        round: &crate::managed_calls::protocol::ChildRound,
+        workspaces: &[MachineWorkspace],
+    ) -> Response {
+        if self.service_id.is_none() || self.machine_id == "local" || !round.validate() {
+            return Response::Refused {
+                reason: Refusal::InvalidRequest,
+            };
+        }
+        let roots = self.worktrees.clone();
+        let sources: Vec<PathBuf> = workspaces
+            .iter()
+            .map(|workspace| PathBuf::from(&workspace.canonical_path))
+            .collect();
+        if std::fs::create_dir_all(&self.root)
+            .and_then(|()| {
+                std::fs::set_permissions(&self.root, std::fs::Permissions::from_mode(0o700))
+            })
+            .is_err()
+        {
+            return Response::ManagedRoundRefused {
+                code: "preparation_failed".into(),
+            };
+        }
+        let managed = self.managed_root();
+        match crate::managed_calls::snapshot::prepare(
+            &managed,
+            &self.machine_id,
+            round,
+            &roots,
+            &sources,
+        )
+        .await
+        {
+            Ok(prepared) => Response::ManagedRound { prepared },
+            Err(code) => Response::ManagedRoundRefused { code: code.into() },
         }
     }
 

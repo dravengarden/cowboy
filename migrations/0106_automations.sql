@@ -1,7 +1,10 @@
 -- Phase 1A: Cowboy Automations durable schema (docs/automations.md §5.1).
--- Strictly additive tables in DAG order so PostgreSQL-to-SQLite store copy
--- succeeds in a single FK-checked pass, and predecessor Controllers ignore
--- these tables safely on downgrade.
+-- Strictly additive tables and additive columns in DAG order so PostgreSQL-to-SQLite
+-- store copy succeeds in a single FK-checked pass, and predecessor Controllers ignore
+-- these tables and columns safely on downgrade.
+
+ALTER TABLE web_push_subscriptions
+    ADD COLUMN subscription_generation BIGINT NOT NULL DEFAULT 1;
 
 CREATE TABLE automations (
     id TEXT PRIMARY KEY,
@@ -12,6 +15,7 @@ CREATE TABLE automations (
     state TEXT NOT NULL CHECK (state IN (
         'pending_approval', 'active', 'paused', 'circuit_open', 'archived'
     )),
+    circuit_open_latched BOOLEAN NOT NULL DEFAULT FALSE,
     active_revision_id TEXT,
     pending_revision_id TEXT,
     last_run_id TEXT,
@@ -35,7 +39,7 @@ CREATE INDEX idx_automations_owner_state
 
 CREATE INDEX idx_automations_due
     ON automations (next_due_at_ms ASC)
-    WHERE state = 'active' AND next_due_at_ms IS NOT NULL;
+    WHERE state = 'active' AND circuit_open_latched = FALSE AND next_due_at_ms IS NOT NULL;
 
 CREATE TABLE automation_revisions (
     id TEXT PRIMARY KEY,
@@ -46,6 +50,7 @@ CREATE TABLE automation_revisions (
         'pending', 'approved', 'rejected', 'superseded'
     )),
     definition_digest TEXT NOT NULL,
+    bundle_definition_digest TEXT NOT NULL DEFAULT '',
     context_tree_digest TEXT NOT NULL,
     bundle_bytes BIGINT NOT NULL,
     canonical_config_json TEXT NOT NULL,
@@ -94,6 +99,11 @@ CREATE TABLE automation_runs (
     runtime_machine_id TEXT NOT NULL,
     session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
     active_turn_id TEXT,
+    worker_epoch TEXT,
+    command_id TEXT,
+    provider_generation_digest TEXT,
+    target_executor_digest TEXT,
+    workspace_incarnation_id TEXT,
     state TEXT NOT NULL CHECK (state IN (
         'admitted', 'deferred_quota', 'deferred_capacity', 'queued_followup',
         'preflight_running', 'session_starting', 'running', 'awaiting_input',
@@ -111,6 +121,7 @@ CREATE TABLE automation_runs (
     )),
     preflight_json TEXT,
     outcome_json TEXT,
+    malformed_outcome_attempted BOOLEAN NOT NULL DEFAULT FALSE,
     headline TEXT,
     summary_md TEXT,
     artifacts_json TEXT,
@@ -118,6 +129,8 @@ CREATE TABLE automation_runs (
     usage_json TEXT,
     error_code TEXT,
     error_detail TEXT,
+    stop_requested_at_ms BIGINT,
+    stop_reason TEXT,
     seen_at_ms BIGINT,
     created_at_ms BIGINT NOT NULL,
     started_at_ms BIGINT,
@@ -143,6 +156,14 @@ CREATE UNIQUE INDEX idx_automation_runs_one_queued
 CREATE INDEX idx_automation_runs_triage
     ON automation_runs (owner_user_id, finished_at_ms DESC)
     WHERE seen_at_ms IS NULL AND state IN ('completed', 'needs_attention', 'failed');
+
+CREATE INDEX idx_automation_runs_admitted
+    ON automation_runs (created_at_ms ASC)
+    WHERE state = 'admitted';
+
+CREATE INDEX idx_automation_runs_stopping
+    ON automation_runs (updated_at_ms ASC)
+    WHERE state IN ('stopping', 'settling');
 
 CREATE INDEX idx_automation_runs_deferred
     ON automation_runs (deferred_until_ms ASC)
@@ -188,12 +209,17 @@ CREATE TABLE automation_approval_challenges (
     challenge_id TEXT PRIMARY KEY,
     automation_id TEXT NOT NULL REFERENCES automations(id) ON DELETE CASCADE,
     owner_user_id TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'challenge' CHECK (kind IN ('intent', 'challenge')),
     action TEXT NOT NULL CHECK (action IN (
         'approve', 'reject', 'resume_circuit', 'archive'
     )),
     revision_id TEXT,
     expected_definition_digest TEXT,
     expected_context_tree_digest TEXT,
+    expected_pause_epoch BIGINT NOT NULL DEFAULT 0,
+    expected_state TEXT NOT NULL DEFAULT '',
+    operation_id TEXT NOT NULL DEFAULT '',
+    browser_session_id TEXT,
     token_sha256 TEXT NOT NULL UNIQUE,
     state TEXT NOT NULL CHECK (state IN ('pending', 'consumed', 'expired')),
     expires_at_ms BIGINT NOT NULL,

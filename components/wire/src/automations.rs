@@ -48,21 +48,104 @@ pub fn valid_slug(slug: &str) -> bool {
 pub fn parse_duration_ms(raw: &str) -> Result<i64> {
     let trimmed = raw.trim();
     ensure!(!trimmed.is_empty(), "duration cannot be empty");
-    let (digits, suffix) = trimmed.split_at(trimmed.len() - 1);
+    let Some(unit) = trimmed.chars().last() else {
+        bail!("duration cannot be empty");
+    };
+    let digits = &trimmed[..trimmed.len() - unit.len_utf8()];
     let count: i64 = digits
         .parse()
         .map_err(|_| anyhow::anyhow!("invalid duration `{raw}` (expected e.g. 30s, 5m, 2h, 7d)"))?;
     ensure!(count > 0, "duration `{raw}` must be positive");
-    let unit_ms: i64 = match suffix {
-        "s" => 1_000,
-        "m" => 60_000,
-        "h" => 3_600_000,
-        "d" => 86_400_000,
+    let unit_ms: i64 = match unit {
+        's' => 1_000,
+        'm' => 60_000,
+        'h' => 3_600_000,
+        'd' => 86_400_000,
         _ => bail!("invalid duration unit in `{raw}` (expected s, m, h, or d)"),
     };
     count
         .checked_mul(unit_ms)
         .ok_or_else(|| anyhow::anyhow!("duration `{raw}` overflows"))
+}
+
+/// Reject NUL bytes (`\0`) uniformly across SQLite and PostgreSQL persisted text fields.
+pub fn reject_nul_bytes(field: &str, value: &str) -> Result<()> {
+    ensure!(
+        !value.contains('\0'),
+        "field `{field}` contains forbidden NUL byte"
+    );
+    Ok(())
+}
+
+/// Server-resolved placement tuple bound into every staged revision digest and
+/// stage idempotency hash (`docs/automations.md` §2.2, §4.1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolvedPlacementV1 {
+    pub execution_machine_id: String,
+    pub execution_machine_fingerprint: String,
+    pub runtime_machine_id: String,
+    pub runtime_machine_fingerprint: String,
+    pub workspace_id: String,
+    pub workspace_canonical_path: String,
+    pub provider_id: String,
+    pub provider_account_id: Option<String>,
+    pub pinned_runtime_id: Option<String>,
+    pub pinned_exec_sha256: Option<String>,
+}
+
+/// Compute the placement-bound revision `definition_digest` covering canonical
+/// config, derived prompt, full context tree, and server-resolved placement.
+#[must_use]
+pub fn compute_placement_bound_definition_digest(
+    bundle_definition_digest: &str,
+    context_tree_digest: &str,
+    placement: &ResolvedPlacementV1,
+) -> String {
+    let placement_json = serde_json::to_string(placement).unwrap_or_default();
+    let mut h = Sha256::new();
+    h.update(b"cowboy.automation.rev.v1\0");
+    h.update(bundle_definition_digest.as_bytes());
+    h.update(b"\0");
+    h.update(context_tree_digest.as_bytes());
+    h.update(b"\0");
+    h.update(placement_json.as_bytes());
+    let digest = h.finalize();
+    let mut hex = String::with_capacity(7 + digest.len() * 2);
+    hex.push_str("sha256:");
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
+}
+
+/// Compute the deterministic idempotency hash for a `stage` operation binding
+/// target automation slug/id, full canonical bundle, and resolved placement.
+#[must_use]
+pub fn compute_stage_request_hash(
+    target_key: &str,
+    bundle_definition_digest: &str,
+    context_tree_digest: &str,
+    placement: &ResolvedPlacementV1,
+) -> String {
+    let placement_json = serde_json::to_string(placement).unwrap_or_default();
+    let mut h = Sha256::new();
+    h.update(b"cowboy.automation.stage.v1\0");
+    h.update(target_key.as_bytes());
+    h.update(b"\0");
+    h.update(bundle_definition_digest.as_bytes());
+    h.update(b"\0");
+    h.update(context_tree_digest.as_bytes());
+    h.update(b"\0");
+    h.update(placement_json.as_bytes());
+    let digest = h.finalize();
+    let mut hex = String::with_capacity(7 + digest.len() * 2);
+    hex.push_str("sha256:");
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
 }
 
 /// Compute a canonical lowercase `sha256:<hex>` digest.
@@ -506,5 +589,35 @@ mod tests {
 
         let ok = br###"{"outcome":"completed","headline":"Daily ready","summary_md":"## News","artifacts":[{"label":"Open in LiveView","kind":"url","target":"https://liveview.example/daily/2026-12-02"},{"label":"Summary","kind":"file","target":"reports/daily.md"}]}"###;
         assert!(AutomationOutcomeV1::parse_bounded(ok).is_ok());
+    }
+
+    #[test]
+    fn parse_duration_rejects_multibyte_utf8_without_panicking() {
+        assert!(parse_duration_ms("5秒").is_err());
+        assert!(parse_duration_ms("🚀").is_err());
+        assert_eq!(parse_duration_ms("15m").unwrap(), 900_000);
+    }
+
+    #[test]
+    fn placement_bound_digests_change_when_placement_changes() {
+        let mut p1 = ResolvedPlacementV1 {
+            execution_machine_id: "hawk".into(),
+            execution_machine_fingerprint: "sha256:aaa".into(),
+            runtime_machine_id: "ovh".into(),
+            runtime_machine_fingerprint: "sha256:bbb".into(),
+            workspace_id: "cowboy".into(),
+            workspace_canonical_path: "/home/draven/columbus/projects/cowboy".into(),
+            provider_id: "codex".into(),
+            provider_account_id: None,
+            pinned_runtime_id: None,
+            pinned_exec_sha256: None,
+        };
+        let d1 = compute_placement_bound_definition_digest("sha256:def", "sha256:tree", &p1);
+        let r1 = compute_stage_request_hash("slug", "sha256:def", "sha256:tree", &p1);
+        p1.workspace_canonical_path = "/srv/other".into();
+        let d2 = compute_placement_bound_definition_digest("sha256:def", "sha256:tree", &p1);
+        let r2 = compute_stage_request_hash("slug", "sha256:def", "sha256:tree", &p1);
+        assert_ne!(d1, d2);
+        assert_ne!(r1, r2);
     }
 }

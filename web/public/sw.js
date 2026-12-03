@@ -92,6 +92,12 @@ const SAFE_RUN_ID = /^[A-Za-z0-9_-]{1,160}$/;
 const SAFE_TAG = /^cowboy-[A-Za-z0-9_-]{1,200}$/;
 const SAFE_TASK = /^(subagent|call):[^\s#&]{1,300}$/;
 
+function unicodeScalarCount(value) {
+  let count = 0;
+  for (const _ of value) count += 1;
+  return count;
+}
+
 function isAutomationRunNotification(message) {
   return Boolean(
     message && typeof message === "object" &&
@@ -100,8 +106,8 @@ function isAutomationRunNotification(message) {
     NOTIFICATION_CATEGORIES.has(message.category) &&
     SAFE_AUTOMATION_ID.test(message.automationId ?? "") &&
     SAFE_RUN_ID.test(message.runId ?? "") &&
-    typeof message.title === "string" && message.title.length <= 120 &&
-    typeof message.body === "string" && message.body.length <= 240
+    typeof message.title === "string" && unicodeScalarCount(message.title) <= 120 &&
+    typeof message.body === "string" && unicodeScalarCount(message.body) <= 140
   );
 }
 
@@ -112,8 +118,8 @@ function validNotificationMessage(message) {
     message.version === 1 &&
     NOTIFICATION_CATEGORIES.has(message.category) &&
     SAFE_SESSION_ID.test(message.sessionId ?? "") &&
-    typeof message.title === "string" && message.title.length <= 120 &&
-    typeof message.body === "string" && message.body.length <= 240
+    typeof message.title === "string" && unicodeScalarCount(message.title) <= 120 &&
+    typeof message.body === "string" && unicodeScalarCount(message.body) <= 240
   );
 }
 

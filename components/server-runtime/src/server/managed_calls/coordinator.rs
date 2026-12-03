@@ -454,6 +454,22 @@ pub async fn handle(
         // Authorization precedes admission, so a refusal proves non-admission.
         Err(code) => return error(code, "not_submitted"),
     };
+    // Fail-closed coordinator gate for `automation_run` bindings (including malformed
+    // records claiming `phase == "automation_run"`): suppress MCP relay, direct
+    // managed-call actions, and non-automations receipt lookups at the coordinator.
+    // Closed grant matrix for automation_run sessions (including malformed bindings):
+    // block workspace MCP relay (`Action::Mcp`) and direct `calls.*`; allow only Agent API.
+    if let Some(b) = meta.execution_binding.as_ref().filter(|b| {
+        b.record().get("phase").and_then(Value::as_str)
+            == Some(crate::execution_environment::AUTOMATION_RUN_BINDING_PHASE)
+    }) && (b.automation_run().is_none_or(|r| r.validate().is_err())
+        || !matches!(
+            &action,
+            Action::AgentStatus {} | Action::AgentRead { .. } | Action::AgentInvoke { .. }
+        ))
+    {
+        return error("automation_scope_denied", "not_submitted");
+    }
     if let Action::Mcp { request } = action {
         return super::super::mcp_bindings::relay::handle(state, connection, &grant, *request)
             .await;

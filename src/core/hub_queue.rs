@@ -12,6 +12,7 @@ pub use drafts::{
 mod explicit_intent;
 mod retry;
 mod submit;
+pub use submit::AutomationDispatchToken;
 
 pub(super) use explicit_intent::ExplicitIntent;
 pub(in crate::core) use explicit_intent::strip_displaced_intents;

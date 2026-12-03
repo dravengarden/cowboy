@@ -1046,11 +1046,15 @@ impl Broker {
         // Deletion takes the same cancelled -> sessions lock order.
         let cancelled = self.cancelled_sessions.lock();
         let mut sessions = self.sessions.lock();
-        if incoming
-            .is_some_and(|binding| binding.decode().is_err() && binding.managed_child().is_none())
-            || launch
-                .as_ref()
-                .is_some_and(|launch| launch.session_id != session_id)
+        if incoming.is_some_and(|binding| {
+            binding.decode().is_err()
+                && binding.managed_child().is_none()
+                && binding
+                    .automation_run()
+                    .is_none_or(|run| run.validate().is_err())
+        }) || launch
+            .as_ref()
+            .is_some_and(|launch| launch.session_id != session_id)
             || sessions.get(&session_id).is_some_and(|declared| {
                 declared.execution_binding.as_ref() != incoming
                     || (launch.is_none() && mcp_launch::requires_launch(declared))

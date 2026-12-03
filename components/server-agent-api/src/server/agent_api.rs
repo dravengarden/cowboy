@@ -581,6 +581,7 @@ impl Host for SessionHost<'_> {
         remaining: Duration,
         budget: &cowboy_codeact_runtime::CallBudget<'_>,
     ) -> Result<Value, String> {
+        automation_actions::enforce_read_scope(self.state, self.meta, op, &args).await?;
         if op == "calls.result" {
             actions::read_parent(&self.state.hub, self.state.store.as_ref(), self.meta).await?;
             return self.stage_call_result(&args, budget).await;
@@ -594,6 +595,7 @@ impl Host for SessionHost<'_> {
         args: &Value,
         reply: &Value,
     ) -> Result<(), String> {
+        automation_actions::enforce_read_scope(self.state, self.meta, op, args).await?;
         if op != "calls.result" {
             return Ok(());
         }
@@ -768,7 +770,7 @@ impl SessionHost<'_> {
             | "automations.runs"
             | "automations.run_detail"
             | "automations.triage" => {
-                automation_actions::read(self.state, self.meta, op, args).await?
+                automation_actions::read(self.state, self.meta, op, args.clone()).await?
             }
             "superagent.catalog" | "superagent.document" | "superagent.context" => {
                 super::superagent::read(self.state, self.meta, op, args.clone()).await?

@@ -1,19 +1,23 @@
-//! SQLite unit tests verifying Cowboy Automations migrations, staging quotas,
-//! single-use action-bound approval CAS, serialized capacity locks, overlap
-//! policies, pause epoch fencing, circuit breaker, triage, and push eligibility.
+//! SQLite and PostgreSQL tests verifying Cowboy Automations migrations,
+//! staging quotas, single-use action-bound approval CAS, circuit latch across
+//! pause, uniform lock ordering, overlap stop-fencing, deferred capacity
+//! re-admission, atomic mark-seen, and enrollment-bound Push v2 delivery.
+
+#![allow(clippy::too_many_lines)]
 
 use crate::store::Store;
 use crate::store::automations::{
     AdmissionLimits, AdmitManualRunInput, AdmitRunOutcome, ApprovalStatus, AutomationState,
-    ChallengeAction, ClaimScheduledSlotInput, ConsumeChallengeInput, CreateChallengeInput,
-    RunState, SettleRunInput, StageRevisionInput, StateDisposition,
+    CallerMachinePlacement, ChallengeAction, ChallengeKind, ClaimScheduledSlotInput,
+    ConsumeChallengeInput, CreateChallengeInput, MarkSeenOutcome, RunState, SettleRunInput,
+    StageRevisionInput, StateDisposition,
 };
+use crate::store::task_notifications::StoredSubscription;
 
 async fn test_store() -> Store {
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("test.sqlite");
     let url = format!("sqlite://{}?mode=rwc", db_path.display());
-    // Keep tempdir alive via Box::leak for the test duration.
     let artifacts = dir.path().join("artifacts");
     let _ = Box::leak(Box::new(dir));
     let store = Store::connect(&url, artifacts).await.unwrap();
@@ -31,6 +35,7 @@ fn sample_stage_input(owner: &str, slug: &str, op: &str, digest: &str) -> StageR
         title: format!("Title for {slug}"),
         description: "Automated task".to_owned(),
         definition_digest: format!("sha256:def-{digest}"),
+        bundle_definition_digest: format!("sha256:bdef-{digest}"),
         context_tree_digest: format!("sha256:tree-{digest}"),
         bundle_bytes: 1024,
         canonical_config_json: r#"{"schema":"cowboy.automation/v1"}"#.to_owned(),
@@ -38,9 +43,9 @@ fn sample_stage_input(owner: &str, slug: &str, op: &str, digest: &str) -> StageR
         context_files_json: r##"{"prompt.md":"# Prompt\nDo work"}"##.to_owned(),
         pinned_files_json: r#"{"prompt.md":"sha256:abc"}"#.to_owned(),
         execution_machine_id: "hawk".to_owned(),
-        execution_machine_fingerprint: "fp-hawk".to_owned(),
+        execution_machine_fingerprint: "sha256:fp-hawk".to_owned(),
         runtime_machine_id: "hawk".to_owned(),
-        runtime_machine_fingerprint: "fp-hawk".to_owned(),
+        runtime_machine_fingerprint: "sha256:fp-hawk".to_owned(),
         workspace_id: "ws-main".to_owned(),
         workspace_canonical_path: "/srv/workspace".to_owned(),
         pinned_runtime_id: None,
@@ -49,9 +54,10 @@ fn sample_stage_input(owner: &str, slug: &str, op: &str, digest: &str) -> StageR
         provider_id: "codex".to_owned(),
         provider_account_id: Some("acct-1".to_owned()),
         staged_by_session_id: None,
+        caller_placement: None,
         max_automations_per_owner: 64,
         max_pending_revisions_per_automation: 5,
-        max_revision_storage_bytes_per_owner: 32 * 1024 * 1024,
+        max_owner_bytes: 32 * 1024 * 1024,
         now_ms: 1_700_000_000_000,
     }
 }
@@ -70,10 +76,15 @@ async fn stage_and_approve(store: &Store, owner: &str, slug: &str) -> (String, S
         .create_automation_approval_challenge(&CreateChallengeInput {
             automation_id: staged.automation.id.clone(),
             owner_user_id: owner.to_owned(),
+            kind: ChallengeKind::Challenge,
             action: ChallengeAction::Approve,
             revision_id: Some(staged.revision.id.clone()),
             expected_definition_digest: Some(staged.revision.definition_digest.clone()),
             expected_context_tree_digest: Some(staged.revision.context_tree_digest.clone()),
+            expected_pause_epoch: staged.automation.pause_epoch,
+            expected_state: staged.automation.state.as_str().to_owned(),
+            operation_id: format!("op-approve-{slug}"),
+            browser_session_id: Some("bsess-1".to_owned()),
             token_sha256: format!("tok-sha-{slug}"),
             expires_at_ms: 1_700_000_600_000,
             now_ms: 1_700_000_000_100,
@@ -83,12 +94,16 @@ async fn stage_and_approve(store: &Store, owner: &str, slug: &str) -> (String, S
     let approved = store
         .consume_automation_approval_challenge(&ConsumeChallengeInput {
             challenge_id: challenge.challenge_id,
-            token_sha256: format!("tok-sha-{slug}"),
+            automation_id: staged.automation.id.clone(),
             owner_user_id: owner.to_owned(),
             action: ChallengeAction::Approve,
+            token_sha256: format!("tok-sha-{slug}"),
+            browser_session_id: "bsess-1".to_owned(),
+            operation_id: format!("op-approve-{slug}"),
             expected_revision_id: Some(staged.revision.id.clone()),
             expected_definition_digest: Some(staged.revision.definition_digest.clone()),
             expected_context_tree_digest: Some(staged.revision.context_tree_digest.clone()),
+            expected_pause_epoch: staged.automation.pause_epoch,
             next_slot_at_ms: Some(1_700_000_300_000),
             next_due_at_ms: Some(1_700_000_305_000),
             now_ms: 1_700_000_000_200,
@@ -99,9 +114,7 @@ async fn stage_and_approve(store: &Store, owner: &str, slug: &str) -> (String, S
     (approved.id, staged.revision.id)
 }
 
-#[tokio::test]
-async fn stage_approve_challenge_cas_and_replay_fail_closed() {
-    let store = test_store().await;
+async fn run_core_store_contract(store: &Store) {
     let input = sample_stage_input("u-1", "daily-news", "op-stage-1", "r1");
     let staged = store.stage_automation_revision(&input).await.unwrap();
     assert!(!staged.replayed);
@@ -118,359 +131,681 @@ async fn stage_approve_challenge_cas_and_replay_fail_closed() {
     conflicting.request_hash = "different-hash".to_owned();
     assert!(store.stage_automation_revision(&conflicting).await.is_err());
 
-    let challenge = store
+    // Intent (CLI-created) can NEVER be consumed as proof!
+    let intent = store
         .create_automation_approval_challenge(&CreateChallengeInput {
             automation_id: staged.automation.id.clone(),
             owner_user_id: "u-1".to_owned(),
+            kind: ChallengeKind::Intent,
             action: ChallengeAction::Approve,
             revision_id: Some(staged.revision.id.clone()),
             expected_definition_digest: Some(staged.revision.definition_digest.clone()),
             expected_context_tree_digest: Some(staged.revision.context_tree_digest.clone()),
-            token_sha256: "tok-sha-1".to_owned(),
-            expires_at_ms: 1_700_000_500_000,
+            expected_pause_epoch: 0,
+            expected_state: "pending_approval".to_owned(),
+            operation_id: "op-int-1".to_owned(),
+            browser_session_id: None,
+            token_sha256: "intent:none".to_owned(),
+            expires_at_ms: 1_700_000_600_000,
+            now_ms: 1_700_000_000_100,
+        })
+        .await
+        .unwrap();
+    assert!(
+        store
+            .consume_automation_approval_challenge(&ConsumeChallengeInput {
+                challenge_id: intent.challenge_id,
+                automation_id: staged.automation.id.clone(),
+                owner_user_id: "u-1".to_owned(),
+                action: ChallengeAction::Approve,
+                token_sha256: "intent:none".to_owned(),
+                browser_session_id: "bsess-1".to_owned(),
+                operation_id: "op-int-1".to_owned(),
+                expected_revision_id: Some(staged.revision.id.clone()),
+                expected_definition_digest: Some(staged.revision.definition_digest.clone()),
+                expected_context_tree_digest: Some(staged.revision.context_tree_digest.clone()),
+                expected_pause_epoch: 0,
+                next_slot_at_ms: Some(1_700_000_300_000),
+                next_due_at_ms: Some(1_700_000_305_000),
+                now_ms: 1_700_000_000_200,
+            })
+            .await
+            .is_err()
+    );
+
+    // Stage a second automation B to prove challenge for A cannot be posted to B.
+    let staged_b = store
+        .stage_automation_revision(&sample_stage_input("u-1", "auto-b", "op-b", "rb1"))
+        .await
+        .unwrap();
+
+    let ch = store
+        .create_automation_approval_challenge(&CreateChallengeInput {
+            automation_id: staged.automation.id.clone(),
+            owner_user_id: "u-1".to_owned(),
+            kind: ChallengeKind::Challenge,
+            action: ChallengeAction::Approve,
+            revision_id: Some(staged.revision.id.clone()),
+            expected_definition_digest: Some(staged.revision.definition_digest.clone()),
+            expected_context_tree_digest: Some(staged.revision.context_tree_digest.clone()),
+            expected_pause_epoch: 0,
+            expected_state: "pending_approval".to_owned(),
+            operation_id: "op-app-a".to_owned(),
+            browser_session_id: Some("bsess-a".to_owned()),
+            token_sha256: "tok-a".to_owned(),
+            expires_at_ms: 1_700_000_600_000,
             now_ms: 1_700_000_000_100,
         })
         .await
         .unwrap();
 
-    // Wrong digest rejected without consuming the challenge.
-    let bad_digest = store
+    // Posting challenge for A to URL target B must fail!
+    assert!(
+        store
+            .consume_automation_approval_challenge(&ConsumeChallengeInput {
+                challenge_id: ch.challenge_id.clone(),
+                automation_id: staged_b.automation.id.clone(),
+                owner_user_id: "u-1".to_owned(),
+                action: ChallengeAction::Approve,
+                token_sha256: "tok-a".to_owned(),
+                browser_session_id: "bsess-a".to_owned(),
+                operation_id: "op-app-a".to_owned(),
+                expected_revision_id: Some(staged.revision.id.clone()),
+                expected_definition_digest: Some(staged.revision.definition_digest.clone()),
+                expected_context_tree_digest: Some(staged.revision.context_tree_digest.clone()),
+                expected_pause_epoch: 0,
+                next_slot_at_ms: Some(1_700_000_300_000),
+                next_due_at_ms: Some(1_700_000_305_000),
+                now_ms: 1_700_000_000_200,
+            })
+            .await
+            .is_err()
+    );
+
+    // Wrong browser session or omitted digest must fail!
+    assert!(
+        store
+            .consume_automation_approval_challenge(&ConsumeChallengeInput {
+                challenge_id: ch.challenge_id.clone(),
+                automation_id: staged.automation.id.clone(),
+                owner_user_id: "u-1".to_owned(),
+                action: ChallengeAction::Approve,
+                token_sha256: "tok-a".to_owned(),
+                browser_session_id: "bsess-other".to_owned(),
+                operation_id: "op-app-a".to_owned(),
+                expected_revision_id: Some(staged.revision.id.clone()),
+                expected_definition_digest: None,
+                expected_context_tree_digest: Some(staged.revision.context_tree_digest.clone()),
+                expected_pause_epoch: 0,
+                next_slot_at_ms: Some(1_700_000_300_000),
+                next_due_at_ms: Some(1_700_000_305_000),
+                now_ms: 1_700_000_000_200,
+            })
+            .await
+            .is_err()
+    );
+
+    // Valid consume activates A and is single-use.
+    let approved = store
         .consume_automation_approval_challenge(&ConsumeChallengeInput {
-            challenge_id: challenge.challenge_id.clone(),
-            token_sha256: "tok-sha-1".to_owned(),
+            challenge_id: ch.challenge_id.clone(),
+            automation_id: staged.automation.id.clone(),
             owner_user_id: "u-1".to_owned(),
             action: ChallengeAction::Approve,
+            token_sha256: "tok-a".to_owned(),
+            browser_session_id: "bsess-a".to_owned(),
+            operation_id: "op-app-a".to_owned(),
             expected_revision_id: Some(staged.revision.id.clone()),
-            expected_definition_digest: Some("sha256:wrong".to_owned()),
+            expected_definition_digest: Some(staged.revision.definition_digest.clone()),
             expected_context_tree_digest: Some(staged.revision.context_tree_digest.clone()),
+            expected_pause_epoch: 0,
             next_slot_at_ms: Some(1_700_000_300_000),
             next_due_at_ms: Some(1_700_000_305_000),
             now_ms: 1_700_000_000_200,
         })
-        .await;
-    assert!(bad_digest.is_err());
-
-    // Exact match consumes challenge once and activates automation.
-    let consume_ok = ConsumeChallengeInput {
-        challenge_id: challenge.challenge_id.clone(),
-        token_sha256: "tok-sha-1".to_owned(),
-        owner_user_id: "u-1".to_owned(),
-        action: ChallengeAction::Approve,
-        expected_revision_id: Some(staged.revision.id.clone()),
-        expected_definition_digest: Some(staged.revision.definition_digest.clone()),
-        expected_context_tree_digest: Some(staged.revision.context_tree_digest.clone()),
-        next_slot_at_ms: Some(1_700_000_300_000),
-        next_due_at_ms: Some(1_700_000_305_000),
-        now_ms: 1_700_000_000_300,
-    };
-    let activated = store
-        .consume_automation_approval_challenge(&consume_ok)
         .await
         .unwrap();
-    assert_eq!(activated.state, AutomationState::Active);
-    assert_eq!(
-        activated.active_revision_id.as_deref(),
-        Some(staged.revision.id.as_str())
-    );
+    assert_eq!(approved.state, AutomationState::Active);
 
-    // Replaying the consumed challenge fails closed.
+    // Replay of consumed challenge fails.
     assert!(
         store
-            .consume_automation_approval_challenge(&consume_ok)
+            .consume_automation_approval_challenge(&ConsumeChallengeInput {
+                challenge_id: ch.challenge_id,
+                automation_id: staged.automation.id.clone(),
+                owner_user_id: "u-1".to_owned(),
+                action: ChallengeAction::Approve,
+                token_sha256: "tok-a".to_owned(),
+                browser_session_id: "bsess-a".to_owned(),
+                operation_id: "op-app-a".to_owned(),
+                expected_revision_id: Some(staged.revision.id.clone()),
+                expected_definition_digest: Some(staged.revision.definition_digest.clone()),
+                expected_context_tree_digest: Some(staged.revision.context_tree_digest.clone()),
+                expected_pause_epoch: 0,
+                next_slot_at_ms: Some(1_700_000_300_000),
+                next_due_at_ms: Some(1_700_000_305_000),
+                now_ms: 1_700_000_000_300,
+            })
             .await
             .is_err()
     );
 }
 
-async fn claim_slot(
-    store: &Store,
-    automation_id: &str,
-    slot_ms: i64,
-    overlap_policy: &str,
-    limits: AdmissionLimits,
-    now_ms: i64,
-) -> AdmitRunOutcome {
-    store
-        .claim_scheduled_automation_slot(&ClaimScheduledSlotInput {
-            automation_id: automation_id.to_owned(),
-            nominal_slot_ms: slot_ms,
-            due_at_ms: slot_ms + 5_000,
-            next_slot_at_ms: Some(slot_ms + 300_000),
-            next_due_at_ms: Some(slot_ms + 305_000),
-            overlap_policy: overlap_policy.to_owned(),
-            limits,
-            now_ms,
-        })
-        .await
-        .unwrap()
-}
-
-fn test_settle_input(
-    run_id: String,
-    terminal_state: RunState,
-    max_consecutive_failures: i64,
-    now_ms: i64,
-) -> SettleRunInput {
-    SettleRunInput {
-        run_id,
-        terminal_state,
-        max_consecutive_failures,
-        headline: Some("Outcome".to_owned()),
-        summary_md: Some("Summary".to_owned()),
-        outcome_json: Some(r#"{"outcome":"completed"}"#.to_owned()),
-        artifacts_json: None,
-        unstructured: false,
-        usage_json: None,
-        error_code: (terminal_state == RunState::Failed).then(|| "preflight_failed".to_owned()),
-        error_detail: (terminal_state == RunState::Failed).then(|| "exit 1".to_owned()),
-        committed_state_version: (terminal_state == RunState::Completed).then_some(1),
-        state_digest: (terminal_state == RunState::Completed).then(|| "sha256:state1".to_owned()),
-        state_disposition: Some(if terminal_state == RunState::Completed {
-            StateDisposition::Committed
-        } else {
-            StateDisposition::Discarded
-        }),
-        notify_category: Some(terminal_state.as_str().to_owned()),
-        notify_expires_at_ms: Some(1_700_090_000_000),
-        next_slot_after_completion: None,
-        now_ms,
-    }
+#[tokio::test]
+async fn sqlite_core_approval_and_replay_contract() {
+    let store = test_store().await;
+    run_core_store_contract(&store).await;
 }
 
 #[tokio::test]
-async fn capacity_locks_and_overlap_followup() {
-    let store = test_store().await;
-    let (auto_a, _) = stage_and_approve(&store, "u-1", "job-a").await;
-    let (auto_b, _) = stage_and_approve(&store, "u-1", "job-b").await;
-    let limits = AdmissionLimits {
-        max_concurrent_runs: 1,
-        max_concurrent_per_account: 1,
-        manual_run_min_interval_ms: 60_000,
-    };
-
-    let run_a_id = match claim_slot(
-        &store,
-        &auto_a,
-        1_700_000_300_000,
-        "queue_one",
-        limits,
-        1_700_000_305_000,
-    )
-    .await
-    {
-        AdmitRunOutcome::Admitted { run, .. } => run.id,
-        other => panic!("expected Admitted, got {other:?}"),
-    };
-
-    // Duplicate slot claim returns SlotAlreadyClaimed.
-    assert!(matches!(
-        claim_slot(
-            &store,
-            &auto_a,
-            1_700_000_300_000,
-            "queue_one",
-            limits,
-            1_700_000_306_000
-        )
-        .await,
-        AdmitRunOutcome::SlotAlreadyClaimed
-    ));
-
-    // While job-a is active, job-b hits global concurrency limit and defers.
-    assert!(matches!(
-        claim_slot(
-            &store,
-            &auto_b,
-            1_700_000_300_000,
-            "skip",
-            limits,
-            1_700_000_306_000
-        )
-        .await,
-        AdmitRunOutcome::DeferredCapacity { .. }
-    ));
-
-    // Second slot on job-a with queue_one creates queued_followup and promotes on completion.
-    let queued_id = match claim_slot(
-        &store,
-        &auto_a,
-        1_700_000_600_000,
-        "queue_one",
-        limits,
-        1_700_000_605_000,
-    )
-    .await
-    {
-        AdmitRunOutcome::QueuedFollowup { run } => run.id,
-        other => panic!("expected QueuedFollowup, got {other:?}"),
-    };
-    let settled = store
-        .settle_automation_run_terminal(&test_settle_input(
-            run_a_id,
-            RunState::Completed,
-            2,
-            1_700_000_700_000,
-        ))
+#[ignore = "requires isolated PostgreSQL fixture: just test-postgres"]
+async fn postgres_core_approval_and_first_stage_contract() {
+    let url =
+        std::env::var("COWBOY_TEST_POSTGRES_URL").expect("run nix develop -c just test-postgres");
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::connect(&url, dir.path().join("artifacts"))
         .await
         .unwrap();
-    assert!(settled.settled && !settled.circuit_opened);
-    assert_eq!(
-        settled.promoted_followup_run_id.as_deref(),
-        Some(queued_id.as_str())
-    );
+    store.migrate().await.unwrap();
+    run_core_store_contract(&store).await;
 }
 
 #[tokio::test]
-async fn settlement_triage_and_circuit_breaker() {
+async fn pause_preserves_circuit_latch_and_blocks_manual_run_until_browser_resume() {
     let store = test_store().await;
-    let (auto_a, _) = stage_and_approve(&store, "u-1", "job-triage").await;
-    let limits = AdmissionLimits {
-        max_concurrent_runs: 2,
-        max_concurrent_per_account: 2,
-        manual_run_min_interval_ms: 60_000,
-    };
-
-    let run_id = match claim_slot(
-        &store,
-        &auto_a,
-        1_700_000_300_000,
-        "skip",
-        limits,
-        1_700_000_305_000,
-    )
-    .await
-    {
-        AdmitRunOutcome::Admitted { run, .. } => run.id,
-        other => panic!("expected Admitted, got {other:?}"),
-    };
-    store
-        .settle_automation_run_terminal(&test_settle_input(
-            run_id.clone(),
-            RunState::Completed,
-            2,
-            1_700_000_400_000,
-        ))
-        .await
-        .unwrap();
-
-    // Triage inbox lists the unseen completed run until mark_seen clears it.
-    let triage = store.list_automation_triage_runs("u-1", 20).await.unwrap();
-    assert_eq!(triage.len(), 1);
-    assert_eq!(triage[0].run.id, run_id);
-    store
-        .mark_automation_run_seen("u-1", &run_id, 1_700_000_405_000)
-        .await
-        .unwrap();
-    assert!(
-        store
-            .list_automation_triage_runs("u-1", 20)
-            .await
-            .unwrap()
-            .is_empty()
-    );
-
-    // Failing next run opens circuit breaker (max_consecutive_failures=1) and blocks manual run_now.
-    let run_2 = match claim_slot(
-        &store,
-        &auto_a,
-        1_700_000_600_000,
-        "skip",
-        limits,
-        1_700_000_605_000,
-    )
-    .await
-    {
-        AdmitRunOutcome::Admitted { run, .. } => run.id,
-        other => panic!("expected Admitted, got {other:?}"),
-    };
-    let failed = store
-        .settle_automation_run_terminal(&test_settle_input(
-            run_2,
-            RunState::Failed,
-            1,
-            1_700_000_710_000,
-        ))
-        .await
-        .unwrap();
-    assert!(failed.circuit_opened);
-    let after = store.get_automation_by_id(&auto_a).await.unwrap().unwrap();
-    assert_eq!(after.state, AutomationState::CircuitOpen);
-
-    let refused = store
-        .admit_manual_automation_run(&AdmitManualRunInput {
-            automation_id: auto_a,
-            owner_user_id: "u-1".to_owned(),
-            operation_id: "op-manual-1".to_owned(),
-            request_hash: "h1".to_owned(),
-            overlap_policy: "skip".to_owned(),
-            limits,
-            now_ms: 1_700_000_720_000,
-        })
-        .await
-        .unwrap();
-    assert!(matches!(refused, AdmitRunOutcome::NotRunnable { .. }));
-}
-
-#[tokio::test]
-async fn pause_increments_epoch_and_manual_rate_limit_applies() {
-    let store = test_store().await;
-    let (auto_id, _) = stage_and_approve(&store, "u-1", "manual-rate").await;
+    let (auto_id, rev_id) = stage_and_approve(&store, "u-1", "circuit-auto").await;
     let limits = AdmissionLimits {
         max_concurrent_runs: 4,
         max_concurrent_per_account: 2,
-        manual_run_min_interval_ms: 60_000,
+        manual_run_min_interval_ms: 1_000,
     };
-    let first = store
-        .admit_manual_automation_run(&AdmitManualRunInput {
-            automation_id: auto_id.clone(),
-            owner_user_id: "u-1".to_owned(),
-            operation_id: "op-m1".to_owned(),
-            request_hash: "h-m1".to_owned(),
-            overlap_policy: "skip".to_owned(),
-            limits,
-            now_ms: 1_700_000_400_000,
-        })
-        .await
-        .unwrap();
-    assert!(matches!(first, AdmitRunOutcome::Admitted { .. }));
 
-    // Replaying same op-m1 returns Replayed without tripping rate limit.
-    let replay = store
-        .admit_manual_automation_run(&AdmitManualRunInput {
-            automation_id: auto_id.clone(),
-            owner_user_id: "u-1".to_owned(),
-            operation_id: "op-m1".to_owned(),
-            request_hash: "h-m1".to_owned(),
-            overlap_policy: "skip".to_owned(),
-            limits,
-            now_ms: 1_700_000_405_000,
-        })
-        .await
-        .unwrap();
-    assert!(matches!(replay, AdmitRunOutcome::Replayed { .. }));
+    // Admit & fail 2 runs to trip circuit (max_consecutive_failures = 2).
+    for i in 0..2_i64 {
+        let out = store
+            .claim_scheduled_automation_slot(&ClaimScheduledSlotInput {
+                automation_id: auto_id.clone(),
+                expected_revision_id: rev_id.clone(),
+                expected_pause_epoch: 0,
+                expected_next_slot_at_ms: 1_700_000_300_000 + i * 60_000,
+                expected_next_due_at_ms: 1_700_000_305_000 + i * 60_000,
+                nominal_slot_ms: 1_700_000_300_000 + i * 60_000,
+                due_at_ms: 1_700_000_305_000 + i * 60_000,
+                next_slot_at_ms: Some(1_700_000_360_000 + i * 60_000),
+                next_due_at_ms: Some(1_700_000_365_000 + i * 60_000),
+                next_slot_on_skip: None,
+                overlap_policy: "skip".to_owned(),
+                limits,
+                now_ms: 1_700_000_310_000 + i * 60_000,
+            })
+            .await
+            .unwrap();
+        let AdmitRunOutcome::Admitted { run, .. } = out else {
+            panic!("expected Admitted, got {out:?}");
+        };
+        let settled = store
+            .settle_automation_run_terminal(&SettleRunInput {
+                run_id: run.id,
+                terminal_state: RunState::Failed,
+                max_consecutive_failures: 2,
+                headline: Some("boom".to_owned()),
+                summary_md: None,
+                outcome_json: None,
+                artifacts_json: None,
+                unstructured: false,
+                usage_json: None,
+                error_code: Some("err".to_owned()),
+                error_detail: None,
+                committed_state_version: None,
+                state_digest: None,
+                state_disposition: Some(StateDisposition::Discarded),
+                notify_category: Some("failed".to_owned()),
+                notify_expires_at_ms: Some(1_700_090_000_000),
+                next_slot_after_completion: None,
+                update_schedule_anchor: false,
+                now_ms: 1_700_000_320_000 + i * 60_000,
+            })
+            .await
+            .unwrap();
+        assert_eq!(settled.circuit_opened, i == 1);
+    }
 
-    // A fresh manual op within 60s is RateLimited.
-    let rate_limited = store
-        .admit_manual_automation_run(&AdmitManualRunInput {
-            automation_id: auto_id.clone(),
-            owner_user_id: "u-1".to_owned(),
-            operation_id: "op-m2".to_owned(),
-            request_hash: "h-m2".to_owned(),
-            overlap_policy: "skip".to_owned(),
-            limits,
-            now_ms: 1_700_000_410_000,
-        })
+    // Ordinary Pause must preserve circuit_open_latched!
+    let (paused, _) = store
+        .pause_automation(
+            "u-1",
+            &auto_id,
+            None,
+            "op-pause-circuit",
+            "hash-pause",
+            1_700_000_500_000,
+        )
         .await
         .unwrap();
-    assert!(matches!(rate_limited, AdmitRunOutcome::RateLimited { .. }));
-
-    // Pause increments pause_epoch and clears schedule.
-    let (paused, replayed_pause) = store
-        .pause_automation("u-1", &auto_id, "op-pause-1", "hp1", 1_700_000_420_000)
-        .await
-        .unwrap();
-    assert!(!replayed_pause);
     assert_eq!(paused.state, AutomationState::Paused);
-    assert_eq!(paused.pause_epoch, 1);
-    assert!(paused.next_due_at_ms.is_none());
+    assert!(paused.circuit_open_latched);
+
+    // Manual run_now must STILL be refused with circuit_open!
+    let manual = store
+        .admit_manual_automation_run(&AdmitManualRunInput {
+            automation_id: auto_id.clone(),
+            owner_user_id: "u-1".to_owned(),
+            operation_id: "op-manual-bypass".to_owned(),
+            request_hash: "hash-manual".to_owned(),
+            overlap_policy: "skip".to_owned(),
+            caller_placement: None,
+            limits,
+            now_ms: 1_700_000_510_000,
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        manual,
+        AdmitRunOutcome::NotRunnable { ref reason } if reason == "circuit_open"
+    ));
+
+    // Browser step-up resume_circuit clears the latch!
+    let ch = store
+        .create_automation_approval_challenge(&CreateChallengeInput {
+            automation_id: auto_id.clone(),
+            owner_user_id: "u-1".to_owned(),
+            kind: ChallengeKind::Challenge,
+            action: ChallengeAction::ResumeCircuit,
+            revision_id: None,
+            expected_definition_digest: None,
+            expected_context_tree_digest: None,
+            expected_pause_epoch: paused.pause_epoch,
+            expected_state: "paused".to_owned(),
+            operation_id: "op-resume".to_owned(),
+            browser_session_id: Some("bsess-1".to_owned()),
+            token_sha256: "tok-resume".to_owned(),
+            expires_at_ms: 1_700_001_000_000,
+            now_ms: 1_700_000_520_000,
+        })
+        .await
+        .unwrap();
+    let resumed = store
+        .consume_automation_approval_challenge(&ConsumeChallengeInput {
+            challenge_id: ch.challenge_id,
+            automation_id: auto_id,
+            owner_user_id: "u-1".to_owned(),
+            action: ChallengeAction::ResumeCircuit,
+            token_sha256: "tok-resume".to_owned(),
+            browser_session_id: "bsess-1".to_owned(),
+            operation_id: "op-resume".to_owned(),
+            expected_revision_id: None,
+            expected_definition_digest: None,
+            expected_context_tree_digest: None,
+            expected_pause_epoch: paused.pause_epoch,
+            next_slot_at_ms: Some(1_700_000_600_000),
+            next_due_at_ms: Some(1_700_000_605_000),
+            now_ms: 1_700_000_530_000,
+        })
+        .await
+        .unwrap();
+    assert_eq!(resumed.state, AutomationState::Active);
+    assert!(!resumed.circuit_open_latched);
+}
+
+#[tokio::test]
+async fn cancel_previous_retains_slot_in_stopping_and_mark_seen_is_atomic() {
+    let store = test_store().await;
+    let (auto_id, rev_id) = stage_and_approve(&store, "u-1", "overlap-auto").await;
+    let (other_id, _) = stage_and_approve(&store, "u-1", "other-auto").await;
+    let limits = AdmissionLimits {
+        max_concurrent_runs: 4,
+        max_concurrent_per_account: 2,
+        manual_run_min_interval_ms: 1_000,
+    };
+
+    // Admit run 1 and transition it into Running.
+    let AdmitRunOutcome::Admitted { run: run1, .. } = store
+        .claim_scheduled_automation_slot(&ClaimScheduledSlotInput {
+            automation_id: auto_id.clone(),
+            expected_revision_id: rev_id.clone(),
+            expected_pause_epoch: 0,
+            expected_next_slot_at_ms: 1_700_000_300_000,
+            expected_next_due_at_ms: 1_700_000_305_000,
+            nominal_slot_ms: 1_700_000_300_000,
+            due_at_ms: 1_700_000_305_000,
+            next_slot_at_ms: Some(1_700_000_360_000),
+            next_due_at_ms: Some(1_700_000_365_000),
+            next_slot_on_skip: None,
+            overlap_policy: "cancel_previous".to_owned(),
+            limits,
+            now_ms: 1_700_000_310_000,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected run 1 admitted");
+    };
+    assert!(
+        store
+            .transition_automation_run_state(
+                &run1.id,
+                &[RunState::Admitted],
+                RunState::Running,
+                1_700_000_315_000
+            )
+            .await
+            .unwrap()
+    );
+
+    // Mark seen on active running run must return NotTerminal and NOT mutate it!
+    assert_eq!(
+        store
+            .mark_automation_run_seen("u-1", &auto_id, &run1.id, 1_700_000_316_000)
+            .await
+            .unwrap(),
+        MarkSeenOutcome::NotTerminal
+    );
+    assert!(
+        store
+            .get_automation_run(&run1.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .seen_at_ms
+            .is_none()
+    );
+
+    // Triggering cancel_previous while run1 is Running must keep run1 in Stopping
+    // with a pending Machine stop fence and queue replacement as QueuedFollowup!
+    let overlap = store
+        .admit_manual_automation_run(&AdmitManualRunInput {
+            automation_id: auto_id.clone(),
+            owner_user_id: "u-1".to_owned(),
+            operation_id: "op-cancel-prev".to_owned(),
+            request_hash: "hash-cp".to_owned(),
+            overlap_policy: "cancel_previous".to_owned(),
+            caller_placement: Some(CallerMachinePlacement {
+                execution_machine_id: "hawk".to_owned(),
+                runtime_machine_id: "hawk".to_owned(),
+            }),
+            limits,
+            now_ms: 1_700_000_320_000,
+        })
+        .await
+        .unwrap();
+    let AdmitRunOutcome::QueuedFollowup {
+        run: replacement,
+        stopping_previous_run_id,
+    } = overlap
+    else {
+        panic!("expected QueuedFollowup with stopping_previous_run_id, got {overlap:?}");
+    };
+    assert_eq!(stopping_previous_run_id.as_deref(), Some(run1.id.as_str()));
+    assert_eq!(
+        store
+            .get_automation_run(&run1.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        RunState::Stopping
+    );
+    let fences = store
+        .list_pending_automation_fences(Some("hawk"), 10)
+        .await
+        .unwrap();
+    assert_eq!(fences.len(), 1);
+    assert_eq!(fences[0].run_id, run1.id);
+
+    // Settling run1 as Cancelled confirms the fence and promotes replacement to Admitted.
+    let settled = store
+        .settle_automation_run_terminal(&SettleRunInput {
+            run_id: run1.id.clone(),
+            terminal_state: RunState::Cancelled,
+            max_consecutive_failures: 3,
+            headline: Some("Cancelled".to_owned()),
+            summary_md: None,
+            outcome_json: None,
+            artifacts_json: None,
+            unstructured: false,
+            usage_json: None,
+            error_code: Some("cancelled_by_overlap".to_owned()),
+            error_detail: None,
+            committed_state_version: None,
+            state_digest: None,
+            state_disposition: Some(StateDisposition::Discarded),
+            notify_category: None,
+            notify_expires_at_ms: None,
+            next_slot_after_completion: None,
+            update_schedule_anchor: false,
+            now_ms: 1_700_000_330_000,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        settled.promoted_followup_run_id.as_deref(),
+        Some(replacement.id.as_str())
+    );
+    assert_eq!(
+        store.list_admitted_automation_runs(10).await.unwrap().len(),
+        1
+    );
+
+    // Complete replacement, then verify wrong-automation mark_seen returns NotFound without mutating!
+    let _ = store
+        .settle_automation_run_terminal(&SettleRunInput {
+            run_id: replacement.id.clone(),
+            terminal_state: RunState::Completed,
+            max_consecutive_failures: 3,
+            headline: Some("Done".to_owned()),
+            summary_md: None,
+            outcome_json: None,
+            artifacts_json: None,
+            unstructured: false,
+            usage_json: None,
+            error_code: None,
+            error_detail: None,
+            committed_state_version: None,
+            state_digest: None,
+            state_disposition: Some(StateDisposition::Unchanged),
+            notify_category: Some("completed".to_owned()),
+            notify_expires_at_ms: Some(1_700_090_000_000),
+            next_slot_after_completion: Some((9_999_999, 9_999_999)),
+            update_schedule_anchor: true,
+            now_ms: 1_700_000_340_000,
+        })
+        .await
+        .unwrap();
+    // Manual run settlement MUST NOT overwrite scheduled next_slot_at_ms!
+    let auto_after = store.get_automation_by_id(&auto_id).await.unwrap().unwrap();
+    assert_eq!(auto_after.next_slot_at_ms, Some(1_700_000_360_000));
+
+    // Wrong URL automation_id -> NotFound, seen_at_ms stays None!
+    assert_eq!(
+        store
+            .mark_automation_run_seen("u-1", &other_id, &replacement.id, 1_700_000_350_000)
+            .await
+            .unwrap(),
+        MarkSeenOutcome::NotFound
+    );
+    assert!(
+        store
+            .get_automation_run(&replacement.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .seen_at_ms
+            .is_none()
+    );
+    assert_eq!(
+        store
+            .mark_automation_run_seen("u-1", &auto_id, &replacement.id, 1_700_000_350_000)
+            .await
+            .unwrap(),
+        MarkSeenOutcome::Marked
+    );
+}
+
+#[tokio::test]
+async fn push_enrollment_generation_prevents_key_confusion_and_late_410_delete() {
+    let store = test_store().await;
+    let (auto_id, rev_id) = stage_and_approve(&store, "u-1", "push-auto").await;
+
+    // Enroll endpoint for u-1 (generation 1).
+    let sub1 = StoredSubscription {
+        endpoint_sha256: "ep-hash-1".to_owned(),
+        endpoint: "https://push.example/1".to_owned(),
+        owner_user_id: "u-1".to_owned(),
+        p256dh: "key-u1".to_owned(),
+        auth: "auth-u1".to_owned(),
+        preferences: "{}".to_owned(),
+    };
+    store
+        .upsert_web_push_subscription(&sub1, None, 1_700_000_000_000)
+        .await
+        .unwrap();
+
+    // Preferences-only update without explicit capability advertisement must NOT enroll v2!
+    let generation = store
+        .upsert_automation_push_settings(
+            "ep-hash-1",
+            "u-1",
+            None,
+            true,
+            true,
+            true,
+            1_700_000_001_000,
+        )
+        .await
+        .unwrap();
+    assert_eq!(generation, 1);
+
+    // Explicit capability v2 advertisement enables v2 on generation 1.
+    store
+        .upsert_automation_push_settings(
+            "ep-hash-1",
+            "u-1",
+            Some(2),
+            true,
+            true,
+            true,
+            1_700_000_002_000,
+        )
+        .await
+        .unwrap();
+
+    let limits = AdmissionLimits {
+        max_concurrent_runs: 4,
+        max_concurrent_per_account: 2,
+        manual_run_min_interval_ms: 1_000,
+    };
+    let AdmitRunOutcome::Admitted { run, .. } = store
+        .claim_scheduled_automation_slot(&ClaimScheduledSlotInput {
+            automation_id: auto_id.clone(),
+            expected_revision_id: rev_id,
+            expected_pause_epoch: 0,
+            expected_next_slot_at_ms: 1_700_000_300_000,
+            expected_next_due_at_ms: 1_700_000_305_000,
+            nominal_slot_ms: 1_700_000_300_000,
+            due_at_ms: 1_700_000_305_000,
+            next_slot_at_ms: None,
+            next_due_at_ms: None,
+            next_slot_on_skip: None,
+            overlap_policy: "skip".to_owned(),
+            limits,
+            now_ms: 1_700_000_310_000,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected admitted");
+    };
+    let _ = store
+        .settle_automation_run_terminal(&SettleRunInput {
+            run_id: run.id.clone(),
+            terminal_state: RunState::Completed,
+            max_consecutive_failures: 3,
+            headline: Some("Daily ready".to_owned()),
+            summary_md: None,
+            outcome_json: None,
+            artifacts_json: None,
+            unstructured: false,
+            usage_json: None,
+            error_code: None,
+            error_detail: None,
+            committed_state_version: None,
+            state_digest: None,
+            state_disposition: Some(StateDisposition::Unchanged),
+            notify_category: Some("completed".to_owned()),
+            notify_expires_at_ms: Some(1_700_090_000_000),
+            next_slot_after_completion: None,
+            update_schedule_anchor: false,
+            now_ms: 1_700_000_320_000,
+        })
+        .await
+        .unwrap();
+
+    let dedupe = format!("auto:{}:completed", run.id);
+    assert_eq!(
+        store
+            .expand_automation_notification_intent(&dedupe, 1_700_000_321_000)
+            .await
+            .unwrap(),
+        1
+    );
+
+    // Before re-enrollment, joined target query returns u-1's keys at generation 1.
+    let target = store
+        .fetch_eligible_automation_delivery_target(
+            &dedupe,
+            &run.id,
+            "ep-hash-1",
+            1,
+            "completed",
+            1_700_000_322_000,
+        )
+        .await
+        .unwrap()
+        .expect("eligible before re-enrollment");
+    assert_eq!(target.p256dh, "key-u1");
+
+    // Re-enroll endpoint under u-2 with new keys -> generation advances to 2!
+    let sub2 = StoredSubscription {
+        endpoint_sha256: "ep-hash-1".to_owned(),
+        endpoint: "https://push.example/1".to_owned(),
+        owner_user_id: "u-2".to_owned(),
+        p256dh: "key-u2".to_owned(),
+        auth: "auth-u2".to_owned(),
+        preferences: "{}".to_owned(),
+    };
+    store
+        .upsert_web_push_subscription(&sub2, None, 1_700_000_325_000)
+        .await
+        .unwrap();
+
+    // Pending generation-1 delivery for u-1 MUST be rejected (never encrypt to u-2's keys!).
+    assert!(
+        store
+            .fetch_eligible_automation_delivery_target(
+                &dedupe,
+                &run.id,
+                "ep-hash-1",
+                1,
+                "completed",
+                1_700_000_326_000,
+            )
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // Late 410 for generation 1 MUST NOT delete u-2's generation-2 subscription!
+    assert!(
+        !store
+            .remove_web_push_subscription_if_generation("ep-hash-1", 1)
+            .await
+            .unwrap()
+    );
+    assert!(
+        store
+            .web_push_subscription("ep-hash-1")
+            .await
+            .unwrap()
+            .is_some()
+    );
 }

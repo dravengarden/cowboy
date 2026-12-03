@@ -696,6 +696,22 @@ impl SessionMeta {
                     Err("managed child does not match its pinned session".into())
                 };
             }
+            if let Some(auto_run) = binding.automation_run() {
+                return if auto_run.validate().is_ok()
+                    && auto_run.accepts(&self.id, &self.machine_id, &self.cwd)
+                    && !self.provider_version.is_empty()
+                    && !self.provider_generation_digest.is_empty()
+                    && auto_run.provider_generation_digest == self.provider_generation_digest
+                    && !auto_run.target_executor_digest.is_empty()
+                {
+                    Ok(())
+                } else {
+                    Err(
+                        "automation run binding does not match its pinned session and signed generation"
+                            .into(),
+                    )
+                };
+            }
             let binding = binding
                 .for_runtime(&self.machine_id, &self.cwd)
                 .map_err(str::to_owned)?;

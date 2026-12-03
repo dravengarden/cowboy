@@ -165,7 +165,7 @@ impl Hub {
         draft_id: &str,
         editing_token: Option<&str>,
     ) -> Result<(), &'static str> {
-        if self.is_managed_child(session_id) {
+        if self.is_managed_child(session_id) || self.is_automation_run(session_id) {
             return Err("managed child conversations do not accept wrap-up steering");
         }
         let sessions = self.inner.sessions.lock();
@@ -210,7 +210,7 @@ impl Hub {
         if !caller.is_person() {
             return QueuedWrapUpOutcome::ForbiddenOrigin;
         }
-        if self.is_managed_child(session_id) {
+        if self.is_managed_child(session_id) || self.is_automation_run(session_id) {
             return QueuedWrapUpOutcome::Blocked(
                 "managed child conversations do not accept wrap-up steering",
             );
@@ -322,7 +322,7 @@ impl Hub {
         if !caller.is_person() {
             return reject("wrap_up delivery is restricted to the session owner");
         }
-        if self.is_managed_child(session_id) {
+        if self.is_managed_child(session_id) || self.is_automation_run(session_id) {
             return reject("managed child conversations do not accept wrap-up steering");
         }
         if id.starts_with("recovery-") {
@@ -444,11 +444,9 @@ impl Hub {
     }
 
     fn wrap_up_hint_blocked_locked(s: &Session) -> bool {
-        s.meta
-            .execution_binding
-            .as_ref()
-            .is_some_and(|binding| binding.managed().is_some())
-            || s.meta.subagent_parent_id.is_some()
+        s.meta.execution_binding.as_ref().is_some_and(|binding| {
+            binding.managed().is_some() || binding.automation_run().is_some()
+        }) || s.meta.subagent_parent_id.is_some()
             || s.clear_pending
             || s.delivery_hold.is_some()
             || s.editing.is_some()
@@ -527,6 +525,7 @@ impl Hub {
         caller: &crate::prompt_origin::RequestCaller,
     ) -> FrontSubmitOutcome {
         if self.is_managed_child(session_id)
+            || self.is_automation_run(session_id)
             || self.reject_reserved_notice_cmid(session_id, cmid.as_deref())
         {
             return FrontSubmitOutcome::Refused;

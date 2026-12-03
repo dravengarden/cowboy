@@ -1,8 +1,9 @@
 //! Controller runtime for Cowboy Automations (`docs/automations.md`).
 //!
 //! Coordinates live Service `[automations]` guardrails, owner reauthorization,
-//! colocated `trusted_unattended` admission, the O(1) background scheduler,
-//! authenticated HTTP routes, and Web Push v2 delivery.
+//! server-side Machine/workspace/Provider placement resolution, colocated
+//! `trusted_unattended` admission, the O(1) background scheduler, authenticated
+//! HTTP routes, and Web Push v2 delivery.
 
 pub mod api;
 pub mod auth;
@@ -17,7 +18,10 @@ use std::time::Duration;
 use tokio::sync::Notify;
 
 use super::AppState;
-use crate::automations::spec::ValidationPolicy;
+use crate::automations::ResolvedPlacementV1;
+use crate::automations::spec::{
+    AutomationSpecV1, ExecutionProfile, ValidationPolicy, WorkspaceMode,
+};
 use crate::config::schema::{
     AUTOMATIONS_DEFAULT_TIMEOUT, AUTOMATIONS_ENABLED, AUTOMATIONS_MANUAL_RUN_MIN_INTERVAL,
     AUTOMATIONS_MAX_CONCURRENT_PER_ACCOUNT, AUTOMATIONS_MAX_CONCURRENT_RUNS,
@@ -27,15 +31,29 @@ use crate::config::schema::{
 };
 use crate::store::automations::AdmissionLimits;
 
-/// Process-local wake handle for the Automations scheduler loop.
+/// Process-local wake handle and active run tracker for the Automations scheduler loop.
 #[derive(Clone, Default)]
 pub struct Coordinator {
     pub wake: Arc<Notify>,
+    pub in_flight_runs: Arc<parking_lot::Mutex<std::collections::HashSet<String>>>,
 }
 
 impl Coordinator {
     pub fn wake(&self) {
         self.wake.notify_one();
+    }
+
+    pub fn try_claim_observer(&self, run_id: &str) -> bool {
+        self.in_flight_runs.lock().insert(run_id.to_owned())
+    }
+
+    pub fn release_observer(&self, run_id: &str) {
+        self.in_flight_runs.lock().remove(run_id);
+    }
+
+    #[must_use]
+    pub fn has_observer(&self, run_id: &str) -> bool {
+        self.in_flight_runs.lock().contains(run_id)
     }
 }
 
@@ -84,6 +102,7 @@ impl ServicePolicy {
         ValidationPolicy {
             min_interval_ms: self.min_interval_ms,
             max_timeout_ms: self.max_timeout_ms,
+            allow_future_profiles: false,
         }
     }
 
@@ -132,6 +151,233 @@ pub fn check_trusted_unattended_placement(
         return Err("colocated_trusted_unattended_refused");
     }
     Ok(())
+}
+
+/// Resolve an Automation's authoritative execution/runtime Machines, cryptographic
+/// enrollment fingerprints, enrolled workspace path, and exact unattended-eligible
+/// Provider (`codex` or `claude-code`, never `antigravity` or unresolved `auto`)
+/// strictly from server-owned state (`docs/automations.md` §2.2, §4.1).
+pub async fn resolve_authoritative_placement(
+    state: &AppState,
+    owner_user_id: &str,
+    spec: &AutomationSpecV1,
+    requested_runtime_machine_id: Option<&str>,
+) -> Result<ResolvedPlacementV1, (&'static str, String)> {
+    let Some(store) = state.store.as_ref() else {
+        return Err(("store_unavailable", "Store unavailable".into()));
+    };
+    let machines = store
+        .list_machines()
+        .await
+        .map_err(|e| ("store_unavailable", e.to_string()))?;
+
+    let exec_id = spec.target.machine.trim().to_owned();
+    let exec_machine = machines
+        .iter()
+        .find(|m| m.id == exec_id && !m.revoked)
+        .ok_or_else(|| {
+            (
+                "machine_not_enrolled",
+                format!("Execution Machine `{exec_id}` is not enrolled or has been revoked"),
+            )
+        })?;
+    let exec_fp = auth::machine_fingerprint(state, &exec_id)
+        .await
+        .map_err(|code| {
+            (
+                code,
+                format!("Execution Machine `{exec_id}` failed key verification ({code})"),
+            )
+        })?;
+
+    let runtime_id = requested_runtime_machine_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&exec_id)
+        .to_owned();
+    let runtime_machine = machines
+        .iter()
+        .find(|m| m.id == runtime_id && !m.revoked)
+        .ok_or_else(|| {
+            (
+                "machine_not_enrolled",
+                format!("Runtime Machine `{runtime_id}` is not enrolled or has been revoked"),
+            )
+        })?;
+    let runtime_fp = auth::machine_fingerprint(state, &runtime_id)
+        .await
+        .map_err(|code| {
+            (
+                code,
+                format!("Runtime Machine `{runtime_id}` failed key verification ({code})"),
+            )
+        })?;
+
+    if spec.agent.execution_profile == ExecutionProfile::TrustedUnattended
+        && let Err(code) = check_trusted_unattended_placement(state, &exec_id, &runtime_id)
+    {
+        return Err((
+            code,
+            "Colocated trusted_unattended execution requires explicit host flag --allow-colocated-trusted-unattended".into(),
+        ));
+    }
+
+    // Resolve workspace strictly from execution Machine's advertised inventory.
+    let (workspace_id, workspace_canonical_path) =
+        resolve_workspace_for_placement(spec, exec_machine, &exec_id)?;
+
+    // Resolve exact unattended-eligible Provider before approval (`auto` -> concrete id).
+    let resolved_provider = resolve_eligible_provider(spec, runtime_machine)?;
+
+    // Verify pinned provider account belongs to owner and is available if specified.
+    let provider_account_id = if let Some(acct) = spec
+        .agent
+        .account
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let registry = store
+            .provider_accounts(owner_user_id)
+            .await
+            .map_err(|e| ("store_unavailable", e.to_string()))?;
+        let ok = registry
+            .accounts
+            .iter()
+            .any(|a| a.id.as_str() == acct && a.available());
+        if !ok {
+            return Err((
+                "pinned_provider_account_unavailable",
+                format!("Pinned Provider account `{acct}` is unavailable for owner"),
+            ));
+        }
+        Some(acct.to_owned())
+    } else {
+        None
+    };
+
+    Ok(ResolvedPlacementV1 {
+        execution_machine_id: exec_id,
+        execution_machine_fingerprint: exec_fp,
+        runtime_machine_id: runtime_id,
+        runtime_machine_fingerprint: runtime_fp,
+        workspace_id,
+        workspace_canonical_path,
+        provider_id: resolved_provider,
+        provider_account_id,
+        pinned_runtime_id: spec
+            .preflight
+            .as_ref()
+            .filter(|p| p.enabled)
+            .map(|p| p.runtime.clone()),
+        pinned_exec_sha256: None,
+    })
+}
+
+fn resolve_workspace_for_placement(
+    spec: &AutomationSpecV1,
+    exec_machine: &crate::store::MachineRecord,
+    exec_id: &str,
+) -> Result<(String, String), (&'static str, String)> {
+    if spec.target.workspace.mode == WorkspaceMode::ContextOnly {
+        return Ok((String::new(), String::new()));
+    }
+    let project = spec
+        .target
+        .workspace
+        .project
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            (
+                "missing_project",
+                "Workspace mode requires an enrolled `target.workspace.project`".into(),
+            )
+        })?;
+    let workspaces: Vec<crate::machine_protocol::MachineWorkspace> = exec_machine
+        .inventory
+        .get("workspaces")
+        .cloned()
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default();
+    let ws = workspaces
+        .iter()
+        .find(|w| w.id == project || w.display_name == project)
+        .ok_or_else(|| {
+            (
+                "workspace_not_enrolled",
+                format!("Workspace `{project}` is not enrolled on Machine `{exec_id}`"),
+            )
+        })?;
+    if ws.canonical_path.trim().is_empty() || ws.canonical_path.contains('\0') {
+        return Err((
+            "workspace_not_enrolled",
+            format!("Workspace `{project}` on Machine `{exec_id}` has an invalid root path"),
+        ));
+    }
+    Ok((ws.id.clone(), ws.canonical_path.clone()))
+}
+
+fn resolve_eligible_provider(
+    spec: &AutomationSpecV1,
+    runtime_machine: &crate::store::MachineRecord,
+) -> Result<String, (&'static str, String)> {
+    let installed_ids: Vec<String> = runtime_machine
+        .inventory
+        .get("plugins")
+        .and_then(serde_json::Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    item.get("id")
+                        .or_else(|| item.get("provider_id"))
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    match spec.agent.provider.as_str() {
+        "codex" | "claude-code" => {
+            if !installed_ids.is_empty()
+                && !installed_ids.iter().any(|id| id == &spec.agent.provider)
+            {
+                return Err((
+                    "provider_not_installed",
+                    format!(
+                        "Provider `{}` is not installed on runtime Machine `{}`",
+                        spec.agent.provider, runtime_machine.id
+                    ),
+                ));
+            }
+            Ok(spec.agent.provider.clone())
+        }
+        "auto" => {
+            for candidate in ["codex", "claude-code"] {
+                if installed_ids.is_empty() || installed_ids.iter().any(|id| id == candidate) {
+                    return Ok(candidate.to_owned());
+                }
+            }
+            Err((
+                "no_eligible_provider_installed",
+                format!(
+                    "No unattended-eligible Provider (codex, claude-code) is installed on runtime Machine `{}`",
+                    runtime_machine.id
+                ),
+            ))
+        }
+        "antigravity" => Err((
+            "provider_not_eligible_for_automation",
+            "Antigravity is not eligible for unattended Automations".into(),
+        )),
+        other => Err((
+            "unsupported_provider",
+            format!("Unsupported Automation Provider `{other}`"),
+        )),
+    }
 }
 
 /// Owner-scoped live WebSocket broadcast when a run is marked seen.

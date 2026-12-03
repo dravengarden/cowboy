@@ -196,8 +196,46 @@ impl RunState {
     }
 
     #[must_use]
+    pub const fn has_started_execution(self) -> bool {
+        matches!(
+            self,
+            Self::PreflightRunning
+                | Self::SessionStarting
+                | Self::Running
+                | Self::AwaitingInput
+                | Self::Stopping
+                | Self::Settling
+        )
+    }
+
+    #[must_use]
     pub const fn is_triage_worthy(self) -> bool {
         matches!(self, Self::Completed | Self::NeedsAttention | Self::Failed)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChallengeKind {
+    Intent,
+    Challenge,
+}
+
+impl ChallengeKind {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Intent => "intent",
+            Self::Challenge => "challenge",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self> {
+        match raw {
+            "intent" => Ok(Self::Intent),
+            "challenge" => Ok(Self::Challenge),
+            other => bail!("unknown approval challenge kind {other:?}"),
+        }
     }
 }
 
@@ -271,6 +309,7 @@ pub struct AutomationRecord {
     pub title: String,
     pub description: String,
     pub state: AutomationState,
+    pub circuit_open_latched: bool,
     pub active_revision_id: Option<String>,
     pub pending_revision_id: Option<String>,
     pub last_run_id: Option<String>,
@@ -296,6 +335,7 @@ pub struct AutomationRevisionRecord {
     pub revision_seq: i64,
     pub approval_status: ApprovalStatus,
     pub definition_digest: String,
+    pub bundle_definition_digest: String,
     pub context_tree_digest: String,
     pub bundle_bytes: i64,
     pub canonical_config_json: String,
@@ -336,6 +376,11 @@ pub struct AutomationRunRecord {
     pub runtime_machine_id: String,
     pub session_id: Option<String>,
     pub active_turn_id: Option<String>,
+    pub worker_epoch: Option<String>,
+    pub command_id: Option<String>,
+    pub provider_generation_digest: Option<String>,
+    pub target_executor_digest: Option<String>,
+    pub workspace_incarnation_id: Option<String>,
     pub state: RunState,
     pub deferred_until_ms: Option<i64>,
     pub defer_expires_at_ms: Option<i64>,
@@ -346,6 +391,7 @@ pub struct AutomationRunRecord {
     pub state_disposition: Option<StateDisposition>,
     pub preflight_json: Option<String>,
     pub outcome_json: Option<String>,
+    pub malformed_outcome_attempted: bool,
     pub headline: Option<String>,
     pub summary_md: Option<String>,
     pub artifacts_json: Option<String>,
@@ -353,6 +399,8 @@ pub struct AutomationRunRecord {
     pub usage_json: Option<String>,
     pub error_code: Option<String>,
     pub error_detail: Option<String>,
+    pub stop_requested_at_ms: Option<i64>,
+    pub stop_reason: Option<String>,
     pub seen_at_ms: Option<i64>,
     pub created_at_ms: i64,
     pub started_at_ms: Option<i64>,
@@ -365,10 +413,15 @@ pub struct ApprovalChallengeRecord {
     pub challenge_id: String,
     pub automation_id: String,
     pub owner_user_id: String,
+    pub kind: ChallengeKind,
     pub action: ChallengeAction,
     pub revision_id: Option<String>,
     pub expected_definition_digest: Option<String>,
     pub expected_context_tree_digest: Option<String>,
+    pub expected_pause_epoch: i64,
+    pub expected_state: String,
+    pub operation_id: String,
+    pub browser_session_id: Option<String>,
     pub state: String,
     pub expires_at_ms: i64,
     pub consumed_at_ms: Option<i64>,
@@ -376,15 +429,20 @@ pub struct ApprovalChallengeRecord {
 }
 
 #[derive(Debug, Clone)]
+pub struct CallerMachinePlacement {
+    pub execution_machine_id: String,
+    pub runtime_machine_id: String,
+}
+
+#[derive(Debug, Clone)]
 pub struct StageRevisionInput {
     pub owner_user_id: String,
-    pub operation_id: String,
-    pub request_hash: String,
     pub existing_automation_id: Option<String>,
     pub slug: String,
     pub title: String,
     pub description: String,
     pub definition_digest: String,
+    pub bundle_definition_digest: String,
     pub context_tree_digest: String,
     pub bundle_bytes: i64,
     pub canonical_config_json: String,
@@ -403,9 +461,13 @@ pub struct StageRevisionInput {
     pub provider_id: String,
     pub provider_account_id: Option<String>,
     pub staged_by_session_id: Option<String>,
+    /// Optional verified caller placement (for MCP same-Machine enforcement).
+    pub caller_placement: Option<CallerMachinePlacement>,
+    pub operation_id: String,
+    pub request_hash: String,
     pub max_automations_per_owner: i64,
     pub max_pending_revisions_per_automation: i64,
-    pub max_revision_storage_bytes_per_owner: i64,
+    pub max_owner_bytes: i64,
     pub now_ms: i64,
 }
 
@@ -420,10 +482,15 @@ pub struct StageRevisionResult {
 pub struct CreateChallengeInput {
     pub automation_id: String,
     pub owner_user_id: String,
+    pub kind: ChallengeKind,
     pub action: ChallengeAction,
     pub revision_id: Option<String>,
     pub expected_definition_digest: Option<String>,
     pub expected_context_tree_digest: Option<String>,
+    pub expected_pause_epoch: i64,
+    pub expected_state: String,
+    pub operation_id: String,
+    pub browser_session_id: Option<String>,
     pub token_sha256: String,
     pub expires_at_ms: i64,
     pub now_ms: i64,
@@ -432,12 +499,16 @@ pub struct CreateChallengeInput {
 #[derive(Debug, Clone)]
 pub struct ConsumeChallengeInput {
     pub challenge_id: String,
-    pub token_sha256: String,
+    pub automation_id: String,
     pub owner_user_id: String,
     pub action: ChallengeAction,
+    pub token_sha256: String,
+    pub browser_session_id: String,
+    pub operation_id: String,
     pub expected_revision_id: Option<String>,
     pub expected_definition_digest: Option<String>,
     pub expected_context_tree_digest: Option<String>,
+    pub expected_pause_epoch: i64,
     pub next_slot_at_ms: Option<i64>,
     pub next_due_at_ms: Option<i64>,
     pub now_ms: i64,
@@ -451,12 +522,31 @@ pub struct AdmissionLimits {
 }
 
 #[derive(Debug, Clone)]
+pub struct AdvanceScheduleNeutralInput {
+    pub automation_id: String,
+    pub expected_revision_id: String,
+    pub expected_pause_epoch: i64,
+    pub expected_next_slot_at_ms: i64,
+    pub expected_next_due_at_ms: i64,
+    pub last_scheduled_slot_ms: i64,
+    pub next_slot_at_ms: Option<i64>,
+    pub next_due_at_ms: Option<i64>,
+    pub now_ms: i64,
+}
+
+#[derive(Debug, Clone)]
 pub struct ClaimScheduledSlotInput {
     pub automation_id: String,
+    pub expected_revision_id: String,
+    pub expected_pause_epoch: i64,
+    pub expected_next_slot_at_ms: i64,
+    pub expected_next_due_at_ms: i64,
     pub nominal_slot_ms: i64,
     pub due_at_ms: i64,
     pub next_slot_at_ms: Option<i64>,
     pub next_due_at_ms: Option<i64>,
+    /// Next slot to write when overlap skips an `after_completion` scheduled trigger.
+    pub next_slot_on_skip: Option<(i64, i64)>,
     pub overlap_policy: String,
     pub limits: AdmissionLimits,
     pub now_ms: i64,
@@ -469,6 +559,7 @@ pub struct AdmitManualRunInput {
     pub operation_id: String,
     pub request_hash: String,
     pub overlap_policy: String,
+    pub caller_placement: Option<CallerMachinePlacement>,
     pub limits: AdmissionLimits,
     pub now_ms: i64,
 }
@@ -482,6 +573,8 @@ pub enum AdmitRunOutcome {
     },
     QueuedFollowup {
         run: AutomationRunRecord,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stopping_previous_run_id: Option<String>,
     },
     DeferredCapacity {
         run: AutomationRunRecord,
@@ -491,6 +584,7 @@ pub enum AdmitRunOutcome {
         run: AutomationRunRecord,
     },
     SlotAlreadyClaimed,
+    StaleSnapshot,
     RateLimited {
         retry_after_ms: i64,
     },
@@ -500,6 +594,21 @@ pub enum AdmitRunOutcome {
     Replayed {
         response_json: String,
     },
+}
+
+#[derive(Debug, Clone)]
+pub struct BindRunLaunchInput<'a> {
+    pub run_id: &'a str,
+    pub expected_pause_epoch: i64,
+    pub session_id: &'a str,
+    pub turn_id: &'a str,
+    pub worker_epoch: &'a str,
+    pub command_id: &'a str,
+    pub provider_generation_digest: &'a str,
+    pub target_executor_digest: &'a str,
+    pub workspace_incarnation_id: &'a str,
+    pub base_state_version: i64,
+    pub now_ms: i64,
 }
 
 #[derive(Debug, Clone)]
@@ -532,6 +641,7 @@ pub struct SettleRunInput {
     pub notify_category: Option<String>,
     pub notify_expires_at_ms: Option<i64>,
     pub next_slot_after_completion: Option<(i64, i64)>,
+    pub update_schedule_anchor: bool,
     pub now_ms: i64,
 }
 
@@ -541,6 +651,16 @@ pub struct SettleRunResult {
     pub run: AutomationRunRecord,
     pub circuit_opened: bool,
     pub promoted_followup_run_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AutomationMachineFenceRecord {
+    pub run_id: String,
+    pub machine_id: String,
+    pub fence_kind: String,
+    pub state: String,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -569,6 +689,14 @@ pub struct AutomationNotificationDeliveryRecord {
     pub endpoint_sha256: String,
     pub subscription_generation: i64,
     pub attempts: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct EligiblePushDeliveryTarget {
+    pub endpoint: String,
+    pub p256dh: String,
+    pub auth: String,
+    pub subscription_generation: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

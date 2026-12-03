@@ -19,6 +19,37 @@ use crate::provider::{LaunchSpec, PreparedLaunch};
 use crate::runtime_wire::StartSession;
 use crate::worker_execution::{Client, Endpoint, LEDGER_ENV, Ledger};
 
+pub(super) fn validate_automation_run_binding(
+    args: &WorkerArgs,
+) -> Result<Option<crate::execution_environment::AutomationRunV1>> {
+    let automation_run = args
+        .execution_binding
+        .as_ref()
+        .and_then(|binding| binding.automation_run());
+    if let Some(binding) = &args.execution_binding
+        && binding
+            .record()
+            .get("phase")
+            .and_then(serde_json::Value::as_str)
+            == Some(crate::execution_environment::AUTOMATION_RUN_BINDING_PHASE)
+        && automation_run.is_none()
+    {
+        anyhow::bail!("malformed automation_run execution binding");
+    }
+    if let Some(auto) = &automation_run {
+        auto.validate().map_err(anyhow::Error::msg)?;
+        anyhow::ensure!(
+            auto.session_id == args.session_id && std::path::Path::new(&auto.cwd) == args.cwd,
+            "automation run worker identity mismatch"
+        );
+        anyhow::ensure!(
+            auto.provider_generation_digest == args.provider_generation_digest,
+            "automation run worker Provider generation digest mismatch"
+        );
+    }
+    Ok(automation_run)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn prepare(
     args: &WorkerArgs,
@@ -29,7 +60,11 @@ pub(super) async fn prepare(
     notify_tx: &mpsc::UnboundedSender<()>,
     spec: &mut LaunchSpec,
 ) -> Result<(Option<Endpoint>, Option<ManagedRound>)> {
-    let Some(binding) = args.execution_binding.as_ref().filter(|_| !managed_child) else {
+    let Some(binding) = args
+        .execution_binding
+        .as_ref()
+        .filter(|b| !managed_child && b.automation_run().is_none())
+    else {
         return Ok((None, None));
     };
     anyhow::ensure!(

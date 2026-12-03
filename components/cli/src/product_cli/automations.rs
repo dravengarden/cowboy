@@ -358,7 +358,8 @@ async fn run_diff(
     let path = automation_path(&target, "")?;
     let remote: Value = serde_json::from_str(&client.expect(Method::GET, &path, None).await?)?;
     let remote_digest = remote
-        .pointer("/active_revision/definition_digest")
+        .pointer("/active_revision/bundle_definition_digest")
+        .or_else(|| remote.pointer("/active_revision/definition_digest"))
         .and_then(Value::as_str);
     let remote_tree = remote
         .pointer("/active_revision/context_tree_digest")
@@ -435,14 +436,9 @@ fn stage_payload(captured: &CapturedContextBundle, operation_id: &str) -> Value 
     json!({
         "operation_id": operation_id,
         "slug": captured.spec.slug,
-        "canonical_config_json": captured.canonical_config_json,
-        "prompt_text": captured.prompt_text,
-        "definition_digest": captured.definition_digest,
-        "context_tree_digest": captured.context_tree_digest,
-        "bundle_bytes": captured.bundle_bytes,
         "spec": captured.spec,
+        "prompt_text": captured.prompt_text,
         "files": captured.files,
-        "pinned_files": captured.pinned_files,
     })
 }
 
@@ -452,13 +448,16 @@ async fn create_challenge(
     action: &str,
     revision_id: Option<&str>,
 ) -> Result<Value> {
-    let path = automation_path(automation, "/challenges")?;
+    // CLI creates a secret-free approval intent only; confirmation proof is minted
+    // and consumed inside a freshly stepped-up interactive browser session.
+    let path = automation_path(automation, "/intents")?;
     let body = json!({
         "action": action,
         "revision_id": revision_id,
+        "operation_id": format!("op-{}", Uuid::new_v4()),
     });
     let raw = client.expect(Method::POST, &path, Some(&body)).await?;
-    serde_json::from_str(&raw).context("decoding approval challenge response")
+    serde_json::from_str(&raw).context("decoding approval intent response")
 }
 
 fn automation_path(id_or_slug: &str, suffix: &str) -> Result<String> {

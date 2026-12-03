@@ -1,9 +1,12 @@
-//! Owner reauthorization (4-point gate), Machine fingerprint pinning, and
-//! single-use browser approval challenge tokens (`docs/automations.md` §4.1).
+//! Owner reauthorization (4-point gate), Machine fingerprint pinning, fresh
+//! browser step-up verification, and single-use approval challenge tokens
+//! (`docs/automations.md` §4.1).
 
 use std::io::Read as _;
 
 use anyhow::{Context as _, Result};
+use axum::http::StatusCode;
+use cowboy_server_auth::server::product_session_has_recent_step_up;
 
 use super::super::{AppState, AuthenticatedProductRequest};
 use crate::admin::AdminRole;
@@ -59,22 +62,54 @@ pub async fn reauthorize_owner(
     Ok(user)
 }
 
-/// Approval-sensitive actions (`approve`, `reject`, `resume_circuit`, `archive`)
-/// must be completed from an interactive authenticated browser cookie session,
-/// never an ambient host CLI device token or agent caller.
+/// Interactive authenticated browser cookie check (without requiring recent step-up,
+/// e.g. for inspecting a pending approval intent or updating browser push prefs).
 pub fn require_interactive_browser(
     auth: &AuthenticatedProductRequest,
-) -> std::result::Result<(), &'static str> {
-    if auth.caller != RequestCaller::Person || auth.cookie_session.is_none() {
-        return Err("browser_approval_required");
+) -> std::result::Result<&str, (StatusCode, &'static str)> {
+    let Some(session) = auth.cookie_session.as_ref() else {
+        return Err((StatusCode::FORBIDDEN, "browser_approval_required"));
+    };
+    if auth.caller != RequestCaller::Person || session.principal_class == "automation" {
+        return Err((StatusCode::FORBIDDEN, "browser_approval_required"));
     }
     if matches!(auth.principal.role, AdminRole::Viewer) {
-        return Err("permission_denied");
+        return Err((StatusCode::FORBIDDEN, "permission_denied"));
     }
-    Ok(())
+    Ok(session.session_id.as_str())
 }
 
-/// Non-Viewer product owner/operator check for staging, pausing, manual runs.
+/// Privileged approval actions (`create_challenge`, `approve`, `reject`,
+/// `resume_circuit`, `archive`) require an interactive browser cookie session
+/// with a FRESH step-up verification (`product_session_has_recent_step_up`).
+/// Returns the bound `browser_session_id` on success, or `428 Precondition Required`
+/// when step-up has expired.
+pub fn require_stepped_up_browser(
+    auth: &AuthenticatedProductRequest,
+    now_ms: i64,
+) -> std::result::Result<&str, (StatusCode, &'static str)> {
+    let session_id = require_interactive_browser(auth)?;
+    let Some(session) = auth.cookie_session.as_ref() else {
+        return Err((StatusCode::FORBIDDEN, "browser_approval_required"));
+    };
+    if !product_session_has_recent_step_up(session, now_ms) {
+        return Err((StatusCode::PRECONDITION_REQUIRED, "step_up_required"));
+    }
+    Ok(session_id)
+}
+
+/// Report whether the caller's interactive browser cookie currently satisfies
+/// Cowboy's recent step-up threshold.
+#[must_use]
+pub fn browser_has_recent_step_up(auth: &AuthenticatedProductRequest, now_ms: i64) -> bool {
+    auth.caller == RequestCaller::Person
+        && auth
+            .cookie_session
+            .as_ref()
+            .is_some_and(|session| product_session_has_recent_step_up(session, now_ms))
+}
+
+/// Non-Viewer product owner/operator check for staging, pausing, manual runs, intents.
 pub fn require_mutable_principal(
     auth: &AuthenticatedProductRequest,
 ) -> std::result::Result<(), &'static str> {
@@ -85,8 +120,8 @@ pub fn require_mutable_principal(
 }
 
 /// Compute the current enrollment fingerprint of a Machine from its persisted
-/// public key (`""` for `"local"`). Returns `Err` if a remote Machine is not
-/// enrolled or has been revoked.
+/// public key. Fails closed if a non-local Machine is missing, revoked, or has
+/// no enrolled public key (never returns an empty string).
 pub async fn machine_fingerprint(
     state: &AppState,
     machine_id: &str,
@@ -97,11 +132,22 @@ pub async fn machine_fingerprint(
     let Some(store) = state.store.as_ref() else {
         return Err("store_unavailable");
     };
+    let machines = store
+        .list_machines()
+        .await
+        .map_err(|_| "store_unavailable")?;
+    let Some(machine) = machines.into_iter().find(|m| m.id == machine_id) else {
+        return Err("machine_not_enrolled");
+    };
+    if machine.revoked {
+        return Err("machine_revoked");
+    }
     let pubkey = store
         .machine_public_key(machine_id)
         .await
         .map_err(|_| "store_unavailable")?
-        .ok_or("machine_not_enrolled")?;
+        .filter(|key| !key.trim().is_empty())
+        .ok_or("machine_fingerprint_missing")?;
     Ok(sha256_prefixed(pubkey.as_bytes()))
 }
 
@@ -126,19 +172,13 @@ pub fn hash_token(token: &str) -> String {
     sha256_prefixed(token.as_bytes())
 }
 
+/// Build a secret-free browser URL pointing at an opaque approval intent.
+/// Confirmation secrets are never placed in URL query strings.
 #[must_use]
-pub fn build_approval_url(
-    public_origins: &[String],
-    automation_id: &str,
-    challenge_id: &str,
-    token: &str,
-    action: &str,
-) -> String {
+pub fn build_intent_url(public_origins: &[String], automation_id: &str, intent_id: &str) -> String {
     let base = public_origins
         .first()
         .map(|s| s.trim_end_matches('/'))
         .unwrap_or("");
-    format!(
-        "{base}/?automation={automation_id}&challenge={challenge_id}&token={token}&action={action}"
-    )
+    format!("{base}/?automation={automation_id}&approval_intent={intent_id}")
 }

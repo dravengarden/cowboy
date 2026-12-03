@@ -1,9 +1,9 @@
 //! Automation Web Push v2 delivery drain (`docs/automations.md` §6).
 //!
-//! Sends rollback-safe v2 payloads (`destinationKind: "automation_run"`) only to
-//! subscriptions whose `web_push_subscription_capabilities.max_payload_version >= 2`
-//! and whose `subscription_generation`, owner, `automation_notification_prefs`,
-//! `seen_at_ms IS NULL`, and expiry all still match at delivery time.
+//! Sends rollback-safe v2 payloads (`destinationKind: "automation_run"`) using a
+//! single joined eligibility + key-fetch query bound to the exact
+//! `web_push_subscriptions.subscription_generation`, owner, `seen_at_ms IS NULL`,
+//! capability (`max_payload_version >= 2`), preferences, and expiry.
 
 use std::time::Duration;
 
@@ -51,25 +51,17 @@ async fn deliver_one(
             )
             .await;
     }
-    let eligible = store
-        .verify_automation_delivery_eligibility(
+    // Single atomic joined eligibility check + subscription key fetch using `now_ms`
+    // so re-enrollment between check and fetch can never encrypt to replacement keys.
+    let Some(target) = store
+        .fetch_eligible_automation_delivery_target(
+            &delivery.dedupe_key,
             &delivery.run_id,
             &delivery.endpoint_sha256,
             delivery.subscription_generation,
             &delivery.category,
+            now_ms,
         )
-        .await?;
-    if !eligible {
-        return store
-            .finish_automation_notification_delivery(
-                &delivery.dedupe_key,
-                &delivery.endpoint_sha256,
-                "dropped",
-            )
-            .await;
-    }
-    let Some(subscription) = store
-        .web_push_subscription(&delivery.endpoint_sha256)
         .await?
     else {
         return store
@@ -100,8 +92,8 @@ async fn deliver_one(
     let ttl = u64::try_from(delivery.expires_at_ms.saturating_sub(now_ms))
         .map_or(Duration::ZERO, Duration::from_millis);
     let keys = SubscriptionKeys {
-        p256dh: subscription.p256dh,
-        auth: subscription.auth,
+        p256dh: target.p256dh,
+        auth: target.auth,
     };
     let req = PushRequest {
         payload: payload.as_bytes(),
@@ -109,11 +101,7 @@ async fn deliver_one(
         ttl,
         topic: &push_topic(&tag),
     };
-    match state
-        .web_push
-        .send(&subscription.endpoint, &keys, &req)
-        .await
-    {
+    match state.web_push.send(&target.endpoint, &keys, &req).await {
         Ok(resp) if resp.status.is_success() => {
             store
                 .finish_automation_notification_delivery(
@@ -124,8 +112,12 @@ async fn deliver_one(
                 .await
         }
         Ok(resp) if matches!(resp.status.as_u16(), 404 | 410) => {
+            // Generation-guarded deletion so a late 410 never deletes a replacement enrollment.
             let _ = store
-                .remove_web_push_subscription(&delivery.endpoint_sha256)
+                .remove_web_push_subscription_if_generation(
+                    &delivery.endpoint_sha256,
+                    target.subscription_generation,
+                )
                 .await;
             store
                 .finish_automation_notification_delivery(

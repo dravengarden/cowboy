@@ -74,6 +74,14 @@ fn automation_routes() -> Router<Arc<AppState>> {
             post(automations::api::stage).layer(DefaultBodyLimit::max(1024 * 1024)),
         )
         .route(
+            "/api/automations/{id}/intents",
+            post(automations::api::create_intent),
+        )
+        .route(
+            "/api/automations/{id}/intents/{intent_id}",
+            get(automations::api::get_intent),
+        )
+        .route(
             "/api/automations/{id}/challenges",
             post(automations::api::create_challenge),
         )
@@ -109,6 +117,10 @@ fn automation_routes() -> Router<Arc<AppState>> {
         .route(
             "/api/automations/{id}/runs/{run_id}/seen",
             post(automations::api::mark_seen),
+        )
+        .route(
+            "/api/automations/{id}/runs/{run_id}/continue",
+            post(automations::api::continue_run),
         )
 }
 

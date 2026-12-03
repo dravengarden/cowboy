@@ -173,24 +173,69 @@ impl CronSchedule {
         Some(zoned.timestamp().as_millisecond())
     }
 
-    /// Estimate the shortest interval between consecutive firings (sampled over
-    /// 64 consecutive slots from a reference timestamp) to enforce `min_interval`.
+    /// Estimate the shortest interval between consecutive firings across both
+    /// civil cadence and DST timezone transitions over a 4-year cycle (including
+    /// a leap year), returning `None` when the expression has no reachable slot.
     #[must_use]
     pub fn min_interval_ms(&self) -> Option<i64> {
-        // 2026-01-01T00:00:00Z
-        let mut cursor = 1_767_225_600_000_i64;
-        let mut prev: Option<i64> = None;
+        // 2026-01-01T00:00:00Z .. 2030-01-01T00:00:00Z (covers leap year 2028 + DST)
+        let start_ms = 1_767_225_600_000_i64;
+        let end_ms = 1_893_456_000_000_i64;
+        let first = self.next_slot_after(start_ms)?;
+
         let mut min_gap: Option<i64> = None;
-        for _ in 0..64 {
-            let next = self.next_slot_after(cursor)?;
-            if let Some(p) = prev {
-                let gap = next - p;
-                if gap > 0 {
-                    min_gap = Some(min_gap.map_or(gap, |g| g.min(gap)));
+        let mut sample_from = |origin_ms: i64, count: usize| {
+            let mut cursor = origin_ms;
+            let mut prev: Option<i64> = None;
+            for _ in 0..count {
+                let Some(next) = self.next_slot_after(cursor) else {
+                    break;
+                };
+                if let Some(p) = prev {
+                    let gap = next.saturating_sub(p);
+                    if gap > 0 {
+                        min_gap = Some(min_gap.map_or(gap, |g| g.min(gap)));
+                    }
                 }
+                prev = Some(next);
+                cursor = next;
             }
-            prev = Some(next);
-            cursor = next;
+        };
+
+        // 1. Sample sequential slots from start_ms (covers high-frequency civil cadence).
+        sample_from(start_ms, 256);
+
+        // 2. Sample a 48h window across every DST transition in the 4-year cycle
+        //    so spring-forward compressions (e.g. 01:00 and 03:00 -> 1h apart)
+        //    are always observed even when January cadence is wider.
+        if let Ok(mut ts) = Timestamp::from_millisecond(start_ms) {
+            let mut transitions_checked = 0usize;
+            while transitions_checked < 16 {
+                let Some(trans) = self.tz.following(ts).next() else {
+                    break;
+                };
+                let t_ms = trans.timestamp().as_millisecond();
+                if t_ms > end_ms {
+                    break;
+                }
+                transitions_checked += 1;
+                sample_from(t_ms.saturating_sub(48 * 3_600_000), 16);
+                ts = trans.timestamp();
+            }
+        }
+
+        // 3. For ultra-sparse schedules (e.g., once per leap day or once/year),
+        //    ensure we at least have a finite positive gap between the first two slots.
+        if min_gap.is_none() {
+            if let Some(second) = self.next_slot_after(first) {
+                let gap = second.saturating_sub(first);
+                if gap > 0 {
+                    min_gap = Some(gap);
+                }
+            } else {
+                // Reachable exactly once across the 8-year horizon.
+                min_gap = Some(365 * 86_400_000_i64);
+            }
         }
         min_gap
     }
@@ -377,17 +422,24 @@ pub enum MisfireDecision {
     RunNow {
         nominal_slot_ms: i64,
         due_at_ms: i64,
+        skipped_count: u64,
+        next_slot: Option<NextSlot>,
     },
     SkippedMisfire {
         skipped_slot_ms: i64,
+        skipped_count: u64,
+        next_slot: Option<NextSlot>,
     },
 }
 
-/// Evaluate misfire strictly against `next_due_at_ms` (`docs/automations.md` §3.2)
-/// so a restart between `next_slot_ms` and `next_due_at_ms` never misclassifies a
-/// pending slot as missed.
+/// Evaluate misfire strictly against `next_due_at_ms` (`docs/automations.md` §3.2),
+/// scanning any accumulated backlog up to `now_ms` so the *latest* due jittered
+/// slot within the misfire window runs once and all older backlog slots are
+/// atomically consumed without replaying on later ticks.
 pub fn evaluate_misfire(
+    automation_id: &str,
     trigger: &TriggerSpec,
+    anchor_ms: i64,
     next_slot_ms: i64,
     next_due_at_ms: i64,
     now_ms: i64,
@@ -395,17 +447,98 @@ pub fn evaluate_misfire(
     if now_ms < next_due_at_ms {
         return Ok(MisfireDecision::NotDueYet);
     }
-    let lag = now_ms.saturating_sub(next_due_at_ms);
+
+    let mut latest = NextSlot {
+        nominal_slot_ms: next_slot_ms,
+        due_at_ms: next_due_at_ms,
+    };
+    let mut skipped_count: u64 = 0;
+
+    // For Interval + AfterCompletion, there is no backlog of independent nominal
+    // slots; only the stored slot is evaluated and the next cursor is set on completion.
+    let next_future = if matches!(
+        (trigger.kind, trigger.interval_anchor),
+        (TriggerKind::Interval, IntervalAnchor::AfterCompletion)
+    ) {
+        None
+    } else {
+        // Fast-forward through due slots up to now_ms (O(1) arithmetic jump for
+        // fixed-anchor intervals; bounded scan for cron).
+        if trigger.kind == TriggerKind::Interval
+            && let Some(every_raw) = trigger.every.as_deref()
+        {
+            let every_ms = parse_duration_ms(every_raw)?;
+            if now_ms > latest.nominal_slot_ms.saturating_add(every_ms) {
+                let jump_steps = (now_ms - latest.nominal_slot_ms) / every_ms;
+                if jump_steps > 1 {
+                    let candidate_slot = latest
+                        .nominal_slot_ms
+                        .saturating_add((jump_steps - 1).saturating_mul(every_ms));
+                    let candidate_due = candidate_slot.saturating_add(deterministic_jitter_ms(
+                        automation_id,
+                        candidate_slot,
+                        trigger.jitter_seconds,
+                    ));
+                    if candidate_due <= now_ms {
+                        skipped_count = skipped_count
+                            .saturating_add(u64::try_from(jump_steps - 1).unwrap_or(0));
+                        latest = NextSlot {
+                            nominal_slot_ms: candidate_slot,
+                            due_at_ms: candidate_due,
+                        };
+                    }
+                }
+            }
+        }
+
+        let mut future: Option<NextSlot> = None;
+        // Walk forward from `latest` until the first slot whose `due_at_ms > now_ms`.
+        for _ in 0..10_000 {
+            let Some(cand) = compute_next_slot(
+                automation_id,
+                trigger,
+                anchor_ms,
+                Some(latest.nominal_slot_ms),
+                latest.nominal_slot_ms,
+            )?
+            else {
+                break;
+            };
+            if cand.due_at_ms <= now_ms {
+                skipped_count = skipped_count.saturating_add(1);
+                latest = cand;
+            } else {
+                future = Some(cand);
+                break;
+            }
+        }
+        if future.is_none() {
+            future = compute_next_slot(
+                automation_id,
+                trigger,
+                anchor_ms,
+                Some(latest.nominal_slot_ms),
+                now_ms,
+            )?;
+        }
+        future
+    };
+
+    let lag = now_ms.saturating_sub(latest.due_at_ms);
     // Small normal dispatch grace (60s) is always on-time even under policy=skip.
     if lag <= 60_000 {
         return Ok(MisfireDecision::RunNow {
-            nominal_slot_ms: next_slot_ms,
-            due_at_ms: next_due_at_ms,
+            nominal_slot_ms: latest.nominal_slot_ms,
+            due_at_ms: latest.due_at_ms,
+            skipped_count,
+            next_slot: next_future,
         });
     }
     match trigger.misfire.policy {
         MisfirePolicy::Skip => Ok(MisfireDecision::SkippedMisfire {
-            skipped_slot_ms: next_slot_ms,
+            skipped_slot_ms: latest.nominal_slot_ms,
+            skipped_count: skipped_count.saturating_add(1),
+            next_slot: next_future,
         }),
         MisfirePolicy::RunOnceWithin => {
             let window_ms = parse_duration_ms(
@@ -417,12 +550,16 @@ pub fn evaluate_misfire(
             )?;
             if lag <= window_ms {
                 Ok(MisfireDecision::RunNow {
-                    nominal_slot_ms: next_slot_ms,
-                    due_at_ms: next_due_at_ms,
+                    nominal_slot_ms: latest.nominal_slot_ms,
+                    due_at_ms: latest.due_at_ms,
+                    skipped_count,
+                    next_slot: next_future,
                 })
             } else {
                 Ok(MisfireDecision::SkippedMisfire {
-                    skipped_slot_ms: next_slot_ms,
+                    skipped_slot_ms: latest.nominal_slot_ms,
+                    skipped_count: skipped_count.saturating_add(1),
+                    next_slot: next_future,
                 })
             }
         }
@@ -499,23 +636,77 @@ mod tests {
         };
         // Between nominal slot and jittered due time -> NotDueYet!
         assert_eq!(
-            evaluate_misfire(&trigger, 1_000_000, 1_045_000, 1_020_000).unwrap(),
+            evaluate_misfire(
+                "auto-1", &trigger, 1_000_000, 1_000_000, 1_045_000, 1_020_000
+            )
+            .unwrap(),
             MisfireDecision::NotDueYet
         );
         // Within 10m window after due_at_ms -> RunNow!
-        assert_eq!(
-            evaluate_misfire(&trigger, 1_000_000, 1_045_000, 1_300_000).unwrap(),
+        assert!(matches!(
+            evaluate_misfire(
+                "auto-1", &trigger, 1_000_000, 1_000_000, 1_045_000, 1_300_000
+            )
+            .unwrap(),
             MisfireDecision::RunNow {
                 nominal_slot_ms: 1_000_000,
-                due_at_ms: 1_045_000
+                due_at_ms: 1_045_000,
+                skipped_count: 0,
+                next_slot: Some(_),
             }
-        );
-        // Past 10m window -> SkippedMisfire!
-        assert_eq!(
-            evaluate_misfire(&trigger, 1_000_000, 1_045_000, 2_000_000).unwrap(),
+        ));
+        // Past 10m window with no newer due slot -> SkippedMisfire!
+        assert!(matches!(
+            evaluate_misfire(
+                "auto-1", &trigger, 1_000_000, 1_000_000, 1_045_000, 2_000_000
+            )
+            .unwrap(),
             MisfireDecision::SkippedMisfire {
-                skipped_slot_ms: 1_000_000
+                skipped_slot_ms: 1_000_000,
+                skipped_count: 1,
+                next_slot: Some(_),
             }
-        );
+        ));
+
+        // Backlog recovery: stored slot is 5 hours old (outside 10m window),
+        // but slot #5 (at +5h) is 2 minutes old (inside 10m window) -> must
+        // pick latest eligible slot and advance next_slot past entire backlog!
+        let hour = 3_600_000_i64;
+        let base_slot = 1_700_000_000_000_i64;
+        let base_due = base_slot + deterministic_jitter_ms("auto-1", base_slot, 60);
+        let fifth_slot = base_slot + 5 * hour;
+        let fifth_due = fifth_slot + deterministic_jitter_ms("auto-1", fifth_slot, 60);
+        let now = fifth_due + 120_000;
+        let decision =
+            evaluate_misfire("auto-1", &trigger, base_slot, base_slot, base_due, now).unwrap();
+        match decision {
+            MisfireDecision::RunNow {
+                nominal_slot_ms,
+                due_at_ms,
+                skipped_count,
+                next_slot,
+            } => {
+                assert_eq!(nominal_slot_ms, fifth_slot);
+                assert_eq!(due_at_ms, fifth_due);
+                assert_eq!(skipped_count, 5);
+                let next = next_slot.expect("next future slot");
+                assert_eq!(next.nominal_slot_ms, base_slot + 6 * hour);
+                assert!(next.due_at_ms > now);
+            }
+            other => panic!("expected RunNow for latest backlog slot, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn cron_min_interval_catches_dst_spring_forward_compression_and_unreachable_dates() {
+        // 01:00 and 03:00 in America/New_York are 2h apart in winter, but only 1h apart
+        // on spring-forward Sunday (01:00 EST = 06:00Z -> 03:00 EDT = 07:00Z)!
+        let cron = CronSchedule::parse("0 1,3 * * *", "America/New_York").expect("cron");
+        let min_gap = cron.min_interval_ms().expect("reachable");
+        assert_eq!(min_gap, 3_600_000, "DST compression to 1h must be caught");
+
+        // February 30 has no reachable firing slot.
+        let impossible = CronSchedule::parse("0 9 30 2 *", "UTC").expect("parse");
+        assert_eq!(impossible.min_interval_ms(), None);
     }
 }

@@ -664,21 +664,22 @@ SUPERAGENT_READ_SDK: r#"export interface Cowboy{superagent: {catalog():CodeP;doc
 "#,
 }
 
-/// Complete `commands` declarations and action signatures; discovered on demand.
+/// Complete `automations` declarations and action signatures; discovered on demand.
 const AUTOMATIONS_TYPES: &str = r#"
 // Cowboy Automations (docs/automations.md).
-// Reads:
+// Reads (all replies bounded <= 16 KiB):
 // - cowboy.automations.list({include_archived?}) -> {enabled,colocated_trusted_unattended_enabled,automations[]}
-// - cowboy.automations.get(id_or_slug) -> {automation,active_revision,pending_revision,recent_runs[]}
+// - cowboy.automations.get(id_or_slug,{file?,offset?,chars?}) -> {automation,active_revision_summary,pending_revision_summary,recent_runs[],file_window?}
+//   Pass file:"automation.jsonc"|"PROMPT.md"|"<rel>" with {offset,chars<=4000} for windowed revision text.
 // - cowboy.automations.runs(id_or_slug,{limit?}) -> {automation_id,runs[]}
 // - cowboy.automations.run_detail(run_id) -> {run}
 // - cowboy.automations.triage({limit?}) -> {items[],unread_count}
-// Actions via cowboy_execute:
-// - automations.check (read-only, no operation): {spec} -> {valid,diagnostics[]}
-// - automations.stage (requires operation): {automation?,spec,prompt_text,files?} -> stages pending_approval revision (human browser approval always required)
-// - automations.pause (requires operation): {automation} -> pauses scheduled dispatch (increments pause_epoch)
+// Actions via cowboy_execute (all require operation; inline args <= 32 KiB, pass dir for larger local bundles):
+// - automations.check (requires operation): {spec} | {dir} -> {valid,diagnostics[]}
+// - automations.stage (requires operation): {automation?,files,runtime_machine_id?} | {automation?,dir,runtime_machine_id?} -> stages pending_approval revision (human browser approval always required)
+// - automations.pause (requires operation): {automation} -> pauses scheduled dispatch (same Machine only; preserves circuit_open_latched)
 // - automations.run_now (requires operation): {automation} -> rate-limited manual trigger (same Machine only)
-// - automations.mark_seen (requires operation): {automation,run_id} -> marks run seen & clears triage
+// - automations.mark_seen (requires operation): {automation,run_id} -> marks terminal run seen & clears triage
 // - automations.report_outcome (automation_run sessions only, requires operation): AutomationOutcomeV1 (<= 16 KiB)
 // Receipts: cowboy_receipt({domain:"automations",operation}).
 "#;

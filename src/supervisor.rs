@@ -550,8 +550,13 @@ impl Supervisor {
         target: Option<&crate::send_delivery::DeliveryTarget>,
         next_checkpoint: bool,
     ) -> Result<crate::remote_runtime::SteeringDelivery, String> {
-        if self.hub.is_managed_child(session_id) || self.hub.is_subagent_child(session_id) {
-            return Err("managed and subagent child conversations do not accept steering".into());
+        if self.hub.is_managed_child(session_id)
+            || self.hub.is_subagent_child(session_id)
+            || self.hub.is_automation_run(session_id)
+        {
+            return Err(
+                "managed, subagent, and automation run conversations do not accept steering".into(),
+            );
         }
         if self.hub.clear_pending(session_id) {
             return Err("the conversation is being cleared; send after it finishes".into());
@@ -574,8 +579,8 @@ impl Supervisor {
         target: &crate::send_delivery::DeliveryTarget,
         cmid: String,
     ) -> Result<crate::remote_runtime::SteeringDelivery, String> {
-        if self.hub.is_managed_child(session_id) {
-            return Err("managed child is read-only".into());
+        if self.hub.is_managed_child(session_id) || self.hub.is_automation_run(session_id) {
+            return Err("managed child or automation run is controller-owned".into());
         }
         self.runtime_for_session(session_id)?
             .start_cancel_turn(session_id, target, cmid)
@@ -600,7 +605,7 @@ impl Supervisor {
         &self,
         session_id: &str,
     ) -> Option<crate::send_delivery::DeliveryTarget> {
-        if self.hub.is_managed_child(session_id) {
+        if self.hub.is_managed_child(session_id) || self.hub.is_automation_run(session_id) {
             return None;
         }
         self.runtime_for_session(session_id)
@@ -664,6 +669,7 @@ impl Supervisor {
     }
 
     #[allow(clippy::too_many_lines)]
+    #[allow(clippy::too_many_lines)]
     pub fn send_traced_after_execution_recovery(
         &self,
         session_id: &str,
@@ -706,6 +712,7 @@ impl Supervisor {
             );
             return Err(crate::provider_behavior::NATIVE_RESTORE_TIMEOUT_HOLD.to_owned());
         }
+        self.hub.authorize_automation_prompt(session_id, &command)?;
         if let AgentCommand::Prompt(_, cmid, _) = &command
             && !cmid
                 .as_deref()

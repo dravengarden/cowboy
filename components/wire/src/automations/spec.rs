@@ -498,6 +498,10 @@ pub fn parse_jsonc(raw: &str) -> Result<AutomationSpecV1> {
 pub struct ValidationPolicy {
     pub min_interval_ms: i64,
     pub max_timeout_ms: i64,
+    /// When false (Phase 1A default), reject deferred Phase 1B/2 profiles
+    /// (`interactive_approval`, `workspace_write_unattended`, and `allow_calls`
+    /// on `trusted_unattended`).
+    pub allow_future_profiles: bool,
 }
 
 impl Default for ValidationPolicy {
@@ -505,6 +509,7 @@ impl Default for ValidationPolicy {
         Self {
             min_interval_ms: 5 * 60_000,
             max_timeout_ms: 60 * 60_000,
+            allow_future_profiles: false,
         }
     }
 }
@@ -515,12 +520,74 @@ impl AutomationSpecV1 {
     pub fn validate(&self, policy: ValidationPolicy) -> Vec<Diagnostic> {
         let mut diags = Vec::new();
         self.validate_identity(&mut diags);
+        self.validate_nul_fields(policy, &mut diags);
         self.validate_trigger(policy, &mut diags);
-        self.validate_profile_matrix(&mut diags);
+        self.validate_profile_matrix(policy, &mut diags);
         self.validate_agent_and_prompt(policy, &mut diags);
         self.validate_preflight(&mut diags);
         self.validate_outcome(&mut diags);
         diags
+    }
+
+    fn validate_nul_fields(&self, policy: ValidationPolicy, diags: &mut Vec<Diagnostic>) {
+        if self.description.len() > 2048 {
+            diags.push(Diagnostic::new(
+                "invalid_description",
+                "description",
+                "description exceeds 2048 bytes",
+                "Shorten `description` to at most 2048 bytes.",
+            ));
+        }
+        let mut check = |key: &str, value: &str| {
+            if value.contains('\0') {
+                diags.push(Diagnostic::new(
+                    "forbidden_nul_byte",
+                    key,
+                    format!("`{key}` must not contain NUL bytes"),
+                    "Remove NUL bytes from persisted string fields.",
+                ));
+            }
+        };
+        check("schema", &self.schema);
+        check("slug", &self.slug);
+        check("title", &self.title);
+        check("description", &self.description);
+        check("target.machine", &self.target.machine);
+        if let Some(v) = &self.target.workspace.project {
+            check("target.workspace.project", v);
+        }
+        if let Some(v) = &self.target.workspace.branch {
+            check("target.workspace.branch", v);
+        }
+        check("agent.provider", &self.agent.provider);
+        if let Some(v) = &self.agent.preset {
+            check("agent.preset", v);
+        }
+        if let Some(v) = &self.agent.account {
+            check("agent.account", v);
+        }
+        for (i, skill) in self.agent.skills.iter().enumerate() {
+            check(&format!("agent.skills[{i}]"), skill);
+        }
+        check("prompt.file", &self.prompt.file);
+        if let Some(v) = &self.prompt.memory_topic {
+            check("prompt.memory_topic", v);
+        }
+        if let Some(pf) = &self.preflight {
+            check("preflight.runtime", &pf.runtime);
+            check("preflight.script", &pf.script);
+            for (i, arg) in pf.args.iter().enumerate() {
+                check(&format!("preflight.args[{i}]"), arg);
+            }
+        }
+        if !policy.allow_future_profiles && self.agent.session_mode == SessionMode::RollingWindow {
+            diags.push(Diagnostic::new(
+                "session_mode_unavailable_in_phase_1a",
+                "agent.session_mode",
+                "`rolling_window` session mode is deferred to Phase 2",
+                "Use `fresh_isolated` in Phase 1A.",
+            ));
+        }
     }
 
     fn validate_identity(&self, diags: &mut Vec<Diagnostic>) {
@@ -608,8 +675,8 @@ impl AutomationSpecV1 {
                 }
                 if !expr.trim().is_empty() && !tz.trim().is_empty() {
                     match super::schedule::CronSchedule::parse(expr, tz) {
-                        Ok(cron) => {
-                            if let Some(min_gap) = cron.min_interval_ms() {
+                        Ok(cron) => match cron.min_interval_ms() {
+                            Some(min_gap) => {
                                 cadence_ms = Some(min_gap);
                                 if min_gap < policy.min_interval_ms {
                                     diags.push(Diagnostic::new(
@@ -620,7 +687,15 @@ impl AutomationSpecV1 {
                                     ));
                                 }
                             }
-                        }
+                            None => {
+                                diags.push(Diagnostic::new(
+                                    "unreachable_cron_schedule",
+                                    "trigger.expr",
+                                    format!("cron expression `{expr}` has no reachable firing slot"),
+                                    "Fix the calendar fields (e.g., avoid impossible dates like February 30).",
+                                ));
+                            }
+                        },
                         Err(err) => diags.push(Diagnostic::new(
                             "invalid_cron",
                             "trigger.expr",
@@ -691,61 +766,65 @@ impl AutomationSpecV1 {
         }
     }
 
-    fn validate_profile_matrix(&self, diags: &mut Vec<Diagnostic>) {
+    fn validate_read_only_offline_profile(&self, mode: WorkspaceMode, diags: &mut Vec<Diagnostic>) {
+        if !matches!(
+            mode,
+            WorkspaceMode::ContextOnly | WorkspaceMode::ReadOnlySnapshot
+        ) {
+            diags.push(Diagnostic::new(
+                "incompatible_workspace_mode",
+                "target.workspace.mode",
+                "`read_only_offline` allows only `context_only` or `read_only_snapshot`",
+                "Switch `target.workspace.mode` to `read_only_snapshot` or `context_only`.",
+            ));
+        }
+        if !self.agent.skills.is_empty() {
+            diags.push(Diagnostic::new(
+                "incompatible_skills",
+                "agent.skills",
+                "`read_only_offline` disables skills/plugins; non-empty `agent.skills` is rejected",
+                "Set `agent.skills` to `[]` for `read_only_offline`.",
+            ));
+        }
+        if !self.agent.cowboy_read_scopes.is_empty() {
+            diags.push(Diagnostic::new(
+                "incompatible_mcp_scopes",
+                "agent.cowboy_read_scopes",
+                "`read_only_offline` disables Cowboy MCP; `cowboy_read_scopes` must be empty",
+                "Set `agent.cowboy_read_scopes` to `[]`.",
+            ));
+        }
+        if self.agent.allow_calls {
+            diags.push(Diagnostic::new(
+                "incompatible_allow_calls",
+                "agent.allow_calls",
+                "`read_only_offline` cannot enable child calls",
+                "Set `agent.allow_calls` to `false`.",
+            ));
+        }
+        if self.agent.approval_timeout.is_some() {
+            diags.push(Diagnostic::new(
+                "unexpected_approval_timeout",
+                "agent.approval_timeout",
+                "`approval_timeout` is allowed only on `interactive_approval`",
+                "Set `agent.approval_timeout` to `null`.",
+            ));
+        }
+        if self.prompt.memory_topic.is_some() {
+            diags.push(Diagnostic::new(
+                "incompatible_memory_topic",
+                "prompt.memory_topic",
+                "`read_only_offline` disables Matrix memory recall/ingestion; `prompt.memory_topic` must be null",
+                "Set `prompt.memory_topic` to `null`.",
+            ));
+        }
+    }
+
+    fn validate_profile_matrix(&self, policy: ValidationPolicy, diags: &mut Vec<Diagnostic>) {
         let mode = self.target.workspace.mode;
         match self.agent.execution_profile {
             ExecutionProfile::ReadOnlyOffline => {
-                if !matches!(
-                    mode,
-                    WorkspaceMode::ContextOnly | WorkspaceMode::ReadOnlySnapshot
-                ) {
-                    diags.push(Diagnostic::new(
-                        "incompatible_workspace_mode",
-                        "target.workspace.mode",
-                        "`read_only_offline` allows only `context_only` or `read_only_snapshot`",
-                        "Switch `target.workspace.mode` to `read_only_snapshot` or `context_only`.",
-                    ));
-                }
-                if !self.agent.skills.is_empty() {
-                    diags.push(Diagnostic::new(
-                        "incompatible_skills",
-                        "agent.skills",
-                        "`read_only_offline` disables skills/plugins; non-empty `agent.skills` is rejected",
-                        "Set `agent.skills` to `[]` for `read_only_offline`.",
-                    ));
-                }
-                if !self.agent.cowboy_read_scopes.is_empty() {
-                    diags.push(Diagnostic::new(
-                        "incompatible_mcp_scopes",
-                        "agent.cowboy_read_scopes",
-                        "`read_only_offline` disables Cowboy MCP; `cowboy_read_scopes` must be empty",
-                        "Set `agent.cowboy_read_scopes` to `[]`.",
-                    ));
-                }
-                if self.agent.allow_calls {
-                    diags.push(Diagnostic::new(
-                        "incompatible_allow_calls",
-                        "agent.allow_calls",
-                        "`read_only_offline` cannot enable child calls",
-                        "Set `agent.allow_calls` to `false`.",
-                    ));
-                }
-                if self.agent.approval_timeout.is_some() {
-                    diags.push(Diagnostic::new(
-                        "unexpected_approval_timeout",
-                        "agent.approval_timeout",
-                        "`approval_timeout` is allowed only on `interactive_approval`",
-                        "Set `agent.approval_timeout` to `null`.",
-                    ));
-                }
-                if self.prompt.memory_topic.is_some() {
-                    diags.push(Diagnostic::new(
-                        "incompatible_memory_topic",
-                        "prompt.memory_topic",
-                        "`read_only_offline` disables Matrix memory recall/ingestion; `prompt.memory_topic` must be null",
-                        "Set `prompt.memory_topic` to `null`.",
-                    ));
-                }
+                self.validate_read_only_offline_profile(mode, diags);
             }
             ExecutionProfile::TrustedUnattended => {
                 if self.agent.read_confinement != ReadConfinement::HostWideAcknowledged {
@@ -764,8 +843,24 @@ impl AutomationSpecV1 {
                         "Set `agent.approval_timeout` to `null`.",
                     ));
                 }
+                if !policy.allow_future_profiles && self.agent.allow_calls {
+                    diags.push(Diagnostic::new(
+                        "allow_calls_unavailable_in_phase_1a",
+                        "agent.allow_calls",
+                        "`allow_calls` subtree delegation is deferred to Phase 1B",
+                        "Set `agent.allow_calls` to `false` in Phase 1A.",
+                    ));
+                }
             }
             ExecutionProfile::InteractiveApproval => {
+                if !policy.allow_future_profiles {
+                    diags.push(Diagnostic::new(
+                        "profile_unavailable_in_phase_1a",
+                        "agent.execution_profile",
+                        "`interactive_approval` is deferred to Phase 1B",
+                        "Use `read_only_offline` or `trusted_unattended` in Phase 1A.",
+                    ));
+                }
                 if !matches!(
                     mode,
                     WorkspaceMode::ContextOnly
@@ -795,6 +890,14 @@ impl AutomationSpecV1 {
                 }
             }
             ExecutionProfile::WorkspaceWriteUnattended => {
+                if !policy.allow_future_profiles {
+                    diags.push(Diagnostic::new(
+                        "profile_unavailable_in_phase_1a",
+                        "agent.execution_profile",
+                        "`workspace_write_unattended` is deferred to Phase 2",
+                        "Use `read_only_offline` or `trusted_unattended` in Phase 1A.",
+                    ));
+                }
                 if !matches!(
                     mode,
                     WorkspaceMode::ContextOnly | WorkspaceMode::IsolatedWorktree
@@ -1366,5 +1469,33 @@ mod tests {
                 "template {tmpl} failed validation: {diags:?}"
             );
         }
+    }
+
+    #[test]
+    fn phase_1a_rejects_future_profiles_nul_and_dst_floor_violation() {
+        let raw = r#"{
+            "schema": "cowboy.automation/v1",
+            "slug": "future-task",
+            "title": "Bad\u0000Title",
+            "trigger": { "kind": "cron", "expr": "0 1,3 * * *", "timezone": "America/New_York" },
+            "target": { "machine": "hawk", "workspace": { "mode": "isolated_worktree", "project": "cowboy" } },
+            "agent": {
+                "provider": "codex",
+                "execution_profile": "workspace_write_unattended",
+                "read_confinement": "strict_inputs",
+                "session_mode": "rolling_window"
+            },
+            "prompt": { "file": "PROMPT.md" }
+        }"#;
+        let spec = parse_jsonc(raw).expect("parse");
+        let policy = ValidationPolicy {
+            min_interval_ms: 90 * 60_000,
+            ..ValidationPolicy::default()
+        };
+        let codes: BTreeSet<String> = spec.validate(policy).into_iter().map(|d| d.code).collect();
+        assert!(codes.contains("forbidden_nul_byte"));
+        assert!(codes.contains("below_min_interval"));
+        assert!(codes.contains("profile_unavailable_in_phase_1a"));
+        assert!(codes.contains("session_mode_unavailable_in_phase_1a"));
     }
 }

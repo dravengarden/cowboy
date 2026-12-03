@@ -9,12 +9,15 @@ pub mod types;
 use anyhow::Result;
 
 use super::{StorageBackend, Store};
+pub use runs::MarkSeenOutcome;
 pub use types::{
-    AdmissionLimits, AdmitManualRunInput, AdmitRunOutcome, ApprovalChallengeRecord, ApprovalStatus,
+    AdmissionLimits, AdmitManualRunInput, AdmitRunOutcome, AdvanceScheduleNeutralInput,
+    ApprovalChallengeRecord, ApprovalStatus, AutomationMachineFenceRecord,
     AutomationNotificationDeliveryRecord, AutomationNotificationIntentRecord,
     AutomationNotificationPrefsRecord, AutomationRecord, AutomationRevisionRecord,
-    AutomationRunRecord, AutomationState, ChallengeAction, ClaimScheduledSlotInput,
-    ConsumeChallengeInput, CreateChallengeInput, OperationReceiptRecord, RecordRunReportInput,
+    AutomationRunRecord, AutomationState, BindRunLaunchInput, CallerMachinePlacement,
+    ChallengeAction, ChallengeKind, ClaimScheduledSlotInput, ConsumeChallengeInput,
+    CreateChallengeInput, EligiblePushDeliveryTarget, OperationReceiptRecord, RecordRunReportInput,
     RunState, SettleRunInput, SettleRunResult, StageRevisionInput, StageRevisionResult,
     StateDisposition, TriageRunItem, TriggerSource,
 };
@@ -99,6 +102,7 @@ impl Store {
         &self,
         owner_user_id: &str,
         automation_id: &str,
+        caller_placement: Option<&CallerMachinePlacement>,
         operation_id: &str,
         request_hash: &str,
         now_ms: i64,
@@ -108,6 +112,7 @@ impl Store {
             pause_automation(
                 owner_user_id,
                 automation_id,
+                caller_placement,
                 operation_id,
                 request_hash,
                 now_ms
@@ -117,22 +122,9 @@ impl Store {
 
     pub async fn advance_automation_schedule_neutral(
         &self,
-        automation_id: &str,
-        last_scheduled_slot_ms: i64,
-        next_slot_at_ms: Option<i64>,
-        next_due_at_ms: Option<i64>,
-        now_ms: i64,
+        input: &AdvanceScheduleNeutralInput,
     ) -> Result<bool> {
-        dispatch!(
-            self,
-            advance_automation_schedule_neutral(
-                automation_id,
-                last_scheduled_slot_ms,
-                next_slot_at_ms,
-                next_due_at_ms,
-                now_ms,
-            )
-        )
+        dispatch!(self, advance_automation_schedule_neutral(input))
     }
 
     pub async fn due_automations(&self, now_ms: i64, limit: i64) -> Result<Vec<AutomationRecord>> {
@@ -157,6 +149,32 @@ impl Store {
         dispatch!(self, admit_manual_automation_run(input))
     }
 
+    pub async fn re_admit_deferred_automation_run(
+        &self,
+        run_id: &str,
+        limits: AdmissionLimits,
+        next_backoff_ms: i64,
+        now_ms: i64,
+    ) -> Result<Option<AutomationRunRecord>> {
+        dispatch!(
+            self,
+            re_admit_deferred_automation_run(run_id, limits, next_backoff_ms, now_ms)
+        )
+    }
+
+    pub async fn claim_admitted_run_for_dispatch(
+        &self,
+        run_id: &str,
+        target_state: RunState,
+        limits: AdmissionLimits,
+        now_ms: i64,
+    ) -> Result<Option<AutomationRunRecord>> {
+        dispatch!(
+            self,
+            claim_admitted_run_for_dispatch(run_id, target_state, limits, now_ms)
+        )
+    }
+
     pub async fn list_automation_runs(
         &self,
         automation_id: &str,
@@ -179,21 +197,27 @@ impl Store {
     pub async fn list_automation_triage_runs(
         &self,
         owner_user_id: &str,
+        unread_only: bool,
         limit: i64,
     ) -> Result<Vec<TriageRunItem>> {
-        dispatch!(self, list_automation_triage_runs(owner_user_id, limit))
-    }
-
-    pub async fn mark_automation_run_seen(
-        &self,
-        owner_user_id: &str,
-        run_id: &str,
-        now_ms: i64,
-    ) -> Result<Option<AutomationRunRecord>> {
         dispatch!(
             self,
-            mark_automation_run_seen(owner_user_id, run_id, now_ms)
+            list_automation_triage_runs(owner_user_id, unread_only, limit)
         )
+    }
+
+    pub async fn list_admitted_automation_runs(
+        &self,
+        limit: i64,
+    ) -> Result<Vec<AutomationRunRecord>> {
+        dispatch!(self, list_admitted_automation_runs(limit))
+    }
+
+    pub async fn list_stopping_automation_runs(
+        &self,
+        limit: i64,
+    ) -> Result<Vec<AutomationRunRecord>> {
+        dispatch!(self, list_stopping_automation_runs(limit))
     }
 
     pub async fn due_deferred_automation_runs(
@@ -208,10 +232,35 @@ impl Store {
         dispatch!(self, active_automation_runs_for_recovery())
     }
 
-    pub async fn mark_automation_run_deferred(
+    pub async fn list_pending_automation_fences(
+        &self,
+        machine_id: Option<&str>,
+        limit: i64,
+    ) -> Result<Vec<AutomationMachineFenceRecord>> {
+        dispatch!(self, list_pending_automation_fences(machine_id, limit))
+    }
+
+    pub async fn confirm_automation_fence(&self, run_id: &str, now_ms: i64) -> Result<bool> {
+        dispatch!(self, confirm_automation_fence(run_id, now_ms))
+    }
+
+    pub async fn transition_automation_run_state(
         &self,
         run_id: &str,
-        state: RunState,
+        from_states: &[RunState],
+        to_state: RunState,
+        now_ms: i64,
+    ) -> Result<bool> {
+        dispatch!(
+            self,
+            transition_automation_run_state(run_id, from_states, to_state, now_ms)
+        )
+    }
+
+    pub async fn defer_automation_run(
+        &self,
+        run_id: &str,
+        defer_state: RunState,
         deferred_until_ms: i64,
         defer_expires_at_ms: i64,
         reason: &str,
@@ -219,41 +268,28 @@ impl Store {
     ) -> Result<bool> {
         dispatch!(
             self,
-            mark_automation_run_deferred(
+            defer_automation_run(
                 run_id,
-                state,
+                defer_state,
                 deferred_until_ms,
                 defer_expires_at_ms,
                 reason,
-                now_ms,
+                now_ms
             )
         )
     }
 
-    pub async fn transition_automation_run_state(
+    pub async fn request_stop_automation_run(
         &self,
         run_id: &str,
-        expected_from: &[RunState],
-        to: RunState,
+        reason: &str,
         now_ms: i64,
     ) -> Result<bool> {
-        dispatch!(
-            self,
-            transition_automation_run_state(run_id, expected_from, to, now_ms)
-        )
+        dispatch!(self, request_stop_automation_run(run_id, reason, now_ms))
     }
 
-    pub async fn bind_automation_run_session(
-        &self,
-        run_id: &str,
-        session_id: &str,
-        turn_id: &str,
-        now_ms: i64,
-    ) -> Result<bool> {
-        dispatch!(
-            self,
-            bind_automation_run_session(run_id, session_id, turn_id, now_ms)
-        )
+    pub async fn bind_automation_run_launch(&self, input: &BindRunLaunchInput<'_>) -> Result<bool> {
+        dispatch!(self, bind_automation_run_launch(input))
     }
 
     pub async fn record_automation_run_report(
@@ -261,6 +297,32 @@ impl Store {
         input: &RecordRunReportInput<'_>,
     ) -> Result<bool> {
         dispatch!(self, record_automation_run_report(input))
+    }
+
+    pub async fn mark_automation_run_malformed_outcome(
+        &self,
+        run_id: &str,
+        turn_id: &str,
+        detail: &str,
+        now_ms: i64,
+    ) -> Result<bool> {
+        dispatch!(
+            self,
+            mark_automation_run_malformed_outcome(run_id, turn_id, detail, now_ms)
+        )
+    }
+
+    pub async fn mark_automation_run_seen(
+        &self,
+        owner_user_id: &str,
+        automation_id: &str,
+        run_id: &str,
+        now_ms: i64,
+    ) -> Result<MarkSeenOutcome> {
+        dispatch!(
+            self,
+            mark_automation_run_seen(owner_user_id, automation_id, run_id, now_ms)
+        )
     }
 
     pub async fn settle_automation_run_terminal(
@@ -308,6 +370,28 @@ impl Store {
         dispatch!(self, due_automation_notification_deliveries(now_ms, limit))
     }
 
+    pub async fn fetch_eligible_automation_delivery_target(
+        &self,
+        dedupe_key: &str,
+        run_id: &str,
+        endpoint_sha256: &str,
+        expected_generation: i64,
+        category: &str,
+        now_ms: i64,
+    ) -> Result<Option<EligiblePushDeliveryTarget>> {
+        dispatch!(
+            self,
+            fetch_eligible_automation_delivery_target(
+                dedupe_key,
+                run_id,
+                endpoint_sha256,
+                expected_generation,
+                category,
+                now_ms
+            )
+        )
+    }
+
     pub async fn finish_automation_notification_delivery(
         &self,
         dedupe_key: &str,
@@ -333,65 +417,32 @@ impl Store {
                 dedupe_key,
                 endpoint_sha256,
                 attempts,
-                next_attempt_at_ms,
+                next_attempt_at_ms
             )
         )
     }
 
-    pub async fn upsert_web_push_subscription_capability(
+    #[allow(clippy::too_many_arguments)]
+    pub async fn upsert_automation_push_settings(
         &self,
         endpoint_sha256: &str,
         owner_user_id: &str,
-        max_payload_version: i64,
-        now_ms: i64,
-    ) -> Result<i64> {
-        dispatch!(
-            self,
-            upsert_web_push_subscription_capability(
-                endpoint_sha256,
-                owner_user_id,
-                max_payload_version,
-                now_ms,
-            )
-        )
-    }
-
-    pub async fn upsert_automation_notification_prefs(
-        &self,
-        endpoint_sha256: &str,
-        owner_user_id: &str,
+        advertised_max_payload_version: Option<i64>,
         completed: bool,
         needs_attention: bool,
         failed: bool,
         now_ms: i64,
-    ) -> Result<()> {
+    ) -> Result<i64> {
         dispatch!(
             self,
-            upsert_automation_notification_prefs(
+            upsert_automation_push_settings(
                 endpoint_sha256,
                 owner_user_id,
+                advertised_max_payload_version,
                 completed,
                 needs_attention,
                 failed,
-                now_ms,
-            )
-        )
-    }
-
-    pub async fn verify_automation_delivery_eligibility(
-        &self,
-        run_id: &str,
-        endpoint_sha256: &str,
-        expected_generation: i64,
-        category: &str,
-    ) -> Result<bool> {
-        dispatch!(
-            self,
-            verify_automation_delivery_eligibility(
-                run_id,
-                endpoint_sha256,
-                expected_generation,
-                category,
+                now_ms
             )
         )
     }

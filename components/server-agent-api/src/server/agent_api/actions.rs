@@ -710,9 +710,6 @@ async fn execute(
     if action == "subagents.define" {
         return super::subagent_actions::execute_define(state, meta, args).await;
     }
-    if action == "automations.check" {
-        return super::automation_actions::execute_check(state, args);
-    }
     let operation = operation
         .filter(|id| super::manifest::validate_operation_id(id))
         .ok_or("invalid_operation")?;
@@ -735,7 +732,8 @@ async fn execute(
         }
         "subagents.stop" => super::subagent_actions::execute_stop(state, meta, args).await,
         "subagents.kill" => super::subagent_actions::execute_kill(state, meta, args).await,
-        "automations.stage"
+        "automations.check"
+        | "automations.stage"
         | "automations.pause"
         | "automations.run_now"
         | "automations.mark_seen"
