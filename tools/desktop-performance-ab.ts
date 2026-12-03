@@ -131,7 +131,30 @@ try {
     }),
   ]);
   if (mounted?.ok !== true) throw new Error(JSON.stringify(mounted));
+  await page.send("Page.bringToFront");
+  const initial = await page.evaluate<{ online: boolean; visible: boolean; idle: boolean }>(
+    `({online: navigator.onLine, visible: document.visibilityState === "visible", idle: typeof requestIdleCallback === "function"})`,
+  );
+  if (!initial.online) {
+    // The disposable browser may only have loopback. Every app request is
+    // still intercepted, but the collector needs the browser's online state.
+    await page.send("Network.overrideNetworkState", {
+      offline: false,
+      latency: 0,
+      downloadThroughput: -1,
+      uploadThroughput: -1,
+    });
+  }
+  if (
+    !(await page.evaluate(
+      "navigator.onLine && document.visibilityState === 'visible' && typeof requestIdleCallback === 'function'",
+    ))
+  ) {
+    throw new Error(`Chrome cannot run the pilot's idle scheduler: ${JSON.stringify(initial)}`);
+  }
   await page.evaluate("cowboyPerf.switchSessions(8)");
+  const warmup = await trial(page, true);
+  console.error(`Validated ${warmup.uploads} pilot uploads before timing`);
   const control: [Trial, Trial][] = [];
   const comparison: [Trial, Trial][] = [];
   for (let i = 0; i < CONTROL_PAIRS; i++) {
@@ -162,6 +185,7 @@ try {
     passed,
     browser: page.browser,
     fixture_sha256: page.digest,
+    warmup,
     control_pairs: control,
     comparison_pairs: comparison,
     results,
