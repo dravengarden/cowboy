@@ -3,7 +3,7 @@
 import { writeFile } from "node:fs/promises";
 import { openFixturePage, type FixturePage } from "./cdp-fixture.ts";
 
-const [endpoint, output] = process.argv.slice(2);
+const [endpoint, output, mode] = process.argv.slice(2);
 if (!endpoint || !output) throw new Error("Pass the loopback CDP endpoint and an output JSON path");
 
 const metrics = {
@@ -197,52 +197,60 @@ try {
   ) {
     throw new Error(`Chrome cannot run the pilot's idle scheduler: ${JSON.stringify(initial)}`);
   }
-  await page.evaluate("cowboyPerf.switchSessions(8)");
-  const warmup = await trial(page, true);
-  console.error(`Validated ${warmup.uploads} pilot uploads before timing`);
-  const control: [Trial, Trial][] = [];
-  const comparison: [Trial, Trial][] = [];
-  for (let i = 0; i < CONTROL_PAIRS; i++) {
-    control.push([await trial(page, false), await trial(page, false)]);
-    if ((i + 1) % 4 === 0) console.error(`Completed ${i + 1}/${CONTROL_PAIRS} off/off pairs`);
+  if (mode === "--operations-only") {
+    const instruments = await checkAdditionalOperations(page);
+    const receipt = { fixture_sha256: page.digest, browser: page.browser, instruments };
+    await writeFile(output, `${JSON.stringify(receipt, null, 2)}\n`);
+    console.log(JSON.stringify(receipt));
+  } else {
+    const testedInstruments = await checkAdditionalOperations(page);
+    await page.evaluate("cowboyPerf.setPilot(false)");
+    await page.evaluate("cowboyPerf.switchSessions(8)");
+    const warmup = await trial(page, true);
+    console.error(`Validated ${warmup.uploads} pilot uploads before timing`);
+    const control: [Trial, Trial][] = [];
+    const comparison: [Trial, Trial][] = [];
+    for (let i = 0; i < CONTROL_PAIRS; i++) {
+      control.push([await trial(page, false), await trial(page, false)]);
+      if ((i + 1) % 4 === 0) console.error(`Completed ${i + 1}/${CONTROL_PAIRS} off/off pairs`);
+    }
+    for (let i = 0; i < PAIRED_TRIALS; i++) {
+      const first = await trial(page, i % 2 !== 0);
+      const second = await trial(page, !first.enabled);
+      comparison.push(first.enabled ? [second, first] : [first, second]);
+      if ((i + 1) % 4 === 0) console.error(`Completed ${i + 1}/${PAIRED_TRIALS} off/on pairs`);
+    }
+    const results = Object.fromEntries(
+      METRICS.map((metric) => {
+        const noise = Math.max(
+          ...interval(control.map(([a, b]) => b[metric] - a[metric])).map(Math.abs),
+        );
+        const differences = comparison.map(([off, on]) => on[metric] - off[metric]);
+        const confidence = interval(differences);
+        const limit = metrics[metric];
+        const pass = noise <= limit && confidence[1] <= limit;
+        return [metric, { noise, limit, delta: quantile(differences, 0.5), confidence, pass }];
+      }),
+    );
+    const overlappingTrials = comparison.filter(([, on]) => on.switch_uploads > 0).length;
+    const switchCaptureExercised = overlappingTrials >= PAIRED_TRIALS / 2;
+    const passed = switchCaptureExercised && Object.values(results).every((item) => item.pass);
+    const receipt = {
+      schema: "cowboy.desktop-performance-ab/v1",
+      passed,
+      browser: page.browser,
+      fixture_sha256: page.digest,
+      warmup,
+      tested_instruments: testedInstruments,
+      control_pairs: control,
+      comparison_pairs: comparison,
+      overlap: { trials: overlappingTrials, required: PAIRED_TRIALS / 2 },
+      results,
+    };
+    await writeFile(output, `${JSON.stringify(receipt, null, 2)}\n`);
+    console.log(JSON.stringify({ passed, browser: page.browser, overlap: receipt.overlap, results }));
+    if (!passed) process.exitCode = 1;
   }
-  for (let i = 0; i < PAIRED_TRIALS; i++) {
-    const first = await trial(page, i % 2 !== 0);
-    const second = await trial(page, !first.enabled);
-    comparison.push(first.enabled ? [second, first] : [first, second]);
-    if ((i + 1) % 4 === 0) console.error(`Completed ${i + 1}/${PAIRED_TRIALS} off/on pairs`);
-  }
-  const results = Object.fromEntries(
-    METRICS.map((metric) => {
-      const noise = Math.max(
-        ...interval(control.map(([a, b]) => b[metric] - a[metric])).map(Math.abs),
-      );
-      const differences = comparison.map(([off, on]) => on[metric] - off[metric]);
-      const confidence = interval(differences);
-      const limit = metrics[metric];
-      const pass = noise <= limit && confidence[1] <= limit;
-      return [metric, { noise, limit, delta: quantile(differences, 0.5), confidence, pass }];
-    }),
-  );
-  const overlappingTrials = comparison.filter(([, on]) => on.switch_uploads > 0).length;
-  const switchCaptureExercised = overlappingTrials >= PAIRED_TRIALS / 2;
-  const passed = switchCaptureExercised && Object.values(results).every((item) => item.pass);
-  const testedInstruments = await checkAdditionalOperations(page);
-  const receipt = {
-    schema: "cowboy.desktop-performance-ab/v1",
-    passed,
-    browser: page.browser,
-    fixture_sha256: page.digest,
-    warmup,
-    tested_instruments: testedInstruments,
-    control_pairs: control,
-    comparison_pairs: comparison,
-    overlap: { trials: overlappingTrials, required: PAIRED_TRIALS / 2 },
-    results,
-  };
-  await writeFile(output, `${JSON.stringify(receipt, null, 2)}\n`);
-  console.log(JSON.stringify({ passed, browser: page.browser, overlap: receipt.overlap, results }));
-  if (!passed) process.exitCode = 1;
 } finally {
   await page.close();
 }
