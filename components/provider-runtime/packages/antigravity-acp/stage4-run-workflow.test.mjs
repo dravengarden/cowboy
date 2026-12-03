@@ -300,7 +300,14 @@ test("Facade.call() enforces read_only_inherit, pre-Finish dirty worktree check,
       allow_mcp: false,
     },
     onProcessCall: async (method, params) => {
-      if (method === "process/start") return { processId: "p-git" };
+      if (method === "process/start") {
+        assert.match(params.processId, /^cowboy-agy-/);
+        assert.match(params.cwd, /^file:\/\//);
+        assert.deepEqual(params.env, {});
+        assert.equal(params.pipeStdin, false);
+        assert.equal(params.arg0, null);
+        return { processId: params.processId };
+      }
       if (params.afterSeq === null) {
         return {
           chunks: [

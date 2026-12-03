@@ -2,7 +2,8 @@
 // Exposes:
 //   - `RunWorkflow` and `StopWorkflow` on root Antigravity sessions when `cowboyWorkflows` is enabled
 //   - `Finish` on workflow child agent sessions (with pre-Finish clean-git check on writable worktrees)
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { pathToFileURL } from "node:url";
 import { ENV_POLICY, ToolError } from "./facade-tools.mjs";
 
 const TURN_TAG_RE =
@@ -87,25 +88,30 @@ async function callCowboyExecute(facade, action, args, operation, beforeSend) {
  */
 async function inspectWritableWorktreeGitState(facade, signal) {
   const script =
+    'export PATH="$PATH:/run/current-system/sw/bin:/usr/bin:/bin"; ' +
     'if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then printf "NOT_GIT\\n"; exit 2; fi; ' +
     "status=$(git status --porcelain) || exit $?; " +
     'if [ -n "$status" ]; then printf "DIRTY\\n%s\\n" "$status"; exit 3; fi; ' +
     "head=$(git rev-parse --verify HEAD) || exit $?; " +
     'printf "CLEAN\\t%s\\n" "$head"';
+  const processId = `cowboy-agy-${randomUUID()}`;
+  const shell =
+    typeof facade.shell === "string" && facade.shell.length > 0 ? facade.shell : "/bin/sh";
   const started = await facade.connection.call(
     "process/start",
     {
-      argv: ["/bin/sh", "-c", script],
-      cwd: facade.root,
-      envPolicy: ENV_POLICY,
-      timeoutMs: GIT_CHECK_TIMEOUT_MS,
-      outputCapBytes: 32 * 1024,
+      processId,
+      argv: [shell, "-c", script],
+      cwd: pathToFileURL(facade.root).href,
+      env: {},
       tty: false,
+      pipeStdin: false,
+      arg0: null,
+      envPolicy: ENV_POLICY,
     },
     { signal, timeoutMs: GIT_CHECK_TIMEOUT_MS + 5_000 },
   );
-  const processId = started?.processId;
-  if (!processId) {
+  if (started?.processId !== processId) {
     throw new ToolError("git_verification_failed: Could not inspect git worktree before Finish.");
   }
   const buffers = [];
