@@ -203,7 +203,9 @@ async fn run_apply(
     if let Some(reason) = reason {
         body["reason"] = json!(reason);
     }
-    client.expect(Method::POST, "/api/experiments", Some(&body)).await
+    client
+        .expect(Method::POST, "/api/experiments", Some(&body))
+        .await
 }
 
 pub async fn run(args: ExperimentsArgs) -> Result<()> {
@@ -214,7 +216,10 @@ pub async fn run(args: ExperimentsArgs) -> Result<()> {
             expected_revision,
             reason,
             format,
-        } => (format, run_apply(&client, file, expected_revision, reason).await?),
+        } => (
+            format,
+            run_apply(&client, file, expected_revision, reason).await?,
+        ),
         ExperimentsCommand::List {
             state,
             layer,

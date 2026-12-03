@@ -444,7 +444,9 @@ async fn handle(
             }))
         }
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({"tools": if enabled { tools(actions, v2_compact) } else { json!([]) }})),
+        "tools/list" => {
+            Ok(json!({"tools": if enabled { tools(actions, v2_compact) } else { json!([]) }}))
+        }
         "resources/list" => Ok(json!({"resources": if enabled {
             json!([{"uri": SDK_URI, "name": "Cowboy agent SDK", "mimeType": "text/typescript"}])
         } else {
@@ -973,7 +975,9 @@ mod tests {
             init_cmd["capabilities"]["experimental"]["cowboySwarm"]["enabled"],
             true
         );
-        let list = handle("tools/list", &Value::Null, old.clone()).await.unwrap();
+        let list = handle("tools/list", &Value::Null, old.clone())
+            .await
+            .unwrap();
         assert_eq!(list["tools"].as_array().unwrap().len(), 2);
         let modern = handle("tools/list", &Value::Null, true).await.unwrap();
         assert_eq!(modern["tools"].as_array().unwrap().len(), 4);
@@ -1109,9 +1113,13 @@ mod tests {
         };
         assert!(surface.launch_profile.validate_shim_version());
 
-        let init = handle("initialize", &json!({"protocolVersion":"2025-06-18"}), surface.clone())
-            .await
-            .unwrap();
+        let init = handle(
+            "initialize",
+            &json!({"protocolVersion":"2025-06-18"}),
+            surface.clone(),
+        )
+        .await
+        .unwrap();
         assert_eq!(init["instructions"], V2_COMPACT_INSTRUCTIONS);
         assert_eq!(
             init["capabilities"]["experimental"]["cowboyMcpProfile"]["profile"],

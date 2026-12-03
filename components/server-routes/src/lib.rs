@@ -51,7 +51,10 @@ pub fn platform_routes(state: &AppState) -> Router<Arc<AppState>> {
             "/api/experiments",
             get(experiments_api::list).post(experiments_api::apply),
         )
-        .route("/api/experiments/proposals", get(experiments_api::proposals))
+        .route(
+            "/api/experiments/proposals",
+            get(experiments_api::proposals),
+        )
         .route(
             "/api/experiments/proposals/{proposal_id}/approve",
             post(experiments_api::approve_proposal),

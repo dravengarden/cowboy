@@ -54,7 +54,8 @@ impl MachinePluginStore {
             "unsupported session extension schema"
         );
         let exp = switches.experiment.as_deref();
-        let validated_mcp_path: Option<&str> = match exp.and_then(|e| e.memory_mcp_path.as_deref()) {
+        let validated_mcp_path: Option<&str> = match exp.and_then(|e| e.memory_mcp_path.as_deref())
+        {
             None => None,
             Some(path @ ("/mcp" | "/mcp/direct" | "/mcp/blitz")) => Some(path),
             Some(other) => anyhow::bail!("unsupported memory mcp_path: {other}"),
@@ -310,13 +311,15 @@ mod tests {
         assert!(!store.session_extensions(off).unwrap()["calls"].is_null());
         // Direct surface filters tools to the 4 direct tools and exposes surface_id + mcp_path.
         let direct = SessionExtensions {
-            experiment: Some(Box::new(crate::runtime_wire::ExperimentExtensionOverrides {
-                memory_surface_id: Some("direct_v1".to_owned()),
-                memory_mcp_path: Some("/mcp/direct".to_owned()),
-                cowboy_mcp_profile: Some("v2_compact".to_owned()),
-                cowboy_mcp_catalog_digest: Some("sha256:test".to_owned()),
-                cowboy_mcp_min_shim_version: Some("0.1.0".to_owned()),
-            })),
+            experiment: Some(Box::new(
+                crate::runtime_wire::ExperimentExtensionOverrides {
+                    memory_surface_id: Some("direct_v1".to_owned()),
+                    memory_mcp_path: Some("/mcp/direct".to_owned()),
+                    cowboy_mcp_profile: Some("v2_compact".to_owned()),
+                    cowboy_mcp_catalog_digest: Some("sha256:test".to_owned()),
+                    cowboy_mcp_min_shim_version: Some("0.1.0".to_owned()),
+                },
+            )),
             ..switches.clone()
         };
         let direct_desc = store.session_extensions(direct).unwrap();

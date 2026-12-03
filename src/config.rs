@@ -22,9 +22,9 @@ mod experiments_spec;
 pub mod file_buffers;
 mod handle;
 pub mod schema;
+pub use experiments_spec::ConfigWriteClass;
 #[cfg(feature = "full")]
 pub use experiments_spec::parse_experiment_spec_document;
-pub use experiments_spec::ConfigWriteClass;
 pub use handle::Handle;
 
 use std::collections::BTreeMap;

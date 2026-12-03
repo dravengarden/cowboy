@@ -12,7 +12,8 @@ use crate::core::SessionMeta;
 use crate::server::AppState;
 use crate::store::experiments::{
     ExperimentLayer, ExperimentMcpCallFact, ExposureState, McpCallMode, McpCallStatus,
-    McpProducerKind, McpServerKind, SessionExperimentAssignmentRecord, inner_call_bucket, sha256_hex,
+    McpProducerKind, McpServerKind, SessionExperimentAssignmentRecord, inner_call_bucket,
+    sha256_hex,
 };
 
 static SEEN_HELP_TOPICS: LazyLock<parking_lot::Mutex<HashMap<String, HashSet<String>>>> =

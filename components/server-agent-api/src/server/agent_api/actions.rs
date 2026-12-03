@@ -276,18 +276,13 @@ fn parse_call_input(args: Value) -> Result<CallInput, CallRefusal> {
     if let Some(map) = args.as_object() {
         for key in map.keys() {
             if !CALL_INPUT_KEYS.contains(&key.as_str()) {
-                let safe_key: String = key
-                    .chars()
-                    .take(40)
-                    .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
-                    .collect();
                 let hint = if key == "agent" {
                     " (use 'provider' instead of 'agent')"
                 } else {
                     ""
                 };
                 return Err(refuse_owned(format!(
-                    "unknown argument key '{safe_key}'{hint}; accepted keys: {}",
+                    "unknown argument key{hint}; accepted keys: {}. See cowboy_read({{help:\"actions\"}})",
                     CALL_INPUT_KEYS.join(", ")
                 )));
             }
@@ -560,8 +555,9 @@ pub(in crate::server) async fn invoke(
     let started = tokio::time::Instant::now();
     // Active safety fence check (C3): fail closed on safety-fenced Cowboy MCP experiments
     // while still permitting `receipts.get` for reconciling in-flight uncertain writes.
-    let mut active_assignment: Option<crate::store::experiments::SessionExperimentAssignmentRecord> =
-        None;
+    let mut active_assignment: Option<
+        crate::store::experiments::SessionExperimentAssignmentRecord,
+    > = None;
     if let Some(store) = state.store.as_ref() {
         if action != "receipts.get"
             && let Ok(fences) = store
@@ -594,7 +590,9 @@ pub(in crate::server) async fn invoke(
         })
         .flatten();
     let now_ms = chrono::Utc::now().timestamp_millis();
-    let session_created_at_ms = active_assignment.as_ref().map_or(0, |a| a.session_created_at_ms);
+    let session_created_at_ms = active_assignment
+        .as_ref()
+        .map_or(0, |a| a.session_created_at_ms);
     let event_id = crate::store::experiments::sha256_hex(&format!(
         "agent-invoke:{}:{}:{}:{}",
         meta.id,
@@ -1778,7 +1776,10 @@ mod tests {
             message("calls.start", json!({"instruction":"x","base":"a"})).contains("review.start")
         );
         let unknown = message("calls.start", json!({"instruction":"secret","nope":1}));
-        assert!(unknown.contains("help"), "{unknown}");
+        assert!(
+            unknown.contains("help") && !unknown.contains("nope"),
+            "{unknown}"
+        );
         let refusal = call_action(
             "calls.start",
             json!({"instruction":"x","capability":"video"}),

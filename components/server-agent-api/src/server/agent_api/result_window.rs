@@ -72,7 +72,10 @@ pub(super) fn result_window(result: &mut Value, args: &Value) -> Result<(), Stri
         serde_json::to_vec(candidate).is_ok_and(|bytes| bytes.len() <= RESULT_JSON_BUDGET_BYTES)
     };
 
-    let compact = args.get("compact").and_then(Value::as_bool).unwrap_or(false);
+    let compact = args
+        .get("compact")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let candidate = build_candidate(max_take);
     let mut candidate = candidate;
     if compact {

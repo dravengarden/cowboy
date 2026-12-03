@@ -785,7 +785,10 @@ pub fn arm_capability_key(layer: ExperimentLayer, ov: &ArmOverrides) -> String {
         }
         ExperimentLayer::McpPlugin => {
             if let Some(p) = ov.mcp_plugin.as_ref() {
-                format!("mcp_plugin:{}:{}:{}", p.plugin_id, p.attested_instance_id, p.surface_id)
+                format!(
+                    "mcp_plugin:{}:{}:{}",
+                    p.plugin_id, p.attested_instance_id, p.surface_id
+                )
             } else {
                 "mcp_plugin:unknown".to_owned()
             }
@@ -892,7 +895,9 @@ pub fn sha256_hex(input: &str) -> String {
 /// Deterministic salted non-identifying hash for `experiment_decision_snapshots.owner_user_hash`.
 #[must_use]
 pub fn salted_owner_hash(owner_user_id: &str, experiment_id: &str) -> String {
-    sha256_hex(&format!("cowboy-exp-owner-v1:{experiment_id}:{owner_user_id}"))
+    sha256_hex(&format!(
+        "cowboy-exp-owner-v1:{experiment_id}:{owner_user_id}"
+    ))
 }
 
 fn canonical_json_string(value: &Value) -> String {
@@ -1045,8 +1050,7 @@ impl SessionEnrollmentInput {
                 return Err("folder_not_targeted");
             }
         }
-        if !spec.targeting.origins.is_empty()
-            && !spec.targeting.origins.iter().any(|o| o == origin)
+        if !spec.targeting.origins.is_empty() && !spec.targeting.origins.iter().any(|o| o == origin)
         {
             return Err("origin_not_targeted");
         }

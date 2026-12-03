@@ -906,7 +906,8 @@ fn agent_api_rejects_wrap_up_delivery_for_peer_and_automation_callers() {
 }
 
 #[tokio::test]
-async fn experiments_anti_self_promotion_blocks_direct_and_transitive_lineage_and_respects_route_auth() {
+async fn experiments_anti_self_promotion_blocks_direct_and_transitive_lineage_and_respects_route_auth()
+ {
     use crate::store::experiments::{
         ArmOverrides, ArmRole, ArmSpec, CommitProposalInput, CowboyMcpOverride,
         CreateProposalInput, EndpointReadiness, ExperimentActorKind, ExperimentLayer,
@@ -1092,7 +1093,8 @@ async fn experiments_anti_self_promotion_blocks_direct_and_transitive_lineage_an
     assert_eq!(rows.len(), 1);
 
     // Direct enrolled session is blocked.
-    let direct_lineage = web::experiments_api::resolve_lineage_session_ids(&hub, "enrolled-parent").unwrap();
+    let direct_lineage =
+        web::experiments_api::resolve_lineage_session_ids(&hub, "enrolled-parent").unwrap();
     assert!(
         store
             .any_session_enrolled_in_layer(&direct_lineage, ExperimentLayer::CowboyMcp)

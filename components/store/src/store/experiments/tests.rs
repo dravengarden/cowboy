@@ -105,8 +105,14 @@ fn sample_cowboy_spec(id: &str) -> ExperimentSpec {
 
 fn ready_cowboy_enrollment() -> SessionEnrollmentInput {
     let mut map = BTreeMap::new();
-    map.insert("cowboy_mcp:v1_current".to_owned(), EndpointReadiness::ready());
-    map.insert("cowboy_mcp:v2_compact".to_owned(), EndpointReadiness::ready());
+    map.insert(
+        "cowboy_mcp:v1_current".to_owned(),
+        EndpointReadiness::ready(),
+    );
+    map.insert(
+        "cowboy_mcp:v2_compact".to_owned(),
+        EndpointReadiness::ready(),
+    );
     SessionEnrollmentInput {
         enabled: true,
         endpoint_readiness: map,
@@ -130,7 +136,11 @@ fn all_twenty_decision_rule_insitu_v1_spec_vectors_pass() {
     let doc: Value = serde_json::from_str(raw).unwrap();
     let params: DecisionPolicyParams = serde_json::from_value(doc["params"].clone()).unwrap();
     let vectors = doc["vectors"].as_array().unwrap();
-    assert_eq!(vectors.len(), 20, "expected 20 decision_rule_insitu_v1 vectors");
+    assert_eq!(
+        vectors.len(),
+        20,
+        "expected 20 decision_rule_insitu_v1 vectors"
+    );
     for vec in vectors {
         let id = vec["id"].as_str().unwrap();
         let expected = vec["expect"].as_str().unwrap();
@@ -148,7 +158,13 @@ fn deterministic_bucket_uniformity_and_clopper_pearson_rare_events() {
     let mut a = 0u64;
     let mut b = 0u64;
     for i in 0..10_000 {
-        let bucket = deterministic_bucket("exp-aa", 1, "seed-aa", &format!("sess-{i}"), 1_700_000_000_000);
+        let bucket = deterministic_bucket(
+            "exp-aa",
+            1,
+            "seed-aa",
+            &format!("sess-{i}"),
+            1_700_000_000_000,
+        );
         assert!(bucket < 10_000);
         if bucket < 5_000 {
             a += 1;
@@ -157,7 +173,10 @@ fn deterministic_bucket_uniformity_and_clopper_pearson_rare_events() {
         }
     }
     let p = srm_pvalue_two_arm(a, b, 5000, 5000).unwrap();
-    assert!(p > 0.01, "expected uniform 50/50 split, got a={a}, b={b}, p={p}");
+    assert!(
+        p > 0.01,
+        "expected uniform 50/50 split, got a={a}, b={b}, p={p}"
+    );
 
     // 0 failures out of 25 sessions has one-sided 95% upper bound ~0.1129 (> 0.05 margin!).
     let upper = clopper_pearson_upper(0, 25, 0.05);
@@ -181,7 +200,11 @@ fn spec_validation_enforces_operator_floors_and_layer_exclusivity() {
 
     let mut bad_weights = sample_cowboy_spec("exp-weights");
     bad_weights.arms[0].weight_bps = 6000;
-    assert!(bad_weights.validate(ExperimentPolicyFloors::default()).is_err());
+    assert!(
+        bad_weights
+            .validate(ExperimentPolicyFloors::default())
+            .is_err()
+    );
 }
 
 #[tokio::test]
@@ -281,7 +304,10 @@ async fn atomic_enrollment_lineage_matrix_and_fk_account_deletion() {
         })
         .await
         .unwrap_err();
-    assert!(err.to_string().contains("layer_already_has_running_experiment"));
+    assert!(
+        err.to_string()
+            .contains("layer_already_has_running_experiment")
+    );
 
     // 1. Fresh eligible session enrolls atomically with randomized arm.
     let s1 = sample_session("sess-fresh-1", owner, "antigravity");
@@ -318,7 +344,10 @@ async fn atomic_enrollment_lineage_matrix_and_fk_account_deletion() {
     assert_eq!(inelig.len(), 1);
     assert_eq!(inelig[0].assignment_source, AssignmentSource::Ineligible);
     assert!(inelig[0].arm_id.is_none());
-    assert_eq!(inelig[0].ineligible_reason.as_deref(), Some("tools_grant_disabled"));
+    assert_eq!(
+        inelig[0].ineligible_reason.as_deref(),
+        Some("tools_grant_disabled")
+    );
 
     // 3. System session & default fork_policy = baseline_unassigned are excluded.
     let mut s_sys = sample_session("sess-sys-3", owner, "antigravity");
@@ -386,13 +415,25 @@ async fn atomic_enrollment_lineage_matrix_and_fk_account_deletion() {
         .insert_experiment_mcp_call_facts_batch(std::slice::from_ref(&fact))
         .await
         .unwrap();
-    assert_eq!(ingest1, FactBatchIngestResult { inserted: 1, duplicates_ignored: 0 });
+    assert_eq!(
+        ingest1,
+        FactBatchIngestResult {
+            inserted: 1,
+            duplicates_ignored: 0
+        }
+    );
     // Exact duplicate replay is ignored cleanly.
     let ingest2 = store
         .insert_experiment_mcp_call_facts_batch(std::slice::from_ref(&fact))
         .await
         .unwrap();
-    assert_eq!(ingest2, FactBatchIngestResult { inserted: 0, duplicates_ignored: 1 });
+    assert_eq!(
+        ingest2,
+        FactBatchIngestResult {
+            inserted: 0,
+            duplicates_ignored: 1
+        }
+    );
     // Verify zero secrets stored via sanitized check.
     let sanitized = fact.sanitized();
     assert_eq!(sanitized.model_bucket, "other");
@@ -446,12 +487,27 @@ async fn atomic_enrollment_lineage_matrix_and_fk_account_deletion() {
         reasons_json: "[\"confirmed_safety_breach\"]".to_owned(),
         created_at_ms: chrono::Utc::now().timestamp_millis(),
     };
-    store.insert_experiment_decision_snapshot(&snap).await.unwrap();
+    store
+        .insert_experiment_decision_snapshot(&snap)
+        .await
+        .unwrap();
 
     // Deleting user cleanly cascades experiments, assignments, proposals, audit log, call facts!
     store.delete_user(owner).await.unwrap();
-    assert!(store.get_experiment(owner, &running.id).await.unwrap().is_none());
-    assert!(store.list_session_experiment_assignments(&s1.id).await.unwrap().is_empty());
+    assert!(
+        store
+            .get_experiment(owner, &running.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .list_session_experiment_assignments(&s1.id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     // Non-identifying aggregate decision snapshot survived!
     let snaps = store
         .list_experiment_decision_snapshots(owner, &running.id)
@@ -466,8 +522,18 @@ fn rolling_operational_guardrails_respect_minima_and_abs_latency_floor() {
     let spec = GuardrailsSpec::default();
     // Underpowered window (only 4 sessions < 5) must NEVER trip even with 100% errors.
     let underpowered = evaluate_operational_guardrail_window(
-        &ArmWindowStats { distinct_sessions: 4, total_calls: 40, error_calls: 0, ..Default::default() },
-        &ArmWindowStats { distinct_sessions: 4, total_calls: 40, error_calls: 40, ..Default::default() },
+        &ArmWindowStats {
+            distinct_sessions: 4,
+            total_calls: 40,
+            error_calls: 0,
+            ..Default::default()
+        },
+        &ArmWindowStats {
+            distinct_sessions: 4,
+            total_calls: 40,
+            error_calls: 40,
+            ..Default::default()
+        },
         &spec,
     );
     assert!(!underpowered.powered);
@@ -475,8 +541,20 @@ fn rolling_operational_guardrails_respect_minima_and_abs_latency_floor() {
 
     // Powered window with small baseline latency (50ms -> 200ms is 4x ratio, but below +1500ms floor!) must NOT trip.
     let below_abs_floor = evaluate_operational_guardrail_window(
-        &ArmWindowStats { distinct_sessions: 6, total_calls: 50, error_calls: 1, p95_latency_ms: 50, ..Default::default() },
-        &ArmWindowStats { distinct_sessions: 6, total_calls: 50, error_calls: 2, p95_latency_ms: 200, ..Default::default() },
+        &ArmWindowStats {
+            distinct_sessions: 6,
+            total_calls: 50,
+            error_calls: 1,
+            p95_latency_ms: 50,
+            ..Default::default()
+        },
+        &ArmWindowStats {
+            distinct_sessions: 6,
+            total_calls: 50,
+            error_calls: 2,
+            p95_latency_ms: 200,
+            ..Default::default()
+        },
         &spec,
     );
     assert!(below_abs_floor.powered);
@@ -484,8 +562,20 @@ fn rolling_operational_guardrails_respect_minima_and_abs_latency_floor() {
 
     // Powered window exceeding +15pp error delta AND > 3x + 1500ms latency trips!
     let tripped = evaluate_operational_guardrail_window(
-        &ArmWindowStats { distinct_sessions: 6, total_calls: 50, error_calls: 2, p95_latency_ms: 100, ..Default::default() },
-        &ArmWindowStats { distinct_sessions: 6, total_calls: 50, error_calls: 15, p95_latency_ms: 2000, ..Default::default() },
+        &ArmWindowStats {
+            distinct_sessions: 6,
+            total_calls: 50,
+            error_calls: 2,
+            p95_latency_ms: 100,
+            ..Default::default()
+        },
+        &ArmWindowStats {
+            distinct_sessions: 6,
+            total_calls: 50,
+            error_calls: 15,
+            p95_latency_ms: 2000,
+            ..Default::default()
+        },
         &spec,
     );
     assert!(tripped.tripped);

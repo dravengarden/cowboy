@@ -237,7 +237,9 @@ async fn record_matrix_relay_telemetry(
             == Some(true);
     let truncated = response.body.contains("\"truncated\":true");
     let help_topic = if mode == crate::store::experiments::McpCallMode::Help {
-        msg["params"]["arguments"]["help"].as_str().map(str::to_owned)
+        msg["params"]["arguments"]["help"]
+            .as_str()
+            .map(str::to_owned)
     } else {
         None
     };
@@ -319,8 +321,11 @@ async fn relay(
                     && a.arm_id.is_some()
             })
         {
-            if let Ok(target) = serde_json::from_str::<serde_json::Value>(&assign.resolved_target_json) {
-                if let Some(expected_path) = target.get("mcp_path").and_then(serde_json::Value::as_str)
+            if let Ok(target) =
+                serde_json::from_str::<serde_json::Value>(&assign.resolved_target_json)
+            {
+                if let Some(expected_path) =
+                    target.get("mcp_path").and_then(serde_json::Value::as_str)
                     && request.path != expected_path
                 {
                     return Err("surface_binding_mismatch");

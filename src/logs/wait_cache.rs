@@ -284,7 +284,11 @@ pub fn record_mcp_call(fact: &crate::store::experiments::ExperimentMcpCallFact) 
     }
     record(
         MCP_CALL,
-        &[&clean.session_id, clean.producer_kind.as_str(), &clean.event_id],
+        &[
+            &clean.session_id,
+            clean.producer_kind.as_str(),
+            &clean.event_id,
+        ],
         Some(clean.occurred_at_ms),
         fields,
     );

@@ -10,9 +10,8 @@ use super::*;
 use crate::admin::AdminRole;
 use crate::store::experiments::{
     AssignmentSource, CommitProposalInput, CreateProposalInput, DebugPinRequest,
-    ExperimentActorKind, ExperimentDecisionSnapshotRecord, ExperimentLayer,
-    ExperimentPolicyFloors, ExperimentSpec, ExperimentState, ProposalAction, ProposalState,
-    salted_owner_hash,
+    ExperimentActorKind, ExperimentDecisionSnapshotRecord, ExperimentLayer, ExperimentPolicyFloors,
+    ExperimentSpec, ExperimentState, ProposalAction, ProposalState, salted_owner_hash,
 };
 use cowboy_server_auth::server::{AuthenticatedProductRequest, session_is_visible};
 use serde_json::{Value, json};
@@ -138,7 +137,10 @@ pub fn policy_floors_from_config(cfg: &crate::config::Handle) -> ExperimentPolic
 /// `forked_from`, `continued_from`, `subagent_parent_id`, and `swarm_coordinator_id`.
 /// Fails closed with `Err("lineage_unknown")` when an intermediate parent is unknown
 /// or the ancestry graph exceeds `MAX_LINEAGE_DEPTH`.
-pub fn resolve_lineage_session_ids(hub: &Hub, session_id: &str) -> Result<Vec<String>, &'static str> {
+pub fn resolve_lineage_session_ids(
+    hub: &Hub,
+    session_id: &str,
+) -> Result<Vec<String>, &'static str> {
     let mut visited = HashSet::with_capacity(8);
     let mut ordered = Vec::with_capacity(8);
     let mut queue = VecDeque::new();
@@ -343,14 +345,18 @@ pub async fn list(
     let state_filter = match query.state.as_deref() {
         Some(raw) if !raw.is_empty() => match ExperimentState::parse(raw) {
             Ok(s) => Some(s),
-            Err(e) => return error_json(StatusCode::BAD_REQUEST, "invalid_argument", e.to_string()),
+            Err(e) => {
+                return error_json(StatusCode::BAD_REQUEST, "invalid_argument", e.to_string());
+            }
         },
         _ => None,
     };
     let layer_filter = match query.layer.as_deref() {
         Some(raw) if !raw.is_empty() => match ExperimentLayer::parse(raw) {
             Ok(l) => Some(l),
-            Err(e) => return error_json(StatusCode::BAD_REQUEST, "invalid_argument", e.to_string()),
+            Err(e) => {
+                return error_json(StatusCode::BAD_REQUEST, "invalid_argument", e.to_string());
+            }
         },
         _ => None,
     };
@@ -390,8 +396,14 @@ pub async fn list(
     };
     let has_more = rows.len() > limit;
     let page: Vec<_> = rows.into_iter().take(limit).collect();
-    let next_cursor = has_more
-        .then(|| encode_cursor(&state.service_id, &auth.principal.user_id, &scope, offset + limit));
+    let next_cursor = has_more.then(|| {
+        encode_cursor(
+            &state.service_id,
+            &auth.principal.user_id,
+            &scope,
+            offset + limit,
+        )
+    });
 
     let pending_proposals = store
         .list_experiment_proposals(&auth.principal.user_id, None, Some(ProposalState::Pending))
@@ -399,7 +411,9 @@ pub async fn list(
         .unwrap_or_default();
     let mut pending_by_exp: HashMap<String, usize> = HashMap::new();
     for prop in &pending_proposals {
-        *pending_by_exp.entry(prop.experiment_id.clone()).or_default() += 1;
+        *pending_by_exp
+            .entry(prop.experiment_id.clone())
+            .or_default() += 1;
     }
 
     let mut items = Vec::with_capacity(page.len());
@@ -639,7 +653,9 @@ pub async fn assignments(
     let source_filter = match query.source.as_deref() {
         Some(raw) if !raw.is_empty() => match AssignmentSource::parse(raw) {
             Ok(s) => Some(s),
-            Err(e) => return error_json(StatusCode::BAD_REQUEST, "invalid_argument", e.to_string()),
+            Err(e) => {
+                return error_json(StatusCode::BAD_REQUEST, "invalid_argument", e.to_string());
+            }
         },
         _ => None,
     };
@@ -684,7 +700,12 @@ pub async fn assignments(
             let has_more = rows.len() > limit;
             let page: Vec<_> = rows.into_iter().take(limit).collect();
             let next_cursor = has_more.then(|| {
-                encode_cursor(&state.service_id, &auth.principal.user_id, &scope, offset + limit)
+                encode_cursor(
+                    &state.service_id,
+                    &auth.principal.user_id,
+                    &scope,
+                    offset + limit,
+                )
             });
             no_store_json(json!({
                 "experiment_id": id,
@@ -712,7 +733,9 @@ pub async fn proposals(
     let state_filter = match query.state.as_deref() {
         Some(raw) if !raw.is_empty() => match ProposalState::parse(raw) {
             Ok(s) => Some(s),
-            Err(e) => return error_json(StatusCode::BAD_REQUEST, "invalid_argument", e.to_string()),
+            Err(e) => {
+                return error_json(StatusCode::BAD_REQUEST, "invalid_argument", e.to_string());
+            }
         },
         _ => None,
     };
@@ -1180,7 +1203,12 @@ pub async fn create_debug_session(
             arm_id: req.arm,
         },
     );
-    let response = api_new_session(State(Arc::clone(&state)), Extension(auth), Json(req.session)).await;
+    let response = api_new_session(
+        State(Arc::clone(&state)),
+        Extension(auth),
+        Json(req.session),
+    )
+    .await;
     if !response.status().is_success() {
         state.hub.clear_experiment_debug_pin(&session_id);
     }
@@ -1326,9 +1354,10 @@ pub async fn evaluate_running_experiments_once(
 mod tests {
     use super::*;
     use crate::store::experiments::{
-        ArmOverrides, ArmRole, ArmSpec, CowboyMcpOverride, EndpointReadiness, ExperimentMcpCallFact,
-        GuardrailsSpec, McpCallMode, McpCallStatus, McpProducerKind, McpSafetyFlag, McpServerKind,
-        PlannedCell, PreregistrationSpec, SessionEnrollmentInput, TargetingSpec,
+        ArmOverrides, ArmRole, ArmSpec, CowboyMcpOverride, EndpointReadiness,
+        ExperimentMcpCallFact, GuardrailsSpec, McpCallMode, McpCallStatus, McpProducerKind,
+        McpSafetyFlag, McpServerKind, PlannedCell, PreregistrationSpec, SessionEnrollmentInput,
+        TargetingSpec,
     };
 
     fn sample_cowboy_spec(id: &str) -> ExperimentSpec {
@@ -1626,7 +1655,11 @@ profile = "v2_compact"
         let mut consecutive = HashMap::new();
         evaluate_running_experiments_once(&store, floors, &mut consecutive).await;
 
-        let after = store.get_experiment(owner, &created.id).await.unwrap().unwrap();
+        let after = store
+            .get_experiment(owner, &created.id)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(after.state, ExperimentState::HaltedSafety);
         assert!(after.safety_fenced);
 

@@ -279,11 +279,8 @@ fn filter_randomized_and_evaluate_guardrail<'a>(
     }
     ctrl_window.p95_latency_ms = percentile_u64(&mut ctrl_window_durs, 0.95);
     treat_window.p95_latency_ms = percentile_u64(&mut treat_window_durs, 0.95);
-    let guardrail = evaluate_operational_guardrail_window(
-        &ctrl_window,
-        &treat_window,
-        &inputs.spec.guardrails,
-    );
+    let guardrail =
+        evaluate_operational_guardrail_window(&ctrl_window, &treat_window, &inputs.spec.guardrails);
     (randomized, rev_cohorts, guardrail)
 }
 
@@ -649,10 +646,9 @@ pub(super) fn assemble_experiment_metrics_report(
             })
         })
         .collect();
-    let elapsed_days = inputs
-        .exp
-        .started_at_ms
-        .map_or(0.0, |start| ((cutoff_ms - start).max(0) as f64) / 86_400_000.0);
+    let elapsed_days = inputs.exp.started_at_ms.map_or(0.0, |start| {
+        ((cutoff_ms - start).max(0) as f64) / 86_400_000.0
+    });
     let effective_mode = if provider_filter.is_some() {
         "exploratory"
     } else {

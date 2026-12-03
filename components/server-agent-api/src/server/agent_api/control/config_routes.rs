@@ -53,5 +53,7 @@ pub(super) async fn dispatch_configuration(
         "operator_only_setting" => "operator_only_setting",
         _ => "invalid_configuration",
     })?;
-    Ok(json!({"status":"committed","activation":"Service watcher reloads live fields; restart fields await restart. Read configuration.read('service') to observe activation."}))
+    Ok(
+        json!({"status":"committed","activation":"Service watcher reloads live fields; restart fields await restart. Read configuration.read('service') to observe activation."}),
+    )
 }

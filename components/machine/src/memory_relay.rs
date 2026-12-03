@@ -1034,7 +1034,9 @@ mod tests {
             headers: Vec::new(),
         };
         direct_req.validate().unwrap();
-        let (resp, source) = relay.forward_mcp_with_source("s-direct".to_owned(), direct_req).await;
+        let (resp, source) = relay
+            .forward_mcp_with_source("s-direct".to_owned(), direct_req)
+            .await;
         assert_eq!(resp.status, 200);
         assert_eq!(source, "cached_outage_fallback");
         assert!(resp.body.contains("memory_get"));
@@ -1056,14 +1058,30 @@ mod tests {
         let req_msg = json!({"id": 12, "method": "tools/list"});
         {
             let mut disc = relay.discovery.lock();
-            assert!(disc.learn_scoped("/mcp", &scope_v1, &req_msg, r#"{"result":{"tools":[{"name":"t_v1"}]}}"#));
-            assert!(disc.learn_scoped("/mcp", &scope_v2, &req_msg, r#"{"result":{"tools":[{"name":"t_v2"}]}}"#));
+            assert!(disc.learn_scoped(
+                "/mcp",
+                &scope_v1,
+                &req_msg,
+                r#"{"result":{"tools":[{"name":"t_v1"}]}}"#
+            ));
+            assert!(disc.learn_scoped(
+                "/mcp",
+                &scope_v2,
+                &req_msg,
+                r#"{"result":{"tools":[{"name":"t_v2"}]}}"#
+            ));
             let a1 = disc.answer_scoped("/mcp", &scope_v1, &req_msg).unwrap();
             let a2 = disc.answer_scoped("/mcp", &scope_v2, &req_msg).unwrap();
             assert!(a1.body.contains("t_v1") && !a1.body.contains("t_v2"));
             assert!(a2.body.contains("t_v2") && !a2.body.contains("t_v1"));
         }
         relay.invalidate_discovery();
-        assert!(relay.discovery.lock().answer_scoped("/mcp", &scope_v1, &req_msg).is_none());
+        assert!(
+            relay
+                .discovery
+                .lock()
+                .answer_scoped("/mcp", &scope_v1, &req_msg)
+                .is_none()
+        );
     }
 }

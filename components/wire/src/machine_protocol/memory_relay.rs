@@ -121,10 +121,24 @@ mod tests {
 
     #[test]
     fn only_backend_routes_are_relayed() {
-        for path in ["/mcp", "/mcp/direct", "/mcp/blitz", "/v1/context", "/v1/observe"] {
+        for path in [
+            "/mcp",
+            "/mcp/direct",
+            "/mcp/blitz",
+            "/v1/context",
+            "/v1/observe",
+        ] {
             request(path).validate().unwrap();
         }
-        for path in ["/", "/v1/", "/v1/../x", "/v1/a/b", "/healthz", "/mcp/x", "/mcp/direct/extra"] {
+        for path in [
+            "/",
+            "/v1/",
+            "/v1/../x",
+            "/v1/a/b",
+            "/healthz",
+            "/mcp/x",
+            "/mcp/direct/extra",
+        ] {
             assert!(request(path).validate().is_err(), "{path}");
         }
     }

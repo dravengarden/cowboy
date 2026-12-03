@@ -81,7 +81,11 @@ fn query_string(input: &Value, allowed: &[&str]) -> Result<String, &'static str>
         encoded.append_pair(k, &raw);
         any = true;
     }
-    Ok(if any { format!("?{}", encoded.finish()) } else { String::new() })
+    Ok(if any {
+        format!("?{}", encoded.finish())
+    } else {
+        String::new()
+    })
 }
 
 fn clean_id(input: &Value, key: &str) -> Result<String, &'static str> {
@@ -141,7 +145,10 @@ async fn dispatch_read(
             let id = clean_id(input, "experiment_id")?;
             let qs = query_string(input, &["mode", "provider"])?;
             let router = Router::new()
-                .route("/api/experiments/{id}/metrics", get(web::experiments_api::metrics))
+                .route(
+                    "/api/experiments/{id}/metrics",
+                    get(web::experiments_api::metrics),
+                )
                 .with_state(Arc::clone(state));
             run_get(router, format!("/api/experiments/{id}/metrics{qs}"), auth).await
         }
@@ -150,15 +157,26 @@ async fn dispatch_read(
             let id = clean_id(input, "experiment_id")?;
             let qs = query_string(input, &["arm", "source", "limit", "cursor"])?;
             let router = Router::new()
-                .route("/api/experiments/{id}/assignments", get(web::experiments_api::assignments))
+                .route(
+                    "/api/experiments/{id}/assignments",
+                    get(web::experiments_api::assignments),
+                )
                 .with_state(Arc::clone(state));
-            run_get(router, format!("/api/experiments/{id}/assignments{qs}"), auth).await
+            run_get(
+                router,
+                format!("/api/experiments/{id}/assignments{qs}"),
+                auth,
+            )
+            .await
         }
         "experiments.proposals" => {
             only_keys(input, &["query"])?;
             let qs = query_string(input, &["experiment_id", "state"])?;
             let router = Router::new()
-                .route("/api/experiments/proposals", get(web::experiments_api::proposals))
+                .route(
+                    "/api/experiments/proposals",
+                    get(web::experiments_api::proposals),
+                )
                 .with_state(Arc::clone(state));
             run_get(router, format!("/api/experiments/proposals{qs}"), auth).await
         }
@@ -171,7 +189,12 @@ async fn dispatch_read(
                     get(web::experiments_api::session_assignments),
                 )
                 .with_state(Arc::clone(state));
-            run_get(router, format!("/api/sessions/{session_id}/experiments"), auth).await
+            run_get(
+                router,
+                format!("/api/sessions/{session_id}/experiments"),
+                auth,
+            )
+            .await
         }
         _ => Err("unknown_operation".into()),
     }
@@ -185,7 +208,10 @@ async fn handle_create(
     auth: &web::AuthenticatedProductRequest,
 ) -> Result<Value, String> {
     only_keys(input, &["body"])?;
-    let body = input.get("body").and_then(Value::as_object).ok_or("invalid_argument")?;
+    let body = input
+        .get("body")
+        .and_then(Value::as_object)
+        .ok_or("invalid_argument")?;
     let exp_spec: ExperimentSpec =
         serde_json::from_value(body.get("spec").cloned().ok_or("invalid_argument")?)
             .map_err(|e| format!("invalid_experiment_spec: {e}"))?;
@@ -221,7 +247,10 @@ async fn handle_update_draft(
 ) -> Result<Value, String> {
     only_keys(input, &["experiment_id", "body"])?;
     let experiment_id = clean_id(input, "experiment_id")?;
-    let body = input.get("body").and_then(Value::as_object).ok_or("invalid_argument")?;
+    let body = input
+        .get("body")
+        .and_then(Value::as_object)
+        .ok_or("invalid_argument")?;
     let expected_revision = body
         .get("expected_revision")
         .and_then(Value::as_i64)
@@ -264,12 +293,18 @@ async fn handle_propose_transition(
 ) -> Result<Value, String> {
     only_keys(input, &["experiment_id", "body"])?;
     let experiment_id = clean_id(input, "experiment_id")?;
-    let body = input.get("body").and_then(Value::as_object).ok_or("invalid_argument")?;
+    let body = input
+        .get("body")
+        .and_then(Value::as_object)
+        .ok_or("invalid_argument")?;
     let expected_revision = body
         .get("expected_revision")
         .and_then(Value::as_i64)
         .ok_or("invalid_argument")?;
-    let action_raw = body.get("action").and_then(Value::as_str).ok_or("invalid_argument")?;
+    let action_raw = body
+        .get("action")
+        .and_then(Value::as_str)
+        .ok_or("invalid_argument")?;
     let action = ProposalAction::parse(action_raw).map_err(|_| "invalid_argument")?;
     let reason = body
         .get("reason")

@@ -137,7 +137,7 @@ pub fn erfc_approx(x: f64) -> f64 {
                                 + t * (-1.135_203_98
                                     + t * (1.488_515_87
                                         + t * (-0.822_152_23 + t * 0.170_872_77)))))))))
-        .exp();
+            .exp();
     let clamped = poly.clamp(0.0, 2.0);
     if x >= 0.0 { clamped } else { 2.0 - clamped }
 }
@@ -180,9 +180,7 @@ fn binom_cdf(k: u64, n: u64, p: f64) -> f64 {
     let log_n_fact = lgamma_pos((n + 1) as f64);
     let mut total = 0.0;
     for i in 0..=k {
-        let log_term = log_n_fact
-            - lgamma_pos((i + 1) as f64)
-            - lgamma_pos((n - i + 1) as f64)
+        let log_term = log_n_fact - lgamma_pos((i + 1) as f64) - lgamma_pos((n - i + 1) as f64)
             + (i as f64) * log_p
             + ((n - i) as f64) * log_q;
         total += log_term.exp();
@@ -328,7 +326,10 @@ fn evaluate_cell_json(
         .and_then(Value::as_bool)
         == Some(true)
     {
-        return (VERDICT_HALT_SAFETY, vec!["confirmed_safety_breach".to_owned()]);
+        return (
+            VERDICT_HALT_SAFETY,
+            vec!["confirmed_safety_breach".to_owned()],
+        );
     }
 
     let Some(a_ctrl) = nonneg_u64(cell.get("assigned_control")) else {
@@ -362,15 +363,15 @@ fn evaluate_cell_json(
         );
     }
     if e_ctrl == 0 || e_treat == 0 {
-        return (VERDICT_INCONCLUSIVE, vec!["zero_exposed_sessions".to_owned()]);
+        return (
+            VERDICT_INCONCLUSIVE,
+            vec!["zero_exposed_sessions".to_owned()],
+        );
     }
 
     let cov_c = finite_float(cell.get("coverage_control"));
     let cov_t = finite_float(cell.get("coverage_treatment"));
-    let facts_loss = cell
-        .get("facts_loss_detected")
-        .and_then(Value::as_bool)
-        == Some(true);
+    let facts_loss = cell.get("facts_loss_detected").and_then(Value::as_bool) == Some(true);
     if cov_c.is_none_or(|c| c < cfg.min_coverage)
         || cov_t.is_none_or(|c| c < cfg.min_coverage)
         || facts_loss
@@ -514,12 +515,7 @@ fn evaluate_srm_cohorts(
         if let Some(p) = srm_pvalue_two_arm(oc, ot, wc, wt) {
             min_srm_p = min_srm_p.min(p);
             if p < per_cohort_alpha {
-                srm_failed_revs.push(
-                    cohort
-                        .get("revision")
-                        .and_then(Value::as_i64)
-                        .unwrap_or(0),
-                );
+                srm_failed_revs.push(cohort.get("revision").and_then(Value::as_i64).unwrap_or(0));
             }
         }
     }
@@ -645,7 +641,11 @@ fn collect_diagnostic_reasons(
     } else {
         diag_reasons.push("missing_planned_cells".to_owned());
     }
-    (diag_reasons, planned_set, primary_direction.map(str::to_owned))
+    (
+        diag_reasons,
+        planned_set,
+        primary_direction.map(str::to_owned),
+    )
 }
 
 pub fn evaluate_insitu_v1_json(
@@ -962,8 +962,11 @@ pub fn evaluate_operational_guardrail_window(
     } else {
         0.0
     };
-    let latency_threshold_ms = ((control.p95_latency_ms as f64) * spec.max_p95_latency_ratio)
-        .max((control.p95_latency_ms.saturating_add(spec.min_p95_latency_abs_delta_ms)) as f64);
+    let latency_threshold_ms = ((control.p95_latency_ms as f64) * spec.max_p95_latency_ratio).max(
+        (control
+            .p95_latency_ms
+            .saturating_add(spec.min_p95_latency_abs_delta_ms)) as f64,
+    );
 
     let mut reasons = Vec::new();
     if powered {

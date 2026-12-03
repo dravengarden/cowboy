@@ -230,8 +230,12 @@ impl Store {
             result
         }}; }
         match &self.backend {
-            StorageBackend::Postgres(db) => admit!(db, crate::store::experiments::enroll_session_in_tx_pg),
-            StorageBackend::Sqlite(db) => admit!(db, crate::store::experiments::enroll_session_in_tx_sqlite),
+            StorageBackend::Postgres(db) => {
+                admit!(db, crate::store::experiments::enroll_session_in_tx_pg);
+            }
+            StorageBackend::Sqlite(db) => {
+                admit!(db, crate::store::experiments::enroll_session_in_tx_sqlite);
+            }
         }
         Ok(())
     }

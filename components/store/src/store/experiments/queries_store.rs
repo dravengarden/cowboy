@@ -8,11 +8,10 @@ use serde_json::Value;
 
 use super::queries::{CommitProposalInput, CreateProposalInput, ExperimentMetricsReport, now_ms};
 use super::types::{
-    AssignmentSource, ExperimentActorKind, ExperimentAuditRecord,
-    ExperimentDecisionSnapshotRecord, ExperimentLayer, ExperimentMcpCallFact,
-    ExperimentPolicyFloors, ExperimentProposalRecord, ExperimentRecord, ExperimentRevisionRecord,
-    ExperimentSpec, ExperimentState, ExposureState, FactBatchIngestResult, ProposalState,
-    SessionExperimentAssignmentRecord,
+    AssignmentSource, ExperimentActorKind, ExperimentAuditRecord, ExperimentDecisionSnapshotRecord,
+    ExperimentLayer, ExperimentMcpCallFact, ExperimentPolicyFloors, ExperimentProposalRecord,
+    ExperimentRecord, ExperimentRevisionRecord, ExperimentSpec, ExperimentState, ExposureState,
+    FactBatchIngestResult, ProposalState, SessionExperimentAssignmentRecord,
 };
 use crate::store::{StorageBackend, Store};
 
@@ -356,7 +355,9 @@ impl Store {
         session_id: &str,
     ) -> Result<Vec<SessionExperimentAssignmentRecord>> {
         match &self.backend {
-            StorageBackend::Postgres(db) => db.list_session_experiment_assignments(session_id).await,
+            StorageBackend::Postgres(db) => {
+                db.list_session_experiment_assignments(session_id).await
+            }
             StorageBackend::Sqlite(db) => db.list_session_experiment_assignments(session_id).await,
         }
     }
@@ -496,7 +497,9 @@ impl Store {
 
     pub async fn prune_experiment_mcp_call_facts(&self, retention_days: i64) -> Result<u64> {
         match &self.backend {
-            StorageBackend::Postgres(db) => db.prune_experiment_mcp_call_facts(retention_days).await,
+            StorageBackend::Postgres(db) => {
+                db.prune_experiment_mcp_call_facts(retention_days).await
+            }
             StorageBackend::Sqlite(db) => db.prune_experiment_mcp_call_facts(retention_days).await,
         }
     }

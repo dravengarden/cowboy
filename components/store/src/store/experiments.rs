@@ -18,9 +18,8 @@ pub use stats::{
     ArmWindowStats, BOOTSTRAP_RESAMPLES, DECISION_RULE_INSITU_V1, DecisionPolicyParams,
     GuardrailEvaluation, InsituDecisionOutput, RatioSample, SrmSummary, VERDICT_DIAGNOSTIC,
     VERDICT_GO, VERDICT_HALT_SAFETY, VERDICT_INCONCLUSIVE, VERDICT_NO_GO, VERDICT_REDESIGN,
-    bootstrap_mean_diff, bootstrap_ratio_of_means, clopper_pearson_upper,
-    evaluate_insitu_v1_json, evaluate_operational_guardrail_window, percentile_u64,
-    srm_pvalue_two_arm,
+    bootstrap_mean_diff, bootstrap_ratio_of_means, clopper_pearson_upper, evaluate_insitu_v1_json,
+    evaluate_operational_guardrail_window, percentile_u64, srm_pvalue_two_arm,
 };
 pub use types::{
     AllocationMode, ArmOverrides, ArmRole, ArmSpec, AssignmentSource, CachePolicyOverride,
