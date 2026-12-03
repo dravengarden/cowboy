@@ -3,6 +3,7 @@ import { assert, assertEquals } from "../../tools/test-assert.ts";
 import { derive } from "./derive.ts";
 import {
   canContinueFailedTurn,
+  isBlockedPrompt,
   isRecoverableLiveTurnFailure,
   isRefusedInput,
   REFUSED_INPUT_HINT,
@@ -59,7 +60,7 @@ test("the failure is counted once per card, and never quotes the detail", () => 
 test("the card knows which session it is offering to continue", () => {
   assert(/sessionId=\{sessionId\}\s+status=\{status\}/.test(transcript));
   assert(
-    transcript.includes("const continuable = !refusedInput && canContinueFailedTurn(status);"),
+    transcript.includes("const continuable = !refusedInput && !blocked && canContinueFailedTurn(status);"),
   );
 });
 
@@ -228,4 +229,11 @@ test("proven Antigravity step failure offers Continue in SessionStatusBar when r
   const tail = items.at(-1);
   assert(tail?.kind === "lifecycle" && tail.status === "crashed");
   assertEquals(tail.detail, null);
+});
+
+test("a prompt blocked by its configuration was never sent and is not continuable", () => {
+  const detail = 'prompt blocked: set thought_level: Thinking level "high" is not offered for model "Orchestrator (Neon)"';
+  assertEquals(isBlockedPrompt(detail), true);
+  assertEquals(isBlockedPrompt("Request failed: stream closed"), false);
+  assertEquals(isBlockedPrompt(null), false);
 });

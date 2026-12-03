@@ -76,6 +76,9 @@ pub enum Command {
     /// Inspect Provider subscriptions and manage an explicit native login.
     #[cfg(feature = "full")]
     Account(crate::product_cli::accounts::AccountArgs),
+    /// Author, validate, stage, inspect, and control Cowboy Automations.
+    #[cfg(feature = "full")]
+    Automation(crate::product_cli::automations::AutomationArgs),
     /// Manage declarative session A/B experiments, approval proposals, and telemetry reports.
     #[cfg(feature = "full")]
     Experiments(crate::product_cli::experiments::ExperimentsArgs),
@@ -382,6 +385,8 @@ impl Cli {
             Command::Dir(args) => Box::pin(crate::product_cli::run_dir(args)).await,
             #[cfg(feature = "full")]
             Command::Account(args) => Box::pin(crate::product_cli::accounts::run(args)).await,
+            #[cfg(feature = "full")]
+            Command::Automation(args) => Box::pin(crate::product_cli::automations::run(args)).await,
             #[cfg(feature = "full")]
             Command::Experiments(args) => Box::pin(crate::product_cli::experiments::run(args)).await,
             #[cfg(feature = "full")]

@@ -95,6 +95,28 @@ fn every_typed_key_matches_a_declared_field_of_its_kind() {
     assert_key(&schema::DEVICE_BROWSER_STAGING_MAX_BYTES);
     assert_key(&schema::DEVICE_BROWSER_MAX_WIDTH);
     assert_key(&schema::DEVICE_BROWSER_MAX_HEIGHT);
+    assert_key(&schema::AUTOMATIONS_ENABLED);
+    assert_key(&schema::AUTOMATIONS_MIN_INTERVAL);
+    assert_key(&schema::AUTOMATIONS_MANUAL_RUN_MIN_INTERVAL);
+    assert_key(&schema::AUTOMATIONS_MAX_PER_OWNER);
+    assert_key(&schema::AUTOMATIONS_MAX_CONCURRENT_RUNS);
+    assert_key(&schema::AUTOMATIONS_MAX_CONCURRENT_PER_ACCOUNT);
+    assert_key(&schema::AUTOMATIONS_DEFAULT_TIMEOUT);
+    assert_key(&schema::AUTOMATIONS_MAX_TIMEOUT);
+    assert_key(&schema::AUTOMATIONS_MAX_CONSECUTIVE_FAILURES);
+    assert_key(&schema::AUTOMATIONS_RUN_LEDGER_RETENTION);
+    assert_key(&schema::AUTOMATIONS_MAX_PENDING_REVISIONS);
+    assert_key(&schema::AUTOMATIONS_MAX_RETAINED_REVISIONS);
+    assert_key(&schema::AUTOMATIONS_MAX_REVISION_STORAGE_BYTES);
+    assert_key(&schema::AUTOMATIONS_MAX_ARTIFACT_STORAGE_BYTES);
+    assert_key(&schema::DEVICE_AUTOMATIONS_ENABLED);
+    assert_key(&schema::DEVICE_AUTOMATIONS_MAX_CONCURRENT_RUNS);
+    assert_key(&schema::DEVICE_AUTOMATIONS_MEMORY_RESERVE);
+    assert_key(&schema::DEVICE_AUTOMATIONS_PREFLIGHT_MEMORY_MAX);
+    assert_key(&schema::DEVICE_AUTOMATIONS_PREFLIGHT_CPU_QUOTA);
+    assert_key(&schema::DEVICE_AUTOMATIONS_PREFLIGHT_TASKS_MAX);
+    assert_key(&schema::DEVICE_AUTOMATIONS_MAX_STORAGE_BYTES);
+    assert_key(&schema::DEVICE_AUTOMATIONS_MAX_STORAGE_INODES);
 }
 
 #[test]

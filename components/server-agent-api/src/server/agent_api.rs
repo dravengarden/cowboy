@@ -32,6 +32,7 @@ use sandbox::Sandbox;
 mod account_actions;
 mod actions;
 mod admission;
+mod automation_actions;
 mod bridge;
 pub use bridge::Bridge;
 mod code_reads;
@@ -367,6 +368,7 @@ impl Host for SessionHost<'_> {
         // Programs can run for a minute. A parent may close, change owner or
         // lose its account while a preceding operation is awaiting a reply.
         actions::read_parent(&self.state.hub, self.state.store.as_ref(), self.meta).await?;
+        automation_actions::enforce_read_scope(self.state, self.meta, op, &args).await?;
         if self.meta.swarm_member_id.is_some() {
             let allowed = match op {
                 "swarm.status" | "swarm.models" | "swarm.read" | "session.info" => true,
@@ -629,6 +631,7 @@ impl Host for SessionHost<'_> {
         remaining: Duration,
         budget: &cowboy_codeact_runtime::CallBudget<'_>,
     ) -> Result<Value, String> {
+        automation_actions::enforce_read_scope(self.state, self.meta, op, &args).await?;
         if op == "calls.result" {
             actions::read_parent(&self.state.hub, self.state.store.as_ref(), self.meta).await?;
             return self.stage_call_result(&args, budget).await;
@@ -642,6 +645,7 @@ impl Host for SessionHost<'_> {
         args: &Value,
         reply: &Value,
     ) -> Result<(), String> {
+        automation_actions::enforce_read_scope(self.state, self.meta, op, args).await?;
         if op != "calls.result" {
             return Ok(());
         }
@@ -825,6 +829,7 @@ impl SessionHost<'_> {
         .await
     }
     async fn discovery(&self, op: &str, args: &Value) -> Result<Option<Value>, String> {
+        automation_actions::enforce_read_scope(self.state, self.meta, op, args).await?;
         if super::superagent::restricted(self.state, self.meta).await?
             && !matches!(
                 op,
@@ -835,6 +840,13 @@ impl SessionHost<'_> {
         }
         self.observed_ops.lock().push(op.to_owned());
         Ok(Some(match op {
+            "automations.list"
+            | "automations.get"
+            | "automations.runs"
+            | "automations.run_detail"
+            | "automations.triage" => {
+                automation_actions::read(self.state, self.meta, op, args.clone()).await?
+            }
             "superagent.catalog" | "superagent.document" | "superagent.context" => {
                 super::superagent::read(self.state, self.meta, op, args.clone()).await?
             }

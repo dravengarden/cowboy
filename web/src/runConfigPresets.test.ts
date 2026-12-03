@@ -94,10 +94,10 @@ test("Codex recommends generation 6 models and defaults to Sol 6.2 Medium", asyn
   );
 });
 
-test("Claude Code defaults to Opus Recommended and Antigravity to Gemini 4 Neon High", async () => {
+test("Claude Code defaults to Opus Recommended and Antigravity to Orchestrator Neon", async () => {
   for (const [plugin, expected] of [
     ["claude-code", "opus-default"],
-    ["antigravity", "gemini-neon-high"],
+    ["antigravity", "orchestrator-neon"],
   ] as const) {
     const provider = JSON.parse(
       await readFile(new URL(`../../plugins/${plugin}/provider.json`, import.meta.url), "utf8"),

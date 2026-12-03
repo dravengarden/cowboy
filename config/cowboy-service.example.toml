@@ -158,6 +158,56 @@ schema = 1
 # boolean (true or false); applies live.
 # wrap_up_steering = true
 
+[automations]
+# Enable scheduled and manual Cowboy Automations dispatch (docs/automations.md).
+# Disabling pauses scheduled dispatch immediately while keeping history, pending
+# approvals, and active runs intact for clean settlement.
+# boolean (true or false); applies live.
+# enabled = false
+# Minimum interval allowed between consecutive scheduled runs of one Automation.
+# duration string such as "6h", from 1m to 1d; applies live.
+# min_interval = "5m"
+# Minimum interval between manual `run_now` triggers for the same Automation.
+# duration string such as "6h", from 5s to 1d; applies live.
+# manual_run_min_interval = "1m"
+# Maximum non-archived Automations owned by one Cowboy user.
+# integer from 1 to 512; applies live.
+# max_automations_per_owner = 64
+# Maximum concurrent active Automation runs across the entire Controller.
+# integer from 1 to 64; applies live.
+# max_concurrent_runs = 4
+# Maximum concurrent active Automation runs billed to one Provider account.
+# integer from 1 to 16; applies live.
+# max_concurrent_per_account = 2
+# Default run timeout when an Automation omits `budget.timeout`.
+# Clamped at runtime to `automations.max_timeout`.
+# duration string such as "6h", from 1m to 1h; applies live.
+# default_timeout = "15m"
+# Upper bound on per-run timeout declared in `automation.jsonc`.
+# duration string such as "6h", from 1m to 4h; applies live.
+# max_timeout = "1h"
+# Consecutive terminal failures before an Automation opens its circuit breaker
+# and requires human browser Resume.
+# integer from 1 to 50; applies live.
+# max_consecutive_failures = 5
+# How long terminal Automation run ledger records are retained before GC.
+# duration string such as "6h", from 7d to 365d; applies live.
+# run_ledger_retention = "90d"
+# Maximum unapproved pending revisions retained per Automation before older
+# pending revisions are rejected or superseded.
+# integer from 1 to 32; applies live.
+# max_pending_revisions_per_automation = 5
+# Maximum historical revisions retained per Automation (never pruning active,
+# pending, or recovery-pinned revisions).
+# integer from 1 to 128; applies live.
+# max_retained_revisions_per_automation = 20
+# Maximum total stored revision bundle bytes across all Automations for one owner.
+# size string such as "1.5GiB", from 1MiB to 1GiB; applies live.
+# max_revision_storage_bytes_per_owner = "32MiB"
+# Maximum total Automation run artifact bytes stored for one owner.
+# size string such as "1.5GiB", from 16MiB to 16GiB; applies live.
+# max_artifact_storage_bytes_per_owner = "256MiB"
+
 [experiments]
 # Enable session-open A/B experiment enrollment on the Controller.
 # Operator-only host setting; never editable via configuration.service_set.

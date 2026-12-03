@@ -34,11 +34,13 @@ fn adoption_changed(
             || old.swarm_policy != session.swarm_policy
             || (!session.adopt_only && old.mcp_plan != session.mcp_plan)
     };
-    session
-        .execution_binding
-        .as_ref()
-        .is_some_and(|binding| binding.decode().is_err() && binding.managed_child().is_none())
-        || previous.is_some_and(moved)
+    session.execution_binding.as_ref().is_some_and(|binding| {
+        binding.decode().is_err()
+            && binding.managed_child().is_none()
+            && binding
+                .automation_run()
+                .is_none_or(|run| run.validate().is_err())
+    }) || previous.is_some_and(moved)
         || launch.is_some_and(moved)
 }
 

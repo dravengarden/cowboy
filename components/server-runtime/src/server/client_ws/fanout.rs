@@ -107,7 +107,12 @@ impl LegacySessionTracker {
     ) -> Vec<crate::core::SessionMeta> {
         let filtered: Vec<_> = sessions
             .iter()
-            .filter(|meta| principal.can_see(meta.owner_user_id.as_deref()))
+            .filter(|meta| {
+                meta.execution_binding
+                    .as_ref()
+                    .is_none_or(|b| b.automation_run().is_none())
+                    && cowboy_server_auth::server::principal_can_see_session_meta(principal, meta)
+            })
             .cloned()
             .collect();
         self.sessions = filtered.clone();
@@ -409,7 +414,12 @@ pub(crate) fn resolve_fanout_delivery<'a>(
             }
         }
         Outbound::SessionUpdated { session } => {
-            if !principal.can_see(session.owner_user_id.as_deref()) {
+            if session
+                .execution_binding
+                .as_ref()
+                .is_some_and(|b| b.automation_run().is_some())
+                || !cowboy_server_auth::server::principal_can_see_session_meta(principal, session)
+            {
                 return FanoutDelivery::Skip;
             }
             if supports_session_deltas {
@@ -421,6 +431,24 @@ pub(crate) fn resolve_fanout_delivery<'a>(
                 .get_or_insert_with(LegacySessionTracker::default)
                 .upsert((**session).clone());
             return FanoutDelivery::Owned(Box::new(Outbound::Sessions { sessions }));
+        }
+        Outbound::Event { envelope } if hub.is_automation_run(&envelope.session_id) => {
+            if !session_is_visible(hub, principal, &envelope.session_id) {
+                return FanoutDelivery::Skip;
+            }
+            return FanoutDelivery::Shared(frame);
+        }
+        Outbound::Snapshot { session_id, .. }
+        | Outbound::ConfigOptions { session_id, .. }
+        | Outbound::CallApproval { session_id, .. }
+        | Outbound::Error {
+            session_id: Some(session_id),
+            ..
+        } if hub.is_automation_run(session_id) => {
+            if !session_is_visible(hub, principal, session_id) {
+                return FanoutDelivery::Skip;
+            }
+            return FanoutDelivery::Shared(frame);
         }
         Outbound::SessionRemoved { session_id } => {
             let visible = frame.session_owner().map_or_else(

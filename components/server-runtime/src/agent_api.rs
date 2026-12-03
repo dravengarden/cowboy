@@ -77,6 +77,11 @@ pub const READ_OPERATIONS: &[&str] = &[
     "commands.read",
     "subagents.list",
     "subagents.read",
+    "automations.list",
+    "automations.get",
+    "automations.runs",
+    "automations.run_detail",
+    "automations.triage",
     "swarm.status",
     "swarm.models",
     "swarm.read",
@@ -122,6 +127,12 @@ pub const INVOKE_OPERATIONS: &[&str] = &[
     "subagents.read",
     "subagents.stop",
     "subagents.kill",
+    "automations.check",
+    "automations.stage",
+    "automations.pause",
+    "automations.run_now",
+    "automations.mark_seen",
+    "automations.report_outcome",
     "swarm.read",
     "swarm.add",
     "swarm.post",
@@ -347,6 +358,7 @@ pub const HELP_TOPICS: &[&str] = &[
     "documents",
     "widgets",
     "commands",
+    "automations",
     "preferences",
     "superagent",
     "code",
@@ -450,9 +462,10 @@ pub fn help(topic: &str) -> Option<serde_json::Value> {
     // Agents ask for the operation they are about to call ("review.start",
     // "sessions.history"); answer with the topic that documents it.
     let topic = match topic.split_once('.') {
-        Some((namespace @ ("accounts" | "preferences" | "superagent" | "commands"), _)) => {
-            namespace
-        }
+        Some((
+            namespace @ ("accounts" | "preferences" | "superagent" | "commands" | "automations"),
+            _,
+        )) => namespace,
         Some(_) if INVOKE_OPERATIONS.contains(&topic) => "actions",
         Some((namespace, _)) => namespace,
         None => topic,
@@ -506,6 +519,9 @@ pub fn help(topic: &str) -> Option<serde_json::Value> {
         ),
         "subagents" => Some(
             json!({"api":API_VERSION,"types":([SDK_HEADER,SUBAGENTS_SDK,SUBAGENTS_TYPES].concat())}),
+        ),
+        "automations" => Some(
+            json!({"api":API_VERSION,"types":([SDK_HEADER,AUTOMATIONS_SDK,AUTOMATIONS_TYPES].concat())}),
         ),
         "swarm" => {
             Some(json!({"api":API_VERSION,"types":([SDK_HEADER,SWARM_SDK,SWARM_TYPES].concat())}))
@@ -707,44 +723,29 @@ export type Selected = {page:{path:string;kind:string;data:unknown;range:{offset
 // Objects/arrays: offset/limit, default50/max200 entries; strings: offset/chars, default1000/max4000 Unicode scalars.
 // selection_too_large -> deeper path or describe:true (32KiB/page). Live pages; no implicit refresh.
 "#,
-MACHINES_SDK: r#"
-export interface Cowboy {
-  machines: {
-    list(q?:{after?:string;limit?:number}):Promise<{machines:{id:string;name:string;status:string;connected:boolean;schedulable:boolean;health:unknown;capacity:unknown;active_sessions:number;resources:unknown;plugins:number;workspaces:number}[];next:string|null}>; // ID order, default20/max100
-    read(id:string, q?:Selection & {section?:"resources"|"plugins"|"workspaces"|"capabilities"}):Promise<Selected>;
-  };
-}
-// active_sessions counts workers, not saved history. Resource observations include timestamps; absence is unknown.
+MACHINES_SDK: r#"export interface Cowboy{machines: {list(q?:{after?:string;limit?:number}):Promise<{machines:{id:string;name:string;status:string;connected:boolean;schedulable:boolean;health:unknown;capacity:unknown;active_sessions:number;resources:unknown;plugins:number;workspaces:number}[];next:string|null}>;//ID order,default20/max100
+read(id:string,q?:Selection&{section?:"resources"|"plugins"|"workspaces"|"capabilities"}):Promise<Selected>}}
+// active_sessions=workers, not saved history. Resource observations carry timestamps; absence=unknown.
 "#,
-CONFIGURATION_SDK: r#"
-export interface Cowboy {
-  configuration: {
-    schema(scope:"service"|"device", q?:Selection):Promise<Selected>; // typed TOML registry, defaults/constraints/reload classes
-    read(scope:"service"|"session"|"tools"|"mcp", q?:Selection & {session_id?:string}):Promise<Selected & {revision:string}>;
-  };
-}
-// service: effective config-file fields + sources/reload classes. session: exact Provider options and DB preferences.
-// tools: effective Tools policy. mcp: bindings and policy/launch/worker/runtime readiness. Same-owner sessions only.
-// This read does not wake a worker. Discover preferences for existing scoped writes; never edit raw settings keys.
+CONFIGURATION_SDK: r#"export interface Cowboy{configuration: {schema(scope:"service"|"device",q?:Selection):Promise<Selected>;//TOML registry,defaults/constraints/reload
+read(scope:"service"|"session"|"tools"|"mcp",q?:Selection&{session_id?:string}):Promise<Selected&{revision:string}>}}
+// service: config-file fields+sources. session: Provider options+DB prefs. tools: Tools policy. mcp: bindings+readiness.
+// Same-owner sessions only; no worker wake. Discover preferences for writes; never edit raw settings keys.
 "#,
-DOCUMENTS_SDK: r#"
-export type DocumentMeta = {id:string;kind:"document"|"folder";title:string;parent_id:string|null;
-  revision:number;body_revision:number;metadata_revision:number;updated_at_ms:number;deleted:boolean};
-export type Document = DocumentMeta & {body:string;attachments:number;range:TextRange};
-export interface Cowboy {
-  documents: { // owner's Drafts; id order; last id resumes, default50/max200
-    list(q?: {after?: string; limit?: number; include_deleted?: boolean}):Promise<DocumentMeta[]>;
-    read(id: string, q?: TextWindow & {include_deleted?: boolean}):Promise<Document>;
-  };
-}
-// Text pages carry body_revision: restart if it changes between reads.
-// page_required: pass {limit:50}; an unpaged list above 50 fails instead of truncating.
+DOCUMENTS_SDK: r#"export type DocumentMeta={id:string;kind:"document"|"folder";title:string;parent_id:string|null;revision:number;body_revision:number;metadata_revision:number;updated_at_ms:number;deleted:boolean};
+export type Document=DocumentMeta&{body:string;attachments:number;range:TextRange};
+export interface Cowboy{documents: {//owner's Drafts;id order;last id resumes,default50/max200
+list(q?:{after?:string;limit?:number;include_deleted?:boolean}):Promise<DocumentMeta[]>;
+read(id:string,q?:TextWindow&{include_deleted?:boolean}):Promise<Document>}}
+// Text pages carry body_revision: restart if changed. page_required: pass {limit:50}; unpaged >50 fails.
 "#,
 WIDGETS_SDK: r#"export interface Cowboy{widgets: {list(q?:any):CodeP;read(id:string,q?:TextWindow):CodeP}}//help("widgets")
 "#,
 COMMANDS_SDK: r#"export interface Cowboy{commands: {list(q?:any):CodeP;read(id:string,q?:any):CodeP}}//help("commands")
 "#,
 SUBAGENTS_SDK: r#"export interface Cowboy{subagents: {list():CodeP;read(id:string):CodeP}}//help("subagents")
+"#,
+AUTOMATIONS_SDK: r#"export interface Cowboy{automations: {list(q?:any):CodeP;get(i:string,q?:any):CodeP;runs(i:string,q?:any):CodeP;run_detail(i:string):CodeP;triage(q?:any):CodeP}}//help("automations")
 "#,
 SWARM_SDK: r#"export interface Cowboy{swarm: {status():CodeP;models():CodeP;read(q?:any):CodeP}}//help("swarm")
 "#,
@@ -755,6 +756,26 @@ PREFERENCES_READ_SDK: r#"export interface Cowboy{preferences: {schema():CodeP;ge
 SUPERAGENT_READ_SDK: r#"export interface Cowboy{superagent: {catalog():CodeP;document(id:string,o?:object):CodeP;context(id:string,o?:object):CodeP}}//help("superagent")
 "#,
 }
+
+/// Complete `automations` declarations and action signatures; discovered on demand.
+const AUTOMATIONS_TYPES: &str = r#"
+// Cowboy Automations (docs/automations.md).
+// Reads (all replies bounded <= 16 KiB):
+// - cowboy.automations.list({include_archived?}) -> {enabled,colocated_trusted_unattended_enabled,automations[]}
+// - cowboy.automations.get(id_or_slug,{file?,offset?,chars?}) -> {automation,active_revision_summary,pending_revision_summary,recent_runs[],file_window?}
+//   Pass file:"automation.jsonc"|"PROMPT.md"|"<rel>" with {offset,chars<=4000} for windowed revision text.
+// - cowboy.automations.runs(id_or_slug,{limit?}) -> {automation_id,runs[]}
+// - cowboy.automations.run_detail(run_id) -> {run}
+// - cowboy.automations.triage({limit?}) -> {items[],unread_count}
+// Actions via cowboy_execute (all require operation; inline args <= 32 KiB, pass dir for larger local bundles):
+// - automations.check (requires operation): {spec} | {dir} -> {valid,diagnostics[]}
+// - automations.stage (requires operation): {automation?,files,runtime_machine_id?} | {automation?,dir,runtime_machine_id?} -> stages pending_approval revision (human browser approval always required)
+// - automations.pause (requires operation): {automation} -> pauses scheduled dispatch (same Machine only; preserves circuit_open_latched)
+// - automations.run_now (requires operation): {automation} -> rate-limited manual trigger (same Machine only)
+// - automations.mark_seen (requires operation): {automation,run_id} -> marks terminal run seen & clears triage
+// - automations.report_outcome (automation_run sessions only, requires operation): AutomationOutcomeV1 (<= 16 KiB)
+// Receipts: cowboy_receipt({domain:"automations",operation}).
+"#;
 
 /// Complete `commands` declarations and action signatures; discovered on demand.
 const COMMANDS_TYPES: &str = r#"

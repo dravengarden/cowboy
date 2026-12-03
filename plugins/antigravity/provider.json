@@ -1,9 +1,9 @@
 {
   "authoring_schema": 2,
   "id": "antigravity",
-  "version": "0.2.58",
+  "version": "0.2.60",
   "publisher": "cowboy-first-party",
-  "sdk_version": "3.7.1",
+  "sdk_version": "3.8.0",
   "display": {
     "name": "Antigravity",
     "vendor": "Google",
@@ -64,10 +64,19 @@
   },
   "configuration_presets": [
     {
+      "id": "orchestrator-neon",
+      "name": "Orchestrator · Neon",
+      "detail": "Gemini Pro Orchestrator (Neon) · plans and delegates to subagents",
+      "is_default": true,
+      "values": {
+        "model": "gemini-pro-orchestrator-neon"
+      }
+    },
+    {
       "id": "gemini-neon-high",
       "name": "Gemini 4 Neon · High",
-      "detail": "Gemini 4 Neon · High thinking · strongest",
-      "is_default": true,
+      "detail": "Gemini 4 Neon · High thinking",
+      "is_default": false,
       "values": {
         "model": "gemini-4-neon",
         "thought_level": "high"
@@ -159,8 +168,7 @@
       "turn_end": "portable_v1",
       "configuration": "portable_v1",
       "default_preferences": {
-        "model": "gemini-4-neon",
-        "thought_level": "high"
+        "model": "gemini-pro-orchestrator-neon"
       },
       "error_rules": [
         {

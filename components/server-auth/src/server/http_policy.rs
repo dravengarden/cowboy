@@ -287,23 +287,10 @@ pub fn classify_route(method: &Method, path: &str) -> RouteAuth {
             RouteAuth::ProductOperator
         };
     }
-    if matches!(
-        path,
-        "/api/usage"
-            | "/api/sync/dataset"
-            | "/api/usage/logs"
-            | "/api/workspaces"
-            | "/api/execution-environments"
-            | "/api/plugins"
-            | "/api/providers"
-            | "/api/machines"
-            | "/api/session-maintenance"
-            | "/api/observability/batches"
-            | "/api/telemetry/v1/logs"
-            | "/api/telemetry/v1/metrics"
-            | "/api/telemetry/v1/traces"
-            | "/api/telemetry/ui-logs"
-    ) {
+    if let Some(auth) = classify_automation_route(path, method) {
+        return auth;
+    }
+    if is_simple_product_path(path) {
         return RouteAuth::Product;
     }
     // Manual and scheduled usage resets are driven from the product UI, so a
@@ -394,6 +381,64 @@ pub fn classify_route(method: &Method, path: &str) -> RouteAuth {
         return RouteAuth::AdminOperator;
     }
     RouteAuth::Public
+}
+
+fn is_simple_product_path(path: &str) -> bool {
+    matches!(
+        path,
+        "/api/usage"
+            | "/api/sync/dataset"
+            | "/api/usage/logs"
+            | "/api/workspaces"
+            | "/api/execution-environments"
+            | "/api/plugins"
+            | "/api/providers"
+            | "/api/machines"
+            | "/api/session-maintenance"
+            | "/api/observability/batches"
+            | "/api/telemetry/v1/logs"
+            | "/api/telemetry/v1/metrics"
+            | "/api/telemetry/v1/traces"
+            | "/api/telemetry/ui-logs"
+    )
+}
+
+/// Closed product-scoped route classification for Cowboy Automations (`/api/automations/...`).
+/// Matches ONLY mounted Automation routes; unknown subpaths fall through to
+/// default-deny `AdminOperator`. Read endpoints accept any authenticated product
+/// principal (owner-scoped in handler); mutations require `ProductOperator`
+/// (with fresh step-up browser cookie verification enforced inside privileged handlers).
+fn classify_automation_route(path: &str, method: &Method) -> Option<RouteAuth> {
+    let rest = if path == "/api/automations" {
+        ""
+    } else {
+        path.strip_prefix("/api/automations/")?
+    };
+    let segs: Vec<&str> = if rest.is_empty() {
+        Vec::new()
+    } else {
+        rest.split('/').collect()
+    };
+    if segs.iter().any(|s| s.is_empty()) {
+        return None;
+    }
+    match (method.as_str(), segs.as_slice()) {
+        (
+            "GET" | "HEAD",
+            [] | ["triage"] | [_] | [_, "runs"] | [_, "runs", _] | [_, "intents", _],
+        ) => Some(RouteAuth::Product),
+        ("PUT", ["push-preferences"]) => Some(RouteAuth::ProductOperator),
+        (
+            "POST",
+            [
+                _,
+                "stage" | "intents" | "challenges" | "approve" | "reject" | "pause" | "resume"
+                | "archive" | "run-now",
+            ]
+            | [_, "runs", _, "seen" | "continue"],
+        ) => Some(RouteAuth::ProductOperator),
+        _ => None,
+    }
 }
 
 fn is_public_auth_path(path: &str) -> bool {
@@ -570,21 +615,45 @@ pub async fn ensure_product_session_fresh(
     }
 }
 
+/// Strict per-session visibility check: Automation run sessions are NEVER
+/// exposed via the Owner-role `sees_every_session()` fast path and are visible
+/// strictly to their exact `owner_user_id`.
+#[must_use]
+pub fn principal_can_see_session_meta(
+    principal: &ProductPrincipal,
+    meta: &crate::core::SessionMeta,
+) -> bool {
+    if meta
+        .execution_binding
+        .as_ref()
+        .is_some_and(|b| b.automation_run().is_some())
+    {
+        return meta.owner_user_id.as_deref() == Some(principal.user_id.as_str());
+    }
+    principal.can_see(meta.owner_user_id.as_deref())
+}
+
 pub fn visible_session_ids(
     hub: &Hub,
     principal: &ProductPrincipal,
 ) -> std::collections::HashSet<String> {
-    hub.session_list_filtered(|owner| principal.can_see(owner))
+    hub.session_list_filtered(|_| true)
         .into_iter()
+        .filter(|meta| {
+            // Exclude automation run sessions from ordinary human folders/lists
+            // and enforce strict exact-owner isolation.
+            meta.execution_binding
+                .as_ref()
+                .is_none_or(|b| b.automation_run().is_none())
+                && principal_can_see_session_meta(principal, meta)
+        })
         .map(|meta| meta.id)
         .collect()
 }
 
 pub fn session_is_visible(hub: &Hub, principal: &ProductPrincipal, session_id: &str) -> bool {
-    hub.session_info(session_id).is_some()
-        && (principal.sees_every_session()
-            || hub.session_owner_user_id(session_id).is_none()
-            || hub.owned_by_product_user(session_id, &principal.user_id))
+    hub.session_info(session_id)
+        .is_some_and(|info| principal_can_see_session_meta(principal, &info.meta))
 }
 
 /// Ownership of the session a route names, on the identity its handler will
@@ -612,7 +681,7 @@ pub fn authorize_session_route(
         };
     };
     let owner = info.meta.owner_user_id.as_deref();
-    if !principal.can_see(owner) {
+    if !principal_can_see_session_meta(principal, &info.meta) {
         return Err(StatusCode::NOT_FOUND);
     }
     if matches!(

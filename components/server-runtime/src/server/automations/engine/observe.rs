@@ -1,0 +1,464 @@
+//! Turn observation, persisted history reconciliation, structured outcome
+//! resolution, checkpoint finalization, and auto-hibernation for Cowboy
+//! Automations (`docs/automations.md` §5.3–§5.4).
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use super::super::super::AppState;
+use super::super::{ServicePolicy, now_ms};
+use super::launch::{CheckpointError, commit_machine_checkpoint, discard_and_fail};
+use super::{NOTIFY_EXPIRY_MS, load_session_history, next_slot_after_completion};
+use crate::automations::spec::{AutomationSpecV1, UnparsedOutcomeDefault};
+use crate::automations::{AutomationOutcomeV1, ReportedOutcomeKind, parse_duration_ms};
+use crate::core::{Envelope, Event, Outbound, Status};
+use crate::store::Store;
+use crate::store::automations::{
+    AutomationRevisionRecord, AutomationRunRecord, RunState, SettleRunInput, StateDisposition,
+    TriggerSource,
+};
+
+const AUTO_HIBERNATE_GRACE_SECS: u64 = 30;
+
+enum TurnObservation {
+    Ended(Result<(), (&'static str, String)>),
+    TimedOut,
+    Stopped,
+}
+
+/// Observe a live bound automation run until `TurnEnd`, worker crash/exit,
+/// external stop/pause/archive, or timeout, reconciling against persisted
+/// session history on lag or attach.
+pub(super) async fn observe_bound_run(
+    state: Arc<AppState>,
+    run: AutomationRunRecord,
+    presubscribed: Option<tokio::sync::broadcast::Receiver<Arc<crate::core::FanoutFrame>>>,
+) {
+    let Some(store) = state.store.clone() else {
+        return;
+    };
+    let Some(session_id) = run.session_id.clone() else {
+        return;
+    };
+    let policy = ServicePolicy::from_state(&state);
+    let Ok(Some(revision)) = store.get_automation_revision(&run.revision_id).await else {
+        return;
+    };
+    let Ok(spec) = serde_json::from_str::<AutomationSpecV1>(&revision.canonical_config_json) else {
+        return;
+    };
+    let timeout_ms = parse_duration_ms(&spec.agent.timeout)
+        .unwrap_or(policy.default_timeout_ms)
+        .clamp(60_000, policy.max_timeout_ms);
+    // Honor elapsed wall time so re-attached observers after restart never extend timeout.
+    let started_at_ms = run.started_at_ms.unwrap_or(run.created_at_ms);
+    let remaining_ms = started_at_ms
+        .saturating_add(timeout_ms)
+        .saturating_sub(now_ms())
+        .max(0);
+    let deadline = tokio::time::Instant::now()
+        + Duration::from_millis(u64::try_from(remaining_ms).unwrap_or(0));
+    let mut events = presubscribed.unwrap_or_else(|| state.hub.subscribe());
+    let mut shutdown = state.shutdown.clone();
+    let mut started = false;
+
+    let observation = match persisted_turn_end(&state, &session_id, run.command_id.as_deref()).await
+    {
+        Some(stop_reason) => validate_stop_reason(&stop_reason).map(TurnObservation::Ended),
+        None => {
+            wait_for_turn_completion(
+                &state,
+                &store,
+                &run.id,
+                &session_id,
+                run.command_id.as_deref(),
+                deadline,
+                &mut events,
+                &mut shutdown,
+                &mut started,
+            )
+            .await
+        }
+    };
+    let Some(observation) = observation else {
+        return; // Controller shutting down; crash recovery will reconcile cleanly.
+    };
+
+    match observation {
+        TurnObservation::TimedOut => {
+            let now = now_ms();
+            let _ = store
+                .request_stop_automation_run(&run.id, "run_timeout", now)
+                .await;
+            let _ = state.supervisor.cancel_automation_turn(&session_id);
+            let _ = state.supervisor.stop_automation_worker(&session_id);
+            state.automations.notify_stop();
+        }
+        TurnObservation::Stopped => {
+            let _ = state.supervisor.cancel_automation_turn(&session_id);
+            let _ = state.supervisor.stop_automation_worker(&session_id);
+            state.automations.wake();
+        }
+        TurnObservation::Ended(turn_result) => {
+            finalize_observed_turn(
+                &state,
+                &store,
+                &revision,
+                &spec,
+                &run,
+                &session_id,
+                policy,
+                turn_result,
+            )
+            .await;
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn wait_for_turn_completion(
+    state: &AppState,
+    store: &Store,
+    run_id: &str,
+    session_id: &str,
+    command_id: Option<&str>,
+    deadline: tokio::time::Instant,
+    events: &mut tokio::sync::broadcast::Receiver<Arc<crate::core::FanoutFrame>>,
+    shutdown: &mut tokio::sync::watch::Receiver<bool>,
+    started: &mut bool,
+) -> Option<TurnObservation> {
+    loop {
+        tokio::select! {
+            _ = tokio::time::sleep_until(deadline) => {
+                return Some(TurnObservation::TimedOut);
+            }
+            _ = state.automations.stop_wake.notified() => {
+                if let Ok(Some(cur)) = store.get_automation_run(run_id).await
+                    && (cur.state == RunState::Stopping || cur.state.is_terminal())
+                {
+                    return Some(TurnObservation::Stopped);
+                }
+            }
+            changed = shutdown.changed() => {
+                if changed.is_err() || *shutdown.borrow() {
+                    return None;
+                }
+            }
+            recv = events.recv() => {
+                match recv {
+                    Ok(frame) => match frame.outbound() {
+                        Outbound::Event { envelope } if envelope.session_id == session_id => {
+                            if let Event::TurnEnd { stop_reason, .. } = &envelope.event {
+                                return validate_stop_reason(stop_reason).map(TurnObservation::Ended);
+                            }
+                        }
+                        Outbound::SessionUpdated { session } if session.id == session_id => {
+                            if matches!(session.status, Status::Running | Status::Busy) {
+                                *started = true;
+                            } else if matches!(session.status, Status::Crashed)
+                                || (*started && matches!(session.status, Status::Exited))
+                            {
+                                if let Some(stop_reason) =
+                                    persisted_turn_end(state, session_id, command_id).await
+                                {
+                                    return validate_stop_reason(&stop_reason)
+                                        .map(TurnObservation::Ended);
+                                }
+                                return Some(TurnObservation::Ended(Err((
+                                    "worker_terminated",
+                                    "Session terminated before TurnEnd".to_owned(),
+                                ))));
+                            }
+                        }
+                        _ => {}
+                    },
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        if let Some(stop_reason) =
+                            persisted_turn_end(state, session_id, command_id).await
+                        {
+                            return validate_stop_reason(&stop_reason).map(TurnObservation::Ended);
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                        return Some(TurnObservation::Ended(Err((
+                            "hub_closed",
+                            "Hub broadcast closed".to_owned(),
+                        ))));
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn validate_stop_reason(stop_reason: &str) -> Option<Result<(), (&'static str, String)>> {
+    if matches!(stop_reason, "end_turn" | "EndTurn") {
+        Some(Ok(()))
+    } else {
+        Some(Err((
+            "turn_aborted",
+            format!("Automation turn ended with non-completion stop_reason `{stop_reason}`"),
+        )))
+    }
+}
+
+pub(super) async fn persisted_turn_end(
+    state: &AppState,
+    session_id: &str,
+    command_id: Option<&str>,
+) -> Option<String> {
+    let history = load_session_history(state, session_id, command_id).await;
+    extract_turn_end_stop_reason(&history, command_id)
+}
+
+fn extract_turn_end_stop_reason(history: &[Envelope], command_id: Option<&str>) -> Option<String> {
+    if let Some(cmid) = command_id
+        && let Some(idx) = history
+            .iter()
+            .rposition(|env| env.cmid.as_deref() == Some(cmid))
+    {
+        return history[idx + 1..].iter().find_map(|env| match &env.event {
+            Event::TurnEnd { stop_reason, .. } => Some(stop_reason.clone()),
+            _ => None,
+        });
+    }
+    history.iter().rev().find_map(|env| match &env.event {
+        Event::TurnEnd { stop_reason, .. } => Some(stop_reason.clone()),
+        _ => None,
+    })
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+pub(super) async fn finalize_observed_turn(
+    state: &Arc<AppState>,
+    store: &Store,
+    revision: &AutomationRevisionRecord,
+    spec: &AutomationSpecV1,
+    run: &AutomationRunRecord,
+    session_id: &str,
+    policy: ServicePolicy,
+    turn_result: Result<(), (&'static str, String)>,
+) {
+    let now = now_ms();
+    let latest = store
+        .get_automation_run(&run.id)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| run.clone());
+    if latest.state.is_terminal() {
+        let _ = state.supervisor.stop_automation_worker(session_id);
+        return;
+    }
+    if latest.state == RunState::Stopping {
+        let _ = state.supervisor.cancel_automation_turn(session_id);
+        let _ = state.supervisor.stop_automation_worker(session_id);
+        state.automations.wake();
+        return;
+    }
+
+    match turn_result {
+        Ok(()) => {
+            if latest.malformed_outcome_attempted {
+                discard_and_fail(
+                    state,
+                    store,
+                    revision,
+                    spec,
+                    &latest,
+                    latest.base_state_version,
+                    policy,
+                    "malformed_outcome_payload",
+                    "Agent submitted malformed structured outcome payload",
+                )
+                .await;
+                return;
+            }
+            commit_and_settle_turn(
+                state, store, revision, spec, &latest, session_id, policy, now,
+            )
+            .await;
+        }
+        Err((code, detail)) => {
+            discard_and_fail(
+                state,
+                store,
+                revision,
+                spec,
+                &latest,
+                latest.base_state_version,
+                policy,
+                code,
+                &detail,
+            )
+            .await;
+            state.automations.clear_backoff(&run.id);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn commit_and_settle_turn(
+    state: &Arc<AppState>,
+    store: &Store,
+    revision: &AutomationRevisionRecord,
+    spec: &AutomationSpecV1,
+    latest: &AutomationRunRecord,
+    session_id: &str,
+    policy: ServicePolicy,
+    now: i64,
+) {
+    let (terminal, unstructured, headline) = resolve_turn_outcome(latest, spec);
+    let commit_state = matches!(
+        terminal,
+        RunState::Completed | RunState::Quiet | RunState::NeedsAttention
+    );
+    let checkpoint = commit_machine_checkpoint(
+        state,
+        &revision.execution_machine_id,
+        &latest.automation_id,
+        &latest.id,
+        latest.base_state_version,
+        commit_state,
+    )
+    .await;
+    let (committed_ver, state_digest, disposition) = match checkpoint {
+        Ok((disp, ver, dig)) => (
+            (disp == StateDisposition::Committed).then_some(ver),
+            (disp == StateDisposition::Committed).then_some(dig),
+            disp,
+        ),
+        Err(CheckpointError::Transport(_)) => {
+            // Uncertain whether Machine committed; stay in `Settling` and let
+            // the reconciler resolve authoritative checkpoint state on reconnect.
+            let _ = store
+                .transition_automation_run_state(
+                    &latest.id,
+                    &[
+                        RunState::Running,
+                        RunState::SessionStarting,
+                        RunState::PreflightRunning,
+                    ],
+                    RunState::Settling,
+                    now,
+                )
+                .await;
+            state
+                .automations
+                .record_backoff(&latest.id, &revision.execution_machine_id, now);
+            schedule_auto_hibernate(Arc::clone(state), session_id.to_owned());
+            state.automations.wake();
+            return;
+        }
+        Err(CheckpointError::Refused(code)) => {
+            state.automations.clear_backoff(&latest.id);
+            let _ = super::settle_failed(
+                state,
+                store,
+                latest,
+                Some(spec),
+                policy.max_consecutive_failures,
+                "checkpoint_refused",
+                &format!("Machine refused checkpoint commit: {code}"),
+                StateDisposition::Unchanged,
+                None,
+                now,
+            )
+            .await;
+            let _ = state.supervisor.stop_automation_worker(session_id);
+            return;
+        }
+    };
+    let notify_cat = notify_category_for(spec, terminal);
+    let is_scheduled = latest.trigger_source != TriggerSource::Manual;
+    let next_after = if is_scheduled {
+        next_slot_after_completion(&latest.automation_id, spec, now)
+    } else {
+        None
+    };
+    let _ = store
+        .settle_automation_run_terminal(&SettleRunInput {
+            run_id: latest.id.clone(),
+            terminal_state: terminal,
+            max_consecutive_failures: policy.max_consecutive_failures,
+            headline: Some(headline),
+            summary_md: latest.summary_md.clone(),
+            outcome_json: latest.outcome_json.clone(),
+            artifacts_json: latest.artifacts_json.clone(),
+            unstructured,
+            usage_json: latest.usage_json.clone(),
+            error_code: (terminal == RunState::Failed)
+                .then(|| "malformed_outcome_payload".to_owned()),
+            error_detail: None,
+            committed_state_version: committed_ver,
+            state_digest,
+            state_disposition: Some(disposition),
+            notify_category: notify_cat.map(str::to_owned),
+            notify_expires_at_ms: notify_cat.map(|_| now.saturating_add(NOTIFY_EXPIRY_MS)),
+            next_slot_after_completion: next_after,
+            update_schedule_anchor: is_scheduled,
+            now_ms: now,
+        })
+        .await;
+    state.automations.clear_backoff(&latest.id);
+    schedule_auto_hibernate(Arc::clone(state), session_id.to_owned());
+    state.automations.wake();
+}
+
+pub(super) fn resolve_turn_outcome(
+    run: &AutomationRunRecord,
+    spec: &AutomationSpecV1,
+) -> (RunState, bool, String) {
+    if let Some(raw) = run.outcome_json.as_deref() {
+        match AutomationOutcomeV1::parse_bounded(raw.as_bytes()) {
+            Ok(parsed) => {
+                let state = match parsed.outcome {
+                    ReportedOutcomeKind::Quiet => RunState::Quiet,
+                    ReportedOutcomeKind::Completed => RunState::Completed,
+                    ReportedOutcomeKind::NeedsAttention => RunState::NeedsAttention,
+                };
+                return (state, false, parsed.headline);
+            }
+            Err(_) => {
+                return (
+                    RunState::Failed,
+                    false,
+                    "Malformed structured outcome payload".to_owned(),
+                );
+            }
+        }
+    }
+    let state = match spec.outcome.default_on_unparsed {
+        UnparsedOutcomeDefault::Completed => RunState::Completed,
+        UnparsedOutcomeDefault::NeedsAttention => RunState::NeedsAttention,
+    };
+    (state, true, format!("{} finished", spec.title))
+}
+
+pub(super) fn notify_category_for(
+    spec: &AutomationSpecV1,
+    terminal: RunState,
+) -> Option<&'static str> {
+    let key = match terminal {
+        RunState::Completed => "completed",
+        RunState::NeedsAttention => "needs_attention",
+        RunState::Failed => "failed",
+        _ => return None,
+    };
+    spec.outcome
+        .notify_on
+        .iter()
+        .any(|k| k == key)
+        .then_some(key)
+}
+
+fn schedule_auto_hibernate(state: Arc<AppState>, session_id: String) {
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(AUTO_HIBERNATE_GRACE_SECS)).await;
+        if let Some(info) = state.hub.session_info(&session_id)
+            && info.meta.status == Status::Running
+        {
+            let _ = state.supervisor.hibernate_session(&session_id);
+        }
+    });
+}

@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "id": "matrix",
-  "version": "1.0.15",
-  "component_release": "3.172.0",
+  "version": "1.0.16",
+  "component_release": "3.179.0",
   "publisher": "cowboy-first-party",
   "kind": "memory_backend",
   "entrypoint": "contract.json",
@@ -13,7 +13,7 @@
     },
     {
       "id": "cowboy.plugin-sdk",
-      "version": "1.21.0"
+      "version": "1.22.0"
     }
   ]
 }

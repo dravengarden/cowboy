@@ -83,6 +83,15 @@ moving references are invalid.
 
 ## Independent Plugin releases
 
+Antigravity 0.2.60 changes only its Plugin source on component release
+3.179.0: an `orchestrator-neon` preset (model `gemini-pro-orchestrator-neon`,
+which advertises no thinking level) is the Create picker's default, and
+`default_preferences` follow it as the preset contract requires. Managed calls
+route by model family and Swarm members take models from the coordinator's
+confirmed catalog, so neither moves to Orchestrator. Child subagents under
+Orchestrator still need the account's `accounts.antigravity_orchestrator_grants`
+entry for the bundled `agy` build.
+
 Codex 3.6.61 changes only its Plugin source on component release 3.178.0: the
 `cowboy-prompt-suggestions` codex-acp delta offers a per-session
 `prompt-suggestions` option, so the predicted next prompt and its extra
@@ -93,6 +102,18 @@ Zed 1.39.11 changes only its Plugin source on component release 3.121.0: the
 adapter's lock moves `url` to 2.5.9 for RUSTSEC-2026-0592 (unbounded
 recursion in `Url::origin()` on nested `blob:` URLs). Native pins and its
 component release are unchanged.
+
+Component release 3.179.0 records `cowboy.provider-sdk` 3.8.0,
+`cowboy.plugin-sdk` 1.22.0, `cowboy.provider-ui` 3.9.0 (`PROVIDER_SDK_VERSION =
+"3.8.0"`), and `cowboy.provider-authoring` 1.0.21, releasing the additive
+`runtime.automation_profiles` contract (`AutomationRuntimeProfile`:
+`read_only_v1`, `interactive_v1`, `unattended_v1`, `workspace_write_v1`)
+introduced by Cowboy Automations Step 0 reader floors. All 12 first-party
+plugins advance by one patch version with unchanged runtime bytes (`antigravity`
+0.2.59, `claude-code` 3.20.103, `claude-deepseek` 3.1.120, `codex` 3.6.62,
+`codex-deepseek` 3.1.119, `deepseek-harness` 1.0.76, `github` 0.2.18, `grok`
+3.2.61, `machine-browser` 1.0.15, `matrix` 1.0.16, `review` 1.0.20, `zed`
+1.39.14).
 
 Component release 3.178.0 records `cowboy.provider-runtime` 1.3.54
 (`cowboy-antigravity-acp` 1.0.46), adding strictly fenced in-turn automatic

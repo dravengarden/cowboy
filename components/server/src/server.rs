@@ -291,6 +291,7 @@ pub async fn serve(args: ServeArgs) -> anyhow::Result<()> {
             args.execution_runtime_machine,
         )?,
         colocated_machines: args.colocated_machines.iter().cloned().collect(),
+        allow_colocated_trusted_unattended: args.allow_colocated_trusted_unattended,
         zed_adapter_socket: args.zed_adapter_socket,
         observability,
         ui_logs,
@@ -300,6 +301,7 @@ pub async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         agent_api: Arc::new(agent_api::Bridge),
     });
     let web_push_task = spawn_notifications(&state);
+    let automations_task = automations::engine::spawn(&state);
     let dispatcher_task = spawn_dispatcher(&state, dispatch_rx);
     let code_holdings_task = tokio::spawn(agent_api::maintain_holdings(Arc::clone(&state)));
 
@@ -323,6 +325,7 @@ pub async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     ControllerTasks {
         hub,
         scheduler_task,
+        automations_task,
         reset_task,
         runtime_reconciliation_task,
         web_push_task,

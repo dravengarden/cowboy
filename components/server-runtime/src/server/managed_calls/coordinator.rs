@@ -454,6 +454,9 @@ pub async fn handle(
         // Authorization precedes admission, so a refusal proves non-admission.
         Err(code) => return error(code, "not_submitted"),
     };
+    if !super::super::automations::coordinator_action_allowed(&meta, &action) {
+        return error("automation_scope_denied", "not_submitted");
+    }
     if let Action::Mcp { request } = action {
         return super::super::mcp_bindings::relay::handle(state, connection, &grant, *request)
             .await;

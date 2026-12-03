@@ -670,6 +670,7 @@ async fn run_args(args: Args) -> anyhow::Result<()> {
             .as_ref()
             .and_then(|_| std::env::var_os("COWBOY_DEFAULT_EXECUTION_CONFIG").map(PathBuf::from))
     });
+    let durable_state = crate::machine_broker::DurableStateView::default();
     let (execution, background_commands) =
         command_sessions::start_execution_and_background(command_sessions::ExecutionStartup {
             service_id: args.service_id.clone(),
@@ -680,6 +681,7 @@ async fn run_args(args: Args) -> anyhow::Result<()> {
             worktree_roots: worktree_roots.clone(),
             execution_env,
             device_config: device_config.clone(),
+            durable_state: durable_state.clone(),
             sockets: [
                 Some(args.socket.clone()),
                 Some(args.provider_usage_socket.clone()),
@@ -688,7 +690,6 @@ async fn run_args(args: Args) -> anyhow::Result<()> {
             ],
         })?;
     let deletion_service_id = args.service_id.clone();
-    let durable_state = crate::machine_broker::DurableStateView::default();
     let controller = reconnect::run(ControllerConfig {
         memory_relay,
         execution,

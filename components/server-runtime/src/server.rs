@@ -11,6 +11,7 @@
 //! challenge before WebSocket protocol negotiation.
 
 pub mod agent_tools;
+pub mod automations;
 pub mod background_commands;
 pub mod cache_metrics_api;
 pub mod config_revert;
@@ -1247,7 +1248,10 @@ pub fn connect_bootstrap(
 }
 
 pub fn principal_owned_sync_state(state: &str) -> bool {
-    state == "workspace-order" || state == "drafts" || state == "preferences"
+    state == "workspace-order"
+        || state == "drafts"
+        || state == "preferences"
+        || state == "automation_run_seen"
 }
 
 pub const WS_CAPACITY_REQUIRED_CLOSE_CODE: u16 = 4429;
