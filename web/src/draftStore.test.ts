@@ -41,7 +41,8 @@ interface Database {
   loads: number;
 }
 
-function fakeDatabase(): Database & Parameters<DraftStore["attachDraftDatabase"]>[0] {
+function fakeDatabase(onWrite?: (kind: "save" | "discard") => void): Database &
+  Parameters<DraftStore["attachDraftDatabase"]>[0] {
   const state: Database = { records: new Map(), ready: true, dropWrites: false, loads: 0 };
   const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 2));
   const admit = (): void => {
@@ -59,20 +60,31 @@ function fakeDatabase(): Database & Parameters<DraftStore["attachDraftDatabase"]
         admit();
         await tick();
         await tick();
-        if (!state.dropWrites) state.records.set(scope.session!, value as StoredDraft);
+        if (!state.dropWrites) {
+          state.records.set(scope.session!, value as StoredDraft);
+          onWrite?.("save");
+        }
       },
       discard: async (): Promise<void> => {
         admit();
         await tick();
-        if (!state.dropWrites) state.records.delete(scope.session!);
+        if (!state.dropWrites) {
+          state.records.delete(scope.session!);
+          onWrite?.("discard");
+        }
       },
       update: async (merge: (current: T | null) => T | null): Promise<void> => {
         admit();
         await tick();
         const next = merge((state.records.get(scope.session!) ?? null) as T | null);
         if (state.dropWrites) return;
-        if (next === null) state.records.delete(scope.session!);
-        else state.records.set(scope.session!, next as StoredDraft);
+        if (next === null) {
+          state.records.delete(scope.session!);
+          onWrite?.("discard");
+        } else {
+          state.records.set(scope.session!, next as StoredDraft);
+          onWrite?.("save");
+        }
       },
     }),
     cacheSessions: async (): Promise<string[]> => {
@@ -218,13 +230,19 @@ test("a draft sent before the database answered is not brought back by its recor
 
 test("a save cannot land after the discard that followed it", async () => {
   const storage = fakeStorage();
-  const database = fakeDatabase();
+  const operations: string[] = [];
+  const writes = Promise.withResolvers<void>();
+  const database = fakeDatabase((kind) => {
+    operations.push(kind);
+    if (operations.length === 2) writes.resolve();
+  });
   const page = await loadPage(storage);
   page.attachDraftDatabase(database);
   await settle();
   page.setDraft("ordered", { text: TEXT, attachments: [image("a1")] });
   page.setDraft("ordered", { text: "", attachments: [] });
-  await settle();
+  await writes.promise;
+  assertEquals(operations, ["save", "discard"]);
   assertEquals(database.records.has("ordered"), false);
 });
 
