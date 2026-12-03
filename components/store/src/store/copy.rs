@@ -127,6 +127,18 @@ const TABLES: &[&str] = &[
     "user_api_tokens",
     "user_passkeys",
     "admin_passkeys",
+    "automations",
+    "automation_revisions",
+    "automation_runs",
+    "automation_run_descendants",
+    "automation_capacity_locks",
+    "automation_machine_fences",
+    "automation_approval_challenges",
+    "automation_operation_receipts",
+    "automation_notification_intents",
+    "automation_notification_deliveries",
+    "web_push_subscription_capabilities",
+    "automation_notification_prefs",
 ];
 
 #[derive(Debug, Serialize)]

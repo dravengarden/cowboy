@@ -1678,7 +1678,7 @@ ${WRAP_UP_NOTE}`,
       this.extensions?.supportsWorkflows?.() !== true
     ) {
       return failure(
-        "Workflows are not enabled on this session (requires Target and Runtime Machine >= 60).",
+        "Workflows are not enabled on this session (requires Target and Runtime Machine >= 61).",
       );
     } else if (SWARM_TOOL_NAMES.includes(name) && this.extensions?.supportsSwarm?.() !== true) {
       return failure("Swarm is not enabled on this session (requires runtime Machine >= 59).");

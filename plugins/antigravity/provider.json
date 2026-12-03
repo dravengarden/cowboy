@@ -1,9 +1,9 @@
 {
   "authoring_schema": 2,
   "id": "antigravity",
-  "version": "0.2.59",
+  "version": "0.2.61",
   "publisher": "cowboy-first-party",
-  "sdk_version": "3.7.1",
+  "sdk_version": "3.8.0",
   "display": {
     "name": "Antigravity",
     "vendor": "Google",
@@ -64,10 +64,19 @@
   },
   "configuration_presets": [
     {
+      "id": "orchestrator-neon",
+      "name": "Orchestrator · Neon",
+      "detail": "Gemini Pro Orchestrator (Neon) · plans and delegates to subagents",
+      "is_default": true,
+      "values": {
+        "model": "gemini-pro-orchestrator-neon"
+      }
+    },
+    {
       "id": "gemini-neon-high",
       "name": "Gemini 4 Neon · High",
-      "detail": "Gemini 4 Neon · High thinking · strongest",
-      "is_default": true,
+      "detail": "Gemini 4 Neon · High thinking",
+      "is_default": false,
       "values": {
         "model": "gemini-4-neon",
         "thought_level": "high"
@@ -159,8 +168,7 @@
       "turn_end": "portable_v1",
       "configuration": "portable_v1",
       "default_preferences": {
-        "model": "gemini-4-neon",
-        "thought_level": "high"
+        "model": "gemini-pro-orchestrator-neon"
       },
       "error_rules": [
         {
@@ -301,7 +309,7 @@
         "id": "cowboy-antigravity-acp",
         "version": "1.0.47",
         "source": "cowboy:components/provider-runtime/packages/antigravity-acp",
-        "integrity": "sha256:7252ae5caafe44814ddedad11ba2b5119f91d1f6ffb9dbb599c37e95536b7237",
+        "integrity": "sha256:295e1c306a74df9af6f1702dc6b4708df09be8a936d0bd40ddc0e8c530c49d37",
         "private": true
       },
       {

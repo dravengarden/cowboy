@@ -69,6 +69,12 @@ fn action_meta(name: &str) -> (&'static str, bool, bool, bool) {
         "subagents.define" | "subagents.read" | "subagents.stop" | "subagents.kill" => {
             ("subagents", false, false, true)
         }
+        "automations.check" => ("automations", false, false, false),
+        "automations.stage"
+        | "automations.pause"
+        | "automations.run_now"
+        | "automations.mark_seen"
+        | "automations.report_outcome" => ("automations", false, false, true),
         "swarm.add" => ("swarm", false, true, true),
         op if op.starts_with("swarm.") => ("swarm", false, false, true),
         "workflows.start" => ("workflows", false, true, true),

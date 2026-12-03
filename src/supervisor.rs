@@ -33,9 +33,7 @@ use crate::provider::{self, LaunchSpec};
 use crate::remote_runtime::RemoteRuntime;
 use crate::runtime_router::RuntimeRouter;
 use crate::runtime_wire::StartSession;
-use crate::workspace::{
-    current_project_checkout, resolve_session_workspace, session_belongs_to_project,
-};
+use crate::workspace::resolve_session_workspace;
 
 /// Stable Machine placement selected for a newly registered session.
 #[derive(Clone, Copy)]
@@ -552,9 +550,13 @@ impl Supervisor {
         target: Option<&crate::send_delivery::DeliveryTarget>,
         next_checkpoint: bool,
     ) -> Result<crate::remote_runtime::SteeringDelivery, String> {
-        if self.hub.is_managed_child(session_id) || self.hub.is_orchestrated_child(session_id) {
+        if self.hub.is_managed_child(session_id)
+            || self.hub.is_orchestrated_child(session_id)
+            || self.hub.is_automation_run(session_id)
+        {
             return Err(
-                "managed, subagent, and swarm child conversations do not accept steering".into(),
+                "managed, subagent, swarm, and automation run conversations do not accept steering"
+                    .into(),
             );
         }
         if self.hub.clear_pending(session_id) {
@@ -578,8 +580,8 @@ impl Supervisor {
         target: &crate::send_delivery::DeliveryTarget,
         cmid: String,
     ) -> Result<crate::remote_runtime::SteeringDelivery, String> {
-        if self.hub.is_managed_child(session_id) {
-            return Err("managed child is read-only".into());
+        if self.hub.is_managed_child(session_id) || self.hub.is_automation_run(session_id) {
+            return Err("managed child or automation run is controller-owned".into());
         }
         self.runtime_for_session(session_id)?
             .start_cancel_turn(session_id, target, cmid)
@@ -604,7 +606,7 @@ impl Supervisor {
         &self,
         session_id: &str,
     ) -> Option<crate::send_delivery::DeliveryTarget> {
-        if self.hub.is_managed_child(session_id) {
+        if self.hub.is_managed_child(session_id) || self.hub.is_automation_run(session_id) {
             return None;
         }
         self.runtime_for_session(session_id)
@@ -710,6 +712,7 @@ impl Supervisor {
             );
             return Err(crate::provider_behavior::NATIVE_RESTORE_TIMEOUT_HOLD.to_owned());
         }
+        self.hub.authorize_automation_prompt(session_id, &command)?;
         if let AgentCommand::Prompt(_, cmid, _) = &command
             && !cmid
                 .as_deref()
@@ -1443,57 +1446,6 @@ impl Supervisor {
         self.resolve_and_persist_cwd(session_id)?;
         self.recycle_session_inner(session_id)?;
         Ok(true)
-    }
-
-    /// Reconcile and recycle every session rooted in a Columbus project after
-    /// its checkout was replaced. This is the migration fence for the case
-    /// where the pathname stayed stable but a running worker still owns the old
-    /// directory inode. It preserves Cowboy and native agent session ids.
-    pub fn reconcile_project_sessions(
-        &self,
-        project: &str,
-        dry_run: bool,
-    ) -> Result<Vec<String>, String> {
-        let _lifecycle = self.lifecycle.lock();
-        let columbus = self.workspace_root.join("columbus");
-        current_project_checkout(&columbus, project).ok_or_else(|| {
-            format!(
-                "cannot reconcile Cowboy sessions for Columbus project {project:?}: no usable current checkout; run `harness-cli --root {} project path {project}` first",
-                columbus.display()
-            )
-        })?;
-        let sessions: Vec<_> = self
-            .hub
-            .session_list()
-            .into_iter()
-            .filter(|meta| {
-                session_belongs_to_project(&columbus, PathBuf::from(&meta.cwd).as_path(), project)
-            })
-            .collect();
-        let active: Vec<_> = sessions
-            .iter()
-            .filter(|meta| {
-                matches!(meta.status, Status::Busy | Status::Starting)
-                    || self.hub.session_has_in_flight_prompt(&meta.id)
-            })
-            .map(|meta| format!("{} ({:?})", meta.id, meta.status))
-            .collect();
-        if !active.is_empty() {
-            return Err(format!(
-                "cannot migrate Columbus project {project:?} while Cowboy sessions are active: {}. Wait for those turns to finish and retry the migration",
-                active.join(", ")
-            ));
-        }
-        let session_ids: Vec<_> = sessions.into_iter().map(|meta| meta.id).collect();
-        if dry_run {
-            return Ok(session_ids);
-        }
-
-        for session_id in &session_ids {
-            self.resolve_and_persist_cwd(session_id)?;
-            self.recycle_session_inner(session_id)?;
-        }
-        Ok(session_ids)
     }
 }
 

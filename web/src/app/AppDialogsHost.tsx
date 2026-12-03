@@ -27,6 +27,7 @@ import { useNavbarAtBottom } from "../navbarSettings";
 import { ENTER_LABEL, MOD_LABEL } from "../platform";
 import type { SessionMeta } from "../protocol";
 import { ResourceLightbox } from "../ResourceLightbox";
+import { AutomationDeepLinkDialog } from "../automations/AutomationDeepLinkDialog";
 import { SESSION_FOLDER_SHEET_HOST } from "../SessionFolderUi";
 import { SessionOverviewRows } from "../SessionList";
 import { SessionReloadDialog } from "../SessionReloadDialog";
@@ -479,6 +480,7 @@ export function AppDialogsHost(props: AppDialogsHostProps): React.JSX.Element {
         <SessionReloadDialog session={pendingReload} onClose={(): void => setPendingReload(null)} />
       )}
       <ResourceLightbox />
+      <AutomationDeepLinkDialog />
       <SettingsController
         ref={settingsControllerRef}
         mobile={mobile}

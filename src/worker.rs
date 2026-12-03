@@ -509,6 +509,7 @@ async fn prepare_worker_launch(args: &WorkerArgs) -> Result<PreparedWorkerLaunch
         .execution_binding
         .as_ref()
         .and_then(|binding| binding.managed_child());
+    let automation_run = execution_launch::validate_automation_run_binding(args)?;
     if let Some(child) = &managed_child {
         anyhow::ensure!(
             child.session_id == args.session_id && std::path::Path::new(&child.cwd) == args.cwd,
@@ -526,12 +527,16 @@ async fn prepare_worker_launch(args: &WorkerArgs) -> Result<PreparedWorkerLaunch
             "managed child worker identity mismatch"
         );
     }
-    let profile = args
-        .execution_binding
-        .as_ref()
-        .and_then(crate::execution_environment::ExecutionBinding::managed)
-        .map(|managed| managed.profile);
-    let prepared = provider::prepare(&args.provider, profile).await?;
+    let prepared = if let Some(auto) = &automation_run {
+        provider::prepare_automation(&args.provider, auto.profile).await?
+    } else {
+        let profile = args
+            .execution_binding
+            .as_ref()
+            .and_then(crate::execution_environment::ExecutionBinding::managed)
+            .map(|managed| managed.profile);
+        provider::prepare(&args.provider, profile).await?
+    };
     let mut spec = prepared.spec.clone();
     let _mcp_descriptor = mcp_launch::configure(args, &prepared, &mut spec)?;
     let provider_behavior = (!args.provider_generation_digest.is_empty())

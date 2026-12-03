@@ -269,6 +269,17 @@ pub struct ServeArgs {
     /// Optional public base URL used to compose `session_url` links on intake verdicts.
     #[arg(long, env = "COWBOY_INTAKE_PUBLIC_URL")]
     pub intake_public_url: Option<String>,
+
+    /// Explicit host-level opt-in permitting `trusted_unattended` Automations when
+    /// the execution or runtime Machine shares an OS trust boundary with this
+    /// Controller (for example, single-user Hawk deployments). Never exposed via
+    /// TOML, MCP, or UI; triggers a permanent UI disclosure when enabled.
+    #[arg(
+        long,
+        env = "COWBOY_ALLOW_COLOCATED_TRUSTED_UNATTENDED",
+        default_value_t = false
+    )]
+    pub allow_colocated_trusted_unattended: bool,
 }
 
 /// Explicit private rollout policy, independent of Machine protocol support.
@@ -312,6 +323,7 @@ impl ServeArgs {
         args.telemetry_managed_export_policy = None;
         args.telemetry_plugin_config = None;
         args.product_auth_enabled = false;
+        args.allow_colocated_trusted_unattended = false;
         args
     }
 }

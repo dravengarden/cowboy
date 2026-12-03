@@ -1,9 +1,9 @@
 {
   "authoring_schema": 2,
   "id": "claude-deepseek",
-  "version": "3.1.120",
+  "version": "3.1.121",
   "publisher": "cowboy-first-party",
-  "sdk_version": "3.7.1",
+  "sdk_version": "3.8.0",
   "display": {
     "name": "Claude Code · DeepSeek",
     "vendor": "DeepSeek",

@@ -6,6 +6,9 @@
 
 use serde::{Deserialize, Serialize};
 
+mod automation_run;
+pub use automation_run::{AUTOMATION_RUN_BINDING_PHASE, AutomationRunV1};
+
 pub const EXECUTION_BINDING_SCHEMA: u16 = 1;
 pub const EXECUTION_PROTOCOL: u16 = 1;
 const MAX_BINDING_BYTES: usize = 16 * 1024;
@@ -272,6 +275,14 @@ impl ExecutionBinding {
         let child = ManagedChildV1::deserialize(&self.0).ok()?;
         child.validate().ok()?;
         Some(child)
+    }
+
+    /// Parentless Automation run discriminator (`phase == "automation_run"`).
+    /// Ordinary `decode()` and `managed_child()` both fail closed on it.
+    pub fn automation_run(&self) -> Option<AutomationRunV1> {
+        let run = AutomationRunV1::deserialize(&self.0).ok()?;
+        run.validate().ok()?;
+        Some(run)
     }
 
     /// The parent and profile of any managed child, local or remote.

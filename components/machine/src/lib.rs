@@ -19,7 +19,7 @@ pub use cowboy::{
 };
 #[cfg(any(feature = "full", feature = "machine-host"))]
 pub use cowboy::{
-    cgroup, claude_shell, code_buffer_read, config, deepseek_cache, deepseek_context,
+    automations, cgroup, claude_shell, code_buffer_read, config, deepseek_cache, deepseek_context,
     durable_state, execution_environment, execution_protocol, execution_relay,
     execution_target_environment, generation_retention, legacy_provider_release, machine_auth,
     machine_lanes, machine_protocol, machine_transport, managed_calls, mcp_binding,

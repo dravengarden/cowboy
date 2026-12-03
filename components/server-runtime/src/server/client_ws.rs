@@ -176,7 +176,20 @@ pub async fn ws_upgrade(
 /// receiving principal's own value; the raw map would replace the client's
 /// array or reveal another user's document titles.
 pub fn fanout_sends_shared_frame(principal: &ProductPrincipal, outbound: &Outbound) -> bool {
-    principal.sees_every_session()
+    let contains_automation_run = match outbound {
+        Outbound::Sessions { sessions } => sessions.iter().any(|m| {
+            m.execution_binding
+                .as_ref()
+                .is_some_and(|b| b.automation_run().is_some())
+        }),
+        Outbound::SessionUpdated { session } => session
+            .execution_binding
+            .as_ref()
+            .is_some_and(|b| b.automation_run().is_some()),
+        _ => false,
+    };
+    !contains_automation_run
+        && principal.sees_every_session()
         && !matches!(outbound, Outbound::AccountUsageChanged { .. })
         && !matches!(outbound, Outbound::SyncPatch { state, .. } if principal_owned_sync_state(state))
 }
@@ -194,12 +207,27 @@ pub fn project_outbound(
         Outbound::Sessions { sessions } => Some(Outbound::Sessions {
             sessions: sessions
                 .into_iter()
-                .filter(|meta| principal.can_see(meta.owner_user_id.as_deref()))
+                .filter(|meta| {
+                    meta.execution_binding
+                        .as_ref()
+                        .is_none_or(|b| b.automation_run().is_none())
+                        && cowboy_server_auth::server::principal_can_see_session_meta(
+                            principal, meta,
+                        )
+                })
                 .collect(),
         }),
-        Outbound::SessionUpdated { ref session } => principal
-            .can_see(session.owner_user_id.as_deref())
-            .then_some(message),
+        Outbound::SessionUpdated { ref session } => {
+            if session
+                .execution_binding
+                .as_ref()
+                .is_some_and(|b| b.automation_run().is_some())
+            {
+                return None;
+            }
+            cowboy_server_auth::server::principal_can_see_session_meta(principal, session)
+                .then_some(message)
+        }
         // Without a FanoutFrame's detached owner metadata, fail closed for
         // non-owners; live fan-out uses `resolve_fanout_delivery` with owner info.
         Outbound::SessionRemoved { .. } => principal.sees_every_session().then_some(message),
@@ -258,7 +286,8 @@ pub fn project_outbound(
                     confirmed,
                     resync,
                 })
-            } else if state == "drafts" || state == "preferences" {
+            } else if state == "drafts" || state == "preferences" || state == "automation_run_seen"
+            {
                 // Another user's document change is not even announced.
                 value
                     .get(&principal.user_id)

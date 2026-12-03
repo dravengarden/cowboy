@@ -12,6 +12,7 @@ pub use drafts::{
 mod explicit_intent;
 mod retry;
 mod submit;
+pub use submit::AutomationDispatchToken;
 mod turn_lifecycle;
 
 pub(super) use explicit_intent::ExplicitIntent;

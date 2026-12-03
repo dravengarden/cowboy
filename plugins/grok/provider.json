@@ -1,9 +1,9 @@
 {
   "authoring_schema": 2,
   "id": "grok",
-  "version": "3.2.61",
+  "version": "3.2.62",
   "publisher": "cowboy-first-party",
-  "sdk_version": "3.7.1",
+  "sdk_version": "3.8.0",
   "display": {
     "name": "Grok Build",
     "vendor": "xAI",
