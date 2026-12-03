@@ -2,6 +2,7 @@ import {
   Close,
   CloudUpload,
   ExpandLess,
+  HourglassEmpty,
   ExpandMore,
   Refresh,
   Undo,
@@ -37,9 +38,10 @@ import {
 } from "../messageBubble";
 import { ProtectedImage } from "../ProtectedImage";
 import { ProtectedImageLightbox as ImageLightbox } from "../ProtectedImageLightbox";
-import type { QueuedMessage } from "../store/types";
+import type { PendingTranscriptMessage } from "./pendingTranscriptMessage";
 import {
   discardMessage,
+  queuedToDraft,
   retryMessage,
   returnFailedMessage,
   useConnected,
@@ -355,15 +357,16 @@ export function OptimisticUserBubble({
   message,
 }: {
   sessionId: string;
-  message: QueuedMessage;
+  message: PendingTranscriptMessage;
 }): React.JSX.Element {
   const connected = useConnected();
-  const appearance = pendingSyncAppearance(message.status, connected);
+  const outgoing = message.outgoing;
+  const appearance = outgoing ? "sending" : pendingSyncAppearance(message.status, connected);
   const failed = appearance === "failed";
   const saving = appearance === "saving";
-  const sending = appearance === "sending";
+  const sending = appearance === "sending" && !outgoing;
   const syncing = appearance === "syncing";
-  const inFlight = saving || sending || syncing;
+  const inFlight = saving || sending || syncing || outgoing !== undefined;
   const cmid = message.cmid ?? "";
   const content = attachmentDisplayParts(message.text, message.attachments);
   const returnHome = homeForOrigin(message.origin ?? "composer");
@@ -371,7 +374,7 @@ export function OptimisticUserBubble({
     <Stack alignItems="flex-end" spacing={0.25} sx={{ alignSelf: "stretch", maxWidth: "100%" }}>
       <Paper
         elevation={0}
-        data-optimistic-user-bubble={inFlight ? "in-flight" : failed ? "failed" : "settled"}
+        data-optimistic-user-bubble={outgoing ? "outgoing" : inFlight ? "in-flight" : failed ? "failed" : "settled"}
         sx={(theme) => ({
           position: "relative",
           p: { xs: 1, sm: 1.25 },
@@ -426,6 +429,15 @@ export function OptimisticUserBubble({
             {saving ? "Saving…" : "Sending…"}
           </Typography>
         </Stack>
+      )}
+      {outgoing && (
+        <OutgoingDeliveryLine
+          sessionId={sessionId}
+          queuedId={message.id}
+          label={outgoing.label}
+          waiting={outgoing.tone === "waiting"}
+          cancellable={!outgoing.departed}
+        />
       )}
       {syncing && (
         <Stack
@@ -483,6 +495,52 @@ export function OptimisticUserBubble({
           </Tooltip>
         </Stack>
       )}
+    </Stack>
+  );
+}
+
+// A server-queued prompt the Hub sends next. It says what delivery waits for
+// (Machine, resources, agent start) and, while still queued, can be cancelled
+// back to drafts with its text and attachments. Once the Hub took it, only
+// its echo is awaited and there is nothing left to cancel.
+function OutgoingDeliveryLine({
+  sessionId,
+  queuedId,
+  label,
+  waiting,
+  cancellable,
+}: {
+  sessionId: string;
+  queuedId: string;
+  label: string;
+  waiting: boolean;
+  cancellable: boolean;
+}): React.JSX.Element {
+  const tone = waiting ? "warning.main" : "text.secondary";
+  return (
+    <Stack direction="row" spacing={0.5} alignItems="center" sx={{ pr: 0.25 }}>
+      <Stack role="status" aria-live="polite" direction="row" spacing={0.5} alignItems="center">
+        {waiting ? (
+          <HourglassEmpty sx={{ fontSize: glyphSize(13), color: tone }} />
+        ) : (
+          <CircularProgress size={desktopSize(11)} thickness={5} sx={{ color: tone }} />
+        )}
+        <Typography variant="caption" sx={{ color: tone }}>
+          {label}
+        </Typography>
+      </Stack>
+      {cancellable && (<Tooltip title="Cancel and keep it in Drafts">
+        <IconButton
+          size="small"
+          data-desktop-transcript-stop="action"
+          aria-label="cancel send"
+          onClick={(): void => {
+            void queuedToDraft(sessionId, queuedId).catch(() => undefined);
+          }}
+        >
+          <Undo fontSize="small" />
+        </IconButton>
+      </Tooltip>)}
     </Stack>
   );
 }

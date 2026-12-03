@@ -313,10 +313,13 @@ so a row's user-facing state survives reload:
 | `held` | timed out, user chose not to retry yet | yes | no, until Retry |
 | `rejected` | addressed server outcome; needs a decision | yes | no |
 
-Automatic retry: `sending` rows that time out while the phase is `live`
-retry with backoff 2 s, 5 s, 15 s, then become `held`. Rows that time out
-because the phase is not `live` simply return to `queued`; a timeout is not
-evidence of failure when the socket is down.
+Automatic retry: a `sending` row is probed after 10 s (a snapshot refresh,
+and a socket recovery when the link has been quiet) and owned by the 60 s
+acknowledgement timeout; a `pending` row on a live socket gets one silent
+resend at its 20 s stall deadline. When either ends without a Hub refusal,
+the row is `held` (a transcript prompt is parked in drafts, below). Rows that
+time out because the phase is not `live` simply return to `queued`; a timeout
+is not evidence of failure when the socket is down.
 
 **Watchdog totality.** Every unconfirmed phase has exactly one owner that ends
 it, and the shipped phases (`committing`, `pending`, `sending`, `failed`) name
@@ -354,6 +357,26 @@ Queued rows add the authored time ("Written 14:02 · sends when online").
 `held` rows offer Retry, Edit (returns the text and attachments to the
 composer) and Discard. `rejected` rows show the server reason and the
 actions that fit it (see the conflict catalog).
+
+**Outgoing.** A prompt the Hub has accepted but not yet handed to the agent
+stays visible in the conversation. When the Hub will send the head of the
+queue by itself (the agent is running or starting, or dispatch is deferred on
+resource admission or a reconnecting Machine) and the queue is neither paused
+nor held for an edit and no new agent is staged, the transcript mirrors those
+rows (Owner-written, with a client id, not wrap-up or scheduled) as outgoing
+user bubbles. The bubble names what delivery waits for, most specific first:
+the session's Machine reconnecting or updating (the browser's own `Live` says
+nothing about the Controller↔Machine link), the Hub's resource admission, the
+agent starting, then "Sending…". While the row is still queued, Cancel moves
+it to drafts with its text and attachments (`queued_to_draft`); it never
+deletes. A row that leaves the queue for the agent stays, without Cancel,
+until its echo is in the presented timeline, for at most 8 s; a row requeued
+under a new id is matched by client id and never shown twice. A stopped agent
+with no such wait is not mirrored: its rows need an explicit Send now. The
+Queue panel keeps every row and all its controls (order, clear, edit, send
+now), and its Send now names a disconnected Machine it will wait for. This is
+presentation over the same server rows: placement, ordering, durability,
+recovery and deduplication are unchanged.
 
 A transcript prompt whose acknowledgement or stall deadline ends without a
 Hub refusal is not left in the transcript as a red row. Its fate is unknown

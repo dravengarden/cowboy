@@ -9,7 +9,9 @@ import type { Status } from "../protocol";
 import { PutBackButton } from "../PutBackButton";
 import { glyphSize } from "../surface/desktopSize";
 import {
+  BLOCKED_PROMPT_HINT,
   canContinueFailedTurn,
+  isBlockedPrompt,
   isRefusedInput,
   REFUSED_INPUT_HINT,
   TURN_CONTINUATION_PROMPT,
@@ -99,7 +101,8 @@ export function TurnFailureRecoveryView({
   onContinue?: (sessionId: string, prompt: string) => void;
 }): React.JSX.Element {
   const refusedInput = isRefusedInput(detail);
-  const continuable = !refusedInput && canContinueFailedTurn(status);
+  const blocked = isBlockedPrompt(detail);
+  const continuable = !refusedInput && !blocked && canContinueFailedTurn(status);
   useEffect(() => {
     if (reportedTurnFailures.has(itemKey)) return;
     reportedTurnFailures.add(itemKey);
@@ -115,6 +118,8 @@ export function TurnFailureRecoveryView({
       <Typography variant="caption" sx={{ color: "text.secondary" }}>
         {refusedInput
           ? REFUSED_INPUT_HINT
+          : blocked
+          ? BLOCKED_PROMPT_HINT
           : continuable
             ? "The session is still open where it stopped."
             : "Send a message to continue."}
@@ -134,7 +139,7 @@ export function TurnFailureRecoveryView({
           Continue
         </Button>
       )}
-      <PutBackButton sessionId={sessionId} failureKey={itemKey} primary={refusedInput} />
+      <PutBackButton sessionId={sessionId} failureKey={itemKey} primary={refusedInput || blocked} />
     </Stack>
   );
 }

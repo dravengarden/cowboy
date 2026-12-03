@@ -646,6 +646,13 @@ struct TrackedConfig<T> {
     completion: ConfigCompletion,
 }
 
+/// A mutation that already failed was reported when it failed. It gates the
+/// prompts that were waiting for it, never every later prompt: a later prompt
+/// runs with the configuration the agent actually reports.
+fn config_fence_failed(fence: &ConfigFence) -> bool {
+    matches!(&*fence.borrow(), Some(Err(_)))
+}
+
 async fn wait_config_fences(fences: Vec<ConfigFence>) -> Result<(), String> {
     for mut fence in fences {
         fence
@@ -687,12 +694,27 @@ async fn run_config_queue(
     acp_id: SessionId,
     changes: mpsc::UnboundedReceiver<TrackedConfig<ConfigChange>>,
 ) -> Result<(), Error> {
+    // The option ids of the agent's latest full snapshot, from the previous
+    // response in this FIFO. A model change can retire an option (Antigravity's
+    // Orchestrator offers no thinking level); a replayed preference for it has
+    // nothing to apply and must not fail the prompts behind it.
+    let offered: Arc<Mutex<Option<Vec<String>>>> = Arc::new(Mutex::new(None));
     run_serial_config_queue(changes, move |TrackedConfig { change, completion }| {
         let cx = cx.clone();
         let state = Arc::clone(&state);
         let acp_id = acp_id.clone();
+        let offered = Arc::clone(&offered);
         async move {
             let ConfigChange { config_id, value } = change;
+            if offered
+                .lock()
+                .as_ref()
+                .is_some_and(|ids| !ids.iter().any(|id| id == &config_id))
+            {
+                tracing::warn!(%config_id, "skipping a config option the agent no longer offers");
+                completion.finish(Ok(()));
+                return Ok(());
+            }
             let config_value = match session_config_value(&value) {
                 Ok(value) => value,
                 Err(error) => {
@@ -713,6 +735,14 @@ async fn run_config_queue(
                     }
                     match serde_json::to_value(response.config_options) {
                         Ok(options) => {
+                            *offered.lock() = options.as_array().map(|options| {
+                                options
+                                    .iter()
+                                    .filter_map(|option| {
+                                        option.get("id")?.as_str().map(str::to_owned)
+                                    })
+                                    .collect()
+                            });
                             let confirmed = options.as_array().is_some_and(|options| {
                                 options.iter().any(|option| {
                                     option.get("id").and_then(serde_json::Value::as_str)
@@ -4633,6 +4663,7 @@ async fn run_session(
                 );
                 let mut cancellation = state.prompt_cancellation.subscribe();
                 let cancellation_generation = *cancellation.borrow_and_update();
+                config_fences.retain(|_, fence| !config_fence_failed(fence));
                 let fences = config_fences
                     .values()
                     .cloned()

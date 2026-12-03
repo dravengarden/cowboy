@@ -40,6 +40,7 @@ if (
   suite !== "managed-calls" &&
   suite !== "session-maintenance" &&
   suite !== "dormant-session" &&
+  suite !== "outgoing-delivery" &&
   suite !== "about-layout" &&
   suite !== "info-metrics" &&
   suite !== "review-context" &&
@@ -104,6 +105,7 @@ await build({
         suite === "managed-calls" ||
         suite === "session-maintenance" ||
         suite === "dormant-session" ||
+        suite === "outgoing-delivery" ||
         suite === "about-layout" ||
         suite === "info-metrics" ||
         suite === "loading-progress" ||
@@ -169,6 +171,7 @@ await build({
     suite === "tool-inspector" ||
     suite === "managed-calls" ||
     suite === "dormant-session" ||
+    suite === "outgoing-delivery" ||
     suite === "info-metrics" ||
     suite === "about-layout" ||
     suite === "review-context" ||
@@ -223,89 +226,91 @@ await build({
                                         ? "../web/src/reviewContextBrowserConformance.tsx"
                                         : suite === "info-metrics"
                                           ? "../web/src/infoMetricsBrowserConformance.tsx"
-                                          : suite === "dormant-session"
-                                            ? "../web/src/dormantSessionBrowserConformance.tsx"
-                                            : suite === "subscriptions"
-                                              ? "../web/src/subscriptionsBrowserConformance.tsx"
-                                              : suite === "about-layout"
-                                                ? "../web/src/aboutLayoutBrowserConformance.tsx"
-                                                : suite === "session-maintenance"
-                                                  ? "../web/src/sessionMaintenanceBrowserConformance.tsx"
-                                                  : suite === "editor-plugin-sandbox"
-                                                    ? "../web/src/editorPlugins/editorPluginSandboxBrowserConformance.ts"
-                                                    : suite === "tool-inspector"
-                                                      ? "../web/src/toolInspectorBrowserConformance.tsx"
-                                                      : suite === "managed-calls"
-                                                        ? "../web/src/managedCallsBrowserConformance.tsx"
-                                                        : suite === "keyboard-acceptance"
-                                                          ? "../web/src/desktop/keyboardAcceptanceFixture.tsx"
-                                                          : suite === "draft-documents"
-                                                            ? "../web/src/draftDocumentsBrowserConformance.tsx"
-                                                            : suite === "session-fold"
-                                                              ? "../web/src/sessionFoldBrowserConformance.tsx"
-                                                              : suite === "session-move"
-                                                                ? "../web/src/sessionMoveBrowserConformance.tsx"
-                                                                : suite === "composer-surfaces"
-                                                                  ? "../web/src/composerSurfacesBrowserConformance.tsx"
-                                                                  : suite === "desktop-composer"
-                                                                    ? "../web/src/desktopComposerBrowserConformance.tsx"
-                                                                    : suite === "sign-in"
-                                                                      ? "../web/src/auth/signInBrowserConformance.tsx"
-                                                                      : suite ===
-                                                                          "project-placement"
-                                                                        ? "../web/src/projectPlacementBrowserConformance.tsx"
+                                          : suite === "outgoing-delivery"
+                                            ? "../web/src/outgoingDeliveryBrowserConformance.tsx"
+                                            : suite === "dormant-session"
+                                              ? "../web/src/dormantSessionBrowserConformance.tsx"
+                                              : suite === "subscriptions"
+                                                ? "../web/src/subscriptionsBrowserConformance.tsx"
+                                                : suite === "about-layout"
+                                                  ? "../web/src/aboutLayoutBrowserConformance.tsx"
+                                                  : suite === "session-maintenance"
+                                                    ? "../web/src/sessionMaintenanceBrowserConformance.tsx"
+                                                    : suite === "editor-plugin-sandbox"
+                                                      ? "../web/src/editorPlugins/editorPluginSandboxBrowserConformance.ts"
+                                                      : suite === "tool-inspector"
+                                                        ? "../web/src/toolInspectorBrowserConformance.tsx"
+                                                        : suite === "managed-calls"
+                                                          ? "../web/src/managedCallsBrowserConformance.tsx"
+                                                          : suite === "keyboard-acceptance"
+                                                            ? "../web/src/desktop/keyboardAcceptanceFixture.tsx"
+                                                            : suite === "draft-documents"
+                                                              ? "../web/src/draftDocumentsBrowserConformance.tsx"
+                                                              : suite === "session-fold"
+                                                                ? "../web/src/sessionFoldBrowserConformance.tsx"
+                                                                : suite === "session-move"
+                                                                  ? "../web/src/sessionMoveBrowserConformance.tsx"
+                                                                  : suite === "composer-surfaces"
+                                                                    ? "../web/src/composerSurfacesBrowserConformance.tsx"
+                                                                    : suite === "desktop-composer"
+                                                                      ? "../web/src/desktopComposerBrowserConformance.tsx"
+                                                                      : suite === "sign-in"
+                                                                        ? "../web/src/auth/signInBrowserConformance.tsx"
                                                                         : suite ===
-                                                                            "workspace-picker"
-                                                                          ? "../web/src/workspacePickerBrowserConformance.tsx"
+                                                                            "project-placement"
+                                                                          ? "../web/src/projectPlacementBrowserConformance.tsx"
                                                                           : suite ===
-                                                                              "sheet-keyboard"
-                                                                            ? "../web/src/coverKeyboardBrowserConformance.tsx"
+                                                                              "workspace-picker"
+                                                                            ? "../web/src/workspacePickerBrowserConformance.tsx"
                                                                             : suite ===
-                                                                                "workspace-extensions"
-                                                                              ? "../web/src/extensions/WorkspaceExtensionsBrowserConformance.tsx"
+                                                                                "sheet-keyboard"
+                                                                              ? "../web/src/coverKeyboardBrowserConformance.tsx"
                                                                               : suite ===
-                                                                                  "provider-ui"
-                                                                                ? "../web/src/providerUiBrowserConformance.ts"
+                                                                                  "workspace-extensions"
+                                                                                ? "../web/src/extensions/WorkspaceExtensionsBrowserConformance.tsx"
                                                                                 : suite ===
-                                                                                    "provider-management"
-                                                                                  ? "../web/src/providerManagementBrowserConformance.ts"
+                                                                                    "provider-ui"
+                                                                                  ? "../web/src/providerUiBrowserConformance.ts"
                                                                                   : suite ===
-                                                                                      "plugin-lifecycle"
-                                                                                    ? "../web/src/pluginLifecycleBrowserConformance.ts"
+                                                                                      "provider-management"
+                                                                                    ? "../web/src/providerManagementBrowserConformance.ts"
                                                                                     : suite ===
-                                                                                        "settings-recovery"
-                                                                                      ? "../web/src/settingsRecoveryBrowserConformance.ts"
+                                                                                        "plugin-lifecycle"
+                                                                                      ? "../web/src/pluginLifecycleBrowserConformance.ts"
                                                                                       : suite ===
-                                                                                          "code-buffers"
-                                                                                        ? "../web/src/codeBufferBrowserConformance.ts"
+                                                                                          "settings-recovery"
+                                                                                        ? "../web/src/settingsRecoveryBrowserConformance.ts"
                                                                                         : suite ===
-                                                                                            "code-buffer-context"
-                                                                                          ? "../web/src/codeBufferContextBrowserConformance.ts"
+                                                                                            "code-buffers"
+                                                                                          ? "../web/src/codeBufferBrowserConformance.ts"
                                                                                           : suite ===
-                                                                                              "code-buffer-cleanup"
-                                                                                            ? "../web/src/codeBufferCleanupBrowserConformance.tsx"
+                                                                                              "code-buffer-context"
+                                                                                            ? "../web/src/codeBufferContextBrowserConformance.ts"
                                                                                             : suite ===
-                                                                                                "code-buffer-sync"
-                                                                                              ? "../web/src/codeBufferSynchronizationBrowserConformance.tsx"
+                                                                                                "code-buffer-cleanup"
+                                                                                              ? "../web/src/codeBufferCleanupBrowserConformance.tsx"
                                                                                               : suite ===
-                                                                                                  "review-code"
-                                                                                                ? "../web/src/reviewCodeBrowserConformance.tsx"
+                                                                                                  "code-buffer-sync"
+                                                                                                ? "../web/src/codeBufferSynchronizationBrowserConformance.tsx"
                                                                                                 : suite ===
-                                                                                                    "review-document-refresh"
-                                                                                                  ? "../web/src/reviewDocumentRefreshBrowserConformance.tsx"
+                                                                                                    "review-code"
+                                                                                                  ? "../web/src/reviewCodeBrowserConformance.tsx"
                                                                                                   : suite ===
-                                                                                                      "review-diff"
-                                                                                                    ? "../web/src/reviewDiffBrowserConformance.tsx"
+                                                                                                      "review-document-refresh"
+                                                                                                    ? "../web/src/reviewDocumentRefreshBrowserConformance.tsx"
                                                                                                     : suite ===
-                                                                                                        "review-destination"
-                                                                                                      ? "../web/src/reviewDestinationBrowserConformance.tsx"
+                                                                                                        "review-diff"
+                                                                                                      ? "../web/src/reviewDiffBrowserConformance.tsx"
                                                                                                       : suite ===
-                                                                                                          "review-recovery"
-                                                                                                        ? "../web/src/reviewRecoveryBrowserConformance.tsx"
+                                                                                                          "review-destination"
+                                                                                                        ? "../web/src/reviewDestinationBrowserConformance.tsx"
                                                                                                         : suite ===
-                                                                                                            "idb-outbox"
-                                                                                                          ? "../web/src/idbOutboxBrowserConformance.ts"
-                                                                                                          : "../web/src/idbBrowserConformance.ts",
+                                                                                                            "review-recovery"
+                                                                                                          ? "../web/src/reviewRecoveryBrowserConformance.tsx"
+                                                                                                          : suite ===
+                                                                                                              "idb-outbox"
+                                                                                                            ? "../web/src/idbOutboxBrowserConformance.ts"
+                                                                                                            : "../web/src/idbBrowserConformance.ts",
         import.meta.url,
       ).pathname,
       formats: ["es"],

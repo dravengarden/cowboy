@@ -51,7 +51,15 @@ export function useComposerStoreSlices(sessionId: string) {
   const handedOff = useHandedOff(sessionId);
   const navbarAtBottom = useNavbarAtBottom();
   const { padding } = useReadingSettings();
-  const predictedPrompt = usePromptSuggestion(sessionId);
+  // A tab that missed the live clear must not keep offering a suggestion the
+  // session has switched off (Codex `prompt-suggestions`).
+  const suggestionsOff = useStoreSelector((snapshot) =>
+    snapshot.configOptions.get(sessionId)?.some((option) =>
+      option.id === "prompt-suggestions" && option.currentValue === "off"
+    ) === true
+  );
+  const heldPrompt = usePromptSuggestion(sessionId);
+  const predictedPrompt = suggestionsOff ? null : heldPrompt;
   const serverConnected = useConnected();
   return {
     draftList,

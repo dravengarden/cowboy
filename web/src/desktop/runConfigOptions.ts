@@ -40,5 +40,8 @@ export function compactOptionName(option: ConfigOption): string {
   const label = optionLabel(option);
   if (current === "Agent (full access)") return "Full access";
   if (label === "Fast mode") return `Fast ${current.toLowerCase()}`;
+  if (option.id === "prompt-suggestions") {
+    return `Suggestions ${current.toLowerCase()}`;
+  }
   return current;
 }
