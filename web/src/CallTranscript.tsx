@@ -43,6 +43,7 @@ export function CallTranscript({
       }}
     >
       <Transcript
+        key={sessionId}
         sessionId={sessionId}
         timeline={timeline ?? EMPTY}
         status={session?.status ?? "running"}

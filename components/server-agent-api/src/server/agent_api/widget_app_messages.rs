@@ -1,13 +1,6 @@
-//! Messages an app asks to send (docs/widget-apps.md §7). The app's text is
-//! shown to the person, labelled as written by the app; the confirmed send
-//! carries its digest and is queued as the person's ordinary prompt. Like a
-//! decision, it is recorded before it is queued, retried only while no stored
-//! echo proves delivery, and re-queued after a Controller restart. One
-//! confirmation (`occurrence`) is one message: two confirmed sends of the same
-//! text are two prompts, a retried one is one.
+//! Compatibility receipts for confirmations queued by older Cowboy clients.
 use super::widget_interactions::{admissible, digest, refusal, require_person_caller, unavailable};
 use super::*;
-use crate::store::session_widgets::interactions::StoredInteraction;
 use crate::store::session_widgets::order::OrderedWidgetWrite;
 use crate::widgets::interactions;
 use axum::Json;
@@ -27,7 +20,8 @@ pub(in crate::server) struct AppMessageRequest {
     message_sha256: Option<String>,
     /// An `mcp_app` view's frame lease (docs/widget-apps-mcp.md §6).
     #[serde(default)]
-    lease: Option<String>,
+    #[serde(rename = "lease")]
+    _lease: Option<String>,
 }
 
 fn valid_occurrence(occurrence: &str) -> bool {
@@ -136,76 +130,5 @@ pub(in crate::server) async fn api_widget_app_message(
         Ok(None) => {}
         Err(_) => return unavailable(),
     }
-    if let Err((status, code)) = admissible(&state, &session_id) {
-        return refusal(status, code, json!({}));
-    }
-    let widget = match store.session_widget(&session_id, &widget_id).await {
-        Ok(Some(widget)) => widget,
-        Ok(None) => return refusal(StatusCode::NOT_FOUND, "unknown_widget", json!({})),
-        Err(_) => return unavailable(),
-    };
-    if widget.closed {
-        return refusal(StatusCode::CONFLICT, "closed", json!({}));
-    }
-    let message = match interactions::app_message(
-        &widget.document,
-        &node_id,
-        &request.code_sha256,
-        &request.text,
-    ) {
-        Ok(message) => message,
-        Err(refused) => {
-            let status = if refused.code == "app_updated" {
-                StatusCode::CONFLICT
-            } else {
-                StatusCode::UNPROCESSABLE_ENTITY
-            };
-            return refusal(status, refused.code, json!({"message": refused.message}));
-        }
-    };
-    // A signed view sends only under a live lease of that view whose grant
-    // includes `message`; agent-written apps need none.
-    if let Some(node) = interactions::mcp_app_ref(&widget.document, &node_id) {
-        let allowed = match request.lease.as_deref() {
-            Some(lease) => {
-                super::super::mcp_bindings::apps_bridge::message_allowed(
-                    &state,
-                    &session_id,
-                    lease,
-                    &widget_id,
-                    &node,
-                )
-                .await
-            }
-            None => Err("lease_ended"),
-        };
-        if let Err(code) = allowed {
-            return refusal(StatusCode::CONFLICT, code, json!({}));
-        }
-    }
-    let record = StoredInteraction {
-        cmid: cmid.clone(),
-        revision: widget.revision,
-        node_id: node_id.clone(),
-        group_key: message.group_key,
-        signature: message.signature,
-        labels: Vec::new(),
-        message: request.text.clone(),
-        created_at_ms: chrono::Utc::now().timestamp_millis(),
-    };
-    let updated = match store
-        .record_widget_interaction(&write, &widget_id, &record)
-        .await
-    {
-        Ok(Some(updated)) => updated,
-        Ok(None) => return refusal(StatusCode::CONFLICT, "cleared", json!({})),
-        Err(error) => {
-            tracing::warn!(session = %session_id, %error, "widget app message record failed");
-            return unavailable();
-        }
-    };
-    queue();
-    let decided = super::widget_interactions::decided(store, &session_id, &updated).await;
-    super::widgets::push(&state, &write, &updated, "app_message", decided);
-    sent()
+    refusal(StatusCode::GONE, "app_retired", json!({}))
 }

@@ -1,5 +1,7 @@
 # Widget apps: agent-written TSX in a bounded interpreter, MCP Apps later
 
+> Historical design. Executable widgets have retired. See [JSON-only widget rendering](widgets.md#json-only-widget-rendering).
+
 Status: design, revision 4 (2026-11-09). The owner chose the direction:
 Cowboy provides a secure sandbox in which agent-written React runs, and
 widgets grow into an advanced, extensible surface. Revision 4 answers the

@@ -58,6 +58,7 @@ export const Markdown = memo(function Markdown({
   centerCopy = false,
   touchWrap = false,
   streaming = false,
+  previewLinks = false,
   frontmatter = false,
   onLinkClick,
 }: {
@@ -65,6 +66,8 @@ export const Markdown = memo(function Markdown({
   invert?: boolean;
   /** The text is still being produced; an unclosed code fence is not final. */
   streaming?: boolean;
+  /** Present an unfinished link as its label while the shown reply can grow. */
+  previewLinks?: boolean;
   /** Vertically center the copy control in compact single-line code cards. */
   centerCopy?: boolean;
   /** Soft-wrap fenced code on touch surfaces. */
@@ -86,6 +89,7 @@ export const Markdown = memo(function Markdown({
           centerCopy={centerCopy}
           touchWrap={touchWrap}
           streaming={streaming}
+          previewLinks={previewLinks}
           frontmatter={frontmatter}
           {...(onLinkClick ? { onLinkClick } : {})}
         />

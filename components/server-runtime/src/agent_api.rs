@@ -357,6 +357,7 @@ pub const HELP_TOPICS: &[&str] = &[
     "configuration",
     "documents",
     "widgets",
+    "widgets.json-render",
     "commands",
     "automations",
     "preferences",
@@ -462,6 +463,7 @@ pub fn help(topic: &str) -> Option<serde_json::Value> {
     // Agents ask for the operation they are about to call ("review.start",
     // "sessions.history"); answer with the topic that documents it.
     let topic = match topic.split_once('.') {
+        Some(("widgets", "json-render")) => "widgets.json-render",
         Some((
             namespace @ ("accounts" | "preferences" | "superagent" | "commands" | "automations"),
             _,
@@ -512,7 +514,10 @@ pub fn help(topic: &str) -> Option<serde_json::Value> {
             Some(json!({"api":API_VERSION,"types":([SDK_HEADER,CODE_SDK,CODE_TYPES].concat())}))
         }
         "widgets" => Some(
-            json!({"api":API_VERSION,"types":([SDK_HEADER,TEXT_TYPES,WIDGETS_SDK,WIDGETS_TYPES].concat())}),
+            json!({"api":API_VERSION,"types":([SDK_HEADER,TEXT_TYPES,WIDGETS_SDK,WIDGETS_TRANSPORT,WIDGETS_TYPES,WIDGET_NODE_FIELDS].concat())}),
+        ),
+        "widgets.json-render" => Some(
+            json!({"api":API_VERSION,"types":([SDK_HEADER,TEXT_TYPES,WIDGETS_SDK,WIDGETS_TRANSPORT,WIDGETS_JSON_RENDER,WIDGET_NODE_FIELDS].concat())}),
         ),
         "commands" => Some(
             json!({"api":API_VERSION,"types":([SDK_HEADER,COMMANDS_SDK,COMMANDS_TYPES].concat())}),
@@ -554,7 +559,10 @@ pub fn revision() -> &'static str {
             PREFERENCES_TYPES,
             control::SDK,
             SUPERAGENT_SDK,
+            WIDGETS_TRANSPORT,
             WIDGETS_TYPES,
+            WIDGETS_JSON_RENDER,
+            WIDGET_NODE_FIELDS,
             COMMANDS_TYPES,
             SUBAGENTS_TYPES,
             ACCOUNTS_SDK,
@@ -910,8 +918,8 @@ export interface Cowboy {
 "#;
 
 /// Write side and document model of `widgets`; only in `help("widgets")`.
-const WIDGETS_TYPES: &str = r##"
-// A widget is a cowboy.widget/1 JSON document drawn as one row of this transcript; a later write
+const WIDGETS_TRANSPORT: &str = r##"
+// A widget is a JSON document drawn as one row of this transcript; a later write
 // replaces the row in place. Prose stays Markdown: publish only a table/status you will update,
 // an image, or a decision with fixed options. A person's tap arrives as their next user message,
 // composed by Cowboy: `Widget #w3 “<title>” (revision 2): <button label>` or
@@ -926,6 +934,9 @@ const WIDGETS_TYPES: &str = r##"
 // All ops apply or none; a missing path is invalid. Receipts: cowboy_receipt({domain:"widgets",operation}).
 // widgets.list({after?,limit?,include_closed?}) -> {widgets:{widget_id,handle,title,summary,revision,state_version,closed,updated_at_ms}[],next}
 // widgets.read(id,{offset,chars}) -> that meta + interactions (newest 20) + document (JSON text window) + range.
+"##;
+
+const WIDGET_NODE_FIELDS: &str = r##"
 type Id = string; // [A-Za-z0-9_-]{1,64}
 type Tone = "neutral"|"info"|"success"|"warning"|"error"|"running";
 type Ref = {kind:"url";url:string /* https: only */}|{kind:"file";path:string;line?:number};
@@ -937,8 +948,6 @@ type Cell = string|number|boolean|null|{v:string|number|boolean|null;tone?:Tone;
 // base64} (≤ 8 KiB, ≤ 256×256, only for bytes you wrote yourself). Never retype base64 from a file or tool output:
 // use file. Never a remote URL. file and event are stored as artifacts on write.
 type Img = {kind:"file";path:string}|{kind:"event";seq:number;index?:number}|{kind:"artifact";url:string}|{kind:"data";mime:"image/png";base64:string};
-type WidgetDocument = {schema:"cowboy.widget/1";title:string;summary?:string;root:Node;
-  presentation?:{inline?:boolean;height?:"xs"|"sm"|"md"|"lg"}};
 type Node = {id?:Id;fallback?:string} & (
   | {type:"stack";direction?:"column"|"row";gap?:"xs"|"sm"|"md"|"lg";children:Node[]}
   | {type:"card";title?:string;subtitle?:string;status?:{label:string;tone?:Tone};children:Node[];actions?:Node[]}
@@ -958,26 +967,33 @@ type Node = {id?:Id;fallback?:string} & (
   | {type:"button";id:Id;label:string;action:{kind:"prompt"}|{kind:"copy";text:string}|{kind:"open";to:Ref};
       variant?:"primary"|"secondary"|"text"|"destructive";confirm?:string;group?:string}
   | {type:"choice";id:Id;label:string;options:{value:Id;label:string;detail?:string}[];multiple?:boolean;
-      max_selected?:number;value?:Id|Id[];submit?:{label?:string};group?:string}
-  | {type:"app";id:Id;title:string;fallback:string;code:string /* TSX ≤14 KiB */;props?:object /* ≤6 KiB */;
-      images?:{[key:Id]:Img} /* ≤8 still PNGs, each ≤1 MiB and ≤2048², ≤16 Mpx together */}
-  | {type:"dom_app";id:Id;title:string;fallback:string;code:string;props?:object;images?:{[key:Id]:Img}});
-// Bounds: 24 KiB, 400 nodes, depth 12, table 200x12, 2000 cells/document; percent cells are 0..1, bytes integers,
-// duration seconds. Labels are one printable line; unknown node types are refused.
-// Layout: inline rows fold past presentation.height (xs 160 / sm 240 / md 400 / lg 600 px); keep choices/buttons
-// reachable above the fold or concise. Tapping any `image`, `gallery` item, or `app` `<Image>` opens the lightbox.
-// App: one per widget, a React component run in Cowboy's sandbox (desktop Chromium + iOS/iPadOS 26+; no network/DOM).
-// Default-export it; it gets `props`. Imports: react, @cowboy/ui. Elements: Stack{direction,gap,wrap,align}
-// Box{padding} Grid{minColumn} Card{title} Text{variant:"body2"|"caption",tone:"secondary",bold} Heading{level}
-// Divider Chip/Badge{label,tone} Alert{severity} Progress{value 0..1} Button{variant,disabled,onPress}
-// TextField{label,value,multiline,onChange({value})} Select{label,value,options,onChange({value})}
-// Checkbox/Switch{label,checked,onChange({checked})} Slider{value,min,max,step,onChange({value})}
-// Tabs{value,options,onChange({value})} Table{columns,rows} List{items}
-// Chart{type:"line"|"bar"|"area",data:object[],series:{key,label}[]} Image{source:<images key>,alt,height}.
-// Hooks: useHostContext(), useSend() — a send is shown to the person to confirm. Patch `props` to update in place.
-// dom_app: the same bounds, but real DOM (canvas, WebGL, SVG, CSS) in an isolated frame with no network; it runs when
-// the person taps Run, on admitted desktop browsers only (mobile shows `fallback`). Imports: react, react-dom/client,
-// three, @cowboy/dom ({useSend, images}: images[key] is a local URL). Prefer `app` for mobile+desktop interactivity.
+      max_selected?:number;value?:Id|Id[];submit?:{label?:string};group?:string});
+// Bounds: 24 KiB, 400 nodes, depth 12, table 200x12, 2000 cells/document; percent cells are 0..1.
+// Unknown node types are refused. Images open the lightbox.
+"##;
+
+const WIDGETS_TYPES: &str = r##"
+type WidgetDocument = {schema:"cowboy.widget/1";title:string;summary?:string;root:Node;
+  presentation?:{inline?:boolean;height?:"xs"|"sm"|"md"|"lg"}};
+"##;
+
+const WIDGETS_JSON_RENDER: &str = r##"
+// Flat json-render input for widgets.publish and widgets.update change.type=replace.
+// Use the shared Node field descriptions below for props. The type and children
+// references go outside props, and the element key supplies id.
+type WidgetDocument = {schema:"cowboy.widget/json-render/1";title:string;summary?:string;root:Id;
+  elements:Record<Id,{type:Node["type"];props:object;children?:Id[]}>;
+  presentation?:{inline?:boolean;height?:"xs"|"sm"|"md"|"lg"}};
+// This profile supports all declarative widget types. For a card with buttons, place
+// buttons in children. Use an actual tree: no cycles, reused or unused elements.
+// Each element may contain type, props and children. State, on, repeat and other
+// runtime fields are unsupported. Both input and canonical output are capped at 24 KiB.
+// Example:
+// {"schema":"cowboy.widget/json-render/1","title":"Build","root":"report","elements":{
+//   "report":{"type":"stack","props":{},"children":["stage"]},
+//   "stage":{"type":"progress","props":{"label":"Tests","value":0.5}}
+// }}
+// Read and patch continue to use the canonical nested tree and node ids.
 "##;
 
 #[cfg(test)]

@@ -87,12 +87,11 @@ test("drawer swipe does not React-render on transcript finger-down", () => {
       "Do not unfollow on finger-down. A Sessions/Review swipe starts as a",
     ),
   );
-  assert(transcriptSource.includes("if (readerOwned && fromBottom > 1 && stick.current) detach()"));
+  assert(transcriptSource.includes("if (readerOwned && fromBottom > 1 && stick.current) detach("));
   const touchStart = transcriptSource.indexOf("const onTouchStart = (): void => {");
-  const detachInTouchStart = transcriptSource.indexOf("detach();", touchStart);
   const touchStartEnd = transcriptSource.indexOf("const onTouchEnd = (): void => {", touchStart);
   assert(touchStart >= 0 && touchStartEnd > touchStart);
-  assert(detachInTouchStart === -1 || detachInTouchStart > touchStartEnd);
+  assertEquals(transcriptSource.slice(touchStart, touchStartEnd).includes("detach("), false);
 });
 
 test("the growing row stays in the scroller paint flow", () => {
@@ -107,8 +106,9 @@ test("the growing row stays in the scroller paint flow", () => {
   assertEquals(transcriptRowContainment(true, false, true), "layout");
   assertEquals(transcriptRowContainment(false, false, true), "layout");
   assertEquals(transcriptRowContainment(false, true, true), "layout");
+  assert(transcriptSource.includes("streaming={item.key === streamingRowKey}"));
   assert(
-    /contain:\s*transcriptRowContainment\(\s*item\.key === streamingRowKey \|\| isRunningTool\(item\),\s*item\.kind === "message" &&\s*item\.chunks\.some\(\(chunk\) => chunk\.type === "image"\),\s*desktopNavigation,\s*\)/.test(
+    /contain:\s*transcriptRowContainment\(\s*Boolean\(streaming\) \|\| isRunningTool\(item\),\s*item\.kind === "message" &&\s*item\.chunks\.some\(\(chunk\) => chunk\.type === "image"\),\s*desktop,\s*\)/.test(
       transcriptSource,
     ),
   );

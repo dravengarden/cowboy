@@ -175,6 +175,7 @@ export const StoreTranscript = memo(function StoreTranscript({
         />
       ) : (
         <Transcript
+          key={sessionId}
           desktopNavigation={desktopNavigation}
           sessionId={sessionId}
           timeline={timeline ?? EMPTY_TRANSCRIPT_TIMELINE}

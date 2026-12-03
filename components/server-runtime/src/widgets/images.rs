@@ -16,15 +16,9 @@ pub const INLINE_IMAGE_BYTES: usize = 8 * 1024;
 /// Largest intrinsic width and height of a `data` image.
 pub const INLINE_IMAGE_PIXELS: u32 = 256;
 pub const ARTIFACT_PREFIX: &str = "/api/artifacts/";
-/// Encoded bytes of one image an app draws (docs/widget-apps.md §6).
-pub const APP_IMAGE_BYTES: usize = 1024 * 1024;
-/// Largest intrinsic width and height of an app image.
-pub const APP_IMAGE_PIXELS: u32 = 2048;
-/// Decoded pixels across every image of one app.
-pub const APP_PIXELS: u64 = 16 * 1024 * 1024;
-/// Longest `file` source path; the file itself is read on the write path.
-pub const FILE_PATH_BYTES: usize = 1024;
-/// Image blocks an `event` source may index into.
+/// Longest worktree file path supplied by a widget.
+const FILE_PATH_BYTES: usize = 1024;
+/// Image blocks an event source can index.
 const EVENT_IMAGES: u64 = 64;
 
 /// The artifact name a source URL names, when it is well formed.
@@ -147,14 +141,6 @@ fn base64_refusal(error: &base64::DecodeError) -> String {
     format!("not standard base64: {what}; {COPY_HINT}")
 }
 
-/// An image an app draws: a still PNG of at most 1 MiB and 2048 × 2048,
-/// decoded completely. Returns its pixel count.
-pub fn app_png(bytes: &[u8]) -> Result<u64, &'static str> {
-    still_png(bytes, APP_IMAGE_BYTES, APP_IMAGE_PIXELS)
-}
-
-/// Decode the whole PNG, checksums included, within a memory bound derived
-/// from the largest accepted side. Returns the pixel count.
 fn still_png(bytes: &[u8], max_bytes: usize, max_side: u32) -> Result<u64, &'static str> {
     if bytes.is_empty() || bytes.len() > max_bytes {
         return Err(if max_bytes == INLINE_IMAGE_BYTES {
@@ -198,9 +184,6 @@ pub struct SourceAt {
     /// The path the agent wrote (`root.children[0].src`), for refusals.
     pub path: String,
     pub source: Value,
-    /// An image of an app's `images`: it must be a still PNG within the app
-    /// bounds once resolved.
-    pub app: bool,
 }
 
 /// Every image source of a (validated) document, in document order. Only
@@ -237,7 +220,6 @@ fn walk(value: &Value, pointer: &str, path: &str, out: &mut Vec<SourceAt>) {
                     pointer: format!("{pointer}/src"),
                     path: join(path, "src"),
                     source: source.clone(),
-                    app: false,
                 });
             }
         }
@@ -254,25 +236,8 @@ fn walk(value: &Value, pointer: &str, path: &str, out: &mut Vec<SourceAt>) {
                         pointer: format!("{pointer}/images/{index}/src"),
                         path: format!("{}[{index}].src", join(path, "images")),
                         source: source.clone(),
-                        app: false,
                     });
                 }
-            }
-        }
-        Some("app" | "dom_app") => {
-            for (key, source) in map
-                .get("images")
-                .and_then(Value::as_object)
-                .into_iter()
-                .flatten()
-            {
-                let escaped = key.replace('~', "~0").replace('/', "~1");
-                out.push(SourceAt {
-                    pointer: format!("{pointer}/images/{escaped}"),
-                    path: format!("{}.{key}", join(path, "images")),
-                    source: source.clone(),
-                    app: true,
-                });
             }
         }
         _ => {}
@@ -392,49 +357,6 @@ mod tests {
         assert_eq!(
             document.pointer(&sources[1].pointer),
             Some(&sources[1].source)
-        );
-    }
-
-    #[test]
-    fn app_images_are_listed_by_key_and_bounded() {
-        let document = json!({"root":{"type":"app","id":"a","images":{
-            "logo":{"kind":"event","seq":5},"a/b":{"kind":"event","seq":6}},
-            "props":{"type":"image","src":{"kind":"event","seq":7}}}});
-        let sources = image_sources(&document);
-        assert_eq!(sources.len(), 2, "props stay opaque");
-        // Only rendered edges are followed: an image node under a field the
-        // validator ignores (an app's `children`, an unknown key, anything
-        // beside the root) is never resolved.
-        let hidden = json!({"root":{"type":"stack","extra":{"type":"image","src":{"kind":"event","seq":1}},
-            "children":[{"type":"app","id":"a","children":[{"type":"image","src":{"kind":"event","seq":2}}]},
-                {"type":"card","actions":[],"children":[{"type":"image","src":{"kind":"event","seq":3}}],
-                 "items":[{"type":"image","src":{"kind":"event","seq":4}}]}]},
-            "sidecar":{"type":"image","src":{"kind":"event","seq":5}}});
-        let rendered = image_sources(&hidden);
-        assert_eq!(rendered.len(), 1, "{rendered:?}");
-        assert_eq!(rendered[0].pointer, "/root/children/1/children/0/src");
-        assert!(sources.iter().all(|source| source.app));
-        let escaped = sources
-            .iter()
-            .find(|s| s.path == "root.images.a/b")
-            .unwrap();
-        assert_eq!(escaped.pointer, "/root/images/a~1b");
-        assert_eq!(document.pointer(&escaped.pointer), Some(&escaped.source));
-
-        let decode = |text: String| {
-            base64::engine::general_purpose::STANDARD
-                .decode(text)
-                .unwrap()
-        };
-        assert_eq!(app_png(&decode(png(300, 200))), Ok(60_000));
-        assert_eq!(
-            app_png(&decode(png(2049, 1))),
-            Err("larger than 2048 × 2048")
-        );
-        assert_eq!(app_png(b"not a png"), Err("not a valid PNG"));
-        assert_eq!(
-            app_png(&vec![0; APP_IMAGE_BYTES + 1]),
-            Err("larger than 1 MiB")
         );
     }
 }

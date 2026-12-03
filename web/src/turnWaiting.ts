@@ -76,6 +76,19 @@ export function isCurrentTurnStreamingItem(
   return true;
 }
 
+/** An unfinished link belongs to the text currently shown. A disconnect or
+ * canonical turn end can change the live indicator before that text catches up. */
+export function shouldPreviewAssistantLinks(
+  liveTail: boolean,
+  busy: boolean,
+  item: { key: string; kind: string; role?: string } | undefined,
+  presented: readonly Envelope[],
+  canonical: readonly Envelope[],
+): boolean {
+  return liveTail && item?.kind === "message" &&
+    isCurrentTurnStreamingItem(busy || presented !== canonical, item, presented);
+}
+
 /** After this many whole minutes of no turn activity on a Busy turn, show the
  *  count-up "still waiting" badge. Live terminal deltas are activity. A silent
  *  pending tool is not — Grok `exit_plan_mode` sits there until the host
