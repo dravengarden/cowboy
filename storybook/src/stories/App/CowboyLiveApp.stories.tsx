@@ -1,6 +1,8 @@
-import React, { Suspense, useEffect, useState } from "react";
+import React, { Suspense, useEffect, useRef, useState } from "react";
 import preview from "../../../.storybook/preview";
 import { Box, useTheme } from "@mui/material";
+import { getReviewDevice, isReviewMode } from "@columbus/storybook-addon-apple-device/review";
+import { useAppLayoutHooks } from "@cowboy/web/appLayoutHooks";
 import { initializeAppIcons } from "@cowboy/web/appIcons";
 import { ProductAuthGate } from "@cowboy/web/auth/ProductAuthGate";
 import { BootSkeleton } from "@cowboy/web/BootSkeleton";
@@ -13,13 +15,12 @@ import {
   SurfaceScope,
   type SurfaceProfile,
 } from "@cowboy/web/surface/SurfaceProfile";
-import type { Mode as ThemeMode } from "@cowboy/web/theme";
+import { useThemeMode, type Mode as ThemeMode } from "@cowboy/web/theme";
 import { UndoHistoryHost } from "@cowboy/web/UndoHistorySheet";
-import { setActiveSessionId } from "@cowboy/web/controlPlane";
-import { openSession, useStoreSelector } from "@cowboy/web/store";
-import { requestPickSession } from "@cowboy/web/sessionPickRequest";
-import { mockCowboyServer } from "../../runtime/mockCowboyServer";
+import { useStoreSelector } from "@cowboy/web/store";
+import { activateScenario, focusScenarioSession } from "../../runtime/activateScenario";
 import type { LiveScenarioId } from "../../runtime/mockCowboyFixtures";
+import { registerCowboyReviewRuntime } from "../../runtime/reviewRuntime";
 
 initializeAppIcons();
 
@@ -47,81 +48,86 @@ const TABLET_PROFILE: SurfaceProfile = {
   hover: false,
 };
 
-function profileFor(surface: "desktop" | "mobile" | "tablet"): SurfaceProfile {
+type SurfaceKind = "desktop" | "mobile" | "tablet";
+
+function profileFor(surface: SurfaceKind): SurfaceProfile {
   if (surface === "desktop") return DESKTOP_PROFILE;
   if (surface === "tablet") return TABLET_PROFILE;
   return MOBILE_PROFILE;
 }
 
+const REVIEW_MODE = isReviewMode();
+
+/**
+ * Storybook Review owns the device: the emulated device's surface wins over
+ * the story arg and the viewport width, so a landscape iPhone stays mobile.
+ */
+function reviewSurface(): SurfaceKind | null {
+  const device = getReviewDevice();
+  if (device) return device.surface;
+  const attr = globalThis.document?.documentElement.getAttribute("data-sbr-surface");
+  return attr === "mobile" || attr === "tablet" || attr === "desktop" ? attr : null;
+}
+
+/** Outside review mode the toolbar's appearance global drives the theme. */
+function useToolbarThemeMode(): [ThemeMode, (mode: ThemeMode) => void] {
+  const muiTheme = useTheme();
+  const [themeMode, setThemeMode] = useState<ThemeMode>(muiTheme.palette.mode);
+  useEffect(() => {
+    setThemeMode(muiTheme.palette.mode);
+  }, [muiTheme.palette.mode]);
+  return [themeMode, setThemeMode];
+}
+
+/** In review mode the app's persisted Settings own the theme. */
+function useAppThemeMode(): [ThemeMode, (mode: ThemeMode) => void] {
+  const { mode, setMode } = useThemeMode();
+  return [mode, setMode];
+}
+
+// Review mode is fixed for the document's lifetime, so the hook is too.
+const useHostThemeMode = REVIEW_MODE ? useAppThemeMode : useToolbarThemeMode;
+
 function CowboyLiveAppHost({
   surface,
   scenario,
 }: {
-  surface: "desktop" | "mobile" | "tablet";
+  surface: SurfaceKind;
   scenario: LiveScenarioId;
 }) {
-  const muiTheme = useTheme();
-  const [themeMode, setThemeMode] = useState<ThemeMode>(muiTheme.palette.mode);
-
-  useEffect(() => {
-    setThemeMode(muiTheme.palette.mode);
-  }, [muiTheme.palette.mode]);
+  const [themeMode, setThemeMode] = useHostThemeMode();
+  useAppLayoutHooks();
 
   // Sync scenario and persisted active session before initial mount so
   // DesktopApp & MobileApp land straight on the scenario's target session.
-  const lastScenarioRef = React.useRef<LiveScenarioId | null>(null);
+  const lastScenarioRef = useRef<LiveScenarioId | null>(null);
   if (lastScenarioRef.current !== scenario) {
     lastScenarioRef.current = scenario;
-    mockCowboyServer.activateScenario(scenario);
-    const activeId = mockCowboyServer.getInitialSessionId();
-    setActiveSessionId(activeId || null);
-    try {
-      if (activeId) {
-        globalThis.localStorage?.setItem("cowboy:active-session", activeId);
-        globalThis.localStorage?.setItem("cowboy:mobile-product", "agent");
-        globalThis.localStorage?.removeItem("cowboy.desktop.workView.v1");
-        globalThis.localStorage?.setItem(
-          "cowboy.desktop.tabs.v1",
-          JSON.stringify({
-            tabs: [
-              { key: activeId, pinned: false, preview: false },
-              ...(activeId !== "sess-live-review"
-                ? [{ key: "sess-live-review", pinned: false, preview: false }]
-                : []),
-            ],
-            closed: [],
-          }),
-        );
-      } else {
-        globalThis.localStorage?.removeItem("cowboy:active-session");
-        globalThis.localStorage?.removeItem("cowboy.desktop.tabs.v1");
-      }
-    } catch {
-      /* ignore storage errors */
-    }
+    activateScenario(scenario);
   }
+
+  // The story arg owns the scenario; the review runtime's `scenario` setting
+  // writes that arg through the bridge's args path.
+  const scenarioRef = useRef(scenario);
+  scenarioRef.current = scenario;
+  useEffect(
+    () => (REVIEW_MODE ? registerCowboyReviewRuntime(() => scenarioRef.current) : undefined),
+    [],
+  );
 
   const sessionsLoaded = useStoreSelector((s) => s.sessionsLoaded);
   useEffect(() => {
     if (!sessionsLoaded) return undefined;
-    const activeId = mockCowboyServer.getInitialSessionId();
-    if (!activeId) return undefined;
-    setActiveSessionId(activeId);
-    openSession(activeId);
-    requestPickSession(activeId);
-    const timer = window.setTimeout(() => {
-      setActiveSessionId(activeId);
-      requestPickSession(activeId);
-    }, 60);
-    return () => window.clearTimeout(timer);
+    return focusScenarioSession();
   }, [scenario, sessionsLoaded]);
 
-  const isDesktop = surface === "desktop";
+  const effectiveSurface = (REVIEW_MODE ? reviewSurface() : null) ?? surface;
+  const isDesktop = effectiveSurface === "desktop";
 
   return (
-    <SurfaceScope profile={profileFor(surface)}>
+    <SurfaceScope profile={profileFor(effectiveSurface)}>
       <Box
-        data-cowboy-live-app={surface}
+        data-cowboy-live-app={effectiveSurface}
         data-cowboy-live-scenario={scenario}
         sx={{
           height: "100dvh",
