@@ -29,8 +29,7 @@ pub(super) const WORKFLOW_COLS: &str = "workflow_id, run_incarnation, parent_ses
     output_total_bytes, output_truncated, deadline_ms, created_at_ms, started_at_ms, \
     finished_at_ms, updated_at_ms";
 
-pub(super) const EVENT_COLS: &str =
-    "workflow_id, seq, kind, phase_name, body, created_at_ms";
+pub(super) const EVENT_COLS: &str = "workflow_id, seq, kind, phase_name, body, created_at_ms";
 
 pub(super) const AGENT_COLS: &str = "agent_id, workflow_id, parent_session_id, session_id, \
     owner_user_id, provider_account_id, runtime_machine_id, target_machine_id, create_rpc_id, \
@@ -321,6 +320,7 @@ impl WorkflowNoticeRow {
 macro_rules! workflow_queries_impl {
     (
         $backend:ty,
+        $db:ty,
         $begin_tx:literal,
         $for_update:literal,
         $max_fn:literal,
@@ -608,31 +608,12 @@ macro_rules! workflow_queries_impl {
                 let existing = wf_row.decode()?;
                 if existing.state.is_terminal() {
                     if req.target_cleanup_confirmed && !existing.target_cleanup_confirmed {
-                        let unconfirmed_agents: i64 = sqlx::query_scalar(
-                            "SELECT COUNT(*) FROM workflow_agents \
-                             WHERE workflow_id = $1 AND cleanup_state <> 'confirmed'",
+                        Self::confirm_terminal_target_cleanup_tx(
+                            &mut tx,
+                            &req.workflow_id,
+                            req.now_ms,
                         )
-                        .bind(&req.workflow_id)
-                        .fetch_one(&mut *tx)
                         .await?;
-                        let cleanup = if unconfirmed_agents == 0 {
-                            "confirmed"
-                        } else {
-                            "unconfirmed"
-                        };
-                        let upd = format!(
-                            "UPDATE workflows \
-                             SET target_cleanup_confirmed = TRUE, cleanup_state = $2, \
-                                 updated_at_ms = {}(updated_at_ms + 1, $3) \
-                             WHERE workflow_id = $1",
-                            $max_fn
-                        );
-                        sqlx::query(&upd)
-                            .bind(&req.workflow_id)
-                            .bind(cleanup)
-                            .bind(req.now_ms)
-                            .execute(&mut *tx)
-                            .await?;
                     }
                     tx.commit().await?;
                     return Ok(None);
@@ -723,34 +704,8 @@ macro_rules! workflow_queries_impl {
                 let notice = if req.suppress_notice {
                     None
                 } else {
-                    let completion_id = completion_id_for_workflow(&req.workflow_id);
-                    let notice_state = if use_pending_sync {
-                        "pending_sync"
-                    } else {
-                        "enqueued"
-                    };
-                    let notice_text =
-                        sanitize_store_text(&req.notice_text, WORKFLOW_NOTICE_TEXT_MAX_BYTES);
-                    let ins_notice = format!(
-                        "INSERT INTO workflow_notices \
-                         (completion_id, workflow_id, parent_session_id, clear_generation, state, \
-                          notice_text, created_at_ms, updated_at_ms) \
-                         VALUES ($1, $2, $3, $4, $5, $6, $7, $7) \
-                         ON CONFLICT (workflow_id) DO NOTHING \
-                         RETURNING {NOTICE_COLS}"
-                    );
-                    sqlx::query_as::<_, WorkflowNoticeRow>(&ins_notice)
-                        .bind(&completion_id)
-                        .bind(&req.workflow_id)
-                        .bind(&workflow.parent_session_id)
-                        .bind(workflow.clear_generation)
-                        .bind(notice_state)
-                        .bind(&notice_text)
-                        .bind(req.now_ms)
-                        .fetch_optional(&mut *tx)
+                    Self::insert_terminal_notice_tx(&mut tx, &workflow, &req, use_pending_sync)
                         .await?
-                        .map(WorkflowNoticeRow::decode)
-                        .transpose()?
                 };
                 tx.commit().await?;
                 Ok(Some(SettleWorkflowTerminalOutcome {
@@ -758,6 +713,75 @@ macro_rules! workflow_queries_impl {
                     notice,
                     stopped_agents,
                 }))
+            }
+
+            async fn confirm_terminal_target_cleanup_tx(
+                tx: &mut sqlx::Transaction<'_, $db>,
+                workflow_id: &str,
+                now_ms: i64,
+            ) -> Result<()> {
+                let unconfirmed_agents: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM workflow_agents \
+                     WHERE workflow_id = $1 AND cleanup_state <> 'confirmed'",
+                )
+                .bind(workflow_id)
+                .fetch_one(&mut **tx)
+                .await?;
+                let cleanup = if unconfirmed_agents == 0 {
+                    "confirmed"
+                } else {
+                    "unconfirmed"
+                };
+                let upd = format!(
+                    "UPDATE workflows \
+                     SET target_cleanup_confirmed = TRUE, cleanup_state = $2, \
+                         updated_at_ms = {}(updated_at_ms + 1, $3) \
+                     WHERE workflow_id = $1",
+                    $max_fn
+                );
+                sqlx::query(&upd)
+                    .bind(workflow_id)
+                    .bind(cleanup)
+                    .bind(now_ms)
+                    .execute(&mut **tx)
+                    .await?;
+                Ok(())
+            }
+
+            async fn insert_terminal_notice_tx(
+                tx: &mut sqlx::Transaction<'_, $db>,
+                workflow: &WorkflowRecord,
+                req: &SettleWorkflowTerminal,
+                use_pending_sync: bool,
+            ) -> Result<Option<WorkflowNoticeRecord>> {
+                let completion_id = completion_id_for_workflow(&req.workflow_id);
+                let notice_state = if use_pending_sync {
+                    "pending_sync"
+                } else {
+                    "enqueued"
+                };
+                let notice_text =
+                    sanitize_store_text(&req.notice_text, WORKFLOW_NOTICE_TEXT_MAX_BYTES);
+                let ins_notice = format!(
+                    "INSERT INTO workflow_notices \
+                     (completion_id, workflow_id, parent_session_id, clear_generation, state, \
+                      notice_text, created_at_ms, updated_at_ms) \
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $7) \
+                     ON CONFLICT (workflow_id) DO NOTHING \
+                     RETURNING {NOTICE_COLS}"
+                );
+                sqlx::query_as::<_, WorkflowNoticeRow>(&ins_notice)
+                    .bind(&completion_id)
+                    .bind(&req.workflow_id)
+                    .bind(&workflow.parent_session_id)
+                    .bind(workflow.clear_generation)
+                    .bind(notice_state)
+                    .bind(&notice_text)
+                    .bind(req.now_ms)
+                    .fetch_optional(&mut **tx)
+                    .await?
+                    .map(WorkflowNoticeRow::decode)
+                    .transpose()
             }
 
             pub(super) async fn try_consume_sync_wait_notice(
@@ -1266,6 +1290,7 @@ macro_rules! workflow_queries_impl {
 
 workflow_queries_impl!(
     PostgresStorage,
+    sqlx::Postgres,
     "BEGIN",
     " FOR UPDATE",
     "GREATEST",
@@ -1276,6 +1301,7 @@ workflow_queries_impl!(
 
 workflow_queries_impl!(
     SqliteStorage,
+    sqlx::Sqlite,
     "BEGIN IMMEDIATE",
     "",
     "MAX",

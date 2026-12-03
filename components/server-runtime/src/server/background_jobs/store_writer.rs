@@ -464,6 +464,7 @@ impl PendingEventBatch {
         )
         .await;
         if outcome == BatchFlushOutcome::Committed && !turn_ends.is_empty() {
+            super::super::workflows::reconcile::notify_turn_ends_committed(turn_ends.clone());
             super::super::swarms::reconcile::notify_turn_ends_committed(turn_ends);
         }
         if self.events.is_empty() {

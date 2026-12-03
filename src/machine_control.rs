@@ -32,6 +32,7 @@ mod mcp_transport;
 mod native_mcp;
 mod native_purge;
 mod native_reset;
+pub mod workflow;
 pub use native_mcp::{
     NativeMcpLaunchPlan, NativeMcpLaunchPreparation, NativeMcpPreparation,
     NativeMcpSessionPreparation,
@@ -53,6 +54,7 @@ pub use browser::{BrowserCommandError, BrowserObserver, BrowserResultObserver};
 pub use reply::{Reply, ReplyKind};
 pub use session_reads::SessionReadScope;
 pub use telemetry_resolution::TelemetryInstallationLease;
+pub use workflow::WorkflowRpcError;
 pub use workspace::WorkspaceCodeScope;
 
 use crate::machine_protocol::plugin_recovery::RecoveryObservation;
@@ -227,6 +229,8 @@ struct Connection {
     background_commands: Option<crate::machine_protocol::background_command::Capability>,
     bg_control_lane: Arc<tokio::sync::Semaphore>,
     bg_wait_lane: Arc<tokio::sync::Semaphore>,
+    workflows: Option<crate::machine_protocol::workflow::Capability>,
+    wf_control_lane: Arc<tokio::sync::Semaphore>,
     tx: mpsc::UnboundedSender<MachineCommand>,
     connected_at: std::time::Instant,
 }
@@ -546,6 +550,10 @@ impl MachineControl {
                 )),
                 bg_wait_lane: Arc::new(tokio::sync::Semaphore::new(
                     background_command::BG_WAIT_LANE_PERMITS,
+                )),
+                workflows: None,
+                wf_control_lane: Arc::new(tokio::sync::Semaphore::new(
+                    workflow::WF_CONTROL_LANE_PERMITS,
                 )),
                 tx,
                 connected_at: std::time::Instant::now(),

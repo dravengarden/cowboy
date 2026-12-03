@@ -212,7 +212,10 @@ impl RpcRequest {
     /// immediately cancellable and loggable.
     #[must_use]
     pub const fn is_control_lane(&self) -> bool {
-        matches!(self, Self::CancelRpc { .. } | Self::AgentClose { .. } | Self::Log { .. })
+        matches!(
+            self,
+            Self::CancelRpc { .. } | Self::AgentClose { .. } | Self::Log { .. }
+        )
     }
 }
 

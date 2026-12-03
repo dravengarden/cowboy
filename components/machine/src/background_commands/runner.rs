@@ -148,13 +148,9 @@ impl TaskCgroup {
             };
             own
         };
-        let in_bg_unit = root
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| {
-                (n.starts_with("cowboy-bg-") || n.starts_with("cowboy-wf-"))
-                    && n.ends_with(".service")
-            });
+        let in_bg_unit = root.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+            (n.starts_with("cowboy-bg-") || n.starts_with("cowboy-wf-")) && n.ends_with(".service")
+        });
         let sub_name = if in_bg_unit {
             "task".to_owned()
         } else {

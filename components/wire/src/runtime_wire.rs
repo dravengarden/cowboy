@@ -617,8 +617,7 @@ pub struct StartSession {
 }
 
 pub use crate::launch_policy::{
-    SubagentLaunchPolicy, SwarmLaunchPolicy, WorkflowAgentLaunchPolicy,
-    is_valid_swarm_member_name,
+    SubagentLaunchPolicy, SwarmLaunchPolicy, WorkflowAgentLaunchPolicy, is_valid_swarm_member_name,
 };
 
 /// Source of a native fork. Both identities belong to the same account and

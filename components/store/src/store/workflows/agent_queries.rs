@@ -35,7 +35,8 @@ fn build_turn_ok_response_json(
         "branch_name": agent.branch_name,
         "head_commit": agent.last_head_commit,
     });
-    let serialized = serde_json::to_string(&payload).map_err(|_| "response_serialization_failed")?;
+    let serialized =
+        serde_json::to_string(&payload).map_err(|_| "response_serialization_failed")?;
     if serialized.len() > WORKFLOW_RPC_RESPONSE_MAX_BYTES {
         return Err("response_exceeds_max_bytes");
     }
@@ -50,9 +51,73 @@ fn build_turn_error_response_json(code: &str, message: &str) -> String {
     .to_string()
 }
 
+fn classify_turn_end_outcome(
+    agent: &WorkflowAgentRecord,
+    turn_cancelled: bool,
+    req: &SettleWorkflowAgentTurnEnd,
+) -> (WorkflowRpcState, Option<String>, Option<String>) {
+    if turn_cancelled {
+        (
+            WorkflowRpcState::Cancelled,
+            Some(build_turn_error_response_json(
+                "cancelled",
+                "workflow agent turn cancelled",
+            )),
+            None,
+        )
+    } else if agent.turn_finish_seq == Some(agent.active_turn_seq) {
+        let raw = agent.turn_finish_json.as_deref().unwrap_or("null");
+        match serde_json::from_str::<serde_json::Value>(raw)
+            .map_err(|_| "invalid_finish_json")
+            .and_then(|val| build_turn_ok_response_json(agent, val))
+        {
+            Ok(json) => (WorkflowRpcState::Completed, Some(json), None),
+            Err(code) => (
+                WorkflowRpcState::Failed,
+                Some(build_turn_error_response_json(
+                    code,
+                    "workflow agent Finish payload exceeded budget or failed encoding",
+                )),
+                Some(code.to_owned()),
+            ),
+        }
+    } else if !req.turn_completed {
+        let msg = req
+            .error_message
+            .as_deref()
+            .unwrap_or("workflow agent turn failed before Finish");
+        (
+            WorkflowRpcState::Failed,
+            Some(build_turn_error_response_json("turn_failed", msg)),
+            Some(sanitize_store_text(msg, WORKFLOW_ERROR_MAX_BYTES)),
+        )
+    } else if agent.active_schema_json.is_some() {
+        let msg = "workflow agent ended turn without calling Finish for required schema";
+        (
+            WorkflowRpcState::Failed,
+            Some(build_turn_error_response_json("missing_finish", msg)),
+            Some(msg.to_owned()),
+        )
+    } else {
+        let text = req.fallback_text.clone().unwrap_or_default();
+        match build_turn_ok_response_json(agent, serde_json::Value::String(text)) {
+            Ok(json) => (WorkflowRpcState::Completed, Some(json), None),
+            Err(code) => (
+                WorkflowRpcState::Failed,
+                Some(build_turn_error_response_json(
+                    code,
+                    "workflow agent output exceeded 240 KiB budget",
+                )),
+                Some(code.to_owned()),
+            ),
+        }
+    }
+}
+
 macro_rules! workflow_agent_queries_impl {
     (
         $backend:ty,
+        $db:ty,
         $begin_tx:literal,
         $for_update:literal,
         $max_fn:literal,
@@ -122,6 +187,48 @@ macro_rules! workflow_agent_queries_impl {
                 Ok(RpcReserveOutcome::Reserved)
             }
 
+            async fn check_workflow_and_pending_rpc_tx(
+                tx: &mut sqlx::Transaction<'_, $db>,
+                workflow_id: &str,
+                rpc_id: &str,
+            ) -> Result<Option<AdmitWorkflowAgentOutcome>> {
+                let wf_sql = format!(
+                    "SELECT state, plan_fence_pending FROM workflows WHERE workflow_id = $1{}",
+                    $for_update
+                );
+                let wf_row: Option<(String, bool)> = sqlx::query_as(&wf_sql)
+                    .bind(workflow_id)
+                    .fetch_optional(&mut **tx)
+                    .await?;
+                let Some((wf_state, plan_fence)) = wf_row else {
+                    return Ok(Some(AdmitWorkflowAgentOutcome::WorkflowNotRunning));
+                };
+                if (wf_state != "running" && wf_state != "starting") || plan_fence {
+                    return Ok(Some(AdmitWorkflowAgentOutcome::WorkflowNotRunning));
+                }
+                let rcpt_sql = format!(
+                    "SELECT {RECEIPT_COLS} FROM workflow_rpc_receipts \
+                     WHERE workflow_id = $1 AND rpc_id = $2{}",
+                    $for_update
+                );
+                let Some(rcpt_row) = sqlx::query_as::<_, WorkflowRpcReceiptRow>(&rcpt_sql)
+                    .bind(workflow_id)
+                    .bind(rpc_id)
+                    .fetch_optional(&mut **tx)
+                    .await?
+                else {
+                    return Ok(Some(AdmitWorkflowAgentOutcome::ReceiptCancelled));
+                };
+                let receipt = rcpt_row.decode()?;
+                if receipt.state == WorkflowRpcState::Cancelled {
+                    return Ok(Some(AdmitWorkflowAgentOutcome::ReceiptCancelled));
+                }
+                if receipt.state != WorkflowRpcState::Pending {
+                    return Ok(Some(AdmitWorkflowAgentOutcome::ReceiptSettled(receipt)));
+                }
+                Ok(None)
+            }
+
             pub(super) async fn admit_workflow_agent_run(
                 &self,
                 req: AdmitWorkflowAgentRun,
@@ -133,46 +240,12 @@ macro_rules! workflow_agent_queries_impl {
                     tx.rollback().await?;
                     return Ok(AdmitWorkflowAgentOutcome::AccountStopped);
                 }
-
-                let wf_sql = format!(
-                    "SELECT state, plan_fence_pending FROM workflows WHERE workflow_id = $1{}",
-                    $for_update
-                );
-                let wf_row: Option<(String, bool)> = sqlx::query_as(&wf_sql)
-                    .bind(&req.workflow_id)
-                    .fetch_optional(&mut *tx)
-                    .await?;
-                let Some((wf_state, plan_fence)) = wf_row else {
-                    tx.rollback().await?;
-                    return Ok(AdmitWorkflowAgentOutcome::WorkflowNotRunning);
-                };
-                if (wf_state != "running" && wf_state != "starting") || plan_fence {
-                    tx.rollback().await?;
-                    return Ok(AdmitWorkflowAgentOutcome::WorkflowNotRunning);
-                }
-
-                let rcpt_sql = format!(
-                    "SELECT {RECEIPT_COLS} FROM workflow_rpc_receipts \
-                     WHERE workflow_id = $1 AND rpc_id = $2{}",
-                    $for_update
-                );
-                let Some(rcpt_row) = sqlx::query_as::<_, WorkflowRpcReceiptRow>(&rcpt_sql)
-                    .bind(&req.workflow_id)
-                    .bind(&req.rpc_id)
-                    .fetch_optional(&mut *tx)
-                    .await?
-                else {
-                    tx.rollback().await?;
-                    return Ok(AdmitWorkflowAgentOutcome::ReceiptCancelled);
-                };
-                let receipt = rcpt_row.decode()?;
-                if receipt.state == WorkflowRpcState::Cancelled {
+                if let Some(early) =
+                    Self::check_workflow_and_pending_rpc_tx(&mut tx, &req.workflow_id, &req.rpc_id)
+                        .await?
+                {
                     tx.commit().await?;
-                    return Ok(AdmitWorkflowAgentOutcome::ReceiptCancelled);
-                }
-                if receipt.state != WorkflowRpcState::Pending {
-                    tx.commit().await?;
-                    return Ok(AdmitWorkflowAgentOutcome::ReceiptSettled(receipt));
+                    return Ok(early);
                 }
 
                 let total_agents: i64 = sqlx::query_scalar(
@@ -318,46 +391,12 @@ macro_rules! workflow_agent_queries_impl {
                     tx.rollback().await?;
                     return Ok(AdmitWorkflowAgentOutcome::AccountStopped);
                 }
-
-                let wf_sql = format!(
-                    "SELECT state, plan_fence_pending FROM workflows WHERE workflow_id = $1{}",
-                    $for_update
-                );
-                let wf_row: Option<(String, bool)> = sqlx::query_as(&wf_sql)
-                    .bind(&req.workflow_id)
-                    .fetch_optional(&mut *tx)
-                    .await?;
-                let Some((wf_state, plan_fence)) = wf_row else {
-                    tx.rollback().await?;
-                    return Ok(AdmitWorkflowAgentOutcome::WorkflowNotRunning);
-                };
-                if (wf_state != "running" && wf_state != "starting") || plan_fence {
-                    tx.rollback().await?;
-                    return Ok(AdmitWorkflowAgentOutcome::WorkflowNotRunning);
-                }
-
-                let rcpt_sql = format!(
-                    "SELECT {RECEIPT_COLS} FROM workflow_rpc_receipts \
-                     WHERE workflow_id = $1 AND rpc_id = $2{}",
-                    $for_update
-                );
-                let Some(rcpt_row) = sqlx::query_as::<_, WorkflowRpcReceiptRow>(&rcpt_sql)
-                    .bind(&req.workflow_id)
-                    .bind(&req.rpc_id)
-                    .fetch_optional(&mut *tx)
-                    .await?
-                else {
-                    tx.rollback().await?;
-                    return Ok(AdmitWorkflowAgentOutcome::ReceiptCancelled);
-                };
-                let receipt = rcpt_row.decode()?;
-                if receipt.state == WorkflowRpcState::Cancelled {
+                if let Some(early) =
+                    Self::check_workflow_and_pending_rpc_tx(&mut tx, &req.workflow_id, &req.rpc_id)
+                        .await?
+                {
                     tx.commit().await?;
-                    return Ok(AdmitWorkflowAgentOutcome::ReceiptCancelled);
-                }
-                if receipt.state != WorkflowRpcState::Pending {
-                    tx.commit().await?;
-                    return Ok(AdmitWorkflowAgentOutcome::ReceiptSettled(receipt));
+                    return Ok(early);
                 }
 
                 let agent_sql = format!(
@@ -690,66 +729,8 @@ macro_rules! workflow_agent_queries_impl {
                         .as_ref()
                         .is_some_and(|r| r.state == WorkflowRpcState::Cancelled);
 
-                let (receipt_state, response_json, last_error): (
-                    WorkflowRpcState,
-                    Option<String>,
-                    Option<String>,
-                ) = if turn_cancelled {
-                    (
-                        WorkflowRpcState::Cancelled,
-                        Some(build_turn_error_response_json(
-                            "cancelled",
-                            "workflow agent turn cancelled",
-                        )),
-                        None,
-                    )
-                } else if agent.turn_finish_seq == Some(agent.active_turn_seq) {
-                    let raw = agent.turn_finish_json.as_deref().unwrap_or("null");
-                    match serde_json::from_str::<serde_json::Value>(raw)
-                        .map_err(|_| "invalid_finish_json")
-                        .and_then(|val| build_turn_ok_response_json(&agent, val))
-                    {
-                        Ok(json) => (WorkflowRpcState::Completed, Some(json), None),
-                        Err(code) => (
-                            WorkflowRpcState::Failed,
-                            Some(build_turn_error_response_json(
-                                code,
-                                "workflow agent Finish payload exceeded budget or failed encoding",
-                            )),
-                            Some(code.to_owned()),
-                        ),
-                    }
-                } else if !req.turn_completed {
-                    let msg = req
-                        .error_message
-                        .as_deref()
-                        .unwrap_or("workflow agent turn failed before Finish");
-                    (
-                        WorkflowRpcState::Failed,
-                        Some(build_turn_error_response_json("turn_failed", msg)),
-                        Some(sanitize_store_text(msg, WORKFLOW_ERROR_MAX_BYTES)),
-                    )
-                } else if agent.active_schema_json.is_some() {
-                    let msg = "workflow agent ended turn without calling Finish for required schema";
-                    (
-                        WorkflowRpcState::Failed,
-                        Some(build_turn_error_response_json("missing_finish", msg)),
-                        Some(msg.to_owned()),
-                    )
-                } else {
-                    let text = req.fallback_text.unwrap_or_default();
-                    match build_turn_ok_response_json(&agent, serde_json::Value::String(text)) {
-                        Ok(json) => (WorkflowRpcState::Completed, Some(json), None),
-                        Err(code) => (
-                            WorkflowRpcState::Failed,
-                            Some(build_turn_error_response_json(
-                                code,
-                                "workflow agent output exceeded 240 KiB budget",
-                            )),
-                            Some(code.to_owned()),
-                        ),
-                    }
-                };
+                let (receipt_state, response_json, last_error) =
+                    classify_turn_end_outcome(&agent, turn_cancelled, &req);
 
                 let upd_rcpt = format!(
                     "UPDATE workflow_rpc_receipts \
@@ -1254,6 +1235,7 @@ macro_rules! workflow_agent_queries_impl {
 
 workflow_agent_queries_impl!(
     PostgresStorage,
+    sqlx::Postgres,
     "BEGIN",
     " FOR UPDATE",
     "GREATEST",
@@ -1265,6 +1247,7 @@ workflow_agent_queries_impl!(
 
 workflow_agent_queries_impl!(
     SqliteStorage,
+    sqlx::Sqlite,
     "BEGIN IMMEDIATE",
     "",
     "MAX",

@@ -258,6 +258,7 @@
     "provider_browser_routes": "accounts.browser",
     "session_tool_routes": "tools.session",
     "swarms::http::routes": "swarm.status",
+    "workflows::http::routes": "workflows.list",
     "telemetry_binding::recovery::surface::routes": "exception:host \u2014 exact telemetry recovery and writer promotion require maintenance authority; use the Operator CLI.",
     "telemetry_binding::resolution::surface::routes": "exception:host \u2014 telemetry recovery plans require their existing human/host authorization; use the Operator CLI or recovery UI.",
     "telemetry_binding::surface::routes": "exception:host \u2014 telemetry dataset enrollment and writer binding require identity/host authority; use the Operator CLI."

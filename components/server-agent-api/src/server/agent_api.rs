@@ -45,6 +45,7 @@ mod observations;
 mod result_window;
 mod subagent_actions;
 mod swarm_actions;
+mod workflow_actions;
 use result_window::result_window;
 mod review_defaults;
 mod session_reads;
@@ -88,6 +89,9 @@ pub(super) fn status(state: &Arc<AppState>, meta: &SessionMeta, grant: &Grant) -
     });
     value["swarm"] = json!({
         "enabled": swarm_actions::swarm_enabled(state, meta),
+    });
+    value["workflows"] = json!({
+        "enabled": workflow_actions::workflows_enabled(state, meta),
     });
     value["orchestrator_accepted"] =
         json!(super::session_configuration::antigravity_orchestrator_accepted(state, meta));
@@ -566,6 +570,8 @@ impl Host for SessionHost<'_> {
             "swarm.status" => swarm_actions::read_status(self.state, self.meta, &args).await,
             "swarm.models" => swarm_actions::read_models(self.state, self.meta, &args).await,
             "swarm.read" => swarm_actions::read_board_peek(self.state, self.meta, &args).await,
+            "workflows.list" => workflow_actions::read_list(self.state, self.meta, &args).await,
+            "workflows.get" => workflow_actions::read_get(self.state, self.meta, &args).await,
             "sessions.list" => {
                 session_reads::list(&self.state.hub, self.meta.owner_user_id.as_deref(), &args)
             }

@@ -99,6 +99,7 @@ struct Surface {
     subagents_enabled: bool,
     subagents_worktrees: bool,
     swarm_enabled: bool,
+    workflows_enabled: bool,
 }
 
 impl From<bool> for Surface {
@@ -111,6 +112,7 @@ impl From<bool> for Surface {
             subagents_enabled: false,
             subagents_worktrees: false,
             swarm_enabled: false,
+            workflows_enabled: false,
         }
     }
 }
@@ -147,6 +149,7 @@ fn startup_surface(reply: &Value) -> Surface {
             subagents_enabled: reply["subagents"]["enabled"] == true,
             subagents_worktrees: reply["subagents"]["worktrees"] == true,
             swarm_enabled: reply["swarm"]["enabled"] == true,
+            workflows_enabled: reply["workflows"]["enabled"] == true,
         }
     } else if matches!(
         reply["error"]["code"].as_str(),
@@ -312,6 +315,7 @@ async fn handle(
         subagents_enabled,
         subagents_worktrees,
         swarm_enabled,
+        workflows_enabled,
     } = surface.into();
     match method {
         "initialize" => {
@@ -333,6 +337,9 @@ async fn handle(
                         },
                         "cowboySwarm": {
                             "enabled": swarm_enabled
+                        },
+                        "cowboyWorkflows": {
+                            "enabled": workflows_enabled
                         }
                     }
                 },
@@ -812,6 +819,7 @@ mod tests {
             subagents_enabled: false,
             subagents_worktrees: false,
             swarm_enabled: false,
+            workflows_enabled: false,
         };
         let init_old = handle("initialize", &json!({}), old).await.unwrap();
         assert_eq!(
@@ -834,19 +842,25 @@ mod tests {
             init_old["capabilities"]["experimental"]["cowboySwarm"]["enabled"],
             false
         );
+        assert_eq!(
+            init_old["capabilities"]["experimental"]["cowboyWorkflows"]["enabled"],
+            false
+        );
         let with_cmd = startup_surface(&json!({
             "state": "ok",
             "actions": true,
             "commands": {"enabled": true},
             "orchestrator_accepted": true,
             "subagents": {"enabled": true, "worktrees": true},
-            "swarm": {"enabled": true}
+            "swarm": {"enabled": true},
+            "workflows": {"enabled": true}
         }));
         assert!(with_cmd.commands);
         assert!(with_cmd.orchestrator_accepted);
         assert!(with_cmd.subagents_enabled);
         assert!(with_cmd.subagents_worktrees);
         assert!(with_cmd.swarm_enabled);
+        assert!(with_cmd.workflows_enabled);
         let init_cmd = handle("initialize", &json!({}), with_cmd).await.unwrap();
         assert_eq!(
             init_cmd["capabilities"]["experimental"]["cowboyCommands"]["enabled"],
@@ -866,6 +880,10 @@ mod tests {
         );
         assert_eq!(
             init_cmd["capabilities"]["experimental"]["cowboySwarm"]["enabled"],
+            true
+        );
+        assert_eq!(
+            init_cmd["capabilities"]["experimental"]["cowboyWorkflows"]["enabled"],
             true
         );
         let list = handle("tools/list", &Value::Null, old).await.unwrap();

@@ -786,7 +786,15 @@ pub async fn handle_command(
             ControlFlow::Break(done) => return done,
             ControlFlow::Continue(result) => result,
         },
-        Inbound::Cancel { session_id } => state.supervisor.send(&session_id, AgentCommand::Cancel),
+        Inbound::Cancel { session_id } => {
+            let st = Arc::clone(state);
+            let sid = session_id.clone();
+            tokio::spawn(async move {
+                super::workflows::cancel_workflows_for_parent(&st, &sid, false, "parent_cancelled")
+                    .await;
+            });
+            state.supervisor.send(&session_id, AgentCommand::Cancel)
+        }
         Inbound::CancelSubagent {
             session_id,
             subagent_session_id,

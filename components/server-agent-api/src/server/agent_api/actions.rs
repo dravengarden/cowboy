@@ -678,6 +678,13 @@ fn check_orchestrated_child_action(
     if !meta.is_orchestrated_child() {
         return Ok(());
     }
+    if meta.workflow_agent_id.is_some() {
+        return if action == "workflows.agent_finish" {
+            Ok(())
+        } else {
+            Err("workflow_agent_mutation_forbidden")
+        };
+    }
     if meta.swarm_member_id.is_some() {
         let Some(policy) = meta.swarm_policy.as_ref() else {
             return Err("swarm_worker_policy_missing");
@@ -779,6 +786,13 @@ async fn execute(
         "swarm.title" => super::swarm_actions::execute_title(state, meta, args, operation).await,
         "swarm.plan" => super::swarm_actions::execute_plan(state, meta, args, operation).await,
         "swarm.close" => super::swarm_actions::execute_close(state, meta, operation).await,
+        "workflows.start" => {
+            super::workflow_actions::execute_start(state, meta, args, operation).await
+        }
+        "workflows.stop" => super::workflow_actions::execute_stop(state, meta, args).await,
+        "workflows.agent_finish" => {
+            super::workflow_actions::execute_agent_finish(state, meta, args).await
+        }
         "superagent.follow_up" | "superagent.propose" => Ok(success(
             super::super::superagent::execute(state, meta, action, args, operation).await?,
         )),
@@ -1074,6 +1088,7 @@ async fn receipt(
                 .map_err(|_| "unavailable")?;
             Ok(success(receipt.unwrap_or(json!({"status":"unknown"}))))
         }
+        "workflows" => super::workflow_actions::receipt(state, meta, &input.operation).await,
         "logins" => {
             let owner = account_owner(state, meta).await?;
             Ok(success(

@@ -33,8 +33,8 @@ use crate::background_commands::systemd::{
 };
 use crate::background_commands::{TargetContext, validate};
 use crate::machine_protocol::MachineEvent;
-use crate::machine_protocol::background_command::TerminalStatus as BgTerminalStatus;
 use crate::machine_protocol::background_command::Scope;
+use crate::machine_protocol::background_command::TerminalStatus as BgTerminalStatus;
 use crate::machine_protocol::workflow::{
     Capability, Command, DEFAULT_LEASE_TTL_MS, MAX_ARGS_JSON_BYTES, MAX_DESCRIPTION_BYTES,
     MAX_INLINE_SCRIPT_BYTES, MAX_SCRIPT_PATH_FILE_BYTES, ReconcileEntry, Response, RpcRequest,
@@ -86,10 +86,60 @@ pub struct Manager {
     events_tx: Arc<Mutex<Option<mpsc::UnboundedSender<MachineEvent>>>>,
 }
 
+#[cfg(target_os = "linux")]
+const SELF_PROBE_SCRIPT: &str = r#"
+import errno, json, os, socket, struct, sys
+
+for d in ("/tmp/cowboy-wf/inputs", "/tmp/cowboy-wf/bridge", "/tmp/cowboy-wf/lease"):
+    try:
+        with open(os.path.join(d, "probe-write"), "w") as f:
+            f.write("x")
+        sys.stderr.write(f"expected read-only mount at {d}\n")
+        sys.exit(2)
+    except OSError as exc:
+        if exc.errno not in (errno.EROFS, errno.EACCES, errno.EPERM):
+            raise
+
+with open("/tmp/cowboy-wf/lease/deadline", "r") as f:
+    int(f.read().strip())
+
+with open("/tmp/cowboy-wf/inputs/meta.json", "r") as f:
+    meta = json.load(f)
+
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.connect("/tmp/cowboy-wf/bridge/s")
+def send_f(obj):
+    b = json.dumps(obj).encode("utf-8")
+    s.sendall(struct.pack(">I", len(b)) + b)
+def recv_f():
+    hdr = b""
+    while len(hdr) < 4:
+        c = s.recv(4 - len(hdr))
+        if not c:
+            raise RuntimeError("eof")
+        hdr += c
+    (n,) = struct.unpack(">I", hdr)
+    buf = b""
+    while len(buf) < n:
+        c = s.recv(n - len(buf))
+        if not c:
+            raise RuntimeError("eof")
+        buf += c
+    return json.loads(buf.decode("utf-8"))
+
+send_f({"type": "auth", "workflow_id": meta["workflow_id"], "run_incarnation": meta["run_incarnation"], "rpc_token": meta["rpc_token"]})
+ack = recv_f()
+assert ack.get("ok") is True, f"bad auth ack: {ack}"
+send_f({"type": "rpc", "rpc_id": "probe-rpc-1", "request": {"op": "log", "body": "probe-ok"}})
+rep = recv_f()
+assert rep.get("response", {}).get("kind") == "ok", f"bad reply: {rep}"
+s.close()
+print("workflow-probe-ok")
+"#;
+
 impl Manager {
     pub fn new(config: ManagerConfig) -> Result<Arc<Self>> {
-        let store =
-            WorkflowStore::open(&config.state_dir, &config.service_id, &config.machine_id)?;
+        let store = WorkflowStore::open(&config.state_dir, &config.service_id, &config.machine_id)?;
         let cap = Capability {
             ready: false,
             max_concurrent: config.max_concurrent,
@@ -257,7 +307,10 @@ impl Manager {
                         detail: None,
                     };
                     *self.capability.lock() = cap.clone();
-                    self.emit_event(MachineEvent::WorkflowCapability { capability: cap, observed_at_ms: unix_ms() });
+                    self.emit_event(MachineEvent::WorkflowCapability {
+                        capability: cap,
+                        observed_at_ms: unix_ms(),
+                    });
                     return;
                 }
                 Err(err) => {
@@ -268,7 +321,10 @@ impl Manager {
                         detail: Some(sanitize_str(&format!("{err:#}"))),
                     };
                     *self.capability.lock() = cap.clone();
-                    self.emit_event(MachineEvent::WorkflowCapability { capability: cap, observed_at_ms: unix_ms() });
+                    self.emit_event(MachineEvent::WorkflowCapability {
+                        capability: cap,
+                        observed_at_ms: unix_ms(),
+                    });
                     tokio::time::sleep(backoff).await;
                     backoff = (backoff * 2).min(Duration::from_secs(60));
                 }
@@ -286,7 +342,10 @@ impl Manager {
             verify_background_slice_configured().await?;
             let (py_path, py_ver) = resolve_python3().await?;
 
-            let probe_id = format!("wf-probe-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+            let probe_id = format!(
+                "wf-probe-{}",
+                &uuid::Uuid::new_v4().simple().to_string()[..8]
+            );
             let probe_root = self.store.root().join("probes").join(&probe_id);
             let inputs_dir = probe_root.join("inputs");
             let lease_dir = probe_root.join("lease");
@@ -302,58 +361,9 @@ impl Manager {
                 format!("{}\n", unix_ms() + 30_000).as_bytes(),
             )?;
 
-            let probe_script = r#"
-import errno, json, os, socket, struct, sys
-
-for d in ("/tmp/cowboy-wf/inputs", "/tmp/cowboy-wf/bridge", "/tmp/cowboy-wf/lease"):
-    try:
-        with open(os.path.join(d, "probe-write"), "w") as f:
-            f.write("x")
-        sys.stderr.write(f"expected read-only mount at {d}\n")
-        sys.exit(2)
-    except OSError as exc:
-        if exc.errno not in (errno.EROFS, errno.EACCES, errno.EPERM):
-            raise
-
-with open("/tmp/cowboy-wf/lease/deadline", "r") as f:
-    int(f.read().strip())
-
-with open("/tmp/cowboy-wf/inputs/meta.json", "r") as f:
-    meta = json.load(f)
-
-s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-s.connect("/tmp/cowboy-wf/bridge/s")
-def send_f(obj):
-    b = json.dumps(obj).encode("utf-8")
-    s.sendall(struct.pack(">I", len(b)) + b)
-def recv_f():
-    hdr = b""
-    while len(hdr) < 4:
-        c = s.recv(4 - len(hdr))
-        if not c:
-            raise RuntimeError("eof")
-        hdr += c
-    (n,) = struct.unpack(">I", hdr)
-    buf = b""
-    while len(buf) < n:
-        c = s.recv(n - len(buf))
-        if not c:
-            raise RuntimeError("eof")
-        buf += c
-    return json.loads(buf.decode("utf-8"))
-
-send_f({"type": "auth", "workflow_id": meta["workflow_id"], "run_incarnation": meta["run_incarnation"], "rpc_token": meta["rpc_token"]})
-ack = recv_f()
-assert ack.get("ok") is True, f"bad auth ack: {ack}"
-send_f({"type": "rpc", "rpc_id": "probe-rpc-1", "request": {"op": "log", "body": "probe-ok"}})
-rep = recv_f()
-assert rep.get("response", {}).get("kind") == "ok", f"bad reply: {rep}"
-s.close()
-print("workflow-probe-ok")
-"#;
             crate::background_commands::storage::write_atomic_bytes(
                 &inputs_dir.join("probe.py"),
-                probe_script.as_bytes(),
+                SELF_PROBE_SCRIPT.as_bytes(),
             )?;
             write_atomic_json(
                 &inputs_dir.join("meta.json"),
@@ -437,7 +447,8 @@ print("workflow-probe-ok")
                             let bytes = fs::read(&res_path)?;
                             let res: RunnerResultV1 = serde_json::from_slice(&bytes)?;
                             ensure!(
-                                res.status == BgTerminalStatus::Completed && res.exit_code == Some(0),
+                                res.status == BgTerminalStatus::Completed
+                                    && res.exit_code == Some(0),
                                 "workflow self-probe failed: status={:?} exit={:?} reason={:?} out={:?}",
                                 res.status,
                                 res.exit_code,
@@ -516,7 +527,10 @@ print("workflow-probe-ok")
             Command::Reconcile {
                 expected_ids,
                 include_all_manifests,
-            } => self.handle_reconcile(expected_ids, include_all_manifests).await,
+            } => {
+                self.handle_reconcile(expected_ids, include_all_manifests)
+                    .await
+            }
             Command::Purge { workflow_id } => self.handle_purge(&workflow_id).await,
             Command::HeartbeatLease {
                 workflow_id,
@@ -540,73 +554,85 @@ print("workflow-probe-ok")
         }
     }
 
-    async fn handle_start(
-        self: &Arc<Self>,
-        args: StartArgs,
+    fn validate_start_preconditions(
+        &self,
+        args: &StartArgs,
         target: Option<TargetContext>,
-    ) -> Response {
+    ) -> std::result::Result<(PathBuf, TargetContext), Response> {
         if !valid_workflow_id(&args.workflow_id) {
-            return refused("invalid_workflow_id", "workflow_id format is invalid");
+            return Err(refused(
+                "invalid_workflow_id",
+                "workflow_id format is invalid",
+            ));
         }
         if args.description.len() > MAX_DESCRIPTION_BYTES {
-            return refused("description_too_large", "description exceeds 512 B");
+            return Err(refused(
+                "description_too_large",
+                "description exceeds 512 B",
+            ));
         }
         if args.args_json.len() > MAX_ARGS_JSON_BYTES {
-            return refused("args_too_large", "args_json exceeds 256 KiB");
+            return Err(refused("args_too_large", "args_json exceeds 256 KiB"));
         }
         let cap = self.capability();
         if !cap.ready {
-            return refused(
+            return Err(refused(
                 "workflows_unavailable",
                 cap.detail
                     .as_deref()
                     .unwrap_or("Target Machine workflow runner is not ready"),
-            );
+            ));
         }
         let Some(py_path) = self.python_path.lock().clone() else {
-            return refused("workflows_unavailable", "python3 path not initialized");
+            return Err(refused(
+                "workflows_unavailable",
+                "python3 path not initialized",
+            ));
         };
         let Some(target) = target else {
-            return refused("workspace_context_missing", "Target workspace context missing");
+            return Err(refused(
+                "workspace_context_missing",
+                "Target workspace context missing",
+            ));
         };
+        Ok((py_path, target))
+    }
 
-        let id_lock = self.lock_for(&args.workflow_id);
-        let _guard = id_lock.lock().await;
-
-        let verified = match validate::validate_workspace_and_cwd(
+    fn validate_and_claim_workflow(
+        &self,
+        args: &StartArgs,
+        target: &TargetContext,
+    ) -> std::result::Result<(validate::VerifiedWorkspace, String, i64), Response> {
+        let verified = validate::validate_workspace_and_cwd(
             &self.config.state_dir,
-            target.bound_workspace,
+            target.bound_workspace.clone(),
             &target.registered_workspaces,
             &target.worktree_roots,
             &args.workspace_root,
             args.source_path.as_deref(),
             args.cwd.as_deref(),
-        ) {
-            Ok(v) => v,
-            Err(err) => return refused("invalid_cwd", &format!("{err:#}")),
-        };
+        )
+        .map_err(|err| refused("invalid_cwd", &format!("{err:#}")))?;
 
         let script_source = match (&args.script, &args.script_path) {
             (Some(inline), None) => {
                 if inline.len() > MAX_INLINE_SCRIPT_BYTES {
-                    return refused("script_too_large", "inline script exceeds 256 KiB");
+                    return Err(refused("script_too_large", "inline script exceeds 256 KiB"));
                 }
                 inline.clone()
             }
-            (None, Some(path_str)) => match load_script_from_path(path_str, &verified.cwd) {
-                Ok(src) => src,
-                Err(err) => return refused("invalid_script_path", &format!("{err:#}")),
-            },
+            (None, Some(path_str)) => load_script_from_path(path_str, &verified.cwd)
+                .map_err(|err| refused("invalid_script_path", &format!("{err:#}")))?,
             _ => {
-                return refused(
+                return Err(refused(
                     "invalid_script",
                     "exactly one of script or script_path must be set",
-                );
+                ));
             }
         };
 
         if let Ok(Some(existing)) = self.store.read_claim(&args.workflow_id) {
-            return match existing.kind {
+            return Err(match existing.kind {
                 ClaimKind::Tombstone => refused(
                     "workflow_tombstoned",
                     "workflow_id was stopped before start and is tombstoned",
@@ -624,14 +650,14 @@ print("workflow-probe-ok")
                         refused("workflow_exists", "workflow_id already claimed")
                     }
                 }
-            };
+            });
         }
 
         if !self.try_reserve_slot(&args.workflow_id) {
-            return refused(
+            return Err(refused(
                 "machine_workflow_limit",
                 "Target Machine concurrent workflow limit reached",
-            );
+            ));
         }
 
         let now = unix_ms();
@@ -639,16 +665,37 @@ print("workflow-probe-ok")
             .store
             .try_claim(&args.workflow_id, ClaimKind::Active, now)
         {
-            Ok(true) => {}
+            Ok(true) => Ok((verified, script_source, now)),
             Ok(false) => {
                 self.release_reserved_slot(&args.workflow_id);
-                return refused("workflow_exists", "workflow_id already claimed concurrently");
+                Err(refused(
+                    "workflow_exists",
+                    "workflow_id already claimed concurrently",
+                ))
             }
             Err(err) => {
                 self.release_reserved_slot(&args.workflow_id);
-                return refused("storage_error", &format!("{err:#}"));
+                Err(refused("storage_error", &format!("{err:#}")))
             }
         }
+    }
+
+    async fn handle_start(
+        self: &Arc<Self>,
+        args: StartArgs,
+        target: Option<TargetContext>,
+    ) -> Response {
+        let (py_path, target) = match self.validate_start_preconditions(&args, target) {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+        let id_lock = self.lock_for(&args.workflow_id);
+        let _guard = id_lock.lock().await;
+        let (verified, script_source, now) = match self.validate_and_claim_workflow(&args, &target)
+        {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
 
         let env = match validate::build_environment(
             &self.config.extra_environment,
@@ -661,61 +708,24 @@ print("workflow-probe-ok")
             }
         };
 
-        let parsed_args: serde_json::Value =
-            serde_json::from_str(&args.args_json).unwrap_or_else(|_| serde_json::json!({}));
         let rpc_token = format!("wftok-{}", uuid::Uuid::new_v4().simple());
-        let workspaces_list = if args.workspaces.is_empty() {
-            vec![verified.workspace_root.display().to_string()]
-        } else {
-            args.workspaces.clone()
+        let (
+            inputs_dir,
+            lease_file,
+            lease_dir,
+            bridge_dir,
+            sock_path,
+            out_path,
+            res_path,
+            spec_path,
+            verified_path,
+        ) = match self.prepare_workflow_start_files(&args, &verified, &script_source, &rpc_token) {
+            Ok(paths) => paths,
+            Err(err) => {
+                self.release_reserved_slot(&args.workflow_id);
+                return refused("storage_error", &format!("{err:#}"));
+            }
         };
-        let meta_json = serde_json::json!({
-            "workflow_id": args.workflow_id,
-            "run_incarnation": args.run_incarnation,
-            "rpc_token": rpc_token,
-            "args": parsed_args,
-            "conversation_id": args.conversation_id,
-            "step_index": args.step_index,
-            "workspaces": workspaces_list,
-            "script_path": args.script_path,
-        });
-
-        let lease_ttl = if args.lease_ttl_ms == 0 {
-            DEFAULT_LEASE_TTL_MS
-        } else {
-            args.lease_ttl_ms
-        };
-        let (inputs_dir, lease_file, lease_dir, bridge_dir, sock_path, out_path, res_path, spec_path, verified_path) =
-            match (|| -> Result<_> {
-                let inputs_dir =
-                    self.store
-                        .write_inputs(&args.workflow_id, &script_source, &meta_json)?;
-                let lease_file = self.store.write_lease_deadline(&args.workflow_id, lease_ttl)?;
-                let lease_dir = self.store.lease_dir(&args.workflow_id)?;
-                let bridge_dir = self.store.bridge_dir(&args.workflow_id)?;
-                let sock_path = self.store.bridge_socket_path(&args.workflow_id)?;
-                let out_path = self.store.output_path(&args.workflow_id)?;
-                let res_path = self.store.result_path(&args.workflow_id)?;
-                let spec_path = self.store.spec_path(&args.workflow_id)?;
-                let verified_path = self.store.verified_path(&args.workflow_id)?;
-                Ok((
-                    inputs_dir,
-                    lease_file,
-                    lease_dir,
-                    bridge_dir,
-                    sock_path,
-                    out_path,
-                    res_path,
-                    spec_path,
-                    verified_path,
-                ))
-            })() {
-                Ok(paths) => paths,
-                Err(err) => {
-                    self.release_reserved_slot(&args.workflow_id);
-                    return refused("storage_error", &format!("{err:#}"));
-                }
-            };
 
         let bridge = match WorkflowBridge::start(
             &bridge_dir,
@@ -735,15 +745,149 @@ print("workflow-probe-ok")
         };
 
         let deadline_ms = now.saturating_add(i64::try_from(args.timeout_ms).unwrap_or(1_800_000));
+        let unit = workflow_unit_name(self.store.namespace_tag(), &args.workflow_id);
+        if let Err(resp) = self.write_workflow_spec_and_manifest(
+            &args,
+            &verified,
+            &py_path,
+            env,
+            now,
+            deadline_ms,
+            &unit,
+            rpc_token,
+            inputs_dir,
+            lease_file,
+            lease_dir,
+            bridge_dir,
+            out_path,
+            res_path,
+            &spec_path,
+        ) {
+            bridge.stop();
+            self.release_reserved_slot(&args.workflow_id);
+            return resp;
+        }
+
+        if let Err(err) = start_unit(&self.config.runner_binary, &unit, &spec_path).await {
+            bridge.stop();
+            self.release_reserved_slot(&args.workflow_id);
+            let _ = self.store.remove_artifacts(&args.workflow_id);
+            return refused("systemd_start_failed", &format!("{err:#}"));
+        }
+
+        if let Err(resp) = self
+            .await_pre_exec_verification(&unit, &verified_path)
+            .await
+        {
+            bridge.stop();
+            self.release_reserved_slot(&args.workflow_id);
+            return resp;
+        }
+
+        self.register_live_workflow(&args.workflow_id, bridge);
+
+        Response::Started {
+            workflow_id: args.workflow_id,
+            run_incarnation: args.run_incarnation,
+            started_at_ms: now,
+            cwd: verified.cwd.display().to_string(),
+        }
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn prepare_workflow_start_files(
+        &self,
+        args: &StartArgs,
+        verified: &validate::VerifiedWorkspace,
+        script_source: &str,
+        rpc_token: &str,
+    ) -> Result<(
+        PathBuf,
+        PathBuf,
+        PathBuf,
+        PathBuf,
+        PathBuf,
+        PathBuf,
+        PathBuf,
+        PathBuf,
+        PathBuf,
+    )> {
+        let parsed_args: serde_json::Value =
+            serde_json::from_str(&args.args_json).unwrap_or_else(|_| serde_json::json!({}));
+        let workspaces_list = if args.workspaces.is_empty() {
+            vec![verified.workspace_root.display().to_string()]
+        } else {
+            args.workspaces.clone()
+        };
+        let meta_json = serde_json::json!({
+            "workflow_id": args.workflow_id,
+            "run_incarnation": args.run_incarnation,
+            "rpc_token": rpc_token,
+            "args": parsed_args,
+            "conversation_id": args.conversation_id,
+            "step_index": args.step_index,
+            "workspaces": workspaces_list,
+            "script_path": args.script_path,
+        });
+        let lease_ttl = if args.lease_ttl_ms == 0 {
+            DEFAULT_LEASE_TTL_MS
+        } else {
+            args.lease_ttl_ms
+        };
+        let inputs_dir = self
+            .store
+            .write_inputs(&args.workflow_id, script_source, &meta_json)?;
+        let lease_file = self
+            .store
+            .write_lease_deadline(&args.workflow_id, lease_ttl)?;
+        let lease_dir = self.store.lease_dir(&args.workflow_id)?;
+        let bridge_dir = self.store.bridge_dir(&args.workflow_id)?;
+        let sock_path = self.store.bridge_socket_path(&args.workflow_id)?;
+        let out_path = self.store.output_path(&args.workflow_id)?;
+        let res_path = self.store.result_path(&args.workflow_id)?;
+        let spec_path = self.store.spec_path(&args.workflow_id)?;
+        let verified_path = self.store.verified_path(&args.workflow_id)?;
+        Ok((
+            inputs_dir,
+            lease_file,
+            lease_dir,
+            bridge_dir,
+            sock_path,
+            out_path,
+            res_path,
+            spec_path,
+            verified_path,
+        ))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn write_workflow_spec_and_manifest(
+        &self,
+        args: &StartArgs,
+        verified: &validate::VerifiedWorkspace,
+        py_path: &Path,
+        env: std::collections::BTreeMap<String, String>,
+        now: i64,
+        deadline_ms: i64,
+        unit: &str,
+        rpc_token: String,
+        inputs_dir: PathBuf,
+        lease_file: PathBuf,
+        lease_dir: PathBuf,
+        bridge_dir: PathBuf,
+        out_path: PathBuf,
+        res_path: PathBuf,
+        spec_path: &Path,
+    ) -> std::result::Result<(), Response> {
         let spec = RunnerSpecV1 {
             schema: SCHEMA_VERSION,
             command_id: args.workflow_id.clone(),
             session_id: args.session_id.clone(),
             account_id: args.account_id.clone(),
             workspace_root: verified.workspace_root.clone(),
-            source_path: verified.source_path,
+            source_path: verified.source_path.clone(),
             cwd: verified.cwd.clone(),
-            shell: py_path.clone(),
+            shell: py_path.to_path_buf(),
             command: String::new(),
             environment: env,
             deadline_ms,
@@ -775,13 +919,9 @@ print("workflow-probe-ok")
             ]),
             lease_file: Some(lease_file.clone()),
         };
-        if let Err(err) = write_atomic_json(&spec_path, &spec) {
-            bridge.stop();
-            self.release_reserved_slot(&args.workflow_id);
-            return refused("storage_error", &format!("{err:#}"));
+        if let Err(err) = write_atomic_json(spec_path, &spec) {
+            return Err(refused("storage_error", &format!("{err:#}")));
         }
-
-        let unit = workflow_unit_name(self.store.namespace_tag(), &args.workflow_id);
         let manifest = WorkflowManifestV1 {
             schema: SCHEMA_VERSION,
             workflow_id: args.workflow_id.clone(),
@@ -789,7 +929,7 @@ print("workflow-probe-ok")
             session_id: args.session_id.clone(),
             account_id: args.account_id.clone(),
             rpc_token,
-            unit_name: unit.clone(),
+            unit_name: unit.to_owned(),
             bridge_dir,
             lease_file,
             created_at_ms: now,
@@ -798,49 +938,44 @@ print("workflow-probe-ok")
             terminal: None,
         };
         if let Err(err) = self.store.write_manifest(&manifest) {
-            bridge.stop();
-            self.release_reserved_slot(&args.workflow_id);
-            return refused("storage_error", &format!("{err:#}"));
+            return Err(refused("storage_error", &format!("{err:#}")));
         }
+        Ok(())
+    }
 
-        if let Err(err) = start_unit(&self.config.runner_binary, &unit, &spec_path).await {
-            bridge.stop();
-            self.release_reserved_slot(&args.workflow_id);
-            let _ = self.store.remove_artifacts(&args.workflow_id);
-            return refused("systemd_start_failed", &format!("{err:#}"));
-        }
-
-        // Wait up to 10s for host-side pre-exec confinement verification marker.
+    async fn await_pre_exec_verification(
+        &self,
+        unit: &str,
+        verified_path: &Path,
+    ) -> std::result::Result<(), Response> {
         let verify_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         loop {
-            if let Ok(bytes) = fs::read(&verified_path) {
+            if let Ok(bytes) = fs::read(verified_path) {
                 let text = String::from_utf8_lossy(&bytes);
                 if text == "ok" {
-                    break;
+                    return Ok(());
                 }
-                let _ = stop_unit(&unit).await;
-                bridge.stop();
-                self.release_reserved_slot(&args.workflow_id);
-                return refused("containment_verification_failed", text.trim());
+                let _ = stop_unit(unit).await;
+                return Err(refused("containment_verification_failed", text.trim()));
             }
             if tokio::time::Instant::now() >= verify_deadline {
-                let _ = stop_unit(&unit).await;
-                bridge.stop();
-                self.release_reserved_slot(&args.workflow_id);
-                return refused(
+                let _ = stop_unit(unit).await;
+                return Err(refused(
                     "containment_verification_timeout",
                     "timed out awaiting workflow pre-exec containment verification",
-                );
+                ));
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
+    }
 
+    fn register_live_workflow(self: &Arc<Self>, workflow_id: &str, bridge: WorkflowBridge) {
         let notify = Arc::new(Notify::new());
         {
             let mut live = self.live.lock();
-            live.reserved.remove(&args.workflow_id);
+            live.reserved.remove(workflow_id);
             live.jobs.insert(
-                args.workflow_id.clone(),
+                workflow_id.to_owned(),
                 LiveWorkflow {
                     bridge: Some(bridge),
                     terminal_notify: notify,
@@ -848,17 +983,10 @@ print("workflow-probe-ok")
             );
         }
         let mgr = Arc::clone(self);
-        let wf_id_bg = args.workflow_id.clone();
+        let wf_id_bg = workflow_id.to_owned();
         tokio::spawn(async move {
             mgr.monitor_unit(wf_id_bg).await;
         });
-
-        Response::Started {
-            workflow_id: args.workflow_id,
-            run_incarnation: args.run_incarnation,
-            started_at_ms: now,
-            cwd: verified.cwd.display().to_string(),
-        }
     }
 
     async fn monitor_unit(self: &Arc<Self>, workflow_id: String) {
@@ -1273,7 +1401,11 @@ pub(crate) fn extract_error_sentinel(output: &str) -> (Option<i32>, Option<Strin
         }
         kept_lines.push(line);
     }
-    (error_line, error_message, sanitize_str(&kept_lines.join("\n")))
+    (
+        error_line,
+        error_message,
+        sanitize_str(&kept_lines.join("\n")),
+    )
 }
 
 fn load_script_from_path(raw_path: &str, cwd: &Path) -> Result<String> {

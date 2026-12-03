@@ -1,0 +1,1056 @@
+//! Authenticated `MachineEvent::WorkflowRpc` handler, bounded capacity wait,
+//! turn-authenticated `Finish` validation, and post-commit `TurnEnd` anchor
+//! settlement.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+
+use parking_lot::Mutex;
+use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
+use tokio::sync::Notify;
+
+use crate::acp::AgentCommand;
+use crate::agent_model::Event;
+use crate::machine_protocol::workflow::{RpcRequest, RpcResponse, WORKFLOW_AGENT_ID_PREFIX};
+use crate::store::is_completed_turn_stop_reason;
+use crate::store::workflows::{
+    AdmitWorkflowAgentOutcome, AdmitWorkflowAgentRun, AdmitWorkflowAgentTurn,
+    RecordWorkflowAgentFinish, RecordWorkflowAgentFinishOutcome, RecordWorkflowEvent,
+    RecordWorkflowEventOutcome, RpcReserveOutcome, SettleWorkflowAgentTurnEnd,
+    WorkflowAgentCloseOutcome, WorkflowAgentRecord, WorkflowAgentState, WorkflowAgentWorkspaceMode,
+    WorkflowEventKind, WorkflowRecord, WorkflowRpcKind, WorkflowRpcState,
+};
+
+use super::super::AppState;
+use super::schema::{validate_finish_value, validate_schema};
+use super::spawn::{
+    capacity_notify, cleanup_workflow_agent, dispatch_agent_turn, prepare_workflow_agent_session,
+    resolve_child_model,
+};
+use super::{WorkflowError, now_ms};
+
+const MAX_CAPACITY_WAIT_MS: u64 = 120_000;
+
+static RPC_WAITERS: OnceLock<Mutex<HashMap<(String, String), Arc<Notify>>>> = OnceLock::new();
+
+fn rpc_waiter_map() -> &'static Mutex<HashMap<(String, String), Arc<Notify>>> {
+    RPC_WAITERS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn register_rpc_waiter(workflow_id: &str, rpc_id: &str) -> Arc<Notify> {
+    let notify = Arc::new(Notify::new());
+    rpc_waiter_map().lock().insert(
+        (workflow_id.to_owned(), rpc_id.to_owned()),
+        Arc::clone(&notify),
+    );
+    notify
+}
+
+pub(crate) fn notify_rpc_waiter(workflow_id: &str, rpc_id: &str) {
+    if let Some(n) = rpc_waiter_map()
+        .lock()
+        .get(&(workflow_id.to_owned(), rpc_id.to_owned()))
+        .cloned()
+    {
+        n.notify_waiters();
+    }
+}
+
+fn unregister_rpc_waiter(workflow_id: &str, rpc_id: &str) {
+    rpc_waiter_map()
+        .lock()
+        .remove(&(workflow_id.to_owned(), rpc_id.to_owned()));
+}
+
+fn hash_rpc(value: &impl serde::Serialize) -> String {
+    let bytes = serde_json::to_vec(value).unwrap_or_default();
+    let mut h = Sha256::new();
+    h.update(&bytes);
+    format!("{:x}", h.finalize())
+}
+
+fn rpc_err(code: &str, message: impl Into<String>, denied: bool) -> RpcResponse {
+    RpcResponse::Error {
+        code: code.to_owned(),
+        message: message.into(),
+        denied,
+    }
+}
+
+fn replay_agent_receipt(
+    receipt: &crate::store::workflows::WorkflowRpcReceiptRecord,
+) -> RpcResponse {
+    match receipt.state {
+        WorkflowRpcState::Completed => {
+            if let Some(raw) = receipt.response_json.as_deref()
+                && let Ok(val) = serde_json::from_str::<Value>(raw)
+            {
+                return RpcResponse::AgentTurnOk {
+                    agent_id: val
+                        .get("agent_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned(),
+                    result: val.get("result").cloned().unwrap_or(Value::Null),
+                    branch_name: val
+                        .get("branch_name")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                    head_commit: val
+                        .get("head_commit")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                };
+            }
+            rpc_err(
+                "receipt_corrupt",
+                "stored agent receipt missing payload",
+                false,
+            )
+        }
+        WorkflowRpcState::Cancelled => rpc_err("cancelled", "workflow RPC cancelled", false),
+        WorkflowRpcState::Failed => {
+            let msg = receipt
+                .response_json
+                .as_deref()
+                .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                .and_then(|v| v.get("message").and_then(Value::as_str).map(str::to_owned))
+                .unwrap_or_else(|| "workflow agent turn failed".to_owned());
+            rpc_err("agent_turn_failed", msg, false)
+        }
+        WorkflowRpcState::Pending => rpc_err("in_progress", "workflow RPC still pending", false),
+    }
+}
+
+/// Entry point for one `MachineEvent::WorkflowRpc` from Target Machine.
+pub async fn handle_workflow_rpc(
+    state: Arc<AppState>,
+    source_machine_id: String,
+    workflow_id: String,
+    run_incarnation: String,
+    rpc_id: String,
+    request: RpcRequest,
+) {
+    let response = execute_rpc(
+        &state,
+        &source_machine_id,
+        &workflow_id,
+        &run_incarnation,
+        &rpc_id,
+        request,
+    )
+    .await;
+    let _ = state.machine_control.send_workflow_rpc_reply(
+        &source_machine_id,
+        workflow_id,
+        run_incarnation,
+        rpc_id,
+        response,
+    );
+}
+
+async fn execute_rpc(
+    state: &Arc<AppState>,
+    source_machine_id: &str,
+    workflow_id: &str,
+    run_incarnation: &str,
+    rpc_id: &str,
+    request: RpcRequest,
+) -> RpcResponse {
+    let Some(store) = state.store.as_ref() else {
+        return rpc_err("storage_unavailable", "durable storage unavailable", false);
+    };
+    let Ok(Some(wf)) = store.get_workflow_by_id(workflow_id).await else {
+        return rpc_err("workflow_not_found", "workflow not found", true);
+    };
+    if wf.target_machine_id != source_machine_id || wf.run_incarnation != run_incarnation {
+        return rpc_err(
+            "unauthorized_workflow_rpc",
+            "workflow RPC machine or incarnation mismatch",
+            true,
+        );
+    }
+
+    match request {
+        RpcRequest::Log { body, phase_name } => {
+            handle_event_rpc(
+                state,
+                store,
+                &wf,
+                rpc_id,
+                WorkflowEventKind::Log,
+                phase_name,
+                body,
+            )
+            .await
+        }
+        RpcRequest::Phase { name } => {
+            handle_event_rpc(
+                state,
+                store,
+                &wf,
+                rpc_id,
+                WorkflowEventKind::Phase,
+                Some(name.clone()),
+                name,
+            )
+            .await
+        }
+        RpcRequest::Trajectory {
+            last,
+            types,
+            tools,
+            min_index,
+            max_index,
+        } => handle_trajectory_rpc(&wf, last, types, tools, min_index, max_index),
+        RpcRequest::CowboyRead { code } => handle_cowboy_read_rpc(state, &wf, &code),
+        RpcRequest::AgentClose { agent_id } => {
+            handle_agent_close_rpc(state, store, workflow_id, rpc_id, &agent_id).await
+        }
+        RpcRequest::CancelRpc { target_rpc_id } => {
+            handle_cancel_rpc(state, store, workflow_id, &target_rpc_id).await
+        }
+        RpcRequest::AgentRun {
+            prompt,
+            schema,
+            role,
+            type_name,
+            workspace,
+            model,
+            phase_name,
+        } => {
+            handle_agent_call(
+                state,
+                &wf,
+                rpc_id,
+                AgentCallSpec {
+                    single_shot: true,
+                    existing_agent_id: None,
+                    create_rpc_id: rpc_id.to_owned(),
+                    standing_prompt: None,
+                    prompt,
+                    schema,
+                    role,
+                    type_name,
+                    workspace,
+                    model,
+                    phase_name,
+                },
+            )
+            .await
+        }
+        RpcRequest::AgentTurn {
+            agent_id,
+            create_rpc_id,
+            standing_prompt,
+            prompt,
+            schema,
+            role,
+            type_name,
+            workspace,
+            model,
+            phase_name,
+        } => {
+            handle_agent_call(
+                state,
+                &wf,
+                rpc_id,
+                AgentCallSpec {
+                    single_shot: false,
+                    existing_agent_id: agent_id,
+                    create_rpc_id,
+                    standing_prompt,
+                    prompt,
+                    schema,
+                    role,
+                    type_name,
+                    workspace,
+                    model,
+                    phase_name,
+                },
+            )
+            .await
+        }
+    }
+}
+
+struct AgentCallSpec {
+    single_shot: bool,
+    existing_agent_id: Option<String>,
+    create_rpc_id: String,
+    standing_prompt: Option<String>,
+    prompt: String,
+    schema: Value,
+    role: Option<String>,
+    type_name: String,
+    workspace: String,
+    model: Option<String>,
+    phase_name: Option<String>,
+}
+
+async fn handle_event_rpc(
+    state: &Arc<AppState>,
+    store: &crate::store::Store,
+    wf: &WorkflowRecord,
+    rpc_id: &str,
+    kind: WorkflowEventKind,
+    phase_name: Option<String>,
+    body: String,
+) -> RpcResponse {
+    let op_name = if kind == WorkflowEventKind::Phase {
+        "phase"
+    } else {
+        "log"
+    };
+    let args_hash = hash_rpc(&json!({"op": op_name, "body": body, "phase_name": phase_name}));
+    match store
+        .record_workflow_event(RecordWorkflowEvent {
+            workflow_id: wf.workflow_id.clone(),
+            rpc_id: rpc_id.to_owned(),
+            args_hash,
+            kind,
+            phase_name,
+            body,
+            now_ms: now_ms(),
+        })
+        .await
+    {
+        Ok(RecordWorkflowEventOutcome::Recorded(ev)) => {
+            state.hub.broadcast_workflow_updated(
+                &wf.parent_session_id,
+                &wf.workflow_id,
+                wf.state.code(),
+            );
+            RpcResponse::Ok { seq: Some(ev.seq) }
+        }
+        Ok(RecordWorkflowEventOutcome::Replay(rcpt)) => {
+            let seq = rcpt
+                .response_json
+                .as_deref()
+                .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                .and_then(|v| v.get("seq").and_then(Value::as_i64));
+            RpcResponse::Ok { seq }
+        }
+        Ok(RecordWorkflowEventOutcome::Cancelled) => rpc_err("cancelled", "RPC cancelled", false),
+        Ok(RecordWorkflowEventOutcome::Conflict) => {
+            rpc_err("rpc_conflict", "rpc_id reused with different args", false)
+        }
+        Ok(RecordWorkflowEventOutcome::WorkflowNotRunning) => rpc_err(
+            "workflow_not_running",
+            "workflow is no longer running",
+            false,
+        ),
+        Err(e) => rpc_err("storage_error", e.to_string(), false),
+    }
+}
+
+fn handle_trajectory_rpc(
+    wf: &WorkflowRecord,
+    last: Option<usize>,
+    types: Option<Vec<String>>,
+    tools: Option<Vec<String>>,
+    min_index: Option<i64>,
+    max_index: Option<i64>,
+) -> RpcResponse {
+    let all: Vec<Value> = serde_json::from_str(&wf.trajectory_snapshot_json).unwrap_or_default();
+    let types_set: Option<HashSet<String>> = types.map(|v| v.into_iter().collect());
+    let tools_set: Option<HashSet<String>> = tools.map(|v| v.into_iter().collect());
+    let mut filtered: Vec<Value> = all
+        .into_iter()
+        .filter(|step| {
+            if let Some(ref ts) = types_set
+                && !step
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .is_some_and(|t| ts.contains(t))
+            {
+                return false;
+            }
+            if let Some(ref tls) = tools_set
+                && !step
+                    .get("tool")
+                    .and_then(Value::as_str)
+                    .is_some_and(|t| tls.contains(t))
+            {
+                return false;
+            }
+            let idx = step.get("index").and_then(Value::as_i64).unwrap_or(0);
+            if min_index.is_some_and(|min_i| idx < min_i)
+                || max_index.is_some_and(|max_i| idx > max_i)
+            {
+                return false;
+            }
+            true
+        })
+        .collect();
+    if let Some(n) = last {
+        if n == 0 {
+            filtered.clear();
+        } else if filtered.len() > n {
+            filtered = filtered.split_off(filtered.len() - n);
+        }
+    }
+    RpcResponse::Trajectory { steps: filtered }
+}
+
+fn handle_cowboy_read_rpc(state: &AppState, wf: &WorkflowRecord, code: &str) -> RpcResponse {
+    let sessions = state.hub.session_info(&wf.parent_session_id).map(|i| {
+        json!({"id": i.meta.id, "title": i.meta.title, "status": format!("{:?}", i.meta.status)})
+    });
+    let out = json!({
+        "workflow_id": wf.workflow_id,
+        "parent_session": sessions,
+        "note": "read-only workflow summary",
+        "query_bytes": code.len(),
+    })
+    .to_string();
+    RpcResponse::CowboyRead { output: out }
+}
+
+async fn handle_agent_close_rpc(
+    state: &Arc<AppState>,
+    store: &crate::store::Store,
+    workflow_id: &str,
+    rpc_id: &str,
+    agent_id: &str,
+) -> RpcResponse {
+    let args_hash = hash_rpc(&json!({"op": "agent_close", "agent_id": agent_id}));
+    match store
+        .request_workflow_agent_close(workflow_id, agent_id, rpc_id, &args_hash, now_ms())
+        .await
+    {
+        Ok(WorkflowAgentCloseOutcome::Closed(agent)) => {
+            let st = Arc::clone(state);
+            tokio::spawn(async move {
+                cleanup_workflow_agent(&st, &agent).await;
+            });
+            RpcResponse::Ok { seq: None }
+        }
+        Ok(WorkflowAgentCloseOutcome::Replay(_)) => RpcResponse::Ok { seq: None },
+        Ok(WorkflowAgentCloseOutcome::Conflict) => {
+            rpc_err("rpc_conflict", "agent_close rpc_id conflict", false)
+        }
+        Ok(WorkflowAgentCloseOutcome::AgentNotFound) => {
+            rpc_err("agent_not_found", "workflow agent not found", false)
+        }
+        Err(e) => rpc_err("storage_error", e.to_string(), false),
+    }
+}
+
+async fn handle_cancel_rpc(
+    state: &Arc<AppState>,
+    store: &crate::store::Store,
+    workflow_id: &str,
+    target_rpc_id: &str,
+) -> RpcResponse {
+    match store
+        .cancel_workflow_rpc(workflow_id, target_rpc_id, now_ms())
+        .await
+    {
+        Ok(out) => {
+            notify_rpc_waiter(workflow_id, target_rpc_id);
+            if let Some(agent) = out.affected_agent {
+                let _ = state
+                    .supervisor
+                    .send(&agent.session_id, AgentCommand::Cancel);
+                if agent.single_shot {
+                    let st = Arc::clone(state);
+                    tokio::spawn(async move {
+                        cleanup_workflow_agent(&st, &agent).await;
+                    });
+                }
+            }
+            RpcResponse::Ok { seq: None }
+        }
+        Err(e) => rpc_err("storage_error", e.to_string(), false),
+    }
+}
+
+async fn reserve_agent_rpc_receipt(
+    state: &Arc<AppState>,
+    store: &crate::store::Store,
+    wf: &WorkflowRecord,
+    rpc_id: &str,
+    spec: &AgentCallSpec,
+    schema_json: &Option<String>,
+) -> std::result::Result<(), RpcResponse> {
+    let rpc_kind = if spec.existing_agent_id.is_some() {
+        WorkflowRpcKind::AgentTurn
+    } else {
+        WorkflowRpcKind::AgentRun
+    };
+    let args_hash = hash_rpc(&json!({
+        "single_shot": spec.single_shot,
+        "agent_id": spec.existing_agent_id,
+        "create_rpc_id": spec.create_rpc_id,
+        "prompt": spec.prompt,
+        "schema": schema_json,
+        "role": spec.role,
+        "type_name": spec.type_name,
+        "workspace": spec.workspace,
+        "model": spec.model,
+    }));
+    match store
+        .check_or_reserve_workflow_rpc(&wf.workflow_id, rpc_id, rpc_kind, &args_hash, now_ms())
+        .await
+    {
+        Ok(RpcReserveOutcome::Reserved) => Ok(()),
+        Ok(RpcReserveOutcome::Replay(rcpt)) => {
+            if rcpt.state != WorkflowRpcState::Pending {
+                Err(replay_agent_receipt(&rcpt))
+            } else {
+                Err(await_rpc_settlement(state, wf, rpc_id).await)
+            }
+        }
+        Ok(RpcReserveOutcome::Cancelled) => {
+            Err(rpc_err("cancelled", "workflow agent RPC cancelled", false))
+        }
+        Ok(RpcReserveOutcome::Conflict) => Err(rpc_err(
+            "rpc_conflict",
+            "rpc_id reused with different args",
+            false,
+        )),
+        Ok(RpcReserveOutcome::WorkflowNotRunning) => Err(rpc_err(
+            "workflow_not_running",
+            "workflow is no longer running",
+            false,
+        )),
+        Err(e) => Err(rpc_err("storage_error", e.to_string(), false)),
+    }
+}
+
+async fn handle_agent_call(
+    state: &Arc<AppState>,
+    wf: &WorkflowRecord,
+    rpc_id: &str,
+    spec: AgentCallSpec,
+) -> RpcResponse {
+    let Some(store) = state.store.as_ref() else {
+        return rpc_err("storage_unavailable", "storage unavailable", false);
+    };
+    let schema_json = if spec.schema.is_null() {
+        None
+    } else {
+        match validate_schema(&spec.schema) {
+            Ok(compact) => Some(compact),
+            Err(msg) => return rpc_err("invalid_schema", msg, true),
+        }
+    };
+    let is_follow_up = spec.existing_agent_id.is_some();
+    if let Err(resp) =
+        reserve_agent_rpc_receipt(state, store, wf, rpc_id, &spec, &schema_json).await
+    {
+        return resp;
+    }
+
+    let Some(parent_info) = state.hub.session_info(&wf.parent_session_id) else {
+        return rpc_err("parent_missing", "parent session missing", false);
+    };
+    let Some(parent_binding) = parent_info
+        .meta
+        .execution_binding
+        .as_ref()
+        .and_then(|b| b.decode().ok())
+    else {
+        return rpc_err("binding_missing", "parent execution binding missing", false);
+    };
+
+    let (resolved_model, explicit_model) =
+        match resolve_child_model(state, &wf.parent_session_id, spec.model.as_deref()) {
+            Ok(v) => v,
+            Err(e) => return rpc_err(e.code, e.message, true),
+        };
+
+    let workspace_mode = match spec.workspace.as_str() {
+        "inherit" => WorkflowAgentWorkspaceMode::Inherit,
+        "share" => WorkflowAgentWorkspaceMode::Share,
+        "branch" => WorkflowAgentWorkspaceMode::Branch,
+        other => {
+            return rpc_err(
+                "invalid_workspace",
+                format!("unsupported workspace mode {other:?}"),
+                true,
+            );
+        }
+    };
+    // Safety invariant: `workspace="inherit"` is strictly read-only!
+    let (enable_write_tools, enable_mcp_tools) =
+        if workspace_mode == WorkflowAgentWorkspaceMode::Inherit || spec.type_name == "research" {
+            (false, false)
+        } else {
+            (true, false)
+        };
+
+    let admitted_agent = match admit_agent_with_capacity_wait(
+        store,
+        wf,
+        rpc_id,
+        &spec,
+        &parent_binding,
+        workspace_mode,
+        &resolved_model,
+        enable_write_tools,
+        enable_mcp_tools,
+        &schema_json,
+    )
+    .await
+    {
+        Ok(agent) => agent,
+        Err(resp) => return resp,
+    };
+
+    state
+        .hub
+        .broadcast_workflow_updated(&wf.parent_session_id, &wf.workflow_id, wf.state.code());
+
+    let active_agent = match prepare_or_reuse_agent(
+        state,
+        store,
+        &parent_info.meta,
+        &parent_binding,
+        admitted_agent,
+        is_follow_up,
+        explicit_model,
+    )
+    .await
+    {
+        Ok(agent) => agent,
+        Err(resp) => return resp,
+    };
+
+    if let Err(err) = dispatch_agent_turn(
+        state,
+        store,
+        &active_agent,
+        &spec.prompt,
+        spec.standing_prompt.as_deref(),
+    )
+    .await
+    {
+        let _ = store
+            .settle_workflow_agent_turn_end(SettleWorkflowAgentTurnEnd {
+                agent_id: active_agent.agent_id.clone(),
+                expected_turn_seq: active_agent.active_turn_seq,
+                turn_completed: false,
+                fallback_text: None,
+                error_message: Some(err.message.clone()),
+                now_ms: now_ms(),
+            })
+            .await;
+        return rpc_err(err.code, err.message, false);
+    }
+
+    await_rpc_settlement(state, wf, rpc_id).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn admit_agent_with_capacity_wait(
+    store: &crate::store::Store,
+    wf: &WorkflowRecord,
+    rpc_id: &str,
+    spec: &AgentCallSpec,
+    parent_binding: &crate::execution_environment::BindingV1,
+    workspace_mode: WorkflowAgentWorkspaceMode,
+    resolved_model: &str,
+    enable_write_tools: bool,
+    enable_mcp_tools: bool,
+    schema_json: &Option<String>,
+) -> Result<WorkflowAgentRecord, RpcResponse> {
+    let wait_deadline = Instant::now() + Duration::from_millis(MAX_CAPACITY_WAIT_MS);
+    let cap_notify = capacity_notify(&wf.runtime_machine_id);
+    let turn_token = format!("wftt-{}", uuid::Uuid::new_v4().simple());
+
+    loop {
+        let outcome = if let Some(ref existing_id) = spec.existing_agent_id {
+            store
+                .admit_workflow_agent_turn(AdmitWorkflowAgentTurn {
+                    workflow_id: wf.workflow_id.clone(),
+                    agent_id: existing_id.clone(),
+                    rpc_id: rpc_id.to_owned(),
+                    owner_user_id: wf.owner_user_id.clone(),
+                    provider_account_id: wf.provider_account_id.clone(),
+                    runtime_machine_id: wf.runtime_machine_id.clone(),
+                    turn_token: turn_token.clone(),
+                    schema_json: schema_json.clone(),
+                    now_ms: now_ms(),
+                })
+                .await
+        } else {
+            let new_agent_id = format!(
+                "{WORKFLOW_AGENT_ID_PREFIX}{}",
+                &uuid::Uuid::new_v4().simple().to_string()[..12]
+            );
+            let child_session_id = format!(
+                "sess-wf-{}",
+                &uuid::Uuid::new_v4().simple().to_string()[..12]
+            );
+            store
+                .admit_workflow_agent_run(AdmitWorkflowAgentRun {
+                    agent_id: new_agent_id,
+                    workflow_id: wf.workflow_id.clone(),
+                    parent_session_id: wf.parent_session_id.clone(),
+                    session_id: child_session_id,
+                    owner_user_id: wf.owner_user_id.clone(),
+                    provider_account_id: wf.provider_account_id.clone(),
+                    runtime_machine_id: wf.runtime_machine_id.clone(),
+                    target_machine_id: wf.target_machine_id.clone(),
+                    rpc_id: rpc_id.to_owned(),
+                    phase_name: spec.phase_name.clone(),
+                    role: spec.role.clone(),
+                    type_name: spec.type_name.clone(),
+                    workspace_mode,
+                    workspace_path: parent_binding.workspace.cwd.clone(),
+                    branch_name: None,
+                    model: resolved_model.to_owned(),
+                    enable_write_tools,
+                    enable_mcp_tools,
+                    system_prompt: None,
+                    single_shot: spec.single_shot,
+                    turn_token: turn_token.clone(),
+                    schema_json: schema_json.clone(),
+                    now_ms: now_ms(),
+                })
+                .await
+        };
+
+        match outcome {
+            Ok(AdmitWorkflowAgentOutcome::Admitted(agent)) => return Ok(*agent),
+            Ok(AdmitWorkflowAgentOutcome::RetryableCapacity { reason }) => {
+                if Instant::now() >= wait_deadline || now_ms() >= wf.deadline_ms {
+                    return Err(rpc_err(
+                        "capacity_wait_timeout",
+                        format!("timed out waiting for runtime child capacity ({reason})"),
+                        false,
+                    ));
+                }
+                let _ = tokio::time::timeout(Duration::from_secs(2), cap_notify.notified()).await;
+            }
+            Ok(AdmitWorkflowAgentOutcome::PermanentCapacityExhausted) => {
+                return Err(rpc_err(
+                    "capacity_exhausted",
+                    "runtime Machine child capacity exhausted with zero progressing children",
+                    false,
+                ));
+            }
+            Ok(AdmitWorkflowAgentOutcome::RetainedHandleLimitExceeded) => {
+                return Err(rpc_err(
+                    "retained_handle_limit_exceeded",
+                    "maximum retained workflow agent handles (12) reached",
+                    false,
+                ));
+            }
+            Ok(AdmitWorkflowAgentOutcome::TotalAgentsLimitExceeded) => {
+                return Err(rpc_err(
+                    "total_agents_limit_exceeded",
+                    "maximum total workflow agents (48) reached",
+                    false,
+                ));
+            }
+            Ok(AdmitWorkflowAgentOutcome::TurnLimitExceeded) => {
+                return Err(rpc_err(
+                    "turn_limit_exceeded",
+                    "maximum turns per workflow agent handle (30) reached",
+                    false,
+                ));
+            }
+            Ok(AdmitWorkflowAgentOutcome::WorkflowNotRunning) => {
+                return Err(rpc_err(
+                    "workflow_not_running",
+                    "workflow is no longer running",
+                    false,
+                ));
+            }
+            Ok(AdmitWorkflowAgentOutcome::ReceiptCancelled) => {
+                return Err(rpc_err("cancelled", "workflow agent RPC cancelled", false));
+            }
+            Ok(AdmitWorkflowAgentOutcome::ReceiptSettled(rcpt)) => {
+                return Err(replay_agent_receipt(&rcpt));
+            }
+            Ok(AdmitWorkflowAgentOutcome::AccountStopped) => {
+                return Err(rpc_err(
+                    "account_stopped",
+                    "provider account stopped or revoking",
+                    true,
+                ));
+            }
+            Ok(AdmitWorkflowAgentOutcome::AgentNotFound) => {
+                return Err(rpc_err(
+                    "agent_not_found",
+                    "workflow agent not found",
+                    false,
+                ));
+            }
+            Ok(AdmitWorkflowAgentOutcome::AgentNotWaiting) => {
+                return Err(rpc_err(
+                    "agent_busy",
+                    "workflow agent handle is not idle",
+                    false,
+                ));
+            }
+            Ok(AdmitWorkflowAgentOutcome::AgentSingleShot) => {
+                return Err(rpc_err(
+                    "agent_single_shot",
+                    "single-shot agent cannot take follow-up turns",
+                    false,
+                ));
+            }
+            Err(e) => return Err(rpc_err("storage_error", e.to_string(), false)),
+        }
+    }
+}
+
+async fn prepare_or_reuse_agent(
+    state: &Arc<AppState>,
+    store: &crate::store::Store,
+    parent_meta: &crate::core::SessionMeta,
+    parent_binding: &crate::execution_environment::BindingV1,
+    admitted_agent: WorkflowAgentRecord,
+    is_follow_up: bool,
+    explicit_model: bool,
+) -> Result<WorkflowAgentRecord, RpcResponse> {
+    if is_follow_up {
+        return Ok(admitted_agent);
+    }
+    match prepare_workflow_agent_session(
+        state,
+        store,
+        parent_meta,
+        parent_binding,
+        &admitted_agent,
+        explicit_model,
+    )
+    .await
+    {
+        Ok(child_binding) => {
+            let wt = child_binding.workspace.worktree_id.as_str();
+            let branch = (!wt.is_empty()).then_some(wt);
+            let _ = store
+                .mark_workflow_agent_running(
+                    &admitted_agent.agent_id,
+                    admitted_agent.active_turn_seq,
+                    Some(&child_binding.workspace.cwd),
+                    branch,
+                    now_ms(),
+                )
+                .await;
+            Ok(store
+                .workflow_agent_by_id(&admitted_agent.agent_id)
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or(admitted_agent))
+        }
+        Err(err) => {
+            let _ = store
+                .settle_workflow_agent_turn_end(SettleWorkflowAgentTurnEnd {
+                    agent_id: admitted_agent.agent_id.clone(),
+                    expected_turn_seq: admitted_agent.active_turn_seq,
+                    turn_completed: false,
+                    fallback_text: None,
+                    error_message: Some(err.message.clone()),
+                    now_ms: now_ms(),
+                })
+                .await;
+            let st = Arc::clone(state);
+            let ag = admitted_agent.clone();
+            tokio::spawn(async move {
+                cleanup_workflow_agent(&st, &ag).await;
+            });
+            Err(rpc_err(err.code, err.message, false))
+        }
+    }
+}
+
+async fn await_rpc_settlement(state: &AppState, wf: &WorkflowRecord, rpc_id: &str) -> RpcResponse {
+    let Some(store) = state.store.as_ref() else {
+        return rpc_err("storage_unavailable", "storage unavailable", false);
+    };
+    let notify = register_rpc_waiter(&wf.workflow_id, rpc_id);
+    loop {
+        if let Ok(Some(rcpt)) = store.workflow_rpc_receipt(&wf.workflow_id, rpc_id).await
+            && rcpt.state != WorkflowRpcState::Pending
+        {
+            unregister_rpc_waiter(&wf.workflow_id, rpc_id);
+            return replay_agent_receipt(&rcpt);
+        }
+        if let Ok(Some(cur_wf)) = store.get_workflow_by_id(&wf.workflow_id).await
+            && !cur_wf.state.is_active()
+        {
+            unregister_rpc_waiter(&wf.workflow_id, rpc_id);
+            return rpc_err(
+                "workflow_stopped",
+                "workflow terminated while awaiting agent",
+                false,
+            );
+        }
+        if now_ms() >= wf.deadline_ms {
+            unregister_rpc_waiter(&wf.workflow_id, rpc_id);
+            return rpc_err("workflow_expired", "workflow deadline reached", false);
+        }
+        let _ = tokio::time::timeout(Duration::from_secs(2), notify.notified()).await;
+    }
+}
+
+/// Dedicated trusted handler for `workflows.agent_finish` called by a workflow
+/// child agent via its `Finish` tool.
+pub async fn submit_agent_finish(
+    state: &AppState,
+    child_session_id: &str,
+    turn_seq: i32,
+    turn_token: &str,
+    result_value: &Value,
+    head_commit: Option<String>,
+) -> Result<Value, WorkflowError> {
+    let Some(store) = state.store.as_ref() else {
+        return Err(WorkflowError::new(
+            "storage_unavailable",
+            "storage unavailable",
+        ));
+    };
+    let Some(agent) = store
+        .workflow_agent_by_child_session(child_session_id)
+        .await
+        .map_err(|e| WorkflowError::new("storage_error", e.to_string()))?
+    else {
+        return Err(WorkflowError::new(
+            "permission_denied",
+            "caller session is not a workflow child agent",
+        ));
+    };
+    if agent.active_turn_seq != turn_seq || agent.active_turn_token.as_deref() != Some(turn_token) {
+        return Err(WorkflowError::new(
+            "invalid_turn_token",
+            "Finish turn_seq or token does not match the active workflow turn",
+        ));
+    }
+    let schema_val: Option<Value> = agent
+        .active_schema_json
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()
+        .map_err(|e| WorkflowError::new("schema_corrupt", e.to_string()))?;
+    let compact_json = validate_finish_value(result_value, schema_val.as_ref())
+        .map_err(|msg| WorkflowError::new("schema_validation_failed", msg))?;
+
+    match store
+        .record_workflow_agent_finish(RecordWorkflowAgentFinish {
+            agent_id: agent.agent_id.clone(),
+            turn_seq,
+            turn_token: turn_token.to_owned(),
+            worker_epoch: None,
+            finish_json: compact_json,
+            head_commit,
+            now_ms: now_ms(),
+        })
+        .await
+        .map_err(|e| WorkflowError::new("storage_error", e.to_string()))?
+    {
+        RecordWorkflowAgentFinishOutcome::Recorded(_) => Ok(json!({
+            "accepted": true,
+            "agent_id": agent.agent_id,
+            "turn_seq": turn_seq,
+        })),
+        RecordWorkflowAgentFinishOutcome::AlreadyFinished => Err(WorkflowError::new(
+            "already_finished",
+            "Finish was already recorded for this turn; end your turn now",
+        )),
+        RecordWorkflowAgentFinishOutcome::InvalidTurnOrToken => Err(WorkflowError::new(
+            "invalid_turn_token",
+            "Finish turn authentication failed",
+        )),
+        RecordWorkflowAgentFinishOutcome::AgentNotRunning => Err(WorkflowError::new(
+            "agent_not_running",
+            "workflow child agent is not in a running turn",
+        )),
+    }
+}
+
+fn extract_last_assistant_text(state: &AppState, session_id: &str) -> Option<String> {
+    let (events, _) = state.hub.snapshot(session_id)?;
+    let mut chunks = Vec::new();
+    for env in events.iter().rev() {
+        match &env.event {
+            Event::Update { update } => {
+                let kind = update
+                    .get("sessionUpdate")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if kind == "agent_message_chunk" {
+                    if let Some(t) = update.pointer("/content/text").and_then(Value::as_str) {
+                        chunks.push(t.to_owned());
+                    }
+                } else if kind == "user_message_chunk" {
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    if chunks.is_empty() {
+        return None;
+    }
+    chunks.reverse();
+    Some(chunks.concat())
+}
+
+/// Handle a durably committed `TurnEnd` on a workflow child session (called
+/// strictly after `store_writer.rs` commits the event batch).
+pub async fn on_child_turn_end_committed(
+    state: &Arc<AppState>,
+    child_session_id: &str,
+    stop_reason: &str,
+) {
+    let Some(store) = state.store.as_ref() else {
+        return;
+    };
+    let Ok(Some(agent)) = store
+        .workflow_agent_by_child_session(child_session_id)
+        .await
+    else {
+        return;
+    };
+    if !matches!(
+        agent.state,
+        WorkflowAgentState::Starting | WorkflowAgentState::Running | WorkflowAgentState::Stopping
+    ) {
+        return;
+    }
+    let completed = is_completed_turn_stop_reason(stop_reason);
+    let fallback_text = if completed && agent.active_schema_json.is_none() {
+        extract_last_assistant_text(state, child_session_id)
+    } else {
+        None
+    };
+    let Ok(Some(settled)) = store
+        .settle_workflow_agent_turn_end(SettleWorkflowAgentTurnEnd {
+            agent_id: agent.agent_id.clone(),
+            expected_turn_seq: agent.active_turn_seq,
+            turn_completed: completed,
+            fallback_text,
+            error_message: (!completed)
+                .then(|| format!("turn ended with stop_reason={stop_reason}")),
+            now_ms: now_ms(),
+        })
+        .await
+    else {
+        return;
+    };
+
+    notify_rpc_waiter(&settled.agent.workflow_id, &settled.rpc_id);
+    if let Ok(Some(wf)) = store.get_workflow_by_id(&settled.agent.workflow_id).await {
+        state.hub.broadcast_workflow_updated(
+            &wf.parent_session_id,
+            &wf.workflow_id,
+            wf.state.code(),
+        );
+    }
+    if settled.agent.state == WorkflowAgentState::Stopping {
+        let st = Arc::clone(state);
+        let ag = settled.agent;
+        tokio::spawn(async move {
+            cleanup_workflow_agent(&st, &ag).await;
+        });
+    }
+}

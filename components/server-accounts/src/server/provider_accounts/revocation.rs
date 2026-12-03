@@ -184,6 +184,148 @@ async fn stop_account_swarms(state: &Arc<super::super::AppState>, account_id: &s
         .is_ok_and(|remaining| remaining.is_empty())
 }
 
+/// Stop and confirm cleanup for every active or unconfirmed Stage 4
+/// Target-hosted workflow and workflow child agent belonging to `account_id`
+/// so account revocation cannot wipe grants while a workflow is still alive.
+async fn stop_account_workflows(state: &Arc<super::super::AppState>, account_id: &str) -> bool {
+    let Some(store) = state.store.as_ref() else {
+        return false;
+    };
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64;
+    let Ok(wfs) = store
+        .mark_workflows_cancelling_for_account(account_id, now_ms)
+        .await
+    else {
+        return false;
+    };
+    let Ok(unconfirmed_wfs) = store
+        .active_or_unconfirmed_workflows_for_account(account_id)
+        .await
+    else {
+        return false;
+    };
+    let Ok(agents) = store
+        .active_or_unconfirmed_workflow_agents_for_account(account_id)
+        .await
+    else {
+        return false;
+    };
+    if wfs.is_empty() && unconfirmed_wfs.is_empty() && agents.is_empty() {
+        return true;
+    }
+
+    let mut target_machines = std::collections::BTreeSet::new();
+    for wf in wfs.iter().chain(unconfirmed_wfs.iter()) {
+        target_machines.insert(wf.target_machine_id.clone());
+    }
+    for machine_id in &target_machines {
+        let _ = state
+            .machine_control
+            .workflow_command(
+                machine_id,
+                crate::machine_protocol::workflow::Command::StopScope {
+                    scope: crate::machine_protocol::background_command::Scope::Account(
+                        account_id.to_owned(),
+                    ),
+                    reason: "account_revoking".to_owned(),
+                },
+                std::time::Duration::from_secs(10),
+            )
+            .await;
+    }
+
+    let mut all_confirmed = true;
+    for wf in unconfirmed_wfs {
+        let stopped_on_target = matches!(
+            state
+                .machine_control
+                .workflow_command(
+                    &wf.target_machine_id,
+                    crate::machine_protocol::workflow::Command::Stop {
+                        workflow_id: wf.workflow_id.clone(),
+                        reason: "account_revoking".to_owned(),
+                    },
+                    std::time::Duration::from_secs(10),
+                )
+                .await,
+            Ok(crate::machine_protocol::workflow::Response::Stopped {
+                cleanup_confirmed: true,
+                ..
+            })
+        );
+        if stopped_on_target {
+            if !wf.state.is_terminal() {
+                let _ = store
+                    .settle_workflow_terminal(crate::store::workflows::SettleWorkflowTerminal {
+                        workflow_id: wf.workflow_id.clone(),
+                        terminal_state: crate::store::workflows::WorkflowState::Stopped,
+                        exit_code: None,
+                        error_line: None,
+                        error_message: Some("account_revoking".to_owned()),
+                        output_tail: String::new(),
+                        output_total_bytes: 0,
+                        output_truncated: false,
+                        target_cleanup_confirmed: true,
+                        notice_text: String::new(),
+                        current_boot_id: String::new(),
+                        suppress_notice: true,
+                        now_ms,
+                    })
+                    .await;
+            }
+            if store
+                .mark_workflow_target_cleanup_confirmed(&wf.workflow_id, now_ms)
+                .await
+                .is_err()
+            {
+                all_confirmed = false;
+            }
+        } else {
+            all_confirmed = false;
+        }
+    }
+
+    for agent in agents {
+        let _ = state
+            .supervisor
+            .send(&agent.session_id, cowboy::acp::AgentCommand::Cancel);
+        if !close_and_delete_child_confirmed(state, &agent.session_id).await {
+            all_confirmed = false;
+            continue;
+        }
+        if store
+            .update_workflow_agent_cleanup_flags(
+                &agent.agent_id,
+                true,
+                true,
+                true,
+                Some("account_revoking"),
+                now_ms,
+            )
+            .await
+            .is_err()
+        {
+            all_confirmed = false;
+        }
+    }
+
+    if !all_confirmed {
+        return false;
+    }
+    let wfs_empty = store
+        .active_or_unconfirmed_workflows_for_account(account_id)
+        .await
+        .is_ok_and(|remaining| remaining.is_empty());
+    let agents_empty = store
+        .active_or_unconfirmed_workflow_agents_for_account(account_id)
+        .await
+        .is_ok_and(|remaining| remaining.is_empty());
+    wfs_empty && agents_empty
+}
+
 async fn close_and_delete_child_confirmed(
     state: &Arc<super::super::AppState>,
     session_id: &str,
@@ -273,12 +415,14 @@ pub async fn reconcile(
         },
         |account_id| async move { stop_account_subagents(state, &account_id).await },
         |account_id| async move { stop_account_swarms(state, &account_id).await },
+        |account_id| async move { stop_account_workflows(state, &account_id).await },
     );
     let report = run.await.map_err(|_| "revocation_reconciliation_failed")?;
     let ready = report.sessions_stopped()
         && report.background_commands_stopped()
         && report.subagents_stopped()
-        && report.swarms_stopped();
+        && report.swarms_stopped()
+        && report.workflows_stopped();
     let mut result = serde_json::to_value(report).map_err(|_| "unavailable")?;
     result["worker_trees"] = worker_trees::run(state, owner, operation)
         .await
@@ -666,6 +810,7 @@ mod tests {
                 },
                 |_| async { true },
                 |_| async { true },
+                |_| async { true },
             ),
             ack_next(&runtime, true)
         );
@@ -684,6 +829,7 @@ mod tests {
             OWNER,
             "revoke",
             |_| std::future::pending::<Result<()>>(),
+            |_| async { true },
             |_| async { true },
             |_| async { true },
         )
@@ -710,6 +856,7 @@ mod tests {
                 "other-owner",
                 "revoke",
                 |_| async { panic!("wrong owner cannot cancel") },
+                |_| async { true },
                 |_| async { true },
                 |_| async { true },
             )

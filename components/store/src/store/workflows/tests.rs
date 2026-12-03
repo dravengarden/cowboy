@@ -12,8 +12,7 @@ use crate::prompt_origin::origin_from_cmid;
 use crate::store::{DispatchClaim, NoticeDeliveryState, Store};
 
 async fn open_sqlite_store() -> Store {
-    let root =
-        std::env::temp_dir().join(format!("cowboy-workflow-store-{}", uuid::Uuid::new_v4()));
+    let root = std::env::temp_dir().join(format!("cowboy-workflow-store-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&root).unwrap();
     let db = root.join("wf.sqlite3");
     let url = format!("sqlite://{}?mode=rwc", db.display());
@@ -188,7 +187,10 @@ async fn run_workflow_lifecycle_suite(store: &Store, suffix: &str) {
         .unwrap()
         .unwrap();
     assert_eq!(settled.workflow.state, WorkflowState::Completed);
-    assert_eq!(settled.workflow.cleanup_state, WorkflowCleanupState::Confirmed);
+    assert_eq!(
+        settled.workflow.cleanup_state,
+        WorkflowCleanupState::Confirmed
+    );
     let notice = settled.notice.unwrap();
     assert_eq!(notice.state, NoticeDeliveryState::PendingSync);
 
@@ -263,7 +265,11 @@ async fn run_workflow_lifecycle_suite(store: &Store, suffix: &str) {
         .promote_orphaned_pending_sync_notices("boot-new", 1_002_500)
         .await
         .unwrap();
-    assert!(promoted.iter().any(|n| n.workflow_id == wf4_id && n.state == NoticeDeliveryState::Enqueued));
+    assert!(
+        promoted
+            .iter()
+            .any(|n| n.workflow_id == wf4_id && n.state == NoticeDeliveryState::Enqueued)
+    );
 
     // Notice delivery claim + transcript echo -> accepted -> TurnEnd -> consumed.
     let wf4_cmid = completion_id_for_workflow(&wf4_id);
@@ -531,7 +537,9 @@ async fn run_workflow_agent_and_cancel_suite(store: &Store, suffix: &str) {
         .request_workflow_agent_close(&wf_id, &agent_id, "rpc-close-1", "h-close-1", 1_000_500)
         .await
         .unwrap();
-    assert!(matches!(close_out, WorkflowAgentCloseOutcome::Closed(ref a) if a.state == WorkflowAgentState::Stopping));
+    assert!(
+        matches!(close_out, WorkflowAgentCloseOutcome::Closed(ref a) if a.state == WorkflowAgentState::Stopping)
+    );
 
     // Settle workflow terminal with target_cleanup_confirmed=true -> still unconfirmed until agent confirms!
     let wf_done = store
@@ -553,7 +561,10 @@ async fn run_workflow_agent_and_cancel_suite(store: &Store, suffix: &str) {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(wf_done.workflow.cleanup_state, WorkflowCleanupState::Unconfirmed);
+    assert_eq!(
+        wf_done.workflow.cleanup_state,
+        WorkflowCleanupState::Unconfirmed
+    );
 
     let step1 = store
         .update_workflow_agent_cleanup_flags(&agent_id, true, false, false, None, 1_000_610)
@@ -588,8 +599,7 @@ async fn sqlite_workflows_lifecycle_and_agents() {
 async fn postgres_workflows_lifecycle_and_agents() {
     let url = std::env::var("COWBOY_TEST_POSTGRES_URL")
         .expect("COWBOY_TEST_POSTGRES_URL must be set for postgres tests");
-    let root =
-        std::env::temp_dir().join(format!("cowboy-workflow-pg-{}", uuid::Uuid::new_v4()));
+    let root = std::env::temp_dir().join(format!("cowboy-workflow-pg-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&root).unwrap();
     let store = Store::connect(&url, root.join("artifacts")).await.unwrap();
     store.migrate().await.unwrap();

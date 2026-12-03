@@ -71,6 +71,8 @@ fn action_meta(name: &str) -> (&'static str, bool, bool, bool) {
         }
         "swarm.add" => ("swarm", false, true, true),
         op if op.starts_with("swarm.") => ("swarm", false, false, true),
+        "workflows.start" => ("workflows", false, true, true),
+        op if op.starts_with("workflows.") => ("workflows", false, false, true),
         "control.apply" => ("control", true, false, true),
         "documents.mutate" => ("documents", false, false, false),
         "widgets.publish" | "widgets.update" => ("widgets", false, false, false),

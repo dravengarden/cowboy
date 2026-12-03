@@ -228,11 +228,7 @@ impl Hub {
 
     /// Persist and project Stage 4 workflow child agent identity & trusted
     /// launch policy onto `session_id` before launching the child worker.
-    pub fn set_workflow_agent_identity(
-        &self,
-        session_id: &str,
-        policy: WorkflowAgentLaunchPolicy,
-    ) {
+    pub fn set_workflow_agent_identity(&self, session_id: &str, policy: WorkflowAgentLaunchPolicy) {
         let ident = PersistedWorkflowAgentIdentity {
             workflow_id: policy.workflow_id.clone(),
             parent_session_id: policy.parent_session_id.clone(),
@@ -267,9 +263,9 @@ impl Hub {
                 continue;
             };
             let policy_key = format!("{SESSION_WORKFLOW_AGENT_POLICY_PREFIX}{}", meta.id);
-            let policy = self.setting(&policy_key).and_then(|value| {
-                serde_json::from_value::<WorkflowAgentLaunchPolicy>(value).ok()
-            });
+            let policy = self
+                .setting(&policy_key)
+                .and_then(|value| serde_json::from_value::<WorkflowAgentLaunchPolicy>(value).ok());
             let mut guard = self.inner.sessions.lock();
             if let Some(s) = guard.get_mut(&meta.id) {
                 s.meta.workflow_id = Some(ident.workflow_id);

@@ -85,6 +85,31 @@ pub async fn restore_hub_from_store(store: &Store, hub: &Hub) -> anyhow::Result<
         .await
         .context("loading durable swarm member launch policies")?;
     hub.reconcile_swarm_identities(&swarm_policies);
+    hub.restore_workflow_agent_identities();
+    let workflow_agents = store
+        .non_confirmed_workflow_agents()
+        .await
+        .context("loading durable workflow agent launch policies")?;
+    let workflow_policies: Vec<(String, crate::runtime_wire::WorkflowAgentLaunchPolicy)> =
+        workflow_agents
+            .into_iter()
+            .map(|a| {
+                (
+                    a.session_id,
+                    crate::runtime_wire::WorkflowAgentLaunchPolicy {
+                        workflow_id: a.workflow_id,
+                        agent_id: a.agent_id,
+                        parent_session_id: a.parent_session_id,
+                        role: a.role,
+                        type_name: a.type_name,
+                        enable_write_tools: a.enable_write_tools,
+                        enable_mcp_tools: a.enable_mcp_tools,
+                        system_prompt: a.system_prompt,
+                    },
+                )
+            })
+            .collect();
+    hub.reconcile_workflow_agent_identities(&workflow_policies);
     hub.warm_lineage_edges(&lineage_edges);
     for meta in hub.session_list() {
         if let Ok(ctx) = crate::session_context::read(hub, &meta.id) {

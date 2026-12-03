@@ -80,6 +80,8 @@ pub const READ_OPERATIONS: &[&str] = &[
     "swarm.status",
     "swarm.models",
     "swarm.read",
+    "workflows.list",
+    "workflows.get",
     "preferences.schema",
     "preferences.get",
     "superagent.catalog",
@@ -134,6 +136,9 @@ pub const INVOKE_OPERATIONS: &[&str] = &[
     "swarm.title",
     "swarm.plan",
     "swarm.close",
+    "workflows.start",
+    "workflows.stop",
+    "workflows.agent_finish",
     "preferences.update",
     "superagent.follow_up",
     "superagent.propose",
@@ -421,6 +426,9 @@ pub fn help(topic: &str) -> Option<serde_json::Value> {
         "swarm" => {
             Some(json!({"api":API_VERSION,"types":([SDK_HEADER,SWARM_SDK,SWARM_TYPES].concat())}))
         }
+        "workflows" => Some(
+            json!({"api":API_VERSION,"types":([SDK_HEADER,WORKFLOWS_SDK,WORKFLOWS_TYPES].concat())}),
+        ),
         "actions" | "review" | "receipts" => Some(
             // Account and preference actions live in their own topics; embedding
             // them here more than tripled the most common review discovery.
@@ -428,8 +436,9 @@ pub fn help(topic: &str) -> Option<serde_json::Value> {
                 "commands":"help(\"commands\")",
                 "subagents":"help(\"subagents\")",
                 "swarm":"help(\"swarm\")",
-                "preferences":"preferences.update: cowboy_read({help:\"preferences\"})",
-                "accounts":"accounts.* actions and logins: cowboy_read({help:\"accounts\"})"}),
+                "workflows":"help(\"workflows\")",
+                "preferences":"help(\"preferences\")",
+                "accounts":"help(\"accounts\")"}),
         ),
         _ => None,
     }?;
@@ -452,6 +461,7 @@ pub fn revision() -> &'static str {
             WIDGETS_TYPES,
             COMMANDS_TYPES,
             SUBAGENTS_TYPES,
+            WORKFLOWS_TYPES,
             ACCOUNTS_SDK,
         ] {
             hash.update(source.as_bytes());
@@ -634,22 +644,19 @@ export interface Cowboy {
     read(scope:"service"|"session"|"tools"|"mcp", q?:Selection & {session_id?:string}):Promise<Selected & {revision:string}>;
   };
 }
-// service: effective config-file fields + sources/reload classes. session: exact Provider options and DB preferences.
-// tools: effective Tools policy. mcp: bindings and policy/launch/worker/runtime readiness. Same-owner sessions only.
-// This read does not wake a worker. Discover preferences for existing scoped writes; never edit raw settings keys.
+// service: config fields+sources; session: options+DB prefs; tools: policy; mcp: bindings/readiness (same owner, no wake).
 "#,
 DOCUMENTS_SDK: r#"
 export type DocumentMeta = {id:string;kind:"document"|"folder";title:string;parent_id:string|null;
   revision:number;body_revision:number;metadata_revision:number;updated_at_ms:number;deleted:boolean};
 export type Document = DocumentMeta & {body:string;attachments:number;range:TextRange};
 export interface Cowboy {
-  documents: { // owner's Drafts; id order; last id resumes, default50/max200
+  documents: { // Drafts; id order, default50/max200
     list(q?: {after?: string; limit?: number; include_deleted?: boolean}):Promise<DocumentMeta[]>;
     read(id: string, q?: TextWindow & {include_deleted?: boolean}):Promise<Document>;
   };
 }
-// Text pages carry body_revision: restart if it changes between reads.
-// page_required: pass {limit:50}; an unpaged list above 50 fails instead of truncating.
+// body_revision: restart if changed. page_required: pass {limit:50}.
 "#,
 WIDGETS_SDK: r#"export interface Cowboy{widgets: {list(q?:any):CodeP;read(id:string,q?:TextWindow):CodeP}}//help("widgets")
 "#,
@@ -658,6 +665,8 @@ COMMANDS_SDK: r#"export interface Cowboy{commands: {list(q?:any):CodeP;read(id:s
 SUBAGENTS_SDK: r#"export interface Cowboy{subagents: {list():CodeP;read(id:string):CodeP}}//help("subagents")
 "#,
 SWARM_SDK: r#"export interface Cowboy{swarm: {status():CodeP;models():CodeP;read(q?:any):CodeP}}//help("swarm")
+"#,
+WORKFLOWS_SDK: r#"export interface Cowboy{workflows: {list():CodeP;get(id:string):CodeP}}//help("workflows")
 "#,
 CODE_SDK: r#"type CodeP=Promise<unknown>;export interface Cowboy{code: {search(q:string,o?:object):CodeP;outline(p:string):CodeP;symbols(q:string,o?:object):CodeP;diagnostics(p:string[]):CodeP;hover(l:object):CodeP;summary():CodeP;checks():CodeP}}//help("code")
 "#,
@@ -705,6 +714,16 @@ const SWARM_TYPES: &str = r#"
 // - swarm.kill (operation): {name}.
 // - swarm.stop / swarm.resume (operation, coordinator only): {name}.
 // - swarm.title / swarm.plan / swarm.close (operation, coordinator only).
+"#;
+
+/// Complete `workflows` declarations and action signatures; discovered on demand.
+const WORKFLOWS_TYPES: &str = r#"
+// Read-only: cowboy.workflows.list() -> {workflows:WorkflowSummary[]}; cowboy.workflows.get(workflow_id) -> WorkflowDetail.
+// Actions via cowboy_execute:
+// - workflows.start (operation, root only): {script?:string,script_path?:string,description?:string,cwd?:string,args?:object,wait_ms_before_async?:number,timeout_seconds?:number}.
+// - workflows.stop (operation, root only): {workflow_id:string,reason?:string}.
+// - workflows.agent_finish (operation, workflow child only): {turn_seq:number,turn_token:string,result:unknown,head_commit?:string}.
+// Receipt: cowboy_receipt({domain:"workflows",operation}).
 "#;
 
 /// Detailed preference results are discovered only by callers using this domain.

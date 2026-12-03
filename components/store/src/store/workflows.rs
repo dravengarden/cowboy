@@ -161,7 +161,10 @@ impl Store {
         run_incarnation: &str,
         now_ms: i64,
     ) -> Result<Option<WorkflowRecord>> {
-        dispatch!(self, mark_workflow_running(workflow_id, run_incarnation, now_ms))
+        dispatch!(
+            self,
+            mark_workflow_running(workflow_id, run_incarnation, now_ms)
+        )
     }
 
     pub async fn record_workflow_event(
@@ -473,7 +476,10 @@ impl Store {
         )
     }
 
-    pub async fn workflow_agent_by_id(&self, agent_id: &str) -> Result<Option<WorkflowAgentRecord>> {
+    pub async fn workflow_agent_by_id(
+        &self,
+        agent_id: &str,
+    ) -> Result<Option<WorkflowAgentRecord>> {
         dispatch!(self, workflow_agent_by_id(agent_id))
     }
 

@@ -119,9 +119,10 @@ async fn runtime_py_bridge_ast_tools_parallel_cancel_and_multiturn() {
                 agent_id, prompt, ..
             } => {
                 let aid = agent_id.clone().unwrap_or_else(|| "wfag-1".to_owned());
-                seen_cb
-                    .lock()
-                    .push(format!("agent_turn:{}:{prompt}", agent_id.as_deref().unwrap_or("new")));
+                seen_cb.lock().push(format!(
+                    "agent_turn:{}:{prompt}",
+                    agent_id.as_deref().unwrap_or("new")
+                ));
                 RpcResponse::AgentTurnOk {
                     agent_id: aid,
                     result: json!({"reply2": prompt}),
