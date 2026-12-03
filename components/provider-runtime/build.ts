@@ -68,6 +68,7 @@ interface NodeNpmRecipe extends OwnedNodeRecipe {
   launcher?: string;
   /** Keep platform-filtered optional native bindings the package requires. */
   include_optional?: boolean;
+  exclude_source_maps?: true;
   /** Set false when the Provider declares a separate `acp_runtime` `node` component. */
   bundle_node?: boolean;
   probe: string[];
@@ -491,7 +492,7 @@ async function buildComponent(
       );
       await rejectLinks(stage);
       const output = `${destination}/${command}.tar.gz`;
-      await deterministicTarGz(stage, output);
+      await deterministicTarGz(stage, output, recipe.exclude_source_maps);
       return { path: output, format: "tar_gz", entrypoint: `bin/${command}` };
     }
     case "git_go_static": {

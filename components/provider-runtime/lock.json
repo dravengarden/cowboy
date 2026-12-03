@@ -128,6 +128,7 @@
       "script": "node_modules/@deepseek-ai/dsh/lib/bin.js",
       "launcher": "packages/deepseek-harness/launch.mjs",
       "include_optional": true,
+      "exclude_source_maps": true,
       "probe": [
         "--version"
       ],

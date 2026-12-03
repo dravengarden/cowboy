@@ -52025,7 +52025,7 @@
           "sources": [
             "components/provider-runtime"
           ],
-          "digest": "sha256:180597d50d53ebe0d3f403a2607905e9f7e35d18df6d68857d430ab1c3dcb0cf",
+          "digest": "sha256:ea08654690493005b8493b6e18b7c203a84bfd83a7a3c0378918d869cdb59f91",
           "package": {
             "kind": "npm",
             "name": "@cowboy/provider-runtime",

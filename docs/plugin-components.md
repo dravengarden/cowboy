@@ -120,8 +120,8 @@ Plugin that pins the component.
 The Claude Agent SDK 0.3.333 declares native Claude 2.1.333. Codex ACP
 2.13.0 declares native Codex `^0.172.0`, which excludes 0.173.0. Grok
 Build 2.x uses a different distribution and requires separate authentication
-and ACP acceptance. The DeepSeek gateways retain their exact Columbus source
-revisions. Existing model presets and accounting definitions carry forward.
+and ACP acceptance. DeepSeek Harness omits dependency source maps to fit the Machine archive entry
+limit. The DeepSeek gateways retain their exact Columbus source revisions. Existing model presets and accounting definitions carry forward.
 The updated agy evidence probe measures the current bounded log read in an
 isolated HOME, without a model turn or Service credentials.
 
