@@ -656,12 +656,10 @@ export function MessageWithActions({
     }
     const el = wrapperRef.current;
     if (!el) return undefined;
-    const update = (height: number): void => {
-      setTall(height > TALL_MESSAGE_THRESHOLD_PX);
-    };
-    update(el.getBoundingClientRect().height);
+    // The observer also delivers the initial size after layout. Measuring here
+    // forces layout as the transcript mounts, once per completed message.
     const ro = new ResizeObserver(([entry]) => {
-      if (entry) update(entry.contentRect.height);
+      if (entry) setTall(entry.contentRect.height > TALL_MESSAGE_THRESHOLD_PX);
     });
     ro.observe(el);
     return () => ro.disconnect();
