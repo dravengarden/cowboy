@@ -969,7 +969,7 @@ dependencies = [
 
 [[package]]
 name = "cowboy-plugin-sdk"
-version = "1.21.0"
+version = "1.22.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -984,7 +984,7 @@ dependencies = [
 
 [[package]]
 name = "cowboy-provider-sdk"
-version = "3.7.1"
+version = "3.8.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

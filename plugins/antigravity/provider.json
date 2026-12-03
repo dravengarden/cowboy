@@ -1,9 +1,9 @@
 {
   "authoring_schema": 2,
   "id": "antigravity",
-  "version": "0.2.58",
+  "version": "0.2.59",
   "publisher": "cowboy-first-party",
-  "sdk_version": "3.7.1",
+  "sdk_version": "3.8.0",
   "display": {
     "name": "Antigravity",
     "vendor": "Google",
